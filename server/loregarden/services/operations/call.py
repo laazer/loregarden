@@ -53,6 +53,7 @@ from loregarden.services.operations.ux_answers_operations import UX_ANSWERS_OPER
 from loregarden.services.operations.version_operations import VERSION_OPERATIONS
 from loregarden.services.operations.visual_qa_operations import VISUAL_QA_OPERATIONS
 from loregarden.services.operations.workspace_operations import WORKSPACE_OPERATIONS
+from loregarden.services.operations.worktree_setup_operations import WORKTREE_SETUP_OPERATIONS
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from pydantic import BaseModel, ValidationError
 from sqlalchemy import event
@@ -78,6 +79,7 @@ OPERATIONS: Mapping[OperationId, Operation] = {
         *DOCKER_CAPACITY_OPERATIONS,
         *PUSH_FOOTPRINT_OPERATIONS,
         *FALLBACK_CHAIN_OPERATIONS,
+        *WORKTREE_SETUP_OPERATIONS,
         *CANARY_PURGE_OPERATIONS,
         *DISK_OPERATIONS,
         *INTERVENTION_OPERATIONS,

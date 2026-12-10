@@ -389,7 +389,7 @@ AWAITING_WRITERS: dict[str, str] = {
     "services/orchestration_callbacks.py:request_approval": (
         "same commit: the approval is added before the session commits"
     ),
-    "services/run_completion.py:_advance_clean_exit": (
+    "services/runs/run_completion.py:_advance_clean_exit": (
         "after: create_workflow_gate_approval with the outstanding actions, never None"
     ),
     "services/orchestration.py:enter_human_gate": (

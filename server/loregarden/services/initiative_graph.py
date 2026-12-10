@@ -61,8 +61,8 @@ from loregarden.services.initiative_forecast import (
     plan_sequence,
 )
 from loregarden.services.initiative_service import load_targets, workspace_slugs
-from loregarden.services.run_duration_stats import cached_duration_stats
 from loregarden.services.runnable_readiness import leaf_map, runnable_start_hold
+from loregarden.services.runs.run_duration_stats import cached_duration_stats
 from loregarden.services.ticket_activity import classify_ticket_activity
 from loregarden.services.ticket_tags import load_tags
 from loregarden.services.ticket_tree_estimate import TicketTreeEstimator

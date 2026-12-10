@@ -81,6 +81,7 @@ from loregarden.services.invariant_registry import (
     EXHAUSTED_GATES_BLOCK,
     EXTERNAL_RUNS_RECORD_THEIR_START,
     FAILED_RUNS_HAVE_A_FAILURE_KIND,
+    FANOUT_ATTEMPTS_END_WITH_THEIR_RUN,
     FINDINGS_OUTLIVE_THEIR_SOURCE,
     FINISHED_PASSES_CLOSE_THEIR_CARRIER,
     FINISHED_RUNS_LEAVE_NO_WAITING_APPROVAL,
@@ -135,6 +136,7 @@ from loregarden.services.invariant_registry import (
     RUN_PARENTS_END_WITH_THEIR_RUN,
     RUNNING_STAGES_HAVE_A_LIVE_RUN,
     RUNS_COMPLETE_ONCE,
+    SETTLED_ATTEMPTS_LEAVE_NO_SPARE_TREE,
     SETTLED_HOLDS_READ_BLOCKED,
     SETTLED_RUNS_LEAVE_NO_OUTPUT_FILES,
     SOURCES_HOLD_NO_FIRST_IN_LINE_PRIORITY,
@@ -173,7 +175,7 @@ from loregarden.services.parked_stage_resume import (
     resume_usage_limit_waits,
 )
 from loregarden.services.queue_lanes import QueueLaneService
-from loregarden.services.run_service import (
+from loregarden.services.runs.run_service import (
     settle_expired_agent_runs,
     settle_expired_orchestration_leases,
     settle_orphaned_agent_runs,
@@ -260,6 +262,11 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     SweepStep("settle_nightly_canaries", settle_canaries, at_startup=False),
     SweepStep("settle_expired_agent_runs", settle_expired_agent_runs),
     SweepStep("settle_orphaned_agent_runs", settle_orphaned_agent_runs),
+    # After the run sweeps, so an attempt whose run they just ended is settled
+    # this pass and its fan-out can be promoted or declined.
+    _invariant(FANOUT_ATTEMPTS_END_WITH_THEIR_RUN),
+    # A settle the receipt gate refused for a passing reason is retried here.
+    _invariant(SETTLED_ATTEMPTS_LEAVE_NO_SPARE_TREE),
     # Before the lease sweep, which would fail an orphan and leave its ticket
     # for a person: a driver that died in a restart is replaced here, its
     # ticket queued to carry on from the stage its surviving agent finished.

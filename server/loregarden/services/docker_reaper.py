@@ -66,8 +66,8 @@ from loregarden.services.docker_ledger import (
 from loregarden.services.docker_probe import DockerLiveness, probe_lease_liveness
 from loregarden.services.docker_subprocess import run_docker
 from loregarden.services.parallel_queue import LIVE_ORCHESTRATION_STATUSES
-from loregarden.services.run_concurrency import orchestration_lease_expired
-from loregarden.services.run_lease import agent_run_lease_expired
+from loregarden.services.runs.run_concurrency import orchestration_lease_expired
+from loregarden.services.runs.run_lease import agent_run_lease_expired
 from sqlmodel import Session, func, select
 
 logger = logging.getLogger(__name__)

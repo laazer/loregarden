@@ -42,7 +42,7 @@ from loregarden.services.memory_store import (
     MemoryGraphStore,
     ObsidianMemoryStore,
 )
-from loregarden.services.run_output_files import tmux_argv
+from loregarden.services.runs.run_output_files import tmux_argv
 from loregarden.services.seed import seed_database
 from sqlmodel import Session, create_engine, select
 from tests.db_templates import SeededTemplate, build_schema_template, copy_database
@@ -96,8 +96,8 @@ def pytest_configure(config):
 _ENGINE_BINDINGS = (
     "loregarden.db.session.engine",
     "loregarden.main.engine",
-    "loregarden.services.run_service.engine",
-    "loregarden.services.run_log_stream.engine",
+    "loregarden.services.runs.run_service.engine",
+    "loregarden.services.runs.run_log_stream.engine",
     "loregarden.services.chat_thinking.engine",
     "loregarden.api.chat_turn_events.engine",
     "loregarden.services.builtin_orchestrator.engine",
@@ -107,8 +107,8 @@ _ENGINE_BINDINGS = (
     "loregarden.services.tree_publish_scheduler.engine",
     "loregarden.services.waiting_tree_check.engine",
     "loregarden.services.process_identity.engine",
-    "loregarden.services.run_cancellation.engine",
-    "loregarden.services.run_lease.engine",
+    "loregarden.services.runs.run_cancellation.engine",
+    "loregarden.services.runs.run_lease.engine",
     "loregarden.agents.executors.permission_bridge.engine",
     "loregarden.agents.executors.approval_resolution.engine",
     "loregarden.services.triage_run_service.engine",

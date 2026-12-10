@@ -54,15 +54,15 @@ from loregarden.services.cli_agent_runner import stub_response
 from loregarden.services.cli_auth_errors import format_agent_unavailable
 from loregarden.services.cli_settings import CHAT_SURFACE_DEFAULT, resolve_chat_adapter
 from loregarden.services.interruption_messages import restart_interruption_message
-from loregarden.services.run_cancellation import request_cancel
-from loregarden.services.run_concurrency import (
+from loregarden.services.runs.run_cancellation import request_cancel
+from loregarden.services.runs.run_concurrency import (
     TRIAGE_STAGE_KEY,
     find_active_run,
     new_run_code,
 )
-from loregarden.services.run_failure import fail_run_in_place, set_run_status
-from loregarden.services.run_lease import supervised
-from loregarden.services.run_service import fail_stale_handoff_runs
+from loregarden.services.runs.run_failure import fail_run_in_place, set_run_status
+from loregarden.services.runs.run_lease import supervised
+from loregarden.services.runs.run_service import fail_stale_handoff_runs
 from loregarden.services.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.triage_service import (
     TRIAGE_AGENT_ID,

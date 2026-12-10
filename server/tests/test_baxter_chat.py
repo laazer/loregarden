@@ -896,7 +896,7 @@ def _thread_turn(
 def test_a_thread_is_blocked_by_its_own_turn_not_by_another_threads_isolated_one(
     client: TestClient, db_session: Session
 ):
-    from loregarden.services.run_concurrency import find_blocking_chat_run
+    from loregarden.services.runs.run_concurrency import find_blocking_chat_run
 
     busy, other = _new_session(client), _new_session(client)
     run = _thread_turn(db_session, busy, isolated=True)
@@ -912,7 +912,7 @@ def test_a_thread_is_blocked_by_its_own_turn_not_by_another_threads_isolated_one
 
 
 def test_a_turn_in_the_shared_checkout_blocks_every_thread(client: TestClient, db_session: Session):
-    from loregarden.services.run_concurrency import find_blocking_chat_run
+    from loregarden.services.runs.run_concurrency import find_blocking_chat_run
 
     busy, other = _new_session(client), _new_session(client)
     run = _thread_turn(db_session, busy, isolated=False)

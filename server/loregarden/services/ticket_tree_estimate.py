@@ -39,7 +39,7 @@ from loregarden.models.domain import (
     WorkflowStageDef,
 )
 from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES, IN_PROGRESS_RUN_STATUSES
-from loregarden.services.run_duration_stats import DurationStats, cached_duration_stats
+from loregarden.services.runs.run_duration_stats import DurationStats, cached_duration_stats
 from loregarden.services.workflow_service import resolve_ticket_stages
 from loregarden.services.workflow_state import parse_stage_map
 from sqlmodel import Session, col, select

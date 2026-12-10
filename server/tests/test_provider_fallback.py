@@ -35,7 +35,7 @@ from loregarden.models.domain import (
     Workspace,
     utcnow,
 )
-from loregarden.services import provider_fallback, provider_unavailability, run_completion
+from loregarden.services import provider_fallback, provider_unavailability
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.provider_fallback import (
     PROVIDER_ERROR_COOLDOWN,
@@ -52,10 +52,11 @@ from loregarden.services.provider_unavailability import (
     live_unavailability,
     mark_unavailable,
 )
-from loregarden.services.run_capacity import runtime_for_run
-from loregarden.services.run_completion import advance_stage_after_run
-from loregarden.services.run_failure import classify_run_failure
-from loregarden.services.run_ledger import ledger_payload
+from loregarden.services.runs import run_completion
+from loregarden.services.runs.run_capacity import runtime_for_run
+from loregarden.services.runs.run_completion import advance_stage_after_run
+from loregarden.services.runs.run_failure import classify_run_failure
+from loregarden.services.runs.run_ledger import ledger_payload
 from loregarden.services.stage_report import parse_stage_report
 from loregarden.services.stage_transient_retry import stage_rearmed_for_latest_run
 from loregarden.services.usage_limit_wait import pending_usage_limit_waits, read_wait

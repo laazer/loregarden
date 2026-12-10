@@ -44,7 +44,7 @@ from loregarden.models.domain import AgentRun, InvariantReentry, RunStatus
 from loregarden.models.domain.enums import utcnow
 from loregarden.models.domain.status_groups import TERMINAL_RUN_STATUSES
 from loregarden.services.invariants import Invariant, Violation
-from loregarden.services.run_output_files import RESUME_STEM_SUFFIX, run_file_stem
+from loregarden.services.runs.run_output_files import RESUME_STEM_SUFFIX, run_file_stem
 from sqlalchemy import select
 from sqlmodel import Session, col
 

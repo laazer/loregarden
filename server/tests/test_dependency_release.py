@@ -34,7 +34,7 @@ from loregarden.services.dependency_release import (
     release_tickets,
 )
 from loregarden.services.orchestration import OrchestrationService
-from loregarden.services.run_completion import advance_stage_after_run
+from loregarden.services.runs.run_completion import advance_stage_after_run
 from loregarden.services.seed import seed_database
 from loregarden.services.stage_report import StageReport
 from loregarden.services.ticket_dependencies import TicketDependencyService

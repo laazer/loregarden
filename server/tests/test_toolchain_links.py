@@ -31,7 +31,7 @@ from loregarden.services.git_automation_config import serialize_override
 from loregarden.services.land_ticket import land_ticket, landing_would_succeed
 from loregarden.services.landing_uncommitted import uncommitted_at_landing
 from loregarden.services.own_tree_files import excluding_own_files
-from loregarden.services.run_worktree_commit import commit_succeeded_run_worktree
+from loregarden.services.runs.run_worktree_commit import commit_succeeded_run_worktree
 from loregarden.services.ticket_worktree import resolve_execution_root
 from loregarden.services.toolchain_links import own_toolchain_links
 from loregarden.services.worktree_lifecycle import KeepReason, checkout_loss

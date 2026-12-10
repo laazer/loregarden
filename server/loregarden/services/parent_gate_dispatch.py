@@ -51,7 +51,7 @@ from loregarden.services.parent_gate_budget import (
     dispatches_charged,
 )
 from loregarden.services.parent_own_work import owed_own_stages
-from loregarden.services.run_concurrency import find_active_orchestration_run
+from loregarden.services.runs.run_concurrency import find_active_orchestration_run
 from loregarden.services.ticket_rollup import blocked_by_its_own_run
 from sqlmodel import Session, col, select
 

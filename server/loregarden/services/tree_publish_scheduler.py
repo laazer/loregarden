@@ -352,7 +352,7 @@ def _base_holds(root: Ticket, workspace: Workspace) -> str:
         try:
             holder = landing_commit(repo_root, tip, base_sha)
         except RuntimeError as exc:
-            # silent-ok: retried on the next reconcile pass; the card stays open meanwhile
+            # retried on the next reconcile pass; the card stays open meanwhile
             logger.warning("Could not tell whether %s holds %s: %s", ref, branch, exc)
             continue
         if holder == tip:

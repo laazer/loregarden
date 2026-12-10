@@ -25,7 +25,7 @@ from loregarden.models.domain import AgentRun, BlockKind, RunStatus
 from loregarden.models.domain.status_groups import TERMINAL_RUN_STATUSES
 from loregarden.services.block_classification import classify_block_message, is_checkout_conflict
 from loregarden.services.cli_auth_errors import is_cli_auth_failure, missing_adapter_binary
-from loregarden.services.run_approvals import RUN_ENDED, close_waiting_approvals
+from loregarden.services.runs.run_approvals import RUN_ENDED, close_waiting_approvals
 from sqlalchemy.orm import object_session
 from sqlmodel import Session
 

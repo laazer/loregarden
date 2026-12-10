@@ -12,6 +12,7 @@ from loregarden.agents.executors.tool_auto_approve import (
     reject_orchestrated_argument_denial,
     reject_orchestrated_tool_denial,
 )
+from loregarden.core.json_payload import as_text
 from loregarden.mcp.artifact_tools import attach_evidence
 from loregarden.mcp.asserted_not_proven_tools import ASSERTED_NOT_PROVEN_TOOL_DEFINITIONS
 from loregarden.mcp.block_ticket_args import normalize_block_ticket
@@ -87,10 +88,11 @@ from loregarden.mcp.tool_schemas import tool_schema as _tool_schema
 from loregarden.mcp.ui_action_tools import TOOL_DEFINITIONS as UI_ACTION_TOOL_DEFINITIONS
 from loregarden.mcp.ux_answers_tools import UX_ANSWERS_TOOL_DEFINITIONS
 from loregarden.mcp.visual_qa_tools import VISUAL_QA_TOOL_DEFINITIONS
+from loregarden.mcp.worktree_setup_tools import TOOL_DEFINITIONS as WORKTREE_SETUP_TOOL_DEFINITIONS
 from loregarden.services.evidence import EVIDENCE_KINDS
 from loregarden.services.operations import Caller, Transport
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
-from loregarden.services.run_resolution import (
+from loregarden.services.runs.run_resolution import (
     TICKET_RUN_ID_DESCRIPTION,
     attributed_agent_run_id,
     resolve_run_ref,
@@ -189,10 +191,16 @@ def _normalize_stage_scoped(name: str, args: dict[str, Any]) -> dict[str, Any]:
     return payload
 
 
+def _content_json_text(value: object) -> str | None:
+    """`content_json` as text: a string passes through, any other JSON value is encoded."""
+    if value is None:
+        return None
+    text = as_text(value)
+    return text if text is not None else json.dumps(value)
+
+
 def _normalize_attach_evidence(args: dict[str, Any]) -> dict[str, Any]:
-    content_json = args.get("content_json")
-    if content_json is not None and not isinstance(content_json, str):
-        content_json = json.dumps(content_json)
+    content_json = _content_json_text(args.get("content_json"))
     return {
         "run_id": _coerce_string(args.get("run_id"), field="run_id"),
         "evidence_kind": _coerce_string(args.get("evidence_kind"), field="evidence_kind"),
@@ -340,11 +348,7 @@ def normalize_tool_arguments(name: str, arguments: Any) -> dict[str, Any]:
         return _normalize_attach_evidence(args)
 
     if name == "loregarden_attach_artifact":
-        content_json = args.get("content_json")
-        if isinstance(content_json, dict):
-            content_json = json.dumps(content_json)
-        elif content_json is not None and not isinstance(content_json, str):
-            content_json = json.dumps(content_json)
+        content_json = _content_json_text(args.get("content_json"))
         return {
             "run_id": _coerce_string(args.get("run_id"), field="run_id"),
             "kind": _coerce_string(args.get("kind"), field="kind"),
@@ -370,8 +374,9 @@ def normalize_tool_arguments(name: str, arguments: Any) -> dict[str, Any]:
 
     if name == "loregarden_write_handoff":
         checklist = args.get("checklist")
-        if isinstance(checklist, str):
-            stripped = checklist.strip()
+        checklist_text = as_text(checklist)
+        if checklist_text is not None:
+            stripped = checklist_text.strip()
             if stripped:
                 try:
                     checklist = json.loads(stripped)
@@ -878,6 +883,7 @@ TOOL_DEFINITIONS.extend(UI_ACTION_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(LOCAL_INSTANCE_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(PUSH_FOOTPRINT_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(FALLBACK_CHAIN_TOOL_DEFINITIONS)
+TOOL_DEFINITIONS.extend(WORKTREE_SETUP_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(CANARY_PURGE_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(INITIATIVE_PLAN_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(INITIATIVE_MEMBERSHIP_TOOL_DEFINITIONS)

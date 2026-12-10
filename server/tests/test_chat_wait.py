@@ -71,7 +71,7 @@ from loregarden.services.chat_wait import (
 )
 from loregarden.services.chat_wait_watch import poll_chat_waits, resume_chat_waits
 from loregarden.services.process_identity import identify, session_of
-from loregarden.services.run_concurrency import TRIAGE_STAGE_KEY, new_run_code
+from loregarden.services.runs.run_concurrency import TRIAGE_STAGE_KEY, new_run_code
 from loregarden.services.triage_run_service import (
     TriageConflictError,
     cancel_triage_turn,
