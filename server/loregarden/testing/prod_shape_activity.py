@@ -418,13 +418,16 @@ def add_agent_outcomes(session: Session, event_id: Callable[[str, int], str]) ->
     budgets = _run_budgets(len(with_runs), AGENT_RUN_CALIBRATION.finished_runs)
     autofix = _autofix_per_agent(len(with_runs))
     finished, unfinished = _ticket_pools(session)
+    # Read once rather than `session.get` per run: each get autoflushed the run
+    # before it and issued its own SELECT, about half of the whole build.
+    existing = set(session.exec(select(AgentRun.id)).all())
     graded_n, ungraded_n = 0, 0
     for index, (slug, budget) in enumerate(zip(with_runs, budgets, strict=True)):
         for position, rung in enumerate(_outcome_plan(budget, index % 2 == 0, autofix[index])):
             pool, n = (finished, graded_n) if rung is not None else (unfinished, ungraded_n)
             ticket_id, workspace_id, stage, attempt = _slot(pool, n)
             run_id = event_id("outcome-run", f"{slug}-{position}")
-            if session.get(AgentRun, run_id) is None:
+            if run_id not in existing:
                 run = AgentRun(
                     id=run_id,
                     run_code=f"{_RUN_CODE_PREFIX}{n:05d}",

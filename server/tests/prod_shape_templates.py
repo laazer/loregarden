@@ -22,6 +22,7 @@ from pathlib import Path
 from loregarden.services.memory_scope import graph_path_for_workspace
 from loregarden.services.memory_store import AgentMemoryService
 from loregarden.testing.prod_shape import CALIBRATION, ProdShapeSummary, build_prod_shape
+from sqlalchemy import event
 from sqlalchemy.engine import Engine
 from sqlmodel import Session, create_engine
 from tests.db_templates import copy_database
@@ -35,6 +36,17 @@ class ProdShapeTemplate:
     #: Workspace slug -> that workspace's graph file, as `build_prod_shape` wrote it.
     graphs: dict[str, Path]
     summary: ProdShapeSummary
+
+
+def _without_durability(dbapi_connection, _record) -> None:
+    """No fsync and no journal file for the build's ~1,800 commits.
+
+    A template no test has read yet is worth nothing after a crash: the next
+    run builds it again. The database the build leaves is the same either way;
+    these settings are the connection's, not the file's.
+    """
+    dbapi_connection.execute("PRAGMA synchronous=OFF")
+    dbapi_connection.execute("PRAGMA journal_mode=MEMORY")
 
 
 def build_prod_shape_template(root: Path, source: Path) -> ProdShapeTemplate:
@@ -52,6 +64,7 @@ def build_prod_shape_template(root: Path, source: Path) -> ProdShapeTemplate:
         return graph_path_for_workspace(base, slug)
 
     engine = create_engine(f"sqlite:///{database}")
+    event.listen(engine, "connect", _without_durability)
     try:
         with Session(engine) as session:
             summary = build_prod_shape(session, graph_path=graph_path)
