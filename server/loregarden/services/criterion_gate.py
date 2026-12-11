@@ -36,7 +36,7 @@ from loregarden.services.criterion_gate_stages import check_due, settler_of
 from loregarden.services.criterion_ledger import unanswered_list
 from loregarden.services.criterion_split import SplitRefused, split_criteria
 from loregarden.services.evidence import resolve_head_sha
-from loregarden.services.gate_dispatch_check import GateCriteriaUnanswered, set_gate_check
+from loregarden.services.gates.gate_dispatch_check import GateCriteriaUnanswered, set_gate_check
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.orchestrator_decisions import decisions_of, record_orchestrator_decision
 from loregarden.services.readiness_gate import block_if_unready

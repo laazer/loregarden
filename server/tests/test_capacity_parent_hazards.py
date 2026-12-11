@@ -62,8 +62,8 @@ from loregarden.services import orchestration_capacity
 from loregarden.services.capacity_children import reserve_child
 from loregarden.services.docker_leases import reserve
 from loregarden.services.docker_ledger import OCCUPYING, load_pool
-from loregarden.services.gate_capacity import GateCapacityUnavailable, acquire_gate_capacity
-from loregarden.services.gate_runner import run_transition_gates
+from loregarden.services.gates.gate_capacity import GateCapacityUnavailable, acquire_gate_capacity
+from loregarden.services.gates.gate_runner import run_transition_gates
 from loregarden.services.orchestration_profile import GatesConfig, OrchestrationProfile
 from sqlmodel import Session, col, select
 from tests.factories import make_ticket, make_workspace
@@ -413,7 +413,9 @@ def test_a_gate_whose_parent_is_gone_is_refused_not_promoted_to_a_top_level_clai
     def never_waits(*args, **kwargs):
         raise AssertionError("a gate child queued; a holder that waits can deadlock")
 
-    monkeypatch.setattr("loregarden.services.gate_capacity.wait_while_line_moves", never_waits)
+    monkeypatch.setattr(
+        "loregarden.services.gates.gate_capacity.wait_while_line_moves", never_waits
+    )
     orch_run = _orch_run(session, ticket, workspace)
     if state == "released":
         parent = _acquire(session, orch_run, ticket, workspace)

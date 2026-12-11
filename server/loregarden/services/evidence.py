@@ -47,7 +47,7 @@ EVIDENCE_KINDS = (
 FULL_SUITE_EVIDENCE_KIND = EvidenceKind.FULL_SUITE_GREEN
 
 #: The transition gate's commands, passed at a commit. Recorded only by the
-#: orchestrator (`services.gate_evidence`), from the evaluation it watched
+#: orchestrator (`services.gates.gate_evidence`), from the evaluation it watched
 #: return; never attachable by an agent, so it is not in `EVIDENCE_KINDS`.
 STATIC_GATES_EVIDENCE_KIND = EvidenceKind.STATIC_GATES_GREEN
 
@@ -80,7 +80,7 @@ class EvidenceMeta(BaseModel):
     status: EvidenceStatus = EvidenceStatus.ESTABLISHED
     observed: ObservedRun | None = None
     #: For `static_gates_green`: digest of the gate configuration it ran under
-    #: (`services.gate_evidence.gate_config_digest`).
+    #: (`services.gates.gate_evidence.gate_config_digest`).
     config_digest: str = ""
     #: The commands the check ran, as configured.
     commands: list[str] = Field(default_factory=list)

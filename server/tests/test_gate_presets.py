@@ -10,8 +10,8 @@ import shlex
 from pathlib import Path
 
 from fastapi.testclient import TestClient
-from loregarden.services.gate_presets import gate_presets
-from loregarden.services.gate_runner import format_gate_command
+from loregarden.services.gates.gate_presets import gate_presets
+from loregarden.services.gates.gate_runner import format_gate_command
 
 
 def sample_context() -> dict[str, str]:

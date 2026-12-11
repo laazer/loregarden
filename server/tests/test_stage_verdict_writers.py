@@ -36,7 +36,7 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.services.builtin_orchestrator import BuiltinOrchestrator
-from loregarden.services.gate_recovery import GateDecision
+from loregarden.services.gates.gate_recovery import GateDecision
 from loregarden.services.handoff_store import build_handoff_doc, store_handoff
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService

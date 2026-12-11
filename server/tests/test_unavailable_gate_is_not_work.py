@@ -38,9 +38,9 @@ from loregarden.services.builtin_orchestrator import BuiltinOrchestrator
 from loregarden.services.capacity_line import wait_while_line_moves
 from loregarden.services.docker_leases import release_lease
 from loregarden.services.docker_ledger import as_utc
-from loregarden.services.gate_capacity import GateCapacityUnavailable, acquire_gate_capacity
-from loregarden.services.gate_recovery import GATE_DID_NOT_RUN_REASON, GateDecision
-from loregarden.services.gate_runner import GateRunResult
+from loregarden.services.gates.gate_capacity import GateCapacityUnavailable, acquire_gate_capacity
+from loregarden.services.gates.gate_recovery import GATE_DID_NOT_RUN_REASON, GateDecision
+from loregarden.services.gates.gate_runner import GateRunResult
 from loregarden.services.invariant_registry import UNAVAILABLE_GATES_ARE_NOT_WORK
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_profile import OrchestrationProfile
@@ -164,7 +164,7 @@ def _unavailable_gate_blocks(
     )
     result = GateRunResult(ok=False, outcome=outcome, message=message)
     with mock.patch(
-        "loregarden.services.gate_recovery.run_transition_gates", return_value=result
+        "loregarden.services.gates.gate_recovery.run_transition_gates", return_value=result
     ) as gates:
         decision = BuiltinOrchestrator(db_session).gates.run_gates_with_autofix(
             ticket,

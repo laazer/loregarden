@@ -97,7 +97,7 @@ export interface TicketMergeQueueView {
   ahead: number;
 }
 
-/** Mirrors `services/ticket_pull_request.PullRequestRead`: "none" and "failed" stay apart. */
+/** Mirrors `services/tickets/ticket_pull_request.PullRequestRead`: "none" and "failed" stay apart. */
 export interface PullRequestRead {
   lookup: PullRequestLookup;
   pull_request: PullRequestStatus | null;

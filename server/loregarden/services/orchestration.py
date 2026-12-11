@@ -49,8 +49,11 @@ from loregarden.services.dispatch_guard import refuse_dispatch_under_terminal_pa
 from loregarden.services.dispatch_key import commit_keyed_run, dispatch_key, replay_of
 from loregarden.services.exit_action_approvals import ExitActionApprovalMixin
 from loregarden.services.exit_actions import resolve_exit_actions
-from loregarden.services.gate_approvals import create_workflow_gate_approval, gate_would_skip_work
-from loregarden.services.gate_dispatch_check import refuse_unchecked_gate
+from loregarden.services.gates.gate_approvals import (
+    create_workflow_gate_approval,
+    gate_would_skip_work,
+)
+from loregarden.services.gates.gate_dispatch_check import refuse_unchecked_gate
 from loregarden.services.integration_branch_health import refuse_closing_conflicted
 from loregarden.services.landing import land_before_done
 from loregarden.services.operator_questions import (

@@ -68,7 +68,7 @@ from loregarden.models.domain import (
 )
 from loregarden.services.artifact_service import list_ticket_artifacts
 from loregarden.services.block_classification import classify_block_message
-from loregarden.services.gate_runner import _run_command
+from loregarden.services.gates.gate_runner import _run_command
 from loregarden.services.process_identity import liveness, record_process_identity
 from loregarden.services.runs import run_resupervise
 from loregarden.services.runs.run_output_files import paths_for

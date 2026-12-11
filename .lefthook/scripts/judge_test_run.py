@@ -11,7 +11,7 @@ of four outcomes, naming it in words:
     verified_nothing  a count was recorded and it is 0   exit 1   "VERIFIED NOTHING"
     could_not_run     no usable count was recorded       exit 69  "COULD NOT RUN"
 
-Exit 69 is `sysexits.h` EX_UNAVAILABLE, the code `services/gate_runner.py`
+Exit 69 is `sysexits.h` EX_UNAVAILABLE, the code `services/gates/gate_runner.py`
 already uses for `GateOutcome.UNAVAILABLE`; this reuses that vocabulary.
 
 Two rules do the work, and both are the point rather than detail:

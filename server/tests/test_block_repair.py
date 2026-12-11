@@ -372,7 +372,7 @@ def test_a_stage_never_gets_a_second_repair_until_a_person_requeues(
 def test_the_exit_gate_does_not_run_on_an_unrepaired_stage(db_session, ticket, monkeypatch):
     """Between the block and the repair turn the stage is PENDING; advancing
     past it would run its exit gate on a tree nobody has fixed yet."""
-    from loregarden.services import gate_recovery
+    from loregarden.services.gates import gate_recovery
 
     _script(
         monkeypatch,

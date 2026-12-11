@@ -29,7 +29,7 @@ from loregarden.services.autofix_commit import (
     commit_fixer_changes,
     take_fixer_footprint,
 )
-from loregarden.services.gate_recovery import GateRecovery
+from loregarden.services.gates.gate_recovery import GateRecovery
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from sqlmodel import Session, select
@@ -121,7 +121,7 @@ def test_a_failed_autofix_commit_is_reported(
     before = take_fixer_footprint(repo)
     (repo / "work.py").write_text("x = 2\n")  # the fixer's edit
 
-    with caplog.at_level(logging.WARNING, logger="loregarden.services.gate_recovery"):
+    with caplog.at_level(logging.WARNING, logger="loregarden.services.gates.gate_recovery"):
         _recovery(session)._commit_autofix(
             ticket, _STAGE, "ruff --fix: 1 fixed", repo_root=repo, before=before
         )
@@ -183,7 +183,7 @@ def test_a_fixer_edit_to_someone_elses_dirty_file_is_left_and_reported(
     (repo / "seed.txt").write_text("operator wip, then formatted\n")
     (repo / "work.py").write_text("x = 2\n")
 
-    with caplog.at_level(logging.WARNING, logger="loregarden.services.gate_recovery"):
+    with caplog.at_level(logging.WARNING, logger="loregarden.services.gates.gate_recovery"):
         _recovery(session)._commit_autofix(ticket, _STAGE, "", repo_root=repo, before=before)
 
     assert _committed_paths(repo) == {"work.py"}

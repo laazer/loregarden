@@ -32,7 +32,7 @@ from loregarden.services.artifact_service import (
     inline_block_reason,
 )
 from loregarden.services.block_cause import BLOCK_REASONS_NAME_A_CAUSE
-from loregarden.services.gate_recovery import GateRecovery
+from loregarden.services.gates.gate_recovery import GateRecovery
 from loregarden.services.invariant_registry import INVARIANTS
 from loregarden.services.invariants import run_invariant
 from loregarden.services.orchestration import OrchestrationService

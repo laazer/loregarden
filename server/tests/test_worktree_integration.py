@@ -12,7 +12,7 @@ import textwrap
 import pytest
 from loregarden.models.domain import AgentRun, GitBoundary, RunStatus, Workspace
 from loregarden.services.artifact_service import capture_git_diff
-from loregarden.services.gate_runner import DEFAULT_TRANSITION_SCRIPT, run_transition_gates
+from loregarden.services.gates.gate_runner import DEFAULT_TRANSITION_SCRIPT, run_transition_gates
 from loregarden.services.git_commit_push_service import commit_paths
 from loregarden.services.handoff_store import (
     HANDOFF_FILENAME,

@@ -12,7 +12,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from loregarden.services.gate_runner import GATE_EX_UNAVAILABLE
+from loregarden.services.gates.gate_runner import GATE_EX_UNAVAILABLE
 from tests.repo_paths import REPO_ROOT
 from tests.toolchain import NPM_CI, require_commands, require_path
 

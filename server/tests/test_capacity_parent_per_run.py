@@ -42,7 +42,7 @@ from loregarden.models.domain import (
 from loregarden.services import orchestration_capacity
 from loregarden.services.capacity_children import reserve_child
 from loregarden.services.docker_ledger import OCCUPYING, load_pool
-from loregarden.services.gate_runner import run_transition_gates
+from loregarden.services.gates.gate_runner import run_transition_gates
 from loregarden.services.lane_count import lane_count
 from loregarden.services.orchestration_profile import GatesConfig, OrchestrationProfile
 from sqlmodel import Session, col, select
