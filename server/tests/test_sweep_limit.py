@@ -17,9 +17,9 @@ from loregarden.models.domain import (
     DockerLease,
     DockerLeaseStatus,
 )
-from loregarden.services.capacity_run import CapacityRequest, acquire
-from loregarden.services.docker_leases import drain_waiters, release_lease, reserve
-from loregarden.services.docker_ledger import load_pool
+from loregarden.services.capacity.capacity_run import CapacityRequest, acquire
+from loregarden.services.capacity.docker_leases import drain_waiters, release_lease, reserve
+from loregarden.services.capacity.docker_ledger import load_pool
 from sqlmodel import Session
 
 REPO = "/work/loregarden/.git"

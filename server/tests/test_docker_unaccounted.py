@@ -28,8 +28,8 @@ from loregarden.models.domain import (
     DoctorStatus,
     Workspace,
 )
-from loregarden.services import docker_leases
-from loregarden.services.docker_unaccounted import unaccounted_containers
+from loregarden.services.capacity import docker_leases
+from loregarden.services.capacity.docker_unaccounted import unaccounted_containers
 from loregarden.services.doctor_docker import check_docker_unaccounted
 from sqlmodel import Session
 from tests.factories import make_workspace
@@ -106,7 +106,7 @@ def test_the_configured_baseline_is_not_reported(session) -> None:
         _container("rogue", project="mystery"),
     )
     with mock.patch.multiple(
-        "loregarden.services.docker_unaccounted.settings",
+        "loregarden.services.capacity.docker_unaccounted.settings",
         docker_baseline_projects="server",
         docker_baseline_containers="my-redis",
     ):
@@ -146,7 +146,9 @@ def test_an_unreadable_ps_line_is_skipped_loudly_not_silently(session, caplog) -
 
 def test_disabling_the_ledger_reports_nothing(session) -> None:
     with mock.patch.object(
-        __import__("loregarden.services.docker_unaccounted", fromlist=["settings"]).settings,
+        __import__(
+            "loregarden.services.capacity.docker_unaccounted", fromlist=["settings"]
+        ).settings,
         "docker_capacity_enabled",
         False,
     ):

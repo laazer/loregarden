@@ -51,14 +51,14 @@ from loregarden.models.domain import (
 )
 from loregarden.models.domain.docker_tables import GLOBAL_POOL_ID, POOL_ROW_IDS
 from loregarden.models.domain.enums_capacity import DockerCeilingSource
-from loregarden.services.capacity_passing import may_pass_now, next_to_pass
-from loregarden.services.docker_capacity import (
+from loregarden.services.capacity.capacity_passing import may_pass_now, next_to_pass
+from loregarden.services.capacity.docker_capacity import (
     Ceiling,
     DockerInvoke,
     resolve_ceiling,
     resolve_weights,
 )
-from loregarden.services.docker_ledger import (
+from loregarden.services.capacity.docker_ledger import (
     CHARGED_BY,
     CHARGED_POOLS,
     OCCUPYING,
@@ -70,14 +70,14 @@ from loregarden.services.docker_ledger import (
     priority_position,
     shortfalls,
 )
-from loregarden.services.docker_subprocess import run_docker
-from loregarden.services.docker_wait_estimate import (
+from loregarden.services.capacity.docker_subprocess import run_docker
+from loregarden.services.capacity.docker_wait_estimate import (
     UNKNOWN_WAIT,
     WaitEstimate,
     estimate_waits,
     poll_interval_for,
 )
-from loregarden.services.host_capacity import (
+from loregarden.services.capacity.host_capacity import (
     ExternalLoad,
     host_external_load,
     resolve_host_ceiling,

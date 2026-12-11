@@ -68,7 +68,7 @@ from loregarden.models.domain import (
     DockerLeaseStatus,
 )
 from loregarden.models.domain.enums import utcnow
-from loregarden.services.capacity_activity import (
+from loregarden.services.capacity.capacity_activity import (
     WORKING_HOLD_COUNTS_SECONDS,
     CpuSync,
     describe_hang,
@@ -76,7 +76,7 @@ from loregarden.services.capacity_activity import (
     past_counting,
     seconds_since_working,
 )
-from loregarden.services.capacity_children import reserve_child
+from loregarden.services.capacity.capacity_children import reserve_child
 
 # `child_environment` and the variable names it writes moved to
 # `capacity_environment` so `gate_capacity` — and from lg-milestone-that-1238 the
@@ -85,22 +85,22 @@ from loregarden.services.capacity_children import reserve_child
 # orchestrator. Re-exported here because the environment a held command gets is
 # part of what "run this under a lease" means, and this module is where callers
 # ask for that.
-from loregarden.services.capacity_environment import (  # noqa: F401
+from loregarden.services.capacity.capacity_environment import (  # noqa: F401
     CALLER_REPO_ROOT_ENV,
     REPO_ROOT_ENV,
     WORKERS_ENV,
     child_environment,
 )
-from loregarden.services.capacity_label import parse_holder_label
-from loregarden.services.capacity_line import leases_ahead
-from loregarden.services.capacity_progress import (
+from loregarden.services.capacity.capacity_label import parse_holder_label
+from loregarden.services.capacity.capacity_line import leases_ahead
+from loregarden.services.capacity.capacity_progress import (
     PROGRESS_ENV,
     ProgressSync,
     describe_progress,
     format_seconds,
 )
-from loregarden.services.docker_capacity import resolve_weights
-from loregarden.services.docker_leases import (
+from loregarden.services.capacity.docker_capacity import resolve_weights
+from loregarden.services.capacity.docker_leases import (
     DockerReservation,
     drain_waiters,
     refresh_ceiling,
@@ -108,22 +108,22 @@ from loregarden.services.docker_leases import (
     renew_lease,
     reserve,
 )
-from loregarden.services.docker_ledger import (
+from loregarden.services.capacity.docker_ledger import (
     CHARGED_POOLS,
     OCCUPYING,
     as_utc,
     load_pool,
     pool_ceiling,
 )
-from loregarden.services.docker_poll_guard import note_poll
-from loregarden.services.docker_reaper import reap_docker_leases
-from loregarden.services.docker_wait_estimate import (
+from loregarden.services.capacity.docker_poll_guard import note_poll
+from loregarden.services.capacity.docker_reaper import reap_docker_leases
+from loregarden.services.capacity.docker_wait_estimate import (
     UNKNOWN_WAIT,
     WaitEstimate,
     estimate_waits,
     poll_interval_for,
 )
-from loregarden.services.host_pressure import HostReading, sample_host
+from loregarden.services.capacity.host_pressure import HostReading, sample_host
 from loregarden.services.signal_relay import SignalRelay, Terminated
 from loregarden.services.sweep_limit import sweep_holder
 from sqlalchemy.exc import SQLAlchemyError

@@ -34,8 +34,8 @@ from loregarden.models.domain import (
     WorkflowStageDef,
     Workspace,
 )
-from loregarden.services import docker_leases, docker_reaper
-from loregarden.services.docker_ledger import load_pool
+from loregarden.services.capacity import docker_leases, docker_reaper
+from loregarden.services.capacity.docker_ledger import load_pool
 from loregarden.services.runs import run_capacity
 from loregarden.services.runs.run_capacity import (
     RUNTIME_WEIGHTS,

@@ -28,8 +28,8 @@ from loregarden.models.domain import (
     DockerLeaseEndReason,
     DockerLeaseStatus,
 )
-from loregarden.services import docker_leases
-from loregarden.services.docker_capacity import Ceiling
+from loregarden.services.capacity import docker_leases
+from loregarden.services.capacity.docker_capacity import Ceiling
 from sqlalchemy import event
 from sqlmodel import Session, select
 from tests.factories import make_agent_run, make_workspace

@@ -60,10 +60,10 @@ from loregarden.models.domain import (
 )
 from loregarden.services.artifact_service import BLOCKING_ISSUE_INLINE_LIMIT
 from loregarden.services.branch_names import resolve_ticket_branch
-from loregarden.services.capacity_environment import REPO_ROOT_ENV, grant_environment
-from loregarden.services.capacity_line import OrchestrationLeaseKeepAlive
-from loregarden.services.capacity_progress import PROGRESS_ENV, LeaseProgress, ProgressSync
-from loregarden.services.docker_capacity import CLASS_WEIGHTS, resolve_weights
+from loregarden.services.capacity.capacity_environment import REPO_ROOT_ENV, grant_environment
+from loregarden.services.capacity.capacity_line import OrchestrationLeaseKeepAlive
+from loregarden.services.capacity.capacity_progress import PROGRESS_ENV, LeaseProgress, ProgressSync
+from loregarden.services.capacity.docker_capacity import CLASS_WEIGHTS, resolve_weights
 from loregarden.services.gates.gate_capacity import (
     GateCapacityUnavailable,
     GateLease,

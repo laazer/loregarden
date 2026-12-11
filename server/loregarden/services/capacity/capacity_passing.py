@@ -39,7 +39,7 @@ from loregarden.models.domain import (
     DockerLease,
     DockerLeaseStatus,
 )
-from loregarden.services.docker_ledger import CHARGED_BY, OCCUPYING, booked
+from loregarden.services.capacity.docker_ledger import CHARGED_BY, OCCUPYING, booked
 from sqlmodel import Session, col, select
 
 #: Claims held for as long as an agent or an orchestration lives, rather than for
