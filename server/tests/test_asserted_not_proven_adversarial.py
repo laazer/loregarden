@@ -1226,3 +1226,125 @@ def test_a_padded_absolute_pointer_does_not_sneak_past_the_containment_check(rep
     pointer = f'{pad}{outside}/credentials::"{_ESCAPED_NAME}"'
 
     assert owed_test_resolves(repo, pointer) is False
+
+
+# --------------------------------------------------------------------------- #
+# lg-carry-product-3170 — the caller with no run behind it.
+#
+# `split_test_id` applied both of pytest's trimming rules to every shape, so a
+# jest name containing `[` or `::` was truncated and `named_test_exists` then
+# matched the surviving fragment. `criterion_check` and `reject_tests` survive
+# that because the jest command receives the UNTRUNCATED id and a genuinely
+# absent test still fails at the run. `owed_test_resolves` has no run: it feeds
+# `evidence_exists` through `asserted_claims.py` into `record._closable_as`,
+# which is the only thing between a claim and a `PROVEN` outcome. So the weak
+# check is the sole arbiter here, and it is asserted directly.
+# --------------------------------------------------------------------------- #
+
+#: A jest name carrying a `[`, and the one-word fragment the bracket rule left
+#: of it. `renders` is in essentially every jest file.
+_BRACKETED_NAME = "renders [draft] badge"
+_SHARES_THE_BRACKET_PREFIX = "renders nothing at all"
+
+#: A jest name carrying `::`, and a different test holding the fragment the
+#: `::` rule left of it (`before`).
+_DOUBLE_COLON_NAME = "measures ::after as well as ::before"
+_SHARES_THE_COLON_FRAGMENT = "measures the before state"
+
+
+@pytest.mark.parametrize(
+    ("owed_name", "decoy_name"),
+    [
+        (_BRACKETED_NAME, _SHARES_THE_BRACKET_PREFIX),
+        (_DOUBLE_COLON_NAME, _SHARES_THE_COLON_FRAGMENT),
+    ],
+    ids=["bracket", "double-colon"],
+)
+def test_a_jest_owed_test_is_not_resolved_by_a_different_test_sharing_its_truncated_fragment(
+    repo, owed_name, decoy_name
+):
+    """lg-carry-product-3170 AC7, both rules, each with its own live stored rows.
+
+    The checkout holds ONE jest test, and it is not the owed one — it is a
+    different `it(...)` whose text contains the fragment the shared pytest rule
+    truncated the owed name down to. At HEAD both cases answer True, so a claim
+    whose `owed_artifact` names a bracketed or `::`-containing jest test closes
+    as `PROVEN` against a file that does not hold it.
+
+    A real file written by `land_owed_jest_test`, the way jest reads it, and a
+    real git checkout — no parser is stubbed, because the defect IS the parser.
+    """
+    land_owed_jest_test(repo, jest_pointer(decoy_name))
+    owed = jest_pointer(owed_name)
+
+    assert owed_test_resolves(repo, owed) is False
+
+
+@pytest.mark.parametrize(
+    "owed_name",
+    [_BRACKETED_NAME, _DOUBLE_COLON_NAME],
+    ids=["bracket", "double-colon"],
+)
+def test_a_jest_owed_test_whose_exact_name_is_in_the_file_still_resolves(repo, owed_name):
+    """AC7's other half, and what stops the fix being "answer False".
+
+    The same two names, landed verbatim. Both must resolve, or every stored
+    settlement and every owed claim naming such a test becomes unclosable —
+    the silent failure in the opposite direction.
+    """
+    owed = jest_pointer(owed_name)
+    land_owed_jest_test(repo, owed)
+
+    assert owed_test_resolves(repo, owed) is True
+
+
+def test_a_pytest_owed_test_is_unaffected_by_the_jest_branch(repo):
+    """AC4's consequence here. The python branch asks `def {name}(`, so a
+    branch that routes a pytest node id into the jest reading would ask the
+    file for a bare `test_y` — which a comment or a parametrize list satisfies
+    — and a branch that routes a jest id into the python reading would ask for
+    `def renders [draft] badge(` and never close a legitimate claim.
+    """
+    land_owed_test(repo, "server/tests/test_x.py::test_y")
+
+    assert owed_test_resolves(repo, "server/tests/test_x.py::test_y[case-1]") is True
+    assert owed_test_resolves(repo, "server/tests/test_x.py::test_absent") is False
+
+
+#: Jest pointers whose quoted part is nothing but quote characters: a pointer
+#: ending in three double quotes, and one ending in a double quote then an
+#: apostrophe. Every `.test.ts` file in any checkout contains a double quote,
+#: and almost every one an apostrophe.
+_QUOTES_ONLY_POINTERS = [
+    "client/src/components/__tests__/select.test.ts::" + '"' * 3,
+    "client/src/components/__tests__/select.test.ts::\"'",
+]
+
+
+@pytest.mark.parametrize("pointer", _QUOTES_ONLY_POINTERS, ids=["double", "single"])
+def test_a_jest_pointer_naming_only_quote_characters_resolves_against_nothing(repo, pointer):
+    r"""A degenerate jest pointer must not become a one-character oracle.
+
+    `evidence` reaches `owed_test_resolves` from
+    `operations/asserted_claims.py:247` as a bare agent-supplied string that
+    never passed `schemas._owed_pointer`, and its answer is `evidence_exists`,
+    which `record._closable_as` treats as the only thing between a claim and a
+    `PROVEN` outcome. So a pointer whose quoted name is nothing but quote
+    characters must not resolve. `split_test_id`'s jest branch drops the
+    leading quote and `removesuffix`-es a trailing one, so a remainder of
+    three double quotes parses to the one-character name `"`, and a double
+    quote followed by an apostrophe parses to `'`. Both are present in
+    essentially every file in the tree, so the claim closes as PROVEN against
+    a file holding no such test. Before the jest branch existed both parsed to
+    the empty string and `owed_test_resolves` refused them, so this is a
+    regression, not a pre-existing corner.
+
+    The name must be read by the grammar the write boundary already accepts
+    (`fix_coverage_refs.JEST_TEST_REF`: one or more characters that are
+    neither a quote, a backslash nor a newline, or a backslash escape, between
+    the quotes), which rejects every quotes-only spelling while still
+    accepting a name containing `[` or `::`.
+    """
+    land_owed_jest_test(repo, jest_pointer("renders nothing at all, doesn't it"))
+
+    assert owed_test_resolves(repo, pointer) is False

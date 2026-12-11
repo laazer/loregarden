@@ -52,7 +52,11 @@ from loregarden.services.asserted_not_proven.schemas import (
     escapes_checkout,
 )
 from loregarden.services.git.git_subprocess import run_git
-from loregarden.services.named_tests import named_test_exists, split_test_id
+from loregarden.services.named_tests import (
+    is_jest_test_id,
+    named_test_exists,
+    split_test_id,
+)
 from loregarden.services.tickets.ticket_documents import MAX_ARTIFACT_LIST_LIMIT
 from sqlmodel import Session, col, select
 
@@ -203,7 +207,7 @@ def owed_test_resolves(repo_root: Path | None, owed_artifact: str) -> bool:
     relpath, name = split_test_id(owed_artifact)
     if not name or not _within_checkout(repo_root, relpath):
         return False
-    if owed_artifact.partition("::")[2].strip().startswith('"'):
+    if is_jest_test_id(owed_artifact):
         return named_test_exists(repo_root, owed_artifact)
     target = repo_root / relpath
     if not target.is_file():
