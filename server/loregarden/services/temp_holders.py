@@ -21,10 +21,14 @@ test process still running from it, so the sweep runs just before that one.
 
 from __future__ import annotations
 
+import fcntl
 import json
 import logging
+import os
 import shutil
 import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -71,6 +75,68 @@ def make_holder(prefix: str) -> Path:
         return holder
     (holder / OWNER_FILE).write_text(json.dumps(claim_fields(claim)), encoding="utf-8")
     return holder
+
+
+#: Written by `held_holder` once it holds the holder's lock: the lock speaks
+#: for this holder, so a free one means its maker is gone.
+HELD_MARKER = ".loregarden-held"
+
+
+@contextmanager
+def held_holder(prefix: str) -> Iterator[Path]:
+    """`make_holder`, plus an exclusive `flock` on the directory held until exit.
+
+    The claim in `OWNER_FILE` answers "is the maker alive?" only for another
+    process, and only once `ps` can say. The lock answers it for any process,
+    this one included: the kernel drops it the moment the maker dies, however it
+    dies, and a reused pid cannot hold it. A holder whose checkout is registered
+    in a repository has to be told from a live one exactly, because removing a
+    live verification's checkout fails its landing (lg-workflow-integrity-3252).
+
+    `HELD_MARKER` is written after the lock is taken, so a holder carrying it
+    with its lock free has no maker. The holder is not deleted here: the caller
+    removes it, and a caller killed first leaves it for `holder_lock_is_free`.
+    """
+    holder = make_holder(prefix)
+    fd = os.open(holder, os.O_RDONLY)
+    try:
+        # A directory nobody else knows yet, so this never waits.
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        (holder / HELD_MARKER).touch()
+        yield holder
+    finally:
+        os.close(fd)
+
+
+def holder_lock_is_free(holder: Path) -> bool:
+    """Whether ``holder`` was made by `held_holder` and its maker no longer holds it.
+
+    False for a holder with no `HELD_MARKER` (its lock was never taken, so a free
+    one says nothing) and for one whose lock is held.
+    """
+    if not (holder / HELD_MARKER).exists():
+        return False
+    try:
+        fd = os.open(holder, os.O_RDONLY)
+    except FileNotFoundError:  # silent-ok: the holder went while being judged; nothing to free
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:  # silent-ok: the answer, not a failure: its maker holds the lock
+        return False
+    finally:
+        os.close(fd)
+    return True
+
+
+def owner_is_gone(holder: Path) -> bool:
+    """Whether the claim in ``holder``'s owner file names a process that is gone.
+
+    False when there is no claim anybody can read. Raises `BootIdentityUnavailable`
+    when this boot cannot be told, as `sweep_orphaned_holders` does.
+    """
+    claim = _owner(holder)
+    return claim is not None and claim_is_live(claim) is ProcessState.GONE
 
 
 @dataclass(frozen=True)

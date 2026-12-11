@@ -73,49 +73,16 @@ WRITE_POINTS: tuple[str, ...] = (
     "commit@docker_leases.release_lease#1",
     "git worktree remove#1",
     "fs rmtree#1",
+    "commit@land_verification.record_land_verification#1",
     "git update-ref#2",
     "commit@integration_branch_moves.move_integration_branch#2",
     "commit@land_ticket._record#1",
-    "commit@land_verification.record_land_verification#1",
     "commit@test_crashpoints_land_ticket.finish#1",
 )
 
 #: Crash points that hit an open defect: name -> the xfail reason with its ticket.
-_SCRATCH_CHECKOUT_LEAKS = (
-    "lg-workflow-integrity-3252 — open: a crash between the verifier's `git worktree add` and "
-    "its `git worktree remove` leaves the scratch checkout registered and on disk"
-)
-_VERDICT_LOST = (
-    "lg-workflow-integrity-3253 — open: a crash after the integration ref moves and before the "
-    "receipt commits leaves the landing with no passing receipt after the re-land"
-)
-KNOWN_DEFECTS: dict[str, str] = {
-    **dict.fromkeys(
-        (
-            "commit@docker_ledger.load_pool#1",
-            "commit@docker_leases.refresh_ceiling#1",
-            "commit@docker_ledger.load_pool#2",
-            "commit@docker_leases.take_position#1",
-            "commit@docker_leases.reserve#1",
-            "commit@docker_leases._book_capacity_for#1",
-            "commit@docker_leases._claim_promotion#1",
-            "fs replace#1",
-            "fs replace#2",
-            "commit@capacity_progress.record_progress#1",
-            "commit@docker_leases.release_lease#1",
-            "git worktree remove#1",
-        ),
-        _SCRATCH_CHECKOUT_LEAKS,
-    ),
-    **dict.fromkeys(
-        (
-            "commit@integration_branch_moves.move_integration_branch#2",
-            "commit@land_ticket._record#1",
-            "commit@land_verification.record_land_verification#1",
-        ),
-        _VERDICT_LOST,
-    ),
-}
+#: Empty: lg-workflow-integrity-3252 and -3253 were the last.
+KNOWN_DEFECTS: dict[str, str] = {}
 
 PASSING_SUITE = "python3 -c 'print(\"42 passed\")'"
 
@@ -252,3 +219,33 @@ def test_the_clean_flow_makes_the_pinned_writes(world):
 @pytest.mark.parametrize("point", WRITE_POINTS)
 def test_a_crash_before_any_write_still_lands_the_child_once_verified(world, point, request):
     crashpoints.assert_crash_recovers(world, WRITE_POINTS, point, request, KNOWN_DEFECTS)
+
+
+# --- The two crash points that were open defects, named -------------------------
+
+
+def _crash_then_recover(world: LandWorld, name: str) -> None:
+    run = world.run(WRITE_POINTS.index(name) + 1)
+    assert run.point is not None and run.point.name == name, (
+        f"the crash meant for {name} fired at {run.point}"
+    )
+    world.recover()
+
+
+def test_a_crash_mid_land_verification_leaves_no_scratch_checkout(world):
+    """lg-workflow-integrity-3252: the killed verifier's checkout is reclaimed by recovery."""
+    _crash_then_recover(world, "commit@docker_leases.reserve#1")
+
+    leaked = [p for p in crashpoints.linked_worktrees(world.repo) if "loregarden-land-verify-" in p]
+    assert leaked == [], f"recovery left the verifier's checkout registered: {leaked}"
+    left = sorted(p.name for p in Path(tempfile.gettempdir()).glob("loregarden-land-verify-*"))
+    assert left == [], f"recovery left the verifier's holder on disk: {left}"
+
+
+def test_a_crash_after_the_integration_ref_moves_keeps_the_passing_receipt(world):
+    """lg-workflow-integrity-3253: the verdict is durable before the ref moves."""
+    _crash_then_recover(world, "commit@land_ticket._record#1")
+
+    with Session(world.engine) as session:
+        statuses = [json.loads(r.content_json)["status"] for r in world.receipts(session)]
+    assert statuses == [RECEIPT_PASSED], f"the suite passed, and the receipts read {statuses}"

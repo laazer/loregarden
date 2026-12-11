@@ -59,6 +59,9 @@ from loregarden.services.land_verification_invariant import (
 from loregarden.services.land_verification_receipt_writer import (
     LAND_VERIFICATION_RECEIPT_IS_SERVICE_WRITTEN,
 )
+from loregarden.services.land_verify_checkout_invariant import (
+    ABANDONED_LAND_VERIFY_CHECKOUTS_ARE_RECLAIMED,
+)
 from loregarden.services.landing_invariants import (
     DONE_TICKET_SHIP_IS_OBSERVABLE,
     LANDED_WORK_IS_COMMITTED,
@@ -238,6 +241,7 @@ INVARIANTS: tuple[Invariant, ...] = (
     LANDINGS_CARRY_THE_WORK,
     LAND_VERIFICATION_RAN,
     LAND_VERIFICATION_RECEIPT_IS_SERVICE_WRITTEN,
+    ABANDONED_LAND_VERIFY_CHECKOUTS_ARE_RECLAIMED,
     ACTIVE_WORKTREE_ROWS_HAVE_THEIR_CHECKOUT,
     WORKTREE_PARKED_AT_NAMES_A_LIVE_PATH,
     CLEANED_WORKTREE_ROWS_LEAVE_NO_CHECKOUT,

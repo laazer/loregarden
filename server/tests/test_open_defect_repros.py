@@ -997,67 +997,6 @@ def _crash_then_recover(world, write_points: tuple[str, ...], name: str):
 
 
 @pytest.fixture
-def land_world(tmp_path: Path, isolated_db, monkeypatch):
-    import tempfile
-
-    from tests import crashpoints
-    from tests.test_crashpoints_land_ticket import PASSING_SUITE, LandWorld
-
-    crashpoints.arm_land_verification(monkeypatch, tmp_path, ["land-one"], PASSING_SUITE)
-    scratch = tmp_path / "tmp"
-    scratch.mkdir()
-    monkeypatch.setattr(tempfile, "tempdir", str(scratch))
-    return LandWorld(isolated_db, tmp_path, "one")
-
-
-@pytest.fixture
-def land_crashed_mid_verification(land_world):
-    from tests.test_crashpoints_land_ticket import WRITE_POINTS
-
-    return _crash_then_recover(land_world, WRITE_POINTS, "commit@docker_leases.reserve#1")
-
-
-@pytest.mark.xfail(
-    strict=True,
-    reason="lg-workflow-integrity-3252 — open: a crash mid land verification leaves its "
-    "scratch checkout registered and on disk",
-)
-def test_a_crash_mid_land_verification_leaves_no_scratch_checkout(
-    land_crashed_mid_verification,
-) -> None:
-    from tests import crashpoints
-
-    world = land_crashed_mid_verification
-    leaked = [p for p in crashpoints.linked_worktrees(world.repo) if "loregarden-land-verify-" in p]
-    assert leaked == [], f"recovery left the verifier's checkout registered: {leaked}"
-
-
-@pytest.fixture
-def land_crashed_after_the_ref_moved(land_world):
-    from tests.test_crashpoints_land_ticket import WRITE_POINTS
-
-    return _crash_then_recover(land_world, WRITE_POINTS, "commit@land_ticket._record#1")
-
-
-@pytest.mark.xfail(
-    strict=True,
-    reason="lg-workflow-integrity-3253 — open: a crash after the integration ref moves "
-    "leaves the landing with no passing receipt after the re-land",
-)
-def test_a_crash_after_the_integration_ref_moves_keeps_the_passing_receipt(
-    land_crashed_after_the_ref_moved,
-) -> None:
-    from loregarden.services.land_verification import RECEIPT_PASSED
-
-    world = land_crashed_after_the_ref_moved
-    with Session(world.engine) as session:
-        statuses = [json.loads(r.content_json)["status"] for r in world.receipts(session)]
-    assert RECEIPT_PASSED in statuses, (
-        f"the suite passed, and the landing's receipts read {statuses}"
-    )
-
-
-@pytest.fixture
 def retire_world(tmp_path: Path, isolated_db, monkeypatch):
     from tests import crashpoints
     from tests.test_crashpoints_worktree_retire import RetireWorld

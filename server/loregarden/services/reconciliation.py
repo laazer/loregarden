@@ -54,6 +54,7 @@ from loregarden.services.done_ticket_ship import (
 from loregarden.services.integration_branch_health import check_integration_branches
 from loregarden.services.intervention_review import run_weekly_reviews
 from loregarden.services.invariant_registry import (
+    ABANDONED_LAND_VERIFY_CHECKOUTS_ARE_RECLAIMED,
     ACTIVE_WORKTREE_ROWS_HAVE_THEIR_CHECKOUT,
     ANSWERS_OUTRANK_THE_ASKING_RUN,
     AWAITING_STAGES_ARE_ASKED,
@@ -529,6 +530,10 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # guard at the artifact doors is the prevention, and a forgery that copies
     # every key and stamps no run is invisible here by construction.
     _invariant(LAND_VERIFICATION_RECEIPT_IS_SERVICE_WRITTEN),
+    # A land verification's scratch checkout whose process died before its
+    # `finally` removed it (lg-workflow-integrity-3252). Its owner lock is free,
+    # so it is reclaimed, at boot and on the timer; a live one keeps its lock.
+    _invariant(ABANDONED_LAND_VERIFY_CHECKOUTS_ARE_RECLAIMED),
     # An active row whose recorded checkout is gone: the control plane goes on
     # believing a checkout is there, and `resolve_execution_root` reuses the
     # row (lg-external-harness-1452). The self-repair that destroyed the
