@@ -418,10 +418,14 @@ def unparsed_files(
     partition = partition_for(session, workspace_id, repo_root)
     if partition is None:
         return MapRead(rows=[], status=status_for(session, repo_root, None))
+    # The parse outcome lives on the shared content row, not the checkout's file
+    # row: one extraction is stored once and named by every file that produced it.
     rows = session.exec(
-        select(SymbolMapFile).where(
+        select(SymbolMapFile.path, SymbolMapContent)
+        .join(SymbolMapContent, col(SymbolMapContent.id) == SymbolMapFile.content_id)
+        .where(
             SymbolMapFile.partition_id == partition.id,
-            col(SymbolMapFile.parse_status) != ParseStatus.PARSED,
+            col(SymbolMapContent.parse_status) != ParseStatus.PARSED,
         )
     ).all()
     # Sorted explicitly, like every other reader here: an unordered
@@ -430,12 +434,12 @@ def unparsed_files(
     unparsed = sorted(
         (
             UnparsedFile(
-                path=row.path,
-                language=row.language,
-                parse_status=row.parse_status,
-                parse_error=row.parse_error,
+                path=path,
+                language=content.language,
+                parse_status=content.parse_status,
+                parse_error=content.parse_error,
             )
-            for row in rows
+            for path, content in rows
         ),
         key=lambda row: row.path,
     )

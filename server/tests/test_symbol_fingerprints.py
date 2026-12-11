@@ -728,6 +728,7 @@ def test_the_package_exports_the_two_new_entry_points():
         "refresh_symbol_map",
         "resolve_anchors",
         "suggest_names",
+        "unparsed_files",
     }
 
 

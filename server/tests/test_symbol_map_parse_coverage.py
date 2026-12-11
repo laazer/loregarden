@@ -28,7 +28,7 @@ from pathlib import Path
 
 import pytest
 from loregarden.models.domain import Freshness, ParseStatus, SourceLanguage, Workspace
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.symbol_map import (
     ParseCoverage,
     UnparsedFile,

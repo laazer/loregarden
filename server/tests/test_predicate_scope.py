@@ -58,11 +58,11 @@ class PredicateScope(StrEnum):
 #: the criterion enumerates, plus the package this change gives a pair to.
 SCANNED_MODULES = (
     "services/discovered_work.py",
-    "services/ticket_size_limits.py",
+    "services/tickets/ticket_size_limits.py",
     "services/land_ticket.py",
     "services/block_repair.py",
     "models/domain/git_tables.py",
-    "services/ticket_pull_request.py",
+    "services/tickets/ticket_pull_request.py",
     "services/symbol_map/values.py",
     "services/symbol_map/freshness.py",
     "services/symbol_map/store.py",
@@ -80,7 +80,7 @@ PREDICATE_SCOPE: dict[str, PredicateScope] = {
     # most likely to misread as "anything below this is owned".
     "services/discovered_work.py:has_owned_children": PredicateScope.CONTAINER,
     # The ticket in hand, against its own limits. Nothing about its subtree.
-    "services/ticket_size_limits.py:is_oversized": PredicateScope.SELF,
+    "services/tickets/ticket_size_limits.py:is_oversized": PredicateScope.SELF,
     # This receipt. `_Landing.is_a_landing` asks whether THIS attempt owes a
     # receipt, not whether the ticket has ever landed.
     "services/land_ticket.py:_Landing.is_a_landing": PredicateScope.SELF,
@@ -91,15 +91,17 @@ PREDICATE_SCOPE: dict[str, PredicateScope] = {
     # dropped the column (drop_worktree_conflicts.py), and this branch never
     # touched it. No entry here now — the discovery scan agrees.
     # One pull request's own mergeability, read from `raw.mergeable`.
-    "services/ticket_pull_request.py:PullRequestStatus.has_conflicts": PredicateScope.SELF,
+    "services/tickets/ticket_pull_request.py:PullRequestStatus.has_conflicts": PredicateScope.SELF,
     # The same PR's own draft flag, on both the raw gh payload and the view.
-    "services/ticket_pull_request.py:GhPullRequest.is_draft": PredicateScope.SELF,
-    "services/ticket_pull_request.py:PullRequestStatus.is_draft": PredicateScope.SELF,
+    "services/tickets/ticket_pull_request.py:GhPullRequest.is_draft": PredicateScope.SELF,
+    "services/tickets/ticket_pull_request.py:PullRequestStatus.is_draft": PredicateScope.SELF,
     # "The PR I found is the TREE's, not this ticket's own." Reads like a
     # container question and is not one: it is a statement about this result,
     # decided by comparing one head ref to one branch. Classified here because
     # it is the entry on these surfaces most likely to be misread.
-    "services/ticket_pull_request.py:TicketPullRequest.is_tree_pull_request": (PredicateScope.SELF),
+    "services/tickets/ticket_pull_request.py:TicketPullRequest.is_tree_pull_request": (
+        PredicateScope.SELF
+    ),
     # The pair this ticket creates (AC3's closing clause, AC5's spine).
     "services/symbol_map/values.py:UnparsedFile.is_parse_failure": PredicateScope.SELF,
     "services/symbol_map/values.py:ParseCoverage.scope_has_parse_failure": (
@@ -266,13 +268,13 @@ def test_the_criterions_named_six_are_all_covered():
     """
     required = {
         "services/discovered_work.py:has_owned_children",
-        "services/ticket_size_limits.py:is_oversized",
+        "services/tickets/ticket_size_limits.py:is_oversized",
         "services/land_ticket.py:_Landing.is_a_landing",
         "services/block_repair.py:is_terminal_stage_key",
         # models/domain/git_tables.py:Worktree.has_conflicts named here by AC3
         # existed when the criterion was written; main's #969 dropped the
         # column, and it is no longer a predicate anything can classify.
-        "services/ticket_pull_request.py:PullRequestStatus.has_conflicts",
+        "services/tickets/ticket_pull_request.py:PullRequestStatus.has_conflicts",
     }
 
     assert required <= set(PREDICATE_SCOPE)

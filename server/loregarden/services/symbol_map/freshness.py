@@ -25,7 +25,11 @@ from pathlib import Path
 
 from loregarden.models.domain.enums import utcnow
 from loregarden.models.domain.symbol_map_enums import ChangedPathsOutcome, Freshness, ParseStatus
-from loregarden.models.domain.symbol_map_tables import SymbolMapFile, SymbolMapPartition
+from loregarden.models.domain.symbol_map_tables import (
+    SymbolMapContent,
+    SymbolMapFile,
+    SymbolMapPartition,
+)
 from loregarden.services.rates import rate
 from loregarden.services.symbol_map import sources
 from loregarden.services.symbol_map.checkout_identity import identify
@@ -159,9 +163,11 @@ def _coverage(session: Session, partition_id: str) -> ParseCoverage:
     """
     counted = dict(
         session.exec(
-            select(SymbolMapFile.parse_status, func.count())
+            # The parse outcome is on the shared content row each file names.
+            select(SymbolMapContent.parse_status, func.count())
+            .join(SymbolMapFile, col(SymbolMapFile.content_id) == SymbolMapContent.id)
             .where(SymbolMapFile.partition_id == partition_id)
-            .group_by(col(SymbolMapFile.parse_status))
+            .group_by(col(SymbolMapContent.parse_status))
         ).all()
     )
     parsed = counted.get(ParseStatus.PARSED, 0)
