@@ -10,7 +10,8 @@ from loregarden.services.memory_links import (
     learning_title,
     parse_relation_type,
 )
-from loregarden.services.memory_store import AgentMemoryService, ObsidianMemoryStore
+from loregarden.services.memory_service import AgentMemoryService
+from loregarden.services.memory_store import ObsidianMemoryStore
 from tests.memory_helpers import briefing_ticket, frozen_clock
 
 WS = "lg"

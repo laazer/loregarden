@@ -13,7 +13,7 @@ from loregarden.agents.inherited_wisdom import (
     build_inherited_wisdom,
 )
 from loregarden.models.domain import MemoryRelationType
-from loregarden.services.memory_store import AgentMemoryService
+from loregarden.services.memory_service import AgentMemoryService
 from tests.memory_helpers import briefing_ticket
 
 

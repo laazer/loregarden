@@ -5,10 +5,11 @@ from unittest.mock import patch
 
 import pytest
 from loregarden.models.domain import MemoryRelationType
+from loregarden.services import memory_service as memory_service_module
 from loregarden.services import memory_store as memory_store_module
+from loregarden.services.memory_service import AgentMemoryService
 from loregarden.services.memory_store import (
     CHECKPOINT_ENTRY_DELIMITER,
-    AgentMemoryService,
     MemoryGraphStore,
     ObsidianMemoryStore,
 )
@@ -1481,10 +1482,10 @@ def test_memory_store_imports_nothing_from_the_symbol_map(service_368):
     """R2's seam. The memory graph is per-workspace iCloud SQLite reached by raw
     sqlite3; the symbol map is control-plane SQLite behind an ORM Session. There
     is no join, and the column stays opaque JSON on this side of it."""
-    source = Path(memory_store_module.__file__).read_text(encoding="utf-8")
-
-    for name in imported_names(source):
-        assert not name.startswith("loregarden.services.symbol_map"), name
+    for module in (memory_store_module, memory_service_module):
+        source = Path(module.__file__).read_text(encoding="utf-8")
+        for name in imported_names(source):
+            assert not name.startswith("loregarden.services.symbol_map"), name
 
 
 # ---------------------------------------------------------------------------

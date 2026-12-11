@@ -35,7 +35,7 @@ from loregarden.models.domain import (
 from loregarden.services.learning_confidence import LearningConfidence
 from loregarden.services.learning_outcomes import confidence_for, ladder_counts
 from loregarden.services.memory_inferred_groups import GroupableNode, InferredGroup, inferred_groups
-from loregarden.services.memory_store import AgentMemoryService
+from loregarden.services.memory_service import AgentMemoryService
 from pydantic import BaseModel
 from sqlmodel import Session, col, select
 

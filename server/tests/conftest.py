@@ -38,11 +38,8 @@ from loregarden.services.capacity.capacity_progress import PROGRESS_ENV
 from loregarden.services.cli_settings import ADAPTER_BINARIES
 from loregarden.services.git import git_subprocess
 from loregarden.services.git.git_subprocess import GH_BINARY_ENV, GH_USER_ENV, GIT_LOCATION_ENV_VARS
-from loregarden.services.memory_store import (
-    AgentMemoryService,
-    MemoryGraphStore,
-    ObsidianMemoryStore,
-)
+from loregarden.services.memory_service import AgentMemoryService
+from loregarden.services.memory_store import MemoryGraphStore, ObsidianMemoryStore
 from loregarden.services.runs.run_output_files import tmux_argv
 from loregarden.services.seed import seed_database
 from sqlmodel import Session, create_engine, select

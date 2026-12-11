@@ -32,7 +32,8 @@ from unittest.mock import patch
 import pytest
 from loregarden.models.domain.enums import MemoryStoreKind, MemoryStoreState
 from loregarden.services.memory_agent_search import VAULT_SCAN_CAP
-from loregarden.services.memory_store import AgentMemoryService, ObsidianMemoryStore
+from loregarden.services.memory_service import AgentMemoryService
+from loregarden.services.memory_store import ObsidianMemoryStore
 from tests.mcp_helpers import call_mcp
 
 #: Every fixture here matches on this one allowlisted token, so what a leg

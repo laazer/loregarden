@@ -13,10 +13,8 @@ from pathlib import Path
 
 import pytest
 from loregarden.models.domain import MemoryStoreKind, MemoryStoreState
-from loregarden.services.memory_store import (
-    AgentMemoryService,
-    ObsidianMemoryStore,
-)
+from loregarden.services.memory_service import AgentMemoryService
+from loregarden.services.memory_store import ObsidianMemoryStore
 from tests.repo_paths import REPO_ROOT
 
 # ---------------------------------------------------------------------------
@@ -156,7 +154,7 @@ def test_r2_memory_learning_writes_fail_closed_without_graph(vault_dir, monkeypa
     memory fixture (settings still resolve a temp graph). Pin the fallthrough off.
     """
     monkeypatch.setattr(
-        "loregarden.services.memory_store.resolved_memory_sqlite_path",
+        "loregarden.services.memory_service.resolved_memory_sqlite_path",
         lambda *args, **kwargs: None,
     )
     service = _vault_only(vault_dir)

@@ -6,7 +6,7 @@ from unittest import mock
 
 import pytest
 from loregarden.services.memory_history import ChangeAttribution
-from loregarden.services.memory_store import AgentMemoryService
+from loregarden.services.memory_service import AgentMemoryService
 
 
 @pytest.fixture
