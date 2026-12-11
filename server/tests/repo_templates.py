@@ -76,6 +76,17 @@ def from_template(
 _TRANSIENT_GIT_FILES = shutil.ignore_patterns("*.lock")
 
 
+def _not_copied(directory: str, names: list[str]) -> set[str]:
+    """Transient locks, and the inert ``*.sample`` scripts ``git init`` writes into
+    a git directory's ``hooks/``: 14 of the seeded repo's 27 files, copied for every
+    ``client`` test and never run (git runs a hook only under its own name)."""
+    skipped = set(_TRANSIENT_GIT_FILES(directory, names))
+    parent = os.path.dirname(directory)
+    if os.path.basename(directory) == "hooks" and os.path.isfile(os.path.join(parent, "HEAD")):
+        skipped.update(name for name in names if name.endswith(".sample"))
+    return skipped
+
+
 #: How far `settle_template` backdates tracked files: past the index's own
 #: mtime by more than git's whole-second racy-clean window.
 _BACKDATE_SECONDS = 10
@@ -102,4 +113,4 @@ def settle_template(repo: Path, env: Mapping[str, str] | None = None) -> None:
 
 def copy_repo(source: Path, destination: Path) -> None:
     """Copy a settled template (`settle_template`); its index is valid as copied."""
-    shutil.copytree(source, destination, symlinks=True, ignore=_TRANSIENT_GIT_FILES)
+    shutil.copytree(source, destination, symlinks=True, ignore=_not_copied)
