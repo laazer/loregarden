@@ -167,7 +167,7 @@ def test_the_terminal_sweep_does_not_finish_a_ticket_with_a_criterion_unanswered
 
 #: Every function that starts a stage and asks the check first.
 GUARDED_STARTERS = {
-    ("services/orchestration.py", "start_run"),
+    ("services/orchestration_run_start.py", "start_run"),
     ("services/orchestration_callbacks.py", "start_stage"),
     ("services/stages/stage_fanout_service.py", "launch_fanout"),
 }
@@ -175,8 +175,8 @@ GUARDED_STARTERS = {
 #: Every function that finishes a workflow (lands it and marks its terminal stage
 #: done) and asks the check first.
 GUARDED_FINISHERS = {
-    ("services/orchestration.py", "finalize_workflow"),
-    ("services/orchestration.py", "advance_stage"),
+    ("services/orchestration_stage_lifecycle.py", "finalize_workflow"),
+    ("services/orchestration_stage_lifecycle.py", "advance_stage"),
 }
 
 

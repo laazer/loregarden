@@ -34,7 +34,7 @@ from loregarden.models.domain import (
     UpdateTicketRequest,
     WorkflowInstance,
 )
-from loregarden.services import orchestration as orchestration_module
+from loregarden.services import orchestration_stage_lifecycle as orchestration_module
 from loregarden.services import unasked_awaits as unasked_awaits_module
 from loregarden.services.invariant_registry import AWAITING_STAGES_ARE_ASKED
 from loregarden.services.invariants import run_invariant
@@ -392,7 +392,7 @@ AWAITING_WRITERS: dict[str, str] = {
     "services/runs/run_completion.py:_advance_clean_exit": (
         "after: create_workflow_gate_approval with the outstanding actions, never None"
     ),
-    "services/orchestration.py:enter_human_gate": (
+    "services/orchestration_stage_lifecycle.py:enter_human_gate": (
         "after: _ensure_exit_action_gate_approval, and DONE when it raised none"
     ),
     "services/tickets/ticket_manual_edit.py:update_ticket_manual": (
