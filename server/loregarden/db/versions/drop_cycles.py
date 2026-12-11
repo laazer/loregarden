@@ -17,7 +17,7 @@ Safety contract — checked before any DDL:
 - On success: rebuild ``tickets`` without ``cycle_id`` (FK + index make
   ``ALTER DROP COLUMN`` fail), re-add ``ck_tickets_workspace_binding``, then
   ``DROP TABLE IF EXISTS cycles``. Idempotent when both are already gone;
-  handles the fresh-DB path where frozen ``_m_ticket_columns`` re-adds a bare
+  handles the fresh-DB path where frozen ``m_ticket_columns`` re-adds a bare
   ``cycle_id`` with no ``cycles`` table.
 """
 
