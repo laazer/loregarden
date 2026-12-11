@@ -19,7 +19,7 @@ from loregarden.services.memory_store import (
 )
 from loregarden.services.operations.memory_discredit import MEMORY_DISCREDIT, _writer
 from loregarden.services.operations.spec import Caller, Transport
-from loregarden.services.ticket_service import TicketService
+from loregarden.services.tickets.ticket_service import TicketService
 from sqlmodel import Session, select
 from tests.memory_helpers import frozen_clock
 

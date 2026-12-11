@@ -24,7 +24,7 @@ from loregarden.agents.executors.report_resume import (
 )
 from loregarden.models.domain import AgentRun, RunStatus
 from loregarden.services.runs.run_log_stream import RunLogStreamer
-from loregarden.services.stage_report import parse_stage_report
+from loregarden.services.stages.stage_report import parse_stage_report
 from tests.factories import make_workspace_ticket
 
 REPORT = (

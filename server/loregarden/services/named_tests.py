@@ -20,14 +20,14 @@ from pathlib import Path
 
 from loregarden.models.domain import GateOutcome, OrchestrationRun, Ticket, Workspace
 from loregarden.models.domain.enums_capacity import DockerFootprint
-from loregarden.services.gate_capacity import GateCapacityUnavailable, acquire_gate_capacity
+from loregarden.services.gates.gate_capacity import GateCapacityUnavailable, acquire_gate_capacity
 from loregarden.services.land_verification import run_verify_command
 from loregarden.services.orchestration_capacity import parent_lease_for
 from loregarden.services.orchestration_profile import (
     CriterionTestCommand,
     resolve_orchestration_profile,
 )
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from sqlmodel import Session
 
 #: A rerun of a handful of named tests; long enough for a cold `uv run`.

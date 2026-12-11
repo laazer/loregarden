@@ -6,7 +6,11 @@ from unittest import mock
 
 import pytest
 from loregarden.models.domain import Workspace
-from loregarden.services.gate_equivalence import CanonicalCommand, canonical, running_equivalents
+from loregarden.services.gates.gate_equivalence import (
+    CanonicalCommand,
+    canonical,
+    running_equivalents,
+)
 from loregarden.services.orchestration_profile import OrchestrationProfile
 from ruamel.yaml import YAML
 from sqlmodel import Session

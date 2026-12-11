@@ -54,7 +54,7 @@ class Workspace(SQLModel, table=True):
     slug: str = Field(index=True, unique=True)
     name: str
     # Leading segment of every ticket id in this workspace ("lor" → lor-mcp-gateway-142).
-    # Derived from the slug at creation and editable afterwards; see services.ticket_ids.
+    # Derived from the slug at creation and editable afterwards; see services.tickets.ticket_ids.
     # Changing it re-spells future ids only — issued ids stay resolvable through
     # Ticket.ticket_number, which is what a shared id actually resolves on.
     ticket_prefix: str = Field(default="", index=True)
@@ -142,7 +142,7 @@ class Ticket(SQLModel, table=True):
 
     id: str = Field(default_factory=lambda: str(uuid4()), primary_key=True)
     # The shareable id: "<workspace prefix>-<milestone code>-<ticket_number>", e.g.
-    # lor-mcp-gateway-142. Spelled by services.ticket_ids from the three columns
+    # lor-mcp-gateway-142. Spelled by services.tickets.ticket_ids from the three columns
     # below; unique per workspace and, because the prefix is, unique overall.
     external_id: str = Field(index=True)
     # The authoritative half of external_id. Monotonic per workspace, assigned once,
@@ -222,7 +222,7 @@ class Ticket(SQLModel, table=True):
     #: Non-empty, the stages that declare the diff as an input run without one
     #: (`stage_readiness`); empty, an empty branch at such a stage blocks it.
     no_diff_reason: str = ""
-    #: Free-form labels, a JSON array of strings (see services.ticket_tags for the
+    #: Free-form labels, a JSON array of strings (see services.tickets.ticket_tags for the
     #: one place they are normalized). Not a table: tags carry no attributes of
     #: their own and are only ever read alongside the ticket that owns them.
     tags_json: str = "[]"
@@ -249,7 +249,7 @@ class Ticket(SQLModel, table=True):
     # so it steers exactly one re-run and cannot become a sticky stale hint.
     scope_reroute_agent: str = ""
     # One-shot waiver armed when a person approves a parked stage (see
-    # services.stage_parking): the stage the waiver covers, and the approval that
+    # services.stages.stage_parking): the stage the waiver covers, and the approval that
     # granted it. Both cleared the moment the matching stage dispatches, so a
     # human's "run it anyway" waives the pre-dispatch checks for exactly that one
     # run — without it the re-dispatched stage trips the same check and parks
@@ -582,7 +582,7 @@ class AgentRun(SQLModel, table=True):
     #: What this run told the stages after it (its report's `notes_for_next_stage`):
     #: files, symbols and gotchas they would otherwise rediscover (`stage_digest`).
     next_stage_notes: str = ""
-    #: Set on an ask (`services/stage_ask`): the stage run that asked the earlier
+    #: Set on an ask (`services/stages/stage_ask`): the stage run that asked the earlier
     #: stage whose session this run resumed (`resumed_from_run_id`). "" otherwise.
     asked_by_run_id: str = ""
     #: Set on an external-harness stage run a ticket chat checked out

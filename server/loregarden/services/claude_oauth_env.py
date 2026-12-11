@@ -18,7 +18,7 @@ import logging
 import os
 from pathlib import Path
 
-from loregarden.services.git_trees import main_working_tree
+from loregarden.services.git.git_trees import main_working_tree
 
 logger = logging.getLogger(__name__)
 

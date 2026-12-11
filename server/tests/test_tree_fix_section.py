@@ -14,7 +14,7 @@ from unittest import mock
 import pytest
 from loregarden.mcp.tools import execute_tool
 from loregarden.models.domain import WorkItemType, Workspace
-from loregarden.services import git_automation
+from loregarden.services.git import git_automation
 from loregarden.services.publish_tree import publish_tree
 from loregarden.services.tree_fix_section import tree_fix_section
 from sqlmodel import Session

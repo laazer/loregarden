@@ -23,7 +23,7 @@ from __future__ import annotations
 from pathlib import Path
 from unittest import mock
 
-from loregarden.services.git_tree_paths import paths_committed_since, working_tree_paths
+from loregarden.services.git.git_tree_paths import paths_committed_since, working_tree_paths
 
 
 def test_a_missing_repo_root_reads_as_cannot_say(tmp_path: Path):

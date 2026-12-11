@@ -31,7 +31,7 @@ from loregarden.models.domain.cycle_schemas import PieceCyclesView
 from loregarden.services.cycle_accounting import aggregate, cycles_for_tickets
 from loregarden.services.cycle_calibration import tokens_per_cycle_of
 from loregarden.services.hierarchy_service import descendants_by_root
-from loregarden.services.stage_attempts import runs_by_ticket
+from loregarden.services.stages.stage_attempts import runs_by_ticket
 from sqlmodel import Session
 
 

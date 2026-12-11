@@ -60,10 +60,10 @@ from loregarden.services.github_issue_client import (
 )
 from loregarden.services.github_sync_origin import applying_remote_changes
 from loregarden.services.orchestration import OrchestrationService
-from loregarden.services.ticket_service import TicketService
-from loregarden.services.ticket_state_service import can_choose
-from loregarden.services.ticket_tags import serialize_tags
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_service import TicketService
+from loregarden.services.tickets.ticket_state_service import can_choose
+from loregarden.services.tickets.ticket_tags import serialize_tags
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.workspace_paths import resolve_workspace_root
 from pydantic import BaseModel, ConfigDict
 from sqlmodel import Session, select

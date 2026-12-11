@@ -21,7 +21,7 @@ import logging
 from pathlib import Path
 
 from loregarden.models.domain import AgentRun, BaxterChatSession, PrimaryCheckoutUse, Workspace
-from loregarden.services.git_automation_config import base_branch, resolve_git_automation
+from loregarden.services.git.git_automation_config import base_branch, resolve_git_automation
 from loregarden.services.primary_checkout import require_clean_checkout
 from loregarden.services.workspace_paths import resolve_workspace_root
 from loregarden.services.worktree_service import WorktreeService

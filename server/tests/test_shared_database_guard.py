@@ -32,7 +32,7 @@ from loregarden.db.shared_database_guard import (
 )
 from loregarden.mcp.tool_ids import McpTool
 from loregarden.models.domain import MergeQueueEntry, MergeQueueState
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 from sqlalchemy import Engine, inspect
 from sqlmodel import Session, SQLModel, create_engine
 from tests.db_templates import copy_database

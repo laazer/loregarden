@@ -16,7 +16,7 @@ from loregarden.cli import main as cli_main
 from loregarden.cli.errors import EXIT_ERROR, EXIT_OK, EXIT_USAGE
 from loregarden.services import change_pr
 from loregarden.services.change_pr import ChangeOutcome, ChangePrError, ChangeRequest
-from loregarden.services.git_subprocess import scrubbed_git_env
+from loregarden.services.git.git_subprocess import scrubbed_git_env
 
 _PR_URL = "https://github.com/o/r/pull/7"
 

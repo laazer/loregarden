@@ -9,7 +9,7 @@ import pytest
 from loregarden.agents.plan_context import ARTIFACT_KIND as PLAN_KIND
 from loregarden.models.domain import AgentRun, Ticket, TicketState, WorkItemType
 from loregarden.models.domain.enums import utcnow
-from loregarden.services.ticket_dependencies import TicketDependencyService
+from loregarden.services.tickets.ticket_dependencies import TicketDependencyService
 from loregarden.testing.factories import make_artifact, make_ticket
 from sqlmodel import Session, select
 

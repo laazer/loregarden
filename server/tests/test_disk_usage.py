@@ -44,7 +44,7 @@ from loregarden.services.disk_usage.scanner import (
     ScanProgress,
     scan_roots,
 )
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 from pydantic import ValidationError
 from sqlmodel import Session, select
 from tests.factories import make_agent_run, make_ticket, make_workspace

@@ -57,22 +57,25 @@ from loregarden.models.domain import (
     Ticket,
     Workspace,
 )
-from loregarden.services.capacity_children import reserve_child
-from loregarden.services.capacity_errors import CapacityUnavailable
-from loregarden.services.capacity_line import renew_orchestration_lease, wait_while_line_moves
-from loregarden.services.cli_settings import (
-    get_ticket_orchestration_runtime,
+from loregarden.services.capacity.capacity_children import reserve_child
+from loregarden.services.capacity.capacity_errors import CapacityUnavailable
+from loregarden.services.capacity.capacity_line import (
+    renew_orchestration_lease,
+    wait_while_line_moves,
 )
-from loregarden.services.docker_leases import (
+from loregarden.services.capacity.docker_leases import (
     DockerReservation,
     release_lease,
     reserve,
+)
+from loregarden.services.cli_settings import (
+    get_ticket_orchestration_runtime,
 )
 from loregarden.services.orchestration_capacity import parent_lease_for
 from loregarden.services.provider_fallback import resolve_dispatch_choice
 from loregarden.services.runs.run_cancellation import cancel_requested
 from loregarden.services.runs.run_wait_log import RunWaitLog
-from loregarden.services.stage_docker_capacity import stage_docker_capacity
+from loregarden.services.stages.stage_docker_capacity import stage_docker_capacity
 from sqlmodel import Session
 
 logger = logging.getLogger(__name__)

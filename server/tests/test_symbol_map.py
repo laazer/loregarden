@@ -554,7 +554,7 @@ def test_extract_knows_nothing_about_a_session_git_or_the_filesystem():
         "io",
         "shutil",
         "loregarden.db",
-        "loregarden.services.git_subprocess",
+        "loregarden.services.git.git_subprocess",
     ):
         assert not any(
             name == forbidden or name.startswith(f"{forbidden}.") for name in imported

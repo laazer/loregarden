@@ -18,7 +18,7 @@ from loregarden.services.target_branch import (
     refresh_integration_branch,
     resolve_target_branch,
 )
-from loregarden.services.ticket_dependencies import TicketDependencyService
+from loregarden.services.tickets.ticket_dependencies import TicketDependencyService
 from sqlmodel import Session
 from tests.worktree_helpers import commit_on, git, make_repo
 
@@ -287,7 +287,7 @@ def test_the_mcp_blocked_by_entry_keeps_its_reason_and_target_and_gains_no_remed
     orchestrator's prose hold line (`builtin_orchestrator._why`); this payload
     is a different reader and must not pick it up.
     """
-    from loregarden.services.ticket_state_payload import blocked_by_summaries
+    from loregarden.services.tickets.ticket_state_payload import blocked_by_summaries
 
     ms = _ticket(session, workspace, "ms", kind=WorkItemType.MILESTONE)
     a = _ticket(session, workspace, "a", parent=ms, state=TicketState.DONE)
@@ -310,7 +310,7 @@ def test_the_mcp_blocked_by_entry_keeps_its_reason_and_target_and_gains_no_remed
 
 def test_an_initiatives_blocked_by_lists_its_unfinished_prerequisites(session):
     """An initiative has no workspace to land in, so it is blocked by what is not done."""
-    from loregarden.services.ticket_state_payload import blocked_by_summaries
+    from loregarden.services.tickets.ticket_state_payload import blocked_by_summaries
 
     def initiative(external_id: str, state: TicketState) -> Ticket:
         ticket = Ticket(

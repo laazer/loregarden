@@ -35,7 +35,7 @@ from loregarden.services.oversized_ticket_split import (
     SPLIT_AT_ACCEPTANCE_CRITERIA,
     TICKET_SPLIT_CLI_PROFILE,
 )
-from loregarden.services.ticket_dependencies import TicketDependencyService
+from loregarden.services.tickets.ticket_dependencies import TicketDependencyService
 from loregarden.services.workflow_state import parse_stage_map, set_stage_status
 from loregarden.testing.factories import DEFAULT_CRITERIA
 from sqlalchemy import text

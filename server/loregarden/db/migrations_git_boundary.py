@@ -6,7 +6,7 @@ migration ahead of it (the boundary verdict a receiving stage records is the
 next) is better off owning its own module than adding to the pile.
 
 See ``models.domain.schemas.GitBoundary`` for what the columns mean and
-``services.git_boundary`` for how they are read and written.
+``services.git.git_boundary`` for how they are read and written.
 """
 
 from __future__ import annotations

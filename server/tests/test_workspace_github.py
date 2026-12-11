@@ -32,7 +32,8 @@ from fastapi.testclient import TestClient
 from loregarden.config import settings
 from loregarden.mcp.tools import execute_tool
 from loregarden.models.domain import Workspace
-from loregarden.services import git_subprocess, workspace_bootstrap, workspace_repository
+from loregarden.services import workspace_bootstrap, workspace_repository
+from loregarden.services.git import git_subprocess
 from loregarden.services.operations import Transport
 from sqlmodel import Session, select
 

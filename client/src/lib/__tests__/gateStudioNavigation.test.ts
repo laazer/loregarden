@@ -10,6 +10,7 @@ const targets: GateStudioTarget[] = [
   { workspaceSlug: "blobert", workflowSlug: "blobert-tdd", controlId: null },
   { workspaceSlug: "blobert", workflowSlug: "blobert-tdd", controlId: "gate-stage:a%3Ab" },
   { workspaceSlug: "blobert", workflowSlug: null, controlId: "transition-command:0" },
+  { workspaceSlug: "blobert", workflowSlug: null, controlId: null, workspaceWide: true },
 ];
 
 describe("Gate Studio paths", () => {

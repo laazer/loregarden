@@ -10,7 +10,7 @@ import re
 import subprocess
 
 from loregarden.models.domain import Workspace
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.workspace_paths import resolve_workspace_root
 from pydantic import BaseModel
 

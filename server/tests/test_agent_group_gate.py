@@ -41,7 +41,7 @@ from loregarden.services.rework_feedback import (
     rework_reroute_count,
 )
 from loregarden.services.rework_resume import plan_rework_resume
-from loregarden.services.stage_retry_budget import (
+from loregarden.services.stages.stage_retry_budget import (
     count_gate_fix_attempts,
     gate_failure_artifact_title,
 )

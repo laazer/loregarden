@@ -20,7 +20,7 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.services import exit_action_dispatch, exit_actions
-from loregarden.services.gate_approvals import create_workflow_gate_approval
+from loregarden.services.gates.gate_approvals import create_workflow_gate_approval
 from loregarden.services.orchestration import ApprovalService
 from sqlmodel import Session, select
 from tests.test_exit_action_inbox import gated_ticket_fixture  # noqa: F401 - pytest fixture

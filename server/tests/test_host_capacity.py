@@ -1,4 +1,4 @@
-"""`services/host_capacity`: the host pool's ceiling, read without spawning a process.
+"""`services/capacity/host_capacity`: the host pool's ceiling, read without spawning a process.
 
 The probe used to fork `sysctl -n hw.memsize` with a 5s timeout, and under memory
 pressure the fork alone outran it — refusing host claims on a fresh pool at the
@@ -19,8 +19,8 @@ from unittest import mock
 import pytest
 from loregarden.config import settings
 from loregarden.models.domain.enums_capacity import DockerCeilingSource
-from loregarden.services import host_capacity
-from loregarden.services.docker_capacity import Ceiling
+from loregarden.services.capacity import host_capacity
+from loregarden.services.capacity.docker_capacity import Ceiling
 
 
 @pytest.fixture(name="probed")

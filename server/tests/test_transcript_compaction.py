@@ -14,7 +14,7 @@ from loregarden.db.session import JOURNAL_SIZE_LIMIT_BYTES
 from loregarden.models.domain import AgentRun, RunStatus
 from loregarden.services.artifact_service import extract_pytest_sections_from_stream_json
 from loregarden.services.invariants import run_invariant
-from loregarden.services.stage_report import final_agent_message, result_envelope
+from loregarden.services.stages.stage_report import final_agent_message, result_envelope
 from loregarden.services.transcript_invariant import (
     REPAIR_BATCH,
     STORED_TRANSCRIPTS_ARE_BOUNDED,

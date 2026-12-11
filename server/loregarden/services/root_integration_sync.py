@@ -36,7 +36,7 @@ from pathlib import Path
 
 from loregarden.models.domain import Ticket
 from loregarden.services.branch_names import resolve_ticket_branch
-from loregarden.services.git_merge_noco import (
+from loregarden.services.git.git_merge_noco import (
     MergeOutcome,
     MoveRef,
     advance_tips,
@@ -44,7 +44,7 @@ from loregarden.services.git_merge_noco import (
     read_branch_tips,
     rev,
 )
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.own_tree_files import excluding_own_files
 
 logger = logging.getLogger(__name__)

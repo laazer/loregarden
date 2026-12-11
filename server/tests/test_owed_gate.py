@@ -32,7 +32,7 @@ from loregarden.models.domain import (
 )
 from loregarden.models.domain.enums import utcnow
 from loregarden.services.builtin_orchestrator import BuiltinOrchestrator
-from loregarden.services.gate_runner import GateRunResult
+from loregarden.services.gates.gate_runner import GateRunResult
 from loregarden.services.orchestration import ApprovalService, OrchestrationService
 from loregarden.services.orchestration_profile import GatesConfig, OrchestrationProfile
 from loregarden.services.owed_gate import owed_gate
@@ -339,7 +339,7 @@ def test_a_stage_whose_worktree_is_gone_is_not_gated_on_the_shared_checkout(
         graded.append(from_stage)
         return GateRunResult(ok=True, outcome=GateOutcome.PASSED)
 
-    with mock.patch("loregarden.services.gate_recovery.run_transition_gates", spy):
+    with mock.patch("loregarden.services.gates.gate_recovery.run_transition_gates", spy):
         _drive(db_session, finished, "true")
 
     assert graded == [NEXT]

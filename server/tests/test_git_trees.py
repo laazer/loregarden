@@ -1,6 +1,6 @@
 """Which checkout a path belongs to, answered from any linked worktree.
 
-`services/git_trees` exists because two decisions inside `ensure_ticket_branch`
+`services/git/git_trees` exists because two decisions inside `ensure_ticket_branch`
 were reading `repo_root` as the repository's main working tree, and once 779
 stopped skipping that call for worktree runs `repo_root` is routinely the
 ticket's own worktree (lg-milestone-that-916). The answer has to come from git,
@@ -20,8 +20,8 @@ from pathlib import Path
 from unittest import mock
 
 import pytest
-from loregarden.services.git_subprocess import scrubbed_git_env
-from loregarden.services.git_trees import is_main_working_tree, main_working_tree
+from loregarden.services.git.git_subprocess import scrubbed_git_env
+from loregarden.services.git.git_trees import is_main_working_tree, main_working_tree
 
 
 def _git(args: list[str], *, cwd: Path) -> subprocess.CompletedProcess[str]:
@@ -90,7 +90,7 @@ def test_importing_git_trees_pulls_in_no_database_module():
     cycle that makes that impossible.
     """
     probe = (
-        "import loregarden.services.git_trees, sys;"
+        "import loregarden.services.git.git_trees, sys;"
         "print([m for m in sys.modules if m.startswith('loregarden.db')])"
     )
     result = subprocess.run(

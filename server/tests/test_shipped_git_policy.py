@@ -17,7 +17,7 @@ from unittest import mock
 
 import pytest
 from loregarden.models.domain import Workspace
-from loregarden.services.git_automation_config import enabled_steps, resolve_git_automation
+from loregarden.services.git.git_automation_config import enabled_steps, resolve_git_automation
 from loregarden.services.publish_tree import tree_chain
 
 
@@ -173,7 +173,7 @@ def test_a_chat_turns_work_is_committed_and_pushed_under_the_shipped_policy(tmp_
                 args, 0, stdout="https://github.com/o/r/pull/1\n" if opened else "", stderr=""
             )
 
-        with mock.patch("loregarden.services.git_automation._gh", side_effect=fake_gh):
+        with mock.patch("loregarden.services.git.git_automation._gh", side_effect=fake_gh):
             outcome = publish_chat_turn(session, run.id, chat, workspace)
 
     assert outcome is not None
@@ -239,7 +239,7 @@ def test_the_summary_for_a_commit_only_policy_does_not_claim_a_push():
     from pathlib import Path
 
     from loregarden.services.chat_publish import TurnPublishOutcome
-    from loregarden.services.git_automation import AutomationResult, StepResult
+    from loregarden.services.git.git_automation import AutomationResult, StepResult
 
     summary = TurnPublishOutcome(
         repo_root=Path("/tmp/tree"),

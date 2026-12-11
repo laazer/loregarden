@@ -15,8 +15,8 @@ from pathlib import Path
 from loregarden.models.domain import BaxterChatSession, Workspace, Worktree, WorktreeState
 from loregarden.services.branch_landed import branch_work_has_landed
 from loregarden.services.chat_publish import unpublished_commits
-from loregarden.services.git_automation_config import base_branch
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_automation_config import base_branch
+from loregarden.services.git.git_subprocess import run_git
 from sqlmodel import Session, col, select
 
 logger = logging.getLogger(__name__)

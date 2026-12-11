@@ -31,9 +31,9 @@ from loregarden.services.runs.run_duration_stats import (
     project_lane_waits,
 )
 from loregarden.services.runs.run_latest_activity import latest_activity
-from loregarden.services.ticket_activity import classify_ticket_activity
-from loregarden.services.ticket_stage_progress import stage_progress
-from loregarden.services.ticket_tree_estimate import TicketTreeEstimator
+from loregarden.services.tickets.ticket_activity import classify_ticket_activity
+from loregarden.services.tickets.ticket_stage_progress import stage_progress
+from loregarden.services.tickets.ticket_tree_estimate import TicketTreeEstimator
 from sqlmodel import Session, col, select
 
 

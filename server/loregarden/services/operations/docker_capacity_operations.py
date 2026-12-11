@@ -23,12 +23,16 @@ from typing import Any
 
 from loregarden.config import settings
 from loregarden.models.domain import DockerLease, DockerWaitBasis
-from loregarden.services.capacity_priority import prioritize_lease
-from loregarden.services.docker_board import capacity_status
-from loregarden.services.docker_leases import drain_waiters, force_release_lease
-from loregarden.services.docker_ledger import as_utc
-from loregarden.services.docker_poll_guard import PollDecision, note_poll
-from loregarden.services.docker_wait_estimate import UNKNOWN_WAIT, WaitEstimate, poll_interval_for
+from loregarden.services.capacity.capacity_priority import prioritize_lease
+from loregarden.services.capacity.docker_board import capacity_status
+from loregarden.services.capacity.docker_leases import drain_waiters, force_release_lease
+from loregarden.services.capacity.docker_ledger import as_utc
+from loregarden.services.capacity.docker_poll_guard import PollDecision, note_poll
+from loregarden.services.capacity.docker_wait_estimate import (
+    UNKNOWN_WAIT,
+    WaitEstimate,
+    poll_interval_for,
+)
 from loregarden.services.operations.spec import (
     Caller,
     Effect,

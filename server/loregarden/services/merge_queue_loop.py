@@ -93,9 +93,9 @@ from loregarden.models.domain import (
     comparable_utc,
     utcnow,
 )
-from loregarden.services.git_automation import push_commit_as
-from loregarden.services.git_merge_noco import MergeOutcome, restack_onto
-from loregarden.services.git_subprocess import run_gh, run_git
+from loregarden.services.git.git_automation import push_commit_as
+from loregarden.services.git.git_merge_noco import MergeOutcome, restack_onto
+from loregarden.services.git.git_subprocess import run_gh, run_git
 from loregarden.services.github_pr_listing import GitHubReadError
 from loregarden.services.merge_preservation import target_preserved
 from loregarden.services.merge_queue import (

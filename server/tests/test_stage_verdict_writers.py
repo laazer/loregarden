@@ -36,7 +36,7 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.services.builtin_orchestrator import BuiltinOrchestrator
-from loregarden.services.gate_recovery import GateDecision
+from loregarden.services.gates.gate_recovery import GateDecision
 from loregarden.services.handoff_store import build_handoff_doc, store_handoff
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
@@ -47,7 +47,7 @@ from loregarden.services.parallel_stage import (
     reconcile_parallel_stage,
 )
 from loregarden.services.rework_feedback import render_rework_feedback, rework_reroute_count
-from loregarden.services.stage_verdict import StageVerdict, routing_outcome
+from loregarden.services.stages.stage_verdict import StageVerdict, routing_outcome
 from loregarden.services.superseded_report_blocks import blocked_on_a_superseded_report
 from loregarden.services.workflow_routing import apply_stage_route
 from loregarden.services.workflow_state import initial_stages_json, parse_stage_map

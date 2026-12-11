@@ -57,7 +57,7 @@ true. Verify every waiver on a changed line:
   `contextlib.suppress(Exception)`) whose body is inert reports success the code never
   had: log it, re-raise it, record it on the result, or narrow the catch. Gate:
   `py-silent-except`.
-- Shell out to git (and `gh`) only through `loregarden.services.git_subprocess.run_git`:
+- Shell out to git (and `gh`) only through `loregarden.services.git.git_subprocess.run_git`:
   `GIT_DIR` overrides `cwd`, so an unscrubbed call can act on the wrong repository. Gate:
   `py-git-subprocess`.
 - Migrations are append-only, each guarding its own changes; never rewrite an applied id.

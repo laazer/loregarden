@@ -24,7 +24,7 @@ from loregarden.services.change_pr import (
     ChangeRequest,
     open_change_pr,
 )
-from loregarden.services.git_subprocess import GhAccountUnavailable, gh_token_for_user
+from loregarden.services.git.git_subprocess import GhAccountUnavailable, gh_token_for_user
 from loregarden.services.workspace_integration import is_loregarden, primary_checkout
 from loregarden.services.workspace_paths import resolve_workspace_root
 from sqlmodel import Session

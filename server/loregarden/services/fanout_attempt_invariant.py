@@ -30,13 +30,13 @@ from loregarden.models.domain import (
     WorktreeState,
 )
 from loregarden.models.domain.status_groups import UNFINISHED_RUN_STATUSES
-from loregarden.services import stage_fanout_groups as groups
 from loregarden.services.fanout_attempt_discard import discard_attempt_tree
 from loregarden.services.fanout_attempt_settle import (
     IN_FLIGHT_ATTEMPT_STATUSES,
     settle_fanout_attempt,
 )
 from loregarden.services.invariants import Invariant, Violation
+from loregarden.services.stages import stage_fanout_groups as groups
 from loregarden.services.workspace_paths import resolve_workspace_root
 from loregarden.services.worktree_lifecycle import fanout_attempt_keep_reason
 from loregarden.services.worktree_service import WorktreeService

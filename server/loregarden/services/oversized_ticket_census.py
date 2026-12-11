@@ -27,7 +27,7 @@ from __future__ import annotations
 from loregarden.models.domain import Ticket
 from loregarden.services.acceptance_criteria import MAX_ACCEPTANCE_CRITERIA, load_criteria
 from loregarden.services.invariants import Violation
-from loregarden.services.ticket_growth_guard import MAX_DESCRIPTION_CHARS
+from loregarden.services.tickets.ticket_growth_guard import MAX_DESCRIPTION_CHARS
 from sqlmodel import Session, select
 
 

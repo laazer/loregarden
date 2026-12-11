@@ -26,8 +26,8 @@ from enum import StrEnum
 from pathlib import Path
 
 from loregarden.models.domain import Ticket, Workspace
-from loregarden.services.git_automation_config import base_branch
-from loregarden.services.git_merge_noco import read_branch_tips
+from loregarden.services.git.git_automation_config import base_branch
+from loregarden.services.git.git_merge_noco import read_branch_tips
 from loregarden.services.integration_branch_health import MergeTurn, schedule_merge_turn
 from loregarden.services.integration_branch_moves import mover
 from loregarden.services.integration_conflict_card import (
@@ -41,7 +41,7 @@ from loregarden.services.target_branch import (
     integration_branch_for,
     refresh_from_tips,
 )
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.tree_root import subtree_root
 from loregarden.services.work_landed import landing_commit
 from loregarden.services.workspace_paths import resolve_workspace_root

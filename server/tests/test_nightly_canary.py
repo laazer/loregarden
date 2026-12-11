@@ -436,7 +436,7 @@ def test_every_named_writer_refuses_a_canary_in_its_source():
 #: Functions that run `gh pr create` but cannot be reached with a canary's work,
 #: each with the reason. A new `gh pr create` site must be guarded or listed here.
 _PR_CREATORS_REACHED_ONLY_THROUGH_A_GUARD = {
-    "loregarden.services.git_automation._open_pr": (
+    "loregarden.services.git.git_automation._open_pr": (
         "ticket work reaches it only through publish_tree -> publish_branch (guarded); "
         "publish_run publishes chat turns, which are not tickets"
     ),

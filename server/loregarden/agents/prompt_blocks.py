@@ -11,6 +11,8 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 
+from loregarden.services.thresholds.interpolate import UnresolvedThreshold, resolve_into
+
 logger = logging.getLogger(__name__)
 
 #: Heading the agent's configured role body is rendered under, on every surface.
@@ -97,6 +99,7 @@ def titled_block(
     *,
     cap: int = 0,
     truncations: list[PromptTruncation] | None = None,
+    unresolved: list[UnresolvedThreshold] | None = None,
 ) -> list[str]:
     """A titled prompt block, or nothing when the body is empty.
 
@@ -105,9 +108,16 @@ def titled_block(
     Pass `truncations` to be told when `cap` actually bites. Without it a cut is
     still made at a section boundary and still logged, but the caller has no way
     to report it — which is why the executor passes a list.
+
+    Threshold placeholders are resolved HERE, before `cap` is measured or
+    applied. Resolving after the cut would halve a placeholder in exactly the
+    long bodies the cap exists for, and the cut's own notice would then report a
+    length the agent never received. `unresolved` is the same shape as
+    `truncations`, for the same reason.
     """
     if not body:
         return []
+    body = resolve_into(body, unresolved)
     if not cap or len(body) <= cap:
         return ["", title, body]
 
@@ -121,6 +131,11 @@ def titled_block(
     return ["", title, kept]
 
 
-def raw_block(body: str) -> list[str]:
-    """An untitled prompt block that supplies its own headings."""
-    return ["", body] if body else []
+def raw_block(body: str, *, unresolved: list[UnresolvedThreshold] | None = None) -> list[str]:
+    """An untitled prompt block that supplies its own headings.
+
+    Resolves placeholders too: wiring only `titled_block` would leave every
+    common-asset module that supplies its own headings unresolved, and the
+    braces would reach the agent raw.
+    """
+    return ["", resolve_into(body, unresolved)] if body else []

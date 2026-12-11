@@ -108,8 +108,8 @@ Capture against a copy of production, never fixtures or an empty database. `agen
 section 2 has the procedure and the script: a branch server on a `snapshot` database, a
 client pointed at it, then `npm run visual-qa -- --base-url <client url>` from `client/`
 (exit 1 is a failure; exit 3 is INCONCLUSIVE, never a pass), and both instances stopped
-when you are done. Never start a second server on the live database. Memory is blanked in
-a sandbox, so a memory surface checked there is checked empty: say so in your evidence.
+when done. Never start a second server on the live database. Memory is blanked in a
+sandbox, so a memory surface checked there is checked empty: say so in your evidence.
 
 ## Check what the surface is for
 
@@ -119,22 +119,21 @@ largest realistic volume. Check each against the sandbox screenshots:
 
 - **Does the screen answer its question** at production volume, above the fold, without the
   operator opening anything else?
-- **Is the action there, and does it work?** Click it. A link to a ticket must land on that
-  ticket.
-- **What does the largest real case look like?** Name the count you saw. A wall of repeated rows,
-  a graph with no edges, or a page of stale items the operator cannot act on fails the surface
+- **Is the action there, and does it work?** Click it; a link to a ticket must land on it.
+- **What does the largest real case look like?** Name the count. A wall of repeated rows, a
+  graph with no edges, or a page of stale items the operator cannot act on fails the surface
   even when all five states render.
 
 If the ticket touches a surface and carries none of these three criteria, the design stage was
 skipped in substance, and you cannot judge a purpose nobody wrote down. Report `needs_rework`
-with `reroute_to_stage: ui-design`, naming which of the three is missing — do not invent the
-criteria yourself and grade against them.
+with `reroute_to_stage: ui-design`, naming which is missing — do not invent criteria yourself
+and grade against them.
 
 ## Check the layout fits the question
 
 Judge each screenshot against `agent_context/agents/common_assets/ux_surfaces_v1.md` section 3: a real `<table>`, forms and imports in a
-modal. The visual-qa script reports `tabular-list` and `key-value-table`; read each hit
-against the design criteria, never pass one unread, never fail one they justify.
+modal. The script reports `tabular-list` and `key-value-table`; read each hit against the
+design criteria, never pass one unread, never fail one they justify.
 
 ## Check the visual hierarchy
 
@@ -167,7 +166,7 @@ Attach the run as evidence with `loregarden_attach_evidence`:
    }}
   ```
 
-  At most 12 screenshots, 10 MB each, PNG/JPEG/GIF/WebP. They are copied in when you
+  At most {{lg:threshold:MAX_SCREENSHOTS}} screenshots (`MAX_SCREENSHOTS`), {{lg:threshold:MAX_CAPTURE_BYTES}} MB each (`MAX_CAPTURE_BYTES`), PNG/JPEG/GIF/WebP. Copied in when you
   attach, so a path under `.visual-qa/` is fine. A malformed block is refused whole with
   the field named; fix it and attach again.
 

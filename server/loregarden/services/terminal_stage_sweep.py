@@ -60,7 +60,7 @@ from loregarden.services.orchestration import (
 )
 from loregarden.services.orchestrator_decisions import record_orchestrator_decision
 from loregarden.services.stranded_resolver_pins import serve_stranded_resolver
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.workflow_service import resolve_ticket_stages
 from loregarden.services.workflow_state import parse_stage_map
 from sqlmodel import Session, col, select

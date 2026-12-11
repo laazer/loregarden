@@ -6,7 +6,7 @@ the ambient environment through therefore operates on whatever repository the
 parent was bound to — not `repo`. That is not hypothetical: it was the root
 cause of the pre-push worktree failures, and seven services carried the defect.
 
-`loregarden.services.git_subprocess.run_git` scrubs the repo-binding variables
+`loregarden.services.git.git_subprocess.run_git` scrubs the repo-binding variables
 and is the one place allowed to build a raw git argv. This gate keeps it that
 way, because the invariant is otherwise invisible — the broken call looks
 exactly like the correct one at the call site.
@@ -68,12 +68,12 @@ _SPAWN_FUNCTIONS: frozenset[str] = frozenset(
 )
 
 # The helper itself must build a raw git argv — it is the chokepoint.
-_HELPER_SUFFIX = ("loregarden", "services", "git_subprocess.py")
+_HELPER_SUFFIX = ("loregarden", "services", "git", "git_subprocess.py")
 
 _HELP = """
 💡 Fix: route it through the shared helper.
 
-    from loregarden.services.git_subprocess import run_git
+    from loregarden.services.git.git_subprocess import run_git
 
     run_git(["status", "--porcelain"], cwd=repo, capture_output=True, text=True)
 
@@ -96,7 +96,7 @@ def _is_exempt(path: Path) -> bool:
     parts = path.parts
     if "tests" in parts or path.name.startswith("test_"):
         return True
-    return parts[-3:] == _HELPER_SUFFIX
+    return parts[-len(_HELPER_SUFFIX) :] == _HELPER_SUFFIX
 
 
 def _spawn_call_name(func: ast.expr) -> str | None:

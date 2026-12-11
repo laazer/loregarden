@@ -12,10 +12,10 @@ from loregarden.models.domain import (
     WorkItemType,
     Workspace,
 )
-from loregarden.services.ticket_dependencies import refuse_reparent_onto_a_prerequisite
-from loregarden.services.ticket_ids import respell_external_id
-from loregarden.services.ticket_split_view import split_ticket_ids
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_dependencies import refuse_reparent_onto_a_prerequisite
+from loregarden.services.tickets.ticket_ids import respell_external_id
+from loregarden.services.tickets.ticket_split_view import split_ticket_ids
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from sqlmodel import Session, col, func, select
 
 #: SQLite's bound-parameter limit is far above this; it keeps one IN list small.

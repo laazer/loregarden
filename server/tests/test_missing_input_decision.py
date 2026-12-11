@@ -39,7 +39,7 @@ from loregarden.services.missing_input_decision import (
 )
 from loregarden.services.orchestration import ApprovalService, OrchestrationService
 from loregarden.services.seed import seed_database
-from loregarden.services.ticket_worktree import TicketCheckout
+from loregarden.services.tickets.ticket_worktree import TicketCheckout
 from loregarden.services.triage_service import build_triage_prompt
 from loregarden.services.workflow_service import resolve_ticket_stages, workflow_instance_for
 from loregarden.services.workflow_state import parse_stage_map, set_stage_status
@@ -85,7 +85,7 @@ def checkout_fixture(tmp_path: Path):
     _git(repo, "commit", "-q", "-m", "init")
     _git(repo, "checkout", "-q", "-b", "ticket")
     with patch(
-        "loregarden.services.stage_readiness.resolve_ticket_checkout",
+        "loregarden.services.stages.stage_readiness.resolve_ticket_checkout",
         return_value=TicketCheckout(repo, "main"),
     ):
         yield repo

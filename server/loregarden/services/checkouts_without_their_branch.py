@@ -19,7 +19,7 @@ from pathlib import Path
 
 from loregarden.models.domain import Workspace, Worktree
 from loregarden.services.directory_release import DirectoryState, directory_state
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.workspace_paths import resolve_workspace_root
 from sqlmodel import Session, col, select
 

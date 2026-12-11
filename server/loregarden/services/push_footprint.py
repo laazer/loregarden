@@ -29,7 +29,7 @@ from loregarden.models.domain import (
     WorkspacePushFootprint,
 )
 from loregarden.models.domain.enums import utcnow
-from loregarden.services.docker_capacity import CLASS_WEIGHTS
+from loregarden.services.capacity.docker_capacity import CLASS_WEIGHTS
 from sqlmodel import Session, col, select
 
 #: What a pre-push command with no recorded footprint, and no workspace default,

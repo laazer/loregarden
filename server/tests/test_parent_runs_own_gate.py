@@ -38,7 +38,7 @@ from loregarden.services.parent_gate_dispatch import (
 from loregarden.services.reconciliation import PERIODIC_STEPS
 from loregarden.services.requeue import requeue_stage
 from loregarden.services.runs.run_concurrency import find_active_orchestration_run
-from loregarden.services.ticket_rollup import (
+from loregarden.services.tickets.ticket_rollup import (
     OWN_WORK_NOTE,
     reconcile_ancestors,
     reconcile_parent,

@@ -23,7 +23,7 @@ from loregarden.models.domain import (
 )
 from loregarden.services.parallel_stage import prepare_tree_for_parallel_stage
 from loregarden.services.target_branch import resolve_target_branch
-from loregarden.services.ticket_worktree import resolve_execution_root
+from loregarden.services.tickets.ticket_worktree import resolve_execution_root
 from loregarden.services.worktree_service import WorktreeService
 from sqlmodel import Session
 from tests.worktree_helpers import (
@@ -247,7 +247,7 @@ def _sha(cwd, ref="HEAD") -> str:
 
 
 def _ancestor(cwd, ancestor: str, descendant: str) -> bool:
-    from loregarden.services.git_subprocess import scrubbed_git_env
+    from loregarden.services.git.git_subprocess import scrubbed_git_env
 
     return (
         subprocess.run(
@@ -1147,7 +1147,7 @@ def _resolution_spies():
 
     return calls, (
         patch("loregarden.agents.executors.cli.resolve_target_branch", spy),
-        patch("loregarden.services.ticket_worktree.resolve_target_branch", spy),
+        patch("loregarden.services.tickets.ticket_worktree.resolve_target_branch", spy),
     )
 
 
@@ -1495,7 +1495,7 @@ def _parallel_resolution_spies():
 
     return calls, (
         patch("loregarden.services.parallel_stage.resolve_target_branch", spy),
-        patch("loregarden.services.ticket_worktree.resolve_target_branch", spy),
+        patch("loregarden.services.tickets.ticket_worktree.resolve_target_branch", spy),
     )
 
 
@@ -2018,7 +2018,7 @@ def _ensure_branch_spy(start_points: list[str]):
     tree the handoff hands over — the point of AC2 is that the branch reported
     and the branch merged in are one answer, which a stub cannot show.
     """
-    from loregarden.services.git_branch import ensure_ticket_branch as real
+    from loregarden.services.git.git_branch import ensure_ticket_branch as real
 
     def spy(repo_root, ticket, *, session, start_point="", ignoring=(), seat=None):
         start_points.append(start_point)

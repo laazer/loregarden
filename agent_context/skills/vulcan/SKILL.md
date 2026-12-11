@@ -63,7 +63,7 @@ validates, and rolls back with violations on failure makes that impossible
 rather than merely discouraged.
 
 Two non-negotiables: anything shelling out to `git` or `gh` goes through
-`loregarden.services.git_subprocess.run_git` (`GIT_DIR` beats `cwd`; the
+`loregarden.services.git.git_subprocess.run_git` (`GIT_DIR` beats `cwd`; the
 `py-git-subprocess` gate enforces it), and a new gate must run in CI as well as
 lefthook — `LEFTHOOK=0` makes a lefthook-only gate advisory.
 

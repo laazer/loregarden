@@ -89,7 +89,7 @@ def f(repo):
 
 ALLOWED = {
     "routed_through_helper": """
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 
 def f(repo):
     return run_git(["status"], cwd=repo, capture_output=True)
@@ -97,7 +97,7 @@ def f(repo):
     "explicit_env_is_deliberate": """
 import subprocess
 
-from loregarden.services.git_subprocess import scrubbed_git_env
+from loregarden.services.git.git_subprocess import scrubbed_git_env
 
 def f(repo):
     return subprocess.run(["gh", "pr", "view"], cwd=repo, env=scrubbed_git_env())
@@ -155,7 +155,13 @@ def test_tests_are_exempt(tmp_path):
 
 def test_the_helper_itself_is_exempt():
     """git_subprocess.py must build a raw git argv — it is the chokepoint."""
-    helper = Path(__file__).resolve().parents[1] / "loregarden" / "services" / "git_subprocess.py"
+    helper = (
+        Path(__file__).resolve().parents[1]
+        / "loregarden"
+        / "services"
+        / "git"
+        / "git_subprocess.py"
+    )
     assert helper.exists()
     assert checker.main([str(helper)]) == 0
     # And it does contain the raw call the gate would otherwise flag.

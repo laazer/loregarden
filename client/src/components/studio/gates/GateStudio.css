@@ -1,77 +1,47 @@
 /* Gate Studio's own chrome (lg-gate-studio-863). The editor and cards reuse
    WorkspaceGatesPanel.css; every colour here is a theme token. */
 
-/* The rail reuses Agent/Workflow Studio's library cards (index.css); its
-   entries are router links, so drop the anchor underline. */
-.gate-studio-rail .studio-library-item {
-  text-decoration: none;
-}
-
-.gate-studio-list {
-  margin-bottom: 14px;
-}
-
-/* The rail is a column: the workspace picker stays put and the workflow list
-   under it scrolls, however many workspaces or workflows there are. */
-.gate-studio-rail {
+/* The page: the index or one record, scrolling as one column like the other studios. */
+.gate-studio-page {
   display: flex;
   flex-direction: column;
-  overflow: hidden;
-  padding-bottom: 0;
+  height: 100%;
+  min-height: 0;
 }
 
-.gate-rail-head {
-  flex: none;
+/* The index and the record pad and scroll themselves; anything else here
+   (the unsaved banner, a load error, a hint) takes their inset. */
+.gate-studio-page > :not(.studio-index):not(.studio-record) {
+  margin: 16px 24px 0;
+}
+
+.gate-index-workspace {
   display: flex;
-  flex-direction: column;
-  gap: 6px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
   margin-bottom: 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--bd);
+  border-radius: 8px;
+  background: var(--bg2);
 }
 
-.gate-rail-head .studio-library-section-label {
+.gate-index-workspace-title {
   margin: 0;
+  font-size: var(--fs-body);
 }
 
-.gate-workspace-picker,
-.gate-workflow-filter {
-  width: 100%;
+.gate-index-count {
+  color: var(--txm);
+  font-size: var(--fs-small);
+  white-space: nowrap;
 }
 
-.gate-workflow-filter {
-  margin-bottom: 8px;
-}
-
-.gate-rail-scroll {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding-bottom: 16px;
-}
-
-.gate-studio-shell .studio-editor {
-  min-height: 0;
-}
-
-/* A narrow pane has no room for a side rail: stack it above the editor and
-   let the whole panel scroll as one page. */
-@media (max-width: 860px) {
-  .gate-studio-shell {
-    flex-direction: column;
-    overflow-y: auto;
-  }
-
-  .gate-studio-shell .gate-studio-rail {
-    width: auto;
-    max-height: 45vh;
-    border-right: 0;
-    border-bottom: 1px solid var(--bd);
-  }
-
-  .gate-studio-shell .studio-editor {
-    flex: none;
-    overflow-y: visible;
-    padding: 18px 16px 48px;
-  }
+.gate-index-runs {
+  margin-right: 6px;
+  padding: 0 6px;
+  border-radius: 999px;
 }
 
 /* In-content links: the breadcrumb, the control list, inline prose links. */
@@ -97,15 +67,6 @@
   background: color-mix(in srgb, var(--grn) 16%, transparent);
 }
 
-.gate-studio-breadcrumb {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  margin-bottom: 12px;
-  color: var(--txl);
-  font-size: var(--fs-body);
-}
 
 .gate-studio-link--inline {
   display: inline;
@@ -119,10 +80,6 @@
   background: none;
 }
 
-.gate-studio-breadcrumb .gate-studio-link {
-  display: inline-flex;
-  padding: 2px 4px;
-}
 
 .gate-studio-sections {
   display: flex;
@@ -158,33 +115,6 @@
 .gate-studio-tone--advisory {
   background: var(--bg2);
   color: var(--txm);
-}
-
-.gate-studio-controls {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.gate-studio-controls li {
-  display: flex;
-  flex-direction: column;
-  padding: 4px 0;
-  border-bottom: 1px solid var(--bd);
-}
-
-.gate-studio-controls li:last-child {
-  border-bottom: none;
-}
-
-.gate-studio-value {
-  padding: 0 8px 4px;
-  color: var(--txl);
-  font-size: var(--fs-small);
-  overflow-wrap: anywhere;
 }
 
 .gate-studio-detail h2 {
@@ -228,4 +158,351 @@
   .gate-studio-facts {
     grid-template-columns: 1fr;
   }
+}
+
+/* ---- Workflow gates: matrix, pipeline, editors, save bar ---- */
+
+.gate-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+
+
+/* The view and its editor side by side when there is room, stacked when not. */
+.gate-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+}
+
+@media (min-width: 1280px) {
+  /* The pipeline keeps its editor beside it; the matrix needs its width for the stage columns. */
+  .gate-split:has(> .gate-stage-editor) {
+    grid-template-columns: minmax(220px, 300px) minmax(0, 1fr);
+    align-items: start;
+  }
+
+  /* Beside the editor the stages run top to bottom, so all of them stay in view. */
+  .gate-split:has(> .gate-stage-editor) .gate-pipeline {
+    flex-direction: column;
+    gap: 18px;
+    overflow-x: visible;
+  }
+
+  .gate-split:has(> .gate-stage-editor) .gate-pipeline-card {
+    width: 100%;
+  }
+
+  .gate-split:has(> .gate-stage-editor) .gate-pipeline-step + .gate-pipeline-step::before {
+    content: "↓";
+    left: 50%;
+    top: -16px;
+    transform: translateX(-50%);
+  }
+}
+
+.gate-matrix-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+/* Ten stages do not fit every pane: the table scrolls, the command column stays. */
+.gate-matrix-scroll {
+  overflow-x: auto;
+  border: 1px solid var(--bd);
+  border-radius: 8px;
+}
+
+.gate-matrix {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--fs-small);
+}
+
+.gate-matrix th,
+.gate-matrix td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--bd);
+  text-align: left;
+  vertical-align: middle;
+}
+
+.gate-matrix thead th {
+  background: var(--bg2);
+  color: var(--txl);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.gate-matrix-stage-head {
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.gate-matrix-command-head,
+.gate-matrix-command {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background: var(--bg1);
+  min-width: 220px;
+  max-width: 340px;
+}
+
+.gate-matrix thead .gate-matrix-command-head {
+  background: var(--bg2);
+}
+
+.gate-matrix-command-btn {
+  display: block;
+  width: 100%;
+  padding: 2px 4px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--tx);
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.gate-matrix-command-btn:hover,
+.gate-matrix-command-btn:focus-visible {
+  background: var(--bg2);
+}
+
+.gate-matrix-row--selected > th,
+.gate-matrix-row--selected > td {
+  background: color-mix(in srgb, var(--ac) 10%, var(--bg1));
+}
+
+.gate-matrix-cell {
+  text-align: center;
+}
+
+.gate-matrix-cell input {
+  accent-color: var(--ac);
+  cursor: pointer;
+}
+
+.gate-matrix-cell--all {
+  color: var(--txl);
+}
+
+/* A workspace row runs on every stage: one bar across them, not a dot per cell. */
+.gate-matrix-span {
+  display: block;
+  padding: 0 6px;
+}
+
+.gate-matrix-span-line {
+  display: block;
+  height: 4px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--red) 45%, transparent);
+}
+
+.gate-matrix-command-name {
+  display: block;
+  color: var(--tx);
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.gate-matrix-command-full {
+  display: block;
+  color: var(--txl);
+  font-size: var(--fs-micro);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.gate-matrix .gate-studio-tone {
+  white-space: nowrap;
+}
+
+.gate-matrix-empty {
+  color: var(--txl);
+  text-align: center;
+  padding: 18px 8px;
+}
+
+.gate-matrix-add {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.gate-matrix-add-input {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
+.gate-row-editor,
+.gate-stage-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.gate-row-editor-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.gate-row-editor-scope {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 6px 0 0;
+  padding: 0;
+  border: 0;
+  color: var(--txm);
+  font-size: var(--fs-small);
+}
+
+.gate-row-editor-scope input {
+  accent-color: var(--ac);
+}
+
+.gate-stage-editor-heading {
+  margin: 10px 0 0;
+  font-size: var(--fs-body);
+  color: var(--tx);
+}
+
+.gate-stage-commands {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.gate-stage-commands li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  overflow-wrap: anywhere;
+  color: var(--txm);
+  font-size: var(--fs-small);
+}
+
+.gate-agent-checks {
+  padding: 10px 0 0;
+  border-top: 1px solid var(--bd);
+}
+
+.gate-pipeline {
+  display: flex;
+  gap: 18px;
+  margin: 0;
+  padding: 2px 2px 10px;
+  list-style: none;
+  overflow-x: auto;
+}
+
+.gate-pipeline-step {
+  position: relative;
+  flex: none;
+}
+
+/* The handoff between two stages. */
+.gate-pipeline-step + .gate-pipeline-step::before {
+  content: "→";
+  position: absolute;
+  left: -15px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--txl);
+}
+
+.gate-pipeline-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 180px;
+  padding: 10px 12px;
+  border: 1px solid var(--bd);
+  border-radius: 8px;
+  background: var(--bg2);
+  color: var(--txm);
+  text-align: left;
+  font-size: var(--fs-small);
+  cursor: pointer;
+}
+
+.gate-pipeline-card:hover,
+.gate-pipeline-card:focus-visible {
+  border-color: var(--bd2);
+  color: var(--tx);
+}
+
+.gate-pipeline-card--selected {
+  border-color: var(--ac);
+  background: color-mix(in srgb, var(--ac) 10%, var(--bg2));
+}
+
+.gate-pipeline-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  color: var(--tx);
+  font-weight: 500;
+}
+
+.gate-pipeline-fact {
+  color: var(--txl);
+}
+
+.gate-save-bar {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 10px 14px;
+  border: 1px solid var(--bd);
+  border-radius: 8px;
+  background: var(--bg1);
+}
+
+.gate-save-bar-text {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.gate-save-bar-text p {
+  margin: 0;
+}
+
+.gate-save-bar .gate-banner-actions {
+  flex: none;
+}
+
+.gate-save-bar .gate-banner-actions button {
+  white-space: nowrap;
+}
+
+.gate-index-picker {
+  max-width: 280px;
 }

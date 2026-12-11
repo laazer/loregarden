@@ -33,8 +33,8 @@ from loregarden.models.domain import (
     WorkflowTemplate,
     Workspace,
 )
-from loregarden.services.stage_report import StageReport
-from loregarden.services.stage_verdict import collect_signals, derive_verdict
+from loregarden.services.stages.stage_report import StageReport
+from loregarden.services.stages.stage_verdict import collect_signals, derive_verdict
 from loregarden.services.visual_qa_result import (
     FidelityClaim,
     VisualQaOutcome,

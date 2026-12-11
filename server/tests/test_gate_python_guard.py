@@ -29,7 +29,7 @@ from pathlib import Path
 import pytest
 import yaml
 from loregarden.models.domain import GateOutcome
-from loregarden.services import gate_runner
+from loregarden.services.gates import gate_runner
 from tests.repo_paths import REPO_ROOT
 
 _REPO_ROOT = REPO_ROOT

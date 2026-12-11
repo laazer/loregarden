@@ -34,7 +34,7 @@ from loregarden.models.domain import (
 )
 from loregarden.models.domain.enums import HandoffGateSkip
 from loregarden.services.evidence import resolve_head_sha
-from loregarden.services.git_boundary import read_boundary
+from loregarden.services.git.git_boundary import read_boundary
 from loregarden.services.handoff_certainty import standing_of, unresolvable_evidence
 from loregarden.services.handoff_committed_work import uncommitted_ticket_work
 from loregarden.services.handoff_feed import HandoffItemStatus
@@ -48,8 +48,8 @@ from loregarden.services.handoff_store import (
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.orchestrator_decisions import record_orchestrator_decision
 from loregarden.services.runs.run_worktree_commit import orchestrator_commits_stage_end
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
-from loregarden.services.ticket_worktree import resolve_ticket_root
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_worktree import resolve_ticket_root
 from loregarden.services.workflow_service import resolve_ticket_stages
 from loregarden.services.workspace_paths import resolve_workspace_root
 from sqlmodel import Session

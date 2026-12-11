@@ -12,9 +12,9 @@ from __future__ import annotations
 
 from loregarden.models.domain import Ticket, TicketDependency, WorkItemType
 from loregarden.services.discovered_work import owned_children
-from loregarden.services.ticket_dependencies import TicketDependencyService
-from loregarden.services.ticket_service import TicketService
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_dependencies import TicketDependencyService
+from loregarden.services.tickets.ticket_service import TicketService
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from sqlmodel import Session, select
 
 INTEGRATION_REVIEW_TITLE = "Integration review"

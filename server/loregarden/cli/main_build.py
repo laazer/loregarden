@@ -34,7 +34,7 @@ from pathlib import Path
 from typing import Any
 
 from loregarden.cli.errors import UsageError
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.own_tree_files import excluding_own_files
 
 #: Where main's build is kept, under the primary checkout.

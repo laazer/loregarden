@@ -16,7 +16,7 @@ from unittest import mock
 
 import pytest
 from loregarden.models.domain import OrchestrationRun, OrchestrationRunStatus, utcnow
-from loregarden.services import capacity_line
+from loregarden.services.capacity import capacity_line
 from loregarden.services.land_ticket import land_ticket
 from loregarden.services.runs.run_concurrency import (
     ORCHESTRATION_LEASE,

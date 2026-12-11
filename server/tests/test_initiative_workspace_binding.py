@@ -19,7 +19,7 @@ from loregarden.mcp.tools import execute_tool, normalize_tool_arguments
 from loregarden.models.domain import Ticket, WorkflowInstance, WorkItemType, Workspace
 from loregarden.models.domain.schemas import UpdateTicketRequest
 from loregarden.services.hierarchy_service import build_tree, reparent_ticket
-from loregarden.services.ticket_service import TicketService
+from loregarden.services.tickets.ticket_service import TicketService
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, SQLModel, select
@@ -41,7 +41,7 @@ def _initiative() -> WorkItemType:
 def _validate_workspace_binding(work_item_type: WorkItemType, workspace_id: str | None) -> None:
     """AC1 seam — fail clearly until ticket_workspace_binding lands."""
     try:
-        from loregarden.services.ticket_workspace_binding import validate_workspace_binding
+        from loregarden.services.tickets.ticket_workspace_binding import validate_workspace_binding
     except ImportError as exc:
         raise AssertionError(
             "ticket_workspace_binding.validate_workspace_binding is missing — R1 / AC1–AC3"

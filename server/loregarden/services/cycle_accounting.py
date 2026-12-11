@@ -5,7 +5,7 @@ workflow:
 
     cycles = counted stage attempts / attemptable stage count
 
-The numerator is `services.stage_attempts`. The denominator is the stages of
+The numerator is `services.stages.stage_attempts`. The denominator is the stages of
 the piece's **own resolved `WorkflowInstance`** whose definition names at least
 one agent.
 
@@ -43,7 +43,7 @@ from loregarden.models.domain import AgentRun, Ticket, WorkflowStageDef
 from loregarden.models.domain.cycle_schemas import CyclesUnknown
 from loregarden.services.hierarchy_service import descendants_by_root
 from loregarden.services.initiative_coverage import initiative_coverage
-from loregarden.services.stage_attempts import StageAttempts, count_attempts, runs_by_ticket
+from loregarden.services.stages.stage_attempts import StageAttempts, count_attempts, runs_by_ticket
 from loregarden.services.workflow_service import (
     prime_workflow_instances,
     resolve_ticket_stages,

@@ -33,7 +33,7 @@ from pathlib import Path
 
 from loregarden.config import settings
 from loregarden.models.domain import Workspace
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.path_resolve import expand_path
 from loregarden.services.review_config import (
     CONFIG_FILE,

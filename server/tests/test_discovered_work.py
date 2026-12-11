@@ -38,7 +38,11 @@ from loregarden.services.child_readiness import ordered_children
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.scope_round import decide_finding
 from loregarden.services.seed import seed_database
-from loregarden.services.ticket_rollup import derive_parent_state, has_children, reconcile_parent
+from loregarden.services.tickets.ticket_rollup import (
+    derive_parent_state,
+    has_children,
+    reconcile_parent,
+)
 from loregarden.services.undecided_finding_runs import undecided_findings_that_ran
 from sqlmodel import Session, select
 from tests.factories import make_workspace_ticket

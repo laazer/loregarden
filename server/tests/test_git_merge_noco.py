@@ -29,11 +29,11 @@ from pathlib import Path
 from unittest import mock
 
 import pytest
-from loregarden.services import git_merge_noco
-from loregarden.services.git_merge_noco import first_containing, is_ancestor, merge_base, rev
+from loregarden.services.git import git_merge_noco
+from loregarden.services.git.git_merge_noco import first_containing, is_ancestor, merge_base, rev
 from tests.worktree_helpers import commit_on, git, make_repo
 
-NOCO_LOGGER = "loregarden.services.git_merge_noco"
+NOCO_LOGGER = "loregarden.services.git.git_merge_noco"
 
 TARGET = "integration/noco"
 BRANCH = "feature/noco"

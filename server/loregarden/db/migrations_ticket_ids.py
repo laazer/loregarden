@@ -7,7 +7,7 @@ moment the title was edited.
 
 After it, the same ticket reads ``lor-queue-execution-456``: the workspace's
 prefix, its milestone's code, and the number it has always had. The spelling is
-derived by ``services.ticket_ids``, which this migration reuses so the backfill
+derived by ``services.tickets.ticket_ids``, which this migration reuses so the backfill
 and every later ticket agree on the rules.
 
 The old id is not discarded. It is written to ``legacy_external_id``, because it
@@ -27,7 +27,7 @@ from loregarden.db.migration_utils import (
     table_exists,
 )
 from loregarden.models.domain import WorkItemType
-from loregarden.services.ticket_ids import (
+from loregarden.services.tickets.ticket_ids import (
     NO_MILESTONE_SEGMENT,
     derive_milestone_code,
     derive_workspace_prefix,
@@ -221,7 +221,7 @@ TICKET_NUMBER_INDEX = "ux_tickets_workspace_ticket_number"
 def m_unique_ticket_number(conn: Connection) -> None:
     """Make a duplicate ticket number impossible at the storage layer.
 
-    `services.ticket_ids.resolve` matches a shared id on its trailing number, so
+    `services.tickets.ticket_ids.resolve` matches a shared id on its trailing number, so
     two tickets sharing one number in a workspace make every link to either of
     them ambiguous. Nothing enforced it: the number was issued by application
     code, and a build that predated the column wrote the field's default of 0

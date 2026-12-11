@@ -298,6 +298,12 @@ export interface StudioWorkflowStage {
   classify_routes: ClassifyRoute[];
   parallel_agents: ParallelAgentSpec[];
   model: string;
+  /**
+   * Commands run when a ticket leaves this stage, after the workspace's own
+   * transition commands and only while that workspace has gates switched on
+   * (`gate_runner.collect_gate_commands`). Assigned in Gate Studio.
+   */
+  gate_commands: string[];
 }
 
 export interface StudioWorkflow {

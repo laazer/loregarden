@@ -32,14 +32,14 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.services.chat_publish import report_ticket_turn
-from loregarden.services.git_automation_config import serialize_override
+from loregarden.services.git.git_automation_config import serialize_override
 from loregarden.services.invariant_registry import LANDED_WORK_IS_COMMITTED
 from loregarden.services.landing_uncommitted import uncommitted_at_landing
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.parallel_stage import member_result, reconcile_parallel_stage
 from loregarden.services.runs import run_worktree_commit
-from loregarden.services.ticket_worktree import resolve_execution_root
+from loregarden.services.tickets.ticket_worktree import resolve_execution_root
 from loregarden.services.workflow_state import initial_stages_json, parse_stage_map
 from sqlmodel import Session
 from tests.worktree_helpers import blocking_text, git, make_repo

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from loregarden.models.domain import TicketState
 from loregarden.services.parent_own_work import unlanded_own_work
-from loregarden.services.ticket_rollup import reconcile_parent
+from loregarden.services.tickets.ticket_rollup import reconcile_parent
 from tests.test_parent_own_work import (  # noqa: F401 - fixtures are used by name
     family_fixture,
     repo_fixture,

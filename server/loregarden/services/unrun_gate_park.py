@@ -38,8 +38,8 @@ from loregarden.models.domain import (
     Ticket,
     TicketState,
 )
-from loregarden.services.stage_retry_budget import resolve_stage_retry_budget
-from loregarden.services.stage_transient_retry import count_transient_retries
+from loregarden.services.stages.stage_retry_budget import resolve_stage_retry_budget
+from loregarden.services.stages.stage_transient_retry import count_transient_retries
 from pydantic import BaseModel
 from sqlmodel import Session, col, select
 

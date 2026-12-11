@@ -41,7 +41,7 @@ from loregarden.services.drain import (
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.queue_lanes import QueueLaneService
 from loregarden.services.runs.run_service import fail_interrupted_runs
-from loregarden.services.ticket_service import TicketService
+from loregarden.services.tickets.ticket_service import TicketService
 from sqlmodel import select
 
 

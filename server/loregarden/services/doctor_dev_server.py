@@ -32,7 +32,7 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.services.follow_main_status import read_follow_status
-from loregarden.services.native_git import (
+from loregarden.services.git.native_git import (
     NATIVE_GIT_CANDIDATES,
     NATIVE_GIT_REMEDY,
     GitChoice,
@@ -191,7 +191,7 @@ def check_native_git(_session: Session, _workspace: Workspace, _repo_root: Path)
 
     An Intel git on Apple silicon took 98ms a call against 50ms native, and test
     workers spent half their time waiting on child processes. `run_git` and the
-    hooks pick a native git when one is installed (`services.native_git`); this
+    hooks pick a native git when one is installed (`services.git.native_git`); this
     reports when none was, and when the hooks' bash is Intel: a translated
     process starts the x86_64 slice of a universal git, so a hook script's own
     git calls stay translated (pytest and the Python gates are unaffected).

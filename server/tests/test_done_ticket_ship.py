@@ -34,7 +34,7 @@ from loregarden.services.github_pr_listing import GitHubReadError, PullRequestLi
 from loregarden.services.invariant_registry import INVARIANTS
 from loregarden.services.invariants import Invariant, Violation, run_invariant
 from loregarden.services.reconciliation import PERIODIC_STEPS
-from loregarden.services.ticket_pull_request import GhCheck
+from loregarden.services.tickets.ticket_pull_request import GhCheck
 from loregarden.testing.factories import make_ticket, make_workspace
 from sqlmodel import Session, col, select
 

@@ -55,7 +55,7 @@ from loregarden.services.cli_settings import (
 from loregarden.services.initiative_plan_service import load_initiative, plan_row, plan_view
 from loregarden.services.initiative_service import milestones_under
 from loregarden.services.interruption_messages import restart_interruption_message
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.workspace_paths import workspace_repo_exists
 from pydantic import BaseModel
 from sqlmodel import Session, col, select

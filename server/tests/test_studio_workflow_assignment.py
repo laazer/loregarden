@@ -12,8 +12,8 @@ from loregarden.models.domain import (
     WorkItemType,
     Workspace,
 )
-from loregarden.services.ticket_dependencies import TicketDependencyService
-from loregarden.services.ticket_studio_service import TicketStudioService
+from loregarden.services.tickets.ticket_dependencies import TicketDependencyService
+from loregarden.services.tickets.ticket_studio_service import TicketStudioService
 from sqlmodel import Session, select
 
 
@@ -127,7 +127,7 @@ def test_an_unknown_workflow_is_rejected_rather_than_silently_ignored(client, db
 def test_commit_adds_integration_review_child_with_sibling_dependency(client, db_session: Session):
     """Committing a feature/capability/task draft gives the feature an
     integration-review capability, wired to depend on its capability sibling."""
-    from loregarden.services.ticket_service import TicketService
+    from loregarden.services.tickets.ticket_service import TicketService
 
     sync_workflow_templates(db_session)
     workspace = db_session.exec(select(Workspace).where(Workspace.slug == "loregarden")).first()

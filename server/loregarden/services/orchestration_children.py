@@ -10,7 +10,7 @@ import logging
 
 from loregarden.models.domain import AgentRun, OrchestrationRun, ProcessState, RunStatus
 from loregarden.models.domain.status_groups import IN_PROGRESS_RUN_STATUSES
-from loregarden.services.capacity_errors import CAPACITY_UNAVAILABLE_PREFIX
+from loregarden.services.capacity.capacity_errors import CAPACITY_UNAVAILABLE_PREFIX
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.process_identity import liveness
 from loregarden.services.runs.run_interruption import ORPHAN_OF_TERMINAL_ORCH_MESSAGE

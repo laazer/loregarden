@@ -108,6 +108,9 @@ class DoctorCheck(str, Enum):
     NATIVE_GIT = "native_git"
     #: A module kept for a ticket (`kept-for:`) whose ticket is over or unknown.
     KEPT_CODE_TICKETS = "kept_code_tickets"
+    #: A number an agent-facing document quotes that the code does not enforce,
+    #: and how much of the corpus nothing checked (`services.thresholds.audit`).
+    THRESHOLD_AUDIT = "threshold_audit"
     #: A memory graph file that exists under the memory root and is not a SQLite
     #: database, so the next `task sandbox` dies on it after spending the ~4
     #: minutes the ticket-database copy takes. Reported before that is spent;

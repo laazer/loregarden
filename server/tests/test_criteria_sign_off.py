@@ -35,7 +35,7 @@ from loregarden.services.autopilot_sign_off import (
 from loregarden.services.criteria_sign_off import RESOLVED_BY_CRITERIA
 from loregarden.services.criterion_gate import check_criteria_if_due
 from loregarden.services.criterion_gate_stages import gate_of
-from loregarden.services.gate_approvals import create_workflow_gate_approval
+from loregarden.services.gates.gate_approvals import create_workflow_gate_approval
 from loregarden.services.orchestration_profile import GatesConfig, OrchestrationProfile
 from loregarden.services.orchestrator_decisions import record_orchestrator_decision
 from loregarden.services.subtree_auto_run import resolve_gate_if_permitted

@@ -2,11 +2,11 @@
 
 from loregarden.core.workflow_loader import UNRESOLVED_SCENES_ITEM
 from loregarden.models.domain import Ticket, TicketState, WorkItemType, Workspace
-from loregarden.services.gate_checklist import (
+from loregarden.services.gates.gate_checklist import (
     expand_gate_checklist_for_ticket,
     resolve_playtest_scenes,
 )
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 from sqlmodel import Session, select
 
 

@@ -20,23 +20,54 @@ from datetime import date
 from loregarden.models.domain import Artifact, ArtifactKind, InvariantReentry, Ticket
 from loregarden.services.artifact_write import write_artifact
 from loregarden.services.invariants import Invariant, Violation
+from loregarden.services.ux_answers import raw_revision, stored_body
 from sqlmodel import Session, select
 
 
 @dataclass(frozen=True)
 class _Shadowed:
     newest: Artifact
+    #: `newest`'s body, already read back as a JSON object. Carried rather than
+    #: re-parsed in the repair: a second `json.loads` there is exactly how the
+    #: detector and the repair came to disagree about which rows are readable
+    #: (lg-carry-product-3228), and holding the parsed body makes the repair's
+    #: precondition structural instead of an assumption about its caller.
+    newest_body: dict[str, object]
     highest_revision: int
 
 
-def _revision(artifact: Artifact) -> int:
-    return int(json.loads(artifact.content_json or "{}").get("revision", 0))
+def _newest_stored_row(artifacts: Sequence[Artifact]) -> Artifact:
+    """``artifacts``' newest row, ranked `(created_at, raw revision)`.
+
+    NOT `ux_answers.latest_stored_row`'s `(raw revision, created_at)`, and the
+    difference is this module's whole subject: the two keys disagreeing is the
+    state it detects. Among rows sharing the newest `created_at` the highest
+    revision is the newest, as an amendment can share its design output's
+    timestamp. The raw-revision READER is shared; this key is not.
+    """
+    return max(artifacts, key=lambda a: (a.created_at, raw_revision(a)))
+
+
+def unrepairable_newest_row(artifacts: Sequence[Artifact]) -> Artifact | None:
+    """``artifacts``' newest row when this module's repair cannot copy it
+    forward, or None when it can.
+
+    The handover boundary, and the only reason it is public.
+    `restore_newest_design_output` copies the newest body verbatim and moves
+    only `revision`, so a body that is not a JSON object is not repairable
+    here; `_shadowed` drops those tickets rather than report a violation the
+    repair would raise on. `ux_answers_readability` asks the same question
+    through this function and reports exactly that set, so a ticket cannot fall
+    out of both invariants — the exclusion is a handover, not a skip.
+    """
+    newest = _newest_stored_row(artifacts)
+    return newest if stored_body(newest) is None else None
 
 
 def _shadowed(session: Session) -> dict[str, _Shadowed]:
     """Tickets whose newest `ux_answers` row carries a lower revision than an
-    older one. Among rows sharing the newest `created_at`, the highest revision
-    is the newest, as an amendment can share its design output's timestamp."""
+    older one, excluding those whose newest row the repair cannot read back.
+    """
     rows: dict[str, list[Artifact]] = defaultdict(list)
     for artifact in session.exec(
         select(Artifact).where(Artifact.kind == ArtifactKind.UX_ANSWERS)
@@ -44,10 +75,14 @@ def _shadowed(session: Session) -> dict[str, _Shadowed]:
         rows[artifact.ticket_id].append(artifact)
     found: dict[str, _Shadowed] = {}
     for ticket_id, artifacts in rows.items():
-        newest = max(artifacts, key=lambda a: (a.created_at, _revision(a)))
-        highest = max(_revision(a) for a in artifacts)
-        if _revision(newest) < highest:
-            found[ticket_id] = _Shadowed(newest=newest, highest_revision=highest)
+        newest = _newest_stored_row(artifacts)
+        body = stored_body(newest)
+        if body is None:
+            # `latest_ux_answers_is_readable` owns it; see `unrepairable_newest_row`.
+            continue
+        highest = max(raw_revision(a) for a in artifacts)
+        if raw_revision(newest) < highest:
+            found[ticket_id] = _Shadowed(newest=newest, newest_body=body, highest_revision=highest)
     return found
 
 
@@ -59,7 +94,7 @@ def shadowed_design_outputs(session: Session) -> list[Violation]:
             entered_at=shadow.newest.created_at,
             detail=(
                 f"newest UX record {shadow.newest.id} is revision "
-                f"{_revision(shadow.newest)}, below an older record's revision "
+                f"{raw_revision(shadow.newest)}, below an older record's revision "
                 f"{shadow.highest_revision}, so readers see the older one"
             ),
         )
@@ -72,6 +107,13 @@ def restore_newest_design_output(session: Session, violations: Sequence[Violatio
 
     Content is copied verbatim from the row the design stage last wrote; only
     `revision` moves. Artifacts are append-only, so the shadowed rows stay.
+
+    Returns how many it repaired, which can be fewer than ``violations``.
+    `detect` and `repair` are two calls with `run_invariant` holding the list
+    between them, so a violation its re-read of `_shadowed` no longer
+    recognises is skipped rather than raised on: raising part-way through would
+    leave the earlier violations' repair rows on the session, under a finding
+    the pass had already written (lg-carry-product-3228).
     """
     shadowed = _shadowed(session)
     repaired = 0
@@ -80,8 +122,7 @@ def restore_newest_design_output(session: Session, violations: Sequence[Violatio
         ticket = session.get(Ticket, violation.subject_id)
         if shadow is None or ticket is None:
             continue
-        content = json.loads(shadow.newest.content_json or "{}")
-        content["revision"] = shadow.highest_revision + 1
+        content = shadow.newest_body | {"revision": shadow.highest_revision + 1}
         write_artifact(
             session,
             ticket,

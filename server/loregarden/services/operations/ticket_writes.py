@@ -60,12 +60,12 @@ from loregarden.services.operations.spec import (
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.piece_model import ESTIMATE_BOUNDS, PIECE_FIELD_NAMES, parse_kind
-from loregarden.services.ticket_dependencies import resolve_prerequisites
-from loregarden.services.ticket_detail_view import ticket_detail
-from loregarden.services.ticket_revision_guard import guard_ticket_revision
-from loregarden.services.ticket_service import TicketService
-from loregarden.services.ticket_state_payload import ticket_state_payload
-from loregarden.services.ticket_tags import normalize_tags
+from loregarden.services.tickets.ticket_dependencies import resolve_prerequisites
+from loregarden.services.tickets.ticket_detail_view import ticket_detail
+from loregarden.services.tickets.ticket_revision_guard import guard_ticket_revision
+from loregarden.services.tickets.ticket_service import TicketService
+from loregarden.services.tickets.ticket_state_payload import ticket_state_payload
+from loregarden.services.tickets.ticket_tags import normalize_tags
 from pydantic import BaseModel, ConfigDict, Field
 from sqlmodel import Session
 

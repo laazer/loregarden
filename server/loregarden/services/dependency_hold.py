@@ -43,11 +43,11 @@ from loregarden.services.dependency_readiness import (
     unmet_prerequisites_for_start,
 )
 from loregarden.services.orchestrator_decisions import record_orchestrator_decision
-from loregarden.services.ticket_dependencies import (
+from loregarden.services.tickets.ticket_dependencies import (
     TicketDependencyService,
     resolve_prerequisites,
 )
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from sqlalchemy import func
 from sqlmodel import Session, col, select
 

@@ -17,7 +17,7 @@ from collections.abc import Iterable
 from typing import Literal
 
 from loregarden.core.json_payload import as_list
-from loregarden.services.ticket_growth_guard import (
+from loregarden.services.tickets.ticket_growth_guard import (
     SizeCapError,
     agent_refusal,
     operator_refusal,

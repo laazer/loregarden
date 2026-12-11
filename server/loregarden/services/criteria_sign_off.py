@@ -32,7 +32,7 @@ from loregarden.services.evidence import resolve_head_sha
 from loregarden.services.hierarchy_service import descendants_by_root
 from loregarden.services.orchestration_profile import resolve_orchestration_profile
 from loregarden.services.orchestrator_decisions import decisions_of, record_orchestrator_decision
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.workflow_service import resolve_ticket_stages
 from pydantic import BaseModel
 from sqlmodel import Session

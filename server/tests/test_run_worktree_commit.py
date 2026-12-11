@@ -21,13 +21,13 @@ from loregarden.models.domain import (
     WorkItemType,
     Workspace,
 )
-from loregarden.services.git_automation_config import serialize_override
+from loregarden.services.git.git_automation_config import serialize_override
 from loregarden.services.landing_uncommitted import uncommitted_at_landing
 from loregarden.services.runs.run_worktree_commit import (
     WorktreeCommitSkip,
     commit_succeeded_run_worktree,
 )
-from loregarden.services.ticket_worktree import resolve_execution_root
+from loregarden.services.tickets.ticket_worktree import resolve_execution_root
 from sqlmodel import Session
 from tests.worktree_helpers import git, make_repo
 

@@ -37,19 +37,19 @@ from loregarden.models.domain import (
     WorkflowTemplate,
     Workspace,
 )
-from loregarden.services import stage_readiness
 from loregarden.services.acceptance_criteria import serialize_criteria
 from loregarden.services.criterion_gate import before_next_stage
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.review_relens import decide_lenses, record_relens_decisions
 from loregarden.services.seed import seed_database
-from loregarden.services.stage_readiness import (
+from loregarden.services.stages import stage_readiness
+from loregarden.services.stages.stage_readiness import (
     StageInputsMissing,
     missing_inputs,
     readiness_counts,
     unchanged_since,
 )
-from loregarden.services.ticket_worktree import TicketCheckout
+from loregarden.services.tickets.ticket_worktree import TicketCheckout
 from loregarden.services.workflow_service import resolve_ticket_stages, workflow_instance_for
 from loregarden.services.workflow_state import set_stage_status
 from sqlalchemy import text
@@ -114,7 +114,7 @@ def repo_fixture(tmp_path: Path) -> Path:
 def checkout_fixture(repo: Path):
     """Point readiness at the throwaway checkout, cut from `main`."""
     with patch(
-        "loregarden.services.stage_readiness.resolve_ticket_checkout",
+        "loregarden.services.stages.stage_readiness.resolve_ticket_checkout",
         return_value=TicketCheckout(repo, "main"),
     ) as patched:
         yield patched

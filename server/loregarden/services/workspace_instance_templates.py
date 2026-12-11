@@ -44,7 +44,7 @@ from lore_eden.instances import (
 from loregarden.db import session as db
 from loregarden.models.domain import InstanceTemplateRecord, Ticket, Workspace
 from loregarden.services.active_workspaces import active_workspaces
-from loregarden.services.ticket_template_file import (
+from loregarden.services.tickets.ticket_template_file import (
     TEMPLATE_FILE,
     TemplateFileCopy,
     primary_copy,

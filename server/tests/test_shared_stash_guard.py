@@ -34,7 +34,7 @@ from loregarden.agents.executors.tool_auto_approve import (
 from loregarden.agents.shared_stash_guard import denial, stash_commands
 from loregarden.mcp.caller import ORCHESTRATED_ENV
 from loregarden.models.domain import CliAdapter
-from loregarden.services.git_subprocess import scrubbed_git_env
+from loregarden.services.git.git_subprocess import scrubbed_git_env
 from tests.repo_paths import REPO_ROOT
 
 SHA = "ddd1db5c299c442c5b1ebd4684c4e18b1a5f3c20"

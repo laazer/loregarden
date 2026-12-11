@@ -38,8 +38,8 @@ from loregarden.models.domain import (
     DockerLeaseEndReason,
     DockerLeaseStatus,
 )
-from loregarden.services import capacity_run, docker_leases, host_capacity
-from loregarden.services.capacity_run import (
+from loregarden.services.capacity import capacity_run, docker_leases, host_capacity
+from loregarden.services.capacity.capacity_run import (
     CALLER_REPO_ROOT_ENV,
     REPO_ROOT_ENV,
     WORKERS_ENV,
@@ -50,8 +50,8 @@ from loregarden.services.capacity_run import (
     child_environment,
     run_holding,
 )
-from loregarden.services.docker_ledger import load_pool
-from loregarden.services.host_pressure import HostReading
+from loregarden.services.capacity.docker_ledger import load_pool
+from loregarden.services.capacity.host_pressure import HostReading
 from loregarden.services.push_footprint import FootprintSpec, set_push_footprint
 from loregarden.testing.factories import make_workspace
 from loregarden.testing.lefthook_config import hook_jobs

@@ -19,7 +19,7 @@ from loregarden.models.domain import InvariantReentry, Ticket, TicketState
 from loregarden.models.domain.block_kinds import BlockKind
 from loregarden.services.invariants import Invariant, Violation
 from loregarden.services.readiness_gate import workspace_hold_lead
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.workflow_service import resolve_ticket_stages, workflow_instance_for
 from loregarden.services.workflow_state import parse_stage_map
 from loregarden.services.workspace_paths import resolve_workspace_root

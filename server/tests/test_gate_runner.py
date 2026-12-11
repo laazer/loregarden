@@ -8,7 +8,7 @@ import pytest
 from loregarden.config import settings
 from loregarden.core.terminal_text import strip_ansi
 from loregarden.models.domain import GateOutcome, Ticket, WorkflowStageDef, Workspace
-from loregarden.services.gate_runner import (
+from loregarden.services.gates.gate_runner import (
     build_gate_context,
     format_gate_command,
     gates_can_run,

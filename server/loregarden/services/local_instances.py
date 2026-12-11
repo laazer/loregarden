@@ -51,7 +51,7 @@ from lore_eden.instances import (
     resolve_params,
 )
 from loregarden.config import settings
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.path_resolve import resolve_sqlite_path, sqlite_url_for_path
 from loregarden.services.review_kit import snapshot_captures
 from loregarden.services.settled_file_change import SettledFileChange

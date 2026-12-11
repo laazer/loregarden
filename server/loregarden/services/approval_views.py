@@ -21,7 +21,7 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.services.approval_ignore import ignore_effect
-from loregarden.services.gate_checklist import (
+from loregarden.services.gates.gate_checklist import (
     expand_gate_checklist_for_ticket,
     gate_checklist_for_ticket,
 )

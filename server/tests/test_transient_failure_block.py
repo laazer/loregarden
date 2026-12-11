@@ -23,7 +23,7 @@ from loregarden.models.domain import (
 from loregarden.services.block_repair import repair_pinned
 from loregarden.services.builtin_orchestrator import BuiltinOrchestrator
 from loregarden.services.rework_feedback import rework_reroute_count
-from loregarden.services.stage_report import is_transient_failure
+from loregarden.services.stages.stage_report import is_transient_failure
 from loregarden.services.workflow_state import initial_stages_json
 from loregarden.testing.factories import findings_fragment
 from sqlmodel import Session, select

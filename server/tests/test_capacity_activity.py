@@ -28,8 +28,8 @@ from loregarden.models.domain import (
     DockerLease,
     DockerLeaseStatus,
 )
-from loregarden.services import docker_leases
-from loregarden.services.capacity_activity import (
+from loregarden.services.capacity import docker_leases
+from loregarden.services.capacity.capacity_activity import (
     HUNG_AFTER_SECONDS,
     SAMPLE_INTERVAL_SECONDS,
     CpuSync,
@@ -39,14 +39,14 @@ from loregarden.services.capacity_activity import (
     read_tree_usage,
     tree_usage,
 )
-from loregarden.services.capacity_run import (
+from loregarden.services.capacity.capacity_run import (
     CapacityQueueStalled,
     CapacityRequest,
     acquire,
     run_holding,
 )
-from loregarden.services.docker_board import capacity_status
-from loregarden.services.docker_ledger import load_pool
+from loregarden.services.capacity.docker_board import capacity_status
+from loregarden.services.capacity.docker_ledger import load_pool
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import OperationalError
 from sqlmodel import Session, select
@@ -224,7 +224,9 @@ def test_a_locked_database_is_said_and_does_not_stop_the_sampling(
     lease_id = _hold(session).id
     samples = _Samples(isolated_db, lease_id)
     locked = OperationalError("UPDATE", {}, Exception("database is locked"))
-    with mock.patch("loregarden.services.capacity_activity.record_cpu_sample", side_effect=locked):
+    with mock.patch(
+        "loregarden.services.capacity.capacity_activity.record_cpu_sample", side_effect=locked
+    ):
         samples.take({7: 1.0})
     assert len(samples.lines) == 1
     assert _stamps(session, lease_id, samples, {7: 30.0}) == (True, True)
@@ -344,7 +346,7 @@ def test_a_held_command_is_sampled_and_a_sleeping_one_goes_idle(
         return found
 
     ticks = itertools.count(step=0.5)
-    with mock.patch("loregarden.services.capacity_run.CpuSync") as sync:
+    with mock.patch("loregarden.services.capacity.capacity_run.CpuSync") as sync:
         sync.side_effect = lambda factory, lease_id, report: CpuSync(
             factory,
             lease_id,

@@ -8,7 +8,7 @@ a label that cannot be split must stay whole rather than lose words.
 from __future__ import annotations
 
 import pytest
-from loregarden.services.capacity_label import HolderLabel, parse_holder_label
+from loregarden.services.capacity.capacity_label import HolderLabel, parse_holder_label
 
 
 @pytest.mark.parametrize(

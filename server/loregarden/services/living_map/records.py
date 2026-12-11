@@ -38,7 +38,7 @@ from loregarden.services.chat_primitives.storage import load_parts_json
 from loregarden.services.checkpoint_logs import ticket_checkpoint_logs
 from loregarden.services.memory_store import ObsidianMemoryStore, slugify
 from loregarden.services.orchestration import OrchestrationService
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from pydantic import BaseModel, TypeAdapter, ValidationError
 from sqlmodel import Session, select
 

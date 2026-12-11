@@ -118,6 +118,7 @@ export function StudioIndexFrame({
   newLabel,
   onNew,
   newOpen,
+  controls,
   children,
 }: {
   id: string;
@@ -127,9 +128,12 @@ export function StudioIndexFrame({
   noun: string;
   query: string;
   onQuery: (value: string) => void;
-  newLabel: string;
-  onNew: () => void;
-  newOpen: boolean;
+  /** The one create button; an index with nothing to create here leaves all three out. */
+  newLabel?: string;
+  onNew?: () => void;
+  newOpen?: boolean;
+  /** Extra controls before the filter, such as a workspace picker. */
+  controls?: ReactNode;
   children: ReactNode;
 }) {
   return (
@@ -141,6 +145,7 @@ export function StudioIndexFrame({
           </h2>
           <p className="studio-index-summary">{summary}</p>
         </div>
+        {controls}
         <Input
           type="search"
           className="studio-index-filter"
@@ -149,9 +154,11 @@ export function StudioIndexFrame({
           value={query}
           onChange={(event) => onQuery(event.target.value)}
         />
-        <Button variant="primary" onClick={onNew} aria-expanded={newOpen}>
-          {newLabel}
-        </Button>
+        {newLabel && onNew ? (
+          <Button variant="primary" onClick={onNew} aria-expanded={newOpen}>
+            {newLabel}
+          </Button>
+        ) : null}
       </header>
       {children}
     </section>

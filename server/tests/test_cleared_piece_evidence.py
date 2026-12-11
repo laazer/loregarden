@@ -28,8 +28,8 @@ from loregarden.services.invariant_registry import (
     INVARIANTS,
 )
 from loregarden.services.seed import seed_database
-from loregarden.services.ticket_dependencies import TicketDependencyService
-from loregarden.services.ticket_relations import TicketRelationService
+from loregarden.services.tickets.ticket_dependencies import TicketDependencyService
+from loregarden.services.tickets.ticket_relations import TicketRelationService
 from sqlmodel import Session
 from tests.factories import make_workspace_ticket
 

@@ -3,7 +3,7 @@
 In order: the environment preflight (`services.doctor`), the handoff boundary
 (`services.handoff_boundary`), then sibling file overlap. Each failure parks
 the stage on an inbox approval rather than blocking the ticket (see
-`services.stage_parking`), except an overlap, which orders the ticket after the
+`services.stages.stage_parking`), except an overlap, which orders the ticket after the
 sibling (`services.sibling_overlap_order`) and holds the stage until it lands;
 only an overlap that cannot be ordered parks (`services.sibling_overlap_park`).
 
@@ -29,7 +29,7 @@ from loregarden.models.domain.path_claim_enums import ClaimOutcome
 from loregarden.services.dependency_hold import holding_prerequisites, record_hold
 from loregarden.services.dependency_readiness import UnmetPrerequisite
 from loregarden.services.doctor import park_for_environment, preflight_run, preflight_summary
-from loregarden.services.git_boundary import boundary_of_tree, stamp_run_boundary
+from loregarden.services.git.git_boundary import boundary_of_tree, stamp_run_boundary
 from loregarden.services.handoff_boundary import (
     boundary_enforced,
     park_for_boundary,
@@ -40,7 +40,7 @@ from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.preflight_ledger import PreflightLedger
 from loregarden.services.sibling_overlap_order import order_after_overlapping_siblings
 from loregarden.services.sibling_overlap_park import park_for_sibling_overlap
-from loregarden.services.stage_retry_budget import refund_stage_dispatch_budget
+from loregarden.services.stages.stage_retry_budget import refund_stage_dispatch_budget
 from loregarden.services.workflow_state import set_stage_status
 from loregarden.services.worktree_snapshot import TreeSnapshot
 from sqlmodel import Session

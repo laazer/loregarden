@@ -36,7 +36,7 @@ from loregarden.models.domain import (
 from loregarden.services import criterion_split_creator  # noqa: F401 — installs the creator
 from loregarden.services.acceptance_criteria import load_criteria, serialize_criteria
 from loregarden.services.auto_decisions import auto_decisions_under
-from loregarden.services.capacity_errors import CAPACITY_UNAVAILABLE_PREFIX
+from loregarden.services.capacity.capacity_errors import CAPACITY_UNAVAILABLE_PREFIX
 from loregarden.services.criterion_gate import check_criteria_if_due
 from loregarden.services.criterion_gate_stages import check_due, gate_of
 from loregarden.services.criterion_ledger import (
@@ -44,7 +44,7 @@ from loregarden.services.criterion_ledger import (
     settle_met,
     settlements_of,
 )
-from loregarden.services.gate_capacity import GateCapacityUnavailable, GateLease
+from loregarden.services.gates.gate_capacity import GateCapacityUnavailable, GateLease
 from loregarden.services.named_tests import _render, _runner_for
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_profile import (

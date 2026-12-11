@@ -13,9 +13,9 @@ from collections.abc import Callable
 
 from loregarden.dot_line import SYS
 from loregarden.models.domain import AgentRun, DockerLease
-from loregarden.services.capacity_line import leases_ahead
-from loregarden.services.capacity_progress import format_seconds
-from loregarden.services.docker_ledger import OCCUPYING
+from loregarden.services.capacity.capacity_line import leases_ahead
+from loregarden.services.capacity.capacity_progress import format_seconds
+from loregarden.services.capacity.docker_ledger import OCCUPYING
 from loregarden.services.runs.run_log_stream import RunLogStreamer
 from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session

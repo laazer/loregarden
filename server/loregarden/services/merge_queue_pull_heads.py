@@ -16,7 +16,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from loregarden.models.domain import MergeQueueEntry
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 
 PIN_PREFIX = "refs/loregarden/merge-queue/pr-"
 

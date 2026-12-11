@@ -19,7 +19,7 @@ from pathlib import Path
 import pytest
 from loregarden.mcp.local_instance_tools import launch_for_run, list_for_run
 from loregarden.models.domain import Ticket, WorkItemType, Workspace, Worktree
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.local_instances import get_instance_manager, get_template_source
 from loregarden.services.visual_qa_result import resolves_for_workspace
 from loregarden.testing.factories import make_agent_run, make_ticket, make_workspace

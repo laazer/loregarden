@@ -12,11 +12,11 @@ from loregarden.services.invariant_registry import (
 )
 from loregarden.services.invariants import run_invariant
 from loregarden.services.subtree_auto_run import order_children_for_subtree
-from loregarden.services.ticket_dependencies import (
+from loregarden.services.tickets.ticket_dependencies import (
     DependencyCycleError,
     TicketDependencyService,
 )
-from loregarden.services.ticket_state_payload import ticket_state_payload
+from loregarden.services.tickets.ticket_state_payload import ticket_state_payload
 from sqlmodel import Session, select
 from tests.factories import make_ticket
 

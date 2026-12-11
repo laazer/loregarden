@@ -1049,7 +1049,7 @@ def test_no_ac13_module_asks_the_usability_question_with_an_is_dir_at_all(module
 
     satisfies it exactly while leaving the question open at that site. Ten
     sites in the tree already spell it that way (`agents/executors/cli.py:259`,
-    `services/gate_runner.py:486`, …) and AC-13 names none of them, so this is
+    `services/gates/gate_runner.py:486`, …) and AC-13 names none of them, so this is
     scoped to AC-13's own four modules rather than the tree: it proves the swap
     happened, not that an unrelated module is wrong.
     """

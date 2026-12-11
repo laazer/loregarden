@@ -72,7 +72,7 @@ from loregarden.services.exit_action_ledger import (
 from loregarden.services.exit_actions import attest_assigned_actions
 from loregarden.services.fanout_attempt_settle import is_fanout_attempt, settle_fanout_attempt
 from loregarden.services.finding_bar import admit_run_report
-from loregarden.services.gate_approvals import create_workflow_gate_approval
+from loregarden.services.gates.gate_approvals import create_workflow_gate_approval
 from loregarden.services.integration_merge_budget import INTEGRATION_MERGE_STAGE
 from loregarden.services.network_wait import (
     is_network_unreachable,
@@ -111,13 +111,13 @@ from loregarden.services.runs.run_failure import classify_run_failure
 from loregarden.services.runs.run_log_stream import finalize_run_log_artifact
 from loregarden.services.runs.run_worktree_commit import commit_succeeded_run_worktree
 from loregarden.services.spec_snapshot import record_spec_drift
-from loregarden.services.stage_report import (
+from loregarden.services.stages.stage_report import (
     StageReport,
     final_agent_message,
     parse_stage_report,
     stage_report_artifact_content,
 )
-from loregarden.services.stage_transient_retry import (
+from loregarden.services.stages.stage_transient_retry import (
     clear_transient_retries,
     count_transient_retries,
     record_transient_retry,
@@ -125,14 +125,14 @@ from loregarden.services.stage_transient_retry import (
     retrying_message,
     transient_failure_reason,
 )
-from loregarden.services.stage_verdict import (
+from loregarden.services.stages.stage_verdict import (
     collect_signals,
     derive_verdict,
     handoff_expected_for,
     report_with_verdict,
 )
-from loregarden.services.ticket_state_service import choose
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_state_service import choose
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.unresolved_ledger import LedgerActor, settle_unresolved
 from loregarden.services.usage_limit_wait import record_usage_limit_wait, resume_note
 from loregarden.services.usage_limits import (

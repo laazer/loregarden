@@ -41,7 +41,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TypeVar
 
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 
 LANDED_SCAN_MAX_WORKERS = 8
 #: A pathspec containing any of these is a glob to git; the reuse test only

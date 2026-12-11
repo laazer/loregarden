@@ -49,11 +49,11 @@ from loregarden.services.criterion_settle_check import refuse_pass_with_unsettle
 from loregarden.services.dependency_hold import refuse_held_dispatch
 from loregarden.services.discovered_work import refuse_undecided
 from loregarden.services.finding_bar import refuse_unshown_reject, settle_stage_claim
-from loregarden.services.gate_approvals import (
+from loregarden.services.gates.gate_approvals import (
     gate_on_orchestrator_pass,
     request_exit_action_gate,
 )
-from loregarden.services.gate_dispatch_check import refuse_unchecked_gate
+from loregarden.services.gates.gate_dispatch_check import refuse_unchecked_gate
 from loregarden.services.hold_line import truncate_for_storage
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_children import fail_in_flight_children
@@ -77,12 +77,12 @@ from loregarden.services.runs.run_interruption import (
 )
 from loregarden.services.runs.run_worktree_commit import commit_succeeded_run_worktree
 from loregarden.services.sibling_overlap_order import order_on_claim
-from loregarden.services.stage_report import Finding
-from loregarden.services.stage_retry_budget import (
+from loregarden.services.stages.stage_report import Finding
+from loregarden.services.stages.stage_retry_budget import (
     DispatchOrigin,
     guard_standalone_stage_dispatch,
 )
-from loregarden.services.stage_verdict import (
+from loregarden.services.stages.stage_verdict import (
     StageCompletion,
     StageVerdict,
     UnresolvedItem,
@@ -99,10 +99,10 @@ from loregarden.services.studio_routing import (
     is_prunable_stage,
     prunable_stage_keys,
 )
-from loregarden.services.ticket_discovery import looks_like_ticket_uuid
-from loregarden.services.ticket_ids import TicketNotFound, resolve_one
-from loregarden.services.ticket_state_service import choose
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_discovery import looks_like_ticket_uuid
+from loregarden.services.tickets.ticket_ids import TicketNotFound, resolve_one
+from loregarden.services.tickets.ticket_state_service import choose
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.unresolved_ledger import LedgerActor, settle_unresolved
 from loregarden.services.workflow_routing import apply_stage_route
 from loregarden.services.workflow_state import parse_stage_map, set_stage_status

@@ -1,7 +1,7 @@
 """The `loregarden_defer_ticket` MCP tool: defer a blocked ticket so its dependents proceed.
 
 Gated like any write on a stage run: deferring lets the tickets waiting on this
-one start without its work (`services/ticket_deferral`).
+one start without its work (`services/tickets/ticket_deferral`).
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ from loregarden.mcp.tool_ids import McpTool
 from loregarden.mcp.tool_schemas import string_prop, tool_schema
 from loregarden.services.deferral_state import is_deferred
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
-from loregarden.services.ticket_deferral import defer_ticket, undefer_ticket
+from loregarden.services.tickets.ticket_deferral import defer_ticket, undefer_ticket
 
 TOOL_DEFINITION: dict[str, Any] = {
     "name": McpTool.DEFER_TICKET,

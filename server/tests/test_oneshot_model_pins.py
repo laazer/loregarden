@@ -43,7 +43,7 @@ from loregarden.services.cli_settings import WEAK_MCP_CLAUDE_MODELS
 from loregarden.services.integration_merge_agent import INTEGRATION_MERGE_CLI_PROFILE
 from loregarden.services.studio_service import StudioService, seed_builtin_agents
 from loregarden.services.target_branch import IntegrationConflictError
-from loregarden.services.ticket_studio_service import TICKET_STUDIO_CLI_PROFILE
+from loregarden.services.tickets.ticket_studio_service import TICKET_STUDIO_CLI_PROFILE
 from loregarden.services.triage_service import TRIAGE_CLI_PROFILE
 from sqlmodel import Session, select
 from tests.cli_turn_fakes import captured_turn, claude_stream

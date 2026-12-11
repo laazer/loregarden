@@ -21,7 +21,7 @@ from loregarden.cli import errors
 from loregarden.cli.main import main
 from loregarden.models.domain import Ticket
 from loregarden.models.domain.enums import utcnow
-from loregarden.services.ticket_ids import (
+from loregarden.services.tickets.ticket_ids import (
     AmbiguousTicketReference,
     TicketNotFound,
     assign_external_id,

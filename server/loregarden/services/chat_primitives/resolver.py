@@ -5,7 +5,7 @@ from existing APIs; this layer only checks the ref resolves and fills a
 display title so a broken link can degrade gracefully.
 
 Resolution is confined to the chat's workspace. `external_id` numbers from 1
-within each workspace (see `services.ticket_ids`), so an unscoped lookup would
+within each workspace (see `services.tickets.ticket_ids`), so an unscoped lookup would
 resolve a colliding ref to an arbitrary workspace. A global chat passes
 ``workspace_id=None``: a ticket UUID then resolves in any workspace, and an
 external id resolves nowhere rather than to whichever workspace matched first.
@@ -27,7 +27,7 @@ from loregarden.models.domain.chat_primitives import (
     TicketWorkflowPart,
     WorkflowPart,
 )
-from loregarden.services.ticket_ids import resolve as resolve_external_id
+from loregarden.services.tickets.ticket_ids import resolve as resolve_external_id
 from sqlmodel import Session
 
 

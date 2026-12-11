@@ -15,7 +15,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from loregarden.services.git_subprocess import scrubbed_git_env
+from loregarden.services.git.git_subprocess import scrubbed_git_env
 from tests.repo_paths import REPO_ROOT
 
 _ROOT = REPO_ROOT

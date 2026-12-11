@@ -21,7 +21,7 @@ from loregarden.services.cli_settings import (
 from loregarden.services.codex_model_availability import require_available_codex_model
 from loregarden.services.operations import OperationId
 from loregarden.services.runtime_options import runtime_options_payload
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.workflow_service import WorkflowService, resolve_workspace_stages
 from loregarden.services.workspace_paths import (
     resolve_workspace_root,

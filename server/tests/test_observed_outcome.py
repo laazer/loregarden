@@ -245,7 +245,10 @@ def test_observed_outcome_reads_no_stage_report_and_no_verdict():
     answers a retrospective one from recorded events, and the next reader will
     reach for the wrong one unless the boundary is asserted."""
     source = Path(observed_outcome.__file__).read_text(encoding="utf-8")
-    forbidden = ("loregarden.services.stage_verdict", "loregarden.services.stage_attempt_stats")
+    forbidden = (
+        "loregarden.services.stages.stage_verdict",
+        "loregarden.services.stages.stage_attempt_stats",
+    )
 
     imports = imported_names(source)
 

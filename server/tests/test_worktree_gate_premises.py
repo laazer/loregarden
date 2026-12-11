@@ -38,7 +38,7 @@ from loregarden.models.domain import (
 )
 from loregarden.services import process_identity, worktree_lifecycle, worktree_service
 from loregarden.services.process_identity import ClaimIdentity, IdentityReading
-from loregarden.services.ticket_worktree import resolve_execution_root
+from loregarden.services.tickets.ticket_worktree import resolve_execution_root
 from loregarden.services.worktree_lifecycle import (
     KeepReason,
     RemovalFailure,

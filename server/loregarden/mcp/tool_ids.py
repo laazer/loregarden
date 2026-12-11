@@ -172,7 +172,7 @@ RESEARCH_MCP_TOOLS: tuple[McpTool, ...] = (
 #:
 #: A stage that declares a `docker_footprint` does not need these — the
 #: orchestrator takes its lease around the whole run
-#: (`services/stage_docker_capacity.py`), so capacity is held before the agent's
+#: (`services/stages/stage_docker_capacity.py`), so capacity is held before the agent's
 #: first turn. These cover the ad-hoc case: a stack started outside a stage that
 #: declared one.
 DOCKER_CAPACITY_MCP_TOOLS: tuple[McpTool, ...] = (
@@ -253,7 +253,7 @@ STAGE_DEFAULT_MCP_TOOLS: tuple[McpTool, ...] = (
     *LOCAL_INSTANCE_MCP_TOOLS,
     # A fact or a reason an earlier stage on the ticket already has, asked of
     # its session instead of re-derived. Offered to every stage; the handler
-    # refuses a judging one (`services.stage_ask`).
+    # refuses a judging one (`services.stages.stage_ask`).
     McpTool.ASK_EARLIER_STAGE,
 )
 

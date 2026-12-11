@@ -38,8 +38,8 @@ from loregarden.services.initiative_plan_service import (
     update_plan,
 )
 from loregarden.services.initiative_planner_service import build_planner_prompt, planner_workspace
-from loregarden.services.ticket_service import TicketService
-from loregarden.services.ticket_state_service import choose, derive
+from loregarden.services.tickets.ticket_service import TicketService
+from loregarden.services.tickets.ticket_state_service import choose, derive
 from loregarden.testing.factories import make_ticket
 from sqlmodel import Session, select
 

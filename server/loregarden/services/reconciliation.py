@@ -43,10 +43,10 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from loregarden.services.base_delivery import record_base_holdings
+from loregarden.services.capacity.docker_reaper import reap_docker_leases
 from loregarden.services.chat_feature_loop import advance_feature_loops
 from loregarden.services.chat_wait_watch import poll_chat_waits
 from loregarden.services.dependency_release import mark_parked_waits
-from loregarden.services.docker_reaper import reap_docker_leases
 from loregarden.services.done_ticket_ship import (
     probe_all_workspaces,
     retract_resolved_ships,
@@ -104,6 +104,7 @@ from loregarden.services.invariant_registry import (
     LANDING_RESOLVERS_HAVE_A_LOOP,
     LANDINGS_CARRY_THE_WORK,
     LANDINGS_SURVIVE_THEIR_BRANCH,
+    LATEST_UX_ANSWERS_IS_READABLE,
     LIVE_WORKSPACES_HAVE_REAL_REPOS,
     NEWEST_DESIGN_OUTPUT_IS_READ,
     NO_DIFF_TICKETS_WAIT_ON_NO_PLANNED_OVERLAP,
@@ -182,7 +183,7 @@ from loregarden.services.runs.run_service import (
 )
 from loregarden.services.stranded_drives import FAILED_DRIVES_CONTINUE_PAST_FINISHED_STAGES
 from loregarden.services.terminal_stage_sweep import finish_parked_terminal_tickets
-from loregarden.services.ticket_rollup import reconcile_all_parents
+from loregarden.services.tickets.ticket_rollup import reconcile_all_parents
 from loregarden.services.waiting_tree_check import check_waiting_trees
 from loregarden.services.workflow_monitor import sweep as monitor_sweep
 from sqlmodel import Session
@@ -634,6 +635,7 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # the answer would have been: the stage is requeued and its drive resumed.
     _invariant(ANSWERS_OUTRANK_THE_ASKING_RUN),
     _invariant(NEWEST_DESIGN_OUTPUT_IS_READ),
+    _invariant(LATEST_UX_ANSWERS_IS_READABLE),
     # A stage sign-off waiting on a person whose ticket's review kit says nothing
     # is theirs to judge: opened outside a run, or the kit came later
     # (lg-gate-studio-2810). Approved, with the kit's proof on the history.

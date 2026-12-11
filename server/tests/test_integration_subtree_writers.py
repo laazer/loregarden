@@ -34,7 +34,7 @@ from loregarden.services.operations.call import run_operation
 from loregarden.services.operations.spec import Caller, OperationId, Transport
 from loregarden.services.operations.ticket_writes import TicketCreateArgs
 from loregarden.services.orchestration import OrchestrationService
-from loregarden.services.ticket_service import TicketService
+from loregarden.services.tickets.ticket_service import TicketService
 from sqlalchemy import event
 from sqlalchemy.orm import Session as OrmSession
 from sqlmodel import Session, select
@@ -165,7 +165,7 @@ def _via_operations_ticket_writes(session: Session, ip: Ticket, ws_b: Workspace)
 #: mapped to `(attempt_fn, note)`. Where a writer derives its parent from a same-workspace
 #: ticket by construction, `attempt_fn` exercises the shared ORM before_flush guard directly.
 PARENT_WRITERS: dict[str, tuple[Callable[[Session, Ticket, Workspace], None], str]] = {
-    "services/ticket_service.py": (
+    "services/tickets/ticket_service.py": (
         _via_ticket_service_create,
         "TicketService.create_ticket",
     ),
@@ -173,7 +173,7 @@ PARENT_WRITERS: dict[str, tuple[Callable[[Session, Ticket, Workspace], None], st
         _via_hierarchy_reparent,
         "hierarchy_service.reparent_ticket",
     ),
-    "services/ticket_manual_edit.py": (
+    "services/tickets/ticket_manual_edit.py": (
         _via_ticket_manual_edit,
         "update_ticket_manual (reparents via hierarchy_service.reparent_ticket)",
     ),
@@ -185,7 +185,7 @@ PARENT_WRITERS: dict[str, tuple[Callable[[Session, Ticket, Workspace], None], st
         _via_operations_ticket_writes,
         "operations/ticket_writes TICKET_CREATE",
     ),
-    "services/ticket_studio_service.py": (
+    "services/tickets/ticket_studio_service.py": (
         _direct_orm_flush,
         "parent is same-workspace by construction (studio session workspace); guard verified via ORM flush",
     ),
@@ -245,11 +245,11 @@ PARENT_WRITERS: dict[str, tuple[Callable[[Session, Ticket, Workspace], None], st
         _direct_orm_flush,
         "parent is same-workspace by construction (delegates workspace sync); guard verified via ORM flush",
     ),
-    "services/ticket_import_service.py": (
+    "services/tickets/ticket_import_service.py": (
         _direct_orm_flush,
         "parent is same-workspace by construction (imports into one workspace); guard verified via ORM flush",
     ),
-    "services/ticket_import.py": (
+    "services/tickets/ticket_import.py": (
         _direct_orm_flush,
         "parent is same-workspace by construction (imports into one workspace); guard verified via ORM flush",
     ),
@@ -285,7 +285,7 @@ PARENT_WRITERS: dict[str, tuple[Callable[[Session, Ticket, Workspace], None], st
 
 #: Files matching `parent_ticket_id =` that do NOT write `Ticket.parent_ticket_id` in production.
 WAIVED_FILES: dict[str, str] = {
-    "services/ticket_detail_view.py": "builds a TicketDetail view model, never writes a Ticket",
+    "services/tickets/ticket_detail_view.py": "builds a TicketDetail view model, never writes a Ticket",
     "services/operations/ticket_lists.py": "builds a list query filter / args model, never writes a Ticket",
     "testing/factories.py": "test fixture builder",
     "testing/prod_shape.py": "prod-shape scenario fixture builder",
@@ -299,7 +299,7 @@ WAIVED_FILES: dict[str, str] = {
 }
 
 #: Writers in `PARENT_WRITERS` that reparent via delegation rather than a literal `parent_ticket_id =`.
-_DELEGATING_WRITERS = frozenset({"services/ticket_manual_edit.py"})
+_DELEGATING_WRITERS = frozenset({"services/tickets/ticket_manual_edit.py"})
 
 
 @pytest.mark.parametrize(

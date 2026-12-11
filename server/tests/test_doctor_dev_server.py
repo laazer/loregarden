@@ -22,7 +22,7 @@ from loregarden.services.doctor_dev_server import (
     check_native_python,
     is_translated,
 )
-from loregarden.services.native_git import BinaryInspection, GitChoice
+from loregarden.services.git.native_git import BinaryInspection, GitChoice
 
 #: A pid no process holds: above the kernel's default pid_max on macOS and Linux.
 DEAD_PID = 4_194_304 + 7

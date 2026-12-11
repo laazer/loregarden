@@ -49,7 +49,7 @@ from loregarden.services.done_ticket_blocks import (
 from loregarden.services.invariant_registry import CLOSED_TICKETS_HAVE_CLOSED_WORKFLOWS
 from loregarden.services.invariants import run_invariant
 from loregarden.services.orchestration import OrchestrationService
-from loregarden.services.ticket_state_service import choose, derive
+from loregarden.services.tickets.ticket_state_service import choose, derive
 from loregarden.services.workflow_service import WorkflowService, resolve_ticket_stages
 from loregarden.services.workflow_state import set_stage_status
 from sqlalchemy import text

@@ -13,8 +13,8 @@ from pathlib import Path
 
 import pytest
 from loregarden.models.domain import GateOutcome
-from loregarden.services import gate_runner
-from loregarden.services.gate_tree_guard import TreeFingerprint, fingerprint, rewritten
+from loregarden.services.gates import gate_runner
+from loregarden.services.gates.gate_tree_guard import TreeFingerprint, fingerprint, rewritten
 from tests.worktree_helpers import git, make_repo
 
 

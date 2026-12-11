@@ -20,7 +20,7 @@ from loregarden.mcp.tool_ids import McpTool
 from loregarden.models.domain import DoctorCheck, DoctorStatus
 from loregarden.services.doctor import run_checks
 from loregarden.services.organization_gate_service import workspace_for_slug
-from loregarden.services.ticket_worktree import resolve_workspace_root
+from loregarden.services.tickets.ticket_worktree import resolve_workspace_root
 
 TOOL_DEFINITION: dict[str, Any] = {
     "name": McpTool.DOCTOR,

@@ -36,7 +36,7 @@ from loregarden.models.domain import (
 )
 from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.block_settlement import settle_block
-from loregarden.services.ticket_state_service import InvalidTicketTransition, choose
+from loregarden.services.tickets.ticket_state_service import InvalidTicketTransition, choose
 from loregarden.services.workflow_service import resolve_ticket_stages, workflow_instance_for
 from loregarden.services.workflow_state import set_stage_status
 from sqlmodel import Session, col, select

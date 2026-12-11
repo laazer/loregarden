@@ -1,29 +1,5 @@
 /* Gate Studio — the transition-gates editor. */
 
-.studio-editor-inner--gates {
-  max-width: 860px;
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-  padding-bottom: 0;
-}
-
-/* The save bar sticks to the scrollport's bottom; padding there would show content beneath it. */
-.studio-editor--gates {
-  padding-bottom: 0;
-}
-
-.gate-rail-explainer {
-  margin-top: 20px;
-}
-
-.gate-rail-explainer p {
-  margin: 6px 0 0;
-  font-size: var(--fs-small);
-  line-height: 1.55;
-  color: var(--txm);
-}
-
 /* --- header, status, flow ------------------------------------------------ */
 
 .gate-header {

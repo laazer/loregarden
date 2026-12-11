@@ -36,8 +36,8 @@ from loregarden.services.active_workspaces import active_workspaces
 from loregarden.services.branch_triage_service import delete_branch
 from loregarden.services.canary_guard import canary_run_for
 from loregarden.services.finished_ticket_trees import ticket_is_driven
-from loregarden.services.git_automation_config import base_branch
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_automation_config import base_branch
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.invariants import Violation
 from loregarden.services.target_branch import target_branch_name
 from loregarden.services.workspace_paths import resolve_workspace_root

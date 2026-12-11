@@ -17,7 +17,7 @@ import json
 
 import pytest
 from loregarden.db.shared_database_guard import SHIPPED_REF
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 from tests.repo_paths import REPO_ROOT
 from tests.slow_test_ratchet import INHERITED
 

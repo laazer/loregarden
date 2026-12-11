@@ -19,8 +19,8 @@ from unittest import mock
 import pytest
 from loregarden.models.domain import Ticket, TicketState, WorkItemType, Workspace
 from loregarden.services.hierarchy_service import reparent_ticket
-from loregarden.services.ticket_rollup import derive_parent_state
-from loregarden.services.ticket_state_service import can_choose, derive
+from loregarden.services.tickets.ticket_rollup import derive_parent_state
+from loregarden.services.tickets.ticket_state_service import can_choose, derive
 from sqlmodel import Session
 from tests.mcp_helpers import call_mcp
 

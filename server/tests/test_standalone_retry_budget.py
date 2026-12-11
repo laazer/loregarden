@@ -81,7 +81,7 @@ from loregarden.models.domain import (
     Workspace,
     Worktree,
 )
-from loregarden.services import queue_admission, stage_retry_budget
+from loregarden.services import queue_admission
 from loregarden.services.block_settlement import AGENT_ASKED_FOR_A_PERSON
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
@@ -90,9 +90,10 @@ from loregarden.services.queue_admission import QueueAdmissionService
 from loregarden.services.queue_dispatch import LaneDispatch
 from loregarden.services.runs.run_lease import AGENT_RUN_LEASE
 from loregarden.services.runs.run_service import RunService
-from loregarden.services.stage_fanout_service import launch_fanout
-from loregarden.services.stage_parking import park_stage
-from loregarden.services.stage_retry_budget import (
+from loregarden.services.stages import stage_retry_budget
+from loregarden.services.stages.stage_fanout_service import launch_fanout
+from loregarden.services.stages.stage_parking import park_stage
+from loregarden.services.stages.stage_retry_budget import (
     NO_RENEWER_DISPATCH_CEILING,
     StageRetryBudgetExceeded,
     blocked_on_stage_retry_budget,

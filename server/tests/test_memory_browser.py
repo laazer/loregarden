@@ -18,7 +18,7 @@ from loregarden.models.domain import (
 from loregarden.services.memory_browser import MemoryNodeRecord, NodeVersion, node_record
 from loregarden.services.memory_history import HISTORY_KEEP_PER_NODE, ChangeAttribution
 from loregarden.services.memory_store import AgentMemoryService
-from loregarden.services.ticket_service import TicketService
+from loregarden.services.tickets.ticket_service import TicketService
 from sqlalchemy import event
 from sqlmodel import Session
 from tests.memory_helpers import frozen_clock

@@ -28,7 +28,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 
-from loregarden.services.git_subprocess import (
+from loregarden.services.git.git_subprocess import (
     GhAccountUnavailable,
     gh_token_for_user,
     run_gh,

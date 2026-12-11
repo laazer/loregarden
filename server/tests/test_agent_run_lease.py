@@ -38,7 +38,7 @@ from loregarden.services.runs.run_lease import (
     run_has_renewer,
 )
 from loregarden.services.runs.run_service import settle_expired_agent_runs
-from loregarden.services.ticket_service import TicketService
+from loregarden.services.tickets.ticket_service import TicketService
 from loregarden.services.workflow_state import parse_stage_map
 from tests.process_probe import stamp_of
 

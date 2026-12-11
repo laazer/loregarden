@@ -25,8 +25,8 @@ from loregarden.services.oversized_ticket_split import (
     SplitOutcome,
     split_oversized_ticket,
 )
-from loregarden.services.ticket_dependencies import TicketDependencyService
-from loregarden.services.ticket_split_view import ticket_split
+from loregarden.services.tickets.ticket_dependencies import TicketDependencyService
+from loregarden.services.tickets.ticket_split_view import ticket_split
 from loregarden.services.workflow_state import set_stage_status
 from loregarden.testing.factories import NO_REPO, make_ticket
 from sqlmodel import Session, select

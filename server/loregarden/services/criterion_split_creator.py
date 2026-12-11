@@ -9,8 +9,8 @@ from __future__ import annotations
 from loregarden.db.started_brick_children_guard import scope_control_refinement
 from loregarden.models.domain import Ticket, WorkItemType
 from loregarden.services.criterion_split import SPLIT_BY, set_split_ticket_creator
-from loregarden.services.ticket_service import TicketService
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_service import TicketService
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from sqlmodel import Session
 
 

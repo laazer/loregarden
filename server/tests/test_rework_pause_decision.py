@@ -558,7 +558,7 @@ def _paused_with_open_items(db_session: Session, review_ticket) -> tuple[Ticket,
     from loregarden.services import unresolved_ledger as ledger
     from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
     from loregarden.services.rework_pause import file_rework_pause
-    from loregarden.services.stage_verdict import UnresolvedItem
+    from loregarden.services.stages.stage_verdict import UnresolvedItem
     from loregarden.services.workflow_state import set_stage_status
 
     ticket, _, _ = review_ticket

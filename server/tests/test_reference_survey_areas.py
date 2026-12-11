@@ -46,7 +46,7 @@ from loregarden.services.reference_survey.schemas import (
     TicketWriteIn,
 )
 from loregarden.services.reference_survey.ticket_writer import write_findings_to_ticket
-from loregarden.services.ticket_tags import load_tags
+from loregarden.services.tickets.ticket_tags import load_tags
 from sqlmodel import Session, select
 from tests.factories import make_ticket
 from tests.survey_support import build_world, running_pass, second_workspace, write_tree

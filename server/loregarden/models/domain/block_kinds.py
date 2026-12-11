@@ -35,7 +35,7 @@ class BlockKind(StrEnum):
     #: account. The existing human-action ladder (460) handles it.
     HUMAN_ACTION = "human_action"
     #: Another ticket has to move first; nothing is owed on this one. Written
-    #: only by the rollup (`services.ticket_rollup`), on a parent that is
+    #: only by the rollup (`services.tickets.ticket_rollup`), on a parent that is
     #: blocked because a child is. Never a stage report's word: an agent that
     #: names it names no ticket, and the badge would point nowhere.
     TICKETS = "tickets"

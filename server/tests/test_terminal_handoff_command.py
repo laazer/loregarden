@@ -36,7 +36,10 @@ from loregarden.models.domain import (
 from loregarden.services import orchestration_profile as orchestration_profile_module
 from loregarden.services.orchestration_profile import GitAutomationConfig
 from loregarden.services.runs.run_service import RunService
-from loregarden.services.stage_retry_budget import StageRetryBudgetExceeded, count_stage_dispatches
+from loregarden.services.stages.stage_retry_budget import (
+    StageRetryBudgetExceeded,
+    count_stage_dispatches,
+)
 from loregarden.services.target_branch import resolve_target_branch
 from sqlmodel import Session, select
 from tests.handoff_lead_helpers import (
@@ -591,7 +594,7 @@ def test_a_failed_handoff_hands_back_its_own_charge_and_not_the_stage_s_history(
     a reason to give it back. A stage that has already burned attempts would
     otherwise be reset to a fresh budget by anyone clicking a copy that fails.
     """
-    from loregarden.services.stage_retry_budget import record_stage_dispatch
+    from loregarden.services.stages.stage_retry_budget import record_stage_dispatch
 
     record_stage_dispatch(db_session, ticket.id, STAGE)
     assert count_stage_dispatches(db_session, ticket.id, STAGE) == 1

@@ -4,7 +4,6 @@ driver: builtin_autopilot
 workflow_template: loregarden-tdd
 orchestrator:
   skill: autopilot
-  pipeline: agents/common_assets/pipeline_stages_v1.md
 gates:
   enabled: true
   # Static-analysis gate: each check is paired with a fixer of the same name in

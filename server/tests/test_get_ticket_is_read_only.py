@@ -22,7 +22,7 @@ from loregarden.models.domain import DockerCapacityPool, WorkflowInstance
 from loregarden.services import artifact_service
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.piece_model import PIECE_FIELD_NAMES
-from loregarden.services.ticket_state_payload import ticket_state_payload
+from loregarden.services.tickets.ticket_state_payload import ticket_state_payload
 from sqlalchemy import event
 from sqlmodel import Session, select
 from tests.factories import make_workspace_ticket

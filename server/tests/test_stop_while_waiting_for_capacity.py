@@ -34,10 +34,10 @@ from loregarden.models.domain import (
     WorkflowStageDef,
 )
 from loregarden.models.domain.enums import utcnow
-from loregarden.services import builtin_orchestrator, capacity_line
-from loregarden.services import stage_docker_capacity as stage_docker
+from loregarden.services import builtin_orchestrator
 from loregarden.services.builtin_orchestrator import BuiltinOrchestrator
-from loregarden.services.capacity_errors import CapacityWaitStopped
+from loregarden.services.capacity import capacity_line
+from loregarden.services.capacity.capacity_errors import CapacityWaitStopped
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.runs import run_capacity
 from loregarden.services.runs.run_cancellation import (
@@ -46,7 +46,8 @@ from loregarden.services.runs.run_cancellation import (
 )
 from loregarden.services.runs.run_capacity import host_capacity_for_run
 from loregarden.services.runs.run_lease import RunStoppedBeforeStart, supervised
-from loregarden.services.stage_docker_capacity import docker_capacity_for_stage
+from loregarden.services.stages import stage_docker_capacity as stage_docker
+from loregarden.services.stages.stage_docker_capacity import docker_capacity_for_stage
 from loregarden.services.stopped_run_invariant import (
     STOP_HONOURED_WITHIN,
     settle_stopped_runs,

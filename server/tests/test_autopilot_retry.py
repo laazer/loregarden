@@ -34,13 +34,13 @@ from loregarden.services.interruption_messages import INTERRUPTED_RUN_MESSAGE
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_profile import OrchestrationProfile, RetryBudgetConfig
 from loregarden.services.queue_repair import unblock_for_rerun
-from loregarden.services.stage_retry_budget import (
+from loregarden.services.stages.stage_retry_budget import (
     record_stage_retry_block,
     resolve_stage_retry_budget,
     stage_retry_budget_state,
 )
-from loregarden.services.ticket_rollup import reconcile_ancestors
-from loregarden.services.ticket_service import TicketService
+from loregarden.services.tickets.ticket_rollup import reconcile_ancestors
+from loregarden.services.tickets.ticket_service import TicketService
 from loregarden.services.workflow_service import resolve_ticket_stages, workflow_instance_for
 from loregarden.services.workflow_state import set_stage_status
 from sqlmodel import Session, select
