@@ -31,10 +31,31 @@ def pin_ref(pr_number: int) -> str:
 
 
 def fetch_pull_head(repo_root: Path, pr_number: int) -> tuple[str, str]:
-    """Fetch PR ``pr_number``'s head from origin into its pin; (sha, "") or ("", why not)."""
+    """Fetch PR ``pr_number``'s head as GitHub reports it into its pin; (sha, "") or ("", why not).
+
+    GitHub's ``refs/pull/N/head``: what the PR record (and so its checks)
+    names. Right for admission, which compares it with the PR read. Wrong for a
+    push lease, because GitHub can stop syncing it from the branch; lease on
+    `fetch_branch_head`.
+    """
+    return _fetch_into_pin(repo_root, pr_number, f"refs/pull/{pr_number}/head", "head")
+
+
+def fetch_branch_head(repo_root: Path, pr_number: int, branch: str) -> tuple[str, str]:
+    """Fetch PR ``pr_number``'s head branch itself into its pin; (sha, "") or ("", why not).
+
+    The ref the queue pushes to, so the only one a ``--force-with-lease`` on
+    it may be read from. GitHub's pull ref can lag it indefinitely: on
+    laazer/loregarden#1270 it kept naming the old head after the queue's push
+    landed, and every later push leased on that and was refused as stale.
+    """
+    return _fetch_into_pin(repo_root, pr_number, f"refs/heads/{branch}", f"branch {branch}")
+
+
+def _fetch_into_pin(repo_root: Path, pr_number: int, source: str, what: str) -> tuple[str, str]:
     ref = pin_ref(pr_number)
     fetched = run_git(
-        ["fetch", "--quiet", "origin", f"+refs/pull/{pr_number}/head:{ref}"],
+        ["fetch", "--quiet", "origin", f"+{source}:{ref}"],
         cwd=str(repo_root),
         check=False,
         capture_output=True,
@@ -42,7 +63,7 @@ def fetch_pull_head(repo_root: Path, pr_number: int) -> tuple[str, str]:
     )
     if fetched.returncode != 0:
         reason = (fetched.stderr or fetched.stdout or "git fetch failed").strip()
-        return "", f"could not fetch PR #{pr_number}'s head from origin: {reason}"
+        return "", f"could not fetch PR #{pr_number}'s {what} from origin: {reason}"
     tip = run_git(
         ["rev-parse", "--verify", f"{ref}^{{commit}}"],
         cwd=str(repo_root),
@@ -51,7 +72,7 @@ def fetch_pull_head(repo_root: Path, pr_number: int) -> tuple[str, str]:
         text=True,
     )
     if tip.returncode != 0:
-        return "", f"fetched PR #{pr_number}'s head but cannot read it: {tip.stderr.strip()}"
+        return "", f"fetched PR #{pr_number}'s {what} but cannot read it: {tip.stderr.strip()}"
     return tip.stdout.strip(), ""
 
 
