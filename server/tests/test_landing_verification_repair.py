@@ -306,7 +306,7 @@ def test_an_uncommitted_block_is_not_read_as_an_unrouted_land_failure(
     read and passes under the defect. The first half asserts the detector was
     firing before the tree went dirty, so this cannot be met by disarming it.
     """
-    # Imported here, not at module scope: until criterion 11 lands, the marker
+    # Imported here, not at module scope: until criterion 8 lands, the marker
     # does not exist, and a missing name at the top of the file stops this
     # module's eleven other tests from being collected at all.
     from loregarden.services.landing_uncommitted import UNCOMMITTED_REFUSAL_MARKER

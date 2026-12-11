@@ -9,11 +9,15 @@ files, so they stayed at the parent. Measured before the hand repair:
 HEAD` 930 paths — the merge, read backwards. The done stage then refused the
 whole landing over 1030 "uncommitted" files.
 
-Criteria 2-6, 8 and 9 live here. Criterion 1's unit tests are in
-`test_git_checkouts.py`; criterion 7's are in `test_branch_takes_target.py`,
-beside that module's own scenarios; criterion 10's in
-`test_stale_ticket_checkouts.py`; criterion 11's in
-`test_landing_verification_repair.py`.
+Criteria 2-6 and 10-11 live here, with criterion 1's deletion half. Criterion
+1's unit tests of the leaf are in `test_git_checkouts.py`; criterion 5(b)'s are
+in `test_branch_takes_target.py`, beside that module's own scenarios; criterion
+7's in `test_stale_ticket_checkouts.py`; criterion 8's in
+`test_landing_verification_repair.py`. Criterion 9 is a read-only live-database
+census — implement-stage evidence, and no test can stand in for it.
+
+The criteria were renumbered when the spec stage consolidated them (12 -> 9, then
++2); the numbers here are the current ones.
 
 Two notes on how these are asserted, because the alternatives pass under the defect:
 
@@ -31,13 +35,17 @@ Two notes on how these are asserted, because the alternatives pass under the def
 from __future__ import annotations
 
 import ast
+import subprocess
+import tokenize
+from io import StringIO
 from pathlib import Path
 
 import pytest
 from loregarden.models.domain import IntegrationBranchMove, Workspace
 from loregarden.services import integration_branch_moves
-from loregarden.services.git import git_checkouts
+from loregarden.services.git import git_checkouts, git_subprocess
 from loregarden.services.git.git_call_index import RefWrite, index_git_calls
+from loregarden.services.git.git_checkouts import CheckoutLookupError
 from loregarden.services.git.git_merge_noco import is_ancestor, merge_without_checkout
 from loregarden.services.integration_branch_moves import (
     BranchMoveRefused,
@@ -255,7 +263,7 @@ def test_an_untracked_file_in_the_checkout_does_not_refuse_the_move(
     assert _sha(repo, f"refs/heads/{BRANCH}") == merged
 
 
-# --- criterion 4: the delete leg ----------------------------------------------------------
+# --- criterion 4(a): the delete leg ----------------------------------------------------------
 
 
 def test_deleting_a_branch_that_is_checked_out_is_refused(session, workspace, repo, tree):
@@ -277,7 +285,7 @@ def test_deleting_a_branch_that_is_checked_out_is_refused(session, workspace, re
     assert _moves(session, workspace) == []
 
 
-# --- criterion 5: the residual window -----------------------------------------------------
+# --- criterion 4(b): the residual window -----------------------------------------------------
 
 
 def test_a_failed_alignment_after_the_move_says_the_ref_has_already_moved(
@@ -288,7 +296,7 @@ def test_a_failed_alignment_after_the_move_says_the_ref_has_already_moved(
     The precheck passes, the ref moves, and the alignment fails anyway (a
     worktree that appeared in between, a filesystem that said no). The ref HAS
     moved and there is no rollback — a second compare-and-swap has its own race
-    and a second ledger row, and the window is criterion 10's invariant's job.
+    and a second ledger row, and the window is criterion 7's invariant's job.
     So the operator must be told the move HAPPENED, or they go and fix a move
     that never did.
 
@@ -313,14 +321,14 @@ def test_a_failed_alignment_after_the_move_says_the_ref_has_already_moved(
     assert merged[:12] in message, "and where it moved to, so the operator can see for themselves"
     assert "the filesystem said no" in message, "git's own words, not a paraphrase"
     assert _sha(repo, f"refs/heads/{BRANCH}") == merged, (
-        "criterion 5 is 'refused', not 'rolled back': the ref stays where it went"
+        "criterion 4(b) is 'refused', not 'rolled back': the ref stays where it went"
     )
     assert [row.new_tip for row in _moves(session, workspace)] == [merged], (
         "the move happened, so the ledger says so"
     )
 
 
-# --- criterion 6: git_merge_noco's bare arm ------------------------------------------------
+# --- criterion 5(a): git_merge_noco's bare arm ------------------------------------------------
 
 
 def test_the_bare_update_ref_arm_brings_the_checkout_along(repo, tree, tmp_path):
@@ -359,7 +367,7 @@ def test_the_bare_update_ref_arm_is_refused_by_a_dirty_checkout(repo, tree):
     assert _sha(repo, f"refs/heads/{BRANCH}") == before
 
 
-# --- criterion 8: one owner ---------------------------------------------------------------
+# --- criterion 1: one owner ---------------------------------------------------------------
 
 
 def test_the_job_has_one_owner_and_the_three_copies_are_gone():
@@ -393,7 +401,7 @@ def test_the_job_has_one_owner_and_the_three_copies_are_gone():
     )
 
 
-# --- criterion 9: the census --------------------------------------------------------------
+# --- criterion 6: the census --------------------------------------------------------------
 
 #: The ref writes that land on a LOCAL ref. A remote one (`push --force`, `gh api
 #: DELETE git/refs`) moves nothing anybody here has checked out.
@@ -548,3 +556,248 @@ def test_the_owner_prechecks_before_it_keeps_the_tip_it_leaves():
         "the checkout precheck runs below the settled-ref keep, so a refusal leaves a "
         "settled ref for a move that never happened"
     )
+
+
+# --- criterion 10: the refactor leaves no dead helpers behind ------------------------------
+
+#: Every module this change strips a helper out of, and what it lost. An orphan
+#: is only findable per module, because a private name is module-local by
+#: convention: `_git` is dead in `land_ticket` and alive in `git_checkouts`, so a
+#: scan that pools the package's names together finds neither (measured — the
+#: first version of the scan below reported zero orphans for exactly that reason).
+STRIPPED_MODULES = {
+    "services/land_ticket.py": "the `_align_worktrees`/`_worktrees`/`_stale` trio",
+    "services/branch_takes_target.py": "`bring_tree_along`",
+    "services/root_integration_sync.py": "`_checkout_holding`",
+    "services/integration_branch_moves.py": "the precheck and the alignment it gained",
+    "services/git/git_branch.py": "its call to `bring_tree_along`",
+    "services/git/git_merge_noco.py": "the guard its bare arm gained",
+}
+
+
+def _orphaned_private_helpers(module: str) -> list[str]:
+    """Top-level `_name` functions in ``module`` that nothing in the package reaches.
+
+    References are counted in the DEFINING module plus any `from … import _name`
+    anywhere in the package, which is what a private helper's reachability is.
+    A helper reached only through `globals()` or a name built at runtime would
+    read as an orphan here; nothing in these six modules does that, and the
+    module list is deliberately this change's own.
+    """
+    tree = ast.parse((PACKAGE / module).read_text())
+    used: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name):
+            used.add(node.id)
+        elif isinstance(node, ast.Attribute):
+            used.add(node.attr)
+    imported: set[str] = set()
+    for source in PACKAGE.rglob("*.py"):
+        for node in ast.walk(ast.parse(source.read_text())):
+            if isinstance(node, ast.ImportFrom):
+                imported.update(alias.name for alias in node.names)
+    return [
+        node.name
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+        and node.name.startswith("_")
+        and not node.name.startswith("__")
+        and node.name not in used
+        and node.name not in imported
+    ]
+
+
+def test_land_ticket_defines_neither_git_nor_words():
+    """Criterion 10, in the criterion's own words: the two helpers, and zero calls.
+
+    They existed only for the trio criterion 1 deletes, and no configured ruff
+    rule reports an unused private function — so nothing else in this repository
+    would ever say they are dead. Measured at 5ca2e100b: both still defined
+    (:602, :606), zero references in the module.
+    """
+    land_ticket = PACKAGE / "services" / "land_ticket.py"
+    tree = ast.parse(land_ticket.read_text())
+
+    # Walked, not read off `tree.body`: a definition moved under a class or an
+    # `if TYPE_CHECKING` is still a definition, and a top-level-only scan is the
+    # cheapest way to keep one.
+    defined = [
+        node.name
+        for node in ast.walk(tree)
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+        and node.name in {"_git", "_words"}
+    ]
+    assert defined == [], (
+        f"land_ticket.py still defines {defined}: orphaned by this refactor means deleted "
+        "in this change, since no configured ruff rule reports an unused private function"
+    )
+    called = [
+        node.lineno
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and (
+            node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
+        )
+        in {"_git", "_words"}
+    ]
+    assert called == [], f"land_ticket.py calls _git/_words at {called}, so they are not orphans"
+
+
+@pytest.mark.parametrize("module", sorted(STRIPPED_MODULES))
+def test_no_private_helper_this_refactor_orphaned_is_left_behind(module):
+    """The criterion's "any other private helper" clause, derived rather than listed.
+
+    Deleting the two helpers the criterion names by name passes the test above
+    and leaves any other orphan standing — that is the mutation this kills. The
+    scan found exactly `land_ticket._git` and `_words` across these six modules
+    at 5ca2e100b, so a failure here is this change's own leftover and not a
+    pre-existing one.
+    """
+    orphans = _orphaned_private_helpers(module)
+
+    assert orphans == [], (
+        f"{module} lost {STRIPPED_MODULES[module]} and left {orphans} behind, reached from "
+        "nowhere in the package: delete them in this change"
+    )
+
+
+# --- criterion 11: the listing survives a concurrent `worktree add` ------------------------
+
+#: What git says when it enumerates a worktree another `worktree add` is still
+#: filling in (`git_subprocess.py`'s own ceiling comment; measured 2026-11-30 at
+#: 1 in 240 adds, eight at a time). The listing now gates EVERY `refs/heads/*`
+#: move at three writers and fails closed, so without an answer to this a race
+#: in one ticket's worktree refuses an unrelated ticket's move.
+COMMONDIR_RACE = (
+    "fatal: failed to read '/repo/.git/worktrees/ticket-other-1/commondir': "
+    "No such file or directory\n"
+)
+
+
+def _listing_that_fails(times: int, attempts: list[str]):
+    """A `run_git` that answers `COMMONDIR_RACE` to the first ``times`` listings.
+
+    Every other git call, and every listing after that, goes to the real one:
+    a stub that answered the whole module would test the stub. Patched onto
+    `git_checkouts.run_git` — the module imports it by name, and a listing moved
+    under `worktree_admin_lock` still goes through it.
+    """
+    real = git_subprocess.run_git
+
+    def stub(args, **kwargs):
+        if list(args[:2]) == ["worktree", "list"]:
+            attempts.append(" ".join(args))
+            if len(attempts) <= times:
+                return subprocess.CompletedProcess(list(args), 128, "", COMMONDIR_RACE)
+        return real(args, **kwargs)
+
+    return stub
+
+
+def test_a_commondir_race_on_the_listing_does_not_refuse_an_unrelated_move(
+    session, workspace, repo, tree, tmp_path, monkeypatch
+):
+    """One losing listing must not become a refused move (criterion 11a).
+
+    This pins the RETRY arm, which is the narrower of the two the criterion
+    permits: putting `list` under `worktree_admin_lock` serializes loregarden's
+    own adds and leaves the racer the ceiling comment itself names — a person's
+    shell, or a git that only enumerates worktrees — so under the lock alone
+    this scenario still refuses. Taking the lock as well is free; dropping the
+    retry is not.
+    """
+    expected, merged, _scratch = _a_merge_commit(repo, tmp_path, BRANCH)
+    attempts: list[str] = []
+    monkeypatch.setattr(git_checkouts, "run_git", _listing_that_fails(1, attempts))
+
+    row = move_integration_branch(
+        session, workspace, BRANCH, merged, "merge", writer="t.move", expected=expected
+    )
+
+    assert row is not None, "a race in another ticket's worktree refused this ticket's move"
+    assert _sha(repo, f"refs/heads/{BRANCH}") == merged
+    assert _index_is_at(tree, merged), "the retry answered, and then nothing followed the ref"
+    assert _clean(tree) == "", _clean(tree)
+    assert len(attempts) == 2, (
+        f"the listing was attempted {len(attempts)} times: once is the defect, and more than "
+        "twice is a retry loop around a repository that is genuinely unreadable"
+    )
+
+
+def test_the_leaf_itself_is_what_retries_the_losing_listing(repo, tree, monkeypatch):
+    """The retry belongs to `checkouts_holding`, not to one writer (criterion 11).
+
+    The mutation this kills: a retry written into `move_integration_branch`
+    alone. The move above would pass and the other two writers — the bare
+    `update-ref` arm and `branch_takes_target._move`, neither of which is a
+    caller of the owner — would each keep refusing an unrelated move on a race
+    they never answer for. The enumeration is the leaf's, so the retry is too.
+    """
+    attempts: list[str] = []
+    monkeypatch.setattr(git_checkouts, "run_git", _listing_that_fails(1, attempts))
+
+    held = git_checkouts.checkouts_holding(repo, BRANCH)
+
+    assert [Path(path).resolve() for path in held] == [tree.resolve()]
+    assert len(attempts) == 2, f"{len(attempts)} listing attempts: the retry is once"
+
+
+def test_a_listing_that_keeps_failing_still_refuses_the_move(
+    session, workspace, repo, tree, tmp_path, monkeypatch
+):
+    """The retry must not turn "unknown" into "nobody" (criterion 11b).
+
+    The cheap way to make the test above pass is to answer `()` on a failed
+    listing, or to swallow the second failure too — either one moves the ref
+    under a checkout nobody looked at, which is 1335 exactly. So a listing that
+    never answers still raises `CheckoutLookupError`, and the move still stops
+    with nothing written.
+    """
+    expected, merged, _scratch = _a_merge_commit(repo, tmp_path, BRANCH)
+    attempts: list[str] = []
+    monkeypatch.setattr(git_checkouts, "run_git", _listing_that_fails(99, attempts))
+
+    with pytest.raises(CheckoutLookupError):
+        git_checkouts.checkouts_holding(repo, BRANCH)
+    attempts.clear()
+    with pytest.raises(BranchMoveRefused) as refused:
+        move_integration_branch(
+            session, workspace, BRANCH, merged, "merge", writer="t.move", expected=expected
+        )
+
+    assert "commondir" in str(refused.value), "git's own words, so the operator can see the race"
+    assert _sha(repo, f"refs/heads/{BRANCH}") == expected, "the ref moved on an unknown answer"
+    assert _moves(session, workspace) == []
+    assert 1 <= len(attempts) <= 2, (
+        f"{len(attempts)} listing attempts for one move: the retry is once, not a loop"
+    )
+
+
+def test_the_commondir_ceiling_comment_no_longer_offers_an_untaken_upgrade():
+    """Criterion 11c: the next reader must not be told this upgrade is still pending.
+
+    `git_subprocess.py`'s ceiling comment names the upgrade this criterion takes
+    ("retry on commondir read failure … once one is seen"). One has now been
+    seen, so either the comment says so and stops advertising the upgrade, or it
+    is gone because `list` moved under the lock — and a ceiling marker that
+    keeps its `upgrade:` clause is, by the marker's own grammar
+    (`py_ceiling_marker_check.py`), a shortcut nobody has taken.
+    """
+    source = Path(git_subprocess.__file__).read_text()
+    comments = [
+        token.string
+        for token in tokenize.generate_tokens(StringIO(source).readline)
+        if token.type == tokenize.COMMENT
+    ]
+    about_the_race = [text for text in comments if "commondir" in text]
+
+    pending = [text for text in about_the_race if "upgrade:" in text]
+    assert pending == [], (
+        f"the commondir ceiling still offers its upgrade as untaken: {pending}. It has been "
+        "taken — say so, or remove the marker if `list` moved under worktree_admin_lock"
+    )
+    if not about_the_race:
+        assert "list" in git_subprocess.WORKTREE_ADMIN_SUBCOMMANDS, (
+            "the ceiling comment is gone and `list` is not under the worktree-admin lock, so "
+            "nothing records how the race the comment named is answered"
+        )

@@ -1,6 +1,6 @@
 """A ticket checkout left behind by a move of its own branch (lg-milestone-that-3250).
 
-Criterion 10: the residual window's invariant. The guard refuses before the ref
+Criterion 7: the residual window's invariant. The guard refuses before the ref
 moves, but a ref move and a checkout update cannot be one atomic step — a
 worktree cut between the precheck and the move, or a filesystem that said no
 after it, leaves exactly 1335's state with a ledger row saying the branch moved.
@@ -62,7 +62,7 @@ INVARIANT = next((inv for inv in INVARIANTS if inv.ticket == TICKET), None)
 def _registered():
     """Fails rather than skips: a skipped criterion reads exactly like a met one."""
     assert INVARIANT is not None, (
-        f"criterion 10: no invariant in INVARIANTS names {TICKET}. Register the detector in "
+        f"criterion 7: no invariant in INVARIANTS names {TICKET}. Register the detector in "
         "services/stale_ticket_checkouts.py, the Invariant in services/worktree_invariants.py, "
         "and list it in services/invariant_registry.py"
     )
@@ -335,7 +335,7 @@ def test_a_pass_reports_the_violation_and_repairs_it(session, workspace, repo, t
 # --- the registration ---------------------------------------------------------------------
 
 
-def test_the_invariant_is_registered_where_criterion_10_says():
+def test_the_invariant_is_registered_where_criterion_7_says():
     """Detector in its own module, the constant in `worktree_invariants`, listed
     in `invariant_registry`. The registry's own contract (scheduled once, named
     by external id, prevention test resolves) is `test_invariants.py`'s."""
