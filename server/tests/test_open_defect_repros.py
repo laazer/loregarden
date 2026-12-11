@@ -583,7 +583,7 @@ def permission_bridge_chat_turn_with_measured_envelope(
     from contextlib import nullcontext
 
     from loregarden.agents.cli_adapters import CliInvocation
-    from loregarden.agents.executors.permission_bridge import BridgeResult
+    from loregarden.agents.executors.bridge_state import BridgeResult
     from loregarden.services import agent_turn_runner
     from loregarden.services.agent_turn_runner import AgentTurnRequest, _run_permission_bridge
     from loregarden.services.cli_agent_runner import CliAgentProfile
