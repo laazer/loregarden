@@ -20,7 +20,8 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock
 
 from fastapi.testclient import TestClient
-from loregarden.agents.executors.permission_bridge import HOME_CHAT_STAGE_KEY, BridgeResult
+from loregarden.agents.executors.bridge_state import BridgeResult
+from loregarden.agents.executors.permission_bridge import HOME_CHAT_STAGE_KEY
 from loregarden.models.domain import AgentRun, RunStatus, Workspace
 from loregarden.services import agent_turn_runner, baxter_chat_service
 from loregarden.services.agent_turn_runner import AgentTurnRequest

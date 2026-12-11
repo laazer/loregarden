@@ -593,6 +593,9 @@ def check_studio_draft_drift(
                 (f"{item.draft_transition_count} vs {item.template_transition_count} transitions")
                 if item.draft_transition_count != item.template_transition_count
                 else "",
+                "workflow gate commands changed"
+                if item.draft_gate_commands != item.template_gate_commands
+                else "",
             )
             if part
         )

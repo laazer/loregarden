@@ -327,6 +327,9 @@ def _detect_draft_drift(session: Session) -> list[MonitorFinding]:
                 "stages_added": ", ".join(drift.stages_added) or "-",
                 "stages_removed": ", ".join(drift.stages_removed) or "-",
                 "stages_changed": ", ".join(sorted(drift.stages_changed)) or "-",
+                "workflow_gates_changed": str(
+                    drift.draft_gate_commands != drift.template_gate_commands
+                ).lower(),
                 "stranded_tickets": str(drift.stranded.count),
             },
         )

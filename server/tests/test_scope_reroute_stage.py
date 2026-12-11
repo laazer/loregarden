@@ -279,10 +279,8 @@ def test_scope_reroute_budget_exhaustion_blocks(tmp_path):
     """Cross-scope handoffs share one durable budget so a ticket that genuinely
     needs both implementers cannot ping-pong forever: after the cap, the next
     denial declines to reroute (and clears the pin) so the caller blocks."""
-    from loregarden.agents.executors.permission_bridge import (
-        PermissionBridgeRunner,
-        _RunContext,
-    )
+    from loregarden.agents.executors.bridge_state import RunContext
+    from loregarden.agents.executors.permission_bridge import PermissionBridgeRunner
     from loregarden.services.rework_feedback import MAX_REWORK_REROUTES
     from loregarden.services.seed import seed_database
     from sqlmodel import SQLModel, create_engine
@@ -299,7 +297,7 @@ def test_scope_reroute_budget_exhaustion_blocks(tmp_path):
         ).first()
 
         repo_root = tmp_path / "repo"
-        ctx = _RunContext(
+        ctx = RunContext(
             workspace_slug="ws",
             workspace_root=str(repo_root),
             auto_approve=False,

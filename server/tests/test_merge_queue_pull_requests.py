@@ -24,7 +24,8 @@ from loregarden.models.domain import (
     MergeQueueStopReason,
     PullRequestState,
 )
-from loregarden.services.git.git_automation import push_commit_as
+from loregarden.services import merge_queue_loop
+from loregarden.services.git.git_automation import StepResult, push_commit_as
 from loregarden.services.merge_queue import QueueRefusal, retry
 from loregarden.services.merge_queue_github import StagedPullRequest
 from loregarden.services.merge_queue_pull_heads import pin_ref
@@ -177,6 +178,50 @@ def test_a_restage_after_main_moves_pushes_over_the_queues_own_commit(
     assert entry.head_sha == opened
     assert entry.state is MergeQueueState.TESTING
     assert entry.attempts == 2
+
+
+def _github_stops_following_the_branch(origin, at: str) -> None:
+    """GitHub's ``refs/pull/N/head`` stuck at ``at`` while the branch moves on.
+
+    Seen on laazer/loregarden#1270: the queue's push landed on the branch, but
+    GitHub never synced the PR, so its pull ref kept naming the old head.
+    """
+    git(origin, "symbolic-ref", "-d", f"refs/pull/{PR}/head")
+    git(origin, "update-ref", f"refs/pull/{PR}/head", at)
+
+
+def test_a_restage_leases_on_the_branch_not_githubs_stale_pull_ref(
+    session, workspace, repo, origin, authors, opened
+):
+    entry = _enqueue(session, workspace, authors)
+    _cycle(session, workspace, authors)
+    session.refresh(entry)
+    _github_stops_following_the_branch(origin, at=opened)
+    commit_file(repo, "main", "other.txt", "moved\n")
+    git(repo, "push", "-q", "origin", "main")
+    authors.pass_everything = True
+
+    _cycle(session, workspace, authors)  # base moved: restage
+    _cycle(session, workspace, authors)  # stage again, pushing over the queue's own commit
+    session.refresh(entry)
+
+    assert entry.state is MergeQueueState.TESTING, entry.detail
+    assert entry.attempts == 2
+    assert git(origin, "rev-parse", f"refs/heads/{BRANCH}") == entry.pushed_sha
+
+
+def test_a_push_refused_by_its_lease_says_the_branch_moved(session, workspace, authors, opened):
+    entry = _enqueue(session, workspace, authors)
+    refused = StepResult("push", False, "! [rejected] x -> y (stale info)\nfailed to push")
+
+    with patch.object(merge_queue_loop, "push_commit_as", return_value=refused):
+        _cycle(session, workspace, authors)
+    session.refresh(entry)
+
+    assert entry.state is MergeQueueState.QUEUED
+    assert entry.attempts == 1
+    assert "moved after it was read" in entry.detail
+    assert "stale info" in entry.detail
 
 
 def test_a_pr_that_fails_is_told_on_the_pr_and_gets_one_inbox_card(

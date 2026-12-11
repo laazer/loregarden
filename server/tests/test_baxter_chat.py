@@ -7,10 +7,8 @@ from unittest.mock import MagicMock
 
 import pytest
 from fastapi.testclient import TestClient
-from loregarden.agents.executors.permission_bridge import (
-    HOME_CHAT_STAGE_KEY,
-    BridgeResult,
-)
+from loregarden.agents.executors.bridge_state import BridgeResult
+from loregarden.agents.executors.permission_bridge import HOME_CHAT_STAGE_KEY
 from loregarden.models.domain import (
     AgentRun,
     BaxterChatSession,

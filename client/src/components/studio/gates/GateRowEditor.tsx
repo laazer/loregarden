@@ -106,14 +106,24 @@ export function GateRowEditor({
           <Input
             type="radio"
             name={`${id}-scope`}
-            checked={!workspace}
+            checked={row.scope === "workflow"}
+            onChange={() => onScope(row.command, "workflow")}
+          />{" "}
+          Every handoff of this workflow, {workflowName}, in every workspace that runs it — stages added later
+          included
+        </label>
+        <label>
+          <Input
+            type="radio"
+            name={`${id}-scope`}
+            checked={row.scope === "stages"}
             onChange={() => onScope(row.command, "stages")}
           />{" "}
           Only on leaving chosen stages of {workflowName}, in every workspace that runs it
         </label>
       </fieldset>
       <p className="gate-hint">
-        {workspace
+        {row.scope !== "stages"
           ? "Switching to chosen stages ticks every stage first; untick the ones it should skip."
           : stageNames.length
             ? `Now on: ${stageNames.join(", ")}. Tick or untick stages in the table.`

@@ -120,7 +120,7 @@ def _receipts_no_service_wrote(session: Session) -> list[Violation]:
     discriminator itself, in the `where`.
 
     Named columns rather than whole `Artifact` entities, in the shape
-    `invariant_registry._landed_without_a_verified_suite` already uses for this
+    `land_verification_invariant._landed_without_a_verified_suite` already uses for this
     same kind and column: one violation is one ROW, and the only body this reads
     into Python belongs to a row it is about to report.
     """

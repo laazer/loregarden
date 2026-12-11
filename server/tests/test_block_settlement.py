@@ -287,7 +287,7 @@ def test_a_settled_block_that_gets_no_repair_records_a_reason_worth_reading(
 #: fails and its author has to state which of the three this is — which is the
 #: only reason 749/750 ever covered three sites out of twenty-five.
 BLOCK_WRITERS: dict[str, str] = {
-    "agents/executors/permission_bridge.py:_mark_stage_blocked": (
+    "agents/executors/bridge_cards.py:_mark_stage_blocked": (
         "delegates: run_completion.advance_stage_after_run — the bridge blocks the stage mid-"
         "dispatch (a denied permission, a scope denial) and the run it is inside then finishes "
         "through complete_run, which settles the block with the run's own message"

@@ -6,7 +6,8 @@ from unittest import mock
 
 import pytest
 from loregarden.agents.executors import permission_bridge
-from loregarden.agents.executors.permission_bridge import PermissionBridgeRunner, _LoopState
+from loregarden.agents.executors.bridge_state import LoopState
+from loregarden.agents.executors.permission_bridge import PermissionBridgeRunner
 from loregarden.models.domain import (
     AgentRun,
     AgentTransport,
@@ -167,7 +168,7 @@ def test_delivery_writes_the_message_into_the_agents_stdin(db_session: Session):
     queue_message(db_session, run, "prefer the existing seam")
 
     proc = _FakeProc()
-    state = _LoopState(stdout_lines=[], session_id="sess-1", last_persist=0.0)
+    state = LoopState(stdout_lines=[], session_id="sess-1", last_persist=0.0)
     PermissionBridgeRunner(db_session)._deliver_steer_messages(
         run_id=run.id, proc=proc, state=state, streamer=None
     )
@@ -188,7 +189,7 @@ def test_a_delivered_message_is_not_sent_twice(db_session: Session):
 
     bridge = PermissionBridgeRunner(db_session)
     proc = _FakeProc()
-    state = _LoopState(stdout_lines=[], session_id="s", last_persist=0.0)
+    state = LoopState(stdout_lines=[], session_id="s", last_persist=0.0)
     bridge._deliver_steer_messages(run_id=run.id, proc=proc, state=state, streamer=None)
     # Reset the poll clock so the second call is not simply throttled out.
     state.last_steer_poll = 0.0
@@ -213,7 +214,7 @@ def test_delivery_is_throttled(db_session: Session):
     run = _run(db_session, ticket)
     bridge = PermissionBridgeRunner(db_session)
     proc = _FakeProc()
-    state = _LoopState(stdout_lines=[], session_id="s", last_persist=0.0)
+    state = LoopState(stdout_lines=[], session_id="s", last_persist=0.0)
     clock = _FakeClock(1_000.0)
 
     with mock.patch.object(permission_bridge, "_now", clock):
@@ -254,7 +255,7 @@ def test_a_broken_stdin_does_not_kill_the_run(db_session: Session):
             def flush():
                 pass
 
-    state = _LoopState(stdout_lines=[], session_id="s", last_persist=0.0)
+    state = LoopState(stdout_lines=[], session_id="s", last_persist=0.0)
     PermissionBridgeRunner(db_session)._deliver_steer_messages(
         run_id=run.id, proc=_ExplodingProc(), state=state, streamer=None
     )

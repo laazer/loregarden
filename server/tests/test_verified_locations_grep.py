@@ -34,6 +34,7 @@ from loregarden.models.domain.symbol_map_tables import SymbolMapPartition
 from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.symbol_map import build_symbol_map, map_status
 from sqlmodel import Session, select
+from tests.repo_paths import REPO_ROOT
 from tests.verified_locations_repos import (
     ALPHA,
     CAP_NAMES,
@@ -51,8 +52,6 @@ pytest_plugins = ["tests.verified_locations_repos"]
 #: replacement back and recurse.
 REAL_RUN_GIT = run_git
 
-#: This repository's own root: `server/tests/` is two levels down.
-REPO_ROOT = Path(__file__).resolve().parents[2]
 #: A symbol this repository really defines, at a line-anchored `def`. The
 #: definition site criterion 10 asserts the predicate finds.
 KNOWN_SYMBOL = "run_git"

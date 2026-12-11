@@ -1,7 +1,5 @@
 import { Button } from "../../ui/Button";
-import type { StageGateSummary } from "./gateAssignment";
-
-const plural = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
+import { plural, type StageGateSummary } from "./gateAssignment";
 
 /**
  * The workflow's stages in order, each card saying what stands between a
@@ -22,7 +20,7 @@ export function GatePipeline({
   }
   return (
     <ol className="gate-pipeline" aria-label="Stages, in order">
-      {summaries.map(({ stage, workspaceCount, agents, missingAgents }) => {
+      {summaries.map(({ stage, commandCount, stageOnlyCount, agents, missingAgents }) => {
         const checks = agents.reduce((sum, agent) => sum + agent.gate_checks.length + agent.handoff_checks.length, 0);
         const exits = stage.exit_actions_enabled ? stage.exit_actions.length : 0;
         const isSelected = stage.key === selected;
@@ -40,8 +38,8 @@ export function GatePipeline({
                 {stage.stage_type === "gate" ? <span className="gate-studio-tone gate-studio-tone--blocking">Gate stage</span> : null}
               </span>
               <span className="gate-pipeline-fact">
-                {plural(workspaceCount + stage.gate_commands.length, "command")}
-                {stage.gate_commands.length ? ` (${stage.gate_commands.length} stage-only)` : ""}
+                {plural(commandCount, "command")}
+                {stageOnlyCount ? ` (${stageOnlyCount} stage-only)` : ""}
               </span>
               <span className="gate-pipeline-fact">{plural(exits, "exit action")}</span>
               <span className="gate-pipeline-fact">

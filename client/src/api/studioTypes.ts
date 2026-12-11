@@ -313,6 +313,13 @@ export interface StudioWorkflow {
   description: string;
   stages: StudioWorkflowStage[];
   transitions: WorkflowTransition[];
+  /**
+   * Commands run on every handoff of this workflow, whatever the stage: after
+   * the workspace's own transition commands, before the stage's, and only while
+   * that workspace has gates switched on (`gate_runner.collect_gate_commands`).
+   * A command listed at two levels runs once. Assigned in Gate Studio.
+   */
+  gate_commands: string[];
   stripped_skills?: string[];
   published_template_id: string | null;
   published_template_slug: string;
@@ -349,6 +356,9 @@ export interface StudioWorkflowDrift {
   stages_changed: Record<string, StageFieldDrift[]>;
   draft_transition_count: number;
   template_transition_count: number;
+  /** The workflow-level gate commands each side runs on every handoff. */
+  draft_gate_commands: string[];
+  template_gate_commands: string[];
   template_version: number;
   stranded: { count: number; stage_keys: string[]; ticket_ids: string[] };
   /** Draft edges a workspace's transition script may not gate. */

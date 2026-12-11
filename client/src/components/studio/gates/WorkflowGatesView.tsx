@@ -22,7 +22,7 @@ import {
   stageSummaries,
   type GateRowScope,
 } from "./gateAssignment";
-import { GateMatrix, WORKSPACE_TARGET } from "./GateMatrix";
+import { GateMatrix, WORKFLOW_TARGET, WORKSPACE_TARGET } from "./GateMatrix";
 import { GatePipeline } from "./GatePipeline";
 import { GateRowEditor } from "./GateRowEditor";
 import { GateSaveBar, type GateSaveSummary } from "./GateSaveBar";
@@ -68,18 +68,21 @@ export function WorkflowGatesView({
 
   const [stages, setStages] = useState<StudioWorkflowStage[]>(workflow.stages);
   const [workspaceCommands, setWorkspaceCommands] = useState<string[]>(profile.gates_commands);
+  const [workflowCommands, setWorkflowCommands] = useState<string[]>(workflow.gate_commands);
   const [agentEdits, setAgentEdits] = useState<Record<string, AgentChecks>>({});
   /** Stage commands unticked from every stage this draft: shown until saved. */
   const [unassigned, setUnassigned] = useState<string[]>([]);
 
   const stagesDirty = !same(stages, workflow.stages);
   const workspaceDirty = !same(workspaceCommands, profile.gates_commands);
+  const workflowGatesDirty = !same(workflowCommands, workflow.gate_commands);
+  const workflowDirty = stagesDirty || workflowGatesDirty;
   const agentsBySlug = useMemo(() => new Map((agents ?? []).map((agent) => [agent.slug, agent])), [agents]);
   const changedAgents = Object.entries(agentEdits).filter(([slug, edit]) => {
     const saved = agentsBySlug.get(slug);
     return saved && !same(edit, { gate_checks: saved.gate_checks, handoff_checks: saved.handoff_checks });
   });
-  const dirty = stagesDirty || workspaceDirty || changedAgents.length > 0;
+  const dirty = workflowDirty || workspaceDirty || changedAgents.length > 0;
   useEffect(() => onDirtyChange(dirty), [dirty, onDirtyChange]);
 
   // A save, or another tab, refreshes what is saved; a clean draft follows it.
@@ -87,6 +90,10 @@ export function WorkflowGatesView({
     if (!stagesDirty) setStages(workflow.stages);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- follow the saved copy only while clean
   }, [workflow.stages]);
+  useEffect(() => {
+    if (!workflowGatesDirty) setWorkflowCommands(workflow.gate_commands);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- follow the saved copy only while clean
+  }, [workflow.gate_commands]);
   useEffect(() => {
     if (!workspaceDirty) setWorkspaceCommands(profile.gates_commands);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- follow the saved copy only while clean
@@ -103,25 +110,29 @@ export function WorkflowGatesView({
     queryFn: api.studioExitActionRequirements,
   });
 
-  const rows = useMemo(() => gateRows(workspaceCommands, stages, unassigned), [workspaceCommands, stages, unassigned]);
+  const rows = useMemo(
+    () => gateRows(workspaceCommands, workflowCommands, stages, unassigned),
+    [workspaceCommands, workflowCommands, stages, unassigned],
+  );
   const usage = useMemo(() => agentWorkflowCounts(workflows), [workflows]);
   const effectiveAgents = useMemo(
     () => (agents ?? []).map((agent) => ({ ...agent, ...agentEdits[agent.slug] })),
     [agents, agentEdits],
   );
   const summaries = useMemo(
-    () => stageSummaries(stages, workspaceCommands, effectiveAgents),
-    [stages, workspaceCommands, effectiveAgents],
+    () => stageSummaries(stages, workspaceCommands, workflowCommands, effectiveAgents),
+    [stages, workspaceCommands, workflowCommands, effectiveAgents],
   );
 
   const plan = (confirmStageRemoval: boolean): GateSavePlan => ({
     workspaceSlug: workspace.slug,
     profile: workspaceDirty ? { base: profile, commands: workspaceCommands } : null,
-    workflow: stagesDirty
+    workflow: workflowDirty
       ? {
           slug: workflow.slug,
           // A command left on no stage has nowhere to run: it is dropped, as the editor said.
           stages: stages.map((stage, index) => ({ ...stage, order: index + 1 })),
+          gateCommands: workflowCommands,
           confirmStageRemoval,
         }
       : null,
@@ -150,6 +161,7 @@ export function WorkflowGatesView({
   const discard = () => {
     setStages(workflow.stages);
     setWorkspaceCommands(profile.gates_commands);
+    setWorkflowCommands(workflow.gate_commands);
     setAgentEdits({});
     setUnassigned([]);
     setSelectedGate(null);
@@ -172,30 +184,39 @@ export function WorkflowGatesView({
   };
   const add = (command: string, target: string) => {
     if (target === WORKSPACE_TARGET) setWorkspaceCommands((current) => [...current, command]);
+    else if (target === WORKFLOW_TARGET) setWorkflowCommands((current) => [...current, command]);
     else setStages((current) => setStageGate(current, command, target, true));
     setSelectedGate(command);
   };
+  const renameIn = (from: string, to: string) => (current: string[]) =>
+    current.map((command) => (command === from ? to : command));
   const rename = (from: string, to: string) => {
     if (workspaceCommands.includes(from)) {
-      setWorkspaceCommands((current) => current.map((command) => (command === from ? to : command)));
+      setWorkspaceCommands(renameIn(from, to));
+    } else if (workflowCommands.includes(from)) {
+      setWorkflowCommands(renameIn(from, to));
     } else {
       setStages((current) => renameStageGate(current, from, to));
       setUnassigned((current) => current.map((command) => (command === from ? to : command)));
     }
     setSelectedGate(to);
   };
+  /** Move a command to one level, taking it off the others, so it is listed once. */
   const rescope = (command: string, scope: GateRowScope) => {
-    const isWorkspace = workspaceCommands.includes(command);
-    if (scope === "stages" && isWorkspace) {
-      setWorkspaceCommands((current) => current.filter((existing) => existing !== command));
-      setStages((current) => current.reduce((acc, stage) => setStageGate(acc, command, stage.key, true), current));
-    } else if (scope === "workspace" && !isWorkspace) {
-      setStages((current) => removeStageGate(current, command));
-      setWorkspaceCommands((current) => [...current, command]);
-    }
+    const current = rows.find((row) => row.command === command)?.scope;
+    if (!current || current === scope) return;
+    const without = (list: string[]) => list.filter((existing) => existing !== command);
+    setWorkspaceCommands((list) => (scope === "workspace" ? [...without(list), command] : without(list)));
+    setWorkflowCommands((list) => (scope === "workflow" ? [...without(list), command] : without(list)));
+    setStages((list) => {
+      const cleared = removeStageGate(list, command);
+      // Chosen stages starts from every stage; the editor says to untick the ones it should skip.
+      return scope === "stages" ? cleared.reduce((acc, stage) => setStageGate(acc, command, stage.key, true), cleared) : cleared;
+    });
   };
   const remove = (command: string) => {
     setWorkspaceCommands((current) => current.filter((existing) => existing !== command));
+    setWorkflowCommands((current) => current.filter((existing) => existing !== command));
     setStages((current) => removeStageGate(current, command));
     setUnassigned((current) => current.filter((existing) => existing !== command));
     setSelectedGate(null);
@@ -212,6 +233,7 @@ export function WorkflowGatesView({
     workspaceSlug: workspace.slug,
     workspaceChanged: workspaceDirty,
     workflowName: workflow.name || workflow.slug,
+    workflowGatesChanged: workflowGatesDirty,
     changedStages: stages
       .filter((stage) => !same(stage, workflow.stages.find((saved) => saved.key === stage.key)))
       .map((stage) => stage.name || stage.key),
@@ -219,8 +241,8 @@ export function WorkflowGatesView({
       name: agentsBySlug.get(slug)?.name || slug,
       workflows: usage.get(slug) ?? 0,
     })),
-    drift: stagesDirty ? drift.data ?? null : null,
-    driftError: stagesDirty && drift.isError ? describeError(drift.error, "the request failed") : null,
+    drift: workflowDirty ? drift.data ?? null : null,
+    driftError: workflowDirty && drift.isError ? describeError(drift.error, "the request failed") : null,
     droppedCommands: rows.filter((row) => row.scope === "stages" && row.stageKeys.length === 0).map((r) => r.command),
   };
 
@@ -251,6 +273,7 @@ export function WorkflowGatesView({
           <GateMatrix
             rows={rows}
             stages={stages}
+            workflowName={workflow.name || workflow.slug}
             readOnly={readOnly}
             selected={selectedGate}
             onSelect={setSelectedGate}
@@ -280,6 +303,8 @@ export function WorkflowGatesView({
             <StageGateEditor
               stage={selectedSummary.stage}
               workspaceCommands={workspaceCommands}
+              workflowCommands={workflowCommands}
+              workflowName={workflow.name || workflow.slug}
               agents={selectedSummary.agents}
               missingAgents={agentsLoading ? [] : selectedSummary.missingAgents}
               agentWorkflowCount={(slug) => usage.get(slug) ?? 0}

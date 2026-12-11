@@ -6,6 +6,8 @@ export interface GateSaveSummary {
   workspaceChanged: boolean;
   workflowName: string;
   changedStages: string[];
+  /** The commands run on every handoff of this workflow changed. */
+  workflowGatesChanged: boolean;
   agents: Array<{ name: string; workflows: number }>;
   /** The draft's unpublished Workflow Studio edits, read before this save. */
   drift: StudioWorkflowDrift | null;
@@ -24,8 +26,20 @@ function otherDraftEdits(summary: GateSaveSummary): string | null {
     drift.stages_added.length ? `adds ${drift.stages_added.join(", ")}` : "",
     drift.stages_removed.length ? `removes ${drift.stages_removed.join(", ")}` : "",
     Object.keys(drift.stages_changed).length ? `changes ${Object.keys(drift.stages_changed).join(", ")}` : "",
+    JSON.stringify(drift.draft_gate_commands) !== JSON.stringify(drift.template_gate_commands)
+      ? "changes the gates on every handoff"
+      : "",
   ].filter(Boolean);
   return `The draft already holds unpublished Workflow Studio edits (${parts.join("; ") || "transitions"}); publishing makes those live too.`;
+}
+
+/** What changes in the workflow itself, which Save writes to its draft and publishes. */
+function workflowChanges(summary: GateSaveSummary): string {
+  const parts = [
+    summary.workflowGatesChanged ? "the gates on every handoff" : "",
+    summary.changedStages.length ? summary.changedStages.join(", ") : "",
+  ].filter(Boolean);
+  return parts.length ? `${parts.join(" and ")} in ${summary.workflowName} (saved and published)` : "";
 }
 
 /**
@@ -53,9 +67,7 @@ export function GateSaveBar({
 }) {
   const changes = [
     summary.workspaceChanged ? `the workspace-wide commands of ${summary.workspaceSlug}` : "",
-    summary.changedStages.length
-      ? `${summary.changedStages.join(", ")} in ${summary.workflowName} (saved and published)`
-      : "",
+    workflowChanges(summary),
     ...summary.agents.map((agent) =>
       agent.workflows > 1 ? `agent ${agent.name} (used by ${agent.workflows} workflows)` : `agent ${agent.name}`,
     ),
@@ -105,7 +117,13 @@ export function GateSaveBar({
           </Button>
         ) : (
           <Button variant="primary" disabled={!dirty || saving} onClick={onSave}>
-            {saving ? "Saving…" : !summary.changedStages.length ? "Save" : draftNote ? "Save and publish all" : "Save and publish"}
+            {saving
+              ? "Saving…"
+              : !summary.changedStages.length && !summary.workflowGatesChanged
+                ? "Save"
+                : draftNote
+                  ? "Save and publish all"
+                  : "Save and publish"}
           </Button>
         )}
       </div>

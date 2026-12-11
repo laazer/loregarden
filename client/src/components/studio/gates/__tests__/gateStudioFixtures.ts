@@ -72,6 +72,7 @@ export function workflow(overrides: Partial<StudioWorkflow> = {}): StudioWorkflo
     description: "",
     stages: [stage()],
     transitions: [],
+    gate_commands: [],
     published_template_id: null,
     published_template_slug: "blobert-tdd",
     ...overrides,

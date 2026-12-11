@@ -196,6 +196,9 @@ for (const r of results) {
   console.log(`${status.padEnd(11)} ${r.name.padEnd(20)} ${r.path}`);
   for (const e of r.errors.slice(0, 3)) console.log(`             ${e}`);
   for (const p of (r.usability ?? []).slice(0, 3)) console.log(`             ${p.kind}: ${p.detail}`);
+  if ((r.usability ?? []).length > 3) {
+    console.log(`             … and ${r.usability.length - 3} more finding(s) — see ${outDir}/summary.json`);
+  }
   if (r.resolvedContrast?.kind === "not-measured") {
     console.log(`             contrast NOT MEASURED: ${r.resolvedContrast.reason}`);
   }

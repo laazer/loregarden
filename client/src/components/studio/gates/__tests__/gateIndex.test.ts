@@ -34,6 +34,15 @@ describe("gate index", () => {
     expect(quiet).toMatchObject({ stageGates: 2, gateStages: 1, exitActions: 1, tickets: 2, runsHere: false });
   });
 
+  it("counts a workflow's every-handoff gates with its stage gates, each command once", () => {
+    const [row] = gateIndexRows(
+      [workflow({ gate_commands: ["ruff", "pytest"], stages: [stage({ gate_commands: ["pytest", "mypy"] })] })],
+      [],
+      workspace(),
+    );
+    expect(row.stageGates).toBe(3);
+  });
+
   it("keeps the workspace's own workflow first whatever the sort", () => {
     const byName = sortGateRows(rows, "name", "ascending").map((row) => row.workflow.slug);
     expect(byName).toEqual(["blobert-tdd", "busy", "quiet", "unused"]);
