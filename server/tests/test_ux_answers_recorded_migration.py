@@ -7,11 +7,10 @@ from types import ModuleType
 
 import pytest
 from loregarden.agents.registry import AGENTS
-from loregarden.config import settings
 from loregarden.db.versions import ux_answers_recorded, ux_answers_required
 from loregarden.models.domain import StudioAgent
 from sqlmodel import Session, select
-from tests.role_refresh_helpers import strip_role_marker
+from tests.role_refresh_helpers import seed_body, strip_role_marker
 
 MIGRATIONS = pytest.mark.parametrize(
     ("module", "apply"),
@@ -30,7 +29,7 @@ def _agent(session: Session, slug: str) -> StudioAgent:
 @MIGRATIONS
 def test_the_seed_carries_the_marker(module: ModuleType, apply):
     assert AGENTS[module.SLUG]["role_file"] == module.ROLE_FILE
-    seed = (settings.agent_context_dir / module.ROLE_FILE).read_text(encoding="utf-8")
+    seed = seed_body(module.ROLE_FILE)
     assert module.MARKER in seed
     assert "loregarden_record_ux_answers" in seed
 

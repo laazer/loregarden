@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 
 import pytest
-from loregarden.config import settings
 from loregarden.core.workflow_loader import MAX_INTENT_CHARS, expand_gate_checklist
 from loregarden.db.migration_utils import table_columns, table_exists
 from loregarden.db.versions.person_judged_criteria import (
@@ -43,7 +42,7 @@ from loregarden.services.workflow_state import set_stage_status
 from loregarden.testing.factories import make_artifact
 from sqlalchemy import create_engine
 from sqlmodel import Session, select
-from tests.role_refresh_helpers import strip_role_marker
+from tests.role_refresh_helpers import seed_body, seed_path, strip_role_marker
 from tests.test_criterion_gate import CRITERIA, _met, _orch_run, _ticket_on
 
 SIGN_OFF = {
@@ -384,8 +383,8 @@ def test_the_checklist_quotes_the_point_of_the_ticket_not_its_whole_spec(db_sess
 
 def test_the_seeds_carry_what_the_migration_looks_for():
     for role_file, marker in ROLES.values():
-        assert marker in (settings.agent_context_dir / role_file).read_text(encoding="utf-8")
-    skill = settings.agent_context_dir / "skills" / SKILL_SLUG / "SKILL.md"
+        assert marker in seed_body(role_file)
+    skill = seed_path("skills") / SKILL_SLUG / "SKILL.md"
     assert SKILL_SECTION.strip() in skill.read_text(encoding="utf-8")
 
 

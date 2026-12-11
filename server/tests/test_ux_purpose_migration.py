@@ -6,18 +6,17 @@ import json
 
 import pytest
 from loregarden.agents.registry import AGENTS
-from loregarden.config import settings
 from loregarden.db.migrations_ux_purpose import _ROLES, m_ux_purpose_in_design_lanes
 from loregarden.models.domain import StudioAgent, WorkflowTemplate
 from sqlalchemy import text
 from sqlmodel import Session, select
-from tests.role_refresh_helpers import strip_role_marker
+from tests.role_refresh_helpers import seed_body, strip_role_marker
 
 
 @pytest.mark.parametrize(("slug", "role_file", "marker"), _ROLES)
 def test_each_seed_file_carries_its_marker_and_is_the_registered_role(slug, role_file, marker):
     assert AGENTS[slug]["role_file"] == role_file
-    assert marker in (settings.agent_context_dir / role_file).read_text(encoding="utf-8")
+    assert marker in seed_body(role_file)
 
 
 def _body(session: Session, slug: str) -> StudioAgent:
