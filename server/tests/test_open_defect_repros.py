@@ -65,6 +65,8 @@ from loregarden.models.domain import (
     TicketState,
     WorkItemType,
     Workspace,
+    Worktree,
+    WorktreeState,
 )
 from loregarden.services.artifact_service import list_ticket_artifacts
 from loregarden.services.block_classification import classify_block_message
@@ -73,6 +75,7 @@ from loregarden.services.process_identity import liveness, record_process_identi
 from loregarden.services.runs import run_resupervise
 from loregarden.services.runs.run_output_files import paths_for
 from loregarden.services.tickets.ticket_service import TicketService
+from loregarden.services.worktree_service import WorktreeService
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session
 from tests.repo_paths import REPO_ROOT
@@ -907,3 +910,71 @@ def test_chat_usage_recorder_exception_does_not_become_the_turn_outcome(
     fixture, warnings = oneshot_recorder_raises
     assert fixture.run.status is RunStatus.SUCCEEDED
     assert any("boom" in w or "usage" in w.lower() for w in warnings)
+
+
+# ---- lg-workflow-integrity-3251 ------------------------------------------
+
+
+class _ParkedRow(NamedTuple):
+    session: Session
+    worktree: Worktree
+    parked: Path
+
+
+@pytest.fixture
+def ticket_tree_moved_aside_by_a_failed_release(db_session: Session, tmp_path: Path) -> _ParkedRow:
+    """An ACTIVE row whose checkout is gone and whose parked copy is still there.
+
+    The shape a release leaves when its delete failed and could not be undone:
+    `worktree_path` absent, `parked_at` naming the bytes.
+    """
+    ws = Workspace(slug="parked", name="parked", repo_path=str(tmp_path))
+    db_session.add(ws)
+    db_session.commit()
+    ticket = Ticket(external_id="P-1", workspace_id=ws.id, title="P-1")
+    db_session.add(ticket)
+    db_session.commit()
+    run = AgentRun(
+        run_code="run-P-1",
+        ticket_id=ticket.id,
+        workspace_id=ws.id,
+        agent_id="backend_implementer",
+        status=RunStatus.RUNNING,
+    )
+    db_session.add(run)
+    db_session.commit()
+    parked = tmp_path / ".parked" / "ticket-p-1"
+    parked.mkdir(parents=True)
+    row = Worktree(
+        workspace_id=ws.id,
+        agent_run_id=run.id,
+        ticket_id=ticket.id,
+        worktree_path=str(tmp_path / "gone" / "ticket-p-1"),
+        parked_at=str(parked),
+    )
+    db_session.add(row)
+    db_session.commit()
+    db_session.refresh(row)
+    return _ParkedRow(db_session, row, parked)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="lg-workflow-integrity-3251 — open: _retire_missing settles a row whose "
+    "parked copy is live, which reconcile_worktrees refuses (PARKED_CHECKOUT)",
+)
+def test_reusing_a_ticket_tree_keeps_a_row_whose_parked_copy_is_live(
+    ticket_tree_moved_aside_by_a_failed_release: _ParkedRow,
+) -> None:
+    fixture = ticket_tree_moved_aside_by_a_failed_release
+    service = WorktreeService.__new__(WorktreeService)
+    service.session = fixture.session
+    service.repo_path = fixture.parked.parent.parent
+    pruned = subprocess.CompletedProcess(["prune"], 0, "", "")
+
+    with patch("loregarden.services.worktree_service.run_git", return_value=pruned):
+        service._retire_missing(fixture.worktree)
+
+    fixture.session.refresh(fixture.worktree)
+    assert fixture.parked.is_dir()
+    assert fixture.worktree.state is WorktreeState.ACTIVE
