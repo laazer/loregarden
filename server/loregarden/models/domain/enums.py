@@ -4,13 +4,17 @@ from datetime import datetime, timezone
 from enum import Enum, StrEnum
 
 # Re-exported so `models.domain.enums` stays the one address for a domain
-# vocabulary; they live next door only because this module hit its size cap.
+# vocabulary; each topic module next door owns one domain's vocabularies.
+from loregarden.models.domain.agent_tool_enums import *  # noqa: F401,F403
+from loregarden.models.domain.artifact_kind_enums import *  # noqa: F401,F403
+from loregarden.models.domain.chat_rail_enums import *  # noqa: F401,F403
 from loregarden.models.domain.doctor_enums import (
     DoctorCheck as DoctorCheck,
 )
 from loregarden.models.domain.doctor_enums import (
     DoctorStatus as DoctorStatus,
 )
+from loregarden.models.domain.gate_enums import *  # noqa: F401,F403
 from loregarden.models.domain.memory_enums import (
     MemoryBriefingAssembly as MemoryBriefingAssembly,
 )
@@ -26,12 +30,16 @@ from loregarden.models.domain.memory_enums import (
 from loregarden.models.domain.memory_enums import (
     RetrievalEmptiness as RetrievalEmptiness,
 )
+from loregarden.models.domain.monitor_enums import *  # noqa: F401,F403
+from loregarden.models.domain.reference_enums import *  # noqa: F401,F403
+from loregarden.models.domain.run_enums import *  # noqa: F401,F403
 from loregarden.models.domain.transport_enums import (
     ControlPlaneTransport as ControlPlaneTransport,
 )
 from loregarden.models.domain.transport_enums import (
     ToolCallForm as ToolCallForm,
 )
+from loregarden.models.domain.workbench_enums import *  # noqa: F401,F403
 from sqlalchemy import Column
 from sqlalchemy import Enum as SAEnum
 
@@ -126,27 +134,6 @@ class TicketActivity(StrEnum):
     IDLE = "idle"
 
 
-class ChatAttachmentKind(StrEnum):
-    """How a file attached to a chat turn reaches the agent.
-
-    ``TEXT`` is inlined into the prompt, so every adapter can read it. ``IMAGE``
-    is handed over by path and needs an adapter that can open files outside the
-    workspace — today that is only claude, via ``--add-dir``.
-    """
-
-    TEXT = "text"
-    IMAGE = "image"
-
-
-class EditorChangeStatus(StrEnum):
-    """How a file differs from the merge-base, as the Editor's changed-files list shows it."""
-
-    ADDED = "added"
-    MODIFIED = "modified"
-    DELETED = "deleted"
-    UNTRACKED = "untracked"
-
-
 class PrListingState(StrEnum):
     """Whether a repository's pull-request listing is every PR it has.
 
@@ -189,23 +176,6 @@ class Delivery(StrEnum):
     ON_BASE = "on_base"
     #: Landed, and the base has not been seen holding it yet.
     LANDED_NOT_ON_BASE = "landed_not_on_base"
-
-
-class CliAdapter(str, Enum):
-    """Which CLI (or in-process runner) executes an agent turn.
-
-    ``DEFAULT`` is not an executor — it is the "inherit the next tier down"
-    sentinel that workspace and ticket pins store, and ``resolve_effective_adapter``
-    never returns it.
-    """
-
-    DEFAULT = "default"
-    LOCAL = "local"
-    CLAUDE = "claude"
-    CURSOR = "cursor"
-    CODEX = "codex"
-    LMSTUDIO = "lmstudio"
-    OPENCODE = "opencode"
 
 
 class CompatibilityPosture(str, Enum):
@@ -281,15 +251,6 @@ class DiscoveryStatus(StrEnum):
     FRESH = "fresh"
     STALE = "stale"
     UNAVAILABLE = "unavailable"
-
-
-class RunStatus(str, Enum):
-    QUEUED = "queued"
-    RUNNING = "running"
-    AWAITING_PERMISSION = "awaiting_permission"
-    SUCCEEDED = "succeeded"
-    FAILED = "failed"
-    CANCELLED = "cancelled"
 
 
 class SnapshotPhase(str, Enum):
@@ -390,378 +351,6 @@ class BoundaryVerdict(str, Enum):
     REPO_CHANGED = "repo_changed"
 
 
-class ArtifactKind(StrEnum):
-    """The `artifacts.kind` values the platform itself writes.
-
-    Closed, and only for platform writes. `loregarden_attach_artifact` lets an
-    agent name what it is attaching, and ~27 kinds in the live database are that
-    feature being used — `source_analysis`, `test_strategy`, `spike`. Closing the
-    column would delete a real capability to tidy it, so the column stays `str`
-    and this enum covers one tier of it.
-
-    That split is the point. Before it, a reader could not tell a kind the
-    platform guarantees from a coinage one agent used once, because both were
-    bare strings in the same column. Now the platform tier is named and the rest
-    is visibly an open channel rather than platform inconsistency.
-
-    Enforcement is the py-organization gate, which fails a string literal
-    standing in for a closed vocabulary. No column type change, so every existing
-    reader matches exactly the rows it matched before.
-
-    The three subsystem enums below (StageBudget, Rework, Monitor) stay separate:
-    each owns a counter or ledger whose rows must never be confused with these,
-    which is why they were created. See lg-workflow-integrity-613.
-    """
-
-    #: Run context handed to a stage, and the largest kind in the database.
-    CONTEXT = "context"
-    #: Captured stdout/stderr from a run.
-    LOG = "log"
-    #: A diff produced by a stage.
-    DIFF = "diff"
-    #: A failure worth keeping after the run that produced it is gone.
-    ERROR = "error"
-    #: Test output.
-    TEST = "test"
-    #: Proof a stage produced for the commit it ran against; see `evidence_kind`.
-    EVIDENCE = "evidence"
-    #: The plan a planning stage settled on.
-    PLAN = "plan"
-    #: A handoff between stages, validated against its item keys.
-    HANDOFF = "handoff"
-    #: A handoff no gate checked. A notice, not a failure: it was filed as
-    #: `error` until 2026-10, where it read as a block on tickets that were fine.
-    HANDOFF_NOT_VALIDATED = "handoff_not_validated"
-    #: A pull request this run opened.
-    PR = "pr"
-    #: A gate evaluation recorded against a workflow transition.
-    WORKFLOW_GATE = "workflow_gate"
-    #: A record that a ticket's blocking issues were cleared.
-    BLOCKING_CLEAR = "blocking_clear"
-    #: An MCP call completing out of band.
-    MCP_COMPLETE = "mcp_complete"
-    #: A ticket's answers for the PR "User-facing surfaces" section: the question,
-    #: action and real data, or why nobody can see the change (`services.ux_answers`).
-    UX_ANSWERS = "ux_answers"
-    #: One `visual_qa` lane's structured verdict: what it compared at what size,
-    #: an explicit empty at each severity, its accepted differences and baseline,
-    #: and its captures by id (`services.visual_qa_result`). Sits beside the
-    #: stage's `real_surface` evidence rather than replacing it.
-    VISUAL_QA_RESULT = "visual_qa_result"
-    #: What `loregarden_launch_instance` answered a ticket's run: ok, or the
-    #: manager's refusal and its kind (`services.instance_launch_record`). Lets the
-    #: visual lane's non-capture be confirmed as the machine's fault.
-    INSTANCE_LAUNCH = "instance_launch"
-    #: A bug ticket's answers for the PR "Fix coverage" section: how rows already
-    #: in the bad state are repaired, which invariant catches re-entry, which test
-    #: proves prevention, and the learning (`services.fix_coverage`).
-    FIX_COVERAGE = "fix_coverage"
-    #: One claim we believe without proof: the artifact it is owed, the fallback
-    #: named and not built, and the reason it joined the class
-    #: (`services.asserted_not_proven`). The column stays `str`, so this member
-    #: needs no migration.
-    ASSERTED_NOT_PROVEN = "asserted_not_proven"
-    #: One landing's verification receipt: whether a suite ran against the tree
-    #: this ticket landed, and what it said (`services.land_verification`). A
-    #: kind of its own rather than a title convention, because the Outputs tab's
-    #: Kind filter is built from the live rows' kinds — so the answer to "was
-    #: this landing verified?" is selectable without a new control
-    #: (lg-milestone-that-1419).
-    LAND_VERIFICATION = "land_verification"
-
-
-class WaitingTreeArtifactKind(StrEnum):
-    """The `artifacts.kind` the waiting-tree check owns (`services.waiting_tree_check`):
-    one row per verdict on a published tree's tip merged with the current base."""
-
-    CHECK = "waiting_tree_check"
-
-
-class StageBudgetArtifactKind(StrEnum):
-    """The `artifacts.kind` values the stage retry breaker owns.
-
-    Dedicated kinds so none of them ever collides with a diff/log/test/evidence
-    artifact, and separate from each other so the audit rows never inflate or
-    deflate the counter itself. See `services.stages.stage_retry_budget`.
-    """
-
-    #: The counter. One row per dispatch pass.
-    DISPATCH = "stage_dispatch"
-    #: One row per dispatch forced past an exhausted budget, with attribution.
-    DISPATCH_OVERRIDE = "stage_dispatch_override"
-    #: One row per free dispatch the scope-denial reroute exemption granted.
-    DISPATCH_REROUTE = "stage_dispatch_reroute"
-    #: The structural mark that this breaker is why the ticket is blocked.
-    RETRY_BLOCK = "stage_retry_block"
-    #: One row per bounded automatic re-dispatch of a stage whose run died of
-    #: infrastructure rather than of the work. Its own kind, not DISPATCH,
-    #: because a transient retry is not an attempt at the work and must not
-    #: spend the runaway backstop. See `services.stages.stage_transient_retry`.
-    TRANSIENT_RETRY = "stage_transient_retry"
-    #: The ticket is parked until the provider is reachable again, and the
-    #: reconcile pass resumes it then. See `services.network_wait`.
-    NETWORK_WAIT = "stage_network_wait"
-    #: The ticket is parked until a provider's usage limit resets, and the
-    #: reconcile pass resumes it then. See `services.usage_limit_wait`.
-    USAGE_LIMIT_WAIT = "stage_usage_limit_wait"
-    #: One row per provider a stage moved off, keyed to the run that died, so a
-    #: (ticket, stage) never tries the same provider twice for the same cause,
-    #: and the orchestrator re-dispatches the stage it re-armed. See
-    #: `services.provider_fallback`.
-    PROVIDER_FALLBACK_TRIED = "stage_provider_fallback_tried"
-
-
-class GateFaultAttribution(StrEnum):
-    """Whose problem a failing transition gate describes.
-
-    The orchestrator's only vocabulary for a stage that did not advance was
-    "the agent needs rework", which sent eight of nine faults on the blobert
-    milestone 14 run to the participant least able to fix them. The clearest
-    case: a worktree-scoped gate failed on a file belonging to a different
-    ticket that had never been committed, and the implementer was rerouted
-    three times to explain it could not act.
-
-    UNKNOWN is not a failure of the classifier, it is the honest answer most of
-    the time — 91% of succeeded runs record no changed paths, so the ticket's
-    own side of the comparison is frequently empty. It routes exactly as today,
-    which keeps a failure to classify costing nothing beyond the status quo.
-    """
-
-    #: The gate named at least one path this ticket's runs touched.
-    TICKET = "ticket"
-    #: The gate named paths, none of them this ticket's. Somebody else's code.
-    FOREIGN = "foreign"
-    #: Not enough information to say — no recorded paths for the ticket, or no
-    #: paths extractable from the gate output.
-    UNKNOWN = "unknown"
-
-
-class ReworkStopReason(StrEnum):
-    """Why a rework loop stopped, when it did.
-
-    A bool said only "stop", so the human got the count's explanation whatever
-    the actual reason. The two are different situations and want different
-    next actions: a loop that ran out of budget may still have been converging,
-    while one that repeated itself was never going to.
-    """
-
-    #: Keep going — the loop has budget left and is still changing.
-    NONE = "none"
-    #: `MAX_REWORK_REROUTES` reroutes to this stage already happened.
-    BUDGET = "budget"
-    #: The same finding, against the same tree, twice running.
-    STUCK = "stuck"
-
-
-class MonitorArtifactKind(StrEnum):
-    """The `artifacts.kind` value the workflow monitor owns.
-
-    Its own kind, upserted per (ticket, condition, stage), for the reason
-    `ReworkArtifactKind` exists: `context` is already the largest kind at 1765
-    rows because `record_gate_evaluation` never upserts, and a per-sweep finding
-    stream appended there would be unqueryable within a week.
-    """
-
-    #: One row per (ticket, condition, stage), with an occurrence count.
-    FINDING = "monitor_finding"
-
-
-class MonitorCondition(StrEnum):
-    """Closed set of shapes the workflow monitor knows how to notice."""
-
-    #: (orchestration_run, stage) attempted far more than the 90-day baseline.
-    STAGE_THRASH = "stage_thrash"
-    #: Repeat attempts with no orchestration run behind them (no retry budget).
-    UNBUDGETED_REPEAT = "unbudgeted_repeat"
-    #: Stage failing far more often than the workspace; template/agent fix only.
-    FAILURE_CLUSTER = "failure_cluster"
-    #: A run still RUNNING long past what that stage has ever taken.
-    STALLED_RUN = "stalled_run"
-    #: A Studio draft that no longer matches the template it publishes to.
-    DRAFT_DRIFT = "draft_drift"
-    #: `skip_when` naming a condition no resolver knows — stage never pruned.
-    SKIP_CONDITION_ROT = "skip_condition_rot"
-    #: Cursor on a missing stage or disagreeing with stages_json. Auto-fixable.
-    STALE_CURSOR = "stale_cursor"
-    #: Every alternative-group member pruned → DONE with no work. Auto-fixable.
-    EMPTIED_GROUP = "emptied_group"
-    #: Stage blocked while its agent run succeeded — report-only, not autofixable.
-    UNSETTLED_STAGE = "unsettled_stage"
-    #: Timeout floor below measured p95 (or thin sample). Report-only.
-    TIMEOUT_FLOOR_STALE = "timeout_floor_stale"
-    #: Workspace failed-stage window is mostly harness interruptions. Report-only.
-    HARNESS_FAILURE_CLUSTER = "harness_failure_cluster"
-    #: A DEFECT invariant found violated by a row that entered the state after
-    #: its guard landed (`services.invariants`). Report-only; escalates at one.
-    INVARIANT_REENTERED = "invariant_reentered"
-    #: A report-only invariant's violation from before its guard landed: nothing
-    #: repairs it, so a person must (`Invariant.unrepaired_action`). Escalates at one.
-    INVARIANT_UNREPAIRED = "invariant_unrepaired"
-
-
-#: Auto-fix may only repair these (idempotent, zero agent runs). Lives here so
-#: orchestration_profile can validate without importing workflow_monitor.
-AUTO_FIXABLE_CONDITIONS = frozenset({MonitorCondition.STALE_CURSOR, MonitorCondition.EMPTIED_GROUP})
-
-
-class MonitorMode(StrEnum):
-    """How much the monitor is allowed to do about what it finds.
-
-    `REPORT` is the default everywhere and the only safe default: repairing
-    workflow state unattended is a decision, and the report costs nothing.
-    """
-
-    REPORT = "report"
-    AUTOFIX = "autofix"
-
-
-class ReworkArtifactKind(StrEnum):
-    """The `artifacts.kind` values the rework-feedback ledger owns.
-
-    Its own kind rather than `context`, which it shared until migration 0103.
-    Sharing made the ledger unqueryable: the count of reroutes for a target
-    stage *is* the loop metric `MAX_REWORK_REROUTES` caps, and asking for it
-    returned either zero (`kind='rework_feedback'`) or sixteen hundred rows of
-    unrelated run context. See `services.rework_feedback`.
-    """
-
-    #: One row per reroute, carrying that round's full fix direction.
-    FEEDBACK = "rework_feedback"
-
-    #: A deliberate decision to give a target stage its reroute budget back,
-    #: written when a person resolves the pause the cap raised. A marker rather
-    #: than a deletion: the FEEDBACK rows are what the re-run agent reads, so
-    #: clearing the budget by removing them would throw away the findings the
-    #: rework is supposed to act on. `rework_reroute_count` counts forward from
-    #: the newest marker; `render_rework_feedback` still renders every round.
-    BUDGET_RESET = "rework_budget_reset"
-
-
-class UnresolvedArtifactKind(StrEnum):
-    """The `artifacts.kind` values the unresolved-item ledger owns.
-
-    Its own kind rather than an `ArtifactKind` member or a `tickets.unresolved_json`
-    column: OPEN is the current named set, CLEAR and WAIVER are the only legal
-    shrinks, and the existing artifacts table already stores them. See
-    `services.unresolved_ledger`.
-    """
-
-    #: Current set after each write-path merge. Persist never shrinks this.
-    OPEN = "unresolved_open"
-    #: One row per waived name: name, reason, actor, run_id; `created_at` is when.
-    WAIVER = "unresolved_waiver"
-    #: One row per producer-clear: name, actor, run_id.
-    CLEAR = "unresolved_clear"
-
-
-class DispatchSurface(StrEnum):
-    """Where a stage dispatch was asked for.
-
-    Recorded on the audit row a forced dispatch writes (`stage_retry_budget`),
-    so a human click past an exhausted retry budget and an agent's own
-    `loregarden_start_stage` are not byte-identical after the fact.
-    """
-
-    #: A REST caller — the Dashboard's "Run stage" button, or an operator's curl.
-    HTTP = "http"
-    #: MCP `loregarden_start_stage`.
-    MCP = "mcp"
-    #: A queue lane promoting a parked stage entry.
-    QUEUE = "queue"
-    #: `POST /stage-fanout` — one deliberate decision, N attempts.
-    FANOUT = "fanout"
-
-
-class StageFanoutGroupStatus(str, Enum):
-    OPEN = "open"
-    SETTLING = "settling"
-    SETTLED = "settled"
-    CANCELLED = "cancelled"
-    FAILED = "failed"
-
-
-class StageFanoutOutcome(str, Enum):
-    PENDING = "pending"
-    PROMOTED = "promoted"
-    DECLINED = "declined"
-    CANCELLED = "cancelled"
-    FAILED = "failed"
-
-
-class StageFanoutAttemptStatus(str, Enum):
-    PLANNED = "planned"
-    QUEUED = "queued"
-    RUNNING = "running"
-    AWAITING_PERMISSION = "awaiting_permission"
-    SUCCEEDED = "succeeded"
-    FAILED = "failed"
-    CANCELLED = "cancelled"
-    DECLINED = "declined"
-    PROMOTED = "promoted"
-
-
-class RunUsageStatus(str, Enum):
-    """Why a run's token figures are, or are not, on the row.
-
-    NULL token columns already say "not measured", which is what stops an
-    unknown run being summed in as a free one. What they could not say is *why*,
-    and two different facts shared that value: an adapter with no usage surface
-    at all, and an adapter that should have reported and did not. The first is a
-    known limitation, the second is a defect, and only one of them is worth
-    chasing (lg-workflow-integrity-496).
-
-    UNKNOWN is the empty string, so every row written before this column existed
-    reads back as "nobody recorded a reason" rather than as a measurement.
-    NOT_RUN and INTERRUPTED close the same gap for settles that never had a
-    figure to parse: the CLI was never spawned, or it was live and the run was
-    reaped before a recorder ran (lg-cycles-one-2849). NO_TURN is the third of
-    that family and not a synonym for NOT_RUN: NOT_RUN is a settle that was
-    going to spend a turn and did not, which is a thing to look at, while
-    NO_TURN is a lane whose own work never needed one (lg-milestone-that-1428).
-    The `complete_run` backstop only rewrites UNKNOWN, so a lane that stamped
-    NO_TURN keeps it.
-    """
-
-    UNKNOWN = ""
-    #: Figures were read from the adapter's output and are on the row.
-    MEASURED = "measured"
-    #: The run finished and its output carried no usage the parser could read.
-    UNAVAILABLE = "unavailable"
-    #: This adapter has no usage surface, so nothing was expected.
-    UNSUPPORTED = "unsupported"
-    #: No CLI turn was ever run on this row, so there was nothing to price.
-    #: A lane can settle a run without spending a turn — the integration merge
-    #: lane commits a conflict-free `git merge` itself, and a stubbed profile
-    #: answers from the environment — and both leave a row whose figures are not
-    #: missing but inapplicable. Without this value they read as UNKNOWN, which
-    #: is "nobody recorded a reason", and a detector built to catch an un-wired
-    #: usage recorder cannot tell the two apart (lg-milestone-that-1428).
-    NO_TURN = "no_turn"
-    #: The run settled without a CLI turn ever being spawned.
-    NOT_RUN = "not_run"
-    #: A CLI turn was live and the run was reaped before usage was recorded.
-    INTERRUPTED = "interrupted"
-
-
-class StageVerdictChannel(str, Enum):
-    """How a stage run's verdict reached the control plane.
-
-    Two channels carry the same fact. `loregarden_complete_stage` is a typed tool
-    call; the `<<<LOREGARDEN_STAGE_REPORT>>>` sentinel is text parsed back out of
-    stdout. Which one an agent used was not recorded anywhere, so "adherence" was
-    answerable only by grepping stdout — and doing that badly is how this
-    milestone's own ticket came to cite 7.1% when the real figure was 56.5%
-    (lg-workflow-integrity-95).
-
-    UNKNOWN is the empty string, so rows written before this column read as
-    "nobody recorded it" rather than as a run that reported nothing.
-    """
-
-    UNKNOWN = ""
-    TOOL = "tool"
-    SENTINEL = "sentinel"
-
-
 class ApprovalKind(str, Enum):
     WORKFLOW_GATE = "workflow_gate"
     CLI_PERMISSION = "cli_permission"
@@ -839,36 +428,6 @@ class HumanActionTier(str, Enum):
     MANUAL = "manual"
 
 
-class OrchestrationDriver(str, Enum):
-    BUILTIN_AUTOPILOT = "builtin_autopilot"
-    EXTERNAL_MCP = "external_mcp"
-    MANUAL_STAGE = "manual_stage"
-
-
-class ExternalHarness(str, Enum):
-    """A coding harness outside this control plane that drove a run.
-
-    Stamped on the orchestration run and on every agent run it opens, so a
-    ticket executed by a pasted prompt in someone's own Claude Code or Codex
-    session is comparable against the same ticket run by loregarden's agents
-    rather than indistinguishable from one.
-    """
-
-    CLAUDE_CODE = "claude_code"
-    CODEX = "codex"
-    CURSOR = "cursor"
-    OTHER = "other"
-
-
-class OrchestrationRunStatus(str, Enum):
-    QUEUED = "queued"
-    RUNNING = "running"
-    SUCCEEDED = "succeeded"
-    FAILED = "failed"
-    BLOCKED = "blocked"
-    CANCELLED = "cancelled"
-
-
 class ApprovalStatus(str, Enum):
     PENDING = "pending"
     APPROVED = "approved"
@@ -910,153 +469,11 @@ class EventType(str, Enum):
     PIECE_CONCEPTUAL_CHANGED = "PieceConceptualChanged"
 
 
-class TicketStudioSessionStatus(str, Enum):
-    DRAFT = "draft"
-    COMMITTED = "committed"
-
-
-class GateOutcome(str, Enum):
-    """How a transition-gate evaluation ended.
-
-    ``UNAVAILABLE`` is the one that earns its keep. A gate that timed out or
-    whose command is not on PATH used to be reported as ``FAILED``, which is
-    what the orchestrator hands to the stage's own agent to fix — so a hung
-    `npx` in a worktree with no node_modules cost 300s, then an autofix pass,
-    then a whole agent re-run of a stage that had already passed, and round
-    again. No agent can install a toolchain it cannot see. "Could not run" is a
-    fact about the machine and goes straight to a human.
-    """
-
-    PASSED = "passed"
-    SKIPPED = "skipped"
-    DISABLED = "disabled"
-    FAILED = "failed"
-    UNAVAILABLE = "unavailable"
-    #: Ran past its timeout. Like UNAVAILABLE it reached no verdict and goes to
-    #: a person, not an agent; unlike it, the tool exists and may only be slow
-    #: on a loaded host, so the runner retries it once and names the load.
-    TIMEOUT = "timeout"
-
-    @property
-    def reached_no_verdict(self) -> bool:
-        """The gate could not say pass or fail: it never ran, or never finished."""
-        return self in (GateOutcome.UNAVAILABLE, GateOutcome.TIMEOUT)
-
-
-class TransitionScriptVerdict(str, Enum):
-    """What a workspace's transition-gate script said about one stage edge.
-
-    `UNMODELED` is the one that matters: the script rejected the edge's *name*
-    ("invalid choice", "unknown transition"), so none of its gates ran for that
-    edge and the evaluation passes anyway. A stage renamed or added in the
-    workflow builder turns every edge the script keys by name into this, which
-    is how blob-sprite-studio-185's lint gate stopped running with nothing
-    saying so (lg-milestone-that-2831). It is recorded on the gate evaluation
-    rather than only logged, so the edge stays findable and the builder can warn.
-    """
-
-    #: The workspace has no transition script.
-    NOT_CONFIGURED = "not_configured"
-    #: The script accepted the edge and ran its gates (passed or failed).
-    MODELED = "modeled"
-    #: The script rejected the edge's name; none of its gates ran.
-    UNMODELED = "unmodeled"
-
-
-class GateFixTier(str, Enum):
-    """What, if anything, had already tried to fix a gate before it was evaluated.
-
-    Without this, a passing gate cannot say why it passed. The recovery path has
-    two tiers — mechanical fixers, then a bounded agent retry — and an evaluation
-    recorded no differently from a first-time pass makes both unmeasurable: you
-    cannot tell whether `autofix_commands` earns its keep, and "failed once and
-    got fixed" reads the same as "passed on the first try"
-    (lg-workflow-integrity-683).
-
-    ``NONE`` is the honest default for an evaluation that ran before any fixer,
-    which is most of them. It does not mean "nothing could have fixed it".
-    """
-
-    #: The first evaluation of this transition — nothing has tried yet.
-    NONE = "none"
-    #: Re-evaluated after `profile.gates.autofix_commands` ran. No agent involved.
-    MECHANICAL = "mechanical"
-    #: Re-evaluated after the stage's own agent was handed the failure.
-    AGENT = "agent"
-
-
-class CIStatus(str, Enum):
-    PENDING = "pending"
-    PASSING = "passing"
-    FAILING = "failing"
-    PARTIAL = "partial"
-    SKIPPED = "skipped"
-
-
-class AutoFixStatus(str, Enum):
-    PENDING = "pending"
-    RUNNING = "running"
-    SUCCEEDED = "succeeded"
-    FAILED = "failed"
-    #: Not dispatched, and why is in `result_summary`. Not charged to the budget.
-    REFUSED = "refused"
-
-
 class WorktreeState(str, Enum):
     ACTIVE = "active"
     MERGED = "merged"
     FAILED = "failed"
     CLEANUP = "cleanup"
-
-
-class BtwStatus(str, Enum):
-    """Lifecycle of an aside asked while a run is working.
-
-    Escalation is deliberately not a state here: a question can be put to the
-    working agent before or after the observer answers it, so it is an
-    independent fact (``escalated_at``) rather than a point on this line.
-    """
-
-    PENDING = "pending"
-    ANSWERED = "answered"
-    FAILED = "failed"
-
-
-class QueuePosition(str, Enum):
-    QUEUED = "queued"
-    SCHEDULED = "scheduled"
-    PROMOTED = "promoted"
-    STARTED = "started"
-    ACTIVE = "active"
-    PAUSED = "paused"
-    CANCELLED = "cancelled"
-    FAILED = "failed"
-    SKIPPED = "skipped"
-    #: The entry's work blocked, but the block may still resolve itself, so the
-    #: lane is held rather than handed on. Not a waiting status and not a
-    #: finished one: the entry still owns its slot. See `services.queue_repair`.
-    REPAIRING = "repairing"
-
-
-#: Entry statuses that mean an agent is running for this entry RIGHT NOW.
-#:
-#: `STARTED` is deliberately absent, and it is the whole reason this lives here.
-#: In `QueuePosition`, `ACTIVE` is the running state and `STARTED` is the
-#: terminal "lane released" state — written by `on_orchestration_complete`, by
-#: the blocked release, and by `_settle_finished_entries` as the settled value.
-#: Its name reads like the opposite of what it means, and a reader that counts
-#: it as running reports every lane the queue has ever released as live
-#: (lg-workflow-integrity-699: a snapshot claimed 128 active against zero
-#: running agents).
-#:
-#: Defined beside the enum rather than in a service so every reader shares one
-#: answer. `services.queue_history.LIVE_STATUSES` answers a different question —
-#: "still on the board", which includes entries merely waiting — and the two
-#: must not be confused for each other either.
-RUNNING_QUEUE_STATUSES: tuple["QueuePosition", ...] = (
-    QueuePosition.PROMOTED,
-    QueuePosition.ACTIVE,
-)
 
 
 class RepairRoute(str, Enum):
@@ -1086,112 +503,6 @@ class RepairRoute(str, Enum):
     MERGE_TURN = "merge_turn"
 
 
-class ViewKind(str, Enum):
-    """Which arrangement a view's layout carries.
-
-    The tag is what selects the layout body — a flex grid has a recursive split
-    tree, a canvas a flat positioned list — so it is a closed vocabulary, not a
-    label.
-    """
-
-    FLEX_GRID = "flex_grid"
-    CANVAS = "canvas"
-
-
-class ContainerKind(str, Enum):
-    """What a container hosts. The panel's *primitive* is a further vocabulary,
-    owned by the frontend registry, and is not this enum."""
-
-    TERMINAL = "terminal"
-    PANEL = "panel"
-    WEB_EMBED = "web_embed"
-
-
-class SplitOrientation(str, Enum):
-    HORIZONTAL = "horizontal"
-    VERTICAL = "vertical"
-
-
-class QueueEntryKind(str, Enum):
-    """What a queued entry asks for when its lane reaches it.
-
-    "Run this one stage" and "run everything left" are different requests, and
-    promoting one to the other silently would be a surprise measured in
-    agent-hours — so the entry says which. A closed set the control plane owns,
-    hence an enum rather than the bare strings it replaced
-    (lg-workflow-integrity-568).
-    """
-
-    ORCHESTRATION = "orchestration"
-    STAGE = "stage"
-
-
-class SidebarEntryKind(str, Enum):
-    """The two things that share the sidebar's one ordered list."""
-
-    VIEW = "view"
-    PAGE = "page"
-
-
-class ReferencePageKind(str, Enum):
-    """What a cached reference document is, from the fetcher's point of view.
-
-    Raw DevDocs JSON rows ride the same cache as rendered pages; the kind is
-    how a later reader tells them apart without sniffing the body.
-    """
-
-    PAGE = "page"
-    INDEX = "index"
-    CATALOG = "catalog"
-
-
-class ReferenceCacheOutcome(StrEnum):
-    """Where a reference payload's body came from.
-
-    Present on *every* payload the fetch-through cache returns, failures
-    included: without it a served-stale copy — a body and an error together —
-    cannot be told apart from a success, and ``STALE_ERROR`` is the single
-    deliberate case where both are non-empty.
-    """
-
-    #: Fetched over the network this call, or fetched and failed with nothing
-    #: cached to fall back on. ``error`` discriminates the two.
-    MISS = "miss"
-    #: Served from a row still inside the TTL; no request was made.
-    HIT = "hit"
-    #: A conditional GET answered 304; the stored body stands, its age is reset.
-    REVALIDATED = "revalidated"
-    #: The refresh failed and a stale row was served instead of nothing.
-    STALE_ERROR = "stale_error"
-
-
-class ReferenceFetchError(StrEnum):
-    """Why a reference fetch produced no fresh body.
-
-    A payload's ``error`` contains exactly one of these values plus whatever
-    detail the reason carries, so a caller can classify a failure without
-    parsing prose — and so a string naming every kind at once classifies
-    nothing and fails its assertion.
-    """
-
-    #: The URL, or a redirect hop, failed the SSRF guard.
-    BLOCKED = "blocked"
-    UNSUPPORTED_CONTENT_TYPE = "unsupported_content_type"
-    TOO_LARGE = "too_large"
-    #: The body arrived but extraction produced nothing; never cached, because
-    #: caching an empty page would serve emptiness for a whole TTL.
-    EXTRACTION_FAILED = "extraction_failed"
-    TOO_MANY_REDIRECTS = "too_many_redirects"
-    #: Transport failure, timeout, or an HTTP error status.
-    FETCH_ERROR = "fetch_error"
-    #: An exception no path in the cache anticipated — a bug here, or an
-    #: environment failure (the database refusing a commit) rather than the
-    #: remote misbehaving. Kept distinct from ``FETCH_ERROR`` deliberately:
-    #: flattening the two tells a caller to retry the URL when the thing that
-    #: broke was us.
-    INTERNAL_ERROR = "internal_error"
-
-
 class CommittedWorkBasis(StrEnum):
     """What the uncommitted-work check was able to judge on.
 
@@ -1212,178 +523,6 @@ class CommittedWorkBasis(StrEnum):
     #: No recorded paths and a shared checkout. Whose the dirt is cannot be told
     #: from here, so the check says that rather than guessing either way.
     UNDETERMINED = "undetermined"
-
-
-class HandoffGateSkip(StrEnum):
-    """Why a handoff was not judged by the workspace's gate.
-
-    The distinction is whether the absence is *structural* or *operational*.
-    A workspace with no gate module has no catalog to violate, so a handoff
-    there is legitimately unvalidated and stands. A gate that timed out,
-    crashed, or printed something unreadable is a gate that was supposed to
-    judge this handoff and did not — and storing it anyway makes "nobody
-    checked" indistinguishable from "checked and fine", which is the shape
-    every vacuous pass in this repo has.
-
-    Collapsing the four into one permissive result is what 134 filed.
-    """
-
-    #: No gate module in this workspace. Structural: stays permissive.
-    ABSENT = "absent"
-    #: The gate ran past its timeout. Operational: fails closed.
-    TIMED_OUT = "timed_out"
-    #: The gate exited 0 but printed something that is not its result.
-    UNPARSEABLE = "unparseable"
-    #: The gate exited non-zero, or printed nothing at all.
-    ERRORED = "errored"
-
-
-class DevDocsError(StrEnum):
-    """Why a DevDocs search produced no results.
-
-    Separate from ``ReferenceFetchError`` because these are the search's own
-    failures, not the cache's: a docset that does not resolve is not a fetch
-    problem, and flattening the two would tell a caller to retry a URL when the
-    thing that failed was their argument. A transport failure underneath is
-    still reported here, as ``*_UNAVAILABLE``, with the cache's own reason
-    carried in the message.
-    """
-
-    #: No docset given, and the query alone cannot pick one.
-    DOCSET_REQUIRED = "docset_required"
-    #: A docset was named and matched nothing.
-    DOCSET_UNRESOLVED = "docset_unresolved"
-    #: A name matched several docsets; the caller has to choose.
-    DOCSET_AMBIGUOUS = "docset_ambiguous"
-    #: The catalog or index could not be fetched — the cache said why.
-    CATALOG_UNAVAILABLE = "catalog_unavailable"
-    INDEX_UNAVAILABLE = "index_unavailable"
-    #: The body arrived and was not the shape DevDocs documents. Never cached,
-    #: for the same reason an empty page is not: a bad body kept for a TTL is a
-    #: broken docset for a TTL.
-    CATALOG_INVALID = "catalog_invalid"
-    INDEX_INVALID = "index_invalid"
-
-
-class ChatSurface(StrEnum):
-    """An operator-facing chat rail.
-
-    Home and ticket triage are the same agent answering in two places; the
-    surface is what tells a shared prompt block which one it is rendering for.
-    Branch triage and Ticket Studio are declared but not yet routed through the
-    shared blocks — they adopt them by passing their own member.
-    """
-
-    HOME = "home"
-    TICKET_TRIAGE = "ticket_triage"
-    BRANCH_TRIAGE = "branch_triage"
-    TICKET_STUDIO = "ticket_studio"
-    INITIATIVE_PLANNER = "initiative_planner"
-
-
-class CliTool(StrEnum):
-    """A CLI agent's built-in tools, spelled exactly as the CLI reports them.
-
-    Parallel to ``loregarden.mcp.tool_ids``, which owns the Loregarden MCP tool
-    names. These are the ones named in a Claude ``--allowedTools`` list and in a
-    permission prompt's ``tool_name``. Policy groupings over this vocabulary
-    live in ``loregarden.agents.cli_tool_ids``; the names themselves live here
-    because API schemas reference them and models must not import agents.
-    """
-
-    READ = "Read"
-    WRITE = "Write"
-    EDIT = "Edit"
-    BASH = "Bash"
-    GLOB = "Glob"
-    GREP = "Grep"
-    WEB_FETCH = "WebFetch"
-    WEB_SEARCH = "WebSearch"
-    TASK = "Task"
-    TODO_WRITE = "TodoWrite"
-    ASK_USER_QUESTION = "AskUserQuestion"
-    NOTEBOOK_EDIT = "NotebookEdit"
-
-
-class ToolPosture(StrEnum):
-    """How an agent's tool access is decided.
-
-    ``INHERIT`` is the default and means "whatever the runtime offers" — the
-    behaviour every agent had before grants existed, so an un-configured agent
-    is unaffected. ``ALLOWLIST`` narrows to a derived set; ``UNRESTRICTED`` is
-    an explicit opt-out that reads differently from a default in the UI.
-    """
-
-    INHERIT = "inherit"
-    ALLOWLIST = "allowlist"
-    UNRESTRICTED = "unrestricted"
-
-
-class ToolGrantWarningCode(StrEnum):
-    """Why an agent's configured tool grants may not do what they look like.
-
-    A grant that quietly has no effect is the failure this vocabulary exists to
-    prevent: every code here names a case where the Studio control would
-    otherwise accept a setting and change nothing.
-    """
-
-    AUTO_APPROVED_EXCLUDED = "auto_approved_excluded"
-    ALL_MCP_EXCLUDED = "all_mcp_excluded"
-    EMPTY_ALLOWLIST = "empty_allowlist"
-    UNKNOWN_MCP_SERVER = "unknown_mcp_server"
-
-
-class ChatMode(StrEnum):
-    """Whether a chat rail's next turn can change anything.
-
-    The operator-facing counterpart of ``TurnIntent``: the same two states, but
-    published on a snapshot so the UI can say which one it is *before* a message
-    is sent, rather than after the reply comes back read-only.
-    """
-
-    ACT = "act"
-    ADVISORY = "advisory"
-
-
-class ChatAdvisoryCause(StrEnum):
-    """Why a rail cannot act. One member per real cause, not a catch-all.
-
-    A single "advisory" bit told an operator that something was wrong and
-    nothing about what — and two of these causes were decided per turn and never
-    reached the snapshot at all, so the UI could promise a rail could act and
-    then run it read-only. Each member carries a distinct remediation; see
-    ``services.chat_mode``.
-    """
-
-    #: The resolved adapter has neither a permission bridge nor a writable
-    #: oneshot path (opencode, local, or an unrecognised id).
-    ADAPTER_CANNOT_EXECUTE = "adapter_cannot_execute"
-    #: The adapter has a write path but only reaches it with permission bypass
-    #: on. Distinct from ADAPTER_CANNOT_EXECUTE: the tool is capable, the
-    #: configuration is not letting it, and those need different advice.
-    ADAPTER_NEEDS_PERMISSION_BYPASS = "adapter_needs_permission_bypass"
-    #: Branch triage on a branch with no worktree. Writes need somewhere to land.
-    BRANCH_NOT_CHECKED_OUT = "branch_not_checked_out"
-    #: A bridge-capable turn with no AgentRun to hang approvals on. Internal —
-    #: the operator cannot fix this one, so the UI says so rather than
-    #: suggesting a knob that will not help.
-    NO_RUN_FOR_APPROVALS = "no_run_for_approvals"
-    #: A surface that is read-only by construction rather than by capability:
-    #: diff review and the branch-triage message path both answer from the
-    #: record. Not a fault, and not something to fix.
-    SURFACE_IS_READ_ONLY = "surface_is_read_only"
-    #: A BTW aside — answered by an observer reading the run's log. Read-only by
-    #: design, and the one advisory state that is working as intended.
-    ASIDE_OBSERVER = "aside_observer"
-    #: Ticket triage while a stage agent is writing in the same worktree. The
-    #: turn answers but does not act, so the two cannot collide. Clears itself
-    #: when that run finishes.
-    STAGE_RUN_IN_FLIGHT = "stage_run_in_flight"
-    #: A research thread: searches and reads other projects, records what it
-    #: finds, and never edits code. Working as intended, like ASIDE_OBSERVER.
-    RESEARCH_THREAD = "research_thread"
-    #: A research thread on an adapter that cannot be held to read-only tools.
-    ADAPTER_CANNOT_RESEARCH = "adapter_cannot_research"
 
 
 class ClassifyBasis(StrEnum):
@@ -1429,15 +568,6 @@ class RemovalOutcome(StrEnum):
     #: Every premise held, the removal failed, and the checkout is now under an
     #: unguessable name that only the reported path knows.
     PARKED = "parked"
-
-
-class StudioPromptMode(StrEnum):
-    """Which instructions close a Ticket Studio scoper prompt."""
-
-    CHAT = "chat"
-    CLARIFY = "clarify"
-    SCOPE = "scope"
-    SURVEY = "survey"
 
 
 # One producer decides a member — `services.workspace_paths
