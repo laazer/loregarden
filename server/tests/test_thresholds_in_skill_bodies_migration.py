@@ -356,6 +356,24 @@ def test_the_machine_authors_are_the_ones_this_tree_writes():
 # --------------------------------------------------------------------------
 
 
+def _pre_migration_ref(run_git) -> str:
+    """What a row that predates this migration was seeded from, as a git revision.
+
+    `origin/main` until the commit adding the migration lands there; after that,
+    that commit's parent, the last `main` a database could have seeded from
+    before the migration existed.
+    """
+    path = Path(migration_module.__file__).resolve().relative_to(REPO.resolve())
+    added = run_git(
+        ["log", "origin/main", "--diff-filter=A", "--format=%H", "-1", "--", str(path)],
+        cwd=REPO,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    return f"{added}^" if added else "origin/main"
+
+
 def test_the_migration_carries_every_file_edit_into_the_row():
     """AC1: "the file edits are carried into the rows an agent actually reads".
 
@@ -377,6 +395,10 @@ def test_the_migration_carries_every_file_edit_into_the_row():
     of these files without a matching `BodyEdit` is exactly the defect, and the
     already-seeded row is what `main` holds. Declare the edit; do not pin the
     ref.
+
+    Once this migration has landed, `main` holds the files *after* its edits,
+    which no pre-migration row ever held; the row is then the file as it stood
+    just before the commit that added the migration (`_pre_migration_ref`).
     """
     from loregarden.models.domain.threshold_enums import ResolutionOutcome
     from loregarden.services.git.git_subprocess import run_git
@@ -384,6 +406,7 @@ def test_the_migration_carries_every_file_edit_into_the_row():
     from loregarden.services.thresholds.registry import THRESHOLDS
     from loregarden.services.thresholds.scan import QuoteTier, scan_corpus
 
+    base = _pre_migration_ref(run_git)
     tables = {id(edit): "skills.body" for edit in SKILL_BODY_EDITS}
     bodies: dict[str, str] = {}
     for edit in ALL_EDITS:
@@ -391,7 +414,7 @@ def test_the_migration_carries_every_file_edit_into_the_row():
         key = f"{table}:{edit.slug}"
         if key not in bodies:
             shown = run_git(
-                ["show", f"origin/main:{edit.source_path}"],
+                ["show", f"{base}:{edit.source_path}"],
                 cwd=REPO,
                 check=True,
                 capture_output=True,
