@@ -335,6 +335,18 @@ def _open_pr(repo_root: Path, subject: PublishSubject, base: str) -> tuple[StepR
     return StepResult("open_pr", True, url), url
 
 
+def refresh_open_pr_body(repo_root: Path, subject: PublishSubject) -> tuple[StepResult, str]:
+    """Rewrite the generated part of ``subject.branch``'s open PR; its URL, or "" when none is open.
+
+    For a branch already pushed at this tip: nothing to push or open, but the
+    sections its description is assembled from may have been recorded since.
+    """
+    existing = _existing_pr_url(repo_root, subject.branch)
+    if not existing:
+        return StepResult("open_pr", True, f"no open pull request for {subject.branch}"), ""
+    return _refresh_body(repo_root, existing, subject.pr_body), existing
+
+
 def _refresh_body(repo_root: Path, pr_url: str, body: str) -> StepResult:
     """Rewrite the generated part of the open PR's description with ``body``'s."""
     viewed = _gh(["pr", "view", pr_url, "--json", "body", "--jq", ".body"], repo_root)
