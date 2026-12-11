@@ -17,6 +17,7 @@ from loregarden.models.domain import AgentRun, Ticket, WorkflowStageDef
 from loregarden.services.agent_group_runs import run_covered_keys
 from loregarden.services.studio_agent_prompt import studio_agent_config
 from loregarden.services.studio_routing import resolve_stage_execution
+from loregarden.services.thresholds.interpolate import UnresolvedThreshold
 from loregarden.skills.registry import SkillNotFoundError, get_skill, skill_search_dirs
 from sqlmodel import Session
 
@@ -30,6 +31,9 @@ def _gate_lines(stage: WorkflowStageDef) -> list[str]:
 
 def _role_body(session: Session, agent_id: str) -> str:
     config = studio_agent_config(session, agent_id) or get_agent(agent_id) or {}
+    # Uncapped here: `titled_block` applies `ROLE_BODY_CAP` after it resolves
+    # threshold placeholders, so a `{{lg:threshold:...}}` cannot be cut in half
+    # and the truncation notice counts what the agent actually received.
     return str(config.get("role_body") or "")
 
 
@@ -39,7 +43,8 @@ def _step_lines(
     step: WorkflowStageDef,
     position: str,
     agent_context_dir: Path,
-    truncations: list[PromptTruncation],
+    truncations: list[PromptTruncation] | None,
+    unresolved: list[UnresolvedThreshold] | None,
 ) -> list[str]:
     agent_id, skill_name = resolve_stage_execution(ticket, step)
     skill_body = (
@@ -55,14 +60,14 @@ def _step_lines(
         f"Agent: {agent_id} · Skill: {skill_name or '—'}",
     ]
     if step.stage_brief:
-        lines += ["#### Brief", step.stage_brief]
-    if skill_body:
-        lines += ["#### Skill", skill_body]
+        lines += titled_block("#### Brief", step.stage_brief, unresolved=unresolved)
+    lines += titled_block("#### Skill", skill_body, unresolved=unresolved)
     lines += titled_block(
         "#### Role",
         _role_body(session, agent_id),
         cap=ROLE_BODY_CAP,
         truncations=truncations,
+        unresolved=unresolved,
     )
     return lines
 
@@ -73,7 +78,8 @@ def build_group_steps_block(
     run: AgentRun,
     stages: list[WorkflowStageDef],
     agent_context_dir: Path,
-    truncations: list[PromptTruncation],
+    truncations: list[PromptTruncation] | None = None,
+    unresolved: list[UnresolvedThreshold] | None = None,
 ) -> list[str]:
     """The grouped-steps prompt lines for a group run; `[]` for an ungrouped run.
 
@@ -105,6 +111,12 @@ def build_group_steps_block(
     ]
     for index, key in enumerate(covered, start=1):
         lines += _step_lines(
-            session, ticket, by_key[key], f"{index} of {count}", agent_context_dir, truncations
+            session,
+            ticket,
+            by_key[key],
+            f"{index} of {count}",
+            agent_context_dir,
+            truncations,
+            unresolved,
         )
     return lines
