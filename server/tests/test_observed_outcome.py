@@ -24,9 +24,11 @@ settle pass over the production-shaped scenario instead.
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from datetime import timedelta
 from inspect import signature
 from pathlib import Path
+from types import MappingProxyType
 from typing import get_args
 
 import pytest
@@ -61,10 +63,11 @@ from loregarden.services.rework_feedback import (
     rework_feedback_artifact_title,
 )
 from sqlalchemy import text
-from sqlmodel import Session, col, select
+from sqlmodel import Session, col, create_engine, select
+from tests.db_templates import copy_database
 from tests.factories import make_agent_run, make_ticket, make_workspace
 from tests.import_scan import imported_names
-from tests.prod_shape_templates import build_prod_shape_template, restore_prod_shape
+from tests.prod_shape_templates import build_prod_shape_template
 from tests.repo_paths import OWN_CHECKOUT_ROOT
 
 T0 = utcnow() - timedelta(days=2)
@@ -279,20 +282,33 @@ def prod_shape_template_fixture(tmp_path_factory, schema_template):
     return build_prod_shape_template(tmp_path_factory.mktemp("observed-outcome"), schema_template)
 
 
-@pytest.fixture(name="graded_scenario")
-def graded_scenario_fixture(isolated_db, prod_shape_template):
-    """The scenario, settled: every finished run carrying its observed grade."""
-    restore_prod_shape(prod_shape_template, isolated_db, graphs=False)
-    with Session(isolated_db) as session:
-        graded = 0
-        while True:
-            pass_graded = observed_outcome.settle_observed_outcomes(session)
-            session.commit()
-            if pass_graded == 0:
-                break
-            graded += pass_graded
-        assert graded > 0, "the settle pass graded nothing on the scenario"
-        yield session
+@pytest.fixture(name="graded_rung_counts", scope="module")
+def graded_rung_counts_fixture(
+    tmp_path_factory, prod_shape_template
+) -> Mapping[OutcomeRung | None, int]:
+    """The scenario, settled once: how many finished runs carry each observed grade.
+
+    Each rung's test reads only these counts, so the settle pass over the whole
+    scenario runs once per module rather than once per rung. Settled on a copy
+    of the template, on its own engine (the pass reads and writes only the
+    session it is handed), and handed out read-only.
+    """
+    database = tmp_path_factory.mktemp("observed-outcome-graded") / "graded.db"
+    copy_database(prod_shape_template.database, database)
+    engine = create_engine(f"sqlite:///{database}")
+    try:
+        with Session(engine) as session:
+            graded = 0
+            while True:
+                pass_graded = observed_outcome.settle_observed_outcomes(session)
+                session.commit()
+                if pass_graded == 0:
+                    break
+                graded += pass_graded
+            assert graded > 0, "the settle pass graded nothing on the scenario"
+            return MappingProxyType(_rung_counts(session))
+    finally:
+        engine.dispose()
 
 
 def _rung_counts(session: Session) -> dict[OutcomeRung | None, int]:
@@ -304,19 +320,12 @@ def _rung_counts(session: Session) -> dict[OutcomeRung | None, int]:
     return counts
 
 
-@pytest.mark.slow(
-    reason="the settle pass is driven over the whole scenario — 7,334 finished runs at the "
-    "measured volume — and the point of the test is that the rungs come from those recorded "
-    "inputs rather than from a fixture small enough to be fast"
-)
 @pytest.mark.parametrize("rung", list(OutcomeRung))
-def test_every_rung_is_reached_from_the_scenarios_recorded_inputs(graded_scenario, rung):
+def test_every_rung_is_reached_from_the_scenarios_recorded_inputs(graded_rung_counts, rung):
     """Not a hand-built signal: events, artifacts, runs and ticket states as the
     scenario recorded them. If a rung is unreachable, grow
     `testing/prod_shape_activity.py` — do not weaken this."""
-    counts = _rung_counts(graded_scenario)
-
-    assert counts.get(rung, 0) > 0, f"no run on the scenario grades {rung.value}"
+    assert graded_rung_counts.get(rung, 0) > 0, f"no run on the scenario grades {rung.value}"
 
 
 def test_a_gate_that_passed_with_an_agent_fix_is_not_a_clean_pass(db_session: Session):

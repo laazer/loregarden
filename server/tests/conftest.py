@@ -51,6 +51,7 @@ from tests.memory_guard import forbidden_memory_roots, reject_if_forbidden
 from tests.prod_shape_templates import ProdShapeTemplate, build_prod_shape_template
 from tests.repo_paths import REPO_ROOT
 from tests.repo_templates import from_template, set_template_root, settle_template
+from tests.shared_builds import register as register_shared_builds
 from tests.slow_test_ceiling import register as register_slow_test_ceiling
 from tests.slow_test_ratchet import INHERITED as INHERITED_SLOW_TESTS
 from tests.source_ast import _package_trees  # noqa: F401 - registers the `package_trees` fixture
@@ -83,6 +84,7 @@ def pytest_configure(config):
     """
     pytest_profile.register(config, suite="server")
     register_slow_test_ceiling(config, INHERITED_SLOW_TESTS)
+    register_shared_builds(config)
     # The queue board's file for this run. `pytest_push_progress` takes it out of
     # the environment; a run without that plugin (`capacity run -- pytest -n 3`)
     # left it, and a test running a suite script wrote "1 file, 68/68 (100%)" over
@@ -675,6 +677,10 @@ def prod_shape_template_fixture(tmp_path_factory, seeded_template) -> ProdShapeT
     may be minutes old when read: a test that measures the scenario's timestamps
     against its own clock wants a module template from
     `tests/prod_shape_templates.py` instead.
+
+    Once per process is once per xdist worker that runs a test asking for it,
+    so the files that do are one scheduling unit (`tests/shared_builds.py`):
+    one worker, one build, per shard.
     """
     root = tmp_path_factory.mktemp("prod-shape-template")
     return build_prod_shape_template(root, seeded_template.database)
