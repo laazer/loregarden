@@ -366,23 +366,35 @@ def test_the_migration_carries_every_file_edit_into_the_row():
     file and not declared as an edit therefore never reaches the row an agent
     reads, and the `threshold_audit` finding FAILs on it forever.
 
-    So: reconstruct each row as it stands today (the file on `main`), apply the
-    migration, and require the result to carry no Tier-1 failure. This covers
+    So: reconstruct each row as an older database holds it (the file as it
+    stood on `origin/main` just before this migration landed there, or on
+    `origin/main` itself while it has not), apply the migration, and require
+    the result to carry no Tier-1 failure. This covers
     every row the migration rewrites, so dating one sentence and missing another
     still fails here.
 
-    `origin/main` is a moving ref ON PURPOSE (CI checks out full history but
-    makes no local `main`), and this test failing after someone else
-    lands on it is a deliberate failure rather than a flake: an edit made to one
-    of these files without a matching `BodyEdit` is exactly the defect, and the
-    already-seeded row is what `main` holds. Declare the edit; do not pin the
-    ref.
+    `origin/main` (CI checks out full history but makes no local `main`) is
+    read before the migration's own commit, because once that commit lands the
+    file carries every `after` and no longer looks like an unmigrated row.
+    Until then it is a moving ref ON PURPOSE: an edit made to one of these
+    files without a matching `BodyEdit` is exactly the defect, and failing on
+    it is deliberate rather than a flake. Declare the edit; do not pin the ref.
     """
     from loregarden.models.domain.threshold_enums import ResolutionOutcome
     from loregarden.services.git.git_subprocess import run_git
     from loregarden.services.thresholds.documents import SOURCE_DOCS
     from loregarden.services.thresholds.registry import THRESHOLDS
     from loregarden.services.thresholds.scan import QuoteTier, scan_corpus
+
+    migration_path = Path(migration_module.__file__).resolve().relative_to(REPO)
+    added_in = run_git(
+        ["log", "--diff-filter=A", "--format=%H", "origin/main", "--", str(migration_path)],
+        cwd=REPO,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.split()
+    baseline = f"{added_in[-1]}^" if added_in else "origin/main"
 
     tables = {id(edit): "skills.body" for edit in SKILL_BODY_EDITS}
     bodies: dict[str, str] = {}
@@ -391,7 +403,7 @@ def test_the_migration_carries_every_file_edit_into_the_row():
         key = f"{table}:{edit.slug}"
         if key not in bodies:
             shown = run_git(
-                ["show", f"origin/main:{edit.source_path}"],
+                ["show", f"{baseline}:{edit.source_path}"],
                 cwd=REPO,
                 check=True,
                 capture_output=True,
