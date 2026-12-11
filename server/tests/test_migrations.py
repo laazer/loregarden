@@ -5,6 +5,7 @@ from loregarden.db.migrations import MIGRATIONS, apply_migrations
 from loregarden.models.domain import BoundaryVerdict
 from sqlalchemy import text
 from sqlmodel import SQLModel, create_engine
+from tests.role_refresh_helpers import seed_body
 
 
 def _columns(engine, table: str) -> set[str]:
@@ -1557,13 +1558,11 @@ def test_implement_must_show_the_change_working(tmp_path):
 def test_implementer_roles_explain_how_to_show_it_working():
     """A stage required to produce evidence with a role that never mentions it
     blocks an agent that was never told."""
-    from loregarden.config import settings
-
     for role in (
         "agents/5_backend_implementer/backend_implementer_v1.md",
         "agents/6_frontend_implementer/frontend_implementer_v1.md",
     ):
-        body = (settings.agent_context_dir / role).read_text(encoding="utf-8")
+        body = seed_body(role)
         assert "loregarden_attach_evidence" in body
         assert "real_surface" in body
 

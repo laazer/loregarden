@@ -38,13 +38,12 @@ import inspect
 
 import pytest
 from loregarden.agents.registry import AGENTS
-from loregarden.config import settings
 from loregarden.db.versions import REGISTRY
 from loregarden.db.versions import surface_record_roles as roles_migration
 from loregarden.db.versions.visual_lane_records_its_result import ROLES as LAST_ROUND_MARKERS
 from loregarden.models.domain import StudioAgent
 from sqlmodel import Session, select
-from tests.role_refresh_helpers import strip_role_marker
+from tests.role_refresh_helpers import seed_body, strip_role_marker
 
 MIGRATION_ID = "20261206_surface_record_roles"
 AFTER = "20261206_provider_fallback_chain"
@@ -76,7 +75,10 @@ def _refreshes() -> tuple[tuple[str, str, str], ...]:
 
 
 def _seed(role_file: str) -> str:
-    return (settings.seed_context_dir / role_file).read_text(encoding="utf-8")
+    """Kept as `_seed` because the behavioural map in
+    `tests/test_migration_seed_dir.py` calls `module._seed`; the setting it
+    resolves under now lives in one place."""
+    return seed_body(role_file)
 
 
 def _marker_for(slug: str) -> tuple[str, str]:
