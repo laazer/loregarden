@@ -6,6 +6,12 @@ arms a repair turn on the terminal stage, as a conflict does
 such refusal blocked for a person: blob-sprite-studio-201 and -185 sat at done on
 four `ruff` import-order errors.
 
+A refusal that is not a landing writes no receipt, so the newest receipt then
+belongs to an earlier attempt and says nothing about this block: the cause is
+read from the block's own words first (`landing_uncommitted`'s
+`UNCOMMITTED_REFUSAL_MARKER`), through the constant that refusal's own sentence
+is built from, so the two spellings cannot drift.
+
 So a ticket blocked on its terminal stage whose newest receipt is agent-fixable,
 with auto-resolve on, the repair agent registered and attempts left, is a
 landing that should have armed a turn and did not. Reported, not repaired: the
@@ -20,11 +26,13 @@ from datetime import date
 
 from loregarden.agents.registry import REPAIR_AGENT_ID, get_agent
 from loregarden.models.domain import InvariantReentry, StageStatus, Ticket, TicketState
+from loregarden.services.block_classification import block_message_for
 from loregarden.services.block_repair import repair_turns_spent
 from loregarden.services.git.git_automation_config import resolve_git_automation
 from loregarden.services.invariants import Invariant, Violation
 from loregarden.services.landing import parked_on_failed_landing
 from loregarden.services.landing_refused import latest_receipt_verdict
+from loregarden.services.landing_uncommitted import UNCOMMITTED_REFUSAL_MARKER
 from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from sqlmodel import Session, select
 
@@ -41,6 +49,17 @@ def unrouted_land_failures(session: Session) -> list[Ticket]:
     found: list[Ticket] = []
     for ticket in candidates:
         if not parked_on_failed_landing(session, ticket):
+            continue
+        if UNCOMMITTED_REFUSAL_MARKER in block_message_for(session, ticket):
+            # Read from the BLOCK's own words, not from a receipt. The
+            # uncommitted refusal is not a landing and writes none, so the
+            # newest receipt belongs to an earlier attempt: on
+            # lg-code-knowledge-1335 that was a FAILED agent-fixable one, and
+            # this detector reported `invariant_reentered` on every tick for a
+            # block no repair turn could take (lg-milestone-that-3250). The
+            # right repair there was never "commit your work" either — it was
+            # bringing the stale checkout to the tip, which the ref movers now
+            # do themselves.
             continue
         verdict = latest_receipt_verdict(session, ticket)
         if verdict is None or verdict.ok or not verdict.agent_fixable:
