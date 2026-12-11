@@ -23,6 +23,7 @@ from loregarden.services.operations.spec import (
 )
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tree_publish_scheduler import refresh_published_tree
 from sqlmodel import Session
 
 #: The record's own field names, taken from the model: what the stored row
@@ -61,6 +62,7 @@ def _record(session: Session, call: Call, _caller: Caller) -> dict[str, Any]:
         title="Fix coverage",
         content=call.model_dump(include=set(_RECORD_FIELDS)),
     )
+    refresh_published_tree(session, ticket)
     return {
         "ok": True,
         "artifact_id": artifact.id,

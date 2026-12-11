@@ -22,7 +22,7 @@ from loregarden.models.domain import (
     WorkItemType,
     Workspace,
 )
-from loregarden.services import ux_answers
+from loregarden.services import tree_publish_scheduler, ux_answers
 from loregarden.services.git import git_automation
 from loregarden.services.git.git_automation import GENERATED_END, GENERATED_START
 from loregarden.services.land_ticket import land_ticket
@@ -432,3 +432,51 @@ def test_an_amended_record_publishes_no_as_built_line(session, workspace, repo, 
     assert check.problems(github.body, _changed(repo, target)) == []
     assert "ship_with_fixes" not in github.body
     assert "built_surface" not in github.body
+
+
+# --- a section recorded after the publish -----------------------------------------
+
+
+def test_answers_recorded_after_the_publish_reach_the_pr_with_no_new_landing(
+    session, workspace, repo, tree, github
+):
+    """lg-carry-product-817: answers recorded after the tree published reached nothing.
+
+    The tip had not moved, so a republish returned "already published" before
+    rebuilding the description, and the UX check failed three times on an
+    empty section the ticket had answered.
+    """
+    ms, c1, target = tree
+    assert publish_tree(session, ms, workspace).ok
+    assert check.problems(github.body, _changed(repo, target))
+
+    with mock.patch.object(tree_publish_scheduler, "schedule_tree_publish") as scheduled:
+        _record(session, c1, **ANSWERS)
+    scheduled.assert_called_once_with(ms.id, workspace.id)
+
+    outcome = publish_tree(session, ms, workspace)
+
+    assert outcome.ok and outcome.skipped, outcome.detail
+    assert github.edits == 1, "the open PR's description was refreshed at the same tip"
+    assert check.problems(github.body, _changed(repo, target)) == []
+    assert _cards(session, ms) == []
+
+
+def test_a_republish_at_the_same_tip_with_nothing_new_edits_nothing(
+    session, workspace, repo, tree, github
+):
+    ms, c1, _ = tree
+    _record(session, c1, **ANSWERS)
+    assert publish_tree(session, ms, workspace).ok
+
+    assert publish_tree(session, ms, workspace).ok
+
+    assert github.edits == 0
+
+
+def test_answers_recorded_before_any_publish_ask_for_none(session, tree):
+    """An unpublished tree reads the record on its first publish."""
+    _, c1, _ = tree
+    with mock.patch.object(tree_publish_scheduler, "schedule_tree_publish") as scheduled:
+        _record(session, c1, **ANSWERS)
+    scheduled.assert_not_called()

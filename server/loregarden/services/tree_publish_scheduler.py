@@ -62,6 +62,7 @@ from loregarden.services.publish_tree import (
     tree_chain,
 )
 from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tree_root import subtree_root
 from loregarden.services.tree_ux_section import MISSING_UX_CARD_PREFIX
 from loregarden.services.work_landed import landing_commit
 from loregarden.services.workspace_paths import resolve_workspace_root
@@ -96,6 +97,27 @@ def schedule_tree_publish(root_id: str, workspace_id: str) -> None:
         with _GUARD:
             _IN_FLIGHT.discard(root_id)
         raise
+
+
+def refresh_published_tree(session: Session, ticket: Ticket) -> bool:
+    """Republish ``ticket``'s tree if it has published, so its PR carries a section just recorded.
+
+    UX answers, fix coverage and asserted-not-proven claims are read into the
+    PR's description only when the tree publishes; one recorded after that
+    reached nothing until the tip moved. A tree that has not published yet
+    reads the record on its first publish. Answers whether a publish was asked for.
+    """
+    root = subtree_root(session, ticket)
+    if not root.landed_sha:
+        return False
+    workspace = workspace_for_ticket(session, root)
+    if workspace is None:
+        logger.warning(
+            "Not refreshing %s's PR: it has no workspace to publish from", root.external_id
+        )
+        return False
+    schedule_tree_publish(root.id, workspace.id)
+    return True
 
 
 def publish_in_flight(root_id: str) -> bool:
