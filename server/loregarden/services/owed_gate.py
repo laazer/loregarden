@@ -35,7 +35,7 @@ from loregarden.models.domain import (
     WorkflowStageDef,
 )
 from loregarden.services.gates.gate_runner import GateRunResult
-from loregarden.services.stage_retry_budget import (
+from loregarden.services.stages.stage_retry_budget import (
     foreign_gate_failure_artifact_title,
     gate_failure_artifact_title,
 )

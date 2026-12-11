@@ -14,7 +14,7 @@ from loregarden.services.interruption_messages import (
     ORPHAN_OF_TERMINAL_ORCH_MESSAGE,
     STRANDED_STAGE_MESSAGE,
 )
-from loregarden.services.stage_report import is_transient_failure
+from loregarden.services.stages.stage_report import is_transient_failure
 from loregarden.services.workflow_monitor import list_findings, scan
 from sqlmodel import Session
 from tests.factories import make_ticket, make_workspace, make_workspace_ticket

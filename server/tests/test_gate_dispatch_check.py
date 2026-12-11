@@ -169,7 +169,7 @@ def test_the_terminal_sweep_does_not_finish_a_ticket_with_a_criterion_unanswered
 GUARDED_STARTERS = {
     ("services/orchestration.py", "start_run"),
     ("services/orchestration_callbacks.py", "start_stage"),
-    ("services/stage_fanout_service.py", "launch_fanout"),
+    ("services/stages/stage_fanout_service.py", "launch_fanout"),
 }
 
 #: Every function that finishes a workflow (lands it and marks its terminal stage

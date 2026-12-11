@@ -12,7 +12,7 @@ from enum import StrEnum
 class StageInput(StrEnum):
     """An input a stage declares in `WorkflowStageDef.required_inputs`.
 
-    Checked by `services.stage_readiness` before the agent is spawned, through
+    Checked by `services.stages.stage_readiness` before the agent is spawned, through
     the same source the agent reads, so a missing one blocks the stage at zero
     tokens instead of costing a turn to discover.
     """

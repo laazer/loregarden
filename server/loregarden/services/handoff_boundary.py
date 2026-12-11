@@ -33,7 +33,7 @@ from loregarden.services.git_boundary import boundary_of_run
 from loregarden.services.git_subprocess import run_git
 from loregarden.services.handoff_store import boundary_from_doc, latest_handoff_doc
 from loregarden.services.orchestration_profile import resolve_orchestration_profile
-from loregarden.services.stage_parking import park_stage
+from loregarden.services.stages.stage_parking import park_stage
 from sqlmodel import Session
 
 logger = logging.getLogger(__name__)
@@ -199,7 +199,7 @@ def park_for_boundary(
     """Send a failing verdict to the approval inbox instead of blocking.
 
     A mismatch is usually someone else's concurrent work, not a broken ticket.
-    See `services.stage_parking` for why an approval rather than a block, and why
+    See `services.stages.stage_parking` for why an approval rather than a block, and why
     the dispatch budget is refunded.
     """
     sender_doc = latest_handoff_doc(session, ticket.id)

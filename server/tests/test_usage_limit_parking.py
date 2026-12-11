@@ -39,7 +39,7 @@ from loregarden.services.parked_stage_resume import resume_usage_limit_waits
 from loregarden.services.rework_feedback import rework_reroute_count
 from loregarden.services.runs import run_completion
 from loregarden.services.runs.run_completion import advance_stage_after_run
-from loregarden.services.stage_report import StageReport
+from loregarden.services.stages.stage_report import StageReport
 from loregarden.services.usage_limit_invariant import (
     USAGE_LIMIT_BLOCKS_ARE_PARKED,
     park_unparked_usage_limit_blocks,

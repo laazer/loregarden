@@ -77,12 +77,12 @@ from loregarden.services.runs.run_interruption import (
 )
 from loregarden.services.runs.run_worktree_commit import commit_succeeded_run_worktree
 from loregarden.services.sibling_overlap_order import order_on_claim
-from loregarden.services.stage_report import Finding
-from loregarden.services.stage_retry_budget import (
+from loregarden.services.stages.stage_report import Finding
+from loregarden.services.stages.stage_retry_budget import (
     DispatchOrigin,
     guard_standalone_stage_dispatch,
 )
-from loregarden.services.stage_verdict import (
+from loregarden.services.stages.stage_verdict import (
     StageCompletion,
     StageVerdict,
     UnresolvedItem,

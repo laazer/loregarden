@@ -33,7 +33,7 @@ from loregarden.services.interruption_messages import (
 )
 from loregarden.services.orchestration_profile import MonitorConfig
 from loregarden.services.runs.run_errors import NO_RECORDED_REASON, agent_timeout_message
-from loregarden.services.stage_report import is_transient_failure
+from loregarden.services.stages.stage_report import is_transient_failure
 from loregarden.services.triage_service import TRIAGE_AGENT_ID
 from loregarden.services.workflow_monitor import (
     AUTO_FIXABLE,
@@ -57,7 +57,7 @@ def _detector():
 
 
 def _harness_cause_label(stdout: str, stderr: str) -> str:
-    from loregarden.services.stage_report import harness_cause_label
+    from loregarden.services.stages.stage_report import harness_cause_label
 
     return harness_cause_label(stdout, stderr)
 

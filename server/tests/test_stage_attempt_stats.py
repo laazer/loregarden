@@ -22,16 +22,16 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.services.rework_feedback import rework_feedback_artifact_title
-from loregarden.services.stage_attempt_stats import (
+from loregarden.services.stages.stage_attempt_stats import (
     RetryCounter,
     cap_pressure,
     load_stage_attempt_stats,
 )
-from loregarden.services.stage_retry_budget import (
+from loregarden.services.stages.stage_retry_budget import (
     gate_failure_artifact_title,
     stage_dispatch_artifact_title,
 )
-from loregarden.services.stage_transient_retry import transient_retry_artifact_title
+from loregarden.services.stages.stage_transient_retry import transient_retry_artifact_title
 from sqlmodel import Session
 
 #: A day ago, not a fixed date: the loader reads only the last
