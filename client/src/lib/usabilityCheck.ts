@@ -281,6 +281,15 @@ export function checkResolvedContrast(root: ParentNode): ResolvedContrastOutcome
   }
   /** Not text a reader reads, or not text this engine paints. */
   const NOT_PAINTED_TEXT = "svg, svg *, script, style, title, option, [aria-hidden='true'], [inert]";
+  /**
+   * Text of an inactive control, which WCAG 1.4.3 exempts by name ("part of an
+   * inactive user interface component ... no contrast requirement"). Dimming a
+   * disabled button is how it says "not now", so measuring it fails every page
+   * with one. Counted and said in the reason, never dropped unseen: the same
+   * `disabled` reading as `isTabbable` (attribute, `aria-disabled`, a disabled
+   * fieldset).
+   */
+  const INACTIVE_CONTROL = "[disabled], [disabled] *, [aria-disabled='true'], [aria-disabled='true'] *, fieldset[disabled] *";
   /** A real type guard, not the inline ternary `ts-organization` flags: this module imports nothing, so it cannot reach `describeError`. */
   const engineErrorMessage = (err: unknown): string => {
     if (err instanceof Error) return err.message;
@@ -522,6 +531,7 @@ export function checkResolvedContrast(root: ParentNode): ResolvedContrastOutcome
   let opacityUnresolved = 0;
   let transparentOpacity = 0;
   let pseudoCount = 0;
+  let inactive = 0;
 
   const opacityNoteFor = (accumulated: number, groupCount: number, nearestName: string): string => {
     if (groupCount === 0) return "";
@@ -588,10 +598,17 @@ export function checkResolvedContrast(root: ParentNode): ResolvedContrastOutcome
    * census of the 26 visual-qa routes found 50 such pseudo-elements.
    */
   const GLYPHLESS_CONTENT = /^\s*(?:""|'')\s*$/;
+  /** Whether the element carries a non-blank text node of its own (not a descendant's). */
+  const hasOwnText = (el: Element): boolean =>
+    Array.from(el.childNodes).some((node) => node.nodeType === 3 && (node.textContent ?? "").trim() !== "");
 
   for (const el of Array.from(root.querySelectorAll("*"))) {
     if (el.closest(NOT_PAINTED_TEXT)) continue;
     if (!shown(el)) continue;
+    if (el.matches(INACTIVE_CONTROL)) {
+      if (hasOwnText(el)) inactive += 1;
+      continue;
+    }
     const style = view.getComputedStyle(el);
     const name = firstClass(el) || el.tagName.toLowerCase();
     const floor = isLargeText(style) ? CONTRAST_MIN_LARGE : CONTRAST_MIN;
@@ -607,10 +624,7 @@ export function checkResolvedContrast(root: ParentNode): ResolvedContrastOutcome
       return rect.width > 0 && rect.height > 0;
     };
 
-    const own = Array.from(el.childNodes).some(
-      (node) => node.nodeType === 3 && (node.textContent ?? "").trim() !== "",
-    );
-    if (own) {
+    if (hasOwnText(el)) {
       const fg = parseCssColor(style.color);
       if (!fg || fg.a <= 0) unpainted += 1;
       else if (!sized()) unmeasured += 1;
@@ -691,6 +705,7 @@ export function checkResolvedContrast(root: ParentNode): ResolvedContrastOutcome
         ? `${opacityUnresolved} inside an element with opacity below 1 with no opaque layer behind it, so the painted colour cannot be resolved`
         : "",
       transparentOpacity > 0 ? `${transparentOpacity} fully transparent (opacity 0), not painted at all` : "",
+      inactive > 0 ? `${inactive} inside a disabled control, which WCAG 1.4.3 exempts from contrast` : "",
     ].filter((part) => part !== "");
     const base = why.length
       ? `no pair was measured: ${why.join(", ")}. Nothing is claimed about contrast on this surface.`
@@ -712,6 +727,7 @@ export function checkResolvedContrast(root: ParentNode): ResolvedContrastOutcome
       ? `${opacityUnresolved} inside an element with opacity below 1 with no opaque layer behind it, so the painted colour cannot be resolved`
       : "",
     transparentOpacity > 0 ? `${transparentOpacity} fully transparent (opacity 0), not painted at all` : "",
+    inactive > 0 ? `${inactive} inside a disabled control, which WCAG 1.4.3 exempts from contrast` : "",
   ].filter((part) => part !== "");
   const tail = tailParts.length ? ` (${tailParts.join("; ")})` : "";
   const findings: UsabilityProblem[] = Array.from(worst, ([name, { count, ratio, fg, bg, floor, opacityNote }]) => ({
