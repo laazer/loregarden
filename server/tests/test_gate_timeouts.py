@@ -25,9 +25,9 @@ from loregarden.models.domain import (
     TicketState,
     Workspace,
 )
-from loregarden.services import gate_runner
-from loregarden.services.gate_eval import build_episodes
-from loregarden.services.gate_runner import (
+from loregarden.services.gates import gate_runner
+from loregarden.services.gates.gate_eval import build_episodes
+from loregarden.services.gates.gate_runner import (
     TIMEOUT_OUTPUT_TAIL,
     _lease_ttl,
     run_transition_gates,

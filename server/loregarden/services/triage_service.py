@@ -51,7 +51,7 @@ from loregarden.services.cli_settings import (
     resolve_chat_adapter,
 )
 from loregarden.services.codex_model_availability import require_available_codex_model
-from loregarden.services.gate_checklist import gate_checklist_for_ticket
+from loregarden.services.gates.gate_checklist import gate_checklist_for_ticket
 from loregarden.services.hierarchy_service import collect_ticket_scope_ids
 from loregarden.services.landing_status import landing_summary, ticket_landing_status
 from loregarden.services.review_kit import TicketReviewKit, review_kits_for

@@ -53,7 +53,7 @@ from loregarden.services.capacity_progress import (
     LeaseProgress,
     describe_progress,
 )
-from loregarden.services.gate_runner import GATE_EX_UNAVAILABLE
+from loregarden.services.gates.gate_runner import GATE_EX_UNAVAILABLE
 from tests.repo_paths import REPO_ROOT
 
 SCRIPTS = REPO_ROOT / ".lefthook" / "scripts"

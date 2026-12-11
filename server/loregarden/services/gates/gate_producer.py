@@ -34,7 +34,7 @@ from pathlib import Path, PurePath
 
 from loregarden.core.timestamps import as_utc
 from loregarden.models.domain import AgentRun, CliAdapter, OrchestrationRun, Ticket
-from loregarden.services.gate_eval_classify import canonical_stage
+from loregarden.services.gates.gate_eval_classify import canonical_stage
 from loregarden.services.git_subprocess import run_git
 from loregarden.services.own_tree_files import excluding_own_files
 from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket

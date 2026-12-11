@@ -20,7 +20,10 @@ from collections.abc import Mapping, Sequence
 from loregarden.core.agent_groups import combined_gate_def, group_span, mid_group_step_def
 from loregarden.mcp.caller import GROUP_STAGE_KEYS_ENV
 from loregarden.models.domain import AgentRun, RunStatus, StageStatus, Ticket, WorkflowStageDef
-from loregarden.services.gate_dispatch_check import GateCriteriaUnanswered, refuse_unchecked_gate
+from loregarden.services.gates.gate_dispatch_check import (
+    GateCriteriaUnanswered,
+    refuse_unchecked_gate,
+)
 from sqlmodel import Session, col, select
 
 

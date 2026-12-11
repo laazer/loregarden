@@ -18,7 +18,7 @@ the feature working.
 import json
 
 from loregarden.models.domain import Artifact, GateFaultAttribution, Ticket, WorkItemType
-from loregarden.services.gate_attribution import (
+from loregarden.services.gates.gate_attribution import (
     attribute_gate_failure,
     gate_command,
     gate_could_not_examine,
@@ -245,7 +245,7 @@ def test_a_foreign_gate_failure_leaves_the_ticket_running(db_session):
     """
     from loregarden.models.domain import AgentRun, OrchestrationRun, TicketState, Workspace
     from loregarden.services.builtin_orchestrator import BuiltinOrchestrator
-    from loregarden.services.gate_recovery import GateDecision
+    from loregarden.services.gates.gate_recovery import GateDecision
     from loregarden.services.orchestration_profile import OrchestrationProfile
 
     workspace = Workspace(slug="esc", name="Esc", repo_path="/nonexistent/esc")
@@ -345,7 +345,7 @@ def test_a_gate_that_could_not_run_is_not_the_agent_s_to_fix(db_session):
     """
     from loregarden.models.domain import OrchestrationRun, TicketState, Workspace
     from loregarden.services.builtin_orchestrator import BuiltinOrchestrator
-    from loregarden.services.gate_recovery import GateDecision
+    from loregarden.services.gates.gate_recovery import GateDecision
     from loregarden.services.orchestration import OrchestrationService
     from loregarden.services.orchestration_profile import OrchestrationProfile
 

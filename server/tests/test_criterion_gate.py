@@ -44,7 +44,7 @@ from loregarden.services.criterion_ledger import (
     settle_met,
     settlements_of,
 )
-from loregarden.services.gate_capacity import GateCapacityUnavailable, GateLease
+from loregarden.services.gates.gate_capacity import GateCapacityUnavailable, GateLease
 from loregarden.services.named_tests import _render, _runner_for
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_profile import (

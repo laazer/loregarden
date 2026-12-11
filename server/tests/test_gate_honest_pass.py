@@ -85,11 +85,12 @@ from loregarden.models.domain import (
     WorkflowTemplate,
     Workspace,
 )
-from loregarden.services import gate_runner, parallel_stage
+from loregarden.services import parallel_stage
 from loregarden.services.builtin_orchestrator import BuiltinOrchestrator
-from loregarden.services.gate_capacity import GateCapacityUnavailable
-from loregarden.services.gate_recovery import GateDecision
-from loregarden.services.gate_runner import GATE_EX_UNAVAILABLE, run_transition_gates
+from loregarden.services.gates import gate_runner
+from loregarden.services.gates.gate_capacity import GateCapacityUnavailable
+from loregarden.services.gates.gate_recovery import GateDecision
+from loregarden.services.gates.gate_runner import GATE_EX_UNAVAILABLE, run_transition_gates
 from loregarden.services.operator_questions import ask_operator, is_gate_stage
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_profile import OrchestrationProfile, list_profiles
@@ -680,7 +681,9 @@ def gate_decision_charges_rework(
     session.add(orch_run)
     session.commit()
     session.refresh(orch_run)
-    with mock.patch("loregarden.services.gate_recovery.run_transition_gates", return_value=result):
+    with mock.patch(
+        "loregarden.services.gates.gate_recovery.run_transition_gates", return_value=result
+    ):
         decision = BuiltinOrchestrator(session).gates.run_gates_with_autofix(
             ticket,
             OrchestrationProfile(slug="honest-pass"),

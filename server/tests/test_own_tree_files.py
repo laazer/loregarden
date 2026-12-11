@@ -24,7 +24,7 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.services import own_tree_files
-from loregarden.services.gate_producer import snapshot_worktree
+from loregarden.services.gates.gate_producer import snapshot_worktree
 from loregarden.services.git_automation import PublishSubject, _commit
 from loregarden.services.git_automation_config import serialize_override
 from loregarden.services.handoff_store import (
