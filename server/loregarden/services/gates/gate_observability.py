@@ -26,9 +26,9 @@ from loregarden.models.domain import (
     Workspace,
     utcnow,
 )
-from loregarden.services.gate_evidence import record_gate_evidence
-from loregarden.services.gate_producer import gate_producer_payload
-from loregarden.services.gate_runner import GateRunResult, run_transition_gates
+from loregarden.services.gates.gate_evidence import record_gate_evidence
+from loregarden.services.gates.gate_producer import gate_producer_payload
+from loregarden.services.gates.gate_runner import GateRunResult, run_transition_gates
 from loregarden.services.orchestration_profile import OrchestrationProfile
 from sqlmodel import Session
 
@@ -169,7 +169,7 @@ def record_gate_evaluation(
     )
     # The evaluation as commit-stamped evidence, naming the context artifact
     # above as what was observed. Here, and only here: this is the code that
-    # watched `run_transition_gates` return (`services.gate_evidence`).
+    # watched `run_transition_gates` return (`services.gates.gate_evidence`).
     record_gate_evidence(
         session,
         callbacks,

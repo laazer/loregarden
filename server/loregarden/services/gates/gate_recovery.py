@@ -46,17 +46,17 @@ from loregarden.services.autofix_commit import (
 from loregarden.services.block_repair import repair_pinned
 from loregarden.services.block_settlement import RepairPolicy
 from loregarden.services.evidence import has_evidence, resolve_head_sha
-from loregarden.services.gate_attribution import (
+from loregarden.services.gates.gate_attribution import (
     GatePartition,
     gate_could_not_examine,
     partition_gate_output,
 )
-from loregarden.services.gate_observability import (
+from loregarden.services.gates.gate_observability import (
     clean_gate_detail,
     record_gate_evaluation,
     run_and_record_gates,
 )
-from loregarden.services.gate_runner import run_gate_autofix, run_transition_gates
+from loregarden.services.gates.gate_runner import run_gate_autofix, run_transition_gates
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.orchestration_profile import OrchestrationProfile

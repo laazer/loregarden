@@ -27,7 +27,7 @@ from loregarden.services.capacity_block_resume import (
     cleared_capacity_violations,
     resume_cleared_capacity_blocks,
 )
-from loregarden.services.gate_capacity import GateCapacityUnavailable
+from loregarden.services.gates.gate_capacity import GateCapacityUnavailable
 from loregarden.services.invariant_registry import CAPACITY_BLOCKS_RESUME, INVARIANTS
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService

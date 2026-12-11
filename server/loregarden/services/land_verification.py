@@ -64,12 +64,12 @@ from loregarden.services.capacity_environment import REPO_ROOT_ENV, grant_enviro
 from loregarden.services.capacity_line import OrchestrationLeaseKeepAlive
 from loregarden.services.capacity_progress import PROGRESS_ENV, LeaseProgress, ProgressSync
 from loregarden.services.docker_capacity import CLASS_WEIGHTS, resolve_weights
-from loregarden.services.gate_capacity import (
+from loregarden.services.gates.gate_capacity import (
     GateCapacityUnavailable,
     GateLease,
     acquire_gate_capacity,
 )
-from loregarden.services.gate_runner import GATE_EX_UNAVAILABLE, strip_ansi
+from loregarden.services.gates.gate_runner import GATE_EX_UNAVAILABLE, strip_ansi
 from loregarden.services.git_automation_config import resolve_git_automation
 from loregarden.services.git_subprocess import run_git, scrubbed_git_env
 from loregarden.services.target_branch import target_branch_name

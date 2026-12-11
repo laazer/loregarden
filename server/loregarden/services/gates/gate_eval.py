@@ -42,8 +42,8 @@ from loregarden.models.domain import (
     TicketState,
     Workspace,
 )
-from loregarden.services.gate_eval_classify import canonical_stage, classify_gate_failure
-from loregarden.services.gate_producer import GateProducer, ProducerJoin, pick_producer
+from loregarden.services.gates.gate_eval_classify import canonical_stage, classify_gate_failure
+from loregarden.services.gates.gate_producer import GateProducer, ProducerJoin, pick_producer
 from pydantic import BaseModel, ConfigDict, ValidationError
 from sqlmodel import Session, col, select
 

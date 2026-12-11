@@ -31,7 +31,7 @@ from loregarden.services.evidence import (
     resolve_head_sha,
 )
 from loregarden.services.fix_coverage import missing_fix_coverage
-from loregarden.services.gate_prep import missing_review_kit
+from loregarden.services.gates.gate_prep import missing_review_kit
 from loregarden.services.handoff_store import latest_handoff_doc
 from loregarden.services.operation_criteria import pending_operation_criteria
 from loregarden.services.operator_questions import gate_hold_detail, is_gate_stage
