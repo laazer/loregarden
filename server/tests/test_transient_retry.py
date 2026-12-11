@@ -33,8 +33,8 @@ from loregarden.services.interruption_messages import INTERRUPTED_RUN_MESSAGE
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_profile import RetryBudgetConfig
 from loregarden.services.rework_feedback import rework_reroute_count
-from loregarden.services.stage_retry_budget import count_stage_dispatches
-from loregarden.services.stage_transient_retry import (
+from loregarden.services.stages.stage_retry_budget import count_stage_dispatches
+from loregarden.services.stages.stage_transient_retry import (
     INFRASTRUCTURE,
     count_transient_retries,
     stage_rearmed_for_latest_run,

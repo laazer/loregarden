@@ -13,7 +13,7 @@ from loregarden.services.recheck_round import recheck_context_lines
 from loregarden.services.repair_brief import gate_fix_brief_for, repair_brief_for
 from loregarden.services.requeue import pending_requeue_reason
 from loregarden.services.rework_feedback import render_rework_feedback
-from loregarden.services.stage_verdict import (
+from loregarden.services.stages.stage_verdict import (
     StageVerdict,
     collect_signals,
     derive_verdict,

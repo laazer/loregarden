@@ -71,8 +71,8 @@ from loregarden.services.runs.run_lease import (
 )
 from loregarden.services.runs.run_reattach import runs_to_spare
 from loregarden.services.scheduling import set_orchestration_scheduler
-from loregarden.services.stage_liveness import stranded_running_tickets
-from loregarden.services.stage_retry_budget import refund_stage_dispatch_charged_before
+from loregarden.services.stages.stage_liveness import stranded_running_tickets
+from loregarden.services.stages.stage_retry_budget import refund_stage_dispatch_charged_before
 from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.triage_service import TRIAGE_AGENT_ID
 from loregarden.services.workflow_service import resolve_ticket_stages

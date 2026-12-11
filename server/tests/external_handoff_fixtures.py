@@ -40,7 +40,7 @@ from loregarden.models.domain import (
 from loregarden.services.external_harness import (
     start_external_orchestration,
 )
-from loregarden.services.stage_retry_budget import (
+from loregarden.services.stages.stage_retry_budget import (
     stage_dispatch_artifact_title,
 )
 from loregarden.services.target_branch import IntegrationConflictError

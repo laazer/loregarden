@@ -140,7 +140,7 @@ from loregarden.services.sibling_overlap_strands import (
     tickets_stranded_by_a_refused_overlap_wait,
 )
 from loregarden.services.squash_twin_sweep import record_twins, twinned_branches
-from loregarden.services.stage_liveness import stranded_running_tickets
+from loregarden.services.stages.stage_liveness import stranded_running_tickets
 from loregarden.services.stale_stage_card_invariant import STALE_STAGE_CARDS_ARE_CLOSED
 from loregarden.services.start_key_invariants import (
     PARKED_STARTS_KEEP_THEIR_KEY,

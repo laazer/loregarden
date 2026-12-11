@@ -1,4 +1,4 @@
-"""A stage run asks an earlier stage on its ticket one question (`services.stage_ask`)."""
+"""A stage run asks an earlier stage on its ticket one question (`services.stages.stage_ask`)."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from loregarden.services.operations.spec import (
     Transport,
 )
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
-from loregarden.services.stage_ask import StageAskRefused, ask_earlier_stage
+from loregarden.services.stages.stage_ask import StageAskRefused, ask_earlier_stage
 from pydantic import BaseModel, ConfigDict
 from sqlmodel import Session
 

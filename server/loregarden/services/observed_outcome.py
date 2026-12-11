@@ -42,7 +42,7 @@ the same ticket starts (exclusive), or open while there is none.
 - ``clean_pass`` — the run succeeded and none of the above appeared.
 
 **This module reads no stage report and no verdict, by construction.**
-`services/stage_verdict` answers a routing-time question from live signals
+`services/stages/stage_verdict` answers a routing-time question from live signals
 including the agent's own self-report; this one answers a retrospective
 question from what the control plane recorded. Conflating them would put
 self-report back inside the observed grade, which is the whole defect. A test
@@ -76,7 +76,7 @@ from loregarden.services.rework_feedback import (
     REWORK_FEEDBACK_KIND,
     rework_feedback_artifact_title,
 )
-from loregarden.services.stage_retry_budget import gate_failure_artifact_title
+from loregarden.services.stages.stage_retry_budget import gate_failure_artifact_title
 from pydantic import BaseModel, ValidationError
 from sqlalchemy import exists, or_
 from sqlalchemy.orm import aliased

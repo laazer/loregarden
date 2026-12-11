@@ -22,7 +22,7 @@ from loregarden.models.domain import (
 from loregarden.models.domain.schemas import UpdateTicketRequest
 from loregarden.services.acceptance_criteria import load_criteria
 from loregarden.services.orchestration import OrchestrationService
-from loregarden.services.stage_retry_budget import (
+from loregarden.services.stages.stage_retry_budget import (
     count_stage_dispatches,
     record_stage_dispatch,
 )

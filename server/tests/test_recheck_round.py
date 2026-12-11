@@ -25,7 +25,7 @@ from loregarden.services.builtin_orchestrator import BuiltinOrchestrator
 from loregarden.services.finding_bar import PriorFinding, recheck_answers, rechecked
 from loregarden.services.orchestrator_decisions import decisions_of
 from loregarden.services.recheck_round import prior_findings
-from loregarden.services.stage_report import Finding, parse_stage_report
+from loregarden.services.stages.stage_report import Finding, parse_stage_report
 from loregarden.services.workflow_state import initial_stages_json, parse_stage_map
 from sqlmodel import Session, select
 

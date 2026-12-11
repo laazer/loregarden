@@ -50,7 +50,7 @@ from loregarden.services.external_harness import (
 from loregarden.services.git_subprocess import run_git
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
-from loregarden.services.stage_report import parse_stage_report
+from loregarden.services.stages.stage_report import parse_stage_report
 from loregarden.services.workflow_state import initial_stages_json
 from sqlmodel import Session, select
 from tests.history_helpers import decision_kinds

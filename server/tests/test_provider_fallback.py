@@ -57,8 +57,8 @@ from loregarden.services.runs.run_capacity import runtime_for_run
 from loregarden.services.runs.run_completion import advance_stage_after_run
 from loregarden.services.runs.run_failure import classify_run_failure
 from loregarden.services.runs.run_ledger import ledger_payload
-from loregarden.services.stage_report import parse_stage_report
-from loregarden.services.stage_transient_retry import stage_rearmed_for_latest_run
+from loregarden.services.stages.stage_report import parse_stage_report
+from loregarden.services.stages.stage_transient_retry import stage_rearmed_for_latest_run
 from loregarden.services.usage_limit_wait import pending_usage_limit_waits, read_wait
 from loregarden.services.workflow_state import initial_stages_json
 from pydantic import ValidationError
