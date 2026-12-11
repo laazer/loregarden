@@ -452,7 +452,7 @@ def test_try_request_rejects_an_unknown_method():
 
 
 def _git(cwd: Path, *args: str) -> str:
-    from loregarden.services.git_subprocess import run_git
+    from loregarden.services.git.git_subprocess import run_git
 
     return run_git(list(args), cwd=str(cwd), capture_output=True, text=True, check=True).stdout
 

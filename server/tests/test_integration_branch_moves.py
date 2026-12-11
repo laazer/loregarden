@@ -17,7 +17,7 @@ from loregarden.db.versions.integration_branch_moves import m_integration_branch
 from loregarden.mcp.branch_moves_tool import branch_moves_tool
 from loregarden.models.domain import IntegrationBranchMove
 from loregarden.services.branch_triage_service import delete_branch
-from loregarden.services.git_merge_noco import merge_without_checkout
+from loregarden.services.git.git_merge_noco import merge_without_checkout
 from loregarden.services.integration_branch_moves import (
     BranchMoveRefused,
     branch_moves,

@@ -28,7 +28,7 @@ from loregarden.db.migration_registry import (
 from loregarden.db.shared_database_guard import SHIPPED_REF, shipped_migration_ids
 from loregarden.models.domain import DoctorCheck, DoctorStatus, Workspace
 from loregarden.services import doctor
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 from sqlmodel import select
 from tests.repo_paths import REPO_ROOT
 

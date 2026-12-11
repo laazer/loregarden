@@ -28,7 +28,7 @@ HUNK_HEADER_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 #: `cwd`** — a gate invoked with `--repo <workspace>` from a context that has
 #: GIT_DIR set reads the *other* repository, finds nothing, and reports a pass.
 #: Same list, same reason, as `GIT_LOCATION_ENV_VARS` in
-#: `loregarden.services.git_subprocess`; it is repeated rather than imported
+#: `loregarden.services.git.git_subprocess`; it is repeated rather than imported
 #: because these scripts install into workspaces that have no such module.
 GIT_LOCATION_ENV_VARS = (
     "GIT_DIR",

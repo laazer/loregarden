@@ -21,8 +21,8 @@ from loregarden.models.domain import (
     Worktree,
     WorktreeState,
 )
-from loregarden.services.git_automation_config import resolve_git_automation
-from loregarden.services.git_commit_push_service import commit_paths_in
+from loregarden.services.git.git_automation_config import resolve_git_automation
+from loregarden.services.git.git_commit_push_service import commit_paths_in
 from loregarden.services.landing_uncommitted import uncommitted_at_landing
 from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.tickets.ticket_worktree import resolve_ticket_root

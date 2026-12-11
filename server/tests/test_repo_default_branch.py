@@ -13,8 +13,9 @@ from unittest import mock
 
 import pytest
 from loregarden.models.domain import Workspace
-from loregarden.services import git_automation_config, repo_default_branch
-from loregarden.services.git_automation_config import base_branch, resolve_git_automation
+from loregarden.services import repo_default_branch
+from loregarden.services.git import git_automation_config
+from loregarden.services.git.git_automation_config import base_branch, resolve_git_automation
 from loregarden.services.orchestration_profile import GitAutomationConfig, OrchestrationProfile
 from loregarden.services.repo_default_branch import FALLBACK_BRANCH, detect_default_branch
 from tests.worktree_helpers import git, make_repo

@@ -52,9 +52,9 @@ from pathlib import Path
 
 from loregarden.models.domain import Delivery, DeliveryView, Ticket, Workspace
 from loregarden.services.active_workspaces import active_workspaces
-from loregarden.services.git_automation_config import base_branch
-from loregarden.services.git_merge_noco import is_ancestor, rev
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_automation_config import base_branch
+from loregarden.services.git.git_merge_noco import is_ancestor, rev
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.publish_cards import pending_publish_card
 from loregarden.services.publish_ref import INTEGRATION_PREFIX
 from loregarden.services.settled_refs import settled_tips

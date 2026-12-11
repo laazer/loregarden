@@ -81,7 +81,7 @@ from loregarden.services.ci_checks import (
     required_checks,
     required_rollup,
 )
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.github_pr_listing import (
     GhPage,
     GitHubReadError,

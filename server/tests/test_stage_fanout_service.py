@@ -283,7 +283,7 @@ def test_a_losing_branch_survives_a_failed_worktree_removal(
     import logging
 
     from loregarden.services.directory_release import DirectoryReleaseFailed, ReleaseDisposition
-    from loregarden.services.git_subprocess import run_git as real_run_git
+    from loregarden.services.git.git_subprocess import run_git as real_run_git
     from loregarden.services.worktree_service import CleanupRefusal, WorktreeService
 
     group, _ = _launch(session, ticket, count=2)

@@ -38,8 +38,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from loregarden.services.git_merge_noco import merge_base
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_merge_noco import merge_base
+from loregarden.services.git.git_subprocess import run_git
 
 #: A conflict marker git writes: seven `<` or `>` then a space or line end.
 _CONFLICT_MARKER = re.compile(r"^(<{7}|>{7})( |$)", re.MULTILINE)

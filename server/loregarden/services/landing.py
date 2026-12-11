@@ -73,7 +73,7 @@ from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.artifact_service import block_ticket_for_unresolved_blocker
 from loregarden.services.block_repair import repair_turns_spent
 from loregarden.services.canary_guard import canary_refusal
-from loregarden.services.git_automation_config import resolve_git_automation
+from loregarden.services.git.git_automation_config import resolve_git_automation
 from loregarden.services.land_ticket import LandResult, LandSkip, land_ticket
 from loregarden.services.land_verification import LAND_BLOCK_LEAD, VerifyOutcome
 from loregarden.services.orchestrator_decisions import record_orchestrator_decision

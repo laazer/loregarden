@@ -23,7 +23,7 @@ from loregarden.config import settings
 from loregarden.models.domain.enums import utcnow
 from loregarden.models.domain.survey_enums import SurveySourceKind
 from loregarden.models.domain.survey_tables import SurveySource
-from loregarden.services.git_subprocess import run_gh
+from loregarden.services.git.git_subprocess import run_gh
 from loregarden.services.reference_repo_service import ReferenceRepoError, parse_repo_url
 from loregarden.services.reference_survey.describe import describe_page
 from loregarden.services.reference_survey.errors import SurveyNotFound

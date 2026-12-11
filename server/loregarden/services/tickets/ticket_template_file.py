@@ -31,7 +31,7 @@ from lore_eden.instances import (
     parse_template_file,
 )
 from loregarden.models.domain import Ticket, WorkItemType
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.target_branch import integration_branch_for
 from loregarden.services.tree_root import TargetBranchError, subtree_root
 from loregarden.services.worktree_service import WorktreeService

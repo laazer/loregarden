@@ -23,7 +23,7 @@ from loregarden.models.domain import (
     WorkItemType,
     Workspace,
 )
-from loregarden.services.git_subprocess import scrubbed_git_env
+from loregarden.services.git.git_subprocess import scrubbed_git_env
 from loregarden.services.initiative_coverage import initiative_coverage, initiative_roots
 from loregarden.services.initiative_membership import (
     InitiativeMembershipError,

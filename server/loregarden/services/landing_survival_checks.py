@@ -15,8 +15,8 @@ from loregarden.models.domain import Ticket, TicketState
 from loregarden.services.active_workspaces import active_workspaces
 from loregarden.services.base_delivery import base_shas, holder
 from loregarden.services.doctor_landings import base_tips, ever_added, files_dropped_at
-from loregarden.services.git_automation_config import base_branch
-from loregarden.services.git_merge_noco import rev
+from loregarden.services.git.git_automation_config import base_branch
+from loregarden.services.git.git_merge_noco import rev
 from loregarden.services.invariants import Violation
 from loregarden.services.landing_survival import contains, undelivered
 from loregarden.services.workspace_paths import resolve_workspace_root

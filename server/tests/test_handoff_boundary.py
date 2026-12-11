@@ -21,7 +21,7 @@ from loregarden.models.domain import (
     TicketState,
     Workspace,
 )
-from loregarden.services.git_boundary import read_boundary, stamp_run_boundary
+from loregarden.services.git.git_boundary import read_boundary, stamp_run_boundary
 from loregarden.services.handoff_boundary import (
     compare,
     describe,

@@ -34,7 +34,7 @@ from loregarden.models.domain.enums import utcnow
 from loregarden.services.disk_usage.roots import scan_plan
 from loregarden.services.disk_usage.safety import Verdict, assess, build_context
 from loregarden.services.disk_usage.store import find_node, latest_result, remove_from_result
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 from pydantic import BaseModel, Field
 from send2trash import send2trash
 from sqlmodel import Session, select

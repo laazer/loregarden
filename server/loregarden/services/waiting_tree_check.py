@@ -57,8 +57,8 @@ from loregarden.models.domain import (
 from loregarden.models.domain.merge_queue_enums import MERGE_QUEUE_TERMINAL_STATES
 from loregarden.services.active_workspaces import active_workspaces
 from loregarden.services.drain import is_draining, refuse_reason
-from loregarden.services.git_automation_config import base_branch, resolve_git_automation
-from loregarden.services.git_merge_noco import is_ancestor, merge_candidate
+from loregarden.services.git.git_automation_config import base_branch, resolve_git_automation
+from loregarden.services.git.git_merge_noco import is_ancestor, merge_candidate
 from loregarden.services.integration_branch_health import integration_tips, tree_roots
 from loregarden.services.integration_conflict_card import pending_cards
 from loregarden.services.integration_merge_agent import merge_base_by_agent

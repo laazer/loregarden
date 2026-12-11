@@ -23,7 +23,7 @@ from datetime import datetime, timedelta
 
 from loregarden.models.domain import AgentRun, BlockKind, RunStatus, Ticket, Workspace
 from loregarden.models.domain.enums import comparable_utc, utcnow
-from loregarden.services.git_automation_config import resolve_git_automation
+from loregarden.services.git.git_automation_config import resolve_git_automation
 from loregarden.services.usage_limits import detect_usage_limit
 from sqlmodel import Session, select
 

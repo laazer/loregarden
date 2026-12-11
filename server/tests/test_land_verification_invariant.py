@@ -47,8 +47,9 @@ from loregarden.models.domain import (
     TicketState,
     Workspace,
 )
-from loregarden.services import git_subprocess, invariant_registry
-from loregarden.services.git_automation_config import resolve_git_automation
+from loregarden.services import invariant_registry
+from loregarden.services.git import git_subprocess
+from loregarden.services.git.git_automation_config import resolve_git_automation
 from loregarden.services.invariant_registry import INVARIANTS, LAND_VERIFICATION_RAN
 from loregarden.services.invariants import run_invariant
 from loregarden.services.reconciliation import PERIODIC_STEPS

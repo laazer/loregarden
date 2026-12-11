@@ -10,7 +10,7 @@ tree's publish base and the ticket's own PR base already disagreed for such a
 ticket.
 
 Direction (b): the override layer stops carrying it, and every resolution outside
-`services/git_automation_config.py` goes through one accessor, `base_branch(workspace)`.
+`services/git/git_automation_config.py` goes through one accessor, `base_branch(workspace)`.
 The field stays on the model and keeps the profile's value.
 """
 
@@ -21,6 +21,7 @@ import json
 import logging
 from pathlib import Path
 
+import loregarden
 import pytest
 from loregarden.models.domain import (
     Approval,
@@ -30,16 +31,16 @@ from loregarden.models.domain import (
     WorkItemType,
     Workspace,
 )
-from loregarden.services import git_automation_config as gac_module
 from loregarden.services import orchestration_profile as orchestration_profile_module
-from loregarden.services.git_automation_config import (
+from loregarden.services.git import git_automation_config as gac_module
+from loregarden.services.git.git_automation_config import (
     OVERRIDABLE,
     base_branch,
     parse_override,
     resolve_git_automation,
     serialize_override,
 )
-from loregarden.services.git_merge_noco import rev
+from loregarden.services.git.git_merge_noco import rev
 from loregarden.services.github_pr_service import create_ticket_pull_request
 from loregarden.services.land_ticket import LandSkip, land_ticket, landing_would_succeed
 from loregarden.services.orchestration_profile import (
@@ -62,7 +63,7 @@ from sqlmodel import Session, select
 from tests.source_ast import parse_path, parse_source
 from tests.worktree_helpers import commit_on, git, make_repo, make_tree_ticket
 
-LOGGER_NAME = "loregarden.services.git_automation_config"
+LOGGER_NAME = "loregarden.services.git.git_automation_config"
 
 #: The workspace profile's base, and the base a ticket tries to substitute for it.
 #: Both differ from the model default so no assertion below can pass by accident.
@@ -80,7 +81,7 @@ ROGUE_OVERRIDE = json.dumps({"base_branch": ROGUE_BASE})
 
 RESOLVERS = frozenset({"resolve_orchestration_profile", "resolve_git_automation"})
 #: The module that owns the answer, and so the one place allowed to read it.
-ACCESSOR_MODULE = Path("services/git_automation_config.py")
+ACCESSOR_MODULE = Path("services/git/git_automation_config.py")
 #: The detector scans the whole package; a scan that found nothing because it
 #: looked nowhere is the failure mode this floor exists to catch.
 MIN_FILES_SCANNED = 100
@@ -156,7 +157,7 @@ def resolver_base_branch_reads(source: str, label: str) -> list[str]:
 
 
 def _package_root() -> Path:
-    return Path(gac_module.__file__).resolve().parent.parent
+    return Path(loregarden.__file__).resolve().parent
 
 
 def _scan_package() -> tuple[list[str], int]:
@@ -203,7 +204,7 @@ def test_the_detector_scans_the_whole_package():
 def test_no_module_outside_the_accessor_resolves_a_base_branch_of_its_own():
     reads, _ = _scan_package()
     assert reads == [], (
-        "these reads resolve a base branch outside services/git_automation_config.py, so "
+        "these reads resolve a base branch outside services/git/git_automation_config.py, so "
         "the answer can differ by which function the caller reached; they belong on the "
         f"`base_branch(workspace)` accessor: {reads}"
     )

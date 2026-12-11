@@ -44,7 +44,7 @@ from loregarden.services.cli_settings import (
     ticket_effort_for_adapter,
     ticket_model_for_adapter,
 )
-from loregarden.services.git_subprocess import (
+from loregarden.services.git.git_subprocess import (
     GH_USER_ENV,
     GhAccountUnavailable,
     GitDirsUnresolved,

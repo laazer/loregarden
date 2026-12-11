@@ -12,9 +12,9 @@ from unittest import mock
 
 import pytest
 from loregarden.models.domain import Delivery
-from loregarden.services import git_automation
 from loregarden.services.base_delivery import delivery_of, record_base_holdings
-from loregarden.services.git_merge_noco import read_branch_tips
+from loregarden.services.git import git_automation
+from loregarden.services.git.git_merge_noco import read_branch_tips
 from loregarden.services.integration_branch_moves import mover
 from loregarden.services.land_ticket import land_ticket
 from loregarden.services.publish_tree import PublishOutcome

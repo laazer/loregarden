@@ -67,8 +67,8 @@ from loregarden.services.drain import is_draining
 from loregarden.services.fanout_attempt_discard import discard_attempt_tree
 from loregarden.services.fanout_attempt_settle import IN_FLIGHT_ATTEMPT_STATUSES
 from loregarden.services.gates.gate_dispatch_check import refuse_unchecked_gate
-from loregarden.services.git_boundary import current_branch
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_boundary import current_branch
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.stages import stage_fanout_groups as groups
 from loregarden.services.stages.stage_report import STAGE_REPORT_SENTINEL, final_agent_message

@@ -124,7 +124,7 @@ def has_conflicts(repo) -> bool:
         return False
 """,
     "discarded_run_git": """
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 
 def sync(repo):
     run_git(["fetch", "origin"], cwd=repo, check=False)
@@ -302,14 +302,14 @@ def warm(path):
         pass
 """,
     "waiver_reason_may_sit_above": """
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 
 def sync(repo):
     # silent-ok: pruning is idempotent and best-effort; the next call prunes again
     run_git(["worktree", "prune"], cwd=repo, check=False)
 """,
     "process_result_kept": """
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 
 def sync(repo) -> bool:
     proc = run_git(["fetch", "origin"], cwd=repo, check=False)

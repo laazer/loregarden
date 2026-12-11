@@ -24,8 +24,8 @@ from pathlib import Path
 
 from loregarden.models.domain import REGENERABLE_KINDS
 from loregarden.services.disk_usage.scanner import kind_for_name
-from loregarden.services.git_subprocess import run_git
-from loregarden.services.git_trees import is_main_working_tree, main_working_tree
+from loregarden.services.git.git_subprocess import run_git
+from loregarden.services.git.git_trees import is_main_working_tree, main_working_tree
 from loregarden.services.worktree_lifecycle import KeepReason, checkout_loss
 
 logger = logging.getLogger(__name__)

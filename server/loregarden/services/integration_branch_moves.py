@@ -30,8 +30,8 @@ from pathlib import Path
 
 from loregarden.models.domain import IntegrationBranchMove, Workspace
 from loregarden.services.active_workspaces import active_workspaces
-from loregarden.services.git_merge_noco import MoveRef, is_ancestor, rev
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_merge_noco import MoveRef, is_ancestor, rev
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.landing_survival import LandingsWouldBeLost, refuse_dropping_landings
 from loregarden.services.settled_refs import SETTLED_PREFIX
 from loregarden.services.workspace_paths import resolve_workspace_root

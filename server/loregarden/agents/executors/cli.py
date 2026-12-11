@@ -84,8 +84,8 @@ from loregarden.services.dispatch_key import executed_once
 from loregarden.services.evidence import FULL_SUITE_EVIDENCE_KIND, FULL_SUITE_SKILL
 from loregarden.services.exit_action_dispatch import assign_dispatch_exit_actions
 from loregarden.services.finding_bar import is_judging
-from loregarden.services.git_boundary import read_boundary, stamp_run_boundary
-from loregarden.services.git_branch import ensure_ticket_branch
+from loregarden.services.git.git_boundary import read_boundary, stamp_run_boundary
+from loregarden.services.git.git_branch import ensure_ticket_branch
 from loregarden.services.handoff_tree_status import (
     HandoffTreePreparationError,
     PreparedTree,

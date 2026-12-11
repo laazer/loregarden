@@ -24,7 +24,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
-from loregarden.services.native_git import git_binary
+from loregarden.services.git.native_git import git_binary
 from pydantic import BaseModel, ValidationError
 
 logger = logging.getLogger(__name__)

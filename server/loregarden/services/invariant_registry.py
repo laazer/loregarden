@@ -65,7 +65,7 @@ from loregarden.services.finding_placement_checks import (
     unrecorded_children_of_a_run,
 )
 from loregarden.services.gates.gate_parked_sweep import block_parked, parked_by_gate
-from loregarden.services.git_automation_config import resolve_git_automation
+from loregarden.services.git.git_automation_config import resolve_git_automation
 from loregarden.services.handoff_deferral_invariant import HANDOFFS_DEFER_NO_REQUIRED_ITEM
 from loregarden.services.idle_run_invariant import IDLE_TICKETS_ARE_HELD
 from loregarden.services.invariants import Invariant, Violation

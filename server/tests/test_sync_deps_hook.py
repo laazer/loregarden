@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 import yaml
-from loregarden.services.git_subprocess import SERVER_GIT_ENV, run_git
+from loregarden.services.git.git_subprocess import SERVER_GIT_ENV, run_git
 from tests.repo_paths import REPO_ROOT
 
 REPO = REPO_ROOT

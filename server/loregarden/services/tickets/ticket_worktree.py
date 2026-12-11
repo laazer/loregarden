@@ -25,7 +25,7 @@ from pathlib import Path
 
 from loregarden.models.domain import AgentRun, PrimaryCheckoutUse, Ticket, Workspace
 from loregarden.services.branch_takes_target import MergeTurnSeat
-from loregarden.services.git_automation_config import resolve_git_automation
+from loregarden.services.git.git_automation_config import resolve_git_automation
 from loregarden.services.primary_checkout import require_clean_checkout
 from loregarden.services.recorded_paths import ticket_recorded_paths
 from loregarden.services.target_branch import IntegrationConflictError, resolve_target_branch

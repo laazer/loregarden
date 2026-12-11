@@ -23,8 +23,8 @@ import re
 import shlex
 from pathlib import Path
 
-from loregarden.services.git_subprocess import GH_USER_ENV
-from loregarden.services.git_trees import main_working_tree
+from loregarden.services.git.git_subprocess import GH_USER_ENV
+from loregarden.services.git.git_trees import main_working_tree
 
 logger = logging.getLogger(__name__)
 

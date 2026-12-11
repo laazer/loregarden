@@ -247,7 +247,7 @@ def _sha(cwd, ref="HEAD") -> str:
 
 
 def _ancestor(cwd, ancestor: str, descendant: str) -> bool:
-    from loregarden.services.git_subprocess import scrubbed_git_env
+    from loregarden.services.git.git_subprocess import scrubbed_git_env
 
     return (
         subprocess.run(
@@ -2018,7 +2018,7 @@ def _ensure_branch_spy(start_points: list[str]):
     tree the handoff hands over — the point of AC2 is that the branch reported
     and the branch merged in are one answer, which a stub cannot show.
     """
-    from loregarden.services.git_branch import ensure_ticket_branch as real
+    from loregarden.services.git.git_branch import ensure_ticket_branch as real
 
     def spy(repo_root, ticket, *, session, start_point="", ignoring=(), seat=None):
         start_points.append(start_point)

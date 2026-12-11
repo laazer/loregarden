@@ -30,8 +30,8 @@ from loregarden.services.branch_triage_service import (
     remove_branch_worktree,
     worktree_paths_for_branch,
 )
-from loregarden.services.git_automation_config import base_branch
-from loregarden.services.git_subprocess import run_gh
+from loregarden.services.git.git_automation_config import base_branch
+from loregarden.services.git.git_subprocess import run_gh
 from loregarden.services.publish_ref import branch_for_pr_head
 from loregarden.services.tickets.ticket_pull_request import PullRequestStatus, ticket_pull_request
 from loregarden.services.workspace_paths import resolve_workspace_root

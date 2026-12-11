@@ -31,7 +31,7 @@ from __future__ import annotations
 from functools import lru_cache
 from pathlib import Path
 
-from loregarden.services.git_merge_noco import (
+from loregarden.services.git.git_merge_noco import (
     adds_nothing,
     is_ancestor,
     merge_base,

@@ -29,7 +29,7 @@ from loregarden.models.domain.path_claim_enums import ClaimOutcome
 from loregarden.services.dependency_hold import holding_prerequisites, record_hold
 from loregarden.services.dependency_readiness import UnmetPrerequisite
 from loregarden.services.doctor import park_for_environment, preflight_run, preflight_summary
-from loregarden.services.git_boundary import boundary_of_tree, stamp_run_boundary
+from loregarden.services.git.git_boundary import boundary_of_tree, stamp_run_boundary
 from loregarden.services.handoff_boundary import (
     boundary_enforced,
     park_for_boundary,

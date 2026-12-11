@@ -37,7 +37,7 @@ import subprocess
 from collections.abc import Mapping, Sequence
 
 from loregarden.config import settings
-from loregarden.services.git_subprocess import scrubbed_git_env
+from loregarden.services.git.git_subprocess import scrubbed_git_env
 
 #: Variables that rebind docker compose to a different project or compose file.
 #: Not `DOCKER_HOST`/`DOCKER_CONTEXT`: see the module docstring.

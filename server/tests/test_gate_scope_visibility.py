@@ -993,7 +993,7 @@ def test_a_gitattributes_entry_cannot_empty_the_diff(
     [
         pytest.param(lambda: _load_script("precommit_git_diff"), id="gate-script"),
         pytest.param(
-            lambda: importlib.import_module("loregarden.services.git_subprocess"), id="service"
+            lambda: importlib.import_module("loregarden.services.git.git_subprocess"), id="service"
         ),
     ],
 )

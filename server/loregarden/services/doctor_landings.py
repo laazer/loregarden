@@ -36,9 +36,9 @@ from loregarden.models.domain import (
     TicketState,
     Workspace,
 )
-from loregarden.services.git_automation_config import base_branch
-from loregarden.services.git_merge_noco import is_ancestor, rev
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_automation_config import base_branch
+from loregarden.services.git.git_merge_noco import is_ancestor, rev
+from loregarden.services.git.git_subprocess import run_git
 from sqlmodel import Session, col, select
 
 #: Tickets named in the finding before it says "and N more".

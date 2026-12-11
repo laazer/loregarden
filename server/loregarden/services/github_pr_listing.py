@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Generic, TypeVar
 
 from loregarden.models.domain import PrListingState
-from loregarden.services.git_subprocess import run_gh
+from loregarden.services.git.git_subprocess import run_gh
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
 #: GitHub's largest page. `--paginate` follows `pageInfo` to the last page, so

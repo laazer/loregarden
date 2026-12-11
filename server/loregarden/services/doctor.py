@@ -65,7 +65,7 @@ from loregarden.services.doctor_gate_commands import (
 from loregarden.services.doctor_landings import check_landed_files_reach_base
 from loregarden.services.doctor_memory_graphs import check_memory_graphs_readable
 from loregarden.services.doctor_unrun_gates import check_unrun_gates
-from loregarden.services.git_subprocess import (
+from loregarden.services.git.git_subprocess import (
     GH_USER_ENV,
     GIT_LOCATION_ENV_VARS,
     GhAccountUnavailable,

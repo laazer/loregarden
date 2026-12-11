@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import pytest
 from loregarden.models.domain import Ticket, WorkItemType, Workspace
-from loregarden.services.git_branch import ensure_ticket_branch
+from loregarden.services.git.git_branch import ensure_ticket_branch
 from loregarden.services.target_branch import resolve_target_branch
 from loregarden.services.tickets.ticket_worktree import resolve_execution_root
 from loregarden.services.worktree_service import WorktreeRefreshError, WorktreeService
@@ -72,7 +72,7 @@ def _sha(cwd, ref="HEAD"):
 def _ancestor(cwd, ancestor, descendant) -> bool:
     import subprocess
 
-    from loregarden.services.git_subprocess import scrubbed_git_env
+    from loregarden.services.git.git_subprocess import scrubbed_git_env
 
     return (
         subprocess.run(

@@ -44,7 +44,7 @@ from loregarden.services.chat_worktree import (
     resolve_chat_thread_root,
 )
 from loregarden.services.directory_release import DirectoryReleaseFailed, ReleaseDisposition
-from loregarden.services.git_automation import (
+from loregarden.services.git.git_automation import (
     AutomationResult,
     StepResult,
     subject_for_chat_session,

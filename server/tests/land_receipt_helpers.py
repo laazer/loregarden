@@ -23,7 +23,7 @@ from loregarden.models.domain import (
     WorkItemType,
     Workspace,
 )
-from loregarden.services.git_automation_config import parse_override
+from loregarden.services.git.git_automation_config import parse_override
 from loregarden.services.target_branch import resolve_target_branch
 from loregarden.services.tickets.ticket_worktree import resolve_execution_root
 from sqlmodel import Session, col, select

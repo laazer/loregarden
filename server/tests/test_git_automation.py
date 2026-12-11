@@ -11,9 +11,9 @@ from unittest import mock
 
 import pytest
 from loregarden.models.domain import AgentRun, RunStatus, Ticket, Workspace
-from loregarden.services import git_automation
-from loregarden.services.git_automation import PublishSubject, publish_run
-from loregarden.services.git_automation_config import (
+from loregarden.services.git import git_automation
+from loregarden.services.git.git_automation import PublishSubject, publish_run
+from loregarden.services.git.git_automation_config import (
     enabled_steps,
     parse_override,
     resolve_git_automation,
