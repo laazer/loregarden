@@ -100,9 +100,17 @@ def _prompt(session, *, agent_id: str, stage_key: str = "implement", external_id
 
 
 def _section(prompt: str) -> str:
-    """The brief's own body inside *prompt*, without its heading."""
+    """The brief's own body inside *prompt*, without its heading.
+
+    The two newlines stripped here are the block framing's, not the body's:
+    `titled_block` emits `["", title, body]` and the executor joins every block
+    with a newline, so one newline arrives before the body and one after it from
+    the next block's own leading blank. `verified_locations_block_chars` caps the
+    BODY, which is what `titled_block` measures and what the cut report names, so
+    counting those two would hold the implementation to `cap - 2`.
+    """
     assert HEADING in prompt, "the block is not in the prompt"
-    return prompt.split(HEADING, 1)[1].split("\n## ", 1)[0]
+    return prompt.split(HEADING, 1)[1].split("\n## ", 1)[0].strip("\n")
 
 
 # --------------------------------------------------------------------------
