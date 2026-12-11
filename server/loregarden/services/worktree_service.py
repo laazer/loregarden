@@ -3,7 +3,6 @@
 import logging
 import os
 import subprocess
-from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
 from uuid import uuid4
@@ -40,6 +39,7 @@ from loregarden.services.process_identity import (
 from loregarden.services.toolchain_links import link_ignored_toolchains
 from loregarden.services.workspace_paths import resolve_workspace_root
 from loregarden.services.worktree_environment import provision_worktree
+from loregarden.services.worktree_state import INITIAL_WORKTREE_STATE, transition
 from sqlmodel import Session, select
 
 logger = logging.getLogger(__name__)
@@ -327,8 +327,7 @@ class WorktreeService:
         Git keeps admin metadata for a directory deleted behind its back and
         refuses to check the branch out again until the metadata is pruned.
         """
-        worktree.state = WorktreeState.CLEANUP
-        worktree.cleaned_at = datetime.now(timezone.utc)
+        transition(worktree, WorktreeState.CLEANUP, caller="WorktreeService._retire_missing")
         self.session.add(worktree)
         self.session.commit()
         prune = run_git(
@@ -446,7 +445,7 @@ class WorktreeService:
                 parent_branch=parent_branch,
                 branch=branch,
                 worktree_path=str(worktree_path),
-                state=WorktreeState.ACTIVE,
+                state=INITIAL_WORKTREE_STATE,
                 merge_base=head.stdout.strip(),
                 **claim_fields(ClaimIdentity.current()),
             )
@@ -507,8 +506,7 @@ class WorktreeService:
 
     def _mark_cleaned(self, worktree: Worktree) -> None:
         """Stamp the row CLEANUP: this workspace no longer owns a checkout here."""
-        worktree.state = WorktreeState.CLEANUP
-        worktree.cleaned_at = datetime.now(timezone.utc)
+        transition(worktree, WorktreeState.CLEANUP, caller="WorktreeService._mark_cleaned")
         self.session.add(worktree)
         self.session.commit()
         logger.info("Cleaned up worktree %s", worktree.id)

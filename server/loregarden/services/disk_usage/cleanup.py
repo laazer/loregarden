@@ -35,6 +35,7 @@ from loregarden.services.disk_usage.roots import scan_plan
 from loregarden.services.disk_usage.safety import Verdict, assess, build_context
 from loregarden.services.disk_usage.store import find_node, latest_result, remove_from_result
 from loregarden.services.git.git_subprocess import run_git
+from loregarden.services.worktree_state import transition
 from pydantic import BaseModel, Field
 from send2trash import send2trash
 from sqlmodel import Session, select
@@ -148,8 +149,7 @@ def _forget_worktree(session: Session, path: Path, repo: str) -> str:
             and Path(row.worktree_path).resolve() == path
             and row.state is not WorktreeState.CLEANUP
         ):
-            row.state = WorktreeState.CLEANUP
-            row.cleaned_at = utcnow()
+            transition(row, WorktreeState.CLEANUP, caller="disk_usage.cleanup._forget_worktree")
             session.add(row)
     return detail
 

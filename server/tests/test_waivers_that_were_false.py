@@ -17,7 +17,7 @@ from unittest import mock
 
 import pytest
 from loregarden.agents import unleased_suite_guard
-from loregarden.models.domain import WorkItemType
+from loregarden.models.domain import WorkItemType, WorktreeState
 from loregarden.services import (
     conflict_detector,
     monitor_escalation,
@@ -109,7 +109,9 @@ def test_a_failed_worktree_prune_is_warned_about() -> None:
         mock.patch.object(worktree_service, "run_git", return_value=_completed(1, "locked")),
         mock.patch.object(worktree_service.logger, "warning") as warn,
     ):
-        service._retire_missing(SimpleNamespace(state=None, cleaned_at=None))
+        service._retire_missing(
+            SimpleNamespace(id="wt-1", ticket_id=None, state=WorktreeState.ACTIVE, cleaned_at=None)
+        )
     warn.assert_called_once()
 
 
