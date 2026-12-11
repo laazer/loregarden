@@ -59,6 +59,7 @@ export function stage(overrides: Partial<StudioWorkflowStage> = {}): StudioWorkf
     classify_routes: [],
     parallel_agents: [],
     model: "",
+    gate_commands: [],
     ...overrides,
   };
 }
