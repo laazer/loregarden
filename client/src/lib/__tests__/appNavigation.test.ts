@@ -1,4 +1,6 @@
 import {
+  gateStudioPath,
+  gateStudioTargetFromPath,
   artifactTabFromPath,
   machinePath,
   machineTabFromPath,
@@ -119,6 +121,15 @@ describe("appNavigation", () => {
     expect(studioPath("gates")).toBe("/studio/gates");
     expect(studioSectionFromPath("/studio/gates")).toBe("gates");
     expect(studioSectionFromPath("/studio/gates/anything")).toBe("gates");
+  });
+
+  it("tells the gates index from the workspace-wide editor", () => {
+    const index = { workspaceSlug: "blobert", workflowSlug: null, controlId: null };
+    expect(gateStudioPath(index)).toBe("/studio/gates/blobert");
+    expect(gateStudioTargetFromPath("/studio/gates/blobert")).toEqual(index);
+    expect(gateStudioPath({ ...index, workspaceWide: true })).toBe("/studio/gates/blobert/_");
+    expect(gateStudioTargetFromPath("/studio/gates/blobert/_")).toEqual({ ...index, workspaceWide: true });
+    expect(gateStudioTargetFromPath("/studio/gates/blobert/tdd").workspaceWide).toBeUndefined();
   });
 
   it("reads a view id off its route, decoded", () => {

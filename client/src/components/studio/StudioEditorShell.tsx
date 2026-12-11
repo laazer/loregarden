@@ -6,7 +6,7 @@
  * index page is the list now, one link back.
  */
 
-import { useId, useRef, type KeyboardEvent, type ReactNode } from "react";
+import { useId, useRef, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import { Button } from "../ui/Button";
@@ -20,6 +20,8 @@ export interface EditorTab<T extends string> {
 interface Props<T extends string> {
   backTo: string;
   backLabel: string;
+  /** Runs before the back link navigates; call `preventDefault` to stop it (unsaved edits). */
+  onBack?: (event: MouseEvent<HTMLAnchorElement>) => void;
   title: string;
   /** The record's id (slug), shown after its name. */
   slug?: string;
@@ -37,6 +39,7 @@ interface Props<T extends string> {
 export function StudioEditorShell<T extends string>({
   backTo,
   backLabel,
+  onBack,
   title,
   slug,
   tags,
@@ -66,7 +69,7 @@ export function StudioEditorShell<T extends string>({
   return (
     <section className="studio-record" aria-labelledby={`${baseId}-title`}>
       <header className="studio-record-head">
-        <Link className="studio-record-back" to={backTo}>
+        <Link className="studio-record-back" to={backTo} onClick={onBack}>
           ← {backLabel}
         </Link>
         <div className="studio-record-title-row">

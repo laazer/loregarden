@@ -2,18 +2,18 @@ import { useQuery } from "@tanstack/react-query";
 import {
   useCallback,
   useEffect,
-  useId,
   useMemo,
   useRef,
   useState,
   type MouseEvent,
   type ReactElement,
+  type ReactNode,
 } from "react";
-import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
+import { Link, Navigate, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 
 import { api } from "../../../api/client";
 import type { OrchestrationProfileView } from "../../../api/gateTypes";
-import type { StudioWorkflow, WorkspaceSummary } from "../../../api/types";
+import type { StudioAgent, StudioWorkflow, WorkflowUsageStats, WorkspaceSummary } from "../../../api/types";
 import {
   gateStudioPath,
   gateStudioTargetFromPath,
@@ -23,13 +23,17 @@ import { useHeldFailure } from "../../../hooks/useHeldFailure";
 import { scrollIntoScroller } from "../../../lib/scrollWithin";
 import { describeError, endSentence, errorStatus } from "../../../state/toastStore";
 import { Button } from "../../ui/Button";
-import { Input } from "../../ui/Input";
-import { Select } from "../../ui/Select";
+import { PaneSkeleton } from "../../ui/PaneSkeleton";
+import { RecordTag, StudioEditorShell, type EditorTab } from "../StudioEditorShell";
+import type { IndexQuery } from "../StudioIndex";
+import { StudioWorkspacePicker } from "../StudioWorkspacePicker";
 import { WorkspaceGatesPanel } from "../WorkspaceGatesPanel";
 import "../WorkspaceGatesPanel.css";
 import "./GateStudio.css";
 import { GateControlDetail } from "./GateControlDetail";
-import { GATE_CONTROL_COPY, type GateControlKind } from "./gateControlKinds";
+import { GateStudioIndex } from "./GateStudioIndex";
+import { WorkflowGatesView } from "./WorkflowGatesView";
+import { GATE_CONTROL_COPY } from "./gateControlKinds";
 import {
   collectWorkflowControls,
   collectWorkspaceControls,
@@ -38,21 +42,7 @@ import {
   type GateControl,
 } from "./gateControlModel";
 
-/** The kinds a workflow view lists, in this fixed order. */
-const WORKFLOW_KINDS: GateControlKind[] = [
-  "workflow_gate_stage",
-  "stage_exit_action",
-  "agent_handoff_check",
-];
-
 type LinkFn = (next: GateStudioTarget, label: string, extra?: { inline?: boolean }) => ReactElement;
-
-/** A rail entry, drawn as the same library card Agent and Workflow Studio use. */
-type RailLinkFn = (
-  next: GateStudioTarget,
-  label: string,
-  extra: { current: boolean; slug?: string; badge?: string },
-) => ReactElement;
 
 interface ProfileState {
   data: OrchestrationProfileView | undefined;
@@ -75,14 +65,6 @@ interface ProfileState {
  * Back/forward cannot be intercepted: the app uses BrowserRouter, which has no
  * navigation blocker.
  */
-/** Past this many workflows the rail offers a filter; below it, the list is the filter. */
-const WORKFLOW_FILTER_AT = 8;
-
-/** A rail row's slug says nothing when it is only its name, lowercased and hyphenated. */
-function slugRepeatsName(name: string, slug: string): boolean {
-  return !name || name.trim().toLowerCase().replace(/\s+/g, "-") === slug;
-}
-
 export function GateStudioPanel({
   workspaces,
   workspacesLoading,
@@ -124,6 +106,7 @@ export function GateStudioPanel({
   });
   const workflows = useQuery({ queryKey: ["studio-workflows"], queryFn: api.studioWorkflows });
   const agents = useQuery({ queryKey: ["studio-agents"], queryFn: api.studioAgents });
+  const usage = useQuery({ queryKey: ["studio-workflow-usage"], queryFn: api.studioWorkflowUsage });
 
   useEffect(() => {
     if (!dirty) return undefined;
@@ -141,11 +124,9 @@ export function GateStudioPanel({
     [dirty],
   );
 
-  const workspacePickerId = useId();
   const pickWorkspace = (workspaceSlug: string) => {
     const next: GateStudioTarget = { workspaceSlug, workflowSlug: null, controlId: null };
-    // The same ask-first as a rail link: unsaved transition edits belong to
-    // the workspace being left.
+    // The same ask-first as a link: unsaved edits belong to the workspace being left.
     if (dirty) setPending(next);
     else navigate(gateStudioPath(next));
   };
@@ -187,265 +168,103 @@ export function GateStudioPanel({
     </Link>
   );
 
-  const railLink: RailLinkFn = (next, label, { current, slug, badge }) => (
-    <Link
-      to={gateStudioPath(next)}
-      className={`studio-library-item${current ? " active" : ""}`}
-      aria-current={current ? "page" : undefined}
-      onClick={(event) => guard(next, event)}
-    >
-      <span className="studio-library-item-name">{label}</span>
-      {(slug || badge) && (
-        <span className="studio-library-item-meta">
-          {badge && <span className="studio-library-item-cat gate-studio-badge">{badge}</span>}
-          {slug && (
-            <span className="studio-library-item-slug" aria-hidden="true">
-              {slug}
-            </span>
-          )}
-        </span>
-      )}
-    </Link>
-  );
-
   return (
-    <div className="studio-shell gate-studio-shell">
-      <aside className="studio-library-rail gate-studio-rail" aria-label="Gate Studio navigation">
-        <div className="gate-rail-head">
-          <label htmlFor={workspacePickerId} className="studio-library-section-label">
-            Workspace
-          </label>
-          {workspacesLoading ? (
-            <p className="studio-preview-hint">Loading workspaces…</p>
-          ) : workspacesError ? (
-            <div className="gate-load-error" role="alert">
-              <p>Couldn't load the workspaces: {describeError(workspacesError, "the request failed")}</p>
-              <Button variant="secondary" onClick={onRetryWorkspaces}>
-                Try again
-              </Button>
-            </div>
-          ) : workspaces.length === 0 ? (
-            <p className="studio-preview-hint">No workspaces yet — add one from the Workspaces page.</p>
-          ) : (
-            // One picker, not one row per workspace: the list grew with every
-            // repo added and pushed the workflows below the fold.
-            <Select
-              id={workspacePickerId}
-              className="gate-workspace-picker"
-              value={target.workspaceSlug ?? ""}
-              onChange={(event) => pickWorkspace(event.target.value)}
+    <div className="gate-studio-page">
+      {pending && (
+        <div ref={banner} className="gate-banner" role="alert">
+          <span>You have unsaved gate changes for {target.workspaceSlug}. Leave and discard them?</span>
+          <div className="gate-banner-actions">
+            <Button ref={keepEditing} variant="secondary" onClick={() => setPending(null)}>
+              Keep editing
+            </Button>
+            <Button
+              variant="secondary"
+              className="gate-btn-danger"
+              onClick={() => {
+                setDirty(false);
+                setPending(null);
+                navigate(gateStudioPath(pending));
+              }}
             >
-              {workspaces.map((ws) => (
-                <option key={ws.slug} value={ws.slug}>
-                  {ws.name || ws.slug}
-                </option>
-              ))}
-            </Select>
-          )}
-        </div>
-
-        {workspace && (
-          <div className="gate-rail-scroll">
-            <div className="studio-library-section-label">Workspace-wide</div>
-            <nav className="studio-library-list gate-studio-list" aria-label={`Workspace-wide controls for ${workspace.slug}`}>
-              {railLink({ workspaceSlug: workspace.slug, workflowSlug: null, controlId: null }, "Transition commands", {
-                current: !target.workflowSlug && !target.controlId,
-              })}
-            </nav>
-            <div className="studio-library-section-label">Workflows</div>
-            <WorkflowRail
-              workspace={workspace}
-              workflows={sortedWorkflows}
-              loading={workflows.isLoading}
-              error={workflows.isError ? workflows.error : null}
-              onRetry={() => workflows.refetch()}
-              currentSlug={target.workflowSlug}
-              railLink={railLink}
-            />
+              Discard and leave
+            </Button>
           </div>
-        )}
-      </aside>
-
-      <div className="studio-editor studio-editor--gates">
-        <div className="studio-editor-inner studio-editor-inner--gates">
-          {pending && (
-            <div ref={banner} className="gate-banner" role="alert">
-              <span>
-                You have unsaved gate changes for {target.workspaceSlug}. Leave and discard them?
-              </span>
-              <div className="gate-banner-actions">
-                <Button ref={keepEditing} variant="secondary" onClick={() => setPending(null)}>
-                  Keep editing
-                </Button>
-                <Button
-                  variant="secondary"
-                  className="gate-btn-danger"
-                  onClick={() => {
-                    setDirty(false);
-                    setPending(null);
-                    navigate(gateStudioPath(pending));
-                  }}
-                >
-                  Discard and leave
-                </Button>
-              </div>
-            </div>
-          )}
-          <Breadcrumb
-            target={target}
-            workflow={workflow}
-            controlTitle={
-              target.controlId
-                ? findGateControl(target.workflowSlug ? workflowControls : workspaceControls, target.controlId)
-                    ?.title ?? target.controlId
-                : null
-            }
-            link={link}
-          />
-          <GateStudioMain
-            target={target}
-            workspace={workspace}
-            workspacesLoading={workspacesLoading}
-            workspacesFailed={Boolean(workspacesError)}
-            profile={profile}
-            workflow={workflow}
-            workflowsLoading={workflows.isLoading}
-            workspaceControls={workspaceControls}
-            workflowControls={workflowControls}
-            agentsLoading={agents.isLoading}
-            agentsError={agents.isError ? agents.error : null}
-            onDirtyChange={setDirty}
-            link={link}
-          />
         </div>
-      </div>
-    </div>
-  );
-}
-
-function WorkflowRail({
-  workspace,
-  workflows,
-  loading,
-  error,
-  onRetry,
-  currentSlug,
-  railLink,
-}: {
-  workspace: WorkspaceSummary;
-  workflows: StudioWorkflow[];
-  loading: boolean;
-  error: unknown;
-  onRetry: () => void;
-  currentSlug: string | null;
-  railLink: RailLinkFn;
-}) {
-  const [filter, setFilter] = useState("");
-  if (loading) return <p className="studio-preview-hint">Loading workflows for {workspace.slug}…</p>;
-  if (error) {
-    return (
-      <div className="gate-load-error" role="alert">
-        <p>
-          Couldn't load the workflows for {workspace.slug}: {describeError(error, "the request failed")}
-        </p>
-        <Button variant="secondary" onClick={onRetry}>
-          Try again
-        </Button>
-      </div>
-    );
-  }
-  if (workflows.length === 0) {
-    return <p className="studio-preview-hint">No workflows yet — create one in Workflow Studio.</p>;
-  }
-  const needle = filter.trim().toLowerCase();
-  const shown = needle
-    ? workflows.filter((wf) => `${wf.name} ${wf.slug}`.toLowerCase().includes(needle))
-    : workflows;
-  return (
-    <>
-      {workflows.length > WORKFLOW_FILTER_AT ? (
-        <Input
-          type="search"
-          className="gate-workflow-filter"
-          aria-label="Filter workflows"
-          placeholder={`Filter ${workflows.length} workflows`}
-          value={filter}
-          onChange={(event) => setFilter(event.target.value)}
-        />
-      ) : null}
-      {shown.length === 0 ? <p className="studio-preview-hint">No workflow matches “{filter.trim()}”.</p> : null}
-    <nav className="studio-library-list gate-studio-list" aria-label={`Workflows for ${workspace.slug}`}>
-      {shown.map((wf) => (
-        <div key={wf.slug}>
-          {railLink({ workspaceSlug: workspace.slug, workflowSlug: wf.slug, controlId: null }, wf.name || wf.slug, {
-            current: wf.slug === currentSlug,
-            slug: slugRepeatsName(wf.name, wf.slug) ? undefined : wf.slug,
-            badge: runsHere(wf, workspace) ? "Runs here" : undefined,
-          })}
-        </div>
-      ))}
-    </nav>
-    </>
-  );
-}
-
-function Breadcrumb({
-  target,
-  workflow,
-  controlTitle,
-  link,
-}: {
-  target: GateStudioTarget;
-  workflow: StudioWorkflow | null;
-  controlTitle: string | null;
-  link: LinkFn;
-}) {
-  if (!target.workspaceSlug) return null;
-  const scope = { workspaceSlug: target.workspaceSlug, workflowSlug: target.workflowSlug, controlId: null };
-  return (
-    <nav className="gate-studio-breadcrumb" aria-label="Breadcrumb">
-      {link({ workspaceSlug: target.workspaceSlug, workflowSlug: null, controlId: null }, target.workspaceSlug)}
-      <span aria-hidden="true">›</span>
-      {link(scope, target.workflowSlug ? workflow?.name || target.workflowSlug : "Workspace-wide")}
-      {controlTitle && (
-        <>
-          <span aria-hidden="true">›</span>
-          <span aria-current="page">{controlTitle}</span>
-        </>
       )}
-    </nav>
+      <GateStudioMain
+        target={target}
+        workspace={workspace}
+        workspaces={workspaces}
+        workspacesLoading={workspacesLoading}
+        workspacesError={workspacesError}
+        onRetryWorkspaces={onRetryWorkspaces}
+        onPickWorkspace={pickWorkspace}
+        profile={profile}
+        workflow={workflow}
+        workflowsQuery={workflows}
+        usage={usage}
+        workspaceControls={workspaceControls}
+        workflowControls={workflowControls}
+        workflows={sortedWorkflows}
+        agents={agents.data}
+        agentsLoading={agents.isLoading}
+        agentsError={agents.isError ? agents.error : null}
+        dirty={dirty}
+        onDirtyChange={setDirty}
+        guard={guard}
+        link={link}
+      />
+    </div>
   );
 }
 
 function GateStudioMain({
   target,
   workspace,
+  workspaces,
   workspacesLoading,
-  workspacesFailed,
+  workspacesError,
+  onRetryWorkspaces,
+  onPickWorkspace,
   profile,
   workflow,
-  workflowsLoading,
+  workflowsQuery,
+  usage,
   workspaceControls,
   workflowControls,
+  workflows,
+  agents,
   agentsLoading,
   agentsError,
+  dirty,
   onDirtyChange,
+  guard,
   link,
 }: {
   target: GateStudioTarget;
   workspace: WorkspaceSummary | null;
+  workspaces: WorkspaceSummary[];
   workspacesLoading: boolean;
-  workspacesFailed: boolean;
+  workspacesError: unknown;
+  onRetryWorkspaces: () => void;
+  onPickWorkspace: (slug: string) => void;
   profile: ProfileState;
   workflow: StudioWorkflow | null;
-  workflowsLoading: boolean;
+  workflowsQuery: IndexQuery<StudioWorkflow[]>;
+  usage: IndexQuery<WorkflowUsageStats[]>;
   workspaceControls: GateControl[];
   workflowControls: GateControl[];
+  workflows: StudioWorkflow[];
+  agents: StudioAgent[] | undefined;
   agentsLoading: boolean;
   agentsError: unknown;
+  dirty: boolean;
   onDirtyChange: (dirty: boolean) => void;
+  guard: (next: GateStudioTarget, event: MouseEvent) => void;
   link: LinkFn;
 }) {
+  const [params, setParams] = useSearchParams();
+  const workflowsLoading = workflowsQuery.isPending;
   // react-query resets a query that failed with no data to pending/fetching on
   // `refetch()` and clears `error`, so a branch guarded on `profile.isError`
   // alone unmounts the moment the operator presses the alert's own retry — and
@@ -457,10 +276,50 @@ function GateStudioMain({
   // the workspace slug, and an unkeyed hold would render the previous
   // workspace's file, and its permission claim, under the new workspace's name.
   const failure = useHeldFailure(profile, target.workspaceSlug);
+  const indexTarget: GateStudioTarget = { workspaceSlug: target.workspaceSlug, workflowSlug: null, controlId: null };
+  const shell = (props: {
+    back: GateStudioTarget;
+    backLabel: string;
+    title: string;
+    slug?: string;
+    tags?: ReactNode;
+    summary?: ReactNode;
+    tabs: EditorTab<string>[];
+    activeTab: string;
+    onTab?: (tab: string) => void;
+    children: ReactNode;
+  }) => (
+    <StudioEditorShell
+      backTo={gateStudioPath(props.back)}
+      backLabel={props.backLabel}
+      onBack={(event) => guard(props.back, event)}
+      title={props.title}
+      slug={props.slug}
+      tags={
+        <>
+          {props.tags}
+          {dirty ? <RecordTag tone="warn">unsaved changes</RecordTag> : null}
+        </>
+      }
+      summary={props.summary}
+      tabs={props.tabs}
+      activeTab={props.activeTab}
+      onTab={props.onTab ?? (() => {})}
+    >
+      {props.children}
+    </StudioEditorShell>
+  );
 
   if (workspacesLoading) return <p className="studio-preview-hint">Loading workspaces…</p>;
-  if (workspacesFailed) {
-    return <p className="studio-preview-hint">Gate Studio needs the workspace list — see the error beside it.</p>;
+  if (workspacesError) {
+    return (
+      <div className="gate-load-error" role="alert">
+        <p>Couldn't load the workspaces: {describeError(workspacesError, "the request failed")}</p>
+        <Button variant="secondary" onClick={onRetryWorkspaces}>
+          Try again
+        </Button>
+      </div>
+    );
   }
   if (!target.workspaceSlug) {
     return <p className="studio-preview-hint">No workspaces yet — add one from the Workspaces page.</p>;
@@ -468,15 +327,28 @@ function GateStudioMain({
   if (!workspace) {
     return (
       <div className="gate-load-error" role="alert">
-        <p>No workspace named {target.workspaceSlug}. Pick one from the list.</p>
+        <p>No workspace named {target.workspaceSlug}.</p>
+        {link({ workspaceSlug: workspaces[0]?.slug ?? null, workflowSlug: null, controlId: null }, "Open Gates")}
       </div>
     );
   }
+  const onIndex = !target.workflowSlug && !target.workspaceWide && !target.controlId;
+  const withPicker = (node: ReactNode) =>
+    onIndex ? (
+      <>
+        <div className="gate-index-picker">
+          <StudioWorkspacePicker workspaces={workspaces} value={workspace.slug} onChange={onPickWorkspace} />
+        </div>
+        {node}
+      </>
+    ) : (
+      node
+    );
   if (failure && errorStatus(failure.error) === 403) {
-    return (
+    return withPicker(
       <div className="gate-load-error" role="alert">
         <p>You don't have permission to read the gate settings for {workspace.slug}.</p>
-      </div>
+      </div>,
     );
   }
   // Every other way the profile read can fail, and the one this panel causes
@@ -504,7 +376,7 @@ function GateStudioMain({
       errorStatus(failure.error) === 400
         ? "Fix that file, then try again."
         : "Check that the control plane is reachable, then try again.";
-    return (
+    return withPicker(
       <div className="gate-load-error gate-load-error-stacked" role="alert">
         <p>Gate settings for {workspace.slug} could not be loaded.</p>
         {detail ? <p className="gate-load-error-detail">{detail}</p> : null}
@@ -512,7 +384,7 @@ function GateStudioMain({
         <Button variant="secondary" onClick={() => profile.refetch()} disabled={profile.isFetching}>
           {profile.isFetching ? "Trying again…" : "Try again"}
         </Button>
-      </div>
+      </div>,
     );
   }
   if (target.workflowSlug && !workflow) {
@@ -520,59 +392,111 @@ function GateStudioMain({
       <p className="studio-preview-hint">Loading workflow {target.workflowSlug}…</p>
     ) : (
       <div className="gate-load-error" role="alert">
-        <p>No workflow named {target.workflowSlug} for {workspace.slug}. Pick one from the list.</p>
+        <p>No workflow named {target.workflowSlug} for {workspace.slug}.</p>
+        {link(indexTarget, "Back to Gates")}
       </div>
     );
   }
 
   if (target.controlId) {
+    const scope: GateStudioTarget = target.workflowSlug
+      ? { ...indexTarget, workflowSlug: target.workflowSlug }
+      : { ...indexTarget, workspaceWide: true };
+    const controls = target.workflowSlug ? workflowControls : workspaceControls;
+    // An old deep link to one control: the detail card already titles itself,
+    // so it gets a back link rather than a second record header.
     return (
-      <ControlView
-        target={target}
+      // The index's frame: it pads and scrolls, so the detail does not need a scroller of its own.
+      <div className="studio-index">
+        {link(scope, `← ${target.workflowSlug ? workflow?.name || target.workflowSlug : "Workspace-wide commands"}`)}
+        <ControlView
+          target={target}
+          workspace={workspace}
+          profile={profile}
+          controls={controls}
+          onDirtyChange={onDirtyChange}
+          link={link}
+        />
+      </div>
+    );
+  }
+
+  if (!target.workflowSlug && !target.workspaceWide) {
+    if (!profile.data) return <PaneSkeleton variant="list" label={`Loading gate settings for ${workspace.slug}…`} />;
+    return (
+      <GateStudioIndex
         workspace={workspace}
-        profile={profile}
-        controls={target.workflowSlug ? workflowControls : workspaceControls}
-        onDirtyChange={onDirtyChange}
-        link={link}
+        workspaces={workspaces}
+        onWorkspace={onPickWorkspace}
+        profile={profile.data}
+        workflows={workflowsQuery}
+        usage={usage}
       />
     );
   }
 
   if (!target.workflowSlug) {
-    return (
-      <div className="gate-studio-sections">
-        <h2 className="gate-studio-title">What can stop a handoff anywhere in {workspace.slug}</h2>
-        <p className="gate-hint">{GATE_CONTROL_COPY.workspace_transition_command.explanation}</p>
-        <WorkspaceGatesPanel workspaceSlug={workspace.slug} onDirtyChange={onDirtyChange} />
-      </div>
-    );
+    return shell({
+      back: indexTarget,
+      backLabel: "Gates",
+      title: "Workspace-wide commands",
+      slug: workspace.slug,
+      summary: GATE_CONTROL_COPY.workspace_transition_command.explanation,
+      tabs: [{ id: "commands", label: "Commands" }],
+      activeTab: "commands",
+      children: <WorkspaceGatesPanel workspaceSlug={workspace.slug} onDirtyChange={onDirtyChange} />,
+    });
   }
 
-  const workflowSlug = target.workflowSlug;
-  return (
-    <div className="gate-studio-sections">
-      <h2 className="gate-studio-title">What can stop a handoff in {workflow?.name || workflowSlug}</h2>
-      <p className="gate-hint">
-        Transition commands also run at every transition —{" "}
-        {link({ workspaceSlug: workspace.slug, workflowSlug: null, controlId: null }, "see the workspace-wide view", {
-          inline: true,
-        })}
-        .
-      </p>
-      {WORKFLOW_KINDS.map((kind) => (
-        <ControlSection
-          key={kind}
-          kind={kind}
-          controls={workflowControls.filter((control) => control.kind === kind)}
-          loading={kind === "agent_handoff_check" && agentsLoading}
-          error={kind === "agent_handoff_check" ? agentsError : null}
-          workspaceSlug={workspace.slug}
-          workflowSlug={workflowSlug}
-          link={link}
-        />
-      ))}
-    </div>
-  );
+  if (!workflow) return null;
+  if (!profile.data) {
+    return <p className="studio-preview-hint">Loading gate settings for {workspace.slug}…</p>;
+  }
+  const view = params.get("view") === "pipeline" ? "pipeline" : "matrix";
+  return shell({
+    back: indexTarget,
+    backLabel: "Gates",
+    title: workflow.name || workflow.slug,
+    slug: workflow.published_template_slug || workflow.slug,
+    tags: (
+      <>
+        {runsHere(workflow, workspace) ? <RecordTag>runs in {workspace.slug}</RecordTag> : null}
+        {workflow.built_in || workflow.read_only ? <RecordTag>built-in</RecordTag> : null}
+      </>
+    ),
+    summary: `${workflow.stages.length} stages`,
+    tabs: [
+      { id: "matrix", label: "Matrix" },
+      { id: "pipeline", label: "Pipeline" },
+    ],
+    activeTab: view,
+    onTab: (tab) => {
+      const next = new URLSearchParams(params);
+      next.set("view", tab);
+      next.delete("stage");
+      setParams(next, { replace: true });
+    },
+    children: (
+    <>
+      {agentsError ? (
+        <p className="gate-load-error" role="alert">
+          Couldn't load the agents, so their checks are missing below: {describeError(agentsError, "the request failed")}
+        </p>
+      ) : null}
+      <WorkflowGatesView
+        key={`${workspace.slug}/${workflow.slug}`}
+        workspace={workspace}
+        profile={profile.data}
+        workflow={workflow}
+        workflows={workflows}
+        agents={agents}
+        agentsLoading={agentsLoading}
+        workspaceLink={(label) => link({ ...indexTarget, workspaceWide: true }, label, { inline: true })}
+        onDirtyChange={onDirtyChange}
+      />
+    </>
+    ),
+  });
 }
 
 function ControlView({
@@ -602,7 +526,10 @@ function ControlView({
           {target.workflowSlug ?? `the workspace-wide controls of ${workspace.slug}`} — it may have
           been removed.
         </p>
-        {link({ workspaceSlug: workspace.slug, workflowSlug: target.workflowSlug, controlId: null }, "Back to the list")}
+        {link(
+          { workspaceSlug: workspace.slug, workflowSlug: target.workflowSlug, controlId: null, workspaceWide: !target.workflowSlug },
+          "Back to the list",
+        )}
       </div>
     );
   }
@@ -615,51 +542,4 @@ function ControlView({
     );
   }
   return <GateControlDetail control={control} workflowSlug={target.workflowSlug} />;
-}
-
-function ControlSection({
-  kind,
-  controls,
-  loading,
-  error,
-  workspaceSlug,
-  workflowSlug,
-  link,
-}: {
-  kind: GateControlKind;
-  controls: GateControl[];
-  loading: boolean;
-  error: unknown;
-  workspaceSlug: string;
-  workflowSlug: string;
-  link: LinkFn;
-}) {
-  const copy = GATE_CONTROL_COPY[kind];
-  const headingId = `gate-section-${kind}`;
-  return (
-    <section className="gate-card" aria-labelledby={headingId}>
-      <div className="gate-card-head">
-        <h3 id={headingId}>{copy.plural}</h3>
-        <span className={`gate-studio-tone gate-studio-tone--${copy.tone}`}>{copy.enforcementBadge}</span>
-      </div>
-      {loading ? (
-        <p className="studio-preview-hint">Loading the agents {workflowSlug} runs…</p>
-      ) : error ? (
-        <p className="gate-load-error" role="alert">
-          Couldn't load the agents for {workflowSlug}: {describeError(error, "the request failed")}
-        </p>
-      ) : controls.length === 0 ? (
-        <p className="studio-preview-hint">{copy.emptyText}</p>
-      ) : (
-        <ul className="gate-studio-controls">
-          {controls.map((control) => (
-            <li key={control.id}>
-              {link({ workspaceSlug, workflowSlug, controlId: control.id }, control.title)}
-              <span className="gate-studio-value">{control.value}</span>
-            </li>
-          ))}
-        </ul>
-      )}
-    </section>
-  );
 }

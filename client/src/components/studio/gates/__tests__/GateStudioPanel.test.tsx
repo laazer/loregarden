@@ -21,6 +21,12 @@ jest.mock("../../../../api/client", () => {
       studioAgents: jest.fn(),
       updateWorkspaceGates: jest.fn(),
       testWorkspaceGates: jest.fn(),
+      studioWorkflowDrift: jest.fn(),
+      studioExitActionRequirements: jest.fn(),
+      updateStudioWorkflow: jest.fn(),
+      publishStudioWorkflow: jest.fn(),
+      updateStudioAgent: jest.fn(),
+      studioWorkflowUsage: jest.fn(),
     },
   };
 });
@@ -86,6 +92,30 @@ beforeEach(() => {
     workflow({ stages: [stage(), gateStage] }),
   ]);
   api.studioAgents.mockResolvedValue([agent()]);
+  api.studioWorkflowUsage.mockResolvedValue([
+    { template_slug: "other-flow", tickets: 5, open: 1, last_used_at: "2026-12-01T00:00:00" },
+  ]);
+  api.studioWorkflowDrift.mockResolvedValue({
+    slug: "blobert-tdd",
+    published_template_slug: "blobert-tdd",
+    published: true,
+    drifted: false,
+    stages_added: [],
+    stages_removed: [],
+    stages_changed: {},
+  });
+  api.studioExitActionRequirements.mockResolvedValue({
+    requirement_kinds: ["operator_judgment"],
+    capability_ids: [],
+    credential_keys: [],
+    authority_scopes: [],
+  });
+  api.updateStudioWorkflow.mockImplementation((_slug: string, body: object) => Promise.resolve({ ...workflow(), ...body }));
+  api.publishStudioWorkflow.mockResolvedValue(workflow());
+  api.updateStudioAgent.mockResolvedValue(agent());
+  api.updateWorkspaceGates.mockImplementation((_slug: string, body: { commands: string[] }) =>
+    Promise.resolve(profile({ gates_commands: body.commands })),
+  );
 });
 
 describe("GateStudioPanel", () => {
@@ -96,38 +126,76 @@ describe("GateStudioPanel", () => {
     await waitFor(() => expect(api.orchestrationProfile).toHaveBeenCalledWith("loregarden"));
   });
 
-  it("lists every workflow with the workspace's own pinned first and badged", async () => {
+  it("leads the index with the workspace-wide commands, then the workflow that runs here", async () => {
     renderAt("/studio/gates/blobert");
 
-    const nav = await screen.findByRole("navigation", { name: "Workflows for blobert" });
-    const links = await within(nav).findAllByRole("link");
-    expect(links[0]).toHaveTextContent("Blobert TDD");
-    expect(links[0]).toHaveTextContent("Runs here");
-    expect(links[1]).toHaveTextContent("Other Flow");
-    expect(links[1]).not.toHaveTextContent("Runs here");
+    const wide = await screen.findByRole("link", { name: "Workspace-wide commands" });
+    expect(wide).toHaveAttribute("href", "/studio/gates/blobert/_");
+    expect(screen.getByText("1 command")).toBeInTheDocument();
+
+    const table = await screen.findByRole("table");
+    const rows = within(table).getAllByRole("row").slice(1);
+    expect(rows[0]).toHaveTextContent("Blobert TDD");
+    expect(rows[0]).toHaveTextContent("runs here");
+    // One gate stage, one exit action, no stage commands.
+    expect(within(rows[0]).getAllByRole("cell", { name: "1" })).toHaveLength(2);
+    expect(rows[1]).toHaveTextContent("Other Flow");
+    expect(within(rows[1]).getByRole("link", { name: "Other Flow" })).toHaveAttribute(
+      "href",
+      "/studio/gates/blobert/other-flow",
+    );
   });
 
-  it("shows each kind in its own section, with an empty state where a workflow has none", async () => {
-    renderAt("/studio/gates/blobert/blobert-tdd");
-
-    expect(await screen.findByRole("heading", { name: "Gate stages" })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Gate" })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Sign off" })).toBeInTheDocument();
-    expect(await screen.findByText(/No agent this workflow runs has handoff checks/)).toBeInTheDocument();
+  it("says when gates are off for the workspace", async () => {
+    api.orchestrationProfile.mockResolvedValue(profile({ gates_enabled: false }));
+    renderAt("/studio/gates/blobert");
+    expect(await screen.findByText("Off · 1 set")).toBeInTheDocument();
   });
 
-  it("renders the same detail from a deep link as from clicking through", async () => {
-    const first = renderAt("/studio/gates/blobert/blobert-tdd/exit-action:gate:sign-off");
-    const deep = (await screen.findByRole("heading", { level: 2, name: "Sign off" })).closest("article")?.textContent;
-    first.unmount();
+  it("sorts by a column but keeps the workflow that runs here first", async () => {
+    api.studioWorkflows.mockResolvedValue([
+      workflow(),
+      workflow({ id: "a", slug: "alpha", name: "Alpha", published_template_slug: "alpha" }),
+      workflow({ id: "z", slug: "zulu", name: "Zulu", published_template_slug: "zulu" }),
+    ]);
+    api.studioWorkflowUsage.mockResolvedValue([
+      { template_slug: "alpha", tickets: 1, open: 0, last_used_at: null },
+      { template_slug: "zulu", tickets: 9, open: 0, last_used_at: null },
+    ]);
+    renderAt("/studio/gates/blobert");
+    const table = await screen.findByRole("table");
+    const names = () => within(table).getAllByRole("row").slice(1).map((row) => row.querySelector("th a")?.textContent);
+    await waitFor(() => expect(names()).toEqual(["Blobert TDD", "Zulu", "Alpha"]));
 
+    fireEvent.click(within(table).getByRole("button", { name: /^Workflow/ }));
+    expect(names()).toEqual(["Blobert TDD", "Alpha", "Zulu"]);
+  });
+
+  it("folds workflows no ticket has used, and unfolds them while filtering", async () => {
+    api.studioWorkflows.mockResolvedValue([
+      workflow(),
+      workflow({ id: "u", slug: "unused", name: "Unused flow", published_template_slug: "unused" }),
+    ]);
+    api.studioWorkflowUsage.mockResolvedValue([]);
+    renderAt("/studio/gates/blobert");
+
+    const fold = await screen.findByRole("button", { name: /1 workflow no ticket has used/ });
+    expect(screen.queryByRole("link", { name: "Unused flow" })).toBeNull();
+    expect(screen.getByRole("link", { name: "Blobert TDD" })).toBeInTheDocument();
+    fireEvent.click(fold);
+    expect(screen.getByRole("link", { name: "Unused flow" })).toBeInTheDocument();
+    fireEvent.click(fold);
+
+    fireEvent.change(screen.getByRole("searchbox", { name: "Filter workflows" }), { target: { value: "unused" } });
+    expect(screen.getByRole("link", { name: "Unused flow" })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Blobert TDD" })).toBeNull();
+  });
+
+  it("marks the record as unsaved while it holds edits", async () => {
     renderAt("/studio/gates/blobert/blobert-tdd");
-    fireEvent.click(await screen.findByRole("link", { name: "Sign off" }));
-    const clicked = (await screen.findByRole("heading", { level: 2, name: "Sign off" })).closest("article")?.textContent;
-
-    expect(clicked).toBe(deep);
-    expect(clicked).toContain("Operator judgement — Ship it?");
-    expect(lastPath).toBe("/studio/gates/blobert/blobert-tdd/exit-action:gate:sign-off");
+    fireEvent.change(await screen.findByLabelText("New gate command"), { target: { value: "mypy ." } });
+    fireEvent.click(screen.getByRole("button", { name: "Add gate" }));
+    expect(screen.getByText("unsaved changes")).toBeInTheDocument();
   });
 
   it("links a read-only control to the studio that owns it", async () => {
@@ -144,66 +212,38 @@ describe("GateStudioPanel", () => {
     expect(await screen.findByDisplayValue("ruff check {workspace_root}")).toBeInTheDocument();
   });
 
-  it("asks before a link discards unsaved transition edits", async () => {
-    renderAt("/studio/gates/blobert");
+  it("asks before the back link discards unsaved transition edits", async () => {
+    renderAt("/studio/gates/blobert/_");
     fireEvent.change(await screen.findByDisplayValue("ruff check {workspace_root}"), { target: { value: "edited" } });
 
-    fireEvent.click(screen.getByRole("link", { name: /Other Flow/ }));
+    fireEvent.click(screen.getByRole("link", { name: "← Gates" }));
     expect(screen.getByText(/unsaved gate changes for blobert/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Keep editing" })).toHaveFocus();
     fireEvent.click(screen.getByRole("button", { name: "Keep editing" }));
-    expect(lastPath).toBe("/studio/gates/blobert");
+    expect(lastPath).toBe("/studio/gates/blobert/_");
     expect(screen.getByDisplayValue("edited")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("link", { name: /Other Flow/ }));
+    fireEvent.click(screen.getByRole("link", { name: "← Gates" }));
     fireEvent.click(screen.getByRole("button", { name: "Discard and leave" }));
-    await waitFor(() => expect(lastPath).toBe("/studio/gates/blobert/other-flow"));
+    await waitFor(() => expect(lastPath).toBe("/studio/gates/blobert"));
   });
 
-  it("asks before the workspace picker discards unsaved transition edits", async () => {
+  it("switches workspace from the index picker", async () => {
     renderAt("/studio/gates/blobert", { workspaces: [workspace(), workspace({ slug: "loregarden", name: "Loregarden" })] });
-    fireEvent.change(await screen.findByDisplayValue("ruff check {workspace_root}"), { target: { value: "edited" } });
-
-    fireEvent.change(screen.getByLabelText("Workspace"), { target: { value: "loregarden" } });
-    expect(screen.getByText(/unsaved gate changes for blobert/)).toBeInTheDocument();
-    expect(lastPath).toBe("/studio/gates/blobert");
-
-    fireEvent.click(screen.getByRole("button", { name: "Discard and leave" }));
+    fireEvent.change(await screen.findByLabelText("Workspace"), { target: { value: "loregarden" } });
     await waitFor(() => expect(lastPath).toBe("/studio/gates/loregarden"));
-  });
-
-  it("filters the workflow list once it is long", async () => {
-    const many = Array.from({ length: 10 }, (_, index) =>
-      workflow({ id: `wf-${index}`, slug: `flow-${index}`, name: `Flow ${index}` }),
-    );
-    api.studioWorkflows.mockResolvedValue([...many, workflow({ id: "wf-hot", slug: "hotfix", name: "Hotfix express" })]);
-    renderAt("/studio/gates/blobert");
-
-    const filter = await screen.findByRole("searchbox", { name: "Filter workflows" });
-    fireEvent.change(filter, { target: { value: "hotfix" } });
-    const nav = screen.getByRole("navigation", { name: "Workflows for blobert" });
-    const links = within(nav).getAllByRole("link");
-    expect(links).toHaveLength(1);
-    expect(links[0]).toHaveTextContent("Hotfix express");
-
-    fireEvent.change(filter, { target: { value: "zzz" } });
-    expect(screen.getByText(/No workflow matches/)).toBeInTheDocument();
-  });
-
-  it("offers no filter for a short workflow list", async () => {
-    renderAt("/studio/gates/blobert");
-    await screen.findByRole("navigation", { name: "Workflows for blobert" });
-    expect(screen.queryByRole("searchbox", { name: "Filter workflows" })).toBeNull();
   });
 
   it("reloads the editor when switching workspaces", async () => {
     api.orchestrationProfile.mockImplementation((slug: string) =>
       Promise.resolve(slug === "blobert" ? profile() : profile({ slug: "loregarden", gates_commands: ["pytest"] })),
     );
-    renderAt("/studio/gates/blobert", { workspaces: [workspace(), workspace({ slug: "loregarden", name: "Loregarden" })] });
+    renderAt("/studio/gates/blobert/_", { workspaces: [workspace(), workspace({ slug: "loregarden", name: "Loregarden" })] });
 
     await screen.findByDisplayValue("ruff check {workspace_root}");
-    fireEvent.change(screen.getByLabelText("Workspace"), { target: { value: "loregarden" } });
+    fireEvent.click(screen.getByRole("link", { name: "← Gates" }));
+    fireEvent.change(await screen.findByLabelText("Workspace"), { target: { value: "loregarden" } });
+    fireEvent.click(await screen.findByRole("link", { name: "Workspace-wide commands" }));
     expect(await screen.findByDisplayValue("pytest")).toBeInTheDocument();
   });
 
@@ -666,7 +706,7 @@ describe("GateStudioPanel", () => {
 
     fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
 
-    expect(await screen.findByDisplayValue("ruff check {workspace_root}")).toBeInTheDocument();
+    expect(await screen.findByRole("link", { name: "Workspace-wide commands" })).toBeInTheDocument();
     // A delta, not a total: once the profile loads, the gates editor beneath it
     // reads the profile for itself, so the absolute count is not this test's
     // business. What is, is that the click caused another read.
@@ -703,7 +743,7 @@ describe("GateStudioPanel", () => {
     expect(api.orchestrationProfile.mock.calls.length).toBe(during);
 
     held.resolve(profile());
-    expect(await screen.findByDisplayValue("ruff check {workspace_root}")).toBeInTheDocument();
+    expect(await screen.findByRole("link", { name: "Workspace-wide commands" })).toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
@@ -754,9 +794,9 @@ describe("GateStudioPanel", () => {
   it("says what failed when the workflows cannot load, and retries", async () => {
     api.studioWorkflows.mockRejectedValueOnce(new Error("boom"));
     renderAt("/studio/gates/blobert");
-    expect(await screen.findByText(/Couldn't load the workflows for blobert.*boom/)).toBeInTheDocument();
+    expect(await screen.findByText(/Could not load the workflows for blobert.*boom/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-    expect(await screen.findByRole("navigation", { name: "Workflows for blobert" })).toBeInTheDocument();
+    expect(await screen.findByRole("table")).toBeInTheDocument();
   });
 
   it("says the workspace list failed rather than that there are none, and retries", () => {
@@ -774,3 +814,155 @@ describe("GateStudioPanel", () => {
     expect(screen.getAllByText(/No workspaces yet/).length).toBeGreaterThan(0);
   });
 });
+
+describe("GateStudioPanel workflow gates", () => {
+  const commandCell = (name: string) => screen.getByRole("button", { name: `Edit ${name}` });
+
+  it("shows a workspace command on every stage and a stage command only where it is assigned", async () => {
+    api.studioWorkflows.mockResolvedValue([
+      workflow({ stages: [stage(), { ...gateStage, gate_commands: ["pytest -x"] }] }),
+    ]);
+    renderAt("/studio/gates/blobert/blobert-tdd");
+
+    const table = await screen.findByRole("table");
+    await within(table).findByRole("button", { name: "Edit ruff check {workspace_root}" });
+    expect(within(table).getByRole("img", { name: "Runs on leaving every stage: ruff check {workspace_root}" })).toBeInTheDocument();
+    expect(within(table).queryByRole("checkbox", { name: /ruff check/ })).toBeNull();
+    expect(within(table).getByRole("checkbox", { name: "Run pytest -x when leaving Gate" })).toBeChecked();
+    expect(within(table).getByRole("checkbox", { name: "Run pytest -x when leaving Implement" })).not.toBeChecked();
+  });
+
+  it("assigns a stage gate with one tick, then saves the draft and publishes it", async () => {
+    api.studioWorkflows.mockResolvedValue([workflow({ stages: [stage(), { ...gateStage, gate_commands: ["pytest -x"] }] })]);
+    renderAt("/studio/gates/blobert/blobert-tdd");
+
+    fireEvent.click(await screen.findByRole("checkbox", { name: "Run pytest -x when leaving Implement" }));
+    expect(screen.getByText(/Save changes Implement in Blobert TDD \(saved and published\)/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Save and publish" }));
+
+    await waitFor(() => expect(api.publishStudioWorkflow).toHaveBeenCalledWith("blobert-tdd", false));
+    const [, body] = api.updateStudioWorkflow.mock.calls[0];
+    expect(body.stages.map((s: { key: string; gate_commands: string[] }) => [s.key, s.gate_commands])).toEqual([
+      ["implement", ["pytest -x"]],
+      ["gate", ["pytest -x"]],
+    ]);
+    expect(api.updateWorkspaceGates).not.toHaveBeenCalled();
+  });
+
+  it("adds a new gate to one stage from the form under the table", async () => {
+    renderAt("/studio/gates/blobert/blobert-tdd");
+
+    fireEvent.change(await screen.findByLabelText("New gate command"), { target: { value: "mypy ." } });
+    fireEvent.change(screen.getByLabelText("Where it runs"), { target: { value: "gate" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add gate" }));
+
+    expect(screen.getByRole("checkbox", { name: "Run mypy . when leaving Gate" })).toBeChecked();
+    // The new row opens in the editor.
+    expect(screen.getByRole("heading", { name: "Edit gate" })).toBeInTheDocument();
+  });
+
+  it("narrows a workspace-wide command to stages by publishing the stages before dropping it from the workspace", async () => {
+    renderAt("/studio/gates/blobert/blobert-tdd");
+
+    fireEvent.click(await screen.findByRole("button", { name: "Edit ruff check {workspace_root}" }));
+    fireEvent.click(screen.getByRole("radio", { name: /Only on leaving chosen stages/ }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Run ruff check {workspace_root} when leaving Implement" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save and publish" }));
+
+    await waitFor(() => expect(api.updateWorkspaceGates).toHaveBeenCalled());
+    expect(api.publishStudioWorkflow.mock.invocationCallOrder[0]).toBeLessThan(
+      api.updateWorkspaceGates.mock.invocationCallOrder[0],
+    );
+    expect(api.updateWorkspaceGates.mock.calls[0][1].commands).toEqual([]);
+    const [, body] = api.updateStudioWorkflow.mock.calls[0];
+    expect(body.stages.map((s: { gate_commands: string[] }) => s.gate_commands)).toEqual([
+      [],
+      ["ruff check {workspace_root}"],
+    ]);
+  });
+
+  it("keeps a stage command on screen after its last stage is unticked, and says saving drops it", async () => {
+    api.studioWorkflows.mockResolvedValue([workflow({ stages: [stage({ gate_commands: ["pytest -x"] }), gateStage] })]);
+    renderAt("/studio/gates/blobert/blobert-tdd");
+
+    fireEvent.click(await screen.findByRole("checkbox", { name: "Run pytest -x when leaving Implement" }));
+    expect(commandCell("pytest -x")).toBeInTheDocument();
+    expect(screen.getByText(/On no stage, so dropped on save/)).toBeInTheDocument();
+  });
+
+  it("says which unpublished Workflow Studio edits a publish would also make live", async () => {
+    api.studioWorkflowDrift.mockResolvedValue({
+      slug: "blobert-tdd",
+      published_template_slug: "blobert-tdd",
+      published: true,
+      drifted: true,
+      stages_added: ["review"],
+      stages_removed: [],
+      stages_changed: {},
+    });
+    renderAt("/studio/gates/blobert/blobert-tdd");
+
+    fireEvent.change(await screen.findByLabelText("New gate command"), { target: { value: "mypy ." } });
+    fireEvent.change(screen.getByLabelText("Where it runs"), { target: { value: "gate" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add gate" }));
+
+    expect(await screen.findByText(/unpublished Workflow Studio edits \(adds review\); publishing makes those live too/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save and publish all" })).toBeInTheDocument();
+  });
+
+  it("names what already landed when publishing fails part-way", async () => {
+    api.publishStudioWorkflow.mockRejectedValue(new ApiError(500, "template locked"));
+    renderAt("/studio/gates/blobert/blobert-tdd");
+
+    fireEvent.change(await screen.findByLabelText("New gate command"), { target: { value: "mypy ." } });
+    fireEvent.change(screen.getByLabelText("Where it runs"), { target: { value: "gate" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add gate" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save and publish" }));
+
+    expect(
+      await screen.findByText(/published workflow blobert-tdd failed: template locked\. Already saved: saved workflow blobert-tdd\./),
+    ).toBeInTheDocument();
+  });
+
+  it("locks the stages of a built-in workflow but still lets workspace commands change", async () => {
+    api.studioWorkflows.mockResolvedValue([workflow({ built_in: true, stages: [stage(), gateStage] })]);
+    renderAt("/studio/gates/blobert/blobert-tdd");
+
+    expect(await screen.findByText(/is built in: its stages are read-only here/)).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "On leaving Gate" })).toBeDisabled();
+    expect(screen.getByRole("option", { name: "On every handoff (workspace-wide)" })).not.toBeDisabled();
+  });
+
+  it("opens a stage from the pipeline with its exit actions and its agent's checks, editable in place", async () => {
+    api.studioWorkflows.mockResolvedValue([
+      workflow({ stages: [stage(), gateStage] }),
+      workflow({ slug: "other-flow", name: "Other Flow", published_template_slug: "other-flow" }),
+    ]);
+    renderAt("/studio/gates/blobert/blobert-tdd");
+
+    fireEvent.click(await screen.findByRole("tab", { name: "Pipeline" }));
+    const pipeline = screen.getByRole("list", { name: "Stages, in order" });
+    expect(within(pipeline).getByText("Gate stage")).toBeInTheDocument();
+    fireEvent.click(within(pipeline).getByRole("button", { name: /^Implement/ }));
+
+    expect(await screen.findByRole("heading", { name: "Leaving Implement" })).toBeInTheDocument();
+    expect(screen.getByText(/Shared by 2 workflows — an edit here changes all of them/)).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("New command for this stage"), { target: { value: "pytest -x" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add to stage" }));
+    expect(screen.getByText("pytest -x", { selector: "code" })).toBeInTheDocument();
+    expect(lastPath).toBe("/studio/gates/blobert/blobert-tdd");
+  });
+
+  it("asks before the back link discards an unsaved matrix edit", async () => {
+    renderAt("/studio/gates/blobert/blobert-tdd");
+
+    fireEvent.change(await screen.findByLabelText("New gate command"), { target: { value: "mypy ." } });
+    fireEvent.click(screen.getByRole("button", { name: "Add gate" }));
+    fireEvent.click(screen.getByRole("link", { name: "← Gates" }));
+
+    expect(await screen.findByText(/You have unsaved gate changes for blobert/)).toBeInTheDocument();
+    expect(lastPath).toBe("/studio/gates/blobert/blobert-tdd");
+  });
+});
+
