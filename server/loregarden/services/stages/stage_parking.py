@@ -18,7 +18,7 @@ from __future__ import annotations
 from loregarden.models.domain import AgentRun, Approval, ApprovalKind, Ticket
 from loregarden.models.domain.path_claim_enums import StageParkReason
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
-from loregarden.services.stage_retry_budget import refund_stage_dispatch_budget
+from loregarden.services.stages.stage_retry_budget import refund_stage_dispatch_budget
 from sqlmodel import Session
 
 

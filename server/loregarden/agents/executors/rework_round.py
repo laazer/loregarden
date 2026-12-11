@@ -29,7 +29,7 @@ from loregarden.services.rework_resume import (
 )
 from loregarden.services.runs.run_log_stream import RunLogStreamer
 from loregarden.services.session_prompt import keep_session_prompt
-from loregarden.services.stage_report import result_envelope
+from loregarden.services.stages.stage_report import result_envelope
 from sqlmodel import Session
 
 FRESH_STEM_SUFFIX = "-fresh"

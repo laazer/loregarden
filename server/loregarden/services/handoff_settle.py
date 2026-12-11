@@ -28,7 +28,7 @@ from loregarden.models.domain import (
 )
 from loregarden.services.orchestrator_decisions import record_orchestrator_decision
 from loregarden.services.runs.run_service import RunService
-from loregarden.services.stage_retry_budget import refund_stage_dispatch_charged_before
+from loregarden.services.stages.stage_retry_budget import refund_stage_dispatch_charged_before
 from sqlmodel import Session
 
 logger = logging.getLogger(__name__)

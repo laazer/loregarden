@@ -491,7 +491,7 @@ def test_scope_reroute_pin_exempts_stage_retry_budget(db_session: Session):
     proceeds (the scope-reroute ledger is its separate, own bound)."""
     from loregarden.models.domain import OrchestrationRun
     from loregarden.services.orchestration_profile import RetryBudgetConfig
-    from loregarden.services.stage_retry_budget import (
+    from loregarden.services.stages.stage_retry_budget import (
         count_stage_dispatches,
         enforce_stage_retry_budget,
         record_stage_dispatch,

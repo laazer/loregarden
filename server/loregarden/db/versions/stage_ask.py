@@ -1,4 +1,4 @@
-"""The stage run that asked an earlier stage a question (`services.stage_ask`).
+"""The stage run that asked an earlier stage a question (`services.stages.stage_ask`).
 
 An ask is its own run: it resumes the earlier run's session (`resumed_from_run_id`)
 on behalf of the run that asked (`asked_by_run_id`). Nothing to backfill: no

@@ -86,12 +86,12 @@ from loregarden.services.runs.run_concurrency import TRIAGE_STAGE_KEY
 from loregarden.services.runs.run_interruption import SUPERSEDED_RUN_MESSAGE
 from loregarden.services.runs.run_lease import agent_run_lease_expired
 from loregarden.services.runs.run_service import RunService, fail_interrupted_runs
-from loregarden.services.stage_report import parse_stage_report
-from loregarden.services.stage_retry_budget import (
+from loregarden.services.stages.stage_report import parse_stage_report
+from loregarden.services.stages.stage_retry_budget import (
     refund_stage_dispatch_charged_since,
     stage_dispatch_marker_ids,
 )
-from loregarden.services.stage_shape import describe_stage_shape
+from loregarden.services.stages.stage_shape import describe_stage_shape
 from loregarden.services.start_keys import run_for_key
 from loregarden.services.studio_routing import is_parallel_stage, ticket_stage_definition
 from loregarden.services.subtree_auto_run import (

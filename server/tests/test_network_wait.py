@@ -22,7 +22,7 @@ from loregarden.services.network_wait import (
     pending_network_waits,
 )
 from loregarden.services.network_wait_resume import resume_network_waits
-from loregarden.services.stage_transient_retry import count_transient_retries
+from loregarden.services.stages.stage_transient_retry import count_transient_retries
 from sqlmodel import Session
 from tests.test_transient_retry import _die, _ticket_on_stage
 

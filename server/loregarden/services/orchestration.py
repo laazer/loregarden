@@ -73,14 +73,14 @@ from loregarden.services.runs.run_failure import set_run_status
 from loregarden.services.runs.run_finality import claim_completion, refuse_late_completion
 from loregarden.services.runs.run_log_stream import bootstrap_run_log
 from loregarden.services.runs.run_slot_release import release_execution_slot
-from loregarden.services.stage_dispatch_prep import (
+from loregarden.services.stages.stage_dispatch_prep import (
     consume_dispatch_waiver,
     consume_next_agent_pin,
     consume_scope_reroute_pin,
     resolve_run_agent,
 )
-from loregarden.services.stage_readiness import refuse_unready_dispatch
-from loregarden.services.stage_retry_budget import (
+from loregarden.services.stages.stage_readiness import refuse_unready_dispatch
+from loregarden.services.stages.stage_retry_budget import (
     DispatchOrigin,
     blocked_on_stage_retry_budget,
     clear_stage_dispatches,
@@ -88,7 +88,7 @@ from loregarden.services.stage_retry_budget import (
     commit_standalone_stage_dispatch,
     evaluate_standalone_stage_dispatch,
 )
-from loregarden.services.stage_transient_retry import clear_transient_retries
+from loregarden.services.stages.stage_transient_retry import clear_transient_retries
 from loregarden.services.stale_stage_cards import (
     close_stale_stage_cards,
     refuse_answering_a_stale_stage_card,

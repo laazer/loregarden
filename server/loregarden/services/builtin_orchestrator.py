@@ -79,16 +79,16 @@ from loregarden.services.runs.run_capacity import host_capacity_for_run, run_cap
 from loregarden.services.runs.run_concurrency import OrchestrationAlreadyRunning
 from loregarden.services.runs.run_interruption import blocked_by_interruption, interrupted_stage_key
 from loregarden.services.runs.run_lease import RunStoppedBeforeStart, supervised
-from loregarden.services.stage_retry_budget import (
+from loregarden.services.stages.stage_retry_budget import (
     enforce_stage_retry_budget,
 )
-from loregarden.services.stage_timeouts import (  # re-exported: tests read them here
+from loregarden.services.stages.stage_timeouts import (  # re-exported: tests read them here
     STAGE_TIMEOUT_BUDGETS as STAGE_TIMEOUT_BUDGETS,
 )
-from loregarden.services.stage_timeouts import (
+from loregarden.services.stages.stage_timeouts import (
     stage_timeout_seconds as stage_timeout_seconds,
 )
-from loregarden.services.stage_transient_retry import (
+from loregarden.services.stages.stage_transient_retry import (
     latest_run_for_stage,
     stage_rearmed_for_latest_run,
 )

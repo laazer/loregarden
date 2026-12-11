@@ -23,8 +23,8 @@ from datetime import datetime
 
 from loregarden.models.domain import Artifact, Ticket
 from loregarden.models.domain.enums import UnresolvedArtifactKind, utcnow
-from loregarden.services.stage_report import WaiverItem
-from loregarden.services.stage_verdict import UnresolvedItem
+from loregarden.services.stages.stage_report import WaiverItem
+from loregarden.services.stages.stage_verdict import UnresolvedItem
 from loregarden.services.workflow_service import resolve_ticket_stages
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlmodel import Session, col, select

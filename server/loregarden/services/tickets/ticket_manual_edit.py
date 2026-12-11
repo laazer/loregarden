@@ -38,7 +38,7 @@ from loregarden.services.compatibility_posture import apply_compatibility_postur
 from loregarden.services.git_automation_config import serialize_override
 from loregarden.services.hierarchy_service import reparent_ticket
 from loregarden.services.piece_model import PIECE_FIELD_NAMES, piece_fields_of, resolve_piece_edit
-from loregarden.services.stage_liveness import refuse_unrun_running
+from loregarden.services.stages.stage_liveness import refuse_unrun_running
 from loregarden.services.tickets.ticket_growth_guard import guard_description_growth
 from loregarden.services.tickets.ticket_rollup import reconcile_ancestors, reconcile_lineage
 from loregarden.services.tickets.ticket_state_service import choose

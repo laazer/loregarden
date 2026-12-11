@@ -24,7 +24,7 @@ from loregarden.models.domain import (
     WorkflowStageDef,
 )
 from loregarden.services import docker_leases
-from loregarden.services.stage_docker_capacity import (
+from loregarden.services.stages.stage_docker_capacity import (
     DockerCapacityUnavailable,
     docker_capacity_for_stage,
     stage_def_for_run,

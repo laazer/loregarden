@@ -111,13 +111,13 @@ from loregarden.services.runs.run_failure import classify_run_failure
 from loregarden.services.runs.run_log_stream import finalize_run_log_artifact
 from loregarden.services.runs.run_worktree_commit import commit_succeeded_run_worktree
 from loregarden.services.spec_snapshot import record_spec_drift
-from loregarden.services.stage_report import (
+from loregarden.services.stages.stage_report import (
     StageReport,
     final_agent_message,
     parse_stage_report,
     stage_report_artifact_content,
 )
-from loregarden.services.stage_transient_retry import (
+from loregarden.services.stages.stage_transient_retry import (
     clear_transient_retries,
     count_transient_retries,
     record_transient_retry,
@@ -125,7 +125,7 @@ from loregarden.services.stage_transient_retry import (
     retrying_message,
     transient_failure_reason,
 )
-from loregarden.services.stage_verdict import (
+from loregarden.services.stages.stage_verdict import (
     collect_signals,
     derive_verdict,
     handoff_expected_for,

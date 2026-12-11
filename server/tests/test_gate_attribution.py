@@ -25,7 +25,7 @@ from loregarden.services.gates.gate_attribution import (
     gate_output_paths,
     partition_gate_output,
 )
-from loregarden.services.stage_retry_budget import count_gate_fix_attempts
+from loregarden.services.stages.stage_retry_budget import count_gate_fix_attempts
 from sqlmodel import select
 
 # -- reading paths out of what the configured gates actually print -------------

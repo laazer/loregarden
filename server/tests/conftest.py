@@ -107,7 +107,7 @@ _ENGINE_BINDINGS = (
     "loregarden.services.chat_thinking.engine",
     "loregarden.api.chat_turn_events.engine",
     "loregarden.services.builtin_orchestrator.engine",
-    "loregarden.services.stage_fanout_service.engine",
+    "loregarden.services.stages.stage_fanout_service.engine",
     "loregarden.services.drain.engine",
     "loregarden.services.integration_branch_health.engine",
     "loregarden.services.tree_publish_scheduler.engine",
