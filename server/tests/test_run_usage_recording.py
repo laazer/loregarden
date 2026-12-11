@@ -32,7 +32,7 @@ _AGENT_RUN_USAGE_WRITERS: dict[str, str] = {
     "services/baxter_chat_run_service.py": "usage_sink/record_usage",
     "services/branch_triage_run_service.py": "usage_sink/record_usage",
     "services/integration_merge_agent.py": "usage_sink/record_usage",
-    "services/orchestration.py": "complete_run backstop",
+    "services/orchestration_run_start.py": "complete_run backstop",
     "services/stages/stage_ask.py": "record_usage",
     "services/triage_run_service.py": "usage_sink/record_usage",
     "testing/factories.py": "test-only factories",

@@ -67,11 +67,11 @@ VERDICT_WRITERS: dict[str, str] = {
     "services/parallel_stage.py:member_result": "derives",
     "services/parallel_stage.py:member_passed": "derives",
     "services/parallel_stage.py:reconcile_parallel_stage": "delegates: member_result",
-    "services/orchestration.py:advance_stage": (
+    "services/orchestration_stage_lifecycle.py:advance_stage": (
         "visible_unresolved check; refuse DONE/finish while names remain — "
         "not a derive site (136 closed the 135 Advance exemption)"
     ),
-    "services/orchestration.py:route_workflow_stage": (
+    "services/orchestration_stage_lifecycle.py:route_workflow_stage": (
         "exempt: human/API reject routing, not DONE on a claimed pass — "
         "Advance refusal lives on advance_stage, not this router"
     ),
@@ -94,7 +94,7 @@ UNRESOLVED_WRITERS: dict[str, str] = {
     "services/runs/run_completion.py:_settled_pessimistic_report": "settles",
     "services/orchestration_callbacks.py:complete_stage": "settles",
     "services/parallel_stage.py:member_result": "settles",
-    "services/orchestration.py:advance_stage": "visible_check",
+    "services/orchestration_stage_lifecycle.py:advance_stage": "visible_check",
 }
 
 
@@ -763,6 +763,9 @@ def _discovered_claimed_pass_done_writers() -> dict[str, bool]:
         "services/orchestration_callbacks.py",
         "services/parallel_stage.py",
         "services/orchestration.py",
+        "services/orchestration_workflow.py",
+        "services/orchestration_stage_lifecycle.py",
+        "services/orchestration_run_start.py",
     )
     for relative in scoped:
         tree = _tree(relative)
@@ -868,7 +871,7 @@ def test_every_unresolved_writer_persists():
         "services/runs/run_completion.py:_settled_pessimistic_report",
         "services/orchestration_callbacks.py:complete_stage",
         "services/parallel_stage.py:member_result",
-        "services/orchestration.py:advance_stage",
+        "services/orchestration_stage_lifecycle.py:advance_stage",
     }
     missing = sorted(must - set(UNRESOLVED_WRITERS))
     assert not missing, f"Must-settle writers are not enumerated: {missing}"
@@ -1153,6 +1156,9 @@ def test_parallel_drivers_and_hotspots_do_not_call_derive_verdict():
         "services/review_relens.py",
         "services/runs/run_resupervise.py",
         "services/orchestration.py",
+        "services/orchestration_workflow.py",
+        "services/orchestration_stage_lifecycle.py",
+        "services/orchestration_run_start.py",
         "mcp/tools.py",
     )
     for relative in forbidden:

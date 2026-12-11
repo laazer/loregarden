@@ -439,7 +439,7 @@ def test_re_running_a_blocked_stage_refreshes_its_retry_budget(db_session: Sessi
     assert count_stage_dispatches(db_session, ticket.id, "script_review") == 5
 
     monkeypatch.setattr(
-        "loregarden.services.orchestration.bootstrap_run_log",
+        "loregarden.services.orchestration_run_start.bootstrap_run_log",
         lambda _run: None,
     )
     orch = OrchestrationService(db_session)
