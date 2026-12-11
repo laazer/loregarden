@@ -1,6 +1,6 @@
 """A duplicate ticket number cannot be stored.
 
-`services.ticket_ids.resolve` matches a shared id on its trailing number, so two
+`services.tickets.ticket_ids.resolve` matches a shared id on its trailing number, so two
 tickets sharing a number in one workspace make every link to either ambiguous.
 Application code issued the number and nothing enforced it, which is how 38
 tickets once landed carrying the column default of 0.

@@ -18,7 +18,7 @@ from pathlib import Path
 from loregarden.models.domain import AgentRun, Ticket, Worktree
 from loregarden.services.branch_names import resolve_ticket_branch
 from loregarden.services.orchestration import OrchestrationService
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from sqlmodel import Session
 
 logger = logging.getLogger(__name__)
@@ -67,7 +67,7 @@ class ParallelRunService:
             }
         """
         from loregarden.services.parallel_queue import ParallelQueueService
-        from loregarden.services.run_service import schedule_agent_run
+        from loregarden.services.runs.run_service import schedule_agent_run
 
         try:
             queue_service = ParallelQueueService(self.session)
@@ -137,7 +137,7 @@ class ParallelRunService:
         one run at a time, and the reason parallel runs used to trample each
         other's working tree.
         """
-        from loregarden.services.git_automation_config import resolve_git_automation
+        from loregarden.services.git.git_automation_config import resolve_git_automation
         from loregarden.services.target_branch import resolve_target_branch
         from loregarden.services.worktree_service import (
             WorktreeService,

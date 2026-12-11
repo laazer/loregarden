@@ -27,7 +27,7 @@ from loregarden.services.github_pr_listing import (
     read_gh,
 )
 from loregarden.services.publish_ref import branch_for_pr_head
-from loregarden.services.ticket_pull_request import GhCheck, check_outcome
+from loregarden.services.tickets.ticket_pull_request import GhCheck, check_outcome
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 GH_TIMEOUT_SECONDS = 30

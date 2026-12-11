@@ -34,16 +34,17 @@ from loregarden.models.domain import (
     WorkflowStageDef,
     Workspace,
 )
-from loregarden.services import docker_leases, docker_reaper, run_capacity
-from loregarden.services.docker_ledger import load_pool
-from loregarden.services.run_capacity import (
+from loregarden.services.capacity import docker_leases, docker_reaper
+from loregarden.services.capacity.docker_ledger import load_pool
+from loregarden.services.runs import run_capacity
+from loregarden.services.runs.run_capacity import (
     RUNTIME_WEIGHTS,
     HostCapacityUnavailable,
     host_capacity_for_run,
     runtime_for_run,
 )
-from loregarden.services.run_service import RunService
-from loregarden.services.stage_docker_capacity import docker_capacity_for_stage
+from loregarden.services.runs.run_service import RunService
+from loregarden.services.stages.stage_docker_capacity import docker_capacity_for_stage
 from sqlmodel import Session, select
 from tests.factories import make_agent_run, make_orchestration_run, make_ticket, make_workspace
 from tests.test_capacity_host_pool import _reserve, _set_ceiling

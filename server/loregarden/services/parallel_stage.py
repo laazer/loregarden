@@ -43,7 +43,7 @@ from loregarden.services.branch_takes_target import MergeTurnSeat
 from loregarden.services.criterion_split import split_instead_of_pausing
 from loregarden.services.dependency_hold import link_reported_prerequisites
 from loregarden.services.finding_bar import PriorFinding, settle_review, settled_as_recorded
-from loregarden.services.git_branch import ensure_ticket_branch
+from loregarden.services.git.git_branch import ensure_ticket_branch
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.orchestration_profile import ProfileUnreadableError
@@ -56,23 +56,23 @@ from loregarden.services.rework_feedback import (
     record_reroute_exhausts_budget,
     rework_reroute_count,
 )
-from loregarden.services.run_failure import CHECKOUT_FAILED_PREFIX
-from loregarden.services.run_worktree_commit import commit_succeeded_run_worktree
-from loregarden.services.stage_report import (
+from loregarden.services.runs.run_failure import CHECKOUT_FAILED_PREFIX
+from loregarden.services.runs.run_worktree_commit import commit_succeeded_run_worktree
+from loregarden.services.stages.stage_report import (
     StageReport,
     is_transient_failure,
     parse_stage_report,
     stage_report_artifact_content,
 )
-from loregarden.services.stage_verdict import (
+from loregarden.services.stages.stage_verdict import (
     collect_signals,
     derive_verdict,
     report_with_verdict,
 )
 from loregarden.services.target_branch import TargetBranchError, resolve_target_branch
 from loregarden.services.target_branch_memo import target_branch_once
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
-from loregarden.services.ticket_worktree import resolve_execution_root
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_worktree import resolve_execution_root
 from loregarden.services.unresolved_ledger import LedgerActor, settle_unresolved
 from loregarden.services.usage_limit_wait import record_usage_limit_wait, resume_note
 from loregarden.services.usage_limits import (
@@ -89,7 +89,7 @@ from sqlalchemy.orm import object_session
 from sqlmodel import Session, select
 
 #: Stage-report statuses that make a member a rejection rather than a pass. The
-#: report contract owns this vocabulary (see ``services.stage_report``), which is
+#: report contract owns this vocabulary (see ``services.stages.stage_report``), which is
 #: why it is a set of its literals rather than an enum of ours.
 _REJECTING_REPORT_STATUSES = frozenset({"fail", "needs_rework", "blocked"})
 _PASSING_REPORT_STATUS = "pass"

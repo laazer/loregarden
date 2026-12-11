@@ -30,7 +30,7 @@ from loregarden.services.artifact_service import (
 )
 from loregarden.services.block_text_invariant import BLOCK_REASONS_CARRY_NO_TERMINAL_CODES
 from loregarden.services.invariants import run_invariant
-from loregarden.services.ticket_rollup import BLOCKED_UNDER_NOTE, reconcile_all_parents
+from loregarden.services.tickets.ticket_rollup import BLOCKED_UNDER_NOTE, reconcile_all_parents
 from sqlalchemy import event, text
 from sqlmodel import Session
 from tests.source_ast import PACKAGE, parse_path
@@ -181,7 +181,7 @@ REACHABLE_WRITERS: dict[str, Callable[[Session, Ticket], str]] = {
     "services/artifact_service.py:record_blocking_issue (over the limit)": (
         _via_unresolved_blocker_over_the_limit
     ),
-    "services/ticket_rollup.py:reconcile_all_parents": _via_rollup,
+    "services/tickets/ticket_rollup.py:reconcile_all_parents": _via_rollup,
 }
 
 
@@ -273,9 +273,9 @@ BLOCKING_ISSUES_WRITERS: dict[str, str] = {
     "services/builtin_orchestrator.py": "assigns",
     "services/exit_action_approvals.py": "assigns",
     "services/external_harness.py": "reads it into a result model; stores nothing",
-    "services/gate_parked_sweep.py": "assigns",
+    "services/gates/gate_parked_sweep.py": "assigns",
     "services/parent_gate_budget.py": "assigns",
-    "services/gate_recovery.py": "passes on to the stage router",
+    "services/gates/gate_recovery.py": "passes on to the stage router",
     "services/operations/run_callbacks.py": "passes on: complete_stage, which assigns",
     "services/orchestration.py": "assigns",
     "services/orchestration_callbacks.py": "assigns",
@@ -283,12 +283,12 @@ BLOCKING_ISSUES_WRITERS: dict[str, str] = {
     "services/queue_repair_settle.py": "assigns",
     "services/repair_brief.py": "passes on to the stage router",
     "services/requeue.py": "assigns",
-    "services/run_completion.py": "assigns, through record_blocking_issue",
-    "services/run_service.py": "assigns, through record_blocking_issue",
+    "services/runs/run_completion.py": "assigns, through record_blocking_issue",
+    "services/runs/run_service.py": "assigns, through record_blocking_issue",
     "services/scope_round.py": "assigns",
     "services/subtree_auto_run.py": "assigns",
-    "services/ticket_detail_view.py": "reads it into the detail view; stores nothing",
-    "services/ticket_rollup.py": "assigns",
+    "services/tickets/ticket_detail_view.py": "reads it into the detail view; stores nothing",
+    "services/tickets/ticket_rollup.py": "assigns",
     "services/unasked_awaits.py": "assigns",
     "services/unrun_gate_resume.py": "assigns: clears it as a parked gate is re-run",
     "services/workflow_routing.py": "assigns",

@@ -40,8 +40,8 @@ from loregarden.services.invariant_registry import AWAITING_STAGES_ARE_ASKED
 from loregarden.services.invariants import run_invariant
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.parked_stage_resume import resume_stranded_stages
-from loregarden.services.stage_retry_budget import resolve_stage_retry_budget
-from loregarden.services.stage_transient_retry import (
+from loregarden.services.stages.stage_retry_budget import resolve_stage_retry_budget
+from loregarden.services.stages.stage_transient_retry import (
     count_transient_retries,
     record_transient_retry,
 )
@@ -380,7 +380,7 @@ AWAITING_WRITERS: dict[str, str] = {
     "agents/executors/permission_bridge.py:_create_permission_approval": (
         "same commit: the CLI_PERMISSION approval is added before the session commits"
     ),
-    "services/gate_approvals.py:request_exit_action_gate": (
+    "services/gates/gate_approvals.py:request_exit_action_gate": (
         "after: create_workflow_gate_approval commits the gate, and it raises if there is none"
     ),
     "services/orchestration_callbacks.py:complete_stage": (
@@ -389,13 +389,13 @@ AWAITING_WRITERS: dict[str, str] = {
     "services/orchestration_callbacks.py:request_approval": (
         "same commit: the approval is added before the session commits"
     ),
-    "services/run_completion.py:_advance_clean_exit": (
+    "services/runs/run_completion.py:_advance_clean_exit": (
         "after: create_workflow_gate_approval with the outstanding actions, never None"
     ),
     "services/orchestration.py:enter_human_gate": (
         "after: _ensure_exit_action_gate_approval, and DONE when it raised none"
     ),
-    "services/ticket_manual_edit.py:update_ticket_manual": (
+    "services/tickets/ticket_manual_edit.py:update_ticket_manual": (
         "refuses awaiting before any write unless the stage has its pending approval "
         "(refuse_unasked_awaits)"
     ),

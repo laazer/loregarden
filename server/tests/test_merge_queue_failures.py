@@ -14,7 +14,7 @@ from loregarden.services import github_pr_listing
 from loregarden.services.github_pr_listing import GitHubReadError
 from loregarden.services.merge_queue_failures import GATHER_STEP, ActionsJob, failed_tests
 from loregarden.services.merge_queue_github import GhQueueGitHub
-from loregarden.services.ticket_pull_request import GhCheck
+from loregarden.services.tickets.ticket_pull_request import GhCheck
 from tests.test_merge_queue_loop import (  # noqa: F401 - pytest fixtures
     REQUIRED,
     _check,

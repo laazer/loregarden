@@ -11,9 +11,9 @@ from unittest import mock
 
 import pytest
 from loregarden.models.domain import AgentRun, RunStatus, Ticket, Workspace
-from loregarden.services import git_automation
-from loregarden.services.git_automation import PublishSubject, publish_run
-from loregarden.services.git_automation_config import (
+from loregarden.services.git import git_automation
+from loregarden.services.git.git_automation import PublishSubject, publish_run
+from loregarden.services.git.git_automation_config import (
     enabled_steps,
     parse_override,
     resolve_git_automation,
@@ -243,7 +243,7 @@ def test_the_run_commits_in_its_worktree_not_the_workspace(session, workspace, t
 def test_a_ticket_override_round_trips_through_the_patch_field(session, workspace, ticket):
     """The override is only useful if something can set it."""
     from loregarden.models.domain import UpdateTicketRequest
-    from loregarden.services.ticket_manual_edit import _apply_operator_edits
+    from loregarden.services.tickets.ticket_manual_edit import _apply_operator_edits
 
     _apply_operator_edits(ticket, UpdateTicketRequest(git_automation={"commit": True}))
     session.add(ticket)

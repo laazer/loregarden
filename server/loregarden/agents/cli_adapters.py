@@ -44,7 +44,7 @@ from loregarden.services.cli_settings import (
     ticket_effort_for_adapter,
     ticket_model_for_adapter,
 )
-from loregarden.services.git_subprocess import (
+from loregarden.services.git.git_subprocess import (
     GH_USER_ENV,
     GhAccountUnavailable,
     GitDirsUnresolved,
@@ -312,7 +312,7 @@ def build_interactive_invocation(
     Claude-only, and that is a property of the tools rather than a gap here: the
     bridge holds stdin open and speaks stream-json into the session, which needs
     `--input-format stream-json`. `cursor-agent` has no such flag (see
-    `services.run_steering`), so it cannot be driven this way at all — cursor
+    `services.runs.run_steering`), so it cannot be driven this way at all — cursor
     stage runs go through `_cursor_print_invocation` regardless of permission
     bypass.
 
@@ -812,7 +812,7 @@ def claude_stage_ask_invocation(
 ) -> CliInvocation:
     """A one-turn question to claude session `session_id`, in a fork, read-only.
 
-    For `services.stage_ask`. ``--fork-session`` gives the turn a new session id,
+    For `services.stages.stage_ask`. ``--fork-session`` gives the turn a new session id,
     so the asked run's own transcript is never appended to. ``system_prompt_file``
     is the prompt that session started under (`session_prompt`) and ``model`` the
     one it ran on: both are part of the cache prefix. The turn keeps

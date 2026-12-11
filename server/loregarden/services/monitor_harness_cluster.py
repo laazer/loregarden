@@ -17,7 +17,7 @@ from datetime import datetime, timedelta, timezone
 
 from loregarden.models.domain import AgentRun, MonitorCondition, RunStatus, Workspace
 from loregarden.models.domain.workflow_monitor import MonitorFinding
-from loregarden.services.stage_report import harness_cause_label, is_transient_failure
+from loregarden.services.stages.stage_report import harness_cause_label, is_transient_failure
 from loregarden.services.triage_service import TRIAGE_AGENT_ID
 from sqlalchemy.orm import undefer
 from sqlmodel import Session, col, select

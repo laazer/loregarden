@@ -31,7 +31,7 @@ from loregarden.models.domain import (
     Ticket,
 )
 from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES, IN_PROGRESS_RUN_STATUSES
-from loregarden.services.run_approvals import AGENT_WAITER_KINDS
+from loregarden.services.runs.run_approvals import AGENT_WAITER_KINDS
 from loregarden.services.stale_stage_cards import is_stale_stage_card
 from sqlmodel import Session
 

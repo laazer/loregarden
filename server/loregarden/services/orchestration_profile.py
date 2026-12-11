@@ -117,7 +117,7 @@ class GatesConfig(BaseModel):
     autofix_max_agent_attempts: int = 3
     # The host capacity a transition's gate commands hold while they run, so
     # gates across agents and workspaces queue instead of piling onto the
-    # machine (services/gate_capacity.py). `service`, sized to what the gates
+    # machine (services/gates/gate_capacity.py). `service`, sized to what the gates
     # are: static analysis, no tests in any shipped profile. Measured
     # 2026-10-09, loregarden's set took 7s wall and 6.3 CPU-seconds, 85 MB peak.
     # At `heavy` they held no more than that but queued behind test suites for
@@ -280,7 +280,7 @@ class RetryBudgetConfig(BaseModel):
     (ticket, stage). Before it existed nothing retried them at all: 82 of 179
     failed runs died with "interrupted before completion (server reload or worker
     stopped)" and each one parked its ticket for a human, under a message that
-    said to re-run the stage. See `services.stage_transient_retry`.
+    said to re-run the stage. See `services.stages.stage_transient_retry`.
     """
 
     enabled: bool = True
@@ -562,7 +562,8 @@ def _merge_block(raw: dict, key: str, values: dict) -> None:
     mapping's keys leaves the nodes, and their comments, in place.
     """
     block = raw.get(key)
-    if not isinstance(block, dict):
+    # isinstance: ruamel node, mutated in place to keep comments
+    if not isinstance(block, dict):  # py-org: allow-isinstance
         raw[key] = dict(values)
         return
     for name, value in values.items():

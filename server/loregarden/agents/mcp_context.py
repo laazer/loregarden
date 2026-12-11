@@ -894,7 +894,7 @@ def build_mcp_run_context(
     """The control-plane block of a stage prompt, in ``adapter``'s call syntax.
 
     ``offer_stage_ask`` is False for a judging stage, which the ask tool refuses
-    (`services.stage_ask`): telling it about the tool would invite a refusal.
+    (`services.stages.stage_ask`): telling it about the tool would invite a refusal.
     """
     form = tool_call_form(transport, adapter)
     lines = [

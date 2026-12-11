@@ -21,7 +21,7 @@ from loregarden.models.domain import (
 from loregarden.services import builtin_orchestrator as mod
 from loregarden.services.live_run_refusal_blocks import tickets_blocked_by_a_live_run_refusal
 from loregarden.services.orchestration import OrchestrationService
-from loregarden.services.run_concurrency import OrchestrationAlreadyRunning
+from loregarden.services.runs.run_concurrency import OrchestrationAlreadyRunning
 from loregarden.services.seed import seed_database
 from sqlmodel import Session
 from tests.factories import make_workspace_ticket

@@ -42,7 +42,7 @@ from loregarden.services.merge_queue_cards import (
 )
 from loregarden.services.merge_queue_stop_reasons import stop_policy
 from loregarden.services.prepared_action import PreparedAction
-from loregarden.services.ticket_service import TicketService
+from loregarden.services.tickets.ticket_service import TicketService
 from sqlmodel import Session, select
 
 logger = logging.getLogger(__name__)

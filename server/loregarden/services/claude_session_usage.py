@@ -26,6 +26,7 @@ from typing import Any
 
 import httpx
 from loregarden.config import settings
+from loregarden.core.json_payload import as_list, as_object, objects_in
 
 logger = logging.getLogger(__name__)
 
@@ -188,11 +189,11 @@ def resolve_org_uuid(client: httpx.Client, session_key: str) -> str:
 
     response = client.get(CLAUDE_ORGS_URL, headers=_browser_headers(session_key), timeout=15)
     _raise_for_status(response)
-    body = _decoded_body(response)
-    if not isinstance(body, list):
+    body = as_list(_decoded_body(response))
+    if body is None:
         raise SessionUsageUnavailable("claude.ai returned no organizations.")
 
-    orgs = [entry for entry in body if isinstance(entry, dict) and entry.get("uuid")]
+    orgs = [entry for entry in objects_in(body) if entry.get("uuid")]
     if not orgs:
         raise SessionUsageUnavailable("claude.ai returned no organizations.")
 
@@ -223,12 +224,11 @@ def fetch_usage_body(client: httpx.Client) -> dict[str, Any] | None:
         timeout=15,
     )
     _raise_for_status(response)
-    body = _decoded_body(response)
-    if not isinstance(body, dict):
+    body = as_object(_decoded_body(response))
+    if body is None:
         raise SessionUsageUnavailable("claude.ai returned an unexpected usage payload.")
     # A stale cookie can 200 with an error envelope instead of a 401.
-    error = body.get("error")
-    if isinstance(error, dict):
+    if as_object(body.get("error")) is not None:
         raise SessionUsageUnavailable(
             "Claude session key rejected or expired — save a fresh one (see AGENTS.md)."
         )

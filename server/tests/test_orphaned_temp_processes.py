@@ -22,8 +22,16 @@ from loregarden.services.orphaned_temp_processes import (
 )
 from loregarden.services.reconciliation import PERIODIC_STEPS
 
-#: Serves nothing, just stays up the way a leaked test server does.
-_SLEEPER = "import signal, sys, time\nif '--ignore-term' in sys.argv:\n    signal.signal(signal.SIGTERM, signal.SIG_IGN)\ntime.sleep(300)\n"
+#: Serves nothing, just stays up the way a leaked test server does. It writes
+#: its ready file once its SIGTERM disposition is set, so a test never deletes
+#: the holder (or signals it) while the interpreter is still starting up.
+_SLEEPER = (
+    "import pathlib, signal, sys, time\n"
+    "if '--ignore-term' in sys.argv:\n"
+    "    signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+    "pathlib.Path(sys.argv[1]).touch()\n"
+    "time.sleep(300)\n"
+)
 
 
 @pytest.fixture(autouse=True)
@@ -71,9 +79,11 @@ def leaked(temp_root: Path, request: pytest.FixtureRequest) -> Iterator[tuple[in
     script = holder / "tree" / "python" / "tests" / "fake_server.py"
     script.parent.mkdir(parents=True)
     script.write_text(_SLEEPER)
+    # Outside the holder, so it is still there to read after the test deletes it.
+    ready = temp_root / "stand-in.ready"
     args = list(getattr(request, "param", ()))
     launched = subprocess.run(
-        [sys.executable, "-c", _ORPHANER, str(script), *args],
+        [sys.executable, "-c", _ORPHANER, str(script), str(ready), *args],
         capture_output=True,
         text=True,
         check=True,
@@ -81,10 +91,13 @@ def leaked(temp_root: Path, request: pytest.FixtureRequest) -> Iterator[tuple[in
     )
     pid = int(launched.stdout)
     deadline = time.monotonic() + 10
-    # Up before the test judges it: `ps` must already show the script path.
-    while not any(r.pid == pid and str(script) in r.command for r in list_processes()):
-        assert time.monotonic() < deadline, "the stand-in never appeared in ps"
+    # Up before the test judges it: running its script, not just exec'd (`ps`
+    # shows the path at exec, before the interpreter has opened the file), and
+    # visible to `ps`, which is what the sweep reads.
+    while not ready.exists():
+        assert time.monotonic() < deadline, "the stand-in never started its script"
         time.sleep(0.05)
+    assert any(r.pid == pid and str(script) in r.command for r in list_processes())
     yield pid, holder
     if _alive(pid):
         os.kill(pid, signal.SIGKILL)

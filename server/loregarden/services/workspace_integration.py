@@ -43,7 +43,7 @@ from loregarden.services.change_pr import (
     ChangeResult,
     open_change_pr,
 )
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.workspace_paths import resolve_workspace_root
 
 logger = logging.getLogger(__name__)

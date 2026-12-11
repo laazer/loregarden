@@ -25,7 +25,7 @@ from loregarden.models.domain import (
     WorkflowTemplate,
 )
 from loregarden.models.domain.studio_drift import UngatedEdgeReason
-from loregarden.services.gate_runner import DEFAULT_TRANSITION_SCRIPT, run_transition_gates
+from loregarden.services.gates.gate_runner import DEFAULT_TRANSITION_SCRIPT, run_transition_gates
 from loregarden.services.orchestration_profile import GatesConfig, OrchestrationProfile
 from loregarden.services.studio_gate_coverage import edges, gate_coverage
 from loregarden.testing.factories import make_ticket, make_workspace

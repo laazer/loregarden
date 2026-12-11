@@ -16,12 +16,12 @@ from __future__ import annotations
 
 import ctypes
 import ctypes.util
-import os
 import shutil
 import sys
 from pathlib import Path
 
 from loregarden.config import settings
+from loregarden.core.process_liveness import pid_alive
 from loregarden.dev_supervisor import STATE_DIR, ReloadState, read_status
 from loregarden.models.domain import (
     BinaryArch,
@@ -32,7 +32,7 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.services.follow_main_status import read_follow_status
-from loregarden.services.native_git import (
+from loregarden.services.git.native_git import (
     NATIVE_GIT_CANDIDATES,
     NATIVE_GIT_REMEDY,
     GitChoice,
@@ -46,18 +46,6 @@ from sqlmodel import Session
 FINDING_TAIL = 8
 #: Outcomes that leave the current build serving.
 _SERVING = frozenset({ReloadState.OK, ReloadState.STARTING})
-
-
-def _alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except (
-        ProcessLookupError
-    ):  # silent-ok: no such process is the answer this asks for, not a failure
-        return False
-    except PermissionError:  # silent-ok: the process exists under another user; that is the answer
-        return True
-    return True
 
 
 def check_dev_server_reload(
@@ -78,7 +66,7 @@ def check_dev_server_reload(
             finding=f"The dev server's reload status is unreadable: {exc}",
             remediation="Run ./scripts/reload-backend.sh to record a fresh one.",
         )
-    if status is None or not _alive(status.supervisor_pid):
+    if status is None or not pid_alive(status.supervisor_pid):
         return DoctorFinding(
             check=DoctorCheck.DEV_SERVER_RELOAD,
             status=DoctorStatus.PASS,
@@ -203,7 +191,7 @@ def check_native_git(_session: Session, _workspace: Workspace, _repo_root: Path)
 
     An Intel git on Apple silicon took 98ms a call against 50ms native, and test
     workers spent half their time waiting on child processes. `run_git` and the
-    hooks pick a native git when one is installed (`services.native_git`); this
+    hooks pick a native git when one is installed (`services.git.native_git`); this
     reports when none was, and when the hooks' bash is Intel: a translated
     process starts the x86_64 slice of a universal git, so a hook script's own
     git calls stay translated (pytest and the Python gates are unaffected).

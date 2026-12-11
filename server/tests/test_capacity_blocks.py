@@ -22,8 +22,8 @@ from loregarden.services.capacity_blocks import (
     refile_capacity_blocks,
     work_blocks_from_capacity_waits,
 )
-from loregarden.services.run_capacity import HostCapacityUnavailable
-from loregarden.services.stage_docker_capacity import DockerCapacityUnavailable
+from loregarden.services.runs.run_capacity import HostCapacityUnavailable
+from loregarden.services.stages.stage_docker_capacity import DockerCapacityUnavailable
 from sqlmodel import Session
 from tests.factories import make_ticket, make_workspace
 

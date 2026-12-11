@@ -26,7 +26,7 @@ from loregarden.models.domain import (
 )
 from loregarden.services import baxter_chat_run_service as runsvc
 from loregarden.services.chat_publish import TurnPublishOutcome
-from loregarden.services.git_automation import AutomationResult, StepResult
+from loregarden.services.git.git_automation import AutomationResult, StepResult
 from sqlmodel import Session, select
 from tests.worktree_helpers import make_repo
 

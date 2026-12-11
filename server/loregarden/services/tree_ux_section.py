@@ -28,7 +28,7 @@ from loregarden.models.domain import (
     Ticket,
     utcnow,
 )
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.hierarchy_service import descendants_by_root
 from loregarden.services.prepared_action import PreparedAction
 from loregarden.services.ux_answers import UxAnswers, is_surface, latest_ux_answers

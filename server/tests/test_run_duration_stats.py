@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from loregarden.models.domain import RunStatus
-from loregarden.services.run_duration_stats import (
+from loregarden.services.runs.run_duration_stats import (
     FALLBACK_KEY,
     estimate_for,
     load_duration_stats,

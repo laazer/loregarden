@@ -38,8 +38,8 @@ from loregarden.models.domain import (
     DockerLeaseEndReason,
     DockerLeaseStatus,
 )
-from loregarden.services import capacity_run, docker_leases, host_capacity
-from loregarden.services.capacity_run import (
+from loregarden.services.capacity import capacity_run, docker_leases, host_capacity
+from loregarden.services.capacity.capacity_run import (
     CALLER_REPO_ROOT_ENV,
     REPO_ROOT_ENV,
     WORKERS_ENV,
@@ -50,8 +50,8 @@ from loregarden.services.capacity_run import (
     child_environment,
     run_holding,
 )
-from loregarden.services.docker_ledger import load_pool
-from loregarden.services.host_pressure import HostReading
+from loregarden.services.capacity.docker_ledger import load_pool
+from loregarden.services.capacity.host_pressure import HostReading
 from loregarden.services.push_footprint import FootprintSpec, set_push_footprint
 from loregarden.testing.factories import make_workspace
 from loregarden.testing.lefthook_config import hook_jobs
@@ -613,8 +613,12 @@ def test_what_an_earlier_child_used_is_not_this_runs(isolated_db, host) -> None:
         assert "on 0.0 of 2 cpus" in _exit_line(isolated_db, ["sleep", "1.1"])
 
 
-def test_a_run_too_short_to_measure_says_nothing(isolated_db, host) -> None:
-    assert " cpus" not in _exit_line(isolated_db, ["true"])
+def test_a_run_too_short_to_measure_says_nothing() -> None:
+    # Asked of the rule itself, with the run's start taken just now. Through
+    # `run_holding` with `true`, the spawn and the lease bookkeeping alone passed
+    # the one-second floor at a load average near 140, and the test failed on a
+    # wall clock rather than on the rule.
+    assert capacity_run._use_of_grant(0.0, time.monotonic(), 2) == ""
 
 
 def test_the_lease_is_renewed_while_the_command_runs(isolated_db, session, host) -> None:

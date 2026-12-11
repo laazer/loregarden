@@ -32,10 +32,10 @@ from loregarden.models.domain import (
     DockerLeaseStatus,
 )
 from loregarden.models.domain.enums import utcnow
-from loregarden.services import docker_board, docker_leases, host_capacity
-from loregarden.services.docker_capacity import Ceiling
-from loregarden.services.docker_ledger import load_pool, shortfalls
-from loregarden.services.host_capacity import CpuTicks
+from loregarden.services.capacity import docker_board, docker_leases, host_capacity
+from loregarden.services.capacity.docker_capacity import Ceiling
+from loregarden.services.capacity.docker_ledger import load_pool, shortfalls
+from loregarden.services.capacity.host_capacity import CpuTicks
 from sqlmodel import Session
 
 _PROBED = Ceiling(cpus=7.0, memory_mb=48000, leases=6, source=DockerCeilingSource.PROBE)

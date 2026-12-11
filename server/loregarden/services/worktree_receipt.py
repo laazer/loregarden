@@ -50,8 +50,8 @@ from loregarden.models.domain import (
 from loregarden.services.artifact_service import git_base_ref
 from loregarden.services.branch_landed import branch_work_has_landed
 from loregarden.services.branch_names import resolve_ticket_branch
-from loregarden.services.git_automation_config import base_branch
-from loregarden.services.git_merge_noco import is_ancestor, rev
+from loregarden.services.git.git_automation_config import base_branch
+from loregarden.services.git.git_merge_noco import is_ancestor, rev
 from loregarden.services.target_branch import target_branch_name
 from loregarden.services.workspace_paths import resolve_workspace_root
 from loregarden.services.worktree_premises import KeepReason
@@ -77,6 +77,11 @@ class Receipt:
     #: question over.
     detail: str = ""
 
+    @property
+    def keep_reason(self) -> KeepReason | None:
+        """A receipt keeps nothing back: the work it names landed."""
+        return None
+
 
 @dataclass(frozen=True)
 class Unresolved:
@@ -90,6 +95,11 @@ class Unresolved:
 
     reason: KeepReason
     detail: str
+
+    @property
+    def keep_reason(self) -> KeepReason | None:
+        """Why the checkout is kept: there is no receipt to release it."""
+        return self.reason
 
 
 def landing_on_record(repo_root: Path, ticket: Ticket, target: str, branch_sha: str) -> bool:

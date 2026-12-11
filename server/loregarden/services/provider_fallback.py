@@ -57,7 +57,7 @@ from loregarden.services.cli_settings import (
 from loregarden.services.image_input import image_input_adapter
 from loregarden.services.provider_errors import provider_error
 from loregarden.services.provider_unavailability import live_unavailability, mark_unavailable
-from loregarden.services.stage_report import StageReport
+from loregarden.services.stages.stage_report import StageReport
 from loregarden.services.usage_limits import run_usage_limit
 from loregarden.websocket_events import emit_provider_switched
 from pydantic import BaseModel, ValidationError

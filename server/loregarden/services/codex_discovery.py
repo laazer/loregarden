@@ -21,6 +21,7 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
+from loregarden.core.json_payload import as_object, objects_in
 from loregarden.services.adapter_binaries import ADAPTER_BINARIES
 from loregarden.services.discovery_cache import (
     MAX_DETAIL_CHARS,
@@ -101,15 +102,9 @@ def discovery_target() -> str:
 
 
 def _parse_models_payload(payload: object) -> list[CodexModel]:
-    models = payload.get("models") if isinstance(payload, dict) else None
-    if not isinstance(models, list):
-        return []
-
     found: list[CodexModel] = []
     seen: set[str] = set()
-    for entry in models:
-        if not isinstance(entry, dict):
-            continue
+    for entry in objects_in((as_object(payload) or {}).get("models")):
         # Codex hides some ids from its own picker; the picker matches that,
         # but the account can still run them, so they stay in the catalogue.
         listed = str(entry.get("visibility") or "list").lower() != "hide"

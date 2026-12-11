@@ -6,10 +6,10 @@ from datetime import date, datetime, time, timedelta, timezone
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from loregarden.db.session import get_session
 from loregarden.models.domain import AgentRun, RunStatus, Ticket
-from loregarden.services.gate_eval import gate_scorecard
+from loregarden.services.gates.gate_eval import gate_scorecard
 from loregarden.services.orchestration_profile import OrchestrationProfile
 from loregarden.services.rework_feedback import MAX_REWORK_REROUTES
-from loregarden.services.stage_attempt_stats import (
+from loregarden.services.stages.stage_attempt_stats import (
     DEFAULT_LOOKBACK_DAYS,
     RetryCounter,
     cap_pressure,
@@ -166,7 +166,7 @@ def get_stage_attempt_stats(
     Exists because four separate ceilings on re-running a stage were set by
     judgement and nothing measured them. Returns the per-stage attempt profiles
     alongside a `caps` block comparing each configured ceiling against the worst
-    case actually observed — see `services.stage_attempt_stats` for what the
+    case actually observed — see `services.stages.stage_attempt_stats` for what the
     `pass`-verdict oracle does and does not tell you.
     """
     try:
@@ -230,7 +230,7 @@ def get_gate_scorecard(
     """How agents fare against transition gates: first pass, repair, identical
     resubmissions, harness noise — per workspace, transition and producer.
 
-    See `services.gate_eval` for the definitions; `loregarden eval gates` prints
+    See `services.gates.gate_eval` for the definitions; `loregarden eval gates` prints
     the same scorecard without a server.
     """
 

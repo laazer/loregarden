@@ -22,7 +22,7 @@ from loregarden.models.domain.enums import utcnow
 from loregarden.models.domain.status_groups import IN_PROGRESS_RUN_STATUSES
 from loregarden.services.invariants import Invariant, Violation
 from loregarden.services.orchestration import OrchestrationService
-from loregarden.services.run_detached_stop import stop_detached_process
+from loregarden.services.runs.run_detached_stop import stop_detached_process
 from sqlmodel import Session, col, select
 
 #: How long a stop may go unhonoured before the run counts as stuck. Far past

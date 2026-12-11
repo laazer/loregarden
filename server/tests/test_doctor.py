@@ -36,7 +36,7 @@ from loregarden.services.doctor import (
     preflight_summary,
     run_checks,
 )
-from loregarden.services.git_subprocess import GH_USER_ENV, GhAccountUnavailable, GhLogin
+from loregarden.services.git.git_subprocess import GH_USER_ENV, GhAccountUnavailable, GhLogin
 from loregarden.services.preflight_ledger import PreflightLedger
 from sqlmodel import Session
 from tests.worktree_helpers import git, make_repo

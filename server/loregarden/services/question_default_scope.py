@@ -30,7 +30,7 @@ from pathlib import PurePosixPath
 
 from loregarden.models.domain import DefaultScope, Ticket
 from loregarden.services.branch_names import resolve_ticket_branch
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from pydantic import BaseModel, ConfigDict
 from sqlmodel import Session
 

@@ -25,7 +25,7 @@ from loregarden.services.reference_survey import feeder
 from loregarden.services.reference_survey.errors import SurveyError
 from loregarden.services.reference_survey.queue import target_workspaces
 from loregarden.services.reference_survey.schedule import ReviewNowIn, review_now
-from loregarden.services.ticket_tags import serialize_tags
+from loregarden.services.tickets.ticket_tags import serialize_tags
 from sqlmodel import Session, select
 from tests.factories import make_ticket, make_workspace
 from tests.survey_support import MIT_TEXT, build_world, serve, write_tree

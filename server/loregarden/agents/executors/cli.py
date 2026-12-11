@@ -84,8 +84,8 @@ from loregarden.services.dispatch_key import executed_once
 from loregarden.services.evidence import FULL_SUITE_EVIDENCE_KIND, FULL_SUITE_SKILL
 from loregarden.services.exit_action_dispatch import assign_dispatch_exit_actions
 from loregarden.services.finding_bar import is_judging
-from loregarden.services.git_boundary import read_boundary, stamp_run_boundary
-from loregarden.services.git_branch import ensure_ticket_branch
+from loregarden.services.git.git_boundary import read_boundary, stamp_run_boundary
+from loregarden.services.git.git_branch import ensure_ticket_branch
 from loregarden.services.handoff_tree_status import (
     HandoffTreePreparationError,
     PreparedTree,
@@ -103,11 +103,11 @@ from loregarden.services.provider_fallback import (
 )
 from loregarden.services.recorded_paths import ticket_recorded_paths
 from loregarden.services.rework_resume import plan_rework_resume
-from loregarden.services.run_errors import (
+from loregarden.services.runs.run_errors import (
     RunTimeout,
     agent_timeout_message,
 )
-from loregarden.services.run_failure import (
+from loregarden.services.runs.run_failure import (
     CHECKOUT_FAILED_PREFIX,
     RUN_SETUP_FAILED_PREFIX,
     SPAWN_FAILED_PREFIX,
@@ -115,14 +115,14 @@ from loregarden.services.run_failure import (
     UNKNOWN_WORKSPACE_PREFIX,
     WORKSPACE_MISSING_PREFIX,
 )
-from loregarden.services.run_log_stream import RunLogStreamer, streams_partial_output
+from loregarden.services.runs.run_log_stream import RunLogStreamer, streams_partial_output
 from loregarden.services.spec_snapshot import stamp_run_spec
 from loregarden.services.studio_agent_prompt import build_studio_prompt_sections
 from loregarden.services.studio_routing import VERIFY_STAGE_TYPE
 from loregarden.services.symbol_map import claim_verdicts, refresh_at_run_entry
 from loregarden.services.target_branch import TargetBranchError, resolve_target_branch
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
-from loregarden.services.ticket_worktree import resolve_execution_root, resolve_ticket_root
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_worktree import resolve_execution_root, resolve_ticket_root
 from loregarden.services.workspace_paths import (
     resolve_agent_context_dir,
     resolve_workspace_root,
@@ -509,11 +509,13 @@ class CliAgentExecutor:
         # permission bridge runs one deadline and raises stdlib TimeoutExpired,
         # which carries no kind to read. Foreign exception, not a type switch
         # over our own models.
+        # isinstance: narrows RunTimeout | stdlib TimeoutExpired
         kind = exc.kind if isinstance(exc, RunTimeout) else None  # py-org: allow-isinstance
         msg = agent_timeout_message(exc.timeout or fallback_timeout, kind)
         streamer.finalize(status=RunStatus.FAILED, stderr=msg)
         # TimeoutExpired.output is bytes | str | None — a foreign union, not a schema.
         output = exc.output
+        # isinstance: stdlib TimeoutExpired.output is bytes|str|None
         partial_stdout = output if isinstance(output, str) else ""  # py-org: allow-isinstance
         # A killed run still touched and read things, and a partial transcript is
         # a partial record rather than no record.
@@ -1000,8 +1002,10 @@ class CliAgentExecutor:
         # reads role_file from the workspace filesystem — the DB is authoritative.
         # Its doc paths resolve in the run's tree, so that tree gets this control
         # plane's copies and the paths are pointed at them (`control_plane_docs`).
+        # Whole, not sliced: the role block below caps it and reports the cut
+        # (lg-workflow-integrity-3240). A bare slice here hid two roles' endings.
         role_body = point_at_staged_docs(
-            (agent.get("role_body") or "")[:ROLE_BODY_CAP], stage_control_plane_docs(repo_root)
+            agent.get("role_body") or "", stage_control_plane_docs(repo_root)
         )
 
         stage_skill = (run.skill_name or "").strip()
@@ -1028,9 +1032,11 @@ class CliAgentExecutor:
             adapter=adapter,
         )
         template_stages = self._resolve_template_stages(ticket)
+        # Every capped block reports into this list, the group's roles included.
+        truncations: list[PromptTruncation] = []
         # A group run's steps replace the one stage's skill and role (`group_context`).
         group_steps = build_group_steps_block(
-            self.session, ticket, run, template_stages, agent_context_dir
+            self.session, ticket, run, template_stages, agent_context_dir, truncations
         )
         orchestration_context = build_orchestration_context(
             ticket=ticket,
@@ -1074,7 +1080,6 @@ class CliAgentExecutor:
         # Ordered prompt blocks. Add a section by inserting a block here rather
         # than threading another conditional through the assembly; each block
         # carries its own leading blank line and drops out when empty.
-        truncations: list[PromptTruncation] = []
         blocks: list[list[str]] = [
             [
                 f"# Run: {run.run_code}",
@@ -1161,7 +1166,12 @@ class CliAgentExecutor:
                 if group_steps
                 else [
                     skill_prompt_block(skill_name, skill_body),
-                    titled_block(AGENT_ROLE_HEADING, role_body),
+                    titled_block(
+                        AGENT_ROLE_HEADING,
+                        role_body,
+                        cap=ROLE_BODY_CAP,
+                        truncations=truncations,
+                    ),
                 ]
             ),
             raw_block(build_studio_prompt_sections(agent, transport=transport, stage_run=True)),

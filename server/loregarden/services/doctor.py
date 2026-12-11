@@ -65,7 +65,7 @@ from loregarden.services.doctor_gate_commands import (
 from loregarden.services.doctor_landings import check_landed_files_reach_base
 from loregarden.services.doctor_memory_graphs import check_memory_graphs_readable
 from loregarden.services.doctor_unrun_gates import check_unrun_gates
-from loregarden.services.git_subprocess import (
+from loregarden.services.git.git_subprocess import (
     GH_USER_ENV,
     GIT_LOCATION_ENV_VARS,
     GhAccountUnavailable,
@@ -76,10 +76,11 @@ from loregarden.services.git_subprocess import (
 from loregarden.services.kept_code import check_kept_code_tickets
 from loregarden.services.orchestration_profile import resolve_orchestration_profile
 from loregarden.services.preflight_ledger import PreflightLedger
-from loregarden.services.stage_parking import park_stage
+from loregarden.services.stages.stage_parking import park_stage
 from loregarden.services.studio_drift import detect_all_drift
 from loregarden.services.workspace_paths import resolve_agent_context_dir
 from loregarden.services.workspace_readiness import check_workspace_readiness
+from loregarden.services.worktree_environment import stamped_report
 from sqlmodel import Session, select
 
 #: Checks cheap and decisive enough to run before every agent dispatch. The rest
@@ -423,7 +424,21 @@ def check_toolchain_installed(
     a tree that is working perfectly, and parking on it would stop every dispatch
     in this workspace. A human reading the finding knows which manifests matter;
     the preflight does not.
+
+    A tree loregarden provisioned (`worktree_environment`) answers first from its
+    own record, which names the command that failed and what it printed.
     """
+    provisioned = stamped_report(repo_root)
+    if provisioned is not None and not provisioned.ok:
+        return DoctorFinding(
+            check=DoctorCheck.TOOLCHAIN_INSTALLED,
+            status=DoctorStatus.FAIL,
+            finding=f"{repo_root}: {provisioned.describe_failure()}",
+            remediation=(
+                "Fix the cause and start the next stage, which installs again, or store "
+                "the commands this repository needs with loregarden_set_worktree_setup."
+            ),
+        )
     missing = [
         installed
         for manifest, installed in _TOOLCHAIN_REQUIREMENTS
@@ -809,7 +824,7 @@ def park_for_environment(
     """Send a failed preflight to the approval inbox instead of blocking.
 
     A broken checkout is a fact about this machine, not about the ticket — see
-    `services.stage_parking`.
+    `services.stages.stage_parking`.
     """
     return park_stage(
         session,

@@ -32,7 +32,7 @@ from loregarden.services.path_claims import (
     ticket_claims,
     validate_plan_files,
 )
-from loregarden.services.ticket_dependencies import TicketDependencyService
+from loregarden.services.tickets.ticket_dependencies import TicketDependencyService
 from loregarden.testing.factories import make_artifact, make_ticket
 from sqlmodel import Session, select
 from tests.factories import make_agent_run

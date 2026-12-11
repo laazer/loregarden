@@ -46,8 +46,8 @@ from loregarden.services.follow_main_status import (
     FOLLOW_FILE,
     FollowStatus,
 )
-from loregarden.services.git_automation_config import base_branch
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_automation_config import base_branch
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.merge_queue_loop import fetch_base
 from loregarden.services.self_improve_restart import (
     SELF_IMPROVE_WORKSPACE,

@@ -52,16 +52,28 @@ def _service_imports(path: Path) -> set[str]:
         if not isinstance(node, ast.ImportFrom) or node.lineno in type_checking_lines:
             continue
         module = node.module or ""
-        if module.startswith("loregarden.services."):
-            found.add(module.split(".")[2])
-        elif module == "loregarden.services":
-            found.update(alias.name for alias in node.names)
-    return found - {path.stem}
+        if module == "loregarden.services" or module.startswith("loregarden.services."):
+            package = module.removeprefix("loregarden.services").lstrip(".")
+            prefix = f"{package}." if package else ""
+            if package:
+                found.add(package)
+            found.update(f"{prefix}{alias.name}" for alias in node.names)
+    return found - {_service_name(path)}
+
+
+def _service_name(path: Path) -> str:
+    """A service module's dotted name under `services`: `runs.run_service`."""
+    return ".".join(path.relative_to(SERVICES).with_suffix("").parts)
+
+
+def _service_modules() -> list[Path]:
+    return [p for p in SERVICES.rglob("*.py") if p.name != "__init__.py"]
 
 
 def test_the_service_layer_has_no_new_import_cycles():
-    names = {p.stem for p in SERVICES.glob("*.py")}
-    edges = {p.stem: _service_imports(p) & names for p in SERVICES.glob("*.py")}
+    modules = _service_modules()
+    names = {_service_name(p) for p in modules}
+    edges = {_service_name(p): _service_imports(p) & names for p in modules}
 
     cycles = {
         tuple(sorted((module, target)))
@@ -79,8 +91,8 @@ def test_the_service_layer_has_no_new_import_cycles():
 def test_the_queue_and_orchestrator_do_not_import_upward():
     """The two edges this seam exists to remove."""
     assert "orchestration_callbacks" not in _service_imports(SERVICES / "queue_lanes.py")
-    assert "run_service" not in _service_imports(SERVICES / "queue_lanes.py")
-    assert "run_service" not in _service_imports(SERVICES / "orchestration.py")
+    assert "runs.run_service" not in _service_imports(SERVICES / "queue_lanes.py")
+    assert "runs.run_service" not in _service_imports(SERVICES / "orchestration.py")
     assert "orchestration_callbacks" not in _service_imports(SERVICES / "orchestration.py")
 
 
@@ -148,7 +160,7 @@ def test_an_uninstalled_scheduler_raises_rather_than_dropping_the_work():
 def test_no_function_local_service_imports_in_the_queue_modules():
     """The tell-tale of a dodged cycle, in the modules this branch untangled."""
     offenders = []
-    for name in ("queue_lanes", "queue_dispatch", "queue_admission", "ticket_rollup"):
+    for name in ("queue_lanes", "queue_dispatch", "queue_admission", "tickets/ticket_rollup"):
         for number, line in enumerate((SERVICES / f"{name}.py").read_text().splitlines(), 1):
             if re.match(r"\s+from loregarden\.services", line):
                 offenders.append(f"{name}.py:{number}: {line.strip()}")

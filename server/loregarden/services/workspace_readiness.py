@@ -55,7 +55,7 @@ from loregarden.services.doctor_gate_commands import (
     configured_gate_commands,
     unresolved_gate_commands,
 )
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.orchestration_profile import resolve_orchestration_profile
 from loregarden.services.ux_answers import latest_ux_answers
 from loregarden.services.visual_qa_result import latest_visual_qa_result, workspace_declarations

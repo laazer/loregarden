@@ -30,7 +30,7 @@ from pathlib import Path
 import pytest
 from loregarden.config import settings
 from loregarden.models.domain import AgentRun, AgentTransport, RunStatus
-from loregarden.services.run_output_files import (
+from loregarden.services.runs.run_output_files import (
     RunOutputPaths,
     RunOutputTail,
     attach_command,

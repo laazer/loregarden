@@ -40,7 +40,7 @@ from loregarden.models.domain import (
 from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.canary_guard import canary_run_for
 from loregarden.services.invariants import Violation
-from loregarden.services.run_concurrency import ACTIVE_ORCHESTRATION_STATUSES
+from loregarden.services.runs.run_concurrency import ACTIVE_ORCHESTRATION_STATUSES
 from loregarden.services.worktree_lifecycle import (
     KeepReason,
     finished_tree_keep_reason,

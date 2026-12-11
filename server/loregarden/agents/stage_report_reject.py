@@ -24,7 +24,7 @@ from loregarden.models.domain import StageReportStatus
 from loregarden.services.finding_bar import is_judging, reject_not_shown_message, unadmitted_reason
 from loregarden.services.recheck_round import prior_findings
 from loregarden.services.reject_tests import check_reject_tests, standing
-from loregarden.services.stage_report import StageReport
+from loregarden.services.stages.stage_report import StageReport
 from loregarden.services.workflow_service import resolve_ticket_stages
 
 

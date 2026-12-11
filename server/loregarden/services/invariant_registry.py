@@ -56,12 +56,16 @@ from loregarden.services.done_ticket_ship import (
     violations_for_invariant as _recorded_ship_violations,
 )
 from loregarden.services.external_run_boundary import EXTERNAL_RUNS_RECORD_THEIR_START
+from loregarden.services.fanout_attempt_invariant import (
+    FANOUT_ATTEMPTS_END_WITH_THEIR_RUN,
+    SETTLED_ATTEMPTS_LEAVE_NO_SPARE_TREE,
+)
 from loregarden.services.finding_placement_checks import (
     follow_ups_under_their_source,
     unrecorded_children_of_a_run,
 )
-from loregarden.services.gate_parked_sweep import block_parked, parked_by_gate
-from loregarden.services.git_automation_config import resolve_git_automation
+from loregarden.services.gates.gate_parked_sweep import block_parked, parked_by_gate
+from loregarden.services.git.git_automation_config import resolve_git_automation
 from loregarden.services.handoff_deferral_invariant import HANDOFFS_DEFER_NO_REQUIRED_ITEM
 from loregarden.services.idle_run_invariant import IDLE_TICKETS_ARE_HELD
 from loregarden.services.invariants import Invariant, Violation
@@ -119,14 +123,14 @@ from loregarden.services.reference_survey.invariants import (
 )
 from loregarden.services.reload_sentinel_invariant import RELOAD_SENTINEL_STAYS_IN_LOREGARDEN
 from loregarden.services.rework_cap_checks import REWORK_PAUSES_STAND_ON_CHARGED_ROUNDS
-from loregarden.services.run_ending_invariants import (
+from loregarden.services.runs.run_ending_invariants import (
     RUN_PARENTS_END_WITH_THEIR_RUN,
     RUNS_COMPLETE_ONCE,
 )
-from loregarden.services.run_failure_invariant import FAILED_RUNS_HAVE_A_FAILURE_KIND
-from loregarden.services.run_output_sweep import SETTLED_RUNS_LEAVE_NO_OUTPUT_FILES
-from loregarden.services.run_service import settle_stranded_stages
-from loregarden.services.run_usage_invariant import TERMINAL_RUNS_HAVE_A_USAGE_STATUS
+from loregarden.services.runs.run_failure_invariant import FAILED_RUNS_HAVE_A_FAILURE_KIND
+from loregarden.services.runs.run_output_sweep import SETTLED_RUNS_LEAVE_NO_OUTPUT_FILES
+from loregarden.services.runs.run_service import settle_stranded_stages
+from loregarden.services.runs.run_usage_invariant import TERMINAL_RUNS_HAVE_A_USAGE_STATUS
 from loregarden.services.scope_invariants import (
     DONE_TICKETS_HAVE_SETTLED_CRITERIA,
     FINDINGS_OUTLIVE_THEIR_SOURCE,
@@ -136,7 +140,7 @@ from loregarden.services.sibling_overlap_strands import (
     tickets_stranded_by_a_refused_overlap_wait,
 )
 from loregarden.services.squash_twin_sweep import record_twins, twinned_branches
-from loregarden.services.stage_liveness import stranded_running_tickets
+from loregarden.services.stages.stage_liveness import stranded_running_tickets
 from loregarden.services.stale_stage_card_invariant import STALE_STAGE_CARDS_ARE_CLOSED
 from loregarden.services.start_key_invariants import (
     PARKED_STARTS_KEEP_THEIR_KEY,
@@ -158,12 +162,12 @@ from loregarden.services.terminal_stage_sweep import (
     finish_cleared_landings,
     tickets_whose_landing_cleared,
 )
-from loregarden.services.ticket_dependencies import (
+from loregarden.services.tickets.ticket_dependencies import (
     ancestor_waits,
     drop_ancestor_waits,
     wait_loops,
 )
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.transcript_invariant import STORED_TRANSCRIPTS_ARE_BOUNDED
 from loregarden.services.tree_publish_scheduler import (
     close_held_cards,
@@ -186,6 +190,7 @@ from loregarden.services.unresolved_ledger import (
 )
 from loregarden.services.unrun_gate_resume import UNRUN_GATES_RETRY
 from loregarden.services.usage_limit_invariant import USAGE_LIMIT_BLOCKS_ARE_PARKED
+from loregarden.services.ux_answers_readability import LATEST_UX_ANSWERS_IS_READABLE
 from loregarden.services.ux_answers_revisions import NEWEST_DESIGN_OUTPUT_IS_READ
 from loregarden.services.waiting_approval_invariant import FINISHED_RUNS_LEAVE_NO_WAITING_APPROVAL
 from loregarden.services.workspace_hold_invariant import WORKSPACE_HOLDS_NAME_A_LIVE_GAP
@@ -1222,7 +1227,7 @@ LANDED_WORK_REACHES_THE_BASE = Invariant(
     ticket="lg-milestone-that-1995",
     statement=(
         "no integration branch holds landed work its base lacks with no publish running, "
-        "none of its tip, and no publish card in front of a person"
+        "none of its tip, and no publish card filed since its tip"
     ),
     detect=_unpublished_tree_violations,
     repair=_publish_unpublished_trees,
@@ -1480,4 +1485,7 @@ INVARIANTS: tuple[Invariant, ...] = (
     STORED_TRANSCRIPTS_ARE_BOUNDED,
     UNREFERENCED_SYMBOL_CONTENTS_ARE_REMOVED,
     NEWEST_DESIGN_OUTPUT_IS_READ,
+    LATEST_UX_ANSWERS_IS_READABLE,
+    FANOUT_ATTEMPTS_END_WITH_THEIR_RUN,
+    SETTLED_ATTEMPTS_LEAVE_NO_SPARE_TREE,
 )

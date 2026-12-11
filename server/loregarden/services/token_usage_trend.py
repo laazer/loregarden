@@ -31,7 +31,7 @@ from statistics import median
 from loregarden.models.domain import AgentRun
 from loregarden.models.domain.enums import utcnow
 from loregarden.models.domain.status_groups import TERMINAL_RUN_STATUSES
-from loregarden.services.run_token_usage import TokenTotals, is_costable_model, totals_for
+from loregarden.services.runs.run_token_usage import TokenTotals, is_costable_model, totals_for
 from sqlalchemy.orm import load_only
 from sqlmodel import Session, col, select
 

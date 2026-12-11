@@ -59,7 +59,7 @@ from loregarden.services.path_claims import (
     sibling_overlaps,
 )
 from loregarden.services.sibling_overlap_resolution import SiblingOverlapPark
-from loregarden.services.ticket_dependencies import (
+from loregarden.services.tickets.ticket_dependencies import (
     DependencyCycleError,
     TicketDependencyService,
     wait_path,
@@ -198,7 +198,7 @@ def order_on_claim(session: Session, ticket: Ticket) -> OverlapOrdering:
         return order_after_overlapping_siblings(
             session, ticket, stage_key=ticket.workflow_stage_key or ""
         )
-    except Exception:  # noqa: BLE001 - silent-ok: logged with traceback, and reported as UNAVAILABLE so the caller's reply says the check did not run; the claim itself is committed and pre_dispatch_checks now PARKS rather than dispatching, so nothing proceeds on this empty ordering
+    except Exception:  # noqa: BLE001 - logged with traceback, and reported as UNAVAILABLE so the caller's reply says the check did not run; the claim itself is committed and pre_dispatch_checks now PARKS rather than dispatching, so nothing proceeds on this empty ordering
         session.rollback()
         logger.exception("ordering %s after overlapping siblings failed", ticket.external_id)
         return OverlapOrdering(

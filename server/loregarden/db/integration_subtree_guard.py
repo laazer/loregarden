@@ -165,7 +165,9 @@ def guard_integration_subtrees(
     """Judge every ticket this flush creates or moves; query nothing when there is none."""
     # session.new/dirty is SQLAlchemy's heterogeneous set of every mapped object in the
     # flush; there is no protocol to dispatch on, only the type.
+    # isinstance: SQLAlchemy session sets hold every mapped class
     new = [o for o in session.new if isinstance(o, Ticket)]  # py-org: allow-isinstance
+    # isinstance: SQLAlchemy session sets hold every mapped class
     dirty = [o for o in session.dirty if isinstance(o, Ticket)]  # py-org: allow-isinstance
     moved = [t for t in dirty if any(_changed(t, name) for name in _WATCHED)]
     if not new and not moved:

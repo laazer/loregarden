@@ -45,7 +45,7 @@ from loregarden.services.asserted_not_proven.schemas import (
     parse_claim,
 )
 from loregarden.services.fix_coverage import MIN_ANSWER
-from loregarden.services.ticket_ids import (
+from loregarden.services.tickets.ticket_ids import (
     AmbiguousTicketReference,
     TicketNotFound,
     resolve_one,

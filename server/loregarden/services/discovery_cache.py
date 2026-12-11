@@ -298,6 +298,7 @@ class ProbeCache(Generic[T]):
         # Filing a non-outcome — a half-migrated module still returning `list[T]`,
         # or `None` — as "the CLI answered with nothing" is the exact collapse
         # this module exists to remove, and it would carry no log line either.
+        # isinstance: a probe is a foreign callable
         if not isinstance(outcome, ProbeOutcome):  # py-org: allow-isinstance
             logger.warning(
                 "Discovery probe %s/%s returned %r rather than a ProbeOutcome",

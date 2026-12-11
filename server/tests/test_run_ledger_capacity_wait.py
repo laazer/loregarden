@@ -41,7 +41,7 @@ from loregarden.models.domain import (
     DockerLeaseStatus,
     RunStatus,
 )
-from loregarden.services.run_ledger import capacity_waits, ledger_payload
+from loregarden.services.runs.run_ledger import capacity_waits, ledger_payload
 from sqlmodel import Session, select
 from tests.factories import make_ticket, make_workspace
 

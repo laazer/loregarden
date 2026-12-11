@@ -52,13 +52,13 @@ from pathlib import Path
 
 from loregarden.models.domain import Delivery, DeliveryView, Ticket, Workspace
 from loregarden.services.active_workspaces import active_workspaces
-from loregarden.services.git_automation_config import base_branch
-from loregarden.services.git_merge_noco import is_ancestor, rev
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_automation_config import base_branch
+from loregarden.services.git.git_merge_noco import is_ancestor, rev
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.publish_cards import pending_publish_card
 from loregarden.services.publish_ref import INTEGRATION_PREFIX
 from loregarden.services.settled_refs import settled_tips
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.tree_root import subtree_root
 from loregarden.services.work_landed import landing_commit
 from loregarden.services.workspace_paths import resolve_workspace_root
@@ -160,7 +160,7 @@ def record_base_holdings(session: Session) -> int:
     for workspace in workspaces:
         try:
             recorded += record_workspace(session, workspace)
-        except Exception:  # silent-ok: logged with traceback; one bad repo must not hide the others
+        except Exception:  # logged with traceback; one bad repo must not hide the others
             failures += 1
             session.rollback()
             logger.exception("Recording base holdings failed for workspace %s", workspace.slug)
@@ -214,7 +214,7 @@ def _held_on_their_own(
         try:
             found = holder(repo_root, ticket.landed_sha, bases)
         except RuntimeError as exc:
-            # silent-ok: asked again next pass; until then the ticket reads "not on main", which it shows
+            # asked again next pass; until then the ticket reads "not on main", which it shows
             logger.warning("Could not tell whether the base holds %s: %s", ticket.external_id, exc)
             continue
         if found:
@@ -239,7 +239,7 @@ def _held_by_tree(
         try:
             held.update(_tree_holdings(session, repo_root, workspace, branch, tickets, bases))
         except RuntimeError as exc:
-            # silent-ok: each ticket is still asked on its own below, and the next pass asks the tree again
+            # each ticket is still asked on its own below, and the next pass asks the tree again
             logger.warning("Could not tell whether the base holds %s: %s", branch, exc)
     return held
 

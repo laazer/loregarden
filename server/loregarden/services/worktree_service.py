@@ -31,7 +31,7 @@ from loregarden.services.directory_release import (
     directory_state,
     release_directory,
 )
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.process_identity import (
     BootIdentityUnavailable,
     ClaimIdentity,
@@ -39,6 +39,7 @@ from loregarden.services.process_identity import (
 )
 from loregarden.services.toolchain_links import link_ignored_toolchains
 from loregarden.services.workspace_paths import resolve_workspace_root
+from loregarden.services.worktree_environment import provision_worktree
 from sqlmodel import Session, select
 
 logger = logging.getLogger(__name__)
@@ -262,10 +263,28 @@ class WorktreeService:
 
         A tree cut before a project was installed in the parent, or before
         loregarden linked every project, would otherwise keep failing that
-        project's gate for as long as the ticket lives.
+        project's gate for as long as the ticket lives; and a lockfile a stage
+        changed is installed before the next stage runs.
         """
-        link_ignored_toolchains(self.repo_path, Path(worktree.worktree_path))
+        self._prepare(worktree.workspace_id, Path(worktree.worktree_path))
         return self._restamp_claim(worktree)
+
+    def _prepare(self, workspace_id: str, worktree_path: Path) -> None:
+        """Give a tree what git never puts in one: dependency links, then its own environments.
+
+        The environments install only when the tree's record says they are not
+        current (`worktree_environment`), so handing a tree back costs a hash.
+        """
+        link_ignored_toolchains(self.repo_path, worktree_path)
+        workspace = self.session.get(Workspace, workspace_id)
+        if workspace is None:
+            logger.warning(
+                "Workspace %s not found; worktree %s gets no environment provisioning",
+                workspace_id,
+                worktree_path,
+            )
+            return
+        provision_worktree(workspace, self.repo_path, worktree_path)
 
     def _restamp_claim(self, worktree: Worktree) -> Worktree:
         """Record the process reusing this tree as its claimant.
@@ -285,7 +304,7 @@ class WorktreeService:
         try:
             claim = ClaimIdentity.current()
         except BootIdentityUnavailable:
-            # silent-ok: the claim is bookkeeping, and an unstamped or stale one
+            # the claim is bookkeeping, and an unstamped or stale one
             # is read as unproven by the gate, which keeps the tree — so the
             # failure cannot license a delete. Logged, never swallowed quietly.
             logger.warning(
@@ -312,14 +331,22 @@ class WorktreeService:
         worktree.cleaned_at = datetime.now(timezone.utc)
         self.session.add(worktree)
         self.session.commit()
-        # silent-ok: pruning stale metadata is idempotent and best-effort; the
-        # next cleanup or `worktree add` prunes again if this one did nothing
-        run_git(
+        prune = run_git(
             ["worktree", "prune"],
             cwd=str(self.repo_path),
             check=False,
             capture_output=True,
         )
+        if prune.returncode != 0:
+            # Not fatal: the row is already retired. But `worktree add` does not
+            # prune, so the next add for this branch fails with "already checked
+            # out" unless someone can see why.
+            logger.warning(
+                "worktree prune failed in %s (rc=%s): %s",
+                self.repo_path,
+                prune.returncode,
+                (prune.stderr or "").strip(),
+            )
 
     def _refresh_onto(self, worktree_path: Path, branch: str, parent_branch: str) -> None:
         merged = run_git(
@@ -400,7 +427,7 @@ class WorktreeService:
             run_git(add_args, cwd=str(self.repo_path), check=True, capture_output=True)
             if existed and refresh:
                 self._refresh_onto(worktree_path, branch, parent_branch)
-            link_ignored_toolchains(self.repo_path, worktree_path)
+            self._prepare(workspace_id, worktree_path)
 
             head = run_git(
                 ["rev-parse", "HEAD"],

@@ -29,7 +29,7 @@ from pathlib import Path
 from loregarden.agents.cli_adapters import invocation_env
 from loregarden.db import session as db_session_module
 from loregarden.models.domain import AgentRun, AgentTransport
-from loregarden.services.run_output_files import (
+from loregarden.services.runs.run_output_files import (
     RunOutputPaths,
     ensure_dir,
     paths_for,

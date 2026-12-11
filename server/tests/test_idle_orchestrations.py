@@ -23,8 +23,8 @@ from loregarden.services.autopilot_retry import retry_reason
 from loregarden.services.idle_run_invariant import unheld_idle_tickets
 from loregarden.services.interruption_messages import expired_lease_message
 from loregarden.services.queue_repair import resolve_repair_route
-from loregarden.services.run_concurrency import ORCHESTRATION_LEASE
-from loregarden.services.run_service import settle_expired_orchestration_leases
+from loregarden.services.runs.run_concurrency import ORCHESTRATION_LEASE
+from loregarden.services.runs.run_service import settle_expired_orchestration_leases
 from sqlmodel import Session, select
 
 NOW = datetime.now(timezone.utc)

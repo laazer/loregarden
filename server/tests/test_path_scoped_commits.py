@@ -10,9 +10,9 @@ from unittest import mock
 
 import pytest
 from loregarden.models.domain import Ticket, WorkItemType, Workspace
-from loregarden.services import git_commit_push_service
-from loregarden.services.git_commit_push_service import commit_paths
-from loregarden.services.git_tree_paths import working_tree_paths
+from loregarden.services.git import git_commit_push_service
+from loregarden.services.git.git_commit_push_service import commit_paths
+from loregarden.services.git.git_tree_paths import working_tree_paths
 from sqlmodel import Session, SQLModel, create_engine
 
 

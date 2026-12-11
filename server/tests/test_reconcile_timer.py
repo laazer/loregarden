@@ -32,7 +32,7 @@ from loregarden.models.domain import (
 from loregarden.services import reconciliation
 from loregarden.services.reconcile_timer import start_reconcile_loop
 from loregarden.services.reconciliation import PERIODIC_STEPS, SweepStep, reconcile_once
-from loregarden.services.ticket_service import TicketService
+from loregarden.services.tickets.ticket_service import TicketService
 from sqlmodel import select
 
 #: The sweeps that assume every in-flight row belongs to a process that just

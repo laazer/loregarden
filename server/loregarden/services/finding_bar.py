@@ -52,7 +52,7 @@ from loregarden.services.reject_tests import (
     refuted_reason,
     standing,
 )
-from loregarden.services.stage_report import Finding, StageReport, parse_stage_report
+from loregarden.services.stages.stage_report import Finding, StageReport, parse_stage_report
 from loregarden.services.workflow_service import resolve_ticket_stages
 from sqlmodel import Session, select
 

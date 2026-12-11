@@ -6,9 +6,9 @@ from collections.abc import Callable, Mapping
 from typing import Any, NamedTuple
 
 from fastapi import HTTPException
-from loregarden.services.capacity_priority import LeaseNotWaiting
+from loregarden.services.capacity.capacity_priority import LeaseNotWaiting
+from loregarden.services.capacity.docker_leases import UnknownLease
 from loregarden.services.dependency_hold import DependencyHold
-from loregarden.services.docker_leases import UnknownLease
 from loregarden.services.github_pr_listing import GitHubReadError
 from loregarden.services.initiative_autopilot import AutopilotRefusedError
 from loregarden.services.initiative_membership import MembershipConflictError
@@ -33,11 +33,11 @@ from loregarden.services.operations.review_operations import CaptureNotFound
 from loregarden.services.operations.ticket_lists import ArtifactNotFound
 from loregarden.services.organization_gate_service import UnknownWorkspaceError
 from loregarden.services.pull_request_merge import MergeFailed, MergeRefused
-from loregarden.services.run_resolution import RunNotFound
-from loregarden.services.ticket_dependencies import DependencyCycleError
-from loregarden.services.ticket_growth_guard import SizeCapError
-from loregarden.services.ticket_ids import TicketNotFound
-from loregarden.services.ticket_revision_guard import TicketRevisionConflict
+from loregarden.services.runs.run_resolution import RunNotFound
+from loregarden.services.tickets.ticket_dependencies import DependencyCycleError
+from loregarden.services.tickets.ticket_growth_guard import SizeCapError
+from loregarden.services.tickets.ticket_ids import TicketNotFound
+from loregarden.services.tickets.ticket_revision_guard import TicketRevisionConflict
 from loregarden.services.work_admission import WorkQueued
 from loregarden.services.workspace_integration import InstallerError
 from loregarden.services.workspace_repository import RepositoryInitError

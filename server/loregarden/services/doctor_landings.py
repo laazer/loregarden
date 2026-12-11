@@ -36,9 +36,9 @@ from loregarden.models.domain import (
     TicketState,
     Workspace,
 )
-from loregarden.services.git_automation_config import base_branch
-from loregarden.services.git_merge_noco import is_ancestor, rev
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_automation_config import base_branch
+from loregarden.services.git.git_merge_noco import is_ancestor, rev
+from loregarden.services.git.git_subprocess import run_git
 from sqlmodel import Session, col, select
 
 #: Tickets named in the finding before it says "and N more".
@@ -206,7 +206,7 @@ def audit_landed_files(session: Session, workspace: Workspace, repo_root: Path) 
             if _awaiting_publish(repo_root, ticket, base, branch_tips):
                 continue
             added = _added_by(repo_root, ticket.landed_sha)
-        except RuntimeError:  # silent-ok: counted in `unreadable` and named in the finding
+        except RuntimeError:  # counted in `unreadable` and named in the finding
             unreadable.append(ticket.external_id)
             continue
         examined += 1
