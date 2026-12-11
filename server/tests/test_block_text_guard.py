@@ -261,7 +261,8 @@ def test_the_invariant_repairs_a_row_from_before_the_guard_and_keeps_its_words(
 #: the attribute or by passing it on to a writer as a keyword. The listener
 #: covers each one already; the list is what makes a new writer say so.
 BLOCKING_ISSUES_WRITERS: dict[str, str] = {
-    "agents/executors/permission_bridge.py": "assigns",
+    "agents/executors/bridge_cards.py": "assigns",
+    "agents/executors/bridge_scope_reroute.py": "assigns",
     "api/tickets.py": "passes on: route_workflow_stage, which assigns",
     "db/block_text_guard.py": "assigns: the guard itself, stripping what a flush writes",
     "db/closed_workflow_guard.py": "assigns",
