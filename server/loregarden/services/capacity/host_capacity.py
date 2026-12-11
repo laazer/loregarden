@@ -69,7 +69,7 @@ from datetime import datetime, timezone
 
 from loregarden.config import settings
 from loregarden.models.domain.enums_capacity import DockerCeilingSource
-from loregarden.services.docker_capacity import Ceiling
+from loregarden.services.capacity.docker_capacity import Ceiling
 
 logger = logging.getLogger(__name__)
 

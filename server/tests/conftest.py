@@ -23,7 +23,6 @@ from loregarden.services import (
     claude_session_usage,
     codex_discovery,
     discovery_cache,
-    docker_capacity,
     lmstudio_discovery,
     local_instances,
     opencode_discovery,
@@ -34,7 +33,8 @@ from loregarden.services import (
     usage_service,
     usage_snapshot_cache,
 )
-from loregarden.services.capacity_progress import PROGRESS_ENV
+from loregarden.services.capacity import docker_capacity
+from loregarden.services.capacity.capacity_progress import PROGRESS_ENV
 from loregarden.services.cli_settings import ADAPTER_BINARIES
 from loregarden.services.git import git_subprocess
 from loregarden.services.git.git_subprocess import GH_BINARY_ENV, GH_USER_ENV, GIT_LOCATION_ENV_VARS

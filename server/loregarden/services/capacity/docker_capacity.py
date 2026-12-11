@@ -37,7 +37,7 @@ from loregarden.models.domain.enums_capacity import (
     DockerFootprint,
     DockerProbeOutcome,
 )
-from loregarden.services.docker_subprocess import DockerVerbRefused, run_docker
+from loregarden.services.capacity.docker_subprocess import DockerVerbRefused, run_docker
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
 logger = logging.getLogger(__name__)

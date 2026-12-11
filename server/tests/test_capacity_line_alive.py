@@ -26,15 +26,15 @@ from loregarden.models.domain import (
     DockerLeaseEndReason,
 )
 from loregarden.models.domain.enums import utcnow
-from loregarden.services import capacity_run, docker_leases
-from loregarden.services.capacity_activity import WORKING_HOLD_COUNTS_SECONDS
-from loregarden.services.capacity_run import (
+from loregarden.services.capacity import capacity_run, docker_leases
+from loregarden.services.capacity.capacity_activity import WORKING_HOLD_COUNTS_SECONDS
+from loregarden.services.capacity.capacity_run import (
     DEFAULT_STALL_SECONDS,
     CapacityQueueStalled,
     CapacityRequest,
     acquire,
 )
-from loregarden.services.docker_ledger import load_pool
+from loregarden.services.capacity.docker_ledger import load_pool
 from sqlmodel import Session, select
 
 STALL = DEFAULT_STALL_SECONDS

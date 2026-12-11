@@ -25,8 +25,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from loregarden.models.domain.enums_capacity import DockerLivenessState, DockerProbeOutcome
-from loregarden.services.docker_capacity import DockerInvoke
-from loregarden.services.docker_subprocess import DockerVerbRefused, run_docker
+from loregarden.services.capacity.docker_capacity import DockerInvoke
+from loregarden.services.capacity.docker_subprocess import DockerVerbRefused, run_docker
 
 logger = logging.getLogger(__name__)
 

@@ -35,7 +35,7 @@ from loregarden.mcp.tool_ids import (
     McpTool,
 )
 from loregarden.models.domain import DockerCeilingSource, DockerGrantState
-from loregarden.services import docker_leases
+from loregarden.services.capacity import docker_leases
 from sqlmodel import Session
 from tests.mcp_helpers import call_mcp
 

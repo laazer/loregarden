@@ -20,7 +20,7 @@ from unittest import mock
 
 import pytest
 from loregarden.config import settings
-from loregarden.services.docker_subprocess import (
+from loregarden.services.capacity.docker_subprocess import (
     DockerVerbRefused,
     assert_read_only,
     run_docker,

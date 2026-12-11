@@ -33,10 +33,13 @@ from loregarden.models.domain import (
     WorkflowTemplate,
 )
 from loregarden.services.agent_group_runs import run_covered_keys
-from loregarden.services.capacity_errors import CapacityUnavailable
-from loregarden.services.capacity_line import renew_orchestration_lease, wait_while_line_moves
-from loregarden.services.docker_capacity import resolve_weights
-from loregarden.services.docker_leases import DockerReservation, release_lease, reserve
+from loregarden.services.capacity.capacity_errors import CapacityUnavailable
+from loregarden.services.capacity.capacity_line import (
+    renew_orchestration_lease,
+    wait_while_line_moves,
+)
+from loregarden.services.capacity.docker_capacity import resolve_weights
+from loregarden.services.capacity.docker_leases import DockerReservation, release_lease, reserve
 from loregarden.services.runs.run_cancellation import cancel_requested
 from loregarden.services.runs.run_wait_log import RunWaitLog
 from sqlmodel import Session, select

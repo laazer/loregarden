@@ -6,9 +6,9 @@ from collections.abc import Callable, Mapping
 from typing import Any, NamedTuple
 
 from fastapi import HTTPException
-from loregarden.services.capacity_priority import LeaseNotWaiting
+from loregarden.services.capacity.capacity_priority import LeaseNotWaiting
+from loregarden.services.capacity.docker_leases import UnknownLease
 from loregarden.services.dependency_hold import DependencyHold
-from loregarden.services.docker_leases import UnknownLease
 from loregarden.services.github_pr_listing import GitHubReadError
 from loregarden.services.initiative_autopilot import AutopilotRefusedError
 from loregarden.services.initiative_membership import MembershipConflictError

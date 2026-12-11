@@ -30,10 +30,10 @@ from dataclasses import dataclass, field
 
 from loregarden.config import settings
 from loregarden.models.domain import DockerLease, DockerProbeOutcome
-from loregarden.services.docker_capacity import DockerInvoke
-from loregarden.services.docker_ledger import OCCUPYING, container_names
-from loregarden.services.docker_probe import COMPOSE_PROJECT_LABEL, run_probe
-from loregarden.services.docker_subprocess import run_docker
+from loregarden.services.capacity.docker_capacity import DockerInvoke
+from loregarden.services.capacity.docker_ledger import OCCUPYING, container_names
+from loregarden.services.capacity.docker_probe import COMPOSE_PROJECT_LABEL, run_probe
+from loregarden.services.capacity.docker_subprocess import run_docker
 from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
 from sqlmodel import Session, col, select
 

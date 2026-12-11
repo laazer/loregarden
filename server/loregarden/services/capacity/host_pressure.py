@@ -31,7 +31,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from loregarden.services.host_capacity import read_busy_fraction
+from loregarden.services.capacity.host_capacity import read_busy_fraction
 
 #: Free memory at or below this is the host at its limit: macOS reports the
 #: critical pressure level from about here, and the kernel starts killing.

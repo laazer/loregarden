@@ -805,7 +805,7 @@ def test_the_parent_lease_invariant_detects_and_releases_a_terminal_runs_hold(
         DockerLease,
         DockerLeaseStatus,
     )
-    from loregarden.services.docker_leases import reserve
+    from loregarden.services.capacity.docker_leases import reserve
     from loregarden.testing.factories import make_workspace
     from tests.test_capacity_host_pool import _set_ceiling
 

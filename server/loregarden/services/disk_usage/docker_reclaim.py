@@ -29,7 +29,7 @@ from loregarden.models.domain import (
     DiskCleanupOutcome,
     DiskKind,
 )
-from loregarden.services.docker_subprocess import ANONYMOUS_VOLUME_NAME, run_docker_reclaim
+from loregarden.services.capacity.docker_subprocess import ANONYMOUS_VOLUME_NAME, run_docker_reclaim
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlmodel import Session
 

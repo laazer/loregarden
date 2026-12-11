@@ -35,9 +35,9 @@ from loregarden.models.domain import (
 )
 from loregarden.models.domain.enums import utcnow
 from loregarden.services.builtin_orchestrator import BuiltinOrchestrator
-from loregarden.services.capacity_line import wait_while_line_moves
-from loregarden.services.docker_leases import release_lease
-from loregarden.services.docker_ledger import as_utc
+from loregarden.services.capacity.capacity_line import wait_while_line_moves
+from loregarden.services.capacity.docker_leases import release_lease
+from loregarden.services.capacity.docker_ledger import as_utc
 from loregarden.services.gates.gate_capacity import GateCapacityUnavailable, acquire_gate_capacity
 from loregarden.services.gates.gate_recovery import GATE_DID_NOT_RUN_REASON, GateDecision
 from loregarden.services.gates.gate_runner import GateRunResult

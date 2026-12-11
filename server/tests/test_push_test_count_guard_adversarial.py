@@ -48,7 +48,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from loregarden.services.capacity_progress import (
+from loregarden.services.capacity.capacity_progress import (
     _STEP_MAX,
     LeaseProgress,
     describe_progress,

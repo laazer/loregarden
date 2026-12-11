@@ -59,9 +59,9 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.services import orchestration_capacity
-from loregarden.services.capacity_children import reserve_child
-from loregarden.services.docker_leases import reserve
-from loregarden.services.docker_ledger import OCCUPYING, load_pool
+from loregarden.services.capacity.capacity_children import reserve_child
+from loregarden.services.capacity.docker_leases import reserve
+from loregarden.services.capacity.docker_ledger import OCCUPYING, load_pool
 from loregarden.services.gates.gate_capacity import GateCapacityUnavailable, acquire_gate_capacity
 from loregarden.services.gates.gate_runner import run_transition_gates
 from loregarden.services.orchestration_profile import GatesConfig, OrchestrationProfile

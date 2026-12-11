@@ -57,17 +57,17 @@ from loregarden.models.domain import (
     OrchestrationRun,
 )
 from loregarden.models.domain.enums import utcnow
-from loregarden.services.capacity_activity import describe_hang, seconds_since_working
-from loregarden.services.capacity_errors import CapacityWaitStopped
-from loregarden.services.capacity_passing import is_standing
-from loregarden.services.docker_leases import (
+from loregarden.services.capacity.capacity_activity import describe_hang, seconds_since_working
+from loregarden.services.capacity.capacity_errors import CapacityWaitStopped
+from loregarden.services.capacity.capacity_passing import is_standing
+from loregarden.services.capacity.docker_leases import (
     DockerReservation,
     drain_waiters,
     reclaim_dead_holders,
     release_lease,
 )
-from loregarden.services.docker_ledger import OCCUPYING, as_utc
-from loregarden.services.docker_poll_guard import note_poll
+from loregarden.services.capacity.docker_ledger import OCCUPYING, as_utc
+from loregarden.services.capacity.docker_poll_guard import note_poll
 from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session, col, or_, select, update
 
