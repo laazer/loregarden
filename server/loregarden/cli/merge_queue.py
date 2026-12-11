@@ -17,6 +17,7 @@ a polling loop. See `services/merge_queue_wait.py`.
 from __future__ import annotations
 
 import argparse
+import functools
 import os
 import sys
 import urllib.error
@@ -30,6 +31,8 @@ from loregarden.services.merge_queue import QueueNotFound
 from loregarden.services.merge_queue_requests import EntryDetail, entry_detail
 from loregarden.services.merge_queue_wait import (
     EntryDidNotMerge,
+    HealthProbe,
+    ServerHealth,
     WaitPolicy,
     WaitStopped,
     wait_for_entry,
@@ -53,15 +56,34 @@ def _report(line: str) -> None:
     print(f"[{stamp}] {line}", file=sys.stderr, flush=True)
 
 
-def _server_up(url: str) -> bool:
+#: How long one /health probe waits for an answer before calling the server slow.
+PROBE_TIMEOUT_SECONDS = 5.0
+
+
+def _probe_server(url: str) -> HealthProbe:
+    """Up, slow (it took the connection and did not answer in time) or down (it did not take it)."""
     try:
-        with urllib.request.urlopen(f"{url}/health", timeout=5) as response:  # noqa: S310 - operator-set local URL
-            return response.status == 200
-    except (
-        urllib.error.URLError,
-        OSError,
-    ):  # silent-ok: an unreachable server is the answer; wait_for_entry reports it
-        return False
+        with urllib.request.urlopen(f"{url}/health", timeout=PROBE_TIMEOUT_SECONDS) as response:  # noqa: S310 - operator-set local URL
+            if response.status == 200:
+                return HealthProbe(ServerHealth.UP)
+            return HealthProbe(ServerHealth.DOWN, f"/health answered {response.status}")
+    except urllib.error.HTTPError as refused:
+        return HealthProbe(ServerHealth.DOWN, f"/health answered {refused.code}")
+    except urllib.error.URLError as failed:
+        # A timeout while connecting arrives wrapped; one while reading arrives bare.
+        return _unreached(failed.reason, url)
+    except OSError as failed:
+        return _unreached(failed, url)
+
+
+@functools.singledispatch
+def _unreached(reason: object, url: str) -> HealthProbe:
+    return HealthProbe(ServerHealth.DOWN, f"{url}: {reason}")
+
+
+@_unreached.register
+def _(reason: TimeoutError, url: str) -> HealthProbe:  # noqa: ARG001 - the dispatch signature
+    return HealthProbe(ServerHealth.SLOW, f"/health took longer than {PROBE_TIMEOUT_SECONDS:.0f} s")
 
 
 def _read(entry_id: str) -> EntryDetail:
@@ -96,7 +118,7 @@ def _wait_readable(args: argparse.Namespace) -> str:
     )
     try:
         entry = wait_for_entry(
-            lambda: _read(args.entry_id), lambda: _server_up(url), _report, policy
+            lambda: _read(args.entry_id), lambda: _probe_server(url), _report, policy
         )
     except QueueNotFound as missing:
         raise UsageError(str(missing)) from missing
@@ -123,7 +145,7 @@ def register(commands: argparse._SubParsersAction) -> None:
         "--unreachable-minutes",
         type=float,
         default=10.0,
-        help="Stop once the queue's server has not answered /health for this long.",
+        help="Stop once the queue's server has been down (refusing /health) this long; slow never stops it.",
     )
     wait.add_argument(
         "--server-url",

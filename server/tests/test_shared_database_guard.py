@@ -33,6 +33,7 @@ from loregarden.db.shared_database_guard import (
 from loregarden.mcp.tool_ids import McpTool
 from loregarden.models.domain import MergeQueueEntry, MergeQueueState
 from loregarden.services.git.git_subprocess import run_git
+from loregarden.services.merge_queue_wait import HealthProbe, ServerHealth
 from sqlalchemy import Engine, inspect
 from sqlmodel import Session, SQLModel, create_engine
 from tests.db_templates import copy_database
@@ -297,7 +298,9 @@ def test_merge_queue_wait_reads_the_entry_from_a_worktree_with_an_unshipped_migr
 ):
     entry_id = _merged_entry(live_from_worktree)
 
-    with mock.patch.object(merge_queue_cli, "_server_up", return_value=True):
+    with mock.patch.object(
+        merge_queue_cli, "_probe_server", return_value=HealthProbe(ServerHealth.UP)
+    ):
         code = cli_main(["merge-queue", "wait", entry_id, "--poll-seconds", "0"])
 
     out, err = capsys.readouterr()
@@ -352,7 +355,9 @@ def test_wait_with_no_database_exits_unreadable_and_creates_none(tmp_path):
 
 
 def test_wait_on_an_unknown_entry_is_a_usage_error_not_stopped(live_from_worktree):
-    with mock.patch.object(merge_queue_cli, "_server_up", return_value=True):
+    with mock.patch.object(
+        merge_queue_cli, "_probe_server", return_value=HealthProbe(ServerHealth.UP)
+    ):
         assert cli_main(["merge-queue", "wait", "no-such-entry"]) == EXIT_USAGE
 
 
