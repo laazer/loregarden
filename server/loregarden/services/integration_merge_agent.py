@@ -47,7 +47,6 @@ from __future__ import annotations
 
 import logging
 import shutil
-import tempfile
 import threading
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -102,6 +101,7 @@ from loregarden.services.runs.run_concurrency import new_run_code
 from loregarden.services.runs.run_failure import set_run_status
 from loregarden.services.runs.run_lease import lease_renewal
 from loregarden.services.runs.run_log_stream import bootstrap_run_log, finalize_run_log_artifact
+from loregarden.services.temp_holders import make_holder
 from sqlmodel import Session
 
 logger = logging.getLogger(__name__)
@@ -414,7 +414,7 @@ def _merge_in_worktree(
     move: MoveRef,
 ) -> tuple[MergeResolution, str]:
     branch_sha, base_sha = tips
-    holder = Path(tempfile.mkdtemp(prefix="loregarden-integration-merge-"))
+    holder = make_holder("loregarden-integration-merge-")
     tree = holder / "tree"
     added = _git(repo_root, "worktree", "add", "--detach", str(tree), branch_sha)
     if added.returncode != 0:

@@ -63,6 +63,10 @@ class Settings(BaseSettings):
     #: (`services.orphaned_temp_processes`), on the reconciliation pass. A
     #: sandbox never runs it: the main server owns this machine's processes.
     orphaned_temp_process_sweep_enabled: bool = True
+    #: Removing a loregarden temp checkout whose owner file names a process
+    #: that is gone (`services.temp_holders`), on the reconciliation pass. A
+    #: sandbox never runs it, for the same reason as the process sweep.
+    orphaned_temp_holder_sweep_enabled: bool = True
     #: The nightly workspace canary (`services.nightly_canary`), started by the
     #: reconciliation pass. Off here turns it off everywhere; a workspace's
     #: profile (`canary.enabled`) turns it off for that workspace alone.
