@@ -18,8 +18,9 @@ from loregarden.models.domain import (
     WorkItemType,
     Workspace,
 )
-from loregarden.services import git_automation, tree_publish_scheduler
-from loregarden.services.git_automation_config import enabled_steps, resolve_git_automation
+from loregarden.services import tree_publish_scheduler
+from loregarden.services.git import git_automation
+from loregarden.services.git.git_automation_config import enabled_steps, resolve_git_automation
 from loregarden.services.land_ticket import land_ticket
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.publish_ref import publish_ref_for

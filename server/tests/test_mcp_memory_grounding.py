@@ -23,7 +23,7 @@ from pathlib import Path
 import pytest
 from loregarden.mcp.tools import execute_tool, normalize_tool_arguments
 from loregarden.models.domain import GroundingVerdict, Worktree, WorktreeState
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.symbol_map import build_symbol_map
 from loregarden.services.symbol_map.checkout_identity import identify
 from loregarden.services.symbol_map.grounding import (

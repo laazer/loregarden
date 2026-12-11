@@ -22,7 +22,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Protocol
 
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 
 logger = logging.getLogger(__name__)
 

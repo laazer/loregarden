@@ -22,8 +22,9 @@ from loregarden.models.domain import (
     WorkItemType,
     Workspace,
 )
-from loregarden.services import git_automation, ux_answers
-from loregarden.services.git_automation import GENERATED_END, GENERATED_START
+from loregarden.services import ux_answers
+from loregarden.services.git import git_automation
+from loregarden.services.git.git_automation import GENERATED_END, GENERATED_START
 from loregarden.services.land_ticket import land_ticket
 from loregarden.services.publish_tree import publish_tree
 from loregarden.services.target_branch import resolve_target_branch

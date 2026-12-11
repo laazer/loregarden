@@ -160,7 +160,7 @@ def test_only_worktree_lifecycle_calls_the_destructive_half(name: str):
         # module tripped this census when the ticket was filed — the call, the
         # `"worktree remove failed"` error text, the operator remedy that
         # recommended the same command, and the docstring defending it.
-        "services/git_branch.py",
+        "services/git/git_branch.py",
     ],
 )
 def test_no_service_removes_a_checkout_behind_the_gate_s_back(module: str):
@@ -455,7 +455,7 @@ def test_a_worktree_can_be_added_at_that_path_again_once_the_tree_is_released(
 
 def _merge_always_conflicts(worktree_path: Path):
     """A `run_git` that fails every merge and records nothing else."""
-    from loregarden.services.git_subprocess import run_git as real_run_git
+    from loregarden.services.git.git_subprocess import run_git as real_run_git
 
     def fake(args, **kwargs):
         if args and args[0] == "merge" and "--abort" not in args:

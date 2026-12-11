@@ -13,7 +13,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from loregarden.services.git_automation import push_commit_as
+from loregarden.services.git.git_automation import push_commit_as
 from loregarden.services.push_checkout import PUSH_CHECKOUT_DIR, push_checkout
 from tests.worktree_helpers import commit_on, git, make_repo
 

@@ -70,8 +70,8 @@ from loregarden.services.gates.gate_capacity import (
     acquire_gate_capacity,
 )
 from loregarden.services.gates.gate_runner import GATE_EX_UNAVAILABLE, strip_ansi
-from loregarden.services.git_automation_config import resolve_git_automation
-from loregarden.services.git_subprocess import run_git, scrubbed_git_env
+from loregarden.services.git.git_automation_config import resolve_git_automation
+from loregarden.services.git.git_subprocess import run_git, scrubbed_git_env
 from loregarden.services.target_branch import target_branch_name
 from loregarden.services.toolchain_links import link_ignored_toolchains
 from loregarden.services.workspace_paths import resolve_workspace_root

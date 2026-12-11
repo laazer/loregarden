@@ -22,7 +22,7 @@ import json
 import pytest
 from loregarden.models.domain import AgentRun, RunStatus, Ticket, Workspace
 from loregarden.models.domain.enums import CommittedWorkBasis
-from loregarden.services.git_automation_config import serialize_override
+from loregarden.services.git.git_automation_config import serialize_override
 from loregarden.services.handoff_committed_work import uncommitted_ticket_work
 from loregarden.services.handoff_writer import HandoffWriteError, write_handoff
 from loregarden.services.tickets.ticket_worktree import resolve_execution_root

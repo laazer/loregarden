@@ -16,7 +16,7 @@ from loregarden.db.session import get_session
 from loregarden.models.domain import Workspace
 from loregarden.services import workspace_integration as integration
 from loregarden.services.change_pr import ChangeOutcome, ChangePrError
-from loregarden.services.git_subprocess import GhAccountUnavailable, configured_gh_token
+from loregarden.services.git.git_subprocess import GhAccountUnavailable, configured_gh_token
 from loregarden.services.operations import OperationId
 from loregarden.services.operations.organization_operations import WorkspaceIntegrationView
 from loregarden.services.organization_gate_service import UnknownWorkspaceError, workspace_for_slug

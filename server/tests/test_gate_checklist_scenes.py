@@ -6,7 +6,7 @@ from loregarden.services.gates.gate_checklist import (
     expand_gate_checklist_for_ticket,
     resolve_playtest_scenes,
 )
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 from sqlmodel import Session, select
 
 

@@ -29,7 +29,7 @@ from loregarden.services.artifact_content_bound import (
 )
 from loregarden.services.artifact_records import is_system_record
 from loregarden.services.block_settlement import settle_block
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.log_storage import read_log_lines
 from loregarden.services.parent_ref import live_diff_base
 from loregarden.services.runs.run_concurrency import find_active_run

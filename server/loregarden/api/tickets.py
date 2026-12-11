@@ -696,7 +696,7 @@ def commit_push_ticket(ticket_id: str, session: Session = Depends(get_session)) 
     ticket = session.get(Ticket, ticket_id)
     if not ticket:
         raise HTTPException(404, "Ticket not found")
-    from loregarden.services.git_commit_push_service import (
+    from loregarden.services.git.git_commit_push_service import (
         NothingToCommitError,
         commit_and_push_ticket_branch,
     )

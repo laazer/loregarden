@@ -44,8 +44,8 @@ from loregarden.services.directory_release import (
     ReleaseDisposition,
     directory_state,
 )
-from loregarden.services.git_merge_noco import is_ancestor
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_merge_noco import is_ancestor
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.own_tree_files import excluding_own_files
 from loregarden.services.parent_ref import parent_comparison_ref
 from loregarden.services.process_identity import (

@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from loregarden.models.domain import Ticket
 from loregarden.services.branch_names import resolve_ticket_branch
-from loregarden.services.git_merge_noco import rev
+from loregarden.services.git.git_merge_noco import rev
 from loregarden.services.integration_merge_budget import merge_turn_refusal
 from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.workspace_paths import resolve_workspace_root

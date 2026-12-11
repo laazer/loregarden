@@ -31,8 +31,8 @@ from pathlib import Path
 from loregarden.models.domain import Workspace, Worktree, WorktreeState
 from loregarden.services.active_workspaces import active_workspaces
 from loregarden.services.artifact_service import git_base_ref
-from loregarden.services.git_automation_config import resolve_git_automation
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_automation_config import resolve_git_automation
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.workspace_paths import resolve_workspace_root
 from loregarden.services.worktree_lifecycle import Retirement, retire_worktree
 from loregarden.services.worktree_service import WorktreeService

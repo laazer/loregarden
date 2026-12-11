@@ -27,7 +27,7 @@ from loregarden.services.gates.gate_capacity import GateCapacityUnavailable, acq
 from loregarden.services.gates.gate_dry_run_checkout import throwaway_checkout
 from loregarden.services.gates.gate_evidence import gate_config_digest
 from loregarden.services.gates.gate_tree_guard import fingerprint, rewrite_message, rewritten
-from loregarden.services.git_subprocess import scrubbed_git_env
+from loregarden.services.git.git_subprocess import scrubbed_git_env
 from loregarden.services.handoff_store import HANDOFF_SCRATCH_SUBDIR, export_for_gate
 from loregarden.services.orchestration_profile import (
     DEFAULT_GATE_TIMEOUT_SECONDS,

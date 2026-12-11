@@ -7,7 +7,7 @@ from unittest import mock
 import pytest
 from loregarden.agents.cli_adapters import build_triage_invocation, resolve_cli_invocation
 from loregarden.models.domain import Workspace
-from loregarden.services.git_subprocess import (
+from loregarden.services.git.git_subprocess import (
     GitDirsUnresolved,
     linked_worktree_git_dirs,
     run_git,

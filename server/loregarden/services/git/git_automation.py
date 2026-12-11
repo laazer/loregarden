@@ -36,8 +36,8 @@ from loregarden.services.branch_names import (
     chat_session_branch,
     validate_branch_name,
 )
-from loregarden.services.git_automation_config import enabled_steps
-from loregarden.services.git_subprocess import run_gh, run_git
+from loregarden.services.git.git_automation_config import enabled_steps
+from loregarden.services.git.git_subprocess import run_gh, run_git
 from loregarden.services.orchestration_profile import GitAutomationConfig
 from loregarden.services.own_tree_files import excluding_own_files
 from loregarden.services.push_checkout import PushCheckoutError, push_checkout

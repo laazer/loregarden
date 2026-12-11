@@ -42,9 +42,9 @@ from pathlib import Path
 from loregarden.models.domain import Ticket, TicketState
 from loregarden.services.branch_names import resolve_ticket_branch
 from loregarden.services.canary_guard import canary_run_for
-from loregarden.services.git_automation_config import base_branch
-from loregarden.services.git_merge_noco import rev
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_automation_config import base_branch
+from loregarden.services.git.git_merge_noco import rev
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.recorded_paths import ticket_recorded_paths
 from loregarden.services.target_branch import target_branch_name
 from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket

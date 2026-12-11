@@ -37,8 +37,8 @@ from pathlib import Path
 
 from loregarden.models.domain import Ticket, Workspace
 from loregarden.services.branch_names import validate_branch_name
-from loregarden.services.git_automation_config import base_branch
-from loregarden.services.git_merge_noco import (
+from loregarden.services.git.git_automation_config import base_branch
+from loregarden.services.git.git_merge_noco import (
     BranchTips,
     MoveRef,
     describe_signing,

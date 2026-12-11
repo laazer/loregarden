@@ -29,7 +29,7 @@ from loregarden.models.domain import (
 )
 from loregarden.services import organization_gate_service
 from loregarden.services.chat_worktree import resolve_chat_execution_root
-from loregarden.services.git_branch import ensure_ticket_branch
+from loregarden.services.git.git_branch import ensure_ticket_branch
 from loregarden.services.orchestration_profile import GitAutomationConfig
 from loregarden.services.primary_checkout import (
     DirtyPrimaryCheckoutError,

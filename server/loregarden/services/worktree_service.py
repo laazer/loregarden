@@ -31,7 +31,7 @@ from loregarden.services.directory_release import (
     directory_state,
     release_directory,
 )
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.process_identity import (
     BootIdentityUnavailable,
     ClaimIdentity,

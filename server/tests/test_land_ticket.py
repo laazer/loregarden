@@ -35,7 +35,7 @@ from tests.worktree_helpers import (
 )
 
 #: lg-milestone-that-928's fallback is logged by the helper that could not answer.
-NOCO_LOGGER = "loregarden.services.git_merge_noco"
+NOCO_LOGGER = "loregarden.services.git.git_merge_noco"
 
 
 @pytest.fixture(name="session")
@@ -325,7 +325,7 @@ def test_landing_happens_before_done_is_derived(session, workspace, repo, milest
 
 def test_a_git_failure_blocks_with_its_text(session, workspace, repo, milestone):
     ticket, target, _ = _ticket_with_work(session, workspace, repo, milestone, "lg-l-11")
-    from loregarden.services import git_merge_noco as module
+    from loregarden.services.git import git_merge_noco as module
 
     real = module.run_git
 
@@ -387,7 +387,7 @@ def _refusing_refresh(branch):
     target's. A compare-and-swap refusal is one of the non-conflict failures
     AC3 names, and it leaves `conflicted_files` empty.
     """
-    from loregarden.services import git_merge_noco as module
+    from loregarden.services.git import git_merge_noco as module
 
     real = module.run_git
 
@@ -864,7 +864,7 @@ def test_a_landing_commit_that_cannot_be_resolved_falls_back_loudly(
     fallback is a '' from `first_containing`, which always logs; the call site
     adds no second, quieter one.
     """
-    from loregarden.services import git_merge_noco as module
+    from loregarden.services.git import git_merge_noco as module
 
     ticket, target, tip, merge = _landed_by_hand(
         session, workspace, repo, milestone, "lg-l-928-blind"

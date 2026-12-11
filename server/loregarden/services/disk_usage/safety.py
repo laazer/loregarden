@@ -50,7 +50,7 @@ from loregarden.services.checkout_guard import checkout_removal_refusal, find_pr
 from loregarden.services.disk_usage.roots import ScanPlan, WorktreeRef, list_worktrees
 from loregarden.services.disk_usage.scanner import kind_for_name
 from loregarden.services.disk_usage.store import data_dir, database_path
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 from pydantic import BaseModel, Field
 from sqlmodel import Session, select
 

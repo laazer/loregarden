@@ -21,7 +21,7 @@ from lore_eden.instances import (
 )
 from loregarden.models.domain import Workspace
 from loregarden.services import review_capture, review_preview
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.review_capture import CaptureError, CapturePaths, capture_pages
 from loregarden.services.review_launcher import (
     LaunchError,

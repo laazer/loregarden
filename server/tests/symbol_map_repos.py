@@ -24,7 +24,7 @@ from loregarden.models.domain import (
     SymbolMapSymbol,
     Workspace,
 )
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 from sqlalchemy import event, text
 from sqlmodel import Session, SQLModel, create_engine, select
 from tests.repo_templates import from_template

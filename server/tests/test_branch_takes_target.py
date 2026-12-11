@@ -18,8 +18,8 @@ from loregarden.services import integration_merge_agent
 from loregarden.services.branch_names import resolve_ticket_branch
 from loregarden.services.branch_replay import replay_own_commits
 from loregarden.services.branch_takes_target import MergeTurnSeat, take_target
-from loregarden.services.git_branch import ensure_ticket_branch
-from loregarden.services.git_merge_noco import squash_twin
+from loregarden.services.git.git_branch import ensure_ticket_branch
+from loregarden.services.git.git_merge_noco import squash_twin
 from loregarden.services.integration_merge_budget import INTEGRATION_MERGE_STAGE
 from loregarden.services.worktree_service import WorktreeRefreshError, WorktreeService
 from sqlmodel import Session, select

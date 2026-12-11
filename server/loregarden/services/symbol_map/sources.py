@@ -33,7 +33,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from loregarden.models.domain.symbol_map_enums import ChangedPathsOutcome
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.symbol_map.values import detect
 from loregarden.services.worktree_snapshot import TreeSnapshot
 

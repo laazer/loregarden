@@ -21,7 +21,7 @@ from unittest import mock
 
 import pytest
 from loregarden.models.domain import Ticket, TicketState, WorkItemType, Workspace
-from loregarden.services.git_merge_noco import MergeOutcome
+from loregarden.services.git.git_merge_noco import MergeOutcome
 from loregarden.services.integration_branch_moves import mover
 from loregarden.services.land_ticket import LandSkip, land_ticket
 from loregarden.services.target_branch import refresh_integration_branch, resolve_target_branch
