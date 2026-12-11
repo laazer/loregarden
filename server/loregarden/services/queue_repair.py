@@ -58,8 +58,8 @@ from loregarden.services.stage_retry_budget import (
     resolve_stage_retry_budget,
     stage_retry_budget_state,
 )
-from loregarden.services.ticket_merge_turn import ticket_merge_turn_refusal
-from loregarden.services.ticket_rollup import reconcile_ancestors
+from loregarden.services.tickets.ticket_merge_turn import ticket_merge_turn_refusal
+from loregarden.services.tickets.ticket_rollup import reconcile_ancestors
 from loregarden.services.workflow_service import resolve_ticket_stages, workflow_instance_for
 from loregarden.services.workflow_state import set_stage_status
 from sqlmodel import Session, col, select

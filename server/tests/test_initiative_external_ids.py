@@ -25,13 +25,13 @@ from loregarden.api import tickets as tickets_api
 from loregarden.mcp.tools import execute_tool, normalize_tool_arguments
 from loregarden.models.domain import Ticket, WorkItemType, Workspace
 from loregarden.services.hierarchy_service import build_tree, collect_ticket_scope_ids
-from loregarden.services.ticket_discovery import (
+from loregarden.services.tickets.ticket_discovery import (
     compact_ticket_row,
     list_tickets_mcp,
     ticket_neighbors_mcp,
 )
-from loregarden.services.ticket_ids import resolve
-from loregarden.services.ticket_service import TicketService
+from loregarden.services.tickets.ticket_ids import resolve
+from loregarden.services.tickets.ticket_service import TicketService
 from sqlalchemy import text
 from sqlmodel import Session, select
 

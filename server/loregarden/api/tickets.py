@@ -64,16 +64,16 @@ from loregarden.services.runs.run_service import (
 from loregarden.services.stage_retry_budget import (
     StageRetryBudgetExceeded,
 )
-from loregarden.services.ticket_activity import (
+from loregarden.services.tickets.ticket_activity import (
     summarize_ticket_status,
 )
-from loregarden.services.ticket_detail_view import (
+from loregarden.services.tickets.ticket_detail_view import (
     ticket_detail,
 )
-from loregarden.services.ticket_ids import resolve as resolve_external_id
-from loregarden.services.ticket_import_service import TicketImportService
-from loregarden.services.ticket_service import TicketService
-from loregarden.services.ticket_summaries import apply_ticket_query_filters, workspace_scope
+from loregarden.services.tickets.ticket_ids import resolve as resolve_external_id
+from loregarden.services.tickets.ticket_import_service import TicketImportService
+from loregarden.services.tickets.ticket_service import TicketService
+from loregarden.services.tickets.ticket_summaries import apply_ticket_query_filters, workspace_scope
 from loregarden.services.workflow_reassignment import describe_reassignment
 from loregarden.services.workflow_service import (
     prime_workflow_instances,
@@ -207,7 +207,7 @@ class TicketListQuery(
 def list_tickets(
     query: Annotated[TicketListQuery, Query()], session: Session = Depends(get_session)
 ) -> list[TicketSummary]:
-    """The board's ticket list; see `services.ticket_summaries`."""
+    """The board's ticket list; see `services.tickets.ticket_summaries`."""
     return run_rest_operation(session, OperationId.TICKET_SUMMARIES, query.model_dump())
 
 

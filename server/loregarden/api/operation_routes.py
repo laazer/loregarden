@@ -34,10 +34,10 @@ from loregarden.services.operations.ticket_lists import ArtifactNotFound
 from loregarden.services.organization_gate_service import UnknownWorkspaceError
 from loregarden.services.pull_request_merge import MergeFailed, MergeRefused
 from loregarden.services.runs.run_resolution import RunNotFound
-from loregarden.services.ticket_dependencies import DependencyCycleError
-from loregarden.services.ticket_growth_guard import SizeCapError
-from loregarden.services.ticket_ids import TicketNotFound
-from loregarden.services.ticket_revision_guard import TicketRevisionConflict
+from loregarden.services.tickets.ticket_dependencies import DependencyCycleError
+from loregarden.services.tickets.ticket_growth_guard import SizeCapError
+from loregarden.services.tickets.ticket_ids import TicketNotFound
+from loregarden.services.tickets.ticket_revision_guard import TicketRevisionConflict
 from loregarden.services.work_admission import WorkQueued
 from loregarden.services.workspace_integration import InstallerError
 from loregarden.services.workspace_repository import RepositoryInitError

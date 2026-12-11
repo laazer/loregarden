@@ -254,7 +254,7 @@ def test_a_present_checkout_with_a_leftover_live_park_is_not_the_still_parked_sk
     A PRESENT checkout with a leftover live park must still reach `_keep_reason`
     / `_remove`. 1416 is PRESENT + parked_at ABSENT and is OUT of this ticket.
     """
-    from loregarden.services.ticket_worktree import resolve_execution_root
+    from loregarden.services.tickets.ticket_worktree import resolve_execution_root
 
     ticket = Ticket(
         external_id="lg-leftover-park",

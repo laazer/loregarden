@@ -11,7 +11,7 @@ primary key on any initiative-reachable path, and SQLAlchemy answers that with
 64 sites in the package re-derived that rule locally: 49 bare, 8 spelled as a
 truthiness ternary (one of which guards the wrong operand), 7 carrying the correct
 inline `is not None` guard. The fix is one read-side accessor,
-`services.ticket_workspace_binding.workspace_for_ticket`, and this census.
+`services.tickets.ticket_workspace_binding.workspace_for_ticket`, and this census.
 
 Why a shape-spelled AST walk and not a grep. The ticket's own verification grep is
 spelled against the variable name `ticket`, and 8 of the 64 sites name their receiver
@@ -50,14 +50,14 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import NamedTuple
 
+import loregarden
 import pytest
-from loregarden.services import ticket_workspace_binding as binding_module
 from tests.source_ast import parse_path, parse_source
 
 #: The module that owns the answer, and so the one place allowed the raw lookup.
 #: The allowlist holds the accessor module alone: leaving the canonical idiom
 #: inlined anywhere else leaves a template for the next copy.
-ACCESSOR_MODULE = Path("services/ticket_workspace_binding.py")
+ACCESSOR_MODULE = Path("services/tickets/ticket_workspace_binding.py")
 ACCESSOR_NAME = "workspace_for_ticket"
 
 #: The row type the accessor answers for, and so the one this census can name a
@@ -881,7 +881,7 @@ def _scopes(tree: ast.Module) -> list[tuple[ast.AST, str]]:
 
 
 def _package_root() -> Path:
-    return Path(binding_module.__file__).resolve().parent.parent
+    return Path(loregarden.__file__).resolve().parent
 
 
 def _package_sources() -> list[tuple[Path, str]]:

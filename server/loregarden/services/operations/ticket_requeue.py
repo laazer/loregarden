@@ -28,7 +28,7 @@ from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.requeue import requeue_stage
 from loregarden.services.runs.run_concurrency import find_active_stage_run
-from loregarden.services.ticket_state_payload import ticket_state_payload
+from loregarden.services.tickets.ticket_state_payload import ticket_state_payload
 from loregarden.services.workflow_state import parse_stage_map
 from pydantic import BaseModel, ConfigDict, field_validator
 from sqlmodel import Session

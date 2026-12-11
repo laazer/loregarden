@@ -11,12 +11,12 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.services.hierarchy_service import validate_parent_assignment
-from loregarden.services.ticket_import import (
+from loregarden.services.tickets.ticket_import import (
     enrich_import_preview,
     parse_import_files,
     should_show_import_preview,
 )
-from loregarden.services.ticket_service import TicketService
+from loregarden.services.tickets.ticket_service import TicketService
 from sqlmodel import Session, select
 
 

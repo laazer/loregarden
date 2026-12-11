@@ -27,7 +27,7 @@ from loregarden.services.artifact_service import git_base_ref
 from loregarden.services.branch_names import resolve_ticket_branch
 from loregarden.services.git_subprocess import run_git
 from loregarden.services.review_kit import ReviewStep, TicketReviewKit
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.workspace_paths import resolve_workspace_root
 from sqlmodel import Session
 

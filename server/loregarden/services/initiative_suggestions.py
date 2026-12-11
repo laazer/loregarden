@@ -56,8 +56,8 @@ from loregarden.services.initiative_forecast import measure_paces
 from loregarden.services.initiative_plan_service import update_plan
 from loregarden.services.initiative_service import workspace_slugs
 from loregarden.services.sql_like import like_contains
-from loregarden.services.ticket_rollup import reconcile_lineage
-from loregarden.services.ticket_service import TicketService
+from loregarden.services.tickets.ticket_rollup import reconcile_lineage
+from loregarden.services.tickets.ticket_service import TicketService
 from sqlmodel import Session, col, select
 
 #: Who an initiative created from a suggestion is attributed to.

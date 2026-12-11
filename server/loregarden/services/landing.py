@@ -79,7 +79,7 @@ from loregarden.services.land_verification import LAND_BLOCK_LEAD, VerifyOutcome
 from loregarden.services.orchestrator_decisions import record_orchestrator_decision
 from loregarden.services.repair_brief import arm_repair_turn
 from loregarden.services.target_branch import subtree_root
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.tree_publish_scheduler import (
     publish_and_settle,
     schedule_tree_publish,

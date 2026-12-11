@@ -11,7 +11,7 @@ import pytest
 from loregarden.models.domain import Ticket, WorkItemType, Workspace
 from loregarden.services.git_branch import ensure_ticket_branch
 from loregarden.services.target_branch import resolve_target_branch
-from loregarden.services.ticket_worktree import resolve_execution_root
+from loregarden.services.tickets.ticket_worktree import resolve_execution_root
 from loregarden.services.worktree_service import WorktreeRefreshError, WorktreeService
 from sqlmodel import Session
 from tests.worktree_helpers import commit_on, git, make_repo, make_run

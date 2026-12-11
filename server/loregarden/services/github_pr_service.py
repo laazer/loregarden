@@ -9,8 +9,8 @@ from loregarden.models.domain import Artifact, ArtifactKind, Ticket, Workspace
 from loregarden.services.canary_guard import canary_refusal
 from loregarden.services.git_subprocess import run_gh, run_git
 from loregarden.services.target_branch import landing_target
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
-from loregarden.services.ticket_worktree import resolve_ticket_root
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_worktree import resolve_ticket_root
 from loregarden.services.workspace_paths import resolve_workspace_root
 from sqlmodel import Session
 

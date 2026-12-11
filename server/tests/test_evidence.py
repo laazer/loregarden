@@ -36,7 +36,9 @@ def session_and_ticket(tmp_path, git_repo):
     )
     session.add(ticket)
     session.commit()
-    return session, ticket
+    yield session, ticket
+    session.close()
+    engine.dispose()
 
 
 def test_evidence_tool_is_registered_and_auto_approved():

@@ -55,7 +55,7 @@ from loregarden.services.stage_fanout_service import (
     launch_fanout,
     promote_attempt,
 )
-from loregarden.services.ticket_worktree import resolve_ticket_root
+from loregarden.services.tickets.ticket_worktree import resolve_ticket_root
 from loregarden.services.workflow_state import initial_stages_json
 from loregarden.services.worktree_lifecycle import Retirement
 from loregarden.services.worktree_premises import KeepReason

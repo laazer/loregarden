@@ -40,7 +40,10 @@ from loregarden.services.reference_survey.passes import (
     store_map,
 )
 from loregarden.services.reference_survey.schemas import ReadIn
-from loregarden.services.ticket_growth_guard import MAX_DESCRIPTION_CHARS, guard_description_growth
+from loregarden.services.tickets.ticket_growth_guard import (
+    MAX_DESCRIPTION_CHARS,
+    guard_description_growth,
+)
 from sqlmodel import Session
 from tests.source_ast import parse_path
 from tests.survey_support import build_world, running_pass, write_tree

@@ -27,7 +27,7 @@ fail constantly and correctly describe nothing.
 **(c) The exemption is structural, not a flag that happened to be None.** The
 guard is called from the two caller-driven edges — ``PATCH /api/tickets/{id}``
 and the MCP ``loregarden_update_ticket`` handler — and never from the shared
-applier ``services/ticket_manual_edit.update_ticket_manual``, which has ten
+applier ``services/tickets/ticket_manual_edit.update_ticket_manual``, which has ten
 non-test callers: those two, and eight system writers. Inside the applier the
 exemption would be "the optional field was None" on eight call sites that reach
 it by accident; at the edges the system's writes never reach the guard at all.
@@ -101,7 +101,7 @@ def claim_ticket_revision(session: Session, *, ticket_id: str, expected_revision
     ``synchronize_session=False`` leaves ``revision`` **clean** on any ``Ticket``
     already loaded in this session, and that is load-bearing rather than
     incidental: the CAS owns one bump and the in-body bumps in
-    ``services/ticket_manual_edit.py`` are left alone, which is only safe
+    ``services/tickets/ticket_manual_edit.py`` are left alone, which is only safe
     because SQLAlchemy flushes dirty attributes. A value nobody assigned is
     never written back over the claim. So this must not assign, ``refresh`` or
     ``expire`` ``revision`` on a loaded instance — the tempting repair for the
