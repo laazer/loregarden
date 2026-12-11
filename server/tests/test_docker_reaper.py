@@ -33,9 +33,9 @@ from loregarden.models.domain import (
     DockerProbeOutcome,
     RunStatus,
 )
-from loregarden.services import docker_leases, docker_reaper
-from loregarden.services.capacity_line import wait_while_line_moves
-from loregarden.services.docker_probe import DockerLiveness
+from loregarden.services.capacity import docker_leases, docker_reaper
+from loregarden.services.capacity.capacity_line import wait_while_line_moves
+from loregarden.services.capacity.docker_probe import DockerLiveness
 from sqlmodel import Session
 from tests.factories import make_agent_run, make_workspace
 
@@ -417,7 +417,7 @@ def test_a_waiter_takes_back_capacity_from_a_holder_whose_process_is_gone(sessio
 
 def _parent_and_child(session, *, pid: int | None, orchestration_run_id: str):
     from loregarden.models.domain import CapacityPool, DockerHolderKind
-    from loregarden.services.capacity_children import reserve_child
+    from loregarden.services.capacity.capacity_children import reserve_child
     from tests.test_capacity_host_pool import _set_ceiling
 
     # Pinned rather than probed: `NoLivenessProbe` refuses anything but `info`,
@@ -449,7 +449,7 @@ def _parent_and_child(session, *, pid: int | None, orchestration_run_id: str):
 
 def _host_totals(session) -> tuple[float, int]:
     from loregarden.models.domain import CapacityPool
-    from loregarden.services.docker_ledger import load_pool
+    from loregarden.services.capacity.docker_ledger import load_pool
 
     session.expire_all()
     row = load_pool(session, CapacityPool.HOST)

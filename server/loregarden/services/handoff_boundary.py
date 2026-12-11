@@ -29,8 +29,8 @@ from loregarden.models.domain import (
     Ticket,
     Workspace,
 )
-from loregarden.services.git_boundary import boundary_of_run
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_boundary import boundary_of_run
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.handoff_store import boundary_from_doc, latest_handoff_doc
 from loregarden.services.orchestration_profile import resolve_orchestration_profile
 from loregarden.services.stages.stage_parking import park_stage

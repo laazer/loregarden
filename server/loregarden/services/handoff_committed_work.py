@@ -26,7 +26,7 @@ from pathlib import Path
 
 from loregarden.models.domain import Ticket
 from loregarden.models.domain.enums import CommittedWorkBasis
-from loregarden.services.git_boundary import read_boundary
+from loregarden.services.git.git_boundary import read_boundary
 from loregarden.services.recorded_paths import ticket_recorded_paths
 from sqlmodel import Session
 

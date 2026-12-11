@@ -30,9 +30,9 @@ from loregarden.models.domain import (
     DockerLeaseStatus,
     GateOutcome,
 )
-from loregarden.services.capacity_line import retry_while_pool_moves
-from loregarden.services.docker_leases import release_lease
-from loregarden.services.docker_ledger import load_pool
+from loregarden.services.capacity.capacity_line import retry_while_pool_moves
+from loregarden.services.capacity.docker_leases import release_lease
+from loregarden.services.capacity.docker_ledger import load_pool
 from loregarden.services.gates.gate_capacity import GateCapacityUnavailable, acquire_gate_capacity
 from loregarden.services.gates.gate_runner import run_transition_gates
 from loregarden.services.orchestration_profile import GatesConfig, OrchestrationProfile
@@ -165,7 +165,7 @@ def test_the_profile_yaml_spelling_round_trips() -> None:
 
 def _parent(session, ticket, workspace, *, cpus: float = 0.5):
     """The run-scoped parent, shaped as `orchestration_capacity` creates it."""
-    from loregarden.services.docker_leases import reserve
+    from loregarden.services.capacity.docker_leases import reserve
 
     reservation = reserve(
         session,

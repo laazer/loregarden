@@ -27,13 +27,13 @@ from loregarden.models.domain import (
     DockerLeaseStatus,
     DockerWaitBasis,
 )
-from loregarden.services import docker_leases
-from loregarden.services.capacity_children import reserve_child
-from loregarden.services.capacity_line import leases_ahead, retry_while_pool_moves
-from loregarden.services.capacity_passing import Room, passing_leaves_head_alone
-from loregarden.services.docker_leases import DockerReservation
-from loregarden.services.docker_ledger import load_pool
-from loregarden.services.docker_wait_estimate import estimate_waits
+from loregarden.services.capacity import docker_leases
+from loregarden.services.capacity.capacity_children import reserve_child
+from loregarden.services.capacity.capacity_line import leases_ahead, retry_while_pool_moves
+from loregarden.services.capacity.capacity_passing import Room, passing_leaves_head_alone
+from loregarden.services.capacity.docker_leases import DockerReservation
+from loregarden.services.capacity.docker_ledger import load_pool
+from loregarden.services.capacity.docker_wait_estimate import estimate_waits
 from sqlmodel import Session, select
 from tests.test_capacity_host_pool import _reserve as _work
 from tests.test_capacity_host_pool import _set_ceiling

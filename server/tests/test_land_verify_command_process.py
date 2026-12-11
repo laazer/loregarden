@@ -21,7 +21,7 @@ from unittest import mock
 
 from loregarden.models.domain import DockerFootprint, GateOutcome
 from loregarden.services import land_verification
-from loregarden.services.docker_capacity import resolve_weights
+from loregarden.services.capacity.docker_capacity import resolve_weights
 from loregarden.services.land_verification import run_verify_command
 
 SLOW_TREE = """

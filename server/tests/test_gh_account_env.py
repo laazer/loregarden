@@ -13,7 +13,7 @@ from unittest import mock
 
 import pytest
 from loregarden.services.gh_account_env import gh_user_from_env_file, prime_gh_user_env
-from loregarden.services.git_subprocess import GH_USER_ENV, run_git
+from loregarden.services.git.git_subprocess import GH_USER_ENV, run_git
 
 
 def _git(cwd: Path, *args: str) -> None:

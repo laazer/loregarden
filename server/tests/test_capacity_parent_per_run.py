@@ -40,8 +40,8 @@ from loregarden.models.domain import (
     TicketState,
 )
 from loregarden.services import orchestration_capacity
-from loregarden.services.capacity_children import reserve_child
-from loregarden.services.docker_ledger import OCCUPYING, load_pool
+from loregarden.services.capacity.capacity_children import reserve_child
+from loregarden.services.capacity.docker_ledger import OCCUPYING, load_pool
 from loregarden.services.gates.gate_runner import run_transition_gates
 from loregarden.services.lane_count import lane_count
 from loregarden.services.orchestration_profile import GatesConfig, OrchestrationProfile
@@ -543,7 +543,7 @@ def test_the_standing_parent_hold_fits_the_host_ceiling_at_the_live_lane_count(s
     the parent's size is a profile field: at 3 lanes SERVICE becomes affordable
     (3.0 + 0.75 = 3.75), and above 8 lanes even LIGHT is marginal.
     """
-    from loregarden.services.docker_capacity import resolve_weights
+    from loregarden.services.capacity.docker_capacity import resolve_weights
     from loregarden.services.lane_count import store_lane_count
 
     # The measured configuration is replayed; the arithmetic is still computed

@@ -65,7 +65,7 @@ from loregarden.services.doctor_gate_commands import (
 from loregarden.services.doctor_landings import check_landed_files_reach_base
 from loregarden.services.doctor_memory_graphs import check_memory_graphs_readable
 from loregarden.services.doctor_unrun_gates import check_unrun_gates
-from loregarden.services.git_subprocess import (
+from loregarden.services.git.git_subprocess import (
     GH_USER_ENV,
     GIT_LOCATION_ENV_VARS,
     GhAccountUnavailable,
@@ -78,6 +78,10 @@ from loregarden.services.orchestration_profile import resolve_orchestration_prof
 from loregarden.services.preflight_ledger import PreflightLedger
 from loregarden.services.stages.stage_parking import park_stage
 from loregarden.services.studio_drift import detect_all_drift
+from loregarden.services.thresholds.audit import audit_finding, run_audit
+from loregarden.services.thresholds.documents import SOURCE_DOCS, db_bodies
+from loregarden.services.thresholds.registry import THRESHOLDS
+from loregarden.services.thresholds.render import default_repo_root
 from loregarden.services.workspace_paths import resolve_agent_context_dir
 from loregarden.services.workspace_readiness import check_workspace_readiness
 from loregarden.services.worktree_environment import stamped_report
@@ -589,6 +593,9 @@ def check_studio_draft_drift(
                 (f"{item.draft_transition_count} vs {item.template_transition_count} transitions")
                 if item.draft_transition_count != item.template_transition_count
                 else "",
+                "workflow gate commands changed"
+                if item.draft_gate_commands != item.template_gate_commands
+                else "",
             )
             if part
         )
@@ -751,6 +758,54 @@ def check_agent_detach_transport(
     )
 
 
+def check_threshold_audit(session: Session, workspace: Workspace, repo_root: Path) -> DoctorFinding:
+    """Numbers an agent-facing document quotes that the code does not enforce.
+
+    DELIBERATELY NOT IN `DISPATCH_PREFLIGHT_CHECKS`, as `check_gate_commands_resolve`
+    is not, and for a sharper reason than that one: a preflight FAIL parks the
+    stage into the approval inbox (`park_for_environment` ->
+    `ApprovalCardStagePark`), so one prose number out of step with its constant
+    would halt every stage in every workspace behind a hand-cleared approval.
+    This check's whole subject is prose drift, which is worth reporting and
+    never worth stopping the control plane for. It earns its place on demand.
+
+    The corpus is loregarden's own `SOURCE_DOCS` plus the database bodies an
+    agent reads, so it is read from THIS checkout rather than from the workspace
+    under test: the registry's locators are paths in this tree. `repo_root` is
+    therefore IGNORED, and taken from `render.default_repo_root()` instead; the
+    argument stays in the signature because every entry in `CHECKS` has it.
+    Passing it through would scan another workspace's AGENTS.md against this
+    registry and name this checkout's corpus as unreadable there.
+
+    WHAT IT DOES NOT CATCH: a number in a document the table does not declare,
+    and a numeral inside a fenced block. Both are counted and published as
+    stated holes rather than left as a silence, because an exemption with no
+    number beside it reads as coverage.
+    """
+    del workspace, repo_root
+    try:
+        audit = run_audit(
+            default_repo_root(),
+            docs=SOURCE_DOCS,
+            thresholds=THRESHOLDS,
+            db_bodies=db_bodies(session),
+        )
+    except OSError as exc:
+        # A scan that died must never read as a clean audit: every count would
+        # be zero, which is exactly what a spotless tree looks like. `run_checks`
+        # would catch this too, but this check is also called directly.
+        return DoctorFinding(
+            check=DoctorCheck.THRESHOLD_AUDIT,
+            status=DoctorStatus.FAIL,
+            finding=f"The threshold scan could not run, so nothing was checked: {exc}",
+            remediation=(
+                "Fix the error above and re-run `loregarden_doctor`; until then no number in "
+                "any agent-facing document has been compared with the code."
+            ),
+        )
+    return audit_finding(audit)
+
+
 CHECKS: dict[DoctorCheck, Callable[[Session, Workspace, Path], DoctorFinding]] = {
     DoctorCheck.GIT_CORE_BARE: check_git_core_bare,
     DoctorCheck.GIT_ENV_LEAK: check_git_env_leak,
@@ -776,6 +831,7 @@ CHECKS: dict[DoctorCheck, Callable[[Session, Workspace, Path], DoctorFinding]] =
     DoctorCheck.AGENT_DETACH_TRANSPORT: check_agent_detach_transport,
     DoctorCheck.LANDED_FILES_REACH_BASE: check_landed_files_reach_base,
     DoctorCheck.KEPT_CODE_TICKETS: check_kept_code_tickets,
+    DoctorCheck.THRESHOLD_AUDIT: check_threshold_audit,
     DoctorCheck.MEMORY_GRAPHS_READABLE: check_memory_graphs_readable,
     DoctorCheck.WORKSPACE_READINESS: check_workspace_readiness,
     DoctorCheck.UNRUN_GATES: check_unrun_gates,

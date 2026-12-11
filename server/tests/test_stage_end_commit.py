@@ -32,7 +32,7 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.services.chat_publish import report_ticket_turn
-from loregarden.services.git_automation_config import serialize_override
+from loregarden.services.git.git_automation_config import serialize_override
 from loregarden.services.invariant_registry import LANDED_WORK_IS_COMMITTED
 from loregarden.services.landing_uncommitted import uncommitted_at_landing
 from loregarden.services.orchestration import OrchestrationService

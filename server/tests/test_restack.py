@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
-from loregarden.services.git_merge_noco import landed_prefix, restack_onto, squash_onto
+from loregarden.services.git.git_merge_noco import landed_prefix, restack_onto, squash_onto
 from tests.worktree_helpers import commit_on, git, make_repo
 
 

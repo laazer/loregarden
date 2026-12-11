@@ -37,7 +37,7 @@ from loregarden.models.domain import (
     ReworkStopReason,
     Ticket,
 )
-from loregarden.services.git_commit_push_service import head_commit_sha
+from loregarden.services.git.git_commit_push_service import head_commit_sha
 from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.workspace_paths import resolve_run_root, resolve_workspace_root
 from sqlmodel import Session, select

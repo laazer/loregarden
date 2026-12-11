@@ -35,7 +35,7 @@ from loregarden.services.acceptance_criteria import (
     serialize_criteria,
 )
 from loregarden.services.compatibility_posture import apply_compatibility_posture
-from loregarden.services.git_automation_config import serialize_override
+from loregarden.services.git.git_automation_config import serialize_override
 from loregarden.services.hierarchy_service import reparent_ticket
 from loregarden.services.piece_model import PIECE_FIELD_NAMES, piece_fields_of, resolve_piece_edit
 from loregarden.services.stages.stage_liveness import refuse_unrun_running

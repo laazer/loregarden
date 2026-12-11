@@ -43,7 +43,7 @@ from loregarden.services.branch_takes_target import MergeTurnSeat
 from loregarden.services.criterion_split import split_instead_of_pausing
 from loregarden.services.dependency_hold import link_reported_prerequisites
 from loregarden.services.finding_bar import PriorFinding, settle_review, settled_as_recorded
-from loregarden.services.git_branch import ensure_ticket_branch
+from loregarden.services.git.git_branch import ensure_ticket_branch
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.orchestration_profile import ProfileUnreadableError

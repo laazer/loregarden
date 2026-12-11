@@ -1175,6 +1175,8 @@ class StudioWorkflowCreate(SQLModel):
     description: str = ""
     stages: list[StudioWorkflowStage] = Field(default_factory=list)
     transitions: list[dict[str, str]] = Field(default_factory=list)
+    #: See `StudioWorkflowView.gate_commands`.
+    gate_commands: list[str] = Field(default_factory=list)
 
 
 class StudioWorkflowUpdate(SQLModel):
@@ -1182,6 +1184,8 @@ class StudioWorkflowUpdate(SQLModel):
     description: str | None = None
     stages: list[StudioWorkflowStage] | None = None
     transitions: list[dict[str, str]] | None = None
+    #: Replaces the workflow's list when given; None leaves it as it is.
+    gate_commands: list[str] | None = None
     change_note: str | None = None
 
 
@@ -1192,6 +1196,9 @@ class StudioWorkflowView(SQLModel):
     description: str
     stages: list[StudioWorkflowStage]
     transitions: list[dict[str, str]]
+    #: Commands run on every handoff of this workflow, after the workspace's own
+    #: and before the stage's (`gate_runner.collect_gate_commands`).
+    gate_commands: list[str]
     published_template_id: str | None = None
     published_template_slug: str = ""
     built_in: bool = False

@@ -12,7 +12,7 @@ from unittest import mock
 
 import pytest
 from loregarden.models.domain import Ticket, Workspace, Worktree, WorktreeState
-from loregarden.services.git_automation_config import serialize_override
+from loregarden.services.git.git_automation_config import serialize_override
 from loregarden.services.tickets.ticket_worktree import resolve_execution_root, resolve_ticket_root
 from loregarden.services.worktree_service import WorktreeService
 from sqlmodel import Session

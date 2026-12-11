@@ -34,7 +34,7 @@ from loregarden.models.domain import (
 )
 from loregarden.models.domain.block_kinds import is_block_pointer
 from loregarden.services import missing_input_decision
-from loregarden.services.capacity_errors import CAPACITY_UNAVAILABLE_PREFIX
+from loregarden.services.capacity.capacity_errors import CAPACITY_UNAVAILABLE_PREFIX
 from loregarden.services.decision_fold import fold_question_into_decision, pending_question_restated
 from loregarden.services.interruption_messages import (
     DISPATCH_REFUSED_TERMINAL_PARENT_PREFIX,

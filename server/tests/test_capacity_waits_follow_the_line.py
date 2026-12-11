@@ -37,9 +37,10 @@ from loregarden.models.domain import (
     WorkflowStageDef,
 )
 from loregarden.models.domain.enums import utcnow
-from loregarden.services import capacity_line, docker_leases, orchestration_capacity
-from loregarden.services.capacity_activity import WORKING_HOLD_COUNTS_SECONDS
-from loregarden.services.docker_leases import DockerReservation
+from loregarden.services import orchestration_capacity
+from loregarden.services.capacity import capacity_line, docker_leases
+from loregarden.services.capacity.capacity_activity import WORKING_HOLD_COUNTS_SECONDS
+from loregarden.services.capacity.docker_leases import DockerReservation
 from loregarden.services.runs import run_capacity
 from loregarden.services.runs.run_capacity import HostCapacityUnavailable, host_capacity_for_run
 from loregarden.services.stages import stage_docker_capacity

@@ -45,7 +45,7 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.services import external_harness
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.runs import run_reattach, run_resupervise
 from loregarden.services.runs.run_output_files import paths_for
@@ -649,7 +649,7 @@ def test_an_adopted_run_does_not_re_acquire_the_host_capacity_lease(db_session: 
     with (
         mock.patch.object(run_resupervise, "liveness", _gone),
         mock.patch(
-            "loregarden.services.capacity_run.acquire", side_effect=AssertionError
+            "loregarden.services.capacity.capacity_run.acquire", side_effect=AssertionError
         ) as reserved,
     ):
         resupervise(adopted.id, interval_seconds=0)

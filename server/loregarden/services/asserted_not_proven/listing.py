@@ -51,7 +51,7 @@ from loregarden.services.asserted_not_proven.schemas import (
     AssertedNotProvenClaim,
     escapes_checkout,
 )
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.named_tests import named_test_exists, split_test_id
 from loregarden.services.tickets.ticket_documents import MAX_ARTIFACT_LIST_LIMIT
 from sqlmodel import Session, col, select

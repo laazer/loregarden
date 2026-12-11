@@ -5,7 +5,7 @@ import logging
 from pathlib import Path
 
 from loregarden.models.domain import Worktree
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.publish_ref import comparison_ref
 from sqlmodel import Session
 

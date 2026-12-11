@@ -38,7 +38,7 @@ from loregarden.services.ci_checks import (
     check_name,
     failure_logs,
 )
-from loregarden.services.git_subprocess import run_gh
+from loregarden.services.git.git_subprocess import run_gh
 from loregarden.services.github_pr_listing import GitHubReadError, read_gh
 from loregarden.services.merge_queue_failures import ActionsJob, ActionsRun
 from loregarden.services.pull_request_merge import squash_merge

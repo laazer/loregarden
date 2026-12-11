@@ -29,18 +29,13 @@ from loregarden.models.domain import (
     WorkItemType,
     Workspace,
 )
-from loregarden.services import (
-    ci_autofix_dispatch,
-    ci_checks,
-    ci_poll_scheduler,
-    git_automation,
-    github_pr_listing,
-)
+from loregarden.services import ci_autofix_dispatch, ci_checks, ci_poll_scheduler, github_pr_listing
 from loregarden.services import ci_service as ci_service_module
 from loregarden.services import publish_tree as publish_tree_module
 from loregarden.services.ci_checks import OpenPullRequest, rollup
 from loregarden.services.ci_poll_scheduler import poll_workspace
 from loregarden.services.ci_service import AutoFixRefusal, CIService, _reachable_branches
+from loregarden.services.git import git_automation
 from loregarden.services.github_pr_listing import PR_PAGE_SIZE, GitHubReadError
 from loregarden.services.tickets.ticket_pull_request import GhCheck
 from loregarden.services.workflow_service import resolve_ticket_stages, workflow_instance_for

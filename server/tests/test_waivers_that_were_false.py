@@ -20,7 +20,6 @@ from loregarden.agents import unleased_suite_guard
 from loregarden.models.domain import WorkItemType
 from loregarden.services import (
     conflict_detector,
-    git_merge_noco,
     monitor_escalation,
     review_launcher,
     sandbox_snapshot,
@@ -28,6 +27,7 @@ from loregarden.services import (
     usage_service,
     worktree_service,
 )
+from loregarden.services.git import git_merge_noco
 from loregarden.services.reference_survey import licence
 from loregarden.services.tickets import ticket_template_file
 from loregarden.services.tree_root import TargetBranchError

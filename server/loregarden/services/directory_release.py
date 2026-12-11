@@ -42,7 +42,7 @@ from enum import StrEnum
 from pathlib import Path
 from uuid import uuid4
 
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 
 logger = logging.getLogger(__name__)
 

@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 from loregarden.models.domain import AgentRun, RunStatus, Workspace
-from loregarden.services.git_boundary import (
+from loregarden.services.git.git_boundary import (
     boundary_of_run,
     boundary_of_tree,
     current_branch,

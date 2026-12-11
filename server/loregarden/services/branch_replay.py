@@ -31,8 +31,8 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
-from loregarden.services.git_merge_noco import merge_base, signs_commits
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_merge_noco import merge_base, signs_commits
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.work_landed import landing_commit
 
 #: How many files a refusal names before it counts the rest.

@@ -30,7 +30,7 @@ from loregarden.services import (
     integration_branch_health,
     integration_merge_agent,
 )
-from loregarden.services.git_merge_noco import MergeOutcome
+from loregarden.services.git.git_merge_noco import MergeOutcome
 from loregarden.services.github_pr_service import _refuse_tree_member, create_ticket_pull_request
 from loregarden.services.integration_branch_health import check_integration_branches
 from loregarden.services.integration_conflict_card import (

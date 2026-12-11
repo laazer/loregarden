@@ -19,7 +19,8 @@ from loregarden.models.domain import (
     InvariantReentry,
     MergeQueueAdmission,
 )
-from loregarden.services import git_automation, merge_queue, publish_cards, tree_publish_scheduler
+from loregarden.services import merge_queue, publish_cards, tree_publish_scheduler
+from loregarden.services.git import git_automation
 from loregarden.services.invariant_registry import INVARIANTS, LANDED_WORK_REACHES_THE_BASE
 from loregarden.services.landing import land_before_done
 from loregarden.services.reconciliation import PERIODIC_STEPS
