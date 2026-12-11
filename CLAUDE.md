@@ -126,7 +126,7 @@ A test that fails under the hook and passes alone is a diagnosis task. Retrying 
 is the most expensive thing an agent can do here.
 
 1. **Find the first failure, not the loudest.** Cascades dominate output; read the first `●` in each failing file.
-2. **Read the failure's own words.** `Exceeded timeout of 5000 ms` names its cause.
+2. **Read the failure's own words.** `Exceeded timeout of N ms` names its cause.
 3. **Find the quantity that separates pass from fail:** wall-clock, worker count, ordering, `--changedSince` base.
 4. **Rule out your change with an import path, not a feeling:** `grep -rl <module> client/src`.
 5. **Distinguish slow from hung.** Only slow is fixed by a timeout.
