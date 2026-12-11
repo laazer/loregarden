@@ -25,6 +25,7 @@ from loregarden.services.merge_queue import Candidate, enqueue, retry, transitio
 from loregarden.services.merge_queue_reports import RESOLVED_BY_QUEUE, report_stopped
 from loregarden.services.merge_queue_stale_cards import STOPPED_CARDS_CLOSE_WHEN_QUEUED_AGAIN
 from sqlmodel import Session
+from tests.merge_queue_helpers import place
 
 SERVICES = Path(__file__).resolve().parents[1] / "loregarden" / "services"
 
@@ -67,9 +68,7 @@ def _candidate(head: str, *, pr: int = 7) -> Candidate:
 def _stopped(session, workspace, ticket, head: str, *, pr: int = 7):
     """An admitted entry that failed and filed its card."""
     entry = enqueue(session, ticket, workspace, _candidate(head, pr=pr)).entry
-    assert transition(
-        session, entry, MergeQueueState.QUEUED, state=MergeQueueState.FAILED, detail="checks failed"
-    )
+    assert place(session, entry, MergeQueueState.FAILED, detail="checks failed")
     session.refresh(entry)
     card = report_stopped(session, entry, MergeQueueStopReason.CHECKS_FAILED)
     assert card.status is ApprovalStatus.PENDING
