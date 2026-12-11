@@ -283,7 +283,7 @@ def test_the_slot_sweep_leaves_a_held_lane_alone(lanes, session, workspace):
 def test_the_retry_breakers_own_block_is_not_a_repair_route(session, workspace):
     """It fired to stop this stage being dispatched again. Repairing it would
     hand back exactly the retry the breaker refused."""
-    from loregarden.services.stage_retry_budget import record_stage_retry_block
+    from loregarden.services.stages.stage_retry_budget import record_stage_retry_block
 
     ticket = _ticket(session, workspace.id, "LG-1")
     _block(session, ticket, message="Stage 'implement' reached its retry budget.")

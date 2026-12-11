@@ -832,7 +832,7 @@ def test_a_conflicting_refresh_over_mcp_leaves_nothing_of_the_stage_it_opened(
     refunded. The decision is the fourth, because a stage that moved for no
     recorded reason is the operator's problem either way.
     """
-    from loregarden.services.stage_retry_budget import count_stage_dispatches
+    from loregarden.services.stages.stage_retry_budget import count_stage_dispatches
 
     _conflicting_tree(db_session, harness_workspace, harness_ticket, harness_worktree, harness_repo)
     orch_run = start_external_orchestration(
@@ -893,7 +893,7 @@ def test_a_settled_conflict_leaves_the_stage_retryable_rather_than_wedged(
     for. Phase three resolves the conflict for real and shows the stage was
     never spent: the harness gets a live run on the target it asked for.
     """
-    from loregarden.services.stage_retry_budget import count_stage_dispatches
+    from loregarden.services.stages.stage_retry_budget import count_stage_dispatches
 
     target = _conflicting_tree(
         db_session, harness_workspace, harness_ticket, harness_worktree, harness_repo

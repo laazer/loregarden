@@ -37,7 +37,7 @@ from loregarden.services.blocked_on import (
     waiting_on_map,
 )
 from loregarden.services.dependency_hold import override_prerequisites
-from loregarden.services.stage_report import parse_stage_report
+from loregarden.services.stages.stage_report import parse_stage_report
 from loregarden.services.tickets.ticket_rollup import reconcile_all_parents, reconcile_ancestors
 from sqlmodel import Session, col, select
 

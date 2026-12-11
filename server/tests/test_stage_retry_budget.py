@@ -5,7 +5,7 @@ per-(ticket, stage) dispatch counter, independent of whether those dispatches
 passed or failed, and independent of how many member agents a parallel
 dispatch involves.
 
-Contract exercised here (see server/loregarden/services/stage_retry_budget.py):
+Contract exercised here (see server/loregarden/services/stages/stage_retry_budget.py):
 - `record_stage_dispatch(session, ticket_id, stage_key) -> None` — called by
   the orchestrator exactly once per dispatch *pass*, before any agent for that
   pass runs (once for a whole parallel stage, not once per member). Persisted
@@ -29,7 +29,7 @@ Contract exercised here (see server/loregarden/services/stage_retry_budget.py):
 
 import pytest
 from loregarden.models.domain import Workspace
-from loregarden.services.stage_retry_budget import (
+from loregarden.services.stages.stage_retry_budget import (
     count_stage_dispatches,
     exceeds_stage_retry_budget,
     record_stage_dispatch,
@@ -105,7 +105,7 @@ def test_count_is_not_reset_or_bypassed_by_a_fresh_session(db_session: Session, 
 
 
 def test_clear_stage_dispatches_resets_budget_for_that_stage_only(db_session: Session):
-    from loregarden.services.stage_retry_budget import clear_stage_dispatches
+    from loregarden.services.stages.stage_retry_budget import clear_stage_dispatches
 
     for _ in range(5):
         record_stage_dispatch(db_session, "t1", "implement")

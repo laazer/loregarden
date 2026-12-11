@@ -656,7 +656,7 @@ def test_no_park_leaves_a_held_parent_after_execute_returns(
         ),
     )
     if exit_path == "budget_block":
-        from loregarden.services.stage_retry_budget import record_stage_dispatch
+        from loregarden.services.stages.stage_retry_budget import record_stage_dispatch
 
         record_stage_dispatch(session, runnable.id, "implement")
     if exit_path == "nothing_to_run":

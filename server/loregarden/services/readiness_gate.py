@@ -23,7 +23,7 @@ from loregarden.services.missing_input_decision import options_for_missing
 from loregarden.services.operator_questions import gate_hold_detail, is_gate_stage
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.prepared_action import PreparedAction
-from loregarden.services.stage_readiness import (
+from loregarden.services.stages.stage_readiness import (
     block_line,
     missing_inputs,
     record_inputs_missing,

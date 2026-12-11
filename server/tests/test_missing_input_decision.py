@@ -85,7 +85,7 @@ def checkout_fixture(tmp_path: Path):
     _git(repo, "commit", "-q", "-m", "init")
     _git(repo, "checkout", "-q", "-b", "ticket")
     with patch(
-        "loregarden.services.stage_readiness.resolve_ticket_checkout",
+        "loregarden.services.stages.stage_readiness.resolve_ticket_checkout",
         return_value=TicketCheckout(repo, "main"),
     ):
         yield repo

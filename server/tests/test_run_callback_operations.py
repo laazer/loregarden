@@ -26,7 +26,7 @@ from loregarden.models.domain import (
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.queue_admission import QueueAdmissionService, Reservation
-from loregarden.services.stage_verdict import StageCompletion, StageVerdict
+from loregarden.services.stages.stage_verdict import StageCompletion, StageVerdict
 from loregarden.services.tickets.ticket_dependencies import TicketDependencyService
 from sqlmodel import Session
 from tests.factories import make_agent_run, make_orchestration_run, make_workspace_ticket

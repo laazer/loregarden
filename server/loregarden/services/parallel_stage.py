@@ -58,13 +58,13 @@ from loregarden.services.rework_feedback import (
 )
 from loregarden.services.runs.run_failure import CHECKOUT_FAILED_PREFIX
 from loregarden.services.runs.run_worktree_commit import commit_succeeded_run_worktree
-from loregarden.services.stage_report import (
+from loregarden.services.stages.stage_report import (
     StageReport,
     is_transient_failure,
     parse_stage_report,
     stage_report_artifact_content,
 )
-from loregarden.services.stage_verdict import (
+from loregarden.services.stages.stage_verdict import (
     collect_signals,
     derive_verdict,
     report_with_verdict,
@@ -89,7 +89,7 @@ from sqlalchemy.orm import object_session
 from sqlmodel import Session, select
 
 #: Stage-report statuses that make a member a rejection rather than a pass. The
-#: report contract owns this vocabulary (see ``services.stage_report``), which is
+#: report contract owns this vocabulary (see ``services.stages.stage_report``), which is
 #: why it is a set of its literals rather than an enum of ours.
 _REJECTING_REPORT_STATUSES = frozenset({"fail", "needs_rework", "blocked"})
 _PASSING_REPORT_STATUS = "pass"

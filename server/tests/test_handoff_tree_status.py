@@ -2254,9 +2254,9 @@ GUARDED_WORKSPACE_LOOKUP_MODULES = (
     "handoff_tree_status.py",
     "handoff_writer.py",
     "external_harness.py",
-    "stage_retry_budget.py",
+    "stages/stage_retry_budget.py",
     "parallel_stage.py",
-    "stage_fanout_service.py",
+    "stages/stage_fanout_service.py",
 )
 
 _BARE_WORKSPACE_LOOKUP = "session.get(Workspace, ticket.workspace_id)"

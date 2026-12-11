@@ -55,12 +55,12 @@ from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.orchestration_profile import GatesConfig, OrchestrationProfile
 from loregarden.services.orchestration_recovery import latest_orchestration_run
-from loregarden.services.stage_retry_budget import (
+from loregarden.services.stages.stage_retry_budget import (
     count_gate_fix_attempts,
     gate_failure_artifact_title,
     resolve_stage_retry_budget,
 )
-from loregarden.services.stage_transient_retry import (
+from loregarden.services.stages.stage_transient_retry import (
     count_transient_retries,
     record_transient_retry,
 )

@@ -32,7 +32,7 @@ from loregarden.services.agent_group_runs import run_covered_keys
 from loregarden.services.gates.gate_recovery import GateDecision, GateRecovery
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_profile import OrchestrationProfile
-from loregarden.services.stage_timeouts import stage_timeout_seconds
+from loregarden.services.stages.stage_timeouts import stage_timeout_seconds
 from loregarden.services.studio_routing import should_skip_stage
 from loregarden.services.workflow_routing import apply_stage_route
 from loregarden.services.workflow_state import parse_stage_map

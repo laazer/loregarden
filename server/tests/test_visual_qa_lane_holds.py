@@ -75,8 +75,8 @@ from loregarden.services import parallel_stage, ux_answers
 from loregarden.services import visual_qa_result as visual_qa_result_module
 from loregarden.services.review_kit import captures_root
 from loregarden.services.rework_feedback import rework_reroute_count
-from loregarden.services.stage_report import StageReport
-from loregarden.services.stage_verdict import collect_signals, derive_verdict
+from loregarden.services.stages.stage_report import StageReport
+from loregarden.services.stages.stage_verdict import collect_signals, derive_verdict
 from loregarden.services.ux_answers import latest_ux_answers
 from loregarden.services.visual_qa_result import (
     Capture,

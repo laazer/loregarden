@@ -133,7 +133,7 @@ def test_a_pipeline_agent_may_not_start_a_stage_past_its_prerequisites(db_sessio
 DISPATCHERS: dict[tuple[str, str], str] = {
     ("services/orchestration.py", "start_run"): "refuse_held_dispatch",
     ("services/orchestration_callbacks.py", "start_stage"): "refuse_held_dispatch",
-    ("services/stage_fanout_service.py", "launch_fanout"): "refuse_held_dispatch",
+    ("services/stages/stage_fanout_service.py", "launch_fanout"): "refuse_held_dispatch",
 }
 
 

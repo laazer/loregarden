@@ -51,11 +51,11 @@ from loregarden.services.rework_feedback import (
     REWORK_FEEDBACK_KIND,
     rework_feedback_artifact_title,
 )
-from loregarden.services.stage_retry_budget import (
+from loregarden.services.stages.stage_retry_budget import (
     gate_failure_artifact_title,
     stage_dispatch_artifact_title,
 )
-from loregarden.services.stage_transient_retry import transient_retry_artifact_title
+from loregarden.services.stages.stage_transient_retry import transient_retry_artifact_title
 from pydantic import BaseModel, ConfigDict, ValidationError
 from sqlmodel import Session, col, select
 
