@@ -27,7 +27,7 @@ from loregarden.models.domain import (
     DockerLeaseStatus,
     DoctorStatus,
 )
-from loregarden.services import docker_leases
+from loregarden.services.capacity import docker_leases
 from loregarden.services.doctor_docker import check_docker_capacity
 from sqlmodel import Session
 from tests.factories import make_workspace

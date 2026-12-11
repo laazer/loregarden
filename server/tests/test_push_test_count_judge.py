@@ -43,7 +43,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from loregarden.services.capacity_progress import LeaseProgress, describe_progress
+from loregarden.services.capacity.capacity_progress import LeaseProgress, describe_progress
 from loregarden.services.gates.gate_runner import GATE_EX_UNAVAILABLE
 from tests.repo_paths import REPO_ROOT
 from tests.source_ast import parse_path

@@ -289,7 +289,7 @@ class Settings(BaseSettings):
     docker_lease_inline_wait_max_seconds: float = 10.0
     # A stage that declared a footprint waits in line while it moves; when nothing
     # ahead has finished or been seen working for this long its run fails
-    # (services/capacity_line.py). The orchestrator is a background thread, so it
+    # (services/capacity/capacity_line.py). The orchestrator is a background thread, so it
     # may block where an MCP handler may not.
     docker_stage_wait_seconds: float = 300.0
     # Wait estimation and poll back-pressure. The estimate is what makes the
@@ -320,7 +320,7 @@ class Settings(BaseSettings):
     # ledger already holds something — GNU make's `-l` rule — for at most
     # `host_load_patience_seconds` of that claim's wait, after which it is judged
     # on the ceiling alone so a box that is always busy cannot starve the line.
-    # See services/host_capacity.py.
+    # See services/capacity/host_capacity.py.
     host_load_aware: bool = True
     host_load_gate_min_cpus: float = 1.0
     host_load_patience_seconds: float = 600.0
@@ -328,7 +328,7 @@ class Settings(BaseSettings):
     # Every agent run holds a small host lease for its lifetime (see
     # services/runs/run_capacity.py). A run waits in line while it moves; when nothing
     # ahead has finished or been seen working for this long it fails naming who
-    # holds the line (services/capacity_line.py). It once failed after this long
+    # holds the line (services/capacity/capacity_line.py). It once failed after this long
     # however fast the line moved, which blocked a survey pass behind an orderly
     # queue of suites.
     agent_run_capacity_enabled: bool = True
@@ -336,7 +336,7 @@ class Settings(BaseSettings):
     # A transition's gate commands keep their place in line while it moves; when
     # nothing ahead has finished or been seen working for this long the gate
     # reports UNAVAILABLE naming who holds the line — never passes unexamined
-    # (services/capacity_line.py).
+    # (services/capacity/capacity_line.py).
     gate_capacity_wait_seconds: float = 1800.0
 
     @field_validator("repo_root")

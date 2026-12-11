@@ -47,22 +47,22 @@ from loregarden.models.domain import (
     Ticket,
     Workspace,
 )
-from loregarden.services.capacity_children import reserve_child
-from loregarden.services.capacity_environment import child_environment
-from loregarden.services.capacity_errors import CapacityUnavailable
-from loregarden.services.capacity_line import (
+from loregarden.services.capacity.capacity_children import reserve_child
+from loregarden.services.capacity.capacity_environment import child_environment
+from loregarden.services.capacity.capacity_errors import CapacityUnavailable
+from loregarden.services.capacity.capacity_line import (
     renew_orchestration_lease,
     retry_while_pool_moves,
     wait_while_line_moves,
 )
-from loregarden.services.docker_capacity import resolve_weights
-from loregarden.services.docker_leases import (
+from loregarden.services.capacity.docker_capacity import resolve_weights
+from loregarden.services.capacity.docker_leases import (
     REJECT_EXCEEDS_PARENT_GRANT,
     DockerReservation,
     release_lease,
     reserve,
 )
-from loregarden.services.docker_ledger import OCCUPYING
+from loregarden.services.capacity.docker_ledger import OCCUPYING
 from sqlmodel import Session, col, select
 
 logger = logging.getLogger(__name__)

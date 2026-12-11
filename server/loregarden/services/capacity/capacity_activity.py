@@ -32,8 +32,8 @@ from datetime import datetime, timedelta
 
 from loregarden.models.domain import CapacityPool, DockerLease
 from loregarden.models.domain.enums import utcnow
-from loregarden.services.capacity_progress import Report, SessionFactory, format_seconds
-from loregarden.services.docker_ledger import OCCUPYING, as_utc
+from loregarden.services.capacity.capacity_progress import Report, SessionFactory, format_seconds
+from loregarden.services.capacity.docker_ledger import OCCUPYING, as_utc
 from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session
 

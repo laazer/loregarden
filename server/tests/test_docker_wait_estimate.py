@@ -25,14 +25,14 @@ from loregarden.models.domain import (
     DockerLeaseStatus,
     DockerWaitBasis,
 )
-from loregarden.services import docker_leases
-from loregarden.services.docker_wait_estimate import (
+from loregarden.services.capacity import docker_leases
+from loregarden.services.capacity.docker_wait_estimate import (
     UNKNOWN_WAIT,
     WaitEstimate,
     estimate_waits,
     poll_interval_for,
 )
-from loregarden.services.hold_history import (
+from loregarden.services.capacity.hold_history import (
     RECENT_HOLDS,
     Hold,
     HoldForecast,

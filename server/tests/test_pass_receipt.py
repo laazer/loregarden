@@ -13,7 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from loregarden.services.capacity_progress import PROGRESS_ENV
+from loregarden.services.capacity.capacity_progress import PROGRESS_ENV
 from tests.repo_paths import REPO_ROOT
 
 SCRIPTS = REPO_ROOT / ".lefthook" / "scripts"

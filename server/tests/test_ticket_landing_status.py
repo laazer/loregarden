@@ -21,7 +21,7 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.models.domain.enums import utcnow
-from loregarden.services.docker_ledger import as_utc
+from loregarden.services.capacity.docker_ledger import as_utc
 from loregarden.services.land_verification import (
     LAND_VERIFY_TIMEOUT_SECONDS,
     LAND_VERIFY_TRANSITION,

@@ -191,7 +191,7 @@ class DockerLease(SQLModel, table=True):
 
     #: FIFO order among waiters. Head-of-line: a large claim at the head is not
     #: skipped, except by a small standing claim that cannot delay it
-    #: (`services/capacity_passing.py`). A prioritized waiter's position sits in
+    #: (`services/capacity/capacity_passing.py`). A prioritized waiter's position sits in
     #: a band below every normal one (`docker_ledger.priority_position`), so the
     #: one ordering key every reader already sorts by puts it first.
     position: int = 0
@@ -230,7 +230,7 @@ class DockerLease(SQLModel, table=True):
     throttled_poll_count: int = 0
 
     #: How far the held command has got, as it last reported through its
-    #: progress file (`services/capacity_progress.py`): the step it is on and,
+    #: progress file (`services/capacity/capacity_progress.py`): the step it is on and,
     #: for a test runner, how many of how many. Empty for a command that never
     #: reports — the board then shows only how long it has held.
     progress_step: str = ""
@@ -239,7 +239,7 @@ class DockerLease(SQLModel, table=True):
     progress_at: datetime | None = None
 
     #: When the held command's process tree was last sampled, and when a sample
-    #: last found it using CPU (`services/capacity_activity.py`). Null on a lease
+    #: last found it using CPU (`services/capacity/capacity_activity.py`). Null on a lease
     #: nothing samples, which says nothing about whether it is working.
     cpu_sampled_at: datetime | None = None
     cpu_active_at: datetime | None = None

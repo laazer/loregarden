@@ -34,9 +34,10 @@ from loregarden.models.domain import (
     WorkflowStageDef,
 )
 from loregarden.models.domain.enums import utcnow
-from loregarden.services import builtin_orchestrator, capacity_line
+from loregarden.services import builtin_orchestrator
 from loregarden.services.builtin_orchestrator import BuiltinOrchestrator
-from loregarden.services.capacity_errors import CapacityWaitStopped
+from loregarden.services.capacity import capacity_line
+from loregarden.services.capacity.capacity_errors import CapacityWaitStopped
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.runs import run_capacity
 from loregarden.services.runs.run_cancellation import (

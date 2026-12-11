@@ -10,7 +10,7 @@ is touched just before it does, so a wrapper can tell the two apart without
 reserving an exit code the command might also use. Before the command starts,
 the code says which failure it was: `EXIT_QUEUE_STALLED` (75) for a line that
 stopped moving, 1 for a ledger that could not be used. See
-`services/capacity_run.py`.
+`services/capacity/capacity_run.py`.
 """
 
 from __future__ import annotations
@@ -23,19 +23,19 @@ from pathlib import Path
 from loregarden.cli.errors import UsageError
 from loregarden.db import session as db_session
 from loregarden.models.domain import CapacityClass, CapacityPool, DockerFootprint, Workspace
-from loregarden.services.capacity_environment import (
+from loregarden.services.capacity.capacity_environment import (
     CALLER_CWD_ENV,
     INSTRUMENT_SELECT_ENV,
     LEASE_ENV,
     instrument_environment,
 )
-from loregarden.services.capacity_run import (
+from loregarden.services.capacity.capacity_run import (
     DEFAULT_STALL_SECONDS,
     CapacityQueueStalled,
     CapacityRequest,
     run_holding,
 )
-from loregarden.services.docker_capacity import CLASS_WEIGHTS
+from loregarden.services.capacity.docker_capacity import CLASS_WEIGHTS
 from loregarden.services.push_footprint import PushFootprintError, resolve_push_footprint
 from sqlmodel import Session, select
 
@@ -166,7 +166,7 @@ def register(sub: argparse._SubParsersAction) -> None:
     run.add_argument(
         "--footprint",
         choices=[footprint.value for footprint in CLASS_WEIGHTS],
-        help="A named size; see services/docker_capacity.CLASS_WEIGHTS.",
+        help="A named size; see services/capacity/docker_capacity.CLASS_WEIGHTS.",
     )
     run.add_argument("--cpus", type=float, default=0.0, help="Explicit cpus (with --memory-mb).")
     run.add_argument("--memory-mb", type=int, default=0, help="Explicit memory (with --cpus).")

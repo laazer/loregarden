@@ -13,7 +13,7 @@ from functools import singledispatch
 
 from loregarden.models.domain import BlockKind, BlockOrigin, OrchestrationRun, Ticket
 from loregarden.services.block_settlement import RepairPolicy
-from loregarden.services.capacity_errors import CapacityUnavailable
+from loregarden.services.capacity.capacity_errors import CapacityUnavailable
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from sqlmodel import Session
 

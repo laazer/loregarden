@@ -649,7 +649,7 @@ def test_an_adopted_run_does_not_re_acquire_the_host_capacity_lease(db_session: 
     with (
         mock.patch.object(run_resupervise, "liveness", _gone),
         mock.patch(
-            "loregarden.services.capacity_run.acquire", side_effect=AssertionError
+            "loregarden.services.capacity.capacity_run.acquire", side_effect=AssertionError
         ) as reserved,
     ):
         resupervise(adopted.id, interval_seconds=0)

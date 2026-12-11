@@ -22,7 +22,7 @@ from loregarden.models.domain import (
     RunStatus,
     WorkflowStageDef,
 )
-from loregarden.services import capacity_line, docker_leases
+from loregarden.services.capacity import capacity_line, docker_leases
 from loregarden.services.runs import run_capacity
 from loregarden.services.runs.run_capacity import HostCapacityUnavailable, host_capacity_for_run
 from loregarden.services.runs.run_log_stream import RunLogStreamer, bootstrap_run_log

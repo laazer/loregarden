@@ -19,10 +19,10 @@ from loregarden.models.domain import (
     DockerLease,
     DockerLeaseEndReason,
 )
-from loregarden.services import capacity_run
-from loregarden.services.capacity_run import CapacityRequest, classify_end, run_holding
-from loregarden.services.docker_ledger import load_pool
-from loregarden.services.host_pressure import (
+from loregarden.services.capacity import capacity_run
+from loregarden.services.capacity.capacity_run import CapacityRequest, classify_end, run_holding
+from loregarden.services.capacity.docker_ledger import load_pool
+from loregarden.services.capacity.host_pressure import (
     CPU_SATURATED_FRACTION,
     LOAD_CEILING_PER_CPU,
     MEMORY_FLOOR_PCT,

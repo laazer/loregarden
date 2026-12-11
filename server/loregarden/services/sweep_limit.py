@@ -26,7 +26,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 
 from loregarden.models.domain import CapacityClass, DockerLease, DockerLeaseStatus
-from loregarden.services.docker_ledger import OCCUPYING
+from loregarden.services.capacity.docker_ledger import OCCUPYING
 from sqlmodel import Session, col, select
 
 
