@@ -272,8 +272,15 @@ LIVE_TRUNCATED_IDS = [
 #: index 2, and a `startswith` on a double quote, in one statement. This is the
 #: inline predicate that stood at `asserted_not_proven/listing.py:206` before
 #: AC1 lifted it beside the parser.
+#:
+#: `DOTALL`, and deliberately: confined to one physical line by `[^\n]*`, the
+#: census missed a reinstated copy that `ruff format` had wrapped across lines
+#: — which is the spelling a reinstated copy would actually HAVE, since the
+#: formatter runs on it. A line-bound census reports clean on the drift it
+#: exists to catch.
 _INLINE_SHAPE_READ = re.compile(
-    r"""partition\(\s*["']::["']\s*\)\s*\[\s*2\s*\][^\n]*startswith\(""",
+    r"""partition\(\s*["']::["']\s*\)\s*\[\s*2\s*\].{0,120}?startswith\(""",
+    re.DOTALL,
 )
 
 

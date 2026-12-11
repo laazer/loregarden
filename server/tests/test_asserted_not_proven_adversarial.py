@@ -1309,3 +1309,42 @@ def test_a_pytest_owed_test_is_unaffected_by_the_jest_branch(repo):
 
     assert owed_test_resolves(repo, "server/tests/test_x.py::test_y[case-1]") is True
     assert owed_test_resolves(repo, "server/tests/test_x.py::test_absent") is False
+
+
+#: Jest pointers whose quoted part is nothing but quote characters: a pointer
+#: ending in three double quotes, and one ending in a double quote then an
+#: apostrophe. Every `.test.ts` file in any checkout contains a double quote,
+#: and almost every one an apostrophe.
+_QUOTES_ONLY_POINTERS = [
+    "client/src/components/__tests__/select.test.ts::" + '"' * 3,
+    "client/src/components/__tests__/select.test.ts::\"'",
+]
+
+
+@pytest.mark.parametrize("pointer", _QUOTES_ONLY_POINTERS, ids=["double", "single"])
+def test_a_jest_pointer_naming_only_quote_characters_resolves_against_nothing(repo, pointer):
+    r"""A degenerate jest pointer must not become a one-character oracle.
+
+    `evidence` reaches `owed_test_resolves` from
+    `operations/asserted_claims.py:247` as a bare agent-supplied string that
+    never passed `schemas._owed_pointer`, and its answer is `evidence_exists`,
+    which `record._closable_as` treats as the only thing between a claim and a
+    `PROVEN` outcome. So a pointer whose quoted name is nothing but quote
+    characters must not resolve. `split_test_id`'s jest branch drops the
+    leading quote and `removesuffix`-es a trailing one, so a remainder of
+    three double quotes parses to the one-character name `"`, and a double
+    quote followed by an apostrophe parses to `'`. Both are present in
+    essentially every file in the tree, so the claim closes as PROVEN against
+    a file holding no such test. Before the jest branch existed both parsed to
+    the empty string and `owed_test_resolves` refused them, so this is a
+    regression, not a pre-existing corner.
+
+    The name must be read by the grammar the write boundary already accepts
+    (`fix_coverage_refs.JEST_TEST_REF`: one or more characters that are
+    neither a quote, a backslash nor a newline, or a backslash escape, between
+    the quotes), which rejects every quotes-only spelling while still
+    accepting a name containing `[` or `::`.
+    """
+    land_owed_jest_test(repo, jest_pointer("renders nothing at all, doesn't it"))
+
+    assert owed_test_resolves(repo, pointer) is False
