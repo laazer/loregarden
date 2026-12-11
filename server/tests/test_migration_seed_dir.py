@@ -69,10 +69,20 @@ from loregarden.db.versions.person_judged_criteria import ROLES
 from loregarden.db.versions.person_judgment_roles_again import m_person_judgment_roles_again
 from loregarden.models.domain import StudioAgent
 from sqlmodel import Session, select
-from tests.repo_paths import OWN_CHECKOUT_ROOT, REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 from tests.role_refresh_helpers import strip_role_marker
 
-CODE_CHECKOUT = REPO_ROOT
+#: Where the subprocesses in this module are launched from, so the code they run
+#: is THIS branch's.
+#:
+#: `OWN_CHECKOUT_ROOT`, never `REPO_ROOT`. `REPO_ROOT` follows
+#: `LOREGARDEN_REPO_ROOT`, which the CLI points at the PRIMARY checkout — so a
+#: `cwd` derived from it starts the subprocess inside a tree that does not hold
+#: this branch's code, and the test either errors on an import that only exists
+#: here or proves its claim about the wrong checkout. In a worktree with no
+#: override the two coincide and it passes: this ticket's own vacuous green,
+#: inside the guard that exists to stop it.
+CODE_CHECKOUT = OWN_CHECKOUT_ROOT
 
 #: The setting whose every use under `server/tests/` the census enumerates.
 SETTING = "agent_context_dir"
@@ -189,11 +199,12 @@ EXEMPT_SITES: dict[tuple[str, str], tuple[int, str]] = {
         "arm (b): pins `skill_search_dirs`' own default (skill_service.py:218).",
     ),
     ("test_common_asset_caps.py", "<module>"): (
-        2,
+        1,
         "arm (b): measures the asset the loaders ship to agents, and "
-        "`load_memory_protocol_doc`/`load_ui_primitives_doc` are handed "
-        "agent_context_dir by their callers; a different tree would measure a "
-        "different file than the one agents get.",
+        "`load_ui_primitives_doc` is handed agent_context_dir by its callers; a "
+        "different tree would measure a different file than the one agents get. "
+        "The second site went away when `load_memory_protocol_doc` stopped "
+        "taking the dir (#1256) — which is the count arm of this census biting.",
     ),
     # ---- arm (c): the question really is what the checkout under repo_root holds -----
     ("test_registry_agents.py", "test_all_registry_agents_have_role_files"): (
@@ -248,6 +259,28 @@ EXEMPT_SITES: dict[tuple[str, str], tuple[int, str]] = {
         1,
         "arm (c): patches the setting to a tmp control plane to prove the shared "
         "module comes from it rather than from the workspace.",
+    ),
+    (
+        "test_control_plane_docs.py",
+        "test_a_workspace_tree_gets_loregardens_docs_and_the_prompt_points_at_them",
+    ): (
+        1,
+        "arm (c): compares the staged copy against the control plane's own "
+        "agent_context tree, which is the tree `stage_control_plane_docs` copies "
+        "FROM through this very setting (control_plane_docs.py:68).",
+    ),
+    ("test_control_plane_docs.py", "test_restaging_follows_loregardens_copy"): (
+        1,
+        "arm (c): patches the setting to stand a control plane's agent_context up "
+        "in tmp_path; the subject is restaging, not a migration's seed.",
+    ),
+    (
+        "test_control_plane_docs.py",
+        "test_a_staging_failure_keeps_the_original_paths_and_says_why",
+    ): (
+        1,
+        "arm (c): patches the setting to a missing root to prove staging fails "
+        "soft and says why; the setting it reads is the one it patches.",
     ),
     (
         "test_studio_failure_surfacing.py",
