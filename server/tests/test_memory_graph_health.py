@@ -13,7 +13,7 @@ from loregarden.models.domain import (
     utcnow,
 )
 from loregarden.services import memory_graph_health as health
-from loregarden.services.memory_store import AgentMemoryService
+from loregarden.services.memory_service import AgentMemoryService
 from tests.factories import make_agent_run, make_workspace
 from tests.memory_helpers import frozen_clock
 

@@ -19,7 +19,8 @@ from unittest import mock
 
 import pytest
 from loregarden.services import memory_store as memory_store_module
-from loregarden.services.memory_store import AgentMemoryService, ObsidianMemoryStore
+from loregarden.services.memory_service import AgentMemoryService
+from loregarden.services.memory_store import ObsidianMemoryStore
 from loregarden.services.path_resolve import SF_DATALESS, is_evicted
 from loregarden.services.retrieval_basis import RetrievalBasis
 

@@ -40,7 +40,7 @@ from loregarden.models.domain import (
     MemoryRelationType,
     utcnow,
 )
-from loregarden.services.memory_store import AgentMemoryService
+from loregarden.services.memory_service import AgentMemoryService
 from pydantic import BaseModel
 from sqlmodel import Session, col, select
 

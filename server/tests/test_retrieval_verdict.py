@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import pytest
 from loregarden.models.domain.memory_enums import RetrievalEmptiness
-from loregarden.services.memory_store import AgentMemoryService
+from loregarden.services.memory_service import AgentMemoryService
 
 
 def _verdict_mod():
@@ -426,7 +426,7 @@ def test_unconfigured_or_errored_leg_abstains_rather_than_answering_from_open_le
 def test_graph_rows_for_terms_emits_ordering_on_each_row(tmp_path):
     """AC1 — graph_rows_for_terms emits Ordering; terms_matched is not discarded silently."""
     from loregarden.services.memory_agent_search import graph_rows_for_terms
-    from loregarden.services.memory_store import AgentMemoryService
+    from loregarden.services.memory_service import AgentMemoryService
     from loregarden.services.term_overlap import select_terms
 
     base = tmp_path / "Loregarden" / "memory.db"

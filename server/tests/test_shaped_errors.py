@@ -236,14 +236,14 @@ def test_the_store_unconfigured_condition_is_what_the_memory_service_raises():
     `AgentMemoryService.require_graph` and the two durable writers beside it
     are what "the store is not configured" means in this tree.
     """
-    from loregarden.services.memory_store import AgentMemoryService
+    from loregarden.services.memory_service import AgentMemoryService
 
     # `graph_sqlite_base=None` falls back to the resolved setting, which is
     # configured on a developer machine — the unconfigured case has to be the
     # resolver answering None, which is what it does with no setting at all.
     service = AgentMemoryService(obsidian=None, graph_sqlite_base=None)
     with (
-        patch("loregarden.services.memory_store.resolved_memory_sqlite_path", return_value=None),
+        patch("loregarden.services.memory_service.resolved_memory_sqlite_path", return_value=None),
         pytest.raises(StoreUnconfigured) as raised,
     ):
         service.require_graph("ws")

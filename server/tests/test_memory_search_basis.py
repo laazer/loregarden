@@ -26,7 +26,8 @@ from loregarden.models.domain.enums import (
     MemoryStoreState,
     RetrievalEmptiness,
 )
-from loregarden.services.memory_store import AgentMemoryService, MemoryGraphStore
+from loregarden.services.memory_service import AgentMemoryService
+from loregarden.services.memory_store import MemoryGraphStore
 from loregarden.services.retrieval_basis import RetrievalBasis
 from sqlmodel import Session
 

@@ -12,7 +12,7 @@ from loregarden.db.session import get_session
 from loregarden.main import app
 from loregarden.models.domain import BlockKind, Ticket, Workspace
 from loregarden.models.domain.enums import utcnow
-from loregarden.services.memory_store import AgentMemoryService
+from loregarden.services.memory_service import AgentMemoryService
 from loregarden.services.workspace_activity import workspace_activity
 from loregarden.testing.prod_shape import CALIBRATION, build_prod_shape
 from loregarden.testing.prod_shape_activity import ACTIVITY_CALIBRATION

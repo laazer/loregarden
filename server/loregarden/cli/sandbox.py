@@ -18,7 +18,7 @@ from pathlib import Path
 from loregarden.cli.errors import UsageError
 from loregarden.config import resolved_database_path, resolved_memory_sqlite_path
 from loregarden.db.session import engine, init_db
-from loregarden.services.memory_store import AgentMemoryService
+from loregarden.services.memory_service import AgentMemoryService
 from loregarden.services.path_resolve import sqlite_url_for_path
 from loregarden.services.sandbox_snapshot import (
     CAPTURES_DIR_NAME,

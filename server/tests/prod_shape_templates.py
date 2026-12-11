@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from loregarden.services.memory_scope import graph_path_for_workspace
-from loregarden.services.memory_store import AgentMemoryService
+from loregarden.services.memory_service import AgentMemoryService
 from loregarden.testing.prod_shape import CALIBRATION, ProdShapeSummary, build_prod_shape
 from sqlalchemy import event
 from sqlalchemy.engine import Engine
