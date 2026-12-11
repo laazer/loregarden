@@ -58,15 +58,9 @@ WRITE_POINTS: tuple[str, ...] = (
 )
 
 #: Crash points that hit an open defect: name -> the xfail reason with its ticket.
-KNOWN_DEFECTS: dict[str, str] = {
-    "git worktree prune#1": (
-        "lg-workflow-integrity-3254, lg-workflow-integrity-3255 — open: boot settles the row but "
-        "leaves git's registration and the parked checkout"
-    ),
-    "fs rmtree#1": (
-        "lg-workflow-integrity-3255 — open: the parked checkout stays in .worktrees-releasing"
-    ),
-}
+#: Empty: the two crash points after the park (lg-workflow-integrity-3254/3255)
+#: are finished by `interrupted_releases.finish_interrupted_releases` at boot.
+KNOWN_DEFECTS: dict[str, str] = {}
 
 
 def git(cwd: Path, *args: str) -> str:

@@ -100,6 +100,7 @@ from loregarden.services.github_sync_scheduler import start_github_sync_loop
 from loregarden.services.initiative_planner_service import fail_interrupted_planner_turns
 from loregarden.services.instance_idle import start_instance_idle_loop
 from loregarden.services.integration_branch_moves import enable_ref_logs_in_workspaces
+from loregarden.services.interrupted_releases import finish_interrupted_releases
 from loregarden.services.local_instances import register_main
 from loregarden.services.orchestration_recovery import resume_interrupted_orchestrations
 from loregarden.services.reconcile_timer import start_reconcile_loop
@@ -165,6 +166,11 @@ def _recover_previous_boot(session: Session, timer: BootTimer | None = None) -> 
     # ticket the crash left mid-stage counts as unfinished and keeps its
     # worktree for the resume below. Startup only: it is the one sweep that
     # deletes, and boot is the only moment nothing is in flight.
+    # First, what the last process was part way through releasing: a checkout
+    # it parked and never deleted, and the registration it never pruned
+    # (lg-workflow-integrity-3254/3255). Before the sweep below settles those
+    # rows, whose recorded path now reads absent.
+    run("finish_interrupted_releases", finish_interrupted_releases)
     run("reconcile_worktrees", reconcile_worktrees)
     # The chat rail's equivalent, and startup-only for the same reason. It
     # walks the trees `reconcile_worktrees` cannot judge — a chat thread has

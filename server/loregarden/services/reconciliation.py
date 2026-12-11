@@ -66,6 +66,7 @@ from loregarden.services.invariant_registry import (
     CAPACITY_WAITS_ARE_NOT_WORK,
     CHECKOUTS_KEEP_THEIR_BRANCH,
     CLEANED_WORKTREE_ROWS_LEAVE_NO_CHECKOUT,
+    CLEANED_WORKTREE_ROWS_LEAVE_NO_REGISTRATION,
     CLEARED_PIECES_NAME_ADMITTED_EVIDENCE,
     CLOSED_TICKETS_HAVE_CLOSED_WORKFLOWS,
     CLOSED_TICKETS_HOLD_NO_PENDING_CARDS,
@@ -130,6 +131,7 @@ from loregarden.services.invariant_registry import (
     QUEUED_ENTRIES_NAME_THE_CURRENT_HEAD,
     QUEUED_OVERRIDES_APPLY,
     REFUSED_LANDINGS_WAIT_FOR_A_CHANGE,
+    RELEASES_LEAVE_NO_PARKED_CHECKOUT,
     RELOAD_SENTINEL_STAYS_IN_LOREGARDEN,
     REQUEUES_SUPERSEDE_EARLIER_REPORTS,
     REWORK_PAUSES_STAND_ON_CHARGED_ROUNDS,
@@ -546,10 +548,18 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # (lg-external-harness-1416). The checkout is still owned; clear the
     # false locator, do not settle the row.
     _invariant(WORKTREE_PARKED_AT_NAMES_A_LIVE_PATH),
+    # A checkout a release parked and never deleted, which no row names: the
+    # process died between the claim and the delete (lg-workflow-integrity-3255).
+    # Boot finishes the server's own; this finishes a CLI process's.
+    _invariant(RELEASES_LEAVE_NO_PARKED_CHECKOUT),
     # A cleanup row whose checkout is still there: a removal that failed read as
     # one that worked (lg-external-harness-954). Report-only; whether the
     # directory holds work is a person's call.
     _invariant(CLEANED_WORKTREE_ROWS_LEAVE_NO_CHECKOUT),
+    # A settled row whose vanished checkout git still registers, which keeps
+    # its branch checked out (lg-workflow-integrity-3254). After the parked
+    # finish above, which prunes what it deletes.
+    _invariant(CLEANED_WORKTREE_ROWS_LEAVE_NO_REGISTRATION),
     # A checkout still on disk whose branch is gone: a discard deleted the only
     # ref to its commits after the removal failed (lg-external-harness-1166).
     # Report-only; the commits may still be wanted.
