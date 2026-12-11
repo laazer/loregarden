@@ -30,6 +30,7 @@ Every value is enumerated, never sampled: a failure here reproduces exactly.
 
 from __future__ import annotations
 
+import json
 import math
 from itertools import product
 
@@ -320,18 +321,37 @@ def test_the_interval_narrows_monotonically_as_the_evidence_thickens(
 # ---------------------------------------------------------------------------
 
 
+@pytest.fixture(name="grid_response", scope="module")
+def grid_response_fixture() -> dict[str, str]:
+    """The grid's response body, once read: filled by the first `grid_rows` on this worker."""
+    return {}
+
+
 @pytest.fixture(name="grid_rows")
-def grid_rows_fixture(client: TestClient, db_session: Session) -> dict[str, dict]:
-    """One agent per grid cell, in one workspace, read in one request."""
-    for clean, not_clean in GRID:
-        _graded(
-            db_session,
-            f"a-{clean}-{not_clean}",
-            clean=clean,
-            rerouted=not_clean,
-            slug="adv-grid",
-        )
-    return _by_agent(client)
+def grid_rows_fixture(request: pytest.FixtureRequest, grid_response) -> dict[str, dict]:
+    """One agent per grid cell, in one workspace, read in one request.
+
+    480 runs through the app cost ~1.5s, and 96 tests read the same grid. The
+    rows are a pure function of the runs written here, so the first test on a
+    worker builds and reads them, through `client` on its own database as
+    before, and keeps the response body as text. Every test parses its own
+    copy of that text: no test can see another's mutation of the rows.
+    """
+    if "body" not in grid_response:
+        client: TestClient = request.getfixturevalue("client")
+        db_session: Session = request.getfixturevalue("db_session")
+        for clean, not_clean in GRID:
+            _graded(
+                db_session,
+                f"a-{clean}-{not_clean}",
+                clean=clean,
+                rerouted=not_clean,
+                slug="adv-grid",
+            )
+        response = client.get("/api/studio/agent-run-stats")
+        assert response.status_code == 200
+        grid_response["body"] = response.text
+    return {row["agent_id"]: row for row in json.loads(grid_response["body"])}
 
 
 @pytest.mark.parametrize(("clean", "not_clean"), GRID, ids=lambda n: str(n))
