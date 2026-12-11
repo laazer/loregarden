@@ -7,7 +7,6 @@ from unittest import mock
 
 import pytest
 from loregarden.agents.registry import AGENTS
-from loregarden.config import settings
 from loregarden.db.versions import type_checks_at_the_boundary
 from loregarden.db.versions.type_checks_at_the_boundary import (
     MARKER,
@@ -16,7 +15,7 @@ from loregarden.db.versions.type_checks_at_the_boundary import (
 )
 from loregarden.models.domain import StudioAgent
 from sqlmodel import Session, select
-from tests.role_refresh_helpers import strip_role_marker
+from tests.role_refresh_helpers import seed_body, strip_role_marker
 
 #: What each role told an agent to run by hand, and must no longer say.
 REMOVED = {
@@ -33,7 +32,7 @@ def _agent(session: Session, slug: str) -> StudioAgent:
 def test_the_seed_carries_the_marker_and_drops_the_hand_run_checks(slug: str) -> None:
     role_file, _ = ROLES[slug]
     assert AGENTS[slug]["role_file"] == role_file
-    body = (settings.agent_context_dir / role_file).read_text(encoding="utf-8")
+    body = seed_body(role_file)
     assert MARKER in body
     for phrase in REMOVED[slug]:
         assert phrase not in body, phrase

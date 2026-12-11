@@ -11,7 +11,6 @@ from unittest.mock import patch
 
 import pytest
 from loregarden.agents.chat_role_prompt import CHAT_IS_NOT_A_STAGE_RUN
-from loregarden.config import settings
 from loregarden.mcp.tool_ids import INITIATIVE_PLANNER_MCP_TOOLS, mcp_tool_values
 from loregarden.mcp.tools import execute_tool, normalize_tool_arguments
 from loregarden.models.domain import (
@@ -42,6 +41,7 @@ from loregarden.services.tickets.ticket_service import TicketService
 from loregarden.services.tickets.ticket_state_service import choose, derive
 from loregarden.testing.factories import make_ticket
 from sqlmodel import Session, select
+from tests.role_refresh_helpers import seed_body
 
 NOW = datetime(2026, 10, 1, 12, 0, tzinfo=timezone.utc)
 TODAY = NOW.date()
@@ -601,9 +601,7 @@ def test_every_tool_the_planner_role_names_is_one_it_is_granted():
     grant matched, so asked to expand an initiative the planner sent the operator elsewhere.
     A role that names a tool the grant withholds promises the operator something it cannot do.
     """
-    role = (settings.agent_context_dir / "agents/misc_agents/initiative_planner_v1.md").read_text(
-        encoding="utf-8"
-    )
+    role = seed_body("agents/misc_agents/initiative_planner_v1.md")
     # The stage-outcome section is for a pipeline dispatch, which the chat never is.
     chat_part = role.split("## Stage outcome", 1)[0]
     named = set(re.findall(r"loregarden_[a-z_]+", chat_part))
