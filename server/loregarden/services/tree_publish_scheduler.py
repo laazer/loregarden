@@ -50,6 +50,7 @@ from loregarden.services.git_merge_noco import rev
 from loregarden.services.prepared_action import PreparedAction
 from loregarden.services.publish_cards import (
     PUBLISH_CARD_PREFIX,
+    note_card_tip,
     pending_publish_cards,
     publish_card_title,
 )
@@ -156,6 +157,7 @@ def publish_and_settle(session: Session, root: Ticket, workspace: Workspace) -> 
 
 def report_publish_failure(session: Session, root: Ticket, outcome: PublishOutcome) -> Approval:
     """File the card, or refresh the pending one with the latest reason and action."""
+    note_card_tip(root.id, outcome.tip)
     where, command = _what_failed(root, outcome)
     impact = (
         f"{where}\n\n{outcome.detail}\n\n"
@@ -266,6 +268,7 @@ def _resolve(session: Session, root: Ticket, cards: list[Approval], *, reason: s
     if not cards:
         return 0
     session.commit()
+    note_card_tip(root.id, "")
     for card in cards:
         event_bus.publish(
             session,
