@@ -17,14 +17,12 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from loregarden.agents.cli_adapters import (
-    STATE_BINDING_ENV_VARS,
-    CliInvocation,
     build_triage_invocation,
-    invocation_env,
     render_terminal_handoff_command,
     resolve_cli_invocation,
     resolve_terminal_handoff_invocation,
 )
+from loregarden.agents.cli_invocation import STATE_BINDING_ENV_VARS, CliInvocation, invocation_env
 from loregarden.mcp.caller import ORCHESTRATED_ENV
 from loregarden.models.domain import Workspace
 from loregarden.models.domain.enums import DiscoveryStatus

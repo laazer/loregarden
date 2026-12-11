@@ -17,7 +17,7 @@ import inspect
 from pathlib import Path
 
 import pytest
-from loregarden.agents.cli_adapters import CliInvocation
+from loregarden.agents.cli_invocation import CliInvocation
 from loregarden.models.domain import AgentRun, RunStatus, RunUsageStatus
 from loregarden.services.orchestration import OrchestrationService
 from sqlmodel import Session

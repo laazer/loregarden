@@ -23,12 +23,11 @@ from unittest.mock import patch
 
 import pytest
 from loregarden.agents.cli_adapters import (
-    DEFAULT_CURSOR_USER_PROMPT,
-    cursor_resume_invocation,
     render_terminal_handoff_command,
     resolve_cli_invocation,
     resolve_terminal_handoff_invocation,
 )
+from loregarden.agents.cli_cursor import DEFAULT_CURSOR_USER_PROMPT, cursor_resume_invocation
 from loregarden.agents.executors.agent_spawn import _under_env
 from loregarden.services.runs.run_output_files import RunOutputPaths, wrap_for_files
 

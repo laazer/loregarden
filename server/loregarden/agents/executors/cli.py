@@ -7,10 +7,10 @@ from functools import partial
 from pathlib import Path
 
 from loregarden.agents.cli_adapters import (
-    CliInvocation,
     resolve_cli_invocation,
     resolve_terminal_handoff_invocation,
 )
+from loregarden.agents.cli_invocation import CliInvocation
 from loregarden.agents.control_plane_docs import point_at_staged_docs, stage_control_plane_docs
 from loregarden.agents.evidence_context import full_suite_producer_note, ticket_evidence_ledger
 from loregarden.agents.executors.agent_spawn import AgentSpawnError

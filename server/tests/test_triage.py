@@ -99,9 +99,9 @@ def test_triage_invoke_uses_runtime_override(client: TestClient, monkeypatch):
 
     def fake_resolve(**kwargs):
         captured.update(kwargs)
-        from loregarden.agents.cli_adapters import _local_invocation
+        from loregarden.agents.cli_local_runners import local_invocation
 
-        return _local_invocation(
+        return local_invocation(
             agent_id=kwargs["agent_id"],
             skill_name=kwargs["skill_name"],
             prompt_file=kwargs["prompt_file"],

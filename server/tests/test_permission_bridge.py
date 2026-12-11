@@ -245,7 +245,7 @@ def test_permission_bypass_restores_headless_print_mode(tmp_path, monkeypatch):
 
 
 def test_permission_bridge_creates_inbox_item_and_continues(tmp_path):
-    from loregarden.agents.cli_adapters import build_interactive_invocation
+    from loregarden.agents.cli_claude import build_interactive_invocation
     from loregarden.models.domain import AgentRun, Approval, ApprovalKind, RunStatus, Ticket
     from loregarden.services.seed import seed_database
     from sqlmodel import Session, SQLModel, create_engine, select
@@ -345,7 +345,7 @@ def test_permission_bridge_denies_out_of_scope_write_without_human_approval(tmp_
     Approval created, no human round-trip needed. Regression for ticket 33:
     a backend_implementer agent implemented frontend code because nothing
     technically stopped it, only prompt text."""
-    from loregarden.agents.cli_adapters import build_interactive_invocation
+    from loregarden.agents.cli_claude import build_interactive_invocation
     from loregarden.models.domain import AgentRun, Approval, RunStatus, Ticket, Workspace
     from loregarden.services.seed import seed_database
     from sqlmodel import Session, SQLModel, create_engine, select
@@ -438,7 +438,7 @@ def test_permission_bridge_denies_out_of_scope_write_without_human_approval(tmp_
 
 
 def test_permission_bridge_bash_allow_passes_command(tmp_path):
-    from loregarden.agents.cli_adapters import build_interactive_invocation
+    from loregarden.agents.cli_claude import build_interactive_invocation
     from loregarden.models.domain import AgentRun, Approval, ApprovalKind, RunStatus, Ticket
     from loregarden.services.orchestration import ApprovalService
     from loregarden.services.seed import seed_database
@@ -542,7 +542,7 @@ def test_permission_bridge_bash_allow_passes_command(tmp_path):
 
 
 def test_permission_bridge_auto_approves_mcp_get_ticket(tmp_path):
-    from loregarden.agents.cli_adapters import build_interactive_invocation
+    from loregarden.agents.cli_claude import build_interactive_invocation
     from loregarden.models.domain import AgentRun, Approval, RunStatus, Ticket
     from loregarden.services.seed import seed_database
     from sqlmodel import Session, SQLModel, create_engine, select
@@ -631,7 +631,7 @@ def test_permission_bridge_auto_approves_via_agent_run_flag(tmp_path):
     """A manually-started single-stage run (no orchestration_run_id) still auto-approves
     when AgentRun.auto_approve is set directly, not just when it belongs to an
     OrchestrationRun with auto_approve=True."""
-    from loregarden.agents.cli_adapters import build_interactive_invocation
+    from loregarden.agents.cli_claude import build_interactive_invocation
     from loregarden.models.domain import AgentRun, Approval, RunStatus, Ticket
     from loregarden.services.seed import seed_database
     from sqlmodel import Session, SQLModel, create_engine, select
@@ -721,7 +721,7 @@ def test_permission_bridge_auto_approves_via_agent_run_flag(tmp_path):
 
 
 def test_permission_bridge_finishes_on_result_when_process_stays_alive(tmp_path):
-    from loregarden.agents.cli_adapters import build_interactive_invocation
+    from loregarden.agents.cli_claude import build_interactive_invocation
     from loregarden.models.domain import AgentRun, RunStatus, Ticket
     from loregarden.services.seed import seed_database
     from sqlmodel import Session, SQLModel, create_engine, select
@@ -808,7 +808,7 @@ def test_permission_bridge_finishes_on_result_when_process_stays_alive(tmp_path)
 
 
 def test_permission_bridge_question_returns_answers(tmp_path):
-    from loregarden.agents.cli_adapters import build_interactive_invocation
+    from loregarden.agents.cli_claude import build_interactive_invocation
     from loregarden.models.domain import AgentRun, Approval, ApprovalKind, RunStatus, Ticket
     from loregarden.services.orchestration import ApprovalService
     from loregarden.services.seed import seed_database
@@ -914,7 +914,7 @@ def test_permission_bridge_question_returns_answers(tmp_path):
 
 
 def test_permission_bridge_agent_timeout(tmp_path):
-    from loregarden.agents.cli_adapters import build_interactive_invocation
+    from loregarden.agents.cli_claude import build_interactive_invocation
     from loregarden.models.domain import AgentRun, RunStatus, Ticket
     from loregarden.services.seed import seed_database
     from sqlmodel import Session, SQLModel, create_engine, select
@@ -1237,7 +1237,7 @@ def test_the_hard_cap_stops_a_run_that_never_stops_talking(tmp_path):
 def test_permission_bridge_triage_question_does_not_mutate_stage(tmp_path):
     """track_workflow_stage=False must not touch the ticket's active workflow
     stage — a triage turn is a side channel, not the active stage."""
-    from loregarden.agents.cli_adapters import build_interactive_invocation
+    from loregarden.agents.cli_claude import build_interactive_invocation
     from loregarden.models.domain import AgentRun, Approval, ApprovalKind, RunStatus, Ticket
     from loregarden.services.orchestration import ApprovalService
     from loregarden.services.seed import seed_database
@@ -1344,7 +1344,7 @@ def test_permission_bridge_triage_question_does_not_mutate_stage(tmp_path):
 def test_permission_bridge_triage_read_only_mcp_tool_auto_approved(tmp_path):
     """A triage turn calling an auto-approved read-only MCP tool completes
     without creating any Approval row (and without touching stage status)."""
-    from loregarden.agents.cli_adapters import build_interactive_invocation
+    from loregarden.agents.cli_claude import build_interactive_invocation
     from loregarden.models.domain import AgentRun, Approval, RunStatus, Ticket
     from loregarden.services.seed import seed_database
     from sqlmodel import Session, SQLModel, create_engine, select
@@ -1432,7 +1432,7 @@ def test_permission_bridge_orchestrated_agent_denied_start_orchestration_end_to_
     of the policy end to end, not just the pure predicate in
     `is_orchestrated_agent_denied_mcp_tool`. (`create_ticket` was the tool here
     until it was allowed back, capped, for lg-milestone-that-1315.)"""
-    from loregarden.agents.cli_adapters import build_interactive_invocation
+    from loregarden.agents.cli_claude import build_interactive_invocation
     from loregarden.models.domain import AgentRun, Approval, RunStatus, Ticket
     from loregarden.services.seed import seed_database
     from sqlmodel import Session, SQLModel, create_engine, select
@@ -1534,7 +1534,7 @@ def test_permission_bridge_interactive_triage_create_ticket_is_not_auto_denied(t
     Pipeline stage runs take create_ticket through the bridge; triage / Home / branch auto-approve
     it instead of routing to the inbox or the orchestrated deny path.
     """
-    from loregarden.agents.cli_adapters import build_interactive_invocation
+    from loregarden.agents.cli_claude import build_interactive_invocation
     from loregarden.models.domain import AgentRun, Approval, RunStatus, Ticket
     from loregarden.services.seed import seed_database
     from sqlmodel import Session, SQLModel, create_engine, select
@@ -1634,7 +1634,7 @@ def test_permission_bridge_interactive_triage_create_ticket_is_not_auto_denied(t
 
 def test_permission_bridge_workspace_scoped_approval_has_no_ticket(tmp_path):
     """Home Baxter chat scopes approvals to a workspace, not a work item."""
-    from loregarden.agents.cli_adapters import build_interactive_invocation
+    from loregarden.agents.cli_claude import build_interactive_invocation
     from loregarden.agents.executors.permission_bridge import HOME_CHAT_STAGE_KEY
     from loregarden.models.domain import (
         AgentRun,
@@ -1726,7 +1726,7 @@ def test_permission_bridge_workspace_scoped_approval_has_no_ticket(tmp_path):
 def _home_chat_bridge_run(
     tmp_path, session, workspace, tool_name, tool_input, *, wait_for_approval=None
 ):
-    from loregarden.agents.cli_adapters import build_interactive_invocation
+    from loregarden.agents.cli_claude import build_interactive_invocation
     from loregarden.agents.executors.permission_bridge import HOME_CHAT_STAGE_KEY
     from loregarden.models.domain import AgentRun, RunStatus
 

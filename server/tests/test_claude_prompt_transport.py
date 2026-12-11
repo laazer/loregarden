@@ -9,7 +9,7 @@ ticket that had bounced a few times died at spawn with `tmux said: command too
 long`: five tickets between 2026-11-13 and 2026-12-08, blob-sprite-studio-224's
 visual-review resume at 25 924 characters among them.
 
-The second half enumerates every invocation builder in `cli_adapters`, so a new
+The second half enumerates every invocation builder in the adapter layer, so a new
 one has to say how its prompt travels before the suite goes green.
 """
 
@@ -27,15 +27,19 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
-from loregarden.agents import cli_adapters
-from loregarden.agents.cli_adapters import (
-    CliInvocation,
-    claude_resume_invocation,
-    claude_stage_ask_invocation,
-    cursor_resume_invocation,
-    resolve_cli_invocation,
-    session_resume_invocation,
+from loregarden.agents import (
+    cli_adapters,
+    cli_claude,
+    cli_codex,
+    cli_cursor,
+    cli_invocation,
+    cli_local_runners,
+    cli_opencode,
 )
+from loregarden.agents.cli_adapters import resolve_cli_invocation, session_resume_invocation
+from loregarden.agents.cli_claude import claude_resume_invocation, claude_stage_ask_invocation
+from loregarden.agents.cli_cursor import cursor_resume_invocation
+from loregarden.agents.cli_invocation import CliInvocation
 from loregarden.agents.executors.agent_spawn import _under_env
 from loregarden.models.domain import TicketState
 from loregarden.models.domain.enums import ArtifactKind, StageBudgetArtifactKind, utcnow
@@ -141,8 +145,8 @@ class TestClaudeResume:
 
     def test_the_fresh_turn_sends_its_user_prompt_on_stdin_too(self):
         fresh = _claude_print_stage_invocation()
-        assert fresh.stdin_prompt == cli_adapters.DEFAULT_CLAUDE_USER_PROMPT
-        assert not _carries(fresh, cli_adapters.DEFAULT_CLAUDE_USER_PROMPT)
+        assert fresh.stdin_prompt == cli_claude.DEFAULT_CLAUDE_USER_PROMPT
+        assert not _carries(fresh, cli_claude.DEFAULT_CLAUDE_USER_PROMPT)
 
     def test_the_whole_prompt_reaches_the_cli_through_the_spawn_wrapper(
         self, tmp_path: Path, run_paths: RunOutputPaths, monkeypatch: pytest.MonkeyPatch
@@ -206,6 +210,8 @@ def _stage_run(adapter: str) -> Callable[[], CliInvocation]:
         with (
             patch("loregarden.agents.cli_adapters.resolve_effective_adapter", return_value=adapter),
             patch("loregarden.agents.cli_adapters.permission_bypass_enabled", return_value=True),
+            patch("loregarden.agents.cli_cursor.permission_bypass_enabled", return_value=True),
+            patch("loregarden.agents.cli_opencode.permission_bypass_enabled", return_value=True),
         ):
             return resolve_cli_invocation(
                 agent_id="implementer",
@@ -233,7 +239,7 @@ def _session_resume() -> CliInvocation:
 
 def _interactive() -> CliInvocation:
     with patch("loregarden.agents.cli_adapters.permission_bypass_enabled", return_value=False):
-        return cli_adapters.build_interactive_invocation(
+        return cli_claude.build_interactive_invocation(
             adapter="claude", prompt_file=PROMPT_FILE, workspace_root=WORKSPACE, run_id="run-1"
         )
 
@@ -271,12 +277,12 @@ LAUNCHES: dict[str, Callable[[], CliInvocation]] = {
 COVERED_BY: dict[str, str] = {
     "resolve_cli_invocation": "resolve_cli_invocation[claude]",
     "_as_supervised": "resolve_cli_invocation[claude]",
-    "_claude_print_invocation": "resolve_cli_invocation[claude]",
-    "_cursor_print_invocation": "resolve_cli_invocation[cursor]",
-    "_codex_invocation": "resolve_cli_invocation[codex]",
-    "_opencode_invocation": "resolve_cli_invocation[opencode]",
-    "_lmstudio_invocation": "resolve_cli_invocation[lmstudio]",
-    "_local_invocation": "resolve_cli_invocation[local]",
+    "claude_print_invocation": "resolve_cli_invocation[claude]",
+    "cursor_print_invocation": "resolve_cli_invocation[cursor]",
+    "codex_invocation": "resolve_cli_invocation[codex]",
+    "opencode_invocation": "resolve_cli_invocation[opencode]",
+    "lmstudio_invocation": "resolve_cli_invocation[lmstudio]",
+    "local_invocation": "resolve_cli_invocation[local]",
     "claude_resume_invocation": "claude_resume_invocation",
     "cursor_resume_invocation": "cursor_resume_invocation",
     "session_resume_invocation": "session_resume_invocation",
@@ -286,7 +292,7 @@ COVERED_BY: dict[str, str] = {
 
 #: Builders that never launch an orchestrated turn in a tmux pane, and why.
 NOT_A_STAGE_LAUNCH: dict[str, str] = {
-    "_env_command_override": (
+    "env_command_override": (
         "an operator's own LOREGARDEN_AGENT_<ID>_CMD template; they chose whether it "
         "names {prompt} or {prompt_file}"
     ),
@@ -294,26 +300,40 @@ NOT_A_STAGE_LAUNCH: dict[str, str] = {
         "a command a human pastes into their own terminal; cursor's prompt is redirected "
         "from a file (test_cursor_prompt_transport), claude's is a short constant"
     ),
-    "_claude_terminal_handoff_invocation": (
+    "claude_terminal_handoff_invocation": (
         "the interactive REPL a human drives; its only positional is a short constant "
         "that starts the turn"
     ),
     "build_triage_invocation": (
         "a chat turn, run by cli_agent_runner through Popen, never in a tmux pane"
     ),
-    "_claude_triage_invocation": "a chat turn, reached only through build_triage_invocation",
+    "claude_triage_invocation": "a chat turn, reached only through build_triage_invocation",
+    "cursor_triage_invocation": "a chat turn, reached only through build_triage_invocation",
 }
 
 
+#: The dispatcher and every per-provider module it chooses among.
+_ADAPTER_MODULES = (
+    cli_adapters,
+    cli_claude,
+    cli_codex,
+    cli_cursor,
+    cli_invocation,
+    cli_local_runners,
+    cli_opencode,
+)
+
+
 def _builders() -> set[str]:
-    """Every function in `cli_adapters` that returns a `CliInvocation`."""
+    """Every function in the adapter layer that returns a `CliInvocation`."""
     found = set()
-    for name, fn in inspect.getmembers(cli_adapters, inspect.isfunction):
-        if fn.__module__ != cli_adapters.__name__:
-            continue
-        returned = inspect.signature(fn, eval_str=True).return_annotation
-        if returned is CliInvocation or CliInvocation in typing.get_args(returned):
-            found.add(name)
+    for module in _ADAPTER_MODULES:
+        for name, fn in inspect.getmembers(module, inspect.isfunction):
+            if fn.__module__ != module.__name__:
+                continue
+            returned = inspect.signature(fn, eval_str=True).return_annotation
+            if returned is CliInvocation or CliInvocation in typing.get_args(returned):
+                found.add(name)
     return found
 
 

@@ -19,7 +19,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 
-from loregarden.agents.cli_adapters import CliInvocation, session_resume_invocation
+from loregarden.agents.cli_adapters import session_resume_invocation
+from loregarden.agents.cli_invocation import CliInvocation
 from loregarden.dot_line import SYS
 from loregarden.models.domain import AgentRun, CliAdapter, RunStatus
 from loregarden.services.rework_resume import (

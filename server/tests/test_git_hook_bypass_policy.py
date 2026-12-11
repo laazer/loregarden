@@ -61,7 +61,7 @@ def test_git_commit_hook_bypass_is_denied_by_policy():
 
 
 def test_permission_bridge_denies_git_commit_hook_bypass_even_with_auto_approve(tmp_path):
-    from loregarden.agents.cli_adapters import build_interactive_invocation
+    from loregarden.agents.cli_claude import build_interactive_invocation
 
     engine = create_engine(
         "sqlite://",

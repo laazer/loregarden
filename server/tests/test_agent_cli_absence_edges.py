@@ -14,7 +14,8 @@ from pathlib import Path
 from unittest import mock
 
 import pytest
-from loregarden.agents.cli_adapters import CliInvocation, resolve_cli_invocation
+from loregarden.agents.cli_adapters import resolve_cli_invocation
+from loregarden.agents.cli_invocation import CliInvocation
 from loregarden.agents.executors.dispatch_warnings import (
     maybe_warn_adapter_override,
     maybe_warn_weak_mcp_model,

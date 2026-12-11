@@ -18,7 +18,7 @@ import logging
 from datetime import datetime, timezone
 from pathlib import Path
 
-from loregarden.agents.cli_adapters import CliInvocation
+from loregarden.agents.cli_invocation import CliInvocation
 from loregarden.agents.executors.read_paths import record_read_paths
 from loregarden.agents.usage_absent import (  # noqa: F401 - re-export for callers
     ensure_terminal_usage_status,

@@ -271,7 +271,8 @@ def test_handoff_exited_is_noop_for_settled_run(client: TestClient, db_session: 
 def test_rendered_handoff_command_brackets_cli_with_liveness_pings():
     from pathlib import Path
 
-    from loregarden.agents.cli_adapters import CliInvocation, render_terminal_handoff_command
+    from loregarden.agents.cli_adapters import render_terminal_handoff_command
+    from loregarden.agents.cli_invocation import CliInvocation
 
     invocation = CliInvocation(
         argv=["claude", "--add-dir", "/tmp/repo"],
