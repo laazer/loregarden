@@ -14,6 +14,13 @@ PR #772. Until the card guard (`tree_publish_scheduler.refuse_closing_unpublishe
 closing a card by hand made the same state: the 5 cards people closed between
 2026-10-01 and 2026-11-03 all left their work unpublished.
 
+A card holds the tree off only for the tip it was filed against. A commit after
+it is a tip nobody tried to publish: `integration/lg-code-knowledge-273` sat
+behind a conflict card from 2026-12-10 23:56Z after its merge turn had resolved
+that conflict, with 1342's and 1354's work on it and nothing to publish it
+until the next landing. The merge turn now publishes a carded tree itself
+(`integration_branch_health`); this catches every other writer.
+
 The repair is the publish the tree should have had: `schedule_tree_publish`,
 which ends in a pushed tip or a card. A tip that conflicts with the base cannot
 be cut, so its publish fails fast and files the card saying so; the work then
@@ -37,7 +44,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from loregarden.models.domain import Ticket, Workspace
+from loregarden.models.domain import Approval, Ticket, Workspace
 from loregarden.services.active_workspaces import active_workspaces
 from loregarden.services.base_delivery import base_shas, holder
 from loregarden.services.git_automation_config import (
@@ -47,7 +54,7 @@ from loregarden.services.git_automation_config import (
 )
 from loregarden.services.git_subprocess import run_git
 from loregarden.services.invariants import Violation
-from loregarden.services.publish_cards import pending_publish_card
+from loregarden.services.publish_cards import card_tip, pending_publish_card
 from loregarden.services.publish_ref import INTEGRATION_PREFIX
 from loregarden.services.publish_tree import tree_chain
 from loregarden.services.target_branch import subtree_root
@@ -106,7 +113,11 @@ def _workspace_trees(session: Session, workspace: Workspace) -> list[Unpublished
             continue
         if root.landed_branch == branch and root.landed_sha == tip:
             continue  # this tip is published; its PR carries it
-        if publish_in_flight(root.id) or pending_publish_card(session, root) is not None:
+        if publish_in_flight(root.id):
+            continue
+        card = pending_publish_card(session, root)
+        entered_at = _commit_time(repo_root, tip) if card is not None else None
+        if card is not None and _card_stands_for(card, root, tip, entered_at):
             continue
         bases = bases or base_shas(repo_root, base_branch(workspace))
         try:
@@ -116,8 +127,35 @@ def _workspace_trees(session: Session, workspace: Workspace) -> list[Unpublished
             # asked again next pass; one unreadable tip must not hide the other trees
             logger.warning("Could not tell whether the base holds %s: %s", branch, exc)
             continue
-        found.append(UnpublishedTree(root, workspace, branch, tip, _commit_time(repo_root, tip)))
+        found.append(
+            UnpublishedTree(
+                root,
+                workspace,
+                branch,
+                tip,
+                entered_at if card is not None else _commit_time(repo_root, tip),
+            )
+        )
     return found
+
+
+def _card_stands_for(card: Approval, root: Ticket, tip: str, entered_at: datetime | None) -> bool:
+    """Whether ``card`` answers for ``tip``, so nothing needs to publish it.
+
+    The card answers for the tip whose publish failed. A later tip (the merge
+    turn resolving the conflict the card names, a refresh from the base) is one
+    nobody has tried to publish. The tip a failure was last filed for is known
+    in the process that filed it; after a restart, a tip committed after the
+    card was filed is the later one. Commit times are whole seconds, so a commit
+    in the card's own second reads as before it; an unreadable one keeps the
+    card standing, as before this check.
+    """
+    filed_for = card_tip(root.id)
+    if filed_for is not None:
+        return filed_for == tip
+    if entered_at is None:
+        return True
+    return entered_at <= card.created_at.replace(tzinfo=timezone.utc)
 
 
 def _pushes(workspace: Workspace, root: Ticket) -> bool:
@@ -189,7 +227,7 @@ def violations(session: Session) -> list[Violation]:
             detail=(
                 f"{tree.branch} at {tree.tip[:12]} holds landed work "
                 f"{base_branch(tree.workspace)} does not, with no publish running, none of this "
-                "tip, and no publish card"
+                "tip, and no publish card filed since it"
             ),
         )
         for tree in unpublished_trees(session)

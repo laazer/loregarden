@@ -39,6 +39,7 @@ from loregarden.services.integration_conflict_card import (
 )
 from loregarden.services.integration_merge_budget import INTEGRATION_MERGE_STAGE
 from loregarden.services.orchestration import ApprovalService
+from loregarden.services.publish_cards import publish_card_title
 from loregarden.services.target_branch import (
     IntegrationConflictError,
     TargetBranchError,
@@ -506,6 +507,55 @@ def test_an_open_conflict_card_gets_a_merge_turn_and_closes(session, repo, tree)
     assert [run.status for run in _merge_runs(session, ms)] == [RunStatus.SUCCEEDED]
     assert _is_ancestor(repo, "main", BRANCH)
     assert _cards(session, ms) == []
+
+
+def _publish_card(session, root) -> Approval:
+    """The card a publish files when its cut conflicts with the base."""
+    card = Approval(
+        ticket_id=root.id,
+        workspace_id=root.workspace_id,
+        kind=ApprovalKind.HUMAN_ACTION,
+        title=publish_card_title(root),
+        level="high",
+        impact="conflicts with main in shared.txt",
+        status=ApprovalStatus.PENDING,
+    )
+    session.add(card)
+    session.commit()
+    return card
+
+
+@pytest.mark.parametrize("carded", [True, False])
+def test_a_turn_that_resolves_a_carded_trees_conflict_publishes_it_again(
+    session, workspace, repo, tree, carded
+):
+    """lg-code-knowledge-273, 2026-12-10: the turn resolved the conflict its publish
+    card named, and nothing published 1342's and 1354's work until the next landing."""
+    ms, _ = tree
+    if carded:
+        _publish_card(session, ms)
+    _conflict(repo)
+
+    with (
+        mock.patch.object(integration_merge_agent, "_run_agent", side_effect=_keep_both_sides),
+        mock.patch.object(integration_branch_health, "schedule_tree_publish") as publish,
+    ):
+        check_integration_branches(session)
+
+    assert _is_ancestor(repo, "main", BRANCH)
+    expected = [mock.call(ms.id, workspace.id)] if carded else []
+    assert publish.call_args_list == expected
+
+
+def test_a_turn_that_leaves_the_conflict_does_not_publish(session, repo, tree):
+    ms, _ = tree
+    _publish_card(session, ms)
+    _conflict(repo)
+
+    with mock.patch.object(integration_branch_health, "schedule_tree_publish") as publish:
+        check_integration_branches(session)  # conftest's stub turn resolves nothing
+
+    publish.assert_not_called()
 
 
 def _keep_both_sides_but_drop_the_landing(*args, tree, **kwargs) -> str:
