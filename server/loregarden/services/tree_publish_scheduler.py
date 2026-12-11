@@ -42,8 +42,8 @@ from loregarden.models.domain import (
     HumanActionTier,
     Ticket,
     Workspace,
-    utcnow,
 )
+from loregarden.services import approval_state
 from loregarden.services.drain import is_draining, refuse_reason
 from loregarden.services.git.git_automation_config import base_branch, resolve_git_automation
 from loregarden.services.git.git_merge_noco import rev
@@ -283,9 +283,10 @@ def close_publish_card(session: Session, root: Ticket, *, reason: str = "") -> i
 
 def _resolve(session: Session, root: Ticket, cards: list[Approval], *, reason: str) -> int:
     for card in cards:
-        card.status = ApprovalStatus.APPROVED
+        approval_state.transition(
+            card, ApprovalStatus.APPROVED, caller="tree_publish_scheduler._resolve"
+        )
         card.resolved_by = RESOLVED_BY_PUBLISH
-        card.resolved_at = utcnow()
         session.add(card)
     if not cards:
         return 0

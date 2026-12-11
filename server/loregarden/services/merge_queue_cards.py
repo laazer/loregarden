@@ -14,8 +14,8 @@ from loregarden.models.domain import (
     ApprovalStatus,
     EventType,
     MergeQueueEntry,
-    utcnow,
 )
+from loregarden.services import approval_state
 from sqlmodel import Session, select
 
 #: Every queue card's title starts with this.
@@ -46,9 +46,10 @@ def pending_cards(session: Session, entry: MergeQueueEntry) -> list[Approval]:
 def close_card(session: Session, entry: MergeQueueEntry, *, reason: str) -> int:
     cards = pending_cards(session, entry)
     for card in cards:
-        card.status = ApprovalStatus.APPROVED
+        approval_state.transition(
+            card, ApprovalStatus.APPROVED, caller="merge_queue_cards.close_card"
+        )
         card.resolved_by = RESOLVED_BY_QUEUE
-        card.resolved_at = utcnow()
         session.add(card)
     if not cards:
         return 0

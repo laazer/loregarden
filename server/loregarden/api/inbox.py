@@ -12,6 +12,7 @@ from loregarden.models.domain import (
     TicketState,
     Workspace,
 )
+from loregarden.services import approval_state
 from loregarden.services.approval_views import (
     ApprovalHistoryItem,
     approval_history,
@@ -209,7 +210,7 @@ def run_human_action(
     # Resolving the card is this route's; lifting the block is a requeue, the
     # same one an operator makes, so its reason is recorded and the state is
     # not pinned. The requeue commits the card's approval with it.
-    approval.status = ApprovalStatus.APPROVED
+    approval_state.transition(approval, ApprovalStatus.APPROVED, caller="inbox.run_human_action")
     session.add(approval)
     run_rest_operation(
         session,

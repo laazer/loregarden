@@ -17,7 +17,6 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Callable
-from datetime import datetime, timezone
 
 from loregarden.core.event_bus import event_bus
 from loregarden.models.domain import (
@@ -31,6 +30,7 @@ from loregarden.models.domain import (
     Ticket,
 )
 from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES, IN_PROGRESS_RUN_STATUSES
+from loregarden.services import approval_state
 from loregarden.services.runs.run_approvals import AGENT_WAITER_KINDS
 from loregarden.services.stale_stage_cards import is_stale_stage_card
 from sqlmodel import Session
@@ -101,8 +101,7 @@ def ignore_approval(
         raise ValueError("Approval already resolved")
     effect = ignore_effect(session, approval)
 
-    approval.status = ApprovalStatus.IGNORED
-    approval.resolved_at = datetime.now(timezone.utc)
+    approval_state.transition(approval, ApprovalStatus.IGNORED, caller="ignore_approval")
     approval.response_json = json.dumps({"ignored_reason": cleaned})
     session.add(approval)
     session.commit()
