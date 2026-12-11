@@ -20,7 +20,7 @@ from loregarden.agents.registry import REPAIR_AGENT_ID
 from loregarden.models.domain import AgentRun, FindingDecision, Ticket, TicketDiscovery
 from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.invariants import Violation
-from loregarden.services.ticket_studio_service import TICKET_STUDIO_AGENT_ID
+from loregarden.services.tickets.ticket_studio_service import TICKET_STUDIO_AGENT_ID
 from sqlalchemy import and_, func
 from sqlalchemy.orm import aliased
 from sqlmodel import Session, col, select

@@ -38,7 +38,7 @@ from loregarden.services.reference_survey.inbox import (
     LICENCE_REFUSED_TITLE_PREFIX,
 )
 from loregarden.services.reference_survey.queue import ADMISSION_TITLE_PREFIX
-from loregarden.services.ticket_state_service import state_change_payload
+from loregarden.services.tickets.ticket_state_service import state_change_payload
 from loregarden.services.tree_ux_section import MISSING_UX_CARD_PREFIX
 from sqlmodel import Session
 

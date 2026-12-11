@@ -93,7 +93,7 @@ from loregarden.services.land_verification_receipt_writer import (
 from loregarden.services.operations import Caller, OperationId, Transport, run_operation
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.reconciliation import PERIODIC_STEPS
-from loregarden.services.ticket_documents import write_document
+from loregarden.services.tickets.ticket_documents import write_document
 from loregarden.testing.factories import (
     make_agent_run,
     make_artifact,
@@ -289,7 +289,7 @@ def _door_two_the_http_callback(harness: _Harness, kind: str) -> str:
 
 
 def _door_three_write_document(harness: _Harness, kind: str) -> str:
-    """`services.ticket_documents.write_document` — a free-form `kind` param.
+    """`services.tickets.ticket_documents.write_document` — a free-form `kind` param.
 
     It constructs `Artifact(...)` directly, bypassing the service method
     entirely, which is why the guard cannot live there. Reached by an agent
@@ -314,7 +314,7 @@ def _door_three_write_document(harness: _Harness, kind: str) -> str:
 DOORS = (
     _Door("loregarden_attach_artifact (operations.artifact_attach)", _door_one_the_mcp_tool),
     _Door("POST /api/orchestration/runs/{run_id}/attach_artifact", _door_two_the_http_callback),
-    _Door("services.ticket_documents.write_document", _door_three_write_document),
+    _Door("services.tickets.ticket_documents.write_document", _door_three_write_document),
 )
 
 
@@ -448,7 +448,7 @@ _KIND_WRITERS = frozenset({"attach_artifact", "write_document", "Artifact", "mak
 #:   `arguments.get("kind") or DEFAULT_DOCUMENT_KIND`. It needs no guard of its
 #:   own because it funnels into door 3 below, which is guarded — but it is
 #:   named here rather than left for the next reader to rediscover.
-#: - `services/ticket_documents.py::write_document` — **door 3**. A free-form
+#: - `services/tickets/ticket_documents.py::write_document` — **door 3**. A free-form
 #:   `kind` param carrying a `# py-org: allow-string` waiver, constructing
 #:   `Artifact(...)` directly and bypassing the service method. GUARDED.
 #: - `services/orchestration_callbacks.py::attach_artifact` — the shared service
@@ -476,7 +476,7 @@ DATA_DRIVEN_KIND_WRITERS = frozenset(
         ("loregarden/services/artifact_service.py", "_upsert_artifact"),
         ("loregarden/services/orchestration_callbacks.py", "attach_artifact"),
         ("loregarden/services/runs/run_completion.py", "persist_run_artifacts"),
-        ("loregarden/services/ticket_documents.py", "write_document"),
+        ("loregarden/services/tickets/ticket_documents.py", "write_document"),
         ("loregarden/testing/factories.py", "make_artifact"),
         ("loregarden/testing/prod_shape.py", "_add_worked_history"),
     }
@@ -1013,7 +1013,7 @@ def _attempt(harness: _Harness, door_name: str, kind: str) -> None:
     try:
         if door_name == "loregarden_attach_artifact (operations.artifact_attach)":
             _attach_artifact_over_mcp(harness, kind)
-        elif door_name == "services.ticket_documents.write_document":
+        elif door_name == "services.tickets.ticket_documents.write_document":
             write_document(
                 harness.session,
                 harness.ticket,
@@ -1054,7 +1054,7 @@ def test_no_door_can_store_a_row_whose_kind_is_writer_owned(harness: _Harness, s
     """
     doors = (
         "loregarden_attach_artifact (operations.artifact_attach)",
-        "services.ticket_documents.write_document",
+        "services.tickets.ticket_documents.write_document",
         "mcp.document_tools.write_document_tool",
     )
     for kind in sorted(WRITER_OWNED_KINDS):
@@ -1375,7 +1375,7 @@ def test_the_census_classifier_tells_a_coded_kind_from_one_that_arrives_as_data(
 _KIND_WRITER_SIGNATURES = (
     ("loregarden.models.domain", "Artifact"),
     ("loregarden.services.orchestration_callbacks", "OrchestrationCallbackService"),
-    ("loregarden.services.ticket_documents", "write_document"),
+    ("loregarden.services.tickets.ticket_documents", "write_document"),
     ("loregarden.testing.factories", "make_artifact"),
 )
 

@@ -35,7 +35,7 @@ from loregarden.services.primary_checkout import (
     DirtyPrimaryCheckoutError,
     require_clean_checkout,
 )
-from loregarden.services.ticket_worktree import resolve_execution_root
+from loregarden.services.tickets.ticket_worktree import resolve_execution_root
 from loregarden.services.workspace_integration import InstallerStatus, InstallState
 from sqlmodel import Session, select
 from tests.factories import make_workspace_ticket

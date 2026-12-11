@@ -162,12 +162,12 @@ from loregarden.services.terminal_stage_sweep import (
     finish_cleared_landings,
     tickets_whose_landing_cleared,
 )
-from loregarden.services.ticket_dependencies import (
+from loregarden.services.tickets.ticket_dependencies import (
     ancestor_waits,
     drop_ancestor_waits,
     wait_loops,
 )
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.transcript_invariant import STORED_TRANSCRIPTS_ARE_BOUNDED
 from loregarden.services.tree_publish_scheduler import (
     close_held_cards,

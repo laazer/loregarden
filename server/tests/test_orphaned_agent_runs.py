@@ -27,7 +27,7 @@ from loregarden.services.runs.run_service import (
     fail_interrupted_orchestration_runs,
     settle_orphaned_agent_runs,
 )
-from loregarden.services.ticket_service import TicketService
+from loregarden.services.tickets.ticket_service import TicketService
 from sqlmodel import Session
 from tests.process_probe import stamp_of
 

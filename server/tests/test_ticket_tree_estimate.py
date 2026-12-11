@@ -22,7 +22,7 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.services.runs.run_duration_stats import DurationStats
-from loregarden.services.ticket_tree_estimate import TicketTreeEstimator
+from loregarden.services.tickets.ticket_tree_estimate import TicketTreeEstimator
 from sqlalchemy import update
 from sqlmodel import Session
 

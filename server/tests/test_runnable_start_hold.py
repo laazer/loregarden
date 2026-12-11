@@ -53,10 +53,10 @@ from loregarden.services.runnable_readiness import (
     runnable_start_hold,
 )
 from loregarden.services.seed import seed_database
-from loregarden.services.ticket_dependencies import TicketDependencyService
-from loregarden.services.ticket_detail_view import ticket_detail, ticket_summary
-from loregarden.services.ticket_service import TicketService
-from loregarden.services.ticket_summaries import SummaryFilters, ticket_summaries
+from loregarden.services.tickets.ticket_dependencies import TicketDependencyService
+from loregarden.services.tickets.ticket_detail_view import ticket_detail, ticket_summary
+from loregarden.services.tickets.ticket_service import TicketService
+from loregarden.services.tickets.ticket_summaries import SummaryFilters, ticket_summaries
 from sqlmodel import Session
 from tests.factories import make_workspace_ticket
 

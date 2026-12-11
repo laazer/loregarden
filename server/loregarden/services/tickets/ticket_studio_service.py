@@ -51,7 +51,7 @@ from loregarden.services.draft_hierarchy import (
 )
 from loregarden.services.integration_review import ensure_reviews_for_tickets
 from loregarden.services.reference_repo_service import ReferenceRepoService, is_cloned
-from loregarden.services.ticket_service import TicketService
+from loregarden.services.tickets.ticket_service import TicketService
 from loregarden.services.workflow_service import WorkflowService
 from sqlmodel import Session, col, select
 

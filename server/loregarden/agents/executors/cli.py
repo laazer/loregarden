@@ -125,8 +125,8 @@ from loregarden.services.thresholds.interpolate import (
     UnresolvedThreshold,
     resolve_placeholders,
 )
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
-from loregarden.services.ticket_worktree import resolve_execution_root, resolve_ticket_root
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_worktree import resolve_execution_root, resolve_ticket_root
 from loregarden.services.workspace_paths import (
     resolve_agent_context_dir,
     resolve_workspace_root,

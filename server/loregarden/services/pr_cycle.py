@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from loregarden.models.domain import PullRequestLookup, Workspace
 from loregarden.services.merge_queue_requests import EntryView, pull_request_queue_entry
-from loregarden.services.ticket_pull_request import PullRequestRead, read_pull_request
+from loregarden.services.tickets.ticket_pull_request import PullRequestRead, read_pull_request
 from loregarden.services.workspace_paths import resolve_workspace_root
 from pydantic import BaseModel
 from sqlmodel import Session

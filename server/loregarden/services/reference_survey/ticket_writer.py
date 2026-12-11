@@ -66,11 +66,11 @@ from loregarden.services.reference_survey.initiatives import follow_new_tickets
 from loregarden.services.reference_survey.queue import target_workspaces
 from loregarden.services.reference_survey.record import finding_evidence, render_finding
 from loregarden.services.reference_survey.schemas import NewTicketIn, TicketWriteIn
-from loregarden.services.ticket_documents import write_document
-from loregarden.services.ticket_growth_guard import would_grow_past
-from loregarden.services.ticket_ids import TicketNotFound, resolve_one
-from loregarden.services.ticket_relations import TicketRelationService
-from loregarden.services.ticket_service import TicketService
+from loregarden.services.tickets.ticket_documents import write_document
+from loregarden.services.tickets.ticket_growth_guard import would_grow_past
+from loregarden.services.tickets.ticket_ids import TicketNotFound, resolve_one
+from loregarden.services.tickets.ticket_relations import TicketRelationService
+from loregarden.services.tickets.ticket_service import TicketService
 from sqlmodel import Session, col, select
 
 DOCUMENT_TITLE = "Prior art — reference survey"

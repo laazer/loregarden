@@ -45,8 +45,8 @@ from loregarden.services.reference_survey.ticket_writer import (
     publish_retraction,
     write_findings_to_ticket,
 )
-from loregarden.services.ticket_relations import TicketRelationService
-from loregarden.services.ticket_tags import load_tags
+from loregarden.services.tickets.ticket_relations import TicketRelationService
+from loregarden.services.tickets.ticket_tags import load_tags
 from sqlmodel import Session, col, select
 from tests.factories import make_ticket
 from tests.survey_support import build_world, running_pass, second_workspace, serve, write_tree

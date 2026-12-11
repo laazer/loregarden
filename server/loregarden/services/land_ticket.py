@@ -56,7 +56,7 @@ from loregarden.services.target_branch import (
     resolve_target_branch,
     target_branch_name,
 )
-from loregarden.services.ticket_worktree import resolve_ticket_root
+from loregarden.services.tickets.ticket_worktree import resolve_ticket_root
 from loregarden.services.work_landed import landing_commit
 from loregarden.services.workspace_paths import resolve_workspace_root
 from loregarden.services.worktree_receipt import landing_on_record

@@ -112,8 +112,8 @@ from loregarden.services.runs.run_concurrency import (
     find_active_orchestration_run,
     find_driving_ancestor,
 )
-from loregarden.services.ticket_tags import load_tags, serialize_tags
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_tags import load_tags, serialize_tags
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from sqlmodel import Session, col, select
 
 logger = logging.getLogger(__name__)

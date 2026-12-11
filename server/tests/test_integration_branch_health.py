@@ -46,7 +46,7 @@ from loregarden.services.target_branch import (
     resolve_target_branch,
     subtree_root,
 )
-from loregarden.services.ticket_worktree import resolve_execution_root
+from loregarden.services.tickets.ticket_worktree import resolve_execution_root
 from sqlmodel import Session, select
 from tests.worktree_helpers import commit_on, git, head_branch, make_repo
 

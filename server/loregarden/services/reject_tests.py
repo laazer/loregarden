@@ -38,8 +38,8 @@ from loregarden.services.named_tests import (
 )
 from loregarden.services.orchestrator_decisions import decisions_of, record_orchestrator_decision
 from loregarden.services.stage_report import Finding
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
-from loregarden.services.ticket_worktree import resolve_ticket_root
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_worktree import resolve_ticket_root
 from pydantic import BaseModel, ConfigDict
 from sqlmodel import Session
 

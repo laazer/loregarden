@@ -27,7 +27,7 @@ from loregarden.services.orchestration_profile import (
     CriterionTestCommand,
     resolve_orchestration_profile,
 )
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from sqlmodel import Session
 
 #: A rerun of a handful of named tests; long enough for a cold `uv run`.

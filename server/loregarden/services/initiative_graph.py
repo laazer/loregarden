@@ -63,9 +63,9 @@ from loregarden.services.initiative_forecast import (
 from loregarden.services.initiative_service import load_targets, workspace_slugs
 from loregarden.services.runnable_readiness import leaf_map, runnable_start_hold
 from loregarden.services.runs.run_duration_stats import cached_duration_stats
-from loregarden.services.ticket_activity import classify_ticket_activity
-from loregarden.services.ticket_tags import load_tags
-from loregarden.services.ticket_tree_estimate import TicketTreeEstimator
+from loregarden.services.tickets.ticket_activity import classify_ticket_activity
+from loregarden.services.tickets.ticket_tags import load_tags
+from loregarden.services.tickets.ticket_tree_estimate import TicketTreeEstimator
 from sqlmodel import Session, col, select
 
 #: A ticket a person has to act on. Autopilot never dispatches it.

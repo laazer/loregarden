@@ -34,7 +34,7 @@ from loregarden.services.target_branch import (
     resolve_target_branch,
     target_branch_name,
 )
-from loregarden.services.ticket_worktree import resolve_ticket_root
+from loregarden.services.tickets.ticket_worktree import resolve_ticket_root
 from sqlmodel import Session, select
 from tests.handoff_lead_helpers import (
     LONGEST_EXTERNAL_ID,
@@ -616,7 +616,7 @@ def test_the_failure_sentence_writes_no_ref_and_spends_no_merge_turn(
 
     with (
         mock.patch("loregarden.services.target_branch.resolve_target_branch", spy),
-        mock.patch("loregarden.services.ticket_worktree.resolve_target_branch", spy),
+        mock.patch("loregarden.services.tickets.ticket_worktree.resolve_target_branch", spy),
     ):
         detail = handoff_tree_status.describe_handoff_failure(
             db_session,
@@ -2277,7 +2277,7 @@ def test_every_lineage_workspace_lookup_goes_through_the_accessor(module_name: s
     What changed: AC9's fix was six inline `... if ticket.workspace_id is not
     None else None` ternaries, and lg-milestone-that-1418 found 58 more sites
     with the same defect under other receiver names. It moved the read to one
-    accessor, `services.ticket_workspace_binding.workspace_for_ticket`, these
+    accessor, `services.tickets.ticket_workspace_binding.workspace_for_ticket`, these
     six with it (the canonical idiom left inlined anywhere is a template for
     the next copy), so the assertion inverts: the raw lookup must be **gone**
     from each module and the accessor called instead. The package-wide version
@@ -2299,6 +2299,6 @@ def test_every_lineage_workspace_lookup_goes_through_the_accessor(module_name: s
         f"is NULL for every initiative (ck_tickets_workspace_binding, tables.py:139) — "
         f"SAWarning today, an exception in a future SQLAlchemy. One module owns that read: "
         f"call `workspace_for_ticket(session, ticket)` from "
-        f"`services/ticket_workspace_binding.py`, whose guard is spelled `is not None` and "
+        f"`services/tickets/ticket_workspace_binding.py`, whose guard is spelled `is not None` and "
         f"not truthiness, because `''` is a legal non-NULL key."
     )

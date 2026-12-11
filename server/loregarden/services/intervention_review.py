@@ -50,8 +50,8 @@ from loregarden.services.intervention_metric import (
     InterventionWindow,
     interventions_in_window,
 )
-from loregarden.services.ticket_growth_guard import guard_description_growth
-from loregarden.services.ticket_service import TicketService
+from loregarden.services.tickets.ticket_growth_guard import guard_description_growth
+from loregarden.services.tickets.ticket_service import TicketService
 from sqlmodel import Session, col, func, select
 
 logger = logging.getLogger(__name__)

@@ -28,7 +28,7 @@ from loregarden.models.domain.enums import utcnow
 from loregarden.services.invariant_registry import RUNS_COMPLETE_ONCE
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.runs.run_finality import OVERWRITE_NOTE
-from loregarden.services.ticket_service import TicketService
+from loregarden.services.tickets.ticket_service import TicketService
 from sqlalchemy.orm import undefer
 from sqlmodel import Session, col, select
 

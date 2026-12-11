@@ -25,7 +25,7 @@ from loregarden.services.git_automation_config import resolve_git_automation
 from loregarden.services.invariants import Invariant, Violation
 from loregarden.services.landing import parked_on_failed_landing
 from loregarden.services.landing_refused import latest_receipt_verdict
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from sqlmodel import Session, select
 
 

@@ -43,7 +43,7 @@ from loregarden.services.ci_checks import (
 )
 from loregarden.services.github_pr_listing import GhPage, PullRequestStates, list_pull_requests
 from loregarden.services.publish_ref import branch_for_pr_head
-from loregarden.services.ticket_pull_request import (
+from loregarden.services.tickets.ticket_pull_request import (
     GhPullRequest,
     PullRequestStatus,
     pull_request_status,

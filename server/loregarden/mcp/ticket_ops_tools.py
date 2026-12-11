@@ -35,12 +35,12 @@ from loregarden.services.land_ticket import LandSkip, land_ticket
 from loregarden.services.landing import parked_on_failed_landing
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.stage_agent_pin import pin_stage_agent
-from loregarden.services.ticket_dependencies import refuse_reparent_onto_a_prerequisite
-from loregarden.services.ticket_ids import reissue_in_workspace
-from loregarden.services.ticket_relations import TicketRelationService
-from loregarden.services.ticket_service import TicketService
-from loregarden.services.ticket_state_payload import ticket_state_payload
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_dependencies import refuse_reparent_onto_a_prerequisite
+from loregarden.services.tickets.ticket_ids import reissue_in_workspace
+from loregarden.services.tickets.ticket_relations import TicketRelationService
+from loregarden.services.tickets.ticket_service import TicketService
+from loregarden.services.tickets.ticket_state_payload import ticket_state_payload
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.tree_publish_scheduler import publish_and_settle
 
 

@@ -56,7 +56,7 @@ from loregarden.services.initiative_coverage import (
     member_initiative_ids,
 )
 from loregarden.services.parent_own_work import owes_own_stages, unlanded_own_work
-from loregarden.services.ticket_state_service import derive
+from loregarden.services.tickets.ticket_state_service import derive
 from sqlmodel import Session, col, select
 
 logger = logging.getLogger(__name__)

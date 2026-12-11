@@ -441,7 +441,7 @@ def test_the_retry_reaches_the_ticket_payload_the_ui_reads(db_session: Session):
     ticket is deliberately unblocked and `blocking_issues` is empty, so nothing
     the detail view already renders says the stage was attempted twice.
     """
-    from loregarden.services.ticket_detail_view import artifacts_grouped
+    from loregarden.services.tickets.ticket_detail_view import artifacts_grouped
 
     ticket = _ticket_on_stage(db_session)
     _die(db_session, ticket, stderr=LEASE_STDERR)
@@ -463,7 +463,7 @@ def test_a_ticket_with_no_retries_reports_an_empty_list_not_a_missing_key(
 ):
     """An absent key and an empty list read differently in TypeScript, and the
     view distinguishes "nothing happened" from "retries happened"."""
-    from loregarden.services.ticket_detail_view import artifacts_grouped
+    from loregarden.services.tickets.ticket_detail_view import artifacts_grouped
 
     ticket = _ticket_on_stage(db_session)
 

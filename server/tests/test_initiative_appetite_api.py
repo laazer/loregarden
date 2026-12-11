@@ -26,7 +26,7 @@ from loregarden.models.domain.initiative_tables import (
     InitiativeNumberPool,
 )
 from loregarden.services.initiative_appetite import MAX_APPETITE_CYCLES, MIN_APPETITE_CYCLES
-from loregarden.services.ticket_service import TicketService
+from loregarden.services.tickets.ticket_service import TicketService
 from sqlmodel import select
 from tests.cycle_fixtures import (
     attemptable_stages,

@@ -54,7 +54,7 @@ from loregarden.services.runs.run_concurrency import (
     find_active_orchestration_run,
     find_driving_ancestor,
 )
-from loregarden.services.ticket_tags import load_tags, serialize_tags
+from loregarden.services.tickets.ticket_tags import load_tags, serialize_tags
 from sqlalchemy import func
 from sqlmodel import Session, col, select
 

@@ -46,8 +46,8 @@ from loregarden.services.git_subprocess import run_git
 from loregarden.services.orchestrator_decisions import record_orchestrator_decision
 from loregarden.services.own_tree_files import excluding_own_files
 from loregarden.services.parent_ref import live_diff_base
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
-from loregarden.services.ticket_worktree import resolve_ticket_checkout
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_worktree import resolve_ticket_checkout
 from sqlmodel import Session, col, func, select
 
 logger = logging.getLogger(__name__)

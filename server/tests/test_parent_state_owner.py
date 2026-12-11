@@ -30,8 +30,8 @@ from __future__ import annotations
 import pytest
 from loregarden.models.domain import Ticket, TicketState, WorkItemType
 from loregarden.services.orchestration import OrchestrationService
-from loregarden.services.ticket_rollup import has_children, reconcile_ancestors
-from loregarden.services.ticket_service import TicketService
+from loregarden.services.tickets.ticket_rollup import has_children, reconcile_ancestors
+from loregarden.services.tickets.ticket_service import TicketService
 
 
 def _subtree(session) -> tuple[Ticket, Ticket, Ticket]:

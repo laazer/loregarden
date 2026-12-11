@@ -49,7 +49,7 @@ from loregarden.services.stage_readiness import (
     readiness_counts,
     unchanged_since,
 )
-from loregarden.services.ticket_worktree import TicketCheckout
+from loregarden.services.tickets.ticket_worktree import TicketCheckout
 from loregarden.services.workflow_service import resolve_ticket_stages, workflow_instance_for
 from loregarden.services.workflow_state import set_stage_status
 from sqlalchemy import text
