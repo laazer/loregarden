@@ -39,12 +39,8 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from loregarden.agents.cli_adapters import (
-    CliInvocation,
-    claude_stage_ask_invocation,
-    invocation_env,
-    ran_on_claude,
-)
+from loregarden.agents.cli_claude import claude_stage_ask_invocation, ran_on_claude
+from loregarden.agents.cli_invocation import CliInvocation, invocation_env
 from loregarden.agents.executors.run_evidence import record_usage
 from loregarden.agents.stage_digest import earlier_stage_runs
 from loregarden.models.domain import AgentRun, RunStatus, Ticket

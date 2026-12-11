@@ -22,11 +22,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Literal
 
-from loregarden.agents.cli_adapters import (
-    CliInvocation,
-    build_interactive_invocation,
-    permission_bypass_enabled,
-)
+from loregarden.agents.cli_adapters import permission_bypass_enabled
+from loregarden.agents.cli_claude import build_interactive_invocation
+from loregarden.agents.cli_invocation import CliInvocation
 from loregarden.agents.executors.permission_bridge import PermissionBridgeRunner
 from loregarden.agents.tool_grants import agent_tool_grants
 from loregarden.agents.usage_absent import ensure_terminal_usage_status

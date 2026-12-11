@@ -8,7 +8,7 @@ from unittest import mock
 
 import loregarden
 import pytest
-from loregarden.agents.cli_adapters import CliInvocation, invocation_env
+from loregarden.agents.cli_invocation import CliInvocation, invocation_env
 from loregarden.models.domain import Ticket, WorkItemType
 from loregarden.services.git.git_branch import ensure_ticket_branch
 from loregarden.services.git.git_subprocess import (
@@ -421,7 +421,7 @@ def leaked_agent_fixture(tmp_path):
     }
     with (
         mock.patch.dict(os.environ, leak),
-        mock.patch("loregarden.agents.cli_adapters.configured_gh_token", return_value=None),
+        mock.patch("loregarden.agents.cli_invocation.configured_gh_token", return_value=None),
     ):
         env = invocation_env(CliInvocation(argv=["true"], cwd=str(repo)))
     return env, repo
@@ -454,6 +454,6 @@ def test_an_invocations_own_git_overlay_still_wins(tmp_path):
     invocation = CliInvocation(argv=["true"], env={"GIT_DIR": mine})
     with (
         mock.patch.dict(os.environ, {"GIT_DIR": str(tmp_path / "inherited.git")}),
-        mock.patch("loregarden.agents.cli_adapters.configured_gh_token", return_value=None),
+        mock.patch("loregarden.agents.cli_invocation.configured_gh_token", return_value=None),
     ):
         assert invocation_env(invocation)["GIT_DIR"] == mine

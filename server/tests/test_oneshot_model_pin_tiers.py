@@ -46,7 +46,7 @@ from loregarden.services.cli_settings import CURSOR_EFFORT_MODELS
 CURSOR_PIN = next(iter(sorted(CURSOR_EFFORT_MODELS)))
 
 #: The claude model the workspace is on, so a dropped pin is distinguishable
-#: from `_claude_triage_invocation`'s own `"haiku"` literal fallback.
+#: from `claude_triage_invocation`'s own `"haiku"` literal fallback.
 WORKSPACE_CLAUDE_MODEL = "opus"
 
 
@@ -159,7 +159,7 @@ def test_an_agent_pin_still_applies_on_the_provider_it_was_authored_for(repo: Pa
 @pytest.mark.parametrize("env_var", ["LOREGARDEN_CLAUDE_MODEL", "LOREGARDEN_TRIAGE_CLAUDE_MODEL"])
 def test_the_env_tier_still_outranks_the_agent_pin(repo: Path, monkeypatch, env_var: str):
     """`resolve_model_for_adapter` ranks env above every pin, and
-    `_claude_triage_invocation` puts `LOREGARDEN_TRIAGE_CLAUDE_MODEL` above even
+    `claude_triage_invocation` puts `LOREGARDEN_TRIAGE_CLAUDE_MODEL` above even
     that. Arming the agent tier must not reorder the chain.
 
     This is also what keeps the AC7 detector honest: its predicate is
@@ -178,7 +178,7 @@ def test_the_env_tier_still_outranks_the_agent_pin(repo: Path, monkeypatch, env_
 
 
 def test_an_unpinned_turn_with_no_workspace_model_records_its_own_fallback(repo: Path):
-    """`_claude_triage_invocation` falls back to a `"haiku"` literal *after* the
+    """`claude_triage_invocation` falls back to a `"haiku"` literal *after* the
     resolver, so an invocation that reported the resolver's empty answer would
     put NULL in `agent_runs.model` for a turn that ran on haiku.
 

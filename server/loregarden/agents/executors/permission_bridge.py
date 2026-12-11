@@ -12,7 +12,7 @@ from sqlmodel import Session
 
 if TYPE_CHECKING:
     from loregarden.services.runs.run_stream_sink import RunStreamSink
-from loregarden.agents.cli_adapters import CliInvocation, invocation_env
+from loregarden.agents.cli_invocation import CliInvocation, invocation_env
 from loregarden.agents.executors.approval_resolution import (
     ApprovalResolution,
     poll_approval_resolution,

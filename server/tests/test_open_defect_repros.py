@@ -507,7 +507,7 @@ def oneshot_chat_turn_with_measured_envelope(
     chat_owner_run_ready: _ChatUsageFixture, monkeypatch
 ) -> _ChatUsageFixture:
     """Drive `_run_oneshot` with a Claude result envelope on stdout; setup in fixture."""
-    from loregarden.agents.cli_adapters import CliInvocation
+    from loregarden.agents.cli_invocation import CliInvocation
     from loregarden.services import agent_turn_runner, cli_agent_runner
     from loregarden.services.agent_turn_runner import AgentTurnRequest, _run_oneshot
     from loregarden.services.cli_agent_runner import CliAgentProfile
@@ -585,7 +585,7 @@ def permission_bridge_chat_turn_with_measured_envelope(
     """Drive `_run_permission_bridge` with a measured Claude envelope on BridgeResult."""
     from contextlib import nullcontext
 
-    from loregarden.agents.cli_adapters import CliInvocation
+    from loregarden.agents.cli_invocation import CliInvocation
     from loregarden.agents.executors.bridge_state import BridgeResult
     from loregarden.services import agent_turn_runner
     from loregarden.services.agent_turn_runner import AgentTurnRequest, _run_permission_bridge
@@ -817,7 +817,7 @@ def oneshot_recorder_raises(
     from contextlib import nullcontext
     from unittest.mock import MagicMock
 
-    from loregarden.agents.cli_adapters import CliInvocation
+    from loregarden.agents.cli_invocation import CliInvocation
     from loregarden.services import agent_turn_runner, cli_agent_runner
     from loregarden.services.agent_turn_runner import AgentTurnRequest, _run_oneshot
     from loregarden.services.cli_agent_runner import CliAgentProfile

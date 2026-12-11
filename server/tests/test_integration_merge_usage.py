@@ -24,7 +24,8 @@ from pathlib import Path
 from unittest import mock
 
 import pytest
-from loregarden.agents.cli_adapters import CliAdapter, CliInvocation, build_triage_invocation
+from loregarden.agents.cli_adapters import CliAdapter, build_triage_invocation
+from loregarden.agents.cli_invocation import CliInvocation
 from loregarden.agents.run_usage import parse_run_usage, usage_status_for
 from loregarden.models.domain import RunUsageStatus, Workspace
 from loregarden.models.domain.schemas import StudioAgentUpdate
@@ -114,7 +115,7 @@ def _run_merge(tree: Tree, popen) -> None:
 def test_the_captured_one_shot_stream_is_measurable():
     """The fixture is the shape `claude -p --output-format stream-json` writes, and
     `parse_run_usage` reads it. Captured from a real one-shot turn built by
-    `_claude_triage_invocation` on 2026-11-12; see `tests/cli_turn_fakes`.
+    `claude_triage_invocation` on 2026-11-12; see `tests/cli_turn_fakes`.
 
     Without this, a green AC3 could mean nothing but a fixture agreeing with
     itself — the parser reading a stream the CLI never produces.
@@ -151,7 +152,7 @@ def test_a_one_shot_invocation_records_the_model_argv_carries(tmp_path: Path):
     leaves it empty records nothing for a turn the CLI reported no usage for.
 
     Asserted against argv rather than against the resolver, because
-    `_claude_triage_invocation` recomputes the model after the resolver returns.
+    `claude_triage_invocation` recomputes the model after the resolver returns.
     """
     repo = tmp_path / "repo"
     repo.mkdir()

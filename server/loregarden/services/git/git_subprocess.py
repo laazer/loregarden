@@ -90,7 +90,7 @@ def without_git_bindings(env: Mapping[str, str]) -> dict[str, str]:
 
     The one list for anything that hands an environment to a process that runs
     git itself: the server's own calls (`scrubbed_git_env`) and the agents it
-    spawns (`agents.cli_adapters.invocation_env`).
+    spawns (`agents.cli_invocation.invocation_env`).
     """
     return {k: v for k, v in env.items() if not is_git_binding(k)}
 

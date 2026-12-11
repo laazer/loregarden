@@ -136,7 +136,7 @@ def test_resolve_cli_permission_with_always_allow(isolated_db):
 
 
 def test_permission_bridge_auto_approves_workspace_allowlist(tmp_path, isolated_db):
-    from loregarden.agents.cli_adapters import build_interactive_invocation
+    from loregarden.agents.cli_claude import build_interactive_invocation
 
     with Session(isolated_db) as session:
         seed_database(session)

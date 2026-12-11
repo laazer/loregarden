@@ -27,7 +27,8 @@ import logging
 import subprocess
 from pathlib import Path
 
-from loregarden.agents.cli_adapters import CliInvocation, cursor_resume_invocation
+from loregarden.agents.cli_cursor import cursor_resume_invocation
+from loregarden.agents.cli_invocation import CliInvocation
 from loregarden.agents.executors.print_mode import run_print_mode
 from loregarden.dot_line import SYS
 from loregarden.models.domain import AgentRun, CliAdapter, RunStatus
