@@ -448,6 +448,25 @@ describe("UI-D3 — not-measured copy, and the separate case of opacity 0", () =
     expect(outcome.reason).not.toContain("opacity below 1");
   });
 
+  it("a pseudo-only pair unresolvable due to opacity is disclosed exactly like an own-text one (review finding)", () => {
+    /* Found in review (lg-carry-product-3030): the pseudo loop calls
+     * `resolveAt` and, on `!resolved.ok`, just `continue`s instead of routing
+     * through the same unpainted/opacityUnresolved/transparentOpacity counters
+     * the own-text branch uses. A `::before` pair inside a sub-1-opacity group
+     * with no opaque layer behind it is silently dropped: not counted, not in
+     * `measured`, not in `reason` — the exact "confident number for a pair it
+     * did not look at" class this ticket exists to close, one code path over.
+     * This element has NO own text, isolating the pseudo path. */
+    withPseudoEngine([[".sep", "::before", { content: "'· '", color: "rgb(255, 255, 255)" }]]);
+
+    const outcome = check(
+      render(`<div class="queue-lane-item" style="opacity: 0.55;"><span class="sep"></span></div>`),
+    );
+
+    expect(outcome.kind).toBe(NOT_MEASURED);
+    expect(outcome.reason).toContain(unresolvable(1));
+  });
+
   it("an opacity-0 pair beside a real finding neither hides it nor joins it", () => {
     /* A page is a mix. Kills the implementation that returns not-measured for
      * the whole surface as soon as one pair is unpainted — and the one that
