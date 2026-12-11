@@ -250,6 +250,28 @@ function isLargeText(style: CSSStyleDeclaration): boolean {
  * which is a clean pass for precisely the class it exists to catch. So
  * "measured nothing" is its own answer and says why — the same distinction the
  * `scrollable-region-focusable` block below draws, and for the same reason.
+ *
+ * **Ancestor `opacity` is composited, not bailed on** (lg-carry-product-3030):
+ * `opacity` on an ancestor fades the whole painted subtree against what is
+ * behind it, and does not touch a descendant's computed `color` at all, so
+ * ignoring it reported a confident, too-high ratio for every faded group. The
+ * walk that finds the opaque backdrop already climbs every ancestor, so this
+ * rides that same walk for free — the bail stays only for the one case a
+ * composite genuinely cannot resolve (no opaque layer behind the faded
+ * group), which is its own `not-measured` reason clause, not silence.
+ *
+ * **`::before`/`::after` text IS measured** (lg-carry-product-3030), behind a
+ * one-per-call engine-capability gate — the decision this ticket settled,
+ * against the alternative of a doc-comment-only bail like `background-image`
+ * above: pseudo content is read by a SECOND `getComputedStyle` on the element
+ * loop already running — never a second pass over the tree, and never another
+ * ancestor walk, since the position each pseudo-element paints at is the one
+ * already resolved for its element — so the gate costs one feature probe per
+ * surface, not one per element. Where the engine cannot answer it (jsdom has no pseudo
+ * support at all), the `reason` carries a fixed clause saying so, in the same
+ * terms this function already uses for the `background-image` bail: a gap
+ * that returns a confident number anyway is the whole class this function
+ * exists to close.
  */
 export function checkResolvedContrast(root: ParentNode): ResolvedContrastOutcome {
   const doc = root instanceof Document ? root : root instanceof Element ? root.ownerDocument : null;
@@ -260,6 +282,20 @@ export function checkResolvedContrast(root: ParentNode): ResolvedContrastOutcome
   /** Not text a reader reads, or not text this engine paints. */
   const NOT_PAINTED_TEXT = "svg, svg *, script, style, title, option, [aria-hidden='true'], [inert]";
   /**
+   * Text of an inactive control, which WCAG 1.4.3 exempts by name ("part of an
+   * inactive user interface component ... no contrast requirement"). Dimming a
+   * disabled button is how it says "not now", so measuring it fails every page
+   * with one. Counted and said in the reason, never dropped unseen: the same
+   * `disabled` reading as `isTabbable` (attribute, `aria-disabled`, a disabled
+   * fieldset).
+   */
+  const INACTIVE_CONTROL = "[disabled], [disabled] *, [aria-disabled='true'], [aria-disabled='true'] *, fieldset[disabled] *";
+  /** A real type guard, not the inline ternary `ts-organization` flags: this module imports nothing, so it cannot reach `describeError`. */
+  const engineErrorMessage = (err: unknown): string => {
+    if (err instanceof Error) return err.message;
+    return String(err);
+  };
+  /**
    * Feature-detected, and `true` where it cannot be asked: jsdom 26.1.0
    * implements no `checkVisibility`, and a detector must not go silent on
    * "cannot tell" — the geometry gate below is what stands in for it there.
@@ -268,91 +304,416 @@ export function checkResolvedContrast(root: ParentNode): ResolvedContrastOutcome
     typeof el.checkVisibility !== "function" ||
     el.checkVisibility({ visibilityProperty: true, opacityProperty: true });
 
+  /** One painted layer of the chain from the document root down to an element: its own background, whether it carries an image this cannot sample, and its own `opacity`. */
+  type Layer = { el: Element; bg: Rgba | null; image: boolean; opacity: number };
+  /** A layer and everything outside it, innermost-first. A linked list rather than an array per element: each element's chain IS its parent's chain plus one layer. */
+  type Chain = { layer: Layer; outer: Chain | null };
+
   /**
-   * The opaque colour actually behind `el`, or null where none resolves.
-   *
-   * A layer carrying a `background-image` ends the walk at `null`, and that is
-   * the single most load-bearing line here. `backgroundColor` for an element
-   * filled by a gradient is `rgba(0, 0, 0, 0)`, because the gradient lives in
-   * `background-image` — so reading colours alone composites the label against
-   * whatever is further back and invents a measurement for a surface it never
-   * looked at. Measured against the live app: `button.send-leaf` (the "Ask
-   * Baxter" send button, filled `linear-gradient(135deg, var(--ac), …)` and
-   * labelled `var(--onac)`) came out as rgb(12, 22, 17) on the toolbar's
-   * rgb(17, 23, 34) at 1.0:1 — a confident finding about a button that is in
-   * fact perfectly readable. A gradient or an image has no one colour to
-   * composite against and this cannot sample the pixels, so the pair is NOT
-   * MEASURED. That is the whole reason the third outcome exists.
+   * `el`'s chain, memoized, so a whole surface costs ONE `getComputedStyle`
+   * per element however many foregrounds are painted at it — the element's
+   * own text and each of its two pseudo-elements all read the same chain
+   * (UI-D9: the pseudo pass adds no ancestor walk). `known` is the loop's own
+   * style read for `el`, so the common case adds no read at all.
    */
-  const backdrop = (el: Element): Rgba | null => {
-    const layers: Rgba[] = [];
-    let node: Element | null = el;
-    while (node) {
-      const style = view.getComputedStyle(node);
-      const image = style.backgroundImage.trim();
-      if (image !== "" && image !== "none") return null;
-      const colour = parseCssColor(style.backgroundColor);
-      if (colour && colour.a > 0) {
-        layers.push(colour);
-        if (colour.a >= 1) {
-          // Composite the stack from the opaque layer upwards.
-          return layers.reduceRight((below, above) => composite(above, below));
-        }
-      }
-      node = node.parentElement;
-    }
-    return null;
+  const chains = new Map<Element, Chain>();
+  const chainOf = (el: Element, known?: CSSStyleDeclaration): Chain => {
+    const cached = chains.get(el);
+    if (cached) return cached;
+    const style = known ?? view.getComputedStyle(el);
+    const image = style.backgroundImage.trim();
+    const opacity = parseFloat(style.opacity);
+    const chain: Chain = {
+      layer: {
+        el,
+        bg: parseCssColor(style.backgroundColor),
+        image: image !== "" && image !== "none",
+        // jsdom gives `""` for an undeclared opacity, never `"1"`, and `parseFloat("")` is NaN.
+        opacity: Number.isFinite(opacity) ? opacity : 1,
+      },
+      outer: el.parentElement ? chainOf(el.parentElement) : null,
+    };
+    chains.set(el, chain);
+    return chain;
   };
 
-  const worst = new Map<string, { count: number; ratio: number; fg: string; bg: string; floor: number }>();
-  let measured = 0;
-  let unpainted = 0;
-  let unmeasured = 0;
-  for (const el of Array.from(root.querySelectorAll("*"))) {
-    if (el.closest(NOT_PAINTED_TEXT)) continue;
-    const own = Array.from(el.childNodes).some(
-      (node) => node.nodeType === 3 && (node.textContent ?? "").trim() !== "",
-    );
-    if (!own || !shown(el)) continue;
-    const style = view.getComputedStyle(el);
-    const bg = backdrop(el);
-    const fg = parseCssColor(style.color);
-    if (!bg || !fg || fg.a <= 0) {
-      unpainted += 1;
-      continue;
+  /** "0.55", "0.5" (never "0.50"), "0.28" — 2 dp, trailing zeros dropped (UI-D2). */
+  const formatOpacity = (o: number): string => o.toFixed(2).replace(/0+$/, "").replace(/\.$/, "");
+
+  const rgb = (c: Rgba): string => `rgb(${[c.r, c.g, c.b].map((v) => Math.round(v)).join(", ")})`;
+
+  /** A partly-covered surface mid-composite: the colour where it is painted, and how much of it is. */
+  type Buffer = { colour: Rgba; alpha: number };
+  const CLEAR: Buffer = { colour: { r: 0, g: 0, b: 0, a: 1 }, alpha: 0 };
+
+  /** `top` at `alpha` over a buffer that may itself be partly transparent — source-over, which `composite()` above cannot do because it assumes an opaque bottom. */
+  const onto = (below: Buffer, top: Rgba, alpha: number): Buffer => {
+    const total = alpha + below.alpha * (1 - alpha);
+    if (total <= 0) return CLEAR;
+    const mix = (t: number, b: number): number => (t * alpha + b * below.alpha * (1 - alpha)) / total;
+    return {
+      colour: {
+        r: mix(top.r, below.colour.r),
+        g: mix(top.g, below.colour.g),
+        b: mix(top.b, below.colour.b),
+        a: 1,
+      },
+      alpha: total,
+    };
+  };
+
+  /**
+   * The colour the engine paints at this position, for a foreground drawn
+   * innermost — `null` for the background the eye compares that foreground
+   * with. `inside` is every layer between the opaque `base` and the element,
+   * outermost first.
+   *
+   * `opacity` is applied at each GROUP's own boundary, never as one
+   * accumulated product onto the base. That shortcut is wrong wherever a
+   * layer sits between two groups: for `opacity: .5` > opaque white >
+   * `opacity: .5` > black text, the product model reports rgb(0, 0, 0) on
+   * rgb(64, 64, 64) where the engine paints rgb(64, 64, 64) on
+   * rgb(128, 128, 128) — the glyph composites over its own group's background
+   * FIRST, and only the result is faded by the opacities outside it. It is
+   * also what carries a translucent layer found inside a faded group: a
+   * single opaque colour cannot hold `rgba(255, 255, 255, .5)`, and dropping
+   * it reported roughly twice the painted ratio, in this ticket's own
+   * false-negative direction.
+   */
+  const paint = (inside: Layer[], base: Rgba, fg: Rgba | null): Rgba => {
+    // Each pass leaves `buf` holding the content of group `i` — its own
+    // background plus everything inside it — with its OWN opacity still
+    // unapplied, because that belongs to whoever composites it.
+    let buf = fg ? onto(CLEAR, fg, fg.a) : CLEAR;
+    for (let i = inside.length - 1; i >= 0; i -= 1) {
+      const layer = inside[i];
+      const inner = buf;
+      buf = layer.bg && layer.bg.a > 0 ? onto(CLEAR, layer.bg, layer.bg.a) : CLEAR;
+      if (inner.alpha > 0) {
+        const innerOpacity = i === inside.length - 1 ? 1 : inside[i + 1].opacity;
+        buf = onto(buf, inner.colour, inner.alpha * innerOpacity);
+      }
     }
-    const rect = el.getBoundingClientRect();
-    if (!(rect.width > 0 && rect.height > 0)) {
-      unmeasured += 1;
-      continue;
+    if (buf.alpha <= 0) return base;
+    const groupOpacity = inside.length > 0 ? inside[0].opacity : 1;
+    return composite({ ...buf.colour, a: buf.alpha * groupOpacity }, base);
+  };
+
+  /**
+   * Everything about where an element sits that does NOT depend on which
+   * foreground is painted there: the opaque layer the composite grounds out
+   * on, the layers between it and the element, the painted background, and
+   * what UI-D2's parenthetical needs to name the group. Resolved once per
+   * element and applied to its own text and each pseudo-element in turn.
+   *
+   * A layer carrying a `background-image` ends it at `"image"`, and that is
+   * the single most load-bearing branch here. `backgroundColor` for an
+   * element filled by a gradient is `rgba(0, 0, 0, 0)`, because the gradient
+   * lives in `background-image` — so reading colours alone composites the
+   * label against whatever is further back and invents a measurement for a
+   * surface it never looked at. Measured against the live app:
+   * `button.send-leaf` (the "Ask Baxter" send button, filled
+   * `linear-gradient(135deg, var(--ac), …)` and labelled `var(--onac)`) came
+   * out as rgb(12, 22, 17) on the toolbar's rgb(17, 23, 34) at 1.0:1 — a
+   * confident finding about a button that is in fact perfectly readable. A
+   * gradient or an image has no one colour to composite against and this
+   * cannot sample the pixels, so the pair is NOT MEASURED. That is the whole
+   * reason the third outcome exists.
+   */
+  type Position =
+    | { ok: true; inside: Layer[]; base: Rgba; bg: Rgba; accumulated: number; nearestName: string; groupCount: number }
+    | { ok: false; reason: "image" | "none" | "opacity-unresolved" | "transparent" };
+
+  const resolvePosition = (el: Element, known: CSSStyleDeclaration): Position => {
+    /** `el` first, the document root last. */
+    const stack: Layer[] = [];
+    for (let node: Chain | null = chainOf(el, known); node; node = node.outer) stack.push(node.layer);
+
+    let accumulated = 1;
+    let groupCount = 0;
+    let nearestName = "";
+    /** The OUTERMOST faded index: an opaque background at or inside it is itself faded, so it can never be the base (AC1). */
+    let outerGroup = -1;
+    stack.forEach((layer, i) => {
+      if (layer.opacity >= 1) return;
+      accumulated *= layer.opacity;
+      groupCount += 1;
+      outerGroup = i;
+      if (nearestName === "") {
+        const cls = (layer.el.getAttribute("class") ?? "").trim().split(/\s+/)[0];
+        nearestName = cls ? `.${cls}` : layer.el.tagName.toLowerCase();
+      }
+    });
+    // UI-D3: nothing is painted at all, which is not the same as a pair this
+    // could not resolve, and must be settled before any arithmetic runs.
+    if (accumulated === 0) return { ok: false, reason: "transparent" };
+
+    // The stack in front of the nearest opaque layer is what the eye sees at
+    // this position, and an image anywhere in it ends the pair. An image
+    // FURTHER back than that opaque layer is hidden by it, and bailing on one
+    // would be a not-measured for a pair the engine paints perfectly legibly.
+    let baseIndex = -1;
+    let firstOpaque = -1;
+    for (let i = 0; i < stack.length; i += 1) {
+      if (stack[i].image) return { ok: false, reason: "image" };
+      const bg = stack[i].bg;
+      if (bg && bg.a >= 1) {
+        firstOpaque = i;
+        break;
+      }
     }
-    measured += 1;
-    const painted = fg.a >= 1 ? fg : composite(fg, bg);
-    const rgb = (c: Rgba): string => `rgb(${[c.r, c.g, c.b].map((v) => Math.round(v)).join(", ")})`;
-    const ratio = contrastRatio(rgb(painted), rgb(bg));
-    const floor = isLargeText(style) ? CONTRAST_MIN_LARGE : CONTRAST_MIN;
-    if (ratio >= floor) continue;
-    const name = (el.getAttribute("class") ?? "").trim().split(/\s+/)[0] || el.tagName.toLowerCase();
-    const seen = worst.get(name);
-    if (!seen || ratio < seen.ratio) {
-      worst.set(name, { count: (seen?.count ?? 0) + 1, ratio, fg: rgb(painted), bg: rgb(bg), floor });
-    } else {
-      seen.count += 1;
+    if (firstOpaque > outerGroup) {
+      baseIndex = firstOpaque;
+    } else if (firstOpaque >= 0) {
+      // That opaque layer is itself inside a faded group, so the group lets
+      // what is behind it through: the base is the next opaque layer OUTSIDE
+      // the outermost group, and an image on the way to it is in plain view.
+      for (let i = outerGroup + 1; i < stack.length; i += 1) {
+        if (stack[i].image) return { ok: false, reason: "image" };
+        const bg = stack[i].bg;
+        if (bg && bg.a >= 1) {
+          baseIndex = i;
+          break;
+        }
+      }
+    }
+    if (baseIndex < 0) {
+      return { ok: false, reason: outerGroup >= 0 ? "opacity-unresolved" : "none" };
+    }
+    const base = stack[baseIndex].bg as Rgba;
+    const inside = stack.slice(0, baseIndex).reverse();
+    return { ok: true, inside, base, bg: paint(inside, base, null), accumulated, nearestName, groupCount };
+  };
+
+  /**
+   * The foreground/background pair a text colour paints at a resolved
+   * position — or the reason that position does not resolve. Shared by an
+   * element's own text and a `::before`/`::after` pseudo-element at the same
+   * position (R2), since both composite through the same stack.
+   */
+  type Resolved =
+    | { ok: true; fg: Rgba; bg: Rgba; accumulated: number; nearestName: string; groupCount: number }
+    | { ok: false; reason: "image" | "none" | "opacity-unresolved" | "transparent" };
+
+  const resolveAt = (position: Position, fg: Rgba): Resolved => {
+    if (!position.ok) return position;
+    const { inside, base, bg, accumulated, nearestName, groupCount } = position;
+    return { ok: true, fg: paint(inside, base, fg), bg, accumulated, nearestName, groupCount };
+  };
+
+  /**
+   * Whether this engine can be asked for a pseudo-element's computed style,
+   * probed ONCE per call (UI-D9) rather than per element — jsdom 26.1.0 does
+   * not throw, it answers every such call with the element's own declaration
+   * and `content === ""` (plan F2), which a real engine never returns for an
+   * untouched pseudo-element (`"none"`). A probe that throws is a different
+   * engine failure (UI-D7), not the jsdom case (UI-D6), and gets its own
+   * clause naming what the engine said.
+   */
+  let pseudoCapable = false;
+  let pseudoError: string | null = null;
+  const probeTarget = root instanceof Element ? root : (doc?.body ?? doc?.documentElement ?? null);
+  if (probeTarget) {
+    try {
+      pseudoCapable = view.getComputedStyle(probeTarget, "::before").content !== "";
+    } catch (err) {
+      pseudoError = engineErrorMessage(err);
     }
   }
 
+  const worst = new Map<
+    string,
+    { count: number; ratio: number; fg: string; bg: string; floor: number; opacityNote: string }
+  >();
+  let measured = 0;
+  let unpainted = 0;
+  let unmeasured = 0;
+  let opacityUnresolved = 0;
+  let transparentOpacity = 0;
+  let pseudoCount = 0;
+  let inactive = 0;
+
+  const opacityNoteFor = (accumulated: number, groupCount: number, nearestName: string): string => {
+    if (groupCount === 0) return "";
+    const fmt = formatOpacity(accumulated);
+    return groupCount === 1
+      ? ` (painted through opacity ${fmt} on ${nearestName})`
+      : ` (painted through opacity ${fmt} — ${groupCount} groups, nearest ${nearestName})`;
+  };
+
+  /** Counts the pair, files a finding where it is unreadable, and answers whether a pair was actually measured. */
+  const record = (name: string, floor: number, resolved: Resolved): boolean => {
+    if (!resolved.ok) {
+      if (resolved.reason === "transparent") transparentOpacity += 1;
+      else if (resolved.reason === "opacity-unresolved") opacityUnresolved += 1;
+      else unpainted += 1;
+      return false;
+    }
+    measured += 1;
+    const ratio = contrastRatio(rgb(resolved.fg), rgb(resolved.bg));
+    if (ratio < floor) {
+      const opacityNote = opacityNoteFor(resolved.accumulated, resolved.groupCount, resolved.nearestName);
+      const seen = worst.get(name);
+      if (!seen || ratio < seen.ratio) {
+        worst.set(name, {
+          count: (seen?.count ?? 0) + 1,
+          ratio,
+          fg: rgb(resolved.fg),
+          bg: rgb(resolved.bg),
+          floor,
+          opacityNote,
+        });
+      } else {
+        seen.count += 1;
+      }
+    }
+    return true;
+  };
+
+  const firstClass = (node: Element): string => (node.getAttribute("class") ?? "").trim().split(/\s+/)[0] ?? "";
+
+  /**
+   * UI-D5: `<name>::before`, where `<name>` is the element's own first class
+   * or — where it has none — its nearest classed ancestor's first class
+   * followed by its own tag, so the operator finds the rule by pasting the
+   * finding's name into a stylesheet search.
+   */
+  const pseudoNameFor = (el: Element, suffix: "::before" | "::after"): string => {
+    const own = firstClass(el);
+    if (own) return `.${own}${suffix}`;
+    for (let anc = el.parentElement; anc; anc = anc.parentElement) {
+      const cls = firstClass(anc);
+      if (cls) return `.${cls} ${el.tagName.toLowerCase()}${suffix}`;
+    }
+    return `${el.tagName.toLowerCase()}${suffix}`;
+  };
+
+  /**
+   * A `content` that generates a pseudo-element which paints no glyph.
+   * Chromium answers `content: ""` with the two-character literal `""`, NOT
+   * with the empty string — so a guard on `=== ""` alone let a 14px toggle
+   * knob (`.gate-switch::after`, a circle with a `background` and no text)
+   * through to its inherited UA `color`, and reported a confident ratio for a
+   * pair with no text in it: this ticket's own defect, one code path over. A
+   * census of the 26 visual-qa routes found 50 such pseudo-elements.
+   */
+  const GLYPHLESS_CONTENT = /^\s*(?:""|'')\s*$/;
+  /** Whether the element carries a non-blank text node of its own (not a descendant's). */
+  const hasOwnText = (el: Element): boolean =>
+    Array.from(el.childNodes).some((node) => node.nodeType === 3 && (node.textContent ?? "").trim() !== "");
+
+  for (const el of Array.from(root.querySelectorAll("*"))) {
+    if (el.closest(NOT_PAINTED_TEXT)) continue;
+    if (!shown(el)) continue;
+    if (el.matches(INACTIVE_CONTROL)) {
+      if (hasOwnText(el)) inactive += 1;
+      continue;
+    }
+    const style = view.getComputedStyle(el);
+    const name = firstClass(el) || el.tagName.toLowerCase();
+    const floor = isLargeText(style) ? CONTRAST_MIN_LARGE : CONTRAST_MIN;
+    /** Resolved at most ONCE per element, then applied to its own text and to each pseudo-element in turn (UI-D9). */
+    let position: Position | null = null;
+    const positionOf = (): Position => {
+      position ??= resolvePosition(el, style);
+      return position;
+    };
+    /** A box with no area is a pair this could not place, not one it measured — jsdom lays nothing out, and a collapsed element paints nothing in a browser either. */
+    const sized = (): boolean => {
+      const rect = el.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0;
+    };
+
+    if (hasOwnText(el)) {
+      const fg = parseCssColor(style.color);
+      if (!fg || fg.a <= 0) unpainted += 1;
+      else if (!sized()) unmeasured += 1;
+      else record(name, floor, resolveAt(positionOf(), fg));
+    }
+
+    if (!pseudoCapable) continue;
+    for (const suffix of ["::before", "::after"] as const) {
+      let pseudoStyle: CSSStyleDeclaration;
+      try {
+        pseudoStyle = view.getComputedStyle(el, suffix);
+      } catch (err) {
+        // UI-D7: abandon the pseudo pass for the rest of THIS call, never the
+        // surface — every element pair already measured stands.
+        pseudoCapable = false;
+        pseudoError = engineErrorMessage(err);
+        break;
+      }
+      const content = pseudoStyle.content;
+      // No pseudo-element exists at all: `content: none` is the answer for 98
+      // of this app's ::before/::after selectors. Counting them would inflate
+      // every count with pairs nothing paints.
+      if (content === "" || content === "none" || content === "normal") continue;
+      const image = pseudoStyle.backgroundImage?.trim();
+      if (image && image !== "none") {
+        // UI-D5: a pseudo-element's own `background-image` ends the backdrop
+        // walk at not-measured exactly as an element layer does — which means
+        // COUNTED, so the reason tail discloses the pair. Dropping it left a
+        // measured-good surface silent about pairs it never looked at (48 live
+        // instances, almost all `.baxter-avatar::before`).
+        unpainted += 1;
+        continue;
+      }
+      // Not a pair at all, exactly as an element with no text node is not a
+      // pair: there is a pseudo-element, but no glyph in it to read.
+      if (GLYPHLESS_CONTENT.test(content)) continue;
+      const fg = parseCssColor(pseudoStyle.color);
+      if (!fg || fg.a <= 0) {
+        unpainted += 1;
+        continue;
+      }
+      if (!sized()) {
+        unmeasured += 1;
+        continue;
+      }
+      // The same resolution the element's own text used: a pseudo-element
+      // paints at its originating element's position, through the same
+      // ancestor-opacity stack (UI-D3 — an unresolvable pseudo pair is
+      // counted and disclosed like any other).
+      if (record(pseudoNameFor(el, suffix), floor, resolveAt(positionOf(), fg))) pseudoCount += 1;
+    }
+  }
+
+  /** UI-D6 / UI-D7: a trailing clause disclosing what the pseudo pass did or could not do, never silence. */
+  const pseudoClause = (): string => {
+    if (pseudoError) {
+      return `pseudo-element text could not be read on this engine (${pseudoError}), so nothing is claimed about it`;
+    }
+    if (!pseudoCapable) {
+      return "pseudo-element text (::before/::after) was not read on this engine, so nothing is claimed about it";
+    }
+    if (pseudoCount > 0) {
+      return `including ${pseudoCount} ::before/::after pair(s)`;
+    }
+    return "";
+  };
+
   if (measured === 0) {
     // Said in words, because an unexplained third state reads as a bug in the
-    // check rather than as an honest "I did not look".
+    // check rather than as an honest "I did not look". UI-D3: the
+    // opacity-unresolved and fully-transparent clauses are each their own,
+    // verbatim, so a grep for "opacity" over the summary finds exactly the
+    // pairs the fix could not resolve.
     const why = [
       unpainted > 0 ? `${unpainted} with no resolved paint (no readable colour, or no opaque backdrop behind it)` : "",
       unmeasured > 0 ? `${unmeasured} with a zero-sized box` : "",
+      opacityUnresolved > 0
+        ? `${opacityUnresolved} inside an element with opacity below 1 with no opaque layer behind it, so the painted colour cannot be resolved`
+        : "",
+      transparentOpacity > 0 ? `${transparentOpacity} fully transparent (opacity 0), not painted at all` : "",
+      inactive > 0 ? `${inactive} inside a disabled control, which WCAG 1.4.3 exempts from contrast` : "",
     ].filter((part) => part !== "");
+    const base = why.length
+      ? `no pair was measured: ${why.join(", ")}. Nothing is claimed about contrast on this surface.`
+      : "no text-carrying element was found, so no pair was measured. Nothing is claimed about contrast on this surface.";
+    const pseudo = pseudoClause();
     return {
       kind: "not-measured",
-      reason: why.length
-        ? `no pair was measured: ${why.join(", ")}. Nothing is claimed about contrast on this surface.`
-        : "no text-carrying element was found, so no pair was measured. Nothing is claimed about contrast on this surface.",
+      reason: pseudo ? `${base}. ${pseudo}` : base,
       measured: 0,
       findings: [],
     };
@@ -360,24 +721,32 @@ export function checkResolvedContrast(root: ParentNode): ResolvedContrastOutcome
   // A page is a mix, and a real finding is not downgraded by the unmeasurable
   // elements beside it: those are already reported as not-looked-at by the
   // counts in the reason.
-  const skipped = unpainted + unmeasured;
-  const tail = skipped > 0 ? ` (${skipped} other element(s) could not be measured)` : "";
-  const findings: UsabilityProblem[] = Array.from(worst, ([name, { count, ratio, fg, bg, floor }]) => ({
+  const tailParts = [
+    unpainted + unmeasured > 0 ? `${unpainted + unmeasured} other element(s) could not be measured` : "",
+    opacityUnresolved > 0
+      ? `${opacityUnresolved} inside an element with opacity below 1 with no opaque layer behind it, so the painted colour cannot be resolved`
+      : "",
+    transparentOpacity > 0 ? `${transparentOpacity} fully transparent (opacity 0), not painted at all` : "",
+    inactive > 0 ? `${inactive} inside a disabled control, which WCAG 1.4.3 exempts from contrast` : "",
+  ].filter((part) => part !== "");
+  const tail = tailParts.length ? ` (${tailParts.join("; ")})` : "";
+  const findings: UsabilityProblem[] = Array.from(worst, ([name, { count, ratio, fg, bg, floor, opacityNote }]) => ({
     kind: "unreadable-contrast" as const,
     detail:
-      `.${name} ×${count} paints ${fg} on ${bg} at its actual position — ` +
-      `${ratio.toFixed(1)}:1, under the ${floor}:1 this text needs to be readable`,
+      `${name.startsWith(".") ? name : `.${name}`} ×${count} paints ${fg} on ${bg} at its actual position — ` +
+      `${ratio.toFixed(1)}:1, under the ${floor}:1 this text needs to be readable${opacityNote}`,
   }));
+  const pseudo = pseudoClause();
   return findings.length
     ? {
         kind: "measured-bad",
-        reason: `${findings.length} of ${measured} measured pair(s) resolve to an unreadable ratio${tail}`,
+        reason: `${findings.length} of ${measured} measured pair(s) resolve to an unreadable ratio${tail}${pseudo ? `. ${pseudo}` : ""}`,
         measured,
         findings,
       }
     : {
         kind: "measured-good",
-        reason: `${measured} measured pair(s) all resolve at or above their WCAG ratio${tail}`,
+        reason: `${measured} measured pair(s) all resolve at or above their WCAG ratio${tail}${pseudo ? `. ${pseudo}` : ""}`,
         measured,
         findings: [],
       };

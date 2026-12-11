@@ -6,10 +6,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
-from loregarden.agents.executors.permission_bridge import (
-    BRANCH_TRIAGE_STAGE_KEY,
-    BridgeResult,
-)
+from loregarden.agents.executors.bridge_state import BridgeResult
+from loregarden.agents.executors.permission_bridge import BRANCH_TRIAGE_STAGE_KEY
 from loregarden.config import settings
 from loregarden.models.domain import (
     AgentRun,

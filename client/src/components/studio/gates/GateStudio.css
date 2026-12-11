@@ -312,6 +312,16 @@
   background: color-mix(in srgb, var(--red) 45%, transparent);
 }
 
+/* A workflow row spans every stage of this workflow only: the same bar, broken,
+   so it reads apart from the workspace-wide one without relying on colour. */
+.gate-matrix-span--workflow .gate-matrix-span-line {
+  background: repeating-linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--red) 45%, transparent) 0 10px,
+    transparent 10px 14px
+  );
+}
+
 .gate-matrix-command-name {
   display: block;
   color: var(--tx);

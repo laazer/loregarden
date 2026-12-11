@@ -47,7 +47,7 @@ from loregarden.models.domain import (
     TicketState,
     Workspace,
 )
-from loregarden.services import invariant_registry
+from loregarden.services import land_verification_invariant
 from loregarden.services.git import git_subprocess
 from loregarden.services.git.git_automation_config import resolve_git_automation
 from loregarden.services.invariant_registry import INVARIANTS, LAND_VERIFICATION_RAN
@@ -197,12 +197,12 @@ def test_the_since_bound_is_one_constant_the_detector_and_the_registration_share
     comparing two literals: a detector with its own inline `date(...)` would pass
     an equality check and ignore this.
     """
-    assert invariant_registry.LAND_VERIFICATION_SINCE == LAND_VERIFICATION_RAN.since
+    assert land_verification_invariant.LAND_VERIFICATION_SINCE == LAND_VERIFICATION_RAN.since
     ticket = _landed(session, workspace, "lg-since-1", days_from_since=1)
     assert _subjects(session) == {ticket.id}, "fixture: the landing must be in range first"
 
     monkeypatch.setattr(
-        invariant_registry, "LAND_VERIFICATION_SINCE", _since() + timedelta(days=30)
+        land_verification_invariant, "LAND_VERIFICATION_SINCE", _since() + timedelta(days=30)
     )
 
     assert _subjects(session) == set(), (

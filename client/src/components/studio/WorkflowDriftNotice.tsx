@@ -27,6 +27,7 @@ export function WorkflowDriftNotice({ slug }: WorkflowDriftNoticeProps) {
   if (!drift?.published || !drift.drifted) return null;
 
   const changed = Object.keys(drift.stages_changed);
+  const gatesChanged = JSON.stringify(drift.draft_gate_commands) !== JSON.stringify(drift.template_gate_commands);
   return (
     <div className="studio-drift-notice" role="status">
       <strong>This draft differs from {drift.published_template_slug}.</strong>{" "}
@@ -51,6 +52,13 @@ export function WorkflowDriftNotice({ slug }: WorkflowDriftNoticeProps) {
           <li>
             Transitions: {drift.draft_transition_count} here vs{" "}
             {drift.template_transition_count} live
+          </li>
+        )}
+        {gatesChanged && (
+          <li>
+            Gates on every handoff:{" "}
+            <code>{drift.draft_gate_commands.join(", ") || "none"}</code> here vs{" "}
+            <code>{drift.template_gate_commands.join(", ") || "none"}</code> live
           </li>
         )}
         {drift.ungated_edges.length > 0 && (

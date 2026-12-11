@@ -1,6 +1,6 @@
 """Invariants over the lane queue: what an entry says against the work it names.
 
-Split out of `invariant_registry`, which sits at its line cap and re-exports them.
+`invariant_registry` lists them in `INVARIANTS`.
 """
 
 from __future__ import annotations
@@ -10,17 +10,26 @@ from datetime import date
 
 from loregarden.models.domain import (
     AgentRun,
+    AgentSlot,
     InvariantReentry,
     OrchestrationRun,
     QueuedRun,
     QueuePosition,
     Ticket,
 )
+from loregarden.models.domain.enums import utcnow
 from loregarden.models.domain.status_groups import IN_PROGRESS_RUN_STATUSES
 from loregarden.services.invariants import Invariant, Violation
-from loregarden.services.parallel_queue import LIVE_ORCHESTRATION_STATUSES, WAITING_STATUSES
+from loregarden.services.parallel_queue import (
+    LIVE_ORCHESTRATION_STATUSES,
+    WAITING_STATUSES,
+    last_lane_entry,
+    record_ghost_reclaim,
+    release_slot,
+)
 from loregarden.services.queue_lanes import QueueLaneService
 from loregarden.services.queue_repair import escalated_hold, held_but_blocked, rearm_held
+from loregarden.services.queue_slot_claims import claim_is_fresh, slot_is_busy_with_nothing
 from loregarden.services.settled_hold_checks import (
     reblock_settled_violations,
     settled_hold_violations,
@@ -189,5 +198,90 @@ ESCALATED_BLOCKS_HOLD_NO_LANE = Invariant(
     prevented_by=(
         "server/tests/test_lane_repair_hold.py"
         "::test_a_block_whose_repair_turn_failed_does_not_hold_its_lane"
+    ),
+)
+
+
+def _ghost_lanes(session: Session) -> list[AgentSlot]:
+    """Slots that read busy, name no occupant, and whose claim may be taken.
+
+    The two legal ways a slot holds no ids are excluded by the same predicate
+    the lane and the sweep answer from, which is what makes `DEFECT` an honest
+    policy here rather than a guard that cries wolf:
+
+    - a slot just taken by `claim_free_slot` and not yet bound — both ids are
+      null on purpose, and it is inside `RESERVATION_GRACE`;
+    - a slot held for repair — it names its occupant, so it is not busy with
+      *nothing* at all, and the hold `reconcile_slots` recognises by that id
+      survives this pass untouched.
+
+    "Busy with an occupant that finished" is deliberately not here: that is the
+    ordinary residue `reconcile_slots` has swept since before 775, and a
+    detector merging the two would report a DEFECT re-entry every time a run
+    exited uncleanly.
+    """
+    now = utcnow()
+    return [
+        slot
+        for slot in session.exec(
+            select(AgentSlot)
+            .where(AgentSlot.is_available == False)  # noqa: E712
+            .order_by(col(AgentSlot.slot_number))
+        ).all()
+        if slot_is_busy_with_nothing(slot) and not claim_is_fresh(slot, now=now)
+    ]
+
+
+def _busy_lanes_with_no_occupant(session: Session) -> list[Violation]:
+    """`entered_at` is `assigned_at`: when the lane was taken is the only date a
+    slot carries, and it is the right one — the claim is what was never undone."""
+    violations: list[Violation] = []
+    for slot in _ghost_lanes(session):
+        last = last_lane_entry(session, slot.slot_number)
+        violations.append(
+            Violation(
+                subject_id=slot.id,
+                ticket_id=last.ticket_id if last else None,
+                entered_at=slot.assigned_at,
+                detail=(
+                    f"lane {slot.slot_number} reads busy with no occupant "
+                    f"(claimed {slot.assigned_at}); nothing can release it"
+                ),
+            )
+        )
+    return violations
+
+
+def _reclaim_busy_lanes(session: Session, violations: Sequence[Violation]) -> int:
+    """Give back exactly the lanes this pass detected, re-reading each first.
+
+    The existing ghost reclaim, narrowed to these subjects — not a call to
+    `reconcile_slots`, which would also reclaim rows this pass never detected
+    and never reported, while the count said it repaired one. Re-detecting is
+    what keeps a reservation that took the lane between the two reads: detect
+    and repair are two reads of a world that moves.
+    """
+    wanted = {v.subject_id for v in violations}
+    repaired = 0
+    for slot in _ghost_lanes(session):
+        if slot.id not in wanted:
+            continue
+        release_slot(session, slot)
+        record_ghost_reclaim(session, slot)
+        repaired += 1
+    return repaired
+
+
+EVERY_BUSY_LANE_HAS_AN_OCCUPANT = Invariant(
+    name="every_busy_lane_has_an_occupant",
+    ticket="lg-milestone-that-775",
+    statement="no execution slot reads busy with no occupant",
+    detect=_busy_lanes_with_no_occupant,
+    repair=_reclaim_busy_lanes,
+    reentry=InvariantReentry.DEFECT,
+    since=date(2026, 9, 21),
+    prevented_by=(
+        "server/tests/test_queue_lanes.py"
+        "::test_completion_releases_the_slot_the_entry_names_even_with_its_ids_cleared"
     ),
 )

@@ -29,6 +29,7 @@ _TEMPLATE_SNAPSHOT_FIELDS = (
     "description",
     "stages_json",
     "transitions_json",
+    "gate_commands_json",
     "source_path",
     "built_in",
 )
@@ -240,6 +241,21 @@ def get_template_transitions_at_version(
     snap = _pinned_snapshot(session, template, version)
     raw = template.transitions_json if snap is None else snap.get("transitions_json") or "[]"
     return StateMachine.parse_transitions(raw)
+
+
+def get_template_gate_commands_at_version(
+    session: Session, template: WorkflowTemplate, version: int | None
+) -> list[str]:
+    """The workflow-level gate commands that go with `get_template_stages_at_version`.
+
+    Same version, same reason as the transitions: a ticket pinned before a
+    publish that added a workflow gate keeps running without it, as it keeps
+    running without a stage gate added then. A snapshot written before the field
+    existed has no key, which is the empty list it meant.
+    """
+    snap = _pinned_snapshot(session, template, version)
+    raw = template.gate_commands_json if snap is None else snap.get("gate_commands_json") or "[]"
+    return [str(command) for command in json.loads(raw or "[]")]
 
 
 def _pinned_snapshot(

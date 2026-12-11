@@ -45,7 +45,7 @@ _HELPER = "services/runs/run_failure.py"
 #: FAILED result to `complete_run`). Each must reach `set_run_status`.
 _KNOWN_WRITERS = (
     ("agents/executors/permission_bridge.py", "_fail_after_rejection"),
-    ("agents/executors/permission_bridge.py", "_scope_denial_result"),
+    ("agents/executors/bridge_scope_reroute.py", "_scope_denial_result"),
     ("services/agent_turn_runner.py", "_finish_run"),
     ("services/baxter_chat_run_service.py", "_settle"),
     ("services/branch_triage_run_service.py", "_settle"),

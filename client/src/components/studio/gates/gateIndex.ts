@@ -9,7 +9,10 @@ import { isUnused, workflowIndexRows, type WorkflowIndexRow } from "../../../lib
 import { runsHere } from "./gateControlModel";
 
 export interface GateIndexRow extends WorkflowIndexRow {
-  /** Distinct commands assigned to one or more stages. */
+  /**
+   * Distinct commands the workflow itself runs: on every handoff of it, or on
+   * leaving one or more chosen stages. Workspace-wide commands are not counted.
+   */
   stageGates: number;
   gateStages: number;
   exitActions: number;
@@ -25,7 +28,8 @@ export function gateIndexRows(
 ): GateIndexRow[] {
   return workflowIndexRows(workflows, usage).map((row) => ({
     ...row,
-    stageGates: new Set(row.workflow.stages.flatMap((stage) => stage.gate_commands)).size,
+    stageGates: new Set([...row.workflow.gate_commands, ...row.workflow.stages.flatMap((stage) => stage.gate_commands)])
+      .size,
     gateStages: row.workflow.stages.filter((stage) => stage.stage_type === "gate").length,
     exitActions: row.workflow.stages.reduce(
       (sum, stage) => sum + (stage.exit_actions_enabled ? stage.exit_actions.length : 0),
