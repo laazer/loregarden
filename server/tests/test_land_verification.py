@@ -83,7 +83,7 @@ from loregarden.services import land_verification
 from loregarden.services.artifact_records import is_system_record, run_log_artifact_title
 from loregarden.services.artifact_service import BLOCKING_ISSUE_INLINE_LIMIT
 from loregarden.services.gates.gate_runner import GATE_EX_UNAVAILABLE
-from loregarden.services.git_merge_noco import (
+from loregarden.services.git.git_merge_noco import (
     merge_tips,
     read_branch_tips,
 )
@@ -252,7 +252,7 @@ def _configure(session, ticket, **override):
     verifying nothing. The guard turns that into a loud failure here rather
     than a green test over an unconfigured land.
     """
-    from loregarden.services.git_automation_config import parse_override
+    from loregarden.services.git.git_automation_config import parse_override
 
     ticket.git_automation_json = json.dumps(override, sort_keys=True)
     session.add(ticket)
@@ -1149,7 +1149,7 @@ def test_a_ticket_may_override_the_land_verification_commands(session, workspace
     configures through, and a field added outside the model would break it
     silently.
     """
-    from loregarden.services.git_automation_config import resolve_git_automation
+    from loregarden.services.git.git_automation_config import resolve_git_automation
 
     ticket = Ticket(
         external_id="lg-v-40",
@@ -1387,7 +1387,7 @@ def test_the_commands_cannot_be_aimed_at_another_repository_by_the_ambient_envir
         "the commands ran against the repository the ambient GIT_DIR named, not "
         f"the candidate's tree: {outcome.outcome} exit={outcome.exit_code} "
         f"{outcome.output[:200]!r} — the environment must be scrubbed "
-        "(services/git_subprocess.scrubbed_git_env), as the gates already do"
+        "(services/git/git_subprocess.scrubbed_git_env), as the gates already do"
     )
 
 

@@ -45,8 +45,8 @@ from loregarden.models.domain import (
     utcnow,
 )
 from loregarden.services.drain import is_draining, refuse_reason
-from loregarden.services.git_automation_config import base_branch, resolve_git_automation
-from loregarden.services.git_merge_noco import rev
+from loregarden.services.git.git_automation_config import base_branch, resolve_git_automation
+from loregarden.services.git.git_merge_noco import rev
 from loregarden.services.prepared_action import PreparedAction
 from loregarden.services.publish_cards import (
     PUBLISH_CARD_PREFIX,

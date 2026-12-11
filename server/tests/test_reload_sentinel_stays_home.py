@@ -20,8 +20,8 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.services import own_tree_files
-from loregarden.services.git_automation import PublishSubject, _commit
-from loregarden.services.git_automation_config import serialize_override
+from loregarden.services.git.git_automation import PublishSubject, _commit
+from loregarden.services.git.git_automation_config import serialize_override
 from loregarden.services.own_tree_files import excluding_own_files
 from loregarden.services.reload_sentinel import RELOAD_SENTINEL
 from loregarden.services.reload_sentinel_invariant import (

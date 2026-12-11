@@ -43,7 +43,7 @@ from pathlib import Path
 import tomllib
 from loregarden.agents.cli_adapters import SERVER_VENV_ENV_VARS
 from loregarden.models.domain import Workspace, WorktreeSetupSource
-from loregarden.services.git_subprocess import without_git_bindings
+from loregarden.services.git.git_subprocess import without_git_bindings
 from loregarden.services.toolchain_links import ManifestListingFailed, git_dir, tracked_manifests
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 

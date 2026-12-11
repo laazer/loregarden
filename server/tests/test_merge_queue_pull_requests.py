@@ -24,7 +24,7 @@ from loregarden.models.domain import (
     MergeQueueStopReason,
     PullRequestState,
 )
-from loregarden.services.git_automation import push_commit_as
+from loregarden.services.git.git_automation import push_commit_as
 from loregarden.services.merge_queue import QueueRefusal, retry
 from loregarden.services.merge_queue_github import StagedPullRequest
 from loregarden.services.merge_queue_pull_heads import pin_ref

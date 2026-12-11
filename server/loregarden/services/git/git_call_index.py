@@ -47,8 +47,8 @@ _Key = tuple[str, str]
 
 #: The chokepoints `py-git-subprocess` routes every call through.
 _SEEDS: dict[_Key, GitTool] = {
-    ("loregarden.services.git_subprocess", "run_git"): GitTool.GIT,
-    ("loregarden.services.git_subprocess", "run_gh"): GitTool.GH,
+    ("loregarden.services.git.git_subprocess", "run_git"): GitTool.GIT,
+    ("loregarden.services.git.git_subprocess", "run_gh"): GitTool.GH,
 }
 _TOOL_NAMES = frozenset(tool.value for tool in GitTool)
 _SUBPROCESS_RUNNERS = frozenset({"run", "Popen", "call", "check_call", "check_output"})

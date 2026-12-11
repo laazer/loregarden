@@ -19,8 +19,8 @@ from loregarden.models.domain import (
     Worktree,
     WorktreeState,
 )
-from loregarden.services.git_branch import ensure_ticket_branch
-from loregarden.services.git_subprocess import scrubbed_git_env
+from loregarden.services.git.git_branch import ensure_ticket_branch
+from loregarden.services.git.git_subprocess import scrubbed_git_env
 from loregarden.services.primary_checkout import DirtyPrimaryCheckoutError
 from sqlmodel import Session, select
 from tests.repo_templates import from_template
@@ -211,7 +211,7 @@ def test_ensure_ticket_branch_self_repairs_worktree_lock(tmp_path, monkeypatch, 
 
 
 def test_ensure_ticket_branch_refuses_to_remove_primary_lock(tmp_path, monkeypatch, session):
-    from loregarden.services import git_branch as git_branch_mod
+    from loregarden.services.git import git_branch as git_branch_mod
 
     repo_root = tmp_path / "loregarden"
     repo_root.mkdir()
@@ -393,7 +393,7 @@ def held_ticket_fixture() -> Ticket:
 @pytest.fixture(name="git_calls")
 def git_calls_fixture():
     """Every git argv `git_branch` itself issues, in order."""
-    from loregarden.services import git_branch as git_branch_mod
+    from loregarden.services.git import git_branch as git_branch_mod
 
     calls: list[list[str]] = []
     real = git_branch_mod.run_git
@@ -602,7 +602,7 @@ def test_a_topology_git_cannot_identify_removes_nothing(
     answer, it must not be: a guess that reads as safe is the failure mode this
     whole ticket is about.
     """
-    from loregarden.services import git_branch as git_branch_mod
+    from loregarden.services.git import git_branch as git_branch_mod
 
     with (
         mock.patch.object(git_branch_mod, "main_working_tree", return_value=None),
@@ -696,7 +696,7 @@ def test_a_topology_git_cannot_identify_keeps_todays_use(
     """S-6. `main_tree is None` fails closed here too: an unknown topology keeps
     the behaviour that shipped rather than guessing the new one.
     """
-    from loregarden.services import git_branch as git_branch_mod
+    from loregarden.services.git import git_branch as git_branch_mod
 
     _dirty_off_the_branch(execution_root)
 
@@ -874,7 +874,7 @@ def test_an_unidentified_topology_detaches_even_when_a_start_point_was_given(
     only thing holding commits, and `switch main` in it is a different action
     from freeing the branch.
     """
-    from loregarden.services import git_branch as git_branch_mod
+    from loregarden.services.git import git_branch as git_branch_mod
 
     with (
         mock.patch.object(git_branch_mod, "main_working_tree", return_value=None),
@@ -1049,7 +1049,7 @@ def test_a_gate_that_could_not_run_says_so_rather_than_claiming_a_refusal(
     the failure mode `No silent failures` is about. The note carries the
     failure's own words and the log records it at `warning` or above.
     """
-    from loregarden.services import git_branch as git_branch_mod
+    from loregarden.services.git import git_branch as git_branch_mod
 
     with (
         mock.patch.object(
@@ -1085,8 +1085,8 @@ def test_a_parked_removal_is_a_refusal_and_names_where_the_bytes_went(
     the note has to name it.
     """
     from loregarden.models.domain import RemovalOutcome
-    from loregarden.services import git_branch as git_branch_mod
     from loregarden.services.checkout_release import WorktreeRemoval
+    from loregarden.services.git import git_branch as git_branch_mod
 
     parked = str(scratchpad) + ".parked"
     with (
@@ -1115,8 +1115,8 @@ def test_an_empty_detail_from_the_gate_still_says_what_was_kept(
 ):
     """AC12(a). A refusal never renders blank."""
     from loregarden.models.domain import RemovalOutcome
-    from loregarden.services import git_branch as git_branch_mod
     from loregarden.services.checkout_release import WorktreeRemoval
+    from loregarden.services.git import git_branch as git_branch_mod
 
     with (
         mock.patch.object(
@@ -1148,7 +1148,7 @@ def test_the_only_empty_note_is_the_holder_that_was_never_a_candidate(
     everywhere else.
     """
     from loregarden.models.domain import BranchHolder
-    from loregarden.services import git_branch as git_branch_mod
+    from loregarden.services.git import git_branch as git_branch_mod
 
     repaired, note = git_branch_mod._try_free_worktree_lock(
         TICKET_BRANCH,
@@ -1166,7 +1166,7 @@ def test_a_refused_linked_worktree_never_returns_an_empty_note(
 ):
     """AC12(a). The same function, the shape that must never be blank."""
     from loregarden.models.domain import BranchHolder
-    from loregarden.services import git_branch as git_branch_mod
+    from loregarden.services.git import git_branch as git_branch_mod
 
     repaired, note = git_branch_mod._try_free_worktree_lock(
         TICKET_BRANCH,
@@ -1192,7 +1192,7 @@ def test_a_checkout_failure_that_is_not_a_lock_still_reports_itself(
     (`LINKED_WORKTREE`) into this one, which would print a worktree remedy for
     a failure that has no worktree in it and bury git's own words.
     """
-    from loregarden.services import git_branch as git_branch_mod
+    from loregarden.services.git import git_branch as git_branch_mod
 
     detail = "fatal: invalid reference: refs/heads/nope"
 
@@ -1604,7 +1604,7 @@ def test_the_error_first_line_is_itself_inside_the_teaser_budget(
     main_checkout, execution_root, scratchpad, unreceipted_scratchpad, held_ticket, session
 ):
     """AC10 + AC12(b), the same measurement on the other verdict."""
-    from loregarden.services import git_branch as git_branch_mod
+    from loregarden.services.git import git_branch as git_branch_mod
 
     with (
         mock.patch.object(
@@ -1788,7 +1788,7 @@ def test_every_kind_of_gate_failure_is_reported_as_one(
     `ensure_ticket_branch` raises on purpose, so an unreported one reads to
     every caller as a refusal that was decided rather than a check that died.
     """
-    from loregarden.services import git_branch as git_branch_mod
+    from loregarden.services.git import git_branch as git_branch_mod
 
     with (
         mock.patch.object(git_branch_mod, "release_checkout", side_effect=failure),
@@ -1841,7 +1841,7 @@ def test_a_locking_path_spelled_through_a_symlink_is_refused_not_removed(
     change, and it re-opens the hole from the other side.
     """
     from loregarden.models.domain import BranchHolder
-    from loregarden.services import git_branch as git_branch_mod
+    from loregarden.services.git import git_branch as git_branch_mod
 
     _grant_the_gate_its_premises(
         session,
@@ -1883,8 +1883,8 @@ def test_a_released_tree_whose_retry_still_fails_keeps_both_halves_of_the_story(
     path that refuses correctly on Monday removes something on Tuesday.
     """
     from loregarden.models.domain import RemovalOutcome
-    from loregarden.services import git_branch as git_branch_mod
     from loregarden.services.checkout_release import WorktreeRemoval, release_checkout
+    from loregarden.services.git import git_branch as git_branch_mod
 
     asked: list[str] = []
 

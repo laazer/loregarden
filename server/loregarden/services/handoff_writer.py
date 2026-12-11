@@ -34,7 +34,7 @@ from loregarden.models.domain import (
 )
 from loregarden.models.domain.enums import HandoffGateSkip
 from loregarden.services.evidence import resolve_head_sha
-from loregarden.services.git_boundary import read_boundary
+from loregarden.services.git.git_boundary import read_boundary
 from loregarden.services.handoff_certainty import standing_of, unresolvable_evidence
 from loregarden.services.handoff_committed_work import uncommitted_ticket_work
 from loregarden.services.handoff_feed import HandoffItemStatus

@@ -20,7 +20,7 @@ import pytest
 from loregarden.config import settings
 from loregarden.models.domain.survey_enums import LicenceUse, SurveyPassMode, SurveyReadState
 from loregarden.models.domain.survey_tables import SurveyCoverage, SurveyPass, SurveySource
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.invariant_registry import SURVEY_MAPS_SPLIT_WHAT_NO_PASS_CAN_HOLD
 from loregarden.services.reference_survey import feeder, map_repair
 from loregarden.services.reference_survey.coverage import (

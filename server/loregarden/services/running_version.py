@@ -25,7 +25,7 @@ from pathlib import Path
 from loregarden.models.domain import FollowMainState
 from loregarden.services.follow_main import SERVER_TREE, running_build
 from loregarden.services.follow_main_status import read_follow_status
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 from pydantic import BaseModel
 
 #: A commit id a client may name. Anything else never reaches git's argv.

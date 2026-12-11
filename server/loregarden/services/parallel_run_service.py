@@ -137,7 +137,7 @@ class ParallelRunService:
         one run at a time, and the reason parallel runs used to trample each
         other's working tree.
         """
-        from loregarden.services.git_automation_config import resolve_git_automation
+        from loregarden.services.git.git_automation_config import resolve_git_automation
         from loregarden.services.target_branch import resolve_target_branch
         from loregarden.services.worktree_service import (
             WorktreeService,

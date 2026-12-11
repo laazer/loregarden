@@ -26,8 +26,8 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.services.branch_names import resolve_ticket_branch
-from loregarden.services.git_merge_noco import is_ancestor, rev
-from loregarden.services.git_subprocess import run_gh
+from loregarden.services.git.git_merge_noco import is_ancestor, rev
+from loregarden.services.git.git_subprocess import run_gh
 from loregarden.services.publish_ref import branch_for_pr_head, publish_ref_for
 from loregarden.services.target_branch import (
     TargetBranchError,

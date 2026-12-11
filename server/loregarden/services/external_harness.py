@@ -51,7 +51,7 @@ from loregarden.services.criterion_gate import before_next_stage
 from loregarden.services.criterion_settle_check import refuse_pass_with_unsettled
 from loregarden.services.dependency_hold import DependencyHold, refuse_held_dispatch
 from loregarden.services.discovered_work import owned_children
-from loregarden.services.git_boundary import read_boundary, stamp_run_boundary
+from loregarden.services.git.git_boundary import read_boundary, stamp_run_boundary
 from loregarden.services.handoff_settle import (
     settle_failed_handoff,
     settle_failed_handoff_run,

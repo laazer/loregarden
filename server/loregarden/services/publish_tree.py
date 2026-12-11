@@ -57,7 +57,7 @@ from loregarden.services import merge_queue
 from loregarden.services.asserted_not_proven.tree_section import asserted_not_proven_section
 from loregarden.services.branch_names import resolve_ticket_branch
 from loregarden.services.canary_guard import canary_refusal
-from loregarden.services.git_automation import (
+from loregarden.services.git.git_automation import (
     AutomationResult,
     Enqueue,
     PublishSubject,
@@ -65,13 +65,13 @@ from loregarden.services.git_automation import (
     generated_body,
     publish_branch,
 )
-from loregarden.services.git_automation_config import (
+from loregarden.services.git.git_automation_config import (
     base_branch,
     enabled_steps,
     resolve_git_automation,
 )
-from loregarden.services.git_merge_noco import MergeOutcome, rev, squash_onto
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_merge_noco import MergeOutcome, rev, squash_onto
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.integration_branch_moves import mover
 from loregarden.services.orchestration_profile import GitAutomationConfig
 from loregarden.services.publish_ref import publish_ref_for

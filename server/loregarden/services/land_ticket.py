@@ -29,8 +29,8 @@ from pathlib import Path
 from loregarden.models.domain import Ticket, Workspace
 from loregarden.services.branch_names import resolve_ticket_branch
 from loregarden.services.canary_guard import canary_refusal
-from loregarden.services.git_automation_config import base_branch
-from loregarden.services.git_merge_noco import (
+from loregarden.services.git.git_automation_config import base_branch
+from loregarden.services.git.git_merge_noco import (
     describe_signing,
     first_containing,
     is_ancestor,
@@ -39,7 +39,7 @@ from loregarden.services.git_merge_noco import (
     read_branch_tips,
     rev,
 )
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.integration_branch_moves import mover
 from loregarden.services.land_verification import (
     LandVerifier,

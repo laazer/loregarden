@@ -32,8 +32,8 @@ from loregarden.models.domain import (
     utcnow,
 )
 from loregarden.services import merge_queue_github, merge_queue_loop
-from loregarden.services.git_automation import StepResult
-from loregarden.services.git_merge_noco import MergeOutcome
+from loregarden.services.git.git_automation import StepResult
+from loregarden.services.git.git_merge_noco import MergeOutcome
 from loregarden.services.github_pr_listing import GitHubReadError
 from loregarden.services.merge_queue import Candidate, enqueue, retry, transition, withdraw
 from loregarden.services.merge_queue_cards import queue_card_title

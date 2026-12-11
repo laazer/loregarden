@@ -19,7 +19,7 @@ from pathlib import Path
 from unittest import mock
 
 from loregarden.services import evidence as evidence_module
-from loregarden.services.git_tree_paths import working_tree_paths
+from loregarden.services.git.git_tree_paths import working_tree_paths
 from loregarden.services.worktree_snapshot import TreeSnapshot
 from tests.worktree_helpers import make_repo
 
