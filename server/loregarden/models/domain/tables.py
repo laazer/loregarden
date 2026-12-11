@@ -106,6 +106,11 @@ class WorkflowTemplate(SQLModel, table=True):
     # JSON list of stage definitions
     stages_json: str = "[]"
     transitions_json: str = "[]"
+    # JSON list of commands run on every handoff of this workflow, after the
+    # workspace's own and before the stage's (`gate_runner.collect_gate_commands`).
+    # `server_default` because migrations seed templates by raw INSERTs that
+    # predate the column and do not name it.
+    gate_commands_json: str = Field(default="[]", sa_column_kwargs={"server_default": "[]"})
     source_path: str = ""
     # Current head version; every edit/publish bumps this and appends a
     # WorkflowTemplateVersion snapshot.
@@ -1068,6 +1073,8 @@ class StudioWorkflow(SQLModel, table=True):
     description: str = ""
     stages_json: str = "[]"
     transitions_json: str = "[]"
+    #: The draft of `WorkflowTemplate.gate_commands_json`; copied on publish.
+    gate_commands_json: str = Field(default="[]", sa_column_kwargs={"server_default": "[]"})
     published_template_id: str | None = Field(default=None, foreign_key="workflow_templates.id")
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow)

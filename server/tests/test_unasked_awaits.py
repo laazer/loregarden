@@ -374,10 +374,10 @@ _SOURCE_ROOT = Path(__file__).resolve().parents[1] / "loregarden"
 #: is asked. A writer that passes a status it was handed (the manual edit) is
 #: not found by the scan; `MANUAL_WRITERS` above covers those.
 AWAITING_WRITERS: dict[str, str] = {
-    "agents/executors/permission_bridge.py:_create_question_approval": (
+    "agents/executors/bridge_cards.py:_create_question_approval": (
         "same commit: the CLI_QUESTION approval is added before the session commits"
     ),
-    "agents/executors/permission_bridge.py:_create_permission_approval": (
+    "agents/executors/bridge_cards.py:_create_permission_approval": (
         "same commit: the CLI_PERMISSION approval is added before the session commits"
     ),
     "services/gates/gate_approvals.py:request_exit_action_gate": (

@@ -23,7 +23,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
-from loregarden.agents.executors.permission_bridge import HOME_CHAT_STAGE_KEY, BridgeResult
+from loregarden.agents.executors.bridge_state import BridgeResult
+from loregarden.agents.executors.permission_bridge import HOME_CHAT_STAGE_KEY
 from loregarden.models.domain import RunStatus, Ticket, TriageMessage, Workspace
 from loregarden.services import agent_turn_runner, cli_agent_runner, triage_run_service
 from loregarden.services.agent_turn_runner import (

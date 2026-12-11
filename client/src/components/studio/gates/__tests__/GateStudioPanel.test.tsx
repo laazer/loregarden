@@ -881,6 +881,58 @@ describe("GateStudioPanel workflow gates", () => {
     ]);
   });
 
+  it("adds a gate to every handoff of the workflow, drawn across every stage, and saves it on the workflow", async () => {
+    renderAt("/studio/gates/blobert/blobert-tdd");
+
+    fireEvent.change(await screen.findByLabelText("New gate command"), { target: { value: "mypy ." } });
+    fireEvent.change(screen.getByLabelText("Where it runs"), { target: { value: "__workflow__" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add gate" }));
+
+    const table = screen.getByRole("table");
+    expect(within(table).getByText("Every handoff in Blobert TDD")).toBeInTheDocument();
+    expect(within(table).getByRole("img", { name: "Runs on leaving every stage of Blobert TDD: mypy ." })).toBeInTheDocument();
+    expect(within(table).queryByRole("checkbox", { name: /mypy \./ })).toBeNull();
+    expect(screen.getByRole("radio", { name: /Every handoff of this workflow/ })).toBeChecked();
+    expect(screen.getByText(/Save changes the gates on every handoff in Blobert TDD \(saved and published\)/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Save and publish" }));
+    await waitFor(() => expect(api.publishStudioWorkflow).toHaveBeenCalledWith("blobert-tdd", false));
+    const [, body] = api.updateStudioWorkflow.mock.calls[0];
+    expect(body.gate_commands).toEqual(["mypy ."]);
+    expect(body.stages.every((s: { gate_commands: string[] }) => s.gate_commands.length === 0)).toBe(true);
+    expect(api.updateWorkspaceGates).not.toHaveBeenCalled();
+  });
+
+  it("widens a stage command to every handoff of the workflow, taking it off the stages", async () => {
+    api.studioWorkflows.mockResolvedValue([workflow({ stages: [stage({ gate_commands: ["pytest -x"] }), gateStage] })]);
+    renderAt("/studio/gates/blobert/blobert-tdd");
+
+    fireEvent.click(await screen.findByRole("button", { name: "Edit pytest -x" }));
+    fireEvent.click(screen.getByRole("radio", { name: /Every handoff of this workflow/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Save and publish" }));
+
+    await waitFor(() => expect(api.updateStudioWorkflow).toHaveBeenCalled());
+    const [, body] = api.updateStudioWorkflow.mock.calls[0];
+    expect(body.gate_commands).toEqual(["pytest -x"]);
+    expect(body.stages.map((s: { gate_commands: string[] }) => s.gate_commands)).toEqual([[], []]);
+  });
+
+  it("narrows a workflow gate to the workspace, adding it there before the workflow drops it", async () => {
+    api.studioWorkflows.mockResolvedValue([workflow({ gate_commands: ["mypy ."], stages: [stage(), gateStage] })]);
+    renderAt("/studio/gates/blobert/blobert-tdd");
+
+    fireEvent.click(await screen.findByRole("button", { name: "Edit mypy ." }));
+    fireEvent.click(screen.getByRole("radio", { name: /On every handoff in blobert/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Save and publish" }));
+
+    await waitFor(() => expect(api.publishStudioWorkflow).toHaveBeenCalled());
+    expect(api.updateWorkspaceGates.mock.calls[0][1].commands).toEqual(["ruff check {workspace_root}", "mypy ."]);
+    expect(api.updateWorkspaceGates.mock.invocationCallOrder[0]).toBeLessThan(
+      api.updateStudioWorkflow.mock.invocationCallOrder[0],
+    );
+    expect(api.updateStudioWorkflow.mock.calls[0][1].gate_commands).toEqual([]);
+  });
+
   it("keeps a stage command on screen after its last stage is unticked, and says saving drops it", async () => {
     api.studioWorkflows.mockResolvedValue([workflow({ stages: [stage({ gate_commands: ["pytest -x"] }), gateStage] })]);
     renderAt("/studio/gates/blobert/blobert-tdd");
@@ -930,6 +982,7 @@ describe("GateStudioPanel workflow gates", () => {
 
     expect(await screen.findByText(/is built in: its stages are read-only here/)).toBeInTheDocument();
     expect(screen.getByRole("option", { name: "On leaving Gate" })).toBeDisabled();
+    expect(screen.getByRole("option", { name: "On every handoff of this workflow" })).toBeDisabled();
     expect(screen.getByRole("option", { name: "On every handoff (workspace-wide)" })).not.toBeDisabled();
   });
 

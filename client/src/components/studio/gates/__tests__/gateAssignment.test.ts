@@ -14,29 +14,53 @@ const implement = stage({ key: "implement", order: 1, gate_commands: ["pytest -x
 const verify = stage({ key: "verify", name: "Verify", order: 2, agent_id: "verifier", gate_commands: [] });
 
 describe("gateRows", () => {
-  it("lists workspace commands first, on every stage, then stage commands on their own stages", () => {
-    expect(gateRows(["ruff check"], [implement, verify])).toEqual([
-      { command: "ruff check", scope: "workspace", stageKeys: ["implement", "verify"], duplicatedOn: [] },
-      { command: "pytest -x", scope: "stages", stageKeys: ["implement"], duplicatedOn: [] },
+  const all = ["implement", "verify"];
+
+  it("lists workspace commands first, then the workflow's, both on every stage, then stage commands on their own", () => {
+    expect(gateRows(["ruff check"], ["mypy"], [implement, verify])).toEqual([
+      { command: "ruff check", scope: "workspace", stageKeys: all, duplicatedOn: [], alsoInWorkflow: false },
+      { command: "mypy", scope: "workflow", stageKeys: all, duplicatedOn: [], alsoInWorkflow: false },
+      { command: "pytest -x", scope: "stages", stageKeys: ["implement"], duplicatedOn: [], alsoInWorkflow: false },
     ]);
   });
 
   it("gives a command assigned to several stages one row naming all of them", () => {
     const both = [implement, { ...verify, gate_commands: ["pytest -x"] }];
-    expect(gateRows([], both)).toEqual([
-      { command: "pytest -x", scope: "stages", stageKeys: ["implement", "verify"], duplicatedOn: [] },
+    expect(gateRows([], [], both)).toEqual([
+      { command: "pytest -x", scope: "stages", stageKeys: all, duplicatedOn: [], alsoInWorkflow: false },
     ]);
   });
 
-  it("folds a stage copy of a workspace command into the workspace row and says it runs twice there", () => {
-    const rows = gateRows(["pytest -x"], [implement, verify]);
+  it("folds a stage copy of a workspace command into the workspace row, naming the stage", () => {
+    const rows = gateRows(["pytest -x"], [], [implement, verify]);
     expect(rows).toEqual([
-      { command: "pytest -x", scope: "workspace", stageKeys: ["implement", "verify"], duplicatedOn: ["implement"] },
+      { command: "pytest -x", scope: "workspace", stageKeys: all, duplicatedOn: ["implement"], alsoInWorkflow: false },
+    ]);
+  });
+
+  it("folds a stage copy of a workflow command into the workflow row, naming the stage", () => {
+    expect(gateRows([], ["pytest -x"], [implement, verify])).toEqual([
+      { command: "pytest -x", scope: "workflow", stageKeys: all, duplicatedOn: ["implement"], alsoInWorkflow: false },
+    ]);
+  });
+
+  it("folds a workflow copy of a workspace command into the workspace row, and says so", () => {
+    expect(gateRows(["ruff"], ["ruff", "ruff"], [verify])).toEqual([
+      { command: "ruff", scope: "workspace", stageKeys: ["verify"], duplicatedOn: [], alsoInWorkflow: true },
+    ]);
+  });
+
+  it("keeps an unticked stage command visible, but not one still listed at a wider level", () => {
+    const rows = gateRows(["ruff"], ["mypy"], [verify], ["ruff", "mypy", "eslint"]);
+    expect(rows.map((row) => [row.command, row.scope, row.stageKeys])).toEqual([
+      ["ruff", "workspace", ["verify"]],
+      ["mypy", "workflow", ["verify"]],
+      ["eslint", "stages", []],
     ]);
   });
 
   it("has no rows when nothing is assigned anywhere", () => {
-    expect(gateRows([], [verify])).toEqual([]);
+    expect(gateRows([], [], [verify])).toEqual([]);
   });
 });
 
@@ -100,10 +124,16 @@ describe("stage agents", () => {
   });
 
   it("summarises stages in workflow order, saying which agents it could not find", () => {
-    const summaries = stageSummaries([verify, implement], ["ruff", "ruff", "mypy"], [agent()]);
+    const summaries = stageSummaries([verify, implement], ["ruff", "ruff", "mypy"], [], [agent()]);
     expect(summaries.map((s) => s.stage.key)).toEqual(["implement", "verify"]);
-    expect(summaries[0]).toMatchObject({ workspaceCount: 2, missingAgents: [] });
+    expect(summaries[0]).toMatchObject({ commandCount: 3, stageOnlyCount: 1, missingAgents: [] });
     expect(summaries[0].agents.map((a) => a.slug)).toEqual(["backend_implementer"]);
     expect(summaries[1].missingAgents).toEqual(["verifier"]);
+  });
+
+  it("counts each command a stage runs once, across workspace, workflow and stage", () => {
+    const listed = stage({ key: "implement", gate_commands: ["pytest -x", "mypy", "eslint"] });
+    const [summary] = stageSummaries([listed], ["ruff"], ["mypy", "ruff"], []);
+    expect(summary).toMatchObject({ commandCount: 4, stageOnlyCount: 2 });
   });
 });
