@@ -88,7 +88,7 @@ class WorkflowStageDef(ExitActionsStage):
     # pass. Empty means unproven work advances, which is the old behaviour.
     required_evidence: list[str] = Field(default_factory=list)
     # What this stage must be given before its agent is spawned, the mirror of
-    # `required_evidence`: checked by `services.stage_readiness`, and a missing
+    # `required_evidence`: checked by `services.stages.stage_readiness`, and a missing
     # one blocks the stage without spawning. Empty means no check, as before.
     required_inputs: list[StageInput] = Field(default_factory=list)
     # Ends the workflow when reached. Falls back to `key == "done"` for templates
@@ -607,7 +607,7 @@ class ExternalStageView(SQLModel):
     runs: list[ExternalStageRunView] = Field(default_factory=list)
     message: str = ""
     #: What this stage is, in words, with the next primitive named — see
-    #: ``services.stage_shape``.
+    #: ``services.stages.stage_shape``.
     stage_shape: str = ""
 
 

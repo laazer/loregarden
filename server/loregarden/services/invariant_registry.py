@@ -140,7 +140,7 @@ from loregarden.services.sibling_overlap_strands import (
     tickets_stranded_by_a_refused_overlap_wait,
 )
 from loregarden.services.squash_twin_sweep import record_twins, twinned_branches
-from loregarden.services.stage_liveness import stranded_running_tickets
+from loregarden.services.stages.stage_liveness import stranded_running_tickets
 from loregarden.services.stale_stage_card_invariant import STALE_STAGE_CARDS_ARE_CLOSED
 from loregarden.services.start_key_invariants import (
     PARKED_STARTS_KEEP_THEIR_KEY,
@@ -190,6 +190,7 @@ from loregarden.services.unresolved_ledger import (
 )
 from loregarden.services.unrun_gate_resume import UNRUN_GATES_RETRY
 from loregarden.services.usage_limit_invariant import USAGE_LIMIT_BLOCKS_ARE_PARKED
+from loregarden.services.ux_answers_readability import LATEST_UX_ANSWERS_IS_READABLE
 from loregarden.services.ux_answers_revisions import NEWEST_DESIGN_OUTPUT_IS_READ
 from loregarden.services.waiting_approval_invariant import FINISHED_RUNS_LEAVE_NO_WAITING_APPROVAL
 from loregarden.services.workspace_hold_invariant import WORKSPACE_HOLDS_NAME_A_LIVE_GAP
@@ -1484,6 +1485,7 @@ INVARIANTS: tuple[Invariant, ...] = (
     STORED_TRANSCRIPTS_ARE_BOUNDED,
     UNREFERENCED_SYMBOL_CONTENTS_ARE_REMOVED,
     NEWEST_DESIGN_OUTPUT_IS_READ,
+    LATEST_UX_ANSWERS_IS_READABLE,
     FANOUT_ATTEMPTS_END_WITH_THEIR_RUN,
     SETTLED_ATTEMPTS_LEAVE_NO_SPARE_TREE,
 )

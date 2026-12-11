@@ -76,7 +76,7 @@ from loregarden.services.git_subprocess import (
 from loregarden.services.kept_code import check_kept_code_tickets
 from loregarden.services.orchestration_profile import resolve_orchestration_profile
 from loregarden.services.preflight_ledger import PreflightLedger
-from loregarden.services.stage_parking import park_stage
+from loregarden.services.stages.stage_parking import park_stage
 from loregarden.services.studio_drift import detect_all_drift
 from loregarden.services.thresholds.audit import audit_finding, run_audit
 from loregarden.services.thresholds.documents import SOURCE_DOCS, db_bodies
@@ -877,7 +877,7 @@ def park_for_environment(
     """Send a failed preflight to the approval inbox instead of blocking.
 
     A broken checkout is a fact about this machine, not about the ticket — see
-    `services.stage_parking`.
+    `services.stages.stage_parking`.
     """
     return park_stage(
         session,

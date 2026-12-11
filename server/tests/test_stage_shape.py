@@ -27,7 +27,7 @@ from loregarden.models.domain import (
     WorkItemType,
     Workspace,
 )
-from loregarden.services.stage_shape import current_stage_shape, describe_stage_shape
+from loregarden.services.stages.stage_shape import current_stage_shape, describe_stage_shape
 from loregarden.services.tickets.ticket_state_payload import ticket_brief
 from loregarden.services.workflow_state import initial_stages_json
 from sqlmodel import Session

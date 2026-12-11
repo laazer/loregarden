@@ -32,8 +32,8 @@ from loregarden.services.invariant_registry import CAPACITY_BLOCKS_RESUME, INVAR
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.seed import seed_database
-from loregarden.services.stage_retry_budget import resolve_stage_retry_budget
-from loregarden.services.stage_transient_retry import (
+from loregarden.services.stages.stage_retry_budget import resolve_stage_retry_budget
+from loregarden.services.stages.stage_transient_retry import (
     count_transient_retries,
     record_transient_retry,
 )

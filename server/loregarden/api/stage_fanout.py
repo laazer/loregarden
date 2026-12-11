@@ -15,8 +15,8 @@ import logging
 from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query
 from loregarden.db.session import get_session
 from loregarden.models.domain import StageFanoutGroup, Ticket
-from loregarden.services import stage_fanout_groups as groups
-from loregarden.services.stage_fanout_service import (
+from loregarden.services.stages import stage_fanout_groups as groups
+from loregarden.services.stages.stage_fanout_service import (
     MAX_ATTEMPTS,
     FanoutError,
     attempt_diffs,

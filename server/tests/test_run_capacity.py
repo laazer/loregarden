@@ -44,7 +44,7 @@ from loregarden.services.runs.run_capacity import (
     runtime_for_run,
 )
 from loregarden.services.runs.run_service import RunService
-from loregarden.services.stage_docker_capacity import docker_capacity_for_stage
+from loregarden.services.stages.stage_docker_capacity import docker_capacity_for_stage
 from sqlmodel import Session, select
 from tests.factories import make_agent_run, make_orchestration_run, make_ticket, make_workspace
 from tests.test_capacity_host_pool import _reserve, _set_ceiling

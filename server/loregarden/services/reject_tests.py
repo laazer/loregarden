@@ -37,7 +37,7 @@ from loregarden.services.named_tests import (
     run_named_tests_in_turn,
 )
 from loregarden.services.orchestrator_decisions import decisions_of, record_orchestrator_decision
-from loregarden.services.stage_report import Finding
+from loregarden.services.stages.stage_report import Finding
 from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.tickets.ticket_worktree import resolve_ticket_root
 from pydantic import BaseModel, ConfigDict

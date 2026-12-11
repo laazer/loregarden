@@ -249,7 +249,7 @@ class Ticket(SQLModel, table=True):
     # so it steers exactly one re-run and cannot become a sticky stale hint.
     scope_reroute_agent: str = ""
     # One-shot waiver armed when a person approves a parked stage (see
-    # services.stage_parking): the stage the waiver covers, and the approval that
+    # services.stages.stage_parking): the stage the waiver covers, and the approval that
     # granted it. Both cleared the moment the matching stage dispatches, so a
     # human's "run it anyway" waives the pre-dispatch checks for exactly that one
     # run — without it the re-dispatched stage trips the same check and parks
@@ -582,7 +582,7 @@ class AgentRun(SQLModel, table=True):
     #: What this run told the stages after it (its report's `notes_for_next_stage`):
     #: files, symbols and gotchas they would otherwise rediscover (`stage_digest`).
     next_stage_notes: str = ""
-    #: Set on an ask (`services/stage_ask`): the stage run that asked the earlier
+    #: Set on an ask (`services/stages/stage_ask`): the stage run that asked the earlier
     #: stage whose session this run resumed (`resumed_from_run_id`). "" otherwise.
     asked_by_run_id: str = ""
     #: Set on an external-harness stage run a ticket chat checked out

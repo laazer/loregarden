@@ -61,7 +61,7 @@ from loregarden.services.runs.run_service import (
     schedule_agent_run,
     schedule_orchestration,
 )
-from loregarden.services.stage_retry_budget import (
+from loregarden.services.stages.stage_retry_budget import (
     StageRetryBudgetExceeded,
 )
 from loregarden.services.tickets.ticket_activity import (

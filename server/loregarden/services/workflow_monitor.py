@@ -69,7 +69,7 @@ from loregarden.services.runs.run_duration_stats import (
     cached_duration_stats,
     load_stage_duration_profiles,
 )
-from loregarden.services.stage_timeouts import STAGE_TIMEOUT_BUDGETS
+from loregarden.services.stages.stage_timeouts import STAGE_TIMEOUT_BUDGETS
 from loregarden.services.studio_drift import detect_all_drift
 from loregarden.services.studio_routing import SKIP_CONDITIONS
 from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket

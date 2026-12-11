@@ -59,7 +59,6 @@ from loregarden.models.domain import (
     Worktree,
 )
 from loregarden.models.domain.status_groups import UNFINISHED_RUN_STATUSES
-from loregarden.services import stage_fanout_groups as groups
 from loregarden.services.agent_group_runs import refuse_grouped_fanout
 from loregarden.services.branch_names import resolve_ticket_branch
 from loregarden.services.branch_takes_target import MergeTurnSeat
@@ -71,8 +70,9 @@ from loregarden.services.gates.gate_dispatch_check import refuse_unchecked_gate
 from loregarden.services.git_boundary import current_branch
 from loregarden.services.git_subprocess import run_git
 from loregarden.services.orchestration import OrchestrationService
-from loregarden.services.stage_report import STAGE_REPORT_SENTINEL, final_agent_message
-from loregarden.services.stage_retry_budget import charge_fanout_dispatch
+from loregarden.services.stages import stage_fanout_groups as groups
+from loregarden.services.stages.stage_report import STAGE_REPORT_SENTINEL, final_agent_message
+from loregarden.services.stages.stage_retry_budget import charge_fanout_dispatch
 from loregarden.services.target_branch import resolve_target_branch
 from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.workspace_paths import resolve_workspace_root

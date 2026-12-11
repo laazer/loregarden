@@ -16,8 +16,8 @@ from __future__ import annotations
 import pytest
 from loregarden.models.domain import StageReportStatus, StageType, WorkflowStageDef
 from loregarden.services.finding_bar import JUDGING_AGENTS, admitted, unadmitted_reason
-from loregarden.services.stage_report import Finding, StageReport
-from loregarden.services.stage_verdict import (
+from loregarden.services.stages.stage_report import Finding, StageReport
+from loregarden.services.stages.stage_verdict import (
     VerdictSignal,
     derive_verdict,
     report_with_verdict,

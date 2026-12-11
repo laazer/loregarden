@@ -396,7 +396,7 @@ def test_a_tool_argument_quoting_a_marker_still_comes_back_as_is_error(isolated_
 
 
 def test_this_repos_live_example_of_the_hazard_is_a_sentinel_in_caller_text():
-    """`services/stage_report.py` runs a `findall` over caller text.
+    """`services/stages/stage_report.py` runs a `findall` over caller text.
 
     A ticket description quoting the stage-report sentinel is the forgery this
     repo has actually met. It must not be able to reach the shield either.

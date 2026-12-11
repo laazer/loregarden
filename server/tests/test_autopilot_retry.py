@@ -34,7 +34,7 @@ from loregarden.services.interruption_messages import INTERRUPTED_RUN_MESSAGE
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_profile import OrchestrationProfile, RetryBudgetConfig
 from loregarden.services.queue_repair import unblock_for_rerun
-from loregarden.services.stage_retry_budget import (
+from loregarden.services.stages.stage_retry_budget import (
     record_stage_retry_block,
     resolve_stage_retry_budget,
     stage_retry_budget_state,

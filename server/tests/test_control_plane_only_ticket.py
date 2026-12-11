@@ -76,7 +76,7 @@ from loregarden.services.overlap_order_invariant import (
 from loregarden.services.path_claims import sibling_overlaps, ticket_claims
 from loregarden.services.seed import seed_database
 from loregarden.services.sibling_overlap_order import ORDER_CREATED_BY
-from loregarden.services.stage_readiness import missing_inputs
+from loregarden.services.stages.stage_readiness import missing_inputs
 from loregarden.services.tickets.ticket_dependencies import TicketDependencyService
 from loregarden.services.workflow_service import resolve_ticket_stages, workflow_instance_for
 from loregarden.services.workflow_state import parse_stage_map, set_stage_status

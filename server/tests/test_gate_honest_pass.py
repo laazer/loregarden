@@ -96,10 +96,14 @@ from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_profile import OrchestrationProfile, list_profiles
 from loregarden.services.review_config import CONFIG_FILE
 from loregarden.services.rework_feedback import rework_reroute_count
-from loregarden.services.stage_report import parse_stage_report
-from loregarden.services.stage_retry_budget import count_gate_fix_attempts
-from loregarden.services.stage_transient_retry import transient_failure_reason
-from loregarden.services.stage_verdict import collect_signals, derive_verdict, handoff_expected_for
+from loregarden.services.stages.stage_report import parse_stage_report
+from loregarden.services.stages.stage_retry_budget import count_gate_fix_attempts
+from loregarden.services.stages.stage_transient_retry import transient_failure_reason
+from loregarden.services.stages.stage_verdict import (
+    collect_signals,
+    derive_verdict,
+    handoff_expected_for,
+)
 from loregarden.services.studio_routing import is_parallel_stage
 from loregarden.services.visual_qa_result import FidelityClaim, VisualQaOutcome
 from loregarden.services.workflow_state import initial_stages_json
@@ -556,7 +560,7 @@ def test_the_check_sees_the_family_when_the_visual_fault_is_reverted(factory: Ca
     with (
         mock.patch.object(parallel_stage, "visual_qa_environment_fault", return_value=""),
         mock.patch(
-            "loregarden.services.stage_verdict.visual_qa_environment_fault", return_value=""
+            "loregarden.services.stages.stage_verdict.visual_qa_environment_fault", return_value=""
         ),
     ):
         violations = lane_violations(factory, visual)

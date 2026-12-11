@@ -33,7 +33,7 @@ _AGENT_RUN_USAGE_WRITERS: dict[str, str] = {
     "services/branch_triage_run_service.py": "usage_sink/record_usage",
     "services/integration_merge_agent.py": "usage_sink/record_usage",
     "services/orchestration.py": "complete_run backstop",
-    "services/stage_ask.py": "record_usage",
+    "services/stages/stage_ask.py": "record_usage",
     "services/triage_run_service.py": "usage_sink/record_usage",
     "testing/factories.py": "test-only factories",
     "testing/prod_shape_activity.py": "test-only prod-shape scenario; usage_status left at its default",

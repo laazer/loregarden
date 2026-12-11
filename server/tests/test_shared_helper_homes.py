@@ -17,7 +17,6 @@ from loregarden.services import (
     doctor_dev_server,
     exit_action_ledger,
     orphaned_temp_processes,
-    stage_attempt_stats,
     usage_service,
 )
 from loregarden.services.orphaned_temp_processes import OrphanSweep, ProcessRow
@@ -28,6 +27,7 @@ from loregarden.services.runs import (
     run_service,
     run_steering,
 )
+from loregarden.services.stages import stage_attempt_stats
 
 
 def test_every_former_copy_resolves_to_its_one_home() -> None:

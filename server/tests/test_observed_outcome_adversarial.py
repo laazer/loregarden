@@ -342,7 +342,7 @@ def test_a_recorded_block_outranks_a_failed_runs_inferred_reroute():
 def test_observed_outcome_reads_no_stage_report_module():
     """S2 forbids `stage_verdict.py` **or any stage-report reader**, and the
     inherited assertion names only `stage_verdict` and `stage_attempt_stats`.
-    `services/stage_report.py` is the reader those two sit on, and it is the
+    `services/stages/stage_report.py` is the reader those two sit on, and it is the
     module an implementer reaches for first when a rung looks hard to observe —
     the self-report is right there and it already says `pass`.
 
@@ -353,9 +353,9 @@ def test_observed_outcome_reads_no_stage_report_module():
     so a function-local import does not dodge this."""
     source = Path(observed_outcome.__file__).read_text(encoding="utf-8")
     forbidden = (
-        "loregarden.services.stage_report",
-        "loregarden.services.stage_verdict",
-        "loregarden.services.stage_attempt_stats",
+        "loregarden.services.stages.stage_report",
+        "loregarden.services.stages.stage_verdict",
+        "loregarden.services.stages.stage_attempt_stats",
     )
 
     reached = sorted(
