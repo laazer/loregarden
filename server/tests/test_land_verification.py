@@ -82,7 +82,7 @@ from loregarden.models.domain import (
 from loregarden.services import land_verification
 from loregarden.services.artifact_records import is_system_record, run_log_artifact_title
 from loregarden.services.artifact_service import BLOCKING_ISSUE_INLINE_LIMIT
-from loregarden.services.gate_runner import GATE_EX_UNAVAILABLE
+from loregarden.services.gates.gate_runner import GATE_EX_UNAVAILABLE
 from loregarden.services.git_merge_noco import (
     merge_tips,
     read_branch_tips,
@@ -1680,7 +1680,7 @@ def test_the_verifier_reaches_land_ticket_without_a_lazy_import():
     """The import this stage ran into, pinned where it is cheap to read.
 
     Measured in this worktree: giving `land_verification` a module-level
-    `from loregarden.services.gate_runner import GATE_EX_UNAVAILABLE` — which
+    `from loregarden.services.gates.gate_runner import GATE_EX_UNAVAILABLE` — which
     `test_the_unavailable_exit_status_is_imported_and_not_re_spelled` requires
     — and `land_ticket` a module-level `land_verifier` makes
     `import loregarden.services.orchestration` raise:

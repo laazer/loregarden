@@ -49,11 +49,11 @@ from loregarden.services.criterion_settle_check import refuse_pass_with_unsettle
 from loregarden.services.dependency_hold import refuse_held_dispatch
 from loregarden.services.discovered_work import refuse_undecided
 from loregarden.services.finding_bar import refuse_unshown_reject, settle_stage_claim
-from loregarden.services.gate_approvals import (
+from loregarden.services.gates.gate_approvals import (
     gate_on_orchestrator_pass,
     request_exit_action_gate,
 )
-from loregarden.services.gate_dispatch_check import refuse_unchecked_gate
+from loregarden.services.gates.gate_dispatch_check import refuse_unchecked_gate
 from loregarden.services.hold_line import truncate_for_storage
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_children import fail_in_flight_children

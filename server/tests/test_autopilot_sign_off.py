@@ -33,7 +33,7 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.services.autopilot_sign_off import RESOLVED_BY_GATE_POLICY
-from loregarden.services.gate_approvals import create_workflow_gate_approval
+from loregarden.services.gates.gate_approvals import create_workflow_gate_approval
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.subtree_auto_run import resolve_gate_if_permitted
 from loregarden.services.workflow_state import initial_stages_json

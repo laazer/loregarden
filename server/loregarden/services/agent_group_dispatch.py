@@ -29,7 +29,7 @@ from loregarden.models.domain import (
     WorkflowStageDef,
 )
 from loregarden.services.agent_group_runs import run_covered_keys
-from loregarden.services.gate_recovery import GateDecision, GateRecovery
+from loregarden.services.gates.gate_recovery import GateDecision, GateRecovery
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_profile import OrchestrationProfile
 from loregarden.services.stage_timeouts import stage_timeout_seconds

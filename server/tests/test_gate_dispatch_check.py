@@ -14,7 +14,7 @@ import pytest
 from loregarden.models.domain import StageStatus, Ticket
 from loregarden.services.criterion_check import CriteriaCheck, check_criteria
 from loregarden.services.criterion_gate import check_before_dispatch
-from loregarden.services.gate_dispatch_check import GateCriteriaUnanswered
+from loregarden.services.gates.gate_dispatch_check import GateCriteriaUnanswered
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.terminal_stage_sweep import finish_parked_terminal_tickets
 from loregarden.services.workflow_service import resolve_ticket_stages, workflow_instance_for

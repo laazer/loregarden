@@ -33,8 +33,8 @@ from loregarden.models.domain import (
 from loregarden.services.capacity_line import retry_while_pool_moves
 from loregarden.services.docker_leases import release_lease
 from loregarden.services.docker_ledger import load_pool
-from loregarden.services.gate_capacity import GateCapacityUnavailable, acquire_gate_capacity
-from loregarden.services.gate_runner import run_transition_gates
+from loregarden.services.gates.gate_capacity import GateCapacityUnavailable, acquire_gate_capacity
+from loregarden.services.gates.gate_runner import run_transition_gates
 from loregarden.services.orchestration_profile import GatesConfig, OrchestrationProfile
 from sqlmodel import Session, select
 from tests.factories import make_ticket, make_workspace
@@ -213,7 +213,9 @@ def test_a_gate_child_books_the_excess_ahead_of_the_queue(
     def never_waits(*args, **kwargs):  # pragma: no cover - asserted, never called
         raise AssertionError("a gate child queued; a holder that waits can deadlock")
 
-    monkeypatch.setattr("loregarden.services.gate_capacity.wait_while_line_moves", never_waits)
+    monkeypatch.setattr(
+        "loregarden.services.gates.gate_capacity.wait_while_line_moves", never_waits
+    )
     parent = _parent(session, ticket, workspace)
     _reserve(session, CapacityPool.HOST, label="agent runs", cpus=5.0)
     waiter = _reserve(session, CapacityPool.HOST, label="land-verify lg-other-1", cpus=4.0)
@@ -292,7 +294,7 @@ def test_a_gate_child_that_exceeds_the_parent_grant_is_refused_not_queued(
 def _drive_retry(monkeypatch, **clock_and_sleep) -> None:
     """Run the gate's re-ask on a test clock: its defaults are bound at import."""
     monkeypatch.setattr(
-        "loregarden.services.gate_capacity.retry_while_pool_moves",
+        "loregarden.services.gates.gate_capacity.retry_while_pool_moves",
         functools.partial(retry_while_pool_moves, **clock_and_sleep),
     )
 

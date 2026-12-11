@@ -44,8 +44,8 @@ from loregarden.services.criterion_gate import before_next_stage
 from loregarden.services.dependency_hold import DependencyHold, refuse_held_dispatch
 from loregarden.services.discovered_work import has_owned_children
 from loregarden.services.exit_actions import resolve_exit_actions
-from loregarden.services.gate_observability import record_gate_evaluation
-from loregarden.services.gate_recovery import GateDecision, GateRecovery
+from loregarden.services.gates.gate_observability import record_gate_evaluation
+from loregarden.services.gates.gate_recovery import GateDecision, GateRecovery
 from loregarden.services.hold_line import render_hold_line
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService

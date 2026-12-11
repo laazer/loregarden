@@ -27,7 +27,7 @@ from loregarden.services.autopilot_sign_off import (
     autopilot_may_sign_off,
     signer_for_gate,
 )
-from loregarden.services.gate_approvals import create_workflow_gate_approval
+from loregarden.services.gates.gate_approvals import create_workflow_gate_approval
 from loregarden.services.orchestrator_decisions import record_orchestrator_decision
 from sqlmodel import Session
 from tests.test_autopilot_sign_off import (

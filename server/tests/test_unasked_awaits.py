@@ -380,7 +380,7 @@ AWAITING_WRITERS: dict[str, str] = {
     "agents/executors/permission_bridge.py:_create_permission_approval": (
         "same commit: the CLI_PERMISSION approval is added before the session commits"
     ),
-    "services/gate_approvals.py:request_exit_action_gate": (
+    "services/gates/gate_approvals.py:request_exit_action_gate": (
         "after: create_workflow_gate_approval commits the gate, and it raises if there is none"
     ),
     "services/orchestration_callbacks.py:complete_stage": (

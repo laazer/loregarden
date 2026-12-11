@@ -558,7 +558,7 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
     assert run_id, f"start_orchestration returned no run id: {run}"
     stage_key = run.get("current_stage_key") or "triage"
     # A gate approval signs off work that ran; on an agent stage nothing has run
-    # it is refused (`services.gate_approvals`). Give the stage its run first.
+    # it is refused (`services.gates.gate_approvals`). Give the stage its run first.
     with Session(isolated_db) as session:
         seeded = session.get(Ticket, ticket_id)
         assert seeded is not None

@@ -72,7 +72,7 @@ from loregarden.services.exit_action_ledger import (
 from loregarden.services.exit_actions import attest_assigned_actions
 from loregarden.services.fanout_attempt_settle import is_fanout_attempt, settle_fanout_attempt
 from loregarden.services.finding_bar import admit_run_report
-from loregarden.services.gate_approvals import create_workflow_gate_approval
+from loregarden.services.gates.gate_approvals import create_workflow_gate_approval
 from loregarden.services.integration_merge_budget import INTEGRATION_MERGE_STAGE
 from loregarden.services.network_wait import (
     is_network_unreachable,
