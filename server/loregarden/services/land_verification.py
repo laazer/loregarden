@@ -42,7 +42,6 @@ import shlex
 import shutil
 import signal
 import subprocess
-import tempfile
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -73,6 +72,7 @@ from loregarden.services.gates.gate_runner import GATE_EX_UNAVAILABLE, strip_ans
 from loregarden.services.git.git_automation_config import resolve_git_automation
 from loregarden.services.git.git_subprocess import run_git, scrubbed_git_env
 from loregarden.services.target_branch import target_branch_name
+from loregarden.services.temp_holders import make_holder
 from loregarden.services.toolchain_links import link_ignored_toolchains
 from loregarden.services.workspace_paths import resolve_workspace_root
 from loregarden.services.worktree_environment import provision_worktree
@@ -475,7 +475,7 @@ def _verify_candidate(
     and one that lets a later pass overwrite an earlier failure verifies none of
     it. The first command that does not pass decides.
     """
-    holder = Path(tempfile.mkdtemp(prefix="loregarden-land-verify-"))
+    holder = make_holder("loregarden-land-verify-")
     tree = holder / "tree"
     added = run_git(
         ["worktree", "add", "--detach", str(tree), candidate],

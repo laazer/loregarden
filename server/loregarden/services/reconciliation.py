@@ -182,6 +182,7 @@ from loregarden.services.runs.run_service import (
     settle_stranded_stages,
 )
 from loregarden.services.stranded_drives import FAILED_DRIVES_CONTINUE_PAST_FINISHED_STAGES
+from loregarden.services.temp_holders import sweep_orphaned_holders
 from loregarden.services.terminal_stage_sweep import finish_parked_terminal_tickets
 from loregarden.services.tickets.ticket_rollup import reconcile_all_parents
 from loregarden.services.waiting_tree_check import check_waiting_trees
@@ -308,6 +309,11 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # Before the landings below: a landing waits for host capacity, and one
     # queued behind a lease this step would free waits its whole budget.
     SweepStep("reap_docker_leases", reap_docker_leases),
+    # Temp checkouts whose maker died before its `finally` (a server restart
+    # mid land verification). Only a holder whose owner file names a process
+    # that is gone; before the process sweep, which then stops whatever its
+    # tests left running from it.
+    SweepStep("sweep_orphaned_holders", sweep_orphaned_holders),
     # Processes an agent's tests left running from a temp checkout loregarden
     # has since deleted (a killed pytest never ran its teardown). Acts only on a
     # holder directory that is gone, so work still under way is never touched.

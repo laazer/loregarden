@@ -46,7 +46,7 @@ from loregarden.services.memory_store import (
 from loregarden.services.runs.run_output_files import tmux_argv
 from loregarden.services.seed import seed_database
 from sqlmodel import Session, create_engine, select
-from tests.db_templates import SeededTemplate, build_schema_template, copy_database
+from tests.db_templates import SeededTemplate, build_schema_template, copy_database, open_wal
 from tests.memory_guard import forbidden_memory_roots, reject_if_forbidden
 from tests.prod_shape_templates import ProdShapeTemplate, build_prod_shape_template
 from tests.repo_paths import REPO_ROOT
@@ -612,8 +612,7 @@ def isolated_db_fixture(tmp_path, monkeypatch, request, schema_template):
     # "cannot commit - no transaction is active", or reads a row a peer already
     # rolled back (ObjectDeletedError). WAL lets those per-thread connections
     # write concurrently instead of serialising on the whole file.
-    with engine.connect() as conn:
-        conn.exec_driver_sql("PRAGMA journal_mode=WAL")
+    open_wal(engine, database)
     _bind_engine(monkeypatch, engine)
     # Chat attachments are files beside the database; keep them beside this one.
     monkeypatch.setattr(settings, "chat_attachments_dir", tmp_path / "chat-attachments")
