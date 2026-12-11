@@ -31,8 +31,8 @@ from dataclasses import dataclass
 
 from loregarden.models.domain import DockerLease, DockerLeaseStatus
 from loregarden.models.domain.enums import utcnow
-from loregarden.services.docker_leases import UnknownLease, drain_waiters, take_position
-from loregarden.services.docker_ledger import priority_position
+from loregarden.services.capacity.docker_leases import UnknownLease, drain_waiters, take_position
+from loregarden.services.capacity.docker_ledger import priority_position
 from sqlalchemy import func, update
 from sqlmodel import Session, col, select
 

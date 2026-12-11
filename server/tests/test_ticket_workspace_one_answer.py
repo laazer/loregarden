@@ -1171,7 +1171,7 @@ def test_the_model_package_declares_exactly_the_known_nullable_workspace_id_clas
         f"Boundary: the derivation reads {MODEL_PACKAGE} and nothing outside it. A "
         "nullable `workspace_id` declared elsewhere in the package is out of reach of "
         "this census. When that boundary was drawn the only two were the service-layer "
-        "value objects `CapacityRequest` (services/capacity_run.py) and `TrendFilter` "
+        "value objects `CapacityRequest` (services/capacity/capacity_run.py) and `TrendFilter` "
         "(services/token_usage_trend.py), neither a row type and neither keying a "
         "lookup; a row type declared outside this directory would need the boundary "
         "widened, not a name added to a list.\n"
@@ -1240,7 +1240,7 @@ def test_no_lookup_is_keyed_on_a_nullable_receiver_declared_outside_the_model_pa
     class and never reads a Workspace by it.
 
     Measured by injecting one such class plus its lookup into
-    `services/capacity_run.py`: the suite reds only on
+    `services/capacity/capacity_run.py`: the suite reds only on
     `test_the_non_nullable_receiver_denominator_is_unchanged`, at 33 lookups
     against the pinned 32, telling the author the package gained a lookup on a
     *non-nullable* receiver and to re-pin the constant. The receiver is nullable

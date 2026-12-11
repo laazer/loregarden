@@ -49,14 +49,14 @@ from loregarden.models.domain import (
     DockerLeaseStatus,
     DockerWaitBasis,
 )
-from loregarden.services.capacity_passing import (
+from loregarden.services.capacity.capacity_passing import (
     Room,
     is_standing,
     may_pass_head,
     passing_leaves_head_alone,
 )
-from loregarden.services.capacity_progress import format_seconds
-from loregarden.services.docker_ledger import (
+from loregarden.services.capacity.capacity_progress import format_seconds
+from loregarden.services.capacity.docker_ledger import (
     CHARGED_POOLS,
     OCCUPYING,
     as_utc,
@@ -64,7 +64,7 @@ from loregarden.services.docker_ledger import (
     load_patience_seconds,
     read_pool,
 )
-from loregarden.services.hold_history import HoldForecast, HoldStats, observed_hold_times
+from loregarden.services.capacity.hold_history import HoldForecast, HoldStats, observed_hold_times
 from sqlmodel import Session, col, select
 
 #: Seconds too few to wait for. The projected clock is a float sum, so a wait that

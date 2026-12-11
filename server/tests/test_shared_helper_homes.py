@@ -13,12 +13,12 @@ from loregarden import __main__ as launcher
 from loregarden.core import percentile, process_liveness, timestamps
 from loregarden.services import (
     codex_provider_usage,
-    docker_leases,
     doctor_dev_server,
     exit_action_ledger,
     orphaned_temp_processes,
     usage_service,
 )
+from loregarden.services.capacity import docker_leases
 from loregarden.services.orphaned_temp_processes import OrphanSweep, ProcessRow
 from loregarden.services.runs import (
     run_duration_stats,

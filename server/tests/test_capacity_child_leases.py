@@ -21,15 +21,15 @@ from loregarden.models.domain import (
     DockerLeaseEndReason,
     DockerLeaseStatus,
 )
-from loregarden.services import docker_leases, docker_reaper
-from loregarden.services.capacity_children import reserve_child
-from loregarden.services.capacity_run import CapacityRequest, acquire
-from loregarden.services.docker_leases import (
+from loregarden.services.capacity import docker_leases, docker_reaper
+from loregarden.services.capacity.capacity_children import reserve_child
+from loregarden.services.capacity.capacity_run import CapacityRequest, acquire
+from loregarden.services.capacity.docker_leases import (
     REJECT_EXCEEDS_PARENT_GRANT,
     REJECT_PARENT_NOT_HELD,
     REJECT_PARENT_POOL_MISMATCH,
 )
-from loregarden.services.docker_ledger import CHARGED_POOLS, OCCUPYING, booked, load_pool
+from loregarden.services.capacity.docker_ledger import CHARGED_POOLS, OCCUPYING, booked, load_pool
 from sqlmodel import Session, select
 from tests.test_capacity_host_pool import _reserve, _set_ceiling
 
@@ -410,7 +410,7 @@ def test_an_agent_run_lease_is_not_reused_for_an_orchestration_claim(session, ho
     test is the one that says the conflation was the defect.
     """
     from loregarden.models.domain import DockerHolderKind
-    from loregarden.services.docker_leases import held_for_run, reserve
+    from loregarden.services.capacity.docker_leases import held_for_run, reserve
 
     # Real rows: `docker_leases.agent_run_id` carries a foreign key, so a
     # fabricated id fails at the insert and the lookup under test never runs.

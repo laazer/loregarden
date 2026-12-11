@@ -37,13 +37,13 @@ from loregarden.models.domain import (
     WorkflowTemplate,
     Workspace,
 )
-from loregarden.services import docker_leases
-from loregarden.services.capacity_activity import (
+from loregarden.services.capacity import docker_leases
+from loregarden.services.capacity.capacity_activity import (
     SAMPLE_INTERVAL_SECONDS,
     CpuSync,
     record_cpu_sample,
 )
-from loregarden.services.docker_capacity import resolve_weights
+from loregarden.services.capacity.docker_capacity import resolve_weights
 from loregarden.services.stages.stage_docker_capacity import _footprint_stage, stage_docker_capacity
 from loregarden.services.workflow_state import initial_stages_json
 from sqlmodel import Session, select

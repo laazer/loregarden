@@ -47,15 +47,15 @@ from loregarden.models.domain import (
     OrchestrationRun,
 )
 from loregarden.models.domain.status_groups import UNFINISHED_RUN_STATUSES
-from loregarden.services.docker_capacity import DockerInvoke
-from loregarden.services.docker_leases import (
+from loregarden.services.capacity.docker_capacity import DockerInvoke
+from loregarden.services.capacity.docker_leases import (
     drain_waiters,
     holder_gone,
     refresh_ceiling,
     release_lease,
     repair_pool,
 )
-from loregarden.services.docker_ledger import (
+from loregarden.services.capacity.docker_ledger import (
     OCCUPYING,
     as_utc,
     container_names,
@@ -63,8 +63,8 @@ from loregarden.services.docker_ledger import (
     load_pool,
     pool_ceiling,
 )
-from loregarden.services.docker_probe import DockerLiveness, probe_lease_liveness
-from loregarden.services.docker_subprocess import run_docker
+from loregarden.services.capacity.docker_probe import DockerLiveness, probe_lease_liveness
+from loregarden.services.capacity.docker_subprocess import run_docker
 from loregarden.services.parallel_queue import LIVE_ORCHESTRATION_STATUSES
 from loregarden.services.runs.run_concurrency import orchestration_lease_expired
 from loregarden.services.runs.run_lease import agent_run_lease_expired

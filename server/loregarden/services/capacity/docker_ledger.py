@@ -26,7 +26,7 @@ from loregarden.models.domain import (
     DockerLeaseStatus,
 )
 from loregarden.models.domain.docker_tables import POOL_ROW_IDS
-from loregarden.services.docker_capacity import Ceiling
+from loregarden.services.capacity.docker_capacity import Ceiling
 from pydantic import TypeAdapter, ValidationError
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session

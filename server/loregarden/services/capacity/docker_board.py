@@ -27,12 +27,12 @@ from loregarden.models.domain import (
     DockerLeaseStatus,
     DockerProbeOutcome,
 )
-from loregarden.services.capacity_activity import lease_activity
-from loregarden.services.capacity_label import parse_holder_label
-from loregarden.services.capacity_progress import describe_progress
-from loregarden.services.docker_capacity import Ceiling, DockerInvoke
-from loregarden.services.docker_leases import refresh_ceiling
-from loregarden.services.docker_ledger import (
+from loregarden.services.capacity.capacity_activity import lease_activity
+from loregarden.services.capacity.capacity_label import parse_holder_label
+from loregarden.services.capacity.capacity_progress import describe_progress
+from loregarden.services.capacity.docker_capacity import Ceiling, DockerInvoke
+from loregarden.services.capacity.docker_leases import refresh_ceiling
+from loregarden.services.capacity.docker_ledger import (
     CHARGED_POOLS,
     OCCUPYING,
     as_utc,
@@ -42,8 +42,8 @@ from loregarden.services.docker_ledger import (
     read_pool,
     shortfalls,
 )
-from loregarden.services.docker_subprocess import run_docker
-from loregarden.services.docker_wait_estimate import (
+from loregarden.services.capacity.docker_subprocess import run_docker
+from loregarden.services.capacity.docker_wait_estimate import (
     UNKNOWN_WAIT,
     WaitEstimate,
     estimate_waits,

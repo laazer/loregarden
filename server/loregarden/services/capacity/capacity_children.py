@@ -41,8 +41,8 @@ from loregarden.models.domain import (
     DockerLeaseStatus,
 )
 from loregarden.models.domain.docker_tables import POOL_ROW_IDS
-from loregarden.services.docker_capacity import DockerInvoke, resolve_weights
-from loregarden.services.docker_leases import (
+from loregarden.services.capacity.docker_capacity import DockerInvoke, resolve_weights
+from loregarden.services.capacity.docker_leases import (
     CLAIM_CONTENTION_BUDGET_SECONDS,
     REJECT_DISABLED,
     REJECT_EXCEEDS_PARENT_GRANT,
@@ -53,8 +53,8 @@ from loregarden.services.docker_leases import (
     ceiling_refusal,
     claim_pool_capacity,
 )
-from loregarden.services.docker_ledger import CHARGED_POOLS, OCCUPYING, as_utc, load_pool
-from loregarden.services.docker_subprocess import run_docker
+from loregarden.services.capacity.docker_ledger import CHARGED_POOLS, OCCUPYING, as_utc, load_pool
+from loregarden.services.capacity.docker_subprocess import run_docker
 from sqlmodel import Session, update
 
 logger = logging.getLogger(__name__)

@@ -44,7 +44,7 @@ from loregarden.core.process_liveness import pid_alive
 from loregarden.db.session import engine
 from loregarden.models.domain import AgentRun, ProcessState
 from loregarden.models.domain.status_groups import IN_PROGRESS_RUN_STATUSES, UNFINISHED_RUN_STATUSES
-from loregarden.services.capacity_errors import CapacityWaitStopped
+from loregarden.services.capacity.capacity_errors import CapacityWaitStopped
 from loregarden.services.process_identity import liveness
 from sqlmodel import Session
 

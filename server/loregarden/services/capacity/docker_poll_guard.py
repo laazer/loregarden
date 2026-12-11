@@ -26,7 +26,7 @@ from datetime import datetime, timezone
 
 from loregarden.config import settings
 from loregarden.models.domain import DockerLease
-from loregarden.services.docker_ledger import as_utc
+from loregarden.services.capacity.docker_ledger import as_utc
 from sqlmodel import Session
 
 

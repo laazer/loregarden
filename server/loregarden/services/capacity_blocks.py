@@ -27,7 +27,7 @@ from loregarden.models.domain import (
     Ticket,
     TicketState,
 )
-from loregarden.services.capacity_errors import CAPACITY_UNAVAILABLE_PREFIX
+from loregarden.services.capacity.capacity_errors import CAPACITY_UNAVAILABLE_PREFIX
 from loregarden.services.invariants import Violation
 from loregarden.services.orchestrator_decisions import record_orchestrator_decision
 from sqlmodel import Session, col, select

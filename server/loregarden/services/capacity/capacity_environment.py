@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from loregarden.services.docker_leases import DockerReservation
+from loregarden.services.capacity.docker_leases import DockerReservation
 
 #: What the command learns about its grant. Workers is the cpus rounded down,
 #: never below one — what a test runner's `-n` / `--maxWorkers` should be.

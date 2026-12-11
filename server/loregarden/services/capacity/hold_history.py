@@ -52,8 +52,8 @@ from loregarden.models.domain import (
     DockerLeaseEndReason,
     DockerLeaseStatus,
 )
-from loregarden.services.capacity_label import label_words
-from loregarden.services.docker_ledger import as_utc
+from loregarden.services.capacity.capacity_label import label_words
+from loregarden.services.capacity.docker_ledger import as_utc
 from sqlalchemy.orm import load_only
 from sqlmodel import Session, col, select
 
