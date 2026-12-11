@@ -152,7 +152,7 @@ def test_no_service_assigns_ticket_state_directly():
     pattern = re.compile(r"^\s*(?!#)\S*ticket\.state\s*=\s")
     offenders = [
         f"{path.name}:{number}: {line.strip()}"
-        for path in SERVICES.glob("*.py")
+        for path in SERVICES.rglob("*.py")
         if path.name != "ticket_state_service.py"
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
         if pattern.match(line)

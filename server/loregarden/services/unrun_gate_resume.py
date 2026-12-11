@@ -59,7 +59,7 @@ from loregarden.services.orchestration_recovery import (
 from loregarden.services.orchestrator_decisions import record_orchestrator_decision
 from loregarden.services.owed_gate import owed_gate
 from loregarden.services.runs.run_concurrency import find_active_orchestration_run
-from loregarden.services.stage_transient_retry import record_transient_retry
+from loregarden.services.stages.stage_transient_retry import record_transient_retry
 from loregarden.services.tickets.ticket_state_service import choose
 from loregarden.services.unrun_gate_park import (
     UNRUN_GATE_RETRY_REASON,

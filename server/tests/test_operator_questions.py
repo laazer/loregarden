@@ -78,8 +78,8 @@ from loregarden.services.rework_feedback import (
     render_rework_feedback,
     rework_reroute_count,
 )
-from loregarden.services.stage_report import parse_stage_report
-from loregarden.services.stage_verdict import collect_signals, derive_verdict
+from loregarden.services.stages.stage_report import parse_stage_report
+from loregarden.services.stages.stage_verdict import collect_signals, derive_verdict
 from loregarden.services.unasked_awaits import refuse_unasked_awaits
 from sqlalchemy import text
 from sqlmodel import Session, select

@@ -23,7 +23,7 @@ from sqlmodel import Session, SQLModel, create_engine
 
 
 def _fanout_service():
-    return importlib.import_module("loregarden.services.stage_fanout_groups")
+    return importlib.import_module("loregarden.services.stages.stage_fanout_groups")
 
 
 def _seed_ticket_with_workflow(session: Session, *, suffix: str = "main") -> dict[str, str]:

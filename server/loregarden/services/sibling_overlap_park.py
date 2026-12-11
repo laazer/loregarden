@@ -23,7 +23,7 @@ from loregarden.models.domain.path_claim_enums import ClaimDropReason, StagePark
 from loregarden.services.path_claims import SiblingOverlap, describe_drops
 from loregarden.services.sibling_overlap_order import RefusedOrder
 from loregarden.services.sibling_overlap_resolution import SiblingOverlapPark
-from loregarden.services.stage_parking import park_stage
+from loregarden.services.stages.stage_parking import park_stage
 from sqlmodel import Session
 
 #: Paths named per sibling in the inbox card; the rest are counted.

@@ -37,7 +37,8 @@ from loregarden.models.domain import (
     Worktree,
     WorktreeState,
 )
-from loregarden.services import branch_triage_service, stage_fanout_service
+from loregarden.services import branch_triage_service
+from loregarden.services.stages import stage_fanout_service
 from loregarden.services.tickets.ticket_worktree import resolve_execution_root
 from loregarden.services.worktree_lifecycle import KeepReason
 from loregarden.services.worktree_service import WorktreeRefreshError, WorktreeService
@@ -151,7 +152,7 @@ def test_only_worktree_lifecycle_calls_the_destructive_half(name: str):
     "module",
     [
         "services/branch_triage_service.py",
-        "services/stage_fanout_service.py",
+        "services/stages/stage_fanout_service.py",
         "services/pull_request_merge.py",
         # lg-external-harness-1452. The checkout self-repair reached from the
         # live stage-dispatch path: it force-removed any tree git called a

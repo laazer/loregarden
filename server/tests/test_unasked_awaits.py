@@ -40,8 +40,8 @@ from loregarden.services.invariant_registry import AWAITING_STAGES_ARE_ASKED
 from loregarden.services.invariants import run_invariant
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.parked_stage_resume import resume_stranded_stages
-from loregarden.services.stage_retry_budget import resolve_stage_retry_budget
-from loregarden.services.stage_transient_retry import (
+from loregarden.services.stages.stage_retry_budget import resolve_stage_retry_budget
+from loregarden.services.stages.stage_transient_retry import (
     count_transient_retries,
     record_transient_retry,
 )

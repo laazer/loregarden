@@ -482,7 +482,7 @@ class StageBudgetArtifactKind(StrEnum):
 
     Dedicated kinds so none of them ever collides with a diff/log/test/evidence
     artifact, and separate from each other so the audit rows never inflate or
-    deflate the counter itself. See `services.stage_retry_budget`.
+    deflate the counter itself. See `services.stages.stage_retry_budget`.
     """
 
     #: The counter. One row per dispatch pass.
@@ -496,7 +496,7 @@ class StageBudgetArtifactKind(StrEnum):
     #: One row per bounded automatic re-dispatch of a stage whose run died of
     #: infrastructure rather than of the work. Its own kind, not DISPATCH,
     #: because a transient retry is not an attempt at the work and must not
-    #: spend the runaway backstop. See `services.stage_transient_retry`.
+    #: spend the runaway backstop. See `services.stages.stage_transient_retry`.
     TRANSIENT_RETRY = "stage_transient_retry"
     #: The ticket is parked until the provider is reachable again, and the
     #: reconcile pass resumes it then. See `services.network_wait`.
@@ -779,7 +779,7 @@ class ApprovalKind(str, Enum):
     REWORK_PAUSE = "rework_pause"
 
     #: A pre-dispatch check refused to let a stage start — see
-    #: `services.stage_parking`. Not a sign-off on work: approving one re-runs
+    #: `services.stages.stage_parking`. Not a sign-off on work: approving one re-runs
     #: the stage with the check waived, where approving a WORKFLOW_GATE marks
     #: the stage done. Separate kinds because the two resolutions are opposites,
     #: and because auto-approve must reach the gate and never the park.

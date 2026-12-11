@@ -38,7 +38,7 @@ from loregarden.models.domain import (
     Worktree,
 )
 from loregarden.models.domain.status_groups import UNFINISHED_RUN_STATUSES
-from loregarden.services import fanout_attempt_discard, stage_fanout_service
+from loregarden.services import fanout_attempt_discard
 from loregarden.services.fanout_attempt_invariant import (
     attempts_outliving_their_run,
     remove_spare_attempt_trees,
@@ -47,7 +47,8 @@ from loregarden.services.fanout_attempt_invariant import (
 )
 from loregarden.services.runs.run_failure import set_run_status
 from loregarden.services.runs.run_service import fail_interrupted_runs
-from loregarden.services.stage_fanout_service import (
+from loregarden.services.stages import stage_fanout_service
+from loregarden.services.stages.stage_fanout_service import (
     FanoutError,
     attempt_diffs,
     attempt_file_diff,
@@ -244,7 +245,7 @@ def test_discarding_twice_is_harmless(session, ticket, repo):
     # The second sweep finds directories already gone and branches already
     # deleted, and must not raise.
     from loregarden.models.domain import StageFanoutGroup
-    from loregarden.services.stage_fanout_service import _discard_attempts
+    from loregarden.services.stages.stage_fanout_service import _discard_attempts
 
     row = session.get(StageFanoutGroup, group["id"])
     again = _discard_attempts(session, row, keep_attempt_id=None)

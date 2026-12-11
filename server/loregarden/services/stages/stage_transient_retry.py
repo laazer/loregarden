@@ -76,7 +76,7 @@ from loregarden.models.domain import (
 from loregarden.services.interruption_messages import CONTROL_PLANE_DEATH_MESSAGES
 from loregarden.services.orchestration_profile import RetryBudgetConfig
 from loregarden.services.provider_fallback import switch_armed_for_run
-from loregarden.services.stage_report import is_transient_failure
+from loregarden.services.stages.stage_report import is_transient_failure
 from sqlmodel import Session, select
 
 logger = logging.getLogger(__name__)

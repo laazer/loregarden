@@ -51,9 +51,9 @@ from loregarden.services.proven_evidence_ledger import (
 )
 from loregarden.services.rework_feedback import MAX_REWORK_REROUTES, record_rework_feedback
 from loregarden.services.rework_pause import ReworkPausePayload, file_rework_pause
-from loregarden.services.stage_dispatch_prep import consume_dispatch_waiver
-from loregarden.services.stage_report import StageReport
-from loregarden.services.stage_verdict import UnresolvedItem, collect_signals, derive_verdict
+from loregarden.services.stages.stage_dispatch_prep import consume_dispatch_waiver
+from loregarden.services.stages.stage_report import StageReport
+from loregarden.services.stages.stage_verdict import UnresolvedItem, collect_signals, derive_verdict
 from loregarden.services.workflow_service import resolve_ticket_stages
 from loregarden.services.workflow_state import set_stage_status
 from sqlmodel import Session, col, select
@@ -770,7 +770,7 @@ def test_waive_writes_audit_then_drops(db_session, tmp_path):
 
 
 def test_stage_report_waivers_from_later_agent_refused_producer_succeeds(db_session, tmp_path):
-    from loregarden.services.stage_report import WaiverItem
+    from loregarden.services.stages.stage_report import WaiverItem
 
     ticket, stage, stages = _ticket(db_session, tmp_path)
     ledger.persist_unresolved(db_session, ticket, [_named(DURABLE)], _spec())
@@ -1719,7 +1719,7 @@ def test_advance_stage_message_names_every_remaining_item(db_session, tmp_path):
 
 
 def test_settle_waiver_for_a_name_not_in_open_writes_no_row(db_session, tmp_path):
-    from loregarden.services.stage_report import WaiverItem
+    from loregarden.services.stages.stage_report import WaiverItem
 
     ticket, stage, stages = _ticket(db_session, tmp_path)
     ledger.persist_unresolved(db_session, ticket, [_named(DURABLE)], _spec())
@@ -2108,7 +2108,7 @@ def test_ledger_payload_models_exist():
 
 
 def test_no_gate_producer_import_in_ledger_or_stage_verdict():
-    for relative in ("services/unresolved_ledger.py", "services/stage_verdict.py"):
+    for relative in ("services/unresolved_ledger.py", "services/stages/stage_verdict.py"):
         tree = ast.parse((_SOURCE_ROOT / relative).read_text(encoding="utf-8"), filename=relative)
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):

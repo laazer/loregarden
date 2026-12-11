@@ -3,7 +3,7 @@
 In order: the environment preflight (`services.doctor`), the handoff boundary
 (`services.handoff_boundary`), then sibling file overlap. Each failure parks
 the stage on an inbox approval rather than blocking the ticket (see
-`services.stage_parking`), except an overlap, which orders the ticket after the
+`services.stages.stage_parking`), except an overlap, which orders the ticket after the
 sibling (`services.sibling_overlap_order`) and holds the stage until it lands;
 only an overlap that cannot be ordered parks (`services.sibling_overlap_park`).
 
@@ -40,7 +40,7 @@ from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.preflight_ledger import PreflightLedger
 from loregarden.services.sibling_overlap_order import order_after_overlapping_siblings
 from loregarden.services.sibling_overlap_park import park_for_sibling_overlap
-from loregarden.services.stage_retry_budget import refund_stage_dispatch_budget
+from loregarden.services.stages.stage_retry_budget import refund_stage_dispatch_budget
 from loregarden.services.workflow_state import set_stage_status
 from loregarden.services.worktree_snapshot import TreeSnapshot
 from sqlmodel import Session

@@ -280,7 +280,7 @@ class RetryBudgetConfig(BaseModel):
     (ticket, stage). Before it existed nothing retried them at all: 82 of 179
     failed runs died with "interrupted before completion (server reload or worker
     stopped)" and each one parked its ticket for a human, under a message that
-    said to re-run the stage. See `services.stage_transient_retry`.
+    said to re-run the stage. See `services.stages.stage_transient_retry`.
     """
 
     enabled: bool = True

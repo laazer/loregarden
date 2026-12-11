@@ -22,12 +22,13 @@ from loregarden.models.domain import (
     RunStatus,
     WorkflowStageDef,
 )
-from loregarden.services import capacity_line, docker_leases, stage_docker_capacity
+from loregarden.services import capacity_line, docker_leases
 from loregarden.services.runs import run_capacity
 from loregarden.services.runs.run_capacity import HostCapacityUnavailable, host_capacity_for_run
 from loregarden.services.runs.run_log_stream import RunLogStreamer, bootstrap_run_log
 from loregarden.services.runs.run_wait_log import RunWaitLog, describe_wait
-from loregarden.services.stage_docker_capacity import docker_capacity_for_stage
+from loregarden.services.stages import stage_docker_capacity
+from loregarden.services.stages.stage_docker_capacity import docker_capacity_for_stage
 from sqlalchemy.exc import OperationalError
 from sqlmodel import Session, select
 from tests.factories import make_agent_run, make_ticket, make_workspace

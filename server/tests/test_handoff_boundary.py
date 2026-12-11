@@ -289,7 +289,7 @@ def test_parking_moves_the_stage_to_awaiting_so_the_orchestrator_pauses(db_sessi
 def test_parking_refunds_the_stage_dispatch_budget(session, workspace, ticket, repo):
     """Parking to ask a question is not an attempt at the work. Charging for it
     would walk a ticket toward its breaker every time a human touched the tree."""
-    from loregarden.services.stage_retry_budget import (
+    from loregarden.services.stages.stage_retry_budget import (
         count_stage_dispatches,
         record_stage_dispatch,
     )

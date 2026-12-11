@@ -53,7 +53,7 @@ from loregarden.services.external_harness import (
 )
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.runs.run_service import RunService
-from loregarden.services.stage_retry_budget import (
+from loregarden.services.stages.stage_retry_budget import (
     count_stage_dispatches,
     record_stage_dispatch,
 )
@@ -855,7 +855,7 @@ def test_the_refund_drops_nothing_when_the_snapshot_already_covers_every_marker(
     newest", which is what every time-based refund in this module returns for
     the same input.
     """
-    from loregarden.services.stage_retry_budget import (
+    from loregarden.services.stages.stage_retry_budget import (
         refund_stage_dispatch_charged_since,
         stage_dispatch_marker_ids,
     )
@@ -895,7 +895,7 @@ def test_two_new_markers_drop_one_and_say_so(
     uuid4, so which of two rows written in the same microsecond is "newest" is
     otherwise decided by a random value, and this assertion would be flaky.
     """
-    from loregarden.services.stage_retry_budget import (
+    from loregarden.services.stages.stage_retry_budget import (
         refund_stage_dispatch_charged_since,
         stage_dispatch_marker_ids,
     )
@@ -917,7 +917,7 @@ def test_two_new_markers_drop_one_and_say_so(
         newest,
     }, "fixture: the snapshot has to exclude exactly the two rows under test"
 
-    with caplog.at_level(logging.WARNING, logger="loregarden.services.stage_retry_budget"):
+    with caplog.at_level(logging.WARNING, logger="loregarden.services.stages.stage_retry_budget"):
         dropped = refund_stage_dispatch_charged_since(
             db_session, ticket.id, STAGE, markers_before=before
         )
@@ -934,7 +934,7 @@ def test_two_new_markers_drop_one_and_say_so(
         record
         for record in caplog.records
         if record.levelno >= logging.WARNING
-        and record.name == "loregarden.services.stage_retry_budget"
+        and record.name == "loregarden.services.stages.stage_retry_budget"
     ], (
         "two new markers were reconciled in silence: a broken one-charge-per-pass "
         "invariant that is only visible as an under-refund is a failure nobody sees. "
@@ -1012,7 +1012,7 @@ def test_the_refund_drops_the_new_marker_even_when_an_older_pass_wrote_a_newer_r
     is a random uuid4, so a tie is otherwise broken by a random value), and
     nothing else in the suite makes that choice load-bearing.
     """
-    from loregarden.services.stage_retry_budget import refund_stage_dispatch_charged_since
+    from loregarden.services.stages.stage_retry_budget import refund_stage_dispatch_charged_since
 
     base = datetime(2026, 10, 17, 12, 0, 0)
     old_pass = _record_marker_at(db_session, ticket.id, STAGE, base)
@@ -1052,7 +1052,7 @@ def test_the_refund_stays_inside_the_ticket_and_stage_it_was_handed(
     a "newer new marker" on somebody else's counter and hand that back instead,
     clearing a breaker on a stage this pass never touched.
     """
-    from loregarden.services.stage_retry_budget import refund_stage_dispatch_charged_since
+    from loregarden.services.stages.stage_retry_budget import refund_stage_dispatch_charged_since
 
     base = datetime(2026, 10, 17, 12, 0, 0)
     historical = _record_marker_at(db_session, ticket.id, STAGE, base)
@@ -1096,7 +1096,7 @@ def test_the_marker_snapshot_reads_this_pair_and_only_the_dispatch_kind(
     somebody else's charge — the defect this ticket is about, arriving through
     the read instead of the write.
     """
-    from loregarden.services.stage_retry_budget import stage_dispatch_marker_ids
+    from loregarden.services.stages.stage_retry_budget import stage_dispatch_marker_ids
 
     mine = {
         _record_marker_at(db_session, ticket.id, STAGE, datetime(2026, 10, 17, 12, 0, 0)),

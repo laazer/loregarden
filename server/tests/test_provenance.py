@@ -30,7 +30,7 @@ from tests.id_shape_helpers import attribute_comment, missing_shapes
 from tests.repo_paths import REPO_ROOT
 from tests.source_ast import parse_path
 
-STAGE_REPORT = REPO_ROOT / "server/loregarden/services/stage_report.py"
+STAGE_REPORT = REPO_ROOT / "server/loregarden/services/stages/stage_report.py"
 RUN_CALLBACKS = REPO_ROOT / "server/loregarden/services/operations/run_callbacks.py"
 
 # --------------------------------------------------------------------------- #

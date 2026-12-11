@@ -31,9 +31,9 @@ from loregarden.models.domain import (
     StageReportStatus,
     Worktree,
 )
-from loregarden.services import stage_fanout_groups as groups
 from loregarden.services.git_commit_push_service import commit_all_dirty_in
-from loregarden.services.stage_report import parse_stage_report
+from loregarden.services.stages import stage_fanout_groups as groups
+from loregarden.services.stages.stage_report import parse_stage_report
 from sqlmodel import Session, col, select
 
 logger = logging.getLogger(__name__)

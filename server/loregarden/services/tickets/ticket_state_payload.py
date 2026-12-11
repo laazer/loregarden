@@ -22,7 +22,7 @@ from loregarden.services.kept_code import ticket_kept_code
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.piece_model import piece_fields_of
-from loregarden.services.stage_shape import current_stage_shape
+from loregarden.services.stages.stage_shape import current_stage_shape
 from loregarden.services.studio_routing import ticket_stage_agent
 from loregarden.services.tickets.ticket_dependencies import TicketDependencyService
 from loregarden.services.tickets.ticket_discovery import ticket_neighbors_mcp

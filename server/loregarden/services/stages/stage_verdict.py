@@ -37,7 +37,7 @@ from loregarden.services.operation_criteria import pending_operation_criteria
 from loregarden.services.operator_questions import gate_hold_detail, is_gate_stage
 from loregarden.services.read_evidence import latest_stage_run, stage_read_evidence
 from loregarden.services.spec_snapshot import run_spec_drift, unsettled_criteria_detail
-from loregarden.services.stage_report import StageReport
+from loregarden.services.stages.stage_report import StageReport
 from loregarden.services.studio_routing import is_agentless_stage, took_light_route
 from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.ux_answers import missing_ux_answers

@@ -61,7 +61,7 @@ from loregarden.services.rework_feedback import (
     rework_feedback_artifact_title,
 )
 from loregarden.services.session_prompt import read_session_prompt
-from loregarden.services.stage_report import REPORT_BLOCK_REMINDER, result_envelope
+from loregarden.services.stages.stage_report import REPORT_BLOCK_REMINDER, result_envelope
 from loregarden.services.workflow_service import resolve_ticket_stages
 from loregarden.services.workflow_state import parse_stage_map
 from sqlmodel import Session, col, select

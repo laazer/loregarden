@@ -35,9 +35,9 @@ from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.runs.run_service import fail_interrupted_orchestration_runs
 from loregarden.services.seed import seed_database
-from loregarden.services.stage_liveness import stranded_running_tickets
-from loregarden.services.stage_retry_budget import resolve_stage_retry_budget
-from loregarden.services.stage_transient_retry import (
+from loregarden.services.stages.stage_liveness import stranded_running_tickets
+from loregarden.services.stages.stage_retry_budget import resolve_stage_retry_budget
+from loregarden.services.stages.stage_transient_retry import (
     count_transient_retries,
     record_transient_retry,
 )
@@ -277,7 +277,7 @@ RUNNING_WRITERS: dict[str, str] = {
         "the orchestration run it is handed, whose lease it touches first "
         "(test_an_mcp_stage_start_runs_under_its_live_drive)"
     ),
-    "services/stage_fanout_service.py:launch_fanout": (
+    "services/stages/stage_fanout_service.py:launch_fanout": (
         "the PENDING fan-out group created before the stage is marked "
         "(test_an_open_fanout_backs_its_running_stage)"
     ),

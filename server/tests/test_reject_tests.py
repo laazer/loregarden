@@ -52,7 +52,7 @@ from loregarden.services.recheck_round import _findings_its_reject_stood_on
 from loregarden.services.reject_tests import check_reject_tests, reject_tests_by_criterion
 from loregarden.services.rework_brief import rework_context
 from loregarden.services.rework_feedback import latest_rework_context
-from loregarden.services.stage_report import Finding, parse_stage_report
+from loregarden.services.stages.stage_report import Finding, parse_stage_report
 from loregarden.services.workflow_state import stages_up_to_done_json
 from sqlmodel import Session, select
 
