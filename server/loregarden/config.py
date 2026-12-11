@@ -6,6 +6,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from loregarden.models.domain.process_enums import AgentTransport
 from loregarden.services.claude_oauth_env import prime_claude_oauth_token_env
 from loregarden.services.gh_account_env import prime_gh_user_env
+from loregarden.services.locale_env import prime_locale_env
 from loregarden.services.path_resolve import (
     expand_path,
     resolve_icloud_root,
@@ -379,6 +380,8 @@ _prime_cursor_api_key_env()
 # The `gh` account a publish acts as, for every launcher and not only
 # dev-server.sh in the primary checkout; see `gh_account_env`.
 prime_gh_user_env(repo_root=settings.repo_root)
+# The locale a shell would give every workspace command; see `locale_env`.
+prime_locale_env()
 
 from loregarden.services.memory_config import load_local_memory_config_into_settings  # noqa: E402
 from loregarden.services.memory_scope import graph_path_for_workspace  # noqa: E402
