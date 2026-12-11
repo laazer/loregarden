@@ -138,7 +138,7 @@ export function ticketPatchKeys(
 }
 
 /** Comma-separated, blanks and case-insensitive duplicates dropped — mirrors
- * services/ticket_tags.normalize_tags, which has the last word on what is stored. */
+ * services/tickets/ticket_tags.normalize_tags, which has the last word on what is stored. */
 export function parseTicketTags(text: string): string[] {
   const seen = new Set<string>();
   const tags: string[] = [];

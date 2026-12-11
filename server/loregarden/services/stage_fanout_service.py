@@ -67,7 +67,7 @@ from loregarden.services.dependency_hold import refuse_held_dispatch
 from loregarden.services.drain import is_draining
 from loregarden.services.fanout_attempt_discard import discard_attempt_tree
 from loregarden.services.fanout_attempt_settle import IN_FLIGHT_ATTEMPT_STATUSES
-from loregarden.services.gate_dispatch_check import refuse_unchecked_gate
+from loregarden.services.gates.gate_dispatch_check import refuse_unchecked_gate
 from loregarden.services.git_boundary import current_branch
 from loregarden.services.git_subprocess import run_git
 from loregarden.services.orchestration import OrchestrationService

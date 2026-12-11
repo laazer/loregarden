@@ -35,7 +35,7 @@ from loregarden.services.evidence import (
     evidence_records,
     ticket_head,
 )
-from loregarden.services.gate_evidence import gate_config_digest
+from loregarden.services.gates.gate_evidence import gate_config_digest
 from loregarden.services.orchestration_profile import (
     GatesConfig,
     ProfileUnreadableError,

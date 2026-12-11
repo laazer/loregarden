@@ -65,7 +65,7 @@ from loregarden.models.domain import (
 )
 from loregarden.services import land_verification
 from loregarden.services.artifact_records import is_system_record
-from loregarden.services.gate_capacity import GateCapacityUnavailable
+from loregarden.services.gates.gate_capacity import GateCapacityUnavailable
 from loregarden.services.git_merge_noco import merge_tips, read_branch_tips
 from loregarden.services.git_subprocess import run_git
 from loregarden.services.land_ticket import LandSkip, land_ticket

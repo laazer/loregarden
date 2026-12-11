@@ -20,7 +20,7 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.services.discovered_work import undecided
-from loregarden.services.gate_runner import (
+from loregarden.services.gates.gate_runner import (
     dry_run_gate_commands,
     gates_can_run,
     resolved_transition_script,

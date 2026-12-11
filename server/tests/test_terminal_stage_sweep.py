@@ -27,7 +27,7 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.models.domain.enums import GateOutcome
-from loregarden.services.gate_runner import GATE_EX_UNAVAILABLE
+from loregarden.services.gates.gate_runner import GATE_EX_UNAVAILABLE
 from loregarden.services.invariant_registry import REFUSED_LANDINGS_WAIT_FOR_A_CHANGE
 from loregarden.services.land_ticket import land_ticket
 from loregarden.services.land_verification import VerifyOutcome, record_land_verification

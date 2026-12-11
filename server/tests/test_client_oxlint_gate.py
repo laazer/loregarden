@@ -21,7 +21,7 @@ from unittest import mock
 import pytest
 from loregarden.config import settings
 from loregarden.models.domain import GateOutcome, Ticket, Workspace
-from loregarden.services import gate_runner
+from loregarden.services.gates import gate_runner
 from loregarden.services.orchestration_profile import OrchestrationProfile
 from ruamel.yaml import YAML
 from tests.repo_paths import REPO_ROOT
