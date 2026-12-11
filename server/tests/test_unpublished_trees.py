@@ -8,6 +8,7 @@ its tip, no card. `landed_work_reaches_the_base` detects that and publishes.
 from __future__ import annotations
 
 from contextlib import ExitStack
+from datetime import timedelta
 from unittest import mock
 
 import pytest
@@ -18,7 +19,7 @@ from loregarden.models.domain import (
     InvariantReentry,
     MergeQueueAdmission,
 )
-from loregarden.services import git_automation, merge_queue, tree_publish_scheduler
+from loregarden.services import git_automation, merge_queue, publish_cards, tree_publish_scheduler
 from loregarden.services.invariant_registry import INVARIANTS, LANDED_WORK_REACHES_THE_BASE
 from loregarden.services.landing import land_before_done
 from loregarden.services.reconciliation import PERIODIC_STEPS
@@ -203,6 +204,43 @@ def test_a_card_closed_around_the_guard_is_found_again(session, workspace, repo,
         publish_trees(session, violations(session))
     [card] = _cards(session, ms)
     card.status = ApprovalStatus.IGNORED
+    session.add(card)
+    session.commit()
+
+    assert [v.subject_id for v in violations(session)] == [ms.id]
+
+
+def test_a_card_holds_off_only_the_tip_it_was_filed_for(session, workspace, repo):
+    """lg-code-knowledge-273, 2026-12-10: the publish card named a conflict a merge
+    turn then resolved, and the card held off every publish of the resolved tip."""
+    ms, _, branch = landed_tree(session, workspace, repo)
+    _refuse_publish_pushes(repo)
+    with mock.patch.object(git_automation, "_gh", side_effect=fake_gh()):
+        publish_trees(session, violations(session))
+    assert len(_cards(session, ms)) == 1
+    assert violations(session) == []
+
+    commit_on(repo, branch, "resolved.txt", "the merge turn's resolution\n")
+
+    [found] = violations(session)
+    assert found.subject_id == ms.id
+    with mock.patch.object(git_automation, "_gh", side_effect=fake_gh()):
+        assert publish_trees(session, [found]) == 1
+    assert len(_cards(session, ms)) == 1, "the failure refreshes the card a person has"
+    assert violations(session) == [], "the card now answers for the new tip"
+
+
+def test_after_a_restart_a_card_older_than_the_tip_does_not_hold_it_off(session, workspace, repo):
+    """The tip a card was filed for is known only in the process that filed it."""
+    ms, _, _ = landed_tree(session, workspace, repo)
+    _refuse_publish_pushes(repo)
+    with mock.patch.object(git_automation, "_gh", side_effect=fake_gh()):
+        publish_trees(session, violations(session))
+    publish_cards._CARD_TIPS.clear()
+    assert violations(session) == [], "the tip was committed before the card"
+
+    [card] = _cards(session, ms)
+    card.created_at = card.created_at - timedelta(hours=1)
     session.add(card)
     session.commit()
 

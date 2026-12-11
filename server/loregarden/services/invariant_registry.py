@@ -1227,7 +1227,7 @@ LANDED_WORK_REACHES_THE_BASE = Invariant(
     ticket="lg-milestone-that-1995",
     statement=(
         "no integration branch holds landed work its base lacks with no publish running, "
-        "none of its tip, and no publish card in front of a person"
+        "none of its tip, and no publish card filed since its tip"
     ),
     detect=_unpublished_tree_violations,
     repair=_publish_unpublished_trees,
