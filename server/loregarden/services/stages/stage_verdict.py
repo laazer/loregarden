@@ -503,7 +503,7 @@ def _report_status(report: StageReport) -> StageReportStatus:
 
 
 def _claimed_pass_only(report: StageReport | None, tool_outcome: StageReportStatus | None) -> bool:
-    """Folded _pass_held predicates emit only when a claimed pass exists.
+    """Folded pass_held predicates emit only when a claimed pass exists.
 
     A claimed fail/needs_rework/blocked is not upgraded to blocked by them.
     """

@@ -286,6 +286,8 @@ BLOCKING_ISSUES_WRITERS: dict[str, str] = {
     "services/repair_brief.py": "passes on to the stage router",
     "services/requeue.py": "assigns",
     "services/runs/run_completion.py": "assigns, through record_blocking_issue",
+    "services/runs/run_provider_recovery.py": "assigns",
+    "services/runs/run_report_settlement.py": "assigns",
     "services/runs/run_service.py": "assigns, through record_blocking_issue",
     "services/scope_round.py": "assigns",
     "services/subtree_auto_run.py": "assigns",
