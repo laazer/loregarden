@@ -61,8 +61,8 @@ _SOURCE_ROOT = pathlib.Path(__file__).resolve().parents[1] / "loregarden"
 #: and how it reaches derive_verdict. Discovery fails if a new writer appears
 #: unlisted. `exempt:` is for the operator override this ticket does not own.
 VERDICT_WRITERS: dict[str, str] = {
-    "services/runs/run_completion.py:_pass_held": "derives",
-    "services/runs/run_completion.py:advance_stage_after_run": "delegates: _pass_held",
+    "services/runs/run_report_settlement.py:pass_held": "derives",
+    "services/runs/run_completion.py:advance_stage_after_run": "delegates: pass_held",
     "services/orchestration_callbacks.py:complete_stage": "derives",
     "services/parallel_stage.py:member_result": "derives",
     "services/parallel_stage.py:member_passed": "derives",
@@ -75,8 +75,8 @@ VERDICT_WRITERS: dict[str, str] = {
         "exempt: human/API reject routing, not DONE on a claimed pass — "
         "Advance refusal lives on advance_stage, not this router"
     ),
-    "services/runs/run_completion.py:_reroute_or_block_for_rework": (
-        "delegates: _pass_held — reject settlement after derive; "
+    "services/runs/run_report_settlement.py:_reroute_or_block_for_rework": (
+        "delegates: pass_held — reject settlement after derive; "
         "apply_stage_route here is the rework route, not DONE on a claimed pass"
     ),
 }
@@ -89,9 +89,9 @@ _DERIVE_NAMES = frozenset({"derive_verdict", "collect_signals"})
 #: Every derive / DONE writer that must settle the unresolved ledger. Discovery
 #: fails if a new site skips settle. Pattern: test_block_settlement.BLOCK_WRITERS.
 UNRESOLVED_WRITERS: dict[str, str] = {
-    "services/runs/run_completion.py:_pass_held": "settles",
-    "services/runs/run_completion.py:_stamp_derived_report": "settles",
-    "services/runs/run_completion.py:_settled_pessimistic_report": "settles",
+    "services/runs/run_report_settlement.py:pass_held": "settles",
+    "services/runs/run_report_settlement.py:_stamp_derived_report": "settles",
+    "services/runs/run_report_settlement.py:settled_pessimistic_report": "settles",
     "services/orchestration_callbacks.py:complete_stage": "settles",
     "services/parallel_stage.py:member_result": "settles",
     "services/orchestration_stage_lifecycle.py:advance_stage": "visible_check",
@@ -760,6 +760,9 @@ def _discovered_claimed_pass_done_writers() -> dict[str, bool]:
     found: dict[str, bool] = {}
     scoped = (
         "services/runs/run_completion.py",
+        "services/runs/run_report_settlement.py",
+        "services/runs/run_provider_recovery.py",
+        "services/runs/run_stage_block.py",
         "services/orchestration_callbacks.py",
         "services/parallel_stage.py",
         "services/orchestration.py",
@@ -793,7 +796,7 @@ def test_every_agent_facing_done_on_claimed_pass_writer_goes_through_derive_verd
     )
 
     judges = {
-        "services/runs/run_completion.py:_pass_held",
+        "services/runs/run_report_settlement.py:pass_held",
         "services/parallel_stage.py:member_result",
         "services/parallel_stage.py:member_passed",
         "services/runs/run_completion.py:advance_stage_after_run",
@@ -866,9 +869,9 @@ def test_every_unresolved_writer_persists():
     Literal name: invariant unresolved_open_shrink_is_audited.prevented_by points here.
     """
     must = {
-        "services/runs/run_completion.py:_pass_held",
-        "services/runs/run_completion.py:_stamp_derived_report",
-        "services/runs/run_completion.py:_settled_pessimistic_report",
+        "services/runs/run_report_settlement.py:pass_held",
+        "services/runs/run_report_settlement.py:_stamp_derived_report",
+        "services/runs/run_report_settlement.py:settled_pessimistic_report",
         "services/orchestration_callbacks.py:complete_stage",
         "services/parallel_stage.py:member_result",
         "services/orchestration_stage_lifecycle.py:advance_stage",
@@ -908,13 +911,11 @@ def test_settled_pessimistic_report_collects_derives_and_settles():
     The writer census only checks settle_unresolved. An empty-live settle would
     pass that check and skip first-persist.
     """
-    node = _function_def("services/runs/run_completion.py", "_settled_pessimistic_report")
-    assert node is not None, "_settled_pessimistic_report does not exist"
+    node = _function_def("services/runs/run_report_settlement.py", "settled_pessimistic_report")
+    assert node is not None, "settled_pessimistic_report does not exist"
     called = _called_names(node)
     missing = sorted({"collect_signals", "derive_verdict", "settle_unresolved"} - called)
-    assert not missing, (
-        f"_settled_pessimistic_report must collect+derive+settle; missing: {missing}"
-    )
+    assert not missing, f"settled_pessimistic_report must collect+derive+settle; missing: {missing}"
 
 
 def test_apply_stage_route_with_routing_outcome_reject_does_not_take_linear_next(

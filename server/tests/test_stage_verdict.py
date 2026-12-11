@@ -683,7 +683,7 @@ def test_deferred_or_blocked_required_item_vetoes_pass(db_session, tmp_path):
 
 
 # --------------------------------------------------------------------------- #
-# R4 — evidence-missing and folded _pass_held
+# R4 — evidence-missing and folded pass_held
 # --------------------------------------------------------------------------- #
 
 

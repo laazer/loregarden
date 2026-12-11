@@ -700,7 +700,7 @@ def _route_parallel_stage_failures(
     """Route a rejected parallel stage's rework: record the reviewers' feedback for
     the re-run agent and either reroute upstream, spend the stage's repair turn,
     or, at the loop cap, block for a human. Pairs with
-    run_completion._reroute_or_block_for_rework (single-stage).
+    run_report_settlement._reroute_or_block_for_rework (single-stage).
 
     Returns the same "no block needed" boolean `reconcile_parallel_stage` does —
     see its docstring for why that is not the same as "passed".
@@ -923,7 +923,7 @@ def _park_on_usage_limit(
 ) -> tuple[bool, str]:
     """Park the stage until the latest lane's limit lifts, or hold it for a person.
 
-    The single-stage path does this in `run_completion._block_for_usage_limit`;
+    The single-stage path does this in `run_provider_recovery._block_for_usage_limit`;
     a lane killed by the same limit used to take the generic transient route,
     which offers a repair turn (spent against the same exhausted quota) and
     then waits for someone to notice the window had passed. With a reset known,

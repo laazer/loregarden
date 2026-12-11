@@ -397,7 +397,7 @@ def classify_refusal(
 def harness_refusal(report: StageReport) -> Refusal | None:
     """A `blocked` report of kind `harness`, as a refusal another provider may not repeat.
 
-    `run_completion._block_on_report` offers it to the chain before blocking: the
+    `run_report_settlement._block_on_report` offers it to the chain before blocking: the
     next provider runs the stage first, and only an exhausted chain blocks, with
     the agent's own message rather than the chain's.
     """

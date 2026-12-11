@@ -342,16 +342,16 @@ BLOCK_WRITERS: dict[str, str] = {
     ),
     "services/parallel_stage.py:_route_parallel_stage_failures": "settles",
     "services/parallel_stage.py:reconcile_parallel_stage": "settles",
-    "services/runs/run_completion.py:_reroute_or_block_for_rework": "settles",
+    "services/runs/run_report_settlement.py:_reroute_or_block_for_rework": "settles",
     "services/runs/run_completion.py:settle_stage_after_failed_completion": "settles",
-    "services/runs/run_completion.py:_block_for_usage_limit": "settles",
-    "services/runs/run_completion.py:_parked_for_network": "settles",
-    "services/runs/run_completion.py:_settled_by_provider_fallback": "settles",
+    "services/runs/run_provider_recovery.py:_block_for_usage_limit": "settles",
+    "services/runs/run_provider_recovery.py:_parked_for_network": "settles",
+    "services/runs/run_provider_recovery.py:settled_by_provider_fallback": "settles",
     "services/runs/run_completion.py:_advance_clean_exit": "settles",
-    "services/runs/run_completion.py:_held_for_operation_criteria": "settles",
-    "services/runs/run_completion.py:_rearmed_for_transient_retry": "settles",
+    "services/runs/run_report_settlement.py:_held_for_operation_criteria": "settles",
+    "services/runs/run_provider_recovery.py:rearmed_for_transient_retry": "settles",
     "services/runs/run_completion.py:advance_stage_after_run": "settles",
-    "services/runs/run_completion.py:_block_on_report": "settles",
+    "services/runs/run_report_settlement.py:_block_on_report": "settles",
     "services/runs/run_service.py:settle_stranded_stages": "settles",
     "services/runs/run_service.py:_hold_idle_ticket": "delegates: orchestration_callbacks.block_ticket",
     "services/queue_repair_settle.py:reblock_settled": (
@@ -405,14 +405,14 @@ def _called_names(node: ast.AST) -> set[str]:
 
 
 def _settling_names(tree: ast.Module) -> set[str]:
-    """`settle_block`, plus this module's own wrappers around it.
+    """`settle_block`, `settle_run_block`, plus this module's own wrappers around them.
 
-    `run_completion` reaches the helper through a private `_settle_block` that
-    supplies the run's parent orchestration and transitions, which is the right
+    The run-completion modules reach the helper through `run_stage_block.settle_run_block`,
+    which supplies the run's parent orchestration and transitions, which is the right
     shape — the scan follows it rather than demanding every branch repeat that
     plumbing. Resolved to a fixed point so a wrapper around a wrapper counts.
     """
-    settling = {"settle_block"}
+    settling = {"settle_block", "settle_run_block"}
     functions = {
         node.name: node
         for node in ast.walk(tree)
