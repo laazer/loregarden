@@ -206,10 +206,12 @@ def worktree_admin_lock(common_dir: Path) -> Iterator[None]:
     description) and every other loregarden process alike, and the kernel drops it
     when its holder dies, so a crashed command never strands it.
     """
-    # ceiling: 1 git racing an add outside this lock — upgrade: retry on commondir
-    # read failure (`failed to read .*commondir`) once one is seen. That racer is a
-    # person's shell, or a git that only enumerates worktrees (`checkout` refusing a
-    # branch checked out elsewhere): either can still read an entry half made.
+    # One git can still race an add outside this lock: a person's shell, or a git
+    # that only enumerates worktrees (`checkout` refusing a branch checked out
+    # elsewhere) — either can read an entry half made. One was seen, so the
+    # upgrade is taken rather than pending: `git_checkouts._COMMONDIR_RACE`
+    # retries a `failed to read .*commondir` listing once, at the leaf every
+    # `refs/heads/*` move now enumerates through.
     with (common_dir / WORKTREE_ADMIN_LOCK_NAME).open("a") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX)
         try:

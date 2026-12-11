@@ -39,7 +39,6 @@ from loregarden.services.git.git_merge_noco import (
     read_branch_tips,
     rev,
 )
-from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.integration_branch_moves import mover
 from loregarden.services.land_verification import (
     LandVerifier,
@@ -597,14 +596,6 @@ def _tips(repo_root: Path, *branches: str) -> list[str]:
     if tips.error:
         logger.warning("Could not read branch tips in %s: %s", repo_root, tips.error)
     return [tips.of(branch) for branch in branches]
-
-
-def _git(cwd: Path, *args: str):
-    return run_git(list(args), cwd=str(cwd), check=False, capture_output=True, text=True)
-
-
-def _words(done) -> str:
-    return (done.stderr or done.stdout or "git failed with no output").strip()
 
 
 def _record(session: Session, ticket: Ticket, sha: str, target: str, landing: _Landing) -> None:

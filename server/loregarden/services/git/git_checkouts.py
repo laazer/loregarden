@@ -37,6 +37,7 @@ that the ref HAS moved so nobody goes looking for a move that never happened.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 
@@ -65,6 +66,22 @@ def _words(result, fallback: str) -> str:
     return (result.stderr or result.stdout or fallback).strip()
 
 
+#: git enumerating a worktree another `worktree add` is still filling in:
+#: `worktree add` creates `worktrees/<name>/` and writes `commondir` afterwards,
+#: and a listing in between dies on it. `git_subprocess.WORKTREE_ADMIN_SUBCOMMANDS`
+#: serializes loregarden's own adds; the racer left over is a person's shell, or a
+#: git that only enumerates worktrees, so the lock cannot be the whole answer.
+#: Measured 2026-11-30 at 1 in 240 adds, eight at a time.
+_COMMONDIR_RACE = re.compile(r"failed to read .*commondir")
+
+
+def _listing(repo_root: Path):
+    try:
+        return _git(repo_root, "worktree", "list", "--porcelain", "-z")
+    except OSError as exc:
+        raise CheckoutLookupError(f"cannot list the worktrees of {repo_root}: {exc}") from exc
+
+
 def checkouts_holding(repo_root: Path, branch: str) -> tuple[Path, ...]:
     """Every working tree in ``repo_root`` with ``branch`` checked out.
 
@@ -74,12 +91,19 @@ def checkouts_holding(repo_root: Path, branch: str) -> tuple[Path, ...]:
     pruning it is not this step's to do — without the skip a move would be
     refused forever by a checkout nobody has.
 
-    Raises `CheckoutLookupError` when git will not say.
+    A listing that lost the `worktree add` race (`_COMMONDIR_RACE`) is attempted
+    once more, because this enumeration now gates EVERY `refs/heads/*` move at
+    three writers and fails closed: without the retry a half-made entry in one
+    ticket's worktree refuses an unrelated ticket's move. Once more, not a loop
+    — a repository that is genuinely unreadable must still reach the refusal.
+
+    Raises `CheckoutLookupError` when git will not say. The retry must never
+    answer `()` on a failure: "unknown" reading as "nobody" moves the ref under
+    a checkout nobody looked at, which is the 1335 defect itself.
     """
-    try:
-        listed = _git(repo_root, "worktree", "list", "--porcelain", "-z")
-    except OSError as exc:
-        raise CheckoutLookupError(f"cannot list the worktrees of {repo_root}: {exc}") from exc
+    listed = _listing(repo_root)
+    if listed.returncode != 0 and _COMMONDIR_RACE.search(listed.stderr or ""):
+        listed = _listing(repo_root)
     if listed.returncode != 0:
         raise CheckoutLookupError(_words(listed, "git worktree list failed"))
     held = []
