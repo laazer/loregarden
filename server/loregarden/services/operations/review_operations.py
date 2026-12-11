@@ -32,7 +32,7 @@ from loregarden.services.review_launcher import LaunchState, review_launcher
 from loregarden.services.review_preview import PreviewView, preview_status, start_preview
 from loregarden.services.review_queue import ReviewQueue, build_review_queue
 from loregarden.services.review_try import TryRequest, TryResult, send_try_request
-from loregarden.services.ticket_ids import resolve_one
+from loregarden.services.tickets.ticket_ids import resolve_one
 from pydantic import BaseModel, ConfigDict
 from sqlmodel import Session
 

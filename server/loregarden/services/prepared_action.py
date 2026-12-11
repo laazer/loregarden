@@ -35,7 +35,7 @@ from pathlib import Path
 from typing import Any
 
 from loregarden.models.domain import HumanActionTier
-from loregarden.services.git_subprocess import scrubbed_git_env
+from loregarden.services.git.git_subprocess import scrubbed_git_env
 from pydantic import BaseModel, Field
 
 #: Long enough for a build or a capture, short enough that a wedged script does

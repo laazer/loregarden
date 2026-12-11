@@ -26,7 +26,7 @@ from loregarden.models.domain import (
     WorkItemType,
     Workspace,
 )
-from loregarden.services.gate_parked_sweep import (
+from loregarden.services.gates.gate_parked_sweep import (
     PARKED_MESSAGE,
     PARKED_REASON,
     block_parked,

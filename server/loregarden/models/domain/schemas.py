@@ -89,7 +89,7 @@ class WorkflowStageDef(ExitActionsStage):
     # pass. Empty means unproven work advances, which is the old behaviour.
     required_evidence: list[str] = Field(default_factory=list)
     # What this stage must be given before its agent is spawned, the mirror of
-    # `required_evidence`: checked by `services.stage_readiness`, and a missing
+    # `required_evidence`: checked by `services.stages.stage_readiness`, and a missing
     # one blocks the stage without spawning. Empty means no check, as before.
     required_inputs: list[StageInput] = Field(default_factory=list)
     # Ends the workflow when reached. Falls back to `key == "done"` for templates
@@ -612,7 +612,7 @@ class ExternalStageView(SQLModel):
     runs: list[ExternalStageRunView] = Field(default_factory=list)
     message: str = ""
     #: What this stage is, in words, with the next primitive named — see
-    #: ``services.stage_shape``.
+    #: ``services.stages.stage_shape``.
     stage_shape: str = ""
 
 
@@ -729,7 +729,7 @@ class GatesConfigUpdate(SQLModel):
     autofix_commands: list[str] | None = None
     autofix_agent_fallback: bool | None = None
     autofix_max_agent_attempts: int | None = Field(default=None, ge=0, le=10)
-    # The host capacity gate commands hold (services/gate_capacity.py); None
+    # The host capacity gate commands hold (services/gates/gate_capacity.py); None
     # keeps the saved value.
     capacity_footprint: DockerFootprint | None = None
 
@@ -1180,6 +1180,8 @@ class StudioWorkflowCreate(SQLModel):
     description: str = ""
     stages: list[StudioWorkflowStage] = Field(default_factory=list)
     transitions: list[dict[str, str]] = Field(default_factory=list)
+    #: See `StudioWorkflowView.gate_commands`.
+    gate_commands: list[str] = Field(default_factory=list)
 
 
 class StudioWorkflowUpdate(SQLModel):
@@ -1187,6 +1189,8 @@ class StudioWorkflowUpdate(SQLModel):
     description: str | None = None
     stages: list[StudioWorkflowStage] | None = None
     transitions: list[dict[str, str]] | None = None
+    #: Replaces the workflow's list when given; None leaves it as it is.
+    gate_commands: list[str] | None = None
     change_note: str | None = None
 
 
@@ -1197,6 +1201,9 @@ class StudioWorkflowView(SQLModel):
     description: str
     stages: list[StudioWorkflowStage]
     transitions: list[dict[str, str]]
+    #: Commands run on every handoff of this workflow, after the workspace's own
+    #: and before the stage's (`gate_runner.collect_gate_commands`).
+    gate_commands: list[str]
     published_template_id: str | None = None
     published_template_slug: str = ""
     built_in: bool = False

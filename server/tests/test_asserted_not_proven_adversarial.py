@@ -57,7 +57,7 @@ from loregarden.services.asserted_not_proven.record import (
     register_claim,
 )
 from loregarden.services.asserted_not_proven.schemas import parse_claim
-from loregarden.services.ticket_documents import MAX_ARTIFACT_LIST_LIMIT
+from loregarden.services.tickets.ticket_documents import MAX_ARTIFACT_LIST_LIMIT
 from sqlmodel import Session
 from tests.asserted_not_proven_helpers import (
     BEHAVIOUR_CLAIM,

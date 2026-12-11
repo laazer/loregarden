@@ -24,9 +24,9 @@ from loregarden.services.operations.spec import (
 from loregarden.services.operations.ticket_reads import TicketKey
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.review_kit import TicketVisuals, ticket_visuals
-from loregarden.services.ticket_discovery import list_tickets_mcp
-from loregarden.services.ticket_documents import MAX_ARTIFACT_LIST_LIMIT, list_artifacts
-from loregarden.services.ticket_summaries import SummaryFilters, ticket_summaries
+from loregarden.services.tickets.ticket_discovery import list_tickets_mcp
+from loregarden.services.tickets.ticket_documents import MAX_ARTIFACT_LIST_LIMIT, list_artifacts
+from loregarden.services.tickets.ticket_summaries import SummaryFilters, ticket_summaries
 from pydantic import BaseModel, ConfigDict, Field
 from sqlmodel import Session
 

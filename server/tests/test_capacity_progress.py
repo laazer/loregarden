@@ -29,8 +29,8 @@ from loregarden.models.domain import (
     DockerLease,
 )
 from loregarden.models.domain.enums import utcnow
-from loregarden.services import capacity_progress, docker_leases
-from loregarden.services.capacity_progress import (
+from loregarden.services.capacity import capacity_progress, docker_leases
+from loregarden.services.capacity.capacity_progress import (
     PROGRESS_ENV,
     LeaseProgress,
     ProgressSync,
@@ -38,9 +38,9 @@ from loregarden.services.capacity_progress import (
     format_seconds,
     record_progress,
 )
-from loregarden.services.capacity_run import CapacityRequest, acquire, run_holding
-from loregarden.services.docker_board import capacity_status
-from loregarden.services.docker_ledger import load_pool
+from loregarden.services.capacity.capacity_run import CapacityRequest, acquire, run_holding
+from loregarden.services.capacity.docker_board import capacity_status
+from loregarden.services.capacity.docker_ledger import load_pool
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import OperationalError
 from sqlmodel import Session, select

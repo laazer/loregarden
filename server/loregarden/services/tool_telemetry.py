@@ -230,4 +230,6 @@ def server_activity(
 def _isoformat(value: datetime | str | None) -> str:
     if value is None:
         return ""
-    return value.isoformat() if isinstance(value, datetime) else str(value)
+    if isinstance(value, datetime):  # py-org: allow-isinstance - SQLite gives datetime or text
+        return value.isoformat()
+    return str(value)

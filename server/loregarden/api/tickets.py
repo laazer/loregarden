@@ -49,23 +49,31 @@ from loregarden.services.path_browser import read_import_files
 from loregarden.services.piece_model import ESTIMATE_BOUNDS
 from loregarden.services.queue_admission import QueueAdmissionService
 from loregarden.services.review_kit import TicketVisuals
-from loregarden.services.run_cancellation import request_cancel, request_orchestration_cancel
-from loregarden.services.run_ledger import capacity_waits, failed_run_error_tails, ledger_payload
-from loregarden.services.run_service import RunService, schedule_agent_run, schedule_orchestration
 from loregarden.services.runnable_readiness import StartHeld, refuse_held_start
-from loregarden.services.stage_retry_budget import (
+from loregarden.services.runs.run_cancellation import request_cancel, request_orchestration_cancel
+from loregarden.services.runs.run_ledger import (
+    capacity_waits,
+    failed_run_error_tails,
+    ledger_payload,
+)
+from loregarden.services.runs.run_service import (
+    RunService,
+    schedule_agent_run,
+    schedule_orchestration,
+)
+from loregarden.services.stages.stage_retry_budget import (
     StageRetryBudgetExceeded,
 )
-from loregarden.services.ticket_activity import (
+from loregarden.services.tickets.ticket_activity import (
     summarize_ticket_status,
 )
-from loregarden.services.ticket_detail_view import (
+from loregarden.services.tickets.ticket_detail_view import (
     ticket_detail,
 )
-from loregarden.services.ticket_ids import resolve as resolve_external_id
-from loregarden.services.ticket_import_service import TicketImportService
-from loregarden.services.ticket_service import TicketService
-from loregarden.services.ticket_summaries import apply_ticket_query_filters, workspace_scope
+from loregarden.services.tickets.ticket_ids import resolve as resolve_external_id
+from loregarden.services.tickets.ticket_import_service import TicketImportService
+from loregarden.services.tickets.ticket_service import TicketService
+from loregarden.services.tickets.ticket_summaries import apply_ticket_query_filters, workspace_scope
 from loregarden.services.workflow_reassignment import describe_reassignment
 from loregarden.services.workflow_service import (
     prime_workflow_instances,
@@ -199,7 +207,7 @@ class TicketListQuery(
 def list_tickets(
     query: Annotated[TicketListQuery, Query()], session: Session = Depends(get_session)
 ) -> list[TicketSummary]:
-    """The board's ticket list; see `services.ticket_summaries`."""
+    """The board's ticket list; see `services.tickets.ticket_summaries`."""
     return run_rest_operation(session, OperationId.TICKET_SUMMARIES, query.model_dump())
 
 
@@ -717,7 +725,7 @@ def commit_push_ticket(ticket_id: str, session: Session = Depends(get_session)) 
     ticket = session.get(Ticket, ticket_id)
     if not ticket:
         raise HTTPException(404, "Ticket not found")
-    from loregarden.services.git_commit_push_service import (
+    from loregarden.services.git.git_commit_push_service import (
         NothingToCommitError,
         commit_and_push_ticket_branch,
     )

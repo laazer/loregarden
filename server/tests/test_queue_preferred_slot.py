@@ -154,7 +154,7 @@ async def test_one_waiting_line_orders_across_workspaces(session, workspace):
 
     assert (queued_other["position"], queued_same["position"]) == (1, 2)
 
-    with patch("loregarden.services.run_service.schedule_agent_run"):
+    with patch("loregarden.services.runs.run_service.schedule_agent_run"):
         service.on_run_complete(occupant.id)
 
     assert _slot_for(session, first_waiter.id).slot_number == 1
@@ -186,7 +186,7 @@ async def test_run_options_reach_the_run(session, workspace):
     )
 
     with patch.object(service.orchestration, "start_run", return_value=run) as start:
-        with patch("loregarden.services.run_service.schedule_agent_run"):
+        with patch("loregarden.services.runs.run_service.schedule_agent_run"):
             service.create_parallel_run(
                 ticket,
                 auto_approve=True,
@@ -217,7 +217,7 @@ async def test_run_options_default_to_the_agents_own(session, workspace):
     )
 
     with patch.object(service.orchestration, "start_run", return_value=run) as start:
-        with patch("loregarden.services.run_service.schedule_agent_run"):
+        with patch("loregarden.services.runs.run_service.schedule_agent_run"):
             service.create_parallel_run(ticket)
 
     assert start.call_args.kwargs["auto_approve"] is False
@@ -284,7 +284,7 @@ async def test_finishing_a_run_starts_whatever_waited_behind_it(session, workspa
     queued = service.queue_run(workspace.id, ticket.id, waiting.id)
     assert queued["status"] == "queued"
 
-    with patch("loregarden.services.run_service.schedule_agent_run") as dispatch:
+    with patch("loregarden.services.runs.run_service.schedule_agent_run") as dispatch:
         OrchestrationService(session).complete_run(
             occupant, status=RunStatus.SUCCEEDED, advance_workflow=False
         )
@@ -319,7 +319,7 @@ def test_a_run_gets_its_own_worktree_only_when_the_policy_asks(session, workspac
     with (
         patch.object(service.orchestration, "start_run", return_value=run),
         patch(
-            "loregarden.services.git_automation_config.resolve_git_automation",
+            "loregarden.services.git.git_automation_config.resolve_git_automation",
             return_value=GitAutomationConfig(worktree=policy),
         ),
         patch("loregarden.services.worktree_service.repo_path_for_workspace", return_value="."),

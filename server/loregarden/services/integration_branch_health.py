@@ -37,9 +37,9 @@ from loregarden.models.domain import Approval, ApprovalKind, Ticket, Workspace
 from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.active_workspaces import active_workspaces
 from loregarden.services.drain import is_draining, refuse_reason
-from loregarden.services.git_automation_config import base_branch
-from loregarden.services.git_merge_noco import MergeOutcome, merge_preview
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_automation_config import base_branch
+from loregarden.services.git.git_merge_noco import MergeOutcome, merge_preview
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.integration_conflict_card import (
     CONFLICT_CARD_PREFIX,
     clear_integration_conflict,
@@ -48,8 +48,10 @@ from loregarden.services.integration_conflict_card import (
 )
 from loregarden.services.integration_merge_agent import merge_base_by_agent
 from loregarden.services.integration_merge_budget import merge_turn_refusal
+from loregarden.services.publish_cards import pending_publish_card
 from loregarden.services.publish_ref import INTEGRATION_PREFIX
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tree_publish_scheduler import schedule_tree_publish
 from loregarden.services.work_landed import work_is_on
 from loregarden.services.workspace_paths import resolve_workspace_root
 from sqlmodel import Session, col, select
@@ -308,6 +310,7 @@ def run_merge_turn(turn: MergeTurn) -> None:
             )
             if resolution.ok:
                 clear_integration_conflict(session, root, branch=turn.branch, base=turn.base)
+                _republish_if_carded(session, root, workspace)
             else:
                 report_integration_conflict(
                     session,
@@ -322,6 +325,24 @@ def run_merge_turn(turn: MergeTurn) -> None:
         _report_crash(turn, exc)
     finally:
         _finished(turn)
+
+
+def _republish_if_carded(session: Session, root: Ticket, workspace: Workspace) -> None:
+    """Publish a tree whose last publish failed, now that its branch takes the base.
+
+    A publish that hits a conflict files a card saying the tree publishes once the
+    branch takes the base, and the card holds off the `landed_work_reaches_the_base`
+    sweep. Nothing else publishes again until the next landing, so before this the
+    resolved tree sat unpublished behind a card whose cause was gone
+    (lg-code-knowledge-273, 2026-12-10: 1342 and 1354 stranded after their merge turn).
+    """
+    if pending_publish_card(session, root) is None:
+        return
+    logger.warning(
+        "Publishing %s again: its merge turn resolved the conflict its publish card names",
+        root.external_id,
+    )
+    schedule_tree_publish(root.id, workspace.id)
 
 
 def _report_crash(turn: MergeTurn, exc: Exception) -> None:
@@ -352,7 +373,7 @@ def check_integration_branches(session: Session) -> list[BranchHealth]:
     for workspace in workspaces:
         try:
             report.extend(check_workspace(session, workspace))
-        except Exception:  # silent-ok: logged with traceback; one bad repo must not hide the others
+        except Exception:  # logged with traceback; one bad repo must not hide the others
             failures += 1
             logger.exception("Integration-branch check failed for workspace %s", workspace.slug)
     if workspaces and failures == len(workspaces):

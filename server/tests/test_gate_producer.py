@@ -21,14 +21,14 @@ from loregarden.models.domain import (
     GateOutcome,
     TicketState,
 )
-from loregarden.services.gate_observability import record_gate_evaluation
-from loregarden.services.gate_producer import (
+from loregarden.services.gates.gate_observability import record_gate_evaluation
+from loregarden.services.gates.gate_producer import (
     ProducerJoin,
     adapter_from_command,
     pick_producer,
     snapshot_worktree,
 )
-from loregarden.services.gate_runner import GateRunResult
+from loregarden.services.gates.gate_runner import GateRunResult
 from sqlmodel import Session, select
 from tests.factories import make_agent_run, make_orchestration_run, make_ticket, make_workspace
 

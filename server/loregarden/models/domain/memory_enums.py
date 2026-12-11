@@ -171,7 +171,7 @@ class RetrievalVerdict(str, Enum):
 
     Lives beside ``RetrievalEmptiness``: emptiness is why the answer is the
     size it is; the verdict is whether that size may be trusted. Do not
-    confuse with ``services/stage_verdict.py`` (workflow stage outcomes).
+    confuse with ``services/stages/stage_verdict.py`` (workflow stage outcomes).
     """
 
     CONFIDENT = "confident"

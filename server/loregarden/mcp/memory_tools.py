@@ -51,7 +51,7 @@ from loregarden.services.symbol_map.grounding import (
     claim_verdicts,
     resolve_anchors,
 )
-from loregarden.services.ticket_worktree import resolve_ticket_root
+from loregarden.services.tickets.ticket_worktree import resolve_ticket_root
 
 logger = logging.getLogger(__name__)
 

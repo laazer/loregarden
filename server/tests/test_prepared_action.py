@@ -419,7 +419,7 @@ def test_a_script_left_in_the_tickets_worktree_runs_from_the_inbox(client, db_se
     never exists, so ONE_CLICK could not be reached from a worktree run.
     """
     from loregarden.models.domain import AgentRun, RunStatus, Workspace
-    from loregarden.services.ticket_worktree import resolve_execution_root
+    from loregarden.services.tickets.ticket_worktree import resolve_execution_root
     from tests.worktree_helpers import make_repo
 
     repo = make_repo(tmp_path, name="repo")

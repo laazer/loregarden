@@ -24,16 +24,16 @@ from loregarden.services.parallel_queue import (
     ParallelQueueService,
 )
 from loregarden.services.queue_history import LaneAttentionCard, QueueHistoryService
-from loregarden.services.run_duration_stats import (
+from loregarden.services.runs.run_duration_stats import (
     DurationStats,
     cached_duration_stats,
     project_clear_time,
     project_lane_waits,
 )
-from loregarden.services.run_latest_activity import latest_activity
-from loregarden.services.ticket_activity import classify_ticket_activity
-from loregarden.services.ticket_stage_progress import stage_progress
-from loregarden.services.ticket_tree_estimate import TicketTreeEstimator
+from loregarden.services.runs.run_latest_activity import latest_activity
+from loregarden.services.tickets.ticket_activity import classify_ticket_activity
+from loregarden.services.tickets.ticket_stage_progress import stage_progress
+from loregarden.services.tickets.ticket_tree_estimate import TicketTreeEstimator
 from sqlmodel import Session, col, select
 
 

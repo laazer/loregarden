@@ -51,13 +51,13 @@ from loregarden.services.cli_settings import (
     resolve_chat_adapter,
 )
 from loregarden.services.codex_model_availability import require_available_codex_model
-from loregarden.services.gate_checklist import gate_checklist_for_ticket
+from loregarden.services.gates.gate_checklist import gate_checklist_for_ticket
 from loregarden.services.hierarchy_service import collect_ticket_scope_ids
 from loregarden.services.landing_status import landing_summary, ticket_landing_status
 from loregarden.services.review_kit import TicketReviewKit, review_kits_for
-from loregarden.services.run_concurrency import find_stage_run_beside_chat
+from loregarden.services.runs.run_concurrency import find_stage_run_beside_chat
 from loregarden.services.studio_agent_prompt import build_studio_prompt_sections
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.triage_decision_section import build_decision_section
 from sqlmodel import Session, col, select
 

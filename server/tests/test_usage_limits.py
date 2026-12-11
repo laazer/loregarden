@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 
 from loregarden.models.domain import RunStatus
 from loregarden.services.cli_auth_errors import format_agent_unavailable
-from loregarden.services.run_completion import run_usage_limit
+from loregarden.services.runs.run_completion import run_usage_limit
 from loregarden.services.usage_limits import (
     detect_usage_limit,
     format_usage_limit_hint,
@@ -169,7 +169,7 @@ def test_failed_run_reads_stderr_but_stdout_prose_needs_a_reset_window():
 
 def test_claude_window_wording_counts_as_a_transient_failure():
     """Otherwise a quota death is rerouted for rework as though the work was bad."""
-    from loregarden.services.stage_report import is_transient_failure
+    from loregarden.services.stages.stage_report import is_transient_failure
 
     assert is_transient_failure("API Error: You've hit your session limit · resets 3pm", "")
     assert is_transient_failure("", "You've hit your weekly limit · resets Sep 12")

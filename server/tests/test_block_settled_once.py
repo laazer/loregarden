@@ -27,7 +27,7 @@ from loregarden.services.block_settlement import RepairPolicy, sweep_unclassifie
 from loregarden.services.builtin_orchestrator import BuiltinOrchestrator
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
-from loregarden.services.run_completion import advance_stage_after_run
+from loregarden.services.runs.run_completion import advance_stage_after_run
 from loregarden.services.seed import seed_database
 from sqlmodel import Session, select
 from tests.history_helpers import decision_kinds, decision_payloads

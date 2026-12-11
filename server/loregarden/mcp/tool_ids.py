@@ -96,6 +96,8 @@ class McpTool(StrEnum):
     FALLBACK_CHAIN = "loregarden_fallback_chain"
     SET_FALLBACK_CHAIN = "loregarden_set_fallback_chain"
     CLEAR_PROVIDER_UNAVAILABLE = "loregarden_clear_provider_unavailable"
+    WORKTREE_SETUP = "loregarden_worktree_setup"
+    SET_WORKTREE_SETUP = "loregarden_set_worktree_setup"
     PURGE_FAILED_CANARIES = "loregarden_purge_failed_canaries"
     LIST_INSTANCES = "loregarden_list_instances"
     LIST_UI_ACTIONS = "loregarden_list_ui_actions"
@@ -171,7 +173,7 @@ RESEARCH_MCP_TOOLS: tuple[McpTool, ...] = (
 #:
 #: A stage that declares a `docker_footprint` does not need these — the
 #: orchestrator takes its lease around the whole run
-#: (`services/stage_docker_capacity.py`), so capacity is held before the agent's
+#: (`services/stages/stage_docker_capacity.py`), so capacity is held before the agent's
 #: first turn. These cover the ad-hoc case: a stack started outside a stage that
 #: declared one.
 DOCKER_CAPACITY_MCP_TOOLS: tuple[McpTool, ...] = (
@@ -252,7 +254,7 @@ STAGE_DEFAULT_MCP_TOOLS: tuple[McpTool, ...] = (
     *LOCAL_INSTANCE_MCP_TOOLS,
     # A fact or a reason an earlier stage on the ticket already has, asked of
     # its session instead of re-derived. Offered to every stage; the handler
-    # refuses a judging one (`services.stage_ask`).
+    # refuses a judging one (`services.stages.stage_ask`).
     McpTool.ASK_EARLIER_STAGE,
 )
 
@@ -601,6 +603,10 @@ ORCHESTRATED_DENIED_MCP_TOOLS: frozenset[McpTool] = frozenset(
         # Chat-only: a pipeline stage has no wait table to write, and granting
         # it here would be the TRIAGE_OPS pattern inverted.
         McpTool.REGISTER_CHAT_WAIT,
+        # The stored steps run in the server's own process, with its network and
+        # none of a stage's sandbox, in every later tree of the workspace. An agent
+        # setting them would run what it liked outside the sandbox it is in.
+        McpTool.SET_WORKTREE_SETUP,
     }
 )
 

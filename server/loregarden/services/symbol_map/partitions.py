@@ -1,8 +1,7 @@
 """Retiring a partition whose checkout is gone (lg-code-knowledge-281).
 
-The detector and its repair live here; `services/invariant_registry.py` holds
-only the `Invariant(...)` entry naming them, following
-`services/orphaned_worktree_rows.py`.
+The detector, its repair and the `Invariant(...)` entry naming them live here;
+`services/invariant_registry.py` lists that entry in `INVARIANTS`.
 
 Registered EXPECTED with a repair rather than report-only. A report-only
 invariant reports every violation on every pass forever, because nothing else
@@ -23,11 +22,12 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Sequence
-from datetime import UTC
+from datetime import UTC, date
 
+from loregarden.models.domain import InvariantReentry
 from loregarden.models.domain.symbol_map_tables import SymbolMapFile, SymbolMapPartition
 from loregarden.services.directory_release import DirectoryState, directory_state
-from loregarden.services.invariants import Violation
+from loregarden.services.invariants import Invariant, Violation
 from loregarden.services.symbol_map import contents
 from sqlmodel import Session, select
 
@@ -158,3 +158,19 @@ def delete_partition(session: Session, row: SymbolMapPartition) -> None:
     contents.drop_unreferenced(session, released)
     session.delete(row)
     session.commit()
+
+
+ORPHANED_SYMBOL_MAP_PARTITION = Invariant(
+    name="orphaned_symbol_map_partition",
+    ticket="lg-code-knowledge-281",
+    statement="no symbol map partition records a checkout that is not on disk",
+    detect=orphaned_partitions,
+    repair=retire_orphaned_partitions,
+    reentry=InvariantReentry.EXPECTED,
+    since=date(2026, 11, 17),
+    expected_because=(
+        "a partition is keyed to one checkout and this machine retires checkouts "
+        "constantly — a ticket worktree is removed when its work lands, outside the "
+        "control plane, and no writer can guard against the directory going away"
+    ),
+)

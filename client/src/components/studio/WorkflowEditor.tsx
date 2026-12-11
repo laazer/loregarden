@@ -100,7 +100,8 @@ export function WorkflowEditor({ slug, workflows, agents }: Props) {
         ...(transitions.length ? { transitions } : {}),
       };
       if (workflow && !readOnly) return api.updateStudioWorkflow(workflow.slug, payload);
-      return api.createStudioWorkflow(payload);
+      // A copy of a read-only workflow keeps the gates that run on its every handoff.
+      return api.createStudioWorkflow(workflow ? { ...payload, gate_commands: workflow.gate_commands } : payload);
     },
     onSuccess: (saved) => {
       qc.invalidateQueries({ queryKey: ["studio-workflows"] });

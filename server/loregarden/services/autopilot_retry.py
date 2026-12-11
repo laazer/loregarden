@@ -41,7 +41,7 @@ from loregarden.services.block_repair import (
     repair_already_spent,
 )
 from loregarden.services.queue_repair import awaiting_a_person, resolve_repair_route
-from loregarden.services.stage_retry_budget import (
+from loregarden.services.stages.stage_retry_budget import (
     blocked_on_stage_retry_budget,
     resolve_stage_retry_budget,
     stage_retry_budget_state,

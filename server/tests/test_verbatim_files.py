@@ -16,7 +16,7 @@ import pytest
 from loregarden.config import settings
 from loregarden.models.domain import Ticket, Workspace
 from loregarden.services import verbatim_files
-from loregarden.services.gate_runner import run_gate_autofix
+from loregarden.services.gates.gate_runner import run_gate_autofix
 from loregarden.services.orchestration_profile import GatesConfig, OrchestrationProfile
 from loregarden.services.verbatim_files import (
     VerbatimSnapshot,

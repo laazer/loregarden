@@ -39,7 +39,7 @@ from loregarden.services.missing_input_decision import (
 )
 from loregarden.services.orchestration import ApprovalService, OrchestrationService
 from loregarden.services.seed import seed_database
-from loregarden.services.ticket_worktree import TicketCheckout
+from loregarden.services.tickets.ticket_worktree import TicketCheckout
 from loregarden.services.triage_service import build_triage_prompt
 from loregarden.services.workflow_service import resolve_ticket_stages, workflow_instance_for
 from loregarden.services.workflow_state import parse_stage_map, set_stage_status
@@ -85,7 +85,7 @@ def checkout_fixture(tmp_path: Path):
     _git(repo, "commit", "-q", "-m", "init")
     _git(repo, "checkout", "-q", "-b", "ticket")
     with patch(
-        "loregarden.services.stage_readiness.resolve_ticket_checkout",
+        "loregarden.services.stages.stage_readiness.resolve_ticket_checkout",
         return_value=TicketCheckout(repo, "main"),
     ):
         yield repo
@@ -148,7 +148,7 @@ def _options(approval: Approval) -> list[str]:
 
 def _answer(session: Session, approval: Approval, choice: str) -> bool:
     question = json.loads(approval.tool_input_json)["questions"][0]["question"]
-    with patch("loregarden.services.run_service.schedule_orchestration") as scheduled:
+    with patch("loregarden.services.runs.run_service.schedule_orchestration") as scheduled:
         ApprovalService(session).resolve(approval.id, approved=True, answers={question: choice})
     return scheduled.called
 
@@ -186,7 +186,7 @@ def test_closing_as_done_ends_the_ticket_without_another_round(db_session, ticke
 
 def _answer_with_words(session: Session, approval: Approval, choice: str, words: str) -> bool:
     question = json.loads(approval.tool_input_json)["questions"][0]["question"]
-    with patch("loregarden.services.run_service.schedule_orchestration") as scheduled:
+    with patch("loregarden.services.runs.run_service.schedule_orchestration") as scheduled:
         ApprovalService(session).resolve(
             approval.id, approved=True, answers={question: choice}, response_text=words
         )

@@ -49,7 +49,7 @@ from loregarden.services.ci_checks import (
     failure_logs,
     rollup,
 )
-from loregarden.services.git_merge_noco import rev
+from loregarden.services.git.git_merge_noco import rev
 from loregarden.services.publish_tree import published_branch
 from loregarden.services.root_integration_sync import take_integration_branch
 from loregarden.services.target_branch import (
@@ -57,8 +57,8 @@ from loregarden.services.target_branch import (
     integration_branch_for,
     subtree_root,
 )
-from loregarden.services.ticket_ids import resolve as resolve_external_id
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_ids import resolve as resolve_external_id
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.workspace_paths import resolve_workspace_root
 from sqlmodel import Session, col, select
 

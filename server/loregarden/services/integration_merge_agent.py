@@ -76,15 +76,15 @@ from loregarden.services.cli_agent_runner import (
 )
 from loregarden.services.cli_auth_errors import format_cli_auth_hint, format_cli_missing_hint
 from loregarden.services.cli_output import extract_triage_reply
-from loregarden.services.git_automation_config import resolve_git_automation
-from loregarden.services.git_merge_noco import (
+from loregarden.services.git.git_automation_config import resolve_git_automation
+from loregarden.services.git.git_merge_noco import (
     MoveRef,
     is_ancestor,
     read_branch_tips,
     rev,
     signs_commits,
 )
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.integration_branch_moves import mover
 from loregarden.services.integration_merge_budget import (
     INTEGRATION_MERGE_STAGE,
@@ -98,10 +98,10 @@ from loregarden.services.organization_gate_service import (
     check_merge_drops,
     check_repo,
 )
-from loregarden.services.run_concurrency import new_run_code
-from loregarden.services.run_failure import set_run_status
-from loregarden.services.run_lease import lease_renewal
-from loregarden.services.run_log_stream import bootstrap_run_log, finalize_run_log_artifact
+from loregarden.services.runs.run_concurrency import new_run_code
+from loregarden.services.runs.run_failure import set_run_status
+from loregarden.services.runs.run_lease import lease_renewal
+from loregarden.services.runs.run_log_stream import bootstrap_run_log, finalize_run_log_artifact
 from sqlmodel import Session
 
 logger = logging.getLogger(__name__)

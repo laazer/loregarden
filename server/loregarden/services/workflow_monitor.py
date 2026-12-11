@@ -63,16 +63,16 @@ from loregarden.services.orchestration_profile import (
     MonitorConfig,
     resolve_orchestration_profile,
 )
-from loregarden.services.run_duration_stats import (
+from loregarden.services.runs.run_duration_stats import (
     MIN_SAMPLES,
     DurationStats,
     cached_duration_stats,
     load_stage_duration_profiles,
 )
-from loregarden.services.stage_timeouts import STAGE_TIMEOUT_BUDGETS
+from loregarden.services.stages.stage_timeouts import STAGE_TIMEOUT_BUDGETS
 from loregarden.services.studio_drift import detect_all_drift
 from loregarden.services.studio_routing import SKIP_CONDITIONS
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.triage_service import TRIAGE_AGENT_ID
 from loregarden.services.workflow_state import parse_stage_map, set_stage_status
 from sqlalchemy.orm import load_only
@@ -327,6 +327,9 @@ def _detect_draft_drift(session: Session) -> list[MonitorFinding]:
                 "stages_added": ", ".join(drift.stages_added) or "-",
                 "stages_removed": ", ".join(drift.stages_removed) or "-",
                 "stages_changed": ", ".join(sorted(drift.stages_changed)) or "-",
+                "workflow_gates_changed": str(
+                    drift.draft_gate_commands != drift.template_gate_commands
+                ).lower(),
                 "stranded_tickets": str(drift.stranded.count),
             },
         )

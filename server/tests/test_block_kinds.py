@@ -53,7 +53,7 @@ from loregarden.services.interruption_messages import (
     expired_lease_message,
 )
 from loregarden.services.orchestration import ApprovalService, OrchestrationService
-from loregarden.services.run_service import AGENT_LEASE_EXPIRED_MESSAGE
+from loregarden.services.runs.run_service import AGENT_LEASE_EXPIRED_MESSAGE
 from loregarden.services.workflow_state import initial_stages_json
 from sqlmodel import Session, select
 from tests.history_helpers import decision_kinds, decision_payloads
@@ -214,7 +214,7 @@ def test_answering_the_question_requeues_the_stage_with_no_manual_step(db_sessio
     approval = _pending_decision(db_session, ticket)
     assert approval is not None
 
-    with patch("loregarden.services.run_service.schedule_orchestration") as scheduled:
+    with patch("loregarden.services.runs.run_service.schedule_orchestration") as scheduled:
         ApprovalService(db_session).resolve(
             approval.id, approved=True, answers={SDF_39_MESSAGE: "Try approach B"}
         )
@@ -415,7 +415,7 @@ def _decide_again(session: Session, ticket: Ticket, choice: str) -> tuple[list[s
     approval = _pending_decision(session, ticket)
     assert approval is not None
     question = json.loads(approval.tool_input_json)["questions"][0]
-    with patch("loregarden.services.run_service.schedule_orchestration") as scheduled:
+    with patch("loregarden.services.runs.run_service.schedule_orchestration") as scheduled:
         ApprovalService(session).resolve(
             approval.id, approved=True, answers={question["question"]: choice}
         )

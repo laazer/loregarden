@@ -37,7 +37,7 @@ from loregarden.services.rework_resume import (
     rework_round_tokens,
     session_id_of,
 )
-from loregarden.services.run_log_stream import RunLogStreamer
+from loregarden.services.runs.run_log_stream import RunLogStreamer
 from loregarden.services.session_prompt import (
     keep_session_prompt,
     read_session_prompt,

@@ -27,6 +27,7 @@ from loregarden.cli.errors import UsageError
 from loregarden.cli.main_build import run_on_main_build
 from loregarden.cli.server_scheduler import start_on_server
 from loregarden.config import resolved_database_path, settings
+from loregarden.core.json_payload import parse_object
 from loregarden.db import session as db_session
 from loregarden.db.migrations import MIGRATIONS
 from loregarden.db.migrations_runner import unknown_migration_ids
@@ -134,10 +135,10 @@ def parse_pair_arguments(tool: dict[str, Any], pairs: list[str]) -> dict[str, An
 def _parse_json_arguments(raw: str) -> dict[str, Any]:
     text = sys.stdin.read() if raw.strip() == "-" else _read_value_source(raw)
     try:
-        parsed = json.loads(text)
+        parsed = parse_object(text)
     except json.JSONDecodeError as exc:
         raise UsageError(f"--json is not valid JSON: {exc}") from exc
-    if not isinstance(parsed, dict):
+    if parsed is None:
         raise UsageError("--json must be a JSON object")
     return parsed
 

@@ -21,9 +21,9 @@ from loregarden.models.domain import (
     ObservedRunKind,
     Ticket,
 )
-from loregarden.services.git_commit_push_service import head_commit_sha
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
-from loregarden.services.ticket_worktree import resolve_ticket_root
+from loregarden.services.git.git_commit_push_service import head_commit_sha
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_worktree import resolve_ticket_root
 from loregarden.services.worktree_snapshot import TreeSnapshot, read_tree
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlmodel import Session, col, select
@@ -47,7 +47,7 @@ EVIDENCE_KINDS = (
 FULL_SUITE_EVIDENCE_KIND = EvidenceKind.FULL_SUITE_GREEN
 
 #: The transition gate's commands, passed at a commit. Recorded only by the
-#: orchestrator (`services.gate_evidence`), from the evaluation it watched
+#: orchestrator (`services.gates.gate_evidence`), from the evaluation it watched
 #: return; never attachable by an agent, so it is not in `EVIDENCE_KINDS`.
 STATIC_GATES_EVIDENCE_KIND = EvidenceKind.STATIC_GATES_GREEN
 
@@ -80,7 +80,7 @@ class EvidenceMeta(BaseModel):
     status: EvidenceStatus = EvidenceStatus.ESTABLISHED
     observed: ObservedRun | None = None
     #: For `static_gates_green`: digest of the gate configuration it ran under
-    #: (`services.gate_evidence.gate_config_digest`).
+    #: (`services.gates.gate_evidence.gate_config_digest`).
     config_digest: str = ""
     #: The commands the check ran, as configured.
     commands: list[str] = Field(default_factory=list)

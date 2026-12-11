@@ -19,7 +19,7 @@ from loregarden.services import merge_queue_requests
 from loregarden.services.github_pr_listing import GitHubReadError
 from loregarden.services.merge_queue import Candidate, enqueue, transition
 from loregarden.services.merge_queue_github import StagedPullRequest
-from loregarden.services.ticket_pull_request import GhCheck
+from loregarden.services.tickets.ticket_pull_request import GhCheck
 from sqlmodel import Session, select
 
 REQUIRED = ["Client (TypeScript)", "Server (Python)"]
@@ -323,7 +323,7 @@ def _gh_view(pr_number: int, *, returncode: int = 0, stderr: str = ""):
     proc = mock.Mock(
         returncode=returncode, stdout="" if returncode else json.dumps(payload), stderr=stderr
     )
-    return mock.patch("loregarden.services.ticket_pull_request.run_gh", return_value=proc)
+    return mock.patch("loregarden.services.tickets.ticket_pull_request.run_gh", return_value=proc)
 
 
 def test_pr_cycle_reads_the_branchs_pr_and_its_queue_entry(client, queue):
