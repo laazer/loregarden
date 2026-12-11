@@ -71,11 +71,13 @@ from loregarden.services.gates.gate_capacity import (
 from loregarden.services.gates.gate_runner import GATE_EX_UNAVAILABLE, strip_ansi
 from loregarden.services.git.git_automation_config import resolve_git_automation
 from loregarden.services.git.git_subprocess import run_git, scrubbed_git_env
+from loregarden.services.land_verify_checkouts import LAND_VERIFY_HOLDER_PREFIX, TREE_NAME
 from loregarden.services.target_branch import target_branch_name
-from loregarden.services.temp_holders import make_holder
+from loregarden.services.temp_holders import held_holder
 from loregarden.services.toolchain_links import link_ignored_toolchains
 from loregarden.services.workspace_paths import resolve_workspace_root
 from loregarden.services.worktree_environment import provision_worktree
+from pydantic import BaseModel, ValidationError
 from sqlmodel import Session, col, select
 
 logger = logging.getLogger(__name__)
@@ -474,9 +476,40 @@ def _verify_candidate(
     — so a runner that reads only the first entry verifies the cheap half of it,
     and one that lets a later pass overwrite an earlier failure verifies none of
     it. The first command that does not pass decides.
+
+    The checkout is cut in a holder whose lock this process holds until it
+    returns (`temp_holders.held_holder`): a process killed before its `finally`
+    removes the checkout leaves the lock free, and the reconcile pass reclaims
+    the checkout and its registration by it (lg-workflow-integrity-3252).
     """
-    holder = make_holder("loregarden-land-verify-")
-    tree = holder / "tree"
+    with held_holder(LAND_VERIFY_HOLDER_PREFIX) as holder:
+        return _verify_in(
+            session,
+            ticket,
+            workspace,
+            holder=holder,
+            repo_root=repo_root,
+            candidate=candidate,
+            commands=commands,
+            footprint=footprint,
+            lead=lead,
+        )
+
+
+def _verify_in(
+    session: Session,
+    ticket: Ticket,
+    workspace: Workspace,
+    *,
+    holder: Path,
+    repo_root: Path,
+    candidate: str,
+    commands: list[str],
+    footprint: DockerFootprint,
+    lead: int,
+) -> VerifyOutcome:
+    """`_verify_candidate` inside the holder it owns."""
+    tree = holder / TREE_NAME
     added = run_git(
         ["worktree", "add", "--detach", str(tree), candidate],
         cwd=str(repo_root),
@@ -873,3 +906,39 @@ def record_land_verification(
     session.add(receipt)
     session.commit()
     return receipt
+
+
+def receipt_on_file(session: Session, ticket: Ticket, candidate_sha: str) -> bool:
+    """Whether a receipt about exactly ``candidate_sha`` is already filed for ``ticket``.
+
+    A landing whose first pass filed its verdict and then died past the ref move
+    is re-landed as already contained, with the very commit that verdict was
+    about (lg-workflow-integrity-3253). `land_ticket` asks this before filing a
+    `disabled` row for it, so the passing verdict stays the landing's answer.
+    """
+    bodies = session.exec(
+        select(Artifact.content_json).where(
+            col(Artifact.ticket_id) == ticket.id,
+            col(Artifact.kind) == ArtifactKind.LAND_VERIFICATION,
+        )
+    ).all()
+    return any(_receipt_candidate(body) == candidate_sha for body in bodies)
+
+
+def _receipt_candidate(body: str | None) -> str:
+    """The commit a receipt body is about; "" for a body that names none.
+
+    An unreadable body is about no commit, and that is an answer rather than a
+    failure: `land_verification_receipt_is_service_written` reports such a row.
+    """
+    try:
+        return _ReceiptSubject.model_validate_json(body or "").candidate_sha
+    # silent-ok: an unreadable body names no commit; the writer invariant reports it
+    except ValidationError:
+        return ""
+
+
+class _ReceiptSubject(BaseModel):
+    """The one receipt key `receipt_on_file` reads."""
+
+    candidate_sha: str = ""
