@@ -7,18 +7,21 @@ import { Select } from "../../ui/Select";
 import { gateCommandLabel } from "../gateCommand";
 import type { GateRow } from "./gateAssignment";
 
-/** The add form's target: the workspace, or one stage's key. */
+/** The add form's target: the workspace, the workflow, or one stage's key. */
 export const WORKSPACE_TARGET = "__workspace__";
+export const WORKFLOW_TARGET = "__workflow__";
 
 /**
  * "What runs when a ticket leaves each stage?" as a table: a row per command,
- * a column per stage. A workspace-wide command fills its row; a stage command
- * has a checkbox per stage, so assigning it somewhere else is one click.
+ * a column per stage. A workspace- or workflow-wide command fills its row; a
+ * stage command has a checkbox per stage, so assigning it somewhere else is one
+ * click.
  * Selecting a row's command opens its editor (rename, scope, remove).
  */
 export function GateMatrix({
   rows,
   stages,
+  workflowName,
   readOnly,
   selected,
   onSelect,
@@ -27,6 +30,7 @@ export function GateMatrix({
 }: {
   rows: GateRow[];
   stages: StudioWorkflowStage[];
+  workflowName: string;
   /** Stage cells and the add form are disabled; workspace rows stay selectable. */
   readOnly: boolean;
   selected: string | null;
@@ -80,6 +84,7 @@ export function GateMatrix({
                   key={row.command}
                   row={row}
                   stages={stages}
+                  workflowName={workflowName}
                   readOnly={readOnly}
                   selected={row.command === selected}
                   onSelect={onSelect}
@@ -107,6 +112,9 @@ export function GateMatrix({
         </label>
         <Select id={`${formId}-target`} value={target} onChange={(event) => setTarget(event.target.value)}>
           <option value={WORKSPACE_TARGET}>On every handoff (workspace-wide)</option>
+          <option value={WORKFLOW_TARGET} disabled={readOnly}>
+            On every handoff of this workflow
+          </option>
           {stages.map((stage) => (
             <option key={stage.key} value={stage.key} disabled={readOnly}>
               On leaving {stage.name || stage.key}
@@ -129,6 +137,7 @@ export function GateMatrix({
 function MatrixRow({
   row,
   stages,
+  workflowName,
   readOnly,
   selected,
   onSelect,
@@ -136,12 +145,19 @@ function MatrixRow({
 }: {
   row: GateRow;
   stages: StudioWorkflowStage[];
+  workflowName: string;
   readOnly: boolean;
   selected: boolean;
   onSelect: (command: string) => void;
   onToggle: (command: string, stageKey: string, on: boolean) => void;
 }) {
   const workspace = row.scope === "workspace";
+  const spans = row.scope !== "stages";
+  const stageName = (key: string) => stages.find((stage) => stage.key === key)?.name || key;
+  const redundant = [
+    row.duplicatedOn.length ? `Also listed on ${row.duplicatedOn.map(stageName).join(", ")}` : "",
+    row.alsoInWorkflow ? `also listed for ${workflowName}` : "",
+  ].filter(Boolean);
   return (
     <tr className={selected ? "gate-matrix-row--selected" : undefined}>
       <th scope="row" className="gate-matrix-command">
@@ -159,23 +175,33 @@ function MatrixRow({
         </Button>
       </th>
       <td>
-        <span className={`gate-studio-tone gate-studio-tone--${workspace ? "blocking" : "parking"}`}>
-          {workspace ? "Every handoff" : `${row.stageKeys.length} of ${stages.length} stages`}
+        <span className={`gate-studio-tone gate-studio-tone--${spans ? "blocking" : "parking"}`}>
+          {workspace
+            ? "Every handoff"
+            : spans
+              ? `Every handoff in ${workflowName}`
+              : `${row.stageKeys.length} of ${stages.length} stages`}
         </span>
       </td>
-      {workspace ? (
+      {spans ? (
         <td colSpan={stages.length} className="gate-matrix-cell--all">
-          <span className="gate-matrix-span" role="img" aria-label={`Runs on leaving every stage: ${row.command}`}>
+          <span
+            className={`gate-matrix-span${workspace ? "" : " gate-matrix-span--workflow"}`}
+            role="img"
+            aria-label={
+              workspace
+                ? `Runs on leaving every stage: ${row.command}`
+                : `Runs on leaving every stage of ${workflowName}: ${row.command}`
+            }
+          >
             <span className="gate-matrix-span-line" aria-hidden="true" />
           </span>
-          {row.duplicatedOn.length ? (
-            <span className="gate-hint">
-              {" "}Also listed on {row.duplicatedOn.map((key) => stages.find((stage) => stage.key === key)?.name || key).join(", ")}, so it runs twice there.
-            </span>
+          {redundant.length ? (
+            <span className="gate-hint"> {redundant.join("; ")}; it still runs once.</span>
           ) : null}
         </td>
       ) : null}
-      {workspace ? null : stages.map((stage) => {
+      {spans ? null : stages.map((stage) => {
         const label = `${row.command} when leaving ${stage.name || stage.key}`;
         const on = row.stageKeys.includes(stage.key);
         return (

@@ -8,6 +8,7 @@ import shlex
 import subprocess
 import sys
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -27,6 +28,7 @@ from loregarden.services.gates.gate_capacity import GateCapacityUnavailable, acq
 from loregarden.services.gates.gate_dry_run_checkout import throwaway_checkout
 from loregarden.services.gates.gate_evidence import gate_config_digest
 from loregarden.services.gates.gate_tree_guard import fingerprint, rewrite_message, rewritten
+from loregarden.services.gates.workflow_gates import workflow_gate_commands_for
 from loregarden.services.git.git_subprocess import scrubbed_git_env
 from loregarden.services.handoff_store import HANDOFF_SCRATCH_SUBDIR, export_for_gate
 from loregarden.services.orchestration_profile import (
@@ -340,14 +342,25 @@ def collect_gate_commands(
     from_stage: str,
     to_stage: str,
     stage_def: WorkflowStageDef | None = None,
+    workflow_commands: Sequence[str] = (),
 ) -> list[str]:
+    """The commands one transition runs, in order: the workspace profile's
+    (every handoff in every workflow), the workflow's (every handoff of this
+    workflow), then the stage's (leaving this stage).
+
+    Each command runs once, at its first level: listing a workspace-wide command
+    on a stage as well does not run it twice. Nothing runs while the workspace's
+    gates are switched off, whichever level lists it.
+    """
     if not profile.gates.enabled:
         return []
 
-    commands: list[str] = list(profile.gates.commands)
-    if stage_def and stage_def.gate_commands:
-        commands.extend(stage_def.gate_commands)
-    return commands
+    levels = (
+        profile.gates.commands,
+        workflow_commands,
+        stage_def.gate_commands if stage_def else (),
+    )
+    return list(dict.fromkeys(command for level in levels for command in level))
 
 
 def gates_can_run(profile: OrchestrationProfile, workspace: Workspace) -> bool:
@@ -516,6 +529,7 @@ def run_transition_gates(
             from_stage=from_stage,
             to_stage=to_stage,
             stage_def=stage_def,
+            workflow_commands=workflow_gate_commands_for(session, ticket),
         )
         if template.strip()
     ]

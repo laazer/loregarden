@@ -69,6 +69,10 @@ class WorkflowDrift(SQLModel):
     stages_changed: dict[str, list[StageFieldDrift]] = Field(default_factory=dict)
     draft_transition_count: int = 0
     template_transition_count: int = 0
+    #: The workflow-level gate commands each side runs on every handoff. A
+    #: difference is drift: publishing adds or drops a gate on every stage.
+    draft_gate_commands: list[str] = Field(default_factory=list)
+    template_gate_commands: list[str] = Field(default_factory=list)
     template_version: int = 0
     stranded: StrandedInstances = Field(default_factory=StrandedInstances)
     #: Draft edges a workspace's transition script may not gate.

@@ -13,6 +13,7 @@ import { Button } from "../../ui/Button";
 import { Input } from "../../ui/Input";
 import { GateHandoffEditor } from "../GateHandoffEditor";
 import { StageExitActionsEditor } from "../StageExitActionsEditor";
+import { plural } from "./gateAssignment";
 
 /**
  * Everything that stands between a ticket and leaving one stage, editable in
@@ -22,6 +23,8 @@ import { StageExitActionsEditor } from "../StageExitActionsEditor";
 export function StageGateEditor({
   stage,
   workspaceCommands,
+  workflowCommands,
+  workflowName,
   agents,
   missingAgents,
   agentWorkflowCount,
@@ -34,6 +37,9 @@ export function StageGateEditor({
 }: {
   stage: StudioWorkflowStage;
   workspaceCommands: string[];
+  /** Commands run on every handoff of this workflow, after the workspace's. */
+  workflowCommands: string[];
+  workflowName: string;
   /** The stage's agents, with any unsaved check edits applied. */
   agents: StudioAgent[];
   missingAgents: string[];
@@ -71,10 +77,15 @@ export function StageGateEditor({
 
       <h4 className="gate-stage-editor-heading">Gate commands</h4>
       <p className="gate-hint">
-        {workspaceCommands.length ? (
+        {workspaceCommands.length || workflowCommands.length ? (
           <>
-            {workspaceCommands.length} workspace-wide command{workspaceCommands.length === 1 ? "" : "s"} run first
-            ({workspaceLink}), then these:
+            {[
+              workspaceCommands.length ? `${plural(workspaceCommands.length, "workspace-wide command")}` : "",
+              workflowCommands.length ? `${plural(workflowCommands.length, "command")} on every handoff of ${workflowName}` : "",
+            ]
+              .filter(Boolean)
+              .join(" and ")}{" "}
+            run first ({workspaceLink}), then these:
           </>
         ) : (
           "No workspace-wide commands. These run when a ticket leaves this stage:"
