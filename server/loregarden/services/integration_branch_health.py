@@ -48,8 +48,10 @@ from loregarden.services.integration_conflict_card import (
 )
 from loregarden.services.integration_merge_agent import merge_base_by_agent
 from loregarden.services.integration_merge_budget import merge_turn_refusal
+from loregarden.services.publish_cards import pending_publish_card
 from loregarden.services.publish_ref import INTEGRATION_PREFIX
 from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tree_publish_scheduler import schedule_tree_publish
 from loregarden.services.work_landed import work_is_on
 from loregarden.services.workspace_paths import resolve_workspace_root
 from sqlmodel import Session, col, select
@@ -308,6 +310,7 @@ def run_merge_turn(turn: MergeTurn) -> None:
             )
             if resolution.ok:
                 clear_integration_conflict(session, root, branch=turn.branch, base=turn.base)
+                _republish_if_carded(session, root, workspace)
             else:
                 report_integration_conflict(
                     session,
@@ -322,6 +325,24 @@ def run_merge_turn(turn: MergeTurn) -> None:
         _report_crash(turn, exc)
     finally:
         _finished(turn)
+
+
+def _republish_if_carded(session: Session, root: Ticket, workspace: Workspace) -> None:
+    """Publish a tree whose last publish failed, now that its branch takes the base.
+
+    A publish that hits a conflict files a card saying the tree publishes once the
+    branch takes the base, and the card holds off the `landed_work_reaches_the_base`
+    sweep. Nothing else publishes again until the next landing, so before this the
+    resolved tree sat unpublished behind a card whose cause was gone
+    (lg-code-knowledge-273, 2026-12-10: 1342 and 1354 stranded after their merge turn).
+    """
+    if pending_publish_card(session, root) is None:
+        return
+    logger.warning(
+        "Publishing %s again: its merge turn resolved the conflict its publish card names",
+        root.external_id,
+    )
+    schedule_tree_publish(root.id, workspace.id)
 
 
 def _report_crash(turn: MergeTurn, exc: Exception) -> None:
