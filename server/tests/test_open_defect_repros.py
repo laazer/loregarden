@@ -978,3 +978,131 @@ def test_reusing_a_ticket_tree_keeps_a_row_whose_parked_copy_is_live(
     fixture.session.refresh(fixture.worktree)
     assert fixture.parked.is_dir()
     assert fixture.worktree.state is WorktreeState.ACTIVE
+
+
+# --- Crash points in the landing pipeline (tests/crashpoints.py) -------------
+#
+# Each fixture drives the real flow with the crash-point harness, kills it before
+# one named write, and runs loregarden's recovery. The fixture asserts the crash
+# fired, so a flow that stopped reaching the point errors instead of xfailing.
+
+
+def _crash_then_recover(world, write_points: tuple[str, ...], name: str):
+    run = world.run(write_points.index(name) + 1)
+    assert run.point is not None and run.point.name == name, (
+        f"the crash meant for {name} fired at {run.point}"
+    )
+    world.recover()
+    return world
+
+
+@pytest.fixture
+def land_world(tmp_path: Path, isolated_db, monkeypatch):
+    import tempfile
+
+    from tests import crashpoints
+    from tests.test_crashpoints_land_ticket import PASSING_SUITE, LandWorld
+
+    crashpoints.arm_land_verification(monkeypatch, tmp_path, ["land-one"], PASSING_SUITE)
+    scratch = tmp_path / "tmp"
+    scratch.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(scratch))
+    return LandWorld(isolated_db, tmp_path, "one")
+
+
+@pytest.fixture
+def land_crashed_mid_verification(land_world):
+    from tests.test_crashpoints_land_ticket import WRITE_POINTS
+
+    return _crash_then_recover(land_world, WRITE_POINTS, "commit@docker_leases.reserve#1")
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="lg-workflow-integrity-3252 — open: a crash mid land verification leaves its "
+    "scratch checkout registered and on disk",
+)
+def test_a_crash_mid_land_verification_leaves_no_scratch_checkout(
+    land_crashed_mid_verification,
+) -> None:
+    from tests import crashpoints
+
+    world = land_crashed_mid_verification
+    leaked = [p for p in crashpoints.linked_worktrees(world.repo) if "loregarden-land-verify-" in p]
+    assert leaked == [], f"recovery left the verifier's checkout registered: {leaked}"
+
+
+@pytest.fixture
+def land_crashed_after_the_ref_moved(land_world):
+    from tests.test_crashpoints_land_ticket import WRITE_POINTS
+
+    return _crash_then_recover(land_world, WRITE_POINTS, "commit@land_ticket._record#1")
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="lg-workflow-integrity-3253 — open: a crash after the integration ref moves "
+    "leaves the landing with no passing receipt after the re-land",
+)
+def test_a_crash_after_the_integration_ref_moves_keeps_the_passing_receipt(
+    land_crashed_after_the_ref_moved,
+) -> None:
+    from loregarden.services.land_verification import RECEIPT_PASSED
+
+    world = land_crashed_after_the_ref_moved
+    with Session(world.engine) as session:
+        statuses = [json.loads(r.content_json)["status"] for r in world.receipts(session)]
+    assert RECEIPT_PASSED in statuses, (
+        f"the suite passed, and the landing's receipts read {statuses}"
+    )
+
+
+@pytest.fixture
+def retire_world(tmp_path: Path, isolated_db, monkeypatch):
+    from tests import crashpoints
+    from tests.test_crashpoints_worktree_retire import RetireWorld
+
+    crashpoints.arm_land_verification(monkeypatch, tmp_path, ["retire-one"], "true")
+    return RetireWorld(isolated_db, tmp_path, "one")
+
+
+@pytest.fixture
+def retire_crashed_before_the_prune(retire_world):
+    from tests.test_crashpoints_worktree_retire import WRITE_POINTS
+
+    return _crash_then_recover(retire_world, WRITE_POINTS, "git worktree prune#1")
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="lg-workflow-integrity-3254 — open: boot settles the row of a parked checkout "
+    "but never prunes its git registration",
+)
+def test_a_crash_before_the_release_prune_leaves_no_stale_registration(
+    retire_crashed_before_the_prune,
+) -> None:
+    from tests import crashpoints
+
+    world = retire_crashed_before_the_prune
+    linked = crashpoints.linked_worktrees(world.repo)
+    assert linked == [], f"git still lists the retired checkout: {linked}"
+
+
+@pytest.fixture
+def retire_crashed_before_the_parked_delete(retire_world):
+    from tests.test_crashpoints_worktree_retire import WRITE_POINTS
+
+    return _crash_then_recover(retire_world, WRITE_POINTS, "fs rmtree#1")
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="lg-workflow-integrity-3255 — open: a crash mid release leaves the parked "
+    "checkout in .worktrees-releasing",
+)
+def test_a_crash_before_the_parked_delete_leaves_no_parked_checkout(
+    retire_crashed_before_the_parked_delete,
+) -> None:
+    world = retire_crashed_before_the_parked_delete
+    parked = sorted(p.name for p in world.parking.glob("*")) if world.parking.exists() else []
+    assert parked == [], f"recovery left parked checkouts in {world.parking}: {parked}"
