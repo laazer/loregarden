@@ -17,6 +17,12 @@ import {
   parseTime,
   QUIET_SECONDS,
   quietSeconds,
+  asShared,
+  lightOf,
+  SHARED_KEY,
+  type SharedRead,
+  shareStep,
+  withLight,
   readGarden,
   span,
   statusText,
@@ -94,6 +100,11 @@ const showAll = atom({ plugin: 'loregarden', key: 'showAll' } as const, false)
 /**
  * One read of the server: the light sources always, the heavy ones when asked
  * or while the panel is in use. A read asked for while one runs is dropped.
+ *
+ * Without the heavy sources a tick first looks at the read the plugin's
+ * sessions share (`shareStep`): it shows a fresh one, waits on a session that
+ * is reading now, or claims the read and publishes what it found. A session
+ * that reads for itself publishes its light half too.
  */
 async function refresh($: EngineInterface, serverUrl: string, heavy = false): Promise<void> {
   const before = await read($, fetchState)
@@ -102,16 +113,80 @@ async function refresh($: EngineInterface, serverUrl: string, heavy = false): Pr
   try {
     const now = await $.clock.now()
     const withHeavy = heavy || isActive(await read($, activeAt), now)
-    const fresh = await readGarden(url => $.http.fetch(url), serverUrl, now, await read($, garden), withHeavy)
+    if (!withHeavy && (await showShared($, now, before.error))) return
+    let fresh: Garden
+    try {
+      fresh = await readGarden(url => $.http.fetch(url), serverUrl, now, await read($, garden), withHeavy)
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      const last = await read($, garden)
+      await publish($, { readAt: now, claimedAt: now, error: message, light: last ? lightOf(last) : null })
+      throw err
+    }
     await update($, garden, () => fresh)
     await update($, fetchState, () => ({ inFlight: false, error: '' }))
     $.ui.status(statusText(fresh, ''))
+    await publish($, { readAt: now, claimedAt: now, error: '', light: lightOf(fresh) })
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err)
-    await update($, fetchState, () => ({ inFlight: false, error: message }))
-    $.ui.status(statusText(null, message))
-    // Once per outage, not on every poll: the status line keeps saying it.
-    if (!before.error) $.ui.toast(`🥀 ${message}`)
+    await outage($, err instanceof Error ? err.message : String(err), before.error)
+    await update($, fetchState, s => ({ ...s, inFlight: false }))
+  }
+}
+
+/** The server out of reach: said on the status line every poll, toasted once per outage. */
+async function outage($: EngineInterface, message: string, errorBefore: string): Promise<void> {
+  await update($, fetchState, s => ({ ...s, error: message }))
+  $.ui.status(statusText(null, message))
+  if (!errorBefore) $.ui.toast(`🥀 ${message}`)
+}
+
+/**
+ * Shows the shared read when it is fresh, or while another session reads it,
+ * and answers true; claims the read and answers false when this session should
+ * read for everyone. A store that cannot be reached answers false: this
+ * session reads for itself, as every session did before the read was shared.
+ */
+async function showShared($: EngineInterface, now: number, errorBefore: string): Promise<boolean> {
+  let held: { value: unknown; version: number }
+  try {
+    held = await $.store.get(SHARED_KEY, { isVersioned: true })
+  } catch {
+    /* silent-ok: the store's lock timed out; reading for itself is the path every session took before */
+    return false
+  }
+  const shared = asShared(held.value)
+  const step = shareStep(shared, now)
+  if (step === 'claim') {
+    const claim: SharedRead = { readAt: 0, error: '', light: null, ...shared, claimedAt: now }
+    try {
+      const { isSet } = await $.store.set(SHARED_KEY, claim, { ifVersion: held.version })
+      if (isSet) return false
+    } catch {
+      /* silent-ok: the store's lock timed out; reading for itself is the path every session took before */
+      return false
+    }
+    // Another session claimed it first: show what was there, and read the new one next tick.
+  }
+  if (shared?.light) {
+    const shown = withLight(await read($, garden), shared.light, shared.readAt)
+    await update($, garden, () => shown)
+  }
+  if (shared?.error) {
+    await outage($, shared.error, errorBefore)
+  } else if (shared?.light) {
+    await update($, fetchState, s => ({ ...s, error: '' }))
+    $.ui.status(statusText(await read($, garden), ''))
+  }
+  await update($, fetchState, s => ({ ...s, inFlight: false }))
+  return true
+}
+
+/** Hands this session's light read to the others; one that cannot be written is theirs to read again. */
+async function publish($: EngineInterface, shared: SharedRead): Promise<void> {
+  try {
+    await $.store.set(SHARED_KEY, shared)
+  } catch {
+    /* silent-ok: the store's lock timed out; the next tick in any session claims the read again */
   }
 }
 
