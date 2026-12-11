@@ -28,6 +28,7 @@ import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 
+from sqlalchemy import event
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import DatabaseError
 from sqlmodel import SQLModel, create_engine
@@ -85,6 +86,21 @@ def copy_database(source: Path, destination: Path) -> None:
             dst.close()
     finally:
         src.close()
+
+
+def without_fsync(engine: Engine) -> None:
+    """Every connection ``engine`` opens commits without waiting on the disk.
+
+    A test's database outlives nothing: a crash fails the test whether or not
+    its last commit reached the platter. Visibility does not change, since other
+    connections and processes read the OS's pages either way, only how long a
+    commit waits (an fsync of the WAL per commit, at SQLite's default).
+    """
+    event.listen(engine, "connect", _synchronous_off)
+
+
+def _synchronous_off(dbapi_connection, _record) -> None:
+    dbapi_connection.execute("PRAGMA synchronous=OFF")
 
 
 class DatabaseCopyUnavailable(RuntimeError):
