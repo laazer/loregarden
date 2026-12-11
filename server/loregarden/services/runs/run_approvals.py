@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from loregarden.models.domain import Approval, ApprovalKind, ApprovalStatus
 from loregarden.models.domain.enums import utcnow
+from loregarden.services import approval_state
 from sqlmodel import Session, col, select
 
 #: Kinds a live agent process polls for an answer (`permission_bridge`).
@@ -45,8 +46,9 @@ def close_waiting_approvals(session: Session, run_id: str, *, resolved_by: str) 
         pending = waiting_approvals(session, run_id)
     now = utcnow()
     for approval in pending:
-        approval.status = ApprovalStatus.REJECTED
-        approval.resolved_at = now
+        approval_state.transition(
+            approval, ApprovalStatus.REJECTED, caller="close_waiting_approvals", at=now
+        )
         approval.resolved_by = resolved_by
         session.add(approval)
     return len(pending)

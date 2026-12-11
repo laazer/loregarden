@@ -26,6 +26,7 @@ from loregarden.models.domain import (
     Ticket,
     UpdateTicketRequest,
 )
+from loregarden.services import approval_state
 from loregarden.services.approval_answers import record_approval_answer
 from loregarden.services.approval_ignore import ignore_approval
 from loregarden.services.approval_resolution import (
@@ -241,8 +242,8 @@ class ApprovalService(ExitActionApprovalMixin):
                 allow_for_stage=allow_for_stage,
             )
 
-        approval.status = ApprovalStatus.APPROVED if approved else ApprovalStatus.REJECTED
-        approval.resolved_at = datetime.now(timezone.utc)
+        answer = ApprovalStatus.APPROVED if approved else ApprovalStatus.REJECTED
+        approval_state.transition(approval, answer, caller="ApprovalService.resolve")
         approval.resolved_by = resolved_by
         if response_extra:
             approval.response_json = json.dumps(

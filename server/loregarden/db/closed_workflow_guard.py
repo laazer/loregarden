@@ -68,8 +68,8 @@ from loregarden.models.domain import (
     WorkflowInstance,
 )
 from loregarden.models.domain.block_kinds import is_block_pointer
-from loregarden.models.domain.enums import utcnow
 from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
+from loregarden.services import approval_state
 from sqlalchemy import ColumnElement, and_, event, inspect, or_, select
 from sqlalchemy.orm import Session as OrmSession
 from sqlalchemy.orm import UOWTransaction
@@ -210,8 +210,9 @@ def close_stale_card(approval: Approval, ticket: Ticket) -> bool:
         return False
     if not closes_with_ticket(approval):
         return False
-    approval.status = ApprovalStatus.IGNORED
-    approval.resolved_at = utcnow()
+    approval_state.transition(
+        approval, ApprovalStatus.IGNORED, caller="closed_workflow_guard.close_stale_card"
+    )
     approval.resolved_by = CARD_CLOSED_WITH_TICKET
     consequence = (
         f"so '{approval.stage_key}', which this hands work over to, will not run again."
