@@ -26,7 +26,7 @@ from tests.repo_paths import REPO_ROOT
 
 _SERVICES = REPO_ROOT / "server" / "loregarden" / "services"
 _RATES = _SERVICES / "rates.py"
-_GATE_EVAL = _SERVICES / "gate_eval.py"
+_GATE_EVAL = _SERVICES / "gates" / "gate_eval.py"
 
 
 # --------------------------------------------------------------------------
