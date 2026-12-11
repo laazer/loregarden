@@ -34,9 +34,9 @@ from loregarden.models.domain import (
     Ticket,
     Workspace,
 )
-from loregarden.services.capacity_line import leases_ahead
-from loregarden.services.capacity_progress import describe_progress
-from loregarden.services.docker_ledger import OCCUPYING, as_utc
+from loregarden.services.capacity.capacity_line import leases_ahead
+from loregarden.services.capacity.capacity_progress import describe_progress
+from loregarden.services.capacity.docker_ledger import OCCUPYING, as_utc
 from loregarden.services.land_verification import (
     LAND_VERIFY_TIMEOUT_SECONDS,
     LAND_VERIFY_TRANSITION,

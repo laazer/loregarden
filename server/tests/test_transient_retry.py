@@ -33,8 +33,8 @@ from loregarden.services.interruption_messages import INTERRUPTED_RUN_MESSAGE
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_profile import RetryBudgetConfig
 from loregarden.services.rework_feedback import rework_reroute_count
-from loregarden.services.stage_retry_budget import count_stage_dispatches
-from loregarden.services.stage_transient_retry import (
+from loregarden.services.stages.stage_retry_budget import count_stage_dispatches
+from loregarden.services.stages.stage_transient_retry import (
     INFRASTRUCTURE,
     count_transient_retries,
     stage_rearmed_for_latest_run,
@@ -419,8 +419,8 @@ def test_disabling_the_transient_budget_restores_the_old_behaviour(
 ):
     """`max_transient_retries: 0` must read as "off", not as "exhausted": the
     operator needs the provider's error, not prose about a budget."""
-    from loregarden.services import run_completion
     from loregarden.services.orchestration_profile import OrchestrationProfile
+    from loregarden.services.runs import run_completion
 
     off = OrchestrationProfile(slug="off")
     off.retry_budget.max_transient_retries = 0
@@ -441,7 +441,7 @@ def test_the_retry_reaches_the_ticket_payload_the_ui_reads(db_session: Session):
     ticket is deliberately unblocked and `blocking_issues` is empty, so nothing
     the detail view already renders says the stage was attempted twice.
     """
-    from loregarden.services.ticket_detail_view import artifacts_grouped
+    from loregarden.services.tickets.ticket_detail_view import artifacts_grouped
 
     ticket = _ticket_on_stage(db_session)
     _die(db_session, ticket, stderr=LEASE_STDERR)
@@ -463,7 +463,7 @@ def test_a_ticket_with_no_retries_reports_an_empty_list_not_a_missing_key(
 ):
     """An absent key and an empty list read differently in TypeScript, and the
     view distinguishes "nothing happened" from "retries happened"."""
-    from loregarden.services.ticket_detail_view import artifacts_grouped
+    from loregarden.services.tickets.ticket_detail_view import artifacts_grouped
 
     ticket = _ticket_on_stage(db_session)
 

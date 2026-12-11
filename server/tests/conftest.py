@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 from lore_eden.testing import pytest_profile
 from loregarden import main as main_module
 from loregarden.config import settings
+from loregarden.db import write_lock_hold
 from loregarden.db.session import get_session, init_db
 from loregarden.main import BootMode, app
 from loregarden.models.domain import Workspace
@@ -22,8 +23,6 @@ from loregarden.services import (
     claude_session_usage,
     codex_discovery,
     discovery_cache,
-    docker_capacity,
-    git_subprocess,
     lmstudio_discovery,
     local_instances,
     opencode_discovery,
@@ -34,15 +33,17 @@ from loregarden.services import (
     usage_service,
     usage_snapshot_cache,
 )
-from loregarden.services.capacity_progress import PROGRESS_ENV
+from loregarden.services.capacity import docker_capacity
+from loregarden.services.capacity.capacity_progress import PROGRESS_ENV
 from loregarden.services.cli_settings import ADAPTER_BINARIES
-from loregarden.services.git_subprocess import GH_BINARY_ENV, GH_USER_ENV, GIT_LOCATION_ENV_VARS
+from loregarden.services.git import git_subprocess
+from loregarden.services.git.git_subprocess import GH_BINARY_ENV, GH_USER_ENV, GIT_LOCATION_ENV_VARS
 from loregarden.services.memory_store import (
     AgentMemoryService,
     MemoryGraphStore,
     ObsidianMemoryStore,
 )
-from loregarden.services.run_output_files import tmux_argv
+from loregarden.services.runs.run_output_files import tmux_argv
 from loregarden.services.seed import seed_database
 from sqlmodel import Session, create_engine, select
 from tests.db_templates import SeededTemplate, build_schema_template, copy_database
@@ -61,6 +62,11 @@ from tests.tmux_reaper import TEST_SOCKET_PREFIX, reap_orphaned_test_servers
 # GIT_CONFIG_PARAMETERS, none of which these are).
 os.environ["GIT_CONFIG_GLOBAL"] = str(Path(__file__).with_name("hermetic.gitconfig"))
 os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
+
+# A test that reaches a `git commit` while its thread holds the database write
+# lock fails, where a server only logs it: that is how a worktree commit's hooks
+# held every writer off for 849 s (`write_lock_hold.refuse_slow_work_under_write_lock`).
+write_lock_hold.REFUSE_SLOW_WORK = True
 
 _RECEIPTS = importlib.util.spec_from_file_location(
     "pass_receipt", REPO_ROOT / ".lefthook" / "scripts" / "pass_receipt.py"
@@ -96,25 +102,25 @@ def pytest_configure(config):
 _ENGINE_BINDINGS = (
     "loregarden.db.session.engine",
     "loregarden.main.engine",
-    "loregarden.services.run_service.engine",
-    "loregarden.services.run_log_stream.engine",
+    "loregarden.services.runs.run_service.engine",
+    "loregarden.services.runs.run_log_stream.engine",
     "loregarden.services.chat_thinking.engine",
     "loregarden.api.chat_turn_events.engine",
     "loregarden.services.builtin_orchestrator.engine",
-    "loregarden.services.stage_fanout_service.engine",
+    "loregarden.services.stages.stage_fanout_service.engine",
     "loregarden.services.drain.engine",
     "loregarden.services.integration_branch_health.engine",
     "loregarden.services.tree_publish_scheduler.engine",
     "loregarden.services.waiting_tree_check.engine",
     "loregarden.services.process_identity.engine",
-    "loregarden.services.run_cancellation.engine",
-    "loregarden.services.run_lease.engine",
+    "loregarden.services.runs.run_cancellation.engine",
+    "loregarden.services.runs.run_lease.engine",
     "loregarden.agents.executors.permission_bridge.engine",
     "loregarden.agents.executors.approval_resolution.engine",
     "loregarden.services.triage_run_service.engine",
     "loregarden.services.branch_triage_run_service.engine",
     "loregarden.services.baxter_chat_run_service.engine",
-    "loregarden.services.ticket_studio_run_service.engine",
+    "loregarden.services.tickets.ticket_studio_run_service.engine",
     "loregarden.services.initiative_planner_service.engine",
     "loregarden.services.autopilot_schedule.engine",
     # Its loop ticks inside any TestClient that lives past the interval; unbound,
@@ -221,6 +227,26 @@ def _no_github_push_worker_in_tests():
     settings.github_push_poll_seconds = 0
     yield
     settings.github_push_poll_seconds = previous
+
+
+@pytest.fixture(autouse=True)
+def no_write_lock_outlives_its_test():
+    """Fail the test that leaves a write transaction open, not the next one on its thread.
+
+    A session a fixture never closes keeps the transaction an autoflushed write
+    opened. `REFUSE_SLOW_WORK` then refused the next test on that xdist worker's
+    first `git commit`, naming a test in another file (merge queue, 2026-12-10).
+    The hold is rolled back here either way, so one leak fails one test.
+    """
+    yield
+    leaked = write_lock_hold.release_abandoned_holds()
+    if leaked:
+        pytest.fail(
+            "this test left a database write transaction open (taken at "
+            + "; ".join(began.frames for began in leaked)
+            + "): close or roll back its session",
+            pytrace=False,
+        )
 
 
 @pytest.fixture(autouse=True)
@@ -489,6 +515,16 @@ def _no_nightly_canary(monkeypatch):
     in its workspaces, or not, depending on the hour the suite ran.
     """
     monkeypatch.setattr(settings, "nightly_canary_enabled", False)
+
+
+@pytest.fixture(autouse=True)
+def _no_orphaned_temp_process_sweep(monkeypatch):
+    """The orphaned temp process sweep is off; its own tests turn it back on.
+
+    It signals real processes on the host, so a test that calls
+    `reconcile_once` would stop whatever leaked on the machine running it.
+    """
+    monkeypatch.setattr(settings, "orphaned_temp_process_sweep_enabled", False)
 
 
 @pytest.fixture(autouse=True)

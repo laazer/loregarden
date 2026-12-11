@@ -34,10 +34,12 @@ from datetime import datetime, timedelta
 from lore_eden.instances import InstanceManager, InstanceRecord
 from lore_eden.instances.models import IdleSweep
 from loregarden.config import settings
+from loregarden.core.periodic import run_every
 from loregarden.db import session as db_session
 from loregarden.models.domain import AgentRun, OrchestrationRun
+from loregarden.models.domain.status_groups import UNFINISHED_RUN_STATUSES
 from loregarden.services.local_instances import get_instance_manager
-from loregarden.services.parallel_queue import LIVE_ORCHESTRATION_STATUSES, LIVE_RUN_STATUSES
+from loregarden.services.parallel_queue import LIVE_ORCHESTRATION_STATUSES
 from sqlmodel import Session
 
 logger = logging.getLogger(__name__)
@@ -74,7 +76,7 @@ def _owner_live(session: Session, owner: str) -> bool:
     run = session.get(AgentRun, owner)
     if run is None:
         return False
-    if run.status in LIVE_RUN_STATUSES:
+    if run.status in UNFINISHED_RUN_STATUSES:
         return True
     if not run.orchestration_run_id:
         return False
@@ -120,21 +122,15 @@ def _disable_on_failure(sweep: IdleSweep, state: SweepState) -> None:
         logger.warning("Idle instance sweep turned itself off: %s", state.disabled_reason)
 
 
+def _still_enabled() -> bool:
+    """Whether the sweep is still on; it turns itself off after a stop it could not make."""
+    return not _STATE.disabled_reason
+
+
 def _tick() -> None:
     sweep_idle_instances(
         get_instance_manager(), idle=timedelta(minutes=settings.instance_idle_stop_minutes)
     )
-
-
-async def run_instance_idle_loop(interval_seconds: float) -> None:
-    while not _STATE.disabled_reason:
-        try:
-            await asyncio.sleep(interval_seconds)
-            await asyncio.to_thread(_tick)
-        except asyncio.CancelledError:
-            raise
-        except Exception:  # noqa: BLE001 — the loop outliving a bad tick is the point; logged below
-            logger.exception("Idle instance sweep failed; trying again next tick")
 
 
 def start_instance_idle_loop() -> asyncio.Task | None:
@@ -142,5 +138,12 @@ def start_instance_idle_loop() -> asyncio.Task | None:
     if settings.instance_idle_stop_minutes <= 0 or settings.instance_idle_sweep_seconds <= 0:
         return None
     return asyncio.create_task(
-        run_instance_idle_loop(settings.instance_idle_sweep_seconds), name="instance-idle-sweep"
+        run_every(
+            settings.instance_idle_sweep_seconds,
+            _tick,
+            logger=logger,
+            what="Idle instance sweep",
+            keep_going=_still_enabled,
+        ),
+        name="instance-idle-sweep",
     )

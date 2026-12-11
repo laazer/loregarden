@@ -25,11 +25,11 @@ from loregarden.models.domain import (
     DockerLease,
     DockerLeaseStatus,
 )
-from loregarden.services import docker_leases
-from loregarden.services.capacity_line import leases_ahead
-from loregarden.services.capacity_priority import LeaseNotWaiting, prioritize_lease
-from loregarden.services.docker_board import capacity_status
-from loregarden.services.docker_leases import UnknownLease
+from loregarden.services.capacity import docker_leases
+from loregarden.services.capacity.capacity_line import leases_ahead
+from loregarden.services.capacity.capacity_priority import LeaseNotWaiting, prioritize_lease
+from loregarden.services.capacity.docker_board import capacity_status
+from loregarden.services.capacity.docker_leases import UnknownLease
 from sqlmodel import Session, select
 from tests.mcp_helpers import call_mcp
 from tests.test_capacity_host_pool import _set_ceiling

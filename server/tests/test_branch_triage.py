@@ -6,10 +6,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
-from loregarden.agents.executors.permission_bridge import (
-    BRANCH_TRIAGE_STAGE_KEY,
-    BridgeResult,
-)
+from loregarden.agents.executors.bridge_state import BridgeResult
+from loregarden.agents.executors.permission_bridge import BRANCH_TRIAGE_STAGE_KEY
 from loregarden.config import settings
 from loregarden.models.domain import (
     AgentRun,
@@ -1096,7 +1094,7 @@ def _gate_fixture(session, slug: str, root: Path):
     access rather than failing the assertion you wrote.
     """
     from loregarden.models.domain import AgentRun, RunStatus, Ticket, Workspace
-    from loregarden.services.ticket_worktree import resolve_execution_root
+    from loregarden.services.tickets.ticket_worktree import resolve_execution_root
     from tests.worktree_helpers import git as wgit
     from tests.worktree_helpers import make_repo
 

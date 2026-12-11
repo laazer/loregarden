@@ -18,7 +18,7 @@ is not obvious:
 
 from loregarden.models.domain import Ticket
 from loregarden.services.orchestration import OrchestrationService
-from loregarden.services.stage_dispatch_prep import consume_next_agent_pin
+from loregarden.services.stages.stage_dispatch_prep import consume_next_agent_pin
 from sqlmodel import Session, select
 
 

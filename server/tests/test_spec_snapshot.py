@@ -44,7 +44,7 @@ from loregarden.services.spec_snapshot import (
     spec_snapshot,
     stamp_run_spec,
 )
-from loregarden.services.ticket_documents import write_document
+from loregarden.services.tickets.ticket_documents import write_document
 from loregarden.services.workflow_state import initial_stages_json, parse_stage_map
 from sqlmodel import Session, select
 from tests.factories import make_workspace_ticket

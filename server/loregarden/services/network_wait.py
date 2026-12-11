@@ -65,7 +65,7 @@ def provider_reachable() -> bool:
             (settings.network_probe_host, 443), timeout=PROBE_TIMEOUT_SECONDS
         ):
             return True
-    except OSError as exc:  # silent-ok: unreachable is this probe's answer, logged here
+    except OSError as exc:  # unreachable is this probe's answer, logged here
         logger.warning("Network probe to %s failed: %s", settings.network_probe_host, exc)
         return False
 

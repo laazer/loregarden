@@ -26,7 +26,7 @@ from loregarden.services.reference_survey.initiatives import follow, resolve_ini
 from loregarden.services.reference_survey.queue import Enqueued, enqueue_source, resolve_workspaces
 from loregarden.services.reference_survey.schemas import SourceIn
 from loregarden.services.reference_survey.topics import TOPICS
-from loregarden.services.ticket_service import TicketService
+from loregarden.services.tickets.ticket_service import TicketService
 from loregarden.services.workflow_service import WorkflowService
 from pydantic import BaseModel, Field
 from sqlmodel import Session, col, func, select

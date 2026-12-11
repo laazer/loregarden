@@ -32,8 +32,8 @@ from loregarden.models.domain import (
     utcnow,
 )
 from loregarden.services import merge_queue_github, merge_queue_loop
-from loregarden.services.git_automation import StepResult
-from loregarden.services.git_merge_noco import MergeOutcome
+from loregarden.services.git.git_automation import StepResult
+from loregarden.services.git.git_merge_noco import MergeOutcome
 from loregarden.services.github_pr_listing import GitHubReadError
 from loregarden.services.merge_queue import Candidate, enqueue, retry, transition, withdraw
 from loregarden.services.merge_queue_cards import queue_card_title
@@ -43,7 +43,7 @@ from loregarden.services.merge_queue_loop import MergeQueueLoop, MergeVerdict, m
 from loregarden.services.merge_queue_reports import MergeQueueStopCard
 from loregarden.services.merge_queue_stop_reasons import STOP_POLICIES
 from loregarden.services.pull_request_merge import MergeFailed
-from loregarden.services.ticket_pull_request import GhCheck
+from loregarden.services.tickets.ticket_pull_request import GhCheck
 from sqlmodel import Session, select
 from tests.repo_templates import from_template
 

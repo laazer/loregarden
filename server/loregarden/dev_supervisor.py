@@ -27,8 +27,21 @@ This supervisor replaces the reloader:
   load once took 182s against the 180s deadline, and the "failed, nothing may be
   serving" it left behind was read by every run's doctor for the hours the
   worker then served.
+- A second supervisor started for the same state directory while the first
+  still holds the port says so in one line and exits 0, before it touches the
+  log or the sentinel. A second `task dev` once rotated the running server's
+  ``server.log`` out from under it and, by touching the sentinel, reloaded it,
+  then died on ``EADDRINUSE`` with a traceback.
 - Everything the worker prints goes to the terminal and to ``server.log`` in
   the state directory, and each outcome is written to ``status.json`` there.
+- The worker's output pipe is drained no matter what. When the disk filled, a
+  failed write to ``server.log`` killed the thread reading the pipe; the worker
+  then blocked writing its next log line, and every request hung while
+  ``status.json`` still said ``ok``. A failed write now drops the line, warns
+  on stderr once, names the fault in ``status.json``'s detail, and retries the
+  destination every ``SINK_RETRY_SECONDS``. A reader that dies anyway is
+  noticed on the next tick: the worker it left undrained is killed and handled
+  as a crash, so the status says **failed** instead of ``ok``.
   `scripts/reload-backend.sh` waits on that file, and the doctor's
   ``dev_server_reload`` check reports a refused or failed reload to every run.
 
@@ -40,6 +53,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import errno
 import json
 import os
 import signal
@@ -51,6 +65,7 @@ import time
 import urllib.error
 import urllib.request
 from collections import deque
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from enum import StrEnum
@@ -73,6 +88,11 @@ POLL_SECONDS = 0.5
 PROBE_TIMEOUT_SECONDS = 2.0
 #: Bind addresses that are not themselves reachable; `/health` is probed on loopback.
 WILDCARD_HOSTS = frozenset({"0.0.0.0", "::", ""})
+#: After a failed write, how long a destination drops lines before it is tried again.
+#: A full disk does not clear between two lines, and retrying every line would
+#: cost a failing syscall (and a reopen) per line of a chatty worker; the drop
+#: count says how much was lost when the destination recovers.
+SINK_RETRY_SECONDS = 30.0
 
 
 class ReloadState(StrEnum):
@@ -138,6 +158,95 @@ def _mtime_ns(path: Path) -> int:
         return 0
 
 
+def _warn(message: str) -> None:
+    """A line on stderr for a fault in the supervisor's own output.
+
+    Not through `_emit`: the destinations it writes are what failed.
+    """
+    stamp = datetime.now(timezone.utc).strftime("%H:%M:%SZ")
+    try:
+        sys.stderr.write(f"[dev-supervisor {stamp}] WARNING: {message}\n")
+        sys.stderr.flush()
+    except (
+        OSError,
+        ValueError,
+    ):  # silent-ok: stderr is the last channel, nothing is left to report to; sink faults and a dead pump also reach status.json
+        pass
+
+
+class _Sink:
+    """One destination for worker output, which a failed write must not stop.
+
+    A write that raises drops the line and starts a fault episode: one warning,
+    then lines are counted and dropped until `SINK_RETRY_SECONDS` have passed,
+    when the destination is reopened and tried again. Reopening by path also
+    picks up a log that was rotated, deleted or recreated meanwhile.
+    """
+
+    def __init__(self, name: str, opener: Callable[[], TextIO]) -> None:
+        self.name = name
+        self._opener = opener
+        self.stream: TextIO | None = opener()
+        #: What the current fault episode is, or None while writes succeed.
+        self.fault: str | None = None
+        self.dropped = 0
+        self._retry_at = 0.0
+
+    def write(self, text: str) -> None:
+        if self.fault is not None:
+            if time.monotonic() < self._retry_at:
+                self.dropped += 1
+                return
+            self._reopen()
+        try:
+            if self.stream is None:
+                raise ValueError(f"{self.name} is not open")
+            self.stream.write(text)
+            self.stream.flush()
+        except (OSError, ValueError) as exc:
+            self._broke(exc)
+            return
+        if self.fault is not None:
+            _warn(f"writing {self.name} works again; {self.dropped} line(s) were dropped")
+            self.fault = None
+            self.dropped = 0
+
+    def reopen_if_moved(self, path: Path) -> None:
+        """Reopen when `path` no longer names the open file (rotated or deleted)."""
+        if self.stream is None or self.fault is not None:
+            return
+        try:
+            moved = os.stat(path).st_ino != os.fstat(self.stream.fileno()).st_ino
+        except FileNotFoundError:
+            moved = True
+        except (OSError, ValueError) as exc:
+            self._broke(exc)
+            return
+        if moved:
+            _warn(f"{path} no longer names the open log; reopening it")
+            self.close()
+            self._reopen()
+
+    def close(self) -> None:
+        if self.stream is not None:
+            with contextlib.suppress(OSError, ValueError):
+                self.stream.close()
+            self.stream = None
+
+    def _reopen(self) -> None:
+        try:
+            self.stream = self._opener()
+        except OSError as exc:
+            self._broke(exc)
+
+    def _broke(self, exc: Exception) -> None:
+        self._retry_at = time.monotonic() + SINK_RETRY_SECONDS
+        if self.fault is None:
+            self.fault = f"writing {self.name} failed ({exc}); dropping its lines"
+            _warn(f"{self.fault}, retrying every {SINK_RETRY_SECONDS:g}s")
+        self.dropped += 1
+
+
 @dataclass(frozen=True)
 class _LateWorker:
     trigger: int
@@ -158,16 +267,27 @@ class Supervisor:
         self.graceful_seconds: int = args.graceful_seconds
         self.state_dir.mkdir(parents=True, exist_ok=True)
         self.log_path = self.state_dir / LOG_FILE
+        # The port first: a start that loses it must leave the serving
+        # supervisor's log and sentinel exactly as they were.
+        self.sock = self._bind(args.host, args.port)
+        self.sentinel.touch(exist_ok=True)
         self._rotate_log()
-        self.log: TextIO = self.log_path.open("a", encoding="utf-8", buffering=1)
+        self.log = _Sink(str(self.log_path), self._open_log)
+        # The terminal "reopens" as itself: a write to it is simply tried again.
+        self.stdout = _Sink("the supervisor's stdout", lambda: sys.stdout)
         self.tail: deque[str] = deque(maxlen=TAIL_LINES)
         self.lock = threading.Lock()
-        self.sock = self._bind(args.host, args.port)
         self.worker: subprocess.Popen[str] | None = None
         self.stopping = False
         #: A worker past its ready deadline but still alive: what it was brought up
         #: for, and when, so the tick that finally hears it can say how late it was.
         self.late: _LateWorker | None = None
+        #: The thread draining the current worker's output, and why it died if it did.
+        self.pump: threading.Thread | None = None
+        self.pump_error: str | None = None
+        #: The last outcome recorded, re-recorded when an output fault starts or ends.
+        self._last: tuple[ReloadState, int, str, list[str]] | None = None
+        self._recorded_faults: tuple[str, ...] = ()
 
     # -- output -------------------------------------------------------------
 
@@ -175,35 +295,66 @@ class Supervisor:
         if self.log_path.exists() and self.log_path.stat().st_size > LOG_ROTATE_BYTES:
             os.replace(self.log_path, self.log_path.with_suffix(".log.1"))
 
+    def _open_log(self) -> TextIO:
+        return self.log_path.open("a", encoding="utf-8", buffering=1)
+
     def _emit(self, line: str) -> None:
         with self.lock:
-            sys.stdout.write(line)
-            sys.stdout.flush()
+            self.stdout.write(line)
             self.log.write(line)
+
+    def output_faults(self) -> tuple[str, ...]:
+        return tuple(sink.fault for sink in (self.stdout, self.log) if sink.fault is not None)
 
     def say(self, message: str) -> None:
         stamp = datetime.now(timezone.utc).strftime("%H:%M:%SZ")
         self._emit(f"[dev-supervisor {stamp}] {message}\n")
 
     def _pump(self, worker: subprocess.Popen[str]) -> None:
+        """Drain the worker's output until it closes. `_emit` does not raise for a
+        failed write; anything else that ends this early is kept in `pump_error`
+        for the run loop, since the worker blocks once the pipe fills."""
         assert worker.stdout is not None
-        for line in worker.stdout:
-            self.tail.append(line.rstrip("\n"))
-            self._emit(line)
+        try:
+            for line in worker.stdout:
+                self.tail.append(line.rstrip("\n"))
+                self._emit(line)
+        except Exception as exc:  # noqa: BLE001 - any cause leaves the worker undrained; check_pump acts on it
+            self.pump_error = f"{type(exc).__name__}: {exc}"
+            _warn(f"the output pump for worker {worker.pid} died: {self.pump_error}")
 
     def record(self, state: ReloadState, trigger: int, detail: str, *, tail: list[str]) -> None:
+        """Write the outcome to `status.json`, naming any output fault in its detail.
+
+        A status that cannot be written (the same full disk) is warned on stderr
+        rather than raised: the run loop that called this keeps the worker drained.
+        """
+        self._last = (state, trigger, detail, tail)
+        faults = self.output_faults()
+        self._recorded_faults = faults
+        if faults:
+            detail = f"{detail}; " + "; ".join(faults)
         worker_pid = self.worker.pid if self.worker and self.worker.poll() is None else None
-        _write_status(
-            self.state_dir,
-            Status(
-                state=state,
-                trigger=trigger,
-                detail=detail,
-                log_file=str(self.log_path),
-                log_tail=tail,
-                worker_pid=worker_pid,
-            ),
-        )
+        try:
+            _write_status(
+                self.state_dir,
+                Status(
+                    state=state,
+                    trigger=trigger,
+                    detail=detail,
+                    log_file=str(self.log_path),
+                    log_tail=tail,
+                    worker_pid=worker_pid,
+                ),
+            )
+        except OSError as exc:
+            _warn(f"could not write {self.state_dir / STATUS_FILE} ({exc}): {state} - {detail}")
+
+    def surface_output_faults(self) -> None:
+        """Re-record the last outcome when an output fault starts or ends."""
+        if self._last is not None and self.output_faults() != self._recorded_faults:
+            state, trigger, detail, tail = self._last
+            self.record(state, trigger, detail, tail=tail)
 
     # -- worker -------------------------------------------------------------
 
@@ -211,32 +362,64 @@ class Supervisor:
     def _bind(host: str, port: int) -> socket.socket:
         family = socket.AF_INET6 if ":" in host else socket.AF_INET
         sock = socket.socket(family, socket.SOCK_STREAM)
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        sock.bind((host, port))
-        sock.listen(2048)
+        try:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            sock.bind((host, port))
+            sock.listen(2048)
+        except OSError:
+            sock.close()
+            raise
         sock.set_inheritable(True)
         return sock
 
     def start_worker(self) -> None:
-        self.tail.clear()
         fd = self.sock.fileno()
         command = [
             sys.executable, "-m", "uvicorn", self.app,
             "--fd", str(fd),
             "--timeout-graceful-shutdown", str(self.graceful_seconds),
         ]  # fmt: skip
+        self.spawn(command, pass_fds=(fd,))
+
+    def spawn(self, command: list[str], *, pass_fds: tuple[int, ...] = ()) -> subprocess.Popen[str]:
+        """Start `command` as the worker, with a thread draining its output."""
+        self.tail.clear()
         worker = subprocess.Popen(
             command,
-            pass_fds=(fd,),
+            pass_fds=pass_fds,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             stdin=subprocess.DEVNULL,
             text=True,
+            # A line that is not UTF-8 must not end the pump: it is decoded lossily.
+            errors="replace",
             bufsize=1,
         )
         self.worker = worker
-        threading.Thread(target=self._pump, args=(worker,), daemon=True).start()
+        self.pump_error = None
+        self.pump = threading.Thread(target=self._pump, args=(worker,), daemon=True)
+        self.pump.start()
         self.say(f"worker {worker.pid} starting")
+        return worker
+
+    def check_pump(self) -> str | None:
+        """Why a live worker's output is no longer drained, having killed it; else None.
+
+        A worker nobody drains blocks on its next write once the pipe's 64 KB
+        fill, and then answers nothing while it looks alive. It is killed rather
+        than stopped gracefully, which would wait on that same blocked write; the
+        caller handles it as a crash, so the status says failed.
+        """
+        worker = self.worker
+        if worker is None or worker.poll() is not None:
+            return None
+        if self.pump is None or self.pump.is_alive():
+            return None
+        reason = f"the worker's output pump died ({self.pump_error or 'no exception recorded'})"
+        self.say(f"{reason}; killing worker {worker.pid} before it blocks on a full pipe")
+        worker.kill()
+        worker.wait()
+        return reason
 
     def stop_worker(self) -> None:
         worker, self.worker = self.worker, None
@@ -367,6 +550,9 @@ class Supervisor:
         crashes = 0 if self._bring_up(trigger, "started") else MAX_CRASH_RESTARTS
         while not self.stopping:
             time.sleep(POLL_SECONDS)
+            with self.lock:
+                self.log.reopen_if_moved(self.log_path)
+            self.surface_output_faults()
             current = _mtime_ns(self.sentinel)
             if current != trigger:
                 trigger = current
@@ -375,9 +561,10 @@ class Supervisor:
                 continue
             if self.check_late():
                 crashes = 0
+            undrained = self.check_pump()
             if self.worker is not None and self.worker.poll() is not None:
                 self.late = None
-                self._fail(trigger, "the worker died")
+                self._fail(trigger, undrained or "the worker died")
                 self.worker = None
                 if crashes < MAX_CRASH_RESTARTS:
                     delay = CRASH_BACKOFF_SECONDS[min(crashes, len(CRASH_BACKOFF_SECONDS) - 1)]
@@ -396,6 +583,47 @@ class Supervisor:
         self.say(f"received signal {signum}; stopping")
 
 
+def _is_supervisor(pid: int) -> bool:
+    """Whether `pid` is a live dev supervisor, not a recycled pid."""
+    if pid == os.getpid():
+        return False
+    try:
+        os.kill(pid, 0)
+    except (ProcessLookupError, PermissionError):
+        # silent-ok: a dead pid, or another user's, is the answer "not this checkout's
+        # supervisor"; the caller then reports the port as held by something else
+        return False
+    result = subprocess.run(
+        ["ps", "-o", "command=", "-p", str(pid)],  # noqa: S607 - fixed argv, no shell
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return result.returncode == 0 and "loregarden.dev_supervisor" in result.stdout
+
+
+def port_in_use_message(state_dir: Path, port: int) -> tuple[int, str]:
+    """The exit code and one line for a start that found its port taken.
+
+    0 when this state directory's own supervisor is alive and holds it (the
+    server you asked for is already running); 1 when something else does.
+    """
+    try:
+        status = read_status(state_dir)
+    except ValueError as exc:
+        return 1, f"port {port} is already in use, and {exc}"
+    if status is not None and _is_supervisor(status.supervisor_pid):
+        return 0, (
+            f"port {port} is already served by dev supervisor {status.supervisor_pid} "
+            f"(last: {status.state} - {status.detail}); not starting a second one. "
+            f"Reload it with scripts/reload-backend.sh; its log is {state_dir / LOG_FILE}"
+        )
+    return 1, (
+        f"port {port} is already in use by a process that is not this checkout's dev "
+        f"supervisor; find it with `lsof -nP -iTCP:{port} -sTCP:LISTEN`"
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m loregarden.dev_supervisor")
     parser.add_argument("--app", default="loregarden.main:app")
@@ -412,11 +640,21 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    supervisor = Supervisor(build_parser().parse_args(argv))
+    args = build_parser().parse_args(argv)
+    try:
+        supervisor = Supervisor(args)
+    except OSError as exc:
+        if exc.errno != errno.EADDRINUSE:
+            raise
+        code, message = port_in_use_message(Path(args.state_dir), args.port)
+        print(f"[dev-supervisor] {message}", file=sys.stdout if code == 0 else sys.stderr)
+        return code
     signal.signal(signal.SIGTERM, supervisor.shutdown)
     signal.signal(signal.SIGINT, supervisor.shutdown)
-    with contextlib.closing(supervisor.log):
+    try:
         return supervisor.run()
+    finally:
+        supervisor.log.close()
 
 
 if __name__ == "__main__":

@@ -51,7 +51,7 @@ from loregarden.services.operations.spec import Caller, OperationId, Transport
 from loregarden.services.operations.ticket_writes import TicketCreateArgs
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.seed import seed_database
-from loregarden.services.ticket_service import TicketService
+from loregarden.services.tickets.ticket_service import TicketService
 from loregarden.services.workflow_service import resolve_ticket_stages
 from loregarden.services.workflow_state import set_stage_status
 from sqlalchemy import event
@@ -381,9 +381,9 @@ def _via_operations_ticket_writes(session: Session, parent: Ticket) -> None:
 #: which `_via_direct_orm_flush` exercises directly.
 STARTED_BRICK_WRITERS: dict[str, Callable[[Session, Ticket], None]] = {
     "direct ORM flush": _via_direct_orm_flush,
-    "services/ticket_service.py": _via_ticket_service_create,
+    "services/tickets/ticket_service.py": _via_ticket_service_create,
     "services/hierarchy_service.py": _via_hierarchy_reparent,
-    "services/ticket_manual_edit.py": _via_ticket_manual_edit,
+    "services/tickets/ticket_manual_edit.py": _via_ticket_manual_edit,
     "services/operations/ticket_writes.py": _via_operations_ticket_writes,
 }
 

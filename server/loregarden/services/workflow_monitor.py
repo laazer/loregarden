@@ -29,7 +29,6 @@ from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 
 from loregarden.core.stage_groups import emptied_groups, group_members
-from loregarden.core.state_machine import StateMachine
 from loregarden.core.workflow_loader import get_template_stages_at_version
 from loregarden.models.domain import (
     AUTO_FIXABLE_CONDITIONS,
@@ -46,10 +45,10 @@ from loregarden.models.domain import (
     RunStatus,
     StageStatus,
     Ticket,
-    TicketState,
     WorkflowInstance,
     WorkflowTemplate,
 )
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.models.domain.workflow_monitor import (
     AUTOFIX_REFUSED_TITLE,
     MonitorFinding,
@@ -64,16 +63,16 @@ from loregarden.services.orchestration_profile import (
     MonitorConfig,
     resolve_orchestration_profile,
 )
-from loregarden.services.run_duration_stats import (
+from loregarden.services.runs.run_duration_stats import (
     MIN_SAMPLES,
     DurationStats,
     cached_duration_stats,
     load_stage_duration_profiles,
 )
-from loregarden.services.stage_timeouts import STAGE_TIMEOUT_BUDGETS
+from loregarden.services.stages.stage_timeouts import STAGE_TIMEOUT_BUDGETS
 from loregarden.services.studio_drift import detect_all_drift
 from loregarden.services.studio_routing import SKIP_CONDITIONS
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.triage_service import TRIAGE_AGENT_ID
 from loregarden.services.workflow_state import parse_stage_map, set_stage_status
 from sqlalchemy.orm import load_only
@@ -328,6 +327,9 @@ def _detect_draft_drift(session: Session) -> list[MonitorFinding]:
                 "stages_added": ", ".join(drift.stages_added) or "-",
                 "stages_removed": ", ".join(drift.stages_removed) or "-",
                 "stages_changed": ", ".join(sorted(drift.stages_changed)) or "-",
+                "workflow_gates_changed": str(
+                    drift.draft_gate_commands != drift.template_gate_commands
+                ).lower(),
                 "stranded_tickets": str(drift.stranded.count),
             },
         )
@@ -463,7 +465,7 @@ def _detect_stale_cursors(session: Session, ticket_id: str | None) -> list[Monit
 
     findings = []
     for ticket, instance in session.exec(statement).all():
-        if ticket.state in (TicketState.DONE, TicketState.WONT_DO):
+        if ticket.state in CLOSED_TICKET_STATES:
             continue
         stages = _instance_stages(session, instance)
         if not stages or not ticket.workflow_stage_key:
@@ -507,7 +509,7 @@ def _detect_emptied_groups(session: Session, ticket_id: str | None) -> list[Moni
 
     findings = []
     for ticket, instance in session.exec(statement).all():
-        if ticket.state in (TicketState.DONE, TicketState.WONT_DO):
+        if ticket.state in CLOSED_TICKET_STATES:
             continue
         stages = _instance_stages(session, instance)
         if not stages:
@@ -564,7 +566,7 @@ def _detect_unsettled_stages(session: Session, ticket_id: str | None) -> list[Mo
     """
     statement = select(Ticket).where(
         col(Ticket.workflow_stage_status) == StageStatus.BLOCKED,
-        col(Ticket.state).not_in(list(StateMachine.TERMINAL_TICKET_STATES)),
+        col(Ticket.state).not_in(list(CLOSED_TICKET_STATES)),
     )
     if ticket_id:
         statement = statement.where(col(Ticket.id) == ticket_id)

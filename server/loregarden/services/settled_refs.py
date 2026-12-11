@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 
 #: Where a tip the branch is reset away from is kept: the base held it whole,
 #: so every landing it contains is delivered, and `base_delivery` reads them

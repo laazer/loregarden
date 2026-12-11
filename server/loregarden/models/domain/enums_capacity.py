@@ -16,7 +16,7 @@ class DockerFootprint(StrEnum):
     """What a docker claim costs, as a named size rather than a bare number.
 
     A closed vocabulary the control plane owns, so it is an enum: a caller says
-    ``stack`` and the pricing table in ``services.docker_capacity`` turns that
+    ``stack`` and the pricing table in ``services.capacity.docker_capacity`` turns that
     into cpus and memory. ``CUSTOM`` is the escape hatch for a caller that knows
     its own numbers; ``NONE`` is what a workflow stage carries when it never
     touches docker, and is spelled as a member rather than as ``None`` so the

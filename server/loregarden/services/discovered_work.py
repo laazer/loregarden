@@ -16,8 +16,8 @@ The decision itself, and the round that asks for it, are `scope_round`'s.
 
 from __future__ import annotations
 
-from loregarden.core.state_machine import StateMachine
 from loregarden.models.domain import AgentRun, FindingDecision, Ticket, TicketDiscovery
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from sqlalchemy import or_
 from sqlmodel import Session, col, select
 
@@ -82,7 +82,7 @@ def undecided_findings_of(session: Session, source: Ticket) -> list[tuple[Ticket
         .join(Ticket, col(Ticket.id) == TicketDiscovery.filed_ticket_id)
         .where(TicketDiscovery.source_ticket_id == source.id)
         .where(col(TicketDiscovery.decision).is_(None))
-        .where(col(Ticket.state).not_in(StateMachine.TERMINAL_TICKET_STATES))
+        .where(col(Ticket.state).not_in(CLOSED_TICKET_STATES))
         .order_by(col(TicketDiscovery.filed_at))
     ).all()
     return [(row, ticket) for row, ticket in rows]
@@ -90,7 +90,7 @@ def undecided_findings_of(session: Session, source: Ticket) -> list[tuple[Ticket
 
 def refuse_undecided(session: Session, ticket: Ticket) -> None:
     """Refuse to start an undecided finding. A terminal one starts nothing anyway."""
-    if ticket.state in StateMachine.TERMINAL_TICKET_STATES:
+    if ticket.state in CLOSED_TICKET_STATES:
         return
     discovery = undecided(session, ticket.id)
     if discovery is not None:

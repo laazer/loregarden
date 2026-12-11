@@ -9,7 +9,6 @@ the child ordering for sequential subtree runs.
 
 from __future__ import annotations
 
-from loregarden.core.state_machine import StateMachine
 from loregarden.models.domain import (
     Approval,
     ApprovalKind,
@@ -21,6 +20,7 @@ from loregarden.models.domain import (
     WorkflowStageDef,
     WorkItemType,
 )
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.autopilot_sign_off import (
     RESOLVED_BY_AUTOMATION,
     record_sign_off,
@@ -34,12 +34,12 @@ from loregarden.services.exit_action_ledger import gate_is_operator_judgment_onl
 from loregarden.services.orchestration import ApprovalService, OrchestrationService
 from loregarden.services.orchestration_profile import OrchestrationProfile
 from loregarden.services.studio_routing import is_terminal_stage
-from loregarden.services.ticket_rollup import (
+from loregarden.services.tickets.ticket_rollup import (
     own_reason_to_stay_open,
     reconcile_ancestors,
     reconcile_parent,
 )
-from loregarden.services.ticket_state_service import choose
+from loregarden.services.tickets.ticket_state_service import choose
 from loregarden.services.workflow_state import parse_stage_map, set_stage_status
 from sqlmodel import Session, select
 
@@ -56,7 +56,7 @@ def finalize_aggregator_ticket(
     carries work that landed nowhere or whose own criteria are unanswered: forcing
     its stages shut would close it past both, so the rollup holds it blocked and
     says why (`ticket_rollup.own_reason_to_stay_open`)."""
-    if ticket.state in StateMachine.TERMINAL_TICKET_STATES or ticket.workflow_stage_status in (
+    if ticket.state in CLOSED_TICKET_STATES or ticket.workflow_stage_status in (
         StageStatus.RUNNING,
         StageStatus.AWAITING,
     ):
@@ -202,7 +202,7 @@ def ticket_workflow_complete(orch: OrchestrationService, ticket: Ticket) -> bool
     re-enter execute() which does nothing, still see "incomplete", and pause the
     whole subtree there, never advancing to the remaining siblings.
     """
-    if ticket.state in (TicketState.DONE, TicketState.WONT_DO):
+    if ticket.state in CLOSED_TICKET_STATES:
         return True
     instance, stages = orch._resolve_stages(ticket)
     if not instance or not stages:

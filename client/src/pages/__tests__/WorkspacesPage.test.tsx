@@ -19,6 +19,10 @@ import { LegacyInstancesRedirect, WorkspacesPage } from "../WorkspacesPage";
 
 jest.mock("../../api/client");
 
+jest.mock("../../api/canaryApi", () => ({
+  ...jest.requireActual("../../api/canaryApi"),
+  canaryApi: { list: jest.fn().mockResolvedValue([]), workspace: jest.fn() },
+}));
 jest.mock("../../api/localInstancesApi", () => ({
   localInstancesApi: {
     list: jest.fn(),
@@ -72,7 +76,7 @@ const PRESETS: GatePresets = {
 /**
  * The presets as the server reports them for a profile running `commands`: a
  * preset runs when configured verbatim, or as the equivalent the server matched
- * it to (`services/gate_equivalence.py`), given here as preset → command.
+ * it to (`services/gates/gate_equivalence.py`), given here as preset → command.
  */
 const presetsRunning = (commands: string[], equivalents: Record<string, string> = {}): GatePresets => ({
   ...PRESETS,

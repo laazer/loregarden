@@ -3,7 +3,7 @@
 from datetime import datetime, timedelta, timezone
 
 from loregarden.models.domain import AgentRun, RunStatus, Ticket
-from loregarden.services.run_ledger import (
+from loregarden.services.runs.run_ledger import (
     ERROR_TAIL_LINES,
     build_ledger,
     error_tail,

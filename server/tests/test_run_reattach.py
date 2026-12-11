@@ -26,10 +26,10 @@ import pytest
 from loregarden.models.domain import AgentRun, RunStatus, Ticket, Workspace
 from loregarden.models.domain.process_enums import DetachedStopOutcome
 from loregarden.services import process_identity
-from loregarden.services.run_detached_stop import stop_detached_process
-from loregarden.services.run_lease import agent_run_lease_expired
-from loregarden.services.run_reattach import reattach_surviving_runs, surviving_runs
-from loregarden.services.run_service import fail_interrupted_runs
+from loregarden.services.runs.run_detached_stop import stop_detached_process
+from loregarden.services.runs.run_lease import agent_run_lease_expired
+from loregarden.services.runs.run_reattach import reattach_surviving_runs, surviving_runs
+from loregarden.services.runs.run_service import fail_interrupted_runs
 from sqlmodel import Session
 from tests.process_probe import stamp_of
 
@@ -273,7 +273,7 @@ def test_a_run_ps_cannot_answer_about_is_not_adopted_either(session, sleeper, ca
 
     with (
         mock.patch.object(process_identity.subprocess, "run", _ps_times_out),
-        caplog.at_level(logging.WARNING, logger="loregarden.services.run_reattach"),
+        caplog.at_level(logging.WARNING, logger="loregarden.services.runs.run_reattach"),
     ):
         adopted = reattach_surviving_runs(session, interval_seconds=0.05)
         fail_interrupted_runs(session)

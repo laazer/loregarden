@@ -83,6 +83,7 @@ export function emptyStage(order: number): StudioWorkflowStage {
     classify_routes: [],
     parallel_agents: [],
     model: "",
+    gate_commands: [],
   };
 }
 

@@ -42,7 +42,7 @@ the same ticket starts (exclusive), or open while there is none.
 - ``clean_pass`` — the run succeeded and none of the above appeared.
 
 **This module reads no stage report and no verdict, by construction.**
-`services/stage_verdict` answers a routing-time question from live signals
+`services/stages/stage_verdict` answers a routing-time question from live signals
 including the agent's own self-report; this one answers a retrospective
 question from what the control plane recorded. Conflating them would put
 self-report back inside the observed grade, which is the whole defect. A test
@@ -68,15 +68,15 @@ from loregarden.models.domain import (
     OutcomeRung,
     RunStatus,
     Ticket,
-    TicketState,
     UndeterminedReason,
     utcnow,
 )
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES, TERMINAL_RUN_STATUSES
 from loregarden.services.rework_feedback import (
     REWORK_FEEDBACK_KIND,
     rework_feedback_artifact_title,
 )
-from loregarden.services.stage_retry_budget import gate_failure_artifact_title
+from loregarden.services.stages.stage_retry_budget import gate_failure_artifact_title
 from pydantic import BaseModel, ValidationError
 from sqlalchemy import exists, or_
 from sqlalchemy.orm import aliased
@@ -84,8 +84,6 @@ from sqlmodel import Session, col, select
 
 logger = logging.getLogger(__name__)
 
-TERMINAL_RUNS = (RunStatus.SUCCEEDED, RunStatus.FAILED, RunStatus.CANCELLED)
-FINISHED_TICKETS = (TicketState.DONE, TicketState.WONT_DO)
 #: Fix tiers that mean the gate needed fixing before it passed. `AGENT` belongs
 #: here with `MECHANICAL`: its own docstring calls it a fix before the pass, and
 #: leaving it out sent a passed/AGENT gate to the TOP rung.
@@ -176,7 +174,7 @@ def derive_outcome(signals: ObservedSignals) -> Disposition:
     - a terminal non-success with nothing recorded and no later signal possible
       is `no_signal_in_window`, never a clean pass.
     """
-    if signals.status not in TERMINAL_RUNS:
+    if signals.status not in TERMINAL_RUN_STATUSES:
         return Pending()
     if signals.status is RunStatus.CANCELLED or not signals.measurable:
         return Undetermined(reason=UndeterminedReason.NOTHING_TO_MEASURE)
@@ -214,7 +212,7 @@ def collect_signals(session: Session, run: AgentRun) -> ObservedSignals:
         status=run.status,
         rungs=_signals(session, run, run.started_at, end),
         window_closed=end is not None,
-        ticket_finished=ticket is not None and ticket.state in FINISHED_TICKETS,
+        ticket_finished=ticket is not None and ticket.state in CLOSED_TICKET_STATES,
         measurable=True,
     )
 
@@ -287,13 +285,13 @@ def concluded_candidates(session: Session, *, where) -> Sequence[str]:
         select(AgentRun.id)
         .join(Ticket, col(Ticket.id) == AgentRun.ticket_id, isouter=True)
         .where(where)
-        .where(col(AgentRun.status).in_(TERMINAL_RUNS))
+        .where(col(AgentRun.status).in_(TERMINAL_RUN_STATUSES))
         .where(
             or_(
                 AgentRun.status == RunStatus.CANCELLED,
                 col(AgentRun.started_at).is_(None),
                 col(AgentRun.ticket_id).is_(None),
-                col(Ticket.state).in_(FINISHED_TICKETS),
+                col(Ticket.state).in_(CLOSED_TICKET_STATES),
                 reran,
                 blocked,
             )

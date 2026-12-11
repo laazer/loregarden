@@ -22,7 +22,7 @@ from loregarden.models.domain import (
 )
 from loregarden.services.finding_bar import admit_run_report, admitted, unadmitted_reason
 from loregarden.services.orchestrator_decisions import decisions_of
-from loregarden.services.stage_report import Finding, parse_stage_report
+from loregarden.services.stages.stage_report import Finding, parse_stage_report
 from loregarden.services.workflow_state import stages_up_to_done_json
 from sqlmodel import Session, select
 

@@ -52,7 +52,7 @@ from loregarden.models.domain.survey_tables import (
 from loregarden.services.reference_survey.coverage import map_tree
 from loregarden.services.reference_survey.passes import store_map
 from loregarden.services.seed import seed_database
-from loregarden.services.ticket_tags import serialize_tags
+from loregarden.services.tickets.ticket_tags import serialize_tags
 from sqlmodel import Session, col, select
 from tests.factories import make_ticket
 

@@ -30,13 +30,13 @@ from loregarden.services.autopilot_sign_off import signer_for_gate
 from loregarden.services.criterion_check import check_criteria
 from loregarden.services.criterion_ledger import settle_person, settlements_of, unsettled
 from loregarden.services.criterion_review import gate_criteria_lines
-from loregarden.services.gate_approvals import create_workflow_gate_approval
-from loregarden.services.gate_prep import missing_review_kit
+from loregarden.services.gates.gate_approvals import create_workflow_gate_approval
+from loregarden.services.gates.gate_prep import missing_review_kit
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.person_gate import is_a_persons_gate, ticket_person_gate
 from loregarden.services.person_judgment import fact_problem, reason_problem
 from loregarden.services.review_kit import ingest_review_kit
-from loregarden.services.stage_verdict import collect_signals
+from loregarden.services.stages.stage_verdict import collect_signals
 from loregarden.services.workflow_service import resolve_ticket_stages, workflow_instance_for
 from loregarden.services.workflow_state import set_stage_status
 from loregarden.testing.factories import make_artifact

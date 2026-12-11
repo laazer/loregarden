@@ -34,7 +34,7 @@ class AgentTransport(StrEnum):
     word translated at the boundary.
 
     The mechanism is the same either way — `start_new_session=True` plus the
-    `sh -c` wrapper of `services.run_output_files`, which both transports run
+    `sh -c` wrapper of `services.runs.run_output_files`, which both transports run
     identically. What TMUX buys is operator attach: a human can `tmux attach`
     to a live agent. It is also strictly *less* reliable, since its server can
     die independently of both the agent and loregarden, which is why survival

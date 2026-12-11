@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from loregarden.models.domain import OrchestrationRun, Ticket, TicketState
 from loregarden.services.invariants import Violation
-from loregarden.services.run_concurrency import ALREADY_RUNNING_PREFIX
+from loregarden.services.runs.run_concurrency import ALREADY_RUNNING_PREFIX
 from sqlmodel import Session, col, select
 
 

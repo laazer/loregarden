@@ -34,7 +34,7 @@ from loregarden.models.domain import (
 )
 from loregarden.models.domain.block_kinds import is_block_pointer
 from loregarden.services import missing_input_decision
-from loregarden.services.capacity_errors import CAPACITY_UNAVAILABLE_PREFIX
+from loregarden.services.capacity.capacity_errors import CAPACITY_UNAVAILABLE_PREFIX
 from loregarden.services.decision_fold import fold_question_into_decision, pending_question_restated
 from loregarden.services.interruption_messages import (
     DISPATCH_REFUSED_TERMINAL_PARENT_PREFIX,
@@ -54,7 +54,7 @@ from loregarden.services.operation_criteria import (
 from loregarden.services.operator_relay_record import RelayRecord, relay_record
 from loregarden.services.orchestrator_decisions import record_orchestrator_decision
 from loregarden.services.requeue import requeue_stage
-from loregarden.services.ticket_stage_control import StageControl
+from loregarden.services.tickets.ticket_stage_control import StageControl
 from sqlmodel import Session, select
 
 logger = logging.getLogger(__name__)

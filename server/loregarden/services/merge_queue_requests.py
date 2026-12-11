@@ -22,7 +22,7 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.services import merge_queue
-from loregarden.services.git_automation_config import base_branch
+from loregarden.services.git.git_automation_config import base_branch
 from loregarden.services.merge_queue import (
     STATE_STEP,
     STEPS,

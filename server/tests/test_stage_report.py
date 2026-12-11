@@ -9,7 +9,7 @@ from loregarden.models.domain.schemas import WorkflowStageDef
 from loregarden.models.domain.tables import AgentRun
 from loregarden.services import finding_bar
 from loregarden.services.finding_bar import finding_record
-from loregarden.services.stage_report import (
+from loregarden.services.stages.stage_report import (
     MAX_NEXT_STAGE_NOTES_CHARS,
     Finding,
     final_agent_message,

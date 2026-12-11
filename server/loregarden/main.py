@@ -21,6 +21,7 @@ from loregarden.api import (
     branch_triage,
     bulk_queue_operations,
     calendar_events,
+    canaries,
     chat_turn_events,
     ci,
     composer_notes,
@@ -47,7 +48,6 @@ from loregarden.api import (
     queue_events,
     queue_lanes,
     queue_management,
-    queue_review,
     reference_areas,
     reference_library,
     reference_repos,
@@ -106,8 +106,8 @@ from loregarden.services.reconcile_timer import start_reconcile_loop
 from loregarden.services.reconciliation import reconcile_once
 from loregarden.services.reference_survey.feeder import start_survey_loop
 from loregarden.services.reference_survey.research_scheduler import start_research_schedule_loop
-from loregarden.services.run_reattach import reattach_surviving_runs
-from loregarden.services.run_service import (
+from loregarden.services.runs.run_reattach import reattach_surviving_runs
+from loregarden.services.runs.run_service import (
     fail_interrupted_orchestration_runs,
     fail_interrupted_runs,
     settle_stranded_stages,
@@ -119,7 +119,7 @@ from loregarden.services.sandbox_endpoint import (
     verify_this_instance,
 )
 from loregarden.services.seed import seed_database
-from loregarden.services.ticket_studio_run_service import fail_interrupted_studio_turns
+from loregarden.services.tickets.ticket_studio_run_service import fail_interrupted_studio_turns
 from loregarden.services.triage_run_service import fail_interrupted_triage_turns
 from loregarden.services.worktree_lifecycle import reconcile_worktrees
 
@@ -409,6 +409,7 @@ app.include_router(diff_review.router, prefix="/api")
 app.include_router(workspaces.router, prefix="/api")
 app.include_router(workspace_fallback.router, prefix="/api")
 app.include_router(workspace_dashboard.router, prefix="/api")
+app.include_router(canaries.router, prefix="/api")
 app.include_router(calendar_events.router, prefix="/api")
 app.include_router(editor.router, prefix="/api")
 app.include_router(branch_triage.router, prefix="/api")
@@ -449,7 +450,6 @@ app.include_router(queue_lanes.router)
 app.include_router(merge_queue.router)
 app.include_router(queue_management.router)
 app.include_router(bulk_queue_operations.router)
-app.include_router(queue_review.router)
 app.include_router(analytics.router)
 app.include_router(terminal.router)
 app.include_router(queue_events.router)

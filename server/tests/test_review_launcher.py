@@ -13,7 +13,7 @@ from unittest import mock
 import pytest
 from loregarden.models.domain import Workspace
 from loregarden.services import review_launcher as review_launcher_module
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.review_config import LaunchError, LaunchKind, config_status
 from loregarden.services.review_launcher import (
     LaunchPhase,

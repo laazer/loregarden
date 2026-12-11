@@ -24,8 +24,8 @@ from loregarden.models.domain.work_kinds import kind_for_type
 from loregarden.services.conceptual_transitions import clear_conceptual, mark_conceptual
 from loregarden.services.operations.ticket_writes import TicketCreateArgs, TicketUpdateArgs
 from loregarden.services.orchestration import OrchestrationService
-from loregarden.services.ticket_relations import TicketRelationService
-from loregarden.services.ticket_service import TicketService
+from loregarden.services.tickets.ticket_relations import TicketRelationService
+from loregarden.services.tickets.ticket_service import TicketService
 from pydantic import ValidationError
 from sqlmodel import Session, select
 

@@ -993,7 +993,7 @@ def test_a_gitattributes_entry_cannot_empty_the_diff(
     [
         pytest.param(lambda: _load_script("precommit_git_diff"), id="gate-script"),
         pytest.param(
-            lambda: importlib.import_module("loregarden.services.git_subprocess"), id="service"
+            lambda: importlib.import_module("loregarden.services.git.git_subprocess"), id="service"
         ),
     ],
 )
@@ -2045,6 +2045,7 @@ def test_the_bytes_graded_come_from_the_path_that_was_validated(tmp_path: Path) 
 
 GIT_SUBPROCESS_GATE = [sys.executable, str(_SCRIPTS / "py_git_subprocess_check.py")]
 REF_WRITERS_GATE = [sys.executable, str(_SCRIPTS / "py_ref_writers_check.py")]
+ONE_HOME_GATE = [sys.executable, str(_SCRIPTS / "py_one_home_check.py")]
 
 #: An unscrubbed git call: `cwd` says one repository, GIT_DIR may say another.
 GIT_SUBPROCESS_VIOLATION = (

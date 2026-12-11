@@ -11,10 +11,10 @@ from collections.abc import Sequence
 from datetime import date
 
 from loregarden.models.domain import AgentRun, Approval, ApprovalStatus, InvariantReentry
+from loregarden.models.domain.status_groups import TERMINAL_RUN_STATUSES
 from loregarden.services.invariants import Invariant, Violation
-from loregarden.services.run_approvals import (
+from loregarden.services.runs.run_approvals import (
     AGENT_WAITER_KINDS,
-    FINAL_RUN_STATUSES,
     RUN_ENDED,
     close_waiting_approvals,
 )
@@ -28,7 +28,7 @@ def _orphaned_cards(session: Session) -> list[Violation]:
         .join(AgentRun, col(AgentRun.id) == col(Approval.run_id))
         .where(Approval.status == ApprovalStatus.PENDING)
         .where(col(Approval.kind).in_(AGENT_WAITER_KINDS))
-        .where(col(AgentRun.status).in_(FINAL_RUN_STATUSES))
+        .where(col(AgentRun.status).in_(TERMINAL_RUN_STATUSES))
     ).all()
     return [
         Violation(
@@ -52,7 +52,7 @@ def _close_orphaned_cards(session: Session, violations: Sequence[Violation]) -> 
     closed = 0
     for run_id in run_ids:
         run = session.get(AgentRun, run_id)
-        if run is not None and run.status in FINAL_RUN_STATUSES:
+        if run is not None and run.status in TERMINAL_RUN_STATUSES:
             closed += close_waiting_approvals(session, run_id, resolved_by=RUN_ENDED)
     session.commit()
     return closed

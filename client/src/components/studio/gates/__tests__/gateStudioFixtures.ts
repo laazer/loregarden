@@ -59,6 +59,7 @@ export function stage(overrides: Partial<StudioWorkflowStage> = {}): StudioWorkf
     classify_routes: [],
     parallel_agents: [],
     model: "",
+    gate_commands: [],
     ...overrides,
   };
 }
@@ -71,6 +72,7 @@ export function workflow(overrides: Partial<StudioWorkflow> = {}): StudioWorkflo
     description: "",
     stages: [stage()],
     transitions: [],
+    gate_commands: [],
     published_template_id: null,
     published_template_slug: "blobert-tdd",
     ...overrides,

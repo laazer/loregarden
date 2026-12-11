@@ -43,10 +43,10 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from loregarden.services.base_delivery import record_base_holdings
+from loregarden.services.capacity.docker_reaper import reap_docker_leases
 from loregarden.services.chat_feature_loop import advance_feature_loops
 from loregarden.services.chat_wait_watch import poll_chat_waits
 from loregarden.services.dependency_release import mark_parked_waits
-from loregarden.services.docker_reaper import reap_docker_leases
 from loregarden.services.done_ticket_ship import (
     probe_all_workspaces,
     retract_resolved_ships,
@@ -81,6 +81,7 @@ from loregarden.services.invariant_registry import (
     EXHAUSTED_GATES_BLOCK,
     EXTERNAL_RUNS_RECORD_THEIR_START,
     FAILED_RUNS_HAVE_A_FAILURE_KIND,
+    FANOUT_ATTEMPTS_END_WITH_THEIR_RUN,
     FINDINGS_OUTLIVE_THEIR_SOURCE,
     FINISHED_PASSES_CLOSE_THEIR_CARRIER,
     FINISHED_RUNS_LEAVE_NO_WAITING_APPROVAL,
@@ -103,6 +104,7 @@ from loregarden.services.invariant_registry import (
     LANDING_RESOLVERS_HAVE_A_LOOP,
     LANDINGS_CARRY_THE_WORK,
     LANDINGS_SURVIVE_THEIR_BRANCH,
+    LATEST_UX_ANSWERS_IS_READABLE,
     LIVE_WORKSPACES_HAVE_REAL_REPOS,
     NEWEST_DESIGN_OUTPUT_IS_READ,
     NO_DIFF_TICKETS_WAIT_ON_NO_PLANNED_OVERLAP,
@@ -134,6 +136,7 @@ from loregarden.services.invariant_registry import (
     RUN_PARENTS_END_WITH_THEIR_RUN,
     RUNNING_STAGES_HAVE_A_LIVE_RUN,
     RUNS_COMPLETE_ONCE,
+    SETTLED_ATTEMPTS_LEAVE_NO_SPARE_TREE,
     SETTLED_HOLDS_READ_BLOCKED,
     SETTLED_RUNS_LEAVE_NO_OUTPUT_FILES,
     SOURCES_HOLD_NO_FIRST_IN_LINE_PRIORITY,
@@ -166,12 +169,13 @@ from loregarden.services.invariants import Invariant, run_invariant
 from loregarden.services.network_wait_resume import resume_network_waits
 from loregarden.services.nightly_canary import settle_canaries, start_due_canaries
 from loregarden.services.orphaned_orchestrations import ORCHESTRATIONS_OUTLIVE_NO_DRIVER
+from loregarden.services.orphaned_temp_processes import reap_orphaned_temp_processes
 from loregarden.services.parked_stage_resume import (
     resume_stranded_stages,
     resume_usage_limit_waits,
 )
 from loregarden.services.queue_lanes import QueueLaneService
-from loregarden.services.run_service import (
+from loregarden.services.runs.run_service import (
     settle_expired_agent_runs,
     settle_expired_orchestration_leases,
     settle_orphaned_agent_runs,
@@ -179,7 +183,7 @@ from loregarden.services.run_service import (
 )
 from loregarden.services.stranded_drives import FAILED_DRIVES_CONTINUE_PAST_FINISHED_STAGES
 from loregarden.services.terminal_stage_sweep import finish_parked_terminal_tickets
-from loregarden.services.ticket_rollup import reconcile_all_parents
+from loregarden.services.tickets.ticket_rollup import reconcile_all_parents
 from loregarden.services.waiting_tree_check import check_waiting_trees
 from loregarden.services.workflow_monitor import sweep as monitor_sweep
 from sqlmodel import Session
@@ -258,6 +262,11 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     SweepStep("settle_nightly_canaries", settle_canaries, at_startup=False),
     SweepStep("settle_expired_agent_runs", settle_expired_agent_runs),
     SweepStep("settle_orphaned_agent_runs", settle_orphaned_agent_runs),
+    # After the run sweeps, so an attempt whose run they just ended is settled
+    # this pass and its fan-out can be promoted or declined.
+    _invariant(FANOUT_ATTEMPTS_END_WITH_THEIR_RUN),
+    # A settle the receipt gate refused for a passing reason is retried here.
+    _invariant(SETTLED_ATTEMPTS_LEAVE_NO_SPARE_TREE),
     # Before the lease sweep, which would fail an orphan and leave its ticket
     # for a person: a driver that died in a restart is replaced here, its
     # ticket queued to carry on from the stage its surviving agent finished.
@@ -299,6 +308,10 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # Before the landings below: a landing waits for host capacity, and one
     # queued behind a lease this step would free waits its whole budget.
     SweepStep("reap_docker_leases", reap_docker_leases),
+    # Processes an agent's tests left running from a temp checkout loregarden
+    # has since deleted (a killed pytest never ran its teardown). Acts only on a
+    # holder directory that is gone, so work still under way is never touched.
+    SweepStep("reap_orphaned_temp_processes", reap_orphaned_temp_processes),
     # Periodic by the same rule: it selects only tickets with no agent run and
     # no orchestration behind them. It sits after the settlers so a stage they
     # just settled is read at its new status, and before `reconcile_all_parents`
@@ -622,6 +635,7 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # the answer would have been: the stage is requeued and its drive resumed.
     _invariant(ANSWERS_OUTRANK_THE_ASKING_RUN),
     _invariant(NEWEST_DESIGN_OUTPUT_IS_READ),
+    _invariant(LATEST_UX_ANSWERS_IS_READABLE),
     # A stage sign-off waiting on a person whose ticket's review kit says nothing
     # is theirs to judge: opened outside a run, or the kit came later
     # (lg-gate-studio-2810). Approved, with the kit's proof on the history.

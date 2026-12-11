@@ -32,7 +32,7 @@ from loregarden.models.domain import (
     WorkflowTemplate,
     Workspace,
 )
-from loregarden.services import ticket_manual_edit
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.agent_group_runs import group_run_stamp
 from loregarden.services.approval_answers import record_approval_answer
 from loregarden.services.approval_ignore import ignore_approval
@@ -49,8 +49,11 @@ from loregarden.services.dispatch_guard import refuse_dispatch_under_terminal_pa
 from loregarden.services.dispatch_key import commit_keyed_run, dispatch_key, replay_of
 from loregarden.services.exit_action_approvals import ExitActionApprovalMixin
 from loregarden.services.exit_actions import resolve_exit_actions
-from loregarden.services.gate_approvals import create_workflow_gate_approval, gate_would_skip_work
-from loregarden.services.gate_dispatch_check import refuse_unchecked_gate
+from loregarden.services.gates.gate_approvals import (
+    create_workflow_gate_approval,
+    gate_would_skip_work,
+)
+from loregarden.services.gates.gate_dispatch_check import refuse_unchecked_gate
 from loregarden.services.integration_branch_health import refuse_closing_conflicted
 from loregarden.services.landing import land_before_done
 from loregarden.services.operator_questions import (
@@ -61,23 +64,23 @@ from loregarden.services.orchestration_resume import resume_orchestration
 from loregarden.services.provider_fallback import clear_tried
 from loregarden.services.rework_feedback import reset_rework_budget
 from loregarden.services.rework_pause import rework_pause_target
-from loregarden.services.run_completion import (
+from loregarden.services.runs.run_completion import (
     complete_run_tail,
-    release_execution_slot,
     settle_stage_after_failed_completion,
 )
-from loregarden.services.run_errors import failure_reason
-from loregarden.services.run_failure import set_run_status
-from loregarden.services.run_finality import claim_completion, refuse_late_completion
-from loregarden.services.run_log_stream import bootstrap_run_log
-from loregarden.services.stage_dispatch_prep import (
+from loregarden.services.runs.run_errors import failure_reason
+from loregarden.services.runs.run_failure import set_run_status
+from loregarden.services.runs.run_finality import claim_completion, refuse_late_completion
+from loregarden.services.runs.run_log_stream import bootstrap_run_log
+from loregarden.services.runs.run_slot_release import release_execution_slot
+from loregarden.services.stages.stage_dispatch_prep import (
     consume_dispatch_waiver,
     consume_next_agent_pin,
     consume_scope_reroute_pin,
     resolve_run_agent,
 )
-from loregarden.services.stage_readiness import refuse_unready_dispatch
-from loregarden.services.stage_retry_budget import (
+from loregarden.services.stages.stage_readiness import refuse_unready_dispatch
+from loregarden.services.stages.stage_retry_budget import (
     DispatchOrigin,
     blocked_on_stage_retry_budget,
     clear_stage_dispatches,
@@ -85,7 +88,7 @@ from loregarden.services.stage_retry_budget import (
     commit_standalone_stage_dispatch,
     evaluate_standalone_stage_dispatch,
 )
-from loregarden.services.stage_transient_retry import clear_transient_retries
+from loregarden.services.stages.stage_transient_retry import clear_transient_retries
 from loregarden.services.stale_stage_cards import (
     close_stale_stage_cards,
     refuse_answering_a_stale_stage_card,
@@ -97,9 +100,14 @@ from loregarden.services.studio_routing import (
     resolve_stage_execution,
     ticket_stage_definition,
 )
-from loregarden.services.ticket_rollup import has_children, reconcile_ancestors, reconcile_parent
-from loregarden.services.ticket_state_service import choose
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets import ticket_manual_edit
+from loregarden.services.tickets.ticket_rollup import (
+    has_children,
+    reconcile_ancestors,
+    reconcile_parent,
+)
+from loregarden.services.tickets.ticket_state_service import choose
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.tree_publish_scheduler import refuse_closing_unpublished
 from loregarden.services.unresolved_ledger import visible_unresolved
 from loregarden.services.workflow_service import (
@@ -656,7 +664,7 @@ class OrchestrationService:
         if not done_def:
             raise ValueError("Workflow has no done stage")
 
-        if ticket.state in StateMachine.TERMINAL_TICKET_STATES:
+        if ticket.state in CLOSED_TICKET_STATES:
             raise ValueError(f"Ticket is already {ticket.state.value}")
 
         if ticket.workflow_stage_status in (StageStatus.RUNNING, StageStatus.AWAITING):
@@ -699,6 +707,10 @@ class OrchestrationService:
         The first version hooked orchestration completion instead and found
         the ticket already done every time (lg-milestone-that-777).
         """
+        # Landing is git work (merge, verification, the gates it reserves capacity for).
+        # Whatever the caller staged is committed first, or its write lock is held
+        # across all of it; a failed landing commits the same edits with its block.
+        self.session.commit()
         if not land_before_done(self.session, ticket, instance, stages, stage_key=stage_key):
             self.session.add(ticket)
             self.session.add(instance)
@@ -783,7 +795,7 @@ class OrchestrationService:
                 and target_key == ticket.workflow_stage_key
             ):
                 raise ValueError("Current stage must complete before starting another")
-        if ticket.state in StateMachine.TERMINAL_TICKET_STATES:
+        if ticket.state in CLOSED_TICKET_STATES:
             raise ValueError(f"Cannot open human gate for ticket in state: {ticket.state.value}")
 
     def _park_ticket_at_gate(
@@ -895,7 +907,7 @@ class OrchestrationService:
         # clears blocking text and can flip the ticket to IN_PROGRESS, and a
         # guard that raised after it returned a 409 having already erased the
         # operator's blocking diagnosis and left the ticket started.
-        if ticket.state in StateMachine.TERMINAL_TICKET_STATES:
+        if ticket.state in CLOSED_TICKET_STATES:
             raise ValueError(f"Cannot start run for ticket in state: {ticket.state.value}")
 
         # A replay of a dispatch whose run is still in flight gets that run back,

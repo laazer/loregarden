@@ -7,8 +7,8 @@ the guard without pulling the invariant machinery: `invariants` reaches
 
 from __future__ import annotations
 
-from loregarden.core.state_machine import StateMachine
 from loregarden.models.domain import OrchestrationRun, Ticket, TicketDiscovery
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.invariants import Violation
 from sqlalchemy import func
 from sqlmodel import Session, col, select
@@ -26,7 +26,7 @@ def undecided_findings_that_ran(session: Session) -> list[Violation]:
         .join(Ticket, col(Ticket.id) == TicketDiscovery.filed_ticket_id)
         .join(OrchestrationRun, col(OrchestrationRun.ticket_id) == Ticket.id)
         .where(col(TicketDiscovery.decision).is_(None))
-        .where(col(Ticket.state).not_in(StateMachine.TERMINAL_TICKET_STATES))
+        .where(col(Ticket.state).not_in(CLOSED_TICKET_STATES))
         .where(col(OrchestrationRun.started_at) > TicketDiscovery.filed_at)
         .group_by(col(TicketDiscovery.id))
     ).all()

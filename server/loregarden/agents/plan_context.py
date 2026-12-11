@@ -15,6 +15,7 @@ import json
 import logging
 from dataclasses import dataclass
 
+from loregarden.core.json_payload import parse_object
 from loregarden.models.domain import AgentRun, Artifact, ArtifactKind, Ticket
 from sqlmodel import Session, select
 
@@ -68,7 +69,7 @@ def newest_plan(session: Session, ticket: Ticket) -> PlanRead:
     rows = _plan_artifacts(session, ticket)
     for row in rows:
         try:
-            content = json.loads(row.content_json or "{}")
+            content = parse_object(row.content_json or "{}")
         except (TypeError, ValueError):
             # Skipping to the older plan is the alternate path, but a corrupt
             # newest plan silently demotes a later stage to a stale one.
@@ -76,7 +77,7 @@ def newest_plan(session: Session, ticket: Ticket) -> PlanRead:
                 "Plan artifact %s holds unreadable JSON; skipping", row.id, exc_info=True
             )
             continue
-        if isinstance(content, dict) and content:
+        if content:
             return PlanRead(content=content, artifacts=len(rows))
     return PlanRead(content=None, artifacts=len(rows))
 
@@ -135,7 +136,7 @@ def round_plans(session: Session, ticket: Ticket) -> list[tuple[str, dict]]:
         if not in_round:
             continue
         try:
-            content = json.loads(artifact.content_json or "{}")
+            content = parse_object(artifact.content_json or "{}")
         except (TypeError, ValueError):
             # The lane drops out of synthesis entirely; without this line the
             # round just looks like it had one fewer planner.
@@ -145,7 +146,7 @@ def round_plans(session: Session, ticket: Ticket) -> list[tuple[str, dict]]:
                 exc_info=True,
             )
             continue
-        if not isinstance(content, dict) or not content:
+        if not content:
             continue
         label = (run.skill_name if run else "") or (run.agent_id if run else "") or "plan"
         lanes.append((label, content))

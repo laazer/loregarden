@@ -452,7 +452,7 @@ def test_try_request_rejects_an_unknown_method():
 
 
 def _git(cwd: Path, *args: str) -> str:
-    from loregarden.services.git_subprocess import run_git
+    from loregarden.services.git.git_subprocess import run_git
 
     return run_git(list(args), cwd=str(cwd), capture_output=True, text=True, check=True).stdout
 
@@ -461,7 +461,7 @@ def test_landed_scenes_come_from_the_landing_merge_even_once_main_holds_it(tmp_p
     """The branch diff goes empty when the integration branch reaches main; the
     landing merge still names exactly the ticket's scenes, not a sibling's."""
     from loregarden.db.session import engine
-    from loregarden.services.gate_checklist import resolve_review_files, review_scenes
+    from loregarden.services.gates.gate_checklist import resolve_review_files, review_scenes
 
     repo = tmp_path / "game"
     repo.mkdir()
