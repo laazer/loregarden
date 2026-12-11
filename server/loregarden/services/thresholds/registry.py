@@ -1,0 +1,619 @@
+"""One row per threshold an agent-facing document quotes (AC6-AC9).
+
+The registry holds **locators, not values**. The live value is read out of the
+code at resolve time, so a row whose locator stops resolving is a test failure
+and prose and constant cannot drift without one of them being visibly wrong.
+That is the whole mechanism: five constants hand-copied into a skill body is
+five chances to drift silently, and a second copy of the number in this file
+would be a sixth.
+
+Every row also carries what a reader of the generated block needs and a bare
+table never says: where the constant lives, why the value is what it is, the
+condition under which it may be changed, what must be re-run after changing it,
+and what the threshold **cannot see** — so a passing check is not read as a
+passing judgement.
+
+`NOT_EVALUATED` provenance is a value in its own right. A row nobody justified
+says so; a reason invented at the keyboard is the one outcome worse than the
+honest third value, and no test can catch it.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from loregarden.models.domain.threshold_enums import ProvenanceKind
+from loregarden.services.thresholds.resolve import UNIT_FACTORS
+from pydantic import BaseModel, ConfigDict, model_validator
+
+#: What a `NOT_EVALUATED` cell prints. Never an empty cell, a dash or
+#: whitespace, which read as "no provenance needed" and undo AC4 in silence.
+NOT_EVALUATED_WORDS = "not evaluated"
+
+#: Strings that read as "there is nothing here". A required clause may not be
+#: one of them: a dash is not an answer.
+_READS_AS_EMPTY = frozenset({"", "-", "--", "—", "–", ".", "n/a", "na", "tbd", "none", "todo", "?"})
+
+_LOCATOR_KINDS = ("python:", "ts:", "sh:", "none:")
+
+
+def _blank(value: str) -> bool:
+    return value.strip().lower() in _READS_AS_EMPTY
+
+
+class ThresholdSpec(BaseModel):
+    """One threshold: where its constant lives, and everything a reader needs.
+
+    There is deliberately no `value` field. `value_display` is the form a
+    document quotes, which is what the scanner compares *against* the code; it
+    is never the authority for what the code enforces.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    #: The key a placeholder and a generated row name it by.
+    key: str
+    #: `python:<path>:<SYMBOL>`, `ts:…`, `sh:…`, or `none:<why>`.
+    locator: str
+    #: The unit `value_display` is written in. Declared, never inferred.
+    unit: str = ""
+    #: How a document quotes it (`3000`, `10 MB`, `600–800ms`).
+    value_display: str = ""
+    provenance_kind: ProvenanceKind
+    source_url: str = ""
+    reason: str = ""
+    #: `path:SYMBOL`, in prose a reader can follow.
+    where_the_constant_lives: str
+    #: When the value may be changed at all.
+    change_condition: str
+    #: What must be re-run after changing it.
+    rerun_after: str
+    #: What a passing check does NOT tell you.
+    cannot_see: str
+
+    @model_validator(mode="after")
+    def _check(self) -> ThresholdSpec:
+        if _blank(self.key) or _blank(self.locator):
+            raise ValueError("a row needs a key and a locator")
+        if not self.locator.startswith(_LOCATOR_KINDS):
+            raise ValueError(
+                f"{self.key}: locator {self.locator!r} names no known kind "
+                f"({', '.join(_LOCATOR_KINDS)})"
+            )
+        if _blank(self.locator.split(":", 1)[1]):
+            raise ValueError(f"{self.key}: locator {self.locator!r} records nothing after its kind")
+        if self.unit.strip().lower() not in UNIT_FACTORS:
+            raise ValueError(
+                f"{self.key}: unit {self.unit!r} is not declared in resolve.UNIT_FACTORS, so a "
+                "quote in it could only be matched by guessing the magnitude"
+            )
+        if self.provenance_kind is ProvenanceKind.EXTERNAL_SOURCE and not _is_url(self.source_url):
+            raise ValueError(
+                f"{self.key}: EXTERNAL_SOURCE needs a source_url a reader can follow, not "
+                f"{self.source_url!r}"
+            )
+        if self.provenance_kind is ProvenanceKind.REASONED and _blank(self.reason):
+            raise ValueError(f"{self.key}: REASONED needs the reason written down")
+        if self.provenance_kind is ProvenanceKind.MEASURED and _blank(self.reason):
+            raise ValueError(f"{self.key}: MEASURED needs the measurement and its date in `reason`")
+        required = (
+            ("where_the_constant_lives", self.where_the_constant_lives),
+            ("change_condition", self.change_condition),
+            ("rerun_after", self.rerun_after),
+            ("cannot_see", self.cannot_see),
+        )
+        for name, value in required:
+            if _blank(value):
+                raise ValueError(f"{self.key}: {name} is required and may not read as empty")
+        return self
+
+    @property
+    def provenance_display(self) -> str:
+        """The provenance cell: a link, a reason, or the literal words."""
+        if self.provenance_kind is ProvenanceKind.EXTERNAL_SOURCE:
+            return f"external source — {self.source_url}"
+        if self.provenance_kind is ProvenanceKind.MEASURED:
+            return f"measured — {self.reason}"
+        if self.provenance_kind is ProvenanceKind.REASONED:
+            return f"reasoned — {self.reason}"
+        return NOT_EVALUATED_WORDS
+
+
+def _is_url(value: str) -> bool:
+    return value.strip().startswith(("http://", "https://")) and " " not in value.strip()
+
+
+def _row(
+    key: str,
+    locator: str,
+    *,
+    unit: str = "",
+    value_display: str,
+    provenance_kind: ProvenanceKind,
+    source_url: str = "",
+    reason: str = "",
+    where: str = "",
+    change_condition: str,
+    rerun_after: str,
+    cannot_see: str,
+) -> ThresholdSpec:
+    """A row whose `where_the_constant_lives` defaults to its own locator."""
+    if not where:
+        kind, _, tail = locator.partition(":")
+        where = tail if kind != "none" else tail
+    return ThresholdSpec(
+        key=key,
+        locator=locator,
+        unit=unit,
+        value_display=value_display,
+        provenance_kind=provenance_kind,
+        source_url=source_url,
+        reason=reason,
+        where_the_constant_lives=where,
+        change_condition=change_condition,
+        rerun_after=rerun_after,
+        cannot_see=cannot_see,
+    )
+
+
+#: Re-run after editing any row, named here once so every row can point at it.
+_BLOCK_TEST = "server/tests/test_threshold_docs.py::test_generated_block_is_current"
+_REGISTRY_TEST = "server/tests/test_threshold_registry.py::test_every_code_locator_resolves_against_the_live_tree"
+_SCAN_TEST = "server/tests/test_threshold_scan.py::test_scanner_over_the_live_corpus_reports_zero_tier1_failures"
+
+THRESHOLDS: tuple[ThresholdSpec, ...] = (
+    _row(
+        "SKILL_PROMPT_CAP",
+        "python:server/loregarden/skills/registry.py:SKILL_PROMPT_CAP",
+        unit="chars",
+        value_display="3000",
+        provenance_kind=ProvenanceKind.REASONED,
+        reason="a skill is a procedure, and past this the rest of the prompt is squeezed out",
+        change_condition="raise it only when a skill body is genuinely longer than this and the"
+        " whole body is needed in the prompt",
+        rerun_after=_BLOCK_TEST,
+        cannot_see="whether the kept characters are the useful ones",
+    ),
+    _row(
+        "CONTROL_PLANE_MODULE_CAP",
+        "python:server/loregarden/agents/mcp_context.py:CONTROL_PLANE_MODULE_CAP",
+        unit="chars",
+        value_display="12000",
+        provenance_kind=ProvenanceKind.REASONED,
+        reason="the control-plane module is the longest asset an agent must read in full",
+        change_condition="raise it only together with the module it caps, after rendering the"
+        " module against it",
+        rerun_after="server/tests/test_common_asset_caps.py::test_capped_common_asset_fits_its_cap",
+        cannot_see="whether the section the cut removed was the one that mattered",
+    ),
+    _row(
+        "MEMORY_PROTOCOL_MODULE_CAP",
+        "python:server/loregarden/agents/mcp_context.py:MEMORY_PROTOCOL_MODULE_CAP",
+        unit="chars",
+        value_display="8000",
+        provenance_kind=ProvenanceKind.REASONED,
+        reason="the memory protocol fits inside this with its tables intact",
+        change_condition="raise it only together with the module it caps, after rendering the"
+        " module against it",
+        rerun_after="server/tests/test_common_asset_caps.py::test_capped_common_asset_fits_its_cap",
+        cannot_see="whether the section the cut removed was the one that mattered",
+    ),
+    _row(
+        "MAX_REWORK_REROUTES",
+        "python:server/loregarden/services/rework_feedback.py:MAX_REWORK_REROUTES",
+        unit="reroutes",
+        value_display="3",
+        provenance_kind=ProvenanceKind.REASONED,
+        reason="three framings of one fix falsified in a row is evidence about the method",
+        change_condition="clear one ticket's cap with loregarden_requeue_ticket instead; raise"
+        " the constant only with a named unmet criterion",
+        rerun_after="server/tests/test_rework_routing.py::test_a_reject_at_the_cap_still_blocks",
+        cannot_see="whether the rounds already spent found anything a criterion asked for",
+    ),
+    _row(
+        "MAX_SCREENSHOTS",
+        "python:server/loregarden/services/review_kit.py:MAX_SCREENSHOTS",
+        unit="screenshots",
+        value_display="12",
+        provenance_kind=ProvenanceKind.REASONED,
+        reason="a reviewer reads one picture per claim, and a kit past this is a gallery",
+        change_condition="raise it only when a single review genuinely needs more claims pictured",
+        rerun_after="server/tests/test_review_queue.py::test_ingest_stores_screenshot_and_replaces_its_path",
+        cannot_see="whether any picture shows what its caption claims",
+    ),
+    _row(
+        "MAX_CAPTURE_BYTES",
+        "python:server/loregarden/services/review_kit.py:MAX_CAPTURE_BYTES",
+        unit="MB",
+        value_display="10 MB",
+        provenance_kind=ProvenanceKind.REASONED,
+        reason="a full-page screenshot of this control plane's largest pane fits well inside it",
+        change_condition="raise it only when a legitimate capture is refused",
+        rerun_after="server/tests/test_review_queue.py::test_ingest_stores_screenshot_and_replaces_its_path",
+        cannot_see="whether the capture is of the surface the ticket changed",
+    ),
+    _row(
+        "EX_UNAVAILABLE",
+        "sh:.lefthook/scripts/workspace-gates.sh:EX_UNAVAILABLE",
+        unit="exit code",
+        value_display="69",
+        provenance_kind=ProvenanceKind.EXTERNAL_SOURCE,
+        source_url="https://man.freebsd.org/cgi/man.cgi?query=sysexits",
+        reason="",
+        change_condition="never: sysexits defines it, and gate_runner reads it as"
+        " GateOutcome.UNAVAILABLE",
+        rerun_after="server/tests/test_workspace_gates_dispatcher.py::test_unavailable_alone_exits_unavailable",
+        cannot_see="why the gate could not run, only that it could not",
+    ),
+    _row(
+        "EXIT_QUEUE_STALLED",
+        "sh:.lefthook/scripts/capacity-run.sh:EXIT_QUEUE_STALLED",
+        unit="exit code",
+        value_display="75",
+        provenance_kind=ProvenanceKind.EXTERNAL_SOURCE,
+        source_url="https://man.freebsd.org/cgi/man.cgi?query=sysexits",
+        reason="",
+        change_condition="never without changing every caller that reads it as"
+        " 'the line stopped moving'",
+        rerun_after="server/tests/test_capacity_run_wrapper.py::test_the_stall_timeout_is_passed_to_the_cli",
+        cannot_see="whether the holder ahead is hung or merely slow",
+    ),
+    _row(
+        "LOREGARDEN_PUSH_TEST_FILES",
+        "sh:.lefthook/scripts/push-base.sh:LOREGARDEN_PUSH_TEST_FILES",
+        unit="files",
+        value_display="40",
+        provenance_kind=ProvenanceKind.REASONED,
+        reason="the nearest forty files fit inside the push budget on this machine",
+        change_condition="raise it only together with the push budget it has to fit inside",
+        rerun_after="server/tests/test_pytest_target_selection.py::test_mappable_change_is_narrowed",
+        cannot_see="whether the files it chose are the ones the change can break",
+    ),
+    _row(
+        "LOREGARDEN_LAND_TEST_FILES",
+        "sh:.lefthook/scripts/push-base.sh:LOREGARDEN_LAND_TEST_FILES",
+        unit="files",
+        value_display="300",
+        provenance_kind=ProvenanceKind.MEASURED,
+        reason="measured 2026-11-27 over this machine's land runs: at their per-file cost"
+        " this many files is about half the wall limit, beside jest and lint",
+        change_condition="raise it only together with the wall limit it has to fit inside; the"
+        " merge queue runs CI's full suite on what the cap leaves out",
+        rerun_after="server/tests/test_pytest_target_selection.py::test_a_landing_takes_its_file_budget_from_the_environment_and_ignores_the_pushes",
+        cannot_see="whether the files it left out are the ones the landing can break",
+    ),
+    _row(
+        "LOREGARDEN_PUSH_BUDGET_SECONDS",
+        "sh:.lefthook/scripts/server-tests.sh:LOREGARDEN_PUSH_BUDGET_SECONDS",
+        unit="seconds",
+        value_display="300",
+        provenance_kind=ProvenanceKind.REASONED,
+        reason="a push a person waits for, measured against the median hook run",
+        change_condition="raise it only when the median push genuinely needs longer; it is a"
+        " report, not a kill",
+        rerun_after="server/tests/test_push_run_log.py::test_the_report_counts_fallbacks_and_the_median_over_the_window",
+        cannot_see="whether the suite it ran was the one the diff reaches",
+    ),
+    _row(
+        "LOREGARDEN_TEST_WALL_LIMIT_SECONDS",
+        "sh:.lefthook/scripts/server-tests.sh:LOREGARDEN_TEST_WALL_LIMIT_SECONDS",
+        unit="seconds",
+        value_display="1800",
+        provenance_kind=ProvenanceKind.REASONED,
+        reason="a hook run past half an hour is hung rather than slow",
+        change_condition="lower it when the suite gets faster; raising it hides a hang",
+        rerun_after="server/tests/test_wall_limit.py::test_a_run_past_the_limit_is_stopped_and_names_its_slowest_files",
+        cannot_see="whether a run under the limit was slow for a reason worth fixing",
+    ),
+    _row(
+        "MAX_FILE_LINES",
+        "ts:.lefthook/scripts/ts_organization_check.cjs:MAX_FILE_LINES",
+        unit="lines",
+        value_display="1200",
+        provenance_kind=ProvenanceKind.REASONED,
+        reason="a module past this has stopped being one thing, measured against this tree",
+        change_condition="split the file instead; the gate exists to make that the cheaper move",
+        rerun_after="server/tests/test_organization_file_length_gate.py::test_production_cap_is_unchanged",
+        cannot_see="whether the lines under the cap are cohesive",
+    ),
+    _row(
+        "UI_DURATION_CEILING_MS",
+        "ts:.lefthook/scripts/ts_motion_check.cjs:UI_DURATION_CEILING_MS",
+        unit="ms",
+        value_display="400",
+        provenance_kind=ProvenanceKind.EXTERNAL_SOURCE,
+        source_url="https://github.com/laazer/lore-eden/blob/main/packages/ui/tokens/specs.ts",
+        reason="",
+        change_condition="change the token set in @lore-eden/ui first; this mirrors it",
+        rerun_after="server/tests/test_motion_gate.py::test_a_hardcoded_ui_duration_names_its_token",
+        cannot_see="whether the motion under the ceiling reads as deliberate",
+    ),
+    _row(
+        "REPEATED",
+        "ts:client/src/lib/usabilityCheck.ts:REPEATED",
+        unit="rows",
+        value_display="12",
+        provenance_kind=ProvenanceKind.REASONED,
+        reason="the same sentence this many times is a wall, whatever varies inside it",
+        change_condition="change it with the grouping rule in CLAUDE.md, which quotes the same"
+        " number",
+        rerun_after='client/src/lib/__tests__/usabilityCheckRepeatedText.test.ts::"stays silent at the threshold, identical or not"',
+        cannot_see="whether the rows under it are worth reading",
+    ),
+    _row(
+        "LONG_LIST",
+        "ts:client/src/lib/usabilityCheck.ts:LONG_LIST",
+        unit="items",
+        value_display="50",
+        provenance_kind=ProvenanceKind.REASONED,
+        reason="a list this long with no way to narrow it cannot be used, measured on the"
+        " prod-shape scenario",
+        change_condition="change it with the filter rule in CLAUDE.md, which quotes the same"
+        " number",
+        rerun_after='client/src/lib/__tests__/usabilityCheck.test.ts::"flags a run of cards past the long-list threshold with no way to narrow it"',
+        cannot_see="whether the filter a surface offers narrows by anything an operator asks for",
+    ),
+    _row(
+        "TABULAR_ITEMS",
+        "ts:client/src/lib/usabilityCheck.ts:TABULAR_ITEMS",
+        unit="items",
+        value_display="8",
+        provenance_kind=ProvenanceKind.REASONED,
+        reason="this many items sharing one shape are records, and records are rows",
+        change_condition="change it with the list-versus-table rule in CLAUDE.md, which quotes"
+        " the same number",
+        rerun_after='client/src/lib/__tests__/usabilityCheck.test.ts::"flags list items that all repeat a name and four attributes"',
+        cannot_see="whether a table would answer the operator's question better than the list",
+    ),
+    _row(
+        "TABULAR_FIELDS",
+        "ts:client/src/lib/usabilityCheck.ts:TABULAR_FIELDS",
+        unit="fields",
+        value_display="5",
+        provenance_kind=ProvenanceKind.REASONED,
+        reason="a name and three short tags is still a list; a name and four attributes is a row",
+        change_condition="change it with the list-versus-table rule in CLAUDE.md, which quotes"
+        " the same number",
+        rerun_after='client/src/lib/__tests__/usabilityCheck.test.ts::"flags list items that all repeat a name and four attributes"',
+        cannot_see="whether the fields it counted are the ones a reader compares across",
+    ),
+    _row(
+        "FS_MICRO",
+        "ts:client/src/index.css:--fs-micro",
+        unit="px",
+        value_display="11",
+        provenance_kind=ProvenanceKind.MEASURED,
+        reason="measured 2026-11-26 on this tree: tertiary text below this failed to read at all",
+        change_condition="nothing goes below micro; change the scale in index.css, never a"
+        " call site",
+        rerun_after="server/tests/test_type_gate.py::test_the_token_definitions_themselves_pass",
+        cannot_see="whether the text at this size is text anyone needs to read",
+    ),
+    _row(
+        "FS_SMALL",
+        "ts:client/src/index.css:--fs-small",
+        unit="px",
+        value_display="12",
+        provenance_kind=ProvenanceKind.NOT_EVALUATED,
+        change_condition="change the scale in index.css, never a call site",
+        rerun_after="server/tests/test_type_gate.py::test_the_token_definitions_themselves_pass",
+        cannot_see=NOT_EVALUATED_WORDS,
+    ),
+    _row(
+        "FS_BODY",
+        "ts:client/src/index.css:--fs-body",
+        unit="px",
+        value_display="13",
+        provenance_kind=ProvenanceKind.NOT_EVALUATED,
+        change_condition="change the scale in index.css, never a call site",
+        rerun_after="server/tests/test_type_gate.py::test_the_token_definitions_themselves_pass",
+        cannot_see=NOT_EVALUATED_WORDS,
+    ),
+    _row(
+        "FS_LEAD",
+        "ts:client/src/index.css:--fs-lead",
+        unit="px",
+        value_display="15",
+        provenance_kind=ProvenanceKind.NOT_EVALUATED,
+        change_condition="change the scale in index.css, never a call site",
+        rerun_after="server/tests/test_type_gate.py::test_the_token_definitions_themselves_pass",
+        cannot_see=NOT_EVALUATED_WORDS,
+    ),
+    _row(
+        "FS_TITLE",
+        "ts:client/src/index.css:--fs-title",
+        unit="px",
+        value_display="19",
+        provenance_kind=ProvenanceKind.NOT_EVALUATED,
+        change_condition="change the scale in index.css, never a call site",
+        rerun_after="server/tests/test_type_gate.py::test_the_token_definitions_themselves_pass",
+        cannot_see=NOT_EVALUATED_WORDS,
+    ),
+    _row(
+        "FS_DISPLAY",
+        "ts:client/src/index.css:--fs-display",
+        unit="px",
+        value_display="24",
+        provenance_kind=ProvenanceKind.NOT_EVALUATED,
+        change_condition="change the scale in index.css, never a call site",
+        rerun_after="server/tests/test_type_gate.py::test_the_token_definitions_themselves_pass",
+        cannot_see=NOT_EVALUATED_WORDS,
+    ),
+    # ----------------------------------------------------------------------
+    # UNENFORCED — threshold-shaped numbers no constant in this tree enforces.
+    # Registered with their provenance rather than invented a constant for.
+    # ----------------------------------------------------------------------
+    _row(
+        "BASH_TOOL_TIMEOUT_MS",
+        "none:the Bash tool's own ceiling is set by the agent harness, outside this repository",
+        unit="ms",
+        value_display="600000",
+        provenance_kind=ProvenanceKind.EXTERNAL_SOURCE,
+        source_url="https://docs.claude.com/en/docs/claude-code/settings",
+        reason="",
+        where="the Bash tool's settings, outside this repository",
+        change_condition="it is not ours to change; a run that needs longer splits the command",
+        rerun_after=_SCAN_TEST,
+        cannot_see="whether a command that fits inside it was the right command",
+    ),
+    _row(
+        "SKELETON_WAIT_MS",
+        "none:no constant enforces it; it is the judgement a loading state is decided by",
+        unit="ms",
+        value_display="200",
+        provenance_kind=ProvenanceKind.NOT_EVALUATED,
+        where="nowhere in code: CLAUDE.md states it as a judgement",
+        change_condition="measure the wait on real data first; the number is a reading aid,"
+        " not a gate",
+        rerun_after=_SCAN_TEST,
+        cannot_see=NOT_EVALUATED_WORDS,
+    ),
+    _row(
+        "CARDS_AT_MOST",
+        "none:no constant enforces it; the layout rule is read by a person, not a gate",
+        unit="count",
+        value_display="12",
+        provenance_kind=ProvenanceKind.REASONED,
+        reason="past a dozen summaries of equal weight the operator is reading a table",
+        where="nowhere in code: CLAUDE.md states it as a layout rule",
+        change_condition="change it with the layout table in CLAUDE.md, which is where it is read",
+        rerun_after=_SCAN_TEST,
+        cannot_see="whether the cards are summaries or records",
+    ),
+    _row(
+        "ENTRANCE_DURATION_MS",
+        "none:the range lives in @lore-eden/ui tokens/specs.ts, a different repository",
+        unit="ms",
+        value_display="600–800ms",
+        provenance_kind=ProvenanceKind.NOT_EVALUATED,
+        where="@lore-eden/ui tokens/specs.ts, outside this checkout",
+        change_condition="change the token set in @lore-eden/ui; nothing here enforces the range",
+        rerun_after=_SCAN_TEST,
+        cannot_see=NOT_EVALUATED_WORDS,
+    ),
+    # The motion tokens. `client/src/index.css` declares them in SECONDS
+    # (`--t-fast: 0.12s`) and every document quotes them in milliseconds, so
+    # each row declares `ms` and the resolver converts through the registered
+    # `("s", "ms")` pair in `resolve.SOURCE_UNIT_CONVERSIONS` — the same
+    # declared-unit mechanism that matches `10 MB` against `10485760`. These
+    # were `none:` rows until a resolver gap was mistaken for an absence: a
+    # `var(--t-fast)` transition and `.lefthook/scripts/ts_motion_check.cjs`
+    # both read the token, so a constant does enforce them, and holding the
+    # value here let `--t-fast: 0.12s -> 0.5s` pass every check.
+    _row(
+        "T_FAST",
+        "ts:client/src/index.css:--t-fast",
+        unit="ms",
+        value_display="120",
+        provenance_kind=ProvenanceKind.EXTERNAL_SOURCE,
+        source_url="https://github.com/laazer/lore-eden/blob/main/packages/ui/tokens/specs.ts",
+        reason="",
+        where="client/src/index.css --t-fast, mirrored from @lore-eden/ui tokens/specs.ts",
+        change_condition="change the token set in @lore-eden/ui first; index.css mirrors it",
+        rerun_after=_BLOCK_TEST,
+        cannot_see="whether the motion at this duration reads as deliberate",
+    ),
+    _row(
+        "T_MED",
+        "ts:client/src/index.css:--t-med",
+        unit="ms",
+        value_display="200",
+        provenance_kind=ProvenanceKind.EXTERNAL_SOURCE,
+        source_url="https://github.com/laazer/lore-eden/blob/main/packages/ui/tokens/specs.ts",
+        reason="",
+        where="client/src/index.css --t-med, mirrored from @lore-eden/ui tokens/specs.ts",
+        change_condition="change the token set in @lore-eden/ui first; index.css mirrors it",
+        rerun_after=_BLOCK_TEST,
+        cannot_see="whether the motion at this duration reads as deliberate",
+    ),
+    _row(
+        "T_SLOW",
+        "ts:client/src/index.css:--t-slow",
+        unit="ms",
+        value_display="300",
+        provenance_kind=ProvenanceKind.EXTERNAL_SOURCE,
+        source_url="https://github.com/laazer/lore-eden/blob/main/packages/ui/tokens/specs.ts",
+        reason="",
+        where="client/src/index.css --t-slow, mirrored from @lore-eden/ui tokens/specs.ts",
+        change_condition="change the token set in @lore-eden/ui first; index.css mirrors it",
+        rerun_after=_BLOCK_TEST,
+        cannot_see="whether a panel needs the slowest step at all",
+    ),
+    _row(
+        "T_STAGGER",
+        "ts:client/src/index.css:--t-stagger",
+        unit="ms",
+        value_display="40",
+        provenance_kind=ProvenanceKind.EXTERNAL_SOURCE,
+        source_url="https://github.com/laazer/lore-eden/blob/main/packages/ui/tokens/specs.ts",
+        reason="",
+        where="client/src/index.css --t-stagger, mirrored from @lore-eden/ui tokens/specs.ts",
+        change_condition="change the token set in @lore-eden/ui first; index.css mirrors it",
+        rerun_after=_BLOCK_TEST,
+        cannot_see="how long the whole sequence takes, which depends on the item count",
+    ),
+    _row(
+        "STAGGER_SEQUENCE_MS",
+        "none:no constant enforces the whole sequence's length; it is a judgement about the"
+        " list, not a token",
+        unit="ms",
+        value_display="500",
+        provenance_kind=ProvenanceKind.REASONED,
+        reason="past this a list is animating rather than appearing",
+        where="nowhere in code: the motion guidance states it as a judgement",
+        change_condition="change it with the stagger token, since the two decide each other",
+        rerun_after=_SCAN_TEST,
+        cannot_see="how many items the list actually has",
+    ),
+    _row(
+        "GIT_EXIT_CHECKOUT",
+        "none:git's own exit code, not a constant of ours",
+        unit="exit code",
+        value_display="128",
+        provenance_kind=ProvenanceKind.EXTERNAL_SOURCE,
+        source_url="https://git-scm.com/docs/git#_exit_status",
+        reason="",
+        where="git itself, outside this repository",
+        change_condition="never: git sets it",
+        rerun_after=_SCAN_TEST,
+        cannot_see="which of git's failures produced it",
+    ),
+)
+
+
+def threshold_by_key(key: str) -> ThresholdSpec | None:
+    """The row for ``key``, or None. One row per key; duplicates are a test failure."""
+    return _BY_KEY.get(key)
+
+
+_BY_KEY: dict[str, ThresholdSpec] = {spec.key: spec for spec in THRESHOLDS}
+
+
+def locator_symbols() -> dict[str, str]:
+    """``symbol -> key`` for every code locator, for attributing a quote to a row."""
+    symbols: dict[str, str] = {}
+    for spec in THRESHOLDS:
+        if spec.locator.startswith("none:"):
+            continue
+        symbols[spec.locator.rsplit(":", 1)[-1]] = spec.key
+    return symbols
+
+
+def live_value(repo_root: Path, key: str):
+    """The live value for ``key`` in its declared unit, resolved from the code."""
+    from loregarden.services.thresholds.resolve import resolve_row
+
+    spec = threshold_by_key(key)
+    if spec is None:
+        return None
+    return resolve_row(Path(repo_root), spec)
+
+
+__all__ = [
+    "NOT_EVALUATED_WORDS",
+    "THRESHOLDS",
+    "ThresholdSpec",
+    "live_value",
+    "locator_symbols",
+    "threshold_by_key",
+]

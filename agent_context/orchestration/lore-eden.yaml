@@ -4,7 +4,6 @@ driver: external_mcp
 workflow_template: loregarden-tdd
 orchestrator:
   skill: autopilot
-  pipeline: agents/common_assets/pipeline_stages_v1.md
 gates:
   # lore-eden ships its own copies of the gates default.yaml runs (extracted
   # from here), plus CSS, shell, data-format and file-coverage gates. Its

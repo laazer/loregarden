@@ -22,15 +22,18 @@ in `client/src/index.css`. In JS (Motion) they are `DURATION` and `EASE_OUT` fro
 
 | Job | Token | Value |
 |---|---|---|
-| Hover, press, tooltip | `--t-fast` | 120ms |
-| Toggle, dropdown, toast entering | `--t-med` | 200ms |
-| Modal or panel entering | `--t-slow` | 300ms; go no slower |
+| Hover, press, tooltip | `--t-fast` (`T_FAST`) | 120ms |
+| Toggle, dropdown, toast entering | `--t-med` (`T_MED`) | 200ms |
+| Modal or panel entering | `--t-slow` (`T_SLOW`) | 300ms; go no slower |
 | Any exit | one step faster than its entrance | a modal leaves at `--t-med`, a toast at `--t-fast` |
-| List stagger | `--t-stagger` per item | 40ms; the whole sequence finishes within about 500ms |
+| List stagger | `--t-stagger` (`T_STAGGER`) per item | 40ms |
 
 - `--ease-out` for entrances and most state changes. `--ease-spring` overshoots slightly; keep
   it for one or two moments in the whole app, not a default.
-- Entrances at 600–800ms belong to landing pages. Here they read as lag.
+- A stagger sequence finishes within about 500ms (`STAGGER_SEQUENCE_MS`); past that the
+  list is animating rather than appearing.
+- Entrances at 600–800ms (`ENTRANCE_DURATION_MS`) belong to landing pages. Here they read
+  as lag.
 - A loop (pulse, shimmer, spinner) is allowed only while something is actually in progress, and
   stops when it ends. Never an ambient loop for atmosphere.
 
@@ -92,3 +95,18 @@ taste is not a finding.
 These tokens and files are loregarden's. In another workspace, use that workspace's own motion
 tokens if it has them. The rules above (state over decoration, the timing ratios,
 transform/opacity only, reduced motion) still hold.
+
+## Thresholds
+
+<!-- loregarden:thresholds:begin -->
+Thresholds this document quotes, from the registry (`python scripts/generate_threshold_docs.py` rewrites this; `server/tests/test_threshold_docs.py::test_generated_block_is_current` fails while it is stale):
+
+| Key | Quoted | Where it lives | Provenance |
+|---|---|---|---|
+| `ENTRANCE_DURATION_MS` | 600–800ms (no constant enforces it) | `@lore-eden/ui tokens/specs.ts, outside this checkout` | not evaluated |
+| `T_FAST` | 120 ms | `client/src/index.css --t-fast, mirrored from @lore-eden/ui tokens/specs.ts` | external source — https://github.com/laazer/lore-eden/blob/main/packages/ui/tokens/specs.ts |
+| `T_MED` | 200 ms | `client/src/index.css --t-med, mirrored from @lore-eden/ui tokens/specs.ts` | external source — https://github.com/laazer/lore-eden/blob/main/packages/ui/tokens/specs.ts |
+| `T_SLOW` | 300 ms | `client/src/index.css --t-slow, mirrored from @lore-eden/ui tokens/specs.ts` | external source — https://github.com/laazer/lore-eden/blob/main/packages/ui/tokens/specs.ts |
+| `T_STAGGER` | 40 ms | `client/src/index.css --t-stagger, mirrored from @lore-eden/ui tokens/specs.ts` | external source — https://github.com/laazer/lore-eden/blob/main/packages/ui/tokens/specs.ts |
+| `STAGGER_SEQUENCE_MS` | 500 (no constant enforces it) | `nowhere in code: the motion guidance states it as a judgement` | reasoned — past this a list is animating rather than appearing |
+<!-- loregarden:thresholds:end -->

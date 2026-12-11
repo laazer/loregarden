@@ -72,7 +72,6 @@ class ProfileUnreadableError(RuntimeError):
 
 class OrchestratorConfig(BaseModel):
     skill: str = "autopilot"
-    pipeline: str = "agents/common_assets/pipeline_stages_v1.md"
 
 
 class CriterionTestCommand(BaseModel):

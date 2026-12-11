@@ -6,7 +6,6 @@ driver: external_mcp
 workflow_template: loregarden-tdd
 orchestrator:
   skill: autopilot
-  pipeline: agents/common_assets/pipeline_stages_v1.md
 gates:
   # On for the fallback profile too, so a workspace nobody wrote a profile for
   # still gets the organization and silent-exception guardrails. Only the

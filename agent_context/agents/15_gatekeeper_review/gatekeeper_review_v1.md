@@ -111,8 +111,11 @@ Do not re-run what the workflow already ran on this change. Before the ticket re
 - **Each acceptance criterion's tests** were rerun at HEAD by the check before the gate.
 
 So do not run `task hooks:server`, `task hooks:client`, a command the profile already runs, or
-the full suite.
-They repeat a verdict the workflow already has, and the suite does not fit this agent's run
-budget: two gate runs were killed mid-suite and lost the review with it. To check a behavior
-yourself, run the narrow test that reaches it, as `agent_context/agents/common_assets/test_selection_v1.md`
-describes, and say in the review what you ran.
+the full suite. They repeat a verdict the workflow already has, and the suite does not fit this
+agent's run budget: measured 2026-07-24, the server suite serially takes ~640s against ~110s under `-n auto`.
+Two gate runs have already been killed mid-suite by the run timeout, losing the review with them.
+
+To check a behavior yourself, run the narrow test that reaches it, as
+`agent_context/agents/common_assets/test_selection_v1.md` describes, and say in the review what
+you ran. Budget the whole run, not just the command — if a check cannot finish inside the time
+available, say so in the review rather than starting it and being killed partway.

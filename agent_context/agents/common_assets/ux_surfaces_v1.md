@@ -97,7 +97,7 @@ rather than passing it.
 | "When, in what order, how long?" | **Timeline** | Nothing has a date or a duration |
 | "What belongs under what?" | **Tree** or nested list | Only one level deep (use a grouped list) |
 | "What connects to what?" | **Graph** | There are no edges (a list shows the same) |
-| A few summaries of equal weight | **Cards**, about 12 at most | They are records (use a table or list) |
+| A few summaries of equal weight | **Cards**, about 12 at most (`CARDS_AT_MOST`) | They are records (use a table or list) |
 
 Whatever the layout:
 
@@ -106,8 +106,8 @@ Whatever the layout:
   `<div>`s styled as rows is one blob to a screen reader and to an agent. If it must stay
   a grid, it carries `role=table`/`row`/`columnheader`/`cell` throughout.
 - **One primary action per row or item**, on its name.
-- **Volume decides the rest.** Over about 12 near-identical rows, group them with a
-  count. Over about 50, add a filter beside the list.
+- **Volume decides the rest.** Over about 12 near-identical rows (`REPEATED`), group them
+  with a count. Over about 50 (`LONG_LIST`), add a filter beside the list.
 
 `findUsabilityProblems` flags two mix-ups a static gate cannot see: `tabular-list` (8 or
 more list items sharing one shape of five or more text fields) and `key-value-table`
@@ -135,8 +135,8 @@ A user-facing change is not specified until all five are decided. A ticket that 
 none of them will ship the default, and the default is a blank pane.
 
 1. **Loading**: what is on screen between the action and the data. A skeleton where the
-   shape is known; nothing at all where the wait is under ~200ms. A spinner is a last
-   resort, not a reflex.
+   shape is known; nothing at all where the wait is under ~200ms (`SKELETON_WAIT_MS`). A
+   spinner is a last resort, not a reflex.
 2. **Empty**: zero rows, legitimately. It must not look like the error state. Say what
    would be here and how to get one.
 3. **Error**: `describeError(error, fallback)` → `pushToast`, in words naming what failed
@@ -203,3 +203,16 @@ action's effect decides its approval: `view` auto-approves, `write` is gated, an
 A gate cannot tell you the empty state says the right thing, the loading state matches
 the wait, or the surface answers a question anyone has. That judgment belongs to the
 design stage, to `visual_qa`, and to whoever builds it.
+
+## Thresholds
+
+<!-- loregarden:thresholds:begin -->
+Thresholds this document quotes, from the registry (`python scripts/generate_threshold_docs.py` rewrites this; `server/tests/test_threshold_docs.py::test_generated_block_is_current` fails while it is stale):
+
+| Key | Quoted | Where it lives | Provenance |
+|---|---|---|---|
+| `LONG_LIST` | 50 items | `client/src/lib/usabilityCheck.ts:LONG_LIST` | reasoned — a list this long with no way to narrow it cannot be used, measured on the prod-shape scenario |
+| `REPEATED` | 12 rows | `client/src/lib/usabilityCheck.ts:REPEATED` | reasoned — the same sentence this many times is a wall, whatever varies inside it |
+| `SKELETON_WAIT_MS` | 200 (no constant enforces it) | `nowhere in code: CLAUDE.md states it as a judgement` | not evaluated |
+| `CARDS_AT_MOST` | 12 (no constant enforces it) | `nowhere in code: CLAUDE.md states it as a layout rule` | reasoned — past a dozen summaries of equal weight the operator is reading a table |
+<!-- loregarden:thresholds:end -->
