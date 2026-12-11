@@ -371,14 +371,15 @@ def test_the_migration_carries_every_file_edit_into_the_row():
     every row the migration rewrites, so dating one sentence and missing another
     still fails here.
 
-    `main` is a moving ref ON PURPOSE, and this test failing after someone else
+    `origin/main` is a moving ref ON PURPOSE (CI checks out full history but
+    makes no local `main`), and this test failing after someone else
     lands on it is a deliberate failure rather than a flake: an edit made to one
     of these files without a matching `BodyEdit` is exactly the defect, and the
     already-seeded row is what `main` holds. Declare the edit; do not pin the
     ref.
     """
     from loregarden.models.domain.threshold_enums import ResolutionOutcome
-    from loregarden.services.git_subprocess import run_git
+    from loregarden.services.git.git_subprocess import run_git
     from loregarden.services.thresholds.documents import SOURCE_DOCS
     from loregarden.services.thresholds.registry import THRESHOLDS
     from loregarden.services.thresholds.scan import QuoteTier, scan_corpus
@@ -390,7 +391,7 @@ def test_the_migration_carries_every_file_edit_into_the_row():
         key = f"{table}:{edit.slug}"
         if key not in bodies:
             shown = run_git(
-                ["show", f"main:{edit.source_path}"],
+                ["show", f"origin/main:{edit.source_path}"],
                 cwd=REPO,
                 check=True,
                 capture_output=True,
