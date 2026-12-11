@@ -7,8 +7,10 @@ way it is) has four jobs, and a fix that does one of them is a quarter of a fix:
    migration, or a repair at boot), or show with a read-only query and its count
    that there are none.
 2. **Re-entry.** Register an invariant in `services/invariant_registry.py`: a
-   detector, a repair, and its re-entry policy. The reconcile pass runs it on a
-   timer. `DEFECT` means a writer is supposed to make the state unreachable, so
+   detector, a repair, and its re-entry policy. Define the `Invariant(...)` beside
+   its detector or in its family's module (`block_invariants`, `landing_invariants`,
+   `workflow_invariants`, ...) and add it to `INVARIANTS` there; that list is the
+   registration. The reconcile pass runs it on a timer. `DEFECT` means a writer is supposed to make the state unreachable, so
    any violation that entered after the guard landed (`since`) is recorded as an
    `invariant_reentered` finding and escalated to a bug at the first ticket.
    `EXPECTED` means the world enters it legitimately (a PR merged by hand), so
