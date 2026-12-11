@@ -37,7 +37,7 @@ from loregarden.services.exit_actions import (
     allowed_resolution_actions,
     resolve_exit_actions,
 )
-from loregarden.services.gate_checklist import expand_gate_checklist_for_ticket
+from loregarden.services.gates.gate_checklist import expand_gate_checklist_for_ticket
 from loregarden.services.studio_routing import is_agentless_stage, ticket_stage_definition
 from loregarden.services.workflow_service import resolve_ticket_stages, workflow_instance_for
 from loregarden.services.workflow_state import set_stage_status

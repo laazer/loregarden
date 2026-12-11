@@ -65,7 +65,7 @@ from loregarden.services.acceptance_criteria import serialize_criteria
 from loregarden.services.criterion_check import check_criteria
 from loregarden.services.criterion_gate import before_next_stage
 from loregarden.services.criterion_gate_stages import check_due, gate_of
-from loregarden.services.gate_approvals import gate_would_skip_work
+from loregarden.services.gates.gate_approvals import gate_would_skip_work
 from loregarden.services.memory_store import AgentMemoryService, ObsidianMemoryStore
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService

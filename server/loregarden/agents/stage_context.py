@@ -6,7 +6,7 @@ from loregarden.agents.registry import REPAIR_AGENT_ID
 from loregarden.models.domain import AgentRun, StageReportStatus, Ticket, WorkflowStageDef
 from loregarden.services.chat_beside_stage import chat_during_previous_run_lines
 from loregarden.services.compatibility_posture import ResolvedPosture
-from loregarden.services.gate_prep import gate_prep_target
+from loregarden.services.gates.gate_prep import gate_prep_target
 from loregarden.services.handoff_pairs import handoff_pair_lines
 from loregarden.services.person_judgment import PersonJudgment
 from loregarden.services.recheck_round import recheck_context_lines

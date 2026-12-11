@@ -321,13 +321,13 @@ BLOCK_WRITERS: dict[str, str] = {
     "services/orchestration_callbacks.py:block_ticket": "settles",
     # A derived BLOCKED verdict: the stage map says blocked, settled as a decision.
     "services/orchestration_callbacks.py:complete_stage": "settles",
-    "services/gate_recovery.py:_block_after_gate_failure": (
+    "services/gates/gate_recovery.py:_block_after_gate_failure": (
         "delegates: orchestration_callbacks.block_ticket"
     ),
-    "services/gate_recovery.py:_park_on_unrun_gate": (
+    "services/gates/gate_recovery.py:_park_on_unrun_gate": (
         "delegates: orchestration_callbacks.block_ticket"
     ),
-    "services/gate_parked_sweep.py:block_parked": "settles",
+    "services/gates/gate_parked_sweep.py:block_parked": "settles",
     "services/parent_gate_budget.py:block_spent": "settles",
     "services/unasked_awaits.py:block_unasked_awaits": "settles",
     "services/orchestration_callbacks.py:pause_for_rework_decision": (

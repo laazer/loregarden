@@ -461,7 +461,7 @@ def test_landed_scenes_come_from_the_landing_merge_even_once_main_holds_it(tmp_p
     """The branch diff goes empty when the integration branch reaches main; the
     landing merge still names exactly the ticket's scenes, not a sibling's."""
     from loregarden.db.session import engine
-    from loregarden.services.gate_checklist import resolve_review_files, review_scenes
+    from loregarden.services.gates.gate_checklist import resolve_review_files, review_scenes
 
     repo = tmp_path / "game"
     repo.mkdir()
