@@ -18,6 +18,7 @@ settings object and this package stays a computation.
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass
 from fnmatch import fnmatch
 from pathlib import Path, PurePosixPath
@@ -26,6 +27,7 @@ from loregarden.models.domain.symbol_map_enums import Freshness
 from loregarden.services import symbol_map
 from loregarden.services.verified_locations import candidates as candidate_rules
 from loregarden.services.verified_locations import git_seam
+from loregarden.services.verified_locations.containment import inside
 from loregarden.services.verified_locations.excerpts import Allocation, allocate
 
 logger = logging.getLogger(__name__)
@@ -130,8 +132,11 @@ def _unconfirmed_because(repo_root: Path, path: str, line: int, name: str) -> st
     "this process could not open the file" are different facts and only one of
     them says anything about the map.
     """
+    within = inside(repo_root, path)
+    if within is None:
+        return "that path resolves outside this checkout"
     try:
-        lines = (repo_root / path).read_text(encoding="utf-8", errors="replace").splitlines()
+        lines = within.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError as exc:
         logger.warning(
             "Verified locations could not re-read %s to confirm a map definition: %s", path, exc
@@ -187,8 +192,15 @@ def _resolve(
     for candidate in extraction.candidates:
         if candidate.is_path:
             # A path pins the file itself. Line 1 because the ticket named the
-            # file and not a place in it.
-            exists = (repo_root / candidate.name).is_file()
+            # file and not a place in it. `inside` first: the name came from
+            # ticket text, so it may resolve anywhere on this machine, and
+            # R3's exclusions apply to a named path as much as to a grep hit
+            # (a pinned `docs/foo.md` would otherwise spend excerpt budget on
+            # documentation).
+            within = inside(repo_root, candidate.name)
+            exists = (
+                within is not None and within.is_file() and not git_seam.is_excluded(candidate.name)
+            )
             pins = (Pin(path=candidate.name, line=1),) if exists else ()
             resolved.append((candidate, pins, ()))
             continue
@@ -207,10 +219,20 @@ def _rank_key(entry) -> tuple[int, int, int, str]:
 def _tests_and_usages(
     hits: list[git_seam.Hit], name: str
 ) -> tuple[tuple[str, ...], int, tuple[tuple[str, int], ...], int]:
-    """*name*'s test files and usage paths, split by R4's path shapes."""
+    r"""*name*'s test files and usage paths, split by R4's path shapes.
+
+    Attribution is on a word boundary, not `name in hit.text`. The grep that
+    produced *hits* ran `-w -F` over an alternation of EVERY candidate, so the
+    hits are a mixed bag and a substring test re-attributes them wrongly: with
+    candidates `git` and `run_git`, every `run_git` line also counts as a `git`
+    usage, and criterion 7 then lists test files under a symbol they never
+    mention. `\w` is not used for the boundary because it would treat a `$`
+    or a hyphen as part of the name in the non-Python trees this greps.
+    """
+    word = re.compile(rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])")
     counts: dict[str, int] = {}
     for hit in hits:
-        if name in hit.text:
+        if word.search(hit.text):
             counts[hit.path] = counts.get(hit.path, 0) + 1
     tests = sorted(path for path in counts if is_test_path(path))
     usages = sorted((path, counts[path]) for path in counts if not is_test_path(path))

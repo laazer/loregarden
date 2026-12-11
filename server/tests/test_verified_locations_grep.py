@@ -31,7 +31,7 @@ from loregarden.models.domain import Workspace
 from loregarden.models.domain.enums import utcnow
 from loregarden.models.domain.symbol_map_enums import Freshness, SymbolKind
 from loregarden.models.domain.symbol_map_tables import SymbolMapPartition
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.symbol_map import build_symbol_map, map_status
 from sqlmodel import Session, select
 from tests.verified_locations_repos import (
@@ -56,7 +56,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 #: A symbol this repository really defines, at a line-anchored `def`. The
 #: definition site criterion 10 asserts the predicate finds.
 KNOWN_SYMBOL = "run_git"
-KNOWN_DEFINITION = "server/loregarden/services/git_subprocess.py"
+KNOWN_DEFINITION = "server/loregarden/services/git/git_subprocess.py"
 
 
 def _definition_line(path: str, name: str) -> int:
@@ -521,3 +521,32 @@ def test_git_is_shelled_only_through_run_git():
         if re.search(r"^\s*import\s+subprocess", path.read_text(), re.M)
     ]
     assert offenders == []
+
+
+def test_the_git_seam_imports_the_chokepoint_at_its_migrated_path():
+    """VL constraint: the seam shells git ONLY through the chokepoint, and the
+    chokepoint is `loregarden.services.git.git_subprocess` — `services/git_*`
+    moved into `services/git/` on main (4505cf6db).
+
+    This is a POSITIVE assertion on the import, for the same reason criterion 10
+    is positive on a known-present symbol: the seam's import runs at module
+    scope, `agents/executors/cli.py` imports it at module scope, and
+    `tests/conftest.py` imports the FastAPI app — so a stale module path here is
+    not a localized failure. It takes down the app, the CLI, the MCP server and
+    the collection of every test in this suite, and nothing in the suite can
+    report it, because nothing in the suite runs.
+
+    Asserted on the resolved module object rather than on the source text: a
+    seam that re-exported a same-named `run_git` of its own would satisfy a
+    grep for the import line while bypassing the `py-git-subprocess`
+    chokepoint entirely.
+    """
+    import importlib
+
+    from loregarden.services.git import git_subprocess as chokepoint
+
+    seam = importlib.import_module("loregarden.services.verified_locations.git_seam")
+
+    assert seam.run_git is chokepoint.run_git, (
+        f"the git seam must hold the chokepoint's own run_git; it holds {seam.run_git!r}"
+    )

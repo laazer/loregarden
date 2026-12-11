@@ -14,6 +14,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
+from loregarden.services.verified_locations.containment import inside
+
 #: How a source line is rendered. `|` rather than two spaces so an excerpt line
 #: can never be read as one of R5's `<line>  <kind>  <qualified_name>` rows.
 LINE_FORMAT = "{number:>6}| {text}"
@@ -125,8 +127,15 @@ def allocate(
     windows: list[_Window] = []
     unreadable: list[tuple[str, str]] = []
     for path, line in pins:
+        # The map's rows reach this sink by a different door than ticket text
+        # does, so containment is checked here too rather than trusted from
+        # upstream. See `containment.inside`.
+        within = inside(repo_root, path)
+        if within is None:
+            unreadable.append((path, "that path resolves outside this checkout"))
+            continue
         try:
-            lines = (repo_root / path).read_text(encoding="utf-8", errors="replace").splitlines()
+            lines = within.read_text(encoding="utf-8", errors="replace").splitlines()
         except OSError as exc:
             unreadable.append((path, str(exc)))
             continue

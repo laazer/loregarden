@@ -270,3 +270,39 @@ def test_the_injection_is_one_entry_in_the_existing_ordered_block_list():
     source = inspect.getsource(CliAgentExecutor._build_prompt)
 
     assert source.count("build_verified_locations_context") == 1
+
+
+@pytest.mark.parametrize("cap", [600, 4000, 16000])
+def test_a_cut_block_says_in_its_own_text_that_it_was_cut(db_session, monkeypatch, caplog, cap):
+    """Criterion 5's second clause, and R6's own sentence: "the brief states its
+    own budget and what it dropped — the cut is reported in the agent's own
+    text, not only in a log."
+
+    The body states a budget it then silently exceeds. `render` emits only
+    `### ` headings (deliberately, so the block cannot read as two blocks), and
+    `prompt_blocks._cut_at_section` looks for `\\n## ` or `\\n# ` only — so the
+    outer cut finds no boundary, hard-cuts mid-line, and leaves the body's own
+    "the excerpts below share N chars" standing above excerpts that are no
+    longer there. Parameterised over three caps including the production
+    default, because the measured brief for a ticket of this size is 28,320
+    chars against a 16,000 cap: the cut is the normal case, not an edge.
+    """
+    monkeypatch.setattr(settings, "verified_locations_block_chars", cap)
+
+    with caplog.at_level("WARNING"):
+        prompt = _prompt(db_session, agent_id=IMPLEMENTERS[0], external_id=f"vl-cut-says-{cap}")
+
+    body = _section(prompt)
+    was_cut = [
+        record
+        for record in caplog.records
+        if "Prompt block truncated" in record.getMessage() and HEADING in record.getMessage()
+    ]
+    if not was_cut:
+        pytest.skip(f"the brief fits inside {cap} chars, so there is no cut to report")
+
+    assert "dropped to the block cap" in body, (
+        "the block was cut and its own text does not say so: the agent reads a "
+        "budget line claiming excerpts that the cut removed, and only the log "
+        "and the ticket artifact know. R6 requires the cut in the agent's text."
+    )

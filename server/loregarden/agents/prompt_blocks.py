@@ -9,6 +9,7 @@ rather than growing a second dialect of the same idea.
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass
 
 from loregarden.services.thresholds.interpolate import UnresolvedThreshold, resolve_into
@@ -51,6 +52,12 @@ class PromptTruncation:
         )
 
 
+#: A markdown heading at the start of a line, any depth. Matched at a line
+#: start rather than after a literal "\n" so a heading on the body's own first
+#: line is seen too (and then skipped as a seam).
+_HEADING_LINE = re.compile(r"^#{1,6} ", re.MULTILINE)
+
+
 def _cut_at_section(body: str, cap: int) -> str:
     """`body` shortened to at most `cap`, at a section boundary where possible.
 
@@ -59,13 +66,25 @@ def _cut_at_section(body: str, cap: int) -> str:
     before the cap means the agent receives whole sections and the seam is
     legible — and a body whose first section already exceeds the cap falls back
     to a hard cut, because half a section is still better than none.
+
+    A heading of ANY depth is a boundary. This searched only `\n## ` and `\n# `,
+    which match no `###` heading — `"\n### "` has `#` where `"\n## "` needs a
+    space — so for every block whose sections are `###` the boundary was never
+    found and the fallback hard cut ran every time. Seven context builders
+    render `###` bodies (`group_context`, `inherited_wisdom`, `plan_context`,
+    `stage_context`, `stage_digest`, `verify_context`,
+    `verified_locations_context`), so the guarantee this function advertises,
+    and that `prompt_reports` repeats to the operator, did not hold for any of
+    them.
     """
     if len(body) <= cap:
         return body
     window = body[:cap]
-    boundary = max(window.rfind("\n## "), window.rfind("\n# "))
-    if boundary > 0:
-        return window[:boundary]
+    boundaries = [match.start() for match in _HEADING_LINE.finditer(window)]
+    # A heading at offset 0 is the body's own first line, not a seam to cut at.
+    usable = [start for start in boundaries if start > 0]
+    if usable:
+        return body[: usable[-1]]
     return window
 
 

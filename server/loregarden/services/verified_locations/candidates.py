@@ -89,6 +89,18 @@ class Extraction:
     rejected: int
 
 
+def _escapes_the_checkout(path: str) -> bool:
+    """Whether *path* is shaped to point outside the repository.
+
+    Refused here, at the boundary where ticket text becomes a candidate, as
+    well as at the readers: `containment.inside` is what actually protects the
+    filesystem, but a candidate that could never be legal has no business
+    taking one of R1's 12 slots or appearing in the brief at all.
+    """
+    pure = PurePosixPath(path)
+    return pure.is_absolute() or ".." in pure.parts
+
+
 def _cut_prior_art(field: str) -> str:
     return field.split(PRIOR_ART_HEADING, 1)[0]
 
@@ -120,8 +132,13 @@ def extract(text: str) -> Extraction:
     tie-break is the one the ticket's own prose implies.
     """
     paths: dict[str, int] = {}
+    refused_paths: set[str] = set()
     for match in _PATH.finditer(text):
-        paths.setdefault(match.group(1), match.start())
+        token = match.group(1)
+        if _escapes_the_checkout(token):
+            refused_paths.add(token)
+            continue
+        paths.setdefault(token, match.start())
     path_names = frozenset(
         {PurePosixPath(path).stem for path in paths} | {PurePosixPath(path).name for path in paths}
     )
@@ -140,4 +157,4 @@ def extract(text: str) -> Extraction:
     candidates = [Candidate(name=name, is_path=True, first_at=at) for name, at in paths.items()]
     candidates += [Candidate(name=name, is_path=False, first_at=at) for name, at in names.items()]
     ordered = tuple(sorted(candidates, key=lambda candidate: candidate.first_at))
-    return Extraction(candidates=ordered, rejected=len(refused))
+    return Extraction(candidates=ordered, rejected=len(refused) + len(refused_paths))

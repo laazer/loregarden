@@ -34,7 +34,7 @@ from loregarden.agents.verified_locations_context import (
     build_verified_locations_context,
 )
 from loregarden.models.domain import AgentRun, Ticket, Workspace
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.testing.factories import make_ticket
 from sqlmodel import Session
 from tests.repo_templates import from_template
@@ -438,7 +438,7 @@ def patch_run_git(monkeypatch, replacement) -> None:
     `head_sha` keeps running for real and the spy records only the brief's calls.
     """
     modules = [
-        importlib.import_module("loregarden.services.git_subprocess"),
+        importlib.import_module("loregarden.services.git.git_subprocess"),
         importlib.import_module("loregarden.agents.verified_locations_context"),
         *_package_modules("loregarden.services.verified_locations"),
     ]

@@ -13,6 +13,8 @@ block look like two blocks to anything that splits a prompt on `\\n## `.
 
 from __future__ import annotations
 
+import re
+
 from loregarden.models.domain.symbol_map_enums import Freshness
 from loregarden.services.verified_locations.brief import (
     MAX_OUTLINE_SYMBOLS,
@@ -44,6 +46,11 @@ _GREP_ONLY_SOURCES = (
     "tree alone, and this mode carries no symbol outline."
 )
 
+#: A markdown heading at the start of a line, any depth. `titled_block` cuts at
+#: a heading boundary, and this brief's own sections are all `###` — which is
+#: why the depth matters here.
+_HEADING = re.compile(r"^#{1,6} .*$", re.MULTILINE)
+
 _TEST_WORDING = "already exercise it — extend these rather than starting a parallel suite"
 
 
@@ -51,6 +58,46 @@ def _budget_line(brief: Brief, block_chars: int) -> str:
     return (
         f"- Budget: this block is capped at {block_chars} chars; the excerpts below share "
         f"{brief.total_chars} chars in total, at most {brief.per_file_chars} per file."
+    )
+
+
+def _cut_point(body: str, cap: int) -> int:
+    """Where the outer cut will fall in *body*, mirrored from `titled_block`.
+
+    `prompt_blocks._cut_at_section` is what actually cuts, and this package may
+    not import `loregarden.agents`, so its rule is mirrored rather than called:
+    the last markdown heading at or before the cap, else a hard cut at the cap.
+    Mirrored and not guessed — a notice naming the wrong sections would be
+    worse than no notice.
+    """
+    if len(body) <= cap:
+        return len(body)
+    window = body[:cap]
+    boundaries = [match.start() for match in _HEADING.finditer(window)]
+    return boundaries[-1] if boundaries else cap
+
+
+def _cut_notice(body: str, cap: int) -> str:
+    """The line that tells the agent, in its own text, that it was cut.
+
+    R6: "the cut is reported in the agent's own text, not only in a log". The
+    log and the `Prompt truncated` artifact reach the operator afterwards; they
+    do not reach the agent reading this block, which would otherwise see a
+    budget line promising excerpts that the cut removed.
+    """
+    if len(body) <= cap:
+        return ""
+    cut_at = _cut_point(body, cap)
+    lost = [
+        title
+        for match in _HEADING.finditer(body)
+        if match.start() >= cut_at and (title := body[match.start() : match.end()].strip())
+    ]
+    named = ", ".join(title.lstrip("# ") for title in lost) if lost else "the text below"
+    return (
+        f"**{len(body) - cut_at} of {len(body)} chars were dropped to the block cap "
+        f"of {cap}.** Dropped: {named}. Any budget stated below describes the whole "
+        f"brief, not the part that reached you; localize those files yourself."
     )
 
 
@@ -117,8 +164,44 @@ def _outline(outline: Outline) -> list[str]:
 
 
 def render(brief: Brief, *, block_chars: int) -> str:
-    """The block body. Never empty: a brief that found nothing says that."""
-    lines = [HINT_FRAMING, "", *_computation(brief, block_chars), ""]
+    """The block body, which says so when it does not fit.
+
+    Never empty: a brief that found nothing says that.
+
+    The body is deliberately NOT trimmed to `block_chars` here. `titled_block`
+    owns the cut — it is what records the `PromptTruncation` the operator reads,
+    and a pre-slice in this module is the defect lg-workflow-integrity-91 was
+    filed for. What this function owes is the other half of R6: the agent must
+    be told in its own text that a cut happened, which means the notice has to
+    sit in the first section, above the cut, rather than at the end where the
+    cut would remove it.
+    """
+    body = _compose(brief, block_chars)
+    if len(body) <= block_chars:
+        return body
+    # The notice's own length moves the cut, so settle it. Two passes is
+    # normally enough; the bound stops a pathological oscillation rather than
+    # an expected one.
+    notice = _cut_notice(body, block_chars)
+    for _ in range(3):
+        body = _compose(brief, block_chars, notice)
+        settled = _cut_notice(body, block_chars)
+        if settled == notice:
+            return body
+        notice = settled
+    return _compose(brief, block_chars, notice)
+
+
+def _compose(brief: Brief, block_chars: int, cut_notice: str = "") -> str:
+    """The body, with *cut_notice* in its preamble when there is one.
+
+    The notice sits ABOVE the first heading, not inside the first section: the
+    outer cut drops whole sections, the first one included, so a notice in
+    `_computation` is exactly what a tight cap removes. It goes after the two
+    verbatim sentences, which criterion 12 requires the block to open with.
+    """
+    preamble = [HINT_FRAMING, "", cut_notice, ""] if cut_notice else [HINT_FRAMING, ""]
+    lines = [*preamble, *_computation(brief, block_chars), ""]
 
     lines += ["### Pinned locations", ""]
     if brief.symbols:

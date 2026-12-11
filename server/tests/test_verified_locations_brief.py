@@ -441,3 +441,57 @@ def test_the_same_ticket_and_tree_produce_the_same_block(session, workspace, map
 
     assert _pins(first, ALPHA), "an empty block is trivially reproducible"
     assert first == second
+
+
+def test_git_seam_imports_run_git_from_its_current_module_path():
+    """services/git_* moved into services/git/ (#1285); git_seam.py still
+    imports the pre-move path and the whole server fails to boot on import."""
+    import loregarden.services.git.git_subprocess as git_subprocess_module
+    import loregarden.services.verified_locations.git_seam as git_seam
+
+    assert git_seam.run_git is git_subprocess_module.run_git
+
+
+# --------------------------------------------------------------------------
+# Security — a backticked path is ticket text, not a path this brief may read.
+# --------------------------------------------------------------------------
+
+
+@pytest.fixture(name="outside_secret")
+def outside_secret_fixture(tmp_path):
+    """A file with a readable extension that sits OUTSIDE the checkout.
+
+    Built in a fixture, not a test body, so a setup failure cannot wear the
+    shape of a passing security assertion. `vl_repo` is `tmp_path / "vl"`, so
+    `tmp_path` is one level above the repository root.
+    """
+    secret = tmp_path / "outside_secret.py"
+    secret.write_text('TOKEN = "vl-outside-the-checkout-7f3a"\n', encoding="utf-8")
+    return secret
+
+
+def test_a_backticked_path_outside_the_checkout_is_neither_pinned_nor_read(
+    session, workspace, mapped, outside_secret, generous_block
+):
+    """A ticket's text is untrusted input. `_PATH` admits `.` and `/`, so
+    `../outside_secret.py` and `/abs/path.py` are both valid path candidates,
+    and `_resolve` pins any candidate for which `(repo_root / name).is_file()`
+    is true — which `pathlib` answers for an absolute path by discarding
+    `repo_root` entirely. `excerpts.allocate` then reads the file and the
+    brief carries its contents into the implementer's prompt.
+    """
+    body = brief(
+        session,
+        workspace,
+        mapped,
+        description=(
+            f"Change `alpha_handler`, see `../{outside_secret.name}` and `{outside_secret}`."
+        ),
+    )
+
+    assert _pins(body, ALPHA), "an empty brief would make the assertions below vacuous"
+    assert "vl-outside-the-checkout-7f3a" not in body, (
+        "the contents of a file outside the checkout reached the prompt"
+    )
+    assert not _pins(body, f"../{outside_secret.name}")
+    assert not _pins(body, str(outside_secret))

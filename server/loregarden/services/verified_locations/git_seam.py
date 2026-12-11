@@ -1,6 +1,6 @@
 """The one live git seam the brief has, and the two questions it asks it.
 
-Everything here goes through `services.git_subprocess.run_git`, which is the
+Everything here goes through `services.git.git_subprocess.run_git`, which is the
 only place in this server allowed to build a raw git argv (the
 `py-git-subprocess` gate enforces it, and GIT_DIR overrides `cwd`, so a bare
 `subprocess.run(["git", ...])` would search whichever repository this process's
@@ -13,7 +13,7 @@ the call site:
    word-boundary escape, so `-E "^def run_git\\b"` matches nothing and exits 1 —
    indistinguishable from "that symbol is not in this tree". Verified live on
    this tree: the same pattern under `-P` finds
-   `server/loregarden/services/git_subprocess.py`. The anchored predicate
+   `server/loregarden/services/git/git_subprocess.py`. The anchored predicate
    therefore runs under `-P`, never `-E`.
 2. **Exit 1 is "no match", not a failure.** Anything above 1 is a failure and is
    raised as one. Collapsing the two would make a tree where every symbol is
@@ -34,7 +34,7 @@ from dataclasses import dataclass
 from fnmatch import fnmatch
 from pathlib import Path, PurePosixPath
 
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 
 #: Extensions R3 keeps out of usage pins and test-file discovery.
 EXCLUDED_GLOBS = (
