@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 
 from loregarden.models.domain import StageFanoutAttempt, Worktree
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.worktree_lifecycle import fanout_attempt_keep_reason, retire_worktree
 from loregarden.services.worktree_service import WorktreeService
 from sqlmodel import Session

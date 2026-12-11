@@ -42,7 +42,7 @@ from loregarden.models.domain import (
     WorkflowStageDef,
 )
 from loregarden.services.acceptance_criteria import load_criteria
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.orchestrator_decisions import record_orchestrator_decision
 from loregarden.services.own_tree_files import excluding_own_files
 from loregarden.services.parent_ref import live_diff_base

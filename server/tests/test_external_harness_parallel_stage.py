@@ -47,7 +47,7 @@ from loregarden.services.external_harness import (
     finish_external_stage,
     start_external_orchestration,
 )
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.stages.stage_report import parse_stage_report

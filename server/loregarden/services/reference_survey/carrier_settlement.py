@@ -41,7 +41,7 @@ from loregarden.models.domain import AgentRun, OrchestrationRun, Ticket, TicketS
 from loregarden.models.domain.status_groups import SETTLED_TICKET_STATES, UNFINISHED_RUN_STATUSES
 from loregarden.models.domain.survey_enums import SurveyPassStatus
 from loregarden.models.domain.survey_tables import SurveyPass
-from loregarden.services.git_tree_paths import paths_merged_in_since
+from loregarden.services.git.git_tree_paths import paths_merged_in_since
 from loregarden.services.orchestration import LIVE_ORCHESTRATION_STATUSES, OrchestrationService
 from loregarden.services.queue_repair import unblock_for_rerun
 from loregarden.services.terminal_stage_sweep import finish_parked_terminal_tickets

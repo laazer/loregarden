@@ -25,8 +25,8 @@ from pathlib import Path
 
 from loregarden.db.migration_registry import ids_declared_in_source
 from loregarden.db.migrations_runner import pending_migration_ids
-from loregarden.services.git_subprocess import run_git
-from loregarden.services.git_trees import main_working_tree
+from loregarden.services.git.git_subprocess import run_git
+from loregarden.services.git.git_trees import main_working_tree
 from sqlalchemy import Engine, inspect
 
 #: The ref whose ledger decides what has shipped.

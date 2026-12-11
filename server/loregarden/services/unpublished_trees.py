@@ -47,12 +47,12 @@ from pathlib import Path
 from loregarden.models.domain import Approval, Ticket, Workspace
 from loregarden.services.active_workspaces import active_workspaces
 from loregarden.services.base_delivery import base_shas, holder
-from loregarden.services.git_automation_config import (
+from loregarden.services.git.git_automation_config import (
     base_branch,
     enabled_steps,
     resolve_git_automation,
 )
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.invariants import Violation
 from loregarden.services.publish_cards import card_tip, pending_publish_card
 from loregarden.services.publish_ref import INTEGRATION_PREFIX

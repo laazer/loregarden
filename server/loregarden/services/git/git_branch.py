@@ -21,9 +21,9 @@ from loregarden.services.checkout_release import (
     WorktreeRemoval,
     release_checkout,
 )
-from loregarden.services.git_merge_noco import is_ancestor
-from loregarden.services.git_subprocess import run_git
-from loregarden.services.git_trees import is_main_working_tree, main_working_tree
+from loregarden.services.git.git_merge_noco import is_ancestor
+from loregarden.services.git.git_subprocess import run_git
+from loregarden.services.git.git_trees import is_main_working_tree, main_working_tree
 from loregarden.services.own_tree_files import excluding_own_files
 from loregarden.services.primary_checkout import require_clean_tree
 from loregarden.services.worktree_snapshot import read_tree

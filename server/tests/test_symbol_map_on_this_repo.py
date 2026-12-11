@@ -39,7 +39,7 @@ from loregarden.models.domain import (
     SymbolMapPartition,
     Workspace,
 )
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.symbol_map import (
     BuildReport,
     RefreshReport,

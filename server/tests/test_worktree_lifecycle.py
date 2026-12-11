@@ -28,7 +28,7 @@ from loregarden.models.domain import (
 )
 from loregarden.services import worktree_lifecycle
 from loregarden.services.directory_release import DirectoryReleaseFailed, ReleaseDisposition
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.process_identity import BootIdentityUnavailable
 from loregarden.services.tickets.ticket_worktree import resolve_execution_root
 from loregarden.services.worktree_lifecycle import (

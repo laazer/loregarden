@@ -45,7 +45,7 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.services import external_harness
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.runs import run_reattach, run_resupervise
 from loregarden.services.runs.run_output_files import paths_for

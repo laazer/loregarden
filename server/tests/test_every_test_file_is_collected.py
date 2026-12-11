@@ -8,7 +8,7 @@ ran them. Handed the fixtures they lacked, 30 could still pass.
 import re
 
 import pytest
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 from tests.repo_paths import REPO_ROOT
 
 pytestmark = pytest.mark.registry

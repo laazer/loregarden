@@ -37,9 +37,9 @@ from loregarden.models.domain import Approval, ApprovalKind, Ticket, Workspace
 from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.active_workspaces import active_workspaces
 from loregarden.services.drain import is_draining, refuse_reason
-from loregarden.services.git_automation_config import base_branch
-from loregarden.services.git_merge_noco import MergeOutcome, merge_preview
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_automation_config import base_branch
+from loregarden.services.git.git_merge_noco import MergeOutcome, merge_preview
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.integration_conflict_card import (
     CONFLICT_CARD_PREFIX,
     clear_integration_conflict,

@@ -19,7 +19,7 @@ import logging
 from pathlib import Path
 
 from loregarden.models.domain import Ticket, Workspace
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.orchestration_profile import ProfileUnreadableError
 from loregarden.services.own_tree_files import excluding_own_files
 from loregarden.services.target_branch import TargetBranchError, target_branch_name

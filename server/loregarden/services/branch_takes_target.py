@@ -45,15 +45,15 @@ from pathlib import Path
 
 from loregarden.models.domain import Ticket, Workspace
 from loregarden.services.branch_replay import replay_own_commits
-from loregarden.services.git_automation_config import base_branch
-from loregarden.services.git_merge_noco import (
+from loregarden.services.git.git_automation_config import base_branch
+from loregarden.services.git.git_merge_noco import (
     SquashTwin,
     merge_preview,
     record_merged,
     rev,
     squash_twin,
 )
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.integration_merge_agent import merge_base_by_agent
 from loregarden.services.work_landed import landing_commit
 from sqlmodel import Session

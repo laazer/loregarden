@@ -18,8 +18,8 @@ from loregarden.services import landing_survival_checks
 from loregarden.services.base_delivery import delivery_of, record_base_holdings
 from loregarden.services.branch_triage_service import delete_branch
 from loregarden.services.doctor_landings import DELIVERED_IN_PART, DeliveredInPart
-from loregarden.services.git_call_index import index_git_calls
-from loregarden.services.git_merge_noco import read_branch_tips
+from loregarden.services.git.git_call_index import index_git_calls
+from loregarden.services.git.git_merge_noco import read_branch_tips
 from loregarden.services.integration_branch_moves import mover
 from loregarden.services.invariant_registry import LANDINGS_SURVIVE_THEIR_BRANCH
 from loregarden.services.land_ticket import land_ticket
@@ -95,7 +95,7 @@ def _land_second(session, workspace, repo, ms: Ticket, branch: str) -> Ticket:
 #: is listed here with its reason.
 KNOWN_REF_WRITERS = {
     "services/integration_branch_moves.py": "the owner: guards, keeps the tip it leaves, records",
-    "services/git_merge_noco.py": "never an integration branch: those need the owner's mover",
+    "services/git/git_merge_noco.py": "never an integration branch: those need the owner's mover",
     "services/branch_triage_service.py": "non-integration branches; integration ones go to the owner",
     "services/branch_takes_target.py": "ticket branches only, never an integration branch",
     "services/root_integration_sync.py": "its own fix-base refs, not the branch",
@@ -103,7 +103,7 @@ KNOWN_REF_WRITERS = {
     "services/change_pr.py": "deletes the branch it created a moment before",
     "services/chat_branch_sweep.py": "chat branches",
     "services/fanout_attempt_discard.py": "parallel attempt branches",
-    "services/git_automation.py": "push_commit_as: a remote PR branch, leased on what it just read",
+    "services/git/git_automation.py": "push_commit_as: a remote PR branch, leased on what it just read",
     "services/merge_queue_loop.py": "delete_staging_ref: the queue's own staging ref on GitHub",
     "services/pull_request_merge.py": "a merged PR's head on GitHub; the local one is delete_branch",
 }

@@ -36,14 +36,14 @@ from loregarden.models.domain import (
     Worktree,
 )
 from loregarden.models.domain.chat_primitives import PrCyclePart
-from loregarden.services.git_automation import (
+from loregarden.services.git.git_automation import (
     AutomationResult,
     StepResult,
     publish_run,
     subject_for_chat_session,
 )
-from loregarden.services.git_automation_config import base_branch, resolve_git_automation
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_automation_config import base_branch, resolve_git_automation
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.own_tree_files import excluding_own_files
 from loregarden.services.runs.run_worktree_commit import (
     RunWorktreeCommit,

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from loregarden.config import settings
 from loregarden.models.domain import Workspace
-from loregarden.services.git_automation_config import base_branch
+from loregarden.services.git.git_automation_config import base_branch
 from loregarden.services.operations.spec import (
     Caller,
     Effect,

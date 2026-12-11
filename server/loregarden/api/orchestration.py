@@ -27,7 +27,7 @@ from loregarden.services.gates.gate_runner import (
     sample_gate_context,
     transition_name,
 )
-from loregarden.services.git_automation_config import profile_git
+from loregarden.services.git.git_automation_config import profile_git
 from loregarden.services.operations import OperationId
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.orchestration_profile import (

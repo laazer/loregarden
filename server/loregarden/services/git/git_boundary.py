@@ -21,8 +21,8 @@ import subprocess
 from pathlib import Path
 
 from loregarden.models.domain import AgentRun, GitBoundary
-from loregarden.services.git_commit_push_service import head_commit_sha
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_commit_push_service import head_commit_sha
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.worktree_snapshot import TreeSnapshot, read_tree
 from sqlmodel import Session
 

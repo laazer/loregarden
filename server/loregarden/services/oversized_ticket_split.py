@@ -50,9 +50,9 @@ from loregarden.services.cli_agent_runner import (
 )
 from loregarden.services.decomposition_service import DecompositionService, GenerateFn
 from loregarden.services.finalize_hierarchy import finalize_hierarchy
-from loregarden.services.git_automation_config import base_branch
-from loregarden.services.git_merge_noco import read_branch_tips
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_automation_config import base_branch
+from loregarden.services.git.git_merge_noco import read_branch_tips
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.integration_review import ensure_review_child
 from loregarden.services.orchestrator_decisions import record_orchestrator_decision
 from loregarden.services.proposal_validator import ProposalValidationError

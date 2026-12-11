@@ -10,8 +10,8 @@ from loregarden.db.write_lock_hold import refuse_slow_work_under_write_lock
 from loregarden.mcp.shaped_errors import UnknownWorkspaceSlug
 from loregarden.models.domain import Ticket
 from loregarden.services.branch_names import resolve_ticket_branch, validate_branch_name
-from loregarden.services.git_subprocess import run_git
-from loregarden.services.git_tree_paths import working_tree_paths
+from loregarden.services.git.git_subprocess import run_git
+from loregarden.services.git.git_tree_paths import working_tree_paths
 from loregarden.services.own_tree_files import excluding_own_files
 from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.tickets.ticket_worktree import resolve_ticket_root

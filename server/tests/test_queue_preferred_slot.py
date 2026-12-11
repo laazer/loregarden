@@ -319,7 +319,7 @@ def test_a_run_gets_its_own_worktree_only_when_the_policy_asks(session, workspac
     with (
         patch.object(service.orchestration, "start_run", return_value=run),
         patch(
-            "loregarden.services.git_automation_config.resolve_git_automation",
+            "loregarden.services.git.git_automation_config.resolve_git_automation",
             return_value=GitAutomationConfig(worktree=policy),
         ),
         patch("loregarden.services.worktree_service.repo_path_for_workspace", return_value="."),

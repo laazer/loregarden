@@ -21,7 +21,7 @@ from datetime import date
 from loregarden.agents.registry import REPAIR_AGENT_ID, get_agent
 from loregarden.models.domain import InvariantReentry, StageStatus, Ticket, TicketState
 from loregarden.services.block_repair import repair_turns_spent
-from loregarden.services.git_automation_config import resolve_git_automation
+from loregarden.services.git.git_automation_config import resolve_git_automation
 from loregarden.services.invariants import Invariant, Violation
 from loregarden.services.landing import parked_on_failed_landing
 from loregarden.services.landing_refused import latest_receipt_verdict
