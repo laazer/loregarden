@@ -47,9 +47,43 @@ TEST_ID_SHAPE: str = (
 )
 
 
+def is_jest_test_id(test_id: str) -> bool:
+    """True when ``test_id`` spells the jest shape: `path::"exact name"`.
+
+    The ONE reading of the shape in this tree (lg-carry-product-3170 AC1),
+    beside the parser that branches on it and the `TEST_ID_SHAPE` wording that
+    describes it. A second inline copy elsewhere is the next drift, and its
+    failure is silent in the opposite direction: the python branch asking
+    `def renders [draft] badge(` leaves such claims permanently unclosable.
+
+    The question is asked of the REMAINDER after the first `::`, not of the
+    whole string — a bare quoted name is not an id — and the remainder is
+    stripped first, so a padded pointer is still jest.
+    """
+    return test_id.partition("::")[2].strip().startswith('"')
+
+
 def split_test_id(test_id: str) -> tuple[str, str]:
+    """Split a test id into its path and the test's name.
+
+    One parser, two shapes, and a trimming rule belongs to exactly one of them
+    (lg-carry-product-3170). Pytest's two rules — `rsplit("::", 1)[-1]` for a
+    class-qualified id and `split("[", 1)[0]` for a parametrized one — each
+    truncate a legitimate jest name, and `named_test_exists` then matched the
+    surviving fragment. A quoted jest name is already delimited by its quotes,
+    so it is returned whole with NEITHER rule applied.
+
+    The pytest branch keeps both rules in this order: live stored settlements
+    are class-qualified AND parametrized, so dropping or reordering them sends
+    `named_test_exists` False and a met criterion reads as a gap.
+    """
     path, _, rest = test_id.partition("::")
-    name = rest.rsplit("::", 1)[-1].split("[", 1)[0].strip().strip("\"'")
+    if is_jest_test_id(test_id):
+        # The delimiters are the double quotes, nothing more: a name whose own
+        # text ends in an apostrophe keeps it.
+        name = rest.strip()[1:].removesuffix('"')
+    else:
+        name = rest.rsplit("::", 1)[-1].split("[", 1)[0].strip().strip("\"'")
     return path.strip(), name
 
 
