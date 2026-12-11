@@ -811,10 +811,18 @@ export const api = {
     description?: string;
     stages: StudioWorkflowStage[];
     transitions?: WorkflowTransition[];
+    gate_commands?: string[];
   }) => request<StudioWorkflow>("/api/studio/workflows", { method: "POST", body: JSON.stringify(body) }),
   updateStudioWorkflow: (
     slug: string,
-    body: Partial<{ name: string; description: string; stages: StudioWorkflowStage[]; transitions: WorkflowTransition[] }>,
+    body: Partial<{
+      name: string;
+      description: string;
+      stages: StudioWorkflowStage[];
+      transitions: WorkflowTransition[];
+      /** Replaces the workflow's own gate commands; omitted, they are kept. */
+      gate_commands: string[];
+    }>,
   ) =>
     request<StudioWorkflow>(`/api/studio/workflows/${slug}`, {
       method: "PATCH",

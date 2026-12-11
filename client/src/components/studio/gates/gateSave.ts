@@ -1,17 +1,19 @@
 /**
  * One Save in Gate Studio can touch three owners: the workspace's profile
- * (transition commands), the workflow (stage gates and exit actions, saved to
- * its draft and published), and agents (their gate and handoff checks). There
- * is no transaction across them, so the order is chosen so that stopping after
- * any step leaves *more* gates running, never fewer:
+ * (transition commands), the workflow (its every-handoff gate commands, stage
+ * gates and exit actions, saved to its draft and published), and agents (their
+ * gate and handoff checks). There is no transaction across them, so the order
+ * is chosen so that stopping after any step leaves *more* gates running, never
+ * fewer:
  *
  *   1. the profile gains every command it will end with (old ∪ new);
  *   2. the workflow is saved and published;
  *   3. each changed agent is saved;
  *   4. the profile drops what it no longer runs.
  *
- * Moving a command from workspace-wide to one stage therefore runs it twice for
- * a moment rather than not at all. A failure names the steps that did land, so
+ * Moving a command from workspace-wide to the workflow or one stage therefore
+ * keeps it listed at both levels for a moment rather than at neither; the
+ * runner runs it once either way. A failure names the steps that did land, so
  * the operator is never left guessing what is live.
  */
 import type { GatesConfigUpdate, OrchestrationProfileView } from "../../../api/gateTypes";
@@ -25,7 +27,10 @@ import { describeError } from "../../../state/toastStore";
 
 export interface GateSaveDeps {
   updateWorkspaceGates: (slug: string, body: GatesConfigUpdate) => Promise<OrchestrationProfileView>;
-  updateStudioWorkflow: (slug: string, body: { stages: StudioWorkflowStage[] }) => Promise<StudioWorkflow>;
+  updateStudioWorkflow: (
+    slug: string,
+    body: { stages: StudioWorkflowStage[]; gate_commands: string[] },
+  ) => Promise<StudioWorkflow>;
   publishStudioWorkflow: (slug: string, confirmStageRemoval?: boolean) => Promise<StudioWorkflow>;
   updateStudioAgent: (slug: string, body: StudioAgentUpdateBody) => Promise<StudioAgent>;
 }
@@ -33,7 +38,13 @@ export interface GateSaveDeps {
 export interface GateSavePlan {
   workspaceSlug: string;
   profile: { base: OrchestrationProfileView; commands: string[] } | null;
-  workflow: { slug: string; stages: StudioWorkflowStage[]; confirmStageRemoval: boolean } | null;
+  workflow: {
+    slug: string;
+    stages: StudioWorkflowStage[];
+    /** The workflow's every-handoff commands, written in the same PATCH as its stages. */
+    gateCommands: string[];
+    confirmStageRemoval: boolean;
+  } | null;
   agents: Array<Pick<StudioAgent, "slug" | "gate_checks" | "handoff_checks">>;
 }
 
@@ -83,8 +94,10 @@ export async function saveGateChanges(plan: GateSavePlan, deps: GateSaveDeps): P
     );
   }
   if (plan.workflow) {
-    const { slug, stages, confirmStageRemoval } = plan.workflow;
-    await step(`saved workflow ${slug}`, () => deps.updateStudioWorkflow(slug, { stages }));
+    const { slug, stages, gateCommands, confirmStageRemoval } = plan.workflow;
+    await step(`saved workflow ${slug}`, () =>
+      deps.updateStudioWorkflow(slug, { stages, gate_commands: gateCommands }),
+    );
     await step(`published workflow ${slug}`, () => deps.publishStudioWorkflow(slug, confirmStageRemoval));
   }
   for (const agent of plan.agents) {

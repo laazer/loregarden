@@ -14,7 +14,12 @@ function recordingDeps(failOn?: string): { deps: GateSaveDeps; calls: string[] }
     deps: {
       updateWorkspaceGates: (slug, body) => record("profile", `${slug} [${body.commands.join(", ")}]`),
       updateStudioWorkflow: (slug, body) =>
-        record("workflow", `${slug} ${body.stages.map((s) => `${s.key}:${s.gate_commands.join("+")}`).join(" ")}`),
+        record(
+          "workflow",
+          `${slug} [${body.gate_commands.join(", ")}] ${body.stages
+            .map((s) => `${s.key}:${s.gate_commands.join("+")}`)
+            .join(" ")}`,
+        ),
       publishStudioWorkflow: (slug, confirm) => record("publish", `${slug} ${String(confirm)}`),
       updateStudioAgent: (slug, body) => record("agent", `${slug} ${body.handoff_checks?.length ?? 0}`),
     },
@@ -40,12 +45,12 @@ describe("saveGateChanges", () => {
     await saveGateChanges(
       plan({
         profile: { base, commands: ["ruff"] },
-        workflow: { slug: workflow().slug, stages: moved, confirmStageRemoval: false },
+        workflow: { slug: workflow().slug, stages: moved, gateCommands: [], confirmStageRemoval: false },
       }),
       deps,
     );
     expect(calls).toEqual([
-      "workflow blobert-tdd verify:pytest",
+      "workflow blobert-tdd [] verify:pytest",
       "publish blobert-tdd false",
       "profile blobert [ruff]",
     ]);
@@ -56,15 +61,58 @@ describe("saveGateChanges", () => {
     await saveGateChanges(
       plan({
         profile: { base, commands: ["ruff", "pytest", "mypy"] },
-        workflow: { slug: "blobert-tdd", stages: [stage({ key: "verify" })], confirmStageRemoval: false },
+        workflow: { slug: "blobert-tdd", stages: [stage({ key: "verify" })], gateCommands: [], confirmStageRemoval: false },
       }),
       deps,
     );
     expect(calls).toEqual([
       "profile blobert [ruff, pytest, mypy]",
-      "workflow blobert-tdd verify:",
+      "workflow blobert-tdd [] verify:",
       "publish blobert-tdd false",
     ]);
+  });
+
+  it("moves a workspace command to every handoff of the workflow, listed at both levels until the publish lands", async () => {
+    const { deps, calls } = recordingDeps();
+    const stages = [stage({ key: "verify" })];
+    await saveGateChanges(
+      plan({
+        profile: { base, commands: ["ruff"] },
+        workflow: { slug: "blobert-tdd", stages, gateCommands: ["pytest"], confirmStageRemoval: false },
+      }),
+      deps,
+    );
+    expect(calls).toEqual([
+      "workflow blobert-tdd [pytest] verify:",
+      "publish blobert-tdd false",
+      "profile blobert [ruff]",
+    ]);
+  });
+
+  it("moves a workflow command to the workspace by adding it there before the workflow drops it", async () => {
+    const { deps, calls } = recordingDeps();
+    await saveGateChanges(
+      plan({
+        profile: { base, commands: ["ruff", "pytest", "mypy"] },
+        workflow: { slug: "blobert-tdd", stages: [stage({ key: "verify" })], gateCommands: [], confirmStageRemoval: false },
+      }),
+      deps,
+    );
+    expect(calls).toEqual([
+      "profile blobert [ruff, pytest, mypy]",
+      "workflow blobert-tdd [] verify:",
+      "publish blobert-tdd false",
+    ]);
+  });
+
+  it("keeps the workflow's gates and its stages in one PATCH, so neither is saved without the other", async () => {
+    const { deps, calls } = recordingDeps("publish");
+    const saving = saveGateChanges(
+      plan({ workflow: { slug: "blobert-tdd", stages: moved, gateCommands: ["mypy"], confirmStageRemoval: false } }),
+      deps,
+    );
+    await expect(saving).rejects.toMatchObject({ done: ["saved workflow blobert-tdd"] });
+    expect(calls.filter((call) => call.startsWith("workflow"))).toEqual(["workflow blobert-tdd [mypy] verify:pytest"]);
   });
 
   it("writes nothing to the profile when its commands did not change", async () => {
@@ -90,7 +138,7 @@ describe("saveGateChanges", () => {
     const saving = saveGateChanges(
       plan({
         profile: { base, commands: ["ruff"] },
-        workflow: { slug: "blobert-tdd", stages: moved, confirmStageRemoval: false },
+        workflow: { slug: "blobert-tdd", stages: moved, gateCommands: [], confirmStageRemoval: false },
       }),
       deps,
     );
@@ -106,7 +154,7 @@ describe("saveGateChanges", () => {
   it("says nothing was saved when the first step fails", async () => {
     const { deps } = recordingDeps("workflow");
     await expect(
-      saveGateChanges(plan({ workflow: { slug: "blobert-tdd", stages: moved, confirmStageRemoval: false } }), deps),
+      saveGateChanges(plan({ workflow: { slug: "blobert-tdd", stages: moved, gateCommands: [], confirmStageRemoval: false } }), deps),
     ).rejects.toThrow(/Nothing was saved\.$/);
   });
 });
