@@ -41,7 +41,10 @@ from tests.repo_templates import from_template
 
 __all__ = [
     "ALPHA",
+    "ASSIGNED",
+    "ASSIGNED_SYMBOL",
     "BETA",
+    "BETA_TEST_FILE",
     "CAP_NAMES",
     "DOC_NOISE",
     "FILL_WIDTH",
@@ -52,6 +55,8 @@ __all__ = [
     "OUTLINE_SYMBOLS",
     "PRIOR_ART_HEADING",
     "REJECTED_PATHS",
+    "SUBSTRING_PATH",
+    "SUBSTRING_SYMBOL",
     "TEST_BODY_TOKEN",
     "TEST_FILES",
     "WIDE_SYMBOL_COUNT",
@@ -102,6 +107,16 @@ FILL_WIDTH = 60
 LINE_CHARS = FILL_WIDTH + 1
 
 ALPHA = "pkg/alpha.py"
+#: A module-level assignment: the symbol map records it (`SymbolKind.CONSTANT`,
+#: `python_ast._constant_name`) and R2's anchored predicate — `def`/`class` only
+#: — cannot. The one shape that tells "definitions came from the map" apart from
+#: "definitions came from grep" in MATCHES mode.
+ASSIGNED = "pkg/assigned.py"
+ASSIGNED_SYMBOL = "assigned_handler"
+#: A longer identifier that CONTAINS a candidate. `-F` without `-w` matches it,
+#: and then the brief pins a file the ticket never named.
+SUBSTRING_PATH = "pkg/alpha_v2.py"
+SUBSTRING_SYMBOL = "alpha_handler_v2"
 BETA = "pkg/beta.py"
 GAMMA = "pkg/gamma.py"
 #: The documentation hit R3 excludes by pathspec. It names `alpha_handler` and
@@ -124,6 +139,10 @@ TEST_FILES = (
     "web/__tests__/alpha.spec.tsx",
     "server/tests/test_alpha_six.py",
 )
+#: `beta_handler`'s own test file, and nothing else's. R4 lists test files per
+#: pinned SYMBOL; a brief that pools every hit and prints the same list under
+#: every symbol passes any assertion made about one symbol alone.
+BETA_TEST_FILE = "server/tests/test_beta_only.py"
 
 #: One path per rejection rule in R1. None of these is named anywhere else in
 #: the tree, so its presence in a brief identifies which rule failed.
@@ -226,6 +245,16 @@ def _build_vl_repo(root: Path) -> None:
     # R4's test files, with a body token that must never be excerpted.
     for path in TEST_FILES:
         _write(root, path, f"# {TEST_BODY_TOKEN}\n# exercises alpha_handler\n")
+
+    # A map-only definition shape: recorded by `python_ast` as a CONSTANT,
+    # invisible to a `def`/`class` predicate.
+    _write(root, ASSIGNED, f"{ASSIGNED_SYMBOL} = object()\n")
+
+    # A longer identifier containing `alpha_handler`, defined at a real `def`.
+    _write(root, SUBSTRING_PATH, f"def {SUBSTRING_SYMBOL}():\n    return 1\n")
+
+    # `beta_handler`'s own test file, so per-symbol lists can be told apart.
+    _write(root, BETA_TEST_FILE, f"# {TEST_BODY_TOKEN}\n# exercises beta_handler\n")
 
     # A plain usage site, so a usage pin has somewhere legitimate to point.
     _write(root, "pkg/caller.py", "from pkg.alpha import alpha_handler\n\nalpha_handler()\n")
