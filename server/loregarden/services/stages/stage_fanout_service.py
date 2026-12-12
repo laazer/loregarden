@@ -59,6 +59,7 @@ from loregarden.models.domain import (
     Worktree,
 )
 from loregarden.models.domain.status_groups import UNFINISHED_RUN_STATUSES
+from loregarden.services import stage_state
 from loregarden.services.agent_group_runs import refuse_grouped_fanout
 from loregarden.services.branch_names import resolve_ticket_branch
 from loregarden.services.branch_takes_target import MergeTurnSeat
@@ -633,7 +634,11 @@ def _restore_pre_fanout_state(session: Session, group: StageFanoutGroup, ticket:
         select(WorkflowInstance).where(WorkflowInstance.ticket_id == ticket.id)
     ).first()
     if instance and group.pre_fanout_stage_map_json:
-        instance.stages_json = group.pre_fanout_stage_map_json
+        stage_state.rewrite_stages(
+            instance,
+            group.pre_fanout_stage_map_json,
+            caller="stages.stage_fanout_service._restore_pre_fanout_state",
+        )
         instance.current_stage_key = group.pre_fanout_workflow_stage_key
         session.add(instance)
     session.commit()

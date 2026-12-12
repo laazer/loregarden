@@ -69,7 +69,7 @@ from loregarden.models.domain import (
 )
 from loregarden.models.domain.block_kinds import is_block_pointer
 from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
-from loregarden.services import approval_state
+from loregarden.services import approval_state, stage_state
 from sqlalchemy import ColumnElement, and_, event, inspect, or_, select
 from sqlalchemy.orm import Session as OrmSession
 from sqlalchemy.orm import UOWTransaction
@@ -167,7 +167,9 @@ def settle_closed_workflow(ticket: Ticket, instance: WorkflowInstance) -> tuple[
     else:
         change = reopen_stage_rows(instance.stages_json)
     if change.keys:
-        instance.stages_json = change.stages_json
+        stage_state.rewrite_stages(
+            instance, change.stages_json, caller="db.closed_workflow_guard.settle_closed_workflow"
+        )
     if closed or change.keys:
         _follow_cursor(ticket, instance)
     return change.keys
