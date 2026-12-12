@@ -162,7 +162,10 @@ from loregarden.services.workflow_invariants import (
     CLOSED_TICKETS_HAVE_CLOSED_WORKFLOWS,
     RUNNING_STAGES_HAVE_A_LIVE_RUN,
 )
-from loregarden.services.workspace_hold_invariant import WORKSPACE_HOLDS_NAME_A_LIVE_GAP
+from loregarden.services.workspace_hold_invariant import (
+    NO_STAGE_IS_REDISPATCHED_INTO_A_MISSING_REPO,
+    WORKSPACE_HOLDS_NAME_A_LIVE_GAP,
+)
 from loregarden.services.workspace_repo_invariant import LIVE_WORKSPACES_HAVE_REAL_REPOS
 from loregarden.services.workspace_slug_invariant import (
     WORKSPACE_SLUGS_ARE_BARE_PATH_SEGMENTS,
@@ -235,6 +238,7 @@ INVARIANTS: tuple[Invariant, ...] = (
     FAILED_DRIVES_CONTINUE_PAST_FINISHED_STAGES,
     HELD_TICKETS_RESUME,
     WORKSPACE_HOLDS_NAME_A_LIVE_GAP,
+    NO_STAGE_IS_REDISPATCHED_INTO_A_MISSING_REPO,
     HANDOFFS_DEFER_NO_REQUIRED_ITEM,
     HANDOFFS_LEAVE_NO_REQUIRED_ITEM_UNFINISHED,
     UNDECIDED_FINDINGS_DO_NOT_RUN,
