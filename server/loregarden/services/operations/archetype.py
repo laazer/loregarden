@@ -32,7 +32,7 @@ from loregarden.services.operations.spec import (
     Transport,
 )
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
-from loregarden.services.ticket_detail_view import ticket_detail
+from loregarden.services.tickets.ticket_detail_view import ticket_detail
 from pydantic import BaseModel, ConfigDict
 from sqlmodel import Session
 
