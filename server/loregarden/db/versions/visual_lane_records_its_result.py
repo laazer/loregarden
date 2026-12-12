@@ -15,7 +15,7 @@ row a person has edited is reported rather than overwritten.
 from __future__ import annotations
 
 from loregarden.db.migration_utils import table_exists
-from loregarden.db.migrations_role_refresh import refresh_role_from_seed
+from loregarden.db.migrations_role_refresh import RoleRefresh, refresh_role_from_seed
 from loregarden.db.versions import migration
 from sqlalchemy import Connection
 
@@ -25,12 +25,12 @@ MIGRATION_ID = "20261203_visual_lane_records_its_result"
 #: slug -> (seed role file, the section's own sentinel). Checked for by a marker
 #: rather than by whole-body comparison, so an operator who has reworded the
 #: file around it is not overwritten for a change that does not matter.
-ROLES = {
-    "visual_qa": (
+ROLES: dict[str, RoleRefresh] = {
+    "visual_qa": RoleRefresh(
         "agents/misc_agents/visual_qa_v1.md",
         "loregarden_record_visual_qa_result",
     ),
-    "ui-design-decision": (
+    "ui-design-decision": RoleRefresh(
         "agents/misc_agents/ui_design_decision_v1.md",
         "`state_copy`, one entry per state, all five",
     ),
@@ -41,7 +41,5 @@ ROLES = {
 def m_visual_lane_records_its_result(conn: Connection) -> None:
     if not (table_exists(conn, "studio_agents") and table_exists(conn, "studio_agent_versions")):
         return
-    for slug, (role_file, marker) in ROLES.items():
-        refresh_role_from_seed(
-            conn, migration_id=MIGRATION_ID, slug=slug, role_file=role_file, marker=marker
-        )
+    for slug, row in ROLES.items():
+        refresh_role_from_seed(conn, migration_id=MIGRATION_ID, slug=slug, **row._asdict())
