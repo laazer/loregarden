@@ -448,7 +448,15 @@ CHECKOUT_ANSWERS = {
 }
 
 
-def _modules_with_local_ref_writes() -> set[str]:
+@pytest.fixture(name="local_ref_writers", scope="module")
+def local_ref_writers_fixture() -> set[str]:
+    """Every module whose indexed git calls write a local ref.
+
+    Module-scoped, so the whole-package index (about 2s of parsing on a quiet
+    machine, 9s on a loaded CI runner) is setup rather than the census's call,
+    which the per-test ceiling times (`tests/slow_test_ceiling.py`); the same
+    reason `tests/source_ast.py` gives for `package_trees`.
+    """
     return {
         str(Path(call.runs_at.rpartition(":")[0]).relative_to(PACKAGE.name))
         for call in index_git_calls(PACKAGE)
@@ -468,14 +476,14 @@ def _imports(module: str) -> set[str]:
     return names
 
 
-def test_every_module_that_moves_a_local_ref_answers_for_its_checkouts():
+def test_every_module_that_moves_a_local_ref_answers_for_its_checkouts(local_ref_writers):
     """Driven from the git call index, not a hand-maintained list of call sites.
 
     `index_git_calls` follows wrappers to the `run_git` line, so a new bare
     writer appears here the moment it is written and fails until it is answered
     for. The message names `git_checkouts`, because that is the answer.
     """
-    found = _modules_with_local_ref_writes()
+    found = local_ref_writers
 
     missing = sorted(found - set(CHECKOUT_ANSWERS))
     assert not missing, (

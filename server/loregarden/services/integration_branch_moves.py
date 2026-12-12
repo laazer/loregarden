@@ -108,8 +108,10 @@ def move_integration_branch(
     # The checkout precheck is the FIRST thing a move settles, above the landing
     # guard and above the settled-ref keep: a refusal must leave no settled ref
     # and no ledger row for a move that never happened (lg-milestone-that-3250).
+    # A creation (no old tip) is not asked: a branch that does not exist yet is
+    # checked out nowhere, and the compare-and-swap below refuses it if it now does.
     try:
-        holding = checkouts_holding(root, branch)
+        holding = checkouts_holding(root, branch) if old_tip else ()
         in_the_way = git_checkouts.refuse_before_moving(holding, before=old_tip, after=new_tip)
     except CheckoutLookupError as exc:
         raise BranchMoveRefused(
