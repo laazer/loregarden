@@ -30,6 +30,7 @@ from pathlib import Path
 
 from loregarden.models.domain import (
     AgentRun,
+    BaxterChatMessage,
     BaxterChatSession,
     Ticket,
     Workspace,
@@ -51,7 +52,7 @@ from loregarden.services.runs.run_worktree_commit import (
     commit_succeeded_run_worktree,
 )
 from loregarden.services.workspace_paths import resolve_run_root, resolve_workspace_root
-from sqlmodel import Session
+from sqlmodel import Session, col, select
 
 logger = logging.getLogger(__name__)
 
@@ -339,3 +340,47 @@ def _ticket_turn_automation(result: RunWorktreeCommit) -> AutomationResult | Non
     if result.error:
         return AutomationResult(steps=[StepResult("commit", False, result.error)])
     return None
+
+
+@dataclass(frozen=True)
+class UnpushedThreadWork:
+    branch: str
+    commits: int
+
+
+def unpushed_thread_work(
+    session: Session, chat_session: BaxterChatSession
+) -> UnpushedThreadWork | None:
+    """Commits the thread's latest turn left on its branch that no remote has.
+
+    None when there are none, when the turn had no branch of its own, or when
+    the workspace's git automation does not push (there "not pushed" is the
+    policy, already said on the thread, not a stall). A Drive thread's three
+    fixes sat like this behind a publish that failed, and nothing looked.
+    """
+    workspace = session.get(Workspace, chat_session.workspace_id)
+    if workspace is None or not resolve_git_automation(workspace).push:
+        return None
+    run_id = session.exec(
+        select(BaxterChatMessage.run_id)
+        .where(
+            BaxterChatMessage.session_id == chat_session.id,
+            col(BaxterChatMessage.run_id).is_not(None),
+        )
+        .order_by(col(BaxterChatMessage.created_at).desc())
+        .limit(1)
+    ).first()
+    if not run_id:
+        return None
+    run = session.get(AgentRun, run_id)
+    worktree = session.get(Worktree, run.worktree_id) if run and run.worktree_id else None
+    if run is None or worktree is None or not worktree.branch:
+        return None
+    repo_root = resolve_run_root(session, run, resolve_workspace_root(workspace))
+    if not repo_root.is_dir():
+        # The worktree was reaped; whatever it held is no longer the thread's to push.
+        return None
+    commits = unpublished_commits(repo_root, base_branch(workspace))
+    if not commits:
+        return None
+    return UnpushedThreadWork(branch=worktree.branch, commits=commits)
