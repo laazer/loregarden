@@ -47,8 +47,9 @@ from                     to                       writer (evidence)
 ``awaiting_permission``  ``failed``,              executor, the lease and boot reapers, the stop
                          ``cancelled``            sweep, the handoff settle, the external harness);
                                                   `run_resupervise._complete`; the chat settles;
-                                                  the merge turn; the stage ask; the bridge's
-                                                  rejection and scope denial (``failed``).
+                                                  the merge turn; the stage ask. The bridge's
+                                                  rejection and scope denial report ``failed``
+                                                  to these rather than write it.
 =======================  =======================  ===============================================
 
 What the table refuses:

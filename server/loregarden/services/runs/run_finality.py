@@ -41,6 +41,9 @@ class CompletionPayload(BaseModel):
 #: Starts the note the repair writes; the detector skips a run that carries it.
 OVERWRITE_NOTE = "Completed more than once:"
 
+#: Starts the note `refuse_late_completion` appends to a run's stderr.
+LATE_COMPLETION_NOTE = "Late completion refused at"
+
 
 def refuse_late_completion(session: Session, run: AgentRun, *, status: RunStatus) -> AgentRun:
     """Keep the verdict `run` already has, and record the completion that came late."""
@@ -48,7 +51,7 @@ def refuse_late_completion(session: Session, run: AgentRun, *, status: RunStatus
     # expecting this completion to carry it.
     session.refresh(run)
     note = (
-        f"Late completion refused at {utcnow().isoformat()}: reported {status.value} "
+        f"{LATE_COMPLETION_NOTE} {utcnow().isoformat()}: reported {status.value} "
         f"after this run was already {run.status.value}, which stands."
     )
     logger.warning("Run %s: %s", run.run_code, note)

@@ -41,10 +41,9 @@ from tests.source_ast import parse_path, parse_source
 _SOURCE_ROOT = pathlib.Path(__file__).resolve().parents[1] / "loregarden"
 
 #: Every function that settles a run as FAILED itself (rather than handing a
-#: FAILED result to `complete_run`). Each must reach `run_state`.
+#: FAILED result to `complete_run`). Each must reach `run_state`. The permission
+#: bridge's rejection and scope denial hand theirs over now (lg-workflow-integrity-3266).
 _KNOWN_WRITERS = (
-    ("agents/executors/permission_bridge.py", "_fail_after_rejection"),
-    ("agents/executors/bridge_scope_reroute.py", "_scope_denial_result"),
     ("services/agent_turn_runner.py", "_finish_run"),
     ("services/baxter_chat_run_service.py", "_settle"),
     ("services/branch_triage_run_service.py", "_settle"),
