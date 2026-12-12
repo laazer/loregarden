@@ -47,8 +47,14 @@ from loregarden.services.git.git_branch import ensure_ticket_branch
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.orchestration_profile import ProfileUnreadableError
+from loregarden.services.parallel_provider_refusal import (
+    block_on_refused_model,
+    lane_refusal,
+    moved_lanes_to_next_provider,
+)
 from loregarden.services.prepared_action import PreparedAction
 from loregarden.services.primary_checkout import DirtyPrimaryCheckoutError
+from loregarden.services.provider_errors import model_unavailable
 from loregarden.services.recheck_round import prior_findings
 from loregarden.services.recorded_paths import ticket_recorded_paths
 from loregarden.services.rework_brief import rework_context
@@ -133,6 +139,9 @@ class ParallelMemberResult:
     environment_fault: str = ""
     usage_limit: UsageLimit | None = None
     run_id: str = ""
+    #: The provider refusing the run's model (`provider_errors.model_unavailable`),
+    #: with ``run_id`` naming the run. Like a usage limit, not the work's failure.
+    refused_model: str = ""
 
 
 def member_result(
@@ -175,6 +184,10 @@ def member_result(
             if report is None
             else None
         )
+        refused_model = (
+            model_unavailable(stdout, stderr) if report is None and limit is None else ""
+        )
+        refused = limit is not None or bool(refused_model)
         return ParallelMemberResult(
             agent_id=agent_id,
             failure=f"{agent_id}: {stderr or 'agent run failed'}",
@@ -182,9 +195,10 @@ def member_result(
             # Infrastructure failures (API/usage limit, an unauthenticated CLI)
             # are not rework rejections; reconciliation pauses for a retry
             # instead of rerouting upstream on them.
-            transient=is_transient_failure(stdout, stderr) or limit is not None,
+            transient=is_transient_failure(stdout, stderr) or refused,
             usage_limit=limit,
-            run_id=run_id if limit is not None else "",
+            run_id=run_id if refused else "",
+            refused_model=refused_model,
         )
     if report is None:
         return ParallelMemberResult(
@@ -680,13 +694,28 @@ def _hold_without_rework(
     """The routes that hold the stage instead of reworking it, or None for rework.
 
     A missing workspace file outranks everything, a genuine rejection included;
-    a usage limit parks only when no lens genuinely rejected.
+    a provider's refusal (a usage limit, a model the plan lacks) moves the stage
+    to the next provider in the chain, or parks or blocks it, only when no lens
+    genuinely rejected.
     """
     if any(result.environment_fault for result in results):
         return _block_on_environment_fault(session, ticket, orch_run, stage_key, results, message)
+    if _genuinely_rejecting(results):
+        return None
+    refused = [
+        (result.run_id, refusal)
+        for result in results
+        if result.run_id
+        and (refusal := lane_refusal(result.usage_limit, result.refused_model)) is not None
+    ]
+    if refused and moved_lanes_to_next_provider(session, ticket, stage_key, refused):
+        return True, message
     limited = [result for result in results if result.usage_limit is not None]
-    if limited and not _genuinely_rejecting(results):
+    if limited:
         return _park_on_usage_limit(session, ticket, orch_run, stage_key, limited, message)
+    refused_model = next((result.refused_model for result in results if result.refused_model), "")
+    if refused_model:
+        return block_on_refused_model(session, ticket, orch_run, stage_key, refused_model, message)
     return None
 
 

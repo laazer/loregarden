@@ -26,6 +26,7 @@ from loregarden.models.domain import (
 )
 from loregarden.services.cli_settings import (
     adapter_for_command,
+    adapter_label,
     get_ticket_orchestration_runtime,
 )
 from loregarden.services.exit_action_ledger import (
@@ -39,6 +40,7 @@ from loregarden.services.network_wait import (
     record_network_wait,
 )
 from loregarden.services.orchestration_profile import resolve_orchestration_profile
+from loregarden.services.provider_errors import model_unavailable
 from loregarden.services.provider_fallback import (
     Refusal,
     classify_refusal,
@@ -385,7 +387,48 @@ def settled_by_provider_refusal(
     ):
         return True
     limit = run_usage_limit(status, stdout, stderr)
-    if limit is None:
+    if limit is not None:
+        _block_for_usage_limit(orch, ticket, run, instance, stages, status, limit)
+        return True
+    refused_model = model_unavailable(stdout, stderr) if status == RunStatus.FAILED else ""
+    if not refused_model:
         return False
-    _block_for_usage_limit(orch, ticket, run, instance, stages, status, limit)
+    _block_for_refused_model(orch, ticket, run, instance, stages, refused_model)
     return True
+
+
+def _block_for_refused_model(
+    orch: OrchestrationService,
+    ticket: Ticket,
+    run: AgentRun,
+    instance,
+    stages,
+    refused_model: str,
+) -> None:
+    """Block once, for a person, on a model the account's plan does not include.
+
+    No repair turn: the turn would ask the same provider for the same model.
+    """
+    adapter = stored_run_adapter(run) or adapter_for_command(run.command)
+    message = (
+        f"{adapter_label(adapter) if adapter else 'The provider'} refused stage "
+        f"'{run.stage_key}': {refused_model}. Re-running cannot change that. Pick a model "
+        "the plan includes, or add another provider to the workspace's fallback chain; "
+        "then clear the provider in Settings → Agent runtime and resume the stage."
+    )
+    ticket.blocking_issues = run_blocking_issue(orch.session, ticket, run, message)
+    set_stage_status(ticket, instance, stages, run.stage_key, StageStatus.BLOCKED)
+    choose(orch.session, ticket, TicketState.BLOCKED, actor="orchestrator", emit=False)
+    settle_run_block(
+        orch,
+        ticket,
+        run,
+        instance,
+        stages,
+        message=message,
+        declared=BlockKind.HUMAN_ACTION,
+        repairable=False,
+        no_repair_reason=(
+            "The provider refused the model itself; an agent turn would ask for it again."
+        ),
+    )

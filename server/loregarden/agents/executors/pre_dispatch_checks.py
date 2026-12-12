@@ -1,6 +1,7 @@
 """The checks a stage passes before its agent starts, each able to park it.
 
-In order: the environment preflight (`services.doctor`), the handoff boundary
+In order: the provider (`services.runs.provider_dispatch_hold`: one out until a
+known time is not started), the environment preflight (`services.doctor`), the handoff boundary
 (`services.handoff_boundary`), then sibling file overlap. Each failure parks
 the stage on an inbox approval rather than blocking the ticket (see
 `services.stages.stage_parking`), except an overlap, which orders the ticket after the
@@ -38,6 +39,7 @@ from loregarden.services.handoff_boundary import (
 )
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.preflight_ledger import PreflightLedger
+from loregarden.services.runs.provider_dispatch_hold import held_for_unavailable_provider
 from loregarden.services.sibling_overlap_order import order_after_overlapping_siblings
 from loregarden.services.sibling_overlap_park import park_for_sibling_overlap
 from loregarden.services.stages.stage_retry_budget import refund_stage_dispatch_budget
@@ -70,6 +72,13 @@ def park_unless_fit_to_run(
     """
     stamp_run_boundary(session, run, boundary_of_tree(before))
     waived = bool(run.dispatch_waiver_approval_id)
+
+    # Before anything else, and whatever a waiver says: a waiver answers a check
+    # this machine ran, while a provider out until a known time refuses any run
+    # before then, so spawning one only spends it.
+    held = held_for_unavailable_provider(session, orchestration, run, ticket, workspace)
+    if held is not None:
+        return held
 
     # The environment first: a stage started in a checkout with core.bare set,
     # or under a leaked GIT_DIR, fails in ways that point at anything but the

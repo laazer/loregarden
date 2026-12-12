@@ -25,6 +25,7 @@ from loregarden.models.domain import AgentRun, BlockKind, RunStatus
 from loregarden.models.domain.status_groups import TERMINAL_RUN_STATUSES
 from loregarden.services.block_classification import classify_block_message, is_checkout_conflict
 from loregarden.services.cli_auth_errors import is_cli_auth_failure, missing_adapter_binary
+from loregarden.services.provider_errors import model_unavailable
 from loregarden.services.runs.run_approvals import RUN_ENDED, close_waiting_approvals
 from sqlalchemy.orm import object_session
 from sqlmodel import Session
@@ -110,6 +111,11 @@ def classify_run_failure(text: str) -> BlockKind:
     if lowered.startswith(tuple(prefix.lower() for prefix in _HARNESS_PREFIXES)):
         return BlockKind.HARNESS
     if any(sig in lowered for sig in _CREDENTIAL_SIGNATURES) or is_cli_auth_failure(message):
+        return BlockKind.HUMAN_ACTION
+    if model_unavailable("", message):
+        # The account's plan refused the model: a person picks another model or
+        # plan. Nine of these read as WORK on 2026-12-03 and earned repair turns
+        # that the same refusal ended.
         return BlockKind.HUMAN_ACTION
     if missing_adapter_binary(message):
         # The CLI was never spawned, so the work was never tried. This read as

@@ -340,12 +340,17 @@ BLOCK_WRITERS: dict[str, str] = {
     "services/parallel_stage.py:_park_on_usage_limit": (
         "delegates: orchestration_callbacks.block_ticket"
     ),
+    "services/parallel_provider_refusal.py:block_on_refused_model": (
+        "delegates: orchestration_callbacks.block_ticket"
+    ),
     "services/parallel_stage.py:_route_parallel_stage_failures": "settles",
     "services/parallel_stage.py:reconcile_parallel_stage": "settles",
     "services/runs/run_report_settlement.py:_reroute_or_block_for_rework": "settles",
     "services/runs/run_completion.py:settle_stage_after_failed_completion": "settles",
     "services/runs/run_provider_recovery.py:_block_for_usage_limit": "settles",
     "services/runs/run_provider_recovery.py:_parked_for_network": "settles",
+    "services/runs/run_provider_recovery.py:_block_for_refused_model": "settles",
+    "services/runs/provider_dispatch_hold.py:held_for_unavailable_provider": "settles",
     "services/runs/run_provider_recovery.py:settled_by_provider_fallback": "settles",
     "services/runs/run_completion.py:_advance_clean_exit": "settles",
     "services/runs/run_report_settlement.py:_held_for_operation_criteria": "settles",
