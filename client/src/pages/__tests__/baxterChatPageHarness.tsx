@@ -191,7 +191,7 @@ export function renderChat() {
     <QueryClientProvider client={qc}>
       <MemoryRouter initialEntries={["/chat"]}>
         <Routes>
-          <Route path="/chat" element={<BaxterChatPage />} />
+          <Route path="/chat/:sessionId?" element={<BaxterChatPage />} />
           <Route path="/console" element={<div>Console</div>} />
         </Routes>
       </MemoryRouter>
