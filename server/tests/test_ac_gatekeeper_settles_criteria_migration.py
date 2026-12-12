@@ -4,16 +4,24 @@ from __future__ import annotations
 
 from loregarden.agents.registry import AGENTS
 from loregarden.db.migration_utils import table_exists
-from loregarden.db.versions.ac_gatekeeper_settles_criteria import (
-    MARKER,
-    ROLE_FILE,
-    SLUG,
-    m_ac_gatekeeper_settles_criteria,
-)
+from loregarden.db.versions import ac_gatekeeper_settles_criteria
+from loregarden.db.versions.ac_gatekeeper_settles_criteria import m_ac_gatekeeper_settles_criteria
 from loregarden.models.domain import StudioAgent
 from sqlalchemy import create_engine
 from sqlmodel import Session, select
 from tests.role_refresh_helpers import seed_body, strip_role_marker
+
+#: The one row the migration refreshes, read off its `ROLES` table rather
+#: than its scalars, so this test goes through the shape every caller exports.
+SLUG, _ROW = next(iter(ac_gatekeeper_settles_criteria.ROLES.items()))
+ROLE_FILE, MARKER = _ROW.role_file, _ROW.marker
+
+
+def _seed(role_file: str) -> str:
+    """Kept as `_seed` because the behavioural map in
+    `tests/test_migration_seed_dir.py` calls `module._seed`; the setting it
+    resolves under now lives in one place."""
+    return seed_body(role_file)
 
 
 def _agent(session: Session) -> StudioAgent:

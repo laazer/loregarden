@@ -52,6 +52,7 @@ is registered as arm (b) or arm (c) in `EXEMPT_SITES`.
 from __future__ import annotations
 
 import ast
+import inspect
 import os
 import subprocess
 import sys
@@ -60,7 +61,7 @@ from collections import Counter
 from functools import cache
 from importlib import import_module
 from pathlib import Path
-from typing import NamedTuple
+from typing import Any, NamedTuple
 from unittest import mock
 
 import pytest
@@ -70,7 +71,7 @@ from loregarden.db.versions.person_judgment_roles_again import m_person_judgment
 from loregarden.models.domain import StudioAgent
 from sqlmodel import Session, select
 from tests.repo_paths import OWN_CHECKOUT_ROOT
-from tests.role_refresh_helpers import strip_role_marker
+from tests.role_refresh_helpers import seed_body, strip_role_marker
 
 #: Where the subprocesses in this module are launched from, so the code they run
 #: is THIS branch's.
@@ -530,14 +531,63 @@ MIGRATION_GLOBS = (
     ("loregarden", "db", "migrations_*.py"),
 )
 
-#: The names a migration module exports a module-level role table under. The
-#: behavioural map reads the markers from the table rather than restating them.
-ROLE_TABLE_NAMES = ("REFRESHES", "ROLES", "_ROLES")
+#: The one name a migration module exports its module-level role table under.
+#: The behavioural map reads the rows from the table rather than restating the
+#: markers.
+#:
+#: ONE name, and this narrowing lands AFTER the renames, never before: ordered
+#: first it drops `REFRESHES`/`_ROLES` modules out of the map, and the floor
+#: below then passes on nothing.
+ROLE_TABLE_NAMES = ("ROLES",)
+
+#: The two names this tree used to spell the table, which nothing may spell
+#: again: a second name is a second shape, and a second shape is what put
+#: `type_checks_at_the_boundary` outside the map while it exported a table.
+RETIRED_ROLE_TABLE_NAMES = ("REFRESHES", "_ROLES")
 
 #: Floors, so a walk that silently matches nothing cannot pass. Measured at
-#: f5493b60d: 27 seed-reading modules, 11 exporting a table.
-SEED_READING_MIGRATION_FLOOR = 26
-ROLE_TABLE_MIGRATION_FLOOR = 8
+#: 0718aed0c over this tree: 28 seed-reading modules, 22 of them exporting a
+#: role table, and 22 modules calling `refresh_role_from_seed`.
+SEED_READING_MIGRATION_FLOOR = 28
+ROLE_TABLE_MIGRATION_FLOOR = 22
+
+#: How many modules call `refresh_role_from_seed`, measured at 0718aed0c. The
+#: caller set itself is derived by AST below; this is the floor-and-ceiling that
+#: makes a walk matching nothing, or matching a mention, fail.
+REFRESH_CALLER_COUNT = 22
+
+#: The module that DEFINES `refresh_role_from_seed`. It names the function on
+#: every line of its own body and must not count itself as a caller.
+ROLE_REFRESH_DEFINER = "migrations_role_refresh"
+
+#: How many `(test module, migration)` pairs the behavioural map derives once
+#: every caller but the one recorded exception below is covered.
+BEHAVIOURAL_PAIR_COUNT = REFRESH_CALLER_COUNT - len(("gatekeeper_rejects_on_criteria",))
+
+#: `refresh_role_from_seed` callers the behavioural map deliberately does not
+#: cover, with the reason and where it is fixed.
+#:
+#: HAND-WRITTEN, and nothing derives it. That is the point: a module that drops
+#: out of coverage cannot land in here by itself, so
+#: `test_every_refresh_role_from_seed_caller_has_a_behavioural_pair` fails on
+#: it. A second entry is an edit a reviewer sees.
+NO_BEHAVIOURAL_PAIR: dict[str, str] = {
+    "gatekeeper_rejects_on_criteria": (
+        "it has no test module at all, so there is nothing to hang `_seed` on; writing it "
+        "one is lg-carry-product-3231's AC2, and it is one of that ticket's measured five"
+    ),
+}
+
+#: Seed-reading migrations that deliberately export NO role table, with the
+#: reason. Also hand-written, for the same reason as above.
+NO_FIXED_TABLE: dict[str, str] = {
+    "migrations_block_kind_prompts": (
+        "it does not call refresh_role_from_seed: it loops AGENTS.items() with its own "
+        "_refresh_from_seed against one shared BLOCK_KIND_SENTENCE, so it has no fixed "
+        "slug set, and a frozen slug list here would be a second source of truth for "
+        "AGENTS that drifts the first time an agent is added"
+    ),
+}
 
 
 def _migration_paths() -> list[Path]:
@@ -680,27 +730,78 @@ def derived_behavioural_map() -> list[tuple[str, str]]:
     return derive_behavioural_map(_test_sources(), tables)
 
 
-def _role_entries(stem: str, table: str) -> list[tuple[str, str, str]]:
-    """``(slug, role_file, marker)`` out of either table shape.
+def _calls_refresh_role_from_seed(tree: ast.Module) -> bool:
+    """``tree`` CALLS `refresh_role_from_seed`, rather than mentioning it.
 
-    `REFRESHES`/`ROLES`/`_ROLES` is a tuple of triples in some modules and a
-    dict of `slug -> (role_file, marker)` in others, so the shape is normalised
-    rather than assumed. Rows whose marker is not text are dropped
-    (`type_checks_at_the_boundary` pins content hashes): `marker in body` is not
-    the assertion those make.
+    A mention is not a call: `ROLE_REFRESH_DEFINER` names the function in its
+    own docstring and defines it, and several modules name it in prose. A
+    substring or an `ast.Name` walk counts those, and a caller set inflated by
+    prose makes the coverage assertion below fail on modules that refresh
+    nothing — or, worse, pass once a prose mention is deleted.
+    """
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        if isinstance(func, ast.Name) and func.id == "refresh_role_from_seed":
+            return True
+        if isinstance(func, ast.Attribute) and func.attr == "refresh_role_from_seed":
+            return True
+    return False
+
+
+def discover_refresh_callers(paths: list[Path]) -> set[str]:
+    """Module stems under ``paths`` that call `refresh_role_from_seed`.
+
+    Driven over synthetic modules by
+    `test_the_caller_walk_counts_a_call_and_never_a_mention`, so a derivation
+    quietly replaced by a literal set of the right size cannot pass
+    `REFRESH_CALLER_COUNT` and call itself discovery.
+    """
+    return {
+        path.stem
+        for path in paths
+        if path.stem != ROLE_REFRESH_DEFINER
+        and _calls_refresh_role_from_seed(ast.parse(path.read_text(encoding="utf-8")))
+    }
+
+
+@cache
+def refresh_callers() -> set[str]:
+    """Every migration module in this checkout that calls `refresh_role_from_seed`.
+
+    Derived by walking the tree, never a hand-written list: a caller added
+    without a role table or without a behavioural pair cannot hide by not being
+    mentioned here.
+    """
+    return discover_refresh_callers(_migration_paths())
+
+
+def _role_table(stem: str, table: str) -> dict[str, Any]:
+    """The module-level role table ``table`` of migration module ``stem``.
+
+    Typed `Any` on purpose: this reads a module the guard must not import at
+    collection time, and the row's own contract is held by
+    `tests/test_role_refresh_row.py` against `RoleRefresh` itself.
     """
     package = "loregarden.db" if stem.startswith("migrations_") else "loregarden.db.versions"
-    value = getattr(import_module(f"{package}.{stem}"), table)
-    rows = (
-        [(slug, *rest) for slug, rest in value.items()]
-        if hasattr(value, "items")
-        else [tuple(row) for row in value]
-    )
-    return [
-        (slug, role_file, marker)
-        for slug, role_file, marker in rows
-        if isinstance(role_file, str) and isinstance(marker, str)
-    ]
+    return getattr(import_module(f"{package}.{stem}"), table)
+
+
+def _role_entries(stem: str, table: str) -> list[tuple[str, str, str]]:
+    """``(slug, role_file, marker)`` out of `ROLES`, one shape, no filter.
+
+    `ROLES` is `dict[slug, RoleRefresh]` in every caller, so there is nothing to
+    normalise and nothing to drop. BOTH of those are deliberate deletions:
+
+    * the dict-versus-tuple branch encoded two shapes, and two shapes is how a
+      third and a fourth arrived; and
+    * the `isinstance(marker, str)` filter silently dropped every row whose
+      marker was not text, which is precisely how `type_checks_at_the_boundary`
+      exported a table and stayed out of the behavioural map. A row that cannot
+      be read must now raise here, not vanish from a count.
+    """
+    return [(slug, row.role_file, row.marker) for slug, row in _role_table(stem, table).items()]
 
 
 class SeedReadingMigrationHasNoTest(UserWarning):
@@ -721,6 +822,409 @@ def test_the_migration_walk_finds_the_seed_readers_and_the_table_exporters():
     assert len(tables) >= ROLE_TABLE_MIGRATION_FLOOR, tables
 
 
+def _is_docstring(node: ast.stmt) -> bool:
+    return isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)
+
+
+def _coverage_failure(missing: set[str], unexpected: set[str]) -> str:
+    """The count test's message, with both reasoned dicts spelled into it.
+
+    The reasons live in exactly two places each — here and the module they are
+    about — and `test_block_kind_prompts_is_the_different_case_in_both_places`
+    holds the two copies together. A reason that existed only in the guard
+    would leave the next reader of the migration asking why it has no table; a
+    reason that existed only in the module would leave this failure message
+    saying a module is missing without saying it is deliberate.
+    """
+    lines = [
+        f"{len(missing)} refresh_role_from_seed caller(s) have no behavioural pair: "
+        f"{sorted(missing)}.",
+        "A caller leaves the behavioural map in exactly two ways: its migration module "
+        "stops exporting ROLES, or its test module stops defining _seed (or stops "
+        "importing the migration MODULE rather than a name out of it). Both are this "
+        "failure, and neither is visible anywhere else.",
+    ]
+    if unexpected:
+        lines.append(
+            f"Recorded as having no pair but not a caller at all: {sorted(unexpected)}. "
+            "A stale exception is a failure too."
+        )
+    lines.append("Deliberately uncovered:")
+    lines += [f"  - {stem}: {reason}" for stem, reason in sorted(NO_BEHAVIOURAL_PAIR.items())]
+    lines.append("Deliberately exporting no role table:")
+    lines += [f"  - {stem}: {reason}" for stem, reason in sorted(NO_FIXED_TABLE.items())]
+    return "\n".join(lines)
+
+
+def _floors_comment() -> str:
+    """The `#:` block above the floors, read out of this module's own source."""
+    source = Path(__file__).read_text(encoding="utf-8")
+    _, _, after = source.partition("#: Floors, so a walk")
+    comment, _, _ = after.partition("\nSEED_READING_MIGRATION_FLOOR")
+    return comment
+
+
+def test_the_floors_and_the_comment_above_them_say_what_is_true_at_this_commit():
+    """AC4. Mutant: bump a floor and leave the comment quoting f5493b60d.
+
+    The comment is the only record of WHEN the numbers were measured, and a
+    stale one tells the next reader a census that is no longer the tree's. The
+    numbers are asserted to appear in the comment, so they cannot be raised
+    without restating them, and the superseded commit is asserted ABSENT rather
+    than the new one merely present.
+    """
+    comment = _floors_comment()
+
+    assert comment, "the `#:` comment above the floors is gone"
+    assert "0718aed0c" in comment, (
+        f"the comment does not name the commit the floors were measured at: {comment!r}"
+    )
+    assert "f5493b60d" not in comment, (
+        "the comment still quotes f5493b60d, whose census was 27/11 and is wrong now"
+    )
+    for number in (SEED_READING_MIGRATION_FLOOR, ROLE_TABLE_MIGRATION_FLOOR, REFRESH_CALLER_COUNT):
+        assert str(number) in comment, (
+            f"the floors say {number} and the comment above them does not: {comment!r}"
+        )
+    assert ROLE_TABLE_NAMES == ("ROLES",), (
+        f"the table has one name, and it is ROLES: {ROLE_TABLE_NAMES}"
+    )
+
+
+def test_every_refresh_role_from_seed_caller_exports_one_role_table():
+    """AC2. One name, one shape, across all twenty-two callers.
+
+    The caller set is DERIVED by AST over the migration globs — a call, not a
+    mention, with the module that defines the function excluded — so a
+    twenty-third caller added without a table fails here by existing. The row
+    type is checked per VALUE and not per table: a module could export
+    `ROLES = {}` or a dict of bare tuples and satisfy a name check.
+    """
+    from loregarden.db.migrations_role_refresh import RoleRefresh
+
+    callers = refresh_callers()
+    tables = seed_reading_migrations()
+
+    assert len(callers) == REFRESH_CALLER_COUNT, (
+        f"{len(callers)} modules call refresh_role_from_seed, not {REFRESH_CALLER_COUNT}: "
+        f"{sorted(callers)}"
+    )
+    for stem in sorted(callers):
+        assert tables.get(stem) == "ROLES", (
+            f"{stem} calls refresh_role_from_seed and exports no ROLES table "
+            f"(its table is {tables.get(stem)!r})"
+        )
+        rows = _role_table(stem, "ROLES")
+        assert rows, f"{stem}.ROLES is empty, so it refreshes nothing the guard can read"
+        for slug, row in rows.items():
+            assert isinstance(row, RoleRefresh), (
+                f"{stem}.ROLES[{slug!r}] is a {type(row).__name__}, not a RoleRefresh; "
+                "a bare tuple is the shape the dropped normaliser existed to parse"
+            )
+
+    retired = {
+        path.stem: name
+        for path in _migration_paths()
+        for node in ast.parse(path.read_text(encoding="utf-8")).body
+        for target in (
+            list(node.targets)
+            if isinstance(node, ast.Assign)
+            else [node.target]
+            if isinstance(node, ast.AnnAssign)
+            else []
+        )
+        if isinstance(target, ast.Name) and (name := target.id) in RETIRED_ROLE_TABLE_NAMES
+    }
+    assert retired == {}, (
+        f"these modules still spell the table under a retired name: {retired}. "
+        f"{RETIRED_ROLE_TABLE_NAMES} are gone, because a second name is a second shape"
+    )
+
+
+def test_the_caller_walk_counts_a_call_and_never_a_mention(tmp_path):
+    """AC2 seam. Mutant: ask the caller question with `ast.Name` or a substring.
+
+    Every module that calls the function also IMPORTS it by name, and the
+    module that DEFINES it names it throughout its own body — so a name walk
+    counts the definer, and a substring counts a docstring. Both inflate the
+    caller set, and a caller set that holds a module refreshing nothing makes
+    the coverage test below fail on work nobody can do.
+    """
+    (tmp_path / "calls_it.py").write_text(
+        "from loregarden.db.migrations_role_refresh import refresh_role_from_seed\n\n\n"
+        "def m(conn):\n"
+        "    refresh_role_from_seed(conn, migration_id='x', slug='a', "
+        "role_file='agents/a.md', marker='m')\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "calls_it_through_the_module.py").write_text(
+        "from loregarden.db import migrations_role_refresh\n\n\n"
+        "def m(conn):\n"
+        "    migrations_role_refresh.refresh_role_from_seed(conn)\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "only_mentions_it.py").write_text(
+        '"""Modelled on refresh_role_from_seed, but rolls its own copy."""\n\n'
+        "from loregarden.db.migrations_role_refresh import refresh_role_from_seed\n\n"
+        "HANDLER = refresh_role_from_seed\n\n\n"
+        "def m(conn):\n"
+        "    conn.execute('select 1')\n",
+        encoding="utf-8",
+    )
+    (tmp_path / f"{ROLE_REFRESH_DEFINER}.py").write_text(
+        "def refresh_role_from_seed(conn):\n"
+        "    return refresh_role_from_seed\n\n\n"
+        "def helper(conn):\n"
+        "    refresh_role_from_seed(conn)\n",
+        encoding="utf-8",
+    )
+
+    found = discover_refresh_callers(sorted(tmp_path.glob("*.py")))
+
+    assert found == {"calls_it", "calls_it_through_the_module"}, found
+
+
+def test_every_refresh_role_from_seed_caller_has_a_behavioural_pair():
+    """AC5. A module cannot drop out of coverage silently.
+
+    `covered | set(NO_BEHAVIOURAL_PAIR) == callers`, over an AST-derived caller
+    set and a derived map. The exception dict is a hand-written literal nothing
+    derives, so a module that stops exporting ROLES, or whose test module stops
+    defining `_seed`, fails here and is named — which is the property the
+    ticket asks for, and the one a count floor cannot give.
+
+    Both directions are asserted: a caller with no pair fails, and a recorded
+    exception that is no longer a caller fails as a stale claim.
+    """
+    callers = refresh_callers()
+    covered = {stem for _test_module, stem in derived_behavioural_map()}
+
+    missing = callers - covered - set(NO_BEHAVIOURAL_PAIR)
+    unexpected = set(NO_BEHAVIOURAL_PAIR) - callers
+
+    assert not missing, _coverage_failure(missing, unexpected)
+    assert not unexpected, _coverage_failure(missing, unexpected)
+    assert covered | set(NO_BEHAVIOURAL_PAIR) == callers, _coverage_failure(missing, unexpected)
+    assert not (covered & set(NO_BEHAVIOURAL_PAIR)), (
+        "a module is both covered and recorded as having no pair, so the exception is "
+        f"dead and hides the next one: {sorted(covered & set(NO_BEHAVIOURAL_PAIR))}"
+    )
+
+
+def test_the_recorded_exception_is_one_module_and_names_where_it_is_fixed():
+    """AC5. Mutant: add a second exception when a module drops out.
+
+    That is the cheap way to make the test above green, and it is the failure
+    mode the exception dict exists to make visible. Pinning the key set to
+    exactly one entry means a second cannot arrive without an edit a reviewer
+    sees, and the value is checked for the reason and the ticket that fixes it
+    so the entry cannot decay into a bare name.
+    """
+    assert set(NO_BEHAVIOURAL_PAIR) == {"gatekeeper_rejects_on_criteria"}, (
+        f"the exception dict holds {sorted(NO_BEHAVIOURAL_PAIR)}. Exactly one module is "
+        "deliberately uncovered; a second entry is a module that dropped out"
+    )
+    reason = NO_BEHAVIOURAL_PAIR["gatekeeper_rejects_on_criteria"]
+    assert "no test module" in reason, f"the entry does not say why it is uncovered: {reason!r}"
+    assert "lg-carry-product-3231" in reason, (
+        f"the entry does not name where it is fixed: {reason!r}"
+    )
+
+
+def test_a_caller_leaves_the_map_in_two_ways_and_the_count_test_names_it_either_way(tmp_path):
+    """AC6, both paths, driven through the real derivation over a synthetic tree.
+
+    The two ways a caller leaves the behavioural map are the two deletions the
+    criterion asks to be proved: its migration module stops exporting `ROLES`
+    (`no_table`), or its test module keeps `ROLES` and stops defining `_seed`
+    (`no_seed`). A count floor cannot tell either from a module that was never
+    there, and a single-path test would leave the other half unproved — which
+    matters, because `no_seed` is the half that looks fine in the migration diff.
+    """
+    migration = (
+        "from loregarden.db.migrations_role_refresh import refresh_role_from_seed\n\n"
+        "ROLES = {{'{slug}': ('agents/{slug}.md', 'marker')}}\n\n\n"
+        "def m(conn):\n"
+        "    refresh_role_from_seed(conn, slug='{slug}')\n"
+    )
+    for stem in ("covered", "no_table", "no_seed"):
+        (tmp_path / f"{stem}.py").write_text(migration.format(slug=stem), encoding="utf-8")
+    # `no_table` is the first deletion: still a caller, no longer a table.
+    (tmp_path / "no_table.py").write_text(
+        "from loregarden.db.migrations_role_refresh import refresh_role_from_seed\n\n\n"
+        "def m(conn):\n"
+        "    refresh_role_from_seed(conn, slug='no_table')\n",
+        encoding="utf-8",
+    )
+
+    test_module = (
+        "from loregarden.db.versions import {stem} as m\n\n\n"
+        "def _seed(role_file):\n"
+        "    return seed_body(role_file)\n"
+    )
+    sources = {
+        "test_covered.py": test_module.format(stem="covered"),
+        "test_no_table.py": test_module.format(stem="no_table"),
+        # The second deletion: the module import stays, `_seed` is gone.
+        "test_no_seed.py": "from loregarden.db.versions import no_seed as m\n",
+    }
+
+    paths = sorted(tmp_path.glob("*.py"))
+    callers = discover_refresh_callers(paths)
+    tables = {stem for stem, table in discover_seed_reading_migrations(paths).items() if table}
+    covered = {stem for _module, stem in derive_behavioural_map(sources, tables)}
+
+    assert callers == {"covered", "no_table", "no_seed"}, callers
+    assert covered == {"covered"}, covered
+
+    missing = callers - covered
+    assert missing == {"no_table", "no_seed"}, missing
+    message = _coverage_failure(missing, set())
+    assert "no_table" in message and "no_seed" in message, message
+    assert "stops exporting ROLES" in message and "stops defining _seed" in message, (
+        f"the failure does not say which of the two ways a module left the map: {message}"
+    )
+
+
+def test_the_behavioural_map_covers_twenty_one_distinct_migration_modules():
+    """AC7. Mutant: hang two pairs on one test module and call it coverage.
+
+    The map is a list of pairs, so one test module naming two migrations is two
+    entries — legitimately (`test_ux_answers_recorded_migration` owns both
+    `ux_answers_recorded` and `ux_answers_required`). The count that matters is
+    therefore DISTINCT MIGRATION MODULES, not pairs, and both are asserted:
+    equal counts prove no migration is covered twice, which would otherwise let
+    a missing module hide behind a duplicated one.
+    """
+    pairs = derived_behavioural_map()
+    migrations = {stem for _test_module, stem in pairs}
+
+    assert len(pairs) == BEHAVIOURAL_PAIR_COUNT, f"{len(pairs)} pairs: {sorted(pairs)}"
+    assert len(migrations) == BEHAVIOURAL_PAIR_COUNT, (
+        f"{len(pairs)} pairs over {len(migrations)} distinct migrations, so one is covered "
+        f"twice and another is not covered at all: {sorted(pairs)}"
+    )
+    assert migrations == refresh_callers() - set(NO_BEHAVIOURAL_PAIR), (
+        "the modules the map covers are not the callers minus the one recorded exception: "
+        f"{sorted(migrations ^ (refresh_callers() - set(NO_BEHAVIOURAL_PAIR)))}"
+    )
+
+    sources = _test_sources()
+    for test_module, stem in pairs:
+        accessor = next(
+            node
+            for node in ast.parse(sources[f"{test_module}.py"]).body
+            if isinstance(node, ast.FunctionDef) and node.name == "_seed"
+        )
+        body = "\n".join(ast.unparse(node) for node in accessor.body if not _is_docstring(node))
+        assert "seed_body" in body, (
+            f"{test_module}._seed (paired with {stem}) does not read through "
+            f"tests.role_refresh_helpers.seed_body: {body!r}. A hand-rolled "
+            "`settings.seed_context_dir / role_file` passes the behavioural test and "
+            "leaves the rule's one accessor with nineteen private copies beside it"
+        )
+
+
+def test_the_role_entry_reader_has_no_shape_branch_and_no_marker_filter():
+    """AC3. Mutant: keep the normaliser and converge only the table's NAME.
+
+    This is the whole defect, and it is invisible to every count: `_role_entries`
+    dropped rows whose marker was not text, so `type_checks_at_the_boundary`
+    exported a table, joined `tables`, derived a pair, yielded zero readable
+    rows — and the behavioural test's `assert entries` was the only thing
+    standing between that and a silent pass. Reading the reader's own source is
+    how a re-added branch fails, since a re-added branch changes no count.
+    """
+    definition = ast.parse(inspect.getsource(_role_entries)).body[0]
+    assert isinstance(definition, ast.FunctionDef)
+    # The CODE, with the docstring dropped: the docstring names the deleted
+    # branch and the deleted filter on purpose, so a substring test over the
+    # whole source could never pass and would have to be weakened to nothing.
+    source = "\n".join(ast.unparse(node) for node in definition.body if not _is_docstring(node))
+
+    assert "isinstance" not in source, (
+        f"`_role_entries` filters rows again: {source}. A row the guard cannot read must "
+        "raise, not vanish from a count"
+    )
+    assert "hasattr" not in source and ".items()" in source, (
+        f"`_role_entries` branches on the container's shape again: {source}"
+    )
+    assert "row.role_file" in source and "row.marker" in source, (
+        f"`_role_entries` no longer reads the row by field name: {source}"
+    )
+
+
+def test_type_checks_at_the_boundary_is_covered_with_both_its_slugs():
+    """AC3. The module the normaliser was dropping is in the map, with both rows.
+
+    Its marker is one shared module constant and its rows carried content
+    hashes where every other module carried the marker — the exact shape
+    `isinstance(marker, str)` discarded. So this asserts the two slugs are
+    there, that each row's marker IS that constant rather than a copy of its
+    text, and that the constant really is in both seed bodies: a row that named
+    a marker absent from its seed would make the behavioural guard red on a
+    seed gap rather than on this change.
+    """
+    from loregarden.db.versions import type_checks_at_the_boundary as migration
+
+    covered = {stem for _test_module, stem in derived_behavioural_map()}
+    entries = _role_entries("type_checks_at_the_boundary", "ROLES")
+
+    assert "type_checks_at_the_boundary" in covered, (
+        "the module the dropped filter excluded is still outside the behavioural map"
+    )
+    assert {slug for slug, _role_file, _marker in entries} == {"static_qa", "gatekeeper"}, entries
+    for slug, role_file, marker in entries:
+        assert marker == migration.MARKER, (
+            f"{slug}'s row does not read the module's MARKER constant, so the string is "
+            f"spelled twice: {marker!r} vs {migration.MARKER!r}"
+        )
+        assert marker in seed_body(role_file), (
+            f"{role_file} does not carry {marker!r}, so letting this module into the map "
+            "converges onto a seed that is already red"
+        )
+    assert inspect.getsource(migration).count(migration.MARKER) == 1, (
+        "the marker string is spelled more than once in the module, so its rows hold a "
+        "copy of it rather than reading the MARKER constant"
+    )
+
+
+def test_block_kind_prompts_is_the_different_case_in_both_places():
+    """AC8. The reason is in the guard AND in the module, so neither copy is the only one.
+
+    `migrations_block_kind_prompts` reads a seed, calls no
+    `refresh_role_from_seed`, and gets no role table. A reader who finds only
+    the guard's entry has to go looking for why; a reader of only the module
+    cannot tell the guard knows. Mutant: delete either copy — the other still
+    reads as complete, which is how the two drift. Whitespace is normalised
+    because the module's copy is a wrapped docstring and the guard's is a
+    wrapped string literal.
+    """
+    from loregarden.db import migrations_block_kind_prompts as module
+
+    def flat(text: str) -> str:
+        return " ".join(text.split())
+
+    assert set(NO_FIXED_TABLE) == {"migrations_block_kind_prompts"}, sorted(NO_FIXED_TABLE)
+    reason = NO_FIXED_TABLE["migrations_block_kind_prompts"]
+
+    assert "migrations_block_kind_prompts" not in refresh_callers(), (
+        "it is in the caller set, so it is one of the 22 and must have a table after all"
+    )
+    assert seed_reading_migrations().get("migrations_block_kind_prompts", "") is None, (
+        "it exports a role table, which a module with no fixed slug set must not: a frozen "
+        "list there is a second source of truth for AGENTS"
+    )
+    assert flat(reason) in flat(_coverage_failure({"x"}, set())), (
+        "the guard's own failure message does not carry the reason, so a reader of a "
+        "failure cannot tell this module is deliberate"
+    )
+    assert flat(reason) in flat(module.__doc__ or ""), (
+        "the module's docstring does not carry the reason, so the guard's copy is the only "
+        f"one. The docstring says: {flat(module.__doc__ or '')!r}"
+    )
+
+
 def test_a_migrations_own_tests_read_the_seed_the_migration_reads(tmp_path):
     """A seed assertion must name `seed_context_dir`, the checkout the code ships
     from, not `agent_context_dir`, which `LOREGARDEN_REPO_ROOT` redirects.
@@ -734,7 +1238,11 @@ def test_a_migrations_own_tests_read_the_seed_the_migration_reads(tmp_path):
     tables = {stem: table for stem, table in seed_reading_migrations().items() if table}
     pairs = derived_behavioural_map()
 
-    assert len(pairs) >= 2, pairs
+    assert len(pairs) == BEHAVIOURAL_PAIR_COUNT, (
+        f"the map derives {len(pairs)} pairs, not {BEHAVIOURAL_PAIR_COUNT}. A floor of "
+        f"'>= 2' passed here while twenty of the twenty-two callers were uncovered: "
+        f"{pairs}"
+    )
     assert len(pairs) == len(set(pairs)), f"a pair is derived twice: {pairs}"
     with mock.patch.object(settings, SETTING, tmp_path / "elsewhere"):
         for module_name, stem in pairs:
@@ -807,6 +1315,50 @@ def test_every_seed_reading_migration_is_covered_by_the_map_or_the_census():
         )
 
 
+#: The seed-reading migrations the third bucket warns about: they read a seed
+#: and no test module naming them reads it through the rule's accessors. Four of
+#: the five are not `refresh_role_from_seed` callers at all and belong to
+#: lg-carry-product-3231's AC2; `gatekeeper_rejects_on_criteria` is a caller
+#: with no test module, the one `NO_BEHAVIOURAL_PAIR` entry.
+#:
+#: Pinned so this change cannot move the bucket by accident: a module leaving it
+#: is coverage this ticket did not claim, and a module JOINING it is a seed test
+#: this ticket broke while making the map bigger.
+EXPECTED_WARN_BUCKET = frozenset(
+    {
+        "gatekeeper_rejects_on_criteria",
+        "migrations_agent_grants",
+        "migrations_human_verification",
+        "migrations_skills",
+        "migrations_ux_lanes",
+    }
+)
+
+
+def test_the_third_bucket_still_warns_and_holds_the_same_five_modules():
+    """AC12. The bucket's polarity and membership are both unchanged here.
+
+    Making it FAIL rather than warn is lg-carry-product-3231's AC5, so this
+    pins it as a warning: the partition is driven for real, and reaching the end
+    of it without raising is the assertion that it did not start failing. The
+    membership is pinned too, because a change that widens the behavioural map
+    can quietly empty this bucket (coverage this ticket did not earn) or add to
+    it (a seed test this ticket broke), and neither shows up in a pair count.
+    """
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        test_every_seed_reading_migration_is_covered_by_the_map_or_the_census()
+
+    named = {
+        str(entry.message).split(" ", 1)[0]
+        for entry in caught
+        if entry.category is SeedReadingMigrationHasNoTest
+    }
+    assert named == set(EXPECTED_WARN_BUCKET), (
+        f"the third bucket is {sorted(named)}, not {sorted(EXPECTED_WARN_BUCKET)}"
+    )
+
+
 # ---- the two tests this module started as -------------------------------------------
 
 
@@ -831,15 +1383,18 @@ def test_seeds_come_from_the_running_code_not_repo_root(tmp_path):
 
 
 def test_a_role_refresh_ignores_an_agent_context_without_the_change(isolated_db, tmp_path):
+    # Reads the row by field, not by position: `(_, marker)` was the old
+    # `dict[slug, (role_file, marker)]` shape, and under `RoleRefresh` it
+    # unpacks three values into two.
     with Session(isolated_db) as session:
-        for slug, (_, marker) in ROLES.items():
-            strip_role_marker(session, slug, marker)
+        for slug, row in ROLES.items():
+            strip_role_marker(session, slug, row.marker)
     with mock.patch.object(settings, SETTING, tmp_path), isolated_db.begin() as conn:
         m_person_judgment_roles_again(conn)
     with Session(isolated_db) as session:
-        for slug, (_, marker) in ROLES.items():
+        for slug, row in ROLES.items():
             agent = session.exec(select(StudioAgent).where(StudioAgent.slug == slug)).one()
-            assert marker in agent.role_body, slug
+            assert row.marker in agent.role_body, slug
 
 
 # ---- the break pass: mutants that would otherwise survive ---------------------------
@@ -952,9 +1507,10 @@ def test_the_migration_walk_answers_the_tree_it_is_given(tmp_path):
     """
     (tmp_path / "reads_through_the_setting.py").write_text(
         "from loregarden.config import settings\n\n"
-        'ROLES = (("a", "agents/a.md", "marker"),)\n\n\n'
+        "from loregarden.db.migrations_role_refresh import RoleRefresh\n\n"
+        'ROLES = {"a": RoleRefresh("agents/a.md", "marker")}\n\n\n'
         "def m(conn):\n"
-        "    (settings.seed_context_dir / ROLES[0][1]).read_text()\n",
+        "    (settings.seed_context_dir / ROLES['a'].role_file).read_text()\n",
         encoding="utf-8",
     )
     (tmp_path / "calls_the_shared_refresh.py").write_text(
