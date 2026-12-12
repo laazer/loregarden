@@ -93,6 +93,7 @@ from loregarden.services.invariant_registry import (
     FIXABLE_LAND_FAILURES_GET_A_REPAIR_TURN,
     FOLLOW_UPS_LEAVE_THEIR_SOURCE,
     HANDOFFS_DEFER_NO_REQUIRED_ITEM,
+    HANDOFFS_LEAVE_NO_REQUIRED_ITEM_UNFINISHED,
     HELD_REPAIRS_READ_IN_PROGRESS,
     HELD_TICKETS_RESUME,
     IDLE_SYMBOL_MAP_PARTITIONS_RETIRE,
@@ -622,6 +623,7 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # nothing re-asks once the file lands (lg-intervention-guards-3027). Report-only.
     _invariant(WORKSPACE_HOLDS_NAME_A_LIVE_GAP),
     _invariant(HANDOFFS_DEFER_NO_REQUIRED_ITEM),
+    _invariant(HANDOFFS_LEAVE_NO_REQUIRED_ITEM_UNFINISHED),
     # A start's idempotency key on a claim that never ran, or missing from the run
     # a lane started for it: a retry would replay nothing, or start a second run
     # (lg-workflow-integrity-2797).

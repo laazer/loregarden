@@ -7,13 +7,9 @@ judgeable signal. Unjudgeable inputs are not signals. No Session in
 
 from __future__ import annotations
 
-import importlib.util
 import logging
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
-from enum import StrEnum
-from pathlib import Path
-from typing import Any
 
 from loregarden.agents.registry import SPEC_AGENT_ID
 from loregarden.models.domain import (
@@ -32,6 +28,11 @@ from loregarden.services.evidence import (
 )
 from loregarden.services.fix_coverage import missing_fix_coverage
 from loregarden.services.gates.gate_prep import missing_review_kit
+from loregarden.services.handoff_requirements import (
+    RequiredItemView,
+    handoff_shortfalls,
+    required_catalog_keys,
+)
 from loregarden.services.handoff_store import latest_handoff_doc
 from loregarden.services.operation_criteria import pending_operation_criteria
 from loregarden.services.operator_questions import gate_hold_detail, is_gate_stage
@@ -39,7 +40,6 @@ from loregarden.services.read_evidence import latest_stage_run, stage_read_evide
 from loregarden.services.spec_snapshot import run_spec_drift, unsettled_criteria_detail
 from loregarden.services.stages.stage_report import StageReport
 from loregarden.services.studio_routing import is_agentless_stage, took_light_route
-from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.ux_answers import missing_ux_answers
 from loregarden.services.visual_qa_result import (
     missing_visual_qa_result,
@@ -79,25 +79,6 @@ _READ_NO_TOOLS_NAME = "read:no_tools"
 #: A pass from a run whose ticket gained or reworded a criterion after it was
 #: dispatched: it did not answer for the new text (`spec_snapshot`).
 _SPEC_CRITERIA_CHANGED_NAME = "spec:criteria_changed"
-# Same path handoff_writer uses. Copied rather than imported: handoff_writer
-# imports orchestration_callbacks, which imports this module.
-_GATE_MODULE_RELPATH = "ci/scripts/gates/handoff_validation_check.py"
-
-
-class _HandoffItemStatus(StrEnum):
-    """Stored handoff checklist status. Incomplete means anything else."""
-
-    COMPLETE = "complete"
-
-
-class _HandoffItem(BaseModel):
-    """One checklist row from a stored handoff document."""
-
-    model_config = ConfigDict(extra="ignore")
-
-    item_key: str = ""
-    status: str = ""
-    required: bool = True
 
 
 class _HandoffEnvelope(BaseModel):
@@ -107,16 +88,7 @@ class _HandoffEnvelope(BaseModel):
 
     from_agent: str = ""
     to_agent: str = ""
-    checklist: list[_HandoffItem] = []
-
-
-class _CatalogItem(BaseModel):
-    """One pair-catalog entry from the workspace gate module."""
-
-    model_config = ConfigDict(extra="ignore")
-
-    item_key: str = ""
-    required: bool = True
+    checklist: list[RequiredItemView] = []
 
 
 @dataclass(frozen=True)
@@ -537,91 +509,17 @@ def _handoff_signals(session: Session, ticket: Ticket, *, stage_key: str) -> lis
     except ValidationError:
         logger.warning("Ignoring malformed handoff document on ticket %s", ticket.external_id)
         return []
-    signals: list[VerdictSignal] = []
-    present: set[str] = set()
-    for item in envelope.checklist:
-        if not item.item_key:
-            continue
-        present.add(item.item_key)
-        if not item.required:
-            continue
-        if item.status == _HandoffItemStatus.COMPLETE:
-            continue
-        signals.append(
-            VerdictSignal(
-                source="handoff",
-                item_key=f"handoff:{item.item_key} incomplete",
-                outcome=StageReportStatus.NEEDS_REWORK,
-                producer_agent_id=envelope.from_agent,
-                producer_stage_key=stage_key,
-            )
+    catalog_keys = required_catalog_keys(session, ticket, envelope.from_agent, envelope.to_agent)
+    return [
+        VerdictSignal(
+            source="handoff",
+            item_key=shortfall.signal_name,
+            outcome=StageReportStatus.NEEDS_REWORK,
+            producer_agent_id=envelope.from_agent,
+            producer_stage_key=stage_key,
         )
-    catalog_keys = _required_catalog_keys(session, ticket, envelope.from_agent, envelope.to_agent)
-    if catalog_keys is None:
-        return signals
-    for key in catalog_keys:
-        if key in present:
-            continue
-        signals.append(
-            VerdictSignal(
-                source="handoff",
-                item_key=f"handoff:{key} missing",
-                outcome=StageReportStatus.NEEDS_REWORK,
-                producer_agent_id=envelope.from_agent,
-                producer_stage_key=stage_key,
-            )
-        )
-    return signals
-
-
-def _required_catalog_keys(
-    session: Session, ticket: Ticket, from_agent: str, to_agent: str
-) -> tuple[str, ...] | None:
-    """Required catalog keys for this pair, or None if the catalog cannot load."""
-    if not from_agent or not to_agent:
-        return None
-    workspace = workspace_for_ticket(session, ticket)
-    if workspace is None or not workspace.repo_path:
-        return None
-    path = Path(workspace.repo_path) / _GATE_MODULE_RELPATH
-    catalogs = _load_pair_catalogs(path)
-    if catalogs is None:
-        return None
-    try:
-        entries = catalogs[(from_agent, to_agent)]
-    except (KeyError, TypeError):
-        return None
-    keys: list[str] = []
-    for entry in entries:
-        try:
-            item = _CatalogItem.model_validate(entry)
-        except ValidationError:
-            continue
-        if item.item_key and item.required:
-            keys.append(item.item_key)
-    return tuple(keys)
-
-
-def _load_pair_catalogs(path: Path) -> Mapping[Any, Any] | None:
-    if not path.is_file():
-        return None
-    spec = importlib.util.spec_from_file_location("_loregarden_handoff_catalog", path)
-    if spec is None or spec.loader is None:
-        return None
-    module = importlib.util.module_from_spec(spec)
-    try:
-        spec.loader.exec_module(module)
-    except Exception:  # noqa: BLE001
-        # workspace catalog is optional; unloadable means
-        # skip absent-key detection (R3), not a crash of collect_signals
-        logger.exception("Could not load handoff pair catalog from %s", path)
-        return None
-    try:
-        catalogs = module.PAIR_CATALOGS
-    except AttributeError:
-        logger.warning("Handoff catalog module %s has no PAIR_CATALOGS", path)
-        return None
-    return catalogs
+        for shortfall in handoff_shortfalls(envelope.checklist, catalog_keys)
+    ]
 
 
 def _evidence_signals(

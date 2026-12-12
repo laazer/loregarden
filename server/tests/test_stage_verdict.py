@@ -38,6 +38,7 @@ from loregarden.models.domain import (
 )
 from loregarden.services.acceptance_criteria import serialize_criteria
 from loregarden.services.evidence import resolve_head_sha
+from loregarden.services.handoff_requirements import load_pair_catalogs as _load_pair_catalogs
 from loregarden.services.handoff_store import build_handoff_doc, store_handoff
 from loregarden.services.operation_criteria import pending_operation_criteria
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
@@ -46,7 +47,6 @@ from loregarden.services.stages.stage_verdict import (
     StageVerdict,
     UnresolvedItem,
     VerdictSignal,
-    _load_pair_catalogs,
     claim_from_tool_outcome,
     collect_signals,
     derive_verdict,
@@ -1239,7 +1239,7 @@ def test_an_unusable_pair_catalog_is_skipped(tmp_path, caplog, name, source):
 def test_a_broken_pair_catalog_is_reported(tmp_path, caplog, source):
     path = tmp_path / "catalog.py"
     path.write_text(source)
-    with caplog.at_level(logging.WARNING, logger="loregarden.services.stages.stage_verdict"):
+    with caplog.at_level(logging.WARNING, logger="loregarden.services.handoff_requirements"):
         _load_pair_catalogs(path)
     assert [r.levelno >= logging.WARNING for r in caplog.records] == [True]
 
