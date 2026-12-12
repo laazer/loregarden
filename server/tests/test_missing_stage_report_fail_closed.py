@@ -81,7 +81,7 @@ def test_succeeded_without_stage_report_blocks_instead_of_advancing(db_session: 
         agent_id="ac_gatekeeper",
         skill_name="",
         stage_key="implement",
-        status=RunStatus.QUEUED,
+        status=RunStatus.RUNNING,
     )
     db_session.add(run)
     db_session.commit()
@@ -128,7 +128,7 @@ def test_usage_limit_blocks_with_the_provider_reason_not_the_missing_report(
         agent_id="core_simulation",
         skill_name="",
         stage_key="implement",
-        status=RunStatus.QUEUED,
+        status=RunStatus.RUNNING,
     )
     db_session.add(run)
     db_session.commit()
@@ -178,7 +178,7 @@ def test_succeeded_with_pass_report_still_advances(db_session: Session):
         agent_id="core_simulation",
         skill_name="",
         stage_key="implement",
-        status=RunStatus.QUEUED,
+        status=RunStatus.RUNNING,
     )
     db_session.add(run)
     db_session.commit()

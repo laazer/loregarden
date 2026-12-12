@@ -45,6 +45,7 @@ Rules for this module:
 from __future__ import annotations
 
 import json
+import logging
 import os
 import subprocess
 import sys
@@ -75,6 +76,12 @@ from loregarden.services.process_identity import liveness, record_process_identi
 from loregarden.services.runs import run_resupervise
 from loregarden.services.runs.run_output_files import paths_for
 from loregarden.services.tickets.ticket_service import TicketService
+from loregarden.services.triage_run_service import (
+    TriageTurnExecutor,
+    cancel_triage_turn,
+    execute_triage_turn_background,
+)
+from loregarden.services.triage_service import TRIAGE_AGENT_ID
 from loregarden.services.worktree_service import WorktreeService
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session
@@ -978,3 +985,89 @@ def test_reusing_a_ticket_tree_keeps_a_row_whose_parked_copy_is_live(
     fixture.session.refresh(fixture.worktree)
     assert fixture.parked.is_dir()
     assert fixture.worktree.state is WorktreeState.ACTIVE
+
+
+# ---- chat turns settle and start runs outside the run table's rules ---------
+
+
+class _TriageTurn(NamedTuple):
+    session: Session
+    ticket: Ticket
+    run: AgentRun
+
+
+def _triage_turn(session: Session, status: RunStatus) -> _TriageTurn:
+    ticket = TicketService(session).create_ticket(
+        workspace_slug="loregarden", title="triage turn", work_item_type=WorkItemType.MILESTONE
+    )
+    run = AgentRun(
+        run_code="run_triage_turn",
+        ticket_id=ticket.id,
+        workspace_id=ticket.workspace_id,
+        agent_id=TRIAGE_AGENT_ID,
+        stage_key="triage",
+        status=status,
+    )
+    session.add(run)
+    session.commit()
+    session.refresh(run)
+    return _TriageTurn(session, ticket, run)
+
+
+@pytest.fixture
+def stopped_triage_turn(db_session: Session) -> _TriageTurn:
+    """A live triage turn the operator stopped; its CLI has not exited yet."""
+    turn = _triage_turn(db_session, RunStatus.RUNNING)
+    with patch("loregarden.services.runs.run_cancellation.stop_detached_process"):
+        cancel_triage_turn(db_session, turn.ticket.id)
+    db_session.refresh(turn.run)
+    assert turn.run.status is RunStatus.FAILED
+    return turn
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="lg-workflow-integrity-3264 — open: a chat turn's late settle rewrites the "
+    "stopped run's stderr and finished_at; run_state.settle keeps only its status",
+)
+def test_a_stopped_triage_turn_keeps_its_stop_when_the_cli_exits(
+    stopped_triage_turn: _TriageTurn,
+) -> None:
+    turn = stopped_triage_turn
+    stopped = (turn.run.status, turn.run.stderr, turn.run.finished_at)
+
+    TriageTurnExecutor(turn.session)._finish(
+        turn.run, turn.ticket, status=RunStatus.SUCCEEDED, reply="late answer", stderr=""
+    )
+
+    turn.session.expire_all()
+    run = turn.session.get(AgentRun, turn.run.id)
+    assert (run.status, run.stderr, run.finished_at) == stopped
+
+
+@pytest.fixture
+def cancelled_queued_triage_turn(db_session: Session) -> _TriageTurn:
+    """A triage turn cancelled before its background task started it."""
+    return _triage_turn(db_session, RunStatus.CANCELLED)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="lg-workflow-integrity-3265 — open: a chat turn's background starter starts "
+    "a run that was cancelled while queued (cancelled -> running), now refused loudly",
+)
+def test_a_triage_turn_cancelled_while_queued_is_not_started(
+    cancelled_queued_triage_turn: _TriageTurn, caplog: pytest.LogCaptureFixture
+) -> None:
+    turn = cancelled_queued_triage_turn
+    started: list[str] = []
+
+    with patch.object(
+        TriageTurnExecutor, "execute", lambda self, run, ticket: started.append(run.id)
+    ):
+        execute_triage_turn_background(turn.run.id)
+
+    turn.session.expire_all()
+    assert turn.session.get(AgentRun, turn.run.id).status is RunStatus.CANCELLED
+    assert started == []
+    assert [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR] == []

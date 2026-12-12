@@ -47,8 +47,8 @@ from loregarden.models.domain import AgentRun, RunStatus, Ticket
 from loregarden.models.domain.enums import utcnow
 from loregarden.services.finding_bar import is_judging
 from loregarden.services.rework_resume import record_cli_session, session_id_of
+from loregarden.services.runs import run_state
 from loregarden.services.runs.run_concurrency import new_run_code
-from loregarden.services.runs.run_failure import set_run_status
 from loregarden.services.session_prompt import read_session_prompt, session_prompt_path
 from loregarden.services.stages.stage_report import result_envelope
 from loregarden.services.workflow_service import resolve_ticket_stages
@@ -245,7 +245,7 @@ def _run_turn(session: Session, run: AgentRun, invocation: CliInvocation) -> str
         detail = answer or done.stderr.strip()[-400:] or f"exit {done.returncode}, no answer"
         _fail(session, run, f"the asked turn failed: {detail}")
         raise StageAskRefused(f"the earlier stage gave no answer ({detail})")
-    set_run_status(run, RunStatus.SUCCEEDED)
+    run_state.transition(run, RunStatus.SUCCEEDED, caller="stage_ask._run_turn")
     run.finished_at = utcnow()
     session.add(run)
     session.commit()
@@ -256,7 +256,7 @@ def _run_turn(session: Session, run: AgentRun, invocation: CliInvocation) -> str
 
 def _fail(session: Session, run: AgentRun, reason: str) -> None:
     logger.warning("Ask %s of run %s: %s", run.run_code, run.resumed_from_run_id, reason)
-    set_run_status(run, RunStatus.FAILED, failure_text=reason)
+    run_state.transition(run, RunStatus.FAILED, failure_text=reason, caller="stage_ask._fail")
     run.stderr = "\n".join(part for part in (run.stderr, reason) if part)
     run.finished_at = utcnow()
     session.add(run)

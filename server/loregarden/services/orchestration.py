@@ -49,13 +49,13 @@ from loregarden.services.orchestration_run_start import RunStartMixin
 from loregarden.services.orchestration_stage_lifecycle import StageLifecycleMixin
 from loregarden.services.rework_feedback import reset_rework_budget
 from loregarden.services.rework_pause import rework_pause_target
+from loregarden.services.runs import run_state
 from loregarden.services.runs.run_completion import (
     complete_run_tail,
     settle_stage_after_failed_completion,
 )
 from loregarden.services.runs.run_errors import failure_reason
-from loregarden.services.runs.run_failure import set_run_status
-from loregarden.services.runs.run_finality import claim_completion, refuse_late_completion
+from loregarden.services.runs.run_finality import refuse_late_completion
 from loregarden.services.runs.run_slot_release import release_execution_slot
 from loregarden.services.stale_stage_cards import (
     refuse_answering_a_stale_stage_card,
@@ -105,7 +105,7 @@ class OrchestrationService(StageLifecycleMixin, RunStartMixin):
         with self.session.no_autoflush:
             self.session.refresh(stored, attribute_names=["stage_key"])
         run = stored
-        if not claim_completion(self.session, run.id, status):
+        if not run_state.claim(self.session, run, status, caller="orchestration.complete_run"):
             return refuse_late_completion(self.session, run, status=status)
         run.stdout = stdout
         # A failure with nothing written against it is indistinguishable from a
@@ -123,7 +123,7 @@ class OrchestrationService(StageLifecycleMixin, RunStartMixin):
         else:
             run.stderr = stderr
         backstop_unknown_as_not_run(self.session, run, status=status)
-        set_run_status(run, status, failure_text=run.stderr)
+        run_state.stamp_claimed(run, failure_text=run.stderr, caller="orchestration.complete_run")
         run.finished_at = datetime.now(timezone.utc)
         self.session.add(run)
         self.session.commit()

@@ -23,6 +23,7 @@ from loregarden.models.domain import (
     StageStatus,
 )
 from loregarden.models.domain.enums import utcnow
+from loregarden.services.runs import run_state
 from loregarden.services.workflow_state import set_stage_status
 from sqlmodel import Session
 
@@ -34,7 +35,9 @@ def _file_waiting_card(session: Session, approval: Approval, run_id: str) -> App
     session.refresh(approval)
     run = session.get(AgentRun, run_id)
     if run:
-        run.status = RunStatus.AWAITING_PERMISSION
+        run_state.transition(
+            run, RunStatus.AWAITING_PERMISSION, caller="bridge_cards._file_waiting_card"
+        )
         session.add(run)
         session.commit()
     return approval

@@ -135,7 +135,7 @@ def _classify_raw_failure(
 ) -> None:
     """A failed run wrote no report, so its own failure decides the kind (749).
 
-    The run already carries that kind: `set_run_status` classified it from the
+    The run already carries that kind: `run_state` classified it from the
     same text, with the run-only signatures (a checkout that failed before the
     agent started, a workspace or CLI that was not there) that a block message
     does not read. Reading the text again with `classify_block_message` alone

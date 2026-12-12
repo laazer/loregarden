@@ -28,7 +28,7 @@ from loregarden.services.agent_scope import (
     relative_to_root,
 )
 from loregarden.services.rework_feedback import record_reroute_exhausts_budget
-from loregarden.services.runs.run_failure import set_run_status
+from loregarden.services.runs import run_state
 from loregarden.services.studio_routing import resolve_scope_reroute_pin
 from loregarden.services.workflow_state import set_stage_status
 from sqlmodel import Session
@@ -143,7 +143,12 @@ class ScopeRerouteMixin(ApprovalCardsMixin):
             self._mark_stage_blocked(scope, scope_denial)
         run = self.session.get(AgentRun, run_id)
         if run:
-            set_run_status(run, RunStatus.FAILED, failure_text=scope_denial)
+            run_state.transition(
+                run,
+                RunStatus.FAILED,
+                failure_text=scope_denial,
+                caller="bridge_scope_reroute._scope_denial_result",
+            )
             self.session.add(run)
             self.session.commit()
         proc.kill()

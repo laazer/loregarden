@@ -68,9 +68,9 @@ from loregarden.models.domain import (
     Ticket,
     Workspace,
 )
+from loregarden.services.runs import run_state
 from loregarden.services.runs.run_cancellation import cancel_requested
 from loregarden.services.runs.run_errors import TIMEOUT_HARD_CAP_MULTIPLIER, agent_timeout_message
-from loregarden.services.runs.run_failure import set_run_status
 from loregarden.services.runs.run_steering import (
     POLL_INTERVAL_SECONDS,
     mark_delivered,
@@ -303,7 +303,12 @@ def _fail_after_rejection(
     runner._mark_stage_blocked(scope, "Permission denied via Loregarden inbox")
     run = runner.session.get(AgentRun, run_id)
     if run:
-        set_run_status(run, RunStatus.FAILED, failure_text="Permission denied via Loregarden inbox")
+        run_state.transition(
+            run,
+            RunStatus.FAILED,
+            failure_text="Permission denied via Loregarden inbox",
+            caller="permission_bridge._fail_after_rejection",
+        )
         runner.session.add(run)
         runner.session.commit()
     return LoopStep(
@@ -329,7 +334,9 @@ def _resume_after_approval(
         runner.session.commit()
     run = runner.session.get(AgentRun, run_id)
     if run:
-        run.status = RunStatus.RUNNING
+        run_state.transition(
+            run, RunStatus.RUNNING, caller="permission_bridge._resume_after_approval"
+        )
         runner.session.add(run)
         runner.session.commit()
     if streamer:
