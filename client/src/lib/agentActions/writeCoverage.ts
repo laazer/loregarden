@@ -214,6 +214,12 @@ export const API_WRITE_COVERAGE = {
   setAutopilot: { kind: "mcp_tool", tool: "loregarden_set_initiative_autopilot" },
   // The same tool takes a milestone or parent ticket's id.
   setTicketAutopilot: { kind: "mcp_tool", tool: "loregarden_set_initiative_autopilot" },
+  // Drive decides when an agent is woken; the operator turns it on, so a thread
+  // cannot keep itself awake (the server refuses it over MCP for the same reason).
+  setDrive: {
+    kind: "human_only",
+    reason: "decides when an agent is woken unasked; the operator's call, not a thread's",
+  },
   startInitiativeWork: { kind: "mcp_tool", tool: "loregarden_start_initiative_work" },
   markNeedsPerson: { kind: "mcp_tool", tool: "loregarden_mark_needs_person" },
   sendPlannerMessage: { kind: "not_agent_driven", reason: CONVERSATION },

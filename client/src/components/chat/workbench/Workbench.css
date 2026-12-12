@@ -324,3 +324,50 @@
   border-radius: 999px;
   background: var(--grn);
 }
+
+/* Drive: the switch that lets the initiative's thread wake itself on a stall. */
+.chat-wb-drive {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.chat-wb-drive-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.chat-wb-drive-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px 3px 4px;
+  border: 1px solid var(--bd2);
+  border-radius: 999px;
+  background: var(--bg2);
+  color: var(--txm);
+  font-size: var(--fs-small);
+}
+
+.chat-wb-drive-switch[aria-checked="true"] {
+  border-color: color-mix(in srgb, var(--grn) 45%, var(--bd2));
+  color: var(--tx);
+}
+
+.chat-wb-drive-switch:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+
+.chat-wb-drive-knob {
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  background: var(--txl);
+  transition: background var(--t-fast) var(--ease-out);
+}
+
+.chat-wb-drive-switch[aria-checked="true"] .chat-wb-drive-knob {
+  background: var(--grn);
+}

@@ -1,5 +1,6 @@
 import type { ChatPart, LaterUserReply, UnknownPart } from "./primitives/types";
 import type { ChatAttachment } from "../../api/chatTypes";
+import type { DriveWake } from "../../api/driveTypes";
 
 export interface ChatMessageView {
   id: string;
@@ -10,6 +11,8 @@ export interface ChatMessageView {
   parts?: Array<ChatPart | UnknownPart>;
   /** Files the operator sent with a turn; Home Baxter user turns only. */
   attachments?: ChatAttachment[];
+  /** A reply Drive woke the thread for; drawn as a compact activity row. */
+  wake?: DriveWake | null;
 }
 
 export function chatRoleLabel(role: string, assistantLabel = "Assistant"): string {

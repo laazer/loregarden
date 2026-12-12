@@ -12,6 +12,7 @@ from typing import Any
 
 from loregarden.models.domain.appetite_enums import AppetiteSource
 from loregarden.models.domain.autopilot_timing import AutopilotSchedule, AutopilotStop
+from loregarden.models.domain.drive_schemas import DriveView
 from loregarden.models.domain.enums import TicketState
 from loregarden.models.domain.plan_enums import (
     AutopilotAction,
@@ -319,6 +320,8 @@ class InitiativePlanView(BaseModel):
     baseline_preview: BaselinePreview | None = None
     #: Whether the work is finished on main, apart from what the ticket states say.
     done_ledger: DoneLedgerView = DoneLedgerView()
+    #: Whether the triage thread wakes itself on a stall, and how its last wake went.
+    drive: DriveView = DriveView()
     generated_at: datetime
 
 

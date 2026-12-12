@@ -43,6 +43,7 @@ from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.initiative_appetite import appetite_state
 from loregarden.services.initiative_autopilot import autopilot_view
 from loregarden.services.initiative_done_ledger import done_ledger
+from loregarden.services.initiative_drive_wakes import drive_view
 from loregarden.services.initiative_forecast import (
     WINDOW_DAYS,
     classify,
@@ -247,6 +248,7 @@ def plan_view(
         baseline=appetite.baseline,
         baseline_preview=appetite.baseline_preview,
         done_ledger=done_ledger(session, ctx),
+        drive=drive_view(session, initiative, plan),
         generated_at=now,
     )
 

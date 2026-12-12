@@ -87,6 +87,8 @@ class OperationId(StrEnum):
     PLAN_AUTOPILOT_SET = "plan_autopilot_set"
     #: The Initiatives page's switch, which takes an initiative and nothing else.
     INITIATIVE_AUTOPILOT_SET = "initiative_autopilot_set"
+    #: The Finish card's Drive switch: wake the triage thread when the initiative stalls.
+    INITIATIVE_DRIVE_SET = "initiative_drive_set"
     INITIATIVE_WORK_START = "initiative_work_start"
     INITIATIVE_NEEDS_PERSON = "initiative_needs_person"
     #: Cycles spent, and the appetite the blueprint is shaped to

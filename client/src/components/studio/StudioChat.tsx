@@ -10,6 +10,7 @@ import {
 } from "../chat/ChatMessageActions";
 import { ComposerCommandMenu } from "../chat/ComposerCommandMenu";
 import { ComposerNotes } from "../chat/ComposerNotes";
+import { DriveActivityRow } from "../chat/DriveActivityRow";
 import { GardenBed } from "../chat/GardenBed";
 import { LiveThinkingStream } from "../chat/LiveThinkingStream";
 import { MarkdownContent } from "../chat/MarkdownContent";
@@ -232,6 +233,16 @@ export const StudioChatMessages = memo(function StudioChatMessages({
       aria-label={ariaLabel}
     >
       {shownMessages.map((message) => {
+        if (message.wake) {
+          return (
+            <DriveActivityRow
+              key={message.id}
+              wake={message.wake}
+              content={chatMessageBody(message)}
+              messageId={message.id}
+            />
+          );
+        }
         const isUser = isUserChatRole(message.role);
         const body = chatMessageBody(message);
         const parts = message.parts;

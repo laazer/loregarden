@@ -179,3 +179,38 @@ class SuggestionSource(StrEnum):
     HEURISTIC = "heuristic"
     #: One agent turn over the same candidates.
     AGENT = "agent"
+
+
+class DriveTrigger(StrEnum):
+    """Why an initiative's triage thread woke itself (`services.initiative_drive`).
+
+    Listed in the order a wake names them: the first one present is its headline.
+    """
+
+    #: The autopilot's circuit breaker paused it.
+    AUTOPILOT_PAUSED = "autopilot_paused"
+    #: A plan item went blocked.
+    MEMBER_BLOCKED = "member_blocked"
+    #: A done item's work has sat off main past `DRIVE_LANDING_STALL_SECONDS`.
+    LANDING_STALLED = "landing_stalled"
+    #: The autopilot is on, nothing is in flight, and every ready item it tried was refused.
+    AUTOPILOT_IDLE = "autopilot_idle"
+
+
+class DriveWakeOutcome(StrEnum):
+    """How one wake ended. The last three are rows with no turn behind them."""
+
+    #: Its turn is still running.
+    RUNNING = "running"
+    #: Its turn ended and the done ledger moved forward.
+    PROGRESS = "progress"
+    #: Its turn ended and the done ledger did not move.
+    NO_PROGRESS = "no_progress"
+    #: Its turn failed, or could not start.
+    FAILED = "failed"
+    #: Drive turned itself off: the ledger reads finished.
+    STOPPED_FINISHED = "stopped_finished"
+    #: Drive turned itself off: its last wakes moved nothing.
+    STOPPED_NO_PROGRESS = "stopped_no_progress"
+    #: Drive turned itself off: the initiative has no triage thread to wake.
+    STOPPED_NO_THREAD = "stopped_no_thread"

@@ -63,6 +63,11 @@ from loregarden.services.chat_wait import (
 )
 from loregarden.services.cli_auth_errors import format_agent_unavailable
 from loregarden.services.cli_settings import apply_runtime_overrides
+from loregarden.services.initiative_drive_wakes import (
+    settle_wake_for_reply,
+    wake_for_run,
+    wake_turn_content,
+)
 from loregarden.services.interruption_messages import restart_interruption_message
 from loregarden.services.runs import run_state
 from loregarden.services.runs.run_concurrency import new_run_code
@@ -147,10 +152,19 @@ def start_baxter_chat_turn(
     return user_message, assistant_message
 
 
-def start_baxter_chat_continuation(
-    session: Session, chat_session: BaxterChatSession, *, origin: AgentRun, wait: ChatWait
-) -> AgentRun:
-    """Mint a Home continuation run and pending assistant. No user row."""
+def mint_unprompted_turn(
+    session: Session,
+    chat_session: BaxterChatSession,
+    *,
+    auto_approve: bool,
+    worktree_id: str | None,
+) -> tuple[AgentRun, BaxterChatMessage]:
+    """A queued Home run and its pending assistant row, added but not committed.
+
+    The control plane starts these turns, not the operator, so there is no
+    user row: a wait's continuation, and a Drive wake (`initiative_drive`).
+    Schedule the turn with ``schedule_baxter_chat_turn`` after committing.
+    """
     run = AgentRun(
         run_code=new_run_code(),
         ticket_id=None,
@@ -158,8 +172,8 @@ def start_baxter_chat_continuation(
         agent_id=TRIAGE_AGENT_ID,
         stage_key=HOME_CHAT_STAGE_KEY,
         status=RunStatus.QUEUED,
-        auto_approve=origin.auto_approve,
-        worktree_id=origin.worktree_id,
+        auto_approve=auto_approve,
+        worktree_id=worktree_id,
     )
     assistant = BaxterChatMessage(
         session_id=chat_session.id,
@@ -170,6 +184,16 @@ def start_baxter_chat_continuation(
     )
     session.add(run)
     session.add(assistant)
+    return run, assistant
+
+
+def start_baxter_chat_continuation(
+    session: Session, chat_session: BaxterChatSession, *, origin: AgentRun, wait: ChatWait
+) -> AgentRun:
+    """Mint a Home continuation run and pending assistant. No user row."""
+    run, assistant = mint_unprompted_turn(
+        session, chat_session, auto_approve=origin.auto_approve, worktree_id=origin.worktree_id
+    )
     session.commit()
     session.refresh(run)
     session.refresh(assistant)
@@ -226,6 +250,9 @@ def _settle(
                 run.finished_at = datetime.now(timezone.utc)
             session.add(run)
     session.commit()
+    settle_wake_for_reply(
+        session, assistant, failed=status != "complete", transcript=thinking.transcript
+    )
     chat_session = session.get(BaxterChatSession, assistant.session_id)
     if chat_session:
         touch_chat_session(session, chat_session)
@@ -310,16 +337,24 @@ def execute_baxter_chat_turn_background(assistant_id: str) -> None:
                     if payload is not None
                     else ()
                 )
+                wake = wake_for_run(session, assistant.run_id) if assistant.run_id else None
+                # A Drive wake speaks for itself: the operator's last message
+                # is history, not this turn's question.
+                prompted = latest_user if wake is None else None
                 outcome = invoke_baxter_chat_model(
                     session,
                     effective_workspace,
-                    content=latest_user.content if latest_user else "",
+                    content=(
+                        wake_turn_content(session, wake)
+                        if wake is not None
+                        else (latest_user.content if latest_user else "")
+                    ),
                     chat_session=chat_session,
                     history=history,
                     turn_id=assistant_id,
-                    skill_name=latest_user.skill_name if latest_user else "",
+                    skill_name=prompted.skill_name if prompted else "",
                     attachments=(
-                        load_attachments_json(latest_user.attachments_json) if latest_user else []
+                        load_attachments_json(prompted.attachments_json) if prompted else []
                     ),
                     extra_sections=extra,
                     run_id=assistant.run_id or "",
