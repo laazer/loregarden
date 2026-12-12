@@ -19,7 +19,7 @@ are refreshed; any other edited body is reported and left alone.
 
 from __future__ import annotations
 
-from loregarden.db.migrations_role_refresh import refresh_role_from_seed
+from loregarden.db.migrations_role_refresh import RoleRefresh, refresh_role_from_seed
 from loregarden.db.versions import migration
 from sqlalchemy import Connection
 
@@ -27,13 +27,15 @@ from sqlalchemy import Connection
 MIGRATION_ID = "20261207_type_checks_at_the_boundary"
 MARKER = "## Already checked at the stage boundary"
 #: slug -> (seed file, the live bodies as of 2026-12-07 the seed already covers).
-ROLES = {
-    "static_qa": (
+ROLES: dict[str, RoleRefresh] = {
+    "static_qa": RoleRefresh(
         "agents/9_static_qa/static_qa_v1.md",
+        MARKER,
         frozenset({"b1abb73b2ac9fe99dfea52cf3a73e3052eb1a5f8187bf5227d37cb752b6fa2e0"}),
     ),
-    "gatekeeper": (
+    "gatekeeper": RoleRefresh(
         "agents/15_gatekeeper_review/gatekeeper_review_v1.md",
+        MARKER,
         frozenset({"a0ab455df6d0ec02cd8d057dc3904d98b7e2321335439412ce425707229e85aa"}),
     ),
 }
@@ -41,12 +43,5 @@ ROLES = {
 
 @migration("20261207_type_checks_at_the_boundary", after="20261206_provider_fallback_chain")
 def m_type_checks_at_the_boundary(conn: Connection) -> None:
-    for slug, (role_file, superseded) in ROLES.items():
-        refresh_role_from_seed(
-            conn,
-            migration_id=MIGRATION_ID,
-            slug=slug,
-            role_file=role_file,
-            marker=MARKER,
-            superseded_bodies=superseded,
-        )
+    for slug, row in ROLES.items():
+        refresh_role_from_seed(conn, migration_id=MIGRATION_ID, slug=slug, **row._asdict())

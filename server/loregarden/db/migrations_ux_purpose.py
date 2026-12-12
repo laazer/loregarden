@@ -23,7 +23,7 @@ import json
 import logging
 
 from loregarden.db.migration_utils import table_exists
-from loregarden.db.migrations_role_refresh import refresh_role_from_seed
+from loregarden.db.migrations_role_refresh import RoleRefresh, refresh_role_from_seed
 from loregarden.db.migrations_templates import snapshot_template_version
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
@@ -33,14 +33,15 @@ logger = logging.getLogger(__name__)
 MIGRATION_ID = "0147_ux_purpose_in_design_lanes"
 
 #: (slug, seed file, a heading only the new seed carries).
-_ROLES = (
-    (
-        "ui-design-decision",
+ROLES: dict[str, RoleRefresh] = {
+    "ui-design-decision": RoleRefresh(
         "agents/misc_agents/ui_design_decision_v1.md",
         "## What the surface is for",
     ),
-    ("visual_qa", "agents/misc_agents/visual_qa_v1.md", "## Check what the surface is for"),
-)
+    "visual_qa": RoleRefresh(
+        "agents/misc_agents/visual_qa_v1.md", "## Check what the surface is for"
+    ),
+}
 
 _TEMPLATE = "studio-loregarden-tdd-v3"
 _DESIGN_STAGE = "ui-design"
@@ -89,8 +90,6 @@ def _extend_design_brief(conn: Connection) -> None:
 
 def m_ux_purpose_in_design_lanes(conn: Connection) -> None:
     if table_exists(conn, "studio_agents") and table_exists(conn, "studio_agent_versions"):
-        for slug, role_file, marker in _ROLES:
-            refresh_role_from_seed(
-                conn, migration_id=MIGRATION_ID, slug=slug, role_file=role_file, marker=marker
-            )
+        for slug, row in ROLES.items():
+            refresh_role_from_seed(conn, migration_id=MIGRATION_ID, slug=slug, **row._asdict())
     _extend_design_brief(conn)

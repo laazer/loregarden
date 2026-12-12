@@ -23,8 +23,8 @@ name, id and constants are all reachable from here and nowhere else:
 - `MIGRATION_ID = "20261206_surface_record_roles"`, spelled again in the
   `@migration(...)` decorator (the shared-database guard parses source literals)
 - `after="20261206_provider_fallback_chain"`
-- `REFRESHES: tuple[tuple[str, str, str], ...]` of (slug, seed file, marker),
-  one entry per role, modelled on `ui_roles_modal_and_hierarchy.REFRESHES`
+- `ROLES: dict[str, RoleRefresh]` keyed by slug, one entry per role, the shape
+  every `refresh_role_from_seed` caller exports
 - function `m_surface_record_roles(conn)`
 
 The id sequence and the fork commutation are covered by
@@ -38,9 +38,8 @@ import inspect
 
 import pytest
 from loregarden.agents.registry import AGENTS
-from loregarden.db.versions import REGISTRY
+from loregarden.db.versions import REGISTRY, visual_lane_records_its_result
 from loregarden.db.versions import surface_record_roles as roles_migration
-from loregarden.db.versions.visual_lane_records_its_result import ROLES as LAST_ROUND_MARKERS
 from loregarden.models.domain import StudioAgent
 from sqlmodel import Session, select
 from tests.role_refresh_helpers import seed_body, strip_role_marker
@@ -65,13 +64,18 @@ def _agent(session: Session, slug: str) -> StudioAgent:
 
 
 def _refreshes() -> tuple[tuple[str, str, str], ...]:
-    refreshes = getattr(roles_migration, "REFRESHES", None)
+    refreshes = getattr(roles_migration, "ROLES", None)
     assert refreshes is not None, (
-        "R12's migration declares REFRESHES as (slug, seed file, marker) per role, "
+        "R12's migration declares ROLES as slug -> RoleRefresh per role, "
         "as `ui_roles_modal_and_hierarchy` does — the tests read the markers from it "
         "rather than restating them, so the sentinel cannot drift from the prompt."
     )
-    return tuple(refreshes)
+    return tuple((slug, row.role_file, row.marker) for slug, row in refreshes.items())
+
+
+#: The previous round's table, read through the module so this test is that
+#: migration's behavioural pair as well as R12's.
+LAST_ROUND_MARKERS = visual_lane_records_its_result.ROLES
 
 
 def _seed(role_file: str) -> str:
@@ -86,7 +90,7 @@ def _marker_for(slug: str) -> tuple[str, str]:
     for entry_slug, role_file, marker in _refreshes():
         if entry_slug == slug:
             return role_file, marker
-    pytest.fail(f"{slug!r} is not in REFRESHES; R12 refreshes BOTH roles")
+    pytest.fail(f"{slug!r} is not in ROLES; R12 refreshes BOTH roles")
 
 
 # ---- the migration is where R12 says it is ------------------------------------------
@@ -148,7 +152,7 @@ def test_each_marker_is_text_the_previous_rounds_markers_are_not():
     no agent. Every test above would still pass.
     """
     for slug, _role_file, marker in _refreshes():
-        already_satisfied = LAST_ROUND_MARKERS[slug][1]
+        already_satisfied = LAST_ROUND_MARKERS[slug].marker
         assert marker != already_satisfied, (
             f"{slug}: {marker!r} is the marker a previous migration already satisfied. "
             "Draw the sentinel from the text THIS ticket adds, or the refresh is a no-op."

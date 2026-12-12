@@ -9,8 +9,18 @@ from loregarden.models.domain import StudioAgent
 from sqlmodel import Session, select
 from tests.role_refresh_helpers import seed_body, strip_role_marker
 
+
+def _seed(role_file: str) -> str:
+    """Kept as `_seed` because the behavioural map in
+    `tests/test_migration_seed_dir.py` calls `module._seed`; the setting it
+    resolves under now lives in one place."""
+    return seed_body(role_file)
+
+
 ROLES = pytest.mark.parametrize(
-    ("slug", "role_file", "marker"), fix_coverage_lanes.ROLES, ids=lambda v: str(v)[:24]
+    ("slug", "role_file", "marker"),
+    [(slug, row.role_file, row.marker) for slug, row in fix_coverage_lanes.ROLES.items()],
+    ids=lambda v: str(v)[:24],
 )
 
 

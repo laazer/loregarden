@@ -10,7 +10,7 @@ not overwritten.
 from __future__ import annotations
 
 from loregarden.db.migration_utils import table_exists
-from loregarden.db.migrations_role_refresh import refresh_role_from_seed
+from loregarden.db.migrations_role_refresh import RoleRefresh, refresh_role_from_seed
 from loregarden.db.versions import migration
 from sqlalchemy import Connection
 
@@ -20,19 +20,19 @@ MIGRATION_ID = "20261009_motion_guide"
 #: Each seed's new line names the guide; no other text in these roles does.
 MARKER = "common_assets/motion_v1.md"
 
-#: (slug, seed file, marker).
-ROLES = (
-    ("ui-design-decision", "agents/misc_agents/ui_design_decision_v1.md", MARKER),
-    ("visual_qa", "agents/misc_agents/visual_qa_v1.md", MARKER),
-    ("frontend_implementer", "agents/6_frontend_implementer/frontend_implementer_v1.md", MARKER),
-)
+#: slug -> seed file and the shared marker above.
+ROLES: dict[str, RoleRefresh] = {
+    "ui-design-decision": RoleRefresh("agents/misc_agents/ui_design_decision_v1.md", MARKER),
+    "visual_qa": RoleRefresh("agents/misc_agents/visual_qa_v1.md", MARKER),
+    "frontend_implementer": RoleRefresh(
+        "agents/6_frontend_implementer/frontend_implementer_v1.md", MARKER
+    ),
+}
 
 
 @migration("20261009_motion_guide", after="20261009_sonnet_for_mechanical_lanes")
 def m_motion_guide(conn: Connection) -> None:
     if not (table_exists(conn, "studio_agents") and table_exists(conn, "studio_agent_versions")):
         return
-    for slug, role_file, marker in ROLES:
-        refresh_role_from_seed(
-            conn, migration_id=MIGRATION_ID, slug=slug, role_file=role_file, marker=marker
-        )
+    for slug, row in ROLES.items():
+        refresh_role_from_seed(conn, migration_id=MIGRATION_ID, slug=slug, **row._asdict())
