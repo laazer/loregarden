@@ -1471,7 +1471,6 @@ def test_a_parametrized_pytest_id_does_not_resolve(repo):
     assert owed_test_resolves(repo, "server/tests/test_x.py::test_y[case-1]") is False
 
 
-
 #: Jest pointers whose quoted part is nothing but quote characters: a pointer
 #: ending in three double quotes, and one ending in a double quote then an
 #: apostrophe. Every `.test.ts` file in any checkout contains a double quote,

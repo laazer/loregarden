@@ -64,6 +64,7 @@ from loregarden.services.invariant_registry import (
     BRIEFINGS_COUNT_WHAT_THEY_DELIVERED,
     CAPACITY_BLOCKS_RESUME,
     CAPACITY_WAITS_ARE_NOT_WORK,
+    CHAT_TURNS_CANCELLED_WHILE_QUEUED_STAY_UNSTARTED,
     CHECKOUTS_KEEP_THEIR_BRANCH,
     CLEANED_WORKTREE_ROWS_LEAVE_NO_CHECKOUT,
     CLEANED_WORKTREE_ROWS_LEAVE_NO_REGISTRATION,
@@ -622,6 +623,9 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # A stopped triage turn whose late settle rewrote the stop's stderr and
     # time; both are put back (lg-workflow-integrity-3264).
     _invariant(STOPPED_TRIAGE_TURNS_KEEP_THE_STOP),
+    # A chat turn its starter revived after a cancel while queued; report-only
+    # (lg-workflow-integrity-3265).
+    _invariant(CHAT_TURNS_CANCELLED_WHILE_QUEUED_STAY_UNSTARTED),
     # A finished run's CLI card can never be answered; close it (3115).
     _invariant(FINISHED_RUNS_LEAVE_NO_WAITING_APPROVAL),
     _invariant(IDLE_TICKETS_ARE_HELD),

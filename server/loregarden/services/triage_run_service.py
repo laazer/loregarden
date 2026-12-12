@@ -380,6 +380,28 @@ class TriageTurnExecutor:
         self.session.commit()
 
 
+def _skip_ended_turn(session: Session, run: AgentRun, ticket: Ticket) -> None:
+    """Leave a turn something ended before it started (a cancel while queued).
+
+    Replies for it when nothing has, so the thread does not wait on a turn that
+    will never answer.
+    """
+    session.refresh(run)
+    logger.warning(
+        "Triage turn %s was %s before its starter ran; not starting it",
+        run.run_code,
+        run.status.value,
+    )
+    if TriageTurnExecutor(session)._already_answered(run.id):
+        return
+    session.add(
+        TriageMessage(
+            ticket_id=ticket.id, role="assistant", content=CANCELLED_TURN_MESSAGE, run_id=run.id
+        )
+    )
+    session.commit()
+
+
 def execute_triage_turn_background(run_id: str) -> None:
     """Fresh-session background execution; mirrors run_service.execute_agent_run_background."""
     try:
@@ -392,9 +414,14 @@ def execute_triage_turn_background(run_id: str) -> None:
             if not ticket:
                 logger.error("Background triage run ticket not found: %s", run_id)
                 return
-            run_state.transition(
-                run, RunStatus.RUNNING, caller="triage_run_service.execute_triage_turn_background"
-            )
+            if not run_state.claim(
+                session,
+                run,
+                RunStatus.RUNNING,
+                caller="triage_run_service.execute_triage_turn_background",
+            ):
+                _skip_ended_turn(session, run, ticket)
+                return
             run.started_at = datetime.now(timezone.utc)
             session.add(run)
             session.commit()
