@@ -24,6 +24,7 @@ from loregarden.api import (
     canaries,
     chat_turn_events,
     ci,
+    claude_login,
     composer_notes,
     diff_review,
     docker_capacity,
@@ -448,6 +449,7 @@ app.include_router(reference_library.router, prefix="/api")
 app.include_router(reference_areas.router, prefix="/api")
 app.include_router(reference_research.router, prefix="/api")
 app.include_router(usage.router, prefix="/api")
+app.include_router(claude_login.router, prefix="/api")
 app.include_router(ci.router, prefix="/api")
 app.include_router(done_ticket_ship.router, prefix="/api")
 app.include_router(github_issues.router, prefix="/api")

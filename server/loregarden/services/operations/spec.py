@@ -138,6 +138,11 @@ class OperationId(StrEnum):
     INTERVENTION_METRIC = "intervention_metric"
     #: Which commit the server booted on and the page loaded (`version_operations.py`).
     RUNNING_VERSION = "running_version"
+    #: Claude Code's interactive login, from Settings (`claude_login_operations.py`).
+    CLAUDE_LOGIN = "claude_login"
+    CLAUDE_LOGIN_START = "claude_login_start"
+    CLAUDE_LOGIN_CODE = "claude_login_code"
+    CLAUDE_LOGIN_CANCEL = "claude_login_cancel"
     #: Nightly canary history for the Workspaces table and a dashboard (`canary_operations.py`).
     CANARIES = "canaries"
     WORKSPACE_CANARIES = "workspace_canaries"
