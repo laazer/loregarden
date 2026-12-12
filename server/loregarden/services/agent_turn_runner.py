@@ -411,9 +411,11 @@ def _finish_run(session: Session, run_id: str, *, status: RunStatus, stderr: str
     # Chat settles skip orchestration.complete_run, so the NOT_RUN backstop
     # lives here for never-spawned / recorder-failed turns.
     ensure_terminal_usage_status(session, run)
-    run_state.settle(run, status, failure_text=stderr, caller="agent_turn_runner._finish_run")
-    run.stderr = stderr[:4000]
-    run.finished_at = datetime.now(timezone.utc)
+    # A run something else already ended (a stop, a reaper, the Home settle)
+    # keeps the stderr and finished_at that ending wrote; `settle` logs the refusal.
+    if run_state.settle(run, status, failure_text=stderr, caller="agent_turn_runner._finish_run"):
+        run.stderr = stderr[:4000]
+        run.finished_at = datetime.now(timezone.utc)
     session.add(run)
     session.commit()
 

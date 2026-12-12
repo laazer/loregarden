@@ -163,6 +163,17 @@ def _settle(
     if not assistant:
         logger.error("Branch triage assistant message not found: %s", assistant_id)
         return None
+    # A stop (or a restart reap) settles the row while the CLI is still working;
+    # the turn's own late settle must not overwrite it.
+    if assistant.status != "pending":
+        logger.warning(
+            "Branch triage turn %s settled late as %s; it was already %s, which stands",
+            assistant_id,
+            status,
+            assistant.status,
+        )
+        session.commit()
+        return assistant
     assistant.content = content
     assistant.status = status
     assistant.parts_json = with_thinking_part(parts_json, thinking, content=content)
@@ -171,15 +182,13 @@ def _settle(
         run = session.get(AgentRun, assistant.run_id)
         if run:
             ensure_terminal_usage_status(session, run)
-            run_state.settle(
-                run,
-                RunStatus.SUCCEEDED if status == "complete" else RunStatus.FAILED,
-                failure_text=content,
-                caller="branch_triage_run_service._settle",
-            )
-            if status == "failed":
-                run.stderr = content[:4000]
-            run.finished_at = datetime.now(timezone.utc)
+            verdict = RunStatus.SUCCEEDED if status == "complete" else RunStatus.FAILED
+            if run_state.settle(
+                run, verdict, failure_text=content, caller="branch_triage_run_service._settle"
+            ):
+                if verdict is RunStatus.FAILED:
+                    run.stderr = content[:4000]
+                run.finished_at = datetime.now(timezone.utc)
             session.add(run)
     session.commit()
     return assistant

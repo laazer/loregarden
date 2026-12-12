@@ -27,6 +27,7 @@ from loregarden.services.block_invariants import (
     UNAVAILABLE_GATES_ARE_NOT_WORK,
 )
 from loregarden.services.block_text_invariant import BLOCK_REASONS_CARRY_NO_TERMINAL_CODES
+from loregarden.services.chat_stop_invariant import STOPPED_TRIAGE_TURNS_KEEP_THE_STOP
 from loregarden.services.cleared_piece_evidence import CLEARED_PIECES_NAME_ADMITTED_EVIDENCE
 from loregarden.services.closed_ticket_answers import CLOSED_TICKETS_TAKE_NO_ANSWERS
 from loregarden.services.closed_ticket_cards import (
@@ -276,6 +277,7 @@ INVARIANTS: tuple[Invariant, ...] = (
     ORCHESTRATIONS_NAME_THEIR_STAGE,
     TERMINAL_RUNS_HAVE_A_USAGE_STATUS,
     STOPPED_RUNS_DO_NOT_STAY_IN_FLIGHT,
+    STOPPED_TRIAGE_TURNS_KEEP_THE_STOP,
     FINISHED_RUNS_LEAVE_NO_WAITING_APPROVAL,
     IDLE_TICKETS_ARE_HELD,
     STALE_STAGE_CARDS_ARE_CLOSED,
