@@ -1301,6 +1301,81 @@ def test_a_real_jest_pointer_still_resolves_after_the_narrowing(repo):
     assert owed_test_resolves(repo, JEST_OWED) is True
 
 
+#: Jest names the write boundary accepts whose spelling the narrowing could
+#: plausibly have taken with it. The escape is the only two-character token in
+#: `JEST_TEST_REF`'s name grammar, and the padding sits INSIDE the quotes,
+#: where a resolver that strips the remainder before unquoting it loses it.
+#: The `::` and `[` names are covered by lg-carry-product-3170's own cases
+#: below, which assert the same direction.
+_STILL_RESOLVABLE_JEST_NAMES = [
+    r"renders a \"quoted\" label",
+    "  padded on both sides  ",
+]
+
+
+@pytest.mark.parametrize(
+    "name", _STILL_RESOLVABLE_JEST_NAMES, ids=["backslash-escape", "inner-padding"]
+)
+def test_a_jest_name_the_write_boundary_accepts_still_resolves_after_the_narrowing(repo, name):
+    """The narrowing must refuse only what the write boundary refuses.
+
+    Every string `JEST_TEST_REF` accepts can be a filed `owed_artifact`, so a
+    narrowing that refuses one of them files claims that can never be closed —
+    the inverse failure, and the quiet one, because it arrives later and to
+    somebody else. These two spellings are the ones a plausible implementation
+    drops: a resolver that unquotes by index loses the escape, and one that
+    `.strip()`s the name rather than the remainder loses the padding and then
+    searches the file for a string with its own padding gone.
+    """
+    owed = jest_pointer(name)
+    land_owed_jest_test(repo, owed)
+
+    assert owed_test_resolves(repo, owed) is True
+
+
+@pytest.mark.parametrize(
+    "pointer",
+    [
+        "a test proving it: server/tests/test_x.py::test_y, eventually",
+        "TODO server/tests/test_x.py::test_y",
+        "see server/tests/test_x.py::test_y (once someone writes it)",
+        f"TODO {JEST_OWED}",
+        f"{JEST_OWED} is what this owes",
+    ],
+    ids=[
+        "pytest-trailing-prose",
+        "pytest-todo-prefix",
+        "pytest-parenthesised",
+        "jest-todo-prefix",
+        "jest-trailing-prose",
+    ],
+)
+def test_prose_carrying_a_pointer_that_would_resolve_on_its_own_does_not_resolve(repo, pointer):
+    """Break pass on "fullmatch, never search".
+
+    `PY_TEST_REF` and `JEST_TEST_REF` are `.search` patterns at their source
+    (`.github/scripts/fix_coverage_refs.py`), used that way by the fix-coverage
+    scanner, which reads references OUT of prose. Borrowing them here with
+    `.search` is therefore the natural mistake rather than a contrived one, and
+    it is invisible to every other assertion in this section: the pointers both
+    patterns refuse outright stay refused either way.
+
+    Both files really exist and really hold their tests, so neither refusal can
+    come from a missing file — the only thing separating these strings from the
+    resolvable pointers inside them is the anchoring. Under `.search` the three
+    pytest rows resolve True: the match's `path` group is the real file, it is
+    inside the checkout, and it holds `def test_y(`. That is `_closable_as`
+    reading a PROVEN outcome off a sentence an agent wrote about a test it has
+    not written. The write boundary refuses all five
+    (`test_prose_with_a_jest_pointer_buried_in_it_is_still_prose`); the
+    resolver must give the same answer about the same string.
+    """
+    land_owed_test(repo, "server/tests/test_x.py::test_y")
+    land_owed_jest_test(repo, JEST_OWED)
+
+    assert owed_test_resolves(repo, pointer) is False
+
+
 # --------------------------------------------------------------------------- #
 # lg-carry-product-3170 — the caller with no run behind it.
 #

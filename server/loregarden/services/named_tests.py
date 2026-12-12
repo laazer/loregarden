@@ -58,9 +58,16 @@ TEST_ID_SHAPE: str = (
 #: IS. Reading the name POSITIONALLY instead (drop index 0, `removesuffix` a
 #: trailing quote) tolerates a missing closing quote and so parses a remainder
 #: of nothing but quote characters into a one-character name: `\"\"\"` -> `"`.
-#: Such a name is in essentially every file, and `owed_test_resolves` has no
-#: run behind it, so that closes a claim as PROVEN against a file holding no
-#: such test. A grammar refuses every one of those spellings; an index cannot.
+#: Such a name is in essentially every file, so an index-read name turns the
+#: existence check below into "does this file contain a quote". The consumers
+#: that pay are `named_test_exists`'s own: `criterion_check` and `reject_tests`
+#: take their ids from `criterion_ledger.test_ids`, a bare `list[str]` no
+#: grammar gates, and a criterion settled on the strength of that check reads
+#: as proven. (`listing.owed_test_resolves` cannot arrive here with such a
+#: remainder since lg-carry-product-3191 — it selects its jest branch with
+#: `fix_coverage.JEST_TEST_REF.fullmatch`, which refuses it before delegating
+#: — but it is not the only caller, and this grammar is what the others have.)
+#: A grammar refuses every one of those spellings; an index cannot.
 _JEST_NAME = re.compile(r'"(?P<name>(?:[^"\\\n]|\\.)+)"')
 
 
