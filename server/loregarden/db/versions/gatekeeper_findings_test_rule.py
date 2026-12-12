@@ -21,7 +21,7 @@ Any other hand-edited body is still left alone and reported.
 from __future__ import annotations
 
 from loregarden.db.migration_utils import table_exists
-from loregarden.db.migrations_role_refresh import refresh_role_from_seed
+from loregarden.db.migrations_role_refresh import RoleRefresh, refresh_role_from_seed
 from loregarden.db.versions import migration
 from sqlalchemy import Connection
 
@@ -30,16 +30,16 @@ MIGRATION_ID = "20261209_gatekeepers_may_write_a_findings_test"
 
 _MARKER = "except the failing test a blocking finding names"
 
-#: (slug, seed role file, the new rule's own sentinel), one per role whose rule changed.
-REFRESHES: tuple[tuple[str, str, str], ...] = (
-    ("gatekeeper", "agents/15_gatekeeper_review/gatekeeper_review_v1.md", _MARKER),
-    ("ac_gatekeeper", "agents/acceptance_criteria_gatekeeper.md", _MARKER),
-)
-
-
-#: Bodies a person edited that the seed already carries in full (see the docstring).
-SUPERSEDED: dict[str, frozenset[str]] = {
-    "gatekeeper": frozenset({"a21bb89f65da6f603ebce0b9ef63036ae6c6c985bfe4f68adef6a8df615c07af"}),
+#: slug -> seed role file, the new rule's own sentinel, and the bodies a person
+#: edited that the seed already carries in full (see the docstring), one entry
+#: per role whose rule changed.
+ROLES: dict[str, RoleRefresh] = {
+    "gatekeeper": RoleRefresh(
+        "agents/15_gatekeeper_review/gatekeeper_review_v1.md",
+        _MARKER,
+        frozenset({"a21bb89f65da6f603ebce0b9ef63036ae6c6c985bfe4f68adef6a8df615c07af"}),
+    ),
+    "ac_gatekeeper": RoleRefresh("agents/acceptance_criteria_gatekeeper.md", _MARKER),
 }
 
 
@@ -50,12 +50,5 @@ SUPERSEDED: dict[str, frozenset[str]] = {
 def m_gatekeepers_may_write_a_findings_test(conn: Connection) -> None:
     if not (table_exists(conn, "studio_agents") and table_exists(conn, "studio_agent_versions")):
         return
-    for slug, role_file, marker in REFRESHES:
-        refresh_role_from_seed(
-            conn,
-            migration_id=MIGRATION_ID,
-            slug=slug,
-            role_file=role_file,
-            marker=marker,
-            superseded_bodies=SUPERSEDED.get(slug, frozenset()),
-        )
+    for slug, row in ROLES.items():
+        refresh_role_from_seed(conn, migration_id=MIGRATION_ID, slug=slug, **row._asdict())

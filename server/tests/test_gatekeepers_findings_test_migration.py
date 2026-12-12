@@ -13,6 +13,10 @@ from tests.role_refresh_helpers import seed_body, strip_role_marker
 
 MIGRATION_ID = "20261209_gatekeepers_may_write_a_findings_test"
 
+#: `(slug, role_file, marker)` per row, read off the table every
+#: `refresh_role_from_seed` caller exports.
+ROLE_ROWS = [(slug, row.role_file, row.marker) for slug, row in roles_migration.ROLES.items()]
+
 
 def _seed(role_file: str) -> str:
     """Kept as `_seed` because the behavioural map in
@@ -33,7 +37,7 @@ def test_the_id_is_a_literal_twice_and_registered():
 
 
 def test_each_seed_carries_the_marker_and_the_old_ban_is_gone():
-    for _slug, role_file, marker in roles_migration.REFRESHES:
+    for _slug, role_file, marker in ROLE_ROWS:
         body = _seed(role_file)
         assert marker in body, role_file
         assert "never modify code or tests" not in body, role_file
@@ -42,17 +46,14 @@ def test_each_seed_carries_the_marker_and_the_old_ban_is_gone():
 
 def test_both_unedited_roles_are_refreshed_once(isolated_db):
     with Session(isolated_db) as session:
-        before = {
-            slug: strip_role_marker(session, slug, marker)
-            for slug, _, marker in roles_migration.REFRESHES
-        }
+        before = {slug: strip_role_marker(session, slug, marker) for slug, _, marker in ROLE_ROWS}
 
     with isolated_db.begin() as conn:
         roles_migration.m_gatekeepers_may_write_a_findings_test(conn)
         roles_migration.m_gatekeepers_may_write_a_findings_test(conn)
 
     with Session(isolated_db) as session:
-        for slug, _role_file, marker in roles_migration.REFRESHES:
+        for slug, _role_file, marker in ROLE_ROWS:
             agent = _agent(session, slug)
             assert marker in agent.role_body, slug
             assert agent.version == before[slug] + 1, slug
@@ -61,7 +62,7 @@ def test_both_unedited_roles_are_refreshed_once(isolated_db):
 def test_a_hand_edit_the_seed_already_carries_is_refreshed(isolated_db):
     """The live `gatekeeper` row's case: edited in Studio, with a body whose
     sha256 the migration lists as already carried by the seed."""
-    slug, _role_file, marker = roles_migration.REFRESHES[0]
+    slug, _role_file, marker = ROLE_ROWS[0]
     with Session(isolated_db) as session:
         strip_role_marker(session, slug, marker, edited_by="jacob")
         body = _agent(session, slug).role_body
@@ -82,7 +83,7 @@ def test_a_hand_edit_the_seed_already_carries_is_refreshed(isolated_db):
 
 
 def test_any_other_hand_edit_is_left_alone(isolated_db, caplog):
-    slug, _role_file, marker = roles_migration.REFRESHES[1]
+    slug, _role_file, marker = ROLE_ROWS[1]
     with Session(isolated_db) as session:
         strip_role_marker(session, slug, marker, edited_by="jacob")
 

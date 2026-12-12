@@ -24,6 +24,13 @@ from sqlalchemy.engine import Connection
 
 logger = logging.getLogger(__name__)
 
+#: The subdirectory of `settings.seed_context_dir` the built-in skill seeds ship
+#: in, and the one `_seed_builtin_skills_for_migration` walks. Module-level so a
+#: test can name this migration and the seed read it performs in one statement,
+#: which is what the census predicate in
+#: `tests/test_migration_seed_dir.py` requires of a seed assertion.
+SKILL_SEED_SUBDIR = "skills"
+
 
 def m_skill_versioning(conn: Connection) -> None:
     if not table_exists(conn, "skills"):
@@ -99,7 +106,7 @@ def m_skill_versioning(conn: Connection) -> None:
 
 
 def _seed_builtin_skills_for_migration(conn: Connection) -> None:
-    root = settings.seed_context_dir / "skills"
+    root = settings.seed_context_dir / SKILL_SEED_SUBDIR
     if not root.is_dir():
         logger.warning("skill migration seed directory missing: %s", root)
         return
