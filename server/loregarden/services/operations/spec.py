@@ -52,6 +52,8 @@ class OperationId(StrEnum):
     ARTIFACT_DETAIL = "artifact_detail"
     #: The screenshots agents attached as evidence on one ticket, for chat's Artifacts tab.
     TICKET_VISUALS = "ticket_visuals"
+    #: One ticket's criteria with how each was answered for, for its Criteria card.
+    TICKET_CRITERIA = "ticket_criteria"
     #: Start a ticket's orchestration on the profile's driver, admitted to a lane.
     ORCHESTRATION_START = "orchestration_start"
     #: The calls a run makes back as it works (`run_callbacks.py`).

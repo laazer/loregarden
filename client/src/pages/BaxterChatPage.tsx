@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { api, type Approval, type TicketSummary } from "../api/client";
-import { BaxterAvatar } from "../components/chat/BaxterAvatar";
+import { BaxterHero, BaxterWelcomeIntro } from "../components/chat/BaxterWelcome";
 import { ChatComposerMenu } from "../components/chat/ChatComposerMenu";
 import { ChatHistorySidebar } from "../components/chat/ChatHistorySidebar";
 import { ChatPanelControls } from "../components/chat/ChatPanelControls";
@@ -121,21 +121,6 @@ function pendingApprovals(approvals: Approval[] | undefined): Approval[] {
   return (approvals ?? []).filter((a) => !a.status || a.status === "pending");
 }
 
-function greetingFor(now: Date): string {
-  const hour = now.getHours();
-  if (hour < 12) return "Good morning";
-  if (hour < 18) return "Good afternoon";
-  return "Good evening";
-}
-
-function formatDateLine(now: Date): string {
-  return now.toLocaleDateString(undefined, {
-    weekday: "long",
-    month: "short",
-    day: "numeric",
-  });
-}
-
 function suggestionChips(approvals: Approval[], tickets: TicketSummary[]): string[] {
   const blocked = tickets.filter((t) => t.state === "blocked");
   if (approvals.length) {
@@ -241,11 +226,7 @@ function BaxterHeroAsk({
   const composer = useBaxterComposer({ commandOptions, onSend, busy, blocked, menu });
 
   return (
-    <section className="baxter-chat-hero" aria-label="Ask Baxter">
-      <div className="baxter-chat-hero-avatar">
-        <BaxterAvatar variant="head" state="idle" size={64} label="Baxter" />
-      </div>
-      <div className="baxter-chat-hero-body">
+    <BaxterHero>
         <StudioChatComposer
           {...composer}
           onStop={onStop}
@@ -258,8 +239,7 @@ function BaxterHeroAsk({
           iconOnlySend={false}
         />
         {prompts}
-      </div>
-    </section>
+    </BaxterHero>
   );
 }
 
@@ -750,16 +730,17 @@ export function BaxterChatView({
       <div ref={chatRef} className={`baxter-chat${isEmpty ? "" : " baxter-chat--garden"}`}>
         {isEmpty ? (
           <div className="baxter-chat-welcome">
-            <header className="baxter-chat-intro">
-              <p className="baxter-chat-kicker">{formatDateLine(now)}</p>
-              <h1 className="baxter-chat-greeting">{greetingFor(now)}</h1>
-              <p className="baxter-chat-summary">{research ? RESEARCH_SUMMARY : summaryLine}</p>
-              <ChatScopeNote
-                scope={scope}
-                initiatives={initiatives}
-                hostSlug={chat.snapshot?.host_workspace_slug ?? null}
-              />
-            </header>
+            <BaxterWelcomeIntro
+              now={now}
+              summary={research ? RESEARCH_SUMMARY : summaryLine}
+              note={
+                <ChatScopeNote
+                  scope={scope}
+                  initiatives={initiatives}
+                  hostSlug={chat.snapshot?.host_workspace_slug ?? null}
+                />
+              }
+            />
 
             <BaxterHeroAsk
               onSend={(text, files) => respond(text, "", files)}

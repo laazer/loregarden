@@ -12,6 +12,7 @@ from loregarden.agents.chat_role_prompt import (
 from loregarden.agents.mcp_context import build_mcp_triage_context
 from loregarden.agents.prompt_blocks import raw_block
 from loregarden.agents.registry import get_agent
+from loregarden.agents.ticket_drive_prompt import ticket_drive_blocks
 from loregarden.models.domain import (
     AgentRun,
     Approval,
@@ -57,6 +58,7 @@ from loregarden.services.landing_status import landing_summary, ticket_landing_s
 from loregarden.services.review_kit import TicketReviewKit, review_kits_for
 from loregarden.services.runs.run_concurrency import find_stage_run_beside_chat
 from loregarden.services.studio_agent_prompt import build_studio_prompt_sections
+from loregarden.services.ticket_done_check import done_check_lines, ticket_done_check
 from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.triage_decision_section import build_decision_section
 from sqlmodel import Session, col, select
@@ -539,6 +541,13 @@ def build_triage_prompt(
             ]
         )
     _append_triage_ticket_card(sections, ticket, ac, list(runs))
+    sections.extend(
+        ticket_drive_blocks(
+            ticket.external_id,
+            ticket.title,
+            done_check_lines(ticket_done_check(session, ticket)),
+        )
+    )
     sections.extend(build_decision_section(session, ticket))
 
     if history:

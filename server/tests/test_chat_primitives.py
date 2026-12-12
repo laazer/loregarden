@@ -353,6 +353,8 @@ _MINIMAL_FENCES: dict[str, dict[str, object]] = {
     "thinking": {"content": "hmm"},
     "ticket": {"ticket_id": "t1"},
     "ticket_workflow": {"ticket_id": "t1"},
+    "ticket_criteria": {"ticket_id": "t1"},
+    "ticket_done": {"ticket_id": "t1"},
     "parent_ticket": {"ticket_id": "t1"},
     "ticket_list": {"ticket_ids": ["t1"]},
     "status_column": {"status": "backlog"},

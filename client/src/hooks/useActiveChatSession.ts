@@ -7,6 +7,8 @@ import {
   initiativeDrivePath,
   initiativeIdFromPath,
   isInitiativeDrivePath,
+  isTicketChatPath,
+  ticketPath,
   ticketUuidForRef,
 } from "../lib/appNavigation";
 import { chatScopeInitiativeId, chatScopeWorkspaceSlug, initiativeChatScope } from "../lib/chatScope";
@@ -146,7 +148,7 @@ export interface ActiveChatSession {
   /**
    * Where this conversation opens full-page, or null when it has no page of its
    * own. The workspace Baxter thread opens `/chat`; initiative triage opens the
-   * initiative's Drive view. Each shows the same thread, so maximising is a
+   * initiative's Drive view; a ticket's thread opens its Chat view. Each shows the same thread, so maximising is a
    * navigation, not a copy.
    */
   maximisePath: string | null;
@@ -256,8 +258,14 @@ export function useActiveChatSession(): ActiveChatSession {
   // the same one; a second composer for the same conversation would only open
   // the dock on top of the page already showing it.
   const onInitiativeDrive = isInitiativeDrivePath(pathname);
+  // A ticket's Chat view is that ticket's thread with its composer, as Drive is an initiative's.
+  const onTicketChat = isTicketChatPath(pathname);
   const composedOnScreen =
-    pathname === "/" || pathname === "/chat" || pathname.startsWith("/chat/") || onInitiativeDrive;
+    pathname === "/" ||
+    pathname === "/chat" ||
+    pathname.startsWith("/chat/") ||
+    onInitiativeDrive ||
+    onTicketChat;
   // An initiative's plan page binds its own agents — the planner, or Baxter
   // focused on the initiative — not the workspace Baxter thread.
   const initiativeId = initiativeIdFromPath(pathname);
@@ -421,6 +429,27 @@ export function useActiveChatSession(): ActiveChatSession {
         : null,
     };
   }
+  if (onTicketChat) {
+    return {
+      ...none,
+      composedOnScreen: true,
+      screenPrompts: ticketId
+        ? {
+            kind: ticketSession.kind,
+            messages: ticketSession.messages,
+            isBusy: ticketSession.isBusy,
+            unavailable: Boolean(ticketSession.loadError),
+            replyPath: ticketPath(ticketId, "chat"),
+            send: (prompt) => {
+              ticketSession.send(prompt).catch(() => {
+                // silent-ok: send is a mutation carrying meta.errorTitle, so the global
+                // MutationCache toast fires and the Chat view renders session.error.
+              });
+            },
+          }
+        : null,
+    };
+  }
   if (composedOnScreen) {
     return {
       ...none,
@@ -498,6 +527,8 @@ export function useActiveChatSession(): ActiveChatSession {
       pendingApprovals: pending,
       branch: ticket?.ships_with ? null : ticket?.branch || null,
       promptKind: ticketSession.kind,
+      // Full-page, a ticket's thread is its Chat view, with the ticket's cards beside it.
+      maximisePath: ticketPath(ticketId, "chat"),
     };
   }
   if (screenTicket.resolving) {

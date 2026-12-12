@@ -111,8 +111,19 @@ it("binds to the ticket named in the path, and names its id and stage", async ()
   // Baxter answers here too; the context line says which run he is reading.
   expect(result.current.assistantLabel).toBe("Baxter");
   await waitFor(() => expect(result.current.label).toBe("lg-external-harness-1413 · test-design"));
-  // A ticket's thread has no page of its own to open full-size.
-  expect(result.current.maximisePath).toBeNull();
+  // Full-size, a ticket's thread is its Chat view, with the ticket's cards beside it.
+  expect(result.current.maximisePath).toBe("/tickets/41aac2d7-26a6-4f0b-988a-fc220d8dfa6c/chat");
+});
+
+it("composes on a ticket's Chat view for that ticket's thread, so the dock draws no second one", () => {
+  const { result } = renderHook(() => useActiveChatSession(), {
+    wrapper: wrapperFor("/tickets/41aac2d7-26a6-4f0b-988a-fc220d8dfa6c/chat"),
+  });
+
+  expect(result.current.composedOnScreen).toBe(true);
+  expect(result.current.session).toBeNull();
+  expect(result.current.screenPrompts?.kind).toBe("ticket-triage");
+  expect(result.current.screenPrompts?.replyPath).toBe("/tickets/41aac2d7-26a6-4f0b-988a-fc220d8dfa6c/chat");
 });
 
 describe("ticketContext", () => {

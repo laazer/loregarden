@@ -1,0 +1,38 @@
+/* The ticket page's own cards, floating beside its chat (TicketSideCards). They
+   bring their own frames; here each gets the elevation of a floating card. */
+.ticket-side-cards .ticket-workflow-cards > *,
+.ticket-side-cards > .tf,
+.ticket-side-cards > .mq-strip {
+  box-shadow: 0 10px 30px color-mix(in srgb, var(--shadow) 35%, transparent);
+}
+
+.ticket-side-cards .ticket-workflow-cards--below {
+  margin-top: 12px;
+}
+
+/* The failure panel is a strip across the page's main column; in this narrow
+   column it becomes a card of its own, and its head wraps rather than crushing
+   the title into a sliver beside the chip. */
+.ticket-side-cards > .tf {
+  border: 1px solid color-mix(in srgb, var(--tf-tone) 45%, var(--bd));
+  border-radius: 12px;
+  background: var(--bg1);
+  padding: 12px;
+}
+
+.ticket-side-cards .tf-head {
+  flex-wrap: wrap;
+  gap: 8px 10px;
+}
+
+.ticket-side-cards .tf-heading {
+  flex-basis: calc(100% - 44px);
+}
+
+.ticket-side-cards .tf-title {
+  font-size: var(--fs-lead);
+}
+
+.ticket-side-cards .tf-meta {
+  overflow-wrap: anywhere;
+}

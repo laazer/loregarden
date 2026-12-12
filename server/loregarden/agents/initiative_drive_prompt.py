@@ -18,15 +18,17 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
+from loregarden.agents.drive_posture import WAIT_ON_WHAT_YOU_START, authority_lines
+
 #: Moves the thread takes without asking. Decided by the operator on 2026-12-12.
 WITHOUT_ASKING = (
     "requeue a ticket; unlink a wrong or cyclic dependency; defer or settle stale findings; "
     "turn the autopilot on or raise its max_parallel; fix code, commit, push and open a PR; "
     "enqueue a merge with loregarden_enqueue_merge; file a bug the initiative needs and fix it"
 )
-#: Moves that still need the operator's yes in this thread.
+#: Moves that still need the operator's yes in this thread, beyond `ALWAYS_ASK_FIRST`.
 ASK_FIRST = (
-    "force-push; deleting a branch; won't-do on work that was not delivered somewhere else; "
+    "won't-do on work that was not delivered somewhere else; "
     "changing what the initiative is for (its scope or acceptance criteria)"
 )
 
@@ -53,18 +55,10 @@ def initiative_drive_blocks(title: str, ledger: Sequence[str]) -> list[str]:
         "needs_person item (put the exact decision to the operator, with your default).",
         "3. Keep going in the same turn while there is a move you can take. Stop only when "
         "every open item is running, waiting on running work, or needs the operator.",
-        "4. Wait on what you start. A push, a merge-queue entry "
-        "(`./scripts/loregarden-cli.sh merge-queue wait <entry-id>`) or a run you started is "
-        "detached and registered with loregarden_register_chat_wait, so this thread resumes "
-        "when it finishes. Never leave it as 'in flight' with nothing watching it.",
+        f"4. {WAIT_ON_WHAT_YOU_START}",
         "5. End with four lines: the ledger count (N of M settled on main); what you moved "
         "this turn; what is in flight and what will wake this thread; and the one decision "
         "you need from the operator, or 'nothing needed from you'.",
         "",
-        f"Take these without asking: {WITHOUT_ASKING}.",
-        f"Ask first: {ASK_FIRST}.",
-        "Never end a turn on 'want me to…?' for a move you may take without asking: take it.",
-        "A defect you find on the way: fix it now if it blocks this initiative; otherwise file "
-        "it as a member of the initiative and keep moving. When the same block comes back a "
-        "second time, fix what causes it (the code, or an invariant), not only this instance.",
+        *authority_lines(WITHOUT_ASKING, ASK_FIRST, "this initiative"),
     ]

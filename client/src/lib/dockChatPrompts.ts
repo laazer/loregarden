@@ -31,6 +31,19 @@ export const INITIATIVE_TRIAGE = "initiative-triage";
  * own prompt (`agents/initiative_drive_prompt.py`), with the done ledger.
  */
 export const DRIVE_TO_DONE_PROMPT = "Drive this initiative to done";
+/** The same go-ahead for one ticket (`agents/ticket_drive_prompt.py` holds its order of work). */
+export const DRIVE_TICKET_TO_DONE_PROMPT = "Drive this ticket to done";
+
+/**
+ * A ticket thread that is empty has had nothing run either (the run steps sit
+ * in the thread), so it opens on what can be asked of a ticket that has not
+ * started: nothing about a last run or a failed stage.
+ */
+export const TICKET_NOT_STARTED_PROMPTS = [
+  DRIVE_TICKET_TO_DONE_PROMPT,
+  "What do the criteria ask for?",
+  "Is anything blocking this ticket?",
+] as const;
 /**
  * Openers for the questions this dock is usually opened to ask.
  *
@@ -38,6 +51,7 @@ export const DRIVE_TO_DONE_PROMPT = "Drive this initiative to done";
  */
 export const TRY_ASKING: Record<string, string[]> = {
   "ticket-triage": [
+    DRIVE_TICKET_TO_DONE_PROMPT,
     "What is blocking this ticket?",
     "Summarise what the last run changed",
     "Why did the last stage fail?",

@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, memo, useEffect, useMemo, useRef, useState } from "react";
 
 import { useChatTurnThinking } from "../../hooks/useChatTurnThinking";
 import type { ComposerCommandsBinding } from "../../hooks/useComposerCommands";
@@ -99,6 +99,9 @@ export const StudioChatMessages = memo(function StudioChatMessages({
   className,
   messageActions,
   renderAfterMessage,
+  afterTurn,
+  leadingContent,
+  trailingActivity,
   trailingAsk,
   trailingStatus,
   showAssistantAvatar = true,
@@ -130,6 +133,21 @@ export const StudioChatMessages = memo(function StudioChatMessages({
    */
   messageActions?: ChatMessageActionHandlers;
   renderAfterMessage?: (message: ChatMessageView) => ReactNode;
+  /**
+   * Content between this message's turn and the next, at the thread's full
+   * width: unlike `renderAfterMessage`, which sits inside the turn's row.
+   */
+  afterTurn?: (message: ChatMessageView) => ReactNode;
+  /**
+   * What happened before the first message, in the thread's own order: a
+   * ticket's run steps that ended before anyone wrote, for instance.
+   */
+  leadingContent?: ReactNode;
+  /**
+   * Work still in flight after the last message, such as a running stage. It
+   * stays below every message, so what is live is always the newest thing.
+   */
+  trailingActivity?: ReactNode;
   /**
    * Live decisions waiting on the operator (AskUserQuestion, permissions).
    * Rendered as a trailing assistant turn inside the thread — not chrome
@@ -170,6 +188,7 @@ export const StudioChatMessages = memo(function StudioChatMessages({
   const hasLiveThinking = Boolean(thinking.content.trim() || thinking.answer.trim());
   const hasTrailingAsk = Boolean(trailingAsk);
   const hasTrailingStatus = Boolean(trailingStatus);
+  const hasActivity = Boolean(leadingContent) || Boolean(trailingActivity);
   // A re-emitted execution plan replaces its earlier card rather than stacking
   // another one, so only the newest copy stays live in the thread.
   const supersededPlans = useMemo(() => supersededAgentPlanKeys(messages), [messages]);
@@ -202,12 +221,13 @@ export const StudioChatMessages = memo(function StudioChatMessages({
     isThinking,
     hasTrailingAsk,
     hasTrailingStatus,
+    hasActivity,
   ]);
 
   const busyState: BaxterAvatarState = thinkingActivity === "typing" ? "typing" : "thinking";
   const activeState: BaxterAvatarState = isThinking ? busyState : responding ? "responding" : "idle";
 
-  if (messages.length === 0 && !isThinking && !hasTrailingAsk && !hasTrailingStatus) {
+  if (messages.length === 0 && !isThinking && !hasTrailingAsk && !hasTrailingStatus && !hasActivity) {
     return (
       <div
         ref={listRef}
@@ -224,15 +244,10 @@ export const StudioChatMessages = memo(function StudioChatMessages({
     );
   }
 
-  return (
-    <div
-      ref={listRef}
-      className={["lg-chat-messages", "ticket-studio-messages", className].filter(Boolean).join(" ")}
-      tabIndex={tabIndex}
-      role={role}
-      aria-label={ariaLabel}
-    >
-      {shownMessages.map((message) => {
+  // One message's turn; `afterTurn` content goes between turns, not inside one.
+  const renderTurn = (message: ChatMessageView) => {
+        // A drive wake is the control plane's own activity, drawn as a row
+        // rather than as a turn Baxter wrote.
         if (message.wake) {
           return (
             <DriveActivityRow
@@ -422,7 +437,24 @@ export const StudioChatMessages = memo(function StudioChatMessages({
             {renderAfterMessage?.(message)}
           </div>
         );
-      })}
+  };
+
+  return (
+    <div
+      ref={listRef}
+      className={["lg-chat-messages", "ticket-studio-messages", className].filter(Boolean).join(" ")}
+      tabIndex={tabIndex}
+      role={role}
+      aria-label={ariaLabel}
+    >
+      {leadingContent}
+      {shownMessages.map((message) => (
+        <Fragment key={message.id}>
+          {renderTurn(message)}
+          {afterTurn?.(message)}
+        </Fragment>
+      ))}
+      {trailingActivity}
       {hasTrailingAsk ? (
         <div key="lg-chat-trailing-ask" className="lg-chat-turn lg-chat-turn--assistant lg-chat-turn--ask">
           <div

@@ -1,0 +1,77 @@
+/* The ticket page's Chat view: the thread with its composer, the ticket's cards
+   floating at its right (TicketSideCards). */
+.ticket-chat {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  position: relative;
+  overflow: hidden;
+}
+
+.ticket-chat-main {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+}
+
+.ticket-chat-controls {
+  position: absolute;
+  top: 12px;
+  right: 14px;
+  z-index: 3;
+}
+
+.ticket-chat-thread {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  width: min(880px, 100%);
+  margin: 0 auto;
+  padding: 0 20px;
+}
+
+.ticket-chat-messages {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.ticket-chat-note {
+  margin: 12px 0 0;
+  font-size: var(--fs-body);
+  line-height: 1.5;
+  color: var(--txm);
+}
+
+.ticket-chat-dock {
+  width: min(880px, 100%);
+  margin: 0 auto;
+  padding: 8px 20px 16px;
+}
+
+.ticket-chat-note--row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+/* A run step in the thread: the Timeline tab's visit row at the reading
+   width, between the turns it ran between. */
+.ticket-chat-steps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  width: 100%;
+}
+
+/* The welcome is the chat page's (BaxterWelcome); here it fills the thread. */
+.ticket-chat-thread > .baxter-chat-welcome {
+  padding-left: 0;
+  padding-right: 0;
+}

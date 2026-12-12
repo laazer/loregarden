@@ -231,6 +231,11 @@ export const BASELINE: readonly BaselineEntry[] = [
     note: "tab stop in the subtree: <Button> components/chat/ChatArtifactsList.tsx:42",
   },
   {
+    selector: ".ticket-chat-messages",
+    reason: "focusable-descendant",
+    note: "tab stop in the subtree: <button> components/chat/MarkdownContent.tsx:114",
+  },
+  {
     selector: ".copilot-dock-messages",
     reason: "focusable-descendant",
     note: "tab stop in the subtree: <button> components/chat/MarkdownContent.tsx:114",

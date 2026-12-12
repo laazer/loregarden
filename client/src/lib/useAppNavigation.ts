@@ -36,6 +36,7 @@ export {
   initiativeIdFromPath,
   initiativePath,
   isInitiativeDrivePath,
+  isTicketChatPath,
   isArtifactTab,
   isStudioNewResource,
   isStudioSection,
