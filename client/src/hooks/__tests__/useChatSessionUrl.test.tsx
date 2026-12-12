@@ -1,9 +1,18 @@
 import { act, render } from "@testing-library/react";
-import { MemoryRouter, Route, Routes, useLocation, useNavigate, type NavigateFunction } from "react-router-dom";
+import {
+  MemoryRouter,
+  Route,
+  Routes,
+  useLocation,
+  useNavigate,
+  useParams,
+  type NavigateFunction,
+} from "react-router-dom";
 
 import { chatSessionPath } from "../../lib/homeBaxter";
+import { useInitiativeAgentStore } from "../../state/initiativeAgentStore";
 import { useUiStore } from "../../state/uiStore";
-import { useChatSessionUrl } from "../useChatSessionUrl";
+import { useChatSessionUrl, useInitiativeDriveUrl } from "../useChatSessionUrl";
 
 let location = "";
 let navigate: NavigateFunction = () => undefined;
@@ -83,4 +92,71 @@ test("changing scope drops the thread from the URL", () => {
   act(() => useUiStore.getState().setChatScope("other"));
   expect(useUiStore.getState().baxterChatSessionId).toBe("");
   expect(location).toBe("/chat");
+});
+
+describe("an initiative's Drive view", () => {
+  function DrivePage({ initiativeId }: { initiativeId: string }) {
+    const sessionId = useInitiativeAgentStore((s) => s.baxterSessionByInitiative[initiativeId] ?? "");
+    const setBaxterSession = useInitiativeAgentStore((s) => s.setBaxterSession);
+    useInitiativeDriveUrl(initiativeId, sessionId, (id) => setBaxterSession(initiativeId, id));
+    const loc = useLocation();
+    location = `${loc.pathname}${loc.search}`;
+    navigate = useNavigate();
+    return null;
+  }
+
+  function DriveRoute() {
+    const { initiativeId = "" } = useParams<{ initiativeId: string }>();
+    return <DrivePage initiativeId={initiativeId} />;
+  }
+
+  function renderDrive(url: string) {
+    return render(
+      <MemoryRouter initialEntries={[url]}>
+        <Routes>
+          <Route path="/initiatives/:initiativeId/drive/:sessionId?" element={<DriveRoute />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+  }
+
+  beforeEach(() => {
+    useInitiativeAgentStore.setState({ baxterSessionByInitiative: {} });
+  });
+
+  test("the bare Drive URL is rewritten to the initiative's open thread", () => {
+    useInitiativeAgentStore.setState({ baxterSessionByInitiative: { "init-a": "s1" } });
+    renderDrive("/initiatives/init-a/drive");
+    expect(location).toBe("/initiatives/init-a/drive/s1");
+  });
+
+  test("a pasted link opens that thread for that initiative only", () => {
+    useInitiativeAgentStore.setState({ baxterSessionByInitiative: { "init-b": "keep" } });
+    renderDrive("/initiatives/init-a/drive/s9");
+    expect(useInitiativeAgentStore.getState().baxterSessionByInitiative).toEqual({
+      "init-a": "s9",
+      "init-b": "keep",
+    });
+    expect(location).toBe("/initiatives/init-a/drive/s9");
+  });
+
+  test("moving to another initiative's Drive shows that initiative's thread", () => {
+    useInitiativeAgentStore.setState({ baxterSessionByInitiative: { "init-a": "s1", "init-b": "s2" } });
+    renderDrive("/initiatives/init-a/drive/s1");
+    act(() => navigate("/initiatives/init-b/drive"));
+    expect(location).toBe("/initiatives/init-b/drive/s2");
+    expect(useInitiativeAgentStore.getState().baxterSessionByInitiative["init-a"]).toBe("s1");
+  });
+
+  test("New chat drops the thread from the URL; Back after switching threads returns", () => {
+    useInitiativeAgentStore.setState({ baxterSessionByInitiative: { "init-a": "s1" } });
+    renderDrive("/initiatives/init-a/drive/s1");
+    act(() => useInitiativeAgentStore.getState().setBaxterSession("init-a", "s2"));
+    expect(location).toBe("/initiatives/init-a/drive/s2");
+    act(() => navigate(-1));
+    expect(location).toBe("/initiatives/init-a/drive/s1");
+    expect(useInitiativeAgentStore.getState().baxterSessionByInitiative["init-a"]).toBe("s1");
+    act(() => useInitiativeAgentStore.getState().setBaxterSession("init-a", ""));
+    expect(location).toBe("/initiatives/init-a/drive");
+  });
 });

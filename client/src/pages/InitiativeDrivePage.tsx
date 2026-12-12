@@ -7,6 +7,7 @@ import { InitiativeViewSwitch } from "../components/initiatives/InitiativeViewSw
 import { PageTopbar } from "../components/TopbarPageSlot";
 import { TicketRouteResolver } from "../components/TicketRouteResolver";
 import { useInitiativeBaxterSession } from "../hooks/useInitiativeBaxterSession";
+import { useInitiativeDriveUrl } from "../hooks/useChatSessionUrl";
 import { initiativeChatScope } from "../lib/chatScope";
 import { ticketUuidForRef } from "../lib/useAppNavigation";
 import { useInitiativeAgentStore } from "../state/initiativeAgentStore";
@@ -33,6 +34,7 @@ export function InitiativeDriveRoute() {
  */
 export function InitiativeDrivePage({ initiativeId }: { initiativeId: string }) {
   const chat = useInitiativeBaxterSession(initiativeId);
+  useInitiativeDriveUrl(initiativeId, chat.sessionId, chat.openSession);
   const { data: initiatives = [] } = useQuery({ queryKey: ["initiatives"], queryFn: api.initiatives });
   const title = initiatives.find((i) => i.id === initiativeId)?.title;
   // Arriving here is choosing Baxter's triage: the dock, if opened, shows this thread too.
