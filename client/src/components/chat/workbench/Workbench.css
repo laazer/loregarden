@@ -292,3 +292,35 @@
   align-items: center;
   gap: 6px;
 }
+
+/* The Finish card: one initiative's distance to done on main (FinishCard). */
+.chat-wb-finish {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.chat-wb-progress {
+  width: 100%;
+  height: 6px;
+  border: none;
+  border-radius: 999px;
+  background: var(--bg2);
+  appearance: none;
+}
+
+.chat-wb-progress::-webkit-progress-bar {
+  border-radius: 999px;
+  background: var(--bg2);
+}
+
+.chat-wb-progress::-webkit-progress-value {
+  border-radius: 999px;
+  background: var(--grn);
+}
+
+.chat-wb-progress::-moz-progress-bar {
+  border-radius: 999px;
+  background: var(--grn);
+}

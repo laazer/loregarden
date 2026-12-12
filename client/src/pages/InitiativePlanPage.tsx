@@ -5,6 +5,7 @@ import { useParams } from "react-router-dom";
 import { api } from "../api/client";
 import { ApiError } from "../api/http";
 import type { AutopilotChange, InitiativePlan, MilestoneSchedule, ScheduleTargetInput } from "../api/initiativeApi";
+import { InitiativeViewSwitch } from "../components/initiatives/InitiativeViewSwitch";
 import { InitiativeAutopilot } from "../components/initiatives/plan/InitiativeAutopilot";
 import { InitiativeBoard } from "../components/initiatives/plan/InitiativeBoard";
 import { InitiativeGantt } from "../components/initiatives/plan/InitiativeGantt";
@@ -216,7 +217,9 @@ export function InitiativePlanPage({ initiativeId }: { initiativeId: string }) {
             {data ? data.title : "Initiative"}
           </span>
         }
-      />
+      >
+        <InitiativeViewSwitch initiativeId={initiativeId} current="plan" />
+      </PageTopbar>
 
       {/* A deleted initiative is not a transient poll failure, so this branch is
           evaluated BEFORE any data check and renders over rows the cache still

@@ -3,7 +3,12 @@ import { useLocation } from "react-router-dom";
 
 import { api, type Approval } from "../api/client";
 import type { TicketDetail, TicketSummary, WorkspaceRuntimeSettings } from "../api/client";
-import { initiativeIdFromPath, ticketUuidForRef } from "../lib/appNavigation";
+import {
+  initiativeDrivePath,
+  initiativeIdFromPath,
+  isInitiativeDrivePath,
+  ticketUuidForRef,
+} from "../lib/appNavigation";
 import { chatScopeInitiativeId, chatScopeWorkspaceSlug, initiativeChatScope } from "../lib/chatScope";
 import type { ChatMessageView } from "../components/chat/chatUtils";
 import type { ChatSession } from "../lib/chatSession";
@@ -140,10 +145,12 @@ export interface ActiveChatSession {
   assistantLabel: string;
   /**
    * Where this conversation opens full-page, or null when it has no page of its
-   * own. Only the workspace Baxter thread does: `/chat` shows the same thread,
-   * so maximising the dock is a navigation, not a copy.
+   * own. The workspace Baxter thread opens `/chat`; initiative triage opens the
+   * initiative's Drive view. Each shows the same thread, so maximising is a
+   * navigation, not a copy.
    */
   maximisePath: string | null;
+
   /** Which openers apply: a `TRY_ASKING` key in `lib/dockChatPrompts`; "" for none. */
   promptKind: string;
   /**
@@ -248,8 +255,9 @@ export function useActiveChatSession(): ActiveChatSession {
   // `/chat` composes for this thread itself, and Home's hero is the way into
   // the same one; a second composer for the same conversation would only open
   // the dock on top of the page already showing it.
+  const onInitiativeDrive = isInitiativeDrivePath(pathname);
   const composedOnScreen =
-    pathname === "/" || pathname === "/chat" || pathname.startsWith("/chat/");
+    pathname === "/" || pathname === "/chat" || pathname.startsWith("/chat/") || onInitiativeDrive;
   // An initiative's plan page binds its own agents — the planner, or Baxter
   // focused on the initiative — not the workspace Baxter thread.
   const initiativeId = initiativeIdFromPath(pathname);
@@ -320,8 +328,9 @@ export function useActiveChatSession(): ActiveChatSession {
   });
   // Bound only while it is the agent shown; the planner's thread is per
   // initiative and needs no binding to keep.
+  // The Drive view is Baxter's whichever mode the dock was last in.
   const initiativeBaxter = useInitiativeBaxterSession(
-    initiativeAgent === "baxter" ? initiativeUuid ?? "" : "",
+    initiativeAgent === "baxter" || onInitiativeDrive ? initiativeUuid ?? "" : "",
   );
   const initiativeBaxterModel: ChatModelBinding = {
     assistant: "Baxter",
@@ -387,6 +396,31 @@ export function useActiveChatSession(): ActiveChatSession {
   // conversation, and it is right there on the page.
   // The archive and model still ride along: the bar owns the model picker
   // everywhere, so the chat page reads it from here rather than drawing its own.
+  // An initiative's Drive view composes for that initiative's own thread: the
+  // bar carries its archive and model, as it does `/chat`'s.
+  if (onInitiativeDrive) {
+    return {
+      ...none,
+      composedOnScreen: true,
+      archive: initiativeBaxterArchive,
+      model: initiativeBaxterModel,
+      screenPrompts: initiativeUuid
+        ? {
+            kind: INITIATIVE_TRIAGE,
+            messages: initiativeBaxter.messages,
+            isBusy: initiativeBaxter.isBusy,
+            unavailable: initiativeBaxter.loadError,
+            replyPath: initiativeDrivePath(initiativeUuid),
+            send: (prompt) => {
+              initiativeBaxter.send(prompt).catch(() => {
+                // silent-ok: send is a mutation carrying meta.errorTitle, so the global
+                // MutationCache toast fires and the Drive view renders session.error.
+              });
+            },
+          }
+        : null,
+    };
+  }
   if (composedOnScreen) {
     return {
       ...none,
@@ -426,6 +460,9 @@ export function useActiveChatSession(): ActiveChatSession {
         model: initiativeBaxterModel,
         agents: initiativeAgents,
         promptKind: INITIATIVE_TRIAGE,
+        // Full-page, triage is the initiative's Drive view: this thread in the
+        // chat layout, with the workbench and its Finish card beside it.
+        maximisePath: initiativeUuid ? initiativeDrivePath(initiativeUuid) : null,
       };
     }
     return {

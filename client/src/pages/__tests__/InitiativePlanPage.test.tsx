@@ -158,6 +158,16 @@ function plan(overrides: Partial<InitiativePlan> = {}): InitiativePlan {
       stops_at: null,
       next_start: null,
     },
+    done_ledger: {
+      on_base: [],
+      landed_not_on_base: [],
+      done_not_landed: [],
+      dropped: [],
+      open_by_status: {},
+      total: 0,
+      open_count: 0,
+      finished: false,
+    },
     generated_at: "2026-10-01T12:00:00Z",
     ...overrides,
   };

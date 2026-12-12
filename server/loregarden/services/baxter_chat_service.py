@@ -29,6 +29,7 @@ from loregarden.agents.chat_role_prompt import (
     chat_ui_primitives_blocks,
 )
 from loregarden.agents.executors.permission_bridge import HOME_CHAT_STAGE_KEY
+from loregarden.agents.initiative_drive_prompt import initiative_drive_blocks
 from loregarden.agents.prompt_blocks import raw_block
 from loregarden.agents.registry import get_agent
 from loregarden.models.domain import (
@@ -837,7 +838,7 @@ def _initiative_section(context: GlobalChatContext | None) -> list[str]:
             [
                 "",
                 f"## Focused initiative: {initiative.title}",
-                "The operator opened this chat to work on this initiative. Its milestones "
+                "The operator opened this chat to finish this initiative. Its milestones "
                 "can live in any workspace.",
                 f"id: `{initiative.id}`",
                 f"external id: {initiative.external_id}",
@@ -847,6 +848,7 @@ def _initiative_section(context: GlobalChatContext | None) -> list[str]:
                 "### Current plan (computed now; re-read with "
                 "loregarden_get_initiative_plan after acting)",
                 focused.plan,
+                *initiative_drive_blocks(initiative.title, focused.ledger),
             ]
         )
     return lines
