@@ -45,7 +45,7 @@ from loregarden.services.fanout_attempt_invariant import (
     settle_attempts_from_their_run,
     spare_attempt_trees,
 )
-from loregarden.services.runs.run_failure import set_run_status
+from loregarden.services.runs import run_state
 from loregarden.services.runs.run_service import fail_interrupted_runs
 from loregarden.services.stages import stage_fanout_service
 from loregarden.services.stages.stage_fanout_service import (
@@ -758,7 +758,7 @@ def test_the_invariant_settles_an_attempt_whose_run_ended_around_complete_run(se
         group = launch_fanout(session, ticket, "implement", 2)
     for attempt in _attempt_rows(session, group["id"]):
         run = session.get(AgentRun, attempt.agent_run_id)
-        set_run_status(run, RunStatus.FAILED, failure_text="killed by hand")
+        run_state.transition(run, RunStatus.FAILED, caller="test", failure_text="killed by hand")
         run.stderr = "killed by hand"
         session.add(run)
     session.commit()

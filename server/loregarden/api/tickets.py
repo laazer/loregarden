@@ -36,6 +36,7 @@ from loregarden.services.blocked_on import (
     blocked_on_with_retry,
     prerequisite_refs_map,
 )
+from loregarden.services.criterion_review import TicketCriteria
 from loregarden.services.dependency_hold import (
     DependencyHold,
     admit_named_start,
@@ -465,6 +466,12 @@ def get_ticket_visuals(ticket_id: str, session: Session = Depends(get_session)) 
     list; this reads the kits whole and returns only the pictures.
     """
     return run_rest_operation(session, OperationId.TICKET_VISUALS, {"ticket_id": ticket_id})
+
+
+@router.get("/{ticket_id}/criteria", response_model=TicketCriteria)
+def get_ticket_criteria(ticket_id: str, session: Session = Depends(get_session)) -> TicketCriteria:
+    """Each acceptance criterion with how it was answered for: met, delegated, a person's, or unproven."""
+    return run_rest_operation(session, OperationId.TICKET_CRITERIA, {"ticket_id": ticket_id})
 
 
 class OperatorQuestionsQuery(

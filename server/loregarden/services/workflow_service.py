@@ -21,6 +21,7 @@ from loregarden.models.domain import (
     WorkflowTemplate,
     Workspace,
 )
+from loregarden.services import stage_state
 from loregarden.services.discovered_work import has_owned_children
 from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.workflow_state import initial_stages_json, reconcile_workflow_state
@@ -370,7 +371,11 @@ class WorkflowService:
             instance.template_id = template.id
             instance.template_version = template.version
             instance.current_stage_key = first_stage.key
-            instance.stages_json = initial_stages_json(stages)
+            stage_state.rewrite_stages(
+                instance,
+                initial_stages_json(stages),
+                caller="workflow_service.set_ticket_workflow_template",
+            )
 
         ticket.workflow_stage_key = first_stage.key
         ticket.workflow_stage_status = StageStatus.PENDING
@@ -413,7 +418,11 @@ class WorkflowService:
             else:
                 instance.template_id = template.id
                 instance.template_version = template.version
-                instance.stages_json = initial_stages_json(stages)
+                stage_state.rewrite_stages(
+                    instance,
+                    initial_stages_json(stages),
+                    caller="workflow_service._rebind_ticket_workflows",
+                )
             reconcile_workflow_state(
                 ticket, instance, stages, owns_state=not has_owned_children(self.session, ticket.id)
             )

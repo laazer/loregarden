@@ -44,6 +44,7 @@ import { ParentTicketPrimitive } from "../../chat/primitives/ParentTicketPrimiti
 import { TicketListPrimitive } from "../../chat/primitives/TicketListPrimitive";
 import { TicketPrimitive } from "../../chat/primitives/TicketPrimitive";
 import { TicketWorkflowPrimitive } from "../../chat/primitives/TicketWorkflowPrimitive";
+import { TicketCriteriaPrimitive, TicketDonePrimitive } from "../../chat/primitives/TicketSectionPrimitives";
 import { WorkflowPrimitive } from "../../chat/primitives/WorkflowPrimitive";
 import { WorkspacePrimitive } from "../../chat/primitives/WorkspacePrimitive";
 import {
@@ -162,6 +163,47 @@ const ticketWorkflowPanePrimitive = defineChatPanePrimitive({
     ticket_id: settings.ticketId,
   }),
   missing: (settings) => (blank(settings.ticketId) ? "This timeline has no ticket yet." : null),
+});
+
+
+/** The one setting a ticket-section pane needs: which ticket, picked in the pane's workspace. */
+function ticketSectionFields(help: string) {
+  return [
+    workspaceScopeField(PICKER_SCOPE_HELP),
+    {
+      key: "ticket_id",
+      kind: "choice" as const,
+      source: "ticket" as const,
+      workspaceFrom: WORKSPACE_SCOPE_KEY,
+      label: "Ticket",
+      default: "",
+      help,
+    },
+  ];
+}
+
+const ticketCriteriaPanePrimitive = defineChatPanePrimitive({
+  kind: "ticket_criteria",
+  displayName: "Ticket Criteria",
+  icon: "✓",
+  category: "Tickets",
+  settingsFields: ticketSectionFields("The ticket whose criteria, and how each was answered for, this pane lists."),
+  parseSettings: (raw) => ({ ticketId: settingString(raw, "ticket_id") }),
+  Chat: TicketCriteriaPrimitive,
+  toPart: (settings) => ({ primitive: "ticket_criteria", ticket_id: settings.ticketId }),
+  missing: (settings) => (blank(settings.ticketId) ? "This pane has no ticket yet." : null),
+});
+
+const ticketDonePanePrimitive = defineChatPanePrimitive({
+  kind: "ticket_done",
+  displayName: "Ticket Done Check",
+  icon: "✓",
+  category: "Tickets",
+  settingsFields: ticketSectionFields("The ticket this pane checks: on main, and every criterion answered for."),
+  parseSettings: (raw) => ({ ticketId: settingString(raw, "ticket_id") }),
+  Chat: TicketDonePrimitive,
+  toPart: (settings) => ({ primitive: "ticket_done", ticket_id: settings.ticketId }),
+  missing: (settings) => (blank(settings.ticketId) ? "This pane has no ticket yet." : null),
 });
 
 const parentTicketPanePrimitive = defineChatPanePrimitive({
@@ -585,6 +627,8 @@ const commitPanePrimitive = defineChatPanePrimitive({
 export const CHAT_PANE_PRIMITIVES: RegisteredPrimitive[] = [
   ticketPanePrimitive,
   ticketWorkflowPanePrimitive,
+  ticketCriteriaPanePrimitive,
+  ticketDonePanePrimitive,
   parentTicketPanePrimitive,
   ticketListPanePrimitive,
   gatePanePrimitive,

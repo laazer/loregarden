@@ -8,11 +8,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
-from loregarden.agents.cli_adapters import (
-    build_interactive_invocation,
-    invocation_env,
-    resolve_cli_invocation,
-)
+from loregarden.agents.cli_adapters import resolve_cli_invocation
+from loregarden.agents.cli_claude import build_interactive_invocation
+from loregarden.agents.cli_invocation import invocation_env
 from loregarden.cli.main import main
 from loregarden.mcp.caller import ORCHESTRATED_ENV, ORCHESTRATED_HEADER, RUN_ID_ENV, RUN_ID_HEADER
 from loregarden.mcp.protocol import handle_message

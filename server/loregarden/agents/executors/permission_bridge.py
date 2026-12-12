@@ -12,7 +12,7 @@ from sqlmodel import Session
 
 if TYPE_CHECKING:
     from loregarden.services.runs.run_stream_sink import RunStreamSink
-from loregarden.agents.cli_adapters import CliInvocation, invocation_env
+from loregarden.agents.cli_invocation import CliInvocation, invocation_env
 from loregarden.agents.executors.approval_resolution import (
     ApprovalResolution,
     poll_approval_resolution,
@@ -68,9 +68,9 @@ from loregarden.models.domain import (
     Ticket,
     Workspace,
 )
+from loregarden.services.runs import run_state
 from loregarden.services.runs.run_cancellation import cancel_requested
 from loregarden.services.runs.run_errors import TIMEOUT_HARD_CAP_MULTIPLIER, agent_timeout_message
-from loregarden.services.runs.run_failure import set_run_status
 from loregarden.services.runs.run_steering import (
     POLL_INTERVAL_SECONDS,
     mark_delivered,
@@ -295,17 +295,15 @@ def _fail_after_rejection(
     runner: PermissionBridgeRunner,
     *,
     scope: ApprovalScope,
-    run_id: str,
     proc: Any,
     state: LoopState,
 ) -> LoopStep:
     proc.kill()
     runner._mark_stage_blocked(scope, "Permission denied via Loregarden inbox")
-    run = runner.session.get(AgentRun, run_id)
-    if run:
-        set_run_status(run, RunStatus.FAILED, failure_text="Permission denied via Loregarden inbox")
-        runner.session.add(run)
-        runner.session.commit()
+    # The verdict is reported, not written: whoever ran this turn ends the run
+    # (`complete_run` for a stage, the chat's own settle for a chat turn). A
+    # FAILED written here made `complete_run` refuse the stage run's completion,
+    # skipping its event, its tail and its slot release (lg-workflow-integrity-3266).
     return LoopStep(
         "return",
         BridgeResult(
@@ -329,7 +327,9 @@ def _resume_after_approval(
         runner.session.commit()
     run = runner.session.get(AgentRun, run_id)
     if run:
-        run.status = RunStatus.RUNNING
+        run_state.transition(
+            run, RunStatus.RUNNING, caller="permission_bridge._resume_after_approval"
+        )
         runner.session.add(run)
         runner.session.commit()
     if streamer:
@@ -625,7 +625,7 @@ class PermissionBridgeRunner(FastApproveMixin, ScopeRerouteMixin):
         self._send_response(proc, response)
 
         if not resolution.approved:
-            return _fail_after_rejection(self, scope=scope, run_id=run_id, proc=proc, state=state)
+            return _fail_after_rejection(self, scope=scope, proc=proc, state=state)
 
         return _resume_after_approval(self, scope=scope, run_id=run_id, streamer=streamer)
 

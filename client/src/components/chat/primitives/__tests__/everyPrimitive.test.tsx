@@ -15,6 +15,8 @@ const MINIMAL_PARTS: { [K in PrimitiveKind]: Extract<ChatPart, { primitive: K }>
   thinking: { primitive: "thinking", content: "hmm" },
   ticket: { primitive: "ticket", ticket_id: "t1" },
   ticket_workflow: { primitive: "ticket_workflow", ticket_id: "t1" },
+  ticket_criteria: { primitive: "ticket_criteria", ticket_id: "t1" },
+  ticket_done: { primitive: "ticket_done", ticket_id: "t1" },
   parent_ticket: { primitive: "parent_ticket", ticket_id: "t1" },
   ticket_list: { primitive: "ticket_list", ticket_ids: ["t1"] },
   status_column: { primitive: "status_column", status: "backlog" },

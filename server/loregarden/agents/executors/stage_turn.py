@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from loregarden.agents.cli_adapters import CliInvocation
+from loregarden.agents.cli_invocation import CliInvocation
 from loregarden.agents.executors.permission_bridge import PermissionBridgeRunner
 from loregarden.agents.executors.print_mode import run_print_mode
 from loregarden.agents.executors.report_resume import resume_for_missing_report

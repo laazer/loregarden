@@ -1945,7 +1945,7 @@ def test_the_source_walk_finds_every_known_settle_call_site():
     assert modules == {
         "services/orchestration_callbacks.py",
         "services/parallel_stage.py",
-        "services/runs/run_completion.py",
+        "services/runs/run_report_settlement.py",
     }
     assert len(_SETTLE_CALLS) >= 5
 

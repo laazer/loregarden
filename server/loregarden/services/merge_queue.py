@@ -38,6 +38,7 @@ from loregarden.models.domain import (
 )
 from loregarden.services.canary_guard import canary_refusal
 from loregarden.services.merge_queue_cards import close_card
+from loregarden.services.merge_queue_state import check_transition
 from sqlalchemy import and_, exists, func, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import aliased
@@ -431,12 +432,19 @@ def transition(
     named outcome callers handle, never an error to log and continue past.
     ``fields`` are column values, checked against the model so a misspelled
     name fails here rather than writing nothing.
+
+    The edge ``expected -> state`` (a self-edge when ``state`` is not passed)
+    is checked against `merge_queue_state.MERGE_QUEUE_TRANSITIONS` first: an
+    illegal one raises `IllegalMergeQueueTransition` and writes nothing. That
+    is a writer's bug, not a race, so it is never folded into the False above.
     """
     unknown = set(fields) - set(MergeQueueEntry.model_fields)
     if unknown:
         raise TypeError(f"not merge queue entry columns: {sorted(unknown)}")
     values = dict(fields)
-    if values.get("state", expected) is not expected:
+    target = values.get("state", expected)
+    check_transition(entry, current=expected, target=target)
+    if target is not expected:
         values["state_changed_at"] = utcnow()
     result = session.execute(
         update(MergeQueueEntry)

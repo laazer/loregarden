@@ -15,7 +15,8 @@ from typing import TYPE_CHECKING, Any
 from loregarden.services.memory_authority import SEARCH_GRAPH_KINDS
 
 if TYPE_CHECKING:
-    from loregarden.services.memory_store import AgentMemoryService, ObsidianMemoryStore
+    from loregarden.services.memory_service import AgentMemoryService
+    from loregarden.services.memory_store import ObsidianMemoryStore
 
 
 def export_node_to_vault(

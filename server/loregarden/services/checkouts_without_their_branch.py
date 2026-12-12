@@ -18,12 +18,16 @@ from collections import defaultdict
 from pathlib import Path
 
 from loregarden.models.domain import Workspace, Worktree
-from loregarden.services.directory_release import DirectoryState, directory_state
+from loregarden.services.directory_release import present_or_not_judged
 from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.workspace_paths import resolve_workspace_root
 from sqlmodel import Session, col, select
 
 logger = logging.getLogger(__name__)
+
+
+def _here(row: Worktree) -> bool:
+    return present_or_not_judged(row.worktree_path, about=f"Worktree {row.id}")
 
 
 def _local_branches(repo_root: Path) -> set[str] | None:
@@ -45,19 +49,6 @@ def _local_branches(repo_root: Path) -> set[str] | None:
     return set(listed.stdout.split())
 
 
-def _present(row: Worktree) -> bool:
-    try:
-        return directory_state(row.worktree_path) is DirectoryState.PRESENT
-    except OSError:
-        logger.warning(
-            "Worktree %s at %s: the filesystem would not say whether it is there",
-            row.id,
-            row.worktree_path,
-            exc_info=True,
-        )
-        return False
-
-
 def checkouts_without_their_branch(session: Session) -> list[Worktree]:
     """Every row with a checkout on disk whose recorded branch no longer exists.
 
@@ -75,7 +66,7 @@ def checkouts_without_their_branch(session: Session) -> list[Worktree]:
         by_workspace[row.workspace_id].append(row)
     missing: list[Worktree] = []
     for workspace_id, members in by_workspace.items():
-        present = [row for row in members if _present(row)]
+        present = [row for row in members if _here(row)]
         workspace = session.get(Workspace, workspace_id) if workspace_id else None
         if not present or workspace is None:
             continue

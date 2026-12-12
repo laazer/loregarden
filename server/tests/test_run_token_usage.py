@@ -11,7 +11,8 @@ import os
 from unittest.mock import patch
 
 import pytest
-from loregarden.agents.cli_adapters import CliInvocation, resolve_cli_invocation
+from loregarden.agents.cli_adapters import resolve_cli_invocation
+from loregarden.agents.cli_invocation import CliInvocation
 from loregarden.agents.executors.run_evidence import record_usage
 from loregarden.agents.run_usage import parse_run_usage
 from loregarden.models.domain import AgentRun, CliAdapter

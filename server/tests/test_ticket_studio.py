@@ -275,7 +275,7 @@ def test_ticket_studio_scope_surfaces_root_milestone_in_draft(client: TestClient
 
 
 def test_ticket_studio_scope_survives_large_json_payload(client: TestClient, monkeypatch):
-    from loregarden.agents.cli_adapters import _local_invocation
+    from loregarden.agents.cli_local_runners import local_invocation
     from loregarden.services import cli_agent_runner
 
     tickets = [
@@ -328,7 +328,7 @@ def test_ticket_studio_scope_survives_large_json_payload(client: TestClient, mon
             return None
 
     def fake_resolve(**kwargs):
-        return _local_invocation(
+        return local_invocation(
             agent_id=kwargs["agent_id"],
             skill_name=kwargs["skill_name"],
             prompt_file=kwargs["prompt_file"],

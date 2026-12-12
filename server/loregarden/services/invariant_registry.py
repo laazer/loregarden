@@ -27,6 +27,10 @@ from loregarden.services.block_invariants import (
     UNAVAILABLE_GATES_ARE_NOT_WORK,
 )
 from loregarden.services.block_text_invariant import BLOCK_REASONS_CARRY_NO_TERMINAL_CODES
+from loregarden.services.chat_cancel_invariant import (
+    CHAT_TURNS_CANCELLED_WHILE_QUEUED_STAY_UNSTARTED,
+)
+from loregarden.services.chat_stop_invariant import STOPPED_TRIAGE_TURNS_KEEP_THE_STOP
 from loregarden.services.cleared_piece_evidence import CLEARED_PIECES_NAME_ADMITTED_EVIDENCE
 from loregarden.services.closed_ticket_answers import CLOSED_TICKETS_TAKE_NO_ANSWERS
 from loregarden.services.closed_ticket_cards import (
@@ -50,7 +54,10 @@ from loregarden.services.fanout_attempt_invariant import (
     FANOUT_ATTEMPTS_END_WITH_THEIR_RUN,
     SETTLED_ATTEMPTS_LEAVE_NO_SPARE_TREE,
 )
-from loregarden.services.handoff_deferral_invariant import HANDOFFS_DEFER_NO_REQUIRED_ITEM
+from loregarden.services.handoff_deferral_invariant import (
+    HANDOFFS_DEFER_NO_REQUIRED_ITEM,
+    HANDOFFS_LEAVE_NO_REQUIRED_ITEM_UNFINISHED,
+)
 from loregarden.services.idle_run_invariant import IDLE_TICKETS_ARE_HELD
 from loregarden.services.invariants import Invariant
 from loregarden.services.land_verification_invariant import (
@@ -58,6 +65,9 @@ from loregarden.services.land_verification_invariant import (
 )
 from loregarden.services.land_verification_receipt_writer import (
     LAND_VERIFICATION_RECEIPT_IS_SERVICE_WRITTEN,
+)
+from loregarden.services.land_verify_checkout_invariant import (
+    ABANDONED_LAND_VERIFY_CHECKOUTS_ARE_RECLAIMED,
 )
 from loregarden.services.landing_invariants import (
     DONE_TICKET_SHIP_IS_OBSERVABLE,
@@ -96,6 +106,7 @@ from loregarden.services.pre_spawn_failure_invariant import (
     PRE_SPAWN_FAILURES_ARE_NOT_WORK,
 )
 from loregarden.services.proven_evidence_ledger import PROVEN_EVIDENCE_IS_NOT_HELD_OPEN
+from loregarden.services.provider_refusal_invariant import PROVIDER_REFUSALS_ARE_MARKED
 from loregarden.services.queue_invariants import (
     ESCALATED_BLOCKS_HOLD_NO_LANE,
     EVERY_BUSY_LANE_HAS_AN_OCCUPANT,
@@ -113,8 +124,10 @@ from loregarden.services.reference_survey.invariants import (
 from loregarden.services.reload_sentinel_invariant import RELOAD_SENTINEL_STAYS_IN_LOREGARDEN
 from loregarden.services.rework_cap_checks import REWORK_PAUSES_STAND_ON_CHARGED_ROUNDS
 from loregarden.services.runs.run_ending_invariants import (
+    FINAL_RUNS_RECORD_THEIR_COMPLETION,
     RUN_PARENTS_END_WITH_THEIR_RUN,
     RUNS_COMPLETE_ONCE,
+    RUNS_END_THROUGH_THEIR_COMPLETION,
 )
 from loregarden.services.runs.run_failure_invariant import FAILED_RUNS_HAVE_A_FAILURE_KIND
 from loregarden.services.runs.run_output_sweep import SETTLED_RUNS_LEAVE_NO_OUTPUT_FILES
@@ -156,18 +169,24 @@ from loregarden.services.workflow_invariants import (
     CLOSED_TICKETS_HAVE_CLOSED_WORKFLOWS,
     RUNNING_STAGES_HAVE_A_LIVE_RUN,
 )
-from loregarden.services.workspace_hold_invariant import WORKSPACE_HOLDS_NAME_A_LIVE_GAP
+from loregarden.services.workspace_hold_invariant import (
+    NO_STAGE_IS_REDISPATCHED_INTO_A_MISSING_REPO,
+    WORKSPACE_HOLDS_NAME_A_LIVE_GAP,
+)
 from loregarden.services.workspace_repo_invariant import LIVE_WORKSPACES_HAVE_REAL_REPOS
 from loregarden.services.workspace_slug_invariant import (
     WORKSPACE_SLUGS_ARE_BARE_PATH_SEGMENTS,
 )
 from loregarden.services.worktree_invariants import (
     ACTIVE_WORKTREE_ROWS_HAVE_THEIR_CHECKOUT,
+    CHECKOUTS_FOLLOW_THEIR_BRANCH,
     CHECKOUTS_KEEP_THEIR_BRANCH,
     CLEANED_WORKTREE_ROWS_LEAVE_NO_CHECKOUT,
+    CLEANED_WORKTREE_ROWS_LEAVE_NO_REGISTRATION,
     FINISHED_TICKETS_HOLD_NO_UNLANDED_WORK,
     FINISHED_TICKETS_LEAVE_NO_LANDED_BRANCH,
     FINISHED_TICKETS_RELEASE_LANDED_TREES,
+    RELEASES_LEAVE_NO_PARKED_CHECKOUT,
     WORKTREE_PARKED_AT_NAMES_A_LIVE_PATH,
 )
 
@@ -218,6 +237,7 @@ INVARIANTS: tuple[Invariant, ...] = (
     BLOCK_REASONS_CARRY_NO_TERMINAL_CODES,
     BLOCK_REASONS_NAME_A_CAUSE,
     USAGE_LIMIT_BLOCKS_ARE_PARKED,
+    PROVIDER_REFUSALS_ARE_MARKED,
     CLOSED_TICKETS_HOLD_NO_PENDING_CARDS,
     CLOSED_TICKETS_HOLD_NO_PENDING_HANDOVERS,
     QUESTIONS_AND_DECISIONS_ARE_ONE_ITEM,
@@ -227,7 +247,9 @@ INVARIANTS: tuple[Invariant, ...] = (
     FAILED_DRIVES_CONTINUE_PAST_FINISHED_STAGES,
     HELD_TICKETS_RESUME,
     WORKSPACE_HOLDS_NAME_A_LIVE_GAP,
+    NO_STAGE_IS_REDISPATCHED_INTO_A_MISSING_REPO,
     HANDOFFS_DEFER_NO_REQUIRED_ITEM,
+    HANDOFFS_LEAVE_NO_REQUIRED_ITEM_UNFINISHED,
     UNDECIDED_FINDINGS_DO_NOT_RUN,
     FINDINGS_OUTLIVE_THEIR_SOURCE,
     DONE_TICKETS_HAVE_SETTLED_CRITERIA,
@@ -238,13 +260,17 @@ INVARIANTS: tuple[Invariant, ...] = (
     LANDINGS_CARRY_THE_WORK,
     LAND_VERIFICATION_RAN,
     LAND_VERIFICATION_RECEIPT_IS_SERVICE_WRITTEN,
+    ABANDONED_LAND_VERIFY_CHECKOUTS_ARE_RECLAIMED,
     ACTIVE_WORKTREE_ROWS_HAVE_THEIR_CHECKOUT,
     WORKTREE_PARKED_AT_NAMES_A_LIVE_PATH,
+    RELEASES_LEAVE_NO_PARKED_CHECKOUT,
     CLEANED_WORKTREE_ROWS_LEAVE_NO_CHECKOUT,
+    CLEANED_WORKTREE_ROWS_LEAVE_NO_REGISTRATION,
     FINISHED_TICKETS_RELEASE_LANDED_TREES,
     FINISHED_TICKETS_HOLD_NO_UNLANDED_WORK,
     FINISHED_TICKETS_LEAVE_NO_LANDED_BRANCH,
     CHECKOUTS_KEEP_THEIR_BRANCH,
+    CHECKOUTS_FOLLOW_THEIR_BRANCH,
     UNRESOLVED_OPEN_SHRINK_IS_AUDITED,
     PROVEN_EVIDENCE_IS_NOT_HELD_OPEN,
     REWORK_PAUSES_STAND_ON_CHARGED_ROUNDS,
@@ -252,12 +278,16 @@ INVARIANTS: tuple[Invariant, ...] = (
     RUN_PARENTS_END_WITH_THEIR_RUN,
     LANDED_WORK_REACHES_THE_BASE,
     RUNS_COMPLETE_ONCE,
+    RUNS_END_THROUGH_THEIR_COMPLETION,
+    FINAL_RUNS_RECORD_THEIR_COMPLETION,
     FAILED_RUNS_HAVE_A_FAILURE_KIND,
     PRE_SPAWN_FAILURES_ARE_NOT_WORK,
     BLOCKS_TAKE_THEIR_FAILED_RUNS_KIND,
     ORCHESTRATIONS_NAME_THEIR_STAGE,
     TERMINAL_RUNS_HAVE_A_USAGE_STATUS,
     STOPPED_RUNS_DO_NOT_STAY_IN_FLIGHT,
+    STOPPED_TRIAGE_TURNS_KEEP_THE_STOP,
+    CHAT_TURNS_CANCELLED_WHILE_QUEUED_STAY_UNSTARTED,
     FINISHED_RUNS_LEAVE_NO_WAITING_APPROVAL,
     IDLE_TICKETS_ARE_HELD,
     STALE_STAGE_CARDS_ARE_CLOSED,

@@ -15,6 +15,7 @@ import { TicketFailurePanel } from "../components/ticket/TicketFailurePanel";
 import { TicketPartOf } from "../components/ticket/TicketPartOf";
 import { TicketMergeQueueStrip } from "../components/mergeQueue/TicketMergeQueueStrip";
 import { TicketSplitLine } from "../components/ticket/TicketSplitLine";
+import { TicketChatView } from "../components/ticket/TicketChatView";
 import { TicketWorkflowColumn } from "../components/ticket/TicketWorkflowColumn";
 import { TicketWorkModals } from "../components/ticket/TicketWorkModals";
 import { Button } from "../components/ui/Button";
@@ -37,15 +38,19 @@ import { describeError } from "../state/toastStore";
 
 import "./TicketPage.css";
 
-/** The page's three views. Ticket holds the reading tabs; Diff and Hive each fill the page. */
-type TicketView = "ticket" | "diff" | "hive";
+/**
+ * The page's views. Ticket holds the reading tabs; Chat is Baxter's thread with
+ * the ticket's cards beside it; Diff and Hive each fill the page.
+ */
+type TicketView = "ticket" | "chat" | "diff" | "hive";
 
-const VIEW_LABELS: Record<TicketView, string> = { ticket: "Ticket", diff: "Diff", hive: "Hive" };
-const VIEWS: readonly TicketView[] = ["ticket", "diff", "hive"];
+const VIEW_LABELS: Record<TicketView, string> = { ticket: "Ticket", chat: "Chat", diff: "Diff", hive: "Hive" };
+const VIEWS: readonly TicketView[] = ["ticket", "chat", "diff", "hive"];
 const READING_TABS: readonly ArtifactTab[] = ["timeline", "outputs", "pr", "approvals"];
 const MORE_READING_TABS: readonly ArtifactTab[] = ["monitor"];
 
 function viewForTab(tab: ArtifactTab): TicketView {
+  if (tab === "chat") return "chat";
   if (tab === "diff") return "diff";
   if (tab === "hive") return "hive";
   return "ticket";
@@ -86,8 +91,9 @@ export function TicketPage() {
   const setCopilotOpen = useUiStore((s) => s.setCopilotOpen);
   const setScreenDockEdge = useUiStore((s) => s.setScreenDockEdge);
   useEffect(() => {
-    if (!narrow && ticketId) setCopilotOpen(true);
-  }, [narrow, ticketId, setCopilotOpen]);
+    // The Chat view is that conversation, full width: the dock would be a second copy.
+    if (!narrow && ticketId && view !== "chat") setCopilotOpen(true);
+  }, [narrow, ticketId, view, setCopilotOpen]);
   useEffect(() => {
     if (narrow) return undefined;
     setScreenDockEdge("right");
@@ -144,7 +150,9 @@ export function TicketPage() {
   }
 
   return (
-    <div className="screen-view ticket-page">
+    // On Chat the thread needs the height: the title takes one line, and what
+    // the header's strips say is in the cards beside it.
+    <div className={`screen-view ticket-page${view === "chat" ? " ticket-page--chat" : ""}`}>
       <header className="ticket-page-header">
         <nav className="ticket-page-crumbs" aria-label="Breadcrumb">
           <ol>
@@ -183,7 +191,9 @@ export function TicketPage() {
 
         <div className="ticket-page-title-row">
           <PrioBars priority={sel.priority} size="md" />
-          <h1 className="ticket-page-title">{sel.title}</h1>
+          <h1 className="ticket-page-title" title={view === "chat" ? sel.title : undefined}>
+            {sel.title}
+          </h1>
           <div className="ticket-page-actions">
             <TicketGithubSyncButton ticketId={sel.id} />
             <DashboardTicketDetailsButton ticketId={sel.id} />
@@ -224,9 +234,21 @@ export function TicketPage() {
         {parent.data && siblings.length > 0 ? (
           <TicketPartOf ticketId={sel.id} parent={parent.data} siblings={siblings} tab={lastReadingTab} />
         ) : null}
-        <TicketMergeQueueStrip ticketId={sel.id} />
+        {view === "chat" ? null : <TicketMergeQueueStrip ticketId={sel.id} />}
       </header>
 
+      {view === "chat" ? (
+        <div className="ticket-page-body">
+          <TicketChatView
+            ticket={sel}
+            work={work}
+            expandedIds={expandedSet}
+            onOpenTicket={openTicket}
+            onToggleChild={toggleExpanded}
+            onAddChild={openCreateSubTicket}
+          />
+        </div>
+      ) : (
       <div className="ticket-page-body">
         {view === "ticket" ? (
           <aside className="ticket-page-workflow" aria-label="Workflow">
@@ -283,6 +305,7 @@ export function TicketPage() {
           </div>
         </section>
       </div>
+      )}
 
       <TicketWorkModals work={work} />
 

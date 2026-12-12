@@ -3,7 +3,6 @@
 import logging
 import os
 import subprocess
-from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
 from uuid import uuid4
@@ -40,6 +39,7 @@ from loregarden.services.process_identity import (
 from loregarden.services.toolchain_links import link_ignored_toolchains
 from loregarden.services.workspace_paths import resolve_workspace_root
 from loregarden.services.worktree_environment import provision_worktree
+from loregarden.services.worktree_state import INITIAL_WORKTREE_STATE, transition
 from sqlmodel import Session, select
 
 logger = logging.getLogger(__name__)
@@ -326,21 +326,34 @@ class WorktreeService:
 
         Git keeps admin metadata for a directory deleted behind its back and
         refuses to check the branch out again until the metadata is pruned.
+        Pruned BEFORE the settle is committed (and after the move is judged
+        legal), so a crash between the two leaves an active row a reuse retires
+        again rather than a settled row whose registration nothing revisits
+        (lg-workflow-integrity-3254).
         """
-        worktree.state = WorktreeState.CLEANUP
-        worktree.cleaned_at = datetime.now(timezone.utc)
+        transition(worktree, WorktreeState.CLEANUP, caller="WorktreeService._retire_missing")
+        self.prune_registrations()
         self.session.add(worktree)
         self.session.commit()
+
+    def prune_registrations(self) -> None:
+        """Drop git's record of every worktree of this repo whose directory is gone.
+
+        `git worktree prune` touches only registrations whose checkout is not
+        there, so it never takes a live tree. A failure is logged, not raised:
+        the callers settle a row whose checkout is already gone either way, and
+        `cleaned_worktree_rows_leave_no_registration` reports and retries a
+        registration this left behind. `worktree add` does not prune, so
+        without one the next add for the branch fails with "already checked out".
+        """
         prune = run_git(
             ["worktree", "prune"],
             cwd=str(self.repo_path),
             check=False,
             capture_output=True,
+            text=True,
         )
         if prune.returncode != 0:
-            # Not fatal: the row is already retired. But `worktree add` does not
-            # prune, so the next add for this branch fails with "already checked
-            # out" unless someone can see why.
             logger.warning(
                 "worktree prune failed in %s (rc=%s): %s",
                 self.repo_path,
@@ -446,7 +459,7 @@ class WorktreeService:
                 parent_branch=parent_branch,
                 branch=branch,
                 worktree_path=str(worktree_path),
-                state=WorktreeState.ACTIVE,
+                state=INITIAL_WORKTREE_STATE,
                 merge_base=head.stdout.strip(),
                 **claim_fields(ClaimIdentity.current()),
             )
@@ -507,8 +520,7 @@ class WorktreeService:
 
     def _mark_cleaned(self, worktree: Worktree) -> None:
         """Stamp the row CLEANUP: this workspace no longer owns a checkout here."""
-        worktree.state = WorktreeState.CLEANUP
-        worktree.cleaned_at = datetime.now(timezone.utc)
+        transition(worktree, WorktreeState.CLEANUP, caller="WorktreeService._mark_cleaned")
         self.session.add(worktree)
         self.session.commit()
         logger.info("Cleaned up worktree %s", worktree.id)
@@ -542,6 +554,11 @@ class WorktreeService:
         """
         if worktree.worktree_path:
             self._refuse_if_outside_base(worktree)
+        # The checkout is gone, so git's record of it goes with the row: a
+        # release that crashed after parking it never reached its own prune,
+        # and the registration would keep the branch "checked out" for good
+        # (lg-workflow-integrity-3254). Before the settle, as `_retire_missing`.
+        self.prune_registrations()
         self._mark_cleaned(worktree)
 
     def remove_checkout(self, worktree: Worktree) -> None:

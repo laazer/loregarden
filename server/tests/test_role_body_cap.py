@@ -22,7 +22,7 @@ from loregarden.agents.prompt_blocks import (
     PromptTruncation,
 )
 from loregarden.db.migrations_role_refresh import refresh_role_from_seed
-from loregarden.db.versions.role_doctrine_to_common_assets import ROLES
+from loregarden.db.versions import role_doctrine_to_common_assets
 from loregarden.models.domain import (
     AgentRun,
     MemoryBriefingAssembly,
@@ -43,6 +43,19 @@ from tests.agent_group_harness import (
     seed_group_agents,
 )
 from tests.repo_paths import REPO_ROOT
+from tests.role_refresh_helpers import seed_body
+
+#: Read through the module, which is what makes this file that migration's
+#: behavioural pair in `tests/test_migration_seed_dir.py`.
+ROLES = role_doctrine_to_common_assets.ROLES
+
+
+def _seed(role_file: str) -> str:
+    """Kept as `_seed` because the behavioural map in
+    `tests/test_migration_seed_dir.py` calls `module._seed`; the setting it
+    resolves under now lives in one place."""
+    return seed_body(role_file)
+
 
 #: A role whose last section, the one a cap would drop, is the stage-outcome contract.
 TAIL = "## Stage outcome (required)\nEnd with the stage report block."
@@ -150,9 +163,9 @@ def test_every_built_in_role_seed_fits_the_cap():
 def test_the_refreshed_roles_each_carry_their_marker_and_fit(db_session: Session):
     """The migration's seeds carry the marker it gates on, and each fits."""
     context = REPO_ROOT / "agent_context"
-    for slug, (role_file, marker, _superseded) in ROLES.items():
-        body = (context / role_file).read_text(encoding="utf-8")
-        assert marker in body, slug
+    for slug, row in ROLES.items():
+        body = (context / row.role_file).read_text(encoding="utf-8")
+        assert row.marker in body, slug
         assert len(body) <= ROLE_BODY_CAP, (slug, len(body))
 
 
@@ -164,8 +177,8 @@ def _refresh(session: Session, slug: str) -> bool:
                 conn,
                 migration_id="test",
                 slug=slug,
-                role_file=ROLES["visual_qa"][0],
-                marker=ROLES["visual_qa"][1],
+                role_file=ROLES["visual_qa"].role_file,
+                marker=ROLES["visual_qa"].marker,
             )
 
 
@@ -179,7 +192,7 @@ def test_the_migration_refreshes_an_unedited_role(db_session: Session):
     db_session.commit()
 
     assert _refresh(db_session, "probe_unedited") is True
-    assert ROLES["visual_qa"][1] in _body(db_session, "probe_unedited")
+    assert ROLES["visual_qa"].marker in _body(db_session, "probe_unedited")
 
 
 def test_the_migration_spares_a_role_a_person_edited_and_says_so(db_session: Session, caplog):

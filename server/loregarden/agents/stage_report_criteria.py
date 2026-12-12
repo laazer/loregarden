@@ -8,7 +8,7 @@ week to 2026-11-18 that was 7 of 9 such send-backs. The hook can still refuse
 while the turn is open, so the agent settles them in its own context.
 
 The hook needs the ledger, and the agent's environment carries no database
-binding: `cli_adapters.STATE_BINDING_ENV_VARS` strips it so nothing the agent
+binding: `cli_invocation.STATE_BINDING_ENV_VARS` strips it so nothing the agent
 spawns binds to a database by inheritance. So the server that supervises the
 run names its own database on the hook's command line (`--db`), resolved the
 way its engine resolves it. A sandbox server names its sandbox copy, never the

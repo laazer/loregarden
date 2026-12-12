@@ -188,7 +188,7 @@ def test_permission_bridge_reroutes_cross_scope_write_to_sibling(tmp_path):
     frontend_implementer run tries to Edit under /server/**; the implementation
     stage's owner is backend_implementer, so the denial pins backend_implementer
     and resets the stage to re-run rather than halting for a human."""
-    from loregarden.agents.cli_adapters import build_interactive_invocation
+    from loregarden.agents.cli_claude import build_interactive_invocation
     from loregarden.agents.executors.permission_bridge import PermissionBridgeRunner
     from loregarden.models.domain import Approval, Workspace
     from loregarden.services.seed import seed_database

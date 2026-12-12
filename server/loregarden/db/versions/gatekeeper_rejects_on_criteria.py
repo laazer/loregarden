@@ -15,7 +15,7 @@ edits and the live body lacks only later seed changes, so that exact body
 
 from __future__ import annotations
 
-from loregarden.db.migrations_role_refresh import refresh_role_from_seed
+from loregarden.db.migrations_role_refresh import RoleRefresh, refresh_role_from_seed
 from loregarden.db.versions import migration
 from sqlalchemy import Connection
 
@@ -27,14 +27,12 @@ MARKER = "Reject only on a **named unmet acceptance criterion**"
 #: The live body as of 2026-11-08 (studio-ui version 4), compared with the seed by hand.
 SUPERSEDED = frozenset({"99338bf4a76ce40557c609c5a4aea68b5731c2192534ba39dfea207e095d65a2"})
 
+#: The one slug this migration refreshes, in the shape every
+#: `refresh_role_from_seed` caller exports: the three constants above, grouped.
+ROLES: dict[str, RoleRefresh] = {SLUG: RoleRefresh(ROLE_FILE, MARKER, SUPERSEDED)}
+
 
 @migration("20261108_gatekeeper_rejects_on_criteria", after="20261108_rework_resume")
 def m_gatekeeper_rejects_on_criteria(conn: Connection) -> None:
-    refresh_role_from_seed(
-        conn,
-        migration_id=MIGRATION_ID,
-        slug=SLUG,
-        role_file=ROLE_FILE,
-        marker=MARKER,
-        superseded_bodies=SUPERSEDED,
-    )
+    for slug, row in ROLES.items():
+        refresh_role_from_seed(conn, migration_id=MIGRATION_ID, slug=slug, **row._asdict())

@@ -46,12 +46,8 @@ from loregarden.services.memory_links import (
     is_generic_title,
     learning_title,
 )
-from loregarden.services.memory_store import (
-    RECALL_CANDIDATE_CAP,
-    AgentMemoryService,
-    MemoryGraphStore,
-    clean_aliases,
-)
+from loregarden.services.memory_service import AgentMemoryService
+from loregarden.services.memory_store import RECALL_CANDIDATE_CAP, MemoryGraphStore, clean_aliases
 from pydantic import BaseModel
 from sqlmodel import Session, col, select
 

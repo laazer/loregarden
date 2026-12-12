@@ -21,6 +21,7 @@ from loregarden.services.merge_queue import Candidate, enqueue, transition
 from loregarden.services.merge_queue_github import StagedPullRequest
 from loregarden.services.tickets.ticket_pull_request import GhCheck
 from sqlmodel import Session, select
+from tests.merge_queue_helpers import place
 
 REQUIRED = ["Client (TypeScript)", "Server (Python)"]
 
@@ -82,11 +83,10 @@ def queue_fixture(client, isolated_db):
             )
         head, behind = entries
         recorded = [{"name": "Server (Python)", "outcome": "pending", "url": ""}]
-        transition(
+        place(
             session,
             head,
-            MergeQueueState.QUEUED,
-            state=MergeQueueState.TESTING,
+            MergeQueueState.TESTING,
             wait=MergeQueueWait.CHECKS_RUNNING,
             staged_sha="s" * 40,
             checks_json=json.dumps(recorded),

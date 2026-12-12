@@ -42,8 +42,8 @@ from loregarden.services.chat_wait import (
 )
 from loregarden.services.cli_auth_errors import format_agent_unavailable
 from loregarden.services.interruption_messages import restart_interruption_message
+from loregarden.services.runs import run_state
 from loregarden.services.runs.run_concurrency import new_run_code
-from loregarden.services.runs.run_failure import fail_run_in_place, set_run_status
 from loregarden.services.triage_service import TRIAGE_AGENT_ID, TRIAGE_AGENT_NAME
 from sqlmodel import Session, select
 
@@ -163,6 +163,17 @@ def _settle(
     if not assistant:
         logger.error("Branch triage assistant message not found: %s", assistant_id)
         return None
+    # A stop (or a restart reap) settles the row while the CLI is still working;
+    # the turn's own late settle must not overwrite it.
+    if assistant.status != "pending":
+        logger.warning(
+            "Branch triage turn %s settled late as %s; it was already %s, which stands",
+            assistant_id,
+            status,
+            assistant.status,
+        )
+        session.commit()
+        return assistant
     assistant.content = content
     assistant.status = status
     assistant.parts_json = with_thinking_part(parts_json, thinking, content=content)
@@ -171,17 +182,45 @@ def _settle(
         run = session.get(AgentRun, assistant.run_id)
         if run:
             ensure_terminal_usage_status(session, run)
-            set_run_status(
-                run,
-                RunStatus.SUCCEEDED if status == "complete" else RunStatus.FAILED,
-                failure_text=content,
-            )
-            if status == "failed":
-                run.stderr = content[:4000]
-            run.finished_at = datetime.now(timezone.utc)
+            verdict = RunStatus.SUCCEEDED if status == "complete" else RunStatus.FAILED
+            if run_state.settle(
+                run, verdict, failure_text=content, caller="branch_triage_run_service._settle"
+            ):
+                if verdict is RunStatus.FAILED:
+                    run.stderr = content[:4000]
+                run.finished_at = datetime.now(timezone.utc)
             session.add(run)
     session.commit()
     return assistant
+
+
+def _start_turn(session: Session, assistant: BranchTriageMessage) -> bool:
+    """Claim the turn's run ``queued -> running``; False when something ended it first.
+
+    A turn cancelled while queued is not started: its pending reply is settled
+    with the stop message instead, and the skip logged at warning.
+    """
+    run = session.get(AgentRun, assistant.run_id) if assistant.run_id else None
+    if run is None:
+        return True
+    if not run_state.claim(
+        session,
+        run,
+        RunStatus.RUNNING,
+        caller="branch_triage_run_service.execute_branch_triage_turn_background",
+    ):
+        session.refresh(run)
+        logger.warning(
+            "Branch triage turn %s was %s before its starter ran; not starting it",
+            run.run_code,
+            run.status.value,
+        )
+        _settle(session, assistant.id, content=CANCELLED_TURN_MESSAGE, status="failed")
+        return False
+    run.started_at = datetime.now(timezone.utc)
+    session.add(run)
+    session.commit()
+    return True
 
 
 def execute_branch_triage_turn_background(assistant_id: str) -> None:
@@ -207,13 +246,8 @@ def execute_branch_triage_turn_background(assistant_id: str) -> None:
             try:
                 # The run row exists before the turn so its approvals have a
                 # parent; mark it running as the turn actually starts.
-                if assistant.run_id:
-                    run = session.get(AgentRun, assistant.run_id)
-                    if run:
-                        run.status = RunStatus.RUNNING
-                        run.started_at = datetime.now(timezone.utc)
-                        session.add(run)
-                        session.commit()
+                if not _start_turn(session, assistant):
+                    return
                 payload = take_continuation(session, assistant.run_id) if assistant.run_id else None
                 extra = (
                     continuation_blocks(
@@ -311,7 +345,12 @@ def fail_interrupted_branch_triage_turns(
         if assistant.run_id:
             run = session.get(AgentRun, assistant.run_id)
             if run:
-                fail_run_in_place(session, run, message)
+                run_state.fail_run_in_place(
+                    session,
+                    run,
+                    message,
+                    caller="branch_triage_run_service.fail_interrupted_branch_triage_turns",
+                )
         settled.append(assistant)
     if settled:
         session.commit()

@@ -7,10 +7,10 @@ from functools import partial
 from pathlib import Path
 
 from loregarden.agents.cli_adapters import (
-    CliInvocation,
     resolve_cli_invocation,
     resolve_terminal_handoff_invocation,
 )
+from loregarden.agents.cli_invocation import CliInvocation
 from loregarden.agents.control_plane_docs import point_at_staged_docs, stage_control_plane_docs
 from loregarden.agents.evidence_context import full_suite_producer_note, ticket_evidence_ledger
 from loregarden.agents.executors.agent_spawn import AgentSpawnError
@@ -64,7 +64,10 @@ from loregarden.agents.sibling_claims_context import HEADING as SIBLING_CLAIMS_H
 from loregarden.agents.sibling_claims_context import build_sibling_claims_context
 from loregarden.agents.stage_context import build_orchestration_context, turn_context_lines
 from loregarden.agents.stage_digest import stage_digest_for
+from loregarden.agents.verified_locations_context import HEADING as VERIFIED_LOCATIONS_HEADING
+from loregarden.agents.verified_locations_context import build_verified_locations_context
 from loregarden.agents.verify_context import build_verify_context
+from loregarden.config import settings
 from loregarden.models.domain import (
     AgentRun,
     ContractAudience,
@@ -1149,6 +1152,18 @@ class CliAgentExecutor:
             # ticket's files: the conflict each would otherwise meet at landing.
             titled_block(
                 SIBLING_CLAIMS_HEADING, build_sibling_claims_context(self.session, ticket)
+            ),
+            # Where the symbols this ticket names are actually defined, computed
+            # from the symbol map and one live `git grep` rather than asserted.
+            # Implementer agents only (`IMPLEMENTER_AGENTS`), and the body is
+            # whatever the adapter returns — all the logic lives in new files, so
+            # this one entry is the whole footprint in a file two siblings also
+            # plan to change.
+            titled_block(
+                VERIFIED_LOCATIONS_HEADING,
+                build_verified_locations_context(self.session, ticket, workspace, repo_root, run),
+                cap=settings.verified_locations_block_chars,
+                truncations=truncations,
             ),
             # Before the role, so an agent knows where the shape of the repo is
             # written down before it is told its job. A pointer rather than the

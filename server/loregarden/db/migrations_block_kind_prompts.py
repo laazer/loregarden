@@ -7,6 +7,16 @@ bodies are DB-authoritative, so the seed files alone change nothing for an
 existing install — the same situation `0123` handled for the design agent, and
 the same two guards: only a body missing the sentence is touched, and only one
 no person has edited (a hand-edited body is left alone and reported).
+
+## Why this migration exports no role table
+
+Unlike the twenty-two `refresh_role_from_seed` callers, which each export a
+module-level `ROLES: dict[str, RoleRefresh]`, this one gets none:
+it does not call refresh_role_from_seed: it loops AGENTS.items() with its own _refresh_from_seed against one shared BLOCK_KIND_SENTENCE, so it has no fixed slug set, and a frozen slug list here would be a second source of truth for AGENTS that drifts the first time an agent is added.
+
+`tests/test_migration_seed_dir.py` carries the same reason in its
+`NO_FIXED_TABLE` entry, and a test asserts both copies say it, so neither can
+quietly become the only one.
 """
 
 from __future__ import annotations

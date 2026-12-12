@@ -9,6 +9,7 @@ import { referenceLibraryApi } from "./referenceLibraryApi";
 import { operatorQuestionApi } from "./operatorQuestionApi";
 import { ticketEdgeApi } from "./ticketEdgeApi";
 import { ticketLandingApi } from "./ticketLandingApi";
+import { ticketCriteriaApi } from "./ticketCriteriaApi";
 import { autoDecisionApi } from "./autoDecisionApi";
 import { ticketPullRequestApi } from "./ticketPullRequestApi";
 import type { ApprovalHistoryItem, ApprovalResolutionAction, BaxterChatThreadMode } from "./chatTypes";
@@ -572,6 +573,7 @@ export const api = {
   ...operatorQuestionApi,
   ...ticketPullRequestApi,
   ...ticketLandingApi,
+  ...ticketCriteriaApi,
   ...autoDecisionApi,
   ...initiativeApi,
   ...memoryApi,

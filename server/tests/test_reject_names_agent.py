@@ -107,7 +107,7 @@ def _reject_from_implement(db_session: Session, ticket: Ticket, stdout: str) -> 
         agent_id=FRONTEND,
         skill_name="",
         stage_key="implement",
-        status=RunStatus.QUEUED,
+        status=RunStatus.RUNNING,
     )
     db_session.add(run)
     db_session.commit()

@@ -9,8 +9,9 @@ from __future__ import annotations
 
 import logging
 
-from loregarden.db.migrations_agent_grants import m_agent_tool_grants
+from loregarden.db.migrations_agent_grants import _REFRESH_ROLE_FILE, m_agent_tool_grants
 from sqlalchemy import text
+from tests.role_refresh_helpers import seed_body
 
 
 def _agent_row(conn, slug: str = "triage"):
@@ -109,3 +110,28 @@ class TestColumnIsAdded:
                 row[1] for row in conn.execute(text("PRAGMA table_info(studio_agents)")).fetchall()
             }
         assert "tool_grants_json" in columns
+
+
+class TestTheSeedItRefreshesFrom:
+    """R3. The condition the refresh depends on, asserted about the real file.
+
+    `m_agent_tool_grants` reads `settings.seed_context_dir / _REFRESH_ROLE_FILE`
+    (`migrations_agent_grants.py:75`) and then declines on a body that is empty
+    or unchanged (`:79`). So a seed that ships missing, or empty, makes the
+    refresh a silent no-op on every install: the migration logs and returns, and
+    `TestRefreshGuard` above still passes, because it only ever asserts the body
+    changed from the fixture's `'old body'` — which a missing file cannot do, so
+    it would fail, but with no word about the file.
+
+    This migration carries NO marker: there is no sentinel sentence to look for,
+    so the assertion is that the file exists and is non-empty, which is exactly
+    the condition the code depends on. The read and the migration's own constant
+    are in ONE statement, which is what the tightened census predicate in
+    `tests/test_migration_seed_dir.py` requires of a covering test.
+    """
+
+    def test_the_seed_role_file_exists_and_is_not_empty(self):
+        assert seed_body(_REFRESH_ROLE_FILE).strip(), (
+            f"{_REFRESH_ROLE_FILE} is missing or empty under settings.seed_context_dir, so "
+            "0100's refresh declines on every install and only logs about it"
+        )

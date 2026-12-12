@@ -74,7 +74,7 @@ function renderHost(containerId: string, settings: Record<string, unknown>) {
   );
 }
 
-describe("AC1 — every one of the 30 chat primitives has a recorded verdict", () => {
+describe("AC1 — every one of the 32 chat primitives has a recorded verdict", () => {
   it("covers the chat registry exactly, with no primitive left undecided", () => {
     // `CHAT_PRIMITIVE_VERDICTS` is a `Record<PrimitiveKind, …>`, so a 31st
     // chat primitive fails the *build*. That is the real guard; this asserts
@@ -84,7 +84,7 @@ describe("AC1 — every one of the 30 chat primitives has a recorded verdict", (
     expect(Object.keys(CHAT_PRIMITIVE_VERDICTS).sort()).toEqual(
       Object.keys(PRIMITIVE_RENDERERS).sort(),
     );
-    expect(Object.keys(CHAT_PRIMITIVE_VERDICTS)).toHaveLength(30);
+    expect(Object.keys(CHAT_PRIMITIVE_VERDICTS)).toHaveLength(32);
   });
 
   it("records evidence and a reason for each, not a bare verdict", () => {
@@ -101,7 +101,7 @@ describe("AC1 — every one of the 30 chat primitives has a recorded verdict", (
   });
 
   it("splits the 30 into the thirteen it registers and the seventeen it does not", () => {
-    expect(adaptablePrimitiveKinds()).toHaveLength(13);
+    expect(adaptablePrimitiveKinds()).toHaveLength(15);
     expect(chatBoundPrimitiveKinds()).toHaveLength(17);
   });
 });

@@ -54,6 +54,7 @@ from loregarden.services.done_ticket_ship import (
 from loregarden.services.integration_branch_health import check_integration_branches
 from loregarden.services.intervention_review import run_weekly_reviews
 from loregarden.services.invariant_registry import (
+    ABANDONED_LAND_VERIFY_CHECKOUTS_ARE_RECLAIMED,
     ACTIVE_WORKTREE_ROWS_HAVE_THEIR_CHECKOUT,
     ANSWERS_OUTRANK_THE_ASKING_RUN,
     AWAITING_STAGES_ARE_ASKED,
@@ -63,8 +64,11 @@ from loregarden.services.invariant_registry import (
     BRIEFINGS_COUNT_WHAT_THEY_DELIVERED,
     CAPACITY_BLOCKS_RESUME,
     CAPACITY_WAITS_ARE_NOT_WORK,
+    CHAT_TURNS_CANCELLED_WHILE_QUEUED_STAY_UNSTARTED,
+    CHECKOUTS_FOLLOW_THEIR_BRANCH,
     CHECKOUTS_KEEP_THEIR_BRANCH,
     CLEANED_WORKTREE_ROWS_LEAVE_NO_CHECKOUT,
+    CLEANED_WORKTREE_ROWS_LEAVE_NO_REGISTRATION,
     CLEARED_PIECES_NAME_ADMITTED_EVIDENCE,
     CLOSED_TICKETS_HAVE_CLOSED_WORKFLOWS,
     CLOSED_TICKETS_HOLD_NO_PENDING_CARDS,
@@ -82,6 +86,7 @@ from loregarden.services.invariant_registry import (
     EXTERNAL_RUNS_RECORD_THEIR_START,
     FAILED_RUNS_HAVE_A_FAILURE_KIND,
     FANOUT_ATTEMPTS_END_WITH_THEIR_RUN,
+    FINAL_RUNS_RECORD_THEIR_COMPLETION,
     FINDINGS_OUTLIVE_THEIR_SOURCE,
     FINISHED_PASSES_CLOSE_THEIR_CARRIER,
     FINISHED_RUNS_LEAVE_NO_WAITING_APPROVAL,
@@ -91,6 +96,7 @@ from loregarden.services.invariant_registry import (
     FIXABLE_LAND_FAILURES_GET_A_REPAIR_TURN,
     FOLLOW_UPS_LEAVE_THEIR_SOURCE,
     HANDOFFS_DEFER_NO_REQUIRED_ITEM,
+    HANDOFFS_LEAVE_NO_REQUIRED_ITEM_UNFINISHED,
     HELD_REPAIRS_READ_IN_PROGRESS,
     HELD_TICKETS_RESUME,
     IDLE_SYMBOL_MAP_PARTITIONS_RETIRE,
@@ -109,6 +115,7 @@ from loregarden.services.invariant_registry import (
     NEWEST_DESIGN_OUTPUT_IS_READ,
     NO_DIFF_TICKETS_WAIT_ON_NO_PLANNED_OVERLAP,
     NO_PIN_NAMES_AN_UNAVAILABLE_CODEX_MODEL,
+    NO_STAGE_IS_REDISPATCHED_INTO_A_MISSING_REPO,
     NO_STAGE_RUNS_PAST_AN_UNRUN_GATE,
     NO_TICKET_DEPENDS_ON_AN_ANCESTOR,
     NO_TICKET_IS_BLOCKED_BY_A_LIVE_RUN,
@@ -124,11 +131,13 @@ from loregarden.services.invariant_registry import (
     PARKED_STARTS_KEEP_THEIR_KEY,
     PRE_SPAWN_FAILURES_ARE_NOT_WORK,
     PROVEN_EVIDENCE_IS_NOT_HELD_OPEN,
+    PROVIDER_REFUSALS_ARE_MARKED,
     PUBLISH_CARDS_CLOSE,
     QUESTIONS_AND_DECISIONS_ARE_ONE_ITEM,
     QUEUED_ENTRIES_NAME_THE_CURRENT_HEAD,
     QUEUED_OVERRIDES_APPLY,
     REFUSED_LANDINGS_WAIT_FOR_A_CHANGE,
+    RELEASES_LEAVE_NO_PARKED_CHECKOUT,
     RELOAD_SENTINEL_STAYS_IN_LOREGARDEN,
     REQUEUES_SUPERSEDE_EARLIER_REPORTS,
     REWORK_PAUSES_STAND_ON_CHARGED_ROUNDS,
@@ -136,6 +145,7 @@ from loregarden.services.invariant_registry import (
     RUN_PARENTS_END_WITH_THEIR_RUN,
     RUNNING_STAGES_HAVE_A_LIVE_RUN,
     RUNS_COMPLETE_ONCE,
+    RUNS_END_THROUGH_THEIR_COMPLETION,
     SETTLED_ATTEMPTS_LEAVE_NO_SPARE_TREE,
     SETTLED_HOLDS_READ_BLOCKED,
     SETTLED_RUNS_LEAVE_NO_OUTPUT_FILES,
@@ -145,6 +155,7 @@ from loregarden.services.invariant_registry import (
     STOPPED_CARDS_CLOSE_WHEN_QUEUED_AGAIN,
     STOPPED_ENTRIES_OUTLIVE_NO_CLOSED_PR,
     STOPPED_RUNS_DO_NOT_STAY_IN_FLIGHT,
+    STOPPED_TRIAGE_TURNS_KEEP_THE_STOP,
     STORED_TRANSCRIPTS_ARE_BOUNDED,
     SURVEY_CARDS_CLOSE,
     SURVEY_MAPS_SPLIT_WHAT_NO_PASS_CAN_HOLD,
@@ -182,6 +193,7 @@ from loregarden.services.runs.run_service import (
     settle_stranded_stages,
 )
 from loregarden.services.stranded_drives import FAILED_DRIVES_CONTINUE_PAST_FINISHED_STAGES
+from loregarden.services.temp_holders import sweep_orphaned_holders
 from loregarden.services.terminal_stage_sweep import finish_parked_terminal_tickets
 from loregarden.services.tickets.ticket_rollup import reconcile_all_parents
 from loregarden.services.waiting_tree_check import check_waiting_trees
@@ -308,6 +320,11 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # Before the landings below: a landing waits for host capacity, and one
     # queued behind a lease this step would free waits its whole budget.
     SweepStep("reap_docker_leases", reap_docker_leases),
+    # Temp checkouts whose maker died before its `finally` (a server restart
+    # mid land verification). Only a holder whose owner file names a process
+    # that is gone; before the process sweep, which then stops whatever its
+    # tests left running from it.
+    SweepStep("sweep_orphaned_holders", sweep_orphaned_holders),
     # Processes an agent's tests left running from a temp checkout loregarden
     # has since deleted (a killed pytest never ran its teardown). Acts only on a
     # holder directory that is gone, so work still under way is never touched.
@@ -389,6 +406,9 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # marker (one from before #618, or a writer that skipped it) is parked
     # here, so the resume below can take it in the same pass.
     _invariant(USAGE_LIMIT_BLOCKS_ARE_PARKED),
+    # Marks a provider whose quota refusal nothing recorded, so the next dispatch
+    # onto it is held (`provider_dispatch_hold`) rather than spawned into it.
+    _invariant(PROVIDER_REFUSALS_ARE_MARKED),
     SweepStep("resume_usage_limit_waits", resume_usage_limit_waits),
     SweepStep("resume_stranded_stages", resume_stranded_stages),
     # Report-only, like the monitor scan: it previews each live tree's refresh
@@ -523,6 +543,10 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # guard at the artifact doors is the prevention, and a forgery that copies
     # every key and stamps no run is invisible here by construction.
     _invariant(LAND_VERIFICATION_RECEIPT_IS_SERVICE_WRITTEN),
+    # A land verification's scratch checkout whose process died before its
+    # `finally` removed it (lg-workflow-integrity-3252). Its owner lock is free,
+    # so it is reclaimed, at boot and on the timer; a live one keeps its lock.
+    _invariant(ABANDONED_LAND_VERIFY_CHECKOUTS_ARE_RECLAIMED),
     # An active row whose recorded checkout is gone: the control plane goes on
     # believing a checkout is there, and `resolve_execution_root` reuses the
     # row (lg-external-harness-1452). The self-repair that destroyed the
@@ -535,14 +559,27 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # (lg-external-harness-1416). The checkout is still owned; clear the
     # false locator, do not settle the row.
     _invariant(WORKTREE_PARKED_AT_NAMES_A_LIVE_PATH),
+    # A checkout a release parked and never deleted, which no row names: the
+    # process died between the claim and the delete (lg-workflow-integrity-3255).
+    # Boot finishes the server's own; this finishes a CLI process's.
+    _invariant(RELEASES_LEAVE_NO_PARKED_CHECKOUT),
     # A cleanup row whose checkout is still there: a removal that failed read as
     # one that worked (lg-external-harness-954). Report-only; whether the
     # directory holds work is a person's call.
     _invariant(CLEANED_WORKTREE_ROWS_LEAVE_NO_CHECKOUT),
+    # A settled row whose vanished checkout git still registers, which keeps
+    # its branch checked out (lg-workflow-integrity-3254). After the parked
+    # finish above, which prunes what it deletes.
+    _invariant(CLEANED_WORKTREE_ROWS_LEAVE_NO_REGISTRATION),
     # A checkout still on disk whose branch is gone: a discard deleted the only
     # ref to its commits after the removal failed (lg-external-harness-1166).
     # Report-only; the commits may still be wanted.
     _invariant(CHECKOUTS_KEEP_THEIR_BRANCH),
+    # A live checkout whose index sits at an ancestor of the branch it holds: a
+    # ref moved out from under it and the alignment that follows the move did
+    # not land (lg-milestone-that-3250). Repaired with the same two-tree
+    # `read-tree` the guard uses, which refuses rather than overwriting.
+    _invariant(CHECKOUTS_FOLLOW_THEIR_BRANCH),
     # A finished ticket's tree whose work is on base, kept until the next boot
     # because the startup sweep is the only pass that retires one
     # (lg-worktrees-branches-3058). Not at startup: `reconcile_worktrees` already
@@ -571,6 +608,13 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # rewrote the verdict and wiped its stderr (lg-run-durability-2093). The repair
     # writes the lost history back onto the row; the status is left as acted on.
     _invariant(RUNS_COMPLETE_ONCE),
+    # A run ended outside complete_run before it, so its completion was refused
+    # and no tail ran; report-only (lg-workflow-integrity-3266).
+    _invariant(RUNS_END_THROUGH_THEIR_COMPLETION),
+    # A run whose completion tail died with an earlier process: its event and its
+    # log's terminal line are written back (lg-workflow-integrity-3273). After the
+    # two above, which own a run completed twice or refused late.
+    _invariant(FINAL_RUNS_RECORD_THEIR_COMPLETION),
     # After RUNS_COMPLETE_ONCE, which may settle a run; at boot too, since the
     # repair is also the backfill of runs failed before the guard.
     _invariant(FAILED_RUNS_HAVE_A_FAILURE_KIND),
@@ -591,6 +635,12 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # (lg-workflow-integrity-2751). Settled CANCELLED, which leaves the stage
     # PENDING with no block, as the stop would have.
     _invariant(STOPPED_RUNS_DO_NOT_STAY_IN_FLIGHT),
+    # A stopped triage turn whose late settle rewrote the stop's stderr and
+    # time; both are put back (lg-workflow-integrity-3264).
+    _invariant(STOPPED_TRIAGE_TURNS_KEEP_THE_STOP),
+    # A chat turn its starter revived after a cancel while queued; report-only
+    # (lg-workflow-integrity-3265).
+    _invariant(CHAT_TURNS_CANCELLED_WHILE_QUEUED_STAY_UNSTARTED),
     # A finished run's CLI card can never be answered; close it (3115).
     _invariant(FINISHED_RUNS_LEAVE_NO_WAITING_APPROVAL),
     _invariant(IDLE_TICKETS_ARE_HELD),
@@ -600,7 +650,11 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # A ticket the workspace readiness check holds for a gap it no longer finds:
     # nothing re-asks once the file lands (lg-intervention-guards-3027). Report-only.
     _invariant(WORKSPACE_HOLDS_NAME_A_LIVE_GAP),
+    # A stage dispatched again into a missing repo path: the hold above it should
+    # have refused it (lg-workflow-integrity-3261). Report-only.
+    _invariant(NO_STAGE_IS_REDISPATCHED_INTO_A_MISSING_REPO),
     _invariant(HANDOFFS_DEFER_NO_REQUIRED_ITEM),
+    _invariant(HANDOFFS_LEAVE_NO_REQUIRED_ITEM_UNFINISHED),
     # A start's idempotency key on a claim that never ran, or missing from the run
     # a lane started for it: a retry would replay nothing, or start a second run
     # (lg-workflow-integrity-2797).

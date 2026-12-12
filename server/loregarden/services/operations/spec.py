@@ -52,6 +52,8 @@ class OperationId(StrEnum):
     ARTIFACT_DETAIL = "artifact_detail"
     #: The screenshots agents attached as evidence on one ticket, for chat's Artifacts tab.
     TICKET_VISUALS = "ticket_visuals"
+    #: One ticket's criteria with how each was answered for, for its Criteria card.
+    TICKET_CRITERIA = "ticket_criteria"
     #: Start a ticket's orchestration on the profile's driver, admitted to a lane.
     ORCHESTRATION_START = "orchestration_start"
     #: The calls a run makes back as it works (`run_callbacks.py`).
@@ -87,6 +89,8 @@ class OperationId(StrEnum):
     PLAN_AUTOPILOT_SET = "plan_autopilot_set"
     #: The Initiatives page's switch, which takes an initiative and nothing else.
     INITIATIVE_AUTOPILOT_SET = "initiative_autopilot_set"
+    #: The Finish card's Drive switch: wake the triage thread when the initiative stalls.
+    INITIATIVE_DRIVE_SET = "initiative_drive_set"
     INITIATIVE_WORK_START = "initiative_work_start"
     #: An initiative's structure archetype, re-chosen by an explicit action
     #: (`archetype.py`). The choice is recorded so it does not flip as pieces
@@ -138,6 +142,11 @@ class OperationId(StrEnum):
     INTERVENTION_METRIC = "intervention_metric"
     #: Which commit the server booted on and the page loaded (`version_operations.py`).
     RUNNING_VERSION = "running_version"
+    #: Claude Code's interactive login, from Settings (`claude_login_operations.py`).
+    CLAUDE_LOGIN = "claude_login"
+    CLAUDE_LOGIN_START = "claude_login_start"
+    CLAUDE_LOGIN_CODE = "claude_login_code"
+    CLAUDE_LOGIN_CANCEL = "claude_login_cancel"
     #: Nightly canary history for the Workspaces table and a dashboard (`canary_operations.py`).
     CANARIES = "canaries"
     WORKSPACE_CANARIES = "workspace_canaries"

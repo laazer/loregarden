@@ -17,10 +17,8 @@ from unittest.mock import patch
 
 import pytest
 from loregarden.models.domain import MemoryStoreKind
-from loregarden.services.memory_store import (
-    AgentMemoryService,
-    ObsidianMemoryStore,
-)
+from loregarden.services.memory_service import AgentMemoryService
+from loregarden.services.memory_store import ObsidianMemoryStore
 from tests.repo_paths import REPO_ROOT
 
 # ---------------------------------------------------------------------------
@@ -191,7 +189,7 @@ def test_r2_neither_backend_configured_fails_closed(tmp_path, monkeypatch):
     developer machine can be a live iCloud DB. Pin both halves off.
     """
     monkeypatch.setattr(
-        "loregarden.services.memory_store.resolved_memory_sqlite_path",
+        "loregarden.services.memory_service.resolved_memory_sqlite_path",
         lambda: None,
     )
     service = AgentMemoryService(obsidian=None, graph_sqlite_base=None)

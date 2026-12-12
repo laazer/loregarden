@@ -17,7 +17,7 @@ refreshed. Any other edited body is reported and left alone.
 
 from __future__ import annotations
 
-from loregarden.db.migrations_role_refresh import refresh_role_from_seed
+from loregarden.db.migrations_role_refresh import RoleRefresh, refresh_role_from_seed
 from loregarden.db.versions import migration
 from sqlalchemy import Connection
 
@@ -28,38 +28,38 @@ MIGRATION_ID = "20261210_role_doctrine_to_common_assets"
 UX_DOC = "common_assets/ux_surfaces_v1.md"
 
 #: slug -> (seed file, marker only the new seed carries, live bodies the new seed covers).
-ROLES: dict[str, tuple[str, str, frozenset[str]]] = {
-    "ui-design-decision": (
+ROLES: dict[str, RoleRefresh] = {
+    "ui-design-decision": RoleRefresh(
         "agents/misc_agents/ui_design_decision_v1.md",
         UX_DOC,
         frozenset(),
     ),
-    "visual_qa": (
+    "visual_qa": RoleRefresh(
         "agents/misc_agents/visual_qa_v1.md",
         UX_DOC,
         frozenset(),
     ),
-    "frontend_implementer": (
+    "frontend_implementer": RoleRefresh(
         "agents/6_frontend_implementer/frontend_implementer_v1.md",
         "**User-facing surfaces:** Before changing anything a person sees",
         frozenset(),
     ),
-    "backend_implementer": (
+    "backend_implementer": RoleRefresh(
         "agents/5_backend_implementer/backend_implementer_v1.md",
         "**Code rules:** Read the Python section",
         frozenset(),
     ),
-    "static_qa": (
+    "static_qa": RoleRefresh(
         "agents/9_static_qa/static_qa_v1.md",
         "**Review rules:** Read",
         frozenset({"daf21980bd7ae628e889c590e0a6cdf5dbb3a3bb65ab092c471d873d565b7614"}),
     ),
-    "architecture_reviewer": (
+    "architecture_reviewer": RoleRefresh(
         "agents/misc_agents/architecture_reviewer_v1.md",
         "**Review rules:** Read",
         frozenset(),
     ),
-    "security_reviewer": (
+    "security_reviewer": RoleRefresh(
         "agents/misc_agents/security_reviewer_v1.md",
         "**Review rules:** Read",
         frozenset(),
@@ -69,12 +69,5 @@ ROLES: dict[str, tuple[str, str, frozenset[str]]] = {
 
 @migration("20261210_role_doctrine_to_common_assets", after="20261210_drop_dead_feature_tables")
 def m_role_doctrine_to_common_assets(conn: Connection) -> None:
-    for slug, (role_file, marker, superseded) in ROLES.items():
-        refresh_role_from_seed(
-            conn,
-            migration_id=MIGRATION_ID,
-            slug=slug,
-            role_file=role_file,
-            marker=marker,
-            superseded_bodies=superseded,
-        )
+    for slug, row in ROLES.items():
+        refresh_role_from_seed(conn, migration_id=MIGRATION_ID, slug=slug, **row._asdict())

@@ -51,7 +51,8 @@ import sys
 from unittest.mock import patch
 
 from loregarden.models.domain.enums import MemoryStoreKind, MemoryStoreState
-from loregarden.services.memory_store import AgentMemoryService, ObsidianMemoryStore
+from loregarden.services.memory_service import AgentMemoryService
+from loregarden.services.memory_store import ObsidianMemoryStore
 from loregarden.services.term_overlap import DEFAULT_FLOOR, select_terms, terms
 from tests.mcp_helpers import call_mcp
 from tests.test_memory_term_cap import HUGE, _cap, _query, _service

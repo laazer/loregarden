@@ -38,6 +38,18 @@ from loregarden.services.workspace_paths import resolve_workspace_root
 from loregarden.services.worktree_snapshot import read_tree
 from sqlmodel import Session
 
+#: The words every uncommitted refusal carries, and the ONE spelling of them.
+#: `landing_repair_invariant.unrouted_land_failures` recognises the refusal by
+#: this, because the refusal is not a landing and writes no `land_verification`
+#: receipt (`land_ticket._recording_the_verification`): the detector read the
+#: newest receipt as the block's cause and fired on lg-code-knowledge-1335 eight
+#: times with no repair armed. `describe_uncommitted` builds its own sentence
+#: from this constant, so the two cannot drift — a second copy of the words in
+#: the detector would be a second rule, stale the first time the sentence is
+#: reworded and with nothing to catch it. It names no path and no count, so it
+#: survives both.
+UNCOMMITTED_REFUSAL_MARKER = "file(s) of this ticket's work are uncommitted in"
+
 #: A file stem that names its directory rather than itself (`pkg/__init__.py` is `pkg`).
 _PACKAGE_STEMS = frozenset({"__init__", "index", "mod", "main"})
 
@@ -144,7 +156,7 @@ def describe_uncommitted(paths: tuple[str, ...], root_hint: str) -> str:
     """The sentence a blocked landing, or a finding, carries."""
     listed = ", ".join(paths[:10]) + (f" and {len(paths) - 10} more" if len(paths) > 10 else "")
     return (
-        f"Not landed: {len(paths)} file(s) of this ticket's work are uncommitted in {root_hint} "
+        f"Not landed: {len(paths)} {UNCOMMITTED_REFUSAL_MARKER} {root_hint} "
         f"({listed}). The landing merges commits only, so they would be left behind. Commit "
         "them to the ticket's branch, or discard them with `git checkout -- <path>` if they are "
         "not the ticket's work, then finish the ticket again."

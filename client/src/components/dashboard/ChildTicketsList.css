@@ -68,3 +68,11 @@ details[open] > .child-tickets-summary::before {
 .child-tickets-empty p {
   margin: 0;
 }
+
+.child-tickets-more {
+  align-self: flex-start;
+  margin-top: 4px;
+  padding: 0;
+  font-size: var(--fs-small);
+  color: var(--ac);
+}

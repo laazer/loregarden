@@ -26,8 +26,8 @@ from loregarden.models.domain import (
     EventType,
     HumanActionTier,
     Ticket,
-    utcnow,
 )
+from loregarden.services import approval_state
 from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.hierarchy_service import descendants_by_root
 from loregarden.services.prepared_action import PreparedAction
@@ -323,9 +323,8 @@ def close_missing_ux_answers(session: Session, root: Ticket) -> int:
     """Close the pending card on ``root``, if any. Returns how many closed."""
     cards = _pending(session, root)
     for card in cards:
-        card.status = ApprovalStatus.APPROVED
+        approval_state.transition(card, ApprovalStatus.APPROVED, caller="close_missing_ux_answers")
         card.resolved_by = RESOLVED_BY_PUBLISH
-        card.resolved_at = utcnow()
         session.add(card)
     if not cards:
         return 0

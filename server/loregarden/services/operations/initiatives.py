@@ -24,6 +24,7 @@ from typing import Any
 from loregarden.models.domain import (
     AppetiteSet,
     AutopilotUpdate,
+    DriveUpdate,
     InitiativeCyclesView,
     InitiativePlanView,
     InitiativeView,
@@ -39,6 +40,7 @@ from loregarden.services.initiative_autopilot import (
     set_autopilot,
     start_ready_work,
 )
+from loregarden.services.initiative_drive import set_drive
 from loregarden.services.initiative_membership import add_member, remove_member
 from loregarden.services.initiative_plan_service import plan_view
 from loregarden.services.initiative_service import get_initiative, load_initiative
@@ -99,6 +101,15 @@ class AutopilotSwitch(AutopilotUpdate):
 
     initiative_id: str
     """The initiative, milestone or parent ticket: its uuid or external id."""
+
+
+class DriveSwitch(DriveUpdate):
+    """Drive for ``initiative_id``: a UUID or an external id."""
+
+    model_config = _STRICT
+
+    initiative_id: str
+    """Initiative id, or its external id (e.g. init-tinkercg-build-1)."""
 
 
 class TicketSelection(BaseModel):
@@ -249,6 +260,16 @@ def _set_initiative_autopilot(
     return _switch(session, _initiative(session, args.initiative_id), args, caller)
 
 
+def _set_drive(session: Session, args: DriveSwitch, _caller: Caller) -> str:
+    initiative = _initiative(session, args.initiative_id)
+    set_drive(session, initiative.id, enabled=args.enabled)
+    return initiative.id
+
+
+def _drive_plan(session: Session, initiative_id: str) -> InitiativePlanView:
+    return plan_view(session, initiative_id)
+
+
 def _start_work(
     session: Session, args: TicketSelection, caller: Caller
 ) -> dict[str, StartWorkOutcome]:
@@ -383,6 +404,20 @@ INITIATIVES = (
             ),
         },
         replies={Transport.REST: _switched_plan},
+    ),
+    Operation(
+        id=OperationId.INITIATIVE_DRIVE_SET,
+        effect=Effect.WRITE,
+        args=DriveSwitch,
+        handler=_set_drive,
+        unavailable_on={
+            Transport.MCP: (
+                "Drive decides when an agent is woken; the operator turns it on, so a "
+                "thread cannot keep itself awake"
+            ),
+            Transport.CLI: "the CLI runs MCP's tools, which do not offer this switch",
+        },
+        replies={Transport.REST: _drive_plan},
     ),
     Operation(
         id=OperationId.INITIATIVE_CYCLES,
