@@ -74,3 +74,70 @@ def test_a_finding_the_resolution_wrote_refuses_the_turn(merging):
     assert not graded.ok
     assert "pkg/shared.py" in graded.detail
     assert "pkg/debt.py" not in graded.detail
+
+
+#: A finding `py_silent_except_check` reports, printed as `   <path>:<line>: <why>`
+#: rather than the ` - <finding>` the other Python gates print.
+_SILENT = (
+    "def read(path):\n"
+    "    try:\n"
+    "        return open(path).read()\n"
+    "    except Exception:\n"
+    "        return None\n"
+)
+
+
+@pytest.fixture(name="both_sides_silent")
+def both_sides_silent_fixture(tmp_path) -> tuple[Path, str, str]:
+    """Mid-merge, where each side carries a silent except of its own.
+
+    So the gate fails graded from either tip, on findings neither shares: the
+    case a gate whose findings were not read could not narrow, because only a
+    gate that *passes* from one tip was dropped without them.
+    """
+    repo = make_repo(tmp_path)
+    _commit(repo, "pkg/shared.py", "VALUE = 0\n", "shared")
+    git(repo, "checkout", "-q", "-b", "integration/tree")
+    _commit(repo, "pkg/branch_debt.py", _SILENT, "a child landed this before the rule existed")
+    branch_sha = _commit(repo, "pkg/shared.py", "VALUE = 1\n", "the branch's side")
+    git(repo, "checkout", "-q", "main")
+    _commit(repo, "pkg/base_debt.py", _SILENT, "main carries its own")
+    base_sha = _commit(repo, "pkg/shared.py", "VALUE = 2\n", "main's side")
+    git(repo, "checkout", "-q", "integration/tree")
+    merged = subprocess.run(
+        ["git", "merge", "-q", "main"], cwd=repo, capture_output=True, text=True, check=False
+    )
+    assert merged.returncode != 0, "the fixture must conflict"
+    return repo, base_sha, branch_sha
+
+
+def _silent_results(repo: Path, base: str):
+    return [
+        r
+        for r in check_repo(repo, OrganizationScope.WORKTREE, base=base)
+        if r.checker == "py_silent_except_check.py"
+    ]
+
+
+def test_a_silent_except_on_each_side_does_not_refuse_a_clean_resolution(both_sides_silent):
+    repo, base_sha, branch_sha = both_sides_silent
+    _resolve(repo, "VALUE = 3\n")
+    # Control: the gate fails from both tips, each naming only the other side's file.
+    (from_base,) = _silent_results(repo, base_sha)
+    (from_branch,) = _silent_results(repo, branch_sha)
+    assert not from_base.ok and not from_branch.ok
+    assert [f for f in from_base.findings if "pkg/branch_debt.py:4:" in f]
+    assert [f for f in from_branch.findings if "pkg/base_debt.py:4:" in f]
+
+    assert _grade(repo, base="main", base_sha=base_sha, branch_sha=branch_sha).ok
+
+
+def test_a_silent_except_the_resolution_wrote_still_refuses_the_turn(both_sides_silent):
+    repo, base_sha, branch_sha = both_sides_silent
+    _resolve(repo, "VALUE = 3\n\n\n" + _SILENT)
+
+    graded = _grade(repo, base="main", base_sha=base_sha, branch_sha=branch_sha)
+
+    assert not graded.ok
+    assert "pkg/shared.py" in graded.detail
+    assert "branch_debt.py" not in graded.detail and "base_debt.py" not in graded.detail
