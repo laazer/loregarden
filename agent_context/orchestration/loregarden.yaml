@@ -194,6 +194,13 @@ git:
   # `client/`; `link_ignored_toolchains` links the primary checkout's
   # `client/node_modules` into the throwaway tree, and `jest.config.cjs` sizes
   # its workers from the grant (`LOREGARDEN_CAPACITY_WORKERS`).
+  #
+  # The same commands run on a tree's publish cut before it is pushed
+  # (`publish_tree._unverified`): the cut is the branch merged onto the base's
+  # tip, which no landing ran. #1261 reached the merge queue with a module that
+  # no longer imported, and every server shard failed there instead. A bug
+  # ticket's candidate also runs `.github/scripts/pr_fix_coverage_check.py`
+  # first (`fix_coverage_proof`).
   land_verify_commands:
     - npm --prefix client test -- --ci
     - bash .lefthook/scripts/server-tests.sh

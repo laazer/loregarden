@@ -11,7 +11,8 @@ this record, and its pass is sent back without one (`missing_fix_coverage`).
 The record is validated by the PR check's own shape rules when it is written.
 Two of the PR check's rules are *not* applied here, on purpose: at spec time the
 invariant and the prevention test are planned, not written, so the record names
-them and the PR check later proves they exist.
+them and the ticket's landing proves they exist, running the PR check against
+the tree it lands (`fix_coverage_proof`).
 
 The learning is written to the memory graph by the same call
 (`services.operations.fix_coverage_operations`), so a recorded fix always

@@ -74,6 +74,7 @@ from loregarden.services.git.git_automation_config import (
 from loregarden.services.git.git_merge_noco import MergeOutcome, rev, squash_onto
 from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.integration_branch_moves import mover
+from loregarden.services.land_verification import land_verifier
 from loregarden.services.orchestration_profile import GitAutomationConfig
 from loregarden.services.publish_ref import publish_ref_for
 from loregarden.services.root_integration_sync import fold_root_branch
@@ -168,8 +169,9 @@ def _publish(session: Session, ticket: Ticket, workspace: Workspace) -> PublishO
     prepared = _prepare(
         session, repo_root, ticket, branch=branch, base_sha=base_sha, tip=tip, config=chain
     )
-    if prepared.failure:
-        failed = PublishOutcome(ok=False, branch=branch, tip=tip, detail=prepared.failure)
+    refused = prepared.failure or _unverified(session, ticket, workspace, prepared, branch=branch)
+    if refused:
+        failed = PublishOutcome(ok=False, branch=branch, tip=tip, detail=refused)
         _emit(session, ticket, base, failed)
         return failed
     enqueue = _enqueue_into_queue(
@@ -294,6 +296,33 @@ def _prepare(
         ),
         section=section,
     )
+
+
+def _unverified(
+    session: Session, ticket: Ticket, workspace: Workspace, prepared: _Prepared, *, branch: str
+) -> str:
+    """Why the cut must not be pushed, or "": the land verification, run on the cut itself.
+
+    Every landing on the branch was verified against the branch as it stood, but
+    the cut is the branch merged onto the base's tip, a tree nobody had run:
+    #1261 published `integration/lg-construction-view-2892` with a module that
+    imported `services.ticket_detail_view` after main had moved it to
+    `services/tickets/`, two clean merges each correct on its own, and every
+    server shard of its merge-queue run failed at import. The cut is what the PR
+    carries, so it is what is verified, with the PR's own fix-coverage section
+    proved against it too (`fix_coverage_proof`). A refusal files the publish
+    card with the verdict, before a red tree reaches the queue.
+
+    A chain that pushes nothing cut nothing (``head`` is empty), so there is
+    nothing to verify.
+    """
+    head = prepared.subject.head
+    if not head:
+        return ""
+    verdict = land_verifier(session, ticket, workspace, fix_coverage=prepared.subject.pr_body)(head)
+    if verdict.ok:
+        return ""
+    return f"{branch} was not published: its cut {head[:12]} fails verification. {verdict.detail}"
 
 
 def _enqueue_into_queue(
