@@ -227,6 +227,7 @@ export function TicketChatView({
                     onApprove={(approval, payload) => resolve.mutate({ id: approval.id, action: "approve", ...payload })}
                     onRecheck={(approval, payload) => resolve.mutate({ id: approval.id, action: "recheck", ...payload })}
                     onReject={(approval, payload) => resolve.mutate({ id: approval.id, action: "reject", ...payload })}
+                    onIgnore={(approval, reason) => resolve.mutate({ id: approval.id, action: "ignore", response: reason })}
                   />
                 ) : null
               }
