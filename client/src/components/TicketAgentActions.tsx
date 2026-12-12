@@ -4,7 +4,7 @@ import { api } from "../api/client";
 import { useAgentAction } from "../lib/agentActions/useAgentAction";
 import { useTicketIdFromRoute } from "../lib/useAppNavigation";
 import { DEFAULT_RUNTIME } from "../lib/runtimeSettings";
-import { useRunControls } from "./chat/primitives/useRunControls";
+import { useTicketRunControls } from "../hooks/useTicketRunControls";
 
 /**
  * The open ticket's write actions, offered to agents while a ticket route is
@@ -75,7 +75,7 @@ export function TicketAgentActions() {
     ticketId !== "",
   );
 
-  const runControls = useRunControls(ticketId || undefined);
+  const runControls = useTicketRunControls(ticketId || undefined);
 
   useAgentAction(
     "ticket.start_stage",

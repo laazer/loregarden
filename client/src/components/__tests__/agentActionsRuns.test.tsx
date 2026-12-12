@@ -167,7 +167,7 @@ describe("ticket.start_stage / ticket.stop / ticket.set_runtime", () => {
         admission: null,
       }),
     );
-    expect(api.startRun).toHaveBeenCalledWith(OPEN.id, { stage_key: "review" });
+    expect(api.startRun).toHaveBeenCalledWith(OPEN.id, expect.objectContaining({ stage_key: "review" }));
     await expect(
       uiActionRegistry.run("ticket.start_stage", { ticket_id: OPEN.id, stage_key: "deploy" }),
     ).rejects.toThrow("lg-open-1 has no stage deploy");

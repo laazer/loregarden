@@ -5,12 +5,13 @@ import { api } from "../../../api/client";
 import type { TicketTreeNode } from "../../../api/types";
 import type { TicketListPart } from "./types";
 import { PrimitiveCard } from "./PrimitiveCard";
-import { TicketTable } from "./TicketTable";
+import { CHAT_TICKET_LIST, ChildTicketsList } from "../../dashboard/ChildTicketsList";
+import { peekTicket } from "../../../state/ticketPeekStore";
 import { OpenTicketButton } from "./ResourceActionButton";
 import { PlayButton, StopButton } from "./RunControlButton";
 import { ticketQueryRetry, ticketRefetchInterval } from "./ticketLiveQuery";
 import { toTicketTreeNode } from "./ticketTreeNodes";
-import { ticketIsRunning, useRunControls } from "./useRunControls";
+import { ticketIsRunning, useTicketRunControls } from "../../../hooks/useTicketRunControls";
 
 function filterTree(nodes: TicketTreeNode[], ids: Set<string>): TicketTreeNode[] {
   const out: TicketTreeNode[] = [];
@@ -25,7 +26,7 @@ function filterTree(nodes: TicketTreeNode[], ids: Set<string>): TicketTreeNode[]
 
 export function TicketListPrimitive({ part }: { part: TicketListPart }) {
   const parentId = part.parent_ticket_id ?? undefined;
-  const controls = useRunControls(parentId);
+  const controls = useTicketRunControls(parentId);
   const parentQuery = useQuery({
     queryKey: ["ticket", parentId],
     queryFn: () => api.ticket(parentId!),
@@ -104,7 +105,7 @@ export function TicketListPrimitive({ part }: { part: TicketListPart }) {
         ) : null
       }
     >
-      {!missingParent ? <TicketTable nodes={nodes} label={part.title ?? "Tickets"} /> : null}
+      {!missingParent ? <ChildTicketsList nodes={nodes} onSelect={peekTicket} {...CHAT_TICKET_LIST} /> : null}
     </PrimitiveCard>
   );
 }

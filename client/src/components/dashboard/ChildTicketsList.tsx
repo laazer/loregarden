@@ -17,13 +17,32 @@ const STATE_ORDER: readonly TicketState[] = ["blocked", "parked", "in_progress",
 /** Settled work starts folded: it is the bulk of a long list and rarely what you came for. */
 const RESOLVED: ReadonlySet<TicketState> = new Set(["done", "wont_do"]);
 
+/** What the list calls its tickets: "child ticket" on a ticket page, "ticket" in a chat card. */
+export interface TicketNoun {
+  one: string;
+  many: string;
+}
+
+const CHILD_NOUN: TicketNoun = { one: "child ticket", many: "child tickets" };
+
+/** A chat card's settings: eight rows before "Show all", so a list stays a card in the thread. */
+export const CHAT_TICKET_LIST = { limit: 8, noun: { one: "ticket", many: "tickets" }, emptyText: "No tickets here." } as const;
+
 interface ChildTicketsListProps {
   nodes: TicketTreeNode[];
-  selectedId: string | null;
-  expandedIds: Set<string>;
+  /** Opens a ticket: the page navigates to it, a chat card opens its details in place. */
   onSelect: (id: string) => void;
-  onToggle: (id: string) => void;
-  onAddChild: (parent: TicketTreeNode) => void;
+  selectedId?: string | null;
+  /** Which rows show their children; held here when the frame does not keep it. */
+  expandedIds?: Set<string>;
+  onToggle?: (id: string) => void;
+  /** Offers "+" on rows that can take a child; omitted where adding is not this frame's job. */
+  onAddChild?: (parent: TicketTreeNode) => void;
+  /** Rows shown per list, or per state group, before the rest wait behind "Show all". */
+  limit?: number;
+  noun?: TicketNoun;
+  /** Said when there are no tickets; omitted where the frame shows the list only once it has some. */
+  emptyText?: string;
 }
 
 /** The node if it, or anything under it, has `needle` in its title or id; pruned to the matching paths. */
@@ -37,8 +56,9 @@ function pruneToMatches(node: TicketTreeNode, needle: string): TicketTreeNode | 
 }
 
 /**
- * The selected ticket's children: as cards when there are a few, grouped by
- * state when there are many.
+ * A list of tickets: as cards when there are a few, grouped by state when
+ * there are many. The ticket page lists a ticket's children with it, and the
+ * chat thread's parent_ticket and ticket_list cards list theirs with it too.
  *
  * A milestone's children answer "which of these do I open?". At a dozen, a
  * card each reads fine. At 115 (the largest milestone on the live database) a
@@ -46,28 +66,89 @@ function pruneToMatches(node: TicketTreeNode, needle: string): TicketTreeNode | 
  * rows under a heading per state, with a count, settled work folded, and a
  * filter over title and id above them.
  */
-export function ChildTicketsList({ nodes, selectedId, expandedIds, onSelect, onToggle, onAddChild }: ChildTicketsListProps) {
+export function ChildTicketsList({
+  nodes,
+  onSelect,
+  selectedId = null,
+  expandedIds,
+  onToggle,
+  onAddChild,
+  limit,
+  noun = CHILD_NOUN,
+  emptyText,
+}: ChildTicketsListProps) {
   const [filter, setFilter] = useState("");
   const [folded, setFolded] = useState<ReadonlySet<TicketState>>(RESOLVED);
+  const [ownExpanded, setOwnExpanded] = useState<Set<string>>(() => new Set());
+  // Lists ("all", or a state) whose rows past `limit` are showing.
+  const [unlimited, setUnlimited] = useState<ReadonlySet<string>>(() => new Set());
+  const expanded = expandedIds ?? ownExpanded;
+  const toggle =
+    onToggle ??
+    ((id: string) =>
+      setOwnExpanded((was) => {
+        const next = new Set(was);
+        if (next.has(id)) next.delete(id);
+        else next.add(id);
+        return next;
+      }));
+  const needle = filter.trim().toLowerCase();
 
-  if (nodes.length <= GROUP_CHILDREN_AT) {
+  /** The first `limit` rows of one list, and the button that shows the rest; a filter shows every match. */
+  const windowed = (key: string, items: TicketTreeNode[]) => {
+    const capped = Boolean(limit) && !needle && items.length > (limit ?? 0) && !unlimited.has(key);
+    const more =
+      limit && !needle && items.length > limit ? (
+        <Button
+          variant="plain"
+          className="child-tickets-more"
+          aria-expanded={!capped}
+          onClick={() =>
+            setUnlimited((was) => {
+              const next = new Set(was);
+              if (next.has(key)) next.delete(key);
+              else next.add(key);
+              return next;
+            })
+          }
+        >
+          {capped ? `Show all ${items.length}` : "Show fewer"}
+        </Button>
+      ) : null;
+    return { items: capped ? items.slice(0, limit) : items, more };
+  };
+
+  const tree = (items: TicketTreeNode[], presentation: "v6" | "compact") => (
+    <TicketTree
+      nodes={items}
+      selectedId={selectedId}
+      expandedIds={expanded}
+      onSelect={onSelect}
+      onToggle={toggle}
+      onAddChild={onAddChild}
+      showExternalId
+      presentation={presentation}
+    />
+  );
+
+  if (nodes.length === 0 && emptyText) {
     return (
-      <div className="lg-primitive-ticket-list--v6">
-        <TicketTree
-          nodes={nodes}
-          selectedId={selectedId}
-          expandedIds={expandedIds}
-          onSelect={onSelect}
-          onToggle={onToggle}
-          onAddChild={onAddChild}
-          showExternalId
-          presentation="v6"
-        />
+      <div className="child-tickets-empty">
+        <p>{emptyText}</p>
       </div>
     );
   }
 
-  const needle = filter.trim().toLowerCase();
+  if (nodes.length <= GROUP_CHILDREN_AT) {
+    const { items, more } = windowed("all", nodes);
+    return (
+      <div className="lg-primitive-ticket-list--v6">
+        {tree(items, "v6")}
+        {more}
+      </div>
+    );
+  }
+
   const shown = needle
     ? nodes.map((node) => pruneToMatches(node, needle)).filter((node): node is TicketTreeNode => node !== null)
     : nodes;
@@ -80,8 +161,8 @@ export function ChildTicketsList({ nodes, selectedId, expandedIds, onSelect, onT
       <Input
         type="search"
         className="child-tickets-filter"
-        aria-label="Filter child tickets by title or id"
-        placeholder={`Filter ${nodes.length} child tickets by title or id…`}
+        aria-label={`Filter ${noun.many} by title or id`}
+        placeholder={`Filter ${nodes.length} ${noun.many} by title or id…`}
         value={filter}
         onChange={(event) => setFilter(event.target.value)}
         onKeyDown={(event) => {
@@ -93,14 +174,18 @@ export function ChildTicketsList({ nodes, selectedId, expandedIds, onSelect, onT
       />
       {groups.length === 0 ? (
         <div className="child-tickets-empty">
-          <p>No child ticket&apos;s title or id contains “{filter.trim()}”.</p>
+          <p>
+            No {noun.one}&apos;s title or id contains “{filter.trim()}”.
+          </p>
           <Button variant="secondary" compact onClick={() => setFilter("")}>
             Clear the filter
           </Button>
         </div>
       ) : (
         <div className="child-tickets-groups">
-          {groups.map(({ state, items }) => (
+          {groups.map(({ state, items }) => {
+            const group = windowed(state, items);
+            return (
               // A filter opens every group it matched in: a hit behind a fold
               // reads as no hit.
               <details
@@ -123,18 +208,11 @@ export function ChildTicketsList({ nodes, selectedId, expandedIds, onSelect, onT
                   <span>{TICKET_STATE_LABELS[state]}</span>
                   <span className="child-tickets-count">{items.length}</span>
                 </summary>
-                <TicketTree
-                  nodes={items}
-                  selectedId={selectedId}
-                  expandedIds={expandedIds}
-                  onSelect={onSelect}
-                  onToggle={onToggle}
-                  onAddChild={onAddChild}
-                  showExternalId
-                  presentation="compact"
-                />
+                {tree(group.items, "compact")}
+                {group.more}
               </details>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>
