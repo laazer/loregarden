@@ -15,7 +15,6 @@ from loregarden.agents.executors.bridge_cards import ApprovalCardsMixin
 from loregarden.agents.executors.bridge_state import BridgeResult, LoopState, RunContext
 from loregarden.agents.executors.stream_json import build_control_response
 from loregarden.models.domain import (
-    AgentRun,
     ReworkStopReason,
     RunStatus,
     StageStatus,
@@ -28,7 +27,6 @@ from loregarden.services.agent_scope import (
     relative_to_root,
 )
 from loregarden.services.rework_feedback import record_reroute_exhausts_budget
-from loregarden.services.runs import run_state
 from loregarden.services.studio_routing import resolve_scope_reroute_pin
 from loregarden.services.workflow_state import set_stage_status
 from sqlmodel import Session
@@ -141,16 +139,8 @@ class ScopeRerouteMixin(ApprovalCardsMixin):
             # No sibling can take this path (e.g. infra) or the handoff budget is
             # spent — fall back to halting the ticket for a human.
             self._mark_stage_blocked(scope, scope_denial)
-        run = self.session.get(AgentRun, run_id)
-        if run:
-            run_state.transition(
-                run,
-                RunStatus.FAILED,
-                failure_text=scope_denial,
-                caller="bridge_scope_reroute._scope_denial_result",
-            )
-            self.session.add(run)
-            self.session.commit()
+        # Reported, not written: `complete_run` ends the run, as for a rejected
+        # permission (`permission_bridge._fail_after_rejection`).
         proc.kill()
         return BridgeResult(
             status=RunStatus.FAILED,

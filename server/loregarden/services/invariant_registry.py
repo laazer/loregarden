@@ -126,6 +126,7 @@ from loregarden.services.rework_cap_checks import REWORK_PAUSES_STAND_ON_CHARGED
 from loregarden.services.runs.run_ending_invariants import (
     RUN_PARENTS_END_WITH_THEIR_RUN,
     RUNS_COMPLETE_ONCE,
+    RUNS_END_THROUGH_THEIR_COMPLETION,
 )
 from loregarden.services.runs.run_failure_invariant import FAILED_RUNS_HAVE_A_FAILURE_KIND
 from loregarden.services.runs.run_output_sweep import SETTLED_RUNS_LEAVE_NO_OUTPUT_FILES
@@ -274,6 +275,7 @@ INVARIANTS: tuple[Invariant, ...] = (
     RUN_PARENTS_END_WITH_THEIR_RUN,
     LANDED_WORK_REACHES_THE_BASE,
     RUNS_COMPLETE_ONCE,
+    RUNS_END_THROUGH_THEIR_COMPLETION,
     FAILED_RUNS_HAVE_A_FAILURE_KIND,
     PRE_SPAWN_FAILURES_ARE_NOT_WORK,
     BLOCKS_TAKE_THEIR_FAILED_RUNS_KIND,
