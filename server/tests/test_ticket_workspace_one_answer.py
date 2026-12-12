@@ -157,8 +157,14 @@ MIN_FILES_SCANNED = 500
 #: (`workspace_id: str`, `models/domain/tables.py`, not nullable), the invariant
 #: repair reopening the group's repository to remove a spare attempt tree. The
 #: other 40 are unchanged, so this is package growth, not reach.
+#: 42 on `integration/lg-milestone-that-491` (2026-12-12): one site added,
+#: `services/stale_ticket_checkouts.stale_ticket_checkouts`'s `session.get(Workspace,
+#: row.workspace_id)` on a `Worktree` receiver (`workspace_id: str`,
+#: `models/domain/git_tables.py`, not nullable), the lg-milestone-that-3250 detector
+#: reopening a live worktree's repository to judge its checkout. The other 41 are
+#: unchanged (diffed against main `ee03e929`), so this is package growth, not reach.
 #: Move this number only with that distinction measured and written down.
-NON_NULLABLE_RECEIVER_LOOKUPS = 41
+NON_NULLABLE_RECEIVER_LOOKUPS = 42
 
 #: Receiver prefixes the walk must see through, because real sites use them.
 #: Spelled as a comment rather than a list: `self.ticket`, `orch.ticket` and

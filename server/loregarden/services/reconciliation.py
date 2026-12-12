@@ -65,6 +65,7 @@ from loregarden.services.invariant_registry import (
     CAPACITY_BLOCKS_RESUME,
     CAPACITY_WAITS_ARE_NOT_WORK,
     CHAT_TURNS_CANCELLED_WHILE_QUEUED_STAY_UNSTARTED,
+    CHECKOUTS_FOLLOW_THEIR_BRANCH,
     CHECKOUTS_KEEP_THEIR_BRANCH,
     CLEANED_WORKTREE_ROWS_LEAVE_NO_CHECKOUT,
     CLEANED_WORKTREE_ROWS_LEAVE_NO_REGISTRATION,
@@ -574,6 +575,11 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # ref to its commits after the removal failed (lg-external-harness-1166).
     # Report-only; the commits may still be wanted.
     _invariant(CHECKOUTS_KEEP_THEIR_BRANCH),
+    # A live checkout whose index sits at an ancestor of the branch it holds: a
+    # ref moved out from under it and the alignment that follows the move did
+    # not land (lg-milestone-that-3250). Repaired with the same two-tree
+    # `read-tree` the guard uses, which refuses rather than overwriting.
+    _invariant(CHECKOUTS_FOLLOW_THEIR_BRANCH),
     # A finished ticket's tree whose work is on base, kept until the next boot
     # because the startup sweep is the only pass that retires one
     # (lg-worktrees-branches-3058). Not at startup: `reconcile_worktrees` already

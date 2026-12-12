@@ -160,6 +160,26 @@ def directory_state(path: Path | str) -> DirectoryState:
     return DirectoryState.PRESENT if stat_module.S_ISDIR(info.st_mode) else DirectoryState.ABSENT
 
 
+def present_or_not_judged(path: Path | str, *, about: str) -> bool:
+    """`directory_state` as a bool, with a filesystem that will not say counting as absent.
+
+    The reading every row-level detector wants: a path it cannot judge is one it
+    must not act on, and the refusal to answer is logged under ``about`` (the
+    row and ticket it was asked about) rather than swallowed. `directory_state`
+    stays the raising answer for callers that must distinguish the two.
+    """
+    try:
+        return directory_state(path) is DirectoryState.PRESENT
+    except OSError:
+        logger.warning(
+            "%s at %s: the filesystem would not say whether it is there",
+            about,
+            path,
+            exc_info=True,
+        )
+        return False
+
+
 def _resolved_without_probing_it(path: Path) -> Path:
     """Where `path` really points, without stat-ing `path` itself.
 
