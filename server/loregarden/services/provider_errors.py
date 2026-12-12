@@ -8,6 +8,8 @@ The fallback chain's reasons, as an operator names them:
 - **Broken API or CLI**: `PROVIDER_ERROR`, read here. Retrying the same
   provider does not help, and another provider is ready now.
 - **Blocked by its environment**: `HARNESS_BLOCKED`, a stage report of kind `harness`.
+- **Model not on the plan**: `MODEL_UNAVAILABLE`, read here (`model_unavailable`).
+  The account cannot use the model the run asked for; no retry changes that.
 
 Only shapes measured in failed `agent_runs` are read here, never a guess at
 wording a CLI might use. A quota refusal is the usage-limit reason, and the
@@ -21,6 +23,8 @@ have met the same machine, so those stay with the transient retry.
 """
 
 from __future__ import annotations
+
+import re
 
 from loregarden.services.network_wait import is_network_unreachable
 from loregarden.services.usage_limits import detect_usage_limit
@@ -39,15 +43,44 @@ _CLI_SIGNATURES: tuple[tuple[str, str], ...] = (
 )
 
 
+#: Lowercased signatures of a provider refusing the model itself. Measured: nine
+#: Codex runs on 2026-12-03 ended `"code":"model_not_found"`,
+#: `"subreason":"model_not_in_accessible_catalog"`, "The 'gpt-5.5' model is not
+#: supported when using Codex with a ChatGPT account." The codes are the API's
+#: own, so they hold when the prose is reworded.
+_MODEL_SIGNATURES = (
+    "model_not_found",
+    "model_not_in_accessible_catalog",
+    "model is not supported when using codex with a chatgpt account",
+)
+
+_MODEL_NAME = re.compile(r"the '(?P<model>[^']{1,80})' model is not supported", re.IGNORECASE)
+
+
+def _cli_text(stdout: str, stderr: str) -> str:
+    """stderr and the CLI's final line only: the rest of stdout is the agent's own
+    writing, and an agent editing this module writes every signature in it."""
+    last = next((line for line in reversed(stdout.splitlines()) if line.strip()), "")
+    return f"{stderr}\n{last}"
+
+
+def model_unavailable(stdout: str, stderr: str) -> str:
+    """The provider's own words refusing the run's model, or "" when it did not."""
+    text = _cli_text(stdout, stderr)
+    lowered = text.lower()
+    if not any(signature in lowered for signature in _MODEL_SIGNATURES):
+        return ""
+    named = _MODEL_NAME.search(text)
+    model = f"'{named.group('model')}'" if named else "the requested model"
+    return f"the account's plan does not include {model} (model_not_found)"
+
+
 def provider_error(stdout: str, stderr: str) -> str:
     """What broke in the provider's API or CLI, or "" when nothing here says it did."""
     if detect_usage_limit(stdout, stderr) is not None or is_network_unreachable(stdout, stderr):
         return ""
-    # stderr and the CLI's final line only: the rest of stdout is the agent's own
-    # writing, and an agent editing this module writes every signature above.
-    last = next((line for line in reversed(stdout.splitlines()) if line.strip()), "")
-    lowered = f"{stderr}\n{last}".lower()
+    lowered = _cli_text(stdout, stderr).lower()
     return next((what for signature, what in _CLI_SIGNATURES if signature in lowered), "")
 
 
-__all__ = ["provider_error"]
+__all__ = ["model_unavailable", "provider_error"]

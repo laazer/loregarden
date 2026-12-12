@@ -55,7 +55,7 @@ from loregarden.services.cli_settings import (
     resolve_effective_adapter,
 )
 from loregarden.services.image_input import image_input_adapter
-from loregarden.services.provider_errors import provider_error
+from loregarden.services.provider_errors import model_unavailable, provider_error
 from loregarden.services.provider_unavailability import live_unavailability, mark_unavailable
 from loregarden.services.stages.stage_report import StageReport
 from loregarden.services.usage_limits import run_usage_limit
@@ -79,6 +79,7 @@ CAUSE_WORDS: dict[ProviderUnavailableCause, str] = {
     ProviderUnavailableCause.TRANSIENT_BUDGET_EXHAUSTED: "still failing after retries",
     ProviderUnavailableCause.HARNESS_BLOCKED: "blocked by its environment",
     ProviderUnavailableCause.PROVIDER_ERROR: "API or CLI broken",
+    ProviderUnavailableCause.MODEL_UNAVAILABLE: "model not on the plan",
 }
 
 #: How long a broken API or CLI keeps its provider out of the workspace. An outage
@@ -93,6 +94,17 @@ _STAGE_ONLY_CAUSES = frozenset(
         ProviderUnavailableCause.TRANSIENT_BUDGET_EXHAUSTED,
         ProviderUnavailableCause.HARNESS_BLOCKED,
     }
+)
+
+
+#: Causes that are facts about the account, stated by the provider itself: a quota
+#: and a plan without the model. Marked for the workspace with or without a chain
+#: and under a pinned provider too, because every later dispatch onto that
+#: provider meets the same refusal (49 Codex runs on 2026-12-05 did, across four
+#: stages, with nothing recorded). The other causes keep to the chain: a missing
+#: CLI or a failed sign-in is fixed by a person whose next resume should just run.
+ACCOUNT_CAUSES = frozenset(
+    {ProviderUnavailableCause.USAGE_LIMIT, ProviderUnavailableCause.MODEL_UNAVAILABLE}
 )
 
 
@@ -387,6 +399,9 @@ def classify_refusal(
         return Refusal(ProviderUnavailableCause.BINARY_MISSING, None, detail)
     if is_cli_auth_failure(stderr):
         return Refusal(ProviderUnavailableCause.AUTH_FAILURE, None, detail)
+    refused_model = model_unavailable(stdout, stderr)
+    if refused_model:
+        return Refusal(ProviderUnavailableCause.MODEL_UNAVAILABLE, None, refused_model)
     broke = provider_error(stdout, stderr)
     if broke:
         reset = datetime.now(timezone.utc) + PROVIDER_ERROR_COOLDOWN
@@ -419,9 +434,15 @@ def plan_switch(
     """Record the refusal and pick the next provider; None when the chain does not apply.
 
     None means: no chain, a forced provider, or a run whose adapter is unknown.
-    The caller then settles the run exactly as it would have without this module.
+    The caller then settles the run exactly as it would have without this module,
+    except that an account cause (`ACCOUNT_CAUSES`) is still marked for the
+    workspace first, so the next dispatch does not spend a run rediscovering it.
     """
-    if not from_adapter or _forced(ticket_adapter) or not parse_chain(workspace):
+    if not from_adapter:
+        return None
+    if _forced(ticket_adapter) or not parse_chain(workspace):
+        if refusal.cause in ACCOUNT_CAUSES:
+            _mark(session, workspace, from_adapter, refusal, run.id)
         return None
     record_tried(
         session,
@@ -436,15 +457,7 @@ def plan_switch(
         # about that stage, not about the provider for the whole workspace (a
         # server reload storm spends retries too; Codex's sandbox stopping a
         # sprite generation says nothing about Codex reviewing code).
-        mark_unavailable(
-            session,
-            workspace_id=workspace.id,
-            adapter=from_adapter,
-            cause=refusal.cause,
-            reset_at=refusal.reset_at,
-            detail=refusal.detail,
-            run_id=run.id,
-        )
+        _mark(session, workspace, from_adapter, refusal, run.id)
     choice = resolve_dispatch_choice(
         session,
         workspace=workspace,
@@ -464,6 +477,20 @@ def plan_switch(
     resets = [reset for _a, _c, reset in unavailable if reset is not None]
     clear_tried(session, ticket_id, run.stage_key)
     return SwitchPlan(from_adapter, "", min(resets) if resets else None, tuple(unavailable))
+
+
+def _mark(
+    session: Session, workspace: Workspace, adapter: str, refusal: Refusal, run_id: str
+) -> None:
+    mark_unavailable(
+        session,
+        workspace_id=workspace.id,
+        adapter=adapter,
+        cause=refusal.cause,
+        reset_at=refusal.reset_at,
+        detail=refusal.detail,
+        run_id=run_id,
+    )
 
 
 def _unavailable_now(
@@ -515,6 +542,18 @@ def exhausted_message(plan: SwitchPlan, stage_key: str) -> str:
     return "\n".join(lines)
 
 
+def held_message(
+    adapter: str, cause: ProviderUnavailableCause, reset: datetime, stage_key: str
+) -> str:
+    """The block reason when a dispatch is refused because its provider is out until ``reset``."""
+    return (
+        f"{adapter_label(adapter)} is {CAUSE_WORDS[cause]} until {_when(reset)}, so stage "
+        f"'{stage_key}' was not started: it would meet the same refusal. It resumes on its "
+        "own then. To run it sooner, add another provider to the workspace's fallback "
+        "chain, or clear the provider in Settings → Agent runtime once it works again."
+    )
+
+
 def switch_note(choice: RuntimeChoice) -> str:
     """The run-log line that says this run moved providers, or ""."""
     if not choice.switched or choice.cause is None:
@@ -529,9 +568,11 @@ __all__ = [
     "CAUSE_WORDS",
     "PROVIDER_ERROR_COOLDOWN",
     "harness_refusal",
+    "held_message",
     "Refusal",
     "RuntimeChoice",
     "SwitchPlan",
+    "ACCOUNT_CAUSES",
     "classify_refusal",
     "choice_for_run",
     "clear_tried",

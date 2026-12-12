@@ -102,6 +102,7 @@ from loregarden.services.pre_spawn_failure_invariant import (
     PRE_SPAWN_FAILURES_ARE_NOT_WORK,
 )
 from loregarden.services.proven_evidence_ledger import PROVEN_EVIDENCE_IS_NOT_HELD_OPEN
+from loregarden.services.provider_refusal_invariant import PROVIDER_REFUSALS_ARE_MARKED
 from loregarden.services.queue_invariants import (
     ESCALATED_BLOCKS_HOLD_NO_LANE,
     EVERY_BUSY_LANE_HAS_AN_OCCUPANT,
@@ -229,6 +230,7 @@ INVARIANTS: tuple[Invariant, ...] = (
     BLOCK_REASONS_CARRY_NO_TERMINAL_CODES,
     BLOCK_REASONS_NAME_A_CAUSE,
     USAGE_LIMIT_BLOCKS_ARE_PARKED,
+    PROVIDER_REFUSALS_ARE_MARKED,
     CLOSED_TICKETS_HOLD_NO_PENDING_CARDS,
     CLOSED_TICKETS_HOLD_NO_PENDING_HANDOVERS,
     QUESTIONS_AND_DECISIONS_ARE_ONE_ITEM,

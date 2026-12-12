@@ -128,6 +128,7 @@ from loregarden.services.invariant_registry import (
     PARKED_STARTS_KEEP_THEIR_KEY,
     PRE_SPAWN_FAILURES_ARE_NOT_WORK,
     PROVEN_EVIDENCE_IS_NOT_HELD_OPEN,
+    PROVIDER_REFUSALS_ARE_MARKED,
     PUBLISH_CARDS_CLOSE,
     QUESTIONS_AND_DECISIONS_ARE_ONE_ITEM,
     QUEUED_ENTRIES_NAME_THE_CURRENT_HEAD,
@@ -400,6 +401,9 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # marker (one from before #618, or a writer that skipped it) is parked
     # here, so the resume below can take it in the same pass.
     _invariant(USAGE_LIMIT_BLOCKS_ARE_PARKED),
+    # Marks a provider whose quota refusal nothing recorded, so the next dispatch
+    # onto it is held (`provider_dispatch_hold`) rather than spawned into it.
+    _invariant(PROVIDER_REFUSALS_ARE_MARKED),
     SweepStep("resume_usage_limit_waits", resume_usage_limit_waits),
     SweepStep("resume_stranded_stages", resume_stranded_stages),
     # Report-only, like the monitor scan: it previews each live tree's refresh
