@@ -4,7 +4,7 @@ import { Button } from "../ui/Button";
 
 /** What the conversation on each kind of screen is for, in one line. */
 const SCOPE_LINE: Record<string, string> = {
-  "ticket-triage": "Ask about this ticket: what is blocking it, or what its last run did.",
+  "ticket-triage": "Baxter drives this ticket to done on main. Open the full page for its cards.",
   "branch-triage": "Ask about this branch, or have Baxter commit and ship it.",
   "baxter-home": "Ask about anything in this workspace, or have Baxter do it.",
   "baxter-research":

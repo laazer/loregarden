@@ -23,6 +23,7 @@ import { ThinkingPrimitive } from "./ThinkingPrimitive";
 import { TicketListPrimitive } from "./TicketListPrimitive";
 import { TicketPrimitive } from "./TicketPrimitive";
 import { TicketWorkflowPrimitive } from "./TicketWorkflowPrimitive";
+import { TicketCriteriaPrimitive, TicketDonePrimitive } from "./TicketSectionPrimitives";
 import { TodoListPrimitive } from "./TodoListPrimitive";
 import type { ChatPart, LaterUserReply, PrimitiveKind, PrimitiveSubmit, UnknownPart } from "./types";
 import { WorkflowPrimitive } from "./WorkflowPrimitive";
@@ -57,6 +58,8 @@ export const PRIMITIVE_RENDERERS: Record<PrimitiveKind, Renderer> = {
   thinking: ThinkingPrimitive as Renderer,
   ticket: TicketPrimitive as Renderer,
   ticket_workflow: TicketWorkflowPrimitive as Renderer,
+  ticket_criteria: TicketCriteriaPrimitive as Renderer,
+  ticket_done: TicketDonePrimitive as Renderer,
   parent_ticket: ParentTicketPrimitive as Renderer,
   ticket_list: TicketListPrimitive as Renderer,
   status_column: StatusColumnPrimitive as Renderer,

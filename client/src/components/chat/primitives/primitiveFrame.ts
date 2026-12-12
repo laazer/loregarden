@@ -11,6 +11,8 @@ export const PRIMITIVE_SIZES: Record<PrimitiveKind, PrimitiveSize> = {
   thinking: "regular",
   ticket: "regular",
   ticket_workflow: "wide",
+  ticket_criteria: "regular",
+  ticket_done: "regular",
   parent_ticket: "wide",
   ticket_list: "wide",
   status_column: "regular",

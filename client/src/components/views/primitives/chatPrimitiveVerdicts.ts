@@ -60,6 +60,16 @@ export const CHAT_PRIMITIVE_VERDICTS: Record<PrimitiveKind, ChatPrimitiveAudit> 
     needs: "`ticket_id`; same fetch as `ticket`, plus the stage timeline off `data.stages`.",
     reason: "The timeline is drawn from the fetched ticket, so the setting is still one id.",
   },
+  ticket_criteria: {
+    verdict: "adaptable",
+    needs: "`ticket_id`; the body fetches the ticket's criteria and settlements itself.",
+    reason: "One id the operator already knows; the same body the ticket page shows.",
+  },
+  ticket_done: {
+    verdict: "adaptable",
+    needs: "`ticket_id`; the body fetches the ticket and its criteria itself.",
+    reason: "One id the operator already knows; the same body the ticket's Finish card shows.",
+  },
   parent_ticket: {
     verdict: "adaptable",
     needs: "`ticket_id`; fetches the ticket and `api.tickets({parent_ticket_id})`.",

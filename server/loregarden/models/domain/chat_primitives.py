@@ -25,22 +25,35 @@ class ThinkingPart(BaseModel):
     collapsed: bool = True
 
 
-class TicketPart(BaseModel):
+class TicketRefPart(BaseModel):
+    """A card about exactly one ticket, named by ``ticket_id``; the resolver canonicalizes it."""
+
+    ticket_id: str
+    title: str | None = None
+
+
+class TicketPart(TicketRefPart):
     primitive: Literal["ticket"] = "ticket"
-    ticket_id: str
-    title: str | None = None
 
 
-class TicketWorkflowPart(BaseModel):
+class TicketWorkflowPart(TicketRefPart):
     primitive: Literal["ticket_workflow"] = "ticket_workflow"
-    ticket_id: str
-    title: str | None = None
 
 
-class ParentTicketPart(BaseModel):
+class TicketCriteriaPart(TicketRefPart):
+    """A ticket's acceptance criteria, with how each was answered for (the page's Criteria card)."""
+
+    primitive: Literal["ticket_criteria"] = "ticket_criteria"
+
+
+class TicketDonePart(TicketRefPart):
+    """Whether a ticket is finished: on main, every criterion answered for (`ticket_done_check`)."""
+
+    primitive: Literal["ticket_done"] = "ticket_done"
+
+
+class ParentTicketPart(TicketRefPart):
     primitive: Literal["parent_ticket"] = "parent_ticket"
-    ticket_id: str
-    title: str | None = None
 
 
 class _TicketSetPart(BaseModel):
@@ -421,6 +434,8 @@ ChatPart = Annotated[
     | ThinkingPart
     | TicketPart
     | TicketWorkflowPart
+    | TicketCriteriaPart
+    | TicketDonePart
     | ParentTicketPart
     | TicketListPart
     | StatusColumnPart
@@ -456,6 +471,8 @@ KNOWN_PRIMITIVES = frozenset(
         "thinking",
         "ticket",
         "ticket_workflow",
+        "ticket_criteria",
+        "ticket_done",
         "parent_ticket",
         "ticket_list",
         "status_column",
