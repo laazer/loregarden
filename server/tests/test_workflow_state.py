@@ -509,8 +509,10 @@ def test_reaching_terminal_resolves_stages_the_ticket_never_reached(
         # Everything resolved except one mid-workflow stage, as if a branch had
         # routed around it.
         stranded = keys[len(keys) // 2]
+        resolved = parse_stage_map(instance, stages)
         for key in keys:
-            if key != stranded:
+            # A stage the seed already pruned is resolved; WONT_DO -> DONE is not an edge.
+            if key != stranded and resolved[key] is not StageStatus.WONT_DO:
                 set_stage_status(ticket, instance, stages, key, StageStatus.DONE)
         set_stage_status(ticket, instance, stages, stranded, StageStatus.PENDING)
         ticket.workflow_stage_key = "done"

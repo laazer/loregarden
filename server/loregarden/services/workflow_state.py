@@ -18,6 +18,7 @@ from loregarden.models.domain import (
     WorkflowStageDef,
     WorkflowStageView,
 )
+from loregarden.services import stage_state
 from loregarden.services.tickets.ticket_state_service import derive, record_derived_change
 from sqlalchemy import inspect as sa_inspect
 from sqlmodel import SQLModel
@@ -307,7 +308,9 @@ def reconcile_workflow_state(
         record_derived_change(ticket, actor="workflow")
 
     instance.current_stage_key = current_key
-    instance.stages_json = serialize_stage_map(stage_map, stages, notes=parse_stage_notes(instance))
+    stage_state.rewrite_stages(
+        instance, serialize_stage_map(stage_map, stages, notes=parse_stage_notes(instance))
+    )
 
     # Stamp only a row that really changed — here or by the caller before it
     # handed the row over (`set_stage_status` edits `stages_json` first). This
@@ -367,7 +370,7 @@ def set_stage_status(
             notes[stage_key] = note
         else:
             notes.pop(stage_key, None)
-    instance.stages_json = serialize_stage_map(stage_map, stages, notes=notes)
+    stage_state.rewrite_stages(instance, serialize_stage_map(stage_map, stages, notes=notes))
     reconcile_workflow_state(ticket, instance, stages, persist=False)
     return stage_map
 

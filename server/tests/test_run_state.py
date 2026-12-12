@@ -452,7 +452,30 @@ def _values_set_status(node: ast.AST) -> bool:
     )
 
 
+#: Text every offence needs: an assignment to ``.status``, an `AgentRun`
+#: constructor or ``update(AgentRun)``, ``setattr(..., "status")``,
+#: ``sqlmodel_update`` or raw SQL on ``agent_runs``. A file with none of them is
+#: not parsed: two AST walks over every module was over CI's 5 s test ceiling.
+_COULD_WRITE_STATUS = re.compile(
+    r"\.status\s*[:+]?=|AgentRun|[\"']status[\"']|sqlmodel_update|agent_runs"
+)
+
+#: The only callee names `_call_offence` can flag. Checked before `ast.unparse`,
+#: which was most of the scan's time when run on every call in the package.
+_FLAGGED_CALLEES = frozenset({"AgentRun", "values", "setattr", "sqlmodel_update"})
+
+
+def _callee_name(func: ast.expr) -> str:
+    if isinstance(func, ast.Name):
+        return func.id
+    if isinstance(func, ast.Attribute):
+        return func.attr
+    return ""
+
+
 def _call_offence(node: ast.Call) -> str | None:
+    if _callee_name(node.func) not in _FLAGGED_CALLEES:
+        return None
     func = ast.unparse(node.func)
     if func == "AgentRun" or func.endswith(".AgentRun"):
         return _constructor_offence(node)
@@ -503,6 +526,8 @@ def _not_agent_run_names(tree: ast.AST) -> set[str]:
 
 def run_status_offences(source: str) -> list[tuple[int, str]]:
     """Every line in ``source`` that writes a run's status other than via `run_state`."""
+    if not _COULD_WRITE_STATUS.search(source):
+        return []
     tree = ast.parse(source)
     others = _not_agent_run_names(tree)
     return [
