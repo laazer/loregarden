@@ -34,6 +34,8 @@ export type ArtifactTab =
   | "pr"
   | "approvals"
   | "hive"
+  /** Baxter's thread on this ticket, beside its cards: where it is driven to done. */
+  | "chat"
   /**
    * The only pane that is not about the selected ticket: every workflow-monitor
    * finding across every ticket. It lives here rather than in its own page
@@ -44,7 +46,7 @@ export type ArtifactTab =
   | "monitor";
 
 /** Every routable ticket pane. */
-export const ARTIFACT_TABS: ArtifactTab[] = ["timeline", "map", "diff", "outputs", "pr", "approvals", "hive", "monitor"];
+export const ARTIFACT_TABS: ArtifactTab[] = ["timeline", "map", "diff", "outputs", "pr", "approvals", "hive", "chat", "monitor"];
 
 /** The tab strip; the rest sit behind "More". */
 export const PRIMARY_ARTIFACT_TABS: ArtifactTab[] = ["timeline", "map", "diff", "outputs", "pr", "approvals"];
@@ -250,6 +252,11 @@ export function ticketUuidForRef(
   return uuidByRef[ref] ?? null;
 }
 
+/** Whether `pathname` is a ticket's Chat view, which composes its own thread. */
+export function isTicketChatPath(pathname: string): boolean {
+  return artifactTabFromPath(pathname) === "chat";
+}
+
 export function artifactTabFromPath(pathname: string): ArtifactTab | null {
   const match = pathname.match(TICKET_PATH_RE);
   if (!match?.[2]) return null;
@@ -282,6 +289,16 @@ export const INITIATIVE_SUGGESTIONS_PATH = "/initiatives/suggest";
 export function initiativePath(initiativeId: string): string {
   const ref = useTicketRefStore.getState().refByUuid[initiativeId] ?? initiativeId;
   return `/initiatives/${encodeURIComponent(ref)}`;
+}
+
+/** An initiative's Drive view: Baxter finishing it, in the chat layout. */
+export function initiativeDrivePath(initiativeId: string): string {
+  return `${initiativePath(initiativeId)}/drive`;
+}
+
+/** Whether a path is an initiative's Drive view, which composes for its own thread. */
+export function isInitiativeDrivePath(pathname: string): boolean {
+  return /^\/initiatives\/[^/]+\/drive\/?$/.test(pathname);
 }
 
 /** The id a `/initiatives/:id` URL names — usually the shareable id, not the UUID — or null on the list, the suggestions and elsewhere. */

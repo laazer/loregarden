@@ -36,6 +36,7 @@ from pathlib import Path
 
 from loregarden.models.domain import Ticket
 from loregarden.services.branch_names import resolve_ticket_branch
+from loregarden.services.git import git_checkouts
 from loregarden.services.git.git_merge_noco import (
     MergeOutcome,
     MoveRef,
@@ -65,32 +66,12 @@ def _fix_base_ref(own: str) -> str:
     return f"{FIX_BASE_PREFIX}{own}"
 
 
-class _CheckoutLookupError(RuntimeError):
-    """`git worktree list` failed, so whether the branch is checked out is unknown."""
-
-
 def _git(cwd: Path, *args: str):
     return run_git(list(args), cwd=str(cwd), check=False, capture_output=True, text=True)
 
 
 def _words(result, fallback: str) -> str:
     return (result.stderr or result.stdout or fallback).strip()
-
-
-def _checkout_holding(repo_root: Path, branch: str) -> Path | None:
-    """The working tree that has ``branch`` checked out, or None when none does."""
-    listed = _git(repo_root, "worktree", "list", "--porcelain")
-    if listed.returncode != 0:
-        # "Unknown" must not read as "nobody": moving the ref under a checkout
-        # would leave it showing every merged file as a local revert.
-        raise _CheckoutLookupError(_words(listed, "git worktree list failed"))
-    path: Path | None = None
-    for line in listed.stdout.splitlines():
-        if line.startswith("worktree "):
-            path = Path(line.removeprefix("worktree "))
-        elif line == f"branch refs/heads/{branch}" and path is not None:
-            return path
-    return None
 
 
 def _merge_in_checkout(checkout: Path, own: str, integration: str) -> SyncOutcome:
@@ -143,12 +124,16 @@ def _take(repo_root: Path, *, own: str, integration: str) -> SyncOutcome:
         return SyncOutcome(True)
     if is_ancestor(repo_root, tips.of(integration), tips.of(own)):
         return SyncOutcome(True)
+    # The lookup is `git_checkouts`', which keeps the rule this module had:
+    # "unknown" must not read as "nobody", or the ref moves under a checkout
+    # nobody looked at. Merging in place below is deliberately NOT a ref move,
+    # so only the lookup moved out (lg-milestone-that-3250).
     try:
-        checkout = _checkout_holding(repo_root, own)
-    except _CheckoutLookupError as exc:
+        holding = git_checkouts.checkouts_holding(repo_root, own)
+    except git_checkouts.CheckoutLookupError as exc:
         return SyncOutcome(False, f"cannot tell whether {own} is checked out: {exc}")
-    if checkout is not None:
-        return _merge_in_checkout(checkout, own, integration)
+    if holding:
+        return _merge_in_checkout(holding[0], own, integration)
     outcome = advance_tips(
         repo_root, tips, target=own, source=integration, subject=f"Take {integration} into {own}"
     )

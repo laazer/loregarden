@@ -12,6 +12,7 @@ from typing import Any
 
 from loregarden.models.domain.appetite_enums import AppetiteSource
 from loregarden.models.domain.autopilot_timing import AutopilotSchedule, AutopilotStop
+from loregarden.models.domain.drive_schemas import DriveView
 from loregarden.models.domain.enums import TicketState
 from loregarden.models.domain.plan_enums import (
     AutopilotAction,
@@ -251,6 +252,35 @@ class AppetiteSet(BaseModel):
     source: AppetiteSource = AppetiteSource.OPERATOR_EDIT
 
 
+class LedgerItem(BaseModel):
+    id: str
+    external_id: str
+    title: str
+
+
+class DoneLedgerView(BaseModel):
+    """The plan's leaves, each in the one bucket that says how far it got.
+
+    Built by `services.initiative_done_ledger`; the buckets sum to ``total``.
+    """
+
+    #: Done, and a commit on the base holds it.
+    on_base: list[LedgerItem] = []
+    #: Done and landed on its tree's branch; the tree is not on the base yet.
+    landed_not_on_base: list[LedgerItem] = []
+    #: Done with no landing recorded: rolled up, delivered by a PR outside the
+    #: pipeline, or closed without delivering. A question to check, not a verdict.
+    done_not_landed: list[LedgerItem] = []
+    #: Closed as won't-do: settled, carries no delivery.
+    dropped: list[LedgerItem] = []
+    #: Open leaves by plan status.
+    open_by_status: dict[NodeStatus, list[LedgerItem]] = {}
+    total: int = 0
+    open_count: int = 0
+    #: Nothing open and nothing done that the base does not hold. False for an empty plan.
+    finished: bool = False
+
+
 class InitiativePlanView(BaseModel):
     id: str
     external_id: str
@@ -288,6 +318,10 @@ class InitiativePlanView(BaseModel):
     baseline: BaselineView | None = None
     #: What the accept-blueprint dialog states before it writes (AC10).
     baseline_preview: BaselinePreview | None = None
+    #: Whether the work is finished on main, apart from what the ticket states say.
+    done_ledger: DoneLedgerView = DoneLedgerView()
+    #: Whether the triage thread wakes itself on a stall, and how its last wake went.
+    drive: DriveView = DriveView()
     generated_at: datetime
 
 

@@ -511,6 +511,7 @@ def ticket_detail(session: Session, ticket: Ticket) -> TicketDetail:
         # agent cannot be told different numbers (`cycle_payload`).
         cycles=cycles_view(session, ticket),
         no_diff_reason=ticket.no_diff_reason,
+        archetype=ticket.archetype,
         **piece_fields_of(ticket),
         baseline_estimate_cycles=ticket.baseline_estimate_cycles,
         validation_reference=parse_stored_validation_reference(ticket.validation_reference_json),

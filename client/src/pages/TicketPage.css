@@ -535,3 +535,11 @@
     width: 100%;
   }
 }
+
+/* The Chat view gives the thread the height: a one-line title (whole on hover). */
+.ticket-page--chat .ticket-page-title {
+  font-size: var(--fs-lead);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

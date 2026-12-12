@@ -5,6 +5,7 @@
 // field. Re-exported from `types.ts`, so importers are unaffected.
 
 import type { ChatBranch, ChatFocus, FeatureLoop } from "./chatWorkbenchTypes";
+import type { DriveWake } from "./driveTypes";
 import type { ChatPart } from "../components/chat/primitives/types";
 import type { TicketReviewKit } from "./reviewApi";
 import type { TicketState, WorkspaceRuntimeSettings } from "./types";
@@ -126,6 +127,10 @@ export interface Approval {
   survey_card?: SurveyCard | null;
   /** Approve and Reject would only close this card: nothing acts on either. */
   close_only?: boolean;
+  /** Ignore is this card's one answer (a stopped merge-queue entry): no other button. */
+  ignore_only?: boolean;
+  /** A merge-queue stopped card whose PR later merged through the queue. */
+  merged_later?: boolean;
   status?: string;
   run_id: string;
   tool_name: string;
@@ -159,6 +164,8 @@ export interface ApprovalHistoryItem {
   ticket_external_id: string;
   /** Mirrors `RelayRecord`: present when an agent answered with the operator's words. */
   relay?: ApprovalRelay | null;
+  /** A merge-queue stopped card whose PR later merged through the queue. */
+  merged_later?: boolean;
 }
 
 /** The operator's words an agent answered an inbox item with (`services/operator_relay_record.py`). */
@@ -188,6 +195,8 @@ export interface TriageMessage {
   /** Home chat user turns only; absent on every other surface. */
   attachments?: ChatAttachment[];
   created_at: string;
+  /** Set on a reply Drive woke the thread for; the thread draws it as an activity row. */
+  wake?: DriveWake | null;
 }
 
 /** One Home Baxter conversation, as the archive lists it. */

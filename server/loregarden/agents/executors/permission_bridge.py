@@ -295,22 +295,15 @@ def _fail_after_rejection(
     runner: PermissionBridgeRunner,
     *,
     scope: ApprovalScope,
-    run_id: str,
     proc: Any,
     state: LoopState,
 ) -> LoopStep:
     proc.kill()
     runner._mark_stage_blocked(scope, "Permission denied via Loregarden inbox")
-    run = runner.session.get(AgentRun, run_id)
-    if run:
-        run_state.transition(
-            run,
-            RunStatus.FAILED,
-            failure_text="Permission denied via Loregarden inbox",
-            caller="permission_bridge._fail_after_rejection",
-        )
-        runner.session.add(run)
-        runner.session.commit()
+    # The verdict is reported, not written: whoever ran this turn ends the run
+    # (`complete_run` for a stage, the chat's own settle for a chat turn). A
+    # FAILED written here made `complete_run` refuse the stage run's completion,
+    # skipping its event, its tail and its slot release (lg-workflow-integrity-3266).
     return LoopStep(
         "return",
         BridgeResult(
@@ -632,7 +625,7 @@ class PermissionBridgeRunner(FastApproveMixin, ScopeRerouteMixin):
         self._send_response(proc, response)
 
         if not resolution.approved:
-            return _fail_after_rejection(self, scope=scope, run_id=run_id, proc=proc, state=state)
+            return _fail_after_rejection(self, scope=scope, proc=proc, state=state)
 
         return _resume_after_approval(self, scope=scope, run_id=run_id, streamer=streamer)
 

@@ -30,6 +30,8 @@ from pathlib import Path
 
 from loregarden.models.domain import IntegrationBranchMove, Workspace
 from loregarden.services.active_workspaces import active_workspaces
+from loregarden.services.git import git_checkouts
+from loregarden.services.git.git_checkouts import CheckoutLookupError, checkouts_holding
 from loregarden.services.git.git_merge_noco import MoveRef, is_ancestor, rev
 from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.landing_survival import LandingsWouldBeLost, refuse_dropping_landings
@@ -103,6 +105,21 @@ def move_integration_branch(
     old_tip = rev(root, f"refs/heads/{branch}") if expected is None else expected
     if old_tip == new_tip:
         return None
+    # The checkout precheck is the FIRST thing a move settles, above the landing
+    # guard and above the settled-ref keep: a refusal must leave no settled ref
+    # and no ledger row for a move that never happened (lg-milestone-that-3250).
+    # A creation (no old tip) is not asked: a branch that does not exist yet is
+    # checked out nowhere, and the compare-and-swap below refuses it if it now does.
+    try:
+        holding = checkouts_holding(root, branch) if old_tip else ()
+        in_the_way = git_checkouts.refuse_before_moving(holding, before=old_tip, after=new_tip)
+    except CheckoutLookupError as exc:
+        raise BranchMoveRefused(
+            f"{branch} was not moved: whether a worktree has it checked out could not be "
+            f"read, and 'unknown' is not 'nobody': {exc}"
+        ) from exc
+    if in_the_way:
+        raise BranchMoveRefused(f"{branch} was not moved: {in_the_way}")
     forward = bool(old_tip and new_tip) and is_ancestor(root, old_tip, new_tip)
     if old_tip and not forward:
         refuse_dropping_landings(session, workspace, branch, new_tip=new_tip)
@@ -124,6 +141,16 @@ def move_integration_branch(
     # The ref has moved; the record of it must not wait on, or roll back with,
     # whatever else the caller has in flight.
     session.commit()
+    # Below the move and the row, with the list the precheck read. The ref HAS
+    # moved and there is no rollback — a second compare-and-swap has its own
+    # race and a second ledger row — so the refusal says so, or an operator
+    # goes and fixes a move that never happened. The window is
+    # `stale_ticket_checkouts`' invariant's.
+    stale = git_checkouts.align_after_moving(holding, before=old_tip, after=new_tip)
+    if stale:
+        raise BranchMoveRefused(
+            f"{branch} has already moved to {new_tip[:12]} and the move is refused: {stale}"
+        )
     logger.info(
         "%s moved %s from %s to %s: %s",
         writer,

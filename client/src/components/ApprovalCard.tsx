@@ -25,6 +25,7 @@ import { WaiveUnresolvedModal } from "./WaiveUnresolvedModal";
 import { Button } from "./ui/Button";
 import { Input } from "./ui/Input";
 import { Select } from "./ui/Select";
+import { StatusChip } from "./ui/StatusChip";
 import { OperatorWords } from "./OperatorWords";
 import { Textarea } from "./ui/Textarea";
 
@@ -393,7 +394,15 @@ export function ApprovalCard({
         style={clamped ? { maxHeight: COLLAPSED_BODY_MAX_HEIGHT } : undefined}
       >
       <div ref={bodyRef} style={{ padding: 12 }}>
-        <div style={{ fontWeight: 600, marginBottom: 8 }}>{approval.title}</div>
+        <div style={{ fontWeight: 600, marginBottom: 8 }}>
+          {approval.title}
+          {approval.merged_later ? (
+            <>
+              {" "}
+              <StatusChip tone="done" label="Merged later" title="This PR merged through the queue after it stopped" />
+            </>
+          ) : null}
+        </div>
         <div style={{ fontSize: "var(--fs-micro)", color: "var(--txl)", marginBottom: 8 }}>
           {/* Gate titles name the stage, not the ticket, so a batch of tickets
               parked at one gate read as the same card repeated. */}
@@ -753,7 +762,22 @@ export function ApprovalCard({
       )}
       {isGate && <BringInChangesButton workspaceSlug={approval.workspace_slug} />}
       <div style={{ display: "flex", borderTop: "1px solid var(--bd)" }}>
-        {approval.close_only ? (
+        {approval.ignore_only ? (
+          // A stopped merge-queue entry: nothing acts on Approve or Reject, and
+          // its retry is the command the card shows. Inspect, where the surface
+          // has it, still follows. Without an Ignore flow on this surface,
+          // Reject is the close, as on a close-only card.
+          <Button
+            variant="secondary"
+            style={{ flex: 1, borderRadius: 0 }}
+            disabled={isSubmitting}
+            aria-haspopup={requestIgnore && ignoreConfirms ? "dialog" : undefined}
+            aria-expanded={requestIgnore && ignoreConfirms ? ignoreModalOpen : undefined}
+            onClick={requestIgnore ?? (() => onReject())}
+          >
+            Ignore
+          </Button>
+        ) : approval.close_only ? (
           <CloseOnlyActions
             approval={approval}
             isSubmitting={isSubmitting}

@@ -14,13 +14,13 @@ import { type AgentsAssembleOptions, orchestrateBody } from "../components/Agent
 import type { StateUpdateDraft } from "../components/UpdateStateModal";
 import { runtimeFromWorkspace, runtimeSettingsEqual } from "../components/WorkspaceRuntimeFields";
 import { archivedWorkspaceSlugs } from "../lib/archivedWorkspaces";
-import { notifyIfQueued } from "../lib/notifyIfQueued";
 import { findTicketTreeNode } from "../lib/parentTicketTree";
 import { navigateToPage, navigateToTicketTab } from "../lib/useAppNavigation";
 import { toastWarning } from "../state/toastStore";
 import { useRuntimeOptionsQuery } from "./useRuntimeOptionsQuery";
 import { useTicketBranchSave } from "./useTicketBranchSave";
 import { useTicketCommitPush } from "./useTicketCommitPush";
+import { useTicketRunControls } from "./useTicketRunControls";
 
 export const DEFAULT_ORCHESTRATION_RUNTIME: WorkspaceRuntimeSettings = {
   cli_adapter: "default",
@@ -161,18 +161,6 @@ export function useTicketWork(ticketId: string | null) {
     qc.invalidateQueries({ queryKey: ["ticket-tree"] });
   };
 
-  const orchestrate = useMutation({
-    meta: { errorTitle: "Start orchestration" },
-    mutationFn: ({ ticketId: id, options }: { ticketId: string; options?: Parameters<typeof api.orchestrate>[1] }) =>
-      api.orchestrate(id, options),
-    onSuccess: (data, { ticketId: id }) => {
-      notifyIfQueued(data);
-      qc.invalidateQueries({ queryKey: ["ticket", id] });
-      qc.invalidateQueries({ queryKey: ["ticket-tree"] });
-      setAssembleModalOpen(false);
-    },
-  });
-
   const openPr = useMutation({
     meta: { errorTitle: "Open pull request" },
     mutationFn: (id: string) => api.openPr(id),
@@ -186,36 +174,14 @@ export function useTicketWork(ticketId: string | null) {
 
   const commitPush = useTicketCommitPush();
 
-  const startRun = useMutation({
-    meta: { errorTitle: "Start run" },
-    mutationFn: (vars?: { stageKey?: string; autoApprove?: boolean; timeoutSeconds?: number; slotNumber?: number | null }) =>
-      api.startRun(ticketId!, {
-        stage_key: vars?.stageKey,
-        auto_approve: vars?.autoApprove,
-        timeout_seconds: vars?.timeoutSeconds,
-        slot_number: vars?.slotNumber ?? null,
-      }),
-    onSuccess: (data) => {
-      notifyIfQueued(data);
-      qc.invalidateQueries({ queryKey: ["ticket", ticketId] });
-      qc.invalidateQueries({ queryKey: ["ticket-tree"] });
-      qc.invalidateQueries({ queryKey: ["runs", ticketId] });
-      navigateToTicketTab(ticketId!, "timeline");
+  // Start and stop are shared with the chat cards; the page adds only where it goes next.
+  const { startRun, orchestrate, stopTicket } = useTicketRunControls(ticketId, {
+    onStageStarted: () => {
+      if (ticketId) navigateToTicketTab(ticketId, "timeline");
       setRunConfirmStageKey(null);
     },
-    onError: () => {
-      setRunConfirmStageKey(null);
-    },
-  });
-
-  const stopTicket = useMutation({
-    meta: { errorTitle: "Stop ticket" },
-    mutationFn: () => api.stopTicket(ticketId!),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["ticket", ticketId] });
-      qc.invalidateQueries({ queryKey: ["ticket-tree"] });
-      qc.invalidateQueries({ queryKey: ["runs", ticketId] });
-    },
+    onStageStartFailed: () => setRunConfirmStageKey(null),
+    onOrchestrated: () => setAssembleModalOpen(false),
   });
 
   const setCompatibilityPosture = useMutation({

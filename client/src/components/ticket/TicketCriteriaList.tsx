@@ -1,0 +1,148 @@
+import { useQuery } from "@tanstack/react-query";
+import { useId, useState } from "react";
+
+import { api } from "../../api/client";
+import type { ReviewCriterion } from "../../api/reviewApi";
+import { ticketCriteriaKey } from "../../api/ticketCriteriaApi";
+import { describeError } from "../../state/toastStore";
+import { Button } from "../ui/Button";
+import "./TicketCriteria.css";
+
+/** Stable across frames: the page, the chat's side card and its primitive share one read. */
+export function useTicketCriteria(ticketId: string) {
+  return useQuery({
+    queryKey: ticketCriteriaKey(ticketId),
+    queryFn: () => api.ticketCriteria(ticketId),
+    enabled: Boolean(ticketId),
+    refetchInterval: 15_000,
+  });
+}
+
+export function criteriaCounts(criteria: readonly ReviewCriterion[]) {
+  const answered = criteria.filter((c) => c.disposition === "met" || c.disposition === "delegated");
+  return {
+    total: criteria.length,
+    answered: answered.length,
+    yours: criteria.filter((c) => c.disposition === "person"),
+    unproven: criteria.filter((c) => c.disposition === null),
+    answeredList: answered,
+  };
+}
+
+const HOW: Record<"met" | "delegated", string> = { met: "met", delegated: "handed on" };
+
+/**
+ * "Which of this ticket's criteria are still open, and which are mine?"
+ *
+ * One body for every frame it sits in: the ticket page's workflow column, the
+ * chat's side card and the `ticket_criteria` primitive. A criterion with no
+ * proof recorded is agent work still owed; one settled as a person's judgment
+ * carries the question the gate will ask. Answered ones fold behind a count.
+ */
+export function TicketCriteriaList({ ticketId }: { ticketId: string }) {
+  const read = useTicketCriteria(ticketId);
+  const answeredId = useId();
+  const [showAnswered, setShowAnswered] = useState(false);
+
+  if (read.isPending) return <p className="ticket-criteria-note">Reading the criteria…</p>;
+  if (read.isError) {
+    return (
+      <p className="ticket-criteria-warn" role="alert">
+        {describeError(read.error, "the criteria did not load")}{" "}
+        <Button variant="plain" className="ticket-criteria-link" onClick={() => void read.refetch()}>
+          Retry
+        </Button>
+      </p>
+    );
+  }
+  const criteria = read.data.criteria;
+  if (!criteria.length) {
+    return (
+      <p className="ticket-criteria-note">
+        No acceptance criteria written. Add them in Details, or ask Baxter to draft them.
+      </p>
+    );
+  }
+  const counts = criteriaCounts(criteria);
+  return (
+    <div className="ticket-criteria">
+      <p className="ticket-criteria-summary">
+        {counts.answered} of {counts.total} answered for
+        {counts.yours.length ? ` · ${counts.yours.length} for you to judge` : ""}
+        {counts.unproven.length ? ` · ${counts.unproven.length} with no proof` : ""}
+      </p>
+      {counts.yours.length ? (
+        <CriteriaGroup label="For you to judge" texts={counts.yours.map((c) => c.ask || c.text)} />
+      ) : null}
+      {counts.unproven.length ? (
+        <CriteriaGroup label="No proof recorded" texts={counts.unproven.map((c) => c.text)} />
+      ) : null}
+      {counts.answered ? (
+        <>
+          <Button
+            variant="plain"
+            className="ticket-criteria-link"
+            aria-expanded={showAnswered}
+            aria-controls={answeredId}
+            onClick={() => setShowAnswered(!showAnswered)}
+          >
+            {showAnswered ? "Hide answered" : `Show ${counts.answered} answered`}
+          </Button>
+          {showAnswered ? (
+            <ul id={answeredId} className="ticket-criteria-list">
+              {counts.answeredList.map((c) => (
+                <li key={c.text} title={c.reason || undefined}>
+                  <span className="ticket-criteria-tag">{HOW[c.disposition as "met" | "delegated"]}</span>
+                  <span className="ticket-criteria-text">{c.text}</span>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </>
+      ) : null}
+    </div>
+  );
+}
+
+/** How many criteria a group shows before the rest fold behind "Show all". */
+const SHOWN = 3;
+/** Past about two lines at the column's width, a criterion is clamped and the group offers it whole. */
+const LONG = 110;
+
+/**
+ * One group of criteria. Criteria run to a paragraph each, so a group shows
+ * three, two lines apiece, and opens whole on request: the count says what
+ * is owed, and the column stays readable beside a thread.
+ */
+function CriteriaGroup({ label, texts }: { label: string; texts: string[] }) {
+  const listId = useId();
+  const [open, setOpen] = useState(false);
+  const shown = open ? texts : texts.slice(0, SHOWN);
+  return (
+    <div className="ticket-criteria-group">
+      <p className="ticket-criteria-label">
+        {label} · {texts.length}
+      </p>
+      <ul id={listId} className="ticket-criteria-list">
+        {shown.map((text) => (
+          <li key={text}>
+            <span className={`ticket-criteria-text${open ? "" : " ticket-criteria-text--clamped"}`} title={open ? undefined : text}>
+              {text}
+            </span>
+          </li>
+        ))}
+      </ul>
+      {texts.length > SHOWN || texts.some((text) => text.length > LONG) ? (
+        <Button
+          variant="plain"
+          className="ticket-criteria-link"
+          aria-expanded={open}
+          aria-controls={listId}
+          onClick={() => setOpen(!open)}
+        >
+          {open ? "Show less" : texts.length > SHOWN ? `Show all ${texts.length}` : "Show in full"}
+        </Button>
+      ) : null}
+    </div>
+  );
+}

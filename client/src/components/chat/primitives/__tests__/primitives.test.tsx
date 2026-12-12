@@ -536,10 +536,11 @@ describe("Ticket primitive chrome", () => {
     expect(mockedApi.tickets).toHaveBeenCalledWith({ parent_ticket_id: "gate-ticket-1" });
     expect(container.querySelector(".lg-primitive-card-ref")?.textContent).toContain("1 of 2 children done");
     expect(container.querySelectorAll(".lg-primitive-ticket-seg")).toHaveLength(2);
-    // The children are rows of a table, each opening its ticket.
-    const table = screen.getByRole("table", { name: "Under Ship gate polish" });
-    expect(within(table).getAllByRole("row")).toHaveLength(3);
-    expect(within(table).getByRole("button", { name: /Child two/ })).toBeInTheDocument();
+    // The children are the ticket page's list, each row opening its ticket.
+    expect(screen.getAllByRole("treeitem").map((row) => row.querySelector("h3")?.textContent)).toEqual([
+      "43-one · Child one",
+      "44-two · Child two",
+    ]);
     // Its stage is awaiting, so the footer offers Stop; idle, it would offer Continue run.
     expect(container.querySelector(".lg-primitive-card-actions")?.textContent).toContain("Stop pauses");
   });
@@ -560,7 +561,7 @@ describe("Ticket primitive chrome", () => {
     expect(screen.queryByRole("table")).toBeNull();
   });
 
-  it("lays open work out as a table: priority, ticket, status, stage", async () => {
+  it("lists open work with the ticket page's list: priority, ticket, state, stage", async () => {
     mockedApi.ticket.mockResolvedValue(gateTicket({ title: "Open work parent" }));
     mockedApi.tickets.mockResolvedValue([
       gateTicket({
@@ -584,18 +585,11 @@ describe("Ticket primitive chrome", () => {
     await waitFor(() => {
       expect(screen.getByText("Hive Workplace Upgrade")).toBeInTheDocument();
     });
-    const table = screen.getByRole("table", { name: "Open work" });
-    expect(within(table).getAllByRole("columnheader").map((h) => h.textContent)).toEqual([
-      "P",
-      "Ticket",
-      "Status",
-      "Stage",
-    ]);
-    const cells = within(table).getAllByRole("row")[1].querySelectorAll("td");
-    expect(cells[0].textContent).toBe("P1");
-    expect(cells[1].textContent).toContain("43-hive-upgrade");
-    expect(cells[2].textContent).toContain("In Progress");
-    expect(cells[3].textContent).toBe("Quality Gate");
+    const row = screen.getByRole("treeitem");
+    expect(row.textContent).toContain("P1");
+    expect(row.textContent).toContain("43-hive-upgrade");
+    expect(row.textContent).toContain("In Progress");
+    expect(row.textContent).toContain("Quality Gate");
     // A parent's list names the parent it lists.
     expect(container.querySelector(".lg-primitive-card-ref")?.textContent).toBe("42-quality-gate");
   });

@@ -63,6 +63,7 @@ from loregarden.services.capacity.capacity_environment import REPO_ROOT_ENV, gra
 from loregarden.services.capacity.capacity_line import OrchestrationLeaseKeepAlive
 from loregarden.services.capacity.capacity_progress import PROGRESS_ENV, LeaseProgress, ProgressSync
 from loregarden.services.capacity.docker_capacity import CLASS_WEIGHTS, resolve_weights
+from loregarden.services.fix_coverage_proof import coverage_check_command
 from loregarden.services.gates.gate_capacity import (
     GateCapacityUnavailable,
     GateLease,
@@ -75,6 +76,7 @@ from loregarden.services.land_verify_checkouts import LAND_VERIFY_HOLDER_PREFIX,
 from loregarden.services.target_branch import target_branch_name
 from loregarden.services.temp_holders import held_holder
 from loregarden.services.toolchain_links import link_ignored_toolchains
+from loregarden.services.tree_fix_section import ticket_fix_section
 from loregarden.services.workspace_paths import resolve_workspace_root
 from loregarden.services.worktree_environment import provision_worktree
 from pydantic import BaseModel, ValidationError
@@ -174,6 +176,14 @@ class VerifyOutcome:
 
 
 @dataclass(frozen=True)
+class _Coverage:
+    """The PR text a candidate must prove its fix coverage for, and the title it goes under."""
+
+    title: str
+    body: str
+
+
+@dataclass(frozen=True)
 class LandVerifier:
     """The `merge_tips` verifier for one ticket, and what to say if it checked nothing.
 
@@ -209,11 +219,21 @@ class LandVerifier:
         return self.verdicts[-1] if self.verdicts else None
 
 
-def land_verifier(session: Session, ticket: Ticket, workspace: Workspace) -> LandVerifier:
+def land_verifier(
+    session: Session,
+    ticket: Ticket,
+    workspace: Workspace,
+    *,
+    fix_coverage: str | None = None,
+) -> LandVerifier:
     """The verification this ticket's land must pass, as `merge_tips` wants it.
 
     Resolves the workspace's (and the ticket's) configuration once, here, so the
     candidate-shaped callback it returns needs nothing but a sha.
+
+    ``fix_coverage`` is the PR text whose "Fix coverage" section the candidate
+    must prove (`fix_coverage_proof`): a publish passes its whole PR body; a
+    landing passes nothing and proves the ticket's own block.
     """
     automation = resolve_git_automation(workspace, ticket)
     repo_root = resolve_workspace_root(workspace)
@@ -235,6 +255,11 @@ def land_verifier(session: Session, ticket: Ticket, workspace: Workspace) -> Lan
             ),
         )
 
+    coverage = _Coverage(
+        title=f"{ticket.external_id}: {ticket.title}",
+        body=ticket_fix_section(session, ticket) if fix_coverage is None else fix_coverage,
+    )
+
     def verify(candidate: str) -> VerifyOutcome:
         outcome = _verify_candidate(
             session,
@@ -245,6 +270,7 @@ def land_verifier(session: Session, ticket: Ticket, workspace: Workspace) -> Lan
             commands=automation.land_verify_commands,
             footprint=automation.land_verify_capacity_footprint,
             lead=lead,
+            coverage=coverage,
         )
         return outcome
 
@@ -469,6 +495,7 @@ def _verify_candidate(
     commands: list[str],
     footprint: DockerFootprint,
     lead: int,
+    coverage: _Coverage,
 ) -> VerifyOutcome:
     """Run every configured command against `candidate`, stopping at the first refusal.
 
@@ -493,6 +520,7 @@ def _verify_candidate(
             commands=commands,
             footprint=footprint,
             lead=lead,
+            coverage=coverage,
         )
 
 
@@ -507,6 +535,7 @@ def _verify_in(
     commands: list[str],
     footprint: DockerFootprint,
     lead: int,
+    coverage: _Coverage,
 ) -> VerifyOutcome:
     """`_verify_candidate` inside the holder it owns."""
     tree = holder / TREE_NAME
@@ -568,10 +597,13 @@ def _verify_in(
                     ),
                     lead=lead,
                 )
-            for index, command in enumerate(commands, start=1):
+            # The fix-coverage proof first: it reads files and takes a second,
+            # and its finding is the cheapest refusal to act on.
+            proof = coverage_check_command(tree, holder, title=coverage.title, body=coverage.body)
+            for index, command in enumerate([proof, *commands] if proof else commands, start=1):
                 # Ours first, so the lease names the command even when it never
                 # reports; a command that does (server-tests.sh) overwrites it.
-                _announce(progress, f"{command} ({index}/{len(commands)})")
+                _announce(progress, f"{command} ({index}/{len(commands) + bool(proof)})")
                 outcome = run_verify_command(
                     command, tree, footprint=footprint, extra_env=extra_env
                 )

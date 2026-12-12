@@ -14,6 +14,7 @@ from typing import Any
 
 from loregarden.models.domain import BlockedOn, TicketState, TicketSummary, WorkItemType
 from loregarden.services.artifact_service import get_ticket_artifact, list_ticket_artifacts
+from loregarden.services.criterion_review import TicketCriteria, ticket_criteria
 from loregarden.services.operations.spec import (
     Caller,
     Effect,
@@ -151,6 +152,10 @@ def _visuals(session: Session, key: TicketKey, _caller: Caller) -> TicketVisuals
     return ticket_visuals(session, key.resolve(session).id)
 
 
+def _criteria(session: Session, key: TicketKey, _caller: Caller) -> TicketCriteria:
+    return ticket_criteria(session, key.resolve(session))
+
+
 TICKET_LISTS = (
     Operation(
         id=OperationId.TICKET_SEARCH,
@@ -207,6 +212,17 @@ TICKET_LISTS = (
         unavailable_on={
             Transport.MCP: "capture ids for the page to draw; an agent reads the same kits "
             "through artifact_index and cannot look at the pictures",
+            Transport.CLI: "the CLI runs MCP's tools, which do not offer it",
+        },
+    ),
+    Operation(
+        id=OperationId.TICKET_CRITERIA,
+        effect=Effect.READ,
+        args=TicketKey,
+        handler=_criteria,
+        unavailable_on={
+            Transport.MCP: "the page's criteria card; an agent reads the same settlements "
+            "in its triage prompt and settles them with settle_criterion",
             Transport.CLI: "the CLI runs MCP's tools, which do not offer it",
         },
     ),

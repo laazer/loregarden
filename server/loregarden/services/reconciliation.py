@@ -65,6 +65,7 @@ from loregarden.services.invariant_registry import (
     CAPACITY_BLOCKS_RESUME,
     CAPACITY_WAITS_ARE_NOT_WORK,
     CHAT_TURNS_CANCELLED_WHILE_QUEUED_STAY_UNSTARTED,
+    CHECKOUTS_FOLLOW_THEIR_BRANCH,
     CHECKOUTS_KEEP_THEIR_BRANCH,
     CLEANED_WORKTREE_ROWS_LEAVE_NO_CHECKOUT,
     CLEANED_WORKTREE_ROWS_LEAVE_NO_REGISTRATION,
@@ -85,6 +86,7 @@ from loregarden.services.invariant_registry import (
     EXTERNAL_RUNS_RECORD_THEIR_START,
     FAILED_RUNS_HAVE_A_FAILURE_KIND,
     FANOUT_ATTEMPTS_END_WITH_THEIR_RUN,
+    FINAL_RUNS_RECORD_THEIR_COMPLETION,
     FINDINGS_OUTLIVE_THEIR_SOURCE,
     FINISHED_PASSES_CLOSE_THEIR_CARRIER,
     FINISHED_RUNS_LEAVE_NO_WAITING_APPROVAL,
@@ -143,6 +145,7 @@ from loregarden.services.invariant_registry import (
     RUN_PARENTS_END_WITH_THEIR_RUN,
     RUNNING_STAGES_HAVE_A_LIVE_RUN,
     RUNS_COMPLETE_ONCE,
+    RUNS_END_THROUGH_THEIR_COMPLETION,
     SETTLED_ATTEMPTS_LEAVE_NO_SPARE_TREE,
     SETTLED_HOLDS_READ_BLOCKED,
     SETTLED_RUNS_LEAVE_NO_OUTPUT_FILES,
@@ -572,6 +575,11 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # ref to its commits after the removal failed (lg-external-harness-1166).
     # Report-only; the commits may still be wanted.
     _invariant(CHECKOUTS_KEEP_THEIR_BRANCH),
+    # A live checkout whose index sits at an ancestor of the branch it holds: a
+    # ref moved out from under it and the alignment that follows the move did
+    # not land (lg-milestone-that-3250). Repaired with the same two-tree
+    # `read-tree` the guard uses, which refuses rather than overwriting.
+    _invariant(CHECKOUTS_FOLLOW_THEIR_BRANCH),
     # A finished ticket's tree whose work is on base, kept until the next boot
     # because the startup sweep is the only pass that retires one
     # (lg-worktrees-branches-3058). Not at startup: `reconcile_worktrees` already
@@ -600,6 +608,13 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # rewrote the verdict and wiped its stderr (lg-run-durability-2093). The repair
     # writes the lost history back onto the row; the status is left as acted on.
     _invariant(RUNS_COMPLETE_ONCE),
+    # A run ended outside complete_run before it, so its completion was refused
+    # and no tail ran; report-only (lg-workflow-integrity-3266).
+    _invariant(RUNS_END_THROUGH_THEIR_COMPLETION),
+    # A run whose completion tail died with an earlier process: its event and its
+    # log's terminal line are written back (lg-workflow-integrity-3273). After the
+    # two above, which own a run completed twice or refused late.
+    _invariant(FINAL_RUNS_RECORD_THEIR_COMPLETION),
     # After RUNS_COMPLETE_ONCE, which may settle a run; at boot too, since the
     # repair is also the backfill of runs failed before the guard.
     _invariant(FAILED_RUNS_HAVE_A_FAILURE_KIND),

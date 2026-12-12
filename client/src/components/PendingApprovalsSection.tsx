@@ -31,6 +31,7 @@ export function PendingApprovalsSection({
   onApprove,
   onRecheck,
   onReject,
+  onIgnore,
   variant = "strip",
 }: {
   approvals: Approval[];
@@ -40,6 +41,8 @@ export function PendingApprovalsSection({
   onApprove: (approval: Approval, payload?: ApprovalResolvePayload) => void;
   onRecheck?: (approval: Approval, payload?: ApprovalResolvePayload) => void;
   onReject: (approval: Approval, payload?: ApprovalResolvePayload) => void;
+  /** Closes a card whose one answer is Ignore (`ignore_only`); other cards keep their own buttons. */
+  onIgnore?: (approval: Approval, reason: string) => void;
   variant?: "strip" | "ask";
 }) {
   if (approvals.length === 0) return null;
@@ -71,6 +74,9 @@ export function PendingApprovalsSection({
               onRecheck ? (payload) => onRecheck(approval, payload) : undefined
             }
             onReject={(payload) => onReject(approval, payload)}
+            onIgnore={
+              onIgnore && approval.ignore_only ? (reason) => onIgnore(approval, reason) : undefined
+            }
           />
         </div>
       ))}

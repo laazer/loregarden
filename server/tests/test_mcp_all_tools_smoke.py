@@ -117,6 +117,12 @@ NEEDS_A_BLOCKED_TICKET = "loregarden_defer_ticket"
 #   is a refusal. test_conceptual_transitions.py drives both directions over REST and
 #   through the service.
 NEEDS_A_CONCEPTUAL_PIECE = "loregarden_set_ticket_conceptual"
+#   loregarden_set_initiative_archetype -> re-chooses an INITIATIVE's archetype and
+#   refuses anything else by name: the seed ticket is not an initiative, and an
+#   initiative with no pieces in its subtree has no structure to re-shape, so its
+#   honest answer here is a refusal. test_archetype_operation.py drives it over MCP,
+#   the CLI and REST against a planted initiative.
+NEEDS_AN_INITIATIVE_WITH_PIECES = "loregarden_set_initiative_archetype"
 #   loregarden_ask_earlier_stage -> resumes an earlier stage's claude session in a
 #   subprocess, so a well-formed call needs a stage run, an earlier one with a session
 #   and a checkout, and a claude CLI. test_stage_ask.py drives it through execute_tool
@@ -723,6 +729,7 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
         *NEEDS_A_QUEUED_PULL_REQUEST,
         NEEDS_A_BLOCKED_TICKET,
         NEEDS_A_CONCEPTUAL_PIECE,
+        NEEDS_AN_INITIATIVE_WITH_PIECES,
         NEEDS_A_CLAUDE_SESSION,
         NEEDS_A_PENDING_INBOX_ITEM,
     }

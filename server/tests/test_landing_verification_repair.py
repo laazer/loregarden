@@ -29,6 +29,7 @@ from loregarden.models.domain import (
 )
 from loregarden.services.land_verification import VerifyOutcome, run_verify_command
 from loregarden.services.landing import land_before_done
+from loregarden.services.landing_refused import latest_receipt_verdict
 from loregarden.services.landing_repair_invariant import (
     FIXABLE_LAND_FAILURES_GET_A_REPAIR_TURN,
     unrouted_land_failures,
@@ -254,3 +255,118 @@ def test_the_invariant_ignores_a_missing_tool(session, workspace, repo, mileston
     _land(session, _ticket(session, workspace, repo, milestone, command=TOOL_MISSING))
 
     assert unrouted_land_failures(session) == []
+
+
+# --- the uncommitted refusal is not a land verification (lg-milestone-that-3250) ---------
+
+
+def _own_tree(session, workspace, ticket) -> Path:
+    """The ticket's own worktree, which is what makes `uncommitted_at_landing` judge it.
+
+    A ticket with no tree of its own runs in the shared checkout, where whose
+    dirt it is cannot be told, so the refusal under test never fires there.
+    """
+    from loregarden.models.domain import AgentRun, RunStatus
+    from loregarden.services.tickets.ticket_worktree import resolve_execution_root
+
+    run = AgentRun(
+        run_code=f"r-{uuid4().hex[:6]}",
+        ticket_id=ticket.id,
+        workspace_id=ticket.workspace_id,
+        agent_id="backend_implementer",
+        status=RunStatus.SUCCEEDED,
+    )
+    session.add(run)
+    session.commit()
+    session.refresh(run)
+    return resolve_execution_root(session, run, ticket, workspace)
+
+
+def _requeue(session, ticket) -> None:
+    """What clearing a person's block is: a requeue back to the terminal stage."""
+    ticket.state = TicketState.IN_PROGRESS
+    session.add(ticket)
+    session.commit()
+    at_terminal_stage(session, ticket)
+
+
+def test_an_uncommitted_block_is_not_read_as_an_unrouted_land_failure(
+    session, workspace, repo, milestone
+):
+    """lg-code-knowledge-1335: `invariant_reentered`, eight times, with no repair armed.
+
+    `unrouted_land_failures` infers the CAUSE of a block from the ticket's
+    NEWEST `land_verification` receipt. The uncommitted refusal is not a
+    landing, so it writes none (`land_ticket._recording_the_verification`), and
+    the newest receipt was a previous attempt's FAILED agent-fixable one — so
+    the detector fired on every tick for a block no repair turn could take.
+
+    Driven through the real land, the real recorder and a real block: a
+    hand-written receipt row or a hand-built block bypasses the writer's own
+    read and passes under the defect. The first half asserts the detector was
+    firing before the tree went dirty, so this cannot be met by disarming it.
+    """
+    # Imported here, not at module scope: until criterion 8 lands, the marker
+    # does not exist, and a missing name at the top of the file stops this
+    # module's eleven other tests from being collected at all.
+    from loregarden.services.landing_uncommitted import UNCOMMITTED_REFUSAL_MARKER
+
+    ticket = _ticket(
+        session, workspace, repo, milestone, command=LINT_FAILURE, auto_resolve_conflicts=False
+    )
+    tree = _own_tree(session, workspace, ticket)
+    _land(session, ticket)
+    assert ticket.state is TicketState.BLOCKED, ticket.blocking_issues
+    receipts = _receipt_count(session, ticket)
+    assert receipts, "fixture: the failed verification recorded no receipt"
+
+    # A person turns auto-resolve on: the state the invariant is meant to find.
+    ticket.git_automation_json = json.dumps({"land_verify_commands": [LINT_FAILURE]})
+    session.add(ticket)
+    session.commit()
+    assert [t.id for t in unrouted_land_failures(session)] == [ticket.id], (
+        "the detector no longer fires on the state it exists for"
+    )
+
+    # Requeued, and this time the landing is refused for uncommitted work.
+    _requeue(session, ticket)
+    (tree / "service.py").write_text("VALUE = 2  # never committed\n")
+    git(tree, "add", "service.py")
+    _land(session, ticket)
+
+    assert ticket.state is TicketState.BLOCKED, ticket.blocking_issues
+    assert UNCOMMITTED_REFUSAL_MARKER in blocking_text(session, ticket), (
+        "fixture: the block is not the uncommitted refusal, so this asserts nothing"
+    )
+    assert _receipt_count(session, ticket) == receipts, (
+        "the uncommitted refusal is not a landing and must write no receipt"
+    )
+    verdict = latest_receipt_verdict(session, ticket)
+    assert verdict is not None and verdict.agent_fixable, (
+        "fixture: the newest receipt must still be the stale agent-fixable one"
+    )
+
+    assert unrouted_land_failures(session) == []
+    assert FIXABLE_LAND_FAILURES_GET_A_REPAIR_TURN.detect(session) == []
+
+
+def test_the_marker_is_the_sentence_the_refusal_itself_writes():
+    """One spelling, used by both halves, so the two cannot drift.
+
+    The detector recognises the refusal through a constant `landing_uncommitted`
+    exports and `describe_uncommitted` itself builds its sentence from. A second
+    copy of the words in the detector is a second rule, and it goes stale the
+    first time the sentence is reworded — which nothing would catch.
+    """
+    from loregarden.services.landing_uncommitted import (
+        UNCOMMITTED_REFUSAL_MARKER,
+        describe_uncommitted,
+    )
+
+    sentence = describe_uncommitted(("service.py", "other.py"), "/trees/lg-1")
+
+    assert UNCOMMITTED_REFUSAL_MARKER in sentence
+    assert UNCOMMITTED_REFUSAL_MARKER.strip(), "an empty marker matches every block there is"
+    assert UNCOMMITTED_REFUSAL_MARKER in describe_uncommitted(("one.py",), "/trees/lg-2"), (
+        "the marker must not depend on the paths or the count"
+    )

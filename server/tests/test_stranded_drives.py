@@ -34,6 +34,7 @@ from loregarden.services.interruption_messages import (
 )
 from loregarden.services.invariants import run_invariant
 from loregarden.services.queue_lanes import QueueLaneService
+from loregarden.services.stages.stage_transient_retry import record_transient_retry
 from loregarden.services.stranded_drives import FAILED_DRIVES_CONTINUE_PAST_FINISHED_STAGES
 from sqlmodel import Session, select
 from tests.factories import make_agent_run
@@ -216,6 +217,57 @@ def test_a_ticket_somebody_else_answers_for_is_left_alone(
 
     assert run_invariant(db_session, FAILED_DRIVES_CONTINUE_PAST_FINISHED_STAGES).found == 0, why
     assert [e for e in _queued(db_session, ticket) if e.status is QueuePosition.QUEUED] == []
+
+
+def _rearmed_stage(session: Session, ticket: Ticket, *, marked: bool) -> Ticket:
+    """The ticket as the lease sweep leaves it: its run failed, its stage PENDING again.
+
+    ``marked``: whether the re-arm marker names that run, as `rearmed_for_transient_retry`
+    writes it. A run cancelled by a person leaves the stage PENDING with no marker.
+    """
+    run = make_agent_run(
+        session,
+        workspace_id=ticket.workspace_id,
+        ticket_id=ticket.id,
+        run_code=f"run_{ticket.external_id}",
+        stage_key="work",
+        created_at=_now() - timedelta(minutes=20),
+        finished_at=_now() - timedelta(minutes=5),
+    )
+    if marked:
+        record_transient_retry(
+            session, ticket.id, "work", run_id=run.id, reason="lease", message="lease expired"
+        )
+    ticket.state = TicketState.BACKLOG
+    ticket.workflow_stage_key = "work"
+    ticket.workflow_stage_status = StageStatus.PENDING
+    session.add(ticket)
+    session.commit()
+    return ticket
+
+
+def test_a_drive_failed_while_its_stage_waited_for_a_transient_retry_is_continued(
+    db_session: Session, ticket: Ticket
+):
+    """lg-workflow-integrity-3274: the sweep re-armed the stage for the drive, and a
+    restart failed the drive; boot resumes only blocked stages, so nothing else will."""
+    _rearmed_stage(db_session, ticket, marked=True)
+    _failed_drive(db_session, ticket)
+
+    result = run_invariant(db_session, FAILED_DRIVES_CONTINUE_PAST_FINISHED_STAGES)
+
+    assert (result.found, result.repaired) == (1, 1)
+    [entry] = _queued(db_session, ticket)
+    assert entry.status is QueuePosition.QUEUED
+
+
+def test_a_pending_stage_nobody_re_armed_is_left_alone(db_session: Session, ticket: Ticket):
+    """A stage PENDING for another reason (a person's cancel) is not the drive's to resume."""
+    _rearmed_stage(db_session, ticket, marked=False)
+    _failed_drive(db_session, ticket)
+
+    assert run_invariant(db_session, FAILED_DRIVES_CONTINUE_PAST_FINISHED_STAGES).found == 0
+    assert _queued(db_session, ticket) == []
 
 
 def test_a_failed_flush_at_the_run_boundary_still_blocks_the_ticket(

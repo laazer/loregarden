@@ -17,6 +17,7 @@ from loregarden.models.domain.enums import (
     OrchestrationRunStatus,
     RunStatus,
     StageStatus,
+    StructureArchetype,
     TicketActivity,
     TicketState,
     ToolGrantWarningCode,
@@ -410,6 +411,10 @@ class TicketDetail(TicketSummary):
     risk_impact: str = ""
     is_integration_point: bool = False
     is_theme: bool = False
+    #: Initiatives only: how this structure is drawn (design §9). Null until the
+    #: subtree holds its first piece, which is a third state and not a fourth
+    #: archetype (`services.archetype_choice`).
+    archetype: StructureArchetype | None = None
     #: Snapshotted when the conceptual flag was cleared; null while unresolved.
     baseline_estimate_cycles: int | None = None
     #: What showed the approach was tried or built; null while unset.

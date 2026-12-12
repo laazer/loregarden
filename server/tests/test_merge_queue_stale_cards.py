@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 from loregarden.models.domain import (
     Approval,
+    ApprovalKind,
     ApprovalStatus,
     MergeQueueAdmission,
     MergeQueueState,
@@ -20,6 +21,7 @@ from loregarden.models.domain import (
     Ticket,
     Workspace,
 )
+from loregarden.services.approval_views import approval_history, approval_to_view
 from loregarden.services.invariant_registry import INVARIANTS
 from loregarden.services.merge_queue import Candidate, enqueue, retry, transition
 from loregarden.services.merge_queue_reports import RESOLVED_BY_QUEUE, report_stopped
@@ -78,6 +80,46 @@ def _stopped(session, workspace, ticket, head: str, *, pr: int = 7):
 def _status(session, card: Approval) -> ApprovalStatus:
     session.refresh(card)
     return card.status
+
+
+def test_a_stopped_card_is_sent_as_ignore_only(session, workspace, ticket):
+    """Ignore is its one button: nothing acts on Approve or Reject of it."""
+    _, card = _stopped(session, workspace, ticket, "a" * 40)
+    other = Approval(
+        ticket_id=ticket.id,
+        workspace_id=workspace.id,
+        kind=ApprovalKind.HUMAN_ACTION,
+        title="Human action — publish",
+        status=ApprovalStatus.PENDING,
+    )
+    session.add(other)
+    session.commit()
+
+    assert approval_to_view(session, card)["ignore_only"] is True
+    assert approval_to_view(session, other)["ignore_only"] is False
+
+
+def test_a_stopped_card_says_when_its_pr_merged_later(session, workspace, ticket):
+    """Merged later: a later entry for the same PR reached MERGED after the card was filed."""
+    _, card = _stopped(session, workspace, ticket, "a" * 40)
+    _, other_pr = _stopped(session, workspace, ticket, "c" * 40, pr=8)
+    assert approval_to_view(session, card)["merged_later"] is False
+
+    again = enqueue(session, ticket, workspace, _candidate("b" * 40)).entry
+    place(session, again, MergeQueueState.MERGED, merge_commit="d" * 40)
+
+    assert approval_to_view(session, card)["merged_later"] is True
+    assert approval_to_view(session, other_pr)["merged_later"] is False
+    history = {item.id: item.merged_later for item in approval_history(session, [ticket.id])}
+    assert history[card.id] is True
+
+
+def test_a_merge_before_the_card_was_filed_is_not_merged_later(session, workspace, ticket):
+    earlier = enqueue(session, ticket, workspace, _candidate("e" * 40)).entry
+    place(session, earlier, MergeQueueState.MERGED, merge_commit="f" * 40)
+    _, card = _stopped(session, workspace, ticket, "a" * 40)
+
+    assert approval_to_view(session, card)["merged_later"] is False
 
 
 def test_retrying_a_stopped_entry_closes_its_card(session, workspace, ticket):

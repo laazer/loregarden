@@ -83,35 +83,13 @@
  * dependencies, which is lg-construction-view-2895's decision. This module
  * emits the LAYER and stops.
  */
+import { type ConstructionArchetype, childFrame } from "./archetype";
 import { fnv1a32 } from "./color";
 import type { ConstructionGrammarResult } from "./grammar";
 import type { SupportingEdge } from "./supporting";
 
 /** The root frame's side, and the unit every emitted number is measured in. */
 const FRAME_SIDE = 16;
-
-/**
- * A child frame's side, as a fraction of its parent's.
- *
- * 16 is the nearest power of two to `sqrt(262) = 16.186`, the root's own box
- * side at the largest measured live volume, so the frame space and the mass
- * scale are commensurate: nothing is drawn in a frame orders of magnitude
- * bigger or smaller than its own box. At 0.5 the level-1 frames are 8 against
- * assembly own-box sides of `sqrt(6) = 2.449` to `sqrt(65) = 8.062`, and the
- * level-2 frames are 4 against a leaf own-box side of 1.
- *
- * Rejected: a shrink near 1, where one assembly's children spread across the
- * whole root frame so cross-assembly overlap dominates and the drawing stops
- * reading as containment; and a shrink near 0, where frames fall below the leaf
- * box side within three levels so every box dwarfs its frame and the anchors
- * stop separating anything. A shrink derived from the CHILD COUNT is rejected
- * outright: the child count changes on append, which is the defect the whole
- * rule above exists to avoid.
- *
- * A per-level shrink is the recursion itself, not a depth limit, so depth 3 —
- * where 8 of 580 live pieces sit — and depth 6 are the same code path.
- */
-const FRAME_SHRINK = 0.5;
 
 /** One supporting layer's shift, as a fraction of the piece's own frame side. */
 const SUPPORT_STEP = 0.25;
@@ -153,6 +131,20 @@ export interface ConstructionLayoutOptions {
   supporting?: readonly SupportingEdge[];
   /** The operator's current detail level. Defaults to EMPTY. */
   collapsedKeys?: readonly string[];
+  /**
+   * The geometric rule the child frames follow (lg-construction-view-2895).
+   *
+   * Defaults to `"village"`, which is today's expression byte-for-byte, so
+   * `layoutConstruction(grammar)` is unchanged and every existing test in
+   * `__tests__/` is the Village case.
+   *
+   * Read by the frame walk below, which hands every child frame to
+   * `archetype.ts`'s `childFrame`. NOT passed through from the API: the
+   * transport that carries the stored archetype into this option is
+   * lg-construction-view-2896's (`pieceInput.ts:1-10`), and until it lands the
+   * option is read by tests only.
+   */
+  archetype?: ConstructionArchetype;
 }
 
 export interface ConstructionLayoutResult {
@@ -315,6 +307,9 @@ export function layoutConstruction(
 ): ConstructionLayoutResult {
   const supporting = options.supporting ?? [];
   const collapsedKeys = options.collapsedKeys ?? [];
+  // AC-1a — `village` is the shipping default, and it is today's expression
+  // byte-for-byte, so `layoutConstruction(grammar)` draws what it always drew.
+  const archetype = options.archetype ?? "village";
 
   // NO EARLY RETURN, for any degenerate input. The empty piece set, the
   // childless root and the set in which every piece floats all fall through to
@@ -397,15 +392,18 @@ export function layoutConstruction(
     positionOf.set(frame.key, { x, y });
     ownBoxOf.set(frame.key, { x, y, width: side, height: side });
 
-    const childSide = frame.frameSide * FRAME_SHRINK;
-    const span = frame.frameSide - childSide;
+    // The one expression an archetype replaces (lg-construction-view-2895). The
+    // parent frame handed down is the SHIFTED origin, so a supporting layer
+    // still moves a piece's whole subtree with it under every archetype; the
+    // archetype only decides where in the span each child sits.
+    const parentFrame = { x, y, side: frame.frameSide };
     for (const childKey of childrenOf.get(frame.key) ?? []) {
-      const anchor = anchorOf(childKey);
+      const child = childFrame(parentFrame, anchorOf(childKey), archetype);
       stack.push({
         key: childKey,
-        frameX: x + anchor.u * span,
-        frameY: y + anchor.v * span,
-        frameSide: childSide,
+        frameX: child.x,
+        frameY: child.y,
+        frameSide: child.side,
       });
     }
   }

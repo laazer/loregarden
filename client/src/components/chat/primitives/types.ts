@@ -7,6 +7,8 @@ export type PrimitiveKind =
   | "thinking"
   | "ticket"
   | "ticket_workflow"
+  | "ticket_criteria"
+  | "ticket_done"
   | "parent_ticket"
   | "ticket_list"
   | "status_column"
@@ -53,6 +55,20 @@ export interface TicketPart {
 
 export interface TicketWorkflowPart {
   primitive: "ticket_workflow";
+  ticket_id: string;
+  title?: string | null;
+}
+
+/** A ticket's criteria and how each was answered for: the page's Criteria card, inline. */
+export interface TicketCriteriaPart {
+  primitive: "ticket_criteria";
+  ticket_id: string;
+  title?: string | null;
+}
+
+/** Whether a ticket is finished (on main, every criterion answered for): the Finish card's body, inline. */
+export interface TicketDonePart {
+  primitive: "ticket_done";
   ticket_id: string;
   title?: string | null;
 }
@@ -389,6 +405,8 @@ export type ChatPart =
   | ThinkingPart
   | TicketPart
   | TicketWorkflowPart
+  | TicketCriteriaPart
+  | TicketDonePart
   | ParentTicketPart
   | TicketListPart
   | StatusColumnPart

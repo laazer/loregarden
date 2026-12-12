@@ -565,10 +565,11 @@ def test_no_module_writes_run_status_directly():
     )
 
 
-#: Every module that set a run's status before it was routed here.
+#: Every module that set a run's status before it was routed here, less those that
+#: stopped writing it: `bridge_scope_reroute` reports a scope denial to
+#: `complete_run` now (lg-workflow-integrity-3266).
 ROUTED_WRITERS = {
     "agents/executors/bridge_cards.py",
-    "agents/executors/bridge_scope_reroute.py",
     "agents/executors/permission_bridge.py",
     "services/agent_turn_runner.py",
     "services/baxter_chat_run_service.py",

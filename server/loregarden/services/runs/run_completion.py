@@ -272,6 +272,10 @@ def complete_run_tail(
 
     persist_run_artifacts(orch, ticket, run, status, stderr, report, artifacts, stdout=stdout)
 
+    # Before the event, so a recorded completion means a finalized log: a process
+    # killed between the two left the event's absence as the one sign, and
+    # `final_runs_record_their_completion` repairs both from it (lg-workflow-integrity-3273).
+    finalize_run_log_artifact(run, status=status, stderr=stderr)
     event_bus.publish(
         orch.session,
         EventType.AGENT_RUN_COMPLETED,
@@ -290,7 +294,6 @@ def complete_run_tail(
                 run=run,
                 workspace=workspace,
             )
-    finalize_run_log_artifact(run, status=status, stderr=stderr)
     settle_fanout_attempt(orch.session, run, status=status, stdout=stdout, stderr=stderr)
     return run
 

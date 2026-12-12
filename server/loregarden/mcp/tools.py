@@ -555,6 +555,19 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         ),
     },
     {
+        "name": McpTool.SET_INITIATIVE_ARCHETYPE,
+        "description": (
+            "Re-choose how an initiative's structure is drawn: tower (sequential work "
+            "with prerequisite layering), bridge (independent workstreams converging on "
+            "an integration point) or village (relatively independent assemblies). The "
+            "archetype is chosen for you from the dependency shape the first time the "
+            "initiative holds a piece and then frozen, so this is the explicit action "
+            "that changes it; loregarden_update_ticket refuses the field. The reply "
+            "names both ends of the move. reason is optional and recorded on the "
+            "initiative's history; a refusal names the condition that failed."
+        ),
+    },
+    {
         "name": McpTool.LINK_DEPENDENCY,
         "description": (
             "Link one ticket to wait for another: ticket_id depends on (runs after) "

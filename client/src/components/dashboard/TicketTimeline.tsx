@@ -96,6 +96,30 @@ function VisitWait({ seconds, afterPark }: { seconds: number | null | undefined;
  * one row. Automatic retries and approvals waiting come first, and only when
  * there are some.
  */
+/**
+ * A ticket's run ledger and what each stage produced, as one timeline. Polled
+ * every two seconds while a run is live. The Timeline tab and the ticket's
+ * chat thread read the same queries, so the two never disagree.
+ */
+export function useTicketTimeline(ticketId: string, isActive: boolean) {
+  const ledger = useQuery({
+    queryKey: ["ticket-ledger", ticketId],
+    queryFn: () => api.ticketLedger(ticketId),
+    refetchInterval: isActive ? 2000 : false,
+  });
+  // Same key as the Dashboard's feed query, so this reuses that fetch.
+  const feed = useQuery({
+    queryKey: ["ticket-artifacts", ticketId],
+    queryFn: () => api.ticketArtifacts(ticketId),
+    refetchInterval: isActive ? 2000 : false,
+  });
+  const timeline = useMemo(
+    () => buildTicketTimeline(ledger.data?.visits ?? [], feed.data?.items ?? []),
+    [ledger.data?.visits, feed.data?.items],
+  );
+  return { ledger, feed, timeline };
+}
+
 export function TicketTimeline({
   ticket,
   isActive,
@@ -112,22 +136,7 @@ export function TicketTimeline({
   onOpenRunLog: (runId: string) => void;
   onOpenTicket: (ticketId: string) => void;
 }) {
-  const ledger = useQuery({
-    queryKey: ["ticket-ledger", ticket.id],
-    queryFn: () => api.ticketLedger(ticket.id),
-    refetchInterval: isActive ? 2000 : false,
-  });
-  // Same key as the Dashboard's feed query, so this reuses that fetch.
-  const feed = useQuery({
-    queryKey: ["ticket-artifacts", ticket.id],
-    queryFn: () => api.ticketArtifacts(ticket.id),
-    refetchInterval: isActive ? 2000 : false,
-  });
-
-  const timeline = useMemo(
-    () => buildTicketTimeline(ledger.data?.visits ?? [], feed.data?.items ?? []),
-    [ledger.data?.visits, feed.data?.items],
-  );
+  const { ledger, feed, timeline } = useTicketTimeline(ticket.id, isActive);
 
   // The stages come from the ledger alone; the feed only hangs outputs on them.
   // The feed is the heavier read, so a done ticket's stages are not held behind
@@ -245,6 +254,7 @@ export function TicketTimeline({
             ))}
             <BeforeFirstRun outputs={timeline.beforeFirstRun} ticketId={ticket.id} />
           </ol>
+
         </>
       )}
 
@@ -311,13 +321,19 @@ function ordinal(n: number): string {
   return `${n}${suffix} pass`;
 }
 
-function VisitItem({
+/**
+ * One stage visit: its head line, and on opening its attempts and outputs.
+ * The Timeline tab lists them; a ticket's chat thread places each where it
+ * ended (`lib/ticketChatSteps.ts`).
+ */
+export function VisitItem({
   visit,
   stageName,
   ticketId,
   isLatest,
   shownAbove,
   onOpenRunLog,
+  openFailed = true,
 }: {
   visit: TimelineVisit;
   stageName: string;
@@ -325,13 +341,19 @@ function VisitItem({
   isLatest: boolean;
   shownAbove: string | null;
   onOpenRunLog: (runId: string) => void;
+  /**
+   * Whether a failed visit opens on its own. The tab opens every failure; a
+   * thread opens only the newest step and the live one, or a long history of
+   * failed passes would bury the conversation.
+   */
+  openFailed?: boolean;
 }) {
   const bodyId = useId();
   const tone = visitTone(visit);
   // Open by default where there is something to act on: what is running now,
   // what failed, and the most recent stage. Everything else is history.
   const [toggled, setToggled] = useState<boolean | null>(null);
-  const open = toggled ?? (isLatest || visit.active || tone === "bad");
+  const open = toggled ?? (isLatest || visit.active || (openFailed && tone === "bad"));
   const failedRuns = visit.failedAttempts.length;
   const extra = attemptsLabel(visit);
   // One live log per stage: a five-lane fan-out tailing five logs at once is

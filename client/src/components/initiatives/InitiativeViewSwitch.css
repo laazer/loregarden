@@ -1,0 +1,10 @@
+/* Plan | Drive in the initiative page's topbar (InitiativeViewSwitch). */
+.initiative-view-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.initiative-view-switch > .tab-btn {
+  text-decoration: none;
+}

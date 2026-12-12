@@ -13,6 +13,7 @@ import { ChatPromptRow } from "./ChatPromptRow";
 import { primitiveKindLabel, type PrimitiveHistoryEntry } from "./primitiveHistory";
 import { ChangesCard } from "./workbench/ChangesCard";
 import { FeatureCard } from "./workbench/FeatureCard";
+import { FinishCard } from "./workbench/FinishCard";
 import { ScopeCard } from "./workbench/ScopeCard";
 import { WorkbenchCard } from "./workbench/WorkbenchCard";
 import "./ChatSideCard.css";
@@ -46,7 +47,9 @@ export interface ChatWorkbenchState {
 /**
  * The chat page's workbench: a column of cards beside the thread.
  *
- * Scope says what the chat is about and where it runs; Feature holds the
+ * Finish, while the chat is on an initiative, says how close it is to done on
+ * main and starts a drive to finish it; Scope says what the chat is about and
+ * where it runs; Feature holds the
  * feature loop's criteria and what waits on the operator; Changes & runs is
  * the branch and the loop's agent runs; Map is the conversation's living map
  * (what waits on you, what is open, what was settled); Suggestions is what to
@@ -111,6 +114,12 @@ export function ChatSideCard({
           <h2>Workbench</h2>
           {controls}
         </header>
+
+        <FinishCard
+          initiatives={workbench.focus.initiatives}
+          busy={promptsDisabled}
+          onDrive={pickPrompt}
+        />
 
         <ScopeCard
           focus={workbench.focus}
