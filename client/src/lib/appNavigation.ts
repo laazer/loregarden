@@ -284,6 +284,16 @@ export function initiativePath(initiativeId: string): string {
   return `/initiatives/${encodeURIComponent(ref)}`;
 }
 
+/** An initiative's Drive view: Baxter finishing it, in the chat layout. */
+export function initiativeDrivePath(initiativeId: string): string {
+  return `${initiativePath(initiativeId)}/drive`;
+}
+
+/** Whether a path is an initiative's Drive view, which composes for its own thread. */
+export function isInitiativeDrivePath(pathname: string): boolean {
+  return /^\/initiatives\/[^/]+\/drive\/?$/.test(pathname);
+}
+
 /** The id a `/initiatives/:id` URL names — usually the shareable id, not the UUID — or null on the list, the suggestions and elsewhere. */
 export function initiativeIdFromPath(pathname: string): string | null {
   if (pathname === INITIATIVE_SUGGESTIONS_PATH) return null;

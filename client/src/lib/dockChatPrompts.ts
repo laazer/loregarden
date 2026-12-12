@@ -12,7 +12,7 @@ export const COMPOSER_PLACEHOLDER: Record<string, string> = {
   "baxter-home": "Ask Baxter anything about this workspace…",
   "baxter-research": "Ask which projects do something, e.g. auto-rig a mesh…",
   "initiative-planner": "Ask Baxter about dates, pace, or what to start…",
-  "initiative-triage": "Ask Baxter about the work under this initiative…",
+  "initiative-triage": "Tell Baxter what to finish first, or ask about the work…",
 };
 
 /** Openers for a workspace thread in research mode: the same thread, other questions. */
@@ -25,7 +25,12 @@ export function workspaceThreadPromptKind(kind: string, mode: "general" | "resea
 export const INITIATIVE_PLANNING = "initiative-planner";
 /** Openers for Baxter, triaging the work under an initiative. */
 export const INITIATIVE_TRIAGE = "initiative-triage";
-
+/**
+ * The go-ahead to finish an initiative: the triage opener that is an action. Short
+ * because it is a chip: the order of work and when to stop are in the thread's
+ * own prompt (`agents/initiative_drive_prompt.py`), with the done ledger.
+ */
+export const DRIVE_TO_DONE_PROMPT = "Drive this initiative to done";
 /**
  * Openers for the questions this dock is usually opened to ask.
  *
@@ -60,6 +65,7 @@ export const TRY_ASKING: Record<string, string[]> = {
     "What should start next?",
   ],
   [INITIATIVE_TRIAGE]: [
+    DRIVE_TO_DONE_PROMPT,
     "Which tickets under this initiative are blocked, and why?",
     "What needs a person right now?",
     "Which failed runs should be retried?",

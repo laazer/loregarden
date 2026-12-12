@@ -394,12 +394,12 @@ export const BASELINE: readonly BaselineEntry[] = [
   {
     selector: ".plan-main",
     reason: "focusable-descendant",
-    note: "tab stop in the subtree: <Button> pages/InitiativePlanPage.tsx:232",
+    note: "tab stop in the subtree: <Button> pages/InitiativePlanPage.tsx:235",
     sites: [
       {
-        where: "pages/InitiativePlanPage.tsx:247",
+        where: "pages/InitiativePlanPage.tsx:250",
         reason: "placeholder-site",
-        note: "placeholder branch, no collection render and no control, at pages/InitiativePlanPage.tsx:247",
+        note: "placeholder branch, no collection render and no control, at pages/InitiativePlanPage.tsx:250",
       },
     ],
   },

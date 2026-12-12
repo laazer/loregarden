@@ -1,14 +1,20 @@
-/* A column of separate cards beside the thread, not a panel: the page shows through between them. */
+/* Separate cards floating beside the thread, not a drawer: no slab behind them,
+   so the page's ground and stars show between and around the cards, and each
+   card carries its own elevation. */
 .chat-side-card {
   flex: none;
   width: 320px;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
   padding: 12px 14px 16px 4px;
-  background: var(--bg0);
+  background: transparent;
   overflow: auto;
+}
+
+.chat-side-card > .chat-wb-card {
+  box-shadow: 0 10px 30px color-mix(in srgb, var(--shadow) 35%, transparent);
 }
 
 .chat-side-card-head,
@@ -23,12 +29,15 @@
   padding: 2px 2px 0 4px;
 }
 
+/* A label over the cards, not a panel's title bar. */
 .chat-side-card-head h2 {
   margin: 0;
   font-family: var(--ui);
-  font-size: var(--fs-lead);
+  font-size: var(--fs-micro);
   font-weight: 600;
-  color: var(--tx);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--txl);
 }
 
 .chat-side-card-icon-btn {
@@ -139,16 +148,34 @@
   z-index: 19;
   padding: 0;
   border: 0;
-  background: color-mix(in srgb, var(--bg0) 55%, transparent);
+  background: transparent;
   cursor: default;
 }
 
+/* Narrow: the cards float over the thread's top right, still separate and
+   still without a slab, and the thread stays visible around them. A click
+   outside (the transparent scrim) or Escape puts them away. */
 @media (max-width: 1100px) {
   .chat-side-card {
     position: absolute;
-    inset: 0 0 0 auto;
+    top: 12px;
+    right: 12px;
     z-index: 20;
     width: min(340px, calc(100% - 24px));
-    box-shadow: -24px 0 60px rgba(0, 0, 0, 0.4);
+    max-height: calc(100% - 24px);
+    padding: 0;
+  }
+
+  .chat-side-card > .chat-wb-card,
+  .chat-side-card > .chat-side-card-head {
+    box-shadow: 0 16px 48px color-mix(in srgb, var(--shadow) 50%, transparent);
+  }
+
+  /* Over the thread its label needs ground of its own to stay readable. */
+  .chat-side-card > .chat-side-card-head {
+    padding: 6px 8px 6px 12px;
+    border: 1px solid var(--bd);
+    border-radius: 12px;
+    background: var(--bg1);
   }
 }

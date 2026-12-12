@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from loregarden.config import settings
 from loregarden.mcp.tool_ids import INITIATIVE_PLANNER_MCP_TOOLS, mcp_tool_values
 from loregarden.models.domain import BaxterChatScope, BaxterChatSession, Ticket, Workspace
+from loregarden.services.initiative_done_ledger import ledger_lines
 from loregarden.services.initiative_plan_service import plan_view
 from loregarden.services.initiative_planner_service import MAX_PLAN_CHARS, plan_digest
 from loregarden.services.initiative_service import load_initiative, milestones_under
@@ -132,6 +133,9 @@ class FocusedInitiative:
 
     ticket: Ticket
     plan: str
+    #: The done ledger as prompt lines (`initiative_done_ledger.ledger_lines`):
+    #: what "finished" is checked against, apart from the ticket states.
+    ledger: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -149,11 +153,17 @@ class GlobalChatContext:
     initiatives: tuple[FocusedInitiative, ...] = ()
 
 
-def _plan_digest(session: Session, initiative_id: str, budget: int) -> str:
-    digest = plan_digest(plan_view(session, initiative_id))
+def _focused(session: Session, initiative_id: str, budget: int) -> FocusedInitiative:
+    """One read of the plan, rendered twice: the digest, and the done ledger."""
+    view = plan_view(session, initiative_id)
+    digest = plan_digest(view)
     if len(digest) > budget:
         digest = digest[:budget] + "\n…[truncated — call loregarden_get_initiative_plan]"
-    return digest
+    return FocusedInitiative(
+        ticket=load_initiative(session, initiative_id),
+        plan=digest,
+        ledger=tuple(ledger_lines(view.done_ledger)),
+    )
 
 
 def load_global_context(
@@ -170,13 +180,7 @@ def load_global_context(
     """
     slugs = {workspace.id: workspace.slug for workspace in session.exec(select(Workspace)).all()}
     budget = MAX_PLAN_CHARS // max(1, len(initiative_ids))
-    initiatives = tuple(
-        FocusedInitiative(
-            ticket=load_initiative(session, initiative_id),
-            plan=_plan_digest(session, initiative_id, budget),
-        )
-        for initiative_id in initiative_ids
-    )
+    initiatives = tuple(_focused(session, i, budget) for i in initiative_ids)
     return GlobalChatContext(
         host_slug=host.slug,
         workspace_slugs=slugs,

@@ -18,6 +18,7 @@ import { Dashboard } from "./pages/Dashboard";
 import { TicketPage } from "./pages/TicketPage";
 import { EditorPage } from "./pages/EditorPage";
 import { HomePage } from "./pages/HomePage";
+import { InitiativeDriveRoute } from "./pages/InitiativeDrivePage";
 import { InitiativePlanRoute } from "./pages/InitiativePlanPage";
 import { WorkItemsPage } from "./pages/WorkItemsPage";
 import { InitiativesPage } from "./pages/InitiativesPage";
@@ -108,6 +109,7 @@ export function AppShell() {
             <Route path="/initiatives" element={<InitiativesPage />} />
             <Route path="/initiatives/suggest" element={<InitiativeSuggestionsPage />} />
             <Route path="/initiatives/:initiativeId" element={<InitiativePlanRoute />} />
+            <Route path="/initiatives/:initiativeId/drive" element={<InitiativeDriveRoute />} />
             <Route path="/tickets/:ticketId" element={<TicketTabRedirect />} />
             <Route
               path="/tickets/:ticketId/:artifactTab"

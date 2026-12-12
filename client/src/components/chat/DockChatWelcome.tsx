@@ -10,7 +10,7 @@ const SCOPE_LINE: Record<string, string> = {
   "baxter-research":
     "Ask which projects do something. Baxter checks each claim in the project's source and records what it finds; it edits nothing.",
   "initiative-planner": "Ask about dates, pace, or what to start next.",
-  "initiative-triage": "Ask about the work under this initiative.",
+  "initiative-triage": "Baxter drives this initiative to done on main. Open the full page for its progress.",
 };
 
 const DEFAULT_SCOPE_LINE = "Ask about what is on this screen.";

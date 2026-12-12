@@ -329,6 +329,45 @@ it("binds Baxter's initiative thread when the operator switches to Baxter", asyn
   }
 });
 
+it("opens initiative triage full-page as the initiative's Drive view, not /chat", async () => {
+  const uuid = "6402cb6c-1d41-459f-af5e-8ad1c4dab5fb";
+  useTicketRefStore.setState({
+    uuidByRef: { "init-tinkercg-build-1": uuid },
+    refByUuid: { [uuid]: "init-tinkercg-build-1" },
+  });
+  useInitiativeAgentStore.setState({ agent: "baxter", baxterSessionByInitiative: { [uuid]: "bx1" } });
+  try {
+    const { result } = renderHook(() => useActiveChatSession(), {
+      wrapper: wrapperFor("/initiatives/init-tinkercg-build-1"),
+    });
+
+    expect(result.current.maximisePath).toBe("/initiatives/init-tinkercg-build-1/drive");
+  } finally {
+    useInitiativeAgentStore.setState({ agent: "planner", baxterSessionByInitiative: {} });
+    useTicketRefStore.setState({ uuidByRef: {}, refByUuid: {} });
+  }
+});
+
+it("composes on the Drive view for the initiative's own thread, whatever mode the dock was in", async () => {
+  const uuid = "6402cb6c-1d41-459f-af5e-8ad1c4dab5fb";
+  useTicketRefStore.setState({ uuidByRef: { "init-tinkercg-build-1": uuid }, refByUuid: {} });
+  useInitiativeAgentStore.setState({ agent: "planner", baxterSessionByInitiative: { [uuid]: "bx1" } });
+  try {
+    const { result } = renderHook(() => useActiveChatSession(), {
+      wrapper: wrapperFor("/initiatives/init-tinkercg-build-1/drive"),
+    });
+
+    expect(result.current.composedOnScreen).toBe(true);
+    expect(result.current.session).toBeNull();
+    expect(result.current.archive?.scope).toBe(`@initiative:${uuid}`);
+    expect(result.current.screenPrompts?.kind).toBe(INITIATIVE_TRIAGE);
+    await waitFor(() => expect(api.baxterChatSession).toHaveBeenCalledWith(`@initiative:${uuid}`, "bx1"));
+  } finally {
+    useInitiativeAgentStore.setState({ agent: "planner", baxterSessionByInitiative: {} });
+    useTicketRefStore.setState({ uuidByRef: {}, refByUuid: {} });
+  }
+});
+
 it("asks for no planner conversation until the initiative's shareable id resolves", () => {
   useTicketRefStore.setState({ uuidByRef: {}, refByUuid: {} });
   (api.plannerChat as jest.Mock).mockClear();
