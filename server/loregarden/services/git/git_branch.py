@@ -15,7 +15,7 @@ from loregarden.models.domain import (
     Ticket,
 )
 from loregarden.services import branch_names
-from loregarden.services.branch_takes_target import MergeTurnSeat, bring_tree_along, take_target
+from loregarden.services.branch_takes_target import MergeTurnSeat, take_target
 from loregarden.services.checkout_release import (
     RETIREMENT_ROUTE,
     WorktreeRemoval,
@@ -342,7 +342,8 @@ def _refresh_onto(
         return
     taken = take_target(repo_root, branch, start_point, seat=seat)
     if taken.ok:
-        bring_tree_along(repo_root, taken)
+        # No alignment call here: `take_target`'s own move brings every worktree
+        # holding the branch along, this checkout included (lg-milestone-that-3250).
         detail = _merge_in(repo_root, start_point)
         if not detail:
             return

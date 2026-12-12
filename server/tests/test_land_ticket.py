@@ -496,54 +496,79 @@ def test_an_untracked_file_in_the_refreshs_way_blocks_the_landing(
     assert (tree / "sibling.txt").read_text() == "mine\n", "their file is not discarded"
 
 
-def test_unrelated_work_in_the_worktree_survives_the_refresh(
+def test_unrelated_work_in_the_worktree_refuses_the_refresh_and_survives_it(
     session, workspace, repo, milestone, tmp_path
 ):
+    """Nothing is discarded — and since lg-milestone-that-3250 the land is refused.
+
+    Until then the refresh aligned a worktree whose tracked edit was out of the
+    move's way and landed, which kept the edit but left the operator's reading
+    of that checkout decided by whether git happened to collide. The guard that
+    now runs at every ref writer refuses on ANY tracked dirt in a checkout
+    holding the branch (decision A2 on lg-milestone-that-3250), because that is
+    the rule its criteria 3, 6 and 7 pin: the move is stopped before the ref
+    goes anywhere, rather than applied to a tree whose owner never asked for it.
+
+    lg-milestone-that-920's rule is untouched and is what the file assertions
+    below are: whatever happens, the worktree's own work is not discarded.
+    """
     ticket, target, _ = _ticket_with_work(session, workspace, repo, milestone, "lg-l-18")
-    _advance_the_target(repo, target)
+    target_before = _advance_the_target(repo, target)
     tree = _worktree_on(repo, ticket.branch, tmp_path / "wt-18")
     (tree / "seed.txt").write_text("edited\n")
     (tree / "notes.txt").write_text("notes\n")
 
     _finish(session, ticket)
 
-    assert ticket.state == TicketState.DONE
+    assert ticket.state == TicketState.BLOCKED
+    assert str(tree) in blocking_text(session, ticket), "which worktree is in the way"
     assert (tree / "seed.txt").read_text() == "edited\n", "a tracked edit is not theirs to discard"
     assert (tree / "notes.txt").read_text() == "notes\n"
-    assert (tree / "sibling.txt").read_text() == "another ticket\n"
+    assert not (tree / "sibling.txt").exists(), (
+        "the refresh was refused, so its commit must not have been applied to this checkout "
+        "either: a refusal that still writes the tree is the half-done move 3250 is about"
+    )
+    assert _sha(repo, target) == target_before, "nothing landed over a refused refresh"
 
 
 def test_staged_work_in_the_worktree_survives_the_refresh(
     session, workspace, repo, milestone, tmp_path
 ):
-    """A staged addition is the operator's, and the repair may not discard it.
+    """A staged addition is the operator's, and nothing here may discard it.
 
     `read-tree -m -u HEAD` is a *one-tree* read-tree, whose documented meaning
     is "reset the index to this tree". A staged addition is in neither the
     index's tree nor `HEAD`, so it is dropped from the index *and* the working
     tree at rc=0 — no refusal, nothing on the `LandResult`, nothing blocked
-    (lg-milestone-that-920). The two-tree form applies the ref move instead.
+    (lg-milestone-that-920). That is still the oracle, and it is what the
+    assertions below are: the file on disk, and the index entry beside it.
+
+    What changed on lg-milestone-that-3250 is the verdict, not the survival: a
+    staged addition is tracked dirt, so the checkout guard refuses the move
+    before the ref goes anywhere (decision A2) rather than aligning around it.
+    Either way the one thing that must never happen is the staged entry
+    disappearing, which a one-tree `read-tree` or a `--reset` would do silently.
 
     `_advance_the_target` is what makes the refresh write a commit, which is
-    the only leg that reaches the repair at all; without it this exercises
+    the only leg that reaches the guard at all; without it this exercises
     `already_contained` and passes on the broken code too.
     """
     ticket, target, _ = _ticket_with_work(session, workspace, repo, milestone, "lg-l-23")
-    _advance_the_target(repo, target)
+    target_before = _advance_the_target(repo, target)
     tree = _worktree_on(repo, ticket.branch, tmp_path / "wt-23")
     (tree / "staged.txt").write_text("staged\n")
     git(tree, "add", "staged.txt")
 
     _finish(session, ticket)
 
-    assert ticket.state == TicketState.DONE
+    assert ticket.state == TicketState.BLOCKED
+    assert str(tree) in blocking_text(session, ticket), "which worktree is in the way"
     assert (tree / "staged.txt").exists(), "the staged addition was discarded from the worktree"
     assert (tree / "staged.txt").read_text() == "staged\n"
     assert "A  staged.txt" in git(tree, "status", "--porcelain").stdout, (
         "it is still staged, not merely left on disk"
     )
-    # The refresh really ran, so the test cannot pass by the repair never happening.
-    assert (tree / "sibling.txt").read_text() == "another ticket\n"
+    assert _sha(repo, target) == target_before, "nothing landed over a refused refresh"
 
 
 def test_a_worktree_is_untouched_when_the_refresh_wrote_nothing(
@@ -620,9 +645,12 @@ def test_a_worktree_that_vanishes_mid_refresh_blocks_rather_than_raising(
     """The same directory, lost between the listing and the read-tree.
 
     Nothing between `run_git` and `_finish_workflow` catches an `OSError`, so
-    unhandled it leaves the ticket mid-flight with no block and no landing.
+    unhandled it leaves the ticket mid-flight with no block and no landing. The
+    `read-tree` is `git_checkouts`' since lg-milestone-that-3250, so that is
+    where the vanishing is injected; the leg that catches it is
+    `git_checkouts._read_tree`, and it answers a `str` like every other refusal.
     """
-    from loregarden.services import land_ticket as module
+    from loregarden.services.git import git_checkouts as module
 
     ticket, target, _ = _ticket_with_work(session, workspace, repo, milestone, "lg-l-22")
     target_before = _advance_the_target(repo, target)

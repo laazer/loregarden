@@ -536,3 +536,99 @@ def test_an_own_commit_the_target_already_holds_is_not_replayed(repo, presquashe
         git(repo, "show", "-s", "--format=%s", replay.sha).stdout
         == git(repo, "show", "-s", "--format=%s", own).stdout
     )
+
+
+# --- a move brings the checkout holding the branch along (lg-milestone-that-3250) --------
+
+
+def _ticket_worktree(repo: Path, branch: str, path: Path) -> Path:
+    """A worktree holding the ticket's branch, as a ticket's own tree does.
+
+    `--force`: `ensure_ticket_branch`'s own scenarios leave the branch checked
+    out in the primary checkout, and a second holder is the state under test.
+    """
+    git(repo, "worktree", "add", "-q", "--force", str(path), branch)
+    return path
+
+
+def _index_is_at(tree: Path, sha: str) -> bool:
+    """Whether `tree`'s index still holds `sha`'s tree.
+
+    Not `rev-parse HEAD`: a worktree's HEAD is symbolic to its branch, so the
+    instant the ref moves HEAD answers the new tip while the index and files
+    sit at the old one. That gap is lg-milestone-that-3250.
+    """
+    return git(tree, "diff", "--cached", "--name-only", sha).stdout.strip() == ""
+
+
+def test_a_superseded_move_brings_a_worktree_holding_the_branch_along(
+    session, workspace, ticket, repo, superseded, tmp_path
+):
+    """`_move`'s bare `update-ref` reaches the owner from neither direction.
+
+    `take_target` with no seat is one of the paths that may hold no session, so
+    the guard it calls has to be the leaf (`git_checkouts`) with no database in
+    it. Called directly rather than through `ensure_ticket_branch`, which moves
+    the primary checkout and would hide whether a second holder was followed.
+    """
+    tree = _ticket_worktree(repo, superseded, tmp_path / "ticket-tree")
+    landed = _sha(repo, "main")
+
+    taken = take_target(repo, superseded, "main", seat=None)
+
+    assert taken.ok, taken.detail
+    assert _sha(repo, superseded) == landed
+    assert _index_is_at(tree, landed), "the ref moved and the checkout's index did not follow"
+    assert (tree / "feature.txt").read_text() == "first\nthen main\n"
+    assert _clean(tree), git(tree, "status", "--porcelain").stdout
+
+
+def test_a_superseded_move_is_refused_by_a_tracked_edit_in_that_worktree(
+    session, workspace, ticket, repo, superseded, tmp_path
+):
+    """The refusal comes back as the `TakeTarget(False, ...)` this module already returns."""
+    tree = _ticket_worktree(repo, superseded, tmp_path / "ticket-tree")
+    (tree / "feature.txt").write_text("the checkout's own work\n")
+    tip = _sha(repo, superseded)
+
+    taken = take_target(repo, superseded, "main", seat=None)
+
+    assert not taken.ok
+    assert str(tree) in taken.detail, taken.detail
+    assert _sha(repo, superseded) == tip, "the branch moved under a worktree holding work"
+    assert (tree / "feature.txt").read_text() == "the checkout's own work\n"
+
+
+def test_a_replay_brings_a_worktree_holding_the_branch_along(
+    session, workspace, ticket, repo, presquashed, tmp_path
+):
+    """The other `_move` call site (`_replay`), which does hold a seat.
+
+    The session is there and must still not be reached: one guard, called the
+    same way from both call sites, is what makes "every writer" true.
+    """
+    branch, own = presquashed
+    tree = _ticket_worktree(repo, branch, tmp_path / "ticket-tree")
+
+    taken = take_target(repo, branch, INTEGRATION, seat=MergeTurnSeat(session, workspace, ticket))
+
+    assert taken.ok, taken.detail
+    _assert_replayed(tree, own)
+    assert _index_is_at(tree, _sha(repo, branch))
+
+
+def test_a_replay_is_refused_by_a_tracked_edit_in_that_worktree(
+    session, workspace, ticket, repo, presquashed, tmp_path
+):
+    branch, _own = presquashed
+    tree = _ticket_worktree(repo, branch, tmp_path / "ticket-tree")
+    (tree / "own.txt").write_text("the checkout's own work\n")
+    git(tree, "add", "own.txt")
+    tip = _sha(repo, branch)
+
+    taken = take_target(repo, branch, INTEGRATION, seat=MergeTurnSeat(session, workspace, ticket))
+
+    assert not taken.ok
+    assert str(tree) in taken.detail, taken.detail
+    assert _sha(repo, branch) == tip
+    assert (tree / "own.txt").read_text() == "the checkout's own work\n"

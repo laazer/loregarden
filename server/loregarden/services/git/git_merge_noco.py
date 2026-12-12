@@ -22,6 +22,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Protocol
 
+from loregarden.services.git import git_checkouts
 from loregarden.services.git.git_subprocess import run_git
 
 logger = logging.getLogger(__name__)
@@ -62,6 +63,14 @@ def _move(repo_root: Path, branch: str, new: str, old: str, move: MoveRef | None
     An integration branch moves only through its owner, which guards its
     landings and records the move: a caller that passes no ``move`` for one is
     a bug, and is refused before anything is touched.
+
+    The bare arm reached when there is no ``move`` is one of the three writers
+    that can move a branch a ticket's own worktree has checked out
+    (`land_ticket`'s pre-land refresh, `root_integration_sync`,
+    `branch_takes_target.record_merged`), and it is a caller of the owner in
+    neither direction — so it runs the same `git_checkouts` precheck above its
+    `update-ref` and brings the holding checkouts along below it. The owner does
+    that itself for the other arm.
     """
     if move is not None:
         return move(branch, new, old)
@@ -70,11 +79,24 @@ def _move(repo_root: Path, branch: str, new: str, old: str, move: MoveRef | None
             f"{branch} is an integration branch: move it with "
             "integration_branch_moves.mover(...), not a bare update-ref"
         )
+    try:
+        holding = git_checkouts.checkouts_holding(repo_root, branch)
+        in_the_way = git_checkouts.refuse_before_moving(holding, before=old, after=new)
+    except git_checkouts.CheckoutLookupError as exc:
+        return (
+            f"{branch} was not moved: whether a worktree has it checked out could not be "
+            f"read, and 'unknown' is not 'nobody': {exc}"
+        )
+    if in_the_way:
+        return f"{branch} was not moved: {in_the_way}"
     # py-org: allow-ref-write - never an integration branch (refused just above); a ticket or
     # root branch, whose moves are compare-and-swap and only ever forward
     moved = _git(repo_root, "update-ref", f"refs/heads/{branch}", new, old)
     if moved.returncode != 0:
         return (moved.stderr or moved.stdout or "git update-ref refused").strip()
+    stale = git_checkouts.align_after_moving(holding, before=old, after=new)
+    if stale:
+        return f"{branch} has already moved to {new[:12]} and the move is refused: {stale}"
     return ""
 
 

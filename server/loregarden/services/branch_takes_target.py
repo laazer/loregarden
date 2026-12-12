@@ -45,6 +45,7 @@ from pathlib import Path
 
 from loregarden.models.domain import Ticket, Workspace
 from loregarden.services.branch_replay import replay_own_commits
+from loregarden.services.git import git_checkouts
 from loregarden.services.git.git_automation_config import base_branch
 from loregarden.services.git.git_merge_noco import (
     SquashTwin,
@@ -216,6 +217,25 @@ def ticket_branch_brief(ticket: Ticket, *, branch: str, target: str) -> str:
 
 
 def _move(repo_root: Path, branch: str, old: str, new: str, *, why: str) -> TakeTarget:
+    """Compare-and-swap the TICKET branch, bringing the worktrees holding it along.
+
+    One of the three writers that can move a branch a ticket's own worktree has
+    checked out, and a caller of `integration_branch_moves` in neither
+    direction, so the guard is called here too (lg-milestone-that-3250). It is
+    `git_checkouts`, a leaf with no database in it, because these paths may hold
+    no `MergeTurnSeat` and so nothing to pass one.
+    """
+    try:
+        holding = git_checkouts.checkouts_holding(repo_root, branch)
+        in_the_way = git_checkouts.refuse_before_moving(holding, before=old, after=new)
+    except git_checkouts.CheckoutLookupError as exc:
+        return TakeTarget(
+            False,
+            f"{branch} was not moved: whether a worktree has it checked out could not be "
+            f"read, and 'unknown' is not 'nobody': {exc}",
+        )
+    if in_the_way:
+        return TakeTarget(False, f"{branch} was not moved: {in_the_way}")
     moved = run_git(
         [
             "update-ref",
@@ -235,6 +255,11 @@ def _move(repo_root: Path, branch: str, old: str, new: str, *, why: str) -> Take
             False,
             f"{branch} moved while it was being brought up: "
             f"{(moved.stderr or moved.stdout).strip()}",
+        )
+    stale = git_checkouts.align_after_moving(holding, before=old, after=new)
+    if stale:
+        return TakeTarget(
+            False, f"{branch} has already moved to {new[:12]} and the move is refused: {stale}"
         )
     logger.warning(
         "Moved %s from %s to %s: %s (the old tip stays in the reflog)",
@@ -277,26 +302,3 @@ def record_twin(repo_root: Path, branch: str, branch_sha: str, twin: SquashTwin)
         twin.on_branch[:12],
     )
     return TakeTarget(True, moved_from=branch_sha, moved_to=recorded.sha)
-
-
-def bring_tree_along(tree: Path, moved: TakeTarget) -> None:
-    """Update a clean tree whose branch ``moved`` just moved, from the old commit to the new.
-
-    `update-ref` moves a checked-out branch without touching its files, which
-    leaves the tree reading as the reverse of the move. A two-tree `read-tree`
-    is the checkout git would have done; it refuses rather than overwrite.
-    """
-    if not moved.moved_from:
-        return
-    read = run_git(
-        ["read-tree", "-m", "-u", moved.moved_from, moved.moved_to],
-        cwd=str(tree),
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    if read.returncode != 0:
-        raise ValueError(
-            f"{tree} could not be brought from {moved.moved_from[:12]} to "
-            f"{moved.moved_to[:12]}: {(read.stderr or read.stdout).strip()}"
-        )

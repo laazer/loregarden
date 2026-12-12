@@ -39,7 +39,6 @@ from loregarden.services.git.git_merge_noco import (
     read_branch_tips,
     rev,
 )
-from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.integration_branch_moves import mover
 from loregarden.services.land_verification import (
     LandVerifier,
@@ -593,13 +592,13 @@ def _refresh_branch(repo_root: Path, branch: str, target: str) -> LandResult | N
         # contains must not take a merge commit here: that would leave it
         # un-landed again and the landing no longer idempotent.
         return None
-    # Read BEFORE the merge, and passed down. A "before" recomputed after
-    # `update-ref` has moved the ref IS the after, and `read-tree -m -u <after>
-    # <after>` is a legal merge between identical trees: it refuses nothing,
-    # writes nothing, and leaves every worktree exactly as stale as doing
-    # nothing at all. The repair would then examine nothing and return ""
-    # (lg-milestone-that-1419).
-    before = rev(repo_root, f"refs/heads/{branch}")
+    # The worktrees holding `branch` are brought along by the move itself, inside
+    # `git_merge_noco._move`, from the tip it compared against — not from a
+    # "before" read again out here (lg-milestone-that-3250). A before recomputed
+    # after `update-ref` has moved the ref IS the after, and `read-tree -m -u
+    # <after> <after>` is a legal merge between identical trees: it refuses
+    # nothing, writes nothing, and leaves every worktree exactly as stale as
+    # doing nothing at all (lg-milestone-that-1419).
     refresh = merge_without_checkout(
         repo_root,
         target=branch,
@@ -614,92 +613,7 @@ def _refresh_branch(repo_root: Path, branch: str, target: str) -> LandResult | N
             detail=f"refreshing {branch} from {target} failed: {refresh.detail}",
             conflicted_files=refresh.conflicted_files,
         )
-    if refresh.already_contained:
-        return None
-    stale = _align_worktrees(repo_root, branch, before=before, after=refresh.sha)
-    if stale:
-        return LandResult(ok=False, branch=branch, target=target, detail=stale)
     return None
-
-
-def _align_worktrees(repo_root: Path, branch: str, *, before: str, after: str) -> str:
-    """Bring every worktree holding `branch` into line with the ref just moved.
-
-    `update-ref` moves a ref that is checked out in a worktree without refusing
-    or warning, which leaves that worktree staged-dirty in reverse — the files
-    the refresh brought in read as staged deletions, and the orchestrator
-    commits the whole working tree when a stage finishes.
-
-    **Two trees, not one** (lg-milestone-that-1419). `read-tree -m -u HEAD` is a
-    ONE-tree read-tree, and git's documented meaning for that is "reset the
-    index to this tree": a staged addition is in neither the index's tree nor
-    the one named, so it was dropped from the index *and* the working tree at
-    rc=0 — no refusal, nothing on the `LandResult`, nothing blocked. That is
-    `lg-milestone-that-920`'s data loss, and it was still happening.
-
-    `read-tree -m -u <before> <after>` is the two-tree form: it applies the move
-    from the tree the worktree is actually at to the tree the ref now holds,
-    keeps local work that is out of its way, and REFUSES rather than writing
-    over a local edit or an untracked file at an incoming path. A refusal is
-    returned as git's own words — `error: Entry '<path>' not uptodate. Cannot
-    merge.` — and refuses the landing with it, which is the same answer the
-    untracked-collision leg already gave. The alternative (skip the worktree and
-    land anyway) leaves a stale tree for the orchestrator's sweep to commit,
-    which is the same loss by another route.
-
-    Returns git's own words when it could not be done, "" when it was. git is
-    asked which worktrees hold the branch rather than the `Worktree` table,
-    because git also sees the ones the table has lost track of.
-    """
-    listed = _git(repo_root, "worktree", "list", "--porcelain", "-z")
-    if listed.returncode != 0:
-        return f"refreshing {branch} could not list the worktrees holding it: {_words(listed)}"
-    for path, attributes in _worktrees(listed.stdout):
-        if f"branch refs/heads/{branch}" not in attributes:
-            continue
-        if any(attribute.split(" ", 1)[0] == "prunable" for attribute in attributes):
-            # git keeps listing a worktree whose directory is gone, with its
-            # branch. Running in it raises before git is reached, and pruning
-            # it is not this step's to do, so it is left to `worktree prune`.
-            continue
-        try:
-            done = _git(Path(path), "read-tree", "-m", "-u", before, after)
-        except OSError as exc:
-            return _stale(branch, path, str(exc))
-        if done.returncode != 0:
-            return _stale(branch, path, _words(done))
-    return ""
-
-
-def _worktrees(listed: str) -> Iterator[tuple[str, list[str]]]:
-    """Each `worktree list --porcelain -z` record, as its path and attributes.
-
-    `-z`, not newlines: `--porcelain` emits a worktree's path raw and escapes
-    nothing, so a path containing a newline forges whatever attribute line it
-    likes — including the `branch` line that decides which working tree is
-    written to. Under `-z` every attribute is one NUL-terminated field and a
-    record ends on an empty one, so such a newline stays inside the path.
-    """
-    path = ""
-    attributes: list[str] = []
-    for entry in listed.split("\0"):
-        if not entry:
-            if path:
-                yield path, attributes
-            path, attributes = "", []
-        elif entry.startswith("worktree "):
-            path = entry.removeprefix("worktree ")
-        else:
-            attributes.append(entry)
-    if path:
-        yield path, attributes
-
-
-def _stale(branch: str, path: str, words: str) -> str:
-    return (
-        f"refreshing {branch} left the worktree at {path} stale "
-        f"and it could not be brought into line: {words}"
-    )
 
 
 def _tips(repo_root: Path, *branches: str) -> list[str]:
@@ -713,14 +627,6 @@ def _tips(repo_root: Path, *branches: str) -> list[str]:
     if tips.error:
         logger.warning("Could not read branch tips in %s: %s", repo_root, tips.error)
     return [tips.of(branch) for branch in branches]
-
-
-def _git(cwd: Path, *args: str):
-    return run_git(list(args), cwd=str(cwd), check=False, capture_output=True, text=True)
-
-
-def _words(done) -> str:
-    return (done.stderr or done.stdout or "git failed with no output").strip()
 
 
 def _record(session: Session, ticket: Ticket, sha: str, target: str, landing: _Landing) -> None:

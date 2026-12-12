@@ -37,6 +37,10 @@ from loregarden.services.stale_parked_at_rows import (
     clear_vanished_parked_at,
     rows_whose_parked_at_is_gone,
 )
+from loregarden.services.stale_ticket_checkouts import (
+    align_stale_checkouts,
+    stale_ticket_checkouts,
+)
 from sqlmodel import Session
 
 
@@ -251,6 +255,63 @@ FINISHED_TICKETS_LEAVE_NO_LANDED_BRANCH = Invariant(
     expected_because=(
         "releasing a finished ticket's worktree keeps its branch on purpose, so a PR opened "
         "later still has the commits; the branch waits for the next pass once its work lands"
+    ),
+)
+
+
+def _stale_ticket_checkouts(session: Session) -> list[Violation]:
+    """`entered_at` is the row's `created_at`, the nearest thing it records.
+
+    Nothing stamps the moment a ref moved out from under a checkout, and the row
+    was cut before the move that left it behind — so a row created before `since`
+    reads as backlog, which is what it is. A tree cut after the guard landed and
+    then left behind reads as the re-entry it would be.
+
+    The finding names the path, because that is what a person goes and looks at,
+    and both tips, because the index is where the operator can see it for
+    themselves (`git diff --cached <ancestor>`).
+    """
+    return [
+        Violation(
+            subject_id=stale.row.id,
+            ticket_id=stale.row.ticket_id,
+            entered_at=stale.row.created_at,
+            detail=(
+                f"the checkout at '{stale.row.worktree_path}' holds '{stale.row.branch}' with "
+                f"its index at {stale.ancestor[:12]}, {stale.behind} commit(s) behind the "
+                f"branch tip {stale.tip[:12]}: a move of the branch left it behind"
+            ),
+        )
+        for stale in stale_ticket_checkouts(session)
+    ]
+
+
+def _align_stale_ticket_checkouts(session: Session, violations: Sequence[Violation]) -> int:
+    return align_stale_checkouts(session, {v.subject_id for v in violations})
+
+
+CHECKOUTS_FOLLOW_THEIR_BRANCH = Invariant(
+    name="checkouts_follow_their_branch",
+    ticket="lg-milestone-that-3250",
+    statement=("no live worktree's index sits at an ancestor of the branch it has checked out"),
+    detect=_stale_ticket_checkouts,
+    repair=_align_stale_ticket_checkouts,
+    reentry=InvariantReentry.DEFECT,
+    # Not the day the code was written. `run_invariant` reports re-entries BEFORE
+    # it repairs, and the unfixed writers keep running for the whole time this is
+    # in review, so a date measured now is already inside the backlog when it
+    # lands: every pre-existing row at or after `since` becomes a bug ticket
+    # falsely naming this fix's own prevention test. lg-milestone-that-2831's
+    # went stale three times that way (12-07, 12-08, 12-09; the backlog grew
+    # 97 -> 117). The live-database census on 2026-12-11 found 0 rows in this
+    # state, so there is no backlog to date against and the only risk left is
+    # being short; pinned past any plausible review round. Inside the window a
+    # genuine re-entry is still detected and still repaired, only reported as
+    # backlog rather than escalated.
+    since=date(2026, 12, 29),
+    prevented_by=(
+        "server/tests/test_ref_move_brings_its_checkouts_along.py"
+        "::test_the_merge_turns_move_brings_the_ticket_worktree_along"
     ),
 )
 
