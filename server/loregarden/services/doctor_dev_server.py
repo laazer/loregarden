@@ -18,6 +18,7 @@ import ctypes
 import ctypes.util
 import shutil
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from loregarden.config import settings
@@ -31,7 +32,11 @@ from loregarden.models.domain import (
     FollowMainState,
     Workspace,
 )
-from loregarden.services.follow_main_status import read_follow_status
+from loregarden.services.follow_main_status import (
+    WAITING_STATES,
+    FollowStatus,
+    read_follow_status,
+)
 from loregarden.services.git.native_git import (
     NATIVE_GIT_CANDIDATES,
     NATIVE_GIT_REMEDY,
@@ -236,6 +241,32 @@ _FOLLOW_REMEDIATION = {
 }
 
 
+def _waited_too_long(status: FollowStatus) -> str | None:
+    """How long a wait has run, once it has outlasted a whole reload hold; else None.
+
+    The hold (`reload_hold`) is how a wait ends: past its start delay, its length
+    and the cooldown after one that did not work, a wait is no longer the machine
+    being busy but something the hold cannot move. That is when it reads as PASS
+    for a day while nothing that lands reaches the server.
+    """
+    if status.state not in WAITING_STATES or not status.waiting_since:
+        return None
+    # Written by `follow_main` with this format; a stamp that does not parse raises.
+    since = datetime.strptime(status.waiting_since, "%Y-%m-%dT%H:%M:%SZ").replace(
+        tzinfo=timezone.utc
+    )
+    waited = datetime.now(timezone.utc) - since
+    cycle = timedelta(
+        seconds=settings.follow_main_hold_after_seconds
+        + settings.follow_main_hold_seconds
+        + settings.follow_main_hold_cooldown_seconds
+    )
+    if waited <= cycle:
+        return None
+    hours, rest = divmod(int(waited.total_seconds()) // 60, 60)
+    return f"{hours}h {rest:02d}m"
+
+
 def check_server_follows_main(
     _session: Session, _workspace: Workspace, _repo_root: Path
 ) -> DoctorFinding:
@@ -260,6 +291,16 @@ def check_server_follows_main(
             status=DoctorStatus.PASS,
             finding="This server does not follow main (not the dev server, or "
             "LOREGARDEN_FOLLOW_MAIN is off); not applicable.",
+        )
+    if (waited := _waited_too_long(status)) is not None:
+        return DoctorFinding(
+            check=DoctorCheck.SERVER_FOLLOWS_MAIN,
+            status=DoctorStatus.WARN,
+            finding=f"The server has waited {waited} to reload onto what landed "
+            f"({status.state.value} since {status.waiting_since}): {status.detail}. "
+            "What the merge queue lands is not running here.",
+            remediation="Finish or stop the in-flight work it names; the next CI poll tick "
+            "reloads once nothing holds it.",
         )
     remediation = _FOLLOW_REMEDIATION.get(status.state)
     if remediation is None:
