@@ -116,13 +116,14 @@ def test_the_archetype_is_absent_from_both_patch_models():
     assert UpdateTicketRequest.model_config.get("extra") == "forbid"
 
 
-def test_only_archetype_choice_writes_the_column():
+def test_only_archetype_choice_writes_the_column(package_trees):
     # The pattern is `test_block_settlement.BLOCK_WRITERS`: enumerate the
     # capability over the source rather than exercise one path, because the next
-    # writer is the one nobody thinks about.
+    # writer is the one nobody thinks about. The trees come from the session's
+    # shared parse (`tests/source_ast.py`), so the per-test ceiling times the
+    # census rather than a parse of the whole package (5.32s on CI over 5s).
     found: set[str] = set()
-    for path in sorted(SOURCE_ROOT.rglob("*.py")):
-        tree = ast.parse(path.read_text())
+    for path, tree in sorted(package_trees.items()):
         enclosing: dict[ast.AST, str] = {}
         for node in ast.walk(tree):
             if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
