@@ -23,11 +23,12 @@
  */
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 import { ApiError } from "../../../api/http";
 import { api } from "../../../api/client";
 import type { ReferenceRepo } from "../../../api/types";
+import { useToastStore } from "../../../state/toastStore";
 import { ReferenceRepoPicker } from "../ReferenceRepos";
 
 jest.mock("../../../api/client");
@@ -193,5 +194,42 @@ describe("while the delete is in flight", () => {
     expect(
       screen.getByRole("button", { name: `Delete ${SECOND.slug} from the catalog` }),
     ).toBeInTheDocument();
+  });
+});
+
+describe("dismissing the confirm while the delete is still in flight", () => {
+  // `ConfirmDialog`'s Cancel and close icon stay usable in flight, so the
+  // dialog that is this delete's ONLY failure surface can be dismissed before
+  // the request answers: `meta.suppressErrorToast` is set on the strength of
+  // "the dialog keeps the failure inline beside the clone checkbox", and
+  // `onClose` calls `remove.reset()`, which detaches the observer. A delete
+  // that then fails reaches nobody — no alert, no toast, and the repo is still
+  // in the catalog.
+  it("still tells the operator when the delete fails after the dialog is dismissed", async () => {
+    let reject: (error: unknown) => void = () => {};
+    mockApi.deleteReferenceRepo.mockReturnValue(
+      new Promise((_resolve, rejectFn) => {
+        reject = rejectFn;
+      }),
+    );
+    useToastStore.setState({ toasts: [] });
+    renderPicker();
+    const dialog = await openDeleteFor(FIRST);
+    fireEvent.click(within(dialog).getByRole("button", { name: `Delete ${FIRST.slug}` }));
+    await within(dialog).findByRole("button", { name: /Deleting/ });
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+
+    await act(async () => {
+      reject(new ApiError(500, "clone is in use"));
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      const told =
+        useToastStore.getState().toasts.length > 0 || screen.queryAllByRole("alert").length > 0;
+      expect(told).toBe(true);
+    });
   });
 });
