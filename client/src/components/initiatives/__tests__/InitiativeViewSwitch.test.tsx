@@ -32,6 +32,8 @@ describe("isInitiativeDrivePath", () => {
   it.each([
     ["/initiatives/init-x-1/drive", true],
     ["/initiatives/init-x-1/drive/", true],
+    ["/initiatives/init-x-1/drive/0b6e-sess", true],
+    ["/initiatives/init-x-1/drive/0b6e-sess/extra", false],
     ["/initiatives/init-x-1", false],
     ["/initiatives/suggest", false],
     ["/chat", false],
