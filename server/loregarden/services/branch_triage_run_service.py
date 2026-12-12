@@ -194,6 +194,35 @@ def _settle(
     return assistant
 
 
+def _start_turn(session: Session, assistant: BranchTriageMessage) -> bool:
+    """Claim the turn's run ``queued -> running``; False when something ended it first.
+
+    A turn cancelled while queued is not started: its pending reply is settled
+    with the stop message instead, and the skip logged at warning.
+    """
+    run = session.get(AgentRun, assistant.run_id) if assistant.run_id else None
+    if run is None:
+        return True
+    if not run_state.claim(
+        session,
+        run,
+        RunStatus.RUNNING,
+        caller="branch_triage_run_service.execute_branch_triage_turn_background",
+    ):
+        session.refresh(run)
+        logger.warning(
+            "Branch triage turn %s was %s before its starter ran; not starting it",
+            run.run_code,
+            run.status.value,
+        )
+        _settle(session, assistant.id, content=CANCELLED_TURN_MESSAGE, status="failed")
+        return False
+    run.started_at = datetime.now(timezone.utc)
+    session.add(run)
+    session.commit()
+    return True
+
+
 def execute_branch_triage_turn_background(assistant_id: str) -> None:
     """Fresh-session background execution; mirrors ``execute_triage_turn_background``."""
     try:
@@ -217,17 +246,8 @@ def execute_branch_triage_turn_background(assistant_id: str) -> None:
             try:
                 # The run row exists before the turn so its approvals have a
                 # parent; mark it running as the turn actually starts.
-                if assistant.run_id:
-                    run = session.get(AgentRun, assistant.run_id)
-                    if run:
-                        run_state.transition(
-                            run,
-                            RunStatus.RUNNING,
-                            caller="branch_triage_run_service.execute_branch_triage_turn_background",
-                        )
-                        run.started_at = datetime.now(timezone.utc)
-                        session.add(run)
-                        session.commit()
+                if not _start_turn(session, assistant):
+                    return
                 payload = take_continuation(session, assistant.run_id) if assistant.run_id else None
                 extra = (
                     continuation_blocks(
