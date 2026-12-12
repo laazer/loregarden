@@ -103,7 +103,7 @@ export function AppShell() {
         <PageErrorBoundary resetKey={errorBoundaryKey}>
           <Routes>
             <Route path="/" element={<HomePage />} />
-            <Route path="/chat" element={<BaxterChatPage />} />
+            <Route path="/chat/:sessionId?" element={<BaxterChatPage />} />
             <Route path="/console" element={<Dashboard />} />
             <Route path="/work-items" element={<WorkItemsPage />} />
             <Route path="/initiatives" element={<InitiativesPage />} />
