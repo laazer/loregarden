@@ -684,6 +684,35 @@ def set_ticket_conceptual(
     )
 
 
+class InitiativeArchetypeRequest(
+    OperationBody, operation=OperationId.INITIATIVE_ARCHETYPE_SET, supplied={"ticket_id"}
+):
+    """Re-choose how an initiative's structure is drawn (lg-construction-view-2895).
+
+    `archetype` stays a string so an unknown name is answered with the sentence
+    naming the three archetypes, as a 400, rather than pydantic's own 422.
+    """
+
+
+@router.post("/{ticket_id}/archetype")
+def set_initiative_archetype(
+    ticket_id: str,
+    body: InitiativeArchetypeRequest,
+    session: Session = Depends(get_session),
+):
+    """Answers both ends of the move plus the ticket detail; a refusal is a 400.
+
+    No `response_model`: the reply is the move's own sentence ("…: Bridge ->
+    Village, chosen by operator") beside the refetched detail, which is what the
+    surface drawing the structure needs in one payload.
+    """
+    return run_rest_operation(
+        session,
+        OperationId.INITIATIVE_ARCHETYPE_SET,
+        {**body.model_dump(), "ticket_id": ticket_id},
+    )
+
+
 @router.post("/{ticket_id}/open-pr", response_model=TicketDetail)
 def open_ticket_pr(ticket_id: str, session: Session = Depends(get_session)) -> TicketDetail:
     ticket = session.get(Ticket, ticket_id)

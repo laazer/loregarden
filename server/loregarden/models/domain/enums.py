@@ -437,6 +437,30 @@ class ApprovalStatus(str, Enum):
     IGNORED = "ignored"
 
 
+class StructureArchetype(StrEnum):
+    """How an initiative's structure is drawn (design §9, Phase 2).
+
+    Visual identity and geometric rules for the layout engine, never
+    project-management meaning: an archetype decides where a child frame sits
+    inside its parent and nothing about scheduling. Chosen by the deterministic
+    classifier in `services.construction_archetype` over the initiative's
+    dependency shape.
+
+    THREE MEMBERS, and no fourth for "unchosen": the unchosen state is
+    `tickets.archetype` being NULL, because a `''` sentinel in a column typed by
+    a StrEnum makes every reader compare against a value absent from the enum.
+    `BlockKind | None` is the same shape. The other five archetypes of design §9
+    each need their own geometric rule and their own live-shape measurement.
+    """
+
+    #: Sequential work with prerequisite layering: depth reads as a vertical step.
+    TOWER = "tower"
+    #: Independent workstreams converging on an integration point: two banks.
+    BRIDGE = "bridge"
+    #: Relatively independent assemblies: today's free placement.
+    VILLAGE = "village"
+
+
 class EventType(str, Enum):
     TICKET_CREATED = "TicketCreated"
     TICKET_STATE_CHANGED = "TicketStateChanged"
@@ -467,6 +491,11 @@ class EventType(str, Enum):
     #: recorded on a clear are what a later cycle comparison reads, so a
     #: history keeping only the latest state answers nothing.
     PIECE_CONCEPTUAL_CHANGED = "PieceConceptualChanged"
+    #: An initiative's structure archetype re-chosen by an explicit action
+    #: (`services.archetype_choice.set_archetype`). One event per choice, which
+    #: is why a no-op is refused: the record carries who chose it and when, and
+    #: re-writing the same value would overwrite that for no change.
+    INITIATIVE_ARCHETYPE_CHANGED = "InitiativeArchetypeChanged"
 
 
 class WorktreeState(str, Enum):

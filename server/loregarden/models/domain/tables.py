@@ -28,6 +28,7 @@ from loregarden.models.domain.enums import (
     StageFanoutOutcome,
     StageStatus,
     StageVerdictChannel,
+    StructureArchetype,
     TicketState,
     TicketStudioSessionStatus,
     ViewKind,
@@ -215,6 +216,16 @@ class Ticket(SQLModel, table=True):
     is_integration_point: bool = Field(default=False)
     # A standing Inventory area: never completes, holds no blueprint.
     is_theme: bool = Field(default=False)
+    #: How this initiative's structure is drawn (design §9) — chosen by
+    #: `services.construction_archetype`'s classifier over the dependency shape
+    #: and frozen once written, so it does not flip as pieces are added. NULL is
+    #: the third state ("not chosen yet"), which is why there is no fourth enum
+    #: member: `services.archetype_choice.choose_archetype` defers the write
+    #: until the parent subtree holds at least one piece. `block_kind` above is
+    #: the same "an enum value, or not yet" shape.
+    archetype: StructureArchetype | None = Field(
+        default=None, sa_column=str_enum_column(StructureArchetype, nullable=True)
+    )
     acceptance_criteria_json: str = "[]"
     #: The criteria an operator has ticked off, by text (services.acceptance_criteria).
     checked_criteria_json: str = "[]"

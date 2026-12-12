@@ -92,6 +92,10 @@ class OperationId(StrEnum):
     #: The Finish card's Drive switch: wake the triage thread when the initiative stalls.
     INITIATIVE_DRIVE_SET = "initiative_drive_set"
     INITIATIVE_WORK_START = "initiative_work_start"
+    #: An initiative's structure archetype, re-chosen by an explicit action
+    #: (`archetype.py`). The choice is recorded so it does not flip as pieces
+    #: are added, which is why it is an operation and not a patch field.
+    INITIATIVE_ARCHETYPE_SET = "initiative_archetype_set"
     INITIATIVE_NEEDS_PERSON = "initiative_needs_person"
     #: Cycles spent, and the appetite the blueprint is shaped to
     #: (`lg-cycles-one-2852`). The read is offered to agents on the plan tool;
