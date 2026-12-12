@@ -12,6 +12,7 @@ from __future__ import annotations
 import logging
 from datetime import datetime, timezone
 
+from loregarden.agents.usage_absent import ensure_terminal_usage_status
 from loregarden.db.session import engine
 from loregarden.models.domain import (
     AgentRun,
@@ -26,6 +27,7 @@ from loregarden.models.domain.process_enums import DetachedStopOutcome
 from loregarden.models.domain.status_groups import UNFINISHED_RUN_STATUSES
 from loregarden.services import approval_state
 from loregarden.services.orchestration import OrchestrationService
+from loregarden.services.runs import run_state
 from loregarden.services.runs.run_detached_stop import stop_detached_process
 from sqlmodel import Session, select
 
@@ -93,6 +95,8 @@ def request_cancel(session: Session, run: AgentRun) -> AgentRun:
         _drop_queued_run(session, run.id)
         session.commit()
         session.refresh(run)
+        if _is_chat_turn(run):
+            return _cancel_queued_chat_turn(session, run)
         # Nothing will poll the flag for a never-started queue row — settle now
         # so the stage returns to PENDING via the CANCELLED completion branch.
         return OrchestrationService(session).complete_run(
@@ -123,6 +127,42 @@ def request_cancel(session: Session, run: AgentRun) -> AgentRun:
             "nothing was signalled",
             run.run_code,
         )
+    return run
+
+
+#: A queued chat turn's stderr once a cancel ends it before its starter ran.
+QUEUED_CHAT_TURN_CANCELLED = "Cancelled by operator before the turn started"
+
+
+def _is_chat_turn(run: AgentRun) -> bool:
+    """A Baxter chat turn (ticket triage, branch triage, Home chat): the triage agent's run."""
+    # Imported here: triage_service reaches the permission bridge, which imports this module.
+    from loregarden.services.triage_service import TRIAGE_AGENT_ID
+
+    return run.agent_id == TRIAGE_AGENT_ID
+
+
+def _cancel_queued_chat_turn(session: Session, run: AgentRun) -> AgentRun:
+    """End a chat turn its starter has not run, without `complete_run`.
+
+    `complete_run`'s tail routes the ticket's workflow off the run's verdict, and
+    a chat turn is a side channel that must not move it (`triage_run_service`).
+    Claimed by compare-and-swap: the starter may be claiming the same row for
+    ``running``. Whichever loses sees the other's status; a starter that loses
+    skips the turn and settles its reply.
+    """
+    if not run_state.claim(
+        session, run, RunStatus.CANCELLED, caller="run_cancellation.request_cancel"
+    ):
+        session.refresh(run)
+        return run
+    run.stderr = QUEUED_CHAT_TURN_CANCELLED
+    # What complete_run's backstop would do: nothing ran, so nothing was spent.
+    ensure_terminal_usage_status(session, run)
+    run_state.stamp_claimed(run, failure_text=run.stderr, caller="run_cancellation.request_cancel")
+    session.add(run)
+    session.commit()
+    session.refresh(run)
     return run
 
 
