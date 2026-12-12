@@ -2,7 +2,10 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useTicketPeekStore } from "../../../state/ticketPeekStore";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
+import { ApiError } from "../../../api/http";
 import type { TicketDetail } from "../../../api/client";
+import { createQueryClient } from "../../../api/queryClient";
+import { useToastStore } from "../../../state/toastStore";
 import type { TicketDependencyRef, WaitingOnRef } from "../../../api/types";
 import { TicketWaitingOn } from "../TicketWaitingOn";
 
@@ -267,6 +270,34 @@ it("leaves a failed start recoverable: the dialog stays open and the confirm is 
   );
   expect(screen.getByRole("dialog")).toHaveTextContent("It waits on lg-x-186");
   expect(orchestrate).toHaveBeenCalledTimes(1);
+});
+
+it("tells the operator why the start failed, through the app's own error channel", async () => {
+  // The test above proves the dialog stays usable; it cannot prove the reason
+  // reaches anybody, because `renderPanel`'s hand-built QueryClient has none
+  // of the app's error handling on it — the very thing the criterion names as
+  // this failure's channel (`meta.errorTitle`, titled "Start past
+  // prerequisites"). Rendered here on the real `createQueryClient`, so the
+  // mutant that drops the meta — a sticky "Action failed" naming neither the
+  // ticket nor the action, on a surface the operator may have navigated away
+  // from — is visible.
+  useToastStore.getState().clear();
+  orchestrate.mockRejectedValue(new ApiError(409, "stage is already running"));
+  const client = createQueryClient();
+  render(
+    <QueryClientProvider client={client}>
+      <TicketWaitingOn ticket={liveTicket([unpublished("186")])} />
+    </QueryClientProvider>,
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: "Start anyway" }));
+  const dialog = await screen.findByRole("dialog");
+  fireEvent.click(within(dialog).getByRole("button", { name: "Start anyway" }));
+
+  await waitFor(() => expect(useToastStore.getState().toasts).toHaveLength(1));
+  const [toast] = useToastStore.getState().toasts;
+  expect(toast.title).toBe("Start past prerequisites failed");
+  expect(toast.message).toContain("stage is already running");
 });
 
 it("reaches every control of the row from the keyboard", () => {

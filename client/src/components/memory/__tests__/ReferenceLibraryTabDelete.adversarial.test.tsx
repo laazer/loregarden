@@ -178,6 +178,57 @@ describe("dismissing it (criterion 10)", () => {
       expect(told).toBe(true);
     });
   });
+
+  it("names the reason in what it tells them, not just that something failed", async () => {
+    // The weakness in the test above: "a toast exists, or an alert exists"
+    // passes for a bare "Action failed" with the server's reason dropped, and
+    // the reason is the whole value of reporting it at all — the operator
+    // cannot act on "something went wrong" and the row is still on the list.
+    const row = source({ id: "b4", name: "reason-repo", passes: 2 });
+    let reject: (error: unknown) => void = () => {};
+    mockApi.deleteLibrarySource.mockReturnValue(
+      new Promise((_resolve, rejectFn) => {
+        reject = rejectFn;
+      }),
+    );
+    useToastStore.setState({ toasts: [] });
+    const dialog = await openModalOver([row]);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete reason-repo" }));
+    await within(dialog).findByRole("button", { name: "Deleting reason-repo…" });
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+
+    await act(async () => {
+      reject(new ApiError(409, "the pass is 3 days old"));
+      await Promise.resolve();
+    });
+
+    await waitFor(() => expect(useToastStore.getState().toasts).toHaveLength(1));
+    const [toast] = useToastStore.getState().toasts;
+    expect(toast.tone).toBe("error");
+    expect(toast.title).toContain("reason-repo");
+    expect(toast.message).toContain("the pass is 3 days old");
+  });
+
+  it("leaves a failure that arrives with the modal still open to the inline alert alone", async () => {
+    // The other half of the same criterion, and the mutant the dismissal test
+    // cannot see: a hook that toasts every failure rather than only a
+    // dismissed one. `meta.suppressErrorToast` is set here because the 409's
+    // pass and its age belong beside the controls the operator may want to
+    // change; a sticky toast saying the same thing less well is the duplicate
+    // that comment rules out.
+    const row = source({ id: "b5", name: "open-repo", passes: 2 });
+    mockApi.deleteLibrarySource.mockRejectedValue(new ApiError(409, "the pass is 3 days old"));
+    useToastStore.setState({ toasts: [] });
+    const dialog = await openModalOver([row]);
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete open-repo" }));
+
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("the pass is 3 days old");
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(useToastStore.getState().toasts).toHaveLength(0);
+  });
 });
 
 describe("what the operator meets when the list was stale", () => {

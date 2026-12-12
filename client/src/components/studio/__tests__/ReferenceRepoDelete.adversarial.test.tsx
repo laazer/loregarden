@@ -232,4 +232,97 @@ describe("dismissing the confirm while the delete is still in flight", () => {
       expect(told).toBe(true);
     });
   });
+
+  it("names the reason in what it tells them, not just that something failed", async () => {
+    // The weakness in the test above: "a toast exists, or an alert exists"
+    // passes for a bare "Action failed" with the server's reason dropped, and
+    // the reason is the whole value of reporting it — the operator cannot act
+    // on "something went wrong", and the repo is still in the catalog.
+    let reject: (error: unknown) => void = () => {};
+    mockApi.deleteReferenceRepo.mockReturnValue(
+      new Promise((_resolve, rejectFn) => {
+        reject = rejectFn;
+      }),
+    );
+    useToastStore.setState({ toasts: [] });
+    renderPicker();
+    const dialog = await openDeleteFor(FIRST);
+    fireEvent.click(within(dialog).getByRole("button", { name: `Delete ${FIRST.slug}` }));
+    await within(dialog).findByRole("button", { name: /Deleting/ });
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+
+    await act(async () => {
+      reject(new ApiError(500, "clone is in use"));
+      await Promise.resolve();
+    });
+
+    await waitFor(() => expect(useToastStore.getState().toasts).toHaveLength(1));
+    const [toast] = useToastStore.getState().toasts;
+    expect(toast.tone).toBe("error");
+    expect(toast.title).toContain(FIRST.slug);
+    expect(toast.message).toContain("clone is in use");
+  });
+
+  it("leaves a failure that arrives with the dialog still open to the inline alert alone", async () => {
+    // The other half of the same criterion, and the mutant the dismissal test
+    // cannot see: a hook that toasts every failure rather than only a
+    // dismissed one. `meta.suppressErrorToast` is set here because the failure
+    // belongs beside the clone checkbox the operator may want to change before
+    // retrying; the global toast is the duplicate that comment rules out.
+    mockApi.deleteReferenceRepo.mockRejectedValue(new ApiError(500, "clone is in use"));
+    useToastStore.setState({ toasts: [] });
+    renderPicker();
+    const dialog = await openDeleteFor(FIRST);
+
+    fireEvent.click(within(dialog).getByRole("button", { name: `Delete ${FIRST.slug}` }));
+
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("clone is in use");
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(useToastStore.getState().toasts).toHaveLength(0);
+  });
+
+  it("still carries the reason when the operator reopens the dialog with the delete in flight", async () => {
+    // Cancel then Delete again is the one sequence that runs the *reopen* path
+    // with the request still unanswered; the dismissal test above never
+    // reopens, so a dismissal forgotten there is invisible to it. What this
+    // pins is the outcome — the reason still reaches the operator — and not
+    // the mechanism both call sites name in their comments: measured here,
+    // `remove.reset()` mid-flight does NOT stop `onError` firing, so the
+    // `isPending` guard on reset is not what carries this, and no test can
+    // pin a detachment that does not happen. Recorded as an unproven claim on
+    // the ticket rather than asserted.
+    let reject: (error: unknown) => void = () => {};
+    mockApi.deleteReferenceRepo.mockReturnValue(
+      new Promise((_resolve, rejectFn) => {
+        reject = rejectFn;
+      }),
+    );
+    useToastStore.setState({ toasts: [] });
+    renderPicker();
+    const dialog = await openDeleteFor(FIRST);
+    fireEvent.click(within(dialog).getByRole("button", { name: `Delete ${FIRST.slug}` }));
+    await within(dialog).findByRole("button", { name: /Deleting/ });
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    await openDeleteFor(FIRST);
+
+    await act(async () => {
+      reject(new ApiError(500, "clone is in use"));
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      const inline = screen.queryAllByRole("alert").some((node) =>
+        (node.textContent ?? "").includes("clone is in use"),
+      );
+      const toasted = useToastStore
+        .getState()
+        .toasts.some((toast) => toast.message.includes("clone is in use"));
+      expect(inline || toasted).toBe(true);
+    });
+    expect(mockApi.deleteReferenceRepo).toHaveBeenCalledTimes(1);
+  });
 });
