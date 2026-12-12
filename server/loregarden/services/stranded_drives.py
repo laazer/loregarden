@@ -11,7 +11,9 @@ sat the same way after a restart on 2026-12-08 failed their runs seconds after
 resumes only tickets blocked by the interruption, and a stage that had already
 finished was never blocked.
 
-So an open ticket whose current stage is done, whose latest orchestration was a
+So an open ticket whose current stage is done (or re-armed PENDING for a
+transient retry of its last run, which the lease sweep leaves for a driver a
+restart then fails: lg-workflow-integrity-3274), whose latest orchestration was a
 builtin drive the control plane itself failed (an interruption or an expired
 lease, never a person's cancel), and that nothing drives or waits to drive, is
 queued to continue on that run's terms: the continuation a reload yield and an
@@ -52,6 +54,7 @@ from loregarden.services.invariants import Invariant, Violation
 from loregarden.services.queue_history import LIVE_STATUSES
 from loregarden.services.reload_yield import Continuation, queue_continuation
 from loregarden.services.runs.run_concurrency import find_active_orchestration_run
+from loregarden.services.stages.stage_transient_retry import armed_for_run
 from sqlmodel import Session, col, select
 
 logger = logging.getLogger(__name__)
@@ -114,11 +117,36 @@ def _queued(session: Session, ticket: Ticket) -> bool:
     )
 
 
+def _rearmed_for_its_last_run(session: Session, ticket: Ticket) -> bool:
+    """Whether ``ticket``'s PENDING stage was re-armed for a transient retry of its last run.
+
+    `rearmed_for_transient_retry` leaves the stage PENDING "for the driver still
+    holding it"; a restart that fails that drive leaves nobody to re-dispatch it
+    (lg-workflow-integrity-3274). Not "is the stage PENDING": a cancelled run also
+    leaves it PENDING, and continuing there would restart work a person stopped.
+    """
+    stage_key = ticket.workflow_stage_key
+    if ticket.workflow_stage_status is not StageStatus.PENDING or not stage_key:
+        return False
+    last = session.exec(
+        select(AgentRun)
+        .where(AgentRun.ticket_id == ticket.id)
+        .order_by(col(AgentRun.created_at).desc())
+    ).first()
+    return (
+        last is not None
+        and last.stage_key == stage_key
+        and armed_for_run(session, ticket.id, stage_key, last.id)
+    )
+
+
 def _stranded_drive(session: Session, ticket: Ticket) -> OrchestrationRun | None:
     """The failed run that left ``ticket`` between stages, or None if it is not stranded."""
     if ticket.state not in OPENABLE_STATES:
         return None
-    if ticket.workflow_stage_status is not StageStatus.DONE:
+    if ticket.workflow_stage_status is not StageStatus.DONE and not _rearmed_for_its_last_run(
+        session, ticket
+    ):
         return None
     run = _latest_run(session, ticket)
     if run is None or not _killed_by_the_control_plane(run):
@@ -137,7 +165,7 @@ def _candidates(session: Session) -> list[Ticket]:
         session.exec(
             select(Ticket)
             .where(col(Ticket.state).in_(OPENABLE_STATES))
-            .where(Ticket.workflow_stage_status == StageStatus.DONE)
+            .where(col(Ticket.workflow_stage_status).in_([StageStatus.DONE, StageStatus.PENDING]))
         ).all()
     )
 
@@ -155,8 +183,9 @@ def stranded_drives(session: Session) -> list[Violation]:
                 ticket_id=ticket.id,
                 entered_at=run.finished_at,
                 detail=(
-                    f"{ticket.external_id} finished `{ticket.workflow_stage_key}` and "
-                    f"{run.run_code} failed before the next stage, with nothing queued: "
+                    f"{ticket.external_id} is at `{ticket.workflow_stage_key}` "
+                    f"({ticket.workflow_stage_status.value}) and {run.run_code} failed "
+                    "before dispatching it, with nothing queued: "
                     f"{run.error_message[:120]}"
                 ),
             )
@@ -191,8 +220,9 @@ FAILED_DRIVES_CONTINUE_PAST_FINISHED_STAGES = Invariant(
     name="failed_drives_continue_past_finished_stages",
     ticket="lg-workflow-integrity-3220",
     statement=(
-        "no open ticket sits at a finished stage after the control plane failed its "
-        "builtin drive, with nothing driving it or queued to"
+        "no open ticket sits at a finished stage, or a stage re-armed for a transient "
+        "retry, after the control plane failed its builtin drive, with nothing driving "
+        "it or queued to"
     ),
     detect=stranded_drives,
     repair=continue_stranded_drives,
