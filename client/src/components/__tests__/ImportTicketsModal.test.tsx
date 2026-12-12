@@ -166,7 +166,11 @@ describe("the import mode", () => {
 
     await toggle("a.md");
     await userEvent.click(continueButton());
-    expect(props.onContinue).toHaveBeenCalledWith(["/repo/z/a.md"], "smart");
+    /* CHANGED by R4/R12: `onContinue` carries the browsed directory as a third
+       argument for every caller, not only the regular-import one, so the
+       preview can answer `source_relative_path`. With no reported path yet it
+       is the caller's start path, which here is the default `.`. */
+    expect(props.onContinue).toHaveBeenCalledWith(["/repo/z/a.md"], "smart", ".");
   });
 
   it("promises a scoping session only where the mode is locked to one", () => {

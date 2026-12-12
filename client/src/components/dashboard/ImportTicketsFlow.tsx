@@ -1,7 +1,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
-import { api, type TicketImportPreviewResponse } from "../../api/client";
+import { api, type TicketImportPreviewResponse, type TicketImportResult } from "../../api/client";
 import { navigateToStudioTicketSession, navigateToTicket } from "../../lib/useAppNavigation";
 import { toastWarning } from "../../state/toastStore";
 import { errorDetail } from "../../utils/errorDetail";
@@ -35,6 +35,8 @@ export function ImportTicketsFlow({ workspaceSlug, browsePath, onClose }: Import
   const [confirming, setConfirming] = useState(false);
   const [preview, setPreview] = useState<TicketImportPreviewResponse | null>(null);
   const [partial, setPartial] = useState<PartialImport | null>(null);
+  const [result, setResult] = useState<TicketImportResult | null>(null);
+  const [fileCount, setFileCount] = useState(0);
 
   const showPreview = (next: TicketImportPreviewResponse) => {
     setPreview(next);
@@ -43,8 +45,12 @@ export function ImportTicketsFlow({ workspaceSlug, browsePath, onClose }: Import
 
   const previewTicketImport = useMutation({
     meta: { errorTitle: "Preview import" },
-    mutationFn: (filePaths: string[]) =>
-      api.previewTicketImportPaths({ workspace_slug: workspaceSlug, file_paths: filePaths }),
+    mutationFn: ({ filePaths, browseRoot }: { filePaths: string[]; browseRoot: string }) =>
+      api.previewTicketImportPaths({
+        workspace_slug: workspaceSlug,
+        file_paths: filePaths,
+        browse_root: browseRoot,
+      }),
     onSuccess: showPreview,
   });
 
@@ -85,18 +91,20 @@ export function ImportTicketsFlow({ workspaceSlug, browsePath, onClose }: Import
     onSuccess: (result, tickets) => {
       qc.invalidateQueries({ queryKey: ["ticket-tree"] });
       qc.invalidateQueries({ queryKey: ["tickets"] });
+      // Stay either way: navigating to the first created ticket unmounted this
+      // flow and took the account of what each source file is now represented
+      // by with it — the one thing needed before deleting any of them. The
+      // result step offers `Open <id>` instead, and that is the only navigation.
+      setResult(result);
       if (result.errors.length > 0) {
-        // Stay: leaving for the first ticket unmounts this and the reasons with it.
         setPartial({ created: result.created_count, total: tickets.length, errors: result.errors });
-        return;
       }
-      onClose();
-      if (result.ticket_ids.length > 0) navigateToTicket(result.ticket_ids[0], { replace: true });
     },
   });
 
-  const handleContinue = async (filePaths: string[], mode: ImportMode) => {
+  const handleContinue = async (filePaths: string[], mode: ImportMode, browseRoot: string) => {
     if (filePaths.length === 0) return;
+    setFileCount(filePaths.length);
     if (mode === "smart") {
       try {
         await startSmartImport.mutateAsync(filePaths);
@@ -106,7 +114,7 @@ export function ImportTicketsFlow({ workspaceSlug, browsePath, onClose }: Import
       return;
     }
     try {
-      await previewTicketImport.mutateAsync(filePaths);
+      await previewTicketImport.mutateAsync({ filePaths, browseRoot });
     } catch {
       // silent-ok: shown in the confirm modal as the unreadable-files error, and toasted via meta.errorTitle
       showPreview(UNREADABLE);
@@ -135,6 +143,10 @@ export function ImportTicketsFlow({ workspaceSlug, browsePath, onClose }: Import
         isImporting={importTickets.isPending}
         partial={partial}
         importError={errorDetail(importTickets.error)}
+        result={result}
+        fileCount={fileCount}
+        onBackToFiles={() => setConfirming(false)}
+        onOpenTicket={(ticketId) => navigateToTicket(ticketId, { replace: true })}
         onClose={() => {
           if (!importTickets.isPending) onClose();
         }}

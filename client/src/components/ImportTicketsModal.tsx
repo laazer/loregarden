@@ -19,7 +19,12 @@ export interface ImportTicketsModalProps {
   isLoading: boolean;
   errorMessage?: string | null;
   onClose: () => void;
-  onContinue: (filePaths: string[], mode: ImportMode) => void | Promise<void>;
+  /** The chosen paths, the mode, and the directory the picker was browsing. */
+  onContinue: (
+    filePaths: string[],
+    mode: ImportMode,
+    browseRoot: string,
+  ) => void | Promise<void>;
   initialMode?: ImportMode;
   /** Hide the Regular/Smart selector and lock the modal to `initialMode`. */
   lockMode?: boolean;
@@ -44,6 +49,10 @@ export function ImportTicketsModal({
   const [selectedFiles, setSelectedFiles] = useState<Map<string, SelectedImportFile>>(new Map());
   const [mode, setMode] = useState<ImportMode>(normalizedInitialMode);
   const [hasSubmitted, setHasSubmitted] = useState(false);
+  // Where the operator actually is, not where the picker opened: every source
+  // path shown on a preview card is relative to this, and `initialBrowsePath`
+  // is only the seed.
+  const [browseRoot, setBrowseRoot] = useState(initialBrowsePath);
   const descriptionId = useId();
 
   // Two options, so every arrow lands on the other one. Focus goes with the
@@ -61,6 +70,7 @@ export function ImportTicketsModal({
     setSelectedFiles(new Map());
     setMode(normalizedInitialMode);
     setHasSubmitted(false);
+    setBrowseRoot(initialBrowsePath);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
@@ -112,7 +122,7 @@ export function ImportTicketsModal({
     // fire onContinue more than once for a given submission.
     setHasSubmitted(true);
     try {
-      const result = onContinue(selected.map((file) => file.path), mode);
+      const result = onContinue(selected.map((file) => file.path), mode, browseRoot);
       if (result instanceof Promise) {
         result.catch(() => {
           // silent-ok: the failure belongs to the caller's mutation, which
@@ -197,6 +207,7 @@ export function ImportTicketsModal({
           onToggleFiles={toggleFiles}
           disabled={isLoading}
           startPath={initialBrowsePath}
+          onCurrentPathChange={setBrowseRoot}
         />
 
         {selected.length > 0 && (
@@ -219,7 +230,10 @@ export function ImportTicketsModal({
       </div>
 
       <div className="modal-footer">
-        <Button variant="secondary" disabled={isLoading} onClick={onClose}>
+        {/* Live while files are read: reading has written nothing, so there is
+            something to abandon and no half-done state to leave behind.
+            Escape and the backdrop stay inert, so leaving is a deliberate press. */}
+        <Button variant="secondary" onClick={onClose}>
           Cancel
         </Button>
         <Button
@@ -227,7 +241,9 @@ export function ImportTicketsModal({
           disabled={!canContinue}
           onClick={handleContinue}
         >
-          {isLoading ? "Reading files…" : `Continue with ${selected.length || 0} file${selected.length === 1 ? "" : "s"}`}
+          {isLoading
+            ? `Reading ${selected.length} file${selected.length === 1 ? "" : "s"}…`
+            : `Continue with ${selected.length || 0} file${selected.length === 1 ? "" : "s"}`}
         </Button>
       </div>
     </ModalShell>

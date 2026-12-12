@@ -436,18 +436,16 @@ def test_a_partial_import_still_reports_what_each_source_file_became(
             "browse_root": str(tmp_path),
         },
     ).json()
-    result = client.post(
-        "/api/tickets/import",
-        json={
-            "workspace_slug": "loregarden",
-            "tickets": preview["tickets"],
-            "parent_external_id": parent_ext,
-        },
-    )
-    assert result.status_code == 400, result.text
 
-    # The result body is what the 400 was built from, so assert on the service's
-    # own payload rather than on the HTTP detail string.
+    # Imported ONCE, through the service, because the result body is what the
+    # endpoint's 400 is built from and the HTTP detail is only a join of
+    # `errors`. The first draft of this test posted to `/api/tickets/import`
+    # first and then re-imported the same batch directly: a partial import
+    # commits the items that succeeded (api/tickets.py's 400 is a report, not a
+    # rollback), so the second run was refused by `_reject_taken_supplied_id`
+    # for a duplicate `tc-7.2` and the payload under test was never produced.
+    # That the endpoint reports 400 at all is pinned by
+    # `test_a_prerequisite_that_cannot_be_created_leaves_no_committed_dependent`.
     from loregarden.models.domain import TicketImportItem
     from loregarden.services.tickets.ticket_import_service import TicketImportService
 

@@ -193,7 +193,15 @@ it("keeps the draft and says why when the import itself fails", async () => {
   mockApi.importTickets.mockRejectedValue(new ApiError(409, "the database is being migrated"));
   const { onClose } = await confirmImport();
 
-  expect(await screen.findByText("the database is being migrated")).toBeInTheDocument();
+  /* CHANGED by UI-STATE-ERROR-INFLIGHT: the failure now reads as one sentence
+     that says the edits survived and what to do next, rather than the bare
+     detail this asserted. The detail is still in it, and still toasted under
+     `Import tickets` by the mutation's own meta. */
+  expect(
+    await screen.findByText(
+      "Could not import: the database is being migrated. Your edits are still here — fix the item it names and press Import again.",
+    ),
+  ).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Import 2 items" })).toBeEnabled();
   expect(onClose).not.toHaveBeenCalled();
   await new Promise((resolve) => setTimeout(resolve, 0));

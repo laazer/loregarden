@@ -237,7 +237,14 @@ describe("UI-ACTION — the Needs attention / All filter", () => {
   it("follows an edit: fixing an item drops it out of the filtered set", async () => {
     renderConfirm({ preview: WITH_FOUR_BAD_13 });
     await screen.findByText(/Needs attention · 4 of 13/);
-    await userEvent.type(screen.getAllByPlaceholderText("Work item title")[0], "T");
+    /* The one untitled card, not whichever card is first: the stack is ordered
+       by source filename, so position 0 is a card missing its PARENT, and
+       typing a title into that one fixes nothing — the count would stay at 4
+       and the assertion below would be read as a defect in the filter. */
+    const untitled = screen
+      .getAllByPlaceholderText("Work item title")
+      .find((input) => (input as HTMLInputElement).value === "");
+    await userEvent.type(untitled as HTMLElement, "T");
     expect(await screen.findByText(/Needs attention · 3 of 13/)).toBeInTheDocument();
   });
 
