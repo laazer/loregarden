@@ -45,8 +45,8 @@ from loregarden.models.domain import (
     StageStatus,
     Ticket,
 )
-from loregarden.models.domain.enums import utcnow
 from loregarden.models.domain.workflow_monitor import AUTOFIX_REFUSED_TITLE
+from loregarden.services import approval_state
 from loregarden.services.workflow_service import resolve_ticket_stages, workflow_instance_for
 from loregarden.services.workflow_state import parse_stage_map
 from sqlmodel import Session, col, select
@@ -163,8 +163,9 @@ def close_stale_stage_cards(session: Session, ticket: Ticket, stage_key: str, *,
 
 
 def close_card(session: Session, approval: Approval, why: str) -> None:
-    approval.status = ApprovalStatus.IGNORED
-    approval.resolved_at = utcnow()
+    approval_state.transition(
+        approval, ApprovalStatus.IGNORED, caller="stale_stage_cards.close_card"
+    )
     approval.resolved_by = SUPERSEDED_BY
     approval.response_json = json.dumps({"ignored_reason": why})
     session.add(approval)

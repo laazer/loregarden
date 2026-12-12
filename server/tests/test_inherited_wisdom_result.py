@@ -27,12 +27,9 @@ from loregarden.agents.inherited_wisdom import (
 from loregarden.models.domain import MemoryStoreKind, MemoryStoreState
 from loregarden.models.domain.enums import MemoryBriefingOutcome
 from loregarden.services.memory_briefing_telemetry import classify
-from loregarden.services.memory_store import (
-    AgentMemoryService,
-    MemoryGraphStore,
-    MemoryStoreReadError,
-    ObsidianMemoryStore,
-)
+from loregarden.services.memory_errors import MemoryStoreReadError
+from loregarden.services.memory_service import AgentMemoryService
+from loregarden.services.memory_store import MemoryGraphStore, ObsidianMemoryStore
 from tests.memory_helpers import briefing_ticket
 
 _REALISTIC_TITLE = "Cap how fast a trusted MCP server can be called"

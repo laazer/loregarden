@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from datetime import date
+from pathlib import Path
 
 from loregarden.models.domain import InvariantReentry
 from loregarden.services.checkouts_without_their_branch import checkouts_without_their_branch
@@ -20,6 +21,12 @@ from loregarden.services.finished_ticket_trees import (
     finished_trees_holding_unlanded_work,
     finished_trees_the_sweep_would_remove,
     release_finished_trees,
+)
+from loregarden.services.interrupted_releases import (
+    cleaned_rows_still_registered,
+    finish_interrupted_releases,
+    parked_without_a_row,
+    prune_registrations_of,
 )
 from loregarden.services.invariants import Invariant, Violation
 from loregarden.services.orphaned_worktree_rows import (
@@ -244,5 +251,79 @@ FINISHED_TICKETS_LEAVE_NO_LANDED_BRANCH = Invariant(
     expected_because=(
         "releasing a finished ticket's worktree keeps its branch on purpose, so a PR opened "
         "later still has the commits; the branch waits for the next pass once its work lands"
+    ),
+)
+
+
+def _parked_without_a_row(session: Session) -> list[Violation]:
+    """`entered_at` is None: nothing stamps the moment a release was cut short."""
+    return [
+        Violation(
+            subject_id=str(path),
+            ticket_id=None,
+            entered_at=None,
+            detail=f"'{path}' is a checkout a release parked and never deleted; no release "
+            "is running for it and no worktrees row names it",
+        )
+        for path in parked_without_a_row(session)
+    ]
+
+
+def _finish_parked(session: Session, violations: Sequence[Violation]) -> int:
+    # Re-detected under the park root's lock inside the finish: deleting is a
+    # write, and only the parks this pass detected are taken.
+    return finish_interrupted_releases(session, only=[Path(v.subject_id) for v in violations])
+
+
+RELEASES_LEAVE_NO_PARKED_CHECKOUT = Invariant(
+    name="releases_leave_no_parked_checkout",
+    ticket="lg-workflow-integrity-3255",
+    statement="no checkout stays parked in .worktrees-releasing unless a row names it in parked_at",
+    detect=_parked_without_a_row,
+    repair=_finish_parked,
+    reentry=InvariantReentry.EXPECTED,
+    since=date(2026, 12, 11),
+    expected_because=(
+        "a process dies between parking a checkout and deleting it; the server's boot "
+        "finishes the release before it serves, but a CLI `mcp call` that dies is followed "
+        "by no boot, so its park waits for this pass"
+    ),
+)
+
+
+def _cleaned_rows_still_registered(session: Session) -> list[Violation]:
+    """`entered_at` is the row's `cleaned_at`: the moment a writer said it was gone."""
+    return [
+        Violation(
+            subject_id=row.id,
+            ticket_id=row.ticket_id,
+            entered_at=row.cleaned_at,
+            detail=f"worktree row {row.id} (ticket {row.ticket_id}) is cleanup, its checkout "
+            f"'{row.worktree_path}' is gone, and git still registers the path, which keeps "
+            f"branch '{row.branch}' checked out",
+        )
+        for row in cleaned_rows_still_registered(session)
+    ]
+
+
+def _prune_registrations(session: Session, violations: Sequence[Violation]) -> int:
+    # Re-detect rather than trust the list: the prune is a write.
+    wanted = {v.subject_id for v in violations}
+    return prune_registrations_of(
+        session, [row for row in cleaned_rows_still_registered(session) if row.id in wanted]
+    )
+
+
+CLEANED_WORKTREE_ROWS_LEAVE_NO_REGISTRATION = Invariant(
+    name="cleaned_worktree_rows_leave_no_registration",
+    ticket="lg-workflow-integrity-3254",
+    statement="no cleanup worktrees row's vanished checkout is still registered with git",
+    detect=_cleaned_rows_still_registered,
+    repair=_prune_registrations,
+    reentry=InvariantReentry.DEFECT,
+    since=date(2026, 12, 11),
+    prevented_by=(
+        "server/tests/test_interrupted_releases.py"
+        "::test_every_cleanup_writer_leaves_no_registration"
     ),
 )

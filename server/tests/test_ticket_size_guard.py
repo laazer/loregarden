@@ -47,7 +47,7 @@ from loregarden.services.acceptance_criteria import (
 )
 from loregarden.services.finalize_hierarchy import _build_ticket
 from loregarden.services.invariant_registry import INVARIANTS
-from loregarden.services.memory_store import AgentMemoryService
+from loregarden.services.memory_service import AgentMemoryService
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.oversized_ticket_census import tickets_over_a_write_cap
 from loregarden.services.reference_survey import ticket_writer

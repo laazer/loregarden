@@ -466,7 +466,7 @@ def test_column_absent_and_table_absent_is_a_no_op(isolated_db) -> None:
 
 
 def test_column_present_bare_and_table_absent_fresh_db_path(isolated_db) -> None:
-    """Fresh DB shape: create_all omits cycles/cycle_id, frozen _m_ticket_columns adds bare cycle_id."""
+    """Fresh DB shape: create_all omits cycles/cycle_id, frozen m_ticket_columns adds bare cycle_id."""
     with Session(isolated_db) as session:
         make_workspace(session, workspace_id="ws", slug="ws")
         make_ticket(session, workspace_id="ws", ticket_id="t-1", external_id="ws-1")
@@ -486,7 +486,7 @@ def test_column_present_bare_and_table_absent_fresh_db_path(isolated_db) -> None
                     ],
                 )
             conn.execute(text("DROP TABLE IF EXISTS cycles"))
-            # Simulate frozen db/migrations.py:200 adding bare cycle_id TEXT (no FK, no index).
+            # Simulate frozen db/migrations_frozen_tickets.py m_ticket_columns adding bare cycle_id TEXT (no FK, no index).
             conn.execute(text("ALTER TABLE tickets ADD COLUMN cycle_id TEXT"))
         conn.exec_driver_sql("PRAGMA foreign_keys=ON")
         conn.rollback()
@@ -731,7 +731,7 @@ def test_cycle_models_and_ticket_cycle_id_are_removed() -> None:
 def test_fresh_db_create_all_and_apply_migrations_end_without_cycles_or_cycle_id(
     tmp_path,
 ) -> None:
-    """End-to-end fresh DB: create_all has neither; apply_migrations runs frozen _m_ticket_columns
+    """End-to-end fresh DB: create_all has neither; apply_migrations runs frozen m_ticket_columns
     then 20261201_drop_cycles and ends with neither and with CHECK preserved."""
     engine = create_engine(f"sqlite:///{tmp_path / 'fresh.db'}")
     SQLModel.metadata.create_all(engine)

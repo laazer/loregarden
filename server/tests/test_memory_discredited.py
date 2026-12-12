@@ -8,11 +8,8 @@ import sqlite3
 import pytest
 from loregarden.mcp.tool_ids import AUTO_APPROVED_MCP_TOOLS, McpTool
 from loregarden.mcp.tools import execute_tool
-from loregarden.services.memory_store import (
-    AgentMemoryService,
-    MemoryGraphStore,
-    ObsidianMemoryStore,
-)
+from loregarden.services.memory_service import AgentMemoryService
+from loregarden.services.memory_store import MemoryGraphStore, ObsidianMemoryStore
 from sqlmodel import Session
 
 

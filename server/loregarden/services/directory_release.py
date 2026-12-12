@@ -34,10 +34,13 @@ writing its own.
 from __future__ import annotations
 
 import errno
+import fcntl
 import logging
 import os
 import shutil
 import stat as stat_module
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
 from enum import StrEnum
 from pathlib import Path
 from uuid import uuid4
@@ -188,6 +191,45 @@ def _resolved_without_probing_it(path: Path) -> Path:
     return candidate
 
 
+class ParkBusy(Exception):
+    """Another release holds the park root's lock; nothing was read or changed."""
+
+
+def park_lock_path(park_root: Path) -> Path:
+    """The lock a release holds from claim to delete: a SIBLING of the park root.
+
+    Not inside it, because everything inside the park root is a parked
+    checkout and a lock file there would read as one.
+    """
+    return park_root.with_name(park_root.name + ".lock")
+
+
+@contextmanager
+def park_lock(park_root: Path, *, shared: bool) -> Iterator[None]:
+    """Hold `park_root`'s lock: shared for a release, exclusive for recovery.
+
+    A release takes it SHARED and waits for it, from its claim to its delete,
+    so releases still overlap one another (nested ones included) and only wait
+    out a recovery pass. Recovery takes it EXCLUSIVE and never waits: held
+    means some release is in flight, and :class:`ParkBusy` says to come back.
+
+    `flock`, so threads of this process (each open is its own file description)
+    and every other loregarden process are judged alike, and the kernel drops
+    it when its holder dies: a release that crashed leaves its parked checkout
+    behind, never the lock, which is how recovery tells an interrupted release
+    from one still running.
+    """
+    with park_lock_path(park_root).open("a") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_SH if shared else fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise ParkBusy(f"a release is in flight under {park_root}") from exc
+        try:
+            yield
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
 def _contained(target: Path, base: Path) -> bool:
     """Is `target` a STRICT descendant of `base`, both already resolved?
 
@@ -259,16 +301,24 @@ def release_directory(path: Path | str, *, inside: Path | str, park_root: Path |
             uncleaned_path=str(target),
         )
 
-    try:
-        Path(park_root).mkdir(parents=True, exist_ok=True)
-        parked = Path(park_root).resolve() / uuid4().hex
-    except OSError as exc:
-        raise DirectoryReleaseFailed(
-            f"{target} was not released: its park root {park_root} could not be made",
-            disposition=ReleaseDisposition.INTACT,
-            uncleaned_path=str(target),
-        ) from exc
+    with ExitStack() as held:
+        try:
+            Path(park_root).mkdir(parents=True, exist_ok=True)
+            # Held from the claim to the delete, so recovery never takes a
+            # checkout this release is still part way through for an orphan.
+            held.enter_context(park_lock(Path(park_root), shared=True))
+            parked = Path(park_root).resolve() / uuid4().hex
+        except OSError as exc:
+            raise DirectoryReleaseFailed(
+                f"{target} was not released: its park root {park_root} could not be made",
+                disposition=ReleaseDisposition.INTACT,
+                uncleaned_path=str(target),
+            ) from exc
+        _claim_prune_delete(target, parked)
 
+
+def _claim_prune_delete(target: Path, parked: Path) -> None:
+    """Rename `target` to `parked`, drop git's record of it, delete it."""
     # The claim. No `exists()`, no `stat()`, no `worktree remove` — one syscall
     # that either moves the directory or says why it could not.
     try:

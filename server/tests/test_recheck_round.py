@@ -190,7 +190,7 @@ def _round(db_session, monkeypatch, review, static_qa_stdout: str) -> list[tuple
     monkeypatch.setattr(CliAgentExecutor, "execute", fake_execute)
     # The simulated rework writes no code, which the diff readiness check
     # rightly refuses; this test is about the review, not the rework.
-    with patch("loregarden.services.orchestration.refuse_unready_dispatch"):
+    with patch("loregarden.services.orchestration_run_start.refuse_unready_dispatch"):
         BuiltinOrchestrator(db_session)._execute_parallel_stage(
             ticket, orch_run, stage_def, "script_review"
         )
@@ -429,7 +429,7 @@ def test_run_completion_records_the_recheck(db_session, review):
 
     ticket = review[0]
     _lane_run(db_session, ticket, "r1", _stdout("needs_rework", findings=[ORIGINAL]))
-    rerun = _lane_run(db_session, ticket, "r2", status=RunStatus.QUEUED)
+    rerun = _lane_run(db_session, ticket, "r2", status=RunStatus.RUNNING)
 
     OrchestrationService(db_session).complete_run(
         rerun,

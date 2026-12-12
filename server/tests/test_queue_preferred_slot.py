@@ -9,7 +9,7 @@ whatever `.first()` returned and a ticket staged in slot 3 could start in slot
 from unittest.mock import patch
 
 import pytest
-from loregarden.models.domain import AgentRun, AgentSlot, Ticket, Workspace
+from loregarden.models.domain import AgentRun, AgentSlot, RunStatus, Ticket, Workspace
 from loregarden.services.parallel_queue import ParallelQueueService
 from sqlmodel import Session, select
 from tests.factories import make_agent_run, make_ticket
@@ -34,7 +34,13 @@ def _run(session: Session, workspace_id: str, code: str) -> AgentRun:
     # The ticket has to exist: `agent_runs.ticket_id` references it, and these
     # tests read for the literal "ticket-1".
     make_ticket(session, workspace_id=workspace_id, ticket_id="ticket-1")
-    return make_agent_run(session, workspace_id=workspace_id, ticket_id="ticket-1", run_code=code)
+    return make_agent_run(
+        session,
+        workspace_id=workspace_id,
+        ticket_id="ticket-1",
+        run_code=code,
+        status=RunStatus.RUNNING,
+    )
 
 
 def _slot_for(session: Session, run_id: str) -> AgentSlot:

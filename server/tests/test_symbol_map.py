@@ -1353,6 +1353,9 @@ FORBIDDEN_IMPORTS = (
     "loregarden.services.workflow_state",
     "loregarden.services.workflow_routing",
     "loregarden.services.orchestration",
+    "loregarden.services.orchestration_workflow",
+    "loregarden.services.orchestration_stage_lifecycle",
+    "loregarden.services.orchestration_run_start",
 )
 
 
@@ -1368,6 +1371,13 @@ def test_no_module_in_the_package_can_reach_the_orchestrator(module):
 
 TRIGGER_SURFACES = (
     Path(settings.repo_root) / "server" / "loregarden" / "services" / "orchestration.py",
+    Path(settings.repo_root) / "server" / "loregarden" / "services" / "orchestration_workflow.py",
+    Path(settings.repo_root)
+    / "server"
+    / "loregarden"
+    / "services"
+    / "orchestration_stage_lifecycle.py",
+    Path(settings.repo_root) / "server" / "loregarden" / "services" / "orchestration_run_start.py",
     Path(settings.repo_root) / "server" / "loregarden" / "services" / "builtin_orchestrator.py",
     Path(settings.repo_root) / "server" / "loregarden" / "services" / "workflow_state.py",
     Path(settings.repo_root) / "server" / "loregarden" / "services" / "reconciliation.py",

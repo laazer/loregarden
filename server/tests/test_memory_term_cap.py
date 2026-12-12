@@ -46,7 +46,8 @@ from unittest.mock import patch
 import pytest
 from loregarden.services import term_overlap
 from loregarden.services.memory_agent_search import graph_rows_for_terms
-from loregarden.services.memory_store import AgentMemoryService, ObsidianMemoryStore
+from loregarden.services.memory_service import AgentMemoryService
+from loregarden.services.memory_store import ObsidianMemoryStore
 from loregarden.services.term_overlap import select_terms
 from tests.mcp_helpers import call_mcp
 

@@ -33,8 +33,8 @@ from loregarden.models.domain import (
     EventType,
     HumanActionTier,
     Ticket,
-    utcnow,
 )
+from loregarden.services import approval_state
 from loregarden.services.prepared_action import PreparedAction
 from sqlmodel import Session, select
 
@@ -161,9 +161,10 @@ def clear_integration_conflict(session: Session, root: Ticket, *, branch: str, b
     """Close the pending card for ``branch``, if any. Returns how many closed."""
     cards = pending_cards(session, root, conflict_card_title(branch, base))
     for card in cards:
-        card.status = ApprovalStatus.APPROVED
+        approval_state.transition(
+            card, ApprovalStatus.APPROVED, caller="clear_integration_conflict"
+        )
         card.resolved_by = RESOLVED_BY_SWEEP
-        card.resolved_at = utcnow()
         session.add(card)
     if not cards:
         return 0

@@ -1,8 +1,10 @@
 import importlib.util
+import itertools
 import os
 import shutil
 import subprocess
 import time
+from collections.abc import Callable
 from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import patch
@@ -38,19 +40,23 @@ from loregarden.services.capacity.capacity_progress import PROGRESS_ENV
 from loregarden.services.cli_settings import ADAPTER_BINARIES
 from loregarden.services.git import git_subprocess
 from loregarden.services.git.git_subprocess import GH_BINARY_ENV, GH_USER_ENV, GIT_LOCATION_ENV_VARS
-from loregarden.services.memory_store import (
-    AgentMemoryService,
-    MemoryGraphStore,
-    ObsidianMemoryStore,
-)
+from loregarden.services.memory_service import AgentMemoryService
+from loregarden.services.memory_store import MemoryGraphStore, ObsidianMemoryStore
 from loregarden.services.runs.run_output_files import tmux_argv
 from loregarden.services.seed import seed_database
 from sqlmodel import Session, create_engine, select
-from tests.db_templates import SeededTemplate, build_schema_template, copy_database
+from tests.db_templates import (
+    SeededTemplate,
+    build_schema_template,
+    copy_database,
+    open_wal,
+    without_fsync,
+)
 from tests.memory_guard import forbidden_memory_roots, reject_if_forbidden
 from tests.prod_shape_templates import ProdShapeTemplate, build_prod_shape_template
 from tests.repo_paths import REPO_ROOT
 from tests.repo_templates import from_template, set_template_root, settle_template
+from tests.shared_builds import register as register_shared_builds
 from tests.slow_test_ceiling import register as register_slow_test_ceiling
 from tests.slow_test_ratchet import INHERITED as INHERITED_SLOW_TESTS
 from tests.source_ast import _package_trees  # noqa: F401 - registers the `package_trees` fixture
@@ -83,6 +89,7 @@ def pytest_configure(config):
     """
     pytest_profile.register(config, suite="server")
     register_slow_test_ceiling(config, INHERITED_SLOW_TESTS)
+    register_shared_builds(config)
     # The queue board's file for this run. `pytest_push_progress` takes it out of
     # the environment; a run without that plugin (`capacity run -- pytest -n 3`)
     # left it, and a test running a suite script wrote "1 file, 68/68 (100%)" over
@@ -612,8 +619,8 @@ def isolated_db_fixture(tmp_path, monkeypatch, request, schema_template):
     # "cannot commit - no transaction is active", or reads a row a peer already
     # rolled back (ObjectDeletedError). WAL lets those per-thread connections
     # write concurrently instead of serialising on the whole file.
-    with engine.connect() as conn:
-        conn.exec_driver_sql("PRAGMA journal_mode=WAL")
+    without_fsync(engine)
+    open_wal(engine, database)
     _bind_engine(monkeypatch, engine)
     # Chat attachments are files beside the database; keep them beside this one.
     monkeypatch.setattr(settings, "chat_attachments_dir", tmp_path / "chat-attachments")
@@ -676,6 +683,10 @@ def prod_shape_template_fixture(tmp_path_factory, seeded_template) -> ProdShapeT
     may be minutes old when read: a test that measures the scenario's timestamps
     against its own clock wants a module template from
     `tests/prod_shape_templates.py` instead.
+
+    Once per process is once per xdist worker that runs a test asking for it,
+    so the files that do are one scheduling unit (`tests/shared_builds.py`):
+    one worker, one build, per shard.
     """
     root = tmp_path_factory.mktemp("prod-shape-template")
     return build_prod_shape_template(root, seeded_template.database)
@@ -959,8 +970,30 @@ def _build_git_repo(root) -> None:
     git("commit", "-q", "-m", "seed")
 
 
+@pytest.fixture(name="per_test_dir", scope="session")
+def per_test_dir_fixture(tmp_path_factory) -> Callable[[str], Path]:
+    """A fresh directory for one test, outside its `tmp_path`, without `mktemp`'s cost.
+
+    `tmp_path_factory.mktemp` numbers a directory by listing every entry already
+    in the base temp directory, and nothing removes these until the session
+    ends. The two autouse fixtures below made two a test, so a worker's last
+    tests each listed thousands of entries three times over (their own
+    `tmp_path` too): 5 ms a listing at 6,000 entries on this machine, growing
+    with every test. Here the numbering is a counter, and the listing is gone.
+    """
+    root = tmp_path_factory.mktemp("per-test")
+    numbers = itertools.count()
+
+    def make(name: str) -> Path:
+        path = root / f"{name}{next(numbers)}"
+        path.mkdir()
+        return path
+
+    return make
+
+
 @pytest.fixture(autouse=True)
-def isolated_instance_registry(tmp_path_factory, monkeypatch):
+def isolated_instance_registry(per_test_dir, monkeypatch):
     """Keep the suite out of the developer's real `~/.lore-eden/instances`.
 
     Every app lifespan may advertise itself there (`register_main`), and the
@@ -968,7 +1001,7 @@ def isolated_instance_registry(tmp_path_factory, monkeypatch):
     LOREGARDEN_DEV_PORT would otherwise have the suite registering test apps as
     the developer's main server, which every branch client then proxies to.
     """
-    monkeypatch.setenv("LORE_EDEN_INSTANCES_DIR", str(tmp_path_factory.mktemp("instances")))
+    monkeypatch.setenv("LORE_EDEN_INSTANCES_DIR", str(per_test_dir("instances")))
     monkeypatch.setattr(settings, "dev_port", None)
     local_instances.get_registry.cache_clear()
     local_instances.get_instance_manager.cache_clear()
@@ -980,7 +1013,7 @@ def isolated_instance_registry(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def isolated_memory_store(tmp_path_factory, monkeypatch):
+def isolated_memory_store(per_test_dir, monkeypatch):
     """Keep the suite out of the real Obsidian vault.
 
     isolated_db redirects the ticket database but not the memory store, so the
@@ -992,7 +1025,7 @@ def isolated_memory_store(tmp_path_factory, monkeypatch):
     Allocated outside the test's own tmp_path: tests that list tmp_path would
     otherwise see this directory, and one that asserts on its contents did.
     """
-    root = tmp_path_factory.mktemp("memory_store")
+    root = per_test_dir("memory_store")
     vault = root / "vault"
     vault.mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(settings, "obsidian_vault_dir", str(vault), raising=False)

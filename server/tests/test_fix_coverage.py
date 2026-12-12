@@ -34,7 +34,7 @@ from loregarden.services.fix_coverage import (
     latest_fix_coverage,
     missing_fix_coverage,
 )
-from loregarden.services.memory_store import AgentMemoryService
+from loregarden.services.memory_service import AgentMemoryService
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.rework_feedback import MAX_REWORK_REROUTES, render_rework_feedback
 from loregarden.services.workflow_state import initial_stages_json, parse_stage_map

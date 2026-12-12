@@ -755,9 +755,10 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                                 "Catalog label text (must match the key's catalog text)."
                             ),
                             "status": _enum_string_prop(
-                                "Item status. 'deferred' only on an item with required: "
-                                "false; a required item holds this stage until it is "
-                                "complete, so a required deferral is refused.",
+                                "Item status. A required item holds this stage until it is "
+                                "complete, so a required item in any other status is "
+                                "refused, every one named. 'incomplete', 'deferred' and "
+                                "'blocked' only on an item with required: false.",
                                 ["complete", "incomplete", "deferred", "blocked"],
                             ),
                             "evidence": _string_prop("Evidence (path or attestation text)."),

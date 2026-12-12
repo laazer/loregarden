@@ -54,10 +54,8 @@ from loregarden.services.block_repair import repair_pinned
 from loregarden.services.discovered_work import has_owned_children
 from loregarden.services.land_ticket import landing_would_succeed
 from loregarden.services.landing import parked_on_failed_landing
-from loregarden.services.orchestration import (
-    LIVE_ORCHESTRATION_STATUSES,
-    OrchestrationService,
-)
+from loregarden.services.orchestration import OrchestrationService
+from loregarden.services.orchestration_run_start import LIVE_ORCHESTRATION_STATUSES
 from loregarden.services.orchestrator_decisions import record_orchestrator_decision
 from loregarden.services.stranded_resolver_pins import serve_stranded_resolver
 from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket

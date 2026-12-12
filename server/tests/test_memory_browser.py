@@ -17,7 +17,7 @@ from loregarden.models.domain import (
 )
 from loregarden.services.memory_browser import MemoryNodeRecord, NodeVersion, node_record
 from loregarden.services.memory_history import HISTORY_KEEP_PER_NODE, ChangeAttribution
-from loregarden.services.memory_store import AgentMemoryService
+from loregarden.services.memory_service import AgentMemoryService
 from loregarden.services.tickets.ticket_service import TicketService
 from sqlalchemy import event
 from sqlmodel import Session
@@ -101,7 +101,7 @@ def test_node_type_filters_the_window(client, memory, three_nodes):
 
 
 def test_no_configured_graph_is_a_setup_state_not_an_empty_list(client):
-    with patch("loregarden.services.memory_store.resolved_memory_sqlite_path", return_value=None):
+    with patch("loregarden.services.memory_service.resolved_memory_sqlite_path", return_value=None):
         graph = _graph(client)
 
     assert (graph["configured"], graph["nodes"]) == (False, [])

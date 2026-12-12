@@ -28,7 +28,8 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from loregarden.agents.cli_adapters import CliInvocation, build_triage_invocation, invocation_env
+from loregarden.agents.cli_adapters import build_triage_invocation
+from loregarden.agents.cli_invocation import CliInvocation, invocation_env
 from loregarden.agents.registry import get_agent
 from loregarden.agents.tool_grants import agent_tool_grants
 from loregarden.config import settings

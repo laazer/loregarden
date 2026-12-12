@@ -55,6 +55,7 @@ from loregarden.models.domain import (
     utcnow,
 )
 from loregarden.models.domain.merge_queue_enums import MERGE_QUEUE_TERMINAL_STATES
+from loregarden.services import approval_state
 from loregarden.services.active_workspaces import active_workspaces
 from loregarden.services.drain import is_draining, refuse_reason
 from loregarden.services.git.git_automation_config import base_branch, resolve_git_automation
@@ -412,9 +413,10 @@ def clear_card(session: Session, root: Ticket, tree: WaitingTree) -> int:
     """Close the pending card for ``tree``, if any. Returns how many closed."""
     cards = pending_cards(session, root, card_title(tree.branch, tree.base))
     for card in cards:
-        card.status = ApprovalStatus.APPROVED
+        approval_state.transition(
+            card, ApprovalStatus.APPROVED, caller="waiting_tree_check.clear_card"
+        )
         card.resolved_by = "automation"
-        card.resolved_at = utcnow()
         session.add(card)
     if not cards:
         return 0

@@ -20,7 +20,7 @@ the landing in reverse. That leg is the publish chain's (771).
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from enum import Enum
@@ -45,6 +45,7 @@ from loregarden.services.land_verification import (
     LandVerifier,
     VerifyOutcome,
     land_verifier,
+    receipt_on_file,
     record_land_verification,
 )
 from loregarden.services.landing_carried_work import empty_landing
@@ -114,6 +115,8 @@ class _Landing:
 
     branch: str
     target: str
+    #: The receipt's one writer, bound by `_recording_the_verification`.
+    file_receipt: Callable[[str, VerifyOutcome | None], None]
     #: Set by `_record`: a landing was stamped on the ticket this pass. An
     #: idempotent re-land does not stamp one, and must not add a second row.
     recorded_sha: str = ""
@@ -126,11 +129,26 @@ class _Landing:
     def verdict(self) -> tuple[str, VerifyOutcome] | None:
         return self.verifier.verdict if self.verifier is not None else None
 
-    @property
-    def is_a_landing(self) -> bool:
-        """Whether a receipt is owed: a verdict was produced, or a landing was
-        recorded without one (the target already held the branch)."""
-        return self.verdict is not None or bool(self.recorded_sha)
+    def verify(self, candidate: str) -> VerifyOutcome:
+        """The verifier `merge_tips` calls, with its verdict filed as it is given.
+
+        Filed HERE, between the suite and the `update-ref`, and not on the way
+        out of `land_ticket` (lg-workflow-integrity-3253): the ref move, the
+        move ledger, `landed_sha` and the receipt are four separate durable
+        writes, and a process killed after the first lost a passing verdict for
+        good. The re-land found the branch already contained, so no suite ran
+        and no candidate existed; it could only write `disabled`, or nothing at
+        all when `landed_sha` had already committed. A verdict durable before
+        the ref moves survives any crash after it.
+
+        A verdict whose ref then never moves (a refusal, a lost compare-and-swap)
+        keeps its receipt, which is what the exit writer always did with it.
+        """
+        if self.verifier is None:
+            raise RuntimeError("land_ticket asked for a verdict before it made a verifier")
+        outcome = self.verifier(candidate)
+        self.file_receipt(candidate, outcome)
+        return outcome
 
 
 @contextmanager
@@ -146,23 +164,34 @@ def _recording_the_verification(
     The census in `test_land_verification_receipt.py` is what holds this to one
     writer; see the lg-milestone-that-1418 learning.
 
-    Nothing is written when the body raises: an exception is not a landing, and
-    a receipt claiming one would be worse than the traceback.
+    Two moments use it. A verdict is filed the moment the suite gives it, before
+    the ref moves (`_Landing.verify`). A landing recorded with no verdict (the
+    target already held the branch) is filed on the way out, as `disabled` —
+    unless a verdict about that very commit is already on file: that is a
+    re-land after a crash past the ref move, and the passing receipt the first
+    pass filed is the answer, not a second row saying nobody checked.
+
+    Nothing is written on the way out when the body raises: an exception is not
+    a landing, and a receipt claiming one would be worse than the traceback.
     """
-    landing = _Landing(branch=branch, target=target)
+
+    def file_receipt(candidate: str, outcome: VerifyOutcome | None) -> None:
+        record_land_verification(
+            session,
+            ticket,
+            branch=branch,
+            target=target,
+            candidate_sha=candidate,
+            outcome=outcome,
+        )
+
+    landing = _Landing(branch=branch, target=target, file_receipt=file_receipt)
     yield landing
-    if not landing.is_a_landing:
+    if landing.verdict is not None or not landing.recorded_sha:
         return
-    verdict = landing.verdict
-    candidate, outcome = verdict if verdict is not None else ("", None)
-    record_land_verification(
-        session,
-        ticket,
-        branch=landing.branch,
-        target=landing.target,
-        candidate_sha=candidate or landing.recorded_sha,
-        outcome=outcome,
-    )
+    if receipt_on_file(session, ticket, landing.recorded_sha):
+        return
+    file_receipt(landing.recorded_sha, None)
 
 
 def land_ticket(session: Session, ticket: Ticket, workspace: Workspace) -> LandResult:
@@ -245,15 +274,17 @@ def _land(session: Session, ticket: Ticket, workspace: Workspace) -> LandResult:
         # the `update-ref`, so a refusal means this function never reaches
         # `_record` and `landed_sha` has nothing to be stamped from.
         verification = land_verifier(session, ticket, workspace)
-        # The verdict rides back on the verifier, so the receipt's one writer
-        # outside this block can read it however this function exits.
+        # `landing.verify` files each verdict as it is given, before the ref
+        # moves; the verdict also rides back on the verifier for the result.
+        # No verifier, no verify: `test_land_verification`'s mutation control
+        # removes the wiring by making this None, and must still measure it.
         landing.verifier = verification
         outcome = merge_without_checkout(
             repo_root,
             target=target,
             source=branch,
             subject=subject,
-            verify=verification,
+            verify=landing.verify if verification is not None else None,
             move=mover(
                 session,
                 workspace,

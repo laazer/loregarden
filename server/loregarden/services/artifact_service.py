@@ -51,10 +51,16 @@ _artifact_upsert_lock = threading.Lock()
 def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
     # quotepath off: a path with a non-ASCII character is printed as itself,
     # not as a quoted octal escape no file on disk or in a manifest is named.
+    # errors="replace": a committed file git takes for text (a PDF holds no NUL
+    # byte) puts raw non-UTF-8 bytes in the patch, and a strict decode raised
+    # out of run completion, blocking a run whose agent had finished. Every
+    # caller here only displays or parses this output, so U+FFFD loses nothing.
     return run_git(
         ["-c", "core.quotepath=off", "-C", str(cwd), *args],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=30,
         check=False,
     )

@@ -22,10 +22,10 @@ import pytest
 from loregarden.agents import cli_hook_settings, shared_stash_guard
 from loregarden.agents.cli_adapters import (
     STASH_GUARD_UNSUPPORTED,
-    build_interactive_invocation,
     build_triage_invocation,
     resolve_cli_invocation,
 )
+from loregarden.agents.cli_claude import build_interactive_invocation
 from loregarden.agents.cli_hook_settings import chat_hook_settings, stage_run_hook_settings
 from loregarden.agents.executors.tool_auto_approve import (
     denied_cli_tool_message,

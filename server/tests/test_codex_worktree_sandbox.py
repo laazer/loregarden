@@ -116,10 +116,10 @@ def test_directory_outside_any_repository_has_no_git_dirs(tmp_path):
 def test_unresolvable_git_dirs_warn_and_grant_nothing(linked_worktree, tmp_path, caplog):
     with (
         mock.patch(
-            "loregarden.agents.cli_adapters.linked_worktree_git_dirs",
+            "loregarden.agents.cli_codex.linked_worktree_git_dirs",
             side_effect=GitDirsUnresolved("boom"),
         ),
-        caplog.at_level(logging.WARNING, logger="loregarden.agents.cli_adapters"),
+        caplog.at_level(logging.WARNING, logger="loregarden.agents.cli_codex"),
     ):
         argv = _stage_argv(linked_worktree, tmp_path)
 

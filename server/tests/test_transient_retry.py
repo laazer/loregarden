@@ -420,11 +420,11 @@ def test_disabling_the_transient_budget_restores_the_old_behaviour(
     """`max_transient_retries: 0` must read as "off", not as "exhausted": the
     operator needs the provider's error, not prose about a budget."""
     from loregarden.services.orchestration_profile import OrchestrationProfile
-    from loregarden.services.runs import run_completion
+    from loregarden.services.runs import run_provider_recovery
 
     off = OrchestrationProfile(slug="off")
     off.retry_budget.max_transient_retries = 0
-    monkeypatch.setattr(run_completion, "resolve_orchestration_profile", lambda ws: off)
+    monkeypatch.setattr(run_provider_recovery, "resolve_orchestration_profile", lambda ws: off)
 
     ticket = _ticket_on_stage(db_session)
     _die(db_session, ticket, stderr=LEASE_STDERR)

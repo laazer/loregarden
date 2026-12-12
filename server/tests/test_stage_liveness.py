@@ -28,7 +28,7 @@ from loregarden.models.domain import (
     Ticket,
     UpdateTicketRequest,
 )
-from loregarden.services import orchestration as orchestration_module
+from loregarden.services import orchestration_run_start as orchestration_module
 from loregarden.services.invariant_registry import RUNNING_STAGES_HAVE_A_LIVE_RUN
 from loregarden.services.invariants import run_invariant
 from loregarden.services.orchestration import OrchestrationService
@@ -269,7 +269,7 @@ _SOURCE_ROOT = Path(__file__).resolve().parents[1] / "loregarden"
 #: behind the stage once it does. `MANUAL_WRITERS` above covers the writers
 #: handed the status.
 RUNNING_WRITERS: dict[str, str] = {
-    "services/orchestration.py:start_run": (
+    "services/orchestration_run_start.py:start_run": (
         "same commit: the AgentRun is committed with the stage "
         "(test_start_run_commits_the_stage_with_its_run)"
     ),

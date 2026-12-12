@@ -64,6 +64,7 @@ from loregarden.services.git.git_automation import (
     StepResult,
     generated_body,
     publish_branch,
+    refresh_open_pr_body,
 )
 from loregarden.services.git.git_automation_config import (
     base_branch,
@@ -147,7 +148,9 @@ def _publish(session: Session, ticket: Ticket, workspace: Workspace) -> PublishO
     if not tip:
         return PublishOutcome(ok=True, branch=branch, skipped=True)
     if ticket.landed_branch == branch and ticket.landed_sha == tip:
-        return PublishOutcome(ok=True, branch=branch, tip=tip, skipped=True)
+        return _refresh_description(
+            session, repo_root, ticket, workspace, branch=branch, tip=tip, base=base
+        )
 
     config = resolve_git_automation(workspace, ticket)
     chain = tree_chain(config)
@@ -192,6 +195,50 @@ def _publish(session: Session, ticket: Ticket, workspace: Workspace) -> PublishO
         logger.info("Published %s at %s for %s", branch, tip[:12], ticket.external_id)
     _emit(session, ticket, base, outcome)
     return outcome
+
+
+def _refresh_description(
+    session: Session,
+    repo_root: Path,
+    ticket: Ticket,
+    workspace: Workspace,
+    *,
+    branch: str,
+    tip: str,
+    base: str,
+) -> PublishOutcome:
+    """A tip already published: nothing to push, but bring its PR's description up to date.
+
+    UX answers, fix coverage and asserted-not-proven claims recorded after the
+    publish otherwise never reach the PR (lg-carry-product-817's UX check failed
+    three times on an empty section the ticket had answered). A tip the base
+    already holds has no open PR to refresh.
+    """
+    chain = tree_chain(resolve_git_automation(workspace, ticket))
+    if "open_pr" not in enabled_steps(chain):
+        return PublishOutcome(ok=True, branch=branch, tip=tip, skipped=True)
+    base_sha, already_there, failure = _base_holding(repo_root, tip, base, chain)
+    if failure or already_there:
+        return PublishOutcome(ok=True, branch=branch, tip=tip, skipped=True, detail=failure)
+    prepared = _prepare(
+        session, repo_root, ticket, branch=branch, base_sha=base_sha, tip=tip, config=chain
+    )
+    if prepared.failure:
+        failed = PublishOutcome(ok=False, branch=branch, tip=tip, detail=prepared.failure)
+        _emit(session, ticket, base, failed)
+        return failed
+    step, pr_url = refresh_open_pr_body(repo_root, prepared.subject)
+    if step.ok and pr_url:
+        _settle_ux_card(session, ticket, prepared.section, pr_url)
+    return PublishOutcome(
+        ok=step.ok,
+        branch=branch,
+        tip=tip,
+        pr_url=pr_url,
+        detail=step.detail,
+        skipped=True,
+        failed_step="" if step.ok else step.step,
+    )
 
 
 @dataclass(frozen=True)

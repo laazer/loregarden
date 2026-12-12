@@ -20,9 +20,9 @@ from datetime import datetime
 
 from loregarden.core.event_bus import event_bus
 from loregarden.models.domain import Approval, ApprovalKind, ApprovalStatus, EventType
-from loregarden.models.domain.enums import utcnow
 from loregarden.models.domain.survey_enums import SurveyCardKind
 from loregarden.models.domain.survey_tables import SurveyPass, SurveySource
+from loregarden.services import approval_state
 from pydantic import BaseModel, ConfigDict, ValidationError
 from sqlmodel import Session, col, select
 
@@ -191,9 +191,8 @@ def close_cards(session: Session, cards: Sequence[Approval], *, reason: str) -> 
     """
     closing = [card for card in cards if card.status is ApprovalStatus.PENDING]
     for card in closing:
-        card.status = ApprovalStatus.IGNORED
+        approval_state.transition(card, ApprovalStatus.IGNORED, caller="survey_inbox.close_cards")
         card.resolved_by = SURVEY_CARD_TOOL
-        card.resolved_at = utcnow()
         card.response_json = _StoredReason(ignored_reason=reason).model_dump_json()
         session.add(card)
     if not closing:
