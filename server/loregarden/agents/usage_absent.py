@@ -77,7 +77,7 @@ def ensure_terminal_usage_status(
 ) -> None:
     """Close UNKNOWN on a settle that does not go through ``complete_run``.
 
-    Interrupt reapers that use ``set_run_status`` directly pass ``interrupted=True``
+    Interrupt reapers that use ``run_state.fail_run_in_place`` pass ``interrupted=True``
     so a live CLI becomes INTERRUPTED and a never-spawned row becomes NOT_RUN.
     """
     if run.usage_status is not RunUsageStatus.UNKNOWN:

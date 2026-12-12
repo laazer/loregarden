@@ -14,10 +14,10 @@ from unittest import mock
 
 import pytest
 from loregarden.agents.cli_adapters import (
-    ISOLATED_CLAUDE_ENV,
     resolve_cli_invocation,
     resolve_terminal_handoff_invocation,
 )
+from loregarden.agents.cli_invocation import ISOLATED_CLAUDE_ENV
 from loregarden.agents.mcp_context import (
     MCP_SERVER_NAME,
     append_mcp_cli_args,

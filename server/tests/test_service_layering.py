@@ -92,8 +92,16 @@ def test_the_queue_and_orchestrator_do_not_import_upward():
     """The two edges this seam exists to remove."""
     assert "orchestration_callbacks" not in _service_imports(SERVICES / "queue_lanes.py")
     assert "runs.run_service" not in _service_imports(SERVICES / "queue_lanes.py")
-    assert "runs.run_service" not in _service_imports(SERVICES / "orchestration.py")
-    assert "orchestration_callbacks" not in _service_imports(SERVICES / "orchestration.py")
+    # The orchestrator is one service composed from four modules; the edge is
+    # upward from any of them.
+    for part in (
+        "orchestration.py",
+        "orchestration_workflow.py",
+        "orchestration_stage_lifecycle.py",
+        "orchestration_run_start.py",
+    ):
+        assert "runs.run_service" not in _service_imports(SERVICES / part)
+        assert "orchestration_callbacks" not in _service_imports(SERVICES / part)
 
 
 ENTRY_POINTS = [

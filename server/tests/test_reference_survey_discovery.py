@@ -9,7 +9,6 @@ from unittest import mock
 import pytest
 from fastapi.testclient import TestClient
 from loregarden.agents.registry import AGENTS
-from loregarden.config import settings
 from loregarden.db.migration_utils import table_columns, table_exists
 from loregarden.db.versions.reference_survey_record import m_reference_survey_record
 from loregarden.db.versions.survey_discoveries import m_survey_discoveries
@@ -43,7 +42,7 @@ from loregarden.services.reference_survey.topics import TOPICS
 from sqlalchemy import create_engine
 from sqlmodel import Session, select
 from tests.factories import make_ticket
-from tests.role_refresh_helpers import strip_role_marker
+from tests.role_refresh_helpers import seed_body, strip_role_marker
 from tests.survey_support import build_world, second_workspace
 
 
@@ -232,7 +231,7 @@ def test_the_discovery_table_and_column_are_added_idempotently():
 
 def test_the_surveyor_role_carries_discovery_runs_once_migrated(isolated_db):
     assert AGENTS[SLUG]["role_file"] == ROLE_FILE
-    assert MARKER in (settings.agent_context_dir / ROLE_FILE).read_text(encoding="utf-8")
+    assert MARKER in seed_body(ROLE_FILE)
     with Session(isolated_db) as session:
         before = strip_role_marker(session, SLUG, MARKER)
     with isolated_db.begin() as conn:

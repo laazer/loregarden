@@ -1,11 +1,17 @@
-"""Invariant: no open ticket's latest handoff defers a required item.
+"""Invariants: no open ticket's latest handoff holds a required item short of complete.
 
 The verdict holds the stage that wrote a handoff on every required item that is
-not `complete` (`stage_verdict._handoff_signals`), and a deferral names work for
-a later stage, so the author can never clear it. lg-cycles-one-2891 was paused
-by the loop detector on exactly that on 2026-12-07. `handoff_writer` now refuses
-the write (`required_deferral_refusal`); this reports any handoff stored before
+not `complete` (`handoff_requirements.item_holds_stage`, read by
+`stage_verdict._handoff_signals`) and reruns the stage. A deferral names work
+for a later stage, so the author can never clear it: lg-cycles-one-2891 was
+paused by the loop detector on exactly that on 2026-12-07. An `incomplete` or
+`blocked` item reruns the stage the same way: fifteen reruns in the fourteen
+days to 2026-12-11 (lg-intervention-guards-3260). `handoff_writer` now refuses
+every one (`incomplete_handoff_refusal`); these report any handoff stored before
 the guard, or by a writer that got past it.
+
+Two invariants, not one, because each guard landed on its own day and `since`
+is what tells a backlog row from a re-entry.
 
 Report-only: the handoff is the author's claim, and only a re-run of that stage
 can write a corrected one.
@@ -20,14 +26,16 @@ from datetime import date
 from loregarden.models.domain import Artifact, ArtifactKind, InvariantReentry, Ticket
 from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.handoff_feed import HandoffItemStatus
+from loregarden.services.handoff_requirements import RequiredItemView, item_holds_stage
 from loregarden.services.invariants import Invariant, Violation
+from pydantic import ValidationError
 from sqlmodel import Session, col, func, select
 
 logger = logging.getLogger(__name__)
 
 
-def _required_deferrals(artifact: Artifact) -> list[str]:
-    """Keys of the required items a stored handoff marks deferred."""
+def _held_items(artifact: Artifact, statuses: frozenset[str]) -> list[str]:
+    """Keys of the required items a stored handoff holds its stage on, in `statuses`."""
     try:
         handoff = json.loads(artifact.content_json or "{}").get("handoff") or {}
     except (TypeError, ValueError, AttributeError):
@@ -36,15 +44,20 @@ def _required_deferrals(artifact: Artifact) -> list[str]:
         # it is not read as a scan that found it clean.
         logger.warning("Skipping malformed handoff artifact %s", artifact.id, exc_info=True)
         return []
-    return [
-        str(item.get("item_key", ""))
-        for item in handoff.get("checklist") or []
-        if item.get("required", True) and item.get("status") == HandoffItemStatus.DEFERRED
-    ]
+    held: list[str] = []
+    for raw in handoff.get("checklist") or []:
+        try:
+            item = RequiredItemView.model_validate(raw)
+        except ValidationError:
+            logger.warning("Skipping malformed handoff item in artifact %s", artifact.id)
+            continue
+        if item_holds_stage(item) and item.status in statuses:
+            held.append(item.item_key)
+    return held
 
 
-def tickets_held_on_a_required_deferral(session: Session) -> list[Violation]:
-    """Open tickets whose newest handoff defers a required item."""
+def _tickets_held_on(session: Session, statuses: frozenset[str], wording: str) -> list[Violation]:
+    """Open tickets whose newest handoff holds a required item in `statuses`."""
     newest = (
         select(Artifact.ticket_id, func.max(Artifact.created_at).label("at"))
         .where(Artifact.kind == ArtifactKind.HANDOFF)
@@ -64,7 +77,7 @@ def tickets_held_on_a_required_deferral(session: Session) -> list[Violation]:
     ).all()
     found: list[Violation] = []
     for artifact, ticket in rows:
-        keys = _required_deferrals(artifact)
+        keys = _held_items(artifact, statuses)
         if not keys:
             continue
         found.append(
@@ -73,12 +86,26 @@ def tickets_held_on_a_required_deferral(session: Session) -> list[Violation]:
                 ticket_id=ticket.id,
                 entered_at=artifact.created_at,
                 detail=(
-                    f"{ticket.external_id}'s latest handoff defers required item(s) "
+                    f"{ticket.external_id}'s latest handoff {wording} required item(s) "
                     f"{', '.join(keys)}, which hold the stage that wrote it until complete"
                 ),
             )
         )
     return found
+
+
+_DEFERRED = frozenset({HandoffItemStatus.DEFERRED.value})
+_UNFINISHED = frozenset({HandoffItemStatus.INCOMPLETE.value, HandoffItemStatus.BLOCKED.value})
+
+
+def tickets_held_on_a_required_deferral(session: Session) -> list[Violation]:
+    """Open tickets whose newest handoff defers a required item."""
+    return _tickets_held_on(session, _DEFERRED, "defers")
+
+
+def tickets_held_on_an_unfinished_required_item(session: Session) -> list[Violation]:
+    """Open tickets whose newest handoff marks a required item incomplete or blocked."""
+    return _tickets_held_on(session, _UNFINISHED, "leaves incomplete or blocked")
 
 
 HANDOFFS_DEFER_NO_REQUIRED_ITEM = Invariant(
@@ -89,13 +116,35 @@ HANDOFFS_DEFER_NO_REQUIRED_ITEM = Invariant(
     repair=None,
     unrepaired_action=(
         "Requeue the stage that wrote the handoff (loregarden_requeue_ticket) and start "
-        "orchestration: its next handoff is refused until the item is complete, not "
-        "required, or blocked."
+        "orchestration: its next handoff is refused until the item is complete or not "
+        "required."
     ),
     reentry=InvariantReentry.DEFECT,
     since=date(2026, 12, 8),
     prevented_by=(
         "server/tests/test_handoff_required_deferral.py"
         "::test_a_required_deferred_item_is_refused_naming_the_alternatives"
+    ),
+)
+
+
+HANDOFFS_LEAVE_NO_REQUIRED_ITEM_UNFINISHED = Invariant(
+    name="handoffs_leave_no_required_item_unfinished",
+    ticket="lg-intervention-guards-3260",
+    statement=(
+        "no open ticket's latest handoff marks a required checklist item incomplete or blocked"
+    ),
+    detect=tickets_held_on_an_unfinished_required_item,
+    repair=None,
+    unrepaired_action=(
+        "Requeue the stage that wrote the handoff (loregarden_requeue_ticket) and start "
+        "orchestration: its next handoff is refused until every required item is complete "
+        "or not required."
+    ),
+    reentry=InvariantReentry.DEFECT,
+    since=date(2026, 12, 11),
+    prevented_by=(
+        "server/tests/test_handoff_required_deferral.py"
+        "::test_every_required_item_short_of_complete_is_refused_and_named"
     ),
 )

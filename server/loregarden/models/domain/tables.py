@@ -530,7 +530,7 @@ class AgentRun(SQLModel, table=True):
     #: got to do the work (a CLI usage limit, auth, a spawn failure, loregarden's
     #: own crash), `WORK` when it did and the result was refused, `CONFLICT` when
     #: its checkout could not take its target. Written with the status by
-    #: `services.runs.run_failure.set_run_status`, the only writer of FAILED; the
+    #: `services.runs.run_state.transition`, the only writer of a status; the
     #: integration merge turn's attempt budget counts only `WORK`
     #: (lg-milestone-that-959). Null on any other status.
     failure_kind: BlockKind | None = Field(

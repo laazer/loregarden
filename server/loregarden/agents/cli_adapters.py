@@ -1,37 +1,50 @@
-import logging
+"""Which CLI runs a turn, and how: the adapter dispatch for stage runs, terminal
+handoffs, one-shot chat turns and session resumes.
+
+Each provider's argv lives in its own module (`cli_claude`, `cli_cursor`,
+`cli_codex`, `cli_opencode`, `cli_local_runners`); the value they build and its
+environment are in `cli_invocation`. This module only chooses among them."""
+
 import os
 import shlex
-import shutil
-import sys
 from collections.abc import Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import replace
 from pathlib import Path
 
+from loregarden.agents.cli_claude import (
+    build_interactive_invocation,
+    claude_print_invocation,
+    claude_resume_invocation,
+    claude_terminal_handoff_invocation,
+    claude_triage_invocation,
+)
+from loregarden.agents.cli_codex import codex_invocation
+from loregarden.agents.cli_cursor import (
+    cursor_print_invocation,
+    cursor_resume_invocation,
+    cursor_triage_invocation,
+)
 from loregarden.agents.cli_hook_settings import (
-    CURSOR_GUARD_PLUGIN,
     STAGE_REPORT_HOOK_TIMEOUT_SECONDS,
     STASH_GUARD_UNSUPPORTED,
     chat_hook_settings,
-    claude_permission_mode,
     permission_bypass_enabled,
     stage_report_hook_settings,
     stage_run_hook_settings,
     warn_if_stash_unguarded,
 )
-from loregarden.agents.cli_tool_ids import STAGE_ASK_CLI_TOOLS
+from loregarden.agents.cli_invocation import (
+    CliInvocation,
+    env_command_override,
+)
+from loregarden.agents.cli_local_runners import lmstudio_invocation, local_invocation
+from loregarden.agents.cli_opencode import opencode_invocation
 from loregarden.agents.mcp_context import (
-    append_mcp_cli_args,
-    chat_turn_env,
-    mcp_cli_env,
     resolve_api_base_url,
-    resolve_mcp_url,
     supervised_run_env,
 )
 from loregarden.agents.tool_grants import claude_tool_flags
-from loregarden.config import settings
-from loregarden.mcp.caller import ORCHESTRATED_ENV, RUN_ID_ENV
 from loregarden.models.domain import ChatSurface, CliAdapter
-from loregarden.models.domain.enums import CliTool
 from loregarden.models.domain.schemas import StudioAgentToolGrants
 from loregarden.services.cli_settings import (
     adapter_model_pins_apply,
@@ -44,16 +57,6 @@ from loregarden.services.cli_settings import (
     ticket_effort_for_adapter,
     ticket_model_for_adapter,
 )
-from loregarden.services.git.git_subprocess import (
-    GH_USER_ENV,
-    GhAccountUnavailable,
-    GitDirsUnresolved,
-    configured_gh_token,
-    linked_worktree_git_dirs,
-    without_git_bindings,
-)
-
-logger = logging.getLogger(__name__)
 
 __all__ = [  # re-exported from cli_hook_settings; see its docstring
     "STAGE_REPORT_HOOK_TIMEOUT_SECONDS",
@@ -63,16 +66,6 @@ __all__ = [  # re-exported from cli_hook_settings; see its docstring
     "stage_report_hook_settings",
     "stage_run_hook_settings",
 ]
-
-DEFAULT_CLAUDE_USER_PROMPT = (
-    "Execute the Loregarden stage task described in the appended system prompt. "
-    "Work in the workspace directory and complete the stage deliverables."
-)
-
-DEFAULT_CURSOR_USER_PROMPT = (
-    "Execute the Loregarden stage task below. Work in the workspace and complete "
-    "the stage deliverables.\n\n"
-)
 
 DEFAULT_TRIAGE_USER_PROMPT = (
     "Reply to the operator based on the ticket context in the system prompt. "
@@ -84,360 +77,6 @@ DEFAULT_BRANCH_TRIAGE_USER_PROMPT = (
     "Execute the operator's request in the workspace repository. "
     "Run git and shell commands when needed, then report what you did and relevant output."
 )
-
-
-@dataclass(frozen=True)
-class CliInvocation:
-    argv: list[str]
-    stdin_prompt: str | None = None
-    use_prompt_file: bool = False
-    #: A file the RENDERED command redirects stdin from (``< path``), for an
-    #: adapter that reads its prompt on stdin and has no flag to name a file.
-    #: A supervised run never needs it: ``agent_spawn`` writes ``stdin_prompt``
-    #: to the run's own prompt file and the wrapper redirects from there. A
-    #: terminal handoff has no such writer, so the path travels on the
-    #: invocation (see ``render_terminal_handoff_command``).
-    stdin_file: str = ""
-    interactive: bool = False
-    adapter: str = "local"
-    cwd: str = ""
-    resume_session_id: str = ""
-    # Overlaid on the spawning process's environment, not a replacement for it.
-    # Only opencode populates this: it has no MCP flag, so its per-run config
-    # travels as OPENCODE_CONFIG_CONTENT (see ``mcp_context.mcp_cli_env``).
-    env: dict[str, str] = field(default_factory=dict)
-    # What this invocation actually pinned, after the workspace/ticket/stage/agent
-    # tiers were resolved — recorded on the run so a token count can be turned
-    # into a cost. Empty means nothing was pinned and the CLI chose for itself,
-    # which is unknown rather than a default anyone here can name; the stream's
-    # own report wins over these when it carries one (see ``agents.run_usage``).
-    model: str = ""
-    effort: str = ""
-
-
-#: Settings that bind a process to THIS server's state. An agent subprocess
-#: inherits the server's environment, and with these in it any ad-hoc
-#: ``from loregarden.main import app`` the agent runs resolves the production
-#: database — the app lifespan then reaps the very orchestration that spawned
-#: it (lg-workflow-integrity-756: an implementer booted the app under
-#: ``TestClient`` to exercise an endpoint, and failed its own run). The paths an
-#: agent legitimately reaches the control plane through do not need them:
-#: ``scripts/loregarden-cli.sh`` resolves the primary checkout from the worktree's
-#: git common dir, and the stdio MCP entry (`mcp_context`) sets its own root.
-STATE_BINDING_ENV_VARS = (
-    "LOREGARDEN_REPO_ROOT",
-    "LOREGARDEN_DATABASE_URL",
-    "LOREGARDEN_MEMORY_SQLITE_URL",
-)
-
-#: The server's own ``uv run`` virtualenv. An agent works in another checkout,
-#: often another workspace, and poetry and uv both obey ``VIRTUAL_ENV`` over the
-#: project's own environment: a loremaker verify run's ``poetry run pytest`` used
-#: loregarden's venv, lacked ``cryptography``, and could not collect a test.
-SERVER_VENV_ENV_VARS = ("VIRTUAL_ENV",)
-
-#: A supervised run's identity (see ``mcp.caller``). Stripped from what a
-#: subprocess inherits and set only by ``resolve_cli_invocation``, so a chat or
-#: terminal session spawned by a process that itself carries one never claims a
-#: run it is not.
-RUN_IDENTITY_ENV_VARS = (ORCHESTRATED_ENV, RUN_ID_ENV)
-
-#: Overlaid on every headless claude run loregarden spawns. Auto memory loads
-#: the operator's personal MEMORY.md index (~6K tokens, re-read every turn) into
-#: agents that have loregarden's own memory and learnings tools; it is the
-#: operator's, not the ticket's. A human's terminal handoff keeps it.
-ISOLATED_CLAUDE_ENV = {"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
-
-
-def invocation_env(invocation: CliInvocation) -> dict[str, str]:
-    """Full environment for spawning ``invocation``.
-
-    The supervising process's environment, minus ``STATE_BINDING_ENV_VARS``,
-    ``RUN_IDENTITY_ENV_VARS``, ``SERVER_VENV_ENV_VARS`` and git's repo bindings (``without_git_bindings``:
-    a ``GIT_DIR`` or ``GIT_CONFIG_PARAMETERS`` the server inherited from the shell
-    that started it would otherwise steer every agent's own ``git`` and ``gh``
-    calls), plus the invocation's own overlay, which is applied last and so may
-    set any of them deliberately. Taken at call time rather than import so a
-    variable the supervising process sets after import still reaches the agent.
-
-    ``GH_TOKEN`` is set to the ``LOREGARDEN_GH_USER`` account's token when that
-    is configured, so an agent's own ``gh`` calls act as the same account the
-    server's do. An unresolvable account is logged and the agent spawned
-    anyway: most stages never call ``gh``, the doctor's ``gh_account`` check
-    reports the cause, and an agent ``gh`` call that needed it fails visibly.
-    """
-    stripped = {*STATE_BINDING_ENV_VARS, *RUN_IDENTITY_ENV_VARS, *SERVER_VENV_ENV_VARS}
-    env = {k: v for k, v in without_git_bindings(os.environ).items() if k not in stripped}
-    try:
-        gh_token = configured_gh_token()
-    except GhAccountUnavailable as exc:
-        logger.warning("agent spawned without the %s account's gh token: %s", GH_USER_ENV, exc)
-        gh_token = None
-    if gh_token:
-        env["GH_TOKEN"] = gh_token
-    env.update(invocation.env)
-    return env
-
-
-def _bin(name: str, env_key: str) -> str:
-    override = os.environ.get(env_key)
-    if override:
-        return override
-    found = shutil.which(name)
-    return found or name
-
-
-def _append_model_flag(argv: list[str], model: str) -> None:
-    if model:
-        argv.extend(["--model", model])
-
-
-def _append_claude_effort_flag(argv: list[str], effort: str) -> None:
-    """`claude --effort <low|medium|high|xhigh|max>`. Claude-only — cursor folds
-    effort into the model id instead (see ``apply_cursor_effort``)."""
-    if effort:
-        argv.extend(["--effort", effort])
-
-
-def _env_command_override(
-    *,
-    agent_id: str,
-    prompt: str,
-    prompt_file: Path,
-    skill_name: str,
-    workspace_root: Path,
-) -> CliInvocation | None:
-    """Honor a per-agent ``LOREGARDEN_AGENT_<ID>_CMD`` argv template, if set."""
-    override = os.environ.get(f"LOREGARDEN_AGENT_{agent_id.upper()}_CMD")
-    if not override:
-        return None
-    argv = shlex.split(
-        override.format(
-            prompt_file=str(prompt_file),
-            prompt=prompt,
-            agent_id=agent_id,
-            skill=skill_name,
-            workspace=str(workspace_root),
-        )
-    )
-    return CliInvocation(argv=argv, stdin_prompt=None, cwd=str(workspace_root))
-
-
-def _codex_git_dir_flags(workspace_root: Path) -> list[str]:
-    """``--add-dir`` flags making a linked worktree's git dirs writable to Codex.
-
-    Codex's workspace-write sandbox allows writes under ``--cd`` only, and a
-    linked worktree's index and objects live outside it, so without these every
-    ``git add`` / ``git commit`` exits 128 on ``index.lock``. A main checkout
-    needs nothing: its ``.git`` is already under the root.
-    """
-    try:
-        dirs = linked_worktree_git_dirs(workspace_root)
-    except GitDirsUnresolved as exc:
-        logger.warning(
-            "codex: could not resolve the git dirs of %s, so its sandbox will not cover "
-            "them and git writes from this run will fail: %s",
-            workspace_root,
-            exc,
-        )
-        return []
-    return [flag for git_dir in dirs for flag in ("--add-dir", str(git_dir))]
-
-
-def _codex_invocation(
-    *,
-    prompt: str,
-    workspace_root: Path,
-    codex_model: str = "",
-    orchestrated: bool = False,
-    run_id: str = "",
-    grant_git_dirs: bool = True,
-    chat_run_id: str = "",
-) -> CliInvocation:
-    # ``--json`` is the Codex equivalent of Claude/Cursor stream-json: events
-    # land on stdout as the turn progresses. Without it, exec is silent until
-    # the final message, and print-mode's idle timeout treats that silence as a
-    # hung process (see CliAgentExecutor._run_print_mode).
-    argv = [
-        _bin("codex", "LOREGARDEN_CODEX_BIN"),
-        "exec",
-        "--json",
-        "--cd",
-        str(workspace_root),
-    ]
-    if grant_git_dirs:
-        argv.extend(_codex_git_dir_flags(workspace_root))
-    _append_model_flag(argv, codex_model)
-    append_mcp_cli_args(
-        argv,
-        adapter="codex",
-        orchestrated=orchestrated,
-        run_id=run_id,
-        chat_run_id=chat_run_id,
-    )
-    argv.append("-")
-    return CliInvocation(
-        argv=argv,
-        # The agent's own shell names the turn too, for `loregarden mcp call`.
-        env={} if orchestrated else chat_turn_env(chat_run_id),
-        stdin_prompt=prompt,
-        adapter="codex",
-        cwd=str(workspace_root),
-    )
-
-
-def build_interactive_invocation(
-    *,
-    adapter: str,
-    prompt_file: Path,
-    workspace_root: Path,
-    resume_session_id: str = "",
-    claude_model: str = "",
-    claude_effort: str = "",
-    partial_messages: bool = False,
-    db_session=None,
-    orchestrated: bool = True,
-    run_id: str = "",
-    chat_run_id: str = "",
-    tool_grants: StudioAgentToolGrants | None = None,
-    mcp_tools: Sequence[str] = (),
-    mcp_enabled: bool = True,
-    surface: ChatSurface = ChatSurface.HOME,
-    agent_slug: str = "",
-    extra_dirs: Sequence[Path | str] = (),
-    require_stage_report: bool = False,
-) -> CliInvocation:
-    """A headless `claude` session with permission prompts routed through Loregarden.
-
-    Claude-only, and that is a property of the tools rather than a gap here: the
-    bridge holds stdin open and speaks stream-json into the session, which needs
-    `--input-format stream-json`. `cursor-agent` has no such flag (see
-    `services.runs.run_steering`), so it cannot be driven this way at all — cursor
-    stage runs go through `_cursor_print_invocation` regardless of permission
-    bypass.
-
-    `partial_messages` adds the token-level events a chat surface needs to show
-    reasoning as it forms; without it a thinking block only arrives once it is
-    finished, which for a long thought is one jump from nothing to everything.
-    Off by default: a stage run writes its stream to a log nobody watches
-    keystroke by keystroke, and the extra events are pure volume there.
-
-    ``orchestrated`` defaults True for stage runs. Chat surfaces (triage / Home /
-    branch) must pass False so create_ticket and other interactive MCP tools are
-    not denied at the MCP dispatch layer.
-
-    ``extra_dirs`` are granted read access beside the workspace root — the
-    files a chat turn attached, for instance.
-
-    ``require_stage_report`` installs the stage-report ``Stop`` hook; stage runs
-    pass it, chat turns (which report nothing) do not. Every turn gets the
-    shared-stash guard.
-    """
-    cwd = str(workspace_root)
-
-    if adapter == CliAdapter.CLAUDE:
-        argv = [
-            _bin("claude", "LOREGARDEN_CLAUDE_BIN"),
-            "--output-format",
-            "stream-json",
-            "--input-format",
-            "stream-json",
-            "--verbose",
-            "--permission-mode",
-            claude_permission_mode(),
-            "--permission-prompt-tool",
-            "stdio",
-            "--add-dir",
-            cwd,
-            "--append-system-prompt-file",
-            str(prompt_file),
-        ]
-        if partial_messages:
-            argv.append("--include-partial-messages")
-        _append_model_flag(argv, claude_model)
-        _append_claude_effort_flag(argv, claude_effort)
-        for extra in extra_dirs:
-            argv.extend(["--add-dir", str(extra)])
-        if resume_session_id:
-            argv.extend(["--resume", resume_session_id])
-        hook_settings = (
-            stage_run_hook_settings(stage_report=require_stage_report)
-            if orchestrated or require_stage_report
-            else chat_hook_settings()
-        )
-        argv.extend(["--settings", hook_settings])
-        argv.extend(
-            claude_tool_flags(
-                tool_grants,
-                mcp_tools=list(mcp_tools),
-                mcp_enabled=mcp_enabled,
-                surface=surface,
-                agent_slug=agent_slug,
-            )
-        )
-        append_mcp_cli_args(
-            argv,
-            adapter="claude",
-            session=db_session,
-            orchestrated=orchestrated,
-            run_id=run_id,
-            granted_servers=(list(tool_grants.mcp_servers) or None) if tool_grants else None,
-            chat_run_id="" if orchestrated else chat_run_id,
-            isolate_in=workspace_root,
-        )
-        return CliInvocation(
-            argv=argv,
-            env={**ISOLATED_CLAUDE_ENV, **({} if orchestrated else chat_turn_env(chat_run_id))},
-            interactive=True,
-            adapter="claude",
-            cwd=cwd,
-            resume_session_id=resume_session_id,
-            use_prompt_file=True,
-        )
-
-    raise ValueError(f"Interactive invocation unsupported for adapter: {adapter}")
-
-
-def _claude_terminal_handoff_invocation(
-    *,
-    prompt_file: Path,
-    workspace_root: Path,
-    claude_model: str = "",
-    claude_effort: str = "",
-) -> CliInvocation:
-    """A normal interactive `claude` session, seeded with the stage's system prompt.
-
-    Unlike `build_interactive_invocation`, this does not use `--permission-prompt-tool
-    stdio` — that protocol expects the Loregarden app's own PermissionBridgeRunner on the
-    other end of stdin/stdout. Here a human owns the terminal directly, so Claude Code's
-    normal interactive permission prompting applies.
-    """
-    cwd = str(workspace_root)
-    argv = [
-        _bin("claude", "LOREGARDEN_CLAUDE_BIN"),
-        "--add-dir",
-        cwd,
-        "--append-system-prompt-file",
-        str(prompt_file),
-        # A trailing positional prompt is submitted as the session's first message even in
-        # interactive mode — without it, claude opens an empty REPL and waits for the human
-        # to type something instead of starting on the stage immediately. This must come
-        # before --model/--mcp-config below: claude's arg parser mis-resolves --mcp-config's
-        # value to whichever bare positional comes *last* in argv, so a positional dropped in
-        # after --mcp-config gets mistaken for its value. A constant this short is safe in
-        # argv; a stage run's prompts travel on stdin instead (`_claude_print_invocation`).
-        os.environ.get("LOREGARDEN_CLAUDE_USER_PROMPT", DEFAULT_CLAUDE_USER_PROMPT),
-    ]
-    _append_model_flag(argv, claude_model)
-    _append_claude_effort_flag(argv, claude_effort)
-    append_mcp_cli_args(argv, adapter="claude")
-    return CliInvocation(
-        argv=argv,
-        interactive=True,
-        adapter="claude",
-        cwd=cwd,
-        use_prompt_file=True,
-    )
 
 
 def resolve_terminal_handoff_invocation(
@@ -457,7 +96,7 @@ def resolve_terminal_handoff_invocation(
     interactive session and cursor gets its self-contained print-mode invocation
     (cursor has no interactive mode attested in this codebase to build against).
     """
-    override = _env_command_override(
+    override = env_command_override(
         agent_id=agent_id,
         prompt=prompt,
         prompt_file=prompt_file,
@@ -472,7 +111,7 @@ def resolve_terminal_handoff_invocation(
     effort = resolve_effort_for_adapter(selected, workspace)
 
     if selected == CliAdapter.CLAUDE:
-        return _claude_terminal_handoff_invocation(
+        return claude_terminal_handoff_invocation(
             prompt_file=prompt_file,
             workspace_root=workspace_root,
             claude_model=model,
@@ -480,7 +119,7 @@ def resolve_terminal_handoff_invocation(
         )
 
     if selected == CliAdapter.CURSOR:
-        return _cursor_print_invocation(
+        return cursor_print_invocation(
             prompt=prompt,
             workspace_root=workspace_root,
             cursor_model=apply_cursor_effort(model, effort),
@@ -488,14 +127,14 @@ def resolve_terminal_handoff_invocation(
         )
 
     if selected == CliAdapter.CODEX:
-        return _codex_invocation(
+        return codex_invocation(
             prompt=prompt,
             workspace_root=workspace_root,
             codex_model=model,
         )
 
     if selected == CliAdapter.OPENCODE:
-        return _opencode_invocation(
+        return opencode_invocation(
             prompt=prompt,
             prompt_file=prompt_file,
             workspace_root=workspace_root,
@@ -576,186 +215,6 @@ def render_terminal_handoff_command(
     return command
 
 
-def _claude_print_invocation(
-    *,
-    prompt_file: Path,
-    workspace_root: Path,
-    claude_model: str = "",
-    claude_effort: str = "",
-    run_id: str = "",
-) -> CliInvocation:
-    """A detached `claude -p` stage run.
-
-    **The user prompt travels on stdin, never in argv**, for the reason
-    `_cursor_print_invocation` gives: a stage run is spawned in a tmux pane, and
-    tmux refuses a `new-session` command past ~16-20k characters. The fresh
-    turn's prompt is a short constant, but `claude_resume_invocation` puts a
-    rework round's accumulated feedback in the same place, and five rounds of
-    it took blob-sprite-studio-224's visual-review resume to a 25 924-character
-    command that died at spawn (`tmux said: command too long`). `claude -p`
-    reads its prompt from stdin when no positional is given; `agent_spawn`
-    writes `stdin_prompt` to the run's prompt file and the wrapper redirects
-    from it. The system prompt already travels as a file.
-    """
-    output_format = os.environ.get("LOREGARDEN_CLAUDE_OUTPUT_FORMAT", settings.claude_output_format)
-    argv = [
-        _bin("claude", "LOREGARDEN_CLAUDE_BIN"),
-        "-p",
-        "--output-format",
-        output_format,
-        "--permission-mode",
-        claude_permission_mode(),
-        "--add-dir",
-        str(workspace_root),
-        "--append-system-prompt-file",
-        str(prompt_file),
-    ]
-    if output_format == "stream-json":
-        # `-p --output-format stream-json` requires verbose mode, and partial
-        # messages provide the stdout heartbeat print mode relies on.
-        argv[2:2] = ["--verbose", "--include-partial-messages"]
-    _append_model_flag(argv, claude_model)
-    _append_claude_effort_flag(argv, claude_effort)
-    argv.extend(["--settings", stage_run_hook_settings(stage_report=True)])
-    append_mcp_cli_args(
-        argv, adapter="claude", orchestrated=True, run_id=run_id, isolate_in=workspace_root
-    )
-    return CliInvocation(
-        argv=argv,
-        stdin_prompt=os.environ.get("LOREGARDEN_CLAUDE_USER_PROMPT", DEFAULT_CLAUDE_USER_PROMPT),
-        env=dict(ISOLATED_CLAUDE_ENV),
-        use_prompt_file=True,
-        adapter="claude",
-        cwd=str(workspace_root),
-    )
-
-
-def _cursor_print_invocation(
-    *,
-    prompt: str,
-    workspace_root: Path,
-    cursor_model: str = "",
-    orchestrated: bool = False,
-    prompt_file: Path | None = None,
-) -> CliInvocation:
-    """Shared by every cursor stage run (`orchestrated=True`) and a human terminal
-    handoff (`orchestrated=False`, the default) — see `resolve_cli_invocation` vs
-    `resolve_terminal_handoff_invocation`.
-
-    Print mode is cursor's only usable stage mode: it cannot be bridged (no
-    `--input-format`), so `--trust --force` is the one permission lever, and with
-    bypass off the CLI applies its own defaults instead.
-
-    Default ``stream-json`` (+ ``--stream-partial-output``) feeds the live run log
-    as the agent thinks and tools fire; ``text`` only prints when the run ends.
-
-    **The prompt travels on stdin, never in argv.** `cursor-agent` takes a
-    positional prompt and has no flag naming a file, and a stage prompt runs tens
-    of KB — which is argv-length territory. It is worse than that on the live
-    path: a stage run is spawned in a tmux pane, and tmux refused the whole
-    `new-session` command past its imsg limit (measured 2026-10-24: 16 000 chars
-    accepted, 20 000 → `tmux said: command too long`). So every orchestrated
-    cursor run died at spawn with a 65 KB argv, and no stage ever started
-    (lg-external-harness-1488). The CLI reads the prompt on stdin when no
-    positional is given, which both transports can supply: `agent_spawn` writes
-    `stdin_prompt` to the run's prompt file and the wrapper redirects from it,
-    and a handoff gets `stdin_file` rendered into its pasteable command.
-    """
-    output_format = os.environ.get("LOREGARDEN_CURSOR_OUTPUT_FORMAT", settings.cursor_output_format)
-    argv = [
-        _bin("cursor-agent", "LOREGARDEN_CURSOR_BIN"),
-        "agent",
-        "-p",
-        "--output-format",
-        output_format,
-        "--workspace",
-        str(workspace_root),
-        "--plugin-dir",
-        str(CURSOR_GUARD_PLUGIN),
-    ]
-    # Partial deltas only apply with print + stream-json; skip when the operator
-    # forces text (or another format) via LOREGARDEN_CURSOR_OUTPUT_FORMAT.
-    if output_format == "stream-json":
-        fmt_idx = argv.index("--output-format")
-        argv.insert(fmt_idx + 2, "--stream-partial-output")
-    _append_model_flag(argv, cursor_model)
-    if permission_bypass_enabled():
-        argv[3:3] = ["--trust", "--force"]
-    extra = os.environ.get("LOREGARDEN_CURSOR_AGENT_ARGS")
-    if extra:
-        argv[2:2] = shlex.split(extra)
-    append_mcp_cli_args(argv, adapter="cursor", orchestrated=orchestrated)
-    user_prompt = os.environ.get("LOREGARDEN_CURSOR_USER_PROMPT", DEFAULT_CURSOR_USER_PROMPT)
-    stdin_prompt = f"{user_prompt}{prompt}"
-    if prompt_file is not None:
-        # Handoff: nothing supervises the pasted command, so `prompt_file` is
-        # the writer `agent_spawn` is on the live path. The text is identical on
-        # both paths — `stdin_prompt` says what travels, `stdin_file` where the
-        # rendered command reads it from.
-        return CliInvocation(
-            argv=argv,
-            stdin_prompt=stdin_prompt,
-            use_prompt_file=True,
-            stdin_file=str(prompt_file),
-            adapter="cursor",
-            cwd=str(workspace_root),
-        )
-    return CliInvocation(
-        argv=argv,
-        stdin_prompt=stdin_prompt,
-        adapter="cursor",
-        cwd=str(workspace_root),
-    )
-
-
-def cursor_resume_invocation(
-    invocation: CliInvocation, *, session_id: str, prompt: str
-) -> CliInvocation:
-    """`invocation` again, continuing cursor session `session_id` with `prompt`.
-
-    Every flag of the original stage run is kept (workspace, model, permission,
-    MCP), so the resumed turn runs under the same terms. Only the prompt — which
-    rides on stdin, so argv is untouched but for `--resume` — changes.
-
-    The resumed run gets its own prompt file (`report_resume` spawns it under a
-    `-resume` run code), so replacing `stdin_prompt` is the whole of it.
-    """
-    argv = list(invocation.argv)
-    after_print = argv.index("-p") + 1
-    argv[after_print:after_print] = ["--resume", session_id]
-    return replace(invocation, argv=argv, stdin_prompt=prompt, resume_session_id=session_id)
-
-
-def claude_resume_invocation(
-    invocation: CliInvocation,
-    *,
-    session_id: str,
-    prompt: str,
-    system_prompt_file: Path | None = None,
-) -> CliInvocation:
-    """`invocation` again, continuing claude session `session_id` with `prompt`.
-
-    Every flag is kept, the stage prompt in ``--append-system-prompt-file``
-    included: a system prompt is not part of a session's history, so a resumed
-    turn without it would lose the stage contract. ``system_prompt_file``, when
-    given, replaces that file: it is the prompt the session started under
-    (`session_prompt`), and passing it back unchanged keeps the session's cached
-    history valid. Print mode replaces the fixed user prompt with ``prompt`` on
-    stdin, never in argv: ``prompt`` is every earlier round's rework feedback,
-    which grows past tmux's command limit (see `_claude_print_invocation`).
-    Interactive mode leaves argv alone, since the permission bridge sends
-    ``prompt`` as the session's next message.
-    """
-    argv = list(invocation.argv)
-    if system_prompt_file is not None:
-        argv[argv.index("--append-system-prompt-file") + 1] = str(system_prompt_file)
-    if not invocation.interactive:
-        after_print = argv.index("-p") + 1
-        argv[after_print:after_print] = ["--resume", session_id]
-        return replace(invocation, argv=argv, stdin_prompt=prompt, resume_session_id=session_id)
-    return replace(invocation, argv=[*argv, "--resume", session_id], resume_session_id=session_id)
-
-
 #: Why each executing adapter's session cannot be continued by a later run, or
 #: "" when it can (`rework_resume`). Every adapter but `DEFAULT` declares one;
 #: `test_rework_resume` fails when a new adapter does not.
@@ -801,235 +260,6 @@ def session_resume_invocation(
     raise ValueError(session_resume_unsupported(invocation.adapter))
 
 
-def claude_stage_ask_invocation(
-    *,
-    session_id: str,
-    prompt: str,
-    cwd: Path,
-    system_prompt_file: Path | None,
-    model: str,
-    max_budget_usd: str,
-) -> CliInvocation:
-    """A one-turn question to claude session `session_id`, in a fork, read-only.
-
-    For `services.stages.stage_ask`. ``--fork-session`` gives the turn a new session id,
-    so the asked run's own transcript is never appended to. ``system_prompt_file``
-    is the prompt that session started under (`session_prompt`) and ``model`` the
-    one it ran on: both are part of the cache prefix. The turn keeps
-    ``STAGE_ASK_CLI_TOOLS`` and nothing else: every other CLI tool is removed
-    (``--disallowedTools``), no MCP server is loaded (``--strict-mcp-config``
-    with no config), and ``dontAsk`` refuses anything not on the allowlist. The
-    prompt travels on stdin (``stdin_prompt``), like every other orchestrated
-    claude prompt, so no variadic tool flag can swallow it and no length can
-    push the command past a launcher's limit.
-    """
-    argv = [
-        _bin("claude", "LOREGARDEN_CLAUDE_BIN"),
-        "-p",
-        "--verbose",
-        "--output-format",
-        "stream-json",
-        "--resume",
-        session_id,
-        "--fork-session",
-    ]
-    if system_prompt_file is not None:
-        argv.extend(["--append-system-prompt-file", str(system_prompt_file)])
-    argv.extend(
-        [
-            "--permission-mode",
-            "dontAsk",
-            "--strict-mcp-config",
-            "--max-budget-usd",
-            max_budget_usd,
-        ]
-    )
-    _append_model_flag(argv, model)
-    argv.extend(
-        [
-            "--allowedTools",
-            ",".join(sorted(tool.value for tool in STAGE_ASK_CLI_TOOLS)),
-            "--disallowedTools",
-            ",".join(sorted(tool.value for tool in CliTool if tool not in STAGE_ASK_CLI_TOOLS)),
-        ]
-    )
-    return CliInvocation(
-        argv=argv,
-        stdin_prompt=prompt,
-        adapter=CliAdapter.CLAUDE.value,
-        cwd=str(cwd),
-        resume_session_id=session_id,
-        model=model,
-    )
-
-
-def ran_on_claude(command: str) -> bool:
-    """Whether a run's recorded command (`AgentRun.command`) invoked the claude CLI.
-
-    The command is the run's argv joined by spaces, so its first word is the
-    binary. A terminal handoff's ``[terminal-handoff]`` prefix is not one.
-    """
-    binary = command.split(" ", 1)[0]
-    return bool(binary) and Path(binary).name == Path(_bin("claude", "LOREGARDEN_CLAUDE_BIN")).name
-
-
-DEFAULT_OPENCODE_USER_PROMPT = (
-    "Execute the Loregarden stage task in the attached prompt file. "
-    "Work in the workspace directory and complete the stage deliverables."
-)
-
-
-def _opencode_invocation(
-    *,
-    prompt: str,
-    workspace_root: Path,
-    opencode_model: str = "",
-    opencode_effort: str = "",
-    orchestrated: bool = False,
-    run_id: str = "",
-    read_only: bool = False,
-    prompt_file: Path | None = None,
-) -> CliInvocation:
-    """`opencode run` in JSON-event mode, for stage runs and one-shot chat alike.
-
-    ``--format json`` is opencode's stream-json equivalent: NDJSON events land on
-    stdout as tools fire, which is what keeps print mode's idle timeout from
-    treating a long turn as a hung process (see `_codex_invocation`).
-
-    The prompt goes over stdin rather than as the positional ``message``. A stage
-    prompt runs tens of KB, which is argv-length territory, and opencode reads
-    stdin when no message is given. ``prompt_file`` switches that to ``--file``
-    plus a short message, for a terminal handoff: the rendered command is a
-    single pasteable line with no stdin producer to lose.
-
-    ``--variant`` is opencode's effort control. Unlike `claude --effort`, a value
-    the selected model does not define is ignored rather than rejected, so it is
-    forwarded without gating on a per-model support table the way cursor's
-    bracket parameter must be.
-    """
-    argv = [
-        _bin("opencode", "LOREGARDEN_OPENCODE_BIN"),
-        "run",
-        "--format",
-        "json",
-        "--dir",
-        str(workspace_root),
-    ]
-    if opencode_model:
-        argv.extend(["--model", opencode_model])
-    if opencode_effort:
-        argv.extend(["--variant", opencode_effort])
-    # opencode's own permission prompts have no headless surface: unanswered,
-    # every write becomes a denial the agent reports as a failed stage. Read-only
-    # callers get the CLI's defaults instead, which is what "ask" means here.
-    #
-    # `--auto` is opencode's flag for this (opencode.ai/docs/cli). It is NOT
-    # `--dangerously-skip-permissions`, which belongs to Claude Code and which
-    # this passed until now — an unknown flag to `opencode run`, so the bypass
-    # never took and every write met a prompt nobody could answer. Explicit
-    # deny rules still apply under `--auto`.
-    if not read_only and permission_bypass_enabled():
-        argv.append("--auto")
-    extra = os.environ.get("LOREGARDEN_OPENCODE_ARGS")
-    if extra:
-        argv[2:2] = shlex.split(extra)
-    env = mcp_cli_env(adapter="opencode", orchestrated=orchestrated, run_id=run_id)
-    if prompt_file is not None:
-        argv.extend(
-            [
-                "--file",
-                str(prompt_file),
-                os.environ.get("LOREGARDEN_OPENCODE_USER_PROMPT", DEFAULT_OPENCODE_USER_PROMPT),
-            ]
-        )
-        return CliInvocation(
-            argv=argv,
-            use_prompt_file=True,
-            adapter="opencode",
-            cwd=str(workspace_root),
-            env=env,
-        )
-    return CliInvocation(
-        argv=argv,
-        stdin_prompt=prompt,
-        adapter="opencode",
-        cwd=str(workspace_root),
-        env=env,
-    )
-
-
-def _local_invocation(*, agent_id: str, skill_name: str, prompt_file: Path) -> CliInvocation:
-    return CliInvocation(
-        argv=[
-            sys.executable,
-            "-m",
-            "loregarden.agents.executors.local_runner",
-            "--agent-id",
-            agent_id,
-            "--skill",
-            skill_name,
-            "--prompt-file",
-            str(prompt_file),
-        ],
-        adapter="local",
-    )
-
-
-def _lmstudio_invocation(
-    *,
-    prompt_file: Path,
-    workspace_root: Path,
-    base_url: str,
-    model: str,
-    effort: str = "",
-    run_id: str = "",
-    workspace_slug: str = "",
-    granted_tools: list[str] | None = None,
-    max_iterations: int = 1,
-) -> CliInvocation:
-    argv = [
-        sys.executable,
-        "-m",
-        "loregarden.agents.executors.lmstudio_runner",
-        "--max-iterations",
-        str(max_iterations),
-        "--prompt-file",
-        str(prompt_file),
-        "--base-url",
-        base_url,
-    ]
-    if model:
-        argv.extend(["--model", model])
-    if effort:
-        argv.extend(["--effort", effort])
-    # Token/stream output (and tool-round heartbeats in the runner) keep
-    # print-mode's idle budget alive — same role as Claude partial messages
-    # and Codex ``--json``. Opt out with LOREGARDEN_LMSTUDIO_STREAM=0.
-    stream_off = os.environ.get("LOREGARDEN_LMSTUDIO_STREAM", "1").lower() in {
-        "0",
-        "false",
-        "no",
-    }
-    if not stream_off:
-        argv.append("--stream")
-    # LM Studio speaks no MCP of its own, so the runner is told where the
-    # endpoint is and which run it belongs to. Passed as argv rather than env:
-    # the subprocess inherits this process's environment, which is shared with
-    # every concurrently running ticket.
-    if run_id:
-        argv.extend(["--mcp-url", resolve_mcp_url(), "--run-id", run_id])
-        if workspace_slug:
-            argv.extend(["--workspace-slug", workspace_slug])
-        if granted_tools:
-            argv.extend(["--tools", ",".join(granted_tools)])
-    return CliInvocation(
-        argv=argv,
-        use_prompt_file=True,
-        adapter="lmstudio",
-        cwd=str(workspace_root),
-    )
-
-
 def resolve_cli_invocation(
     *,
     agent_id: str,
@@ -1064,7 +294,7 @@ def resolve_cli_invocation(
     ``selected_adapter`` is the provider a stage dispatch already chose, with its
     chain-entry pins (`provider_fallback.resolve_dispatch_choice`); "" resolves here.
     """
-    override = _env_command_override(
+    override = env_command_override(
         agent_id=agent_id,
         prompt=prompt,
         prompt_file=prompt_file,
@@ -1108,7 +338,7 @@ def resolve_cli_invocation(
     )
 
     if selected == CliAdapter.LOCAL:
-        invocation = _local_invocation(
+        invocation = local_invocation(
             agent_id=agent_id,
             skill_name=skill_name,
             prompt_file=prompt_file,
@@ -1126,7 +356,7 @@ def resolve_cli_invocation(
             require_stage_report=True,
         )
     elif selected == CliAdapter.CLAUDE:
-        invocation = _claude_print_invocation(
+        invocation = claude_print_invocation(
             prompt_file=prompt_file,
             workspace_root=workspace_root,
             claude_model=model,
@@ -1134,14 +364,14 @@ def resolve_cli_invocation(
             run_id=run_id,
         )
     elif selected == CliAdapter.CURSOR:
-        invocation = _cursor_print_invocation(
+        invocation = cursor_print_invocation(
             prompt=prompt,
             workspace_root=workspace_root,
             cursor_model=apply_cursor_effort(model, effort),
             orchestrated=True,
         )
     elif selected == CliAdapter.CODEX:
-        invocation = _codex_invocation(
+        invocation = codex_invocation(
             prompt=prompt,
             workspace_root=workspace_root,
             codex_model=model,
@@ -1149,7 +379,7 @@ def resolve_cli_invocation(
             run_id=run_id,
         )
     elif selected == CliAdapter.LMSTUDIO:
-        invocation = _lmstudio_invocation(
+        invocation = lmstudio_invocation(
             prompt_file=prompt_file,
             workspace_root=workspace_root,
             base_url=resolve_lmstudio_base_url(workspace),
@@ -1161,7 +391,7 @@ def resolve_cli_invocation(
             max_iterations=resolve_lmstudio_max_iterations(workspace),
         )
     elif selected == CliAdapter.OPENCODE:
-        invocation = _opencode_invocation(
+        invocation = opencode_invocation(
             prompt=prompt,
             workspace_root=workspace_root,
             opencode_model=model,
@@ -1188,89 +418,6 @@ def _as_supervised(invocation: CliInvocation, run_id: str) -> CliInvocation:
     calls from stage runs (30 days to 2026-09-30) ran under the chat policy.
     """
     return replace(invocation, env={**invocation.env, **supervised_run_env(run_id)})
-
-
-def _claude_triage_invocation(
-    *,
-    prompt_file: Path,
-    workspace_root: Path,
-    triage_user_prompt: str,
-    model: str,
-    effort: str,
-    read_only: bool,
-    extra_dirs: Sequence[Path | str],
-    stream_json: bool,
-    tool_flags: Sequence[str] = (),
-    granted_servers: Sequence[str] | None = None,
-    db_session=None,
-    chat_run_id: str = "",
-) -> CliInvocation:
-    """Claude's one-shot chat invocation — see ``build_triage_invocation``.
-
-    Falls back to `haiku` rather than the workspace pin: a chat turn is short and
-    latency-visible, and the caller has not asked for stage-grade reasoning.
-
-    This path runs with no permission bridge on the other end, so ``tool_flags``
-    is the *only* thing that can constrain what the turn reaches — which is why
-    the flags are threaded here as well as into the interactive builder.
-    """
-    triage_model = os.environ.get("LOREGARDEN_TRIAGE_CLAUDE_MODEL", "").strip() or model or "haiku"
-    argv = [_bin("claude", "LOREGARDEN_CLAUDE_BIN"), "-p"]
-    if stream_json:
-        # `--verbose` is required alongside stream-json for `-p`, and partial
-        # messages are the whole point: without them a thinking block lands
-        # finished, which is not streaming.
-        argv.extend(["--verbose", "--include-partial-messages"])
-    argv.extend(
-        [
-            "--output-format",
-            "stream-json" if stream_json else "text",
-            "--permission-mode",
-            (
-                "plan"
-                if read_only
-                else os.environ.get("LOREGARDEN_TRIAGE_PERMISSION_MODE", "bypassPermissions")
-            ),
-            "--append-system-prompt-file",
-            str(prompt_file),
-            # The bare positional stays ahead of the flag block below. Claude's
-            # parser resolves --mcp-config's value to whichever bare positional
-            # comes *last* in argv, so a prompt appended after it is mistaken for
-            # the config path (same ordering as _claude_terminal_handoff_invocation).
-            triage_user_prompt,
-        ]
-    )
-    for extra in extra_dirs:
-        argv.extend(["--add-dir", str(extra)])
-    _append_model_flag(argv, triage_model)
-    _append_claude_effort_flag(argv, effort)
-    argv.extend(["--settings", chat_hook_settings()])
-    argv.extend(tool_flags)
-    # Chat/studio oneshot — not a pipeline stage. Keep create_ticket open.
-    append_mcp_cli_args(
-        argv,
-        adapter="claude",
-        session=db_session,
-        orchestrated=False,
-        granted_servers=granted_servers,
-        chat_run_id=chat_run_id,
-        isolate_in=workspace_root,
-    )
-    return CliInvocation(
-        argv=argv,
-        env={**ISOLATED_CLAUDE_ENV, **chat_turn_env(chat_run_id)},
-        use_prompt_file=True,
-        adapter="claude",
-        cwd=str(workspace_root),
-        # `triage_model`, not `model`: the fallback chain above runs AFTER the
-        # resolver, so these are the two values a run row can carry and they
-        # differ. `record_usage` writes `invocation.model` as fact when the CLI
-        # reported no usage event, and a turn killed before its `result` event
-        # has nothing else — so this has to be what `_append_model_flag` put in
-        # argv, including the `"haiku"` literal this builder chose itself.
-        model=triage_model,
-        effort=effort,
-    )
 
 
 def build_triage_invocation(
@@ -1321,7 +468,7 @@ def build_triage_invocation(
     claude adapter can express this, so callers that need it must check the
     effective adapter first rather than assume the grant took.
     """
-    override = _env_command_override(
+    override = env_command_override(
         agent_id=agent_id,
         prompt=prompt,
         prompt_file=prompt_file,
@@ -1364,14 +511,14 @@ def build_triage_invocation(
     )
 
     if selected == CliAdapter.LOCAL:
-        return _local_invocation(
+        return local_invocation(
             agent_id=agent_id,
             skill_name=skill_name,
             prompt_file=prompt_file,
         )
 
     if selected == CliAdapter.CLAUDE:
-        return _claude_triage_invocation(
+        return claude_triage_invocation(
             prompt_file=prompt_file,
             workspace_root=workspace_root,
             triage_user_prompt=triage_user_prompt,
@@ -1394,49 +541,18 @@ def build_triage_invocation(
         )
 
     if selected == CliAdapter.CURSOR:
-        argv = [
-            _bin("cursor-agent", "LOREGARDEN_CURSOR_BIN"),
-            "agent",
-            "-p",
-            "--output-format",
-            "stream-json" if stream_json else "text",
-            "--trust",
-        ]
-        if stream_json:
-            # Cursor's token deltas ride on `--stream-partial-output`, which is
-            # only legal with stream-json (see `_cursor_print_invocation`).
-            argv.append("--stream-partial-output")
-        if read_only:
-            argv.extend(["--mode", "ask"])
-        else:
-            argv.append("--force")
-        argv.extend(
-            [
-                "--workspace",
-                str(workspace_root),
-                "--plugin-dir",
-                str(CURSOR_GUARD_PLUGIN),
-                f"{triage_user_prompt}\n\n{prompt}",
-            ]
-        )
-        # Cursor has no `--effort` flag and folds the level into the id, so this
-        # one value is what argv carries and what the run row records.
-        cursor_model = apply_cursor_effort(model, effort)
-        _append_model_flag(argv, cursor_model)
-        extra = os.environ.get("LOREGARDEN_CURSOR_AGENT_ARGS")
-        if extra:
-            argv[2:2] = shlex.split(extra)
-        append_mcp_cli_args(argv, adapter="cursor", orchestrated=False)
-        return CliInvocation(
-            argv=argv,
-            adapter="cursor",
-            cwd=str(workspace_root),
-            model=cursor_model,
+        return cursor_triage_invocation(
+            prompt=prompt,
+            workspace_root=workspace_root,
+            triage_user_prompt=triage_user_prompt,
+            model=model,
             effort=effort,
+            read_only=read_only,
+            stream_json=stream_json,
         )
 
     if selected == CliAdapter.CODEX:
-        invocation = _codex_invocation(
+        invocation = codex_invocation(
             prompt=prompt,
             workspace_root=workspace_root,
             codex_model=model,
@@ -1452,7 +568,7 @@ def build_triage_invocation(
         return invocation
 
     if selected == CliAdapter.LMSTUDIO:
-        return _lmstudio_invocation(
+        return lmstudio_invocation(
             prompt_file=prompt_file,
             workspace_root=workspace_root,
             base_url=resolve_lmstudio_base_url(workspace),
@@ -1464,7 +580,7 @@ def build_triage_invocation(
         )
 
     if selected == CliAdapter.OPENCODE:
-        return _opencode_invocation(
+        return opencode_invocation(
             prompt=f"{triage_user_prompt}\n\n{prompt}",
             workspace_root=workspace_root,
             opencode_model=model,

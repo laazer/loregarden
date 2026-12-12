@@ -13,6 +13,7 @@ so, so a test that was not run is never reported as one that was.
 
 from __future__ import annotations
 
+import re
 import shlex
 import tempfile
 from dataclasses import dataclass, field
@@ -47,9 +48,66 @@ TEST_ID_SHAPE: str = (
 )
 
 
+#: A jest id's quoted NAME, read by the grammar the write boundary already
+#: accepts (`.github/scripts/fix_coverage_refs.py:JEST_TEST_REF`): one or more
+#: characters that are neither a quote, a backslash nor a newline, or a
+#: backslash escape, between the delimiting quotes. Mirrored here rather than
+#: shared because the two answer different questions — that one decides what is
+#: an acceptable Prevention reference at the WRITE boundary, this one reads a
+#: stored id at the USE boundary — but they must not disagree about what a name
+#: IS. Reading the name POSITIONALLY instead (drop index 0, `removesuffix` a
+#: trailing quote) tolerates a missing closing quote and so parses a remainder
+#: of nothing but quote characters into a one-character name: `\"\"\"` -> `"`.
+#: Such a name is in essentially every file, and `owed_test_resolves` has no
+#: run behind it, so that closes a claim as PROVEN against a file holding no
+#: such test. A grammar refuses every one of those spellings; an index cannot.
+_JEST_NAME = re.compile(r'"(?P<name>(?:[^"\\\n]|\\.)+)"')
+
+
+def is_jest_test_id(test_id: str) -> bool:
+    """True when ``test_id`` spells the jest shape: `path::"exact name"`.
+
+    The ONE reading of the shape in this tree (lg-carry-product-3170 AC1),
+    beside the parser that branches on it and the `TEST_ID_SHAPE` wording that
+    describes it. A second inline copy elsewhere is the next drift, and its
+    failure is silent in the opposite direction: the python branch asking
+    `def renders [draft] badge(` leaves such claims permanently unclosable.
+
+    The question is asked of the REMAINDER after the first `::`, not of the
+    whole string — a bare quoted name is not an id — and the remainder is
+    stripped first, so a padded pointer is still jest.
+    """
+    return test_id.partition("::")[2].strip().startswith('"')
+
+
 def split_test_id(test_id: str) -> tuple[str, str]:
+    """Split a test id into its path and the test's name.
+
+    One parser, two shapes, and a trimming rule belongs to exactly one of them
+    (lg-carry-product-3170). Pytest's two rules — `rsplit("::", 1)[-1]` for a
+    class-qualified id and `split("[", 1)[0]` for a parametrized one — each
+    truncate a legitimate jest name, and `named_test_exists` then matched the
+    surviving fragment. A quoted jest name is already delimited by its quotes,
+    so it is returned whole with NEITHER rule applied.
+
+    The pytest branch keeps both rules in this order: live stored settlements
+    are class-qualified AND parametrized, so dropping or reordering them sends
+    `named_test_exists` False and a met criterion reads as a gap.
+
+    The jest name is read by `_JEST_NAME`'s grammar and not by index, so a
+    pointer that merely STARTS with a quote does not become a name: a remainder
+    of nothing but quote characters parses to the empty string, which every
+    caller already refuses.
+    """
     path, _, rest = test_id.partition("::")
-    name = rest.rsplit("::", 1)[-1].split("[", 1)[0].strip().strip("\"'")
+    if is_jest_test_id(test_id):
+        # By grammar, never by index: `_JEST_NAME` requires both delimiters and
+        # a non-empty body between them, so an unterminated or quotes-only
+        # remainder yields the empty name every caller already refuses.
+        match = _JEST_NAME.fullmatch(rest.strip())
+        name = match.group("name") if match else ""
+    else:
+        name = rest.rsplit("::", 1)[-1].split("[", 1)[0].strip().strip("\"'")
     return path.strip(), name
 
 

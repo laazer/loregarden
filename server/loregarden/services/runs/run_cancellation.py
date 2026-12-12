@@ -24,6 +24,7 @@ from loregarden.models.domain import (
 )
 from loregarden.models.domain.process_enums import DetachedStopOutcome
 from loregarden.models.domain.status_groups import UNFINISHED_RUN_STATUSES
+from loregarden.services import approval_state
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.runs.run_detached_stop import stop_detached_process
 from sqlmodel import Session, select
@@ -174,7 +175,8 @@ def _reject_pending_approvals(session: Session, run_id: str) -> None:
     ).all()
     now = datetime.now(timezone.utc)
     for approval in pending:
-        approval.status = ApprovalStatus.REJECTED
-        approval.resolved_at = now
+        approval_state.transition(
+            approval, ApprovalStatus.REJECTED, caller="_reject_pending_approvals", at=now
+        )
         approval.resolved_by = "cancellation"
         session.add(approval)

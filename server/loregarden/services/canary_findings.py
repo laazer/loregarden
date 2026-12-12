@@ -28,8 +28,8 @@ from loregarden.models.domain import (
     EventType,
     Workspace,
     WorkspaceCanaryRun,
-    utcnow,
 )
+from loregarden.services import approval_state
 from loregarden.services.orchestration_profile import resolve_orchestration_profile
 from sqlmodel import Session, col, select
 
@@ -148,9 +148,10 @@ def close_failure_card(session: Session, workspace: Workspace) -> int:
     """Close the workspace's pending card, if any, because a canary passed."""
     cards = _pending_cards(session, workspace)
     for card in cards:
-        card.status = ApprovalStatus.APPROVED
+        approval_state.transition(
+            card, ApprovalStatus.APPROVED, caller="canary_findings.close_failure_card"
+        )
         card.resolved_by = RESOLVED_BY_CANARY
-        card.resolved_at = utcnow()
         session.add(card)
     if not cards:
         return 0

@@ -46,6 +46,8 @@ dev = [
     # `task mutation` (see [tool.mutmut]). Pinned exactly: the driver sets
     # per-run config through mutmut internals and refuses any other version.
     "mutmut==3.8.1",
+    # Stateful property tests over the stage machine (tests/test_stage_machine_properties.py).
+    "hypothesis>=6.100",
 ]
 
 [dependency-groups]
@@ -59,6 +61,7 @@ dev = [
     "mypy>=1.14",
     "mutmut==3.8.1",
     "pytest-rerunfailures>=15",
+    "hypothesis>=6.100",
 ]
 # Only pulled in by scripts/build-backend.sh when packaging the desktop
 # sidecar — not part of the default dev sync, so `uv run`/tests stay fast.

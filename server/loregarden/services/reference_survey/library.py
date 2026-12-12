@@ -35,7 +35,7 @@ from loregarden.models.domain.survey_tables import (
     SurveySourceWorkspace,
     SurveyUnknown,
 )
-from loregarden.services.memory_store import AgentMemoryService
+from loregarden.services.memory_service import AgentMemoryService
 from loregarden.services.reference_survey.areas import area_labels_by_source
 from loregarden.services.reference_survey.discovery import DiscoveryView, recent_discoveries
 from loregarden.services.reference_survey.errors import SurveyNotFound

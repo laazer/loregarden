@@ -34,12 +34,8 @@ from loregarden.services.sql_like import like_contains
 from loregarden.services.term_overlap import select_terms
 
 if TYPE_CHECKING:  # import cycle: these are this module's callers
-    from loregarden.services.memory_store import (
-        AgentMemoryService,
-        MemoryGraphStore,
-        MemoryNote,
-        ObsidianMemoryStore,
-    )
+    from loregarden.services.memory_service import AgentMemoryService
+    from loregarden.services.memory_store import MemoryGraphStore, MemoryNote, ObsidianMemoryStore
 
 #: How many vault notes one leg reads before it stops. The vault has no
 #: predicate to narrow with — matching means reading the file — so this bound

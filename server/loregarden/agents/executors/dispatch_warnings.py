@@ -11,7 +11,7 @@ told at the top of the log that the agent itself will never say.
 import json
 import logging
 
-from loregarden.agents.cli_adapters import CliInvocation
+from loregarden.agents.cli_invocation import CliInvocation
 from loregarden.models.domain import AgentRun, WorkflowStageDef, Workspace
 from loregarden.models.domain.enums import CliAdapter
 from loregarden.services.cli_settings import (

@@ -48,6 +48,7 @@ from loregarden.services.operations.spec import (
 )
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tree_publish_scheduler import refresh_published_tree
 from loregarden.services.workspace_paths import resolve_workspace_root
 from pydantic import BaseModel, ConfigDict, Field
 from sqlmodel import Session, select
@@ -252,6 +253,7 @@ def _record(session: Session, call: RecordAssertedNotProvenCall, _caller: Caller
     ticket = OrchestrationCallbackService(session).resolve_ticket(ticket_id=call.ticket_id)
     workspace = workspace_for_ticket(session, ticket)
     written = _dispatch(session, ticket, workspace, call)
+    refresh_published_tree(session, ticket)
     return {
         "ok": True,
         "artifact_id": written.artifact_id,

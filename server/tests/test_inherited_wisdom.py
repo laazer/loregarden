@@ -13,11 +13,8 @@ from loregarden.agents.inherited_wisdom import (
     build_inherited_wisdom,
 )
 from loregarden.models.domain import GroundingVerdict, MemoryRelationType
-from loregarden.services.memory_store import (
-    AgentMemoryService,
-    MemoryGraphStore,
-    ObsidianMemoryStore,
-)
+from loregarden.services.memory_service import AgentMemoryService
+from loregarden.services.memory_store import MemoryGraphStore, ObsidianMemoryStore
 from loregarden.services.symbol_map.grounding import ClaimGrounding, GroundingCheck
 from tests.memory_helpers import briefing_ticket as _ticket
 from tests.memory_helpers import frozen_clock

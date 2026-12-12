@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from loregarden.services.memory_browser import MemoryNodeRecord, node_record
-from loregarden.services.memory_store import AgentMemoryService
+from loregarden.services.memory_service import AgentMemoryService
 from loregarden.services.operations.spec import (
     Caller,
     Effect,

@@ -27,6 +27,7 @@ from loregarden.models.domain import (
     WorkflowStageDef,
 )
 from loregarden.models.domain.enums import utcnow
+from loregarden.services import stage_state
 from loregarden.services.acceptance_criteria import (
     guard_criteria_growth,
     load_checked,
@@ -423,8 +424,10 @@ def _move_workflow_cursor(
     key = ticket.workflow_stage_key
     if key in stage_map:
         stage_map[key] = ticket.workflow_stage_status
-        instance.stages_json = serialize_stage_map(
-            stage_map, stages, notes=parse_stage_notes(instance)
+        stage_state.rewrite_stages(
+            instance,
+            serialize_stage_map(stage_map, stages, notes=parse_stage_notes(instance)),
+            caller="tickets.ticket_manual_edit._move_workflow_cursor",
         )
     instance.current_stage_key = ticket.workflow_stage_key
 
@@ -462,6 +465,10 @@ def _apply_manual_stage_updates(
         stage_map[key] = status
         if status == StageStatus.PENDING:
             orch.refresh_stage_retry_budget(ticket, key)
-    instance.stages_json = serialize_stage_map(stage_map, stages, notes=parse_stage_notes(instance))
+    stage_state.rewrite_stages(
+        instance,
+        serialize_stage_map(stage_map, stages, notes=parse_stage_notes(instance)),
+        caller="tickets.ticket_manual_edit._apply_manual_stage_updates",
+    )
     if auto_state:
         orch._reconcile_workflow(ticket, instance, stages)

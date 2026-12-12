@@ -1,5 +1,5 @@
 import { QueryClientProvider } from "@tanstack/react-query";
-import { Component, type ErrorInfo, type ReactNode } from "react";
+import { Component, type ErrorInfo, type ReactNode, useEffect } from "react";
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from "react-router-dom";
 
 import { AppLayout } from "./components/AppLayout";
@@ -28,6 +28,7 @@ import { LegacyInstancesRedirect, WorkspacesPage } from "./pages/WorkspacesPage"
 import { ViewPage } from "./pages/ViewPage";
 import { viewIdFromPath } from "./lib/appNavigation";
 import { navigateToPage, pageFromPath } from "./lib/useAppNavigation";
+import { installBackgroundPolling } from "./api/backgroundPolling";
 import { createQueryClient } from "./api/queryClient";
 import { toastActionFailed } from "./state/toastStore";
 import { QueueStatusProvider } from "./state/QueueStatusContext";
@@ -144,6 +145,8 @@ export function AppShell() {
 }
 
 export function App() {
+  // A window on screen but not in use polls once a minute, not every few seconds.
+  useEffect(() => installBackgroundPolling(queryClient), []);
   return (
     <QueryClientProvider client={queryClient}>
       <BrowserRouter>

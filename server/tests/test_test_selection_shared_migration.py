@@ -4,21 +4,20 @@ from __future__ import annotations
 
 import pytest
 from loregarden.agents.registry import AGENTS
-from loregarden.config import settings
 from loregarden.db.versions.test_selection_shared import MARKER, ROLES, m_test_selection_shared
 from loregarden.models.domain import StudioAgent
 from sqlmodel import Session, select
-from tests.role_refresh_helpers import strip_role_marker
+from tests.role_refresh_helpers import seed_body, seed_path, strip_role_marker
 
 
 def test_the_rule_the_roles_point_at_exists():
-    assert (settings.agent_context_dir / "agents" / MARKER).is_file()
+    assert (seed_path("agents") / MARKER).is_file()
 
 
 @pytest.mark.parametrize(("slug", "role_file", "marker"), ROLES)
 def test_each_seed_file_carries_its_marker_and_is_the_registered_role(slug, role_file, marker):
     assert AGENTS[slug]["role_file"] == role_file
-    assert marker in (settings.agent_context_dir / role_file).read_text(encoding="utf-8")
+    assert marker in seed_body(role_file)
 
 
 def _agent(session: Session, slug: str) -> StudioAgent:

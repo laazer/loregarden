@@ -17,7 +17,7 @@ from typing import Any
 
 from loregarden.models.domain import MemoryRelationType
 from loregarden.services.memory_links import parse_relation_type
-from loregarden.services.memory_store import AgentMemoryService
+from loregarden.services.memory_service import AgentMemoryService
 from loregarden.services.operations.advertised import one_of
 from loregarden.services.operations.spec import Caller, Effect, Operation, OperationId
 from pydantic import BaseModel, ConfigDict, Field

@@ -1,8 +1,6 @@
 import pytest
-from loregarden.agents.cli_adapters import (
-    build_interactive_invocation,
-    resolve_cli_invocation,
-)
+from loregarden.agents.cli_adapters import resolve_cli_invocation
+from loregarden.agents.cli_claude import build_interactive_invocation
 from loregarden.agents.executors.cli import CliAgentExecutor
 from loregarden.agents.executors.lmstudio_runner import main as lmstudio_runner_main
 from loregarden.agents.executors.local_runner import main as local_runner_main

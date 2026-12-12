@@ -38,7 +38,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from loregarden.agents.cli_adapters import CliInvocation
+from loregarden.agents.cli_invocation import CliInvocation
 from loregarden.agents.executors.run_evidence import (
     record_run_evidence,
     run_context_artifacts,
@@ -60,7 +60,7 @@ from loregarden.services.exit_action_ledger import selected_run_adapter
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.parallel_stage import member_runs_and_results, reconcile_parallel_stage
 from loregarden.services.process_identity import liveness
-from loregarden.services.runs.run_failure import set_run_status
+from loregarden.services.runs import run_state
 from loregarden.services.runs.run_lease import RENEWAL_INTERVAL_SECONDS, renew_agent_run_lease
 from loregarden.services.runs.run_log_stream import RunLogStreamer, streams_partial_output
 from loregarden.services.runs.run_output_files import (
@@ -337,7 +337,7 @@ def _complete(
         # A workspace-scoped run has no stage to route. Its terminal status is
         # still the record that it ended, so it is written rather than left at
         # RUNNING for the lease reaper to guess at.
-        set_run_status(run, status, failure_text=stderr)
+        run_state.transition(run, status, failure_text=stderr, caller="run_resupervise._complete")
         run.stderr = stderr
         session.add(run)
         session.commit()

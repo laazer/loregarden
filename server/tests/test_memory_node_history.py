@@ -11,12 +11,10 @@ from pathlib import Path
 import loregarden
 import pytest
 from loregarden.models.domain import AgentRun, RunStatus, WorkItemType
+from loregarden.services.memory_errors import MemoryNodeNotFoundError
 from loregarden.services.memory_history import HISTORY_KEEP_PER_NODE, ChangeAttribution
-from loregarden.services.memory_store import (
-    AgentMemoryService,
-    MemoryGraphStore,
-    MemoryNodeNotFoundError,
-)
+from loregarden.services.memory_service import AgentMemoryService
+from loregarden.services.memory_store import MemoryGraphStore
 from loregarden.services.operations.memory_discredit import MEMORY_DISCREDIT, _writer
 from loregarden.services.operations.spec import Caller, Transport
 from loregarden.services.tickets.ticket_service import TicketService
@@ -408,6 +406,7 @@ def test_tag_repair_on_shard_open_supersedes_nothing(client):
 #: memory write, relative to the package root.
 _WRITER_MODULES = (
     "services/memory_store.py",
+    "services/memory_service.py",
     "services/memory_curation.py",
     "services/memory_history.py",
     "services/memory_tag_repair.py",
@@ -422,7 +421,7 @@ _WRITER_MODULES = (
 #: a branch move, not a memory version, and is not in scope.
 _EXPECTED_WRITER_SITES = {
     ("services/memory_store.py", "upsert_node"),
-    ("services/memory_store.py", "set_discredited"),
+    ("services/memory_service.py", "set_discredited"),
     ("services/memory_curation.py", "retitle"),
     ("services/memory_curation.py", "merge"),
     ("services/operations/memory_discredit.py", "_discredit"),
@@ -497,7 +496,7 @@ def test_writer_vocabulary_is_closed_across_every_writer(client, run, db_session
     # memory_store.upsert_node, as a supervised MCP run.
     agent_written = _mcp_upsert(client, node_id="", body="one", run_id=run.id)
     _mcp_upsert(client, node_id=agent_written["id"], body="two", run_id=run.id)
-    # memory_discredit -> memory_store.set_discredited.
+    # memory_discredit -> memory_service.set_discredited.
     discredited = memory.upsert_memory(title="Wrong", body="b", workspace_slug=WS)["graph"]
     assert (
         client.put(
@@ -652,5 +651,9 @@ def test_no_module_outside_the_enumerated_set_constructs_an_attribution():
             if constructs:
                 found.add(path.relative_to(root).as_posix())
 
-    assert found == {"services/memory_store.py", "services/memory_curation.py"}
+    assert found == {
+        "services/memory_store.py",
+        "services/memory_service.py",
+        "services/memory_curation.py",
+    }
     assert found <= set(_WRITER_MODULES)

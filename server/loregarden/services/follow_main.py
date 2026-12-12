@@ -44,7 +44,9 @@ from loregarden.models.domain import FollowMainState, Workspace
 from loregarden.services import reload_hold
 from loregarden.services.follow_main_status import (
     FOLLOW_FILE,
+    WAITING_STATES,
     FollowStatus,
+    read_follow_status,
 )
 from loregarden.services.git.git_automation_config import base_branch
 from loregarden.services.git.git_subprocess import run_git
@@ -129,11 +131,13 @@ def follow_main(session: Session, workspace: Workspace) -> FollowStatus:
     except _GitError as exc:
         status = FollowStatus(FollowMainState.GIT_FAILED, str(exc))
     _settle_hold(status, reload_requested=_running.reload_requested_for != asked_before)
+    at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     status = FollowStatus(
         status.state,
         status.detail,
         head=status.head,
-        at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        at=at,
+        waiting_since=_waiting_since(repo, status.state, at),
     )
     _record(repo, status)
     return status
@@ -250,6 +254,12 @@ def _waiting(session: Session, workspace: Workspace, what: str, head: str) -> Fo
     """What this tick waits for, starting or keeping a hold; None when nothing is in flight."""
     in_flight = evaluate_reload_readiness(session, workspace_slug=workspace.slug)
     if not in_flight["blockers"]:
+        if in_flight["not_waited_on"]:
+            logger.warning(
+                "follow-main: %s without waiting for %s",
+                what,
+                "; ".join(in_flight["not_waited_on"]),
+            )
         return None
     hold = reload_hold.note_waiting(in_flight["cannot_yield"])
     detail = f"{what}; waiting for in-flight work to finish ({', '.join(in_flight['blockers'])})"
@@ -307,6 +317,20 @@ def _git(repo: Path, *args: str) -> str:
     if result.returncode != 0:
         raise _GitError(f"git {' '.join(args)} failed: {result.stderr.strip()}")
     return result.stdout.strip()
+
+
+def _waiting_since(repo: Path, state: FollowMainState, at: str) -> str:
+    """When this run of waiting ticks began, so the doctor can tell a long wait from a new one."""
+    if state not in WAITING_STATES:
+        return ""
+    try:
+        previous = read_follow_status(repo)
+    except ValueError:
+        logger.warning("follow-main: the last status is unreadable; the wait is counted from now")
+        return at
+    if previous is None or previous.state not in WAITING_STATES:
+        return at
+    return previous.waiting_since or at
 
 
 def _record(repo: Path, status: FollowStatus) -> None:

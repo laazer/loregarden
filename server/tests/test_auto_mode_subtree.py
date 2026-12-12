@@ -740,7 +740,7 @@ def test_ask_user_question_still_pauses_for_an_auto_approved_run(tmp_path):
     must still stop and create a pending CLI_QUESTION approval when the agent asks
     a clarifying question — auto-mode answers nothing on the agent's behalf.
     """
-    from loregarden.agents.cli_adapters import build_interactive_invocation
+    from loregarden.agents.cli_claude import build_interactive_invocation
     from loregarden.agents.executors.permission_bridge import PermissionBridgeRunner
     from loregarden.services.seed import seed_database
     from sqlmodel import SQLModel, create_engine

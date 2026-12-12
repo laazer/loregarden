@@ -42,7 +42,7 @@ from loregarden.services.learning_ledger_invariants import (
     LINKED_SINCE,
 )
 from loregarden.services.memory_briefing_telemetry import record_briefing
-from loregarden.services.memory_store import AgentMemoryService
+from loregarden.services.memory_service import AgentMemoryService
 from loregarden.services.rework_feedback import (
     REWORK_FEEDBACK_KIND,
     rework_feedback_artifact_title,

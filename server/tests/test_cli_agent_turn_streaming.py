@@ -13,7 +13,8 @@ import json
 from pathlib import Path
 
 import pytest
-from loregarden.agents.cli_adapters import CliInvocation, build_triage_invocation
+from loregarden.agents.cli_adapters import build_triage_invocation
+from loregarden.agents.cli_invocation import CliInvocation
 from loregarden.models.domain import Workspace
 from loregarden.services import cli_agent_runner
 from loregarden.services.chat_thinking import ChatTurnThinkingSink, read_chat_turn_thinking

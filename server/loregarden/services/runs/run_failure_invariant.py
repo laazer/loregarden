@@ -24,7 +24,7 @@ from sqlmodel import Session, col, select
 def failed_runs_without_a_kind(session: Session) -> list[Violation]:
     """FAILED runs whose `failure_kind` is NULL.
 
-    `set_run_status` writes the kind with the status, so one here is a writer
+    `run_state.transition` writes the kind with the status, so one here is a writer
     that went around it. Entered at the run's `finished_at`, else `started_at`
     (a run failed before it started has neither, and so reads as re-entry).
     """
@@ -75,8 +75,5 @@ FAILED_RUNS_HAVE_A_FAILURE_KIND = Invariant(
     # The day after the guard was written: the live server keeps writing
     # unkinded failures until it restarts on the merged build.
     since=date(2026, 11, 19),
-    prevented_by=(
-        "server/tests/test_run_failure_kind.py"
-        "::test_no_writer_sets_a_failed_status_around_set_run_status"
-    ),
+    prevented_by=("server/tests/test_run_state.py::test_no_module_writes_run_status_directly"),
 )

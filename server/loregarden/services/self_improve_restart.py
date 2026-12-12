@@ -20,6 +20,7 @@ from loregarden.models.domain.status_groups import IN_PROGRESS_RUN_STATUSES
 from loregarden.services.drain import begin_drain, end_drain, wait_for_quiescence
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.reload_sentinel import RELOAD_SENTINEL, SELF_IMPROVE_WORKSPACE
+from loregarden.services.runs.run_concurrency import ORCHESTRATION_LEASE
 from loregarden.services.runs.run_lease import run_has_renewer
 from loregarden.services.runs.run_service import fail_stale_handoff_runs
 from loregarden.services.studio_routing import is_agentless_stage
@@ -94,6 +95,68 @@ def _cannot_yield(runs: list[AgentRun], orchestrations: list[OrchestrationRun]) 
     return reasons
 
 
+def _last_heard(row: AgentRun | OrchestrationRun) -> datetime | None:
+    """When this row last told the control plane anything; naive stamps are UTC."""
+    stamp = row.last_seen_at or row.started_at or row.created_at
+    if stamp is None:
+        return None
+    return stamp if stamp.tzinfo is not None else stamp.replace(tzinfo=timezone.utc)
+
+
+def _silent_outside(
+    runs: list[AgentRun], orchestrations: list[OrchestrationRun], *, now: datetime
+) -> tuple[list[AgentRun], list[OrchestrationRun]]:
+    """Work driven from outside this server that has said nothing for longer than the lease.
+
+    A restart cannot kill it: it runs in another process, which is why the drain
+    a shutdown takes does not wait on it either (`run_is_locally_supervised`).
+    Waiting on it while it talks is still kept, so a reload never lands between
+    an external stage's calls. Waiting on it once it has gone quiet held a
+    follow-main reload for a day: orch_6868b8 (lg-milestone-that-776), whose
+    Claude Code session last spoke at a stage start and never again, while
+    nothing landed after it reached the server. Its run is not this function's
+    to reap (`run_has_renewer` fails closed); only the reload stops waiting.
+
+    `ORCHESTRATION_LEASE` is the silence after which a lane stops counting an
+    orchestration as alive; the same silence stops it holding the reload.
+    """
+
+    def quiet(row: AgentRun | OrchestrationRun) -> bool:
+        heard = _last_heard(row)
+        return heard is not None and now - heard > ORCHESTRATION_LEASE
+
+    by_id = {orch.id: orch for orch in orchestrations}
+
+    def silent_run(run: AgentRun) -> bool:
+        # A recorded handoff pid is this machine's own evidence; the stale-handoff
+        # reaper judges those, and one still alive is work in flight.
+        if run_has_renewer(run) or run.handoff_pid is not None or not quiet(run):
+            return False
+        parent = by_id.get(run.orchestration_run_id or "")
+        return parent is None or quiet(parent)
+
+    silent_runs = [run for run in runs if silent_run(run)]
+    silent_ids = {run.id for run in silent_runs}
+    live_parents = {run.orchestration_run_id for run in runs if run.id not in silent_ids}
+    silent_orchestrations = [
+        orch
+        for orch in orchestrations
+        if orch.driver is not OrchestrationDriver.BUILTIN_AUTOPILOT
+        and orch.id not in live_parents
+        and quiet(orch)
+    ]
+    return silent_runs, silent_orchestrations
+
+
+def _not_waited_on(runs: list[AgentRun], orchestrations: list[OrchestrationRun]) -> list[str]:
+    lines = []
+    for row in [*runs, *orchestrations]:
+        heard = _last_heard(row)
+        since = heard.strftime("%Y-%m-%d %H:%MZ") if heard else "never"
+        lines.append(f"{row.run_code} runs outside this server and has been silent since {since}")
+    return lines
+
+
 def _in_flight_state(session: Session) -> dict:
     """Work a restart would kill. Shared by the watcher's poll and the manual reload.
 
@@ -128,6 +191,21 @@ def _in_flight_state(session: Session) -> dict:
         ).all()
     )
 
+    silent_runs, silent_orchestrations = _silent_outside(
+        active_agent_runs, active_orchestrations, now=datetime.now(timezone.utc)
+    )
+    quiet_ids = {run.id for run in [*silent_runs, *silent_orchestrations]}
+    active_agent_runs = [run for run in active_agent_runs if run.id not in quiet_ids]
+    active_orchestrations = [run for run in active_orchestrations if run.id not in quiet_ids]
+    # A ticket's running stage is that silent work's stage, unless live work holds it too.
+    live_tickets = {run.ticket_id for run in [*active_agent_runs, *active_orchestrations]}
+    silent_tickets = {
+        run.ticket_id for run in [*silent_runs, *silent_orchestrations]
+    } - live_tickets
+    running_workflow_tickets = [
+        ticket for ticket in running_workflow_tickets if ticket.id not in silent_tickets
+    ]
+
     blockers: list[str] = []
     if active_agent_runs:
         blockers.append("active_agent_runs")
@@ -139,6 +217,7 @@ def _in_flight_state(session: Session) -> dict:
     return {
         "blockers": blockers,
         "cannot_yield": _cannot_yield(active_agent_runs, active_orchestrations),
+        "not_waited_on": _not_waited_on(silent_runs, silent_orchestrations),
         "active_agent_runs": [
             {
                 "id": run.id,

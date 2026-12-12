@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
-from loregarden.agents.cli_adapters import ran_on_claude
+from loregarden.agents.cli_claude import ran_on_claude
 from loregarden.agents.mcp_context import build_mcp_run_context
 from loregarden.agents.stage_digest import earlier_stage_runs
 from loregarden.config import settings

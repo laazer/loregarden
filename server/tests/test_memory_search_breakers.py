@@ -22,7 +22,8 @@ import sqlite3
 
 import pytest
 from loregarden.models.domain.enums import MemoryStoreKind, MemoryStoreState
-from loregarden.services.memory_store import AgentMemoryService, MemoryGraphStore
+from loregarden.services.memory_service import AgentMemoryService
+from loregarden.services.memory_store import MemoryGraphStore
 
 
 @pytest.fixture(name="graph_base")

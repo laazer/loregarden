@@ -63,6 +63,10 @@ class Settings(BaseSettings):
     #: (`services.orphaned_temp_processes`), on the reconciliation pass. A
     #: sandbox never runs it: the main server owns this machine's processes.
     orphaned_temp_process_sweep_enabled: bool = True
+    #: Removing a loregarden temp checkout whose owner file names a process
+    #: that is gone (`services.temp_holders`), on the reconciliation pass. A
+    #: sandbox never runs it, for the same reason as the process sweep.
+    orphaned_temp_holder_sweep_enabled: bool = True
     #: The nightly workspace canary (`services.nightly_canary`), started by the
     #: reconciliation pass. Off here turns it off everywhere; a workspace's
     #: profile (`canary.enabled`) turns it off for that workspace alone.
@@ -338,6 +342,15 @@ class Settings(BaseSettings):
     # reports UNAVAILABLE naming who holds the line — never passes unexamined
     # (services/capacity/capacity_line.py).
     gate_capacity_wait_seconds: float = 1800.0
+    # The verified-locations brief injected into an implementer's prompt
+    # (agents/verified_locations_context.py). Fields rather than constants because
+    # the budgets are autodev-studio's starting point, to be tuned against this
+    # control plane's own measured spend; `verified_locations_enabled` is what
+    # makes a before/after measurement reproducible on one ticket and one tree.
+    verified_locations_enabled: bool = True
+    verified_locations_excerpt_total_chars: int = 9000
+    verified_locations_excerpt_per_file_chars: int = 4000
+    verified_locations_block_chars: int = 16000
 
     @field_validator("repo_root")
     @classmethod
