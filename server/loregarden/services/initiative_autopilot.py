@@ -72,6 +72,7 @@ from loregarden.models.domain import (
     Ticket,
     TicketState,
     WorkItemType,
+    Workspace,
     comparable_utc,
     utcnow,
 )
@@ -104,6 +105,7 @@ from loregarden.services.initiative_graph import (
     build_plan,
 )
 from loregarden.services.initiative_service import load_plan_root
+from loregarden.services.integration_conflict_hold import surface, tree_conflict_hold
 from loregarden.services.orchestration import ApprovalService
 from loregarden.services.queue_lanes import QueueLaneService, least_busy_lane
 from loregarden.services.queue_repair import prepare_rerun
@@ -345,44 +347,9 @@ def _dispatch(
             detail="ticket has no workspace",
         )
         return False
-    if undecided(session, ticket.id) is not None:
-        _record_once(
-            session,
-            plan.initiative_id,
-            ticket.id,
-            "waiting for its scope decision: a run filed it as a finding, and its source's spec decides it",
-        )
-        return False
-    running_above = find_driving_ancestor(session, ticket)
-    if running_above is not None:
-        _record_once(
-            session,
-            plan.initiative_id,
-            ticket.id,
-            f"waiting: {running_above.external_id} is running and works through its children",
-        )
-        return False
-    unmet = unmet_prerequisites_for_start(session, ticket, workspace)
-    if unmet:
-        detail = "waiting for prerequisite work to land: " + ", ".join(
-            f"{u.ticket.external_id} ({u.reason.value}{' on ' + u.target if u.target else ''})"
-            for u in unmet
-        )
-        _record_once(session, plan.initiative_id, ticket.id, detail)
-        return False
-    # A parent carries no stages of its own: its run works through its children.
-    # Checking only the picked row's prerequisites passes a parent whose every
-    # child is held, which then cuts a lane, finds nothing to run, and pauses —
-    # and the pause is a success, so the same pick wins the next tick forever.
-    # Reading the subtree here costs the same git calls one layer earlier.
-    subtree_hold = subtree_start_hold(session, ticket, workspace)
-    if subtree_hold:
-        _record_once(
-            session,
-            plan.initiative_id,
-            ticket.id,
-            f"waiting: nothing under it can start yet — {subtree_hold}",
-        )
+    waiting = _why_waiting(session, ticket, workspace)
+    if waiting:
+        _record_once(session, plan.initiative_id, ticket.id, waiting)
         return False
     try:
         if retry is not None:
@@ -410,6 +377,48 @@ def _dispatch(
         detail=queued if retry is None else f"blocked, but {retry}; {queued}",
     )
     return True
+
+
+def _why_waiting(session: Session, ticket: Ticket, workspace: Workspace) -> str:
+    """Why a pick must wait for something else to move first; "" when nothing holds it."""
+    if undecided(session, ticket.id) is not None:
+        return (
+            "waiting for its scope decision: a run filed it as a finding, and its source's "
+            "spec decides it"
+        )
+    running_above = find_driving_ancestor(session, ticket)
+    if running_above is not None:
+        return f"waiting: {running_above.external_id} is running and works through its children"
+    unmet = unmet_prerequisites_for_start(session, ticket, workspace)
+    if unmet:
+        return "waiting for prerequisite work to land: " + ", ".join(
+            f"{u.ticket.external_id} ({u.reason.value}{' on ' + u.target if u.target else ''})"
+            for u in unmet
+        )
+    # A parent carries no stages of its own: its run works through its children.
+    # Checking only the picked row's prerequisites passes a parent whose every
+    # child is held, which then cuts a lane, finds nothing to run, and pauses —
+    # and the pause is a success, so the same pick wins the next tick forever.
+    # Reading the subtree here costs the same git calls one layer earlier.
+    subtree_hold = subtree_start_hold(session, ticket, workspace)
+    if subtree_hold:
+        return f"waiting: nothing under it can start yet — {subtree_hold}"
+    return _tree_conflict_wait(session, ticket)
+
+
+def _tree_conflict_wait(session: Session, ticket: Ticket) -> str:
+    """Why the pick's tree cannot start: its branch cannot take its base and no merge turn may try.
+
+    Its run, and every other in the tree, would fail at the checkout in under a
+    second: lor-shared-groundwork-189 and -190 were started 22 times in 74
+    minutes that way (`integration_conflict_hold`). The tree's conflict card is
+    the one surface, filed here in case the sweep has not reached it yet.
+    """
+    hold = tree_conflict_hold(session, ticket)
+    if hold is None:
+        return ""
+    surface(session, hold)
+    return hold.sentence()
 
 
 def _sign_off_parked_gates(session: Session, plan: InitiativePlan) -> set[str]:

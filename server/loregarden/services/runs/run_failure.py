@@ -71,6 +71,17 @@ _HARNESS_PREFIXES = (*PRE_SPAWN_FAILURE_PREFIXES, EXECUTOR_RAISED_PREFIX)
 #: starting", so block classification does not read it, and runs must.
 _TARGET_CONFLICT = re.compile(r"cannot take '[^']+': merge conflicts", re.IGNORECASE)
 
+
+def is_target_conflict(message: str) -> bool:
+    """Whether a run failed on its tree's integration branch, not on its own branch.
+
+    The two clear differently: this one by a merge into the integration branch
+    (`integration_conflict_hold`), the other by one into the ticket's branch
+    (`ticket_merge_turn`).
+    """
+    return bool(_TARGET_CONFLICT.search(message or ""))
+
+
 #: A CLI that could not authenticate. A person's hands: a login to refresh.
 _CREDENTIAL_SIGNATURES = (
     "saved login in the macos keychain",
@@ -94,7 +105,7 @@ def classify_run_failure(text: str) -> BlockKind:
     """The kind a failed run's own failure text supports."""
     message = text or ""
     lowered = message.lower()
-    if is_checkout_conflict(message) or _TARGET_CONFLICT.search(message):
+    if is_checkout_conflict(message) or is_target_conflict(message):
         return BlockKind.CONFLICT
     if lowered.startswith(tuple(prefix.lower() for prefix in _HARNESS_PREFIXES)):
         return BlockKind.HARNESS

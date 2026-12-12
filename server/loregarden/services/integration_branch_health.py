@@ -124,7 +124,8 @@ def tree_roots(session: Session, workspace: Workspace, slugs: list[str]) -> dict
     return found
 
 
-def _preview(repo_root: Path, branch_sha: str, base_sha: str) -> MergeOutcome:
+def preview_refresh(repo_root: Path, branch_sha: str, base_sha: str) -> MergeOutcome:
+    """Whether ``branch_sha`` takes ``base_sha``, as the next cut would find; cached by the pair."""
     key = (branch_sha, base_sha)
     cached = _PREVIEWS.get(key)
     if cached is None:
@@ -171,7 +172,7 @@ def refuse_closing_conflicted(session: Session, approval: Approval) -> None:
     branch = next((name for name in tips if conflict_card_title(name, base) == approval.title), "")
     if not branch or not base_sha:
         return
-    outcome = _preview(repo_root, tips[branch], base_sha)
+    outcome = preview_refresh(repo_root, tips[branch], base_sha)
     if outcome.conflicted:
         raise ValueError(
             f"`{branch}` still cannot take `{base}` (conflicts in "
@@ -208,7 +209,7 @@ def check_workspace(session: Session, workspace: Workspace) -> list[BranchHealth
         # runs, and a finished tree's branch is never cut from again.
         if root is None or root.state in CLOSED_TICKET_STATES:
             continue
-        outcome = _preview(repo_root, branch_sha, base_sha)
+        outcome = preview_refresh(repo_root, branch_sha, base_sha)
         if outcome.conflicted:
             refusal = merge_turn_refusal(session, workspace, root, branch_sha=branch_sha)
             if refusal:
