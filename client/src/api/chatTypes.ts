@@ -5,6 +5,7 @@
 // field. Re-exported from `types.ts`, so importers are unaffected.
 
 import type { ChatBranch, ChatFocus, FeatureLoop } from "./chatWorkbenchTypes";
+import type { DriveWake } from "./driveTypes";
 import type { ChatPart } from "../components/chat/primitives/types";
 import type { TicketReviewKit } from "./reviewApi";
 import type { TicketState, WorkspaceRuntimeSettings } from "./types";
@@ -188,6 +189,8 @@ export interface TriageMessage {
   /** Home chat user turns only; absent on every other surface. */
   attachments?: ChatAttachment[];
   created_at: string;
+  /** Set on a reply Drive woke the thread for; the thread draws it as an activity row. */
+  wake?: DriveWake | null;
 }
 
 /** One Home Baxter conversation, as the archive lists it. */

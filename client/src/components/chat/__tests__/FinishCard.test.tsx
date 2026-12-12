@@ -1,16 +1,17 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactElement, ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { ApiError, api } from "../../../api/client";
+import type { DriveView, DriveWake } from "../../../api/driveTypes";
 import type { DoneLedger, InitiativePlan, LedgerItem } from "../../../api/initiativeApi";
 import { DRIVE_TO_DONE_PROMPT } from "../../../lib/dockChatPrompts";
 import { FinishCard } from "../workbench/FinishCard";
 
 jest.mock("../../../api/client", () => {
   const actual = jest.requireActual("../../../api/client");
-  return { ...actual, api: { ...actual.api, initiativePlan: jest.fn() } };
+  return { ...actual, api: { ...actual.api, initiativePlan: jest.fn(), setDrive: jest.fn() } };
 });
 
 const mockedApi = api as jest.Mocked<typeof api>;
@@ -50,11 +51,38 @@ function ledger(overrides: Partial<DoneLedger> = {}): DoneLedger {
   };
 }
 
-function planWith(done: DoneLedger, paused = ""): InitiativePlan {
+const DRIVE_OFF: DriveView = {
+  enabled: false,
+  stopped_reason: "",
+  has_thread: true,
+  available: true,
+  last_wake: null,
+};
+
+function planWith(done: DoneLedger, paused = "", drive: Partial<DriveView> = {}): InitiativePlan {
   return {
     done_ledger: done,
     autopilot: { enabled: !paused, paused_reason: paused },
+    drive: { ...DRIVE_OFF, ...drive },
   } as unknown as InitiativePlan;
+}
+
+const SOME_WORK = ledger({ total: 2, open_count: 2, open_by_status: { blocked: items("blk", 2) } });
+
+function wake(overrides: Partial<DriveWake> = {}): DriveWake {
+  return {
+    id: "w1",
+    trigger: "autopilot_paused",
+    conditions: [],
+    outcome: "no_progress",
+    moves: [],
+    ledger_before: null,
+    ledger_after: null,
+    note: "",
+    created_at: new Date(Date.now() - 5 * 60_000).toISOString(),
+    settled_at: null,
+    ...overrides,
+  };
 }
 
 describe("FinishCard", () => {
@@ -143,5 +171,87 @@ describe("FinishCard", () => {
 
     rerender(<FinishCard initiatives={[INITIATIVE]} busy onDrive={onDrive} />);
     expect(screen.getByRole("button", { name: "Baxter is working…" })).toBeDisabled();
+  });
+});
+
+describe("FinishCard's Drive switch", () => {
+  beforeEach(() => {
+    mockedApi.initiativePlan.mockReset();
+    mockedApi.setDrive.mockReset();
+  });
+
+  it("is off by default and turns Drive on for this initiative", async () => {
+    mockedApi.initiativePlan.mockResolvedValue(planWith(SOME_WORK));
+    mockedApi.setDrive.mockResolvedValue(planWith(SOME_WORK, "", { enabled: true }));
+    wrap(<FinishCard initiatives={[INITIATIVE]} busy={false} onDrive={jest.fn()} />);
+
+    const toggle = await screen.findByRole("switch", { name: "Drive off" });
+    expect(toggle).toHaveAttribute("aria-checked", "false");
+    fireEvent.click(toggle);
+
+    await waitFor(() => expect(mockedApi.setDrive).toHaveBeenCalledWith("init-uuid", true));
+    const on = await screen.findByRole("switch", { name: "Drive on" });
+    expect(on).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByText("Drive has not needed to wake the thread yet.")).toBeInTheDocument();
+  });
+
+  it("holds the switch and says what it is doing while the change is in flight", async () => {
+    mockedApi.initiativePlan.mockResolvedValue(planWith(SOME_WORK));
+    mockedApi.setDrive.mockReturnValue(new Promise(() => {}));
+    wrap(<FinishCard initiatives={[INITIATIVE]} busy={false} onDrive={jest.fn()} />);
+
+    fireEvent.click(await screen.findByRole("switch", { name: "Drive off" }));
+
+    const pending = await screen.findByRole("switch", { name: "Turning Drive on…" });
+    expect(pending).toBeDisabled();
+    fireEvent.click(pending);
+    expect(mockedApi.setDrive).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves the switch as the server has it when the change fails", async () => {
+    mockedApi.initiativePlan.mockResolvedValue(planWith(SOME_WORK));
+    mockedApi.setDrive.mockRejectedValue(new ApiError(500, "drive exploded"));
+    wrap(<FinishCard initiatives={[INITIATIVE]} busy={false} onDrive={jest.fn()} />);
+
+    fireEvent.click(await screen.findByRole("switch", { name: "Drive off" }));
+
+    const toggle = await screen.findByRole("switch", { name: "Drive off" });
+    expect(toggle).not.toBeDisabled();
+    expect(toggle).toHaveAttribute("aria-checked", "false");
+  });
+
+  it("names why Drive stopped itself, and the last wake", async () => {
+    mockedApi.initiativePlan.mockResolvedValue(
+      planWith(SOME_WORK, "", {
+        stopped_reason: "the last 3 wakes moved nothing on the ledger",
+        last_wake: wake({ outcome: "stopped_no_progress", trigger: null }),
+      }),
+    );
+    wrap(<FinishCard initiatives={[INITIATIVE]} busy={false} onDrive={jest.fn()} />);
+
+    expect(
+      await screen.findByText(/Drive stopped itself: the last 3 wakes moved nothing on the ledger/),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Last wake 5m ago: Drive · Stopped: no progress")).toBeInTheDocument();
+  });
+
+  it("shows the last wake's trigger and outcome while on", async () => {
+    mockedApi.initiativePlan.mockResolvedValue(
+      planWith(SOME_WORK, "", { enabled: true, last_wake: wake({ outcome: "progress" }) }),
+    );
+    wrap(<FinishCard initiatives={[INITIATIVE]} busy={false} onDrive={jest.fn()} />);
+
+    expect(
+      await screen.findByText("Last wake 5m ago: Autopilot breaker tripped · Moved the ledger"),
+    ).toBeInTheDocument();
+  });
+
+  it("cannot be turned on without a thread to wake", async () => {
+    mockedApi.initiativePlan.mockResolvedValue(planWith(SOME_WORK, "", { has_thread: false }));
+    wrap(<FinishCard initiatives={[INITIATIVE]} busy={false} onDrive={jest.fn()} />);
+
+    const toggle = await screen.findByRole("switch", { name: "Drive off" });
+    expect(toggle).toBeDisabled();
+    expect(toggle).toHaveAttribute("title", expect.stringMatching(/Open a chat focused on this initiative/));
   });
 });

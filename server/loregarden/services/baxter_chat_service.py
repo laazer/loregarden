@@ -118,6 +118,7 @@ from loregarden.services.cli_settings import (
     validated_effort_pins,
 )
 from loregarden.services.codex_model_availability import require_available_codex_model
+from loregarden.services.initiative_drive_wakes import wake_views_by_message
 from loregarden.services.runs.run_concurrency import find_active_chat_thread_run
 from loregarden.services.studio_agent_prompt import build_studio_prompt_sections
 from loregarden.services.studio_routing import ticket_stage_agent
@@ -640,7 +641,7 @@ def baxter_chat_run_status(
     return "idle", None
 
 
-def _message_view(message: BaxterChatMessage) -> dict:
+def _message_view(message: BaxterChatMessage, wake: dict | None = None) -> dict:
     return {
         "id": message.id,
         "role": message.role,
@@ -652,6 +653,8 @@ def _message_view(message: BaxterChatMessage) -> dict:
             a.model_dump(mode="json") for a in load_attachments_json(message.attachments_json)
         ],
         "created_at": message.created_at.isoformat(),
+        # The Drive wake this reply answers; the thread draws it as an activity row.
+        "wake": wake,
     }
 
 
@@ -671,6 +674,11 @@ def chat_session_summary(session: Session, chat_session: BaxterChatSession) -> d
 
 def chat_session_snapshot(session: Session, chat_session: BaxterChatSession) -> dict:
     messages = list_chat_messages(session, chat_session.id)
+    wakes = (
+        wake_views_by_message(session, (m.id for m in messages if m.role == "assistant"))
+        if chat_session.initiative_id
+        else {}
+    )
     run_status, active_turn_id = baxter_chat_run_status(session, chat_session)
     wait = outstanding_for(session, ChatSurface.HOME, chat_session.id)
     workspace = session.get(Workspace, chat_session.workspace_id)
@@ -692,7 +700,7 @@ def chat_session_snapshot(session: Session, chat_session: BaxterChatSession) -> 
         # Where a global thread runs; the same workspace's slug on a scoped one.
         "host_workspace_slug": workspace.slug if workspace else None,
         "title": chat_session.title or UNTITLED_SESSION_TITLE,
-        "messages": [_message_view(message) for message in messages],
+        "messages": [_message_view(message, wakes.get(message.id)) for message in messages],
         "pending_approvals": list_home_chat_pending_approvals(session, chat_session),
         "runtime": parse_runtime_settings(chat_session.runtime_json).model_dump(),
         "adapter_capabilities": caps,

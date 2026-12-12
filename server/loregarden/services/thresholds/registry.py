@@ -199,6 +199,43 @@ THRESHOLDS: tuple[ThresholdSpec, ...] = (
         cannot_see="whether the section the cut removed was the one that mattered",
     ),
     _row(
+        "DRIVE_WAKE_MIN_INTERVAL_SECONDS",
+        "python:server/loregarden/services/initiative_drive.py:DRIVE_WAKE_MIN_INTERVAL_SECONDS",
+        unit="seconds",
+        value_display="600",
+        provenance_kind=ProvenanceKind.REASONED,
+        reason="a woken turn that starts work waits on it for minutes; ten minutes lets one"
+        " turn's moves show on the ledger before the next wake judges them",
+        change_condition="lower it only with a measured turn length shorter than it; raising"
+        " it delays the answer to a breaker trip",
+        rerun_after="server/tests/test_initiative_drive.py::test_a_wake_inside_the_minimum_interval_is_held_and_fires_later",
+        cannot_see="whether the stall it holds back was urgent",
+    ),
+    _row(
+        "DRIVE_LANDING_STALL_SECONDS",
+        "python:server/loregarden/services/initiative_drive.py:DRIVE_LANDING_STALL_SECONDS",
+        unit="seconds",
+        value_display="3600",
+        provenance_kind=ProvenanceKind.REASONED,
+        reason="a landing normally reaches main through the merge queue well inside an hour;"
+        " past that it is sitting, not moving",
+        change_condition="raise it if merge-queue runs routinely take longer than it",
+        rerun_after="server/tests/test_initiative_drive.py::test_a_landing_off_main_wakes_only_past_the_threshold",
+        cannot_see="whether the work is queued and about to land",
+    ),
+    _row(
+        "DRIVE_NO_PROGRESS_WAKES",
+        "python:server/loregarden/services/initiative_drive.py:DRIVE_NO_PROGRESS_WAKES",
+        unit="count",
+        value_display="3",
+        provenance_kind=ProvenanceKind.REASONED,
+        reason="three turns in a row that moved nothing is evidence the stall needs a person,"
+        " the same bound as MAX_REWORK_REROUTES",
+        change_condition="change it with MAX_REWORK_REROUTES, which states the same judgement",
+        rerun_after="server/tests/test_initiative_drive.py::test_wakes_that_move_nothing_stop_drive_with_a_reason",
+        cannot_see="whether a wake's work is still in flight and will land later",
+    ),
+    _row(
         "MAX_REWORK_REROUTES",
         "python:server/loregarden/services/rework_feedback.py:MAX_REWORK_REROUTES",
         unit="reroutes",

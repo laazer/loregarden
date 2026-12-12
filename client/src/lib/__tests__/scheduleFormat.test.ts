@@ -80,6 +80,7 @@ function plan(milestones: MilestoneSchedule[]): InitiativePlan {
       open_count: 0,
       finished: false,
     },
+    drive: { enabled: false, stopped_reason: "", has_thread: false, available: true, last_wake: null },
     generated_at: "2026-10-01T12:00:00Z",
   };
 }

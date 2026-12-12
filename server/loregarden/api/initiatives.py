@@ -19,6 +19,7 @@ from loregarden.models.domain import (
     MAX_SPRINT_DAYS,
     MIN_SPRINT_DAYS,
     AutopilotUpdate,
+    DriveUpdate,
     InitiativeCyclesView,
     InitiativeMilestoneView,
     InitiativePlanUpdate,
@@ -302,6 +303,18 @@ def update_autopilot_endpoint(
         session,
         OperationId.INITIATIVE_AUTOPILOT_SET,
         {"initiative_id": initiative_id, **body.model_dump(exclude_unset=True)},
+    )
+
+
+@router.patch("/{initiative_id}/drive", response_model=InitiativePlanView)
+def update_drive_endpoint(
+    initiative_id: str, body: DriveUpdate, session: Session = Depends(get_session)
+) -> InitiativePlanView:
+    """On, the triage thread wakes itself when the initiative stalls (`initiative_drive`)."""
+    return run_rest_operation(
+        session,
+        OperationId.INITIATIVE_DRIVE_SET,
+        {"initiative_id": initiative_id, **body.model_dump()},
     )
 
 
