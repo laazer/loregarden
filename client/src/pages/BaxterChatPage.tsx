@@ -23,6 +23,7 @@ import { ChatWaitStatus } from "../components/chat/ChatWaitStatus";
 import { StudioChatComposer, StudioChatMessages } from "../components/studio/StudioChat";
 import { useApprovalResolution } from "../hooks/useApprovalResolution";
 import type { ChatArchive } from "../hooks/useActiveChatSession";
+import { useChatSessionUrl } from "../hooks/useChatSessionUrl";
 import { useBaxterChatSession, type BaxterChatSessionBinding } from "../hooks/useBaxterChatSession";
 import {
   composerQueueKey,
@@ -287,6 +288,7 @@ function BaxterReplyDock({
 export function BaxterChatPage() {
   const { scope, initiatives } = useChatScope();
   const chat = useBaxterChatSession(scope);
+  useChatSessionUrl(scope);
   return <BaxterChatView scope={scope} initiatives={initiatives} chat={chat} globalThread />;
 }
 
