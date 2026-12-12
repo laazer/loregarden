@@ -15,7 +15,9 @@ from loregarden.db.migrations_human_verification import (
     SKILL_SLUG,
     m_human_verification_brief,
 )
+from loregarden.services.skill_service import parse_skill_markdown
 from sqlalchemy import text
+from tests.role_refresh_helpers import seed_body, seed_path
 
 SKILL_PATH = "agent_context/skills/human-verification-brief/SKILL.md"
 
@@ -116,3 +118,53 @@ class TestTheAskersPointAtIt:
                 rows = conn.execute(text("SELECT slug FROM studio_agents")).fetchall()
         assert rows == []
         assert caplog.records
+
+
+class TestTheSeedsItCopies:
+    """R4. BOTH seeds this migration reads, asserted about the real files.
+
+    0116 copies two different kinds of seed, and neither had an assertion:
+
+    * `settings.seed_context_dir / role_file` for each entry in
+      `REFRESH_ROLE_FILES` (`migrations_human_verification.py:141`), declined on
+      a missing or empty file at `:143` and `:147`; and
+    * `settings.seed_context_dir / 'skills' / SKILL_SLUG / 'SKILL.md'` (`:56`),
+      declined on a missing file at `:57` and on a body that parses empty at
+      `:62`.
+
+    Every one of those four declines is a `logger.warning` and a `return`, so a
+    seed that stops shipping leaves the skill unseeded and the roles unrefreshed
+    with the migration recorded as applied. The tests above cannot catch it:
+    they assert about rows the migration wrote, and on a missing seed there is no
+    row to be wrong — `test_the_row_arrives_with_its_frontmatter` fails on a
+    length of 0 and says nothing about which file is gone.
+
+    Each asserting statement names a symbol imported from the migration in the
+    SAME statement as the seed read, which is what the tightened census
+    predicate in `tests/test_migration_seed_dir.py` requires.
+    """
+
+    def test_every_refreshed_role_file_has_a_non_empty_seed_body(self):
+        assert all(seed_body(role_file).strip() for role_file in REFRESH_ROLE_FILES.values()), (
+            "a file in REFRESH_ROLE_FILES is missing or empty under "
+            f"settings.seed_context_dir: {sorted(REFRESH_ROLE_FILES.values())}"
+        )
+
+    def test_the_skill_seed_exists_where_the_migration_looks_for_it(self):
+        assert (seed_path("skills") / SKILL_SLUG / "SKILL.md").is_file(), (
+            f"{seed_path('skills') / SKILL_SLUG / 'SKILL.md'} is missing, so 0116 seeds no "
+            "skill row and only logs about it"
+        )
+
+    def test_the_skill_seed_parses_to_a_non_empty_body(self):
+        """Mutant: ship a SKILL.md that is frontmatter and nothing else.
+
+        Existence is not enough — the migration declines on `not
+        parsed.body.strip()`, so the file can be present and the seeding still a
+        no-op. The body is parsed the same way the migration parses it.
+        """
+        parsed = parse_skill_markdown(
+            (seed_path("skills") / SKILL_SLUG / "SKILL.md").read_text(encoding="utf-8"),
+            slug=SKILL_SLUG,
+        )
+        assert parsed.body.strip(), f"{SKILL_SLUG}'s seed parses to an empty body"

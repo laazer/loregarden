@@ -56,7 +56,6 @@ import inspect
 import os
 import subprocess
 import sys
-import warnings
 from collections import Counter
 from functools import cache
 from importlib import import_module
@@ -560,23 +559,28 @@ REFRESH_CALLER_COUNT = 22
 #: every line of its own body and must not count itself as a caller.
 ROLE_REFRESH_DEFINER = "migrations_role_refresh"
 
-#: How many `(test module, migration)` pairs the behavioural map derives once
-#: every caller but the one recorded exception below is covered.
-BEHAVIOURAL_PAIR_COUNT = REFRESH_CALLER_COUNT - len(("gatekeeper_rejects_on_criteria",))
+#: How many `(test module, migration)` pairs the behavioural map derives: EVERY
+#: `refresh_role_from_seed` caller, with no exception.
+#:
+#: It was `REFRESH_CALLER_COUNT - 1` while `gatekeeper_rejects_on_criteria` had
+#: no test module to hang `_seed` on. `tests/test_gatekeeper_rejects_on_criteria_migration.py`
+#: is that module (lg-carry-product-3231 R2), so the one exception is gone and
+#: the two numbers are the same number.
+BEHAVIOURAL_PAIR_COUNT = REFRESH_CALLER_COUNT
 
 #: `refresh_role_from_seed` callers the behavioural map deliberately does not
 #: cover, with the reason and where it is fixed.
 #:
-#: HAND-WRITTEN, and nothing derives it. That is the point: a module that drops
-#: out of coverage cannot land in here by itself, so
-#: `test_every_refresh_role_from_seed_caller_has_a_behavioural_pair` fails on
-#: it. A second entry is an edit a reviewer sees.
-NO_BEHAVIOURAL_PAIR: dict[str, str] = {
-    "gatekeeper_rejects_on_criteria": (
-        "it has no test module at all, so there is nothing to hang `_seed` on; writing it "
-        "one is lg-carry-product-3231's AC2, and it is one of that ticket's measured five"
-    ),
-}
+#: EMPTY, and that is the claim: every one of the 22 callers has a pair. It is
+#: kept rather than deleted because it is the only place a future exception
+#: could be recorded with a reason, and
+#: `test_no_refresh_caller_is_recorded_as_deliberately_uncovered` pins it empty
+#: so an entry cannot arrive as the cheap way to make the coverage test green.
+#:
+#: HAND-WRITTEN, and nothing derives it: a module that drops out of coverage
+#: cannot land in here by itself, so
+#: `test_every_refresh_role_from_seed_caller_has_a_behavioural_pair` fails on it.
+NO_BEHAVIOURAL_PAIR: dict[str, str] = {}
 
 #: Seed-reading migrations that deliberately export NO role table, with the
 #: reason. Also hand-written, for the same reason as above.
@@ -650,6 +654,18 @@ def seed_reading_migrations() -> dict[str, str | None]:
     return discover_seed_reading_migrations(_migration_paths())
 
 
+@cache
+def _parsed(source: str) -> ast.Module:
+    """``source``'s AST, parsed once.
+
+    The census asks every one of ~700 test sources about every one of 28
+    migrations, so re-parsing per question put three tests over the per-test
+    time ceiling. Sources are immutable strings read off disk, so caching on
+    the text is caching on the file.
+    """
+    return ast.parse(source)
+
+
 def _module_imports(source: str, stem: str) -> bool:
     """``source`` imports the MODULE ``stem``, not just a name out of it.
 
@@ -659,14 +675,19 @@ def _module_imports(source: str, stem: str) -> bool:
     makes a test module that migration's own test rather than a module that
     borrowed one of its constants.
     """
-    for node in ast.walk(ast.parse(source)):
-        if isinstance(node, ast.ImportFrom) and any(alias.name == stem for alias in node.names):
-            return True
-        if isinstance(node, ast.Import) and any(
-            alias.name.split(".")[-1] == stem for alias in node.names
-        ):
-            return True
-    return False
+    return stem in _modules_imported(source)
+
+
+@cache
+def _modules_imported(source: str) -> frozenset[str]:
+    """Module stems ``source`` imports as MODULES, indexed once per source."""
+    stems: set[str] = set()
+    for node in ast.walk(_parsed(source)):
+        if isinstance(node, ast.ImportFrom):
+            stems |= {alias.name for alias in node.names}
+        if isinstance(node, ast.Import):
+            stems |= {alias.name.split(".")[-1] for alias in node.names}
+    return frozenset(stems)
 
 
 def _names_migration(source: str, stem: str) -> bool:
@@ -677,22 +698,12 @@ def _names_migration(source: str, stem: str) -> bool:
     partition would otherwise record it as covered by a module that never reads
     its file.
     """
-    for node in ast.walk(ast.parse(source)):
-        if isinstance(node, ast.ImportFrom):
-            if node.module and node.module.split(".")[-1] == stem:
-                return True
-            if any(alias.name == stem for alias in node.names):
-                return True
-        if isinstance(node, ast.Import) and any(
-            alias.name.split(".")[-1] == stem for alias in node.names
-        ):
-            return True
-    return False
+    return stem in _import_bindings(source)
 
 
 def _defines(source: str, name: str) -> bool:
     return any(
-        isinstance(node, ast.FunctionDef) and node.name == name for node in ast.parse(source).body
+        isinstance(node, ast.FunctionDef) and node.name == name for node in _parsed(source).body
     )
 
 
@@ -718,6 +729,7 @@ def derive_behavioural_map(sources: dict[str, str], tables: set[str]) -> list[tu
     ]
 
 
+@cache
 def derived_behavioural_map() -> list[tuple[str, str]]:
     """`derive_behavioural_map` over this checkout, derived and never hand-written.
 
@@ -804,15 +816,6 @@ def _role_entries(stem: str, table: str) -> list[tuple[str, str, str]]:
     return [(slug, row.role_file, row.marker) for slug, row in _role_table(stem, table).items()]
 
 
-class SeedReadingMigrationHasNoTest(UserWarning):
-    """A seed-reading migration whose seed no test module reads.
-
-    Reported rather than failed: a different defect from a test reading the
-    wrong setting, and failing on it would make this ticket unlandable on a gap
-    it did not create. pytest's warnings summary is where this shows up.
-    """
-
-
 def test_the_migration_walk_finds_the_seed_readers_and_the_table_exporters():
     """Floors, so a glob that matches nothing cannot pass the derivation silently."""
     found = seed_reading_migrations()
@@ -849,8 +852,14 @@ def _coverage_failure(missing: set[str], unexpected: set[str]) -> str:
             f"Recorded as having no pair but not a caller at all: {sorted(unexpected)}. "
             "A stale exception is a failure too."
         )
-    lines.append("Deliberately uncovered:")
-    lines += [f"  - {stem}: {reason}" for stem, reason in sorted(NO_BEHAVIOURAL_PAIR.items())]
+    if NO_BEHAVIOURAL_PAIR:
+        lines.append("Deliberately uncovered:")
+        lines += [f"  - {stem}: {reason}" for stem, reason in sorted(NO_BEHAVIOURAL_PAIR.items())]
+    else:
+        lines.append(
+            "Nothing is recorded as deliberately uncovered: every refresh_role_from_seed "
+            "caller is expected to have a behavioural pair."
+        )
     lines.append("Deliberately exporting no role table:")
     lines += [f"  - {stem}: {reason}" for stem, reason in sorted(NO_FIXED_TABLE.items())]
     return "\n".join(lines)
@@ -1011,23 +1020,30 @@ def test_every_refresh_role_from_seed_caller_has_a_behavioural_pair():
     )
 
 
-def test_the_recorded_exception_is_one_module_and_names_where_it_is_fixed():
-    """AC5. Mutant: add a second exception when a module drops out.
+def test_no_refresh_caller_is_recorded_as_deliberately_uncovered():
+    """R11. Mutant: record an exception when a module drops out of the map.
 
     That is the cheap way to make the test above green, and it is the failure
-    mode the exception dict exists to make visible. Pinning the key set to
-    exactly one entry means a second cannot arrive without an edit a reviewer
-    sees, and the value is checked for the reason and the ticket that fixes it
-    so the entry cannot decay into a bare name.
+    mode the exception dict exists to make visible. The dict is now EMPTY — the
+    one entry it held was `gatekeeper_rejects_on_criteria`, whose reason was
+    that it had no test module at all, and
+    `tests/test_gatekeeper_rejects_on_criteria_migration.py` is that module —
+    so pinning it empty means ANY entry is an edit a reviewer sees, with no
+    'exactly one' to hide behind.
+
+    The replaced version of this test asserted the entry's reason contained
+    'no test module' and 'lg-carry-product-3231'. Both are now false, and
+    neither could be made true by a wording change: the module exists, and this
+    IS that ticket.
     """
-    assert set(NO_BEHAVIOURAL_PAIR) == {"gatekeeper_rejects_on_criteria"}, (
-        f"the exception dict holds {sorted(NO_BEHAVIOURAL_PAIR)}. Exactly one module is "
-        "deliberately uncovered; a second entry is a module that dropped out"
+    assert NO_BEHAVIOURAL_PAIR == {}, (
+        f"the exception dict holds {sorted(NO_BEHAVIOURAL_PAIR)}. Every "
+        "refresh_role_from_seed caller has a behavioural pair, so an entry here is a "
+        "module that dropped out of coverage, not a module that never had it"
     )
-    reason = NO_BEHAVIOURAL_PAIR["gatekeeper_rejects_on_criteria"]
-    assert "no test module" in reason, f"the entry does not say why it is uncovered: {reason!r}"
-    assert "lg-carry-product-3231" in reason, (
-        f"the entry does not name where it is fixed: {reason!r}"
+    assert "Nothing is recorded as deliberately uncovered" in _coverage_failure({"x"}, set()), (
+        "the failure message still promises a list of deliberate exceptions it cannot "
+        "print, so a reader of a failure is told the dict explains something it does not"
     )
 
 
@@ -1086,7 +1102,7 @@ def test_a_caller_leaves_the_map_in_two_ways_and_the_count_test_names_it_either_
     )
 
 
-def test_the_behavioural_map_covers_twenty_one_distinct_migration_modules():
+def test_the_behavioural_map_covers_every_refresh_caller_as_a_distinct_module():
     """AC7. Mutant: hang two pairs on one test module and call it coverage.
 
     The map is a list of pairs, so one test module naming two migrations is two
@@ -1266,6 +1282,218 @@ def test_a_migrations_own_tests_read_the_seed_the_migration_reads(tmp_path):
                 )
 
 
+#: Names bound by `ast` to a node kind, so the census predicate below can ask
+#: whether a sanctioned seed read and a name out of the migration share one
+#: statement. A source-TEXT match cannot: this module's own synthetic sources
+#: hold the pairing inside string literals, which is how the loose predicate
+#: made the guard self-covering for both of its census members.
+@cache
+def _import_bindings(source: str) -> dict[str, frozenset[str]]:
+    """Per module stem ``source`` imports from, the local names that import binds.
+
+    `from ...migrations_ux_lanes import _UX_DESIGN_ROLE_FILE` binds that name
+    under `migrations_ux_lanes`; `from loregarden.db import migrations_skills`
+    and `import ...migrations_skills as skills_migration` bind the module
+    itself, and `skills_migration.SKILL_SEED_SUBDIR` is as much a name out of
+    the migration as a bare constant is.
+
+    One walk per source, keyed by stem, because the census asks ~700 sources
+    about 28 migrations and a walk per question is 19,600 of them.
+    """
+    bound: dict[str, set[str]] = {}
+    for node in ast.walk(_parsed(source)):
+        if isinstance(node, ast.ImportFrom):
+            if node.module:
+                stem = node.module.split(".")[-1]
+                bound.setdefault(stem, set()).update(
+                    alias.asname or alias.name for alias in node.names
+                )
+            for alias in node.names:
+                bound.setdefault(alias.name, set()).add(alias.asname or alias.name)
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                stem = alias.name.split(".")[-1]
+                bound.setdefault(stem, set()).add(alias.asname or stem)
+    return {stem: frozenset(names) for stem, names in bound.items()}
+
+
+def _names_imported_from(source: str, stem: str) -> frozenset[str]:
+    """Every local name ``source`` binds by importing from the migration ``stem``."""
+    return _import_bindings(source).get(stem, frozenset())
+
+
+def _is_a_sanctioned_read(node: ast.AST) -> bool:
+    """``node`` READS one of the sanctioned accessors.
+
+    Two shapes, because the two modules that already got this right use
+    different ones: a bare `seed_path`/`seed_body` imported from
+    `tests.role_refresh_helpers`, and `settings.seed_context_dir` named
+    directly. A predicate matching only `ast.Call`s would pass every synthetic
+    case while dropping the second shape, and the rule would do no work.
+
+    `ctx` is what separates a read from a write. `cfg.seed_context_dir =
+    REPO_ROOT / "agent_context"` (`test_role_body_cap.py:174`) is an
+    `ast.Attribute` in STORE position: a mock being pointed at the redirectable
+    root the migration's own rule exists to forbid, which cannot catch a seed
+    shipping without the text its marker needs.
+    """
+    if isinstance(node, ast.Name):
+        return node.id in SANCTIONED_SEED_READS and isinstance(node.ctx, ast.Load)
+    if isinstance(node, ast.Attribute):
+        return node.attr in SANCTIONED_SEED_READS and isinstance(node.ctx, ast.Load)
+    return False
+
+
+@cache
+def _names_read_beside_a_seed_read(source: str) -> tuple[frozenset[str], ...]:
+    """Per statement of ``source`` that READS a seed, the names it reads beside it.
+
+    **The statement is the unit, and that is the whole of the tighten.** Taking
+    a function body as one unit reads as tighter than a substring match and is
+    not: it covers every test module that imports a migration and reads any
+    seed anywhere in the same test, which is `test_role_body_cap.py`'s shape
+    exactly. A statement is where a read and the migration's own constant are
+    the SAME assertion.
+
+    So each expression node is attributed to its NEAREST enclosing statement,
+    in one pass over the tree, and a nested statement's nodes belong to the
+    nested statement. Indexed once per source and asked 28 times: the index
+    does not depend on which migration is being asked about, only the
+    intersection in `_reads_the_migrations_seed` does.
+    """
+    beside: list[frozenset[str]] = []
+    pending: list[tuple[ast.AST, ast.stmt | None]] = [(_parsed(source), None)]
+    reads: dict[int, bool] = {}
+    names: dict[int, set[str]] = {}
+    while pending:
+        node, holder = pending.pop()
+        if isinstance(node, ast.stmt):
+            holder = node
+            reads.setdefault(id(node), False)
+            names.setdefault(id(node), set())
+        elif holder is not None:
+            if _is_a_sanctioned_read(node):
+                reads[id(holder)] = True
+            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+                names[id(holder)].add(node.id)
+        for child in ast.iter_child_nodes(node):
+            pending.append((child, holder))
+    beside = [frozenset(names[key]) for key, has_read in reads.items() if has_read]
+    return tuple(beside)
+
+
+def _reads_the_migrations_seed(source: str, stem: str) -> bool:
+    """Some single statement of ``source`` reads a seed AND names ``stem``'s own symbol."""
+    imported = _names_imported_from(source, stem)
+    if not imported:
+        return False
+    return any(imported & beside for beside in _names_read_beside_a_seed_read(source))
+
+
+def read_through_the_rule(sources: dict[str, str], stem: str) -> list[str]:
+    """The test modules that cover migration ``stem`` by the census.
+
+    Two conditions, and the second is this ticket's tighten (R7):
+
+    (i) the module NAMES the migration — `_names_migration`, an AST walk, so a
+        docstring mention is not coverage; and
+    (ii) a sanctioned seed READ shares one `ast` statement with a name the
+         module imported FROM that migration.
+
+    The loose predicate was `any(name in source for name in
+    SANCTIONED_SEED_READS)` anywhere in the file, which counted two things that
+    are not seed tests: a mock WRITE of `settings.seed_context_dir` beside an
+    unrelated import (`test_role_body_cap.py:174`), and THIS module, which
+    cannot be written without naming the accessors it is about and so
+    self-covered both of its own census members.
+    """
+    return [
+        module
+        for module, source in sorted(sources.items())
+        if _could_name_both(source, stem)
+        and _names_migration(source, stem)
+        and _reads_the_migrations_seed(source, stem)
+    ]
+
+
+def _could_name_both(source: str, stem: str) -> bool:
+    """A NECESSARY condition, asked before ``source`` is parsed — never the decision.
+
+    This is the old loose predicate, demoted. An `ast` match needs both
+    identifiers present as text, so a source holding neither cannot match and
+    need not be parsed: asking 28 migrations about ~700 test sources otherwise
+    parses the whole test tree, which put this module's partition over the
+    per-test time ceiling.
+
+    It is on purpose that this reads exactly like what R7 replaced: a substring
+    hit is where the question STARTS now, and `_reads_the_migrations_seed` is
+    what answers it. The seam test's `test_in_a_string.py` case passes this and
+    is rejected there, which is what keeps the demotion honest.
+    """
+    return stem in source and any(name in source for name in SANCTIONED_SEED_READS)
+
+
+#: Seed-reading migrations that need no test module reading the seed they copy,
+#: with the reason. HAND-WRITTEN beside the partition, like `NO_BEHAVIOURAL_PAIR`
+#: and `NO_FIXED_TABLE`, and nothing derives it: a module that loses its seed
+#: test cannot land in here by itself.
+#:
+#: Exactly one module qualifies, and it qualifies structurally rather than by
+#: anyone's judgement — the same ground on which it is already excluded as
+#: `ROLE_REFRESH_DEFINER`.
+NO_SEED_TEST_NEEDED: dict[str, str] = {
+    "migrations_role_refresh": (
+        "it DEFINES the shared refresh_role_from_seed and exports no role table of its "
+        "own, so there is no seed of its own to read: its seed read is the one every "
+        "behavioural pair exercises, 22 times over, through the caller's table"
+    ),
+}
+
+
+def partition_seed_reading_migrations() -> tuple[list[str], list[str], list[str]]:
+    """Every seed-reading migration in this checkout, in three buckets.
+
+    `(by_map, by_census, untested)`. The map is computed FIRST and is derived
+    from the migrations exporting a role table, so tightening the census cannot
+    move it. At module level rather than inside the test below so the measured
+    outcome can be asserted directly (R10).
+    """
+    found = seed_reading_migrations()
+    mapped = {stem for _test_module, stem in derived_behavioural_map()}
+    sources = _test_sources()
+
+    by_map = sorted(stem for stem in found if stem in mapped)
+    by_census = sorted(
+        stem for stem in found if stem not in mapped and read_through_the_rule(sources, stem)
+    )
+    untested = sorted(set(found) - set(by_map) - set(by_census))
+    return by_map, by_census, untested
+
+
+def _unreasoned_failure(unreasoned: set[str]) -> str:
+    """The partition's message, in `_coverage_failure`'s style.
+
+    Both halves of the remedy, because either is correct and the difference is
+    a judgement the next reader has to make: write the module a seed test, or
+    record it with a reason. The reasons already recorded are spelled in, so a
+    stale one is visible beside the failure it is hiding.
+    """
+    lines = [
+        f"{len(unreasoned)} seed-reading migration(s) read a seed that no test module "
+        f"naming them reads: {sorted(unreasoned)}.",
+        f"A test module covers a migration by the census when a sanctioned read "
+        f"({', '.join(SANCTIONED_SEED_READS)}) shares one ast statement with a name it "
+        "imported FROM that migration. A read anywhere else in the same function is not "
+        "coverage, and a sanctioned name in an assignment TARGET is a write, not a read.",
+        "Give each one a test reading the seed it copies, or record it in "
+        "NO_SEED_TEST_NEEDED with the reason it needs none.",
+    ]
+    if NO_SEED_TEST_NEEDED:
+        lines.append("Recorded as needing no seed test:")
+        lines += [f"  - {stem}: {reason}" for stem, reason in sorted(NO_SEED_TEST_NEEDED.items())]
+    return "\n".join(lines)
+
+
 def test_every_seed_reading_migration_is_covered_by_the_map_or_the_census():
     """One partition over every seed-reading migration module, in three buckets.
 
@@ -1277,26 +1505,14 @@ def test_every_seed_reading_migration_is_covered_by_the_map_or_the_census():
     mean hoisting thirteen migrations' inline markers into tables, which the
     ticket's out-of-scope forbids.
 
-    The third bucket REPORTS AND PASSES. A seed-reading migration whose seed no
-    test module reads is a different defect from a test reading the wrong
-    setting, and failing on it would make this ticket unlandable on a gap it did
-    not create. It is a follow-up ticket, named here so it cannot be forgotten.
+    The third bucket FAILS (lg-carry-product-3231 R10). lg-carry-product-3028
+    left it report-only so it could land on a gap it did not create; this change
+    closes that gap, so the reason has expired. The only way out of the bucket
+    other than a real seed test is `NO_SEED_TEST_NEEDED`, which is hand-written
+    and pinned to one module with a structural reason.
     """
     found = seed_reading_migrations()
-    mapped = {stem for _test_module, stem in derived_behavioural_map()}
-    sources = _test_sources()
-
-    def read_through_the_rule(stem: str) -> list[str]:
-        return [
-            module
-            for module, source in sources.items()
-            if any(name in source for name in SANCTIONED_SEED_READS)
-            and _names_migration(source, stem)
-        ]
-
-    by_map = sorted(stem for stem in found if stem in mapped)
-    by_census = sorted(stem for stem in found if stem not in mapped and read_through_the_rule(stem))
-    untested = sorted(set(found) - set(by_map) - set(by_census))
+    by_map, by_census, untested = partition_seed_reading_migrations()
 
     assert by_map, "the derived behavioural map covered nothing"
     assert set(by_map) | set(by_census) | set(untested) == set(found)
@@ -1305,58 +1521,9 @@ def test_every_seed_reading_migration_is_covered_by_the_map_or_the_census():
         "the three buckets overlap, so the partition proves nothing: "
         f"map={by_map} census={by_census} untested={untested}"
     )
-    for stem in untested:
-        warnings.warn(
-            f"{stem} reads a seed, and no test module naming it reads that seed "
-            f"through any of {SANCTIONED_SEED_READS}. Reported, not failed: a "
-            "migration with no seed test is a follow-up ticket.",
-            SeedReadingMigrationHasNoTest,
-            stacklevel=1,
-        )
 
-
-#: The seed-reading migrations the third bucket warns about: they read a seed
-#: and no test module naming them reads it through the rule's accessors. Four of
-#: the five are not `refresh_role_from_seed` callers at all and belong to
-#: lg-carry-product-3231's AC2; `gatekeeper_rejects_on_criteria` is a caller
-#: with no test module, the one `NO_BEHAVIOURAL_PAIR` entry.
-#:
-#: Pinned so this change cannot move the bucket by accident: a module leaving it
-#: is coverage this ticket did not claim, and a module JOINING it is a seed test
-#: this ticket broke while making the map bigger.
-EXPECTED_WARN_BUCKET = frozenset(
-    {
-        "gatekeeper_rejects_on_criteria",
-        "migrations_agent_grants",
-        "migrations_human_verification",
-        "migrations_skills",
-        "migrations_ux_lanes",
-    }
-)
-
-
-def test_the_third_bucket_still_warns_and_holds_the_same_five_modules():
-    """AC12. The bucket's polarity and membership are both unchanged here.
-
-    Making it FAIL rather than warn is lg-carry-product-3231's AC5, so this
-    pins it as a warning: the partition is driven for real, and reaching the end
-    of it without raising is the assertion that it did not start failing. The
-    membership is pinned too, because a change that widens the behavioural map
-    can quietly empty this bucket (coverage this ticket did not earn) or add to
-    it (a seed test this ticket broke), and neither shows up in a pair count.
-    """
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
-        test_every_seed_reading_migration_is_covered_by_the_map_or_the_census()
-
-    named = {
-        str(entry.message).split(" ", 1)[0]
-        for entry in caught
-        if entry.category is SeedReadingMigrationHasNoTest
-    }
-    assert named == set(EXPECTED_WARN_BUCKET), (
-        f"the third bucket is {sorted(named)}, not {sorted(EXPECTED_WARN_BUCKET)}"
-    )
+    unreasoned = set(untested) - set(NO_SEED_TEST_NEEDED)
+    assert not unreasoned, _unreasoned_failure(unreasoned)
 
 
 # ---- the two tests this module started as -------------------------------------------
@@ -1596,4 +1763,254 @@ def test_both_arms_of_the_rule_are_written_down_where_the_guard_lives():
         assert required in rule, f"the module docstring never names {required!r}"
     assert "must NOT be\nconverted" in rule or "must NOT be converted" in rule, (
         "the docstring must say that arm (b) is not to be converted, not merely that it exists"
+    )
+
+
+# ---- lg-carry-product-3231: the tightened census, and the third bucket --------------
+
+#: The census predicate and the partition, looked up by name rather than
+#: referenced directly.
+#:
+#: Both are module-level seams the tightened census owes (R7, R10), and these
+#: tests were written before them. A direct reference would be an undefined
+#: name — which ruff rejects, so the whole module would stop linting — and a
+#: stub would be a passing implementation of the thing under test. So they are
+#: fetched, and a missing one fails with the signature it must have.
+_REQUIRED_SEAMS = {
+    "read_through_the_rule": (
+        "read_through_the_rule(sources: dict[str, str], stem: str) -> list[str]: the test "
+        "modules that cover migration `stem` by the census. R7 moves it out of the "
+        "partition test's body so it can be driven over synthetic sources"
+    ),
+    "partition_seed_reading_migrations": (
+        "partition_seed_reading_migrations() -> tuple[list[str], list[str], list[str]]: "
+        "(by_map, by_census, untested) over this checkout. R10 moves the buckets out of "
+        "the partition test's body so the measured outcome can be asserted"
+    ),
+}
+
+
+def _seam(name: str):
+    seam = globals().get(name)
+    assert seam is not None, (
+        f"{name} is not defined at module level. It must be: {_REQUIRED_SEAMS[name]}"
+    )
+    return seam
+
+
+def test_the_no_seed_test_dict_holds_only_the_definer_and_says_why():
+    """R9. Mutant: add an entry when a module loses its seed test.
+
+    That is the cheap way to keep the partition green once the third bucket
+    FAILS, and it is the failure this dict exists to make visible. The key set
+    is pinned to exactly one module, and the reason is checked for the three
+    things that make the exemption structural rather than a preference — it
+    defines the shared function, it exports no table, and its read is covered by
+    every pair — so the entry cannot decay into a bare name.
+
+    Follows `NO_BEHAVIOURAL_PAIR` (:579) and `NO_FIXED_TABLE` (:590), which are
+    pinned the same way for the same reason.
+    """
+    assert set(NO_SEED_TEST_NEEDED) == {ROLE_REFRESH_DEFINER}, (
+        f"the dict holds {sorted(NO_SEED_TEST_NEEDED)}. Exactly one seed-reading migration "
+        f"needs no seed test of its own — {ROLE_REFRESH_DEFINER}, which defines the shared "
+        "read — and any other entry is a module whose seed test went away"
+    )
+    reason = NO_SEED_TEST_NEEDED[ROLE_REFRESH_DEFINER]
+
+    assert "refresh_role_from_seed" in reason, (
+        f"the reason does not name the function it defines: {reason!r}"
+    )
+    assert "no role table" in reason, (
+        "the reason does not say it exports no table of its own, which is why it has no "
+        f"seed to read: {reason!r}"
+    )
+    assert "behavioural pair" in reason, (
+        f"the reason does not say what DOES exercise its seed read: {reason!r}"
+    )
+    assert ROLE_REFRESH_DEFINER not in {
+        stem for stem, table in seed_reading_migrations().items() if table
+    }, (
+        f"{ROLE_REFRESH_DEFINER} exports a role table after all, so the reason is false and "
+        "it has a seed of its own to read"
+    )
+
+
+def test_the_census_predicate_needs_the_read_and_the_migration_in_one_statement():
+    """R8. The seam proving the predicate is TIGHTER and not merely different.
+
+    The whole of this change can go green by making the predicate LOOSER — by
+    matching a sanctioned read anywhere in the ENCLOSING FUNCTION, which reads
+    as tighter than `any(name in source)` and is not: it covers every module
+    that imports a migration and reads any seed anywhere in the same test. So
+    the same-function-different-statement case is here, and it must NOT be
+    covered. Without it, R7 is unproven.
+
+    Five synthetic modules, one per way the question can be answered wrong:
+
+    * `test_one_statement`     — the read and an imported name share a statement: COVERED
+    * `test_same_function`     — both in one function, different statements: NOT covered
+    * `test_write_not_read`    — a sanctioned name as an assignment TARGET: NOT covered
+      (this is `test_role_body_cap.py:174`, the mock write that covered
+      `migrations_role_refresh` under the old predicate, pointed at the
+      redirectable root the migration's own rule exists to forbid)
+    * `test_other_migration`   — a one-statement read, but of another migration's
+      constant, and this migration is imported nowhere: NOT covered
+    * `test_in_a_string`       — the pairing appears only inside a string literal:
+      NOT covered (this module's own synthetic sources are full of them, and a
+      source-text match makes the guard self-covering)
+    * `test_direct_setting`    — `settings.seed_context_dir` read directly, not
+      through a helper CALL: COVERED. Without this case a predicate that
+      matched only `ast.Call`s would pass every assertion here while dropping
+      the two modules that name the setting directly, and the target rule would
+      be doing no work at all.
+    """
+    predicate = _seam("read_through_the_rule")
+    sources = {
+        "test_one_statement.py": (
+            "from loregarden.db.pretend_migration import ROLE_FILE\n"
+            "from tests.role_refresh_helpers import seed_body\n\n\n"
+            "def test_it():\n"
+            "    assert seed_body(ROLE_FILE).strip()\n"
+        ),
+        "test_same_function.py": (
+            "from loregarden.db.pretend_migration import ROLE_FILE\n"
+            "from tests.role_refresh_helpers import seed_body\n\n\n"
+            "def test_it():\n"
+            "    body = seed_body('agents/elsewhere.md')\n"
+            "    assert ROLE_FILE.endswith('.md')\n"
+            "    assert body\n"
+        ),
+        "test_write_not_read.py": (
+            "from loregarden.db.pretend_migration import ROLE_FILE\n"
+            "from tests.repo_paths import REPO_ROOT\n"
+            "from unittest import mock\n\n\n"
+            "def test_it():\n"
+            "    with mock.patch('loregarden.db.pretend_migration.settings') as cfg:\n"
+            "        cfg.seed_context_dir = REPO_ROOT / 'agent_context' / ROLE_FILE\n"
+        ),
+        "test_other_migration.py": (
+            "from loregarden.db.versions.other_migration import ROLE_FILE\n"
+            "from tests.role_refresh_helpers import seed_body\n\n\n"
+            "def test_it():\n"
+            "    assert seed_body(ROLE_FILE).strip()\n"
+        ),
+        "test_direct_setting.py": (
+            "from loregarden.db.pretend_migration import ROLE_FILE\n"
+            "from loregarden.config import settings\n\n\n"
+            "def test_it():\n"
+            "    assert (settings.seed_context_dir / ROLE_FILE).is_file()\n"
+        ),
+        "test_in_a_string.py": (
+            "SOURCE = (\n"
+            "    'from loregarden.db.pretend_migration import ROLE_FILE\\n'\n"
+            "    'assert seed_body(ROLE_FILE)\\n'\n"
+            ")\n"
+        ),
+    }
+
+    covering = predicate(sources, "pretend_migration")
+
+    assert sorted(covering) == ["test_direct_setting.py", "test_one_statement.py"], (
+        "the census predicate does not require the sanctioned read and a name imported "
+        f"from the migration to share one ast statement: it covers {sorted(covering)}"
+    )
+
+
+def test_the_tightened_predicate_drops_the_mock_write_and_keeps_the_real_read():
+    """R8, measured over the real tree rather than synthetic sources.
+
+    The two census members before this change were
+    `migrations_block_kind_prompts` and `migrations_role_refresh`. One of them
+    was covered by a real assertion — `test_block_kind_prompts_migration.py`
+    puts `BLOCK_KIND_SENTENCE` and `seed_body` in one comprehension — and the
+    other by a mock write plus an unrelated import. The tightened predicate must
+    separate exactly those two, and the behavioural map, which is computed
+    first, must be untouched by it.
+
+    R8's "the census bucket becomes exactly {migrations_block_kind_prompts}"
+    describes the predicate change ALONE, and is false once R3-R6 land in the
+    same change: each of those four writes its migration a census test that
+    satisfies the tightened predicate by construction, so each one joins this
+    bucket rather than the map. Separating the kept member from the dropped one
+    is what proves the predicate tighter; the bucket is pinned to the full
+    measured five so a module silently falling out of it is a failure too.
+    """
+    by_map, by_census, untested = _seam("partition_seed_reading_migrations")()
+
+    assert by_census == [
+        "migrations_agent_grants",
+        "migrations_block_kind_prompts",
+        "migrations_human_verification",
+        "migrations_skills",
+        "migrations_ux_lanes",
+    ], (
+        f"the census bucket is {by_census}. The tightened predicate keeps "
+        "migrations_block_kind_prompts, whose test puts the read and the migration's own "
+        "constant in one statement, adds R3-R6's four new census tests, which do the same, "
+        "and drops both migrations_role_refresh (a mock WRITE of settings.seed_context_dir) "
+        "and this module's self-coverage of it"
+    )
+    assert "migrations_block_kind_prompts" in by_census, (
+        "the one module the loose predicate covered for a real reason has left the census "
+        "bucket, so the predicate is merely DIFFERENT and not tighter"
+    )
+    assert read_through_the_rule(_test_sources(), "migrations_block_kind_prompts") == [
+        "test_block_kind_prompts_migration.py"
+    ], (
+        f"{RULE_OWNER} still covers migrations_block_kind_prompts by the census. It cannot "
+        "be written without naming the accessors it is about, so under the loose predicate "
+        "the guard was its own coverage for both census members"
+    )
+    assert ROLE_REFRESH_DEFINER in untested, (
+        f"{ROLE_REFRESH_DEFINER} is not in the untested bucket ({untested}), so the "
+        "predicate still counts test_role_body_cap.py:174's mock write as a seed read"
+    )
+    assert len(by_map) == BEHAVIOURAL_PAIR_COUNT, (
+        f"the map bucket holds {len(by_map)} modules, not {BEHAVIOURAL_PAIR_COUNT}. It is "
+        "computed before the predicate and tightening the census must not move it"
+    )
+    assert ROLE_REFRESH_DEFINER not in by_map and ROLE_REFRESH_DEFINER not in by_census, (
+        "the definer is in another bucket, so the untested bucket is not where its "
+        "exemption is read and NO_SEED_TEST_NEEDED is dead"
+    )
+
+
+def test_an_unreasoned_third_bucket_module_fails_rather_than_warns():
+    """R10. The polarity, asserted rather than left to a warnings summary.
+
+    lg-carry-product-3028 left the third bucket report-only so it could land on
+    a gap it did not create. This change closes that gap, so the reason has
+    expired: a seed-reading migration with no seed test and no recorded reason
+    is now a FAILURE. Report-only afterwards means the next one arrives in a
+    warnings summary nobody reads.
+
+    Three things are asserted, because the flip can be faked:
+
+    * the bucket minus the reasoned dict is empty — the property the partition
+      now asserts for itself;
+    * `SeedReadingMigrationHasNoTest` is gone, so no warn path survives beside
+      the assert as a quiet fallback; and
+    * the dict is actually consulted — every name in it is in the bucket, so an
+      entry cannot be carried as a stale excuse for a module that is covered.
+    """
+    _by_map, _by_census, untested = _seam("partition_seed_reading_migrations")()
+
+    unreasoned = set(untested) - set(NO_SEED_TEST_NEEDED)
+    assert not unreasoned, (
+        f"{sorted(unreasoned)} read a seed and no test module naming them reads it. Give "
+        "each one a test, or record it in NO_SEED_TEST_NEEDED with a reason"
+    )
+    assert "SeedReadingMigrationHasNoTest" not in globals(), (
+        "the warning class is still defined, so the third bucket can still be reported "
+        "instead of failed and the polarity flip is only half done"
+    )
+    assert "EXPECTED_WARN_BUCKET" not in globals(), (
+        "EXPECTED_WARN_BUCKET still pins the old five module names, which this change "
+        "empties; a pinned bucket and an asserted-empty bucket cannot both be true"
+    )
+    stale = set(NO_SEED_TEST_NEEDED) - set(untested)
+    assert not stale, (
+        f"{sorted(stale)} are recorded as needing no seed test but are not in the untested "
+        "bucket, so the reason is a stale claim that hides the next module"
     )
