@@ -64,8 +64,8 @@ from loregarden.services.chat_wait import (
 from loregarden.services.cli_auth_errors import format_agent_unavailable
 from loregarden.services.cli_settings import apply_runtime_overrides
 from loregarden.services.interruption_messages import restart_interruption_message
+from loregarden.services.runs import run_state
 from loregarden.services.runs.run_concurrency import new_run_code
-from loregarden.services.runs.run_failure import fail_run_in_place, set_run_status
 from loregarden.services.triage_service import TRIAGE_AGENT_ID, TRIAGE_AGENT_NAME
 from loregarden.skills.registry import list_skills
 from sqlmodel import Session, col, select
@@ -207,10 +207,11 @@ def _settle(
         if run:
             failed = status != "complete"
             ensure_terminal_usage_status(session, run)
-            set_run_status(
+            run_state.settle(
                 run,
                 RunStatus.FAILED if failed else RunStatus.SUCCEEDED,
                 failure_text=content,
+                caller="baxter_chat_run_service._settle",
             )
             if failed:
                 run.stderr = content[:4000]
@@ -262,7 +263,11 @@ def execute_baxter_chat_turn_background(assistant_id: str) -> None:
                 if assistant.run_id:
                     run = session.get(AgentRun, assistant.run_id)
                     if run:
-                        run.status = RunStatus.RUNNING
+                        run_state.transition(
+                            run,
+                            RunStatus.RUNNING,
+                            caller="baxter_chat_run_service.execute_baxter_chat_turn_background",
+                        )
                         run.started_at = datetime.now(timezone.utc)
                         session.add(run)
                         session.commit()
@@ -367,7 +372,12 @@ def fail_interrupted_baxter_chat_turns(
         if assistant.run_id:
             run = session.get(AgentRun, assistant.run_id)
             if run:
-                fail_run_in_place(session, run, message)
+                run_state.fail_run_in_place(
+                    session,
+                    run,
+                    message,
+                    caller="baxter_chat_run_service.fail_interrupted_baxter_chat_turns",
+                )
         settled.append(assistant)
     if settled:
         session.commit()

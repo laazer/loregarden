@@ -429,7 +429,7 @@ def test_run_completion_records_the_recheck(db_session, review):
 
     ticket = review[0]
     _lane_run(db_session, ticket, "r1", _stdout("needs_rework", findings=[ORIGINAL]))
-    rerun = _lane_run(db_session, ticket, "r2", status=RunStatus.QUEUED)
+    rerun = _lane_run(db_session, ticket, "r2", status=RunStatus.RUNNING)
 
     OrchestrationService(db_session).complete_run(
         rerun,

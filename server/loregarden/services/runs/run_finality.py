@@ -10,9 +10,9 @@ again over a workflow the first verdict had already moved. run_f4bf51
 (lg-run-durability-2093).
 
 **Claimed by compare-and-swap, not read-then-write.** The status column moves
-from in flight to final in one UPDATE guarded on the in-flight statuses, and
-only the writer whose UPDATE matched carries on. A read first would let two
-completers both see RUNNING.
+from in flight to final in one UPDATE guarded on the statuses the final one is
+legal from (`run_state.claim`), and only the writer whose UPDATE matched
+carries on. A read first would let two completers both see RUNNING.
 
 **Refused visibly.** A refused completion is logged at warning and noted on the
 run's stderr, which is where an operator reads the run: the agent did report
@@ -26,9 +26,8 @@ from collections.abc import Sequence
 
 from loregarden.models.domain import AgentRun, DomainEvent, EventType, RunStatus
 from loregarden.models.domain.enums import utcnow
-from loregarden.models.domain.status_groups import UNFINISHED_RUN_STATUSES
 from pydantic import BaseModel
-from sqlmodel import Session, col, func, select, update
+from sqlmodel import Session, col, func, select
 
 logger = logging.getLogger(__name__)
 
@@ -41,23 +40,6 @@ class CompletionPayload(BaseModel):
 
 #: Starts the note the repair writes; the detector skips a run that carries it.
 OVERWRITE_NOTE = "Completed more than once:"
-
-
-def claim_completion(session: Session, run_id: str, status: RunStatus) -> bool:
-    """Move `run_id` to `status` iff it is still in flight; True when this call won.
-
-    `no_autoflush`, so a caller's own unflushed edit to the run cannot reach the
-    database ahead of the guard and make the guard compare against it.
-    """
-    with session.no_autoflush:
-        result = session.exec(
-            update(AgentRun)
-            .where(col(AgentRun.id) == run_id)
-            .where(col(AgentRun.status).in_(UNFINISHED_RUN_STATUSES))
-            .values(status=status)
-            .execution_options(synchronize_session=False)
-        )
-    return bool(result.rowcount == 1)
 
 
 def refuse_late_completion(session: Session, run: AgentRun, *, status: RunStatus) -> AgentRun:

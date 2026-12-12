@@ -169,7 +169,7 @@ def _complete(session: Session, ticket: Ticket, stdout: str) -> AgentRun:
         workspace_id=ticket.workspace_id,
         agent_id="verifier",
         stage_key="test-break",
-        status=RunStatus.QUEUED,
+        status=RunStatus.RUNNING,
     )
     session.add(run)
     session.commit()

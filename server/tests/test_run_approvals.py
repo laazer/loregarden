@@ -9,8 +9,8 @@ import pytest
 from loregarden.models.domain import AgentRun, Approval, ApprovalKind, ApprovalStatus, RunStatus
 from loregarden.models.domain.status_groups import TERMINAL_RUN_STATUSES
 from loregarden.services.orchestration import OrchestrationService
+from loregarden.services.runs import run_state
 from loregarden.services.runs.run_approvals import RUN_ENDED
-from loregarden.services.runs.run_failure import set_run_status
 from loregarden.services.waiting_approval_invariant import FINISHED_RUNS_LEAVE_NO_WAITING_APPROVAL
 from sqlmodel import Session, select
 from tests.factories import make_agent_run, make_workspace
@@ -70,7 +70,7 @@ def _direct_final_status_writes(tree: ast.Module) -> list[int]:
 def test_every_writer_of_a_final_run_status_closes_its_waiting_cards(
     db_session: Session, run: AgentRun, status: RunStatus
 ):
-    """`set_run_status` closes them, and no writer sets a final status around it.
+    """`run_state.transition` closes them, and no writer sets a final status around it.
 
     FAILED's writers are enumerated by `test_run_failure_kind`; this holds the
     other final statuses to the same seam. A workflow gate's card names its run
@@ -81,7 +81,7 @@ def test_every_writer_of_a_final_run_status_closes_its_waiting_cards(
         for path in sorted(_SOURCE_ROOT.rglob("*.py"))
         if (lines := _direct_final_status_writes(parse_path(path)))
     }
-    assert offenders == {}, f"set a final run status without set_run_status: {offenders}"
+    assert offenders == {}, f"set a final run status without run_state: {offenders}"
 
     for kind in (
         ApprovalKind.CLI_PERMISSION,
@@ -90,7 +90,7 @@ def test_every_writer_of_a_final_run_status_closes_its_waiting_cards(
     ):
         _card(db_session, run, kind)
 
-    set_run_status(run, status, failure_text="Agent timed out after 2400s")
+    run_state.transition(run, status, caller="test", failure_text="Agent timed out after 2400s")
     db_session.add(run)
     db_session.commit()
 

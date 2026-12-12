@@ -5,7 +5,7 @@ filed it: `permission_bridge` polls for the answer and writes it to the agent's
 stdin. Once the run is final, nothing reads that answer. Only a cancel closed
 such a card (`run_cancellation`), so a run that failed or timed out left one in
 the inbox for good. On lg-work-model-2945 (2026-12-08) four timed-out implement
-runs left four, two still pending hours later. `set_run_status` closes them as
+runs left four, two still pending hours later. `run_state.transition` closes them as
 the run ends, whatever ended it.
 """
 

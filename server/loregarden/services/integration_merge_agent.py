@@ -97,8 +97,8 @@ from loregarden.services.organization_gate_service import (
     check_merge_drops,
     check_repo,
 )
+from loregarden.services.runs import run_state
 from loregarden.services.runs.run_concurrency import new_run_code
-from loregarden.services.runs.run_failure import set_run_status
 from loregarden.services.runs.run_lease import lease_renewal
 from loregarden.services.runs.run_log_stream import bootstrap_run_log, finalize_run_log_artifact
 from loregarden.services.temp_holders import make_holder
@@ -374,10 +374,11 @@ def _finish_run(
         # counted, so a missed path costs a retry rather than buying endless ones.
         logger.warning("Merge turn %s failed without a kind; counting it", run.run_code)
     ensure_terminal_usage_status(session, run)
-    set_run_status(
+    run_state.transition(
         run,
         RunStatus.SUCCEEDED if resolution.ok else RunStatus.FAILED,
         failure_kind=resolution.kind or BlockKind.WORK,
+        caller="integration_merge_agent._finish_run",
     )
     run.stdout = reply
     run.stderr = "" if resolution.ok else resolution.detail[:4000]
