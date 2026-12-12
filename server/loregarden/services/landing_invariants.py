@@ -20,6 +20,7 @@ from loregarden.models.domain import (
 )
 from loregarden.services.canary_guard import canary_run_for
 from loregarden.services.closed_sources import parents_closed_without_their_work
+from loregarden.services.delivered_by_trailer import all_deliveries_on_the_base, record_deliveries
 from loregarden.services.done_ticket_ship import (
     violations_for_invariant as _recorded_ship_violations,
 )
@@ -400,5 +401,48 @@ PARENTS_CLOSE_WITH_THEIR_OWN_WORK = Invariant(
     unrepaired_action=(
         "Land its branch (loregarden_land_ticket), or, if the work reached the base another "
         "way or is not wanted, say so on the ticket and leave it closed."
+    ),
+)
+
+
+def _delivered_outside_the_pipeline(session: Session) -> list[Violation]:
+    """`entered_at` is `resolved_at`: the ticket reached the state when it closed."""
+    return [
+        Violation(
+            subject_id=delivery.ticket.id,
+            ticket_id=delivery.ticket.id,
+            entered_at=delivery.ticket.resolved_at,
+            detail=(
+                f"{delivery.ticket.external_id} is done with no landing, and "
+                f"{delivery.commit[:12]} on {delivery.base} names it"
+            ),
+        )
+        for delivery in all_deliveries_on_the_base(session)
+    ]
+
+
+def _record_outside_deliveries(session: Session, violations: Sequence[Violation]) -> int:
+    # Re-detect rather than trust the list: this writes a fact about history, and
+    # the read that justifies it must be this pass's.
+    wanted = {v.subject_id for v in violations}
+    return record_deliveries(
+        session, [d for d in all_deliveries_on_the_base(session) if d.ticket.id in wanted]
+    )
+
+
+DELIVERIES_OUTSIDE_THE_PIPELINE_ARE_RECORDED = Invariant(
+    name="deliveries_outside_the_pipeline_are_recorded",
+    ticket="lg-carry-product-3276",
+    statement=(
+        "no done ticket reads as having no landing while a commit on its base names it as "
+        "the ticket it delivered"
+    ),
+    detect=_delivered_outside_the_pipeline,
+    repair=_record_outside_deliveries,
+    reentry=InvariantReentry.EXPECTED,
+    since=date(2026, 12, 12),
+    expected_because=(
+        "work reaches the base without `land_ticket`: an interactive session's branch, "
+        "opened as a plain pull request and merged on GitHub by a person"
     ),
 )

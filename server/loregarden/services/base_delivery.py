@@ -333,8 +333,12 @@ def is_on_base(ticket: Ticket) -> bool:
 
 
 def delivery_of(session: Session, ticket: Ticket) -> DeliveryView:
-    """Where ``ticket``'s work stands against the base, and the publish card holding it up."""
-    if not ticket.landed_sha:
+    """Where ``ticket``'s work stands against the base, and the publish card holding it up.
+
+    `on_base_sha` is read first: a ticket a plain PR put on the base has it with
+    no `landed_sha` (`delivered_by_trailer`), and is on the base all the same.
+    """
+    if not ticket.on_base_sha and not ticket.landed_sha:
         return DeliveryView(state=Delivery.NOT_LANDED)
     workspace = workspace_for_ticket(session, ticket)
     base = base_branch(workspace) if workspace else ""
