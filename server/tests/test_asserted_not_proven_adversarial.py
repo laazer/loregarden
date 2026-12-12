@@ -1229,6 +1229,154 @@ def test_a_padded_absolute_pointer_does_not_sneak_past_the_containment_check(rep
 
 
 # --------------------------------------------------------------------------- #
+# lg-carry-product-3191 — the leading-quote test made any file a one-bit
+# substring oracle.
+#
+# `is_jest_test_id` selected the jest branch by asking whether the remainder
+# after `::` merely STARTS with a quote, not by asking whether the pointer is
+# a well-formed jest test id. Once a pointer stays inside the checkout (R12),
+# that heuristic is the only gate left, and `named_tests.named_test_exists`
+# answers "is this name anywhere in the file" for whatever file the pointer
+# names — a dotfile, a path with no test-shaped extension, anything the
+# server user can read. Selecting the branch by the same grammar the write
+# boundary accepts (`fix_coverage.JEST_TEST_REF.fullmatch` /
+# `.PY_TEST_REF.fullmatch`) closes it: neither pattern matches a non-test
+# path, so no file is opened at all.
+# --------------------------------------------------------------------------- #
+
+#: Measured at HEAD before this ticket's fix: both resolved, and only the
+#: second character told the two apart — the signature of a one-bit oracle.
+_LEAKED_SECRET = "wJalrXUtnFEMI"
+
+
+def _write_dotfile_secret(repo: Path, relpath: str = ".env") -> None:
+    (repo / relpath).write_text(f"AWS_SECRET={_LEAKED_SECRET}\n", encoding="utf-8")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", f"add {relpath}")
+
+
+def test_a_dotfile_is_not_readable_through_the_leading_quote_oracle(repo):
+    """The repro named in the ticket, verbatim.
+
+    At HEAD, `.env::"wJalrXUtnFEMI"` resolved `True` and the one-character
+    variant `.env::"wJalrXUtnFEMJ"` resolved `False`: the jest branch was
+    answering "is this substring in this file", one bit per call. `.env`
+    matches neither `JEST_TEST_REF` nor `PY_TEST_REF`, so after the fix
+    neither variant resolves and the two answers agree.
+    """
+    _write_dotfile_secret(repo)
+
+    assert owed_test_resolves(repo, f'.env::"{_LEAKED_SECRET}"') is False
+    assert owed_test_resolves(repo, f'.env::"{_LEAKED_SECRET[:-1]}J"') is False
+
+
+def test_a_path_with_no_test_shaped_extension_does_not_resolve(repo):
+    """The oracle's reach was never jest files alone — any readable file. A
+    path with no extension `JEST_TEST_REF`/`PY_TEST_REF` could ever accept
+    must not be opened either."""
+    (repo / "server" / "scripts" / "build").parent.mkdir(parents=True, exist_ok=True)
+    (repo / "server" / "scripts" / "build").write_text(
+        f"SECRET={_LEAKED_SECRET}\n", encoding="utf-8"
+    )
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "add a no-extension file")
+
+    assert owed_test_resolves(repo, f'server/scripts/build::"{_LEAKED_SECRET}"') is False
+
+
+def test_a_pointer_whose_name_holds_no_quotes_does_not_resolve(repo):
+    """The write boundary's jest grammar requires the name to be quoted; a
+    pointer with no quotes at all is not jest-shaped and is not a python test
+    id either, so it must resolve against nothing."""
+    _write_dotfile_secret(repo)
+
+    assert owed_test_resolves(repo, f".env::{_LEAKED_SECRET}") is False
+
+
+def test_a_real_jest_pointer_still_resolves_after_the_narrowing(repo):
+    """The fix must not become `return False`: a real jest pointer, at a real
+    jest-shaped file, still resolves `True`."""
+    land_owed_jest_test(repo, JEST_OWED)
+
+    assert owed_test_resolves(repo, JEST_OWED) is True
+
+
+#: Jest names the write boundary accepts whose spelling the narrowing could
+#: plausibly have taken with it. The escape is the only two-character token in
+#: `JEST_TEST_REF`'s name grammar, and the padding sits INSIDE the quotes,
+#: where a resolver that strips the remainder before unquoting it loses it.
+#: The `::` and `[` names are covered by lg-carry-product-3170's own cases
+#: below, which assert the same direction.
+_STILL_RESOLVABLE_JEST_NAMES = [
+    r"renders a \"quoted\" label",
+    "  padded on both sides  ",
+]
+
+
+@pytest.mark.parametrize(
+    "name", _STILL_RESOLVABLE_JEST_NAMES, ids=["backslash-escape", "inner-padding"]
+)
+def test_a_jest_name_the_write_boundary_accepts_still_resolves_after_the_narrowing(repo, name):
+    """The narrowing must refuse only what the write boundary refuses.
+
+    Every string `JEST_TEST_REF` accepts can be a filed `owed_artifact`, so a
+    narrowing that refuses one of them files claims that can never be closed —
+    the inverse failure, and the quiet one, because it arrives later and to
+    somebody else. These two spellings are the ones a plausible implementation
+    drops: a resolver that unquotes by index loses the escape, and one that
+    `.strip()`s the name rather than the remainder loses the padding and then
+    searches the file for a string with its own padding gone.
+    """
+    owed = jest_pointer(name)
+    land_owed_jest_test(repo, owed)
+
+    assert owed_test_resolves(repo, owed) is True
+
+
+@pytest.mark.parametrize(
+    "pointer",
+    [
+        "a test proving it: server/tests/test_x.py::test_y, eventually",
+        "TODO server/tests/test_x.py::test_y",
+        "see server/tests/test_x.py::test_y (once someone writes it)",
+        f"TODO {JEST_OWED}",
+        f"{JEST_OWED} is what this owes",
+    ],
+    ids=[
+        "pytest-trailing-prose",
+        "pytest-todo-prefix",
+        "pytest-parenthesised",
+        "jest-todo-prefix",
+        "jest-trailing-prose",
+    ],
+)
+def test_prose_carrying_a_pointer_that_would_resolve_on_its_own_does_not_resolve(repo, pointer):
+    """Break pass on "fullmatch, never search".
+
+    `PY_TEST_REF` and `JEST_TEST_REF` are `.search` patterns at their source
+    (`.github/scripts/fix_coverage_refs.py`), used that way by the fix-coverage
+    scanner, which reads references OUT of prose. Borrowing them here with
+    `.search` is therefore the natural mistake rather than a contrived one, and
+    it is invisible to every other assertion in this section: the pointers both
+    patterns refuse outright stay refused either way.
+
+    Both files really exist and really hold their tests, so neither refusal can
+    come from a missing file — the only thing separating these strings from the
+    resolvable pointers inside them is the anchoring. Under `.search` the three
+    pytest rows resolve True: the match's `path` group is the real file, it is
+    inside the checkout, and it holds `def test_y(`. That is `_closable_as`
+    reading a PROVEN outcome off a sentence an agent wrote about a test it has
+    not written. The write boundary refuses all five
+    (`test_prose_with_a_jest_pointer_buried_in_it_is_still_prose`); the
+    resolver must give the same answer about the same string.
+    """
+    land_owed_test(repo, "server/tests/test_x.py::test_y")
+    land_owed_jest_test(repo, JEST_OWED)
+
+    assert owed_test_resolves(repo, pointer) is False
+
+
+# --------------------------------------------------------------------------- #
 # lg-carry-product-3170 — the caller with no run behind it.
 #
 # `split_test_id` applied both of pytest's trimming rules to every shape, so a
@@ -1307,8 +1455,20 @@ def test_a_pytest_owed_test_is_unaffected_by_the_jest_branch(repo):
     """
     land_owed_test(repo, "server/tests/test_x.py::test_y")
 
-    assert owed_test_resolves(repo, "server/tests/test_x.py::test_y[case-1]") is True
+    assert owed_test_resolves(repo, "server/tests/test_x.py::test_y") is True
     assert owed_test_resolves(repo, "server/tests/test_x.py::test_absent") is False
+
+
+def test_a_parametrized_pytest_id_does_not_resolve(repo):
+    """lg-carry-product-3191: branch selection now mirrors the write boundary
+    (`PY_TEST_REF.fullmatch`), which never accepted a `[case-1]` suffix either
+    — no filed claim's `owed_artifact` can carry one. Before this ticket the
+    bracket was stripped by `split_test_id` regardless of what the writer
+    would accept, which is the two-readings shape this ticket's fix removes.
+    """
+    land_owed_test(repo, "server/tests/test_x.py::test_y")
+
+    assert owed_test_resolves(repo, "server/tests/test_x.py::test_y[case-1]") is False
 
 
 #: Jest pointers whose quoted part is nothing but quote characters: a pointer

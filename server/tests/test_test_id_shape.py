@@ -26,7 +26,7 @@ import re
 import pytest
 from loregarden.mcp.criterion_tools import CRITERION_TOOL_DEFINITIONS
 from loregarden.mcp.tool_ids import McpTool
-from loregarden.services import named_tests
+from loregarden.services import fix_coverage, named_tests
 from loregarden.services.asserted_not_proven import listing
 from loregarden.services.criterion_settle_check import unsettled_pass_message
 from loregarden.services.named_tests import (
@@ -308,7 +308,11 @@ def test_the_shape_predicate_answers_false_for_a_pytest_node_id():
 def test_the_shape_predicate_strips_before_it_looks_at_the_first_character():
     """AC1's wording is "the remainder after the first `::`, STRIPPED, starts
     with `\"`". A predicate that omits the strip reads a padded jest id as
-    python, and `owed_test_resolves` then asks `def "a name"(` of the file."""
+    python, and `split_test_id` — the caller this predicate selects a branch
+    for, and since lg-carry-product-3191 the only one; `owed_test_resolves`
+    routes by `fix_coverage.JEST_TEST_REF.fullmatch` instead — then runs the
+    pytest trimming rules over a quoted name and hands `named_test_exists` a
+    fragment with a delimiter still on it."""
     assert named_tests.is_jest_test_id('c/f.test.ts::  "a name"  ') is True
 
 
@@ -343,14 +347,62 @@ def test_named_tests_is_the_only_module_that_reads_the_test_id_shape_itself():
     )
 
 
-def test_the_listing_resolver_reads_the_shape_through_the_shared_predicate():
+#: A secret-shaped string in a dotfile, so the neither-grammar case below is
+#: the ticket's own repro rather than an invented non-pointer: at HEAD before
+#: the fix, `.env::"wJalrXUtnFEMI"` resolved True and the one-character variant
+#: `.env::"wJalrXUtnFEMJ"` resolved False — one bit of a file per call.
+_A_SECRET = "wJalrXUtnFEMI"
+
+
+def test_the_listing_resolver_reads_the_shape_through_the_shared_predicate(tmp_path):
     """AC1's substitution, asserted as behaviour rather than as a grep.
 
-    The census above proves no module holds its own copy; this proves the one
-    that used to is still ANSWERING the question — a module that dropped the
-    branch entirely would pass the census and route every pointer one way.
+    The census above proves no module holds its own copy; this proves the
+    module that used to hold one is still ANSWERING the question — a resolver
+    that dropped the branch entirely passes the census and routes every
+    pointer one way.
+
+    REWRITTEN, not deleted (lg-carry-product-3191 AC5). This is
+    lg-carry-product-3170 AC1's landed acceptance test, and what it guaranteed
+    — the shape is read in one place and `listing` routes by that reading —
+    still has to hold. What changed is which reading: the branch selector moved
+    off `named_tests.is_jest_test_id` (a leading-quote heuristic, right for
+    routing a value already known to be a test id, wrong as a gate on an
+    arbitrary string) and onto `fix_coverage.JEST_TEST_REF`/`PY_TEST_REF`, the
+    grammar the write boundary accepts the value with. The old assertion,
+    `listing.is_jest_test_id is named_tests.is_jest_test_id`, now names an
+    attribute that does not exist.
+
+    Its replacement is behavioural rather than another identity assertion,
+    because `listing.fix_coverage.JEST_TEST_REF is fix_coverage.JEST_TEST_REF`
+    is true of any module that imports `fix_coverage` and uses neither pattern
+    — it proves an import, not a routing decision. The three cases are picked
+    so that no single-branch resolver passes all three:
+
+    - a python pointer whose file holds the bare name but no `def name(` is
+      False. A resolver routing everything through the jest branch (substring
+      membership) answers True, and a comment or a `NAMES = [...]` list closes
+      a member nobody wrote a test for.
+    - a jest pointer whose name appears only inside a string literal is True.
+      A resolver routing everything through the python branch asks
+      `def keeps a stored value…(` and makes every jest claim permanently
+      unclosable — the silent failure in the other direction.
+    - a pointer matching neither grammar is False. The removed heuristic
+      answered True for this one and handed an arbitrary file to an arbitrary
+      substring search.
     """
-    assert listing.is_jest_test_id is named_tests.is_jest_test_id
+    mentions_only = tmp_path / "t" / "f.py"
+    mentions_only.parent.mkdir(parents=True, exist_ok=True)
+    mentions_only.write_text(
+        '# test_y is the test this module still owes\nNAMES = ["test_y"]\n',
+        encoding="utf-8",
+    )
+    _write_jest_file(tmp_path, f'it("{JEST_NAME}", () => {{}})\n')
+    (tmp_path / ".env").write_text(f"AWS_SECRET={_A_SECRET}\n", encoding="utf-8")
+
+    assert listing.owed_test_resolves(tmp_path, "t/f.py::test_y") is False
+    assert listing.owed_test_resolves(tmp_path, f'c/f.test.ts::"{JEST_NAME}"') is True
+    assert listing.owed_test_resolves(tmp_path, f'.env::"{_A_SECRET}"') is False
 
 
 # --------------------------------------------------------------------------- #
@@ -532,3 +584,71 @@ def test_every_live_stored_id_the_two_rules_truncate_still_resolves(stored_id):
     )
 
     assert named_tests.named_test_exists(REPO_ROOT, stored_id) is True
+
+
+# --------------------------------------------------------------------------- #
+# lg-carry-product-3191 AC7 — the jest branch reads one string twice, and the
+# two readings must agree.
+#
+# `owed_test_resolves` selects the jest branch with
+# `fix_coverage.JEST_TEST_REF.fullmatch` and checks containment on that
+# match's `path` group, then hands the RAW pointer to
+# `named_tests.named_test_exists`, which parses it again with
+# `split_test_id`. Two readings of one string is the shape of the defect the
+# ticket's own fix removed one layer up (and of lg-carry-product-3010's last
+# commit one layer down), so while the second parse stays — changing
+# `named_test_exists`'s signature is out of scope, it has three other callers
+# — the agreement is what holds the seam: the containment question and the
+# open must be about the same path, and the grammar's name and the searched
+# name must be the same substring.
+#
+# Measured, not reasoned: these spellings agree today. This pins it.
+# --------------------------------------------------------------------------- #
+
+#: Pointers `JEST_TEST_REF` accepts, chosen for the characters the two readers
+#: could disagree about. `::` is what `split_test_id` partitions on and what
+#: the pytest branch rsplits on; `[` is what the pytest branch truncates at; a
+#: backslash escape is the only two-character token in the name grammar;
+#: inner padding is what a `.strip()` applied inside the quotes would eat; and
+#: a leading-dot path segment is the dotfile shape the oracle repro used.
+_AGREEING_JEST_POINTERS = [
+    'a/f.test.ts::"x"',
+    'a/f.spec.tsx::"a::y"',
+    'a/f.test.ts::"a [draft] b"',
+    'a/f.test.tsx::"a\\"b"',
+    '.a/f.test.ts::"n"',
+    'a/f.test.ts::"  pad  "',
+]
+
+
+@pytest.mark.parametrize(
+    "pointer",
+    _AGREEING_JEST_POINTERS,
+    ids=["plain", "double-colon", "bracket", "backslash-escape", "dotfile-path", "inner-padding"],
+)
+def test_the_grammars_groups_and_the_parsers_split_agree_on_a_jest_pointer(pointer):
+    """AC7. The write boundary's grammar and the use boundary's parser read the
+    same path and the same name out of every pointer the grammar accepts.
+
+    A table rather than one example, and named per case, because the two
+    readers are written in different styles: the grammar reads a path by what
+    characters a jest file name may hold, while `split_test_id` reads it as
+    "everything before the first `::`, stripped". Those answers coincide only
+    because a jest path cannot hold `:` and a jest name cannot hold a bare
+    `"`; each row is a character where one reader might have treated the
+    string differently from the other.
+
+    Break pass: an implementation that passed `match.group('name')` to a
+    containment check but the raw pointer to the read would satisfy a
+    single-row version of this with `'a/f.test.ts::"x"'`, where every spelling
+    collapses to the same answer. The rows that can actually diverge are
+    `::` (a second separator), `[` (a pytest truncation rule), the escape (a
+    two-character token), the padding (a strip) and the dotted path.
+    """
+    match = fix_coverage.JEST_TEST_REF.fullmatch(pointer)
+
+    assert match is not None, (
+        f"{pointer!r} must be a pointer the write boundary accepts, or this row "
+        "pins the agreement of two readers about a string neither ever sees"
+    )
+    assert split_test_id(pointer) == (match.group("path"), match.group("name"))

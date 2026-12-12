@@ -40,6 +40,7 @@ from loregarden.models.domain import (
     TicketState,
     Workspace,
 )
+from loregarden.services import fix_coverage
 from loregarden.services.asserted_not_proven.record import (
     ClaimLifecycle,
     StoredClaim,
@@ -52,11 +53,7 @@ from loregarden.services.asserted_not_proven.schemas import (
     escapes_checkout,
 )
 from loregarden.services.git.git_subprocess import run_git
-from loregarden.services.named_tests import (
-    is_jest_test_id,
-    named_test_exists,
-    split_test_id,
-)
+from loregarden.services.named_tests import named_test_exists
 from loregarden.services.tickets.ticket_documents import MAX_ARTIFACT_LIST_LIMIT
 from sqlmodel import Session, col, select
 
@@ -176,6 +173,18 @@ def owed_test_resolves(repo_root: Path | None, owed_artifact: str) -> bool:
     check alone closes members that are still owed, which is the one direction
     this must not be wrong in.
 
+    Branch selection is the same grammar the write boundary accepts the value
+    with — `fix_coverage.JEST_TEST_REF.fullmatch` / `.PY_TEST_REF.fullmatch`
+    (`schemas._owed_pointer`) — not a leading-quote heuristic
+    (`named_tests.is_jest_test_id`, right for routing a value already known to
+    be a test id, wrong as a gate on an arbitrary string). `evidence`
+    (`asserted_claims.py`) reaches here as a bare string that never passed that
+    boundary, so `.env::"<secret>"` used to read `startswith('"')` as "this is
+    jest" and hand `named_test_exists` an arbitrary file to search for an
+    arbitrary substring. `JEST_TEST_REF` requires the path to look like a jest
+    test file first; a pointer that matches neither pattern reaches no file
+    read on either branch (lg-carry-product-3191).
+
     The two spellings are read differently, deliberately (lg-carry-product-3010
     R7). `schemas.py` accepts a jest pointer, whose name is a STRING with spaces
     in it, so `def {name}(` can never appear and a python-only resolver would
@@ -187,32 +196,26 @@ def owed_test_resolves(repo_root: Path | None, owed_artifact: str) -> bool:
     keeps asking for a definition, and only the jest branch delegates.
 
     Either way the pointer must name a file this checkout contains, checked
-    before anything is opened (R12). `evidence` (`asserted_claims.py`) reaches
-    this resolver as a bare string that never passed the write boundary, and
-    the jest branch's answer is a one-bit oracle over whatever file it is
-    handed, so a resolver that read first and refused afterwards would already
-    have read it.
-
-    The pointer is parsed ONCE, by `split_test_id` — the same function
-    `named_test_exists` parses it with. Asking the containment question about
-    `owed_artifact.split("::", 1)[0]` instead read the string by a second rule:
-    that half is not stripped, so `" /etc/passwd"` is not absolute to
-    `escapes_checkout`, joins under the root as a relative segment, resolves
-    inside it, and is absolute again at `split_test_id`'s `.strip()` when the
-    file is opened (`root / "/abs"` is `/abs`). One leading space recovered the
-    whole oracle. Two readings of one string is the defect, so there is one.
+    before anything is opened (R12), using the matched `path` group — never a
+    second parse of the raw string — so the containment question and the open
+    are asked about the same substring.
     """
-    if repo_root is None or "::" not in owed_artifact:
+    if repo_root is None:
         return False
-    relpath, name = split_test_id(owed_artifact)
-    if not name or not _within_checkout(repo_root, relpath):
+    jest_ref = fix_coverage.JEST_TEST_REF.fullmatch(owed_artifact)
+    py_ref = None if jest_ref is not None else fix_coverage.PY_TEST_REF.fullmatch(owed_artifact)
+    match = jest_ref or py_ref
+    if match is None:
         return False
-    if is_jest_test_id(owed_artifact):
+    relpath = match.group("path")
+    if not _within_checkout(repo_root, relpath):
+        return False
+    if jest_ref is not None:
         return named_test_exists(repo_root, owed_artifact)
     target = repo_root / relpath
     if not target.is_file():
         return False
-    return f"def {name}(" in target.read_text(encoding="utf-8", errors="replace")
+    return f"def {match.group('name')}(" in target.read_text(encoding="utf-8", errors="replace")
 
 
 def stored_members(
