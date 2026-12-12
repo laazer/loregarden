@@ -114,6 +114,7 @@ class McpTool(StrEnum):
     MARK_NEEDS_PERSON = "loregarden_mark_needs_person"
     ADD_INITIATIVE_MEMBER = "loregarden_add_initiative_member"
     REMOVE_INITIATIVE_MEMBER = "loregarden_remove_initiative_member"
+    SET_INITIATIVE_ARCHETYPE = "loregarden_set_initiative_archetype"
     PROPOSE_FEATURE_CRITERIA = "loregarden_propose_feature_criteria"
     REGISTER_CHAT_WAIT = "loregarden_register_chat_wait"
     ASK_EARLIER_STAGE = "loregarden_ask_earlier_stage"

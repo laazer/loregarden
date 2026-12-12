@@ -5,10 +5,14 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
 const DIR = join(__dirname, "..");
-// UX-1 of lg-construction-view-2894 extends this set from six files to eight.
-// The rules below are the directory's standing discipline, and the two new
-// geometry modules are held to them rather than exempted: `layout.ts` emits
-// numbers only, so the no-colour-literal rule is not waived for it.
+// UX-1 of lg-construction-view-2894 extends this set from six files to eight,
+// and AC-1a of lg-construction-view-2895 to nine: `archetype.ts` holds the one
+// function that turns a parent frame and an anchor into a child frame, which is
+// the single expression an archetype replaces.
+// The rules below are the directory's standing discipline, and the three
+// geometry modules are held to them rather than exempted: `layout.ts` and
+// `archetype.ts` emit numbers only, so the no-colour-literal rule is not
+// waived for either.
 const SOURCE_FILES = [
   "index.ts",
   "pieceInput.ts",
@@ -17,6 +21,7 @@ const SOURCE_FILES = [
   "color.ts",
   "grammar.ts",
   "layout.ts",
+  "archetype.ts",
   "supporting.ts",
 ];
 
@@ -30,7 +35,7 @@ function importsOf(source: string): string[] {
 }
 
 describe("module layout (AC-R0.1)", () => {
-  it("is exactly these eight source files, plus tests", () => {
+  it("is exactly these nine source files, plus tests", () => {
     const present = readdirSync(DIR, { withFileTypes: true })
       .filter((entry) => entry.isFile() && entry.name.endsWith(".ts"))
       .map((entry) => entry.name)
@@ -41,13 +46,14 @@ describe("module layout (AC-R0.1)", () => {
 
 // AC-1's and AC-11's only proof of "no layout or DOM dependency" and "no colour
 // value" lives in this block, so each test below carries ONE LITERAL name and
-// loops over the eight source files inside its body. An `it.each(SOURCE_FILES)`
-// name is built at runtime, and the criterion gate finds a test by scanning the
-// source for its literal name: those four reported `not found`, which left the
+// loops over the nine source files inside its body. A name built at runtime by
+// the parameterising `each` helper defeats the criterion gate, which finds a
+// test by scanning the source for its literal name: those four reported
+// `not found`, which left the
 // criteria with passing tests that could not be named as their proof. The loop
 // keeps the coverage, and every failure names the file it came from.
 describe("purity (AC-1, AC-R0.2)", () => {
-  it("imports nothing outside the permitted set, in all eight source files", () => {
+  it("imports nothing outside the permitted set, in all nine source files", () => {
     const permitted = new Set(["../../api/types"]);
     const offenders: string[] = [];
     for (const name of SOURCE_FILES) {
@@ -59,7 +65,7 @@ describe("purity (AC-1, AC-R0.2)", () => {
     expect(offenders).toEqual([]);
   });
 
-  it("touches no DOM, no React and no renderer, in all eight source files", () => {
+  it("touches no DOM, no React and no renderer, in all nine source files", () => {
     const forbidden = [
       "document.",
       "window.",
@@ -82,7 +88,7 @@ describe("purity (AC-1, AC-R0.2)", () => {
 
   // BREAK: the one import that is permitted must stay a TYPE import. A value
   // import from the API layer would pull the client into a pure module.
-  it("imports the API types as types only, in all eight source files", () => {
+  it("imports the API types as types only, in all nine source files", () => {
     const offenders: string[] = [];
     for (const name of SOURCE_FILES) {
       for (const line of read(name).split("\n")) {
@@ -95,7 +101,7 @@ describe("purity (AC-1, AC-R0.2)", () => {
 
   // AC-R6.7 / ts_theme_check: a colour VALUE can never follow a theme, so the
   // grammar emits only `var(--…)` names.
-  it("contains no colour literal, in all eight source files", () => {
+  it("contains no colour literal, in all nine source files", () => {
     const offenders: string[] = [];
     for (const name of SOURCE_FILES) {
       const source = read(name);

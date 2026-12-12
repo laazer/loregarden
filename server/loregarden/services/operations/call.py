@@ -9,6 +9,7 @@ from contextlib import contextmanager
 from typing import Any
 
 from loregarden.models.domain import Ticket
+from loregarden.services.operations.archetype import ARCHETYPE_OPERATIONS
 from loregarden.services.operations.asserted_claims import ASSERTED_CLAIMS
 from loregarden.services.operations.canary_operations import CANARY_OPERATIONS
 from loregarden.services.operations.canary_purge_operations import CANARY_PURGE_OPERATIONS
@@ -72,6 +73,7 @@ OPERATIONS: Mapping[OperationId, Operation] = {
         *RUN_CALLBACKS,
         *MERGE_QUEUE_OPS,
         *INITIATIVES,
+        *ARCHETYPE_OPERATIONS,
         *TICKET_REQUEUE,
         *MEMORY_DISCREDIT,
         *SURVEY_QUEUE,
