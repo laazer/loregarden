@@ -26,10 +26,11 @@
  * has 142 coverage entries.
  */
 
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 
 import { ApiError } from "../../../api/http";
 import type { LibraryRow } from "../../../api/referenceLibraryApi";
+import { useToastStore } from "../../../state/toastStore";
 import { DEEP, LIBRARY, installLibraryMocks, listOf, mockApi, renderAt } from "./referenceLibraryTestSupport";
 
 jest.mock("../../../api/client");
@@ -144,6 +145,38 @@ describe("dismissing it (criterion 10)", () => {
     // with the row still on it, is the worst place to lose the modal.
     expect(screen.getByRole("dialog")).toBeInTheDocument();
     expect(mockApi.deleteLibrarySource).toHaveBeenCalledTimes(1);
+  });
+
+  it("still tells the operator when the delete fails after Cancel was pressed in flight", async () => {
+    // `ConfirmDialog`'s Cancel stays usable in flight, so the modal that is
+    // this delete's only failure surface can be gone before the request
+    // answers: `meta.suppressErrorToast` is set on the strength of the inline
+    // alert. The failure has to find the operator somewhere else.
+    const row = source({ id: "b3", name: "cancel-repo", passes: 2 });
+    let reject: (error: unknown) => void = () => {};
+    mockApi.deleteLibrarySource.mockReturnValue(
+      new Promise((_resolve, rejectFn) => {
+        reject = rejectFn;
+      }),
+    );
+    useToastStore.setState({ toasts: [] });
+    const dialog = await openModalOver([row]);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete cancel-repo" }));
+    await within(dialog).findByRole("button", { name: "Deleting cancel-repo…" });
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+
+    await act(async () => {
+      reject(new ApiError(500, "a pass is still being read"));
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      const told =
+        useToastStore.getState().toasts.length > 0 || screen.queryAllByRole("alert").length > 0;
+      expect(told).toBe(true);
+    });
   });
 });
 
