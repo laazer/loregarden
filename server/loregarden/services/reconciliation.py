@@ -112,6 +112,7 @@ from loregarden.services.invariant_registry import (
     NEWEST_DESIGN_OUTPUT_IS_READ,
     NO_DIFF_TICKETS_WAIT_ON_NO_PLANNED_OVERLAP,
     NO_PIN_NAMES_AN_UNAVAILABLE_CODEX_MODEL,
+    NO_STAGE_IS_REDISPATCHED_INTO_A_MISSING_REPO,
     NO_STAGE_RUNS_PAST_AN_UNRUN_GATE,
     NO_TICKET_DEPENDS_ON_AN_ANCESTOR,
     NO_TICKET_IS_BLOCKED_BY_A_LIVE_RUN,
@@ -622,6 +623,9 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # A ticket the workspace readiness check holds for a gap it no longer finds:
     # nothing re-asks once the file lands (lg-intervention-guards-3027). Report-only.
     _invariant(WORKSPACE_HOLDS_NAME_A_LIVE_GAP),
+    # A stage dispatched again into a missing repo path: the hold above it should
+    # have refused it (lg-workflow-integrity-3261). Report-only.
+    _invariant(NO_STAGE_IS_REDISPATCHED_INTO_A_MISSING_REPO),
     _invariant(HANDOFFS_DEFER_NO_REQUIRED_ITEM),
     _invariant(HANDOFFS_LEAVE_NO_REQUIRED_ITEM_UNFINISHED),
     # A start's idempotency key on a claim that never ran, or missing from the run

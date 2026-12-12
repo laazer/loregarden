@@ -26,8 +26,12 @@ Three checks:
   still ahead. It then holds before the next stage runs instead of after the
   review lanes have spent their turns.
 
-Repo and gate commands are asked before the first stage only (no stage done
-yet): nothing a stage does changes them, and the per-stage dispatch preflight
+The repo is asked before every stage: the path can vanish under a ticket
+mid-run (a checkout moved or deleted), and the executor's own check fails a
+run it has already created, which the autopilot then re-dispatched as "a stage
+run failed with retry budget left".
+Gate commands are asked before the first stage only (no stage done yet):
+nothing a stage does changes them, and the per-stage dispatch preflight
 (`doctor.DISPATCH_PREFLIGHT_CHECKS`) already covers the checkout's shape.
 
 Read-only: nothing is executed but `git rev-parse`.
@@ -212,11 +216,16 @@ def ticket_gaps(
     statuses: dict[str, StageStatus],
 ) -> list[ReadinessGap]:
     """What stops ``ticket``'s next stage from being worth dispatching, or []."""
+    # The repo before every stage: a checkout moved or deleted mid-ticket fails
+    # each later dispatch before its agent starts, and asked only before the
+    # first stage, it let the drivers re-dispatch into that failure (29 runs on
+    # three tin-slice-card tickets, 2026-12-02..03). One stat and one rev-parse.
+    repo = _repo_gap(workspace, root)
+    if repo is not None:
+        return [repo]
     gaps: list[ReadinessGap] = []
     if not any(status in _SETTLED for status in statuses.values()):
-        gaps = workspace_gaps(workspace, root)
-        if any(gap.check is ReadinessCheck.REPO for gap in gaps):
-            return gaps
+        gaps = _gate_command_gaps(workspace, root)
     lane_ahead = any(
         _has_visual_lane(stage) and statuses.get(stage.key) not in _SETTLED for stage in stages
     )
