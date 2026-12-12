@@ -238,6 +238,8 @@ def test_enqueue_with_an_open_pr_admits_it(client, queue):
         mock.patch.object(merge_queue_requests, "GhQueueGitHub") as gh,
     ):
         gh.return_value.open_pull_request.return_value = (9, "https://github.com/o/r/pull/9")
+        # The publish ref's own head: the cut, not the integration tip.
+        gh.return_value.read_pull_request.return_value.head_sha = "f" * 40
         response = client.post("/api/merge-queue/mq/entries", json={"ticket_id": "lg-1"})
 
     assert response.status_code == 200, response.text

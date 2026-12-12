@@ -75,6 +75,7 @@ from loregarden.services.invariant_registry import (
     CLOSED_TICKETS_HOLD_NO_PENDING_HANDOVERS,
     CLOSED_TICKETS_TAKE_NO_ANSWERS,
     CONCLUDED_RUNS_GRADE_THEIR_LEARNINGS,
+    DELIVERIES_OUTSIDE_THE_PIPELINE_ARE_RECORDED,
     DIFFS_SHOW_NO_DELETED_FILE_HEADER,
     DONE_TICKET_SHIP_IS_OBSERVABLE,
     DONE_TICKETS_CARRY_NO_BLOCK,
@@ -432,6 +433,11 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # Records when the base holds a landing, for the ticket's "not on main" row.
     # Not at startup: its first pass asks git about every landing once.
     SweepStep("record_base_holdings", record_base_holdings, at_startup=False),
+    # The same record for a ticket `record_base_holdings` never asks about,
+    # because no `land_ticket` wrote its landing: a plain PR merged on GitHub.
+    # After it, so a ticket it just recorded is no longer awaiting one.
+    # Not at startup: it reads the base's whole history per workspace.
+    _invariant(DELIVERIES_OUTSIDE_THE_PIPELINE_ARE_RECORDED, at_startup=False),
     # A survey card closed only by a click, so "clone failed" stayed pending for
     # days after the next pass cloned without trouble. The feeder now closes
     # them as it succeeds; this catches any it did not.

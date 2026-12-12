@@ -62,6 +62,8 @@ class Candidate:
     source_branch: str
     head_sha: str
     base_branch: str
+    #: The PR's head on GitHub, which for a tree is not ``head_sha``.
+    pr_head_sha: str = ""
 
 
 @dataclass(frozen=True)
@@ -308,6 +310,7 @@ def _take_new_head(session: Session, entry: MergeQueueEntry, candidate: Candidat
         state=MergeQueueState.QUEUED,
         wait=MergeQueueWait.NONE,
         head_sha=candidate.head_sha,
+        admitted_head_sha=candidate.pr_head_sha or entry.admitted_head_sha,
         pr_url=candidate.pr_url or entry.pr_url,
         pr_head_branch=candidate.pr_head_branch or entry.pr_head_branch,
         source_branch=candidate.source_branch or entry.source_branch,
@@ -361,6 +364,7 @@ def _insert(
             pr_head_branch=candidate.pr_head_branch,
             source_branch=candidate.source_branch,
             head_sha=candidate.head_sha,
+            admitted_head_sha=candidate.pr_head_sha,
             base_branch=candidate.base_branch,
             position=_next_position(session, workspace.id),
             detail="waiting its turn",

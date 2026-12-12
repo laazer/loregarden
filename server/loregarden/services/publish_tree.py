@@ -355,6 +355,9 @@ def _enqueue_into_queue(
                 pr_head_branch=subject.branch,
                 source_branch=branch,
                 head_sha=tip,
+                # The cut this push published: the PR's head, and the only one
+                # of the two the remote has (lg-carry-product-3277).
+                pr_head_sha=subject.head,
                 base_branch=base,
             ),
         )
