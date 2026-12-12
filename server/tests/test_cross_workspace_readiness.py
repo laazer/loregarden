@@ -78,6 +78,12 @@ def upstream_repo_fixture(tmp_path):
     """
     root = make_repo(tmp_path, "lore-eden")
     git(root, "branch", "-m", "main", "trunk")
+    # `detect_default_branch` finds a non-conventional default only through
+    # `origin/HEAD` with a local branch of that name, so the rename alone would
+    # leave it falling back to "main" and the fixture would not differ from the
+    # dependent's base at all.
+    git(root, "update-ref", "refs/remotes/origin/trunk", "trunk")
+    git(root, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
     return root
 
 
