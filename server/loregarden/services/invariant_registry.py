@@ -124,6 +124,7 @@ from loregarden.services.reference_survey.invariants import (
 from loregarden.services.reload_sentinel_invariant import RELOAD_SENTINEL_STAYS_IN_LOREGARDEN
 from loregarden.services.rework_cap_checks import REWORK_PAUSES_STAND_ON_CHARGED_ROUNDS
 from loregarden.services.runs.run_ending_invariants import (
+    FINAL_RUNS_RECORD_THEIR_COMPLETION,
     RUN_PARENTS_END_WITH_THEIR_RUN,
     RUNS_COMPLETE_ONCE,
     RUNS_END_THROUGH_THEIR_COMPLETION,
@@ -276,6 +277,7 @@ INVARIANTS: tuple[Invariant, ...] = (
     LANDED_WORK_REACHES_THE_BASE,
     RUNS_COMPLETE_ONCE,
     RUNS_END_THROUGH_THEIR_COMPLETION,
+    FINAL_RUNS_RECORD_THEIR_COMPLETION,
     FAILED_RUNS_HAVE_A_FAILURE_KIND,
     PRE_SPAWN_FAILURES_ARE_NOT_WORK,
     BLOCKS_TAKE_THEIR_FAILED_RUNS_KIND,

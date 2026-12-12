@@ -85,6 +85,7 @@ from loregarden.services.invariant_registry import (
     EXTERNAL_RUNS_RECORD_THEIR_START,
     FAILED_RUNS_HAVE_A_FAILURE_KIND,
     FANOUT_ATTEMPTS_END_WITH_THEIR_RUN,
+    FINAL_RUNS_RECORD_THEIR_COMPLETION,
     FINDINGS_OUTLIVE_THEIR_SOURCE,
     FINISHED_PASSES_CLOSE_THEIR_CARRIER,
     FINISHED_RUNS_LEAVE_NO_WAITING_APPROVAL,
@@ -604,6 +605,10 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # A run ended outside complete_run before it, so its completion was refused
     # and no tail ran; report-only (lg-workflow-integrity-3266).
     _invariant(RUNS_END_THROUGH_THEIR_COMPLETION),
+    # A run whose completion tail died with an earlier process: its event and its
+    # log's terminal line are written back (lg-workflow-integrity-3273). After the
+    # two above, which own a run completed twice or refused late.
+    _invariant(FINAL_RUNS_RECORD_THEIR_COMPLETION),
     # After RUNS_COMPLETE_ONCE, which may settle a run; at boot too, since the
     # repair is also the backfill of runs failed before the guard.
     _invariant(FAILED_RUNS_HAVE_A_FAILURE_KIND),
