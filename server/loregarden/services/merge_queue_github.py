@@ -31,7 +31,11 @@ import subprocess
 from pathlib import Path
 from typing import Protocol
 
-from loregarden.models.domain import PullRequestCheckOutcome, PullRequestState
+from loregarden.models.domain import (
+    MergeQueueEntry,
+    PullRequestCheckOutcome,
+    PullRequestState,
+)
 from loregarden.services.ci_checks import (
     GH_TIMEOUT_SECONDS,
     actions_job_id,
@@ -476,6 +480,20 @@ def gating_checks(github: QueueGitHub, base_branch: str, pr_head_sha: str) -> Ga
             fallback=f"{exc}; gating on the checks the PR's head {pr_head_sha[:12]} "
             f"reported instead: {stand_in}",
         )
+
+
+def gating_head(entry: MergeQueueEntry, pr: StagedPullRequest) -> str:
+    """The commit a required-checks stand-in is read off: one the remote has.
+
+    ``entry.head_sha`` is the work being merged, and for a tree that is the
+    local integration tip the remote has never seen: asking GitHub for its
+    checks answered "No commit found for SHA" and held every private-repo
+    tree PR on `github_unreachable` until its checks timed out
+    (lg-carry-product-3277, loremaker#63). The admitted head is the PR's own,
+    read before any staging, which is what the stand-in means. An entry
+    admitted before that was recorded falls back to the PR's head now.
+    """
+    return entry.admitted_head_sha or pr.head_sha
 
 
 def gating_basis(gating: GatingChecks) -> str:

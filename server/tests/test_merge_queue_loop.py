@@ -212,6 +212,10 @@ class FakeGitHub:
         return list(self.required)
 
     def commit_checks(self, sha: str) -> list[GhCheck]:
+        # GitHub answers 422 "No commit found for SHA" for a commit it has never
+        # had, which is every local-only sha (lg-carry-product-3277).
+        if not _origin_has(self.origin, sha):
+            raise GitHubReadError(f"GitHub has no commit {sha[:12]}")
         return list(self.checks.get(sha, []))
 
     def read_pull_request(self, number: int) -> StagedPullRequest:
@@ -294,6 +298,21 @@ def _admit(
     )
 
 
+def _origin_has(origin, sha: str) -> bool:
+    """Whether the remote has ``sha`` at all, the way GitHub knows a commit."""
+    import subprocess
+
+    return (
+        subprocess.run(
+            ["git", "cat-file", "-e", f"{sha}^{{commit}}"],
+            cwd=origin,
+            check=False,
+            capture_output=True,
+        ).returncode
+        == 0
+    )
+
+
 def _enqueue(
     session, workspace, github, ticket, *, pr: int, branch: str, head: str
 ) -> MergeQueueEntry:
@@ -309,6 +328,7 @@ def _enqueue(
             pr_head_branch=publish,
             source_branch=branch,
             head_sha=head,
+            pr_head_sha=head,
             base_branch="main",
         ),
     )
@@ -1113,3 +1133,34 @@ def test_a_persons_retry_gives_the_automatic_retries_back(session, workspace, gi
 
     assert retried.state is MergeQueueState.QUEUED
     assert retried.auto_retries == 0
+
+
+def test_a_tree_whose_work_the_remote_never_had_still_gates_on_its_prs_checks(
+    session, workspace, repo, github, entry
+):
+    """The stand-in is read off the PR's head, not the local integration tip.
+
+    `head_sha` for a tree is the local branch; the remote only has the cut on
+    `publish/<branch>`. Asking GitHub for the local tip's checks answered "No
+    commit found for SHA" and held loremaker#63 on `github_unreachable` until
+    its checks timed out, with the staged commit green (lg-carry-product-3277).
+    """
+    published = entry.admitted_head_sha
+    local_only = commit_file(repo, ENTRY_BRANCH, "local-only.txt", "never pushed")
+    assert not _origin_has(github.origin, local_only)
+    entry.head_sha = local_only
+    session.add(entry)
+    session.commit()
+    github.no_rulesets = True
+    github.checks[published] = [_check("claude-review", "SUCCESS")]
+
+    _cycle(session, workspace, github)
+    session.refresh(entry)
+    assert entry.state is MergeQueueState.TESTING
+    assert entry.wait is not MergeQueueWait.GITHUB_UNREACHABLE
+
+    github.checks[entry.staged_sha] = [_check("claude-review", "SUCCESS")]
+    _cycle(session, workspace, github)
+    session.refresh(entry)
+
+    assert entry.state is MergeQueueState.MERGED
