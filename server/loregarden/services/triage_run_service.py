@@ -317,6 +317,15 @@ class TriageTurnExecutor:
             return f"\n\n---\n**Could not determine where this turn's work landed:** {exc}"
         return outcome.as_note() if outcome else ""
 
+    def _already_answered(self, run_id: str) -> bool:
+        """Whether this turn's thread already holds a reply for ``run_id``."""
+        reply = self.session.exec(
+            select(TriageMessage.id).where(
+                TriageMessage.run_id == run_id, TriageMessage.role == "assistant"
+            )
+        ).first()
+        return reply is not None
+
     def _finish(
         self,
         run: AgentRun,
@@ -337,9 +346,17 @@ class TriageTurnExecutor:
             # Triage settles skip complete_run; close UNKNOWN after the chat
             # usage_sink has had its chance (or for never-spawned failures).
             ensure_terminal_usage_status(self.session, run)
-            run_state.settle(run, status, failure_text=stderr, caller="triage_run_service._finish")
-            run.stderr = stderr[:4000]
-            run.finished_at = datetime.now(timezone.utc)
+            if run_state.settle(
+                run, status, failure_text=stderr, caller="triage_run_service._finish"
+            ):
+                run.stderr = stderr[:4000]
+                run.finished_at = datetime.now(timezone.utc)
+            elif self._already_answered(run.id):
+                # A stop or restart reap ended this turn and replied for it; its
+                # verdict, stderr and reply stand (`settle` logged the refusal).
+                finish_chat_turn_thinking(self.session, turn_id)
+                self.session.commit()
+                return
             self.session.add(run)
         settled = settle_reply(
             self.session,

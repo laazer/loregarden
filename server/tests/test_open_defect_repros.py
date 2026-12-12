@@ -78,7 +78,6 @@ from loregarden.services.runs.run_output_files import paths_for
 from loregarden.services.tickets.ticket_service import TicketService
 from loregarden.services.triage_run_service import (
     TriageTurnExecutor,
-    cancel_triage_turn,
     execute_triage_turn_background,
 )
 from loregarden.services.triage_service import TRIAGE_AGENT_ID
@@ -1012,37 +1011,6 @@ def _triage_turn(session: Session, status: RunStatus) -> _TriageTurn:
     session.commit()
     session.refresh(run)
     return _TriageTurn(session, ticket, run)
-
-
-@pytest.fixture
-def stopped_triage_turn(db_session: Session) -> _TriageTurn:
-    """A live triage turn the operator stopped; its CLI has not exited yet."""
-    turn = _triage_turn(db_session, RunStatus.RUNNING)
-    with patch("loregarden.services.runs.run_cancellation.stop_detached_process"):
-        cancel_triage_turn(db_session, turn.ticket.id)
-    db_session.refresh(turn.run)
-    assert turn.run.status is RunStatus.FAILED
-    return turn
-
-
-@pytest.mark.xfail(
-    strict=True,
-    reason="lg-workflow-integrity-3264 — open: a chat turn's late settle rewrites the "
-    "stopped run's stderr and finished_at; run_state.settle keeps only its status",
-)
-def test_a_stopped_triage_turn_keeps_its_stop_when_the_cli_exits(
-    stopped_triage_turn: _TriageTurn,
-) -> None:
-    turn = stopped_triage_turn
-    stopped = (turn.run.status, turn.run.stderr, turn.run.finished_at)
-
-    TriageTurnExecutor(turn.session)._finish(
-        turn.run, turn.ticket, status=RunStatus.SUCCEEDED, reply="late answer", stderr=""
-    )
-
-    turn.session.expire_all()
-    run = turn.session.get(AgentRun, turn.run.id)
-    assert (run.status, run.stderr, run.finished_at) == stopped
 
 
 @pytest.fixture

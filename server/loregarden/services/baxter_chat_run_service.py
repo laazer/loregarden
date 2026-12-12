@@ -197,6 +197,12 @@ def _settle(
     # Operator stop (or a restart reap) may settle the row while the CLI is still
     # working — do not let a late success overwrite the cancelled turn.
     if assistant.status != "pending":
+        logger.warning(
+            "Baxter chat turn %s settled late as %s; it was already %s, which stands",
+            assistant_id,
+            status,
+            assistant.status,
+        )
         return assistant
     assistant.content = content
     assistant.status = status
@@ -207,15 +213,17 @@ def _settle(
         if run:
             failed = status != "complete"
             ensure_terminal_usage_status(session, run)
-            run_state.settle(
+            # An interactive turn's run was already ended by agent_turn_runner;
+            # its stderr and finished_at stand (`settle` logs the refusal).
+            if run_state.settle(
                 run,
                 RunStatus.FAILED if failed else RunStatus.SUCCEEDED,
                 failure_text=content,
                 caller="baxter_chat_run_service._settle",
-            )
-            if failed:
-                run.stderr = content[:4000]
-            run.finished_at = datetime.now(timezone.utc)
+            ):
+                if failed:
+                    run.stderr = content[:4000]
+                run.finished_at = datetime.now(timezone.utc)
             session.add(run)
     session.commit()
     chat_session = session.get(BaxterChatSession, assistant.session_id)

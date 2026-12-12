@@ -151,6 +151,7 @@ from loregarden.services.invariant_registry import (
     STOPPED_CARDS_CLOSE_WHEN_QUEUED_AGAIN,
     STOPPED_ENTRIES_OUTLIVE_NO_CLOSED_PR,
     STOPPED_RUNS_DO_NOT_STAY_IN_FLIGHT,
+    STOPPED_TRIAGE_TURNS_KEEP_THE_STOP,
     STORED_TRANSCRIPTS_ARE_BOUNDED,
     SURVEY_CARDS_CLOSE,
     SURVEY_MAPS_SPLIT_WHAT_NO_PASS_CAN_HOLD,
@@ -618,6 +619,9 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # (lg-workflow-integrity-2751). Settled CANCELLED, which leaves the stage
     # PENDING with no block, as the stop would have.
     _invariant(STOPPED_RUNS_DO_NOT_STAY_IN_FLIGHT),
+    # A stopped triage turn whose late settle rewrote the stop's stderr and
+    # time; both are put back (lg-workflow-integrity-3264).
+    _invariant(STOPPED_TRIAGE_TURNS_KEEP_THE_STOP),
     # A finished run's CLI card can never be answered; close it (3115).
     _invariant(FINISHED_RUNS_LEAVE_NO_WAITING_APPROVAL),
     _invariant(IDLE_TICKETS_ARE_HELD),
