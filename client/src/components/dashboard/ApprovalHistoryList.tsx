@@ -7,6 +7,7 @@ import { formatLocalTimestamp, formatRelativeAge } from "../../lib/timestamps";
 import { navigateToTicketTab } from "../../lib/useAppNavigation";
 import { describeError } from "../../state/toastStore";
 import { Button } from "../ui/Button";
+import { StatusChip } from "../ui/StatusChip";
 
 /** Rows shown before "Show all": enough for a typical ticket (most have under 10). */
 const VISIBLE_ROWS = 8;
@@ -96,6 +97,7 @@ export function ApprovalHistoryList({ ticketId }: { ticketId: string }) {
                 {outcomeLabel(latest)}
               </span>
               <span className="approval-history-title">{latest.title}</span>
+              {latest.merged_later ? <StatusChip tone="done" label="Merged later" /> : null}
               {latest.relay ? <RelayNote relay={latest.relay} /> : null}
               {count > 1 ? <span className="approval-history-meta">×{count}</span> : null}
               {latest.ticket_id !== ticketId && latest.ticket_external_id ? (
