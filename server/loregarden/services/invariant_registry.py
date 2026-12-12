@@ -50,7 +50,10 @@ from loregarden.services.fanout_attempt_invariant import (
     FANOUT_ATTEMPTS_END_WITH_THEIR_RUN,
     SETTLED_ATTEMPTS_LEAVE_NO_SPARE_TREE,
 )
-from loregarden.services.handoff_deferral_invariant import HANDOFFS_DEFER_NO_REQUIRED_ITEM
+from loregarden.services.handoff_deferral_invariant import (
+    HANDOFFS_DEFER_NO_REQUIRED_ITEM,
+    HANDOFFS_LEAVE_NO_REQUIRED_ITEM_UNFINISHED,
+)
 from loregarden.services.idle_run_invariant import IDLE_TICKETS_ARE_HELD
 from loregarden.services.invariants import Invariant
 from loregarden.services.land_verification_invariant import (
@@ -233,6 +236,7 @@ INVARIANTS: tuple[Invariant, ...] = (
     HELD_TICKETS_RESUME,
     WORKSPACE_HOLDS_NAME_A_LIVE_GAP,
     HANDOFFS_DEFER_NO_REQUIRED_ITEM,
+    HANDOFFS_LEAVE_NO_REQUIRED_ITEM_UNFINISHED,
     UNDECIDED_FINDINGS_DO_NOT_RUN,
     FINDINGS_OUTLIVE_THEIR_SOURCE,
     DONE_TICKETS_HAVE_SETTLED_CRITERIA,
