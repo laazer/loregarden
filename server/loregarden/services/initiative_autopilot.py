@@ -4,8 +4,9 @@ A plan is rooted at an initiative or at any parent ticket — a milestone, a
 feature (`load_plan_root`); a parent's plan is its subtree as one phase. The
 same engine, settings and log serve both, so a milestone can run its features
 in parallel without an initiative around it. Plans may nest: each one's
-`max_parallel` counts everything in flight in its own subtree, whoever started
-it, so an inner plan never pushes an outer one past its cap.
+`max_parallel` counts the running work in its own subtree, whoever started it,
+so an inner plan never pushes an outer one past its cap. A ticket parked on a
+person's gate is in flight but spends no slot (`_spending_a_slot`).
 
 Deterministic, not an agent turn: choosing the next ticket is mechanical once
 the plan is a graph, and a model deciding it every minute would cost money to
@@ -15,7 +16,7 @@ needs a person; this executes it.
 Each tick, per plan with autopilot on:
 
 1. Build the plan graph (`initiative_graph`).
-2. Pick `READY` tickets in schedule order, at most `max_parallel` in flight
+2. Pick `READY` tickets in schedule order, at most `max_parallel` running
    across the initiative. Lanes do not limit it: each ticket gets its own
    worktree, and the machine's capacity queue meters the load. `NEEDS_PERSON`
    tickets are never picked, nor a prerequisite outside the initiative, which
@@ -145,7 +146,7 @@ def select_next(
     taken = {n.id for n in in_flight}
     picked: list[PlanNode] = []
     for node in candidates:
-        if len(picked) >= max_parallel - len(in_flight):
+        if len(picked) >= max_parallel - len(_spending_a_slot(in_flight)):
             break
         if _related(ctx.graph.nodes, node) & taken:
             continue
@@ -187,6 +188,21 @@ def _candidates(
         ),
     )
     return in_flight, candidates
+
+
+def _spending_a_slot(in_flight: list[PlanNode]) -> list[PlanNode]:
+    """The in-flight tickets that occupy an agent, out of those holding a lane.
+
+    A ticket parked on a workflow gate holds its lane — it is mid-workflow, and
+    starting it again would run it twice — but it occupies no agent and no
+    capacity while it waits for a person. Counting it against `max_parallel`
+    idled this plan behind five unanswered gates with 142 ready tickets
+    (2026-12-13), so the budget counts running work only. The cost is a
+    transient overshoot when several gates are answered at once: those stages
+    resume beside the work started meanwhile, and the machine's capacity queue
+    meters the load.
+    """
+    return [n for n in in_flight if n.status is not NodeStatus.NEEDS_PERSON]
 
 
 def _related(nodes: dict[str, PlanNode], node: PlanNode) -> set[str]:
@@ -559,7 +575,7 @@ def _dispatch_candidates(
     and the refusal is logged once, so the page read "on, idle" for hours
     with ready work behind it.
     """
-    budget = plan.max_parallel - len(in_flight)
+    budget = plan.max_parallel - len(_spending_a_slot(in_flight))
     taken = {n.id for n in in_flight}
     dispatched = 0
     refused: list[PlanNode] = []
@@ -715,7 +731,11 @@ def autopilot_view(
         enabled=bool(plan and plan.autopilot),
         max_parallel=max_parallel,
         paused_reason=pause_reason_now(session, plan),
-        in_flight=sum(1 for n in ctx.graph.nodes.values() if n.holds_lane and not n.external),
+        in_flight=len(
+            _spending_a_slot(
+                [n for n in ctx.graph.nodes.values() if n.holds_lane and not n.external]
+            )
+        ),
         next_up=[n.id for n in select_next(ctx, max_parallel)],
         available=not settings.sandbox,
         recent=[

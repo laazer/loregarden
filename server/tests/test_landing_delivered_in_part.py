@@ -123,3 +123,26 @@ def test_the_exemption_belongs_to_its_ticket_alone(session, workspace, repo):
 
     assert finding.status is DoctorStatus.FAIL
     assert "lg-someone-else-1" in finding.finding
+
+
+# ---- lmkr-execution-leaves-13: loregarden's reload sentinel ----
+
+SENTINEL_TICKET = "lmkr-execution-leaves-13"
+
+
+def test_the_reload_sentinel_is_excused_where_it_was_swept_in(session, workspace, repo):
+    """loremaker's landing added loregarden's sentinel; 1e38206c removed it on purpose.
+
+    Without the exemption the doctor reports that landing lost forever, and the
+    operator re-diagnoses the same non-defect on every run.
+    """
+    excused = sorted(DELIVERED_IN_PART[SENTINEL_TICKET].files)
+    assert excused == ["server/.self-improve-restart"]
+    _done(session, workspace, SENTINEL_TICKET, _dropped_landing(repo, excused))
+
+    finding = check_landed_files_reach_base(session, workspace, repo)
+
+    assert finding.status is DoctorStatus.PASS
+    assert SENTINEL_TICKET in finding.finding
+    assert "server/.self-improve-restart" in finding.finding
+    assert "1e38206c" in finding.finding

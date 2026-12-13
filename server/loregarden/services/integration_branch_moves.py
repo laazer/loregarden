@@ -78,6 +78,31 @@ def _update(repo_root: Path, branch: str, *, new_tip: str, old_tip: str, message
         )
 
 
+def _another_writer_got_there(
+    root: Path, branch: str, new_tip: str, *, expected: str | None, writer: str, why: str
+) -> bool:
+    """True when ``branch`` already sits at ``new_tip``, so this move has nothing to do.
+
+    Two refreshers racing on one integration branch both decide on the same
+    destination; the loser's compare-and-swap fails against the tip the winner
+    just wrote (lg-carry-product-827 sat blocked on it at 891948ce14c5). The
+    destination is reached and the winner recorded its own ledger row, so there
+    is nothing to move and nothing to record. A branch that moved somewhere
+    else is still a refusal, and a caller that read no tip (``expected is
+    None``) read the tip here and has no race to forgive.
+    """
+    if expected is None or rev(root, f"refs/heads/{branch}") != new_tip:
+        return False
+    logger.info(
+        "%s found %s already at %s: %s was done by another writer",
+        writer,
+        branch,
+        new_tip[:12] or "nothing",
+        why,
+    )
+    return True
+
+
 def move_integration_branch(
     session: Session,
     workspace: Workspace,
@@ -122,12 +147,26 @@ def move_integration_branch(
         raise BranchMoveRefused(f"{branch} was not moved: {in_the_way}")
     forward = bool(old_tip and new_tip) and is_ancestor(root, old_tip, new_tip)
     if old_tip and not forward:
+        if _another_writer_got_there(
+            root, branch, new_tip, expected=expected, writer=writer, why=why
+        ):
+            return None
         refuse_dropping_landings(session, workspace, branch, new_tip=new_tip)
         _keep(root, branch, old_tip)
         # One writer may both merge forward and rewind (the refresh resets to a
         # base that holds its work): say which this one was.
         why = f"{why} (not a fast forward: the old tip is kept under {SETTLED_PREFIX})"
-    _update(root, branch, new_tip=new_tip, old_tip=old_tip, message=f"{writer}: {why}")
+    try:
+        _update(root, branch, new_tip=new_tip, old_tip=old_tip, message=f"{writer}: {why}")
+    except BranchMoveRefused:
+        # The compare-and-swap is where a race shows up, so it is where the race
+        # is read — one extra git process on the failure path, none on the happy
+        # one, which `GIT_CALLS_PER_STAGE` counts.
+        if _another_writer_got_there(
+            root, branch, new_tip, expected=expected, writer=writer, why=why
+        ):
+            return None
+        raise
     row = IntegrationBranchMove(
         workspace_id=workspace.id,
         branch=branch,
