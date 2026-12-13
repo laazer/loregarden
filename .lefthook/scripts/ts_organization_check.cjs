@@ -18,7 +18,6 @@
 
 const fs = require("fs");
 const path = require("path");
-const { spawn } = require("child_process");
 const os = require("os");
 const crypto = require("crypto");
 
@@ -26,6 +25,17 @@ const crypto = require("crypto");
 // cost 455ms of every run — including the common stage transition that grades
 // no `.ts`/`.tsx` file at all (808). gate_client_modules.cjs keeps it lazy.
 const { EX_UNAVAILABLE, parse, preloadParser } = require("./gate_client_modules.cjs");
+// The one answer to "what does this run examine", shared by every TypeScript
+// gate. This file used to hold the resolver wrapper; it is infrastructure, not
+// an organization rule, and four other gates needed it (lg-carry-product-3279).
+const {
+  TS_SOURCE_ROOT_CANDIDATES,
+  UnexaminableError,
+  isTestFile,
+  parseArgv,
+  resolveGateScope,
+  runGate,
+} = require("./ts_gate_scope.cjs");
 
 const MAX_FILE_LINES = 1200;
 const MAX_TSX_FILE_LINES = 1200;
@@ -41,10 +51,6 @@ const ALLOW_INSTANCEOF = "ts-org: allow-instanceof";
 const GENERATED_MARKERS = ["AUTO-GENERATED", "@generated"];
 const GENERATED_HEADER_LINES = 5;
 
-/** Where a TypeScript source tree lives, most specific first. This gate's own
- *  policy; the resolver turns it into a path against the repository root. */
-const TS_SOURCE_ROOT_CANDIDATES = ["client/src", "src", "app", "frontend/src"];
-
 const errors = [];
 
 function isComponentFile(filePath) {
@@ -59,14 +65,6 @@ function isGeneratedFile(lines) {
   return lines
     .slice(0, GENERATED_HEADER_LINES)
     .some((line) => GENERATED_MARKERS.some((marker) => line.includes(marker)));
-}
-
-function isTestFile(filePath) {
-  return (
-    filePath.includes("/__tests__/") ||
-    filePath.includes(".test.") ||
-    filePath.includes(".spec.")
-  );
 }
 
 function parseFile(filePath, content) {
@@ -217,17 +215,6 @@ function errorNarrowingErrors(filePath, ast, lines, added, { sourceRoot, sourceF
 }
 
 /**
- * This run could not examine something it was asked to grade.
- *
- * **The invariant of every gate here: a gate may not report success over
- * anything it did not actually read.** Both ways of failing it live under this
- * one type and leave through one handler, so a third way inherits the
- * behaviour instead of becoming the next silent pass. Mirrors
- * `UnexaminableError` in precommit_git_diff.py.
- */
-class UnexaminableError extends Error {}
-
-/**
  * A file this run was told to grade but could not read or parse — missing (a
  * cone sparse-checkout, a `skip-worktree` entry whose file was removed),
  * unreadable, or unparseable. `existsSync` + `continue` treated every one of
@@ -236,15 +223,6 @@ class UnexaminableError extends Error {}
  * Mirrors `UnexaminableFileError` in precommit_git_diff.py.
  */
 class UnexaminableFileError extends UnexaminableError {}
-
-/**
- * The scope resolver never ran far enough to answer: no Python environment, a
- * missing interpreter, a crash before it printed JSON. That is this machine,
- * not the change, so it leaves as EX_UNAVAILABLE (69), which the orchestration
- * runner sends to a person. Exiting 1 read as a violation and sent the stage's
- * agent after code with none in it (lg-workflow-integrity-2111).
- */
-class ScopeResolverUnavailableError extends UnexaminableError {}
 
 /** git's C-quoting escapes, as `quote_c_style` writes them. */
 const C_ESCAPES = { a: 7, b: 8, f: 12, n: 10, r: 13, t: 9, v: 11, "\\": 92, '"': 34 };
@@ -341,7 +319,6 @@ function parseGradedFile(filePath, content) {
   return ast;
 }
 
-
 /**
  * Git exports these into hooks and everything they spawn, and they **override
  * `cwd`** — a gate invoked with `--repo <workspace>` from a context that has
@@ -368,41 +345,8 @@ const GIT_LOCATION_ENV_VARS = [
  */
 const GIT_CONFIG_ENV_PREFIXES = ["GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"];
 
-/** The base a gate falls back to when its caller named none. */
-const DEFAULT_BASE_REF = "main";
-
 /** Trunk names tried when `DEFAULT_BASE_REF` names nothing; `origin/HEAD` first. */
 const TRUNK_REF_CANDIDATES = ["master", "trunk", "develop"];
-
-/**
- * Resolve, filter, count, announce and diff — the whole preamble, once, so no
- * gate can omit one of the steps and report a pass over files it never read.
- * The returned `touched(filePath, lineCount)` answers with the *resolved*
- * scope: a gate reaching for the requested one instead prints a credible file
- * count over an empty touched-line set. Mirrors precommit_git_diff.py's
- * `resolve_gate_scope` / `GateRun`.
- */
-/**
- * `spawnSync`'s answer — `{ error, status, stdout, stderr }` — without blocking,
- * so the caller can do its own work while the child runs.
- */
-function runResolver(command, args) {
-  return new Promise((resolve) => {
-    const child = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"] });
-    const stdout = [];
-    const stderr = [];
-    child.stdout.setEncoding("utf8").on("data", (chunk) => stdout.push(chunk));
-    child.stderr.setEncoding("utf8").on("data", (chunk) => stderr.push(chunk));
-    // A child that could not start emits `error`, and may or may not emit
-    // `close` after it; the first answer is the one that counts.
-    child.on("error", (error) =>
-      resolve({ error, status: null, stdout: stdout.join(""), stderr: stderr.join("") }),
-    );
-    child.on("close", (status) =>
-      resolve({ error: null, status, stdout: stdout.join(""), stderr: stderr.join("") }),
-    );
-  });
-}
 
 /**
  * Whether this run could have a TypeScript file to grade, asked before the
@@ -421,125 +365,6 @@ function mayGradeTypeScript(repoRoot, files) {
       fs.existsSync(path.join(root, dir)) &&
       fs.existsSync(path.join(root, path.dirname(dir), "tsconfig.json")),
   );
-}
-
-/**
- * Ask `gate_scope_json.py` what this run should examine.
- *
- * This used to be ~560 lines of hand-ported Python living in this file: the
- * error classes, git-path decoding, env scrubbing, ref validation, scope
- * resolution, untracked discovery, submodule announcement and diff-suppression
- * detection. None of it was TypeScript-specific, and three of one review's nine
- * defects were the two copies drifting apart — each fix having to be written
- * twice, in two languages, by whoever remembered the other existed (580).
- *
- * The gate already shells out to git repeatedly. One more subprocess buys a
- * single implementation of scope policy, so a scope fix now lands in Python and
- * both languages get it.
- *
- * What stays on this side is the part that is genuinely TypeScript's: which
- * suffixes to grade and which source root to confine discovery to. Those are
- * passed *in*, so the file count is still computed after this gate's own filter
- * — by the same code that counts for the Python gates.
- *
- * Run through `server_python.sh` rather than a bare `python3`: the gate scripts
- * need 3.11 and refuse (exit 69) on anything older rather than grading (657).
- *
- * The resolver runs while this process loads the parser: each takes about half
- * a second, and a run that grades anything needs both, one after the other
- * when the spawn was synchronous (`preloadParser` explains why that is safe
- * for a run that grades nothing).
- */
-async function resolveGateScope({ label, repoRoot, diffScope, baseRef, files }) {
-  const scriptDir = __dirname;
-  const pending = runResolver(
-    "bash",
-    [
-      path.join(scriptDir, "server_python.sh"),
-      path.join(scriptDir, "gate_scope_json.py"),
-      "--emit-scope-json",
-      ...(repoRoot === null ? [] : ["--repo", repoRoot]),
-      "--scope",
-      diffScope,
-      "--base",
-      baseRef,
-      "--label",
-      label,
-      "--suffix",
-      ".ts",
-      "--suffix",
-      ".tsx",
-      // The candidate list is this gate's policy; resolving it is not. Passing
-      // names rather than an absolute path removes the chicken-and-egg where
-      // the source root had to be computed from a repository root only the
-      // resolver knows (594).
-      ...TS_SOURCE_ROOT_CANDIDATES.flatMap((dir) => ["--select-root-candidate", dir]),
-      ...files.map((f) => path.resolve(f)),
-    ],
-  );
-  if (mayGradeTypeScript(repoRoot, files)) preloadParser();
-  const emitted = await pending;
-
-  if (emitted.error) {
-    throw new ScopeResolverUnavailableError(
-      `could not run the scope resolver: ${emitted.error.message}`,
-    );
-  }
-  let payload;
-  try {
-    payload = JSON.parse(emitted.stdout);
-  } catch (parseError) {
-    // Anything that is not JSON means the resolver did not get far enough to
-    // answer — a missing interpreter, an import failure, a crash. None of those
-    // are "nothing to examine", so none of them may become a pass.
-    throw new ScopeResolverUnavailableError(
-      `the scope resolver produced no usable answer (exit ${emitted.status}): ` +
-        `${(emitted.stderr || emitted.stdout || "").trim().split("\n").slice(-3).join(" ")}`,
-    );
-  }
-  for (const notice of payload.notices || []) console.log(notice);
-  if (payload.error) throw new UnexaminableError(payload.error);
-
-  // Everything below measures against the root the resolver used, not the
-  // one this process guessed.
-  const resolvedRoot = payload.repo_root ?? repoRoot ?? null;
-  // No repository at all — a bare file list outside one. Python skips the
-  // containment check in exactly that case, so relpaths become absolute rather
-  // than this process crashing on `path.relative(null, ...)`, which would fail
-  // the run for a reason unrelated to what it examined.
-  const relOf = (filePath) =>
-    resolvedRoot === null
-      ? path.resolve(filePath)
-      : path.relative(resolvedRoot, path.resolve(filePath));
-  const untracked = new Set(payload.untracked || []);
-  const undiffable = new Set(payload.undiffable || []);
-  const additions = payload.additions || {};
-  const counts = payload.counts || {};
-
-  const touched = (filePath, lineCount) => {
-    const rel = relOf(filePath);
-    // Untracked, or changed in a way git would not describe: there is no
-    // smaller honest answer than the whole file, and the empty set is what let
-    // `-diff` pass everything.
-    if (untracked.has(rel) || undiffable.has(rel)) return wholeFile(lineCount);
-    const [addedCount = 0, deletedCount = 0] = counts[rel] || [];
-    return { added: new Set(additions[rel] || []), addedCount, deletedCount };
-  };
-
-  return {
-    scope: payload.scope,
-    files: payload.files,
-    touched,
-    repoRoot: resolvedRoot,
-    sourceRoot: payload.select_root ?? null,
-    sourceFiles: (payload.source_files ?? []).filter(isCatalogSource),
-  };
-}
-
-function wholeFile(lineCount) {
-  const added = new Set();
-  for (let i = 1; i <= lineCount; i += 1) added.add(i);
-  return { added, addedCount: lineCount, deletedCount: 0 };
 }
 
 function checkFile(filePath, content, lines, { added, netGrowing, sourceRoot, sourceFiles }) {
@@ -742,25 +567,6 @@ function crossDryErrors(filePath, content, lines, catalogFor) {
   return fileErrors;
 }
 
-function parseArgv(argv) {
-  const files = [];
-  let repoArg = null;
-  let diffScope = "staged";
-  let baseRef = DEFAULT_BASE_REF;
-  for (let i = 0; i < argv.length; i += 1) {
-    if (argv[i] === "--repo" && argv[i + 1]) repoArg = argv[(i += 1)];
-    else if (argv[i] === "--scope" && argv[i + 1]) diffScope = argv[(i += 1)];
-    else if (argv[i] === "--base" && argv[i + 1]) baseRef = argv[(i += 1)];
-    else if (/\.(ts|tsx)$/.test(argv[i])) files.push(argv[i]);
-  }
-  // Left null when unset: the scope resolver answers with the git-derived
-  // root, so this gate and the Python gates agree on what "the repository" is
-  // regardless of where the caller stood (594).
-  const repoRoot = repoArg ? path.resolve(repoArg) : null;
-  const label = diffScope === "staged" && !repoArg ? "pre-commit" : "gate";
-  return { files, repoRoot, diffScope, baseRef, label };
-}
-
 /**
  * The TypeScript files this gate grades. A `discovered` list came from a diff,
  * so it is confined to the repo's own source root — mirroring the lefthook
@@ -777,14 +583,23 @@ async function run({ files, repoRoot: requestedRoot, diffScope, baseRef, label }
     touched,
     repoRoot,
     sourceRoot,
-    sourceFiles,
+    sourceFiles: resolvedSources,
   } = await resolveGateScope({
     label,
     repoRoot: requestedRoot,
     diffScope,
     baseRef,
     files,
+    // The resolver runs while this process loads the parser: each takes about
+    // half a second, and a run that grades anything needs both, one after the
+    // other when the spawn was synchronous.
+    preload: () => {
+      if (mayGradeTypeScript(requestedRoot, files)) preloadParser();
+    },
   });
+  // Which of the repo's sources this gate's cross-file rules may read is its
+  // own policy, not the resolver's.
+  const sourceFiles = resolvedSources.filter(isCatalogSource);
   if (args.length === 0) {
     return 0;
   }
@@ -825,17 +640,4 @@ async function run({ files, repoRoot: requestedRoot, diffScope, baseRef, label }
 }
 
 const invocation = parseArgv(process.argv.slice(2));
-run(invocation).then(
-  (code) => process.exit(code),
-  (err) => {
-    if (!(err instanceof UnexaminableError)) {
-      // What an uncaught throw did before `run` was async: the stack, exit 1.
-      console.error(err);
-      process.exit(1);
-    }
-    // One handler for the one invariant: a scope this run could not resolve, and
-    // a file it could not read, are both things it did not examine.
-    console.error(`${invocation.label}: cannot determine what to examine: ${err.message}`);
-    process.exit(err instanceof ScopeResolverUnavailableError ? EX_UNAVAILABLE : 1);
-  },
-);
+runGate(invocation.label, () => run(invocation), EX_UNAVAILABLE);
