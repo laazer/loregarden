@@ -350,7 +350,7 @@ def test_r4_orphans_are_not_search_or_recall_inputs(vault_dir, tmp_path):
     )
     rebuild_workspace_exports(service, workspace_slug="lg")
 
-    found = service.search("orphan-search-needle-xyz662", workspace_slug="lg")
+    found = service.search("orphan-search-needle-xyz662", workspace_slugs=["lg"])
     assert found["obsidian"] == []
     assert found["graph"] == []
     assert service.recall_related("orphan-search-needle-xyz662", workspace_slug="lg") == []
@@ -463,8 +463,15 @@ def test_r5_recall_does_not_open_obsidian_list_notes(vault_dir, tmp_path):
 def test_r6_search_keeps_envelope_keys(vault_dir, tmp_path):
     """Cutover R6 — MCP/client keep {query, workspace_slug, obsidian, graph}."""
     service = _both(vault_dir, tmp_path)
-    found = service.search("anything", workspace_slug="lg")
-    assert set(found) == {"query", "workspace_slug", "obsidian", "graph", "basis"}
+    found = service.search("anything", workspace_slugs=["lg"])
+    assert set(found) == {
+        "query",
+        "workspace_slug",
+        "workspace_slugs",
+        "obsidian",
+        "graph",
+        "basis",
+    }
 
 
 def test_r6_search_graph_hits_are_only_memory_or_learning(vault_dir, tmp_path):
@@ -476,7 +483,7 @@ def test_r6_search_graph_hits_are_only_memory_or_learning(vault_dir, tmp_path):
         workspace_slug="lg",
         content="graph-kind-filter-needle learning",
     )
-    found = service.search("graph-kind-filter-needle", workspace_slug="lg")
+    found = service.search("graph-kind-filter-needle", workspace_slugs=["lg"])
     assert found["graph"]
     assert all(row.get("node_type") in {"memory", "learning"} for row in found["graph"])
 
@@ -491,7 +498,7 @@ def test_the_hit_with_more_of_the_query_comes_before_a_newer_one_with_less(vault
             "UPDATE memory_nodes SET updated_at = '2020-01-01' WHERE title LIKE '%quokka%'"
         )
 
-    found = service.search("zephyrine quokkalike", workspace_slug="lg")
+    found = service.search("zephyrine quokkalike", workspace_slugs=["lg"])
 
     assert [row["title"] for row in found["graph"]] == [
         "zephyrine quokkalike",
@@ -518,7 +525,7 @@ def test_r6_search_obsidian_hits_are_only_blog_or_checkpoint(vault_dir, tmp_path
         entry=f"### Assumption\n{needle}",
     )
 
-    found = service.search(needle, workspace_slug="lg")
+    found = service.search(needle, workspace_slugs=["lg"])
     assert {row.get("note_type") for row in found["obsidian"]} <= {"blog_post", "checkpoint"}
     assert all(row.get("note_type") != "memory" for row in found["obsidian"])
     assert all(row.get("note_type") != "learning" for row in found["obsidian"])
