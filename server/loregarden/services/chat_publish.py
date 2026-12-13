@@ -37,6 +37,8 @@ from loregarden.models.domain import (
     Worktree,
 )
 from loregarden.models.domain.chat_primitives import PrCyclePart
+from loregarden.models.domain.merge_queue_enums import MergeQueueState
+from loregarden.models.domain.merge_queue_tables import MergeQueueEntry
 from loregarden.services.git.git_automation import (
     AutomationResult,
     StepResult,
@@ -383,4 +385,52 @@ def unpushed_thread_work(
     commits = unpublished_commits(repo_root, base_branch(workspace))
     if not commits:
         return None
-    return UnpushedThreadWork(branch=worktree.branch, commits=commits)
+    head = _head_sha(repo_root)
+    if head and _landed_through_the_queue(session, workspace.id, head):
+        return None
+    branch = _checked_out_branch(repo_root) or worktree.branch
+    return UnpushedThreadWork(branch=branch, commits=commits)
+
+
+def _head_sha(repo_root: Path) -> str:
+    """The commit `repo_root` has checked out, or "" when git could not say."""
+    return _git_line(repo_root, ["rev-parse", "HEAD"], "read HEAD")
+
+
+def _checked_out_branch(repo_root: Path) -> str:
+    """The branch `repo_root` is on now, or "" when detached or unreadable.
+
+    A worktree's recorded branch is the one it was created on; a turn that
+    checks another branch out leaves the two different, and the count is taken
+    from HEAD. Naming the recorded branch while measuring HEAD sends an
+    operator to a branch holding none of the commits the label claims.
+    """
+    name = _git_line(repo_root, ["rev-parse", "--abbrev-ref", "HEAD"], "read the branch")
+    return "" if name == "HEAD" else name
+
+
+def _git_line(repo_root: Path, args: list[str], what: str) -> str:
+    read = run_git(args, cwd=repo_root, check=False, capture_output=True, text=True)
+    if read.returncode != 0:
+        logger.warning("Could not %s in %s: %s", what, repo_root, (read.stderr or "").strip())
+        return ""
+    return read.stdout.strip()
+
+
+def _landed_through_the_queue(session: Session, workspace_id: str, head_sha: str) -> bool:
+    """Whether the merge queue already merged exactly this commit.
+
+    The queue lands a squashed commit of its own and the source branch is then
+    deleted, so a landed head is reachable from neither the base nor any remote
+    ref: `unpublished_commits` counts it as never pushed, and Drive wakes the
+    thread to publish work that is already on the base. Four no-op pull
+    requests were opened from that reading before this asked the queue.
+    """
+    landed = session.exec(
+        select(MergeQueueEntry.id).where(
+            MergeQueueEntry.workspace_id == workspace_id,
+            MergeQueueEntry.head_sha == head_sha,
+            MergeQueueEntry.state == MergeQueueState.MERGED,
+        )
+    ).first()
+    return landed is not None
