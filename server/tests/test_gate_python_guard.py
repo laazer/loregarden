@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import ast
 import importlib
+import re
 import shutil
 import subprocess
 import sys
@@ -262,3 +263,122 @@ def test_a_real_old_interpreter_refuses_rather_than_crashing(
             f"{script_name} under {interpreter}: exit {completed.returncode}\n{completed.stderr}"
         )
         assert "Traceback" not in completed.stderr, completed.stderr
+
+
+# --------------------------------------------------------------------------- #
+# C2 (lg-carry-product-831) — this module's own shape is the fix
+#
+# The 120 s ceiling did not fail because the guard is slow. It failed because
+# one parametrized case paid N subprocess launches: the body looped every
+# interpreter on PATH while the function was parametrized over 8 entry points,
+# so the work per case scaled with the host's interpreter count against a single
+# budget. The failure that reached the title was a stalled xdist worker
+# (ci.yml:131-139, four workers at 182-187 s on 2026-11-23), which fails
+# whatever test it holds; no test run can demonstrate its absence. What *is*
+# provable is that a case's work no longer scales with N, and that the case
+# carries a budget somebody chose on purpose.
+#
+# These read this module's own source, because the structure is the deliverable.
+# --------------------------------------------------------------------------- #
+
+_THIS_MODULE = Path(__file__)
+_OLD_INTERPRETER_TEST = "test_a_real_old_interpreter_refuses_rather_than_crashing"
+
+
+def _own_tree() -> ast.Module:
+    return ast.parse(_THIS_MODULE.read_text(encoding="utf-8"))
+
+
+def _own_function(name: str) -> ast.FunctionDef:
+    return next(
+        node
+        for node in _own_tree().body
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and node.name == name
+    )
+
+
+def _decorator_calls(function: ast.FunctionDef, attribute: str) -> list[ast.Call]:
+    return [
+        node
+        for node in function.decorator_list
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == attribute
+    ]
+
+
+def test_the_old_interpreter_case_launches_one_interpreter_and_one_script() -> None:
+    """C2a. No loop in the body: one case is one interpreter x one entry point."""
+    function = _own_function(_OLD_INTERPRETER_TEST)
+
+    loops = [node for node in ast.walk(function) if isinstance(node, ast.For | ast.While)]
+    assert loops == [], (
+        "a loop in the body makes one case pay N launches against one timeout; "
+        "move the interpreter into the parametrization instead"
+    )
+
+    argnames = []
+    for call in _decorator_calls(function, "parametrize"):
+        first = call.args[0]
+        assert isinstance(first, ast.Constant), ast.dump(first)
+        argnames.extend(part.strip() for part in first.value.split(","))
+    assert len(argnames) >= 2, f"parametrized over {argnames}; the interpreter must be one of them"
+    assert any("script" in name for name in argnames), argnames
+    assert any("interpreter" in name or "python" in name for name in argnames), argnames
+
+
+def test_the_interpreter_probe_still_happens_once_per_session() -> None:
+    """C2a. Collection must probe nothing: a pyenv shim re-resolves per call."""
+    fixture = _own_function("old_interpreters_fixture")
+    (call,) = _decorator_calls(fixture, "fixture")
+    scopes = [kw.value.value for kw in call.keywords if kw.arg == "scope"]
+
+    assert scopes == ["session"], ast.dump(call)
+
+
+def _case_timeout_name() -> str:
+    """The constant the case's timeout mark reads, which must not be a literal."""
+    (mark,) = _decorator_calls(_own_function(_OLD_INTERPRETER_TEST), "timeout")
+    (argument,) = mark.args
+
+    assert isinstance(argument, ast.Name), (
+        "the per-case budget must come from a named module constant, so the "
+        "number is written once and can carry its provenance"
+    )
+    return argument.id
+
+
+def test_the_case_carries_an_explicit_per_case_budget() -> None:
+    """C2b. The global 120 s reaches ~3,000 tests; this case names its own."""
+    name = _case_timeout_name()
+    value = globals()[name]
+
+    assert isinstance(value, int) and value > 0, value
+
+
+def test_the_budget_is_written_once_and_says_where_it_came_from() -> None:
+    """C2b. 300 in ci.yml and 300 here, with nothing tying them, is the smell.
+
+    The comment on the constant is the tie: it names ci.yml's `--timeout 300`
+    and the stall that is the reason that override exists.
+    """
+    name = _case_timeout_name()
+    source = _THIS_MODULE.read_text(encoding="utf-8")
+    value = globals()[name]
+
+    occurrences = re.findall(rf"(?<![\w.]){value}(?![\w.])", source)
+    assert len(occurrences) == 1, f"{value} is written {len(occurrences)} times; write it once"
+
+    lines = source.splitlines()
+    index = next(i for i, line in enumerate(lines) if line.startswith(f"{name}"))
+    comment = []
+    for line in reversed(lines[:index]):
+        if not line.strip().startswith("#"):
+            break
+        comment.append(line)
+    provenance = "\n".join(comment)
+
+    assert "ci.yml" in provenance, provenance
+    assert "--timeout 300" in provenance, provenance
+    assert "2026-11-23" in provenance, provenance
+    assert "182-187" in provenance, provenance

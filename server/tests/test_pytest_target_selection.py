@@ -1166,3 +1166,141 @@ def test_naming_an_init_file_names_no_package_in_particular(hub_repo: Path):
     selected = _selected(hub_repo, "hub/__init__")
     assert "test_whole.py" in selected
     assert "test_about.py" not in selected
+
+
+# --------------------------------------------------------------------------- #
+# C5 (lg-carry-product-831) — a server-only push must not need `npm ci`
+#
+# This is where the ticket's own failure lives. A push from a worktree that had
+# never run `npm ci` queued 1h26m, ran pytest, and failed in
+# test_gate_scope_visibility.py, which drives the real `.cjs` gates and so
+# imports `require_client_modules` from tests/toolchain.py. The diff reached
+# neither `client/**` nor a `.cjs` gate script, so nothing about that push
+# needed the client toolchain — the selection did.
+#
+# Both halves are asserted. Excluding the client-dependent modules
+# unconditionally would make a server-only push green and leave the `.cjs` gates
+# untested locally for the changes that actually reach them, so the exclusion is
+# conditional on reach and the conditional half has its own tests.
+# --------------------------------------------------------------------------- #
+
+NEEDS_CLIENT_TEST = "test_needs_client.py"
+GATE_CJS = ".lefthook/scripts/ts_organization_check.cjs"
+
+
+@pytest.fixture
+def toolchain_repo(fake_repo: Path) -> Path:
+    """`fake_repo` plus a test that cannot run without client/node_modules.
+
+    Shaped like the real one: the helper names the client tree by path, and the
+    test both imports the helper and drives a `.cjs` gate by name.
+    """
+    tests = fake_repo / "server" / "tests"
+    (tests / "toolchain.py").write_text(
+        "from pathlib import Path\n\n"
+        'CLIENT_MODULES = Path(__file__).parents[2] / "client" / "node_modules"\n'
+        'NPM_CI = "run `npm ci` in client/"\n\n'
+        "def require_client_modules() -> None:\n    assert CLIENT_MODULES\n",
+        encoding="utf-8",
+    )
+    (tests / NEEDS_CLIENT_TEST).write_text(
+        "from loregarden.services import middle\n"
+        "from tests.toolchain import require_client_modules\n\n"
+        # Shaped like test_gate_scope_visibility.py: it names the client tree
+        # itself (the gate is run over a .ts file) as well as the gate script.
+        'TS_FILE = "client/src/new_mod.ts"\n\n'
+        "def test_gate():\n"
+        "    require_client_modules()\n"
+        '    assert middle and TS_FILE and "ts_organization_check.cjs"\n',
+        encoding="utf-8",
+    )
+    # A second one, named nothing like the first: the exclusion must follow the
+    # two helper names push-prerequisites.sh greps for, never a filename list.
+    (tests / "test_zzz_other_gate.py").write_text(
+        "from loregarden.services import middle\n"
+        "from tests.toolchain import NPM_CI\n\n"
+        "def test_other():\n    assert middle and NPM_CI\n",
+        encoding="utf-8",
+    )
+    gate = fake_repo / ".lefthook" / "scripts"
+    gate.mkdir(parents=True)
+    (gate / "ts_organization_check.cjs").write_text("// a gate\n", encoding="utf-8")
+    return fake_repo
+
+
+def test_a_server_only_change_does_not_select_a_test_that_needs_the_client(toolchain_repo: Path):
+    """C5a. The title's failure: the diff reaches no client file and no .cjs gate."""
+    selected = _names(selector.select(toolchain_repo, ["server/loregarden/services/leaf.py"]))
+
+    assert NEEDS_CLIENT_TEST not in selected, selected
+    assert "test_zzz_other_gate.py" not in selected, selected
+
+
+def test_the_server_only_change_still_selects_everything_else_it_reaches(
+    toolchain_repo: Path,
+):
+    """C5a. Excluding one module must not quietly narrow the rest of the run."""
+    selected = _names(selector.select(toolchain_repo, ["server/loregarden/services/leaf.py"]))
+
+    assert {"test_middle.py", "test_dynamic.py"} <= selected, selected
+
+
+@pytest.mark.parametrize("changed", ["client/src/App.tsx", GATE_CJS])
+def test_a_change_that_reaches_the_client_or_a_gate_still_selects_it(
+    toolchain_repo: Path, changed: str
+):
+    """C5b. The conditional half. Unconditional exclusion would pass C5a alone.
+
+    `client/src/App.tsx` reaches the client tree; the `.cjs` gate is the script
+    the test drives. Either way the push genuinely needs `npm ci`, and
+    push-prerequisites.sh must still say so before anything queues.
+    """
+    selected = _names(selector.select(toolchain_repo, [changed]))
+
+    assert NEEDS_CLIENT_TEST in selected, selected
+
+
+def test_a_mixed_change_keeps_the_client_dependent_test(toolchain_repo: Path):
+    """C5b. A diff reaching both must not be decided by its server half."""
+    selected = _names(
+        selector.select(
+            toolchain_repo, ["server/loregarden/services/leaf.py", "client/src/App.tsx"]
+        )
+    )
+
+    assert NEEDS_CLIENT_TEST in selected, selected
+    assert "test_middle.py" in selected, selected
+
+
+def test_a_change_to_the_client_dependent_test_itself_still_runs_it(toolchain_repo: Path):
+    """C5. A changed test always runs itself; the exclusion must not eat that.
+
+    Otherwise editing the gate test is the one change that never runs it.
+    """
+    selected = _names(selector.select(toolchain_repo, [f"server/tests/{NEEDS_CLIENT_TEST}"]))
+
+    assert NEEDS_CLIENT_TEST in selected, selected
+
+
+def test_the_sample_a_push_falls_back_to_leaves_the_client_out(toolchain_repo: Path):
+    """C5a. The arm the 2026-11-23 push actually took.
+
+    A diff the selector cannot map runs an even sample under `--budget`, not the
+    full suite (push-base.sh). If the sample can contain a client-dependent
+    module, a server-only push from a client-less checkout still asks for
+    `npm ci` — which is the original failure with an extra step.
+    """
+    _git(toolchain_repo, "init", "-q", ".")
+    _git(toolchain_repo, "config", "user.email", "t@example.com")
+    _git(toolchain_repo, "config", "user.name", "t")
+    _git(toolchain_repo, "add", "-A")
+    _git(toolchain_repo, "commit", "-qm", "base")
+    (toolchain_repo / "server" / "pyproject.toml").write_text("[tool.x]\n", encoding="utf-8")
+    _git(toolchain_repo, "add", "-A")
+    _git(toolchain_repo, "commit", "-qm", "unmappable")
+
+    result = _run_cli(toolchain_repo, "HEAD~1", "--nearest", "--budget", "40")
+
+    assert result.returncode == selector.EXIT_SELECTED, result.stderr
+    assert f"server/tests/{NEEDS_CLIENT_TEST}" not in result.stdout.split(), result.stdout
+    assert result.stdout.split(), "the sample must still name something to run"

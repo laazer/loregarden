@@ -13,9 +13,11 @@ stubbed.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -268,3 +270,87 @@ def test_every_test_that_needs_the_client_is_recognised():
     for helper in ("def require_client_modules", "NPM_CI ="):
         assert helper in toolchain
         assert helper.removeprefix("def ").removesuffix(" =") in script
+
+
+# --------------------------------------------------------------------------- #
+# C1 (lg-carry-product-831) — the refusal arrives before the queue, not in it
+#
+# The mechanism shipped in #961/#970/#985 and the 18 tests above assert what it
+# says. The one clause nothing pinned is "within seconds": a refusal is only
+# worth having if it lands before the push joins the capacity line, and nothing
+# stopped a future edit from putting a minute of work in front of it.
+# --------------------------------------------------------------------------- #
+
+#: Seconds, deliberately not milliseconds. This is not a benchmark — it is the
+#: difference between "refused before it queued" and "refused from inside the
+#: queue", whose granularity is tens of seconds at best (capacity-run.sh sleeps
+#: between polls, and a grant behind a heavy suite is minutes away). Measured
+#: here at 0.34s for the client path and 0.77s for the server one, so this still
+#: leaves 13x on a loaded box while failing any edit that puts real work —
+#: another selection, a network call, an install probe — in front of the refusal.
+REFUSAL_BUDGET_SECONDS = 10.0
+
+
+def _timed(checkout: Checkout, suite: str) -> tuple[subprocess.CompletedProcess[str], float]:
+    started = time.monotonic()
+    result = checkout.check(suite)
+    return result, time.monotonic() - started
+
+
+def test_a_client_push_is_refused_within_seconds_not_from_inside_the_queue(checkout):
+    """C1. The refusal names the install and arrives before anything reserves."""
+    result, elapsed = _timed(checkout, "client-tests")
+
+    assert result.returncode == 1
+    assert INSTALL in result.stderr
+    assert elapsed < REFUSAL_BUDGET_SECONDS, f"the refusal took {elapsed:.1f}s"
+
+
+def test_the_client_refusal_costs_no_test_selection_at_all(checkout):
+    """C1. The cheapest refusal must stay cheap by construction, not by timing.
+
+    A wall-clock bound alone would still pass if the client path started paying
+    for a selection on a fast host. The selector is replaced with one that
+    records being called; the client path must never call it.
+    """
+    marker = checkout.root / "selector-ran"
+    selector = checkout.root / ".lefthook" / "scripts" / "select_pytest_targets.py"
+    selector.write_text(f"open({str(marker)!r}, 'w').close()\n", encoding="utf-8")
+
+    assert checkout.check("client-tests").returncode == 1
+    assert not marker.exists(), "the client prerequisite check ran a test selection"
+
+
+def test_a_server_push_that_needs_the_client_is_also_refused_within_seconds(checkout):
+    """C1. The path that does pay for a selection still refuses in seconds.
+
+    The selection's own cost is bounded by the selector's tests, not here; what
+    this pins is that the shell around it adds nothing a person waits on.
+    """
+    checkout.selects(("test_gate.py", NEEDS_CLIENT))
+
+    result, elapsed = _timed(checkout, "server-tests")
+
+    assert result.returncode == 1
+    assert INSTALL in result.stderr
+    assert elapsed < REFUSAL_BUDGET_SECONDS, f"the refusal took {elapsed:.1f}s"
+
+
+# --------------------------------------------------------------------------- #
+# C5 — the question the hook asks stays a question about the selection
+# --------------------------------------------------------------------------- #
+
+
+def test_the_check_names_no_test_module_of_its_own():
+    """C5. The exclusion belongs in the selector, not in a list in the shell.
+
+    Answering C5 by excluding modules here would leave the land path, CI and
+    `task ci` selecting them, and the list would drift from the real one the
+    moment a gate test is added. The script asks the selector what will run and
+    greps the answer; that is the seam, and this keeps it the only one.
+    """
+    script = (SCRIPTS / "push-prerequisites.sh").read_text(encoding="utf-8")
+
+    named = re.findall(r"\btest_\w*\.py", script)
+
+    assert named == [], named
