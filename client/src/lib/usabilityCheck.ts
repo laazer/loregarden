@@ -100,6 +100,14 @@ export function isTabbable(el: Element): boolean {
  * boundary have to use the *same* threshold: two copies drift apart and then
  * neither test is about the check any more.
  */
+/**
+ * The same sentence this many times is a wall, whatever varies inside it.
+ *
+ * Exported because it is also the collapse threshold for a stack of preview
+ * cards (the import confirm surface reads it): two copies of one number drift.
+ */
+export const REPEATED = 12;
+
 export const CONTRAST_MIN = 4.5;
 
 /**
@@ -753,8 +761,6 @@ export function checkResolvedContrast(root: ParentNode): ResolvedContrastOutcome
 }
 
 export function findUsabilityProblems(root: ParentNode): UsabilityProblem[] {
-  /** The same sentence this many times is a wall, whatever varies inside it. */
-  const REPEATED = 12;
   /** A list this long with nothing to click is a dead end. */
   const DEAD_END_ITEMS = 15;
   /** A list this long needs a way to narrow it. */
