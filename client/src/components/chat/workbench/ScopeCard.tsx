@@ -71,7 +71,9 @@ export function ScopeCard({
               >
                 {initiative.title}
               </Button>
-              <span className="chat-wb-tag">{initiative.external_id}</span>
+              <span className="chat-wb-tag" title={initiative.external_id}>
+                {initiative.external_id}
+              </span>
             </li>
           ))}
         </ul>

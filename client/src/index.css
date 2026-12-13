@@ -5275,11 +5275,14 @@ button.send-leaf:hover:not(:disabled) {
   flex-direction: column;
 }
 
+/* Wraps on a narrow pane: the ticket id, stage and age drop to a second line
+   rather than crush the title or run past the edge. */
 .approval-history-row {
   width: 100%;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 2px 8px;
   padding: 6px 8px;
   border-radius: 6px;
   text-align: left;
@@ -5314,12 +5317,15 @@ button.send-leaf:hover:not(:disabled) {
   background: color-mix(in srgb, var(--red) 14%, transparent);
 }
 
+/* Takes every spare pixel; below 10em it is the meta that moves down a line,
+   not the row's name that shrinks. */
 .approval-history-title {
+  flex: 1 1 0;
+  min-width: 10em;
   color: var(--tx);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  min-width: 0;
 }
 
 /* Shrinks before the title does: the words are one hover away, the title is the row's name. */
@@ -5336,6 +5342,17 @@ button.send-leaf:hover:not(:disabled) {
   font-size: var(--fs-micro);
   color: var(--txl);
   font-variant-numeric: tabular-nums;
+}
+
+/* Ticket ids and stage names are data of any length: they shrink to an
+   ellipsis (the whole value is in the title) rather than push the row wide. */
+.approval-history-scope,
+.approval-history-stage {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .approval-history-scope {
