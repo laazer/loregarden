@@ -186,7 +186,7 @@ class TicketImportService:
         response_data = {
             "tickets": tickets,
             "errors": parsed.errors,
-            "warnings": [*parsed.warnings, *enriched.warnings],
+            "warnings": list(parsed.warnings),
             "total": len(tickets),
             "by_type": enriched.by_type,
             "formats": enriched.formats,

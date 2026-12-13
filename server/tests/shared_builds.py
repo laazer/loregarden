@@ -49,6 +49,9 @@ SHARED_BUILDS: Mapping[str, frozenset[str]] = {
             "tests/test_reads_write_nothing.py",
         }
     ),
+    # One file, so that its module template is built once per shard rather than
+    # once per worker handed one of its tests. See `imported_here` there.
+    "tinkercg-backlog-import": frozenset({"tests/test_tinkercg_backlog_import.py"}),
 }
 
 
