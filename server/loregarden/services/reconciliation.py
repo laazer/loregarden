@@ -64,7 +64,6 @@ from loregarden.services.invariant_registry import (
     BRIEFINGS_COUNT_WHAT_THEY_DELIVERED,
     CAPACITY_BLOCKS_RESUME,
     CAPACITY_WAITS_ARE_NOT_WORK,
-    CHAT_REPLIES_SETTLE_WITH_THEIR_RUN,
     CHAT_TURNS_CANCELLED_WHILE_QUEUED_STAY_UNSTARTED,
     CHECKOUTS_FOLLOW_THEIR_BRANCH,
     CHECKOUTS_KEEP_THEIR_BRANCH,
@@ -276,9 +275,6 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     SweepStep("settle_nightly_canaries", settle_canaries, at_startup=False),
     SweepStep("settle_expired_agent_runs", settle_expired_agent_runs),
     SweepStep("settle_orphaned_agent_runs", settle_orphaned_agent_runs),
-    # After the run sweeps, so a reply whose run they just ended is judged against
-    # that verdict; its grace keeps a turn settling its own reply out of reach.
-    _invariant(CHAT_REPLIES_SETTLE_WITH_THEIR_RUN),
     # After the run sweeps, so an attempt whose run they just ended is settled
     # this pass and its fan-out can be promoted or declined.
     _invariant(FANOUT_ATTEMPTS_END_WITH_THEIR_RUN),
