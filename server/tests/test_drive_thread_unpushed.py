@@ -1,4 +1,4 @@
-"""Drive wakes a thread whose own commits were never pushed.
+"""Drive wakes a thread whose own work stalled: commits never pushed, or a failed turn.
 
 A Drive thread committed three fixes, its publish failed, and the commits sat
 on its branch for hours: Drive watched the initiative's tickets, which were
@@ -23,6 +23,7 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.services import chat_publish, initiative_drive
+from loregarden.services.baxter_chat_run_service import CANCELLED_TURN_MESSAGE
 from loregarden.services.chat_publish import UnpushedThreadWork, unpushed_thread_work
 from loregarden.services.chat_worktree import resolve_chat_execution_root
 from loregarden.services.initiative_drive import DriveTick, run_drive, set_drive
@@ -147,3 +148,55 @@ def test_unpushed_thread_work_wakes_the_drive_thread_once(db_session, workspaces
         in json.loads(wake.conditions_json)[0]["label"]
     )
     assert run_drive(db_session, initiative.id) is not DriveTick.WOKE
+
+
+def _driven_thread(db_session, workspaces) -> tuple[Ticket, BaxterChatSession]:
+    here, _ = workspaces
+    initiative: Ticket = _initiative(db_session)
+    _item(db_session, here, _milestone(db_session, here, "M", initiative), "ready-1")
+    thread = BaxterChatSession(
+        workspace_id=here.id, scope=BaxterChatScope.GLOBAL, initiative_id=initiative.id, title="D"
+    )
+    db_session.add(thread)
+    db_session.commit()
+    set_drive(db_session, initiative.id, enabled=True)
+    return initiative, thread
+
+
+def _reply(db_session, thread: BaxterChatSession, content: str, status: str) -> None:
+    db_session.add(
+        BaxterChatMessage(session_id=thread.id, role="assistant", content=content, status=status)
+    )
+    db_session.commit()
+
+
+def test_a_failed_turn_on_the_thread_wakes_it(db_session, workspaces):
+    """A turn that died on a restart, then on its checkout being removed, left a
+    driven thread quiet for hours: nothing else would run it again."""
+    initiative, thread = _driven_thread(db_session, workspaces)
+    _reply(db_session, thread, 'Baxter unavailable: Path "/gone" does not exist', "failed")
+
+    assert run_drive(db_session, initiative.id) is DriveTick.WOKE
+    [wake] = db_session.exec(
+        select(InitiativeDriveWake).where(InitiativeDriveWake.initiative_id == initiative.id)
+    ).all()
+    assert wake.trigger is DriveTrigger.TURN_FAILED
+    label = json.loads(wake.conditions_json)[0]["label"]
+    assert (
+        label == 'This thread\'s last turn failed: Baxter unavailable: Path "/gone" does not exist'
+    )
+
+
+def test_a_turn_the_operator_stopped_does_not_wake_the_thread(db_session, workspaces):
+    initiative, thread = _driven_thread(db_session, workspaces)
+    _reply(db_session, thread, CANCELLED_TURN_MESSAGE, "failed")
+
+    assert run_drive(db_session, initiative.id) is DriveTick.QUIET
+
+
+def test_a_failed_turn_followed_by_a_good_one_is_settled(db_session, workspaces):
+    initiative, thread = _driven_thread(db_session, workspaces)
+    _reply(db_session, thread, "Baxter unavailable: Agent run failed", "failed")
+    _reply(db_session, thread, "Done.", "complete")
+
+    assert run_drive(db_session, initiative.id) is DriveTick.QUIET
