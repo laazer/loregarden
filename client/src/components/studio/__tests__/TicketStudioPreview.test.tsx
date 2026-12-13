@@ -53,6 +53,9 @@ function draftItem(n: number, selected = true): TicketStudioDraftItem {
     description: "",
     acceptance_criteria: [],
     priority: 2,
+    workspace_slug: "",
+    depends_on: [],
+    related_to: [],
     selected,
   };
 }

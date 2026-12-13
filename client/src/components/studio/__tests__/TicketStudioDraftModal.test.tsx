@@ -12,6 +12,9 @@ function mockItem(overrides: Partial<TicketStudioDraftItem> = {}): TicketStudioD
     description: "REST endpoints for sessions.",
     acceptance_criteria: ["POST /sessions returns 201"],
     priority: 2,
+    workspace_slug: "",
+    depends_on: [],
+    related_to: [],
     selected: true,
     ...overrides,
   };

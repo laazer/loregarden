@@ -23,6 +23,12 @@ export interface TicketStudioDraftModalProps {
   allItems: TicketStudioDraftItem[];
   workflowOptions: StudioWorkflow[];
   isOpen: boolean;
+  /**
+   * The session's plan workspaces, for the workspace picker. An item's own slug
+   * is shown even when it is not in this list, so a stale draft never silently
+   * loses its choice.
+   */
+  planWorkspaces?: string[];
   readOnly?: boolean;
   onClose: () => void;
   onSave?: (item: TicketStudioDraftItem) => void;
