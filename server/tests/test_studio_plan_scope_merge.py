@@ -618,3 +618,53 @@ def test_no_new_ticket_studio_rest_route_is_added():
     }
 
     assert live <= allowed, f"new ticket-studio route handlers: {sorted(live - allowed)}"
+
+
+# --- the scoper is told the plan's own vocabulary ------------------------------
+
+
+def test_the_scope_prompt_names_every_field_the_plan_vocabulary_added(db_session):
+    """PLAN-DOGFOOD: the session's OWN scoper has to be able to write the plan.
+
+    `TicketStudioDraftItem` gained `workspace_slug`, `depends_on` and `related_to`
+    and the session gained a document index, and `parse_scope_payload` reads all
+    four off a reply. Nothing tells the scoper they exist: the prompt built for a
+    session whose `plan_workspaces_json` names four workspaces never mentions the
+    field names, nor the three workspaces other than its own.
+
+    Measured, not reasoned: one real scope turn driven from the stored TinkerCG
+    brief over the four plan workspaces (sandbox database) returned 96 items, all
+    carrying `workspace_slug=""`, with 0 `depends_on`, 0 `related_to` and 0
+    documents. Every bound PLAN-DOGFOOD measures — four workspaces each carrying a
+    milestone and ten items, >=160 dependency edges, >=28 relation edges, >=10 of
+    them crossing a workspace — is unreachable from the session's own path, so the
+    only way to satisfy it is a draft a PERSON wrote, which is what "Zero tool
+    calls written by a person" forbids.
+
+    Asserted over the whole vocabulary rather than one field, so a fix cannot name
+    `workspace_slug` and leave the edges unreachable.
+    """
+    workspace = make_workspace(db_session, slug="loregarden")
+    for slug in ("lore-eden", "loremaker", "tinkercg"):
+        make_workspace(db_session, slug=slug)
+    row = TicketStudioSession(
+        workspace_id=workspace.id,
+        title="TinkerCG plan",
+        brief=brief_of_tinkercg_size(),
+        plan_workspaces_json=json.dumps(["loregarden", "lore-eden", "loremaker", "tinkercg"]),
+    )
+    db_session.add(row)
+    db_session.commit()
+
+    prompt = build_studio_prompt(
+        row, workspace, [], "Generate the breakdown", session=db_session, mode="scope"
+    )
+
+    missing = [
+        name
+        for name in ("workspace_slug", "depends_on", "related_to", "documents")
+        if name not in prompt
+    ]
+    assert not missing, f"the scope prompt never names {missing}, so no reply can carry them"
+    unnamed = [slug for slug in ("lore-eden", "loremaker", "tinkercg") if slug not in prompt]
+    assert not unnamed, f"the scoper is never told it may place items in {unnamed}"

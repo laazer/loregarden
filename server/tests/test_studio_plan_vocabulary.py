@@ -38,7 +38,9 @@ from loregarden.services.draft_hierarchy import (
     find_hierarchy_violations,
     repair_draft_hierarchy,
 )
+from loregarden.services.tickets import ticket_studio_service
 from loregarden.services.tickets.ticket_studio_service import TicketStudioService
+from loregarden.services.tickets.ticket_studio_state import load_documents
 from loregarden.testing.factories import make_ticket, make_workspace
 
 # --- the draft item's three new fields ---------------------------------------
@@ -201,6 +203,73 @@ def test_the_document_index_carries_exactly_the_five_approved_keys(db_session):
         "title": "Phasing plan",
         "summary": "Ordered phases for the build",
     }
+
+
+def _scope_reply(tickets: list[dict], documents: list[dict] | None = None) -> str:
+    payload: dict = {"summary": "A plan", "clarifying_questions": [], "tickets": tickets}
+    if documents is not None:
+        payload["documents"] = documents
+    return f"```json\n{json.dumps(payload)}\n```"
+
+
+def test_a_scope_turn_stores_the_document_index_the_reply_carried(db_session):
+    """The scope prompt asks for the index, so a scope turn has to store it: an
+    operator cannot approve a document index the session threw away."""
+    make_workspace(db_session, slug="loregarden")
+    service = TicketStudioService(db_session)
+    created = service.create_session(
+        TicketStudioSessionCreate(workspace_slug="loregarden", title="Plan it")
+    )
+    row = db_session.get(TicketStudioSession, created.id)
+
+    ticket_studio_service._apply_scope_to_session(
+        row,
+        _scope_reply(
+            [{"ref": "m-1", "work_item_type": "milestone", "title": "Milestone"}],
+            [{"ref": "doc-1", "ticket_ref": "m-1", "kind": "plan", "title": "Phasing plan"}],
+        ),
+    )
+
+    assert [doc.title for doc in load_documents(row)] == ["Phasing plan"]
+
+
+def test_an_expansion_merges_the_index_instead_of_dropping_the_earlier_turns(db_session):
+    """Same rule as the draft itself: an expansion reshapes one subtree, so it may
+    not take out the documents the turns before it approved."""
+    make_workspace(db_session, slug="loregarden")
+    service = TicketStudioService(db_session)
+    created = service.create_session(
+        TicketStudioSessionCreate(workspace_slug="loregarden", title="Plan it")
+    )
+    row = db_session.get(TicketStudioSession, created.id)
+    ticket_studio_service._apply_scope_to_session(
+        row,
+        _scope_reply(
+            [{"ref": "m-1", "work_item_type": "milestone", "title": "Milestone"}],
+            [{"ref": "doc-1", "ticket_ref": "m-1", "title": "Phasing plan"}],
+        ),
+    )
+
+    ticket_studio_service._apply_scope_to_session(
+        row,
+        _scope_reply(
+            [
+                {
+                    "ref": "f-1",
+                    "work_item_type": "feature",
+                    "parent_ref": "m-1",
+                    "title": "Feature",
+                }
+            ],
+            [{"ref": "doc-2", "ticket_ref": "f-1", "title": "Dependency graph"}],
+        ),
+        expand_ref="m-1",
+    )
+
+    assert sorted(doc.title for doc in load_documents(row)) == [
+        "Dependency graph",
+        "Phasing plan",
+    ]
 
 
 # --- an INITIATIVE parent, through all three paths -----------------------------

@@ -68,6 +68,7 @@ from loregarden.services.tickets.ticket_studio_state import (
     load_reference_repo_ids,
     load_survey,
 )
+from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
 from sqlmodel import Session, col, select
 
 #: Re-exported for the callers and tests that import them from here; they live in
@@ -90,6 +91,7 @@ __all__ = [
     "extract_json_block",
     "has_open_questions",
     "invoke_ticket_studio_model",
+    "parse_scope_documents",
     "parse_scope_payload",
     "parse_survey_payload",
 ]
@@ -227,6 +229,68 @@ def parse_scope_payload(text: str) -> tuple[str, list[str], list[TicketStudioDra
             )
         )
     return summary, questions, items
+
+
+class _ScopeDocumentEntry(BaseModel):
+    """One `documents` entry as a scope REPLY may actually write it.
+
+    `TicketStudioPlanDocument` is what the session STORES, so `ref` and `title` are
+    required on it; a model's reply is not the stored index, and an entry arriving
+    short of one of them should cost that entry rather than the whole array. Every
+    field therefore defaults here, and `parse_scope_documents` decides which entries
+    survive into the stored shape.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    ref: str = ""
+    ticket_ref: str = ""
+    kind: str = "document"
+    title: str = ""
+    summary: str = ""
+
+
+_SCOPE_DOCUMENTS_ADAPTER = TypeAdapter(list[_ScopeDocumentEntry])
+
+
+def parse_scope_documents(text: str) -> list[TicketStudioPlanDocument]:
+    """The planning-document INDEX a scope reply carries, if any.
+
+    Separate from `parse_scope_payload` rather than a fourth element of its tuple:
+    the index is the session's, not the draft's, and every caller of that function
+    wants the tickets. The reply is cheap to re-read, and nothing else about the
+    draft changes when a document is added or dropped.
+
+    An entry with no title is dropped the way a ticket with no title is -- it names
+    nothing the operator could approve, and the index is a review surface.
+    """
+    payload = extract_json_block(text)
+    if not payload:
+        return []
+
+    try:
+        entries = _SCOPE_DOCUMENTS_ADAPTER.validate_python(payload.get("documents") or [])
+    except ValidationError as exc:
+        # Not silent: the stored index stays as it was, and the reason the reply's
+        # own documents were dropped is in the log rather than nowhere.
+        logger.warning("Scoper returned an unreadable `documents` array; ignoring it: %s", exc)
+        return []
+
+    documents: list[TicketStudioPlanDocument] = []
+    for entry in entries:
+        title = entry.title.strip()
+        if not title:
+            continue
+        documents.append(
+            TicketStudioPlanDocument(
+                ref=entry.ref.strip() or f"doc-{len(documents) + 1}",
+                ticket_ref=entry.ticket_ref.strip(),
+                kind=entry.kind.strip() or "document",
+                title=title,
+                summary=entry.summary.strip(),
+            )
+        )
+    return documents
 
 
 def parse_survey_payload(text: str) -> tuple[str, list[str], list[TicketStudioSurveyFinding]]:
@@ -536,6 +600,27 @@ def _carry_over_answers(session_row: TicketStudioSession, questions: list[str]) 
     return answers
 
 
+def _apply_documents_to_session(
+    session_row: TicketStudioSession, reply: str, *, expand_ref: str
+) -> None:
+    """Fold a scope reply's document index into the session, next to its draft.
+
+    Replace and merge follow the draft exactly: an ordinary scope turn replaces the
+    whole plan, so its documents replace the whole index, while an expansion only
+    reshapes one subtree and so merges by `ref`, keeping the entries the earlier
+    turns wrote. A reply that carries no `documents` key leaves the stored index
+    alone either way -- a turn that mentions no document has not withdrawn one.
+    """
+    incoming = parse_scope_documents(reply)
+    if not incoming:
+        return
+    if expand_ref:
+        by_ref = {entry.ref: entry for entry in load_documents(session_row)}
+        by_ref.update({entry.ref: entry for entry in incoming})
+        incoming = list(by_ref.values())
+    session_row.documents_json = json.dumps([entry.model_dump(mode="json") for entry in incoming])
+
+
 def _apply_scope_to_session(
     session_row: TicketStudioSession,
     reply: str,
@@ -580,6 +665,7 @@ def _apply_scope_to_session(
         # report why, rather than storing tickets that every later save would reject.
         items = _repair_draft_for_session(session_row, items, parent_type=parent_type)
         session_row.draft_json = json.dumps([item.model_dump(mode="json") for item in items])
+        _apply_documents_to_session(session_row, reply, expand_ref=expand_ref)
         session_row.clarifying_questions_json = "[]"
         session_row.clarifying_answers_json = "[]"
     return bool(items or summary or questions)

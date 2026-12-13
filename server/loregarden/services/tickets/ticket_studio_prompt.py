@@ -33,6 +33,7 @@ from loregarden.services.tickets.ticket_studio_state import (
     SURVEY_JSON_SCHEMA,
     load_clarifying_answers,
     load_draft,
+    load_plan_workspaces,
     load_reference_repo_ids,
     load_survey,
 )
@@ -108,6 +109,60 @@ def _settled_rounds_block(history: list[TicketStudioMessage]) -> list[str]:
     if not rounds:
         return []
     return ["## Settled decisions (earlier rounds)", *rounds]
+
+
+def _plan_vocabulary_block(session_row: TicketStudioSession, workspace: Workspace) -> list[str]:
+    """What a cross-workspace plan may carry, named for the scoper.
+
+    `TicketStudioDraftItem` carries `workspace_slug`, `depends_on` and `related_to`,
+    the session carries a planning-document index, and `parse_scope_payload` /
+    `parse_scope_documents` read all four off a reply -- but a field the prompt
+    never names cannot appear in one. Measured before this block existed: a real
+    scope turn over four plan workspaces returned 96 items, every one of them with
+    an empty `workspace_slug`, no edges and no documents, so the whole vocabulary
+    was reachable only from a draft a person wrote by hand.
+
+    Emitted for the scope mode, which is both the first scope turn and every
+    `expand_ref` turn after it (`STUDIO_TURN_SCOPE` maps to this one mode), so an
+    expansion is told the same vocabulary as the turn it expands.
+    """
+    plan_workspaces = load_plan_workspaces(session_row)
+    lines = [
+        "## Plan vocabulary: workspaces, edges and documents",
+        "Beyond the fields above, each ticket may carry:",
+        "- `workspace_slug`: the workspace the ticket is created in. Empty means this "
+        f"session's own workspace, `{workspace.slug}`. An `initiative` item belongs to NO "
+        "workspace at all -- leave its `workspace_slug` empty whatever else the plan says.",
+        "- `depends_on`: what this ticket waits for, as refs of other items in this same "
+        "draft, or the external ids of tickets that already exist (for example "
+        "`lg-carry-product-820`). Dependencies ACROSS workspaces are expected, not an error.",
+        "- `related_to`: the same addressing, for work that is related rather than blocking.",
+        "An item may not depend on itself, on one of its own ancestors, or close a cycle; "
+        "the draft reports every such edge at once and refuses to commit until they are gone.",
+        "A top-level `documents` array records the planning documents the plan needs, as an "
+        "INDEX only -- `{ref, ticket_ref, kind, title, summary}`, no bodies. `ticket_ref` is "
+        "the ref of the item the document is recorded against, normally the plan's root.",
+    ]
+    if plan_workspaces:
+        lines.extend(
+            [
+                "",
+                "Workspaces in play for this plan, and the only slugs `workspace_slug` may "
+                "name: " + ", ".join(f"`{slug}`" for slug in plan_workspaces) + ".",
+                "This plan spans all of them. Give every one of those workspaces its own "
+                "milestone and its own tickets under that milestone, placed by their own "
+                "`workspace_slug` -- a plan that names one workspace and leaves the rest "
+                "empty is the wrong answer to this brief.",
+                "Root the plan in a single `initiative` item with no parent and no "
+                "workspace, put one milestone per workspace under it, and the work under "
+                "those milestones. A milestone's children stay in the milestone's own "
+                "workspace; cross-workspace links are edges, never parent links.",
+                "That initiative is the ONLY item with a null `parent_ref`. Measured on a "
+                "real run of this prompt: one feature left without a parent grew a "
+                "synthesized milestone beside the initiative, a second root nobody planned.",
+            ]
+        )
+    return lines
 
 
 def _parent_block(session_row: TicketStudioSession, session: Session) -> list[str]:
@@ -225,6 +280,11 @@ def build_studio_prompt(
     sections.extend(_conversation_lines(history))
 
     sections.extend(["## Latest operator message", latest_user_message, ""])
+
+    # Both scoping modes emit SCOPE_JSON_SCHEMA, so both have to be told what the
+    # three ticket fields and the documents array in it mean.
+    if prompt_mode in (StudioPromptMode.SCOPE, StudioPromptMode.CLARIFY):
+        sections.extend([*_plan_vocabulary_block(session_row, workspace), ""])
 
     sections.extend(_task_section(prompt_mode))
     return "\n".join(sections)

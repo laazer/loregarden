@@ -48,7 +48,10 @@ SCOPE_JSON_SCHEMA = """```json
       "title": "Short title",
       "description": "Problem statement and scope",
       "acceptance_criteria": ["Testable criterion"],
-      "priority": 2
+      "priority": 2,
+      "workspace_slug": "",
+      "depends_on": [],
+      "related_to": []
     },
     {
       "ref": "cap-1",
@@ -57,7 +60,19 @@ SCOPE_JSON_SCHEMA = """```json
       "title": "Capability slice",
       "description": "What this slice delivers",
       "acceptance_criteria": ["Criterion"],
-      "priority": 2
+      "priority": 2,
+      "workspace_slug": "",
+      "depends_on": ["feature-1"],
+      "related_to": []
+    }
+  ],
+  "documents": [
+    {
+      "ref": "doc-1",
+      "ticket_ref": "feature-1",
+      "kind": "architecture",
+      "title": "Document title",
+      "summary": "One or two sentences on what the document records"
     }
   ]
 }
