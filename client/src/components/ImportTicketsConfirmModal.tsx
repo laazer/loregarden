@@ -374,13 +374,18 @@ export function ImportTicketsConfirmModal({
           </div>
         )}
 
-        {preview.warnings.length > 0 && draftIssues.length === 0 && (
+        {/* Un-gated, like Parse errors above: a note gated on
+            `draftIssues.length === 0` appears at exactly the moment it stops
+            being true, which is the defect lg-carry-product-3281 fixed. Notes
+            may sit directly beneath a populated Import blockers list; the tone
+            (var(--txm) against var(--amb)) is what says it does not block. */}
+        {preview.warnings.length > 0 && (
           <div className="modal-field">
             <div className="modal-field-label">Notes</div>
-            {/* Folded by the same rule as the blockers: on the real corpus the
-                preview returns one `missing parent` warning per file, and 56
-                copies of one sentence directly above a live Import button is
-                the wall REPEATED names. */}
+            {/* Folded by the same rule as the blockers: a parse-time note
+                repeated once per file is, at the corpus's 56 files, 56 copies
+                of one sentence directly above a live Import button — the wall
+                REPEATED names. */}
             <ul style={{ ...LIST_STYLE, color: "var(--txm)" }}>
               {foldRepeatedImportNotes(preview.warnings).map((warning) => (
                 <li key={warning}>{warning}</li>
