@@ -41,19 +41,39 @@ def _sweep_on(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "sandbox", False)
 
 
+def _state(pid: int) -> str:
+    """The pid's process state letter, or "" once the pid is gone."""
+    shown = subprocess.run(
+        ["ps", "-o", "state=", "-p", str(pid)], capture_output=True, text=True, check=False
+    )
+    return shown.stdout.strip()[:1]
+
+
 def _alive(pid: int) -> bool:
+    """Running, not merely addressable.
+
+    `kill(pid, 0)` also succeeds for a process that has exited and is waiting to
+    be reaped: these orphans are reparented to pid 1, so between a SIGKILL and
+    that reap the pid is a zombie, and under machine contention that window has
+    outlasted a five-second wait. A zombie has exited, which is what the sweep
+    promised, so it counts as gone.
+    """
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
-    return True
+    return _state(pid) != "Z"
 
 
 def _wait_gone(pid: int, timeout: float = 5) -> bool:
     deadline = time.monotonic() + timeout
     while _alive(pid) and time.monotonic() < deadline:
         time.sleep(0.05)
-    return not _alive(pid)
+    if _alive(pid):
+        # Name what it is still doing: a bare False says nothing a fix can use.
+        print(f"pid {pid} still alive after {timeout}s, ps state {_state(pid)!r}")
+        return False
+    return True
 
 
 @pytest.fixture
