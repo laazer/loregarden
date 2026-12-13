@@ -155,14 +155,14 @@ pre-commit:
           - name: ticket-ids-in-filenames
             # No ticket IDs in filenames (AGENTS.md) — the one convention here
             # that is purely "no changed file may match this glob", so the glob
-            # is the whole predicate and there is no checker script to crash.
-            # lefthook skips a job whose glob matches no files, which is why
-            # this job runs only when a changed file matches one of its three
-            # shapes: a `TICKET_` basename, `test_` then a digit, an id slug.
-            glob: "{**/TICKET_*,**/test_[0-9]*,**/*-*-*-[0-9]*}"
+            # is the whole predicate and there is no script to crash. lefthook
+            # skips a job whose glob matches no files, which is why it runs only
+            # on a match. Its matcher is case-INSENSITIVE, so `TICKET_*` alone
+            # also caught 59 lowercase `ticket_*` modules: each shape needs a digit.
+            glob: "{**/TICKET_[0-9]*,**/test_[0-9]*,**/*-*-*-[0-9]*}"
             run: >-
-              printf 'AGENTS.md - no ticket IDs in filenames. Rename %s\n'
-              {staged_files}; exit 1
+              set -- {staged_files}; if [ -n "$1" ]; then printf 'AGENTS.md - no
+              ticket IDs in filenames. Rename %s\n' "$@"; exit 1; fi
           - name: py-git-subprocess
             # Python git subprocess routing (GIT_DIR safety)
             glob: "{server/**/*.py,.claude/hooks/*.py,.lefthook/scripts/*.py,.github/scripts/*.py}"

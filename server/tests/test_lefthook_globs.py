@@ -136,3 +136,32 @@ def test_no_tracked_file_in_the_repository_matches_the_glob():
     matched = [path for path in tracked if lefthook_config.matches_glob(job["glob"], path)]
 
     assert matched == [], matched
+
+
+def test_no_tracked_file_matches_the_glob_as_lefthook_itself_matches_it():
+    """C9b, against the matcher that actually runs.
+
+    `matches_glob` is case-sensitive; lefthook's is not. Staging an edit to
+    `server/loregarden/api/ticket_claims.py` and running
+    `lefthook run pre-commit --job ticket-ids-in-filenames` prints
+    "no ticket IDs in filenames. Rename server/loregarden/api/ticket_claims.py"
+    and exits 1 — `**/TICKET_*` matches a lowercase `ticket_` basename, and 59
+    tracked files have one. A job with no checker has no output to debug, so
+    the glob has to be the predicate lefthook will apply, not the one a test
+    reimplementation applies.
+    """
+    (job,) = _glob_only_jobs().values()
+    tracked = subprocess.run(
+        ["git", "ls-files"],
+        cwd=REPO,
+        capture_output=True,
+        text=True,
+        check=True,
+        env={k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE")},
+    ).stdout.split()
+
+    matched = [
+        path for path in tracked if lefthook_config.matches_glob(job["glob"].lower(), path.lower())
+    ]
+
+    assert matched == [], f"{len(matched)} tracked files fail this commit: {matched[:5]}"

@@ -91,8 +91,23 @@ def matches_glob(glob: str, path: str) -> bool:
     class. `fnmatch` and `Path.match` both read `**/` as one directory or
     more, which is the exact defect `doublestar` was set to fix, so neither can
     stand in for this.
+
+    **Case-insensitive, because lefthook's matcher is.** This read
+    case-sensitively at first, and the disagreement was not academic: `**/TICKET_*`
+    matched 59 ordinary tracked files whose basename starts with a lowercase
+    `ticket_` (`server/loregarden/api/ticket_claims.py` among them), so the
+    glob-only job failed every commit touching one — while the test that was
+    supposed to pin exactly that was green, because it asked this function
+    instead of lefthook. A seam that answers a different question than the tool
+    it stands in for is worse than no seam.
+
+    It is lefthook's matcher and not the filesystem, so this holds on a
+    case-sensitive Linux runner too: a glob of `**/UPPER_*` matched the path
+    `sub/upper_lowercase_name.txt` that git reported, and the same glob matched
+    nothing once that path was deleted from disk — so the comparison is over the
+    path strings git hands it, never a filesystem lookup.
     """
-    return re.fullmatch(_glob_regex(glob), path) is not None
+    return re.fullmatch(_glob_regex(glob), path, flags=re.IGNORECASE) is not None
 
 
 def _glob_regex(glob: str) -> str:
