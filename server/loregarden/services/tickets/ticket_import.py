@@ -486,7 +486,6 @@ class EnrichedImportPreview:
     tickets: list[TicketImportItem]
     by_type: dict[str, int]
     formats: list[str]
-    warnings: list[str]
     dependency_line_count: int = 0
     edge_count: int = 0
     outside_workspace_count: int = 0
@@ -498,14 +497,13 @@ def enrich_import_preview(
     workspace_slug: str,
     existing_ids: set[str] | None = None,
 ) -> EnrichedImportPreview:
-    """Fill in the preview markdown, the warnings, and every ref's resolution.
+    """Fill in the preview markdown and every ref's resolution.
 
     Classification lives here because this is the one place that already holds
     the workspace slug and walks every item, so the client counts nothing.
     """
     by_type: dict[str, int] = {}
     formats: set[str] = set()
-    warnings: list[str] = []
     enriched: list[TicketImportItem] = []
     known_here = existing_ids or set()
     in_batch_ids = batch_external_ids(tickets)
@@ -514,13 +512,8 @@ def enrich_import_preview(
     for item in tickets:
         by_type[item.work_item_type.value] = by_type.get(item.work_item_type.value, 0) + 1
         formats.add(item.source_format)
-        if (
-            item.work_item_type != WorkItemType.MILESTONE
-            and not item.parent_ticket_id
-            and not item.parent_external_id
-        ):
-            label = item.source_label or item.title
-            warnings.append(f"{label}: missing parent — import will fail unless parent is set")
+        # "Does this item have a parent?" is answered live by importDraftIssues
+        # (client/src/lib/importTicketPreview.ts:341), never from a frozen preview.
         preview = item.preview_markdown.strip() or render_import_preview_markdown(
             item, workspace_slug=workspace_slug
         )
@@ -539,7 +532,6 @@ def enrich_import_preview(
         tickets=enriched,
         by_type=by_type,
         formats=sorted(formats),
-        warnings=warnings,
         dependency_line_count=sum(counts.values()),
         edge_count=counts[IN_BATCH] + counts[ALREADY_HERE],
         outside_workspace_count=counts[OUTSIDE_WORKSPACE],
