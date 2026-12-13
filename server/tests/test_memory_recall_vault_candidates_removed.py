@@ -149,7 +149,7 @@ def test_r6_search_obsidian_hits_are_only_blog_or_checkpoint(vault_dir, tmp_path
         entry=f"### Assumption\n{needle}",
     )
 
-    found = service.search(needle, workspace_slug="lg")
+    found = service.search(needle, workspace_slugs=["lg"])
     assert {row.get("note_type") for row in found["obsidian"]} <= {"blog_post", "checkpoint"}
     assert all(row.get("note_type") != "memory" for row in found["obsidian"])
     assert all(row.get("note_type") != "learning" for row in found["obsidian"])

@@ -92,7 +92,7 @@ def test_recall_and_search_find_a_learning_by_its_alias(memory):
     assert [r["title"] for r in memory.recall_related("ragpipe tuning", workspace_slug=WS)] == [
         "Retrieval augmented generation"
     ]
-    assert len(memory.search("RAGPIPE", workspace_slug=WS)["graph"]) == 1
+    assert len(memory.search("RAGPIPE", workspace_slugs=[WS])["graph"]) == 1
 
 
 def test_exported_aliases_do_not_read_back_as_tags(tmp_path):
