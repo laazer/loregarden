@@ -27,15 +27,14 @@
 const fs = require("fs");
 const path = require("path");
 
-const { requireClientModule } = require("./gate_client_modules.cjs");
+const { EX_UNAVAILABLE, requireClientModule } = require("./gate_client_modules.cjs");
 const {
-  untrackedPaths,
-  stagedAdditions,
   isTestFile,
   parseArgv,
-  filesToCheck,
+  resolveGateScope,
+  runGate,
   tsSourceRoot,
-} = require("./ts_git_diff.cjs");
+} = require("./ts_gate_scope.cjs");
 const { waiversFor, spanTouched, shortWaiverErrors } = require("./gate_waivers.cjs");
 
 const ALLOW_MARKER = "motion-ok:";
@@ -238,51 +237,51 @@ function cssErrors(filePath, content, added, waivers, facts) {
 // --------------------------------------------------------------------------- //
 
 const invocation = parseArgv(process.argv.slice(2), SOURCE);
-const { repoRoot, diffScope, baseRef, label, scanAll } = invocation;
-const args = filesToCheck(invocation);
+const { label } = invocation;
 
-if (args.length === 0) {
-  process.exit(0);
-}
-
-const facts = rootStylesheetFacts(repoRoot);
-const untracked = new Set(
-  diffScope === "worktree" ? untrackedPaths(repoRoot).map((p) => path.resolve(repoRoot, p)) : [],
-);
-
-for (const filePath of args) {
-  if (isTestFile(filePath)) continue;
-  const content = fs.readFileSync(filePath, "utf8");
-  const lines = content.split("\n");
-  const waivers = waiversFor(ALLOW_MARKER, lines);
-  const absolute = path.resolve(filePath);
-  const repoRel = path.relative(repoRoot, absolute);
-  // `--all` ignores diff scoping entirely: null means "every line counts".
-  const added = scanAll
-    ? null
-    : stagedAdditions(repoRel, repoRoot, diffScope, baseRef, untracked.has(absolute), lines.length)
-        .added;
-
-  errors.push(...cssErrors(filePath, content, added, waivers, facts));
-  errors.push(
-    ...shortWaiverErrors(
-      ALLOW_MARKER,
-      filePath,
-      lines,
-      added,
-      waivers,
-      "say why this motion is right",
-    ),
-  );
-}
-
-if (errors.length > 0) {
-  console.error(`${label}: motion check failed:`);
-  for (const err of errors) {
-    console.error(` - ${err}`);
+async function run() {
+  const { files: args, touched, repoRoot } = await resolveGateScope(invocation);
+  if (args.length === 0) {
+    return 0;
   }
-  process.exit(1);
+
+  const facts = rootStylesheetFacts(repoRoot);
+
+  for (const filePath of args) {
+    if (isTestFile(filePath)) continue;
+    const content = fs.readFileSync(filePath, "utf8");
+    const lines = content.split("\n");
+    const waivers = waiversFor(ALLOW_MARKER, lines);
+    // The touched-line set comes from the scope that was RESOLVED, never from a
+    // fresh diff of this file against HEAD: on a clean tree that yields an empty
+    // added set, filters every finding out, and reproduces this bug behind a
+    // plausible file count (lg-carry-product-3279). `--all` answers `null`,
+    // which `spanTouched` reads as "every line counts".
+    const { added } = touched(filePath, lines.length);
+
+    errors.push(...cssErrors(filePath, content, added, waivers, facts));
+    errors.push(
+      ...shortWaiverErrors(
+        ALLOW_MARKER,
+        filePath,
+        lines,
+        added,
+        waivers,
+        "say why this motion is right",
+      ),
+    );
+  }
+
+  if (errors.length > 0) {
+    console.error(`${label}: motion check failed:`);
+    for (const err of errors) {
+      console.error(` - ${err}`);
+    }
+    return 1;
+  }
+
+  console.log(`${label}: motion checks passed.`);
+  return 0;
 }
 
-console.log(`${label}: motion checks passed.`);
-process.exit(0);
+runGate(label, run, EX_UNAVAILABLE);

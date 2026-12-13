@@ -34,17 +34,16 @@
 const fs = require("fs");
 const path = require("path");
 
-const { requireClientModule } = require("./gate_client_modules.cjs");
+const { EX_UNAVAILABLE, requireClientModule } = require("./gate_client_modules.cjs");
 const { parseFile, walk, attributeName, literalText, propertyKey } = require("./gate_jsx.cjs");
 
 const {
-  untrackedPaths,
-  stagedAdditions,
   isTestFile,
   parseArgv,
-  filesToCheck,
+  resolveGateScope,
+  runGate,
   tsSourceRoot,
-} = require("./ts_git_diff.cjs");
+} = require("./ts_gate_scope.cjs");
 const { waiversFor, spanTouched, shortWaiverErrors } = require("./gate_waivers.cjs");
 
 const ALLOW_MARKER = "theme-ok:";
@@ -276,64 +275,64 @@ function codeColourErrors(filePath, ast, added, waivers) {
 // --------------------------------------------------------------------------- //
 
 const invocation = parseArgv(process.argv.slice(2), SOURCE);
-const { repoRoot, diffScope, baseRef, label, scanAll } = invocation;
-const args = filesToCheck(invocation);
+const { label } = invocation;
 
-if (args.length === 0) {
-  process.exit(0);
-}
+async function run() {
+  const { files: args, touched, repoRoot } = await resolveGateScope(invocation);
+  if (args.length === 0) {
+    return 0;
+  }
 
-const primitiveHome = path.join(tsSourceRoot(repoRoot), PRIMITIVE_HOME);
-// Asking for <Button> in a repo that has none would be a finding with no fix.
-const hasPrimitives = fs.existsSync(path.join(primitiveHome, PRIMITIVE_MARKER));
+  const primitiveHome = path.join(tsSourceRoot(repoRoot), PRIMITIVE_HOME);
+  // Asking for <Button> in a repo that has none would be a finding with no fix.
+  const hasPrimitives = fs.existsSync(path.join(primitiveHome, PRIMITIVE_MARKER));
 
-const untracked = new Set(
-  diffScope === "worktree" ? untrackedPaths(repoRoot).map((p) => path.resolve(repoRoot, p)) : [],
-);
+  for (const filePath of args) {
+    if (isTestFile(filePath)) continue;
+    const content = fs.readFileSync(filePath, "utf8");
+    const lines = content.split("\n");
+    const waivers = waiversFor(ALLOW_MARKER, lines);
+    const absolute = path.resolve(filePath);
+    // The touched-line set comes from the scope that was RESOLVED, never from a
+    // fresh diff of this file against HEAD: on a clean tree that yields an empty
+    // added set, filters every finding out, and reproduces this bug behind a
+    // plausible file count (lg-carry-product-3279). `--all` answers `null`,
+    // which `spanTouched` reads as "every line counts".
+    const { added } = touched(filePath, lines.length);
 
-for (const filePath of args) {
-  if (isTestFile(filePath)) continue;
-  const content = fs.readFileSync(filePath, "utf8");
-  const lines = content.split("\n");
-  const waivers = waiversFor(ALLOW_MARKER, lines);
-  const absolute = path.resolve(filePath);
-  const repoRel = path.relative(repoRoot, absolute);
-  // `--all` ignores diff scoping entirely: null means "every line counts".
-  const added = scanAll
-    ? null
-    : stagedAdditions(repoRel, repoRoot, diffScope, baseRef, untracked.has(absolute), lines.length)
-        .added;
-
-  if (filePath.endsWith(".css")) {
-    errors.push(...cssErrors(filePath, content, lines, added, waivers));
-  } else {
-    const ast = parseFile(content);
-    if (!ast) continue;
-    const isPrimitive = absolute.startsWith(`${primitiveHome}${path.sep}`);
-    if (hasPrimitives && !isPrimitive) {
-      errors.push(...primitiveErrors(filePath, ast, added, waivers));
+    if (filePath.endsWith(".css")) {
+      errors.push(...cssErrors(filePath, content, lines, added, waivers));
+    } else {
+      const ast = parseFile(content);
+      if (!ast) continue;
+      const isPrimitive = absolute.startsWith(`${primitiveHome}${path.sep}`);
+      if (hasPrimitives && !isPrimitive) {
+        errors.push(...primitiveErrors(filePath, ast, added, waivers));
+      }
+      errors.push(...codeColourErrors(filePath, ast, added, waivers));
     }
-    errors.push(...codeColourErrors(filePath, ast, added, waivers));
+    errors.push(
+      ...shortWaiverErrors(
+        ALLOW_MARKER,
+        filePath,
+        lines,
+        added,
+        waivers,
+        "say why this surface is right in every theme",
+      ),
+    );
   }
-  errors.push(
-    ...shortWaiverErrors(
-      ALLOW_MARKER,
-      filePath,
-      lines,
-      added,
-      waivers,
-      "say why this surface is right in every theme",
-    ),
-  );
+
+  if (errors.length > 0) {
+    console.error(`${label}: theme check failed:`);
+    for (const err of errors) {
+      console.error(` - ${err}`);
+    }
+    return 1;
+  }
+
+  console.log(`${label}: theme checks passed.`);
+  return 0;
 }
 
-if (errors.length > 0) {
-  console.error(`${label}: theme check failed:`);
-  for (const err of errors) {
-    console.error(` - ${err}`);
-  }
-  process.exit(1);
-}
-
-console.log(`${label}: theme checks passed.`);
-process.exit(0);
+runGate(label, run, EX_UNAVAILABLE);

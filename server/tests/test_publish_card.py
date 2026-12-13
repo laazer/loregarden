@@ -25,6 +25,7 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.services import merge_queue, tree_publish_scheduler
+from loregarden.services.approval_views import approval_to_view
 from loregarden.services.git import git_automation
 from loregarden.services.invariant_registry import PUBLISH_CARDS_CLOSE
 from loregarden.services.land_ticket import land_ticket
@@ -263,7 +264,7 @@ def _close(session, card, how: str):
     return svc.resolve(card.id, approved=how == "approve")
 
 
-@pytest.mark.parametrize("how", ["approve", "reject", "ignore"])
+@pytest.mark.parametrize("how", ["approve", "reject"])
 def test_a_card_whose_work_the_base_lacks_cannot_be_closed(session, workspace, tree, how):
     ms, target = tree
     card = _refused_auto_merge(session, workspace, ms)
@@ -327,3 +328,32 @@ def test_other_cards_are_not_checked(session, workspace, tree):
     session.commit()
 
     assert _close(session, other, "approve").status is ApprovalStatus.APPROVED
+
+
+def test_a_card_whose_work_the_base_lacks_can_still_be_dismissed(session, workspace, tree):
+    """Dismissing loses nothing: `unpublished_trees` finds the tree again."""
+    ms, _ = tree
+    card = _refused_auto_merge(session, workspace, ms)
+
+    assert _close(session, card, "ignore").status is ApprovalStatus.IGNORED
+    assert _cards(session, ms) == []
+
+
+def test_only_a_publish_card_is_sent_as_self_closing(session, workspace, tree):
+    """Its Approve was refused every time a person pressed it, so it offers none."""
+    ms, _ = tree
+    card = _refused_auto_merge(session, workspace, ms)
+    other = Approval(
+        ticket_id=ms.id,
+        workspace_id=ms.workspace_id,
+        kind=ApprovalKind.HUMAN_ACTION,
+        title="Something else",
+        level="low",
+        impact="",
+        status=ApprovalStatus.PENDING,
+    )
+    session.add(other)
+    session.commit()
+
+    assert approval_to_view(session, card)["self_closing"] is True
+    assert approval_to_view(session, other)["self_closing"] is False

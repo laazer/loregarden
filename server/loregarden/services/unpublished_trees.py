@@ -24,7 +24,7 @@ until the next landing. The merge turn now publishes a carded tree itself
 The repair is the publish the tree should have had: `schedule_tree_publish`,
 which ends in a pushed tip or a card. A tip that conflicts with the base cannot
 be cut, so its publish fails fast and files the card saying so; the work then
-waits on a person, and the card cannot be closed until the base holds it.
+waits on a person; dismissing the card brings the tree back here.
 Each tip is attempted at most once per `RETRY_AFTER_SECONDS`, so a publish that
 "succeeds" without recording itself cannot become a push every reconcile tick.
 
