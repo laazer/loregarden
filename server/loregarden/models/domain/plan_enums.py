@@ -198,6 +198,9 @@ class DriveTrigger(StrEnum):
     #: The thread's own commits sit on its branch where no remote has them,
     #: in a workspace whose git automation pushes. Fits `trigger`'s 16 chars.
     THREAD_UNPUSHED = "thread_unpushed"
+    #: The thread's latest turn failed (a restart, a missing checkout, an agent
+    #: error) and nobody stopped it on purpose: nothing else would run it again.
+    TURN_FAILED = "turn_failed"
 
 
 class DriveWakeOutcome(StrEnum):
