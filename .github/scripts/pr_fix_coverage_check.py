@@ -84,8 +84,21 @@ _COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
 _SECTION = re.compile(r"^#{2,3}\s*Fix coverage\s*$", re.IGNORECASE | re.MULTILINE)
 _NEXT_HEADING = re.compile(r"^#{1,3}\s", re.MULTILINE)
 _BLOCK = re.compile(r"^####\s+(?P<name>.+)$", re.MULTILINE)
+#: The start of a label line, for any label in the closed set — built from the constants
+#: above so there is no second list of field names to drift.
+_LABEL_AHEAD = r"^[ \t]*[-*]?[ \t]*\*\*[ \t]*(?:{})[ \t]*[.:]?\*\*".format(
+    "|".join(re.escape(label) for label in (*FIELDS, WAIVER))
+)
+#: A field's value runs from its label to the NEXT field label, or the end of the block: an
+#: answer written as indented sub-bullets under a bare label line is one value, not one line.
+#: The terminator is the closed set and not any bold label, or a bold sub-bullet such as
+#: `  - **unit:** a/test_a.py::test_a` would truncate the value it belongs to. The whitespace
+#: inside the marker is `[ \t]`, never `\s`, or the run before the value crosses the newline
+#: and the terminator's `^` can no longer match.
 _FIELD = re.compile(
-    r"^\s*[-*]?\s*\*\*(?P<name>[^*]+?)\s*[.:]?\*\*\s*[.:]?\s*(?P<value>.*)$", re.MULTILINE
+    r"^[ \t]*[-*]?[ \t]*\*\*(?P<name>[^*]+?)[ \t]*[.:]?\*\*[ \t]*[.:]?[ \t]*"
+    r"(?P<value>.*?)(?=" + _LABEL_AHEAD + r"|\Z)",
+    re.MULTILINE | re.DOTALL | re.IGNORECASE,
 )
 _BACKTICKED = re.compile(r"`([a-z][a-z0-9_]*)`")
 #: `it("name"`, `test.concurrent('name'`, `xit(\`name\``: the call and its first argument.
@@ -267,8 +280,13 @@ def _prevention_problems(value: str, root: Path) -> list[str]:
             missing.append(f'{m["path"]}::"{m["name"]}"')
         if problem:
             unverifiable.append(problem)
-    if len(missing) == len(python) + len(jest):
-        return [f"'Prevention' names {', '.join(missing)}, which does not exist in this checkout."]
+    if missing:
+        # Every missing reference is reported, not only the case where all of them are:
+        # one real test beside an absent one used to silence the absent one entirely. The
+        # unverifiable problems come too — a jest reference can be both absent and unreadable.
+        return [
+            f"'Prevention' names {', '.join(missing)}, which does not exist in this checkout."
+        ] + unverifiable
     return unverifiable
 
 
