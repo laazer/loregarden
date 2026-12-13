@@ -59,8 +59,19 @@ function workspace(slug: string): WorkspaceSummary {
   };
 }
 
+/**
+ * Criterion 7's prop does not exist on the pane yet, so the JSX below would not
+ * typecheck against today's signature. The pane is named through its own
+ * parameter type intersected with that prop: once implement adds it the
+ * intersection is a no-op and this alias keeps describing the real signature —
+ * nothing here declares behaviour the component is not expected to have.
+ */
+type PaneLoadState = "pending" | "error" | "ready";
+type PaneProps = Parameters<typeof DashboardWorkspacesPane>[0] & { loadState: PaneLoadState };
+const Pane = DashboardWorkspacesPane as (props: PaneProps) => ReturnType<typeof DashboardWorkspacesPane>;
+
 type PaneCase = {
-  loadState: "pending" | "error" | "ready";
+  loadState: PaneLoadState;
   workspaces?: WorkspaceSummary[];
   archivedCount?: number;
   selected?: string;
@@ -95,7 +106,7 @@ function renderPane({ loadState, workspaces = [], archivedCount = 0, selected = 
 
   const onAdd = jest.fn();
   const view = render(
-    <DashboardWorkspacesPane
+    <Pane
       workspaces={workspaces}
       archivedCount={archivedCount}
       loadState={loadState}
