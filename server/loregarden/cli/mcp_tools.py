@@ -41,7 +41,7 @@ from loregarden.mcp.caller import (
 from loregarden.mcp.tool_ids import READ_ONLY_MCP_TOOLS, McpTool
 from loregarden.mcp.tools import TOOL_DEFINITIONS, execute_tool
 from loregarden.services.operations import Transport
-from loregarden.services.path_resolve import resolve_sqlite_path
+from loregarden.services.path_resolve import collides, resolve_sqlite_path
 from loregarden.services.scheduling import orchestration_scheduler
 from sqlalchemy.exc import OperationalError
 from sqlmodel import Session
@@ -266,12 +266,32 @@ def refuse_primary_checkout_write(name: str) -> None:
 
     Two resolved-path facts, ANDed, and neither alone refuses:
 
-    (b) the target is the live control-plane database, derived through config's
+    (b) the target IS the live control-plane database, derived through config's
         own default url. A `task sandbox` copy, a snapshot, a launched
-        instance's database and a test database are all legitimate write
-        targets from here.
+        instance's database and a test database are four different files, and
+        all are legitimate write targets from here.
 
-    (a) the code root resolves to the same directory as the primary checkout.
+        Asked as IDENTITY, through `path_resolve.collides`, not as resolved
+        strings. `Path.resolve()` normalizes symlinks, `..` and relative
+        segments but does NOT fold case, and APFS — the filesystem this control
+        plane runs on — does, so a `DATA/` spelling and a `data/` spelling of
+        the same directory reach ONE file with one inode under two different
+        strings. `resolved_database_path()` is whatever
+        `LOREGARDEN_DATABASE_URL` says, so a string comparison lets any second
+        spelling of the live database — a case-variant directory, or a hardlink,
+        which needs no help from the filesystem — answer "not live" for a write
+        that lands squarely in it. Comparing `(st_dev, st_ino)` is one condition
+        rather than an enumeration of the ways two names reach one file. Where
+        either path has no inode yet, `collides` falls back to resolved-string
+        equality, which is why a database that does not exist yet is still
+        refusable. Identity, never containment: `<primary>/data/cli-main-build`
+        is the remedy this refusal names, and the database under its own `data/`
+        is a different file that has to stay writable.
+
+    (a) the code root is the same directory as the primary checkout — the same
+        identity question as (b), asked the same way, because the same
+        case-folding gap sits between `Path(__file__).resolve()` and the path
+        git reports for the checkout.
         Resolved-root EQUALITY, not containment: `<primary>/data/cli-main-build`
         is a linked worktree nested *under* the primary, and it is where this very
         refusal sends the operator, so a containment test would reject the only
@@ -281,8 +301,9 @@ def refuse_primary_checkout_write(name: str) -> None:
         while its reads still pass, the exact inversion of what this is for.
 
     They are evaluated in that order, (b) then (a), and the order is load-bearing
-    even though the conjunction is not. (b) is resolved-path arithmetic and cannot
-    fail; (a) asks git, which *can*, and `primary_checkout` raises rather than
+    even though the conjunction is not. (b) is path resolution and a `stat`, and
+    cannot raise — `resolve()` keeps its default `strict=False` and `file_id`
+    treats a missing inode as an answer; (a) asks git, which *can* fail, and `primary_checkout` raises rather than
     returning None when it cannot tell which repository a checkout belongs to —
     a linked worktree whose admin directory under `.git/worktrees/` has been
     pruned, say, which `git rev-parse --git-common-dir` exits 128 for. Asking the
@@ -304,12 +325,10 @@ def refuse_primary_checkout_write(name: str) -> None:
         # asked: an unreadable repository must not be able to fail a read.
         return
     code_root = CODE_ROOT.resolve()
-    if (
-        resolved_database_path().resolve()
-        != resolve_sqlite_path(DEFAULT_DATABASE_URL, code_root).resolve()
-    ):
+    live = resolve_sqlite_path(DEFAULT_DATABASE_URL, code_root)
+    if collides(live, resolved_database_path()) is None:
         return
-    if code_root != primary_checkout(CODE_ROOT).resolve():
+    if collides(code_root, primary_checkout(CODE_ROOT)) is None:
         return
     raise PrimaryCheckoutWriteError(
         f"Refusing to run {name}: this is the primary checkout ({code_root}), and the "

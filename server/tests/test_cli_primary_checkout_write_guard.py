@@ -456,6 +456,50 @@ def test_an_unreadable_topology_does_not_refuse_a_write_to_a_copy(primary: Path)
         refuse_primary_checkout_write(WRITE)
 
 
+@pytest.mark.parametrize(
+    "alias",
+    [
+        pytest.param("case", id="case-variant-directory"),
+        pytest.param("hardlink", id="hardlinked-name"),
+    ],
+)
+def test_another_name_for_the_live_database_is_still_the_live_database(
+    alias: str, primary: Path
+) -> None:
+    """R2 predicate (b), asked as identity rather than as a string.
+
+    `resolved_database_path()` is whatever `LOREGARDEN_DATABASE_URL` says, and
+    the guard compares its *resolved string* to the live path's. `Path.resolve()`
+    normalizes symlinks, `..` and relative segments but does NOT fold case, and
+    APFS — the filesystem this control plane develops and runs on — does: so
+    `<primary>/DATA/loregarden.db` and `<primary>/data/loregarden.db` are one
+    file with one inode whose resolved strings differ, and the string comparison
+    answers "not the live database" for a write that lands in it. A hardlinked
+    name is the same hole without the filesystem's help.
+
+    `services.path_resolve.collides` is this exact comparison, already written
+    once in the module `mcp_tools` already imports, for the same reason: a
+    one-character case typo in `--into` deleted the live database outright.
+    Comparing `(st_dev, st_ino)` is one condition instead of an enumeration of
+    the ways two names reach one file.
+    """
+    live = live_database(primary)
+    live.parent.mkdir(parents=True, exist_ok=True)
+    live.write_bytes(b"SQLite format 3\x00")
+    if alias == "case":
+        target = (primary / "DATA" / "loregarden.db").resolve()
+        if not target.exists():
+            pytest.skip("case-insensitive filesystem required for this spelling")
+    else:
+        target = (primary / "data" / "control-plane.db").resolve()
+        target.hardlink_to(live)
+    assert target != live, "the alias must be a different spelling, or it proves nothing"
+    assert target.stat().st_ino == live.stat().st_ino, "the alias must be the same file"
+    with checkout(primary, primary_root=primary, database=target):
+        with pytest.raises(PrimaryCheckoutWriteError):
+            refuse_primary_checkout_write(WRITE)
+
+
 def test_the_guard_reads_no_database(primary: Path) -> None:
     """The guard is a leaf: a resolved Path and a git topology question. It is
     reached from `_run_tool` for every write, and a database read there would
