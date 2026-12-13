@@ -28,6 +28,7 @@ from loregarden.services.gates.gate_checklist import (
 from loregarden.services.merge_queue_cards import is_queue_card, merged_since_stopped
 from loregarden.services.operator_relay_record import RelayRecord, relay_record
 from loregarden.services.prepared_action import PreparedAction
+from loregarden.services.publish_cards import is_publish_card
 from loregarden.services.reference_survey.card_view import SurveyCardView, survey_card_view
 from loregarden.services.review_kit import TicketReviewKit, review_kits_for
 from loregarden.services.workflow_service import (
@@ -318,6 +319,9 @@ def _approval_view(session: Session, approval: Approval, preloaded: _Preloaded) 
         "survey_card": survey_card.model_dump(mode="json") if survey_card else None,
         "close_only": _close_only(approval, prepared_action, survey_card),
         "ignore_only": is_queue_card(approval),
+        # A publish card: Approve and Reject are refused until the base holds
+        # the work, when the sweep closes it; Dismiss is the one close offered.
+        "self_closing": is_publish_card(approval),
         "merged_later": approval.id in preloaded.merged_later,
         "ticket_id": approval.ticket_id or "",
         "ticket_external_id": ticket.external_id if ticket else "",
