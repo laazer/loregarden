@@ -266,6 +266,11 @@ def refuse_primary_checkout_write(name: str) -> None:
 
     Two resolved-path facts, ANDed, and neither alone refuses:
 
+    (b) the target is the live control-plane database, derived through config's
+        own default url. A `task sandbox` copy, a snapshot, a launched
+        instance's database and a test database are all legitimate write
+        targets from here.
+
     (a) the code root resolves to the same directory as the primary checkout.
         Resolved-root EQUALITY, not containment: `<primary>/data/cli-main-build`
         is a linked worktree nested *under* the primary, and it is where this very
@@ -275,27 +280,36 @@ def refuse_primary_checkout_write(name: str) -> None:
         from every checkout — a predicate on that refuses every worktree's writes
         while its reads still pass, the exact inversion of what this is for.
 
-    (b) the target is the live control-plane database, derived from the primary
-        through config's own default url. A `task sandbox` copy, a snapshot, a
-        launched instance's database and a test database are all legitimate
-        write targets from here.
+    They are evaluated in that order, (b) then (a), and the order is load-bearing
+    even though the conjunction is not. (b) is resolved-path arithmetic and cannot
+    fail; (a) asks git, which *can*, and `primary_checkout` raises rather than
+    returning None when it cannot tell which repository a checkout belongs to —
+    a linked worktree whose admin directory under `.git/worktrees/` has been
+    pruned, say, which `git rev-parse --git-common-dir` exits 128 for. Asking the
+    topology question first asks it unconditionally, so such a checkout would have
+    EVERY `mcp call` write refused, its own sandbox copy included, with a
+    migration-flavoured `UnshippedMigrationError` escaping to `cli/main.py`'s
+    generic handler at `EXIT_ERROR` instead of this refusal at `EXIT_USAGE` — for
+    a write making no migration, which before this guard existed went straight
+    through. Deciding the target first means a non-live target never asks git.
 
     Unwaivable, and a leaf: a resolved Path and a git topology question, no
     session and no migration ledger, so it can be raised before `init_db` has
-    touched anything. A topology that cannot be read raises rather than
-    permitting — "I cannot tell" must not become "go ahead".
+    touched anything. When the question *is* asked and git cannot answer, the
+    raise propagates rather than being swallowed: catching it and returning turns
+    "I cannot tell" into "go ahead", the one failure mode that leaves no trace.
     """
     if _is_read_only(name):
         # A read is safe here whatever the topology, so the question is not even
         # asked: an unreadable repository must not be able to fail a read.
         return
     code_root = CODE_ROOT.resolve()
-    if code_root != primary_checkout(CODE_ROOT).resolve():
-        return
     if (
         resolved_database_path().resolve()
         != resolve_sqlite_path(DEFAULT_DATABASE_URL, code_root).resolve()
     ):
+        return
+    if code_root != primary_checkout(CODE_ROOT).resolve():
         return
     raise PrimaryCheckoutWriteError(
         f"Refusing to run {name}: this is the primary checkout ({code_root}), and the "

@@ -422,6 +422,40 @@ def test_an_unreadable_topology_is_not_a_permission(primary: Path) -> None:
             refuse_primary_checkout_write(WRITE)
 
 
+def test_an_unreadable_topology_does_not_refuse_a_write_to_a_copy(primary: Path) -> None:
+    """R2 predicate (b). The predicate is an AND, so a target that is not the
+    live database makes it false whatever the topology answer is — and
+    `task sandbox` copies, snapshots, launched instances and test databases are
+    named in the criterion as targets that are *not* refused.
+
+    The guard asks the topology question first, unconditionally, so a checkout
+    git cannot answer for — a linked worktree whose admin directory under
+    `.git/worktrees/` has been pruned, which `git rev-parse --git-common-dir`
+    exits 128 for — has every `mcp call` write refused, including writes to its
+    own sandbox copy, with a migration-flavoured `UnshippedMigrationError` at
+    `EXIT_ERROR` rather than the refusal this ticket defines. Before this guard
+    existed the same write went through: `assert_may_change_shared_schema`
+    short-circuits on "no missing tables, no pending migrations" and never asks
+    git at all.
+
+    Deciding (b) first — pure resolved-path arithmetic, no subprocess — fixes it
+    and keeps `test_an_unreadable_topology_is_not_a_permission` true, because
+    that test targets the live database, where (b) holds and the question is
+    still asked.
+    """
+    sandbox = (primary / "data" / "sandbox" / "loregarden.db").resolve()
+    with (
+        patch.object(mcp_tools, "CODE_ROOT", primary),
+        patch.object(
+            mcp_tools,
+            "primary_checkout",
+            side_effect=shared_database_guard.UnshippedMigrationError("cannot tell"),
+        ),
+        patch.object(mcp_tools, "resolved_database_path", return_value=sandbox),
+    ):
+        refuse_primary_checkout_write(WRITE)
+
+
 def test_the_guard_reads_no_database(primary: Path) -> None:
     """The guard is a leaf: a resolved Path and a git topology question. It is
     reached from `_run_tool` for every write, and a database read there would
