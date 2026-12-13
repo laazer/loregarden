@@ -76,6 +76,14 @@ DELIVERED_IN_PART: dict[str, DeliveredInPart] = {
         files=frozenset({str(RELOAD_SENTINEL)}),
         decided_in="1e38206c",
     ),
+    # A shim re-exporting four worktree invariants. main's #1188 had added two
+    # more, so the merged registry could not import; 2c3eb05b4 pointed the
+    # registry at worktree_invariants, where all six live on main, and dropped
+    # the shim no other module imported. The invariants landed; the file did not.
+    "lg-milestone-that-1428": DeliveredInPart(
+        files=frozenset({"server/loregarden/services/worktree_row_invariants.py"}),
+        decided_in="2c3eb05b4",
+    ),
 }
 
 
@@ -99,6 +107,8 @@ class LandingFileAudit:
     examined: int
     #: Files `DELIVERED_IN_PART` excused, as (ticket, files, where decided).
     excused: tuple[tuple[str, tuple[str, ...], str], ...] = ()
+    #: Files the base reached under a new name, as (ticket, "old → new" pairs).
+    moved: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
 
 def _git_lines(repo_root: Path, args: list[str]) -> list[str]:
@@ -125,6 +135,27 @@ def ever_added(repo_root: Path, tips: list[str]) -> set[str]:
             repo_root, ["log", "--format=", "--name-only", "--no-renames", "--diff-filter=A", *tips]
         )
     )
+
+
+@lru_cache(maxsize=4096)
+def renamed_since(repo_root: Path, landed_sha: str, tip: str) -> tuple[tuple[str, str], ...]:
+    """Old path -> new path for files the landing added that ``tip`` holds under another name.
+
+    `ever_added` reads history with `--no-renames`, and the rename often lives on the
+    integration branch a rollup squashed, so it is in neither history: the only reader
+    that can see it is a tree diff from the landing to the tip (lor-shared-groundwork-137
+    added `agents/environment.py`; `488a276` promoted it to `environment.py` before the
+    rollup, and main has the work under the new name).
+    """
+    moved: list[tuple[str, str]] = []
+    for line in _git_lines(
+        repo_root,
+        ["diff", "--find-renames", "--diff-filter=R", "--name-status", landed_sha, tip],
+    ):
+        parts = line.split("\t")
+        if len(parts) == 3 and parts[0].startswith("R"):
+            moved.append((parts[1], parts[2]))
+    return tuple(moved)
 
 
 @lru_cache(maxsize=4096)
@@ -181,6 +212,30 @@ def _awaiting_publish(repo_root: Path, ticket: Ticket, base: str, tips: dict[str
     return not files_dropped_at(repo_root, ticket, tip)
 
 
+def _clear_renamed(
+    repo_root: Path, ticket: Ticket, missing: tuple[str, ...], tip: str
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """``missing`` without the paths the base holds under another name, and those moves."""
+    if not missing:
+        return missing, ()
+    renames = dict(renamed_since(repo_root, ticket.landed_sha, tip))
+    moved = tuple(f"{path} → {renames[path]}" for path in missing if path in renames)
+    return tuple(path for path in missing if path not in renames), moved
+
+
+def _clear_excused(
+    ticket: Ticket, missing: tuple[str, ...]
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """``missing`` without the paths `DELIVERED_IN_PART` excuses, and those paths."""
+    exemption = DELIVERED_IN_PART.get(ticket.external_id)
+    if exemption is None:
+        return missing, ()
+    return (
+        tuple(path for path in missing if path not in exemption.files),
+        tuple(path for path in missing if path in exemption.files),
+    )
+
+
 def audit_landed_files(session: Session, workspace: Workspace, repo_root: Path) -> LandingFileAudit:
     """Done tickets in ``workspace`` whose landing added files the base never had.
 
@@ -208,6 +263,7 @@ def audit_landed_files(session: Session, workspace: Workspace, repo_root: Path) 
     unreadable: list[str] = []
     branch_tips: dict[str, str] = {}
     excused: list[tuple[str, tuple[str, ...], str]] = []
+    moved: list[tuple[str, tuple[str, ...]]] = []
     examined = 0
     for ticket in tickets:
         try:
@@ -219,12 +275,17 @@ def audit_landed_files(session: Session, workspace: Workspace, repo_root: Path) 
             continue
         examined += 1
         missing = tuple(path for path in added if path not in history)
+        try:
+            missing, renamed = _clear_renamed(repo_root, ticket, missing, tips[0])
+        except RuntimeError:  # counted in `unreadable` and named in the finding
+            unreadable.append(ticket.external_id)
+            continue
+        if renamed:
+            moved.append((ticket.external_id, renamed))
+        missing, left_out = _clear_excused(ticket, missing)
         exemption = DELIVERED_IN_PART.get(ticket.external_id)
-        if exemption is not None:
-            left_out = tuple(path for path in missing if path in exemption.files)
-            if left_out:
-                excused.append((ticket.external_id, left_out, exemption.decided_in))
-            missing = tuple(path for path in missing if path not in exemption.files)
+        if left_out and exemption is not None:
+            excused.append((ticket.external_id, left_out, exemption.decided_in))
         if missing:
             lost.append(LostFiles(ticket=ticket, missing=missing))
     return LandingFileAudit(
@@ -234,6 +295,7 @@ def audit_landed_files(session: Session, workspace: Workspace, repo_root: Path) 
         unreadable=tuple(unreadable),
         examined=examined,
         excused=tuple(excused),
+        moved=tuple(moved),
     )
 
 
@@ -246,6 +308,14 @@ def _excused_note(audit: LandingFileAudit) -> str:
         for ticket, files, where in audit.excused
     )
     return f" Excused by DELIVERED_IN_PART: {named}."
+
+
+def _moved_note(audit: LandingFileAudit) -> str:
+    """The renames that cleared a path, named, so a pass never hides a move."""
+    if not audit.moved:
+        return ""
+    named = "; ".join(f"{ticket} ({', '.join(files)})" for ticket, files in audit.moved)
+    return f" Reached {audit.base} under a new name: {named}."
 
 
 def check_landed_files_reach_base(
@@ -269,6 +339,7 @@ def check_landed_files_reach_base(
         else ""
     )
     skipped += _excused_note(audit)
+    skipped += _moved_note(audit)
     if not audit.lost:
         status = DoctorStatus.WARN if audit.unreadable else DoctorStatus.PASS
         return DoctorFinding(
