@@ -53,6 +53,7 @@ class McpTool(StrEnum):
     PIN_STAGE_AGENT = "loregarden_pin_stage_agent"
     LAND_TICKET = "loregarden_land_ticket"
     REPAIR_INTEGRATION_BRANCH = "loregarden_repair_integration_branch"
+    RECORD_DELIVERY = "loregarden_record_delivery"
     MERGE_PULL_REQUEST = "loregarden_merge_pull_request"
     MERGE_QUEUE_STATUS = "loregarden_merge_queue_status"
     ENQUEUE_MERGE = "loregarden_enqueue_merge"
@@ -524,6 +525,10 @@ TRIAGE_OPS_MCP_TOOLS: tuple[McpTool, ...] = (
     McpTool.REQUEUE_TICKET,
     McpTool.PIN_STAGE_AGENT,
     McpTool.LAND_TICKET,
+    # Records the base commit that delivered a ticket closed as already shipped
+    # under another ticket: triage's own reading, which no stage makes about the
+    # ticket it runs (`services.delivery_record`).
+    McpTool.RECORD_DELIVERY,
     # Repairs the tree's integration branch: the move a "Merge conflict:" card
     # asks for, when the base already holds the work or the merge is clean.
     McpTool.REPAIR_INTEGRATION_BRANCH,

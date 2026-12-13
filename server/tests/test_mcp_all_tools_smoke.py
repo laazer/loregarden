@@ -133,6 +133,12 @@ NEEDS_A_CLAUDE_SESSION = "loregarden_ask_earlier_stage"
 #   runs. test_operator_relay.py drives it through execute_tool, as a chat caller and as
 #   a refused pipeline stage.
 NEEDS_A_PENDING_INBOX_ITEM = "loregarden_relay_operator_answer"
+#   loregarden_record_delivery -> records the base commit that delivered a done ticket
+#   whose work shipped under another ticket, so it needs a done ticket, a git repository
+#   with a remote, and a commit the base holds; the seed has none of that, and its honest
+#   answer here is a refusal. test_delivery_record.py drives it through execute_tool
+#   against a real repository, recording one delivery and refusing an open ticket.
+NEEDS_A_DELIVERED_COMMIT = "loregarden_record_delivery"
 
 
 def _rpc(client: TestClient, method: str, params: dict | None = None, rpc_id: int = 1) -> dict:
@@ -732,6 +738,7 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
         NEEDS_AN_INITIATIVE_WITH_PIECES,
         NEEDS_A_CLAUDE_SESSION,
         NEEDS_A_PENDING_INBOX_ITEM,
+        NEEDS_A_DELIVERED_COMMIT,
     }
     assert set(ordered) | exempt >= advertised, (
         f"tool advertised but not covered here: {sorted(advertised - (set(ordered) | exempt))}"
