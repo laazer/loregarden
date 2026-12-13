@@ -220,7 +220,9 @@ def test_recording_writes_the_learning_to_memory_first(db_session, bug):
 
     assert result["learning"]["graph"]["title"].startswith("A block written outside settle_block")
     workspace = db_session.get(Workspace, bug.workspace_id)
-    found = AgentMemoryService.from_settings().search("settle_block", workspace_slug=workspace.slug)
+    found = AgentMemoryService.from_settings().search(
+        "settle_block", workspace_slugs=[workspace.slug]
+    )
     assert found, "the learning must be readable where the next agent searches"
     assert latest_fix_coverage(db_session, bug) == FixCoverage(**ANSWERS)
 

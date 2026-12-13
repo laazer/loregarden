@@ -22,8 +22,14 @@ from pathlib import Path
 
 import pytest
 from loregarden.mcp.tools import execute_tool, normalize_tool_arguments
-from loregarden.models.domain import GroundingVerdict, Worktree, WorktreeState
+from loregarden.models.domain import (
+    GroundingVerdict,
+    WorkItemType,
+    Worktree,
+    WorktreeState,
+)
 from loregarden.services.git.git_subprocess import run_git
+from loregarden.services.memory_service import AgentMemoryService
 from loregarden.services.symbol_map import build_symbol_map
 from loregarden.services.symbol_map.checkout_identity import identify
 from loregarden.services.symbol_map.grounding import (
@@ -34,8 +40,10 @@ from loregarden.services.symbol_map.grounding import (
 from sqlmodel import Session
 from tests.factories import make_agent_run, make_ticket, make_workspace
 from tests.symbol_map_repos import (  # noqa: F401 - fixtures resolved by name
+    FOREIGN_ANCHOR_NAME,
     TS_ANCHOR_NAME,
     commit_unindexed_change,
+    foreign_grounding_repo_fixture,
     grounding_repo_fixture,
 )
 
@@ -564,3 +572,266 @@ def test_a_full_page_of_anchored_hits_each_carries_its_own_verdict(mapped_world)
     for hit in hits:
         assert hit["grounding"]["verdict"] == GroundingVerdict.GROUNDED.value
         assert hit["grounding"]["anchors"][0]["location"] == "pkg/alpha.py:1"
+
+
+# ==========================================================================
+# AC12 (lg-carry-product-829) — a foreign claim is never graded against THIS
+# checkout
+# ==========================================================================
+#
+# `claim_verdicts` resolves every anchor against one checkout's partition and
+# is correct: it knows nothing about scope, and it is not where this is fixed.
+# The partition goes where the hits are — `_annotate_search` — because that is
+# the only place that knows which workspace a hit came out of.
+#
+# Skipping it does not produce an absent verdict. It produces `MISSING`, the
+# worst-severity verdict in `symbol_map_enums`, which asserts that the code a
+# claim describes was DELETED. The truth is that the code is in another
+# repository. So each test below names `missing` as the wrong answer rather
+# than merely asserting `unverifiable`: a partition that graded foreign hits
+# and happened to return UNVERIFIABLE for an unrelated reason would otherwise
+# pass.
+
+
+FOREIGN_WS = "kb-other"
+
+#: Quoted rather than imported, so a change to the production string fails in
+#: this suite instead of silently making the assertions that exclude it vacuous.
+_NO_RUN_REASON_TEXT = "this call carries no run, so there is no checkout to verify against"
+
+
+@pytest.fixture(name="two_workspace_world")
+def two_workspace_world_fixture(mapped_world, foreign_grounding_repo):
+    """The mapped world, plus a second workspace in the same initiative.
+
+    The foreign workspace gets a REAL checkout with a REAL symbol map, and its
+    one anchorable symbol (`pkg.omega.elsewhere`) exists in no other fixture
+    tree. That asymmetry is the whole point: an anchor both checkouts share
+    grades GROUNDED against either of them and proves nothing.
+    """
+    session, workspace, ticket, run = mapped_world
+    other = make_workspace(session, slug=FOREIGN_WS, repo_path=str(foreign_grounding_repo))
+    build_symbol_map(session, other.id, foreign_grounding_repo)
+    initiative = make_ticket(
+        session,
+        workspace_id=None,
+        external_id="kb-init",
+        title="Shared",
+        work_item_type=WorkItemType.INITIATIVE,
+    )
+    ticket.parent_ticket_id = initiative.id
+    session.add(ticket)
+    other_ticket = make_ticket(
+        session,
+        workspace_id=other.id,
+        external_id="kb-other-1",
+        parent_ticket_id=initiative.id,
+    )
+    other_run = make_agent_run(
+        session, workspace_id=other.id, ticket_id=other_ticket.id, run_code="R-other"
+    )
+    session.commit()
+    return session, workspace, ticket, run, other, other_ticket, other_run
+
+
+def _foreign_anchored_memory(session, other_run) -> None:
+    """A learning WRITTEN BY the foreign workspace, through the real tool.
+
+    Written by the real write path rather than planted: `claim_verdicts` reads
+    `anchors_json` through `decode_anchors`, and a hand-built list is CORRUPT
+    to it — which produces UNVERIFIABLE with no checks and an entirely
+    different reason, so a planted row makes these tests pass for a reason
+    that has nothing to do with the partition.
+    """
+    execute_tool(
+        session,
+        "loregarden_upsert_memory",
+        {
+            "title": "A grounded claim from elsewhere",
+            "body": "It says so, over there.",
+            "workspace_slug": FOREIGN_WS,
+            "anchors": FOREIGN_ANCHOR_NAME,
+        },
+        run_id=other_run.id,
+    )
+
+
+def _scoped_search(session, run_id: str, ticket_id: str) -> dict:
+    return json.loads(
+        execute_tool(
+            session,
+            "loregarden_search_memory",
+            {"query": "grounded", "workspace_slug": WS, "ticket_id": ticket_id},
+            run_id=run_id,
+        )
+    )
+
+
+def test_a_foreign_anchored_hit_is_unverifiable_and_never_missing(two_workspace_world):
+    """AC12, and Risk 1 — wrong, confident, and invisible.
+
+    `MISSING` is the worst-severity verdict and asserts a deletion nobody
+    observed, and `kb`'s map has no `pkg.omega.elsewhere`.
+
+    The verdict assertion alone is NOT enough, which is why the reason is
+    asserted beside it: a skipped partition can also land on UNVERIFIABLE by
+    the no-entry route — a claim whose stored anchors `claim_verdicts` could
+    not read gets UNVERIFIABLE with no checks and a corruption reason. Both
+    wrong answers must be excluded here, not only the loud one.
+    """
+    session, _workspace, ticket, run, _other, _other_ticket, other_run = two_workspace_world
+    _foreign_anchored_memory(session, other_run)
+
+    [hit] = _scoped_search(session, run.id, ticket.external_id)["graph"]
+
+    verdict = hit["grounding"]["verdict"]
+    assert verdict != GroundingVerdict.MISSING.value, (
+        "a claim about another repository is not a deletion in this one"
+    )
+    assert verdict == GroundingVerdict.UNVERIFIABLE.value
+    assert hit["grounding"]["reason"] != _NO_RUN_REASON_TEXT
+    assert hit["grounding"]["anchors"], "the claim was anchored, in another repository"
+
+
+def test_the_reason_on_a_foreign_hit_names_the_workspace_the_claim_belongs_to(
+    two_workspace_world,
+):
+    """AC12's reason clause. UNVERIFIABLE with no reason is a defect, and a
+    reason that does not say WHICH workspace leaves the reader unable to go
+    and look."""
+    session, _workspace, ticket, run, _other, _other_ticket, other_run = two_workspace_world
+    _foreign_anchored_memory(session, other_run)
+
+    [hit] = _scoped_search(session, run.id, ticket.external_id)["graph"]
+
+    reason = hit["grounding"]["reason"]
+    assert reason, "UNVERIFIABLE with no reason is a defect, not a terse reply"
+    assert FOREIGN_WS in reason, f"the reason must name the workspace: {reason!r}"
+
+
+def test_a_foreign_hit_is_not_reported_as_the_no_entry_case(two_workspace_world):
+    """AC12's other excluded answer. `claim_verdicts`' docstring makes the
+    distinction load-bearing: no entry is reserved for a claim that was never
+    anchored. This claim WAS anchored — in another repository — and the
+    `anchors` list must still name what it was anchored to."""
+    session, _workspace, ticket, run, _other, _other_ticket, other_run = two_workspace_world
+    _foreign_anchored_memory(session, other_run)
+
+    [hit] = _scoped_search(session, run.id, ticket.external_id)["graph"]
+
+    assert hit["grounding"]["anchors"], "an anchored claim keeps its anchors"
+    assert [a["qualified_name"] for a in hit["grounding"]["anchors"]] == [FOREIGN_ANCHOR_NAME]
+    assert hit["grounding"]["reason"] != _NO_RUN_REASON_TEXT, (
+        "this call carries a run; the no-run reason would be the wrong cause"
+    )
+
+
+def test_an_own_workspace_anchored_hit_is_graded_exactly_as_it_is_today(two_workspace_world):
+    """AC12's companion, and the test that keeps the fix from being "grade
+    nothing". The partition must change the foreign half only."""
+    session, _workspace, ticket, run, _other, _other_ticket, other_run = two_workspace_world
+    _foreign_anchored_memory(session, other_run)
+    execute_tool(
+        session,
+        "loregarden_upsert_memory",
+        _memory_args(anchors="pkg.alpha.steady"),
+        run_id=run.id,
+    )
+
+    hits = {
+        hit["workspace_slug"]: hit
+        for hit in _scoped_search(session, run.id, ticket.external_id)["graph"]
+    }
+
+    mine = hits[WS]["grounding"]
+    assert mine["verdict"] == GroundingVerdict.GROUNDED.value
+    assert mine["anchors"][0]["location"] == "pkg/alpha.py:1"
+    assert hits[FOREIGN_WS]["grounding"]["verdict"] == GroundingVerdict.UNVERIFIABLE.value
+
+
+def test_an_unanchored_foreign_hit_gains_no_grounding_object_at_all(two_workspace_world):
+    """The compatibility pin, carried across the partition: a node with no
+    anchors is byte-identical to what it was. Annotating every foreign hit —
+    anchored or not — would make the partition itself a reply change."""
+    session, _workspace, ticket, run, _other, _other_ticket, _other_run = two_workspace_world
+    memory = AgentMemoryService.from_settings()
+    memory.require_graph(FOREIGN_WS).upsert_node(
+        title="A grounded claim with no anchors",
+        body="It says so.",
+        workspace_slug=FOREIGN_WS,
+        node_type="learning",
+    )
+
+    [hit] = _scoped_search(session, run.id, ticket.external_id)["graph"]
+
+    assert hit["workspace_slug"] == FOREIGN_WS
+    assert "grounding" not in hit
+
+
+def test_the_partition_is_by_the_workspace_the_hit_came_from_not_by_the_scope(
+    two_workspace_world,
+):
+    """BREAKER for AC12: "the scope is wider than one workspace, so grade
+    nothing" passes every test above except this one. An agent that searches
+    with initiative scope and gets back UNVERIFIABLE for its OWN anchored
+    learnings has lost grounding entirely — the whole feature, silently.
+    """
+    session, _workspace, ticket, run, _other, _other_ticket, _other_run = two_workspace_world
+    execute_tool(
+        session,
+        "loregarden_upsert_memory",
+        _memory_args(anchors="pkg.alpha.steady"),
+        run_id=run.id,
+    )
+
+    [hit] = _scoped_search(session, run.id, ticket.external_id)["graph"]
+
+    assert hit["workspace_slug"] == WS
+    assert hit["grounding"]["verdict"] == GroundingVerdict.GROUNDED.value
+
+
+def test_a_hit_from_outside_the_runs_own_checkout_is_never_graded_missing(
+    two_workspace_world,
+):
+    """AC12 on the call that names another workspace's slug.
+
+    The partition keys on the REQUESTED slug, so a run standing in `kb` that
+    passes `workspace_slug=kb-other` reports every `kb-other` hit as its own
+    and grades it against `kb`'s partition — which is Risk 1 exactly: the
+    verdict comes back `missing`, the worst-severity verdict, asserting that
+    code nobody deleted was deleted, about a repository this checkout has
+    never seen. `missing` is named here as the wrong answer rather than only
+    asserting `unverifiable`, the same way the AC12 tests above do.
+
+    The grading question is "is this claim's code in the tree in front of
+    me", so the key is the workspace of the run's own checkout
+    (`_run_checkout`), not the slug the caller asked about.
+    """
+    session, _workspace, ticket, run, _other, _other_ticket, other_run = two_workspace_world
+    _foreign_anchored_memory(session, other_run)
+
+    reply = json.loads(
+        execute_tool(
+            session,
+            "loregarden_search_memory",
+            {
+                "query": "grounded",
+                "workspace_slug": FOREIGN_WS,
+                "ticket_id": ticket.external_id,
+            },
+            run_id=run.id,
+        )
+    )
+
+    [hit] = reply["graph"]
+    assert hit["workspace_slug"] == FOREIGN_WS
+    grounding = hit["grounding"]
+    assert grounding["verdict"] != GroundingVerdict.MISSING.value, (
+        "a claim about another repository is not a deletion in this one, "
+        "whichever slug the caller passed"
+    )
+    assert grounding["verdict"] == GroundingVerdict.UNVERIFIABLE.value
+    assert grounding["reason"], "UNVERIFIABLE with no reason is a defect, not a terse reply"
+    assert FOREIGN_WS in grounding["reason"], (
+        f"the reason must name the workspace the claim belongs to: {grounding['reason']!r}"
+    )
