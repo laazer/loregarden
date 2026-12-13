@@ -938,6 +938,35 @@ _RUN_AWARE_HANDLERS = {
 }
 
 
+def _run_ticket_sanctions_tool(
+    session: Session, run_id: str, name: str, arguments: dict[str, Any]
+) -> bool:
+    """Whether the ticket this run belongs to has a rule naming this exact call.
+
+    The denial list stops a stage agent wandering into a tool it should not
+    reach; a ticket-scoped allowlist rule is a person deciding that this ticket
+    is the exception (lg-carry-product-3293). Without a `run_id` there is no
+    ticket to read a rule off, so nothing is sanctioned.
+    """
+    if not run_id:
+        return False
+    from loregarden.models.domain import AgentRun  # noqa: PLC0415
+    from loregarden.services.permission_allowlist import (  # noqa: PLC0415
+        ticket_allowlist_sanctions,
+    )
+
+    run = session.get(AgentRun, run_id)
+    if run is None or not run.ticket_id:
+        return False
+    return ticket_allowlist_sanctions(
+        session,
+        ticket_id=run.ticket_id,
+        stage_key=run.stage_key,
+        tool_name=name,
+        tool_input=arguments,
+    )
+
+
 @keeps_own_spec_edits
 def execute_tool(
     session: Session,
@@ -965,10 +994,14 @@ def execute_tool(
     for exactly that reason. That gap is recorded debt (a9-create-ticket-mcp-tool),
     pending a2-per-agent-server-policy's real per-agent x per-server policy table.
     """
-    reject_orchestrated_tool_denial(name, orchestrated=orchestrated)
+    arguments = normalize_tool_arguments(name, arguments)
+    reject_orchestrated_tool_denial(
+        name,
+        orchestrated=orchestrated,
+        sanctioned=_run_ticket_sanctions_tool(session, run_id, name, arguments),
+    )
 
     svc = OrchestrationCallbackService(session)
-    arguments = normalize_tool_arguments(name, arguments)
     reject_orchestrated_argument_denial(name, arguments, orchestrated=orchestrated)
 
     table_handler = EXTENDED_TOOLS.get(name)

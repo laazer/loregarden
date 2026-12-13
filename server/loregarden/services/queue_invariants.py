@@ -272,6 +272,92 @@ def _reclaim_busy_lanes(session: Session, violations: Sequence[Violation]) -> in
     return repaired
 
 
+#: An entry occupying its lane. A waiting entry beside one of these is normal —
+#: the entry that continues a ticket is queued before its run ends, so a crash
+#: between the two loses nothing (`reload_hold`) — but only if it was queued
+#: *for* that run. One that predates it is the older release, and would run the
+#: same stage again when the lane frees.
+_HOLDING_STATUSES = (QueuePosition.PROMOTED, QueuePosition.ACTIVE, QueuePosition.REPAIRING)
+
+
+def _holding_since(session: Session) -> dict[str, object]:
+    """When each ticket's lane-holding entry was created, newest first."""
+    holding = session.exec(
+        select(QueuedRun)
+        .where(col(QueuedRun.status).in_(_HOLDING_STATUSES))
+        .order_by(col(QueuedRun.created_at))
+    ).all()
+    return {entry.ticket_id: entry.created_at for entry in holding}
+
+
+def _duplicate_waiting_entries(session: Session) -> list[QueuedRun]:
+    """Waiting entries no release needs: every one but the earliest, per ticket,
+    and any that predates the entry now holding that ticket's lane."""
+    waiting = list(
+        session.exec(
+            select(QueuedRun)
+            .where(col(QueuedRun.status).in_(WAITING_STATUSES))
+            .order_by(col(QueuedRun.created_at))
+        ).all()
+    )
+    started_at = _holding_since(session)
+    seen: set[str] = set()
+    extras: list[QueuedRun] = []
+    for entry in waiting:
+        held = started_at.get(entry.ticket_id)
+        if entry.ticket_id in seen or (held is not None and entry.created_at < held):
+            extras.append(entry)
+        else:
+            seen.add(entry.ticket_id)
+    return extras
+
+
+def duplicate_waiting_entries(session: Session) -> list[Violation]:
+    return [
+        Violation(
+            subject_id=entry.id,
+            ticket_id=entry.ticket_id,
+            entered_at=entry.created_at,
+            detail=(
+                f"lane {entry.slot_number} entry {entry.id} is a second entry queued to run the "
+                "same ticket an earlier waiting entry already carries"
+            ),
+        )
+        for entry in _duplicate_waiting_entries(session)
+    ]
+
+
+def cancel_duplicate_waiting_entries(session: Session, violations: Sequence[Violation]) -> int:
+    """Cancel the extras, keeping the earliest. Re-read: a lane may have started one.
+
+    Only a waiting entry is cancelled, so nothing that holds a slot is touched
+    and no running work is interrupted.
+    """
+    wanted = {violation.subject_id for violation in violations}
+    extras = [entry for entry in _duplicate_waiting_entries(session) if entry.id in wanted]
+    for entry in extras:
+        entry.status = QueuePosition.CANCELLED
+        entry.failure_reason = "A single entry already carries this ticket's release."
+        session.add(entry)
+    session.commit()
+    return len(extras)
+
+
+ONE_WAITING_ENTRY_PER_TICKET = Invariant(
+    name="one_waiting_entry_per_ticket",
+    ticket="lg-carry-product-3297",
+    statement="no ticket has more than one lane entry waiting to run it",
+    detect=duplicate_waiting_entries,
+    repair=cancel_duplicate_waiting_entries,
+    reentry=InvariantReentry.DEFECT,
+    since=date(2026, 12, 13),
+    prevented_by=(
+        "server/tests/test_dependency_release.py"
+        "::test_a_held_ticket_whose_entry_is_already_queued_is_not_released_again"
+    ),
+)
+
+
 EVERY_BUSY_LANE_HAS_AN_OCCUPANT = Invariant(
     name="every_busy_lane_has_an_occupant",
     ticket="lg-milestone-that-775",

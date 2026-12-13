@@ -1,4 +1,5 @@
 import logging
+from pathlib import Path
 from typing import Annotated
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
@@ -46,7 +47,11 @@ from loregarden.services.initiative_coverage import covered_ticket_ids, members_
 from loregarden.services.operations import OperationId
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
-from loregarden.services.path_browser import read_import_files
+from loregarden.services.path_browser import (
+    assert_browse_allowed,
+    import_display_path,
+    read_import_files,
+)
 from loregarden.services.piece_model import ESTIMATE_BOUNDS
 from loregarden.services.queue_admission import QueueAdmissionService
 from loregarden.services.review_kit import TicketVisuals
@@ -72,6 +77,7 @@ from loregarden.services.tickets.ticket_detail_view import (
     ticket_detail,
 )
 from loregarden.services.tickets.ticket_ids import resolve as resolve_external_id
+from loregarden.services.tickets.ticket_import import ImportSource
 from loregarden.services.tickets.ticket_import_service import TicketImportService
 from loregarden.services.tickets.ticket_service import TicketService
 from loregarden.services.tickets.ticket_summaries import apply_ticket_query_filters, workspace_scope
@@ -285,7 +291,9 @@ def preview_ticket_import(
     svc = TicketImportService(session)
     response = svc.preview(
         workspace_slug=body.workspace_slug,
-        files=[(file.name, file.content) for file in body.files],
+        # Content posted in the request body has no path on this machine, so
+        # these items carry no provenance and no display path (R4).
+        files=[ImportSource(name=file.name, content=file.content) for file in body.files],
         mode=body.mode or "smart",
     )
     return JSONResponse(content=response.model_dump(exclude_none=True))
@@ -299,7 +307,20 @@ def preview_ticket_import_paths(
     if not body.file_paths:
         raise HTTPException(400, "At least one file path is required")
     try:
-        files = read_import_files(body.file_paths)
+        # `browse_root` is scope-checked like the files it is compared against:
+        # it is a path an API caller supplies and the server echoes into a
+        # stored ticket's provenance.
+        if body.browse_root.strip():
+            assert_browse_allowed(Path(body.browse_root.strip()))
+        files = [
+            ImportSource(
+                name=name,
+                content=content,
+                source_path=path,
+                source_relative_path=import_display_path(path, browse_root=body.browse_root),
+            )
+            for name, content, path in read_import_files(body.file_paths)
+        ]
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     svc = TicketImportService(session)
@@ -315,7 +336,11 @@ def import_tickets(
     if not body.tickets:
         raise HTTPException(400, "At least one ticket is required")
     svc = TicketImportService(session)
-    result = svc.import_tickets(workspace_slug=body.workspace_slug, tickets=body.tickets)
+    result = svc.import_tickets(
+        workspace_slug=body.workspace_slug,
+        tickets=body.tickets,
+        parent_external_id=body.parent_external_id,
+    )
     if result.errors:
         # Any parent-link / validation failure makes the batch unclean — including
         # partial creates (initiative ok, feature under it rejected). Callers must
