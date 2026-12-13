@@ -782,6 +782,10 @@ def start_ready_work(
     ctx, plan = _plan_nodes(session, initiative_id)
     lanes = QueueLaneService(session)
     outcome: dict[str, StartWorkOutcome] = {}
+    # The autopilot's budget, so a start by name cannot run past `max_parallel`:
+    # the Drive chat names ready tickets in batches, and nothing counted them.
+    in_flight, _ = _candidates(ctx, frozenset())
+    running = len(_spending_a_slot(in_flight))
     for ticket_id in ticket_ids:
         node = ctx.graph.nodes.get(ticket_id)
         if node is None or node.external:
@@ -806,8 +810,17 @@ def start_ready_work(
                 detail=f"not ready: {node.status.value}"
                 + (f" (waiting on {waiting})" if waiting else ""),
             )
+        elif running >= plan.max_parallel:
+            outcome[ticket_id] = StartWorkOutcome(
+                status=StartWorkStatus.REFUSED,
+                detail=(
+                    f"every slot is taken ({running} running of max_parallel "
+                    f"{plan.max_parallel}); start it when one frees up, or raise max_parallel"
+                ),
+            )
         else:
             queued = _dispatch(session, plan, node, lanes)
+            running += int(queued)
             outcome[ticket_id] = StartWorkOutcome(
                 status=StartWorkStatus.QUEUED if queued else StartWorkStatus.REFUSED,
                 detail="queued" if queued else "refused — see the autopilot log",
