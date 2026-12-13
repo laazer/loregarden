@@ -19,6 +19,7 @@ server/mutants/
 # loregarden reads from a repo are committed like any other workspace's.
 .loregarden/*
 !.loregarden/review.yaml
+!.loregarden/instances.yaml
 # No trailing slash: worktrees hold node_modules as a link to the main
 # checkout's, and a pattern ending in / matches only a directory.
 client/node_modules
