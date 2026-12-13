@@ -762,7 +762,27 @@ export function ApprovalCard({
       )}
       {isGate && <BringInChangesButton workspaceSlug={approval.workspace_slug} />}
       <div style={{ display: "flex", borderTop: "1px solid var(--bd)" }}>
-        {approval.ignore_only ? (
+        {approval.self_closing ? (
+          // A publish card: Approve and Reject are refused until the base holds
+          // the work, when the sweep closes it. Dismiss always closes it; the
+          // server files a fresh card if the next publish fails too.
+          <div style={{ display: "flex", flexDirection: "column", width: "100%" }}>
+            <p role="note" style={{ margin: 0, padding: "8px 12px", fontSize: "var(--fs-small)", color: "var(--txm)" }}>
+              This closes by itself once the base holds the work. To publish now, run the command above.
+              Dismissing it loses nothing: if the work is still unpublished, the next attempt files a new card.
+            </p>
+            <Button
+              variant="secondary"
+              style={{ flex: 1, borderRadius: 0 }}
+              disabled={isSubmitting}
+              aria-haspopup={requestIgnore && ignoreConfirms ? "dialog" : undefined}
+              aria-expanded={requestIgnore && ignoreConfirms ? ignoreModalOpen : undefined}
+              onClick={requestIgnore ?? (() => onReject())}
+            >
+              Dismiss
+            </Button>
+          </div>
+        ) : approval.ignore_only ? (
           // A stopped merge-queue entry: nothing acts on Approve or Reject, and
           // its retry is the command the card shows. Inspect, where the surface
           // has it, still follows. Without an Ignore flow on this surface,

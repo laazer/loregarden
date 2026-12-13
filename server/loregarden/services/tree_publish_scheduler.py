@@ -50,6 +50,7 @@ from loregarden.services.git.git_merge_noco import rev
 from loregarden.services.prepared_action import PreparedAction
 from loregarden.services.publish_cards import (
     PUBLISH_CARD_PREFIX,
+    is_publish_card,
     note_card_tip,
     pending_publish_cards,
     publish_card_title,
@@ -399,10 +400,12 @@ def refuse_closing_unpublished(session: Session, approval: Approval) -> None:
     is how work is abandoned on purpose). Anything else is refused with what
     finishes it. The base is fetched first: "I merged the PR" is the usual reason
     to close, and the merge is on the remote before anyone pulls it.
+
+    Approve and reject only: dismissing (`ApprovalService.ignore`) is allowed,
+    because `unpublished_trees` now finds a tree whose card is gone and
+    publishes it again, filing a fresh card if that fails too.
     """
-    if approval.kind is not ApprovalKind.HUMAN_ACTION or not approval.title.startswith(
-        PUBLISH_CARD_PREFIX
-    ):
+    if not is_publish_card(approval):
         return
     root = session.get(Ticket, approval.ticket_id) if approval.ticket_id else None
     workspace = workspace_for_ticket(session, root) if root else None
@@ -426,9 +429,9 @@ def refuse_closing_unpublished(session: Session, approval: Approval) -> None:
         return
     raise ValueError(
         f"{base} does not hold the work on `{branch}` yet, so closing this card would leave "
-        f"{root.external_id}'s landed work unpublished with nothing tracking it. Publish again "
+        f"{root.external_id}'s landed work unpublished. Publish again "
         f"(`{_republish_command(root)}`) or merge its PR, and the card closes by itself once "
-        f"{base} holds the work. To abandon the work, delete `{branch}` first."
+        f"{base} holds the work; or dismiss it, and the next publish attempt files a new one."
     )
 
 
