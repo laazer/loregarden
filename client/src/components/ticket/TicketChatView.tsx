@@ -8,6 +8,7 @@ import { useTicketApprovals } from "../../hooks/useTicketApprovals";
 import { useTicketChatSession } from "../../hooks/useTicketChatSession";
 import type { TicketWork } from "../../hooks/useTicketWork";
 import { sendCardAnswer, showsChatWalker } from "../../lib/chatSession";
+import { postedQuestionIds } from "../../lib/operatorQuestions";
 import { COMPOSER_PLACEHOLDER, TICKET_NOT_STARTED_PROMPTS } from "../../lib/dockChatPrompts";
 import { TRIAGE_AGENT_NAME } from "../../lib/triageAgent";
 import { placeRunSteps } from "../../lib/ticketChatSteps";
@@ -96,7 +97,10 @@ export function TicketChatView({
       // silent-ok: stop is a mutation with meta.errorTitle; the global toast reports it.
     });
 
-  const pending = approvals.data ?? [];
+  // A question an agent asked is posted into the thread as its own card; listing
+  // it again in the trailing ask would show the same question twice.
+  const carded = useMemo(() => postedQuestionIds(session.messages), [session.messages]);
+  const pending = (approvals.data ?? []).filter((approval) => !carded.has(approval.id));
   // The thread is the ticket's whole story: what was said, and between it the
   // stages that ran, each where it ended. A stage still running sits after every
   // message, so what is live is always the newest thing and streams in place.
