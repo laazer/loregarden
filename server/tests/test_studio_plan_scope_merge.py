@@ -322,18 +322,27 @@ def test_the_expanded_ref_itself_survives_its_own_expansion(db_session):
 
 
 def test_refs_are_stable_across_three_successive_expansions(db_session):
-    """ "refs stable across at least three successive expansions"."""
+    """ "refs stable across at least three successive expansions".
+
+    The three refs expanded are nested, not overlapping: expanding `init` would
+    replace the WHOLE subtree under it (which the subtree test above pins), so
+    the other two rounds' work would legitimately be gone and this would be a
+    test of deletion rather than of ref stability.
+    """
     row = session_with_draft(db_session, seeded_draft())
     keep_before = next(entry for entry in draft_of(row) if entry["ref"] == "f-keep")
 
-    for index, (parent, child) in enumerate(
-        [("m-tinker", "t-1"), ("m-lore", "l-1"), ("init", "m-extra")]
-    ):
+    rounds = [
+        ("m-tinker", "t-1", "feature"),
+        ("m-lore", "l-1", "feature"),
+        ("t-1", "c-1", "capability"),
+    ]
+    for index, (parent, child, work_item_type) in enumerate(rounds):
         reply = scope_reply(
             [
                 {
                     "ref": child,
-                    "work_item_type": "milestone" if parent == "init" else "feature",
+                    "work_item_type": work_item_type,
                     "parent_ref": parent,
                     "title": f"Round {index}",
                     "workspace_slug": "tinkercg",
@@ -343,11 +352,15 @@ def test_refs_are_stable_across_three_successive_expansions(db_session):
         ticket_studio_service._apply_scope_to_session(row, reply, expand_ref=parent)
 
     after = {entry["ref"]: entry for entry in draft_of(row)}
-    assert {"init", "m-lore", "m-tinker", "t-1", "l-1", "m-extra"} <= set(after)
+    assert {"init", "m-lore", "m-tinker", "t-1", "l-1", "c-1"} <= set(after)
     # f-keep sat under m-lore, which round two expanded, so it is legitimately
     # gone; m-tinker's expansion in round one must not have touched it.
     assert keep_before["depends_on"] == ["lg-carry-product-1"]
+    assert "f-keep" not in after
+    # Every surviving ref is spelled exactly as it was: no expansion renumbered
+    # a ref its siblings' edges point at.
     assert after["t-1"]["ref"] == "t-1"
+    assert after["c-1"]["parent_ref"] == "t-1"
     assert after["m-tinker"]["title"] == "TinkerCG milestone"
 
 

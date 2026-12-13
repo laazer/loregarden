@@ -1,0 +1,265 @@
+/*
+ * The plan review table (TicketStudioPlanReview.tsx).
+ *
+ * No motion here, deliberately: the restraint pass removed all of it from this
+ * table. Hundreds of rows that stagger in are a surface animating rather than
+ * appearing, and a commit's progress is text because a half-commit's recovery
+ * needs the item number. The only loop on the surface is PaneSkeleton's
+ * shimmer, which stops when the rows land.
+ */
+
+.plan-review {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.plan-review-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.plan-review-filter-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.plan-review-filter-label {
+  font: 500 var(--fs-micro) / 1.5 var(--ui);
+  color: var(--txm);
+}
+
+.plan-review-filter-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-small);
+  color: var(--txm);
+}
+
+/*
+ * The six columns need ~770px. Where the pane is narrower than that the table
+ * scrolls sideways inside this box; `overflow: visible` spilled `Relates to`
+ * past the viewport edge, where no scroll of any kind reached it — measured at
+ * 1600, 1920 and 2560, because the pane's width does not follow the monitor's.
+ */
+.plan-review-table-wrap {
+  min-width: 0;
+  overflow-x: auto;
+}
+
+.plan-review-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--fs-small);
+}
+
+.plan-review-table th {
+  padding: 5px 8px;
+  text-align: left;
+  font: 500 var(--fs-micro) / 1.5 var(--ui);
+  color: var(--txm);
+  border-bottom: 1px solid var(--bd2);
+}
+
+.plan-review-table td {
+  padding: 5px 8px;
+  vertical-align: top;
+  border-bottom: 1px solid var(--bd1);
+  color: var(--txh);
+}
+
+.plan-review-sort {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: none;
+  background: transparent;
+  padding: 0;
+  cursor: pointer;
+  color: inherit;
+  font: inherit;
+}
+
+/* Refs are identifiers: mono, and figures that line up down the column. */
+.plan-review-ref,
+.plan-review-edges {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--fs-micro);
+  color: var(--txm);
+}
+
+.plan-review-waits-for,
+.plan-review-relates-to {
+  display: table-cell;
+}
+
+.plan-review-waits-for .status-chip,
+.plan-review-relates-to .status-chip {
+  margin-left: 6px;
+}
+
+.plan-review-open {
+  border: none;
+  background: transparent;
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
+  color: inherit;
+  font: inherit;
+}
+
+.plan-review-open:disabled {
+  cursor: default;
+  color: var(--txm);
+}
+
+.plan-review-include {
+  width: 1%;
+  white-space: nowrap;
+}
+
+/* The group header is a row, not a region: one line, no box of its own. */
+.plan-review-group > td {
+  padding-top: 12px;
+  background: var(--bg2);
+}
+
+.plan-review-group-name {
+  font: 600 var(--fs-micro) / 1.5 var(--ui);
+  color: var(--txh);
+}
+
+.plan-review-group-count {
+  margin-left: 8px;
+  font-size: var(--fs-micro);
+  color: var(--txl);
+}
+
+.plan-review-progress,
+.plan-review-failure-copy {
+  margin: 0;
+  font-size: var(--fs-small);
+  color: var(--txh);
+}
+
+.plan-review-failure {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--red);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--red) 10%, transparent);
+}
+
+/*
+ * 129 created ids would be a screen of them above the table the operator came
+ * here to read, so the list scrolls inside the notice. Safe to clip: every row
+ * is a link, so a keyboard reaches the region by tabbing into it — which is
+ * exactly what `scrollable-region-focusable` asks of a clipped region.
+ */
+.plan-review-created {
+  margin: 0;
+  max-height: 180px;
+  overflow-y: auto;
+  padding-left: 18px;
+  font-family: var(--mono);
+  font-size: var(--fs-micro);
+  color: var(--txm);
+}
+
+.plan-review-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  font-size: var(--fs-small);
+  color: var(--txm);
+}
+
+.plan-review-empty p {
+  margin: 0;
+}
+
+.plan-review-doc-heading {
+  margin: 0 0 6px;
+  font: 600 var(--fs-micro) / 1.5 var(--ui);
+  color: var(--txm);
+}
+
+.plan-review-doc-summary {
+  color: var(--txm);
+}
+
+.plan-review-footer {
+  display: flex;
+  justify-content: flex-end;
+}
+
+/*
+ * At phone width six columns stop being comparable, so each row becomes a
+ * stacked block again — the list fallback UI-QUESTION names, and the only
+ * phone-width treatment this desk surface has.
+ */
+@media (max-width: 640px) {
+  .plan-review-table thead {
+    display: none;
+  }
+
+  .plan-review-table tr {
+    display: block;
+    padding: 6px 0;
+    border-bottom: 1px solid var(--bd1);
+  }
+
+  .plan-review-table td {
+    display: block;
+    border: none;
+    padding: 1px 0;
+  }
+}
+
+/* One row per draft item; no entrance, no stagger, nothing that moves. */
+.plan-review-row > td {
+  white-space: nowrap;
+}
+
+.plan-review-title {
+  white-space: normal;
+}
+
+.plan-review-type {
+  color: var(--txm);
+}
+
+.plan-review-documents {
+  min-width: 0;
+}
+
+.plan-review-doc-table {
+  margin-top: 2px;
+}
+
+.plan-review-doc-title {
+  color: var(--txh);
+}
+
+/*
+ * The acceptance-criteria cap mark, inside the Title cell. Red-tinted like the
+ * `Unresolvable` chip because it refuses the same commit, but plain text rather
+ * than a StatusChip: the chip is the surface's one signature move and belongs to
+ * the unresolvable edge.
+ */
+.plan-review-over-cap {
+  display: block;
+  margin-top: 2px;
+  font-size: var(--fs-micro);
+  color: var(--rdl);
+}

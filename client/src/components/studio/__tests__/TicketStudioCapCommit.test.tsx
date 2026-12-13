@@ -3,10 +3,17 @@
  *
  * Studio is the one criteria-writing surface that commits a whole draft at once,
  * so an over-cap draft fails the batch server-side with nothing on screen saying
- * which row was the problem. The row already carries an "N AC" label; the mark
- * goes there, and the commit button is disabled with a title naming that draft —
- * matching the `draftDirty` precedent, which disables the same button for the
- * same kind of reason.
+ * which row was the problem. The mark goes on the row, and the commit button is
+ * disabled with a title naming that draft — matching the `draftDirty` precedent,
+ * which disables the same button for the same kind of reason.
+ *
+ * lg-carry-product-820 moved the row: the `ticket-draft-card` list this asserted
+ * against is replaced by the plan review `<table>` for every session (UI-QUESTION
+ * conditions that on nothing), and the commit button is now the surface's footer
+ * reading `Create <N> items across <M> workspaces` (UI-ACTION). No `UI-*`
+ * criterion covers the cap mark, so it rides inside the fixed `Title` cell rather
+ * than a seventh column. The BEHAVIOUR asserted here is unchanged — a named,
+ * disabled commit and a mark on the offending row — only the shape it lives in.
  */
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor } from "@testing-library/react";
@@ -100,6 +107,9 @@ function buildSession(featureCriteria: string[]): TicketStudioSession {
     imported_tickets: [],
     reference_repos: [],
     survey: [],
+    plan_workspaces: [],
+    documents: [],
+    commit_ledger: { items: {}, edges: [], total_items: 0, total_edges: 0 },
     created_at: "2026-07-01T00:00:00Z",
     updated_at: "2026-07-01T00:00:00Z",
   };
@@ -123,7 +133,9 @@ function renderStudioPanel(featureCriteria: string[]) {
 }
 
 const commitButton = () =>
-  waitFor(() => screen.getByRole("button", { name: /create.*ticket/i }), { timeout: 10_000 });
+  waitFor(() => screen.getByRole("button", { name: /create .* items across/i }), {
+    timeout: 10_000,
+  });
 
 beforeEach(() => {
   jest.clearAllMocks();
@@ -138,13 +150,22 @@ it("commit is disabled and names the over-cap draft", async () => {
   expect(title).toContain(OVER_CAP_TITLE);
   expect(title).toContain(String(MAX_ACCEPTANCE_CRITERIA));
 
-  // The row's existing "N AC" label is where the mark goes; no new affordance.
-  // The card, not `closest("li, div")`: the title is itself a <div>, so that
-  // selector resolves to the title element and can only ever see the title.
-  const row = await waitFor(() => screen.getByText(OVER_CAP_TITLE));
-  expect(row.closest(".ticket-draft-card")).toHaveTextContent(
+  // The mark goes on the offending ROW, inside its Title cell beside the title
+  // button — `<tr>`, not the cell, so the assertion reads the whole row the way
+  // an operator scanning the table does.
+  const titleButton = await waitFor(() =>
+    screen.getByRole("button", { name: `Open ${OVER_CAP_TITLE}` }),
+  );
+  expect(titleButton.closest("tr")).toHaveTextContent(
     new RegExp(`${MAX_ACCEPTANCE_CRITERIA + 1} AC`),
   );
+  // ...and it names the cap rather than only the count, so the row says why.
+  expect(titleButton.closest("tr")).toHaveTextContent(
+    new RegExp(`over the cap of ${MAX_ACCEPTANCE_CRITERIA}`),
+  );
+  // The mark stays out of the button's accessible name, which
+  // UI-STATE-KEYBOARD-AND-MOTION fixes at `Open <title>`.
+  expect(titleButton).toHaveAccessibleName(`Open ${OVER_CAP_TITLE}`);
   expect(api.commitTicketStudioSession).not.toHaveBeenCalled();
 });
 
@@ -154,4 +175,6 @@ it("commit is enabled when every draft is at or under the cap", async () => {
 
   expect(button).toBeEnabled();
   expect(button).not.toHaveAttribute("title");
+  const titleButton = screen.getByRole("button", { name: `Open ${OVER_CAP_TITLE}` });
+  expect(titleButton.closest("tr")).not.toHaveTextContent(/over the cap/);
 });

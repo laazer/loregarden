@@ -36,46 +36,17 @@ import { runtimeSummaryLabel } from "../WorkspaceRuntimeFields";
 import { TriageModelModal } from "../TriageModelModal";
 import { describeError, pushToast } from "../../state/toastStore";
 import { ImportTicketsModal } from "../ImportTicketsModal";
-import { Button } from "../ui/Button";
 import { Input } from "../ui/Input";
 import { Textarea } from "../ui/Textarea";
 import { FinalizeImportDialog } from "./FinalizeImportDialog";
 import { ReferenceRepoPicker, ReferenceReposSection } from "./ReferenceRepos";
 import { TicketStudioChatMessages, TicketStudioComposer } from "./TicketStudioChat";
 import { TicketStudioDraftModal } from "./TicketStudioDraftModal";
+import { TicketStudioPlanReview, type PlanCommitState } from "./TicketStudioPlanReview";
+import { overCapCommitTitle } from "../../lib/studioPlanReview";
 import { StudioWorkspacePicker } from "./StudioWorkspacePicker";
 import { DEFAULT_RUNTIME } from "../../lib/runtimeSettings";
 import { errorDetail } from "../../utils/errorDetail";
-import { MAX_ACCEPTANCE_CRITERIA } from "../../lib/criterionDrafts";
-
-/** The criteria this draft would actually save, counted the way the column holds them. */
-function draftCriteriaCount(item: TicketStudioDraftItem): number {
-  return (item.acceptance_criteria ?? []).filter((criterion) => criterion.trim().length > 0)
-    .length;
-}
-
-function draftIsOverCap(item: TicketStudioDraftItem): boolean {
-  return draftCriteriaCount(item) > MAX_ACCEPTANCE_CRITERIA;
-}
-
-function draftSummaryLine(item: TicketStudioDraftItem): string {
-  const parts: string[] = [];
-  if (item.parent_ref) parts.push(`parent: ${item.parent_ref}`);
-  const criteriaCount = draftCriteriaCount(item);
-  if (criteriaCount > 0) {
-    // The mark goes beside the count that is already here: Studio commits the
-    // whole batch at once, so without it the server's refusal names a row the
-    // operator cannot see.
-    parts.push(
-      criteriaCount > MAX_ACCEPTANCE_CRITERIA
-        ? `${criteriaCount} AC — over the cap of ${MAX_ACCEPTANCE_CRITERIA}`
-        : `${criteriaCount} AC`,
-    );
-  }
-  if (item.priority !== 3) parts.push(`P${item.priority}`);
-  return parts.join(" · ");
-}
-
 function emptySessionDraft(): { title: string; brief: string; parent_ticket_id: string } {
   return { title: "", brief: "", parent_ticket_id: "" };
 }
@@ -434,18 +405,34 @@ export function TicketStudioPanel({
     selectedSessionId && commitSession.variables === selectedSessionId ? commitSession : null;
 
   const isPreview = selectedSession?.is_preview ?? false;
+  // What the plan review surface reports, in its own vocabulary. `done` keeps a
+  // committed plan read-only with no create button, which is also what stops a
+  // second commit of a plan that already landed.
+  //
+  // A PREVIEW session's failure is not a half-landed plan: it finalizes an
+  // import, its error is reported by `FinalizationConfirmation` below, and its
+  // recovery is the confirmation dialog rather than the ledger's resume. So it
+  // never reaches `error` here — the half-commit region would otherwise quote
+  // ledger counts for a commit that keeps no ledger.
+  const planCommitState: PlanCommitState = commit?.isPending
+    ? "pending"
+    : commit?.isError && !isPreview
+      ? "error"
+      : selectedSession?.status === "committed" || commit?.isSuccess
+        ? "done"
+        : "idle";
+  // A failed commit is the surface's own alert region; a failed draft READ is a
+  // StaleReadNotice over the last-good rows. They are different states, so the
+  // commit error is handed over only when it is the one that happened.
+  const planError = commit?.isError && !isPreview ? commit.error : sessionById.error;
+
   const importedTickets = selectedSession?.imported_tickets ?? [];
   const isReadOnly = selectedSession?.status === "committed";
   const selectedCount = localDraft.filter((item) => item.selected).length;
   // The commit is one batch, so one over-cap draft is refused server-side with
-  // nothing on screen saying which row. Named here instead, before the request.
-  const overCapDrafts = localDraft.filter(draftIsOverCap);
-  const overCapTitle =
-    overCapDrafts.length > 0
-      ? `${overCapDrafts
-          .map((item) => `"${item.title}"`)
-          .join(", ")} holds more than ${MAX_ACCEPTANCE_CRITERIA} acceptance criteria. Remove some, or split the extra onto a second ticket, before committing.`
-      : undefined;
+  // nothing on screen saying which row. Named here instead, before the request;
+  // the row's own mark is in the table's Title cell.
+  const overCapTitle = overCapCommitTitle(localDraft);
   const runtime = selectedSession?.runtime ?? DEFAULT_RUNTIME;
   const modelLabel = runtimeSummaryLabel(runtime, runtimeOptions);
   const hasOpenQuestions = (selectedSession?.clarifying_questions.length ?? 0) > 0;
@@ -480,7 +467,9 @@ export function TicketStudioPanel({
   const selectedWorkspace = workspaces.find((ws) => ws.slug === workspaceSlug);
 
   const renderDraftPanel = () => (
-    <aside className="ticket-studio-drafts">
+    <aside
+      className={`ticket-studio-drafts${selectedSession ? " ticket-studio-drafts--plan" : ""}`}
+    >
       <div className="ticket-studio-drafts-header">
         <span className="ticket-studio-drafts-title">Draft tickets</span>
         {isPreview && (
@@ -541,96 +530,51 @@ export function TicketStudioPanel({
 
       {!selectedSession ? (
         <p className="studio-preview-hint">Start a scoping session to generate draft tickets.</p>
-      ) : localDraft.length === 0 ? (
-        <p className="studio-preview-hint">
-          {hasOpenQuestions && !clarifyingResolved
-            ? "Answer clarifying questions, then generate tickets."
-            : "Review the brief or generate tickets to populate the draft."}
-        </p>
       ) : (
-        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-          {localDraft.map((item, index) => {
-            const summary = draftSummaryLine(item);
-            return (
-              <div
-                key={item.ref}
-                className={`ticket-draft-card${item.selected ? " selected" : ""}`}
-              >
-                <div style={{ display: "flex", alignItems: "flex-start", gap: 11 }}>
-                  <button
-                    type="button"
-                    className={`ticket-draft-check${item.selected ? " checked" : ""}`}
-                    disabled={isReadOnly}
-                    onClick={() => updateDraftItem(index, { selected: !item.selected })}
-                    aria-label={`Include ${item.title}`}
-                  >
-                    {item.selected && (
-                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="var(--onac)" strokeWidth="3.2">
-                        <path d="M20 6 9 17l-5-5" />
-                      </svg>
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    style={{
-                      flex: 1,
-                      minWidth: 0,
-                      border: "none",
-                      background: "transparent",
-                      padding: 0,
-                      textAlign: "left",
-                      cursor: "pointer",
-                      color: "inherit",
-                      font: "inherit",
-                    }}
-                    onClick={() => setExpandedDraftIndex(index)}
-                  >
-                    <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6 }}>
-                      <span className={`ticket-draft-type ${item.work_item_type}`}>
-                        {workItemTypeLabel(item.work_item_type)}
-                      </span>
-                      {summary && <span className="ticket-draft-meta">{summary}</span>}
-                    </div>
-                    <div className="ticket-draft-title">{item.title}</div>
-                    {item.description && <div className="ticket-draft-desc">{item.description}</div>}
-                  </button>
-                </div>
-              </div>
-            );
-          })}
-        </div>
+        /*
+         * The plan review table, which replaces the `ticket-draft-card` list for
+         * every session: `UI-QUESTION` conditions it on nothing, the per-workspace
+         * grouping and the filter bar are both specified "always on", and six
+         * fields over hundreds of rows trips `findUsabilityProblems`' `tabular-list`
+         * whatever the workspace count. Its footer carries the one action, so the
+         * panel's own commit button went with the card list.
+         */
+        <TicketStudioPlanReview
+          items={localDraft}
+          documents={selectedSession.documents}
+          planWorkspaces={selectedSession.plan_workspaces}
+          commitState={planCommitState}
+          ledger={selectedSession.commit_ledger}
+          isLoading={sessionById.isLoading}
+          error={planError}
+          onToggleInclude={(ref, include) => {
+            const index = localDraft.findIndex((item) => item.ref === ref);
+            if (index >= 0) updateDraftItem(index, { selected: include });
+          }}
+          onOpenItem={(ref) => {
+            const index = localDraft.findIndex((item) => item.ref === ref);
+            if (index >= 0) setExpandedDraftIndex(index);
+          }}
+          onCommit={() => {
+            if (isPreview) setFinalizeOpen(true);
+            else commitSession.mutate(selectedSession.id);
+          }}
+          /*
+           * Resuming re-posts the same commit: the server skips every ref its
+           * ledger already holds, which is what makes a second press safe. Only
+           * the plan commit keeps that ledger, so a preview import is offered no
+           * resume and keeps its footer instead.
+           */
+          onResume={isPreview ? undefined : () => commitSession.mutate(selectedSession.id)}
+          onScope={() => generateScope.mutate()}
+          commitBlockedReason={
+            overCapTitle ?? (draftDirty ? "Save draft edits before committing" : undefined)
+          }
+          commitActionLabel={isPreview ? "Confirm to finalize" : undefined}
+          sessionWorkspace={selectedSession.workspace_slug}
+        />
       )}
 
-      {selectedSession &&
-        !isReadOnly &&
-        !commit?.isPending &&
-        !commit?.isSuccess &&
-        (localDraft.length > 0 || isPreview) && (
-          <Button
-            variant="plain"
-            className="studio-library-cta ticket-studio-commit-btn btn-focus-ring"
-            disabled={
-              draftDirty ||
-              overCapDrafts.length > 0 ||
-              selectedCount === 0
-            }
-            onClick={() => {
-              if (isPreview) setFinalizeOpen(true);
-              else commitSession.mutate(selectedSession.id);
-            }}
-            title={
-              overCapTitle ??
-              (draftDirty ? "Save draft edits before committing" : undefined)
-            }
-          >
-            {isPreview
-              ? "Confirm to finalize"
-              : `Create ${selectedCount} ticket${selectedCount === 1 ? "" : "s"} under milestone`}
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
-              <path d="M5 12h14M12 5l7 7-7 7" />
-            </svg>
-          </Button>
-        )}
       {commit && !commit.isIdle && (
         <FinalizationConfirmation
           result={commit.data ?? null}
@@ -923,6 +867,7 @@ export function TicketStudioPanel({
         item={expandedDraftItem}
         allItems={localDraft}
         workflowOptions={studioWorkflows.data ?? []}
+        planWorkspaces={selectedSession?.plan_workspaces ?? []}
         isOpen={expandedDraftIndex != null}
         readOnly={isReadOnly || isPreview}
         onClose={() => setExpandedDraftIndex(null)}

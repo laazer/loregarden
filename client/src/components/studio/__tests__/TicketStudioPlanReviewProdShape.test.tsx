@@ -122,8 +122,12 @@ describe("the pane at that volume", () => {
   it("draws one tbody per workspace in the draft", () => {
     const { container } = renderAtVolume();
 
-    // Four workspaces plus the workspace-less initiative.
-    expect(container.querySelectorAll("tbody").length).toBe(PLAN_WORKSPACES.length + 1);
+    // Four workspaces plus the workspace-less initiative, counted on the ITEM
+    // table: the document index below is a second table and carries a tbody of
+    // its own, which `renders the whole document index as the second table`
+    // asserts the rows of.
+    const itemTable = container.querySelectorAll("table")[0];
+    expect(itemTable.querySelectorAll("tbody").length).toBe(PLAN_WORKSPACES.length + 1);
   });
 
   it("narrows to one workspace from the filter bar", async () => {

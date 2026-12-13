@@ -102,6 +102,9 @@ function buildSession(overrides: Partial<TicketStudioSession> = {}): TicketStudi
     imported_tickets: [],
     reference_repos: [],
     survey: [],
+    plan_workspaces: [],
+    documents: [],
+    commit_ledger: { items: {}, edges: [], total_items: 0, total_edges: 0 },
     created_at: "2026-07-01T00:00:00Z",
     updated_at: "2026-07-01T00:00:00Z",
     ...overrides,
@@ -147,7 +150,7 @@ beforeEach(() => {
 });
 
 async function getCommitButton() {
-  return waitFor(() => screen.getByRole("button", { name: /create.*ticket/i }), {
+  return waitFor(() => screen.getByRole("button", { name: /create .* items across/i }), {
     timeout: 10_000,
   });
 }
@@ -164,8 +167,12 @@ describe("Group I — Integration: Finalize Flow", () => {
     const commitButton = await getCommitButton();
     await user.click(commitButton);
 
-    expect(screen.getByRole("status", { hidden: true })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /create.*ticket/i })).not.toBeInTheDocument();
+    // Two progress regions now, both wanted: the plan review surface's own
+    // in-flight line (UI-STATE-INFLIGHT) and the finalization confirmation's.
+    expect(screen.getAllByRole("status", { hidden: true }).length).toBeGreaterThan(0);
+    expect(
+      screen.queryByRole("button", { name: /create .* items across/i }),
+    ).not.toBeInTheDocument();
     expect(api.commitTicketStudioSession.mock.calls).toEqual([[SESSION_ID]]);
 
     resolveCommit!(FINALIZE_SUCCESS_RESPONSE);

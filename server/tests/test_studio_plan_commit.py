@@ -36,7 +36,7 @@ from loregarden.models.domain.ticket_studio_schemas import TicketStudioSessionCr
 from loregarden.services.draft_hierarchy import DraftHierarchyError
 from loregarden.services.tickets import ticket_service as ticket_service_module
 from loregarden.services.tickets.ticket_studio_service import TicketStudioService
-from loregarden.testing.factories import make_ticket, make_workspace
+from loregarden.testing.factories import make_ticket, make_workspace_with_workflow
 from sqlmodel import Session, select
 
 PLAN_WORKSPACES = ["loregarden", "tinkercg"]
@@ -44,8 +44,8 @@ PLAN_WORKSPACES = ["loregarden", "tinkercg"]
 
 @pytest.fixture
 def plan_workspaces(db_session):
-    make_workspace(db_session, slug="loregarden")
-    make_workspace(db_session, slug="tinkercg")
+    make_workspace_with_workflow(db_session, slug="loregarden")
+    make_workspace_with_workflow(db_session, slug="tinkercg")
     return PLAN_WORKSPACES
 
 
@@ -135,10 +135,16 @@ def test_a_two_workspace_draft_with_edges_and_documents_creates_zero_rows_before
 
 
 def test_each_item_lands_in_the_workspace_its_own_slug_names(db_session, plan_workspaces):
+    # One milestone per workspace, which is the plan's own shape (initiative ->
+    # per-workspace milestones -> that workspace's tickets). A child in a
+    # DIFFERENT workspace from its parent is a separate question, which
+    # `ticket_service._validated_parent` refuses for every caller and which no
+    # criterion here asks to widen.
     items = [
         draft_item("m-1", work_item_type=WorkItemType.MILESTONE, workspace_slug="loregarden"),
+        draft_item("m-2", work_item_type=WorkItemType.MILESTONE, workspace_slug="tinkercg"),
         draft_item("home", parent_ref="m-1", workspace_slug="loregarden"),
-        draft_item("away", parent_ref="m-1", workspace_slug="tinkercg"),
+        draft_item("away", parent_ref="m-2", workspace_slug="tinkercg"),
     ]
     service, session_id = make_plan_session(db_session, items)
 
@@ -203,8 +209,9 @@ def test_every_item_lands_under_the_sessions_initiative_parent(db_session, plan_
 def test_depends_on_between_draft_refs_becomes_a_real_dependency(db_session, plan_workspaces):
     items = [
         draft_item("m-1", work_item_type=WorkItemType.MILESTONE),
+        draft_item("m-2", work_item_type=WorkItemType.MILESTONE, workspace_slug="tinkercg"),
         draft_item("a", parent_ref="m-1", workspace_slug="loregarden"),
-        draft_item("b", parent_ref="m-1", workspace_slug="tinkercg", depends_on=["a"]),
+        draft_item("b", parent_ref="m-2", workspace_slug="tinkercg", depends_on=["a"]),
     ]
     service, session_id = make_plan_session(db_session, items)
 
@@ -359,7 +366,12 @@ def test_an_unselected_item_is_not_created_and_neither_are_its_edges(db_session,
 
     titles = {row.title for row in tickets_in(db_session)}
     assert "Item skipped" not in titles
-    assert dependency_pairs(db_session) == set()
+    # The only dependency edges are the ones the commit's own integration-review
+    # child carries onto its siblings (`integration_review.link_review_to_siblings`,
+    # pinned by test_ticket_studio.py:177). None of the DRAFT's edges were written,
+    # which is what the unselected item means.
+    reviews = {row.external_id for row in tickets_in(db_session) if row.is_integration_review}
+    assert {pair for pair in dependency_pairs(db_session) if pair[0] not in reviews} == set()
 
 
 def test_an_edge_pointing_at_an_UNSELECTED_item_refuses_the_commit(db_session, plan_workspaces):
@@ -454,9 +466,10 @@ def test_the_ledger_covers_every_item_and_edge_once_the_commit_finishes(
 ):
     items = [
         draft_item("m-1", work_item_type=WorkItemType.MILESTONE),
+        draft_item("m-2", work_item_type=WorkItemType.MILESTONE, workspace_slug="tinkercg"),
         draft_item("a", parent_ref="m-1", workspace_slug="loregarden"),
         draft_item(
-            "b", parent_ref="m-1", workspace_slug="tinkercg", depends_on=["a"], related_to=["a"]
+            "b", parent_ref="m-2", workspace_slug="tinkercg", depends_on=["a"], related_to=["a"]
         ),
     ]
     service, session_id = make_plan_session(db_session, items)
@@ -465,8 +478,8 @@ def test_the_ledger_covers_every_item_and_edge_once_the_commit_finishes(
 
     view = service.get_session(session_id)
     ledger = view.commit_ledger
-    assert set(ledger["items"]) == {"m-1", "a", "b"}
-    assert ledger["total_items"] == 3
+    assert set(ledger["items"]) == {"m-1", "m-2", "a", "b"}
+    assert ledger["total_items"] == 4
     assert ledger["total_edges"] == 2
     assert len(ledger["edges"]) == 2
     assert view.status == TicketStudioSessionStatus.COMMITTED
@@ -562,7 +575,11 @@ def test_re_running_an_interrupted_commit_creates_nothing_twice(
     result = service.commit_session(session_id)
 
     after = tickets_in(db_session)
-    assert len(after) == before + 9, "an item was created twice"
+    # 9 draft items, plus the one integration-review child m-1 earns once it has
+    # children (existing Ticket Studio commit behaviour, test_ticket_studio.py:177).
+    reviews = [row for row in after if row.is_integration_review]
+    assert len(reviews) == 1
+    assert len(after) == before + 10, "an item was created twice"
     # Every ticket the first pass created is still the SAME row, not a duplicate.
     assert created_first_pass <= {row.external_id for row in after}
     titles = [row.title for row in after]
@@ -608,9 +625,16 @@ def test_an_edge_already_in_the_ledger_is_not_written_twice(
 
     monkeypatch.undo()
     writes = {"n": 0}
+    # The plan's own tickets, captured before the resume: the integration-review
+    # child the commit adds at the end also writes dependencies onto its siblings,
+    # and those are neither the draft's edges nor anything the ledger holds.
+    plan_ticket_ids = {
+        row.id for row in db_session.exec(select(Ticket)).all() if row.title.startswith("Item ")
+    }
 
     def tallied(self, *args, **kwargs):
-        writes["n"] += 1
+        if args and args[0] in plan_ticket_ids:
+            writes["n"] += 1
         return real_add(self, *args, **kwargs)
 
     monkeypatch.setattr(ticket_dependencies.TicketDependencyService, "add_dependency", tallied)
@@ -660,6 +684,11 @@ def test_the_ledger_is_readable_from_a_separate_session_while_the_commit_runs(
 
     def observing(self, *args, **kwargs):
         created = real(self, *args, **kwargs)
+        # The integration-review child is created after the plan is complete, by
+        # which time the ledger legitimately holds every item; reading there would
+        # say nothing about whether the ledger was written as the commit ran.
+        if kwargs.get("is_integration_review"):
+            return created
         with Session(isolated_db) as reader:
             view = TicketStudioService(reader).get_session(session_id)
             seen.append(len(view.commit_ledger.get("items", {})))
@@ -692,6 +721,8 @@ def test_the_in_flight_read_reports_the_total_so_a_count_can_be_rendered(
 
     def observing(self, *args, **kwargs):
         created = real(self, *args, **kwargs)
+        if kwargs.get("is_integration_review"):
+            return created
         with Session(isolated_db) as reader:
             totals.append(
                 TicketStudioService(reader).get_session(session_id).commit_ledger.get("total_items")
@@ -822,8 +853,9 @@ def test_an_edge_between_two_items_in_different_workspaces_is_not_dropped(
     """
     items = [
         draft_item("m-1", work_item_type=WorkItemType.MILESTONE, workspace_slug="loregarden"),
+        draft_item("m-2", work_item_type=WorkItemType.MILESTONE, workspace_slug="tinkercg"),
         draft_item("home", parent_ref="m-1", workspace_slug="loregarden"),
-        draft_item("away", parent_ref="m-1", workspace_slug="tinkercg", depends_on=["home"]),
+        draft_item("away", parent_ref="m-2", workspace_slug="tinkercg", depends_on=["home"]),
     ]
     service, session_id = make_plan_session(db_session, items)
 

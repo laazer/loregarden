@@ -157,6 +157,10 @@ def test_the_session_own_workspace_is_always_in_the_plan_set(db_session):
     # Otherwise an item with the default empty slug — which means "this session's
     # workspace" — is outside the plan set the edge check validates against.
     make_workspace(db_session, slug="loregarden")
+    # tinkercg has to EXIST to be asked for: the sibling test above pins that a
+    # slug naming no workspace is refused, and this test is about the home
+    # workspace being added, not about validation.
+    make_workspace(db_session, slug="tinkercg")
     service = TicketStudioService(db_session)
     created = service.create_session(
         TicketStudioSessionCreate(workspace_slug="loregarden", title="Plan it")

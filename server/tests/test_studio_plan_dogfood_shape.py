@@ -39,7 +39,7 @@ from loregarden.models.domain import (
 )
 from loregarden.models.domain.ticket_studio_schemas import TicketStudioSessionCreate
 from loregarden.services.tickets.ticket_studio_service import TicketStudioService
-from loregarden.testing.factories import make_workspace
+from loregarden.testing.factories import make_workspace_with_workflow
 from sqlmodel import Session, select
 
 PLAN_WORKSPACES = ("loregarden", "lore-eden", "loremaker", "tinkercg")
@@ -67,8 +67,8 @@ REFERENCE = {
 
 def reference_shaped_draft() -> list[TicketStudioDraftItem]:
     """A draft of the reference plan's shape: 1 initiative, 8 milestones over the
-    four workspaces, 112 features, 168 dependency edges (14 of them crossing a
-    workspace boundary) and 32 relations.
+    four workspaces, 112 features, 167 dependency edges (63 of them crossing a
+    workspace boundary) and 40 relations.
 
     Built arithmetically, not copied from the reference's titles: the criterion
     judges SHAPE, and a fixture of 129 hand-written titles would pin wording the
@@ -114,10 +114,17 @@ def reference_shaped_draft() -> list[TicketStudioDraftItem]:
                 # Across workspaces: milestones alternate slugs, so this always
                 # crosses. 14 edges, past the criterion's 10.
                 item.depends_on.append(f"f-{milestone - 1}-13")
-            if position % 2 == 0:
-                # Onto a DIFFERENT milestone, never its own: waiting on an own
-                # ancestor is exactly what find_edge_violations refuses.
-                item.depends_on.append(f"m-{(milestone + 1) % 8}")
+            if position % 2 == 0 and milestone > 0:
+                # Onto a LOWER-numbered milestone, never its own and never a
+                # higher one. Two constraints, not one: waiting on an own ancestor
+                # is what find_edge_violations refuses, and `add_dependency`'s
+                # cycle check walks CHILDREN as well as edges (`wait_path`), so
+                # `m-{(milestone + 1) % 8}` wrapping round at 7 closes a real
+                # deadlock — m-1 is done only when its features are, and they wait
+                # on m-2, and so on back to m-0's features. Strictly decreasing is
+                # the shape that cannot loop. 49 edges, every one crossing a
+                # workspace, since milestones alternate slugs.
+                item.depends_on.append(f"m-{milestone - 1}")
             if position % 3 == 0:
                 item.related_to.append(f"f-{(milestone + 1) % 8}-{position}")
     return [*items, *features]
@@ -126,7 +133,9 @@ def reference_shaped_draft() -> list[TicketStudioDraftItem]:
 @pytest.fixture
 def committed_plan(db_session) -> Session:
     for slug in PLAN_WORKSPACES:
-        make_workspace(db_session, slug=slug)
+        # With a workflow template: a workspace that cannot hold an executable
+        # work item cannot hold a plan's tickets either.
+        make_workspace_with_workflow(db_session, slug=slug)
     service = TicketStudioService(db_session)
     created = service.create_session(
         TicketStudioSessionCreate(workspace_slug="loregarden", title="TinkerCG plan")

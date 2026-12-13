@@ -70,7 +70,7 @@ describe("TicketStudioDraftModal", () => {
 
     fireEvent.change(screen.getByLabelText(/^type$/i), { target: { value: "feature" } });
     fireEvent.change(screen.getByDisplayValue("Build API"), { target: { value: "Build REST API" } });
-    fireEvent.click(screen.getByRole("button", { name: /save to draft/i }));
+    fireEvent.click(screen.getByRole("button", { name: /save draft item/i }));
 
     expect(onSave).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -93,7 +93,7 @@ describe("TicketStudioDraftModal", () => {
       />,
     );
 
-    expect(screen.queryByRole("button", { name: /save to draft/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /save draft item/i })).not.toBeInTheDocument();
     expect(screen.getByDisplayValue("Build API")).toHaveAttribute("readonly");
   });
 

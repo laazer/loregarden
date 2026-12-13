@@ -202,7 +202,14 @@ export function planReviewDraft(
   return items;
 }
 
-/** The approved document index, at the volume the initiative already carries. */
+/**
+ * The approved document index, at the volume the initiative already carries.
+ *
+ * Each summary names its own document. 76 real documents have 76 different
+ * summaries, and a fixture that repeats one sentence 45 times renders a wall
+ * `findUsabilityProblems` reports as `repeated-text` — a property of the
+ * fixture, not of the pane.
+ */
 export function planReviewDocuments(): {
   ref: string;
   ticket_ref: string;
@@ -226,7 +233,7 @@ export function planReviewDocuments(): {
         ticket_ref: items[(documents.length * 7) % items.length].ref,
         kind,
         title: `${kind} document ${index + 1}`,
-        summary: `What this ${kind} document settles, in one line.`,
+        summary: `What this ${kind} document settles, in one line (${index + 1}).`,
       });
     }
   });

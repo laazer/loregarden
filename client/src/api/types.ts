@@ -1015,6 +1015,15 @@ export interface TicketStudioSession {
   active_turn_id: string | null;
   reference_repos: ReferenceRepo[];
   survey: TicketStudioSurveyFinding[];
+  /** The workspaces this plan spans; the session's own is always one of them. */
+  plan_workspaces: string[];
+  /** The approved planning-document index. Bodies are written after the commit. */
+  documents: TicketStudioPlanDocument[];
+  /**
+   * Readable WHILE a commit runs, which is where the in-flight and half-commit
+   * copy reads its counts from rather than from the commit POST's return value.
+   */
+  commit_ledger: TicketStudioCommitLedger;
   created_at: string;
   updated_at: string;
 }

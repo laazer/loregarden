@@ -240,7 +240,9 @@ class TestFindHierarchyViolations:
         violations = find_hierarchy_violations([_item("t1", "task")], parent_type=None)
 
         assert len(violations) == 1
-        assert "must be a milestone or feature" in violations[0]
+        # An initiative is a legal draft root too, now that a plan decomposed from a
+        # brief produces one; a task at the root is still the one violation here.
+        assert "must be an initiative, milestone or feature" in violations[0]
 
     def test_root_is_checked_against_the_session_parent(self):
         violations = find_hierarchy_violations(
