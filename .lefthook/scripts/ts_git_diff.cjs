@@ -249,4 +249,5 @@ module.exports = {
   isTestFile,
   parseArgv,
   filesToCheck,
+  allSourceFiles,
 };
