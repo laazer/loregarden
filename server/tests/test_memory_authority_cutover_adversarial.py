@@ -97,7 +97,7 @@ def test_search_empty_and_whitespace_query_keeps_envelope_and_empty_hits(vault_d
     """Boundary — empty/whitespace must not crash or invent hits; envelope stays."""
     service = _both(vault_dir, tmp_path)
     for query in ("", "   ", "\t\n"):
-        found = service.search(query, workspace_slug="lg")
+        found = service.search(query, workspace_slugs=["lg"])
         assert set(found) == {"query", "workspace_slug", "obsidian", "graph", "basis"}
         assert found["obsidian"] == []
         assert found["graph"] == []
@@ -107,7 +107,7 @@ def test_search_limit_zero_returns_envelope_with_empty_arrays(vault_dir, tmp_pat
     """Boundary — limit=0 must not bypass kind filters or raise."""
     service = _both(vault_dir, tmp_path)
     service.upsert_memory(title="Cap", body="limit-zero-needle", workspace_slug="lg")
-    found = service.search("limit-zero-needle", workspace_slug="lg", limit=0)
+    found = service.search("limit-zero-needle", workspace_slugs=["lg"], limit=0)
     assert set(found) == {"query", "workspace_slug", "obsidian", "graph", "basis"}
     assert found["obsidian"] == []
     assert found["graph"] == []
@@ -222,7 +222,7 @@ def test_r3_hand_edit_derived_false_still_excluded_from_search_obsidian(vault_di
     text = path.read_text(encoding="utf-8")
     path.write_text(text.replace("derived: true", "derived: false"), encoding="utf-8")
 
-    found = service.search(needle, workspace_slug="lg")
+    found = service.search(needle, workspace_slugs=["lg"])
     assert all(row.get("note_type") != "memory" for row in found["obsidian"])
     assert any(row.get("id") == written["graph"]["id"] for row in found["graph"])
 
@@ -307,7 +307,7 @@ def test_r4_rebuild_quarantines_vault_file_with_missing_id(vault_dir, tmp_path):
     assert not ghost.is_file()
     orphan_root = vault_dir / "Loregarden" / "Memory" / "_orphans" / "lg"
     assert list(orphan_root.rglob("*.md")), "missing-id file must move under _orphans, not delete"
-    found = service.search("missing-id-orphan-needle-662", workspace_slug="lg")
+    found = service.search("missing-id-orphan-needle-662", workspace_slugs=["lg"])
     assert found["obsidian"] == []
     assert found["graph"] == []
 
@@ -455,7 +455,7 @@ def test_r6_search_excludes_vault_memory_even_when_graph_returns_empty(vault_dir
     )
 
     with patch.object(service.graph_for_workspace("lg"), "search", return_value=[]):
-        found = service.search(needle, workspace_slug="lg")
+        found = service.search(needle, workspace_slugs=["lg"])
     assert found["graph"] == []
     assert all(row.get("note_type") != "memory" for row in found["obsidian"])
     assert all(row.get("note_type") != "learning" for row in found["obsidian"])
@@ -476,7 +476,7 @@ def test_r6_precutover_vault_memory_peer_absent_from_obsidian_hits(vault_dir, tm
         note_type="memory",
     )
 
-    found = service.search(needle, workspace_slug="lg")
+    found = service.search(needle, workspace_slugs=["lg"])
     assert all(row.get("note_type") != "memory" for row in found["obsidian"])
     assert {row.get("id") for row in found["graph"]} == {written["graph"]["id"]}
 

@@ -277,10 +277,10 @@ def test_agent_memory_service_graph_then_export_shared_id(vault_dir, tmp_path):
     assert "graph" in result
     assert result["obsidian"]["id"] == result["graph"]["id"]
     assert "loregarden" in result["obsidian"]["path"]
-    search = service.search("Graph-then-export", workspace_slug="loregarden")
+    search = service.search("Graph-then-export", workspace_slugs=["loregarden"])
     assert len(search["graph"]) == 1
     assert search["obsidian"] == []
-    other_search = service.search("Graph-then-export", workspace_slug="other")
+    other_search = service.search("Graph-then-export", workspace_slugs=["other"])
     assert len(other_search["obsidian"]) == 0
     assert len(other_search["graph"]) == 0
 
@@ -814,14 +814,14 @@ def test_service_search_matches_on_terms_and_keeps_its_envelope(vault_dir, tmp_p
         body="Cap the call in a retrospective.",
     )
 
-    found = service.search("Cap the call", workspace_slug="lg")
+    found = service.search("Cap the call", workspace_slugs=["lg"])
     assert set(found) == {"query", "workspace_slug", "obsidian", "graph", "basis"}
     assert [row["title"] for row in found["graph"]] == ["Trusted server throttle"]
     assert all(row.get("note_type") == "blog_post" for row in found["obsidian"])
 
     # The agent path reduces the question to terms, so words scattered across
     # a node's title and body now match it.
-    scattered = service.search("throttle rate", workspace_slug="lg")["graph"]
+    scattered = service.search("throttle rate", workspace_slugs=["lg"])["graph"]
     assert [row["title"] for row in scattered] == ["Trusted server throttle"]
 
     # The operator path does not, and must not: somebody typing a substring
@@ -944,7 +944,7 @@ def test_agent_memory_service_search_includes_checkpoints(vault_dir, tmp_path):
         entry=f"### Assumption\n{_CHECKPOINT_NEEDLE}",
     )
 
-    found = service.search(_CHECKPOINT_NEEDLE, workspace_slug="loregarden")
+    found = service.search(_CHECKPOINT_NEEDLE, workspace_slugs=["loregarden"])
     assert set(found) == {"query", "workspace_slug", "obsidian", "graph", "basis"}
     checkpoint_hits = [
         row
@@ -1231,7 +1231,7 @@ def test_agent_memory_service_search_checkpoints_absent_from_graph(vault_dir, tm
         entry=f"### Assumption\n{needle}",
     )
 
-    found = service.search(needle, workspace_slug="loregarden")
+    found = service.search(needle, workspace_slugs=["loregarden"])
     assert found["graph"] == []
     assert any(row["note_type"] == "checkpoint" for row in found["obsidian"])
 

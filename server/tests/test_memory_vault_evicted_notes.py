@@ -125,7 +125,7 @@ def test_the_search_basis_reports_the_evicted_notes_as_not_downloaded(vault):
     store, evicted = vault
     service = AgentMemoryService(obsidian=store, graph_sqlite_base=None)
     with _evicting(evicted):
-        answer = service.search("evictionterm", workspace_slug="ws")
+        answer = service.search("evictionterm", workspace_slugs=["ws"])
 
     basis = answer["basis"]
     assert len(answer["obsidian"]) == 2
