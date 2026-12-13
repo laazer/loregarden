@@ -8,6 +8,7 @@ import { navigateToTicket } from "../../../lib/useAppNavigation";
 import { describeError } from "../../../state/toastStore";
 import { Button } from "../../ui/Button";
 import { DriveControl } from "./DriveControl";
+import { ParallelCapControl } from "./ParallelCapControl";
 import { WorkbenchCard } from "./WorkbenchCard";
 
 /** Tickets named per group before "and N more": a group is a pointer, not a list to read. */
@@ -125,6 +126,7 @@ function InitiativeLedger({ initiativeId, title }: { initiativeId: string; title
         Autopilot {autopilot.enabled ? "on" : "off"}
         {autopilot.paused_reason ? ` · paused: ${autopilot.paused_reason}` : ""}
       </p>
+      <ParallelCapControl initiativeId={initiativeId} autopilot={autopilot} />
       <DriveControl initiativeId={initiativeId} drive={plan.data.drive} />
       <LedgerGroups ledger={ledger} />
     </div>
