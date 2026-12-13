@@ -98,3 +98,8 @@ def test_the_cli_exits_non_zero_and_names_the_problem(tmp_path, capsys):
 
     assert check.main(["--body", str(body), "--changed", str(changed)]) == 1
     assert "::error::" in capsys.readouterr().out
+
+
+def test_a_label_written_with_a_period_is_the_same_field():
+    """`**Question.**` is the same answer as `**Question:**`, not a missing one."""
+    assert check.problems(FILLED.replace(":**", ".**"), PAGE) == []
