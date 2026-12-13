@@ -12,7 +12,8 @@ autopilot tick checks it for a stall condition it has not woken for yet:
 - a plan item went blocked;
 - a done item's work has sat off main past `DRIVE_LANDING_STALL_SECONDS`;
 - the autopilot is on, nothing is in flight, and every ready item it tried was refused;
-- the thread's own commits sit unpushed in a workspace that pushes (a publish failed).
+- the thread's own commits sit unpushed in a workspace that pushes (a publish failed);
+- the thread's latest turn failed, and the operator did not stop it.
 
 A new condition starts an unprompted turn on the initiative's triage thread
 (the newest one focused on it), through the same unprompted-turn path a chat
@@ -56,6 +57,7 @@ from loregarden.models.domain import (
 from loregarden.models.domain.enums import utcnow
 from loregarden.models.domain.initiative_schemas import DoneLedgerView
 from loregarden.services.baxter_chat_run_service import (
+    CANCELLED_TURN_MESSAGE,
     mint_unprompted_turn,
     schedule_baxter_chat_turn,
 )
@@ -142,6 +144,41 @@ def _off_main_conditions(
     return found
 
 
+#: How much of a failed turn's reply a condition label quotes.
+_FAILED_REPLY_QUOTE = 160
+
+
+def _failed_turn_condition(session: Session, thread: BaxterChatSession) -> DriveCondition | None:
+    """The thread's latest turn, when it failed and the operator did not stop it.
+
+    Each failed reply is its own condition, so a wake whose turn fails too wakes
+    again (after the minimum interval), and `DRIVE_NO_PROGRESS_WAKES` bounds the
+    retries. Without it a thread whose turn died on a restart, and then on its
+    checkout being removed, sat quiet for hours with Drive on (2026-12-12).
+    """
+    last = session.exec(
+        select(BaxterChatMessage)
+        .where(
+            BaxterChatMessage.session_id == thread.id,
+            BaxterChatMessage.role == "assistant",
+            BaxterChatMessage.status != "pending",
+        )
+        .order_by(col(BaxterChatMessage.created_at).desc())
+        .limit(1)
+    ).first()
+    if last is None or last.content == CANCELLED_TURN_MESSAGE:
+        return None
+    # A chat reply's status, which has no enum; not DriveWakeOutcome's "failed".
+    if last.status != "failed":  # py-org: allow-string
+        return None
+    reason = next((line for line in last.content.splitlines() if line.strip()), "no reason given")
+    return DriveCondition(
+        key=f"{DriveTrigger.TURN_FAILED}:{last.id}",
+        trigger=DriveTrigger.TURN_FAILED,
+        label=f"This thread's last turn failed: {reason[:_FAILED_REPLY_QUOTE]}",
+    )
+
+
 def drive_conditions(
     session: Session,
     plan: InitiativePlan,
@@ -190,6 +227,9 @@ def drive_conditions(
                 label=f"This thread's {commits} on `{unpushed.branch}` were never pushed",
             )
         )
+    failed = _failed_turn_condition(session, thread)
+    if failed is not None:
+        found.append(failed)
     return found
 
 

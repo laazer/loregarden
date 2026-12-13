@@ -30,6 +30,7 @@ from loregarden.services.block_text_invariant import BLOCK_REASONS_CARRY_NO_TERM
 from loregarden.services.chat_cancel_invariant import (
     CHAT_TURNS_CANCELLED_WHILE_QUEUED_STAY_UNSTARTED,
 )
+from loregarden.services.chat_reply_invariant import CHAT_REPLIES_SETTLE_WITH_THEIR_RUN
 from loregarden.services.chat_stop_invariant import STOPPED_TRIAGE_TURNS_KEEP_THE_STOP
 from loregarden.services.cleared_piece_evidence import CLEARED_PIECES_NAME_ADMITTED_EVIDENCE
 from loregarden.services.closed_ticket_answers import CLOSED_TICKETS_TAKE_NO_ANSWERS
@@ -319,4 +320,5 @@ INVARIANTS: tuple[Invariant, ...] = (
     LATEST_UX_ANSWERS_IS_READABLE,
     FANOUT_ATTEMPTS_END_WITH_THEIR_RUN,
     SETTLED_ATTEMPTS_LEAVE_NO_SPARE_TREE,
+    CHAT_REPLIES_SETTLE_WITH_THEIR_RUN,
 )
