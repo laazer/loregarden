@@ -29,6 +29,13 @@ from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.git.git_trees import main_working_tree
 from sqlalchemy import Engine, inspect
 
+#: The checkout this build's code sits in — `server/loregarden/db/` is three levels
+#: below it. The one derivation of that question: `db/migrations` and `cli/mcp_tools`
+#: import this rather than re-deriving it, because two answers to "which checkout am
+#: I?" drift apart silently, and both the migration guard and the primary-checkout
+#: write guard are built on top of the answer.
+CODE_ROOT = Path(__file__).resolve().parents[3]
+
 #: The ref whose ledger decides what has shipped.
 SHIPPED_REF = "origin/main"
 _LEDGER_PATH = "server/loregarden/db/migration_ids.py"

@@ -257,7 +257,7 @@ def live_from_worktree(checkouts, schema_template) -> Iterator[Engine]:
     with ExitStack() as stack:
         stack.enter_context(mock.patch.object(migrations, "MIGRATIONS", branch))
         stack.enter_context(mock.patch.object(db_session, "MIGRATIONS", branch))
-        stack.enter_context(mock.patch.object(migrations, "_CODE_ROOT", worktree))
+        stack.enter_context(mock.patch.object(migrations, "CODE_ROOT", worktree))
         stack.enter_context(mock.patch.object(db_session, "engine", engine))
         yield engine
     engine.dispose()
@@ -409,7 +409,7 @@ def test_init_db_from_a_worktree_refuses_before_create_all_adds_a_table(
     _, worktree = checkouts
     before = _tables(live_missing_a_table)
 
-    with mock.patch.object(migrations, "_CODE_ROOT", worktree):
+    with mock.patch.object(migrations, "CODE_ROOT", worktree):
         with pytest.raises(UnshippedMigrationError, match=NEW_TABLE):
             db_session.init_db()
 
@@ -425,7 +425,7 @@ def test_init_db_from_a_worktree_refuses_an_unshipped_migration_before_create_al
     branch = [*migrations.MIGRATIONS, (UNSHIPPED, lambda conn: None)]
 
     with (
-        mock.patch.object(migrations, "_CODE_ROOT", worktree),
+        mock.patch.object(migrations, "CODE_ROOT", worktree),
         mock.patch.object(migrations, "MIGRATIONS", branch),
         mock.patch.object(shared_database_guard, "assert_may_create_tables"),
     ):
@@ -439,7 +439,7 @@ def test_init_db_from_the_primary_still_creates_the_table(checkouts, live_missin
     """The control: the same database, opened by the primary's own build, is created as before."""
     primary, _ = checkouts
 
-    with mock.patch.object(migrations, "_CODE_ROOT", primary):
+    with mock.patch.object(migrations, "CODE_ROOT", primary):
         db_session.init_db()
 
     assert NEW_TABLE in _tables(live_missing_a_table)
@@ -466,7 +466,7 @@ def test_open_db_from_the_primary_still_migrates(checkouts, live_from_worktree):
     primary, _ = checkouts
     reports: list[str] = []
 
-    with mock.patch.object(migrations, "_CODE_ROOT", primary):
+    with mock.patch.object(migrations, "CODE_ROOT", primary):
         db_session.open_db(reports.append)
 
     assert UNSHIPPED in _applied(live_from_worktree)
