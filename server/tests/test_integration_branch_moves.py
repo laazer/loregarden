@@ -137,6 +137,29 @@ def test_a_move_from_a_tip_that_moved_since_is_refused_and_not_recorded(session,
     assert _ledger(session) == []
 
 
+def test_a_move_another_writer_already_made_is_a_no_op_rather_than_a_refusal(
+    session, workspace, repo
+):
+    """Two refreshers raced and the branch is already at the destination (827)."""
+    git(repo, "branch", BRANCH, "main")
+    stale = _sha(repo, BRANCH)
+    destination = commit_on(repo, BRANCH, "e.txt", "e\n")
+
+    row = move_integration_branch(
+        session,
+        workspace,
+        BRANCH,
+        destination,
+        "take main",
+        writer="test.loser",
+        expected=stale,
+    )
+
+    assert row is None
+    assert _sha(repo, BRANCH) == destination
+    assert _ledger(session) == []
+
+
 def test_a_creation_over_an_existing_branch_is_refused(session, workspace, repo):
     git(repo, "branch", BRANCH, "main")
     other = commit_on(repo, "main", "d.txt", "d\n")
@@ -167,9 +190,12 @@ def test_a_move_that_drops_a_landing_is_refused_before_anything_moves(session, w
 
 def test_the_mover_reports_a_refusal_instead_of_raising(session, workspace, repo):
     git(repo, "branch", BRANCH, "main")
+    # Somewhere other than where the branch already is: a move to the tip it
+    # already holds is a no-op, not a refusal.
+    elsewhere = commit_on(repo, "main", "mover.txt", "mover\n")
     move = mover(session, workspace, writer="test.mover", why="move")
 
-    assert "was not moved" in move(BRANCH, _sha(repo, "main"), "0" * 40)
+    assert "was not moved" in move(BRANCH, elsewhere, "0" * 40)
 
 
 def test_a_merge_helper_refuses_an_integration_target_without_the_owner(repo):
