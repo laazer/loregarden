@@ -4,7 +4,6 @@ driver: builtin_autopilot
 workflow_template: loregarden-tdd
 orchestrator:
   skill: autopilot
-  pipeline: agents/common_assets/pipeline_stages_v1.md
 gates:
   enabled: true
   # Static-analysis gate: each check is paired with a fixer of the same name in
@@ -36,6 +35,8 @@ gates:
     - node {loregarden_root}/.lefthook/scripts/ts_type_check.cjs --repo {workspace_root} --scope worktree
     # loregarden only for now: it asks for the --t-* motion tokens on :root.
     - node {loregarden_root}/.lefthook/scripts/ts_motion_check.cjs --repo {workspace_root} --scope worktree
+    # loregarden only for now: it reads class rules from client/src stylesheets.
+    - node {loregarden_root}/.lefthook/scripts/ts_text_overflow_check.cjs --repo {workspace_root} --scope worktree
     # loregarden only for now: it reads the app's entry from client/index.html.
     - node {loregarden_root}/.lefthook/scripts/ts_unreachable_check.cjs --repo {workspace_root} --scope worktree
     # Type checks. mypy ran only at pre-commit and `tsc -b` only at pre-push, so
@@ -195,6 +196,13 @@ git:
   # `client/`; `link_ignored_toolchains` links the primary checkout's
   # `client/node_modules` into the throwaway tree, and `jest.config.cjs` sizes
   # its workers from the grant (`LOREGARDEN_CAPACITY_WORKERS`).
+  #
+  # The same commands run on a tree's publish cut before it is pushed
+  # (`publish_tree._unverified`): the cut is the branch merged onto the base's
+  # tip, which no landing ran. #1261 reached the merge queue with a module that
+  # no longer imported, and every server shard failed there instead. A bug
+  # ticket's candidate also runs `.github/scripts/pr_fix_coverage_check.py`
+  # first (`fix_coverage_proof`).
   land_verify_commands:
     - npm --prefix client test -- --ci
     - bash .lefthook/scripts/server-tests.sh

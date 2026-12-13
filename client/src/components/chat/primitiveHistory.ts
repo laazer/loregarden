@@ -27,6 +27,8 @@ const NOT_A_CARD = new Set(["text", "thinking"]);
 const KIND_LABELS: Record<string, string> = {
   ticket: "Ticket",
   ticket_workflow: "Ticket workflow",
+  ticket_criteria: "Ticket criteria",
+  ticket_done: "Ticket done check",
   parent_ticket: "Parent ticket",
   ticket_list: "Ticket list",
   status_column: "Status column",

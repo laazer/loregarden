@@ -143,6 +143,10 @@ pre-commit:
             # Python branch moves outside integration_branch_moves
             glob: "{server/**/*.py,.claude/hooks/*.py,.lefthook/scripts/*.py,.github/scripts/*.py}"
             run: bash .lefthook/scripts/server_python.sh .lefthook/scripts/py_ref_writers_check.py {staged_files}
+          - name: py-one-home
+            # Python copies of a shared mechanism outside its one home
+            glob: "{server/**/*.py,.claude/hooks/*.py,.lefthook/scripts/*.py,.github/scripts/*.py}"
+            run: bash .lefthook/scripts/server_python.sh .lefthook/scripts/py_one_home_check.py {staged_files}
           - name: py-mypy
             # Python (mypy, staged files)
             glob: "{server/**/*.py,.claude/hooks/*.py,.lefthook/scripts/*.py,.github/scripts/*.py}"
@@ -179,6 +183,10 @@ pre-commit:
             # Motion check (layout-property animation, hardcoded durations, reduced-motion policy)
             glob: "client/**/*.css"
             run: bash .lefthook/scripts/ts-motion.sh {staged_files}
+          - name: ts-text-overflow
+            # Text overflow check (data in a box that cannot shrink or wrap, dead ellipsis, silent clipping)
+            glob: "client/**/*.{tsx,css}"
+            run: bash .lefthook/scripts/ts-text-overflow.sh {staged_files}
           - name: ts-unreachable
             # Every client module is imported, or names the open ticket it waits for (kept-for:)
             glob: "client/**/*.{ts,tsx}"

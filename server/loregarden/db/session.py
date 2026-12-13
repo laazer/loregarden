@@ -28,6 +28,9 @@ from loregarden.db.workflow_pin_guard import WorkflowPinWithoutTerminalStageErro
 
 # Same, for the Workspace mapper: a temp-directory repo is refused in the live database.
 from loregarden.db.workspace_repo_guard import TempRepoInLiveDatabaseError  # noqa: F401
+
+# Same, on every engine: a write lock held past a threshold is logged with its holder.
+from loregarden.db.write_lock_hold import WARN_AFTER_SECONDS  # noqa: F401
 from loregarden.services.path_resolve import (
     is_under_icloud,
     resolve_icloud_root,

@@ -71,7 +71,7 @@ from loregarden.services.chat_wait import (
 )
 from loregarden.services.chat_wait_watch import poll_chat_waits, resume_chat_waits
 from loregarden.services.process_identity import identify, session_of
-from loregarden.services.run_concurrency import TRIAGE_STAGE_KEY, new_run_code
+from loregarden.services.runs.run_concurrency import TRIAGE_STAGE_KEY, new_run_code
 from loregarden.services.triage_run_service import (
     TriageConflictError,
     cancel_triage_turn,
@@ -96,7 +96,7 @@ TIMEOUT_COPY = (
     "The process was not killed — ask again, or watch {log_path}."
 )
 CAP_COPY = (
-    "This thread has already continued 3 times from background work. "
+    "This thread has continued 3 times in a row from background work. "
     "{command} finished but another turn was not started — ask again, or watch {log_path}."
 )
 BOOT_UNKNOWN_COPY = (
@@ -1312,30 +1312,46 @@ def test_timer_unknown_at_deadline_uses_timeout_copy(db_session, ticket, tmp_pat
         assert "server restart" not in text
 
 
-def test_fourth_gone_writes_cap_copy_and_starts_no_turn(db_session, ticket, tmp_path):
-    origin = _running_triage(db_session, ticket)
-    for index in range(3):
-        db_session.add(
-            ChatWait(
-                surface=ChatSurface.TICKET_TRIAGE,
-                thread_key=ticket.id,
-                origin_run_id=origin.id,
-                pid=1,
-                pid_identity="stamp",
-                command=COMMAND,
-                log_path="/tmp/old.log",
-                registered_at=utcnow(),
-                deadline=utcnow() + timedelta(seconds=7200),
-                status=ChatWaitStatus.CONTINUED,
-                continued_index=index + 1,
-            )
-        )
+def _ended_triage(db_session: Session, ticket: Ticket, code: str) -> AgentRun:
+    run = AgentRun(
+        run_code=code,
+        ticket_id=ticket.id,
+        workspace_id=ticket.workspace_id,
+        agent_id=TRIAGE_AGENT_ID,
+        stage_key=TRIAGE_STAGE_KEY,
+        status=RunStatus.SUCCEEDED,
+        auto_approve=True,
+    )
+    db_session.add(run)
     db_session.commit()
+    db_session.refresh(run)
+    return run
+
+
+def _continued(db_session: Session, ticket: Ticket, origin: AgentRun, run: AgentRun) -> None:
+    """A wait from ``origin`` that already continued into ``run``."""
+    db_session.add(
+        ChatWait(
+            surface=ChatSurface.TICKET_TRIAGE,
+            thread_key=ticket.id,
+            origin_run_id=origin.id,
+            pid=1,
+            pid_identity="stamp",
+            command=COMMAND,
+            log_path="/tmp/old.log",
+            registered_at=utcnow(),
+            deadline=utcnow() + timedelta(seconds=7200),
+            status=ChatWaitStatus.CONTINUED,
+            continuation_run_id=run.id,
+        )
+    )
+    db_session.commit()
+
+
+def _wait_from(db_session: Session, ticket: Ticket, origin: AgentRun, tmp_path: Path) -> ChatWait:
+    """``origin`` registers a wait, ends, and the waited child exits; poll once."""
     log_path = _log(tmp_path, rc=0)
     with _child(new_session=True) as child:
-        origin.status = RunStatus.RUNNING
-        db_session.add(origin)
-        db_session.commit()
         assert (
             register(
                 db_session,
@@ -1352,11 +1368,48 @@ def test_fourth_gone_writes_cap_copy_and_starts_no_turn(db_session, ticket, tmp_
         child.kill()
         child.wait()
         poll_chat_waits(db_session, on_unknown=ChatWaitUnknownPolicy.SKIP)
-    capped = db_session.exec(select(ChatWait).where(ChatWait.status == ChatWaitStatus.CAPPED)).one()
+    return db_session.exec(select(ChatWait).where(ChatWait.origin_run_id == origin.id)).one()
+
+
+def test_fourth_continuation_in_a_row_writes_cap_copy_and_starts_no_turn(
+    db_session, ticket, tmp_path
+):
+    first = _ended_triage(db_session, ticket, "run_chain_0")
+    second = _ended_triage(db_session, ticket, "run_chain_1")
+    third = _ended_triage(db_session, ticket, "run_chain_2")
+    origin = _running_triage(db_session, ticket)
+    _continued(db_session, ticket, first, second)
+    _continued(db_session, ticket, second, third)
+    _continued(db_session, ticket, third, origin)
+    runs_before = len(_runs_for_ticket(db_session, ticket.id))
+
+    capped = _wait_from(db_session, ticket, origin, tmp_path)
+
+    assert capped.status is ChatWaitStatus.CAPPED
     assert _system_triage(db_session, ticket.id)[0].content == CAP_COPY.format(
         command=COMMAND, log_path=capped.log_path
     )
-    assert len(_runs_for_ticket(db_session, ticket.id)) == 1
+    assert len(_runs_for_ticket(db_session, ticket.id)) == runs_before
+
+
+def test_a_turn_nobody_continued_into_gets_the_full_allowance(db_session, ticket, tmp_path):
+    """A long-lived thread (a Drive thread) that continued 3 times before is not capped for good.
+
+    The turn a person or a Drive wake started is no wait's continuation, so the
+    chain it begins starts at 0 however many continuations the thread had.
+    """
+    chain = [_ended_triage(db_session, ticket, f"run_old_{i}") for i in range(4)]
+    for earlier, later in zip(chain, chain[1:]):
+        _continued(db_session, ticket, earlier, later)
+    origin = _running_triage(db_session, ticket)
+    runs_before = len(_runs_for_ticket(db_session, ticket.id))
+
+    wait = _wait_from(db_session, ticket, origin, tmp_path)
+
+    assert wait.status is ChatWaitStatus.CONTINUED
+    assert wait.continued_index == 1
+    assert _system_triage(db_session, ticket.id) == []
+    assert len(_runs_for_ticket(db_session, ticket.id)) == runs_before + 1
 
 
 def test_boot_unknown_writes_boot_copy_and_drops_the_wait(db_session, ticket, tmp_path):

@@ -49,7 +49,7 @@ from loregarden.services.sibling_overlap_resolution import (
 from loregarden.services.sibling_overlap_strands import (
     tickets_stranded_by_a_refused_overlap_wait,
 )
-from loregarden.services.ticket_dependencies import TicketDependencyService
+from loregarden.services.tickets.ticket_dependencies import TicketDependencyService
 from loregarden.services.workflow_state import set_stage_status
 from loregarden.services.worktree_snapshot import read_tree
 from loregarden.testing.factories import make_artifact, make_ticket, make_workspace_ticket

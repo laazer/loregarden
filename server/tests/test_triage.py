@@ -99,9 +99,9 @@ def test_triage_invoke_uses_runtime_override(client: TestClient, monkeypatch):
 
     def fake_resolve(**kwargs):
         captured.update(kwargs)
-        from loregarden.agents.cli_adapters import _local_invocation
+        from loregarden.agents.cli_local_runners import local_invocation
 
-        return _local_invocation(
+        return local_invocation(
             agent_id=kwargs["agent_id"],
             skill_name=kwargs["skill_name"],
             prompt_file=kwargs["prompt_file"],
@@ -334,7 +334,7 @@ def test_orchestration_start_run_allowed_while_triage_active(client: TestClient,
 
 
 def test_triage_run_excluded_from_list_runs(client: TestClient, db_session):
-    from loregarden.services.run_service import RunService
+    from loregarden.services.runs.run_service import RunService
 
     ticket_id = _ticket_id(client)
     _seed_active_run(client, ticket_id, agent_id="triage", status=RunStatus.RUNNING)

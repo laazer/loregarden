@@ -1,0 +1,96 @@
+/* A turn Drive woke the thread for: one quiet line, expandable to the reply. */
+.lg-drive-row {
+  justify-content: flex-start;
+}
+
+.lg-drive-row-details {
+  width: 100%;
+  max-width: 760px;
+  border: 1px solid var(--bd);
+  border-radius: 8px;
+  background: var(--bg1);
+}
+
+.lg-drive-row-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  padding: 6px 10px;
+  cursor: pointer;
+  color: var(--txm);
+  font-size: var(--fs-small);
+  line-height: 1.4;
+  list-style: none;
+}
+
+.lg-drive-row-summary::-webkit-details-marker {
+  display: none;
+}
+
+.lg-drive-row-summary::before {
+  content: "▸";
+  color: var(--txl);
+}
+
+.lg-drive-row-details[open] > .lg-drive-row-summary::before {
+  content: "▾";
+}
+
+.lg-drive-row-summary:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+  border-radius: 8px;
+}
+
+.lg-drive-row-kicker {
+  color: var(--txl);
+  font-size: var(--fs-micro);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.lg-drive-row-trigger {
+  color: var(--tx);
+}
+
+.lg-drive-row-moves,
+.lg-drive-row-delta {
+  font-variant-numeric: tabular-nums;
+}
+
+.lg-drive-row-time {
+  margin-left: auto;
+  color: var(--txl);
+}
+
+.lg-drive-row-body {
+  padding: 4px 12px 10px 26px;
+  border-top: 1px solid var(--bd);
+  color: var(--txm);
+  font-size: var(--fs-small);
+}
+
+.lg-drive-row-body h4 {
+  margin: 10px 0 4px;
+  color: var(--txl);
+  font-size: var(--fs-micro);
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.lg-drive-row-body ul,
+.lg-drive-row-body ol {
+  margin: 0;
+  padding-left: 18px;
+}
+
+.lg-drive-row-move {
+  font-family: var(--mono);
+}
+
+.lg-drive-row-note {
+  margin: 4px 0 0;
+  color: var(--txl);
+}

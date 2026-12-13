@@ -29,12 +29,12 @@ from loregarden.services.artifact_content_bound import (
 )
 from loregarden.services.artifact_records import is_system_record
 from loregarden.services.block_settlement import settle_block
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.log_storage import read_log_lines
 from loregarden.services.parent_ref import live_diff_base
-from loregarden.services.run_concurrency import find_active_run
-from loregarden.services.ticket_state_service import choose
-from loregarden.services.ticket_worktree import resolve_ticket_checkout
+from loregarden.services.runs.run_concurrency import find_active_run
+from loregarden.services.tickets.ticket_state_service import choose
+from loregarden.services.tickets.ticket_worktree import resolve_ticket_checkout
 from loregarden.services.unified_diff import MAX_DIFF_LINE_CHARS, MAX_DIFF_LINES, parse_unified_diff
 from loregarden.services.workspace_paths import resolve_workspace_root
 from pydantic import BaseModel, ConfigDict, ValidationError
@@ -51,10 +51,16 @@ _artifact_upsert_lock = threading.Lock()
 def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
     # quotepath off: a path with a non-ASCII character is printed as itself,
     # not as a quoted octal escape no file on disk or in a manifest is named.
+    # errors="replace": a committed file git takes for text (a PDF holds no NUL
+    # byte) puts raw non-UTF-8 bytes in the patch, and a strict decode raised
+    # out of run completion, blocking a run whose agent had finished. Every
+    # caller here only displays or parses this output, so U+FFFD loses nothing.
     return run_git(
         ["-c", "core.quotepath=off", "-C", str(cwd), *args],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=30,
         check=False,
     )

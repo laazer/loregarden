@@ -39,8 +39,11 @@ from loregarden.models.domain import (
     WorkspacePace,
     utcnow,
 )
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.initiative_appetite import appetite_state
 from loregarden.services.initiative_autopilot import autopilot_view
+from loregarden.services.initiative_done_ledger import done_ledger
+from loregarden.services.initiative_drive_wakes import drive_view
 from loregarden.services.initiative_forecast import (
     WINDOW_DAYS,
     classify,
@@ -56,7 +59,6 @@ from loregarden.services.initiative_service import (
     load_targets,
     milestones_under,
 )
-from loregarden.services.ticket_state_service import RESOLVED_STATES
 from pydantic import TypeAdapter
 from sqlmodel import Session, col, select
 
@@ -113,7 +115,7 @@ def _milestone_views(ctx: PlanContext, mode: ScheduleMode, today: date) -> list[
     for position, milestone in enumerate(plan_sequence(ctx.milestones, ctx.targets)):
         nodes = ctx.graph.for_milestone(milestone.id)
         open_nodes = [n for n in nodes if n.status != NodeStatus.DONE]
-        resolved = milestone.state in RESOLVED_STATES
+        resolved = milestone.state in CLOSED_TICKET_STATES
         target = ctx.targets.get(milestone.id)
         target_date = target.target_date if target is not None else None
         if resolved:
@@ -199,7 +201,7 @@ def plan_view(
 
     own = ctx.targets.get(initiative.id)
     target_date = own.target_date if own is not None else None
-    resolved = initiative.state in RESOLVED_STATES
+    resolved = initiative.state in CLOSED_TICKET_STATES
     pending = _pending_proposal(session, initiative.id)
     # The Appetite band's four rows ride on this query rather than a second
     # fetch (AC8.1), and every comparison in them is the server's: the client
@@ -245,6 +247,8 @@ def plan_view(
         cycles_spent=appetite.cycles_spent,
         baseline=appetite.baseline,
         baseline_preview=appetite.baseline_preview,
+        done_ledger=done_ledger(session, ctx),
+        drive=drive_view(session, initiative, plan),
         generated_at=now,
     )
 

@@ -23,7 +23,7 @@ from loregarden.models.domain import (
 )
 from loregarden.services.branch_names import resolve_ticket_branch
 from loregarden.services.publish_ref import publish_ref_for
-from loregarden.services.ticket_pull_request import ticket_pull_request
+from loregarden.services.tickets.ticket_pull_request import ticket_pull_request
 from sqlmodel import Session
 from tests.worktree_helpers import git, make_repo
 
@@ -140,7 +140,7 @@ def tree_branch_fixture(repo, ticket):
 
 def _gh(returncode: int, stdout: str = "", stderr: str = ""):
     proc = subprocess.CompletedProcess(["gh"], returncode, stdout=stdout, stderr=stderr)
-    return mock.patch("loregarden.services.ticket_pull_request.run_gh", return_value=proc)
+    return mock.patch("loregarden.services.tickets.ticket_pull_request.run_gh", return_value=proc)
 
 
 def _gh_by_head(prs: dict[str, dict]):
@@ -153,7 +153,7 @@ def _gh_by_head(prs: dict[str, dict]):
         none = f'no pull requests found for branch "{head}"'
         return subprocess.CompletedProcess(args, 1, stdout="", stderr=none)
 
-    return mock.patch("loregarden.services.ticket_pull_request.run_gh", side_effect=view)
+    return mock.patch("loregarden.services.tickets.ticket_pull_request.run_gh", side_effect=view)
 
 
 def _candidates_asked(session, ticket, workspace):
@@ -249,7 +249,9 @@ def test_a_failed_lookup_says_why_and_offers_the_recorded_pr(session, workspace,
     [subprocess.TimeoutExpired(["gh"], 15), FileNotFoundError("gh")],
 )
 def test_gh_that_cannot_run_is_a_failure(session, workspace, ticket, side_effect):
-    with mock.patch("loregarden.services.ticket_pull_request.run_gh", side_effect=side_effect):
+    with mock.patch(
+        "loregarden.services.tickets.ticket_pull_request.run_gh", side_effect=side_effect
+    ):
         result = ticket_pull_request(session, ticket, workspace)
 
     assert result.lookup is PullRequestLookup.FAILED
@@ -425,7 +427,7 @@ def test_a_landing_target_failure_degrades_both_fields_together(
     link on a line that names nothing — and never silently: today's `warning`
     with `exc_info=True` is what keeps the swallow observable.
     """
-    with caplog.at_level(logging.WARNING, logger="loregarden.services.ticket_pull_request"):
+    with caplog.at_level(logging.WARNING, logger="loregarden.services.tickets.ticket_pull_request"):
         with _gh_by_head({}):
             result = ticket_pull_request(session, under_initiative, workspace)
 
@@ -667,7 +669,9 @@ def test_a_gh_failure_on_the_first_candidate_is_not_collapsed_into_none(
     on the first non-NONE answer, so the failure short-circuits with its stderr
     and the later candidates are never asked."""
     proc = subprocess.CompletedProcess(["gh"], 1, stdout="", stderr="HTTP 503: upstream error")
-    with mock.patch("loregarden.services.ticket_pull_request.run_gh", return_value=proc) as run_gh:
+    with mock.patch(
+        "loregarden.services.tickets.ticket_pull_request.run_gh", return_value=proc
+    ) as run_gh:
         result = ticket_pull_request(session, child, workspace)
 
     assert result.lookup is PullRequestLookup.FAILED
@@ -799,7 +803,7 @@ def test_a_member_in_a_directory_that_is_not_a_repository_fails_before_asking_gi
     session.commit()
 
     with mock.patch(
-        "loregarden.services.ticket_pull_request.run_gh",
+        "loregarden.services.tickets.ticket_pull_request.run_gh",
         side_effect=AssertionError("gh must not be asked about a non-repository"),
     ):
         result = ticket_pull_request(session, child, broken)
@@ -817,7 +821,7 @@ def test_a_gh_timeout_on_the_first_candidate_does_not_cost_four(
     A timeout is a FAILED answer, and `_lookup` returns on the first non-NONE one,
     so a hang short-circuits instead of accumulating."""
     with mock.patch(
-        "loregarden.services.ticket_pull_request.run_gh",
+        "loregarden.services.tickets.ticket_pull_request.run_gh",
         side_effect=subprocess.TimeoutExpired(["gh"], 15),
     ) as run_gh:
         result = ticket_pull_request(session, child, workspace)

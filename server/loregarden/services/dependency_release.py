@@ -29,6 +29,7 @@ from loregarden.models.domain import (
     EventType,
     OrchestrationRunStatus,
     OrchestratorDecision,
+    QueuedRun,
     Ticket,
     TicketDependency,
     TicketState,
@@ -49,12 +50,13 @@ from loregarden.services.orchestration_recovery import (
     schedule_interrupted_resumes,
 )
 from loregarden.services.orchestrator_decisions import record_orchestrator_decision
+from loregarden.services.queue_history import LIVE_STATUSES
 from loregarden.services.requeue import requeue_stage
-from loregarden.services.run_concurrency import (
+from loregarden.services.runs.run_concurrency import (
     find_active_orchestration_run,
     find_driving_ancestor,
 )
-from loregarden.services.ticket_tags import load_tags, serialize_tags
+from loregarden.services.tickets.ticket_tags import load_tags, serialize_tags
 from sqlalchemy import func
 from sqlmodel import Session, col, select
 
@@ -194,11 +196,32 @@ def mark_parked_waits(session: Session) -> int:
     return changed
 
 
+def _entry_already_waiting(session: Session, ticket_id: str) -> bool:
+    """Whether a lane entry is already on the board to resume this ticket.
+
+    A release reserves an entry, and an entry that cannot start yet (the pool is
+    full, or `reload_hold` is holding starts) stays queued. Reading only
+    `ran_since` calls that ticket unreleased and reserves another entry on the
+    next pass: lor-what-new-110 collected 24 live entries in 40 minutes behind
+    one hold, each of which would have run the same stage again in turn.
+    """
+    return (
+        session.exec(
+            select(QueuedRun.id)
+            .where(QueuedRun.ticket_id == ticket_id)
+            .where(col(QueuedRun.status).in_(LIVE_STATUSES))
+        ).first()
+        is not None
+    )
+
+
 def _held_and_releasable(session: Session, ticket: Ticket) -> bool:
     held_at = latest_hold_at(session, ticket.id)
     if held_at is None or ran_since(session, ticket.id, held_at):
         return False
     if find_active_orchestration_run(session, ticket.id) is not None:
+        return False
+    if _entry_already_waiting(session, ticket.id):
         return False
     if undecided(session, ticket.id) is not None:
         return False  # resuming it would only meet `refuse_undecided`

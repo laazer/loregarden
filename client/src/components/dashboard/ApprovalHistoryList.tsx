@@ -7,6 +7,7 @@ import { formatLocalTimestamp, formatRelativeAge } from "../../lib/timestamps";
 import { navigateToTicketTab } from "../../lib/useAppNavigation";
 import { describeError } from "../../state/toastStore";
 import { Button } from "../ui/Button";
+import { StatusChip } from "../ui/StatusChip";
 
 /** Rows shown before "Show all": enough for a typical ticket (most have under 10). */
 const VISIBLE_ROWS = 8;
@@ -92,17 +93,27 @@ export function ApprovalHistoryList({ ticketId }: { ticketId: string }) {
               title={`Open ${latest.ticket_external_id || "this ticket"}'s Timeline`}
               onClick={() => navigateToTicketTab(latest.ticket_id, "timeline")}
             >
+              {/* overflow-ok: one of four fixed outcome labels; its min-width is sized to the longest */}
               <span className={`approval-history-outcome approval-history-outcome--${latest.status}`}>
                 {outcomeLabel(latest)}
               </span>
-              <span className="approval-history-title">{latest.title}</span>
+              <span className="approval-history-title" title={latest.title}>
+                {latest.title}
+              </span>
+              {latest.merged_later ? <StatusChip tone="done" label="Merged later" /> : null}
               {latest.relay ? <RelayNote relay={latest.relay} /> : null}
               {count > 1 ? <span className="approval-history-meta">×{count}</span> : null}
               {latest.ticket_id !== ticketId && latest.ticket_external_id ? (
-                <span className="approval-history-meta approval-history-scope">{latest.ticket_external_id}</span>
+                <span className="approval-history-meta approval-history-scope" title={latest.ticket_external_id}>
+                  {latest.ticket_external_id}
+                </span>
+              ) : null}
+              {latest.stage_name ? (
+                <span className="approval-history-meta approval-history-stage" title={latest.stage_name}>
+                  {latest.stage_name}
+                </span>
               ) : null}
               <span className="approval-history-when" title={formatLocalTimestamp(latest.resolved_at)}>
-                {latest.stage_name ? `${latest.stage_name} · ` : ""}
                 {formatRelativeAge(latest.resolved_at) || "—"}
               </span>
             </Button>

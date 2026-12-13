@@ -64,6 +64,7 @@ from loregarden.models.domain import (
     TicketState,
     WorkflowStageDef,
 )
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.block_classification import (
     chosen_option,
     raise_decision,
@@ -74,6 +75,7 @@ from loregarden.services.decision_fold import (
     pending_decision_restated,
 )
 from loregarden.services.operator_relay_record import relay_record
+from loregarden.services.question_chat_posts import announce_question
 from loregarden.services.question_default_scope import (
     DefaultChanges,
     DefaultCheck,
@@ -86,9 +88,8 @@ from loregarden.services.rework_feedback import (
     reset_rework_budget,
     rework_reroute_count,
 )
-from loregarden.services.run_concurrency import find_active_stage_run
-from loregarden.services.ticket_stage_control import StageControl
-from loregarden.services.ticket_state_service import RESOLVED_STATES
+from loregarden.services.runs.run_concurrency import find_active_stage_run
+from loregarden.services.tickets.ticket_stage_control import StageControl
 from loregarden.services.workflow_service import resolve_ticket_stages
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import func
@@ -387,8 +388,16 @@ def ask_operator(session: Session, ticket: Ticket, request: AskRequest) -> AskRe
     """File the question, or raise the decision block when it must stop the stage.
 
     Idempotent: asking the same words again on the same stage while the first
-    is open returns the first, so a retried call files nothing twice.
+    is open returns the first, so a retried call files nothing twice. A new
+    question is also posted to its ticket's chat and its initiatives' chats.
     """
+    result = _file_question(session, ticket, request)
+    if not result.existing or result.folded:
+        announce_question(session, ticket, result.approval, request.question.strip())
+    return result
+
+
+def _file_question(session: Session, ticket: Ticket, request: AskRequest) -> AskResult:
     question = request.question.strip()
     if not question:
         raise ValueError("question is empty")
@@ -900,7 +909,7 @@ def apply_queued_overrides(session: Session, orch: StageControl, ticket: Ticket)
     pending = queued_overrides(session, ticket.id)
     if not pending or find_active_stage_run(session, ticket.id) is not None:
         return False
-    if ticket.state in RESOLVED_STATES:
+    if ticket.state in CLOSED_TICKET_STATES:
         logger.warning(
             "%s closed as %s with %d queued operator override(s) unapplied: %s",
             ticket.external_id,

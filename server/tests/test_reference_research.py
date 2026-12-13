@@ -28,7 +28,7 @@ from loregarden.services.baxter_chat_service import (
     invoke_baxter_chat_model,
     set_chat_mode,
 )
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.reference_survey import research, research_repo
 from loregarden.services.reference_survey.errors import SurveyError
 from loregarden.services.reference_survey.research import (

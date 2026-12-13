@@ -44,8 +44,8 @@ from loregarden.services.initiative_graph import (
     lane_for,
 )
 from loregarden.services.initiative_plan_service import plan_view, update_plan
-from loregarden.services.ticket_service import TicketService
-from loregarden.services.ticket_tags import load_tags, serialize_tags
+from loregarden.services.tickets.ticket_service import TicketService
+from loregarden.services.tickets.ticket_tags import load_tags, serialize_tags
 from loregarden.testing.factories import make_ticket
 from sqlmodel import Session, select
 
@@ -589,6 +589,31 @@ def test_starting_named_work_refuses_what_is_not_ready(db_session, workspaces, q
     assert outcome["nope"].status is StartWorkStatus.NOT_IN_PLAN
     assert outcome["nope"].detail == "not part of this initiative's plan"
     assert _queued(lanes) == [ready.id]
+
+
+def test_starting_named_work_stops_at_max_parallel(db_session, workspaces, queue):
+    """A start by name spends the autopilot's slots: the Drive chat named ready
+    tickets in batches, and nothing held them to the plan's max_parallel."""
+    lanes, _ = queue
+    here, _ = workspaces
+    initiative = _initiative(db_session)
+    m = _milestone(db_session, here, "M", initiative)
+    first, second, third = (_item(db_session, here, m, n, lane=n) for n in ("a", "b", "c"))
+    set_autopilot(db_session, initiative.id, AutopilotUpdate(max_parallel=2), actor="t")
+
+    outcome = start_ready_work(
+        db_session, initiative.id, [first.id, second.id, third.id], actor="t"
+    )
+
+    assert outcome[first.id].status is StartWorkStatus.QUEUED
+    assert outcome[second.id].status is StartWorkStatus.QUEUED
+    assert outcome[third.id].status is StartWorkStatus.REFUSED
+    assert outcome[third.id].detail == (
+        "every slot is taken (2 running of max_parallel 2); "
+        "start it when one frees up, or raise max_parallel"
+    )
+    assert outcome[third.id].start_hold is None
+    assert _queued(lanes) == [first.id, second.id]
 
 
 def test_marking_work_for_a_person(db_session, workspaces):

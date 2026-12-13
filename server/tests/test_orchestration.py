@@ -2,7 +2,7 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 from loregarden.models.domain import OrchestrationRunStatus
-from loregarden.services import gate_runner
+from loregarden.services.gates import gate_runner
 
 
 def test_orchestration_profile_loaded(client: TestClient):

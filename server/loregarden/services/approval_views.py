@@ -21,12 +21,14 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.services.approval_ignore import ignore_effect
-from loregarden.services.gate_checklist import (
+from loregarden.services.gates.gate_checklist import (
     expand_gate_checklist_for_ticket,
     gate_checklist_for_ticket,
 )
+from loregarden.services.merge_queue_cards import is_queue_card, merged_since_stopped
 from loregarden.services.operator_relay_record import RelayRecord, relay_record
 from loregarden.services.prepared_action import PreparedAction
+from loregarden.services.publish_cards import is_publish_card
 from loregarden.services.reference_survey.card_view import SurveyCardView, survey_card_view
 from loregarden.services.review_kit import TicketReviewKit, review_kits_for
 from loregarden.services.workflow_service import (
@@ -172,6 +174,8 @@ class _Preloaded:
     workspaces: dict[str, Workspace] = field(default_factory=dict)
     templates: dict[str, WorkflowTemplate] = field(default_factory=dict)
     runs: dict[str, AgentRun] = field(default_factory=dict)
+    #: Queue cards whose PR merged through the queue after the card was filed.
+    merged_later: set[str] = field(default_factory=set)
     kits: dict[str, TicketReviewKit] = field(default_factory=dict)
 
 
@@ -194,6 +198,7 @@ def _preload(session: Session, approvals: Sequence[Approval]) -> _Preloaded:
         workspaces=workspaces,
         templates=templates,
         runs=_rows_by_id(session, AgentRun, (a.run_id for a in approvals)),
+        merged_later=merged_since_stopped(session, approvals),
         kits=review_kits_for(session, kit_ticket_ids),
     )
 
@@ -313,6 +318,11 @@ def _approval_view(session: Session, approval: Approval, preloaded: _Preloaded) 
         "prepared_action": prepared_action,
         "survey_card": survey_card.model_dump(mode="json") if survey_card else None,
         "close_only": _close_only(approval, prepared_action, survey_card),
+        "ignore_only": is_queue_card(approval),
+        # A publish card: Approve and Reject are refused until the base holds
+        # the work, when the sweep closes it; Dismiss is the one close offered.
+        "self_closing": is_publish_card(approval),
+        "merged_later": approval.id in preloaded.merged_later,
         "ticket_id": approval.ticket_id or "",
         "ticket_external_id": ticket.external_id if ticket else "",
         "kind": approval.kind.value if hasattr(approval.kind, "value") else str(approval.kind),
@@ -360,6 +370,8 @@ class ApprovalHistoryItem(BaseModel):
     relay: RelayRecord | None = None
     ticket_id: str
     ticket_external_id: str
+    #: A merge-queue stopped card whose PR later merged through the queue.
+    merged_later: bool = False
 
 
 def approval_history(session: Session, scope_ids: list[str]) -> list[ApprovalHistoryItem]:
@@ -377,6 +389,7 @@ def approval_history(session: Session, scope_ids: list[str]) -> list[ApprovalHis
     ).all()
     workspaces: dict[str, Workspace | None] = {}
     external_ids: dict[str, str] = {}
+    merged_later = merged_since_stopped(session, rows)
     items: list[ApprovalHistoryItem] = []
     for row in rows:
         if row.workspace_id not in workspaces:
@@ -398,6 +411,7 @@ def approval_history(session: Session, scope_ids: list[str]) -> list[ApprovalHis
                 relay=relay_record(row),
                 ticket_id=ticket_id,
                 ticket_external_id=external_ids[ticket_id],
+                merged_later=row.id in merged_later,
             )
         )
     return items

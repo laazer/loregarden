@@ -25,8 +25,8 @@ from pathlib import Path
 
 from loregarden.db.migration_registry import ids_declared_in_source
 from loregarden.db.migrations_runner import pending_migration_ids
-from loregarden.services.git_subprocess import run_git
-from loregarden.services.git_trees import main_working_tree
+from loregarden.services.git.git_subprocess import run_git
+from loregarden.services.git.git_trees import main_working_tree
 from sqlalchemy import Engine, inspect
 
 #: The ref whose ledger decides what has shipped.
@@ -72,8 +72,8 @@ def _frozen_ledger_ids(code_root: Path, ref: str) -> frozenset[str]:
     source = _git_stdout(code_root, "show", f"{ref}:{_LEDGER_PATH}")
     for node in ast.parse(source).body:
         if (
-            isinstance(node, ast.AnnAssign)  # py-org: allow-isinstance
-            and isinstance(node.target, ast.Name)  # py-org: allow-isinstance
+            isinstance(node, ast.AnnAssign)  # py-org: allow-isinstance - ast node walking
+            and isinstance(node.target, ast.Name)  # py-org: allow-isinstance - ast node walking
             and node.target.id == _LEDGER_NAME
             and node.value is not None
         ):

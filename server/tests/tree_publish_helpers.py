@@ -7,7 +7,12 @@ import subprocess
 from pathlib import Path
 
 from loregarden.models.domain import Ticket, WorkItemType, Workspace
-from loregarden.services import base_delivery, tree_publish_scheduler, unpublished_trees
+from loregarden.services import (
+    base_delivery,
+    publish_cards,
+    tree_publish_scheduler,
+    unpublished_trees,
+)
 from loregarden.services.land_ticket import land_ticket
 from loregarden.services.target_branch import resolve_target_branch
 from sqlmodel import Session
@@ -125,5 +130,6 @@ def clear_process_state() -> None:
     base_delivery._FETCHED.clear()
     base_delivery._NOT_HELD.clear()
     unpublished_trees._ATTEMPTED.clear()
+    publish_cards._CARD_TIPS.clear()
     tree_publish_scheduler._IN_FLIGHT.clear()
     tree_publish_scheduler._AGAIN.clear()

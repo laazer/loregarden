@@ -52,6 +52,8 @@ class OperationId(StrEnum):
     ARTIFACT_DETAIL = "artifact_detail"
     #: The screenshots agents attached as evidence on one ticket, for chat's Artifacts tab.
     TICKET_VISUALS = "ticket_visuals"
+    #: One ticket's criteria with how each was answered for, for its Criteria card.
+    TICKET_CRITERIA = "ticket_criteria"
     #: Start a ticket's orchestration on the profile's driver, admitted to a lane.
     ORCHESTRATION_START = "orchestration_start"
     #: The calls a run makes back as it works (`run_callbacks.py`).
@@ -87,7 +89,13 @@ class OperationId(StrEnum):
     PLAN_AUTOPILOT_SET = "plan_autopilot_set"
     #: The Initiatives page's switch, which takes an initiative and nothing else.
     INITIATIVE_AUTOPILOT_SET = "initiative_autopilot_set"
+    #: The Finish card's Drive switch: wake the triage thread when the initiative stalls.
+    INITIATIVE_DRIVE_SET = "initiative_drive_set"
     INITIATIVE_WORK_START = "initiative_work_start"
+    #: An initiative's structure archetype, re-chosen by an explicit action
+    #: (`archetype.py`). The choice is recorded so it does not flip as pieces
+    #: are added, which is why it is an operation and not a patch field.
+    INITIATIVE_ARCHETYPE_SET = "initiative_archetype_set"
     INITIATIVE_NEEDS_PERSON = "initiative_needs_person"
     #: Cycles spent, and the appetite the blueprint is shaped to
     #: (`lg-cycles-one-2852`). The read is offered to agents on the plan tool;
@@ -120,6 +128,11 @@ class OperationId(StrEnum):
     FALLBACK_CHAIN = "fallback_chain"
     FALLBACK_CHAIN_SET = "fallback_chain_set"
     PROVIDER_UNAVAILABILITY_CLEAR = "provider_unavailability_clear"
+    #: How a workspace's fresh worktrees are provisioned (`worktree_setup_operations.py`).
+    WORKTREE_SETUP = "worktree_setup"
+    WORKTREE_SETUP_SET = "worktree_setup_set"
+    #: Clear failed nightly canaries' tickets (`canary_purge_operations.py`).
+    CANARY_PURGE = "canary_purge"
     #: An agent's one-call answer about disk use; may start a scan.
     DISK_USAGE = "disk_usage"
     DISK_OVERVIEW = "disk_overview"
@@ -129,6 +142,14 @@ class OperationId(StrEnum):
     INTERVENTION_METRIC = "intervention_metric"
     #: Which commit the server booted on and the page loaded (`version_operations.py`).
     RUNNING_VERSION = "running_version"
+    #: Claude Code's interactive login, from Settings (`claude_login_operations.py`).
+    CLAUDE_LOGIN = "claude_login"
+    CLAUDE_LOGIN_START = "claude_login_start"
+    CLAUDE_LOGIN_CODE = "claude_login_code"
+    CLAUDE_LOGIN_CANCEL = "claude_login_cancel"
+    #: Nightly canary history for the Workspaces table and a dashboard (`canary_operations.py`).
+    CANARIES = "canaries"
+    WORKSPACE_CANARIES = "workspace_canaries"
     #: The `loregarden_sync_github_issues` tool, dispatching on its action.
     GITHUB_ISSUES = "github_issues"
     GITHUB_ISSUE_LINK = "github_issue_link"
@@ -153,6 +174,9 @@ class OperationId(StrEnum):
     #: Bringing a tree's integration branch up to its base on request
     #: (`integration_branch_repairs.py`): what a conflict card needs.
     INTEGRATION_BRANCH_REPAIR = "integration_branch_repair"
+    #: Recording the base commit that delivered a ticket closed as already
+    #: shipped under another ticket (`delivery_operations.py`).
+    DELIVERY_RECORD = "delivery_record"
     #: A workflow agent's question, carried on past with a default
     #: (`operator_questions.py`), and the list a ticket shows of them.
     OPERATOR_QUESTION_ASK = "operator_question_ask"

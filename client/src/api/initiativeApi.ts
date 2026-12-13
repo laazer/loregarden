@@ -1,4 +1,5 @@
 import type { ChatMessageView } from "../components/chat/chatUtils";
+import type { DriveView } from "./driveTypes";
 import { request } from "./http";
 import type {
   StartHold,
@@ -310,6 +311,29 @@ export interface ScheduleProposal {
   created_at: string;
 }
 
+export interface LedgerItem {
+  id: string;
+  external_id: string;
+  title: string;
+}
+
+/**
+ * Whether the initiative is finished on main, apart from what ticket states say
+ * (`services/initiative_done_ledger.py`). Each work item is in exactly one bucket.
+ */
+export interface DoneLedger {
+  on_base: LedgerItem[];
+  /** Landed on its tree's branch; the tree is not on main yet. */
+  landed_not_on_base: LedgerItem[];
+  /** Done with no landing recorded: a question to check, not a verdict. */
+  done_not_landed: LedgerItem[];
+  dropped: LedgerItem[];
+  open_by_status: Partial<Record<NodeStatus, LedgerItem[]>>;
+  total: number;
+  open_count: number;
+  finished: boolean;
+}
+
 export interface InitiativePlan {
   id: string;
   external_id: string;
@@ -336,6 +360,9 @@ export interface InitiativePlan {
   cyclic: string[];
   lanes: string[];
   autopilot: AutopilotView;
+  done_ledger: DoneLedger;
+  /** Whether the triage thread wakes itself on a stall, and how its last wake went. */
+  drive: DriveView;
   generated_at: string;
 }
 
@@ -416,6 +443,12 @@ export const initiativeApi = {
     request<InitiativePlan>(`/api/initiatives/${id}/autopilot`, {
       method: "PATCH",
       body: JSON.stringify(body),
+    }),
+  /** Drive: the initiative's triage thread wakes itself when the initiative stalls. */
+  setDrive: (id: string, enabled: boolean) =>
+    request<InitiativePlan>(`/api/initiatives/${id}/drive`, {
+      method: "PATCH",
+      body: JSON.stringify({ enabled }),
     }),
   /** The autopilot of a milestone or parent ticket (an initiative's is on its plan). */
   ticketAutopilot: (id: string) => request<SubtreeAutopilot>(`/api/tickets/${id}/autopilot`),

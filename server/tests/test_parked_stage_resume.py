@@ -22,21 +22,21 @@ from loregarden.models.domain import (
     TicketState,
     utcnow,
 )
-from loregarden.services import run_completion
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.parked_stage_resume import (
     resume_stranded_stages,
     resume_usage_limit_waits,
 )
-from loregarden.services.run_completion import advance_stage_after_run
-from loregarden.services.run_service import (
+from loregarden.services.runs import run_provider_recovery
+from loregarden.services.runs.run_completion import advance_stage_after_run
+from loregarden.services.runs.run_service import (
     fail_interrupted_orchestration_runs,
     settle_stranded_stages,
 )
 from loregarden.services.seed import seed_database
-from loregarden.services.stage_retry_budget import resolve_stage_retry_budget
-from loregarden.services.stage_transient_retry import (
+from loregarden.services.stages.stage_retry_budget import resolve_stage_retry_budget
+from loregarden.services.stages.stage_transient_retry import (
     count_transient_retries,
     record_transient_retry,
 )
@@ -155,7 +155,7 @@ def test_a_usage_limit_parks_the_stage_only_when_it_says_when_it_resets(
     session, driven, reset_in, parked
 ):
     ticket, _, run = driven
-    with patch.object(run_completion, "run_usage_limit", return_value=_limit(reset_in)):
+    with patch.object(run_provider_recovery, "run_usage_limit", return_value=_limit(reset_in)):
         advance_stage_after_run(
             OrchestrationService(session), ticket, run, None, RunStatus.SUCCEEDED, ""
         )
@@ -172,7 +172,9 @@ def test_a_usage_limit_parks_the_stage_only_when_it_says_when_it_resets(
 def limited(session, driven):
     """A stage blocked on a usage limit, its drive ended, a wait recorded."""
     ticket, _, run = driven
-    with patch.object(run_completion, "run_usage_limit", return_value=_limit(timedelta(hours=2))):
+    with patch.object(
+        run_provider_recovery, "run_usage_limit", return_value=_limit(timedelta(hours=2))
+    ):
         advance_stage_after_run(
             OrchestrationService(session), ticket, run, None, RunStatus.SUCCEEDED, ""
         )

@@ -7,6 +7,7 @@ import subprocess
 from unittest import mock
 
 import pytest
+from loregarden.core import background
 from loregarden.models.domain import (
     Approval,
     ApprovalKind,
@@ -17,8 +18,9 @@ from loregarden.models.domain import (
     WorkItemType,
     Workspace,
 )
-from loregarden.services import git_automation, tree_publish_scheduler
-from loregarden.services.git_automation_config import enabled_steps, resolve_git_automation
+from loregarden.services import tree_publish_scheduler
+from loregarden.services.git import git_automation
+from loregarden.services.git.git_automation_config import enabled_steps, resolve_git_automation
 from loregarden.services.land_ticket import land_ticket
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.publish_ref import publish_ref_for
@@ -536,7 +538,7 @@ def test_outside_sync_mode_the_publish_runs_on_its_own_thread():
     with (
         mock.patch.dict("os.environ", {"LOREGARDEN_SYNC_RUNS": "0"}),
         mock.patch.object(tree_publish_scheduler, "run_tree_publish") as run,
-        mock.patch.object(tree_publish_scheduler.threading, "Thread") as thread,
+        mock.patch.object(background.threading, "Thread") as thread,
     ):
         tree_publish_scheduler.schedule_tree_publish("root-1", "ws-1")
 
@@ -548,7 +550,7 @@ def test_outside_sync_mode_the_publish_runs_on_its_own_thread():
 def test_a_thread_that_cannot_start_is_not_left_marked_running():
     with (
         mock.patch.dict("os.environ", {"LOREGARDEN_SYNC_RUNS": "0"}),
-        mock.patch.object(tree_publish_scheduler.threading, "Thread") as thread,
+        mock.patch.object(background.threading, "Thread") as thread,
     ):
         thread.return_value.start.side_effect = RuntimeError("can't start new thread")
         with pytest.raises(RuntimeError):

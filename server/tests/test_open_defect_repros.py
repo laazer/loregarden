@@ -45,6 +45,7 @@ Rules for this module:
 from __future__ import annotations
 
 import json
+import logging
 import os
 import subprocess
 import sys
@@ -53,9 +54,7 @@ from typing import NamedTuple
 from unittest.mock import patch
 
 import pytest
-from fastapi.testclient import TestClient
 from loregarden.config import settings
-from loregarden.main import app
 from loregarden.models.domain import (
     AgentRun,
     AgentTransport,
@@ -67,14 +66,17 @@ from loregarden.models.domain import (
     TicketState,
     WorkItemType,
     Workspace,
+    Worktree,
+    WorktreeState,
 )
-from loregarden.services import run_resupervise, sandbox_snapshot
 from loregarden.services.artifact_service import list_ticket_artifacts
 from loregarden.services.block_classification import classify_block_message
-from loregarden.services.gate_runner import _run_command
+from loregarden.services.gates.gate_runner import _run_command
 from loregarden.services.process_identity import liveness, record_process_identity
-from loregarden.services.run_output_files import paths_for
-from loregarden.services.ticket_service import TicketService
+from loregarden.services.runs import run_resupervise
+from loregarden.services.runs.run_output_files import paths_for
+from loregarden.services.tickets.ticket_service import TicketService
+from loregarden.services.worktree_service import WorktreeService
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session
 from tests.repo_paths import REPO_ROOT
@@ -226,39 +228,6 @@ def test_a_failed_gate_keeps_the_finding_printed_on_stdout(
 
     assert not result.ok
     assert "isinstance is forbidden" in result.message
-
-
-@pytest.fixture
-def queue_workspace_id(client: TestClient, isolated_db) -> str:
-    with Session(isolated_db) as session:
-        workspace = Workspace(name="queue-repro", slug="queue-repro")
-        session.add(workspace)
-        session.commit()
-        session.refresh(workspace)
-        return workspace.id
-
-
-@pytest.fixture
-def lenient_client(client: TestClient) -> TestClient:
-    """The same app (overrides and lifespan already set up by `client`), but a
-    server error comes back as a 500 response instead of raising in the test."""
-    return TestClient(app, raise_server_exceptions=False)
-
-
-@pytest.mark.xfail(
-    strict=True,
-    reason="lg-queue-execution-846 — open: create takes operation_type as str, commits an "
-    "unknown value, then 500s; the stored row breaks listing",
-)
-def test_an_unknown_queue_operation_type_is_rejected_before_it_is_written(
-    lenient_client: TestClient, queue_workspace_id: str
-) -> None:
-    base = f"/api/parallel/workspace/{queue_workspace_id}/queue/operations"
-
-    created = lenient_client.post(f"{base}/create", json={"operation_type": "reorder"})
-    listing = lenient_client.get(base)
-
-    assert (created.status_code, listing.status_code) == (422, 200)
 
 
 #: The blocking message `settle_stage_after_failed_completion` wrote for
@@ -539,7 +508,7 @@ def oneshot_chat_turn_with_measured_envelope(
     chat_owner_run_ready: _ChatUsageFixture, monkeypatch
 ) -> _ChatUsageFixture:
     """Drive `_run_oneshot` with a Claude result envelope on stdout; setup in fixture."""
-    from loregarden.agents.cli_adapters import CliInvocation
+    from loregarden.agents.cli_invocation import CliInvocation
     from loregarden.services import agent_turn_runner, cli_agent_runner
     from loregarden.services.agent_turn_runner import AgentTurnRequest, _run_oneshot
     from loregarden.services.cli_agent_runner import CliAgentProfile
@@ -617,8 +586,8 @@ def permission_bridge_chat_turn_with_measured_envelope(
     """Drive `_run_permission_bridge` with a measured Claude envelope on BridgeResult."""
     from contextlib import nullcontext
 
-    from loregarden.agents.cli_adapters import CliInvocation
-    from loregarden.agents.executors.permission_bridge import BridgeResult
+    from loregarden.agents.cli_invocation import CliInvocation
+    from loregarden.agents.executors.bridge_state import BridgeResult
     from loregarden.services import agent_turn_runner
     from loregarden.services.agent_turn_runner import AgentTurnRequest, _run_permission_bridge
     from loregarden.services.cli_agent_runner import CliAgentProfile
@@ -808,7 +777,7 @@ def planted_terminal_unknown_run(db_session: Session) -> AgentRun:
     from datetime import datetime, timedelta, timezone
 
     from loregarden.models.domain import RunUsageStatus
-    from loregarden.services.run_usage_invariant import TERMINAL_RUNS_HAVE_A_USAGE_STATUS
+    from loregarden.services.runs.run_usage_invariant import TERMINAL_RUNS_HAVE_A_USAGE_STATUS
 
     since = TERMINAL_RUNS_HAVE_A_USAGE_STATUS.since
     created = datetime(since.year, since.month, since.day, tzinfo=timezone.utc) + timedelta(hours=1)
@@ -835,7 +804,7 @@ def test_usage_status_invariant_detects_a_planted_terminal_unknown(
     db_session: Session, planted_terminal_unknown_run: AgentRun
 ) -> None:
     """AC6/AC8: detector reports a terminal UNKNOWN row created at/after since."""
-    from loregarden.services.run_usage_invariant import terminal_runs_without_a_usage_status
+    from loregarden.services.runs.run_usage_invariant import terminal_runs_without_a_usage_status
 
     violations = terminal_runs_without_a_usage_status(db_session)
     assert any(v.subject_id == planted_terminal_unknown_run.id for v in violations)
@@ -849,7 +818,7 @@ def oneshot_recorder_raises(
     from contextlib import nullcontext
     from unittest.mock import MagicMock
 
-    from loregarden.agents.cli_adapters import CliInvocation
+    from loregarden.agents.cli_invocation import CliInvocation
     from loregarden.services import agent_turn_runner, cli_agent_runner
     from loregarden.services.agent_turn_runner import AgentTurnRequest, _run_oneshot
     from loregarden.services.cli_agent_runner import CliAgentProfile
@@ -944,162 +913,69 @@ def test_chat_usage_recorder_exception_does_not_become_the_turn_outcome(
     assert any("boom" in w or "usage" in w.lower() for w in warnings)
 
 
-# ---------------------------------------------------------------------------
-# lg-carry-product-3071 — the snapshot lock's rename-back clobbers a third run's
-# freshly published lock.
-#
-# lg-carry-product-2952 keyed the stale-lock reclaim to the `(st_dev, st_ino)`
-# read with the record, which closes the two-racer ABA hole its AC5 was written
-# for. But the shape AC5 mandates is `os.rename(lock, aside)`, an identity
-# comparison, and on a MISMATCH `os.rename(aside, lock)` back — and between
-# those two renames `snapshot.lock` has no name on disk at all. A third run's
-# `_publish_lock` succeeds there, and the rename-back then overwrites it,
-# because POSIX `rename` replaces its target silently. Two runs believe they
-# hold the lock, and both copy into the same `--into`: the doubled 8.11 GB
-# write the lock exists to prevent.
-#
-# Driven by patching the step BETWEEN the two renames (`_reclaim_stale`'s own
-# `os.stat(aside)`), the way 2952's AC1 and AC5 tests patch the module-level
-# reader — so this is deterministic, not a scheduler roll. 2952's implement
-# stage declined to file a repro because its eight-racer measurement XPASSed at
-# 4 of 180 rounds and would redden the suite at random; that is true of the
-# probabilistic form and not of this one.
-# ---------------------------------------------------------------------------
+# ---- lg-workflow-integrity-3251 ------------------------------------------
 
 
-class _ThreeRacers(NamedTuple):
-    #: Every run whose `_publish_lock` returned True, with the record it wrote.
-    publishes: list[tuple[str, dict]]
-    #: What `snapshot.lock` holds once every racer has stopped.
-    lock_record: dict
-    #: AC6's litter check, carried along so a clobber is not confused with debris.
-    names_left: list[str]
-
-
-def _a_reaped_pid() -> int:
-    """A pid nothing can answer `os.kill(pid, 0)` for, so the lock reads stale."""
-    reaped = subprocess.Popen([sys.executable, "-c", ""])  # noqa: S603
-    assert reaped.wait() == 0
-    return reaped.pid
+class _ParkedRow(NamedTuple):
+    session: Session
+    worktree: Worktree
+    parked: Path
 
 
 @pytest.fixture
-def three_racers_on_one_stale_lock(tmp_path: Path) -> _ThreeRacers:
-    """Three runs starting together on one stale lock, interleaved deterministically.
+def ticket_tree_moved_aside_by_a_failed_release(db_session: Session, tmp_path: Path) -> _ParkedRow:
+    """An ACTIVE row whose checkout is gone and whose parked copy is still there.
 
-    Built here rather than in the test body: `xfail` absorbs call-phase
-    failures, so a repro whose setup broke would report XFAIL and prove nothing
-    (see this module's rules). Every scaffolding expectation below is asserted
-    in the fixture, where a failure is an ERROR instead.
-
-    The interleaving, with A the run that reads the stale lock first:
-
-    1. A reads the stale lock L0 and keeps its identity I0.
-    2. B runs to completion inside A's read: it reclaims L0 and publishes its
-       own live lock L1.
-    3. A renames L1 aside. Its identity check correctly says mismatch.
-    4. In that gap C publishes — `snapshot.lock` has no name — and believes it
-       holds the lock.
-    5. A's rename-back moves L1 back over C's lock.
+    The shape a release leaves when its delete failed and could not be undone:
+    `worktree_path` absent, `parked_at` naming the bytes.
     """
-    into = tmp_path / "sb"
-    into.mkdir(parents=True)
-    lock = into / sandbox_snapshot.LOCK_FILE_NAME
-    lock.write_text(json.dumps({"pid": _a_reaped_pid(), "started_at": "2026-12-07T10:11:12"}))
-    # The stale inode stays allocated from outside `--into`, so a filesystem
-    # handing the freed inode number back to B's lock cannot make A's identity
-    # comparison match by accident (2952's `_stale_lock` keeps one for the same
-    # reason).
-    os.link(lock, tmp_path / "stale-inode-keeper")
-
-    assert hasattr(sandbox_snapshot, "_lock_file"), (
-        "seam missing: the lock read must stay a module-level `_lock_file(lock)`"
+    ws = Workspace(slug="parked", name="parked", repo_path=str(tmp_path))
+    db_session.add(ws)
+    db_session.commit()
+    ticket = Ticket(external_id="P-1", workspace_id=ws.id, title="P-1")
+    db_session.add(ticket)
+    db_session.commit()
+    run = AgentRun(
+        run_code="run-P-1",
+        ticket_id=ticket.id,
+        workspace_id=ws.id,
+        agent_id="backend_implementer",
+        status=RunStatus.RUNNING,
     )
-    assert hasattr(sandbox_snapshot, "_reclaim_stale"), (
-        "seam gone: the rename-aside/rename-back pair this repro drives lived in "
-        "`_reclaim_stale`. If lg-carry-product-3071's fix retired it, the defect is closed by "
-        "construction — move this test into tests/test_sandbox_snapshot.py and close the ticket"
+    db_session.add(run)
+    db_session.commit()
+    parked = tmp_path / ".parked" / "ticket-p-1"
+    parked.mkdir(parents=True)
+    row = Worktree(
+        workspace_id=ws.id,
+        agent_run_id=run.id,
+        ticket_id=ticket.id,
+        worktree_path=str(tmp_path / "gone" / "ticket-p-1"),
+        parked_at=str(parked),
     )
-    real_reader = sandbox_snapshot._lock_file
-    real_stat = os.stat
-    publishes: list[tuple[str, dict]] = []
-    armed: list[str] = []
-
-    def reader(path: Path):
-        read = real_reader(path)
-        if read.file is not None and not armed:
-            # A has its record and its identity. B now runs start to finish:
-            # it reclaims the stale lock and publishes its own live one.
-            armed.append("b")
-            assert sandbox_snapshot._claim_lock(into) == lock, "B obtains the lock"
-            publishes.append(("B", json.loads(lock.read_text())))
-        return read
-
-    def stat_in_the_gap(path, *args, **kwargs):
-        # `_reclaim_stale` is the only caller that stats a `.stale.` sibling, and
-        # it does so between its rename-aside and its rename-back. Nothing is at
-        # `snapshot.lock` while this runs, which is the whole defect.
-        if armed and len(publishes) == 1 and ".stale." in str(path):
-            assert not Path(str(path)).with_name(sandbox_snapshot.LOCK_FILE_NAME).exists()
-            if sandbox_snapshot._publish_lock(lock):
-                publishes.append(("C", json.loads(lock.read_text())))
-        return real_stat(path, *args, **kwargs)
-
-    with (
-        patch.object(sandbox_snapshot, "_lock_file", reader),
-        patch.object(os, "stat", stat_in_the_gap),
-    ):
-        # A is refused in the end (B's lock is live), which is correct and not
-        # what this repro is about.
-        with pytest.raises(sandbox_snapshot.SandboxSnapshotError):
-            sandbox_snapshot._claim_lock(into)
-
-    assert [who for who, _ in publishes] == ["B", "C"], (
-        f"the gap never opened: expected B's claim then C's publish into it, got {publishes}. "
-        f"If the fix retired `_reclaim_stale` or its rename-back (an advisory lock held for the "
-        f"duration does), this interleaving no longer exists and the repro is obsolete: move the "
-        f"test into tests/test_sandbox_snapshot.py and close lg-carry-product-3071. Reported as "
-        f"an ERROR rather than left to read as an XPASS, because a hook that quietly stops firing "
-        f"looks exactly like a fix"
-    )
-    assert publishes[0][1] != publishes[1][1], (
-        "the two racers wrote indistinguishable records, so a clobber would be invisible"
-    )
-    return _ThreeRacers(
-        publishes=publishes,
-        lock_record=json.loads(lock.read_text()),
-        names_left=sorted(p.name for p in into.glob(f"{sandbox_snapshot.LOCK_FILE_NAME}*")),
-    )
+    db_session.add(row)
+    db_session.commit()
+    db_session.refresh(row)
+    return _ParkedRow(db_session, row, parked)
 
 
 @pytest.mark.xfail(
     strict=True,
-    reason=(
-        "lg-carry-product-3071 — open: `_reclaim_stale`'s mandated rename-back is a silent "
-        "overwrite of `snapshot.lock`, so a third run that publishes into the gap between the "
-        "two renames holds a lock the file no longer names, and two runs copy into one --into"
-    ),
+    reason="lg-workflow-integrity-3251 — open: _retire_missing settles a row whose "
+    "parked copy is live, which reconcile_worktrees refuses (PARKED_CHECKOUT)",
 )
-def test_only_the_run_whose_publish_won_holds_the_snapshot_lock(
-    three_racers_on_one_stale_lock: _ThreeRacers,
+def test_reusing_a_ticket_tree_keeps_a_row_whose_parked_copy_is_live(
+    ticket_tree_moved_aside_by_a_failed_release: _ParkedRow,
 ) -> None:
-    """Of any number of runs starting together on one stale lock, at most one
-    obtains it, and `snapshot.lock` afterwards names that run.
+    fixture = ticket_tree_moved_aside_by_a_failed_release
+    service = WorktreeService.__new__(WorktreeService)
+    service.session = fixture.session
+    service.repo_path = fixture.parked.parent.parent
+    pruned = subprocess.CompletedProcess(["prune"], 0, "", "")
 
-    Wrong fixes this still kills, because it counts HOLDERS rather than the
-    overwrite: narrowing the gap (re-reading the identity just before the
-    rename-back) leaves C's publish inside it, and restoring without clobbering
-    (`os.link` instead of `os.rename`) leaves C named by the lock while B is
-    still copying under a lock that was moved out from under it. Only a
-    primitive that makes C's publish fail for the whole of A's reclaim — an
-    advisory lock held for the duration — turns this green.
-    """
-    racers = three_racers_on_one_stale_lock
-    assert len(racers.publishes) == 1, (
-        f"two runs both obtained the lock: {racers.publishes}; "
-        f"snapshot.lock holds {racers.lock_record}"
-    )
-    assert racers.lock_record == racers.publishes[0][1], (
-        "snapshot.lock names the run whose publish succeeded, not a record renamed back over it"
-    )
-    assert racers.names_left == [sandbox_snapshot.LOCK_FILE_NAME], racers.names_left
+    with patch("loregarden.services.worktree_service.run_git", return_value=pruned):
+        service._retire_missing(fixture.worktree)
+
+    fixture.session.refresh(fixture.worktree)
+    assert fixture.parked.is_dir()
+    assert fixture.worktree.state is WorktreeState.ACTIVE

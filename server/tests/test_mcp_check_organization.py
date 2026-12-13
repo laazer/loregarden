@@ -136,6 +136,29 @@ def test_findings_are_parsed_from_checker_output():
     assert result.ok is False
 
 
+def test_findings_are_read_in_every_shape_the_gates_print_them():
+    """The silent-except and ceiling-marker gates print `   <path>:<line>: <why>`,
+    and the TypeScript gates print ` - <finding>` on stderr. Unread, a failing
+    gate had no findings, so a merge turn could not be narrowed to its own lines."""
+    completed = mock.Mock(
+        returncode=1,
+        stdout=(
+            "gate: ❌ Silently caught exception:\n"
+            "   A broad catch with an inert body reports success the code never had.\n"
+            "\n"
+            "   /t/a.py:4: `Exception` returns a value indistinguishable from success\n"
+            "    except OSError:  # silent-ok: an example in the help text\n"
+        ),
+        stderr="gate: silent failure check failed:\n - src/b.ts:9: empty catch\n",
+    )
+    with mock.patch.object(service, "_run", return_value=completed):
+        result = service._checker_result("gate", ["true"])
+    assert result.findings == [
+        "/t/a.py:4: `Exception` returns a value indistinguishable from success",
+        "src/b.ts:9: empty catch",
+    ]
+
+
 def test_missing_interpreter_is_reported_not_raised():
     with mock.patch.object(service, "_run", side_effect=OSError("node not found")):
         result = service._checker_result("typescript", ["node", "x"])

@@ -36,7 +36,7 @@ from loregarden.services.checkout_release import (
     retire_checkout,
 )
 from loregarden.services.file_editor import _current_branch, _list_branches, _parse_worktrees
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.github_pr_listing import (
     GhPage,
     GitHubReadError,

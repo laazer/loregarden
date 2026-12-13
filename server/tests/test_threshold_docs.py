@@ -1,0 +1,239 @@
+"""The corpus table, the generated block's currency, and the stated footnote.
+
+AC1 (every document declares one resolution mode), AC3 (a document that can be
+neither rendered nor generated states its numbers mechanically), AC8/AC9 (the
+clauses the block carries) and AC10's staleness check.
+
+The staleness tests do not shell out to the generator: the renderer is shared,
+so the test compares the file against the same function the script writes with.
+A test that ran the script would prove the script is idempotent, not that the
+committed block is current.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from loregarden.services.code_map import verify_code_map
+from loregarden.services.thresholds.documents import (
+    SOURCE_DOCS,
+    ConsumerKind,
+    DocConsumer,
+    ResolutionMode,
+)
+from loregarden.services.thresholds.registry import THRESHOLDS
+from loregarden.services.thresholds.render import (
+    BLOCK_BEGIN,
+    BLOCK_END,
+    render_stated_provenance,
+    render_threshold_block,
+    stale_documents,
+)
+from tests.repo_paths import REPO_ROOT
+from tests.threshold_fixtures import doc, write
+
+REPO = Path(REPO_ROOT)
+
+#: The two documents an agent reads straight out of the worktree, so the two
+#: that must carry a generated block rather than a placeholder.
+READ_IN_TREE_DOCS = ("AGENTS.md", "CLAUDE.md")
+
+
+# --------------------------------------------------------------------------
+# AC1 — the table, and one mode per document
+# --------------------------------------------------------------------------
+
+
+def test_every_source_doc_declares_a_resolution_mode():
+    undeclared = [row.path for row in SOURCE_DOCS if row.mode not in set(ResolutionMode)]
+    assert undeclared == [], undeclared
+
+
+def test_every_source_doc_declares_exactly_one_mode():
+    """AC1: 'exactly one resolution mode per document'.
+
+    Weakness: a `modes` collection, or a mode left at a permissive default,
+    means two mechanisms can both claim a document and neither has to work.
+    """
+    for row in SOURCE_DOCS:
+        assert isinstance(row.mode, ResolutionMode), row.path
+
+
+def test_every_source_doc_path_exists_in_the_tree():
+    missing = [row.path for row in SOURCE_DOCS if not (REPO / row.path).exists()]
+    assert missing == [], missing
+
+
+def test_source_docs_has_no_duplicate_paths():
+    """Weakness: a duplicated path lets two rows declare two different modes and
+    the audit counts one document twice."""
+    paths = [row.path for row in SOURCE_DOCS]
+    assert len(set(paths)) == len(paths), [p for p in paths if paths.count(p) > 1]
+
+
+def test_the_table_is_not_empty_and_names_the_two_in_tree_documents():
+    """A zero may be the detector: an empty `SOURCE_DOCS` makes every corpus
+    assertion in this suite vacuously true."""
+    paths = {row.path for row in SOURCE_DOCS}
+    assert len(SOURCE_DOCS) >= 10, len(SOURCE_DOCS)
+    assert set(READ_IN_TREE_DOCS) <= paths, sorted(set(READ_IN_TREE_DOCS) - paths)
+
+
+@pytest.mark.parametrize("path", READ_IN_TREE_DOCS)
+def test_an_in_tree_document_is_in_generated_block_mode(path: str):
+    """Nothing renders `AGENTS.md`, so a placeholder there would reach an agent
+    as a literal `{{lg:` brace."""
+    row = next(r for r in SOURCE_DOCS if r.path == path)
+    assert row.mode is ResolutionMode.GENERATED_BLOCK
+
+
+def test_a_prompt_rendered_document_is_in_placeholder_mode():
+    """The mirror of the test above: a document the control plane renders must
+    not carry a generated block, because the block would go stale in the
+    database copy an agent actually reads."""
+    rendered = [
+        row
+        for row in SOURCE_DOCS
+        if any(
+            consumer.kind in {ConsumerKind.PROMPT_EMBED, ConsumerKind.SKILL_SEED}
+            for consumer in row.consumers
+        )
+    ]
+    assert rendered, "no document reaches a prompt; the table describes the wrong corpus"
+    for row in rendered:
+        assert row.mode is ResolutionMode.PLACEHOLDER, row.path
+
+
+# --------------------------------------------------------------------------
+# AC10 — the generated block is current
+# --------------------------------------------------------------------------
+
+
+def test_generated_block_is_current():
+    """AC10: fails on a hand-edited block in either in-tree document."""
+    assert stale_documents(REPO) == (), stale_documents(REPO)
+
+
+@pytest.mark.parametrize("path", READ_IN_TREE_DOCS)
+def test_the_generated_block_is_present_and_marker_delimited(path: str):
+    text = (REPO / path).read_text(encoding="utf-8")
+    assert text.count(BLOCK_BEGIN) == 1, path
+    assert text.count(BLOCK_END) == 1, path
+    assert text.index(BLOCK_BEGIN) < text.index(BLOCK_END), path
+
+
+def test_a_hand_edited_block_is_reported_stale(tmp_path):
+    """Weakness: `stale_documents` that always returns `()` passes
+    `test_generated_block_is_current` forever. This provokes the drift.
+    """
+    current = render_threshold_block(THRESHOLDS, repo_root=REPO)
+    rel = "AGENTS.md"
+    write(tmp_path, rel, f"# Fixture\n\n{BLOCK_BEGIN}\n{current}\n{BLOCK_END}\n")
+    docs = (doc(rel),)
+    assert stale_documents(tmp_path, docs=docs, thresholds=THRESHOLDS) == ()
+
+    edited = current.replace("|", "|", 1).replace("not evaluated", "measured", 1)
+    write(tmp_path, rel, f"# Fixture\n\n{BLOCK_BEGIN}\n{edited}\n{BLOCK_END}\n")
+    assert rel in stale_documents(tmp_path, docs=docs, thresholds=THRESHOLDS)
+
+
+def test_a_reordered_block_is_reported_stale(tmp_path):
+    """Weakness: a staleness check comparing sorted sets of lines passes a block
+    whose rows were reordered, and AC12 clause (g) made the sort part of the
+    contract so the diff stays readable."""
+    current = render_threshold_block(THRESHOLDS, repo_root=REPO)
+    lines = current.splitlines()
+    body = [i for i, line in enumerate(lines) if line.startswith("|")][2:]
+    assert len(body) >= 2
+    lines[body[0]], lines[body[1]] = lines[body[1]], lines[body[0]]
+    rel = "AGENTS.md"
+    write(tmp_path, rel, f"{BLOCK_BEGIN}\n" + "\n".join(lines) + f"\n{BLOCK_END}\n")
+    assert rel in stale_documents(tmp_path, docs=(doc(rel),), thresholds=THRESHOLDS)
+
+
+def test_a_missing_block_is_reported_stale_not_skipped(tmp_path):
+    """Weakness: 'no markers found' read as 'nothing to compare' makes deleting
+    the block the way to make the check pass."""
+    rel = "AGENTS.md"
+    write(tmp_path, rel, "# Fixture\n\nNo block at all.\n")
+    assert rel in stale_documents(tmp_path, docs=(doc(rel),), thresholds=THRESHOLDS)
+
+
+def test_an_unreadable_document_is_reported_not_treated_as_current(tmp_path):
+    rel = "AGENTS.md"
+    assert rel in stale_documents(tmp_path, docs=(doc(rel),), thresholds=THRESHOLDS)
+
+
+def test_block_states_the_change_clause_the_rerun_and_what_it_cannot_see():
+    """AC8 and AC9, read off the committed documents rather than the renderer,
+    so a block generated by an older renderer fails."""
+    for path in READ_IN_TREE_DOCS:
+        text = (REPO / path).read_text(encoding="utf-8")
+        block = text.split(BLOCK_BEGIN, 1)[1].split(BLOCK_END, 1)[0]
+        for row in THRESHOLDS:
+            if row.key not in block:
+                continue
+            assert row.change_condition in block, (path, row.key)
+            assert row.rerun_after in block, (path, row.key)
+            assert row.cannot_see in block, (path, row.key)
+
+
+def test_the_block_names_the_generator_and_the_test_that_fails_while_stale():
+    """AC10: the sentence is emitted by the renderer, which controls its shape."""
+    block = render_threshold_block(THRESHOLDS, repo_root=REPO)
+    assert "scripts/generate_threshold_docs.py" in block
+    assert "test_threshold_docs.py::test_generated_block_is_current" in block
+
+
+def test_verify_code_map_still_passes_over_the_new_block():
+    """AC10: `verify_code_map` reads backticked paths and symbols, and the block
+    adds a table full of both."""
+    assert verify_code_map(REPO) == [], verify_code_map(REPO)
+
+
+# --------------------------------------------------------------------------
+# AC3 — stated provenance
+# --------------------------------------------------------------------------
+
+
+def test_stated_provenance_footnote_matches_the_renderer(tmp_path):
+    """AC3: fails on a hand-edited footnote.
+
+    Exercised against a fixture because the mode may land with zero live
+    documents; a mode with no instances and no fixture is dead code by the
+    `ts-unreachable` standard.
+    """
+    rel = "docs/stated.md"
+    footnote = render_stated_provenance(THRESHOLDS[:2], repo_root=REPO)
+    row = doc(
+        rel,
+        mode=ResolutionMode.STATED_PROVENANCE,
+        consumers=(DocConsumer(kind=ConsumerKind.READ_IN_TREE, locator="AGENTS.md"),),
+    )
+    write(tmp_path, rel, f"# Stated\n\n{BLOCK_BEGIN}\n{footnote}\n{BLOCK_END}\n")
+    assert stale_documents(tmp_path, docs=(row,), thresholds=THRESHOLDS[:2]) == ()
+
+    write(
+        tmp_path,
+        rel,
+        f"# Stated\n\n{BLOCK_BEGIN}\n{footnote.replace('|', '!', 1)}\n{BLOCK_END}\n",
+    )
+    assert rel in stale_documents(tmp_path, docs=(row,), thresholds=THRESHOLDS[:2])
+
+
+def test_a_stated_provenance_footnote_lists_key_value_and_locator(tmp_path):
+    footnote = render_stated_provenance(THRESHOLDS[:1], repo_root=REPO)
+    row = THRESHOLDS[0]
+    assert row.key in footnote
+    assert row.where_the_constant_lives in footnote
+
+
+def test_the_audit_reports_the_count_of_documents_in_each_mode():
+    """AC3/AC5: '0 documents in STATED_PROVENANCE mode' is a measured zero with
+    a detector behind it, not an absence — so all three modes are keys."""
+    from loregarden.services.thresholds.audit import run_audit
+
+    audit = run_audit(REPO, docs=SOURCE_DOCS, thresholds=THRESHOLDS, db_bodies={})
+    assert set(audit.mode_counts) == set(ResolutionMode)
+    assert sum(audit.mode_counts.values()) == len(SOURCE_DOCS)

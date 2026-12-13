@@ -19,7 +19,6 @@ from loregarden.models.domain.enums import (
     MonitorMode,
     OrchestrationDriver,
     OrchestrationRunStatus,
-    QueueOperationType,
     ReferencePageKind,
     RunStatus,
     RunUsageStatus,
@@ -29,6 +28,7 @@ from loregarden.models.domain.enums import (
     StageFanoutOutcome,
     StageStatus,
     StageVerdictChannel,
+    StructureArchetype,
     TicketState,
     TicketStudioSessionStatus,
     ViewKind,
@@ -55,7 +55,7 @@ class Workspace(SQLModel, table=True):
     slug: str = Field(index=True, unique=True)
     name: str
     # Leading segment of every ticket id in this workspace ("lor" → lor-mcp-gateway-142).
-    # Derived from the slug at creation and editable afterwards; see services.ticket_ids.
+    # Derived from the slug at creation and editable afterwards; see services.tickets.ticket_ids.
     # Changing it re-spells future ids only — issued ids stay resolvable through
     # Ticket.ticket_number, which is what a shared id actually resolves on.
     ticket_prefix: str = Field(default="", index=True)
@@ -84,6 +84,10 @@ class Workspace(SQLModel, table=True):
     #: a JSON list of `FallbackChainEntry`. "[]" keeps one provider, then park
     #: or block. See `services.provider_fallback`.
     cli_fallback_chain_json: str = "[]"
+    #: The commands that provision a fresh worktree of this repository: a JSON
+    #: list of `WorktreeSetupStep`. "[]" provisions from the lockfiles the tree
+    #: tracks. See `services.worktree_environment`.
+    worktree_setup_json: str = "[]"
     # Workspace-wide default; a ticket or any of its ancestors may override it.
     compatibility_posture: str = DEFAULT_COMPATIBILITY_POSTURE.value
     created_at: datetime = Field(default_factory=utcnow)
@@ -103,6 +107,11 @@ class WorkflowTemplate(SQLModel, table=True):
     # JSON list of stage definitions
     stages_json: str = "[]"
     transitions_json: str = "[]"
+    # JSON list of commands run on every handoff of this workflow, after the
+    # workspace's own and before the stage's (`gate_runner.collect_gate_commands`).
+    # `server_default` because migrations seed templates by raw INSERTs that
+    # predate the column and do not name it.
+    gate_commands_json: str = Field(default="[]", sa_column_kwargs={"server_default": "[]"})
     source_path: str = ""
     # Current head version; every edit/publish bumps this and appends a
     # WorkflowTemplateVersion snapshot.
@@ -139,7 +148,7 @@ class Ticket(SQLModel, table=True):
 
     id: str = Field(default_factory=lambda: str(uuid4()), primary_key=True)
     # The shareable id: "<workspace prefix>-<milestone code>-<ticket_number>", e.g.
-    # lor-mcp-gateway-142. Spelled by services.ticket_ids from the three columns
+    # lor-mcp-gateway-142. Spelled by services.tickets.ticket_ids from the three columns
     # below; unique per workspace and, because the prefix is, unique overall.
     external_id: str = Field(index=True)
     # The authoritative half of external_id. Monotonic per workspace, assigned once,
@@ -177,6 +186,12 @@ class Ticket(SQLModel, table=True):
     # holding it. Empty while it is not on the base, or before anything looked:
     # `landed_sha` set and this empty is "landed, not on main".
     on_base_sha: str = ""
+    # The absolute path of the file a ticket was imported from
+    # (`ticket_import_service`), written through `create_ticket(on_insert=…)`.
+    # Empty for every ticket no import created, by design and not back-filled:
+    # nothing read this column before it existed, so there is no source path
+    # left to recover for an earlier import. Nothing parses it.
+    source_ref: str = ""
     milestone: str = ""
     work_item_type: WorkItemType = Field(
         default=WorkItemType.TASK,
@@ -207,6 +222,16 @@ class Ticket(SQLModel, table=True):
     is_integration_point: bool = Field(default=False)
     # A standing Inventory area: never completes, holds no blueprint.
     is_theme: bool = Field(default=False)
+    #: How this initiative's structure is drawn (design §9) — chosen by
+    #: `services.construction_archetype`'s classifier over the dependency shape
+    #: and frozen once written, so it does not flip as pieces are added. NULL is
+    #: the third state ("not chosen yet"), which is why there is no fourth enum
+    #: member: `services.archetype_choice.choose_archetype` defers the write
+    #: until the parent subtree holds at least one piece. `block_kind` above is
+    #: the same "an enum value, or not yet" shape.
+    archetype: StructureArchetype | None = Field(
+        default=None, sa_column=str_enum_column(StructureArchetype, nullable=True)
+    )
     acceptance_criteria_json: str = "[]"
     #: The criteria an operator has ticked off, by text (services.acceptance_criteria).
     checked_criteria_json: str = "[]"
@@ -219,7 +244,7 @@ class Ticket(SQLModel, table=True):
     #: Non-empty, the stages that declare the diff as an input run without one
     #: (`stage_readiness`); empty, an empty branch at such a stage blocks it.
     no_diff_reason: str = ""
-    #: Free-form labels, a JSON array of strings (see services.ticket_tags for the
+    #: Free-form labels, a JSON array of strings (see services.tickets.ticket_tags for the
     #: one place they are normalized). Not a table: tags carry no attributes of
     #: their own and are only ever read alongside the ticket that owns them.
     tags_json: str = "[]"
@@ -246,7 +271,7 @@ class Ticket(SQLModel, table=True):
     # so it steers exactly one re-run and cannot become a sticky stale hint.
     scope_reroute_agent: str = ""
     # One-shot waiver armed when a person approves a parked stage (see
-    # services.stage_parking): the stage the waiver covers, and the approval that
+    # services.stages.stage_parking): the stage the waiver covers, and the approval that
     # granted it. Both cleared the moment the matching stage dispatches, so a
     # human's "run it anyway" waives the pre-dispatch checks for exactly that one
     # run — without it the re-dispatched stage trips the same check and parks
@@ -522,7 +547,7 @@ class AgentRun(SQLModel, table=True):
     #: got to do the work (a CLI usage limit, auth, a spawn failure, loregarden's
     #: own crash), `WORK` when it did and the result was refused, `CONFLICT` when
     #: its checkout could not take its target. Written with the status by
-    #: `services.run_failure.set_run_status`, the only writer of FAILED; the
+    #: `services.runs.run_state.transition`, the only writer of a status; the
     #: integration merge turn's attempt budget counts only `WORK`
     #: (lg-milestone-that-959). Null on any other status.
     failure_kind: BlockKind | None = Field(
@@ -579,7 +604,7 @@ class AgentRun(SQLModel, table=True):
     #: What this run told the stages after it (its report's `notes_for_next_stage`):
     #: files, symbols and gotchas they would otherwise rediscover (`stage_digest`).
     next_stage_notes: str = ""
-    #: Set on an ask (`services/stage_ask`): the stage run that asked the earlier
+    #: Set on an ask (`services/stages/stage_ask`): the stage run that asked the earlier
     #: stage whose session this run resumed (`resumed_from_run_id`). "" otherwise.
     asked_by_run_id: str = ""
     #: Set on an external-harness stage run a ticket chat checked out
@@ -593,7 +618,7 @@ class AgentRun(SQLModel, table=True):
     #: The spec this run was given, and its sha256; "" is no record (`spec_snapshot`).
     spec_snapshot_json: str = ""
     spec_hash: str = ""
-    #: Renewed by the thread supervising this run; see services/run_lease.
+    #: Renewed by the thread supervising this run; see services/runs/run_lease.
     #: Null means never renewed, which reads as the run's start time.
     last_seen_at: datetime | None = None
     # Cooperative stop: set by the API, observed by the permission bridge /
@@ -618,7 +643,7 @@ class AgentRun(SQLModel, table=True):
     # never will, a local adapter reports none, and a run killed mid-flight may
     # never print its usage block. SUM skips NULL and COUNT(col) counts only the
     # measured rows, so an unmeasured run drops out of a cost aggregate instead
-    # of quietly deflating it — see `services.run_token_usage`.
+    # of quietly deflating it — see `services.runs.run_token_usage`.
     # Characters in the rendered stage prompt at dispatch. Chars, not tokens:
     # this is exact and free, whereas a token count here would be a second
     # estimate of something the provider already reports below. Read alongside
@@ -1065,65 +1090,9 @@ class StudioWorkflow(SQLModel, table=True):
     description: str = ""
     stages_json: str = "[]"
     transitions_json: str = "[]"
+    #: The draft of `WorkflowTemplate.gate_commands_json`; copied on publish.
+    gate_commands_json: str = Field(default="[]", sa_column_kwargs={"server_default": "[]"})
     published_template_id: str | None = Field(default=None, foreign_key="workflow_templates.id")
-    created_at: datetime = Field(default_factory=utcnow)
-    updated_at: datetime = Field(default_factory=utcnow)
-
-
-class QueueOperation(SQLModel, table=True):
-    """Tracks queue operations for diff review and approval."""
-
-    __tablename__ = "queue_operations"
-
-    id: str = Field(default_factory=lambda: str(uuid4()), primary_key=True)
-    workspace_id: str = Field(foreign_key="workspaces.id", index=True)
-    operation_type: QueueOperationType = Field(
-        default=QueueOperationType.BULK_CANCEL,
-        sa_column=str_enum_column(QueueOperationType, QueueOperationType.BULK_CANCEL),
-    )
-    description: str = ""
-    before_state_json: str
-    after_state_json: str
-    diff_json: str = ""
-    affected_run_ids: str = ""
-    created_at: datetime = Field(default_factory=utcnow)
-    created_by: str = ""
-    approved: bool = Field(default=False, index=True)
-    approved_at: datetime | None = None
-    approved_by: str = ""
-    executed: bool = Field(default=False, index=True)
-
-
-class QueueOperationComment(SQLModel, table=True):
-    """Comments on queue operations (GitHub-style inline review)."""
-
-    __tablename__ = "queue_operation_comments"
-
-    id: str = Field(default_factory=lambda: str(uuid4()), primary_key=True)
-    operation_id: str = Field(foreign_key="queue_operations.id", index=True)
-    line_number: int | None = None
-    run_id: str | None = None
-    content: str
-    resolved: bool = Field(default=False)
-    created_at: datetime = Field(default_factory=utcnow)
-    created_by: str = ""
-    updated_at: datetime = Field(default_factory=utcnow)
-
-
-class RunOutputReview(SQLModel, table=True):
-    """Line-by-line review of run output (stdout/stderr)."""
-
-    __tablename__ = "run_output_reviews"
-
-    id: str = Field(default_factory=lambda: str(uuid4()), primary_key=True)
-    run_id: str = Field(foreign_key="agent_runs.id", index=True)
-    workspace_id: str = Field(foreign_key="workspaces.id", index=True)
-    output_type: str = Field(index=True)
-    output_content: str
-    comments_json: str = ""
-    approved: bool = Field(default=False)
-    approved_by: str = ""
-    approved_at: datetime | None = None
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow)
 

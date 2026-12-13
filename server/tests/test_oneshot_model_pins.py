@@ -9,7 +9,7 @@ was not weaker there, it was absent: `studio_agents.repair.default_model =
 
 So these tests assert which tiers each caller supplies, and they assert it
 where the model is *consumed* — the `--model` value in argv — because
-`_claude_triage_invocation` recomputes the model after the resolver returns
+`claude_triage_invocation` recomputes the model after the resolver returns
 (`LOREGARDEN_TRIAGE_CLAUDE_MODEL`, then the resolved model, then a `"haiku"`
 literal). An assertion on the resolver's return value can pass while argv still
 carries the wrong model.
@@ -43,7 +43,7 @@ from loregarden.services.cli_settings import WEAK_MCP_CLAUDE_MODELS
 from loregarden.services.integration_merge_agent import INTEGRATION_MERGE_CLI_PROFILE
 from loregarden.services.studio_service import StudioService, seed_builtin_agents
 from loregarden.services.target_branch import IntegrationConflictError
-from loregarden.services.ticket_studio_service import TICKET_STUDIO_CLI_PROFILE
+from loregarden.services.tickets.ticket_studio_service import TICKET_STUDIO_CLI_PROFILE
 from loregarden.services.triage_service import TRIAGE_CLI_PROFILE
 from sqlmodel import Session, select
 from tests.cli_turn_fakes import captured_turn, claude_stream
@@ -51,7 +51,7 @@ from tests.integration_merge_tree import Tree, build_merge_tree
 from tests.worktree_helpers import git
 
 #: The model the workspace is on, so a pin that reaches argv is distinguishable
-#: both from the workspace tier and from `_claude_triage_invocation`'s "haiku"
+#: both from the workspace tier and from `claude_triage_invocation`'s "haiku"
 #: literal fallback. Opus is what the two 2026-10-19 merge turns actually ran on.
 WORKSPACE_MODEL = "opus"
 

@@ -15,7 +15,7 @@ from loregarden.cli.errors import UsageError
 from loregarden.mcp.operation_tools import execute_operation_tool
 from loregarden.mcp.tool_ids import McpTool
 from loregarden.models.domain import DEFAULT_PUSH_COMMAND, DockerFootprint
-from loregarden.services.capacity_environment import INSTRUMENT_ENV, INSTRUMENT_SELECT_ENV
+from loregarden.services.capacity.capacity_environment import INSTRUMENT_ENV, INSTRUMENT_SELECT_ENV
 from loregarden.services.operations.spec import Caller, Transport
 from loregarden.services.push_footprint import (
     FALLBACK_FOOTPRINT,

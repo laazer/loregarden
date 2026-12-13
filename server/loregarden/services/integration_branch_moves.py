@@ -30,8 +30,10 @@ from pathlib import Path
 
 from loregarden.models.domain import IntegrationBranchMove, Workspace
 from loregarden.services.active_workspaces import active_workspaces
-from loregarden.services.git_merge_noco import MoveRef, is_ancestor, rev
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git import git_checkouts
+from loregarden.services.git.git_checkouts import CheckoutLookupError, checkouts_holding
+from loregarden.services.git.git_merge_noco import MoveRef, is_ancestor, rev
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.landing_survival import LandingsWouldBeLost, refuse_dropping_landings
 from loregarden.services.settled_refs import SETTLED_PREFIX
 from loregarden.services.workspace_paths import resolve_workspace_root
@@ -76,6 +78,31 @@ def _update(repo_root: Path, branch: str, *, new_tip: str, old_tip: str, message
         )
 
 
+def _another_writer_got_there(
+    root: Path, branch: str, new_tip: str, *, expected: str | None, writer: str, why: str
+) -> bool:
+    """True when ``branch`` already sits at ``new_tip``, so this move has nothing to do.
+
+    Two refreshers racing on one integration branch both decide on the same
+    destination; the loser's compare-and-swap fails against the tip the winner
+    just wrote (lg-carry-product-827 sat blocked on it at 891948ce14c5). The
+    destination is reached and the winner recorded its own ledger row, so there
+    is nothing to move and nothing to record. A branch that moved somewhere
+    else is still a refusal, and a caller that read no tip (``expected is
+    None``) read the tip here and has no race to forgive.
+    """
+    if expected is None or rev(root, f"refs/heads/{branch}") != new_tip:
+        return False
+    logger.info(
+        "%s found %s already at %s: %s was done by another writer",
+        writer,
+        branch,
+        new_tip[:12] or "nothing",
+        why,
+    )
+    return True
+
+
 def move_integration_branch(
     session: Session,
     workspace: Workspace,
@@ -103,14 +130,43 @@ def move_integration_branch(
     old_tip = rev(root, f"refs/heads/{branch}") if expected is None else expected
     if old_tip == new_tip:
         return None
+    # The checkout precheck is the FIRST thing a move settles, above the landing
+    # guard and above the settled-ref keep: a refusal must leave no settled ref
+    # and no ledger row for a move that never happened (lg-milestone-that-3250).
+    # A creation (no old tip) is not asked: a branch that does not exist yet is
+    # checked out nowhere, and the compare-and-swap below refuses it if it now does.
+    try:
+        holding = checkouts_holding(root, branch) if old_tip else ()
+        in_the_way = git_checkouts.refuse_before_moving(holding, before=old_tip, after=new_tip)
+    except CheckoutLookupError as exc:
+        raise BranchMoveRefused(
+            f"{branch} was not moved: whether a worktree has it checked out could not be "
+            f"read, and 'unknown' is not 'nobody': {exc}"
+        ) from exc
+    if in_the_way:
+        raise BranchMoveRefused(f"{branch} was not moved: {in_the_way}")
     forward = bool(old_tip and new_tip) and is_ancestor(root, old_tip, new_tip)
     if old_tip and not forward:
+        if _another_writer_got_there(
+            root, branch, new_tip, expected=expected, writer=writer, why=why
+        ):
+            return None
         refuse_dropping_landings(session, workspace, branch, new_tip=new_tip)
         _keep(root, branch, old_tip)
         # One writer may both merge forward and rewind (the refresh resets to a
         # base that holds its work): say which this one was.
         why = f"{why} (not a fast forward: the old tip is kept under {SETTLED_PREFIX})"
-    _update(root, branch, new_tip=new_tip, old_tip=old_tip, message=f"{writer}: {why}")
+    try:
+        _update(root, branch, new_tip=new_tip, old_tip=old_tip, message=f"{writer}: {why}")
+    except BranchMoveRefused:
+        # The compare-and-swap is where a race shows up, so it is where the race
+        # is read — one extra git process on the failure path, none on the happy
+        # one, which `GIT_CALLS_PER_STAGE` counts.
+        if _another_writer_got_there(
+            root, branch, new_tip, expected=expected, writer=writer, why=why
+        ):
+            return None
+        raise
     row = IntegrationBranchMove(
         workspace_id=workspace.id,
         branch=branch,
@@ -124,6 +180,16 @@ def move_integration_branch(
     # The ref has moved; the record of it must not wait on, or roll back with,
     # whatever else the caller has in flight.
     session.commit()
+    # Below the move and the row, with the list the precheck read. The ref HAS
+    # moved and there is no rollback — a second compare-and-swap has its own
+    # race and a second ledger row — so the refusal says so, or an operator
+    # goes and fixes a move that never happened. The window is
+    # `stale_ticket_checkouts`' invariant's.
+    stale = git_checkouts.align_after_moving(holding, before=old_tip, after=new_tip)
+    if stale:
+        raise BranchMoveRefused(
+            f"{branch} has already moved to {new_tip[:12]} and the move is refused: {stale}"
+        )
     logger.info(
         "%s moved %s from %s to %s: %s",
         writer,

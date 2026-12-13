@@ -51,14 +51,17 @@ from loregarden.models.domain import (
     Ticket,
     TicketState,
 )
-from loregarden.services.run_interruption import blocked_by_interruption
-from loregarden.services.stage_retry_budget import (
+from loregarden.models.domain.status_groups import SETTLED_TICKET_STATES
+from loregarden.services.integration_conflict_hold import tree_conflict_hold
+from loregarden.services.runs.run_failure import is_target_conflict
+from loregarden.services.runs.run_interruption import blocked_by_interruption
+from loregarden.services.stages.stage_retry_budget import (
     blocked_on_stage_retry_budget,
     resolve_stage_retry_budget,
     stage_retry_budget_state,
 )
-from loregarden.services.ticket_merge_turn import ticket_merge_turn_refusal
-from loregarden.services.ticket_rollup import reconcile_ancestors
+from loregarden.services.tickets.ticket_merge_turn import ticket_merge_turn_refusal
+from loregarden.services.tickets.ticket_rollup import reconcile_ancestors
 from loregarden.services.workflow_service import resolve_ticket_stages, workflow_instance_for
 from loregarden.services.workflow_state import set_stage_status
 from sqlmodel import Session, col, select
@@ -85,7 +88,7 @@ ESCALATED_HOLD_REASON = (
 
 def _settled_by_a_person(session: Session, ticket: Ticket) -> bool:
     """Whether a person has decided this ticket's course, so no repair may override it."""
-    if ticket.state in (TicketState.DONE, TicketState.WONT_DO, TicketState.PARKED):
+    if ticket.state in SETTLED_TICKET_STATES:
         return True
     # An operator who set the state by hand has decided; repairing past that
     # would overwrite the decision with a retry.
@@ -105,7 +108,7 @@ def resolve_repair_route(session: Session, ticket: Ticket) -> RepairRoute | None
     # may run on the branch's tip. Without one, every re-dispatch refuses at the
     # same checkout, so none of the routes below would make it differ.
     if ticket.block_kind is BlockKind.CONFLICT:
-        return None if ticket_merge_turn_refusal(session, ticket) else RepairRoute.MERGE_TURN
+        return None if _conflict_refusal(session, ticket) else RepairRoute.MERGE_TURN
 
     if blocked_by_interruption(ticket):
         return RepairRoute.INTERRUPTION
@@ -128,6 +131,27 @@ def resolve_repair_route(session: Session, ticket: Ticket) -> RepairRoute | None
     if budget.at_budget:
         return None
     return RepairRoute.STAGE_RETRY
+
+
+def _conflict_refusal(session: Session, ticket: Ticket) -> str:
+    """Why re-dispatching a conflict-blocked ticket would refuse at the same checkout; "".
+
+    Which branch conflicted decides whose budget is asked. A conflict on the
+    tree's integration branch is the root's merge turn on that branch's tip:
+    asking the ticket's own branch instead found no refused turns there and
+    re-ran the block into the same checkout (lor-shared-groundwork-189/190,
+    2026-12-02). Once nothing holds the tree, that block re-runs: the branch
+    takes its base again, or a turn may still run on it. Read from the failed
+    run, whose words are whole; `blocking_issues` is abbreviated.
+    """
+    held = tree_conflict_hold(session, ticket)
+    if held is not None:
+        return held.sentence()
+    stage_key = ticket.workflow_stage_key
+    failed = _failed_stage_run(session, ticket, stage_key) if stage_key else None
+    if failed is not None and is_target_conflict(failed.stderr):
+        return ""
+    return ticket_merge_turn_refusal(session, ticket)
 
 
 def _failed_stage_run(session: Session, ticket: Ticket, stage_key: str) -> AgentRun | None:

@@ -45,7 +45,7 @@ from loregarden.models.domain import (
 )
 from loregarden.services.evidence import resolve_head_sha
 from loregarden.services.parallel_stage import latest_member_run, member_passed, member_skill_name
-from loregarden.services.stage_readiness import record_carried_forward, unchanged_since
+from loregarden.services.stages.stage_readiness import record_carried_forward, unchanged_since
 from loregarden.services.workflow_service import resolve_ticket_stages
 from loregarden.services.workflow_state import parse_stage_map, set_stage_status
 from sqlmodel import Session, col, select

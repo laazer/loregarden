@@ -9,7 +9,7 @@ whatever `.first()` returned and a ticket staged in slot 3 could start in slot
 from unittest.mock import patch
 
 import pytest
-from loregarden.models.domain import AgentRun, AgentSlot, Ticket, Workspace
+from loregarden.models.domain import AgentRun, AgentSlot, RunStatus, Ticket, Workspace
 from loregarden.services.parallel_queue import ParallelQueueService
 from sqlmodel import Session, select
 from tests.factories import make_agent_run, make_ticket
@@ -34,7 +34,13 @@ def _run(session: Session, workspace_id: str, code: str) -> AgentRun:
     # The ticket has to exist: `agent_runs.ticket_id` references it, and these
     # tests read for the literal "ticket-1".
     make_ticket(session, workspace_id=workspace_id, ticket_id="ticket-1")
-    return make_agent_run(session, workspace_id=workspace_id, ticket_id="ticket-1", run_code=code)
+    return make_agent_run(
+        session,
+        workspace_id=workspace_id,
+        ticket_id="ticket-1",
+        run_code=code,
+        status=RunStatus.RUNNING,
+    )
 
 
 def _slot_for(session: Session, run_id: str) -> AgentSlot:
@@ -48,7 +54,7 @@ async def test_preferred_slot_is_honoured(session, workspace):
     service.initialize_slots()
 
     run = _run(session, workspace.id, "run_staged")
-    result = await service.queue_run(workspace.id, "ticket-1", run.id, preferred_slot=3)
+    result = service.queue_run(workspace.id, "ticket-1", run.id, preferred_slot=3)
 
     assert result["status"] == "started"
     assert result["slot_number"] == 3
@@ -61,7 +67,7 @@ async def test_no_preference_takes_the_lowest_free_slot(session, workspace):
     service.initialize_slots()
 
     run = _run(session, workspace.id, "run_any")
-    result = await service.queue_run(workspace.id, "ticket-1", run.id)
+    result = service.queue_run(workspace.id, "ticket-1", run.id)
 
     assert result["slot_number"] == 1
 
@@ -77,10 +83,10 @@ async def test_taken_preferred_slot_falls_back_rather_than_queueing(session, wor
     service.initialize_slots()
 
     occupant = _run(session, workspace.id, "run_occupant")
-    await service.queue_run(workspace.id, "ticket-1", occupant.id, preferred_slot=2)
+    service.queue_run(workspace.id, "ticket-1", occupant.id, preferred_slot=2)
 
     latecomer = _run(session, workspace.id, "run_latecomer")
-    result = await service.queue_run(workspace.id, "ticket-1", latecomer.id, preferred_slot=2)
+    result = service.queue_run(workspace.id, "ticket-1", latecomer.id, preferred_slot=2)
 
     assert result["status"] == "started"
     assert result["slot_number"] == 1
@@ -93,10 +99,10 @@ async def test_preferred_slot_still_queues_when_nothing_is_free(session, workspa
     service.initialize_slots()
 
     occupant = _run(session, workspace.id, "run_occupant")
-    await service.queue_run(workspace.id, "ticket-1", occupant.id)
+    service.queue_run(workspace.id, "ticket-1", occupant.id)
 
     waiting = _run(session, workspace.id, "run_waiting")
-    result = await service.queue_run(workspace.id, "ticket-1", waiting.id, preferred_slot=1)
+    result = service.queue_run(workspace.id, "ticket-1", waiting.id, preferred_slot=1)
 
     assert result["status"] == "queued"
     assert result["position"] == 1
@@ -120,12 +126,12 @@ async def test_the_slot_pool_is_shared_across_workspaces(session, workspace):
 
     for i in range(2):
         run = _run(session, workspace.id, f"run_fill_{i}")
-        started = await service.queue_run(workspace.id, "ticket-1", run.id)
+        started = service.queue_run(workspace.id, "ticket-1", run.id)
         assert started["status"] == "started"
 
     # The other workspace finds the machine busy rather than its own free pool.
     latecomer = _run(session, other.id, "run_other")
-    result = await service.queue_run(other.id, "ticket-1", latecomer.id)
+    result = service.queue_run(other.id, "ticket-1", latecomer.id)
 
     assert result["status"] == "queued"
     assert len(session.exec(select(AgentSlot)).all()) == 2
@@ -144,18 +150,18 @@ async def test_one_waiting_line_orders_across_workspaces(session, workspace):
     service.initialize_slots()
 
     occupant = _run(session, workspace.id, "run_occupant")
-    await service.queue_run(workspace.id, "ticket-1", occupant.id)
+    service.queue_run(workspace.id, "ticket-1", occupant.id)
 
     # The other workspace queues first, so it is ahead in the shared line.
     first_waiter = _run(session, other.id, "run_other_waiting")
-    queued_other = await service.queue_run(other.id, "ticket-1", first_waiter.id)
+    queued_other = service.queue_run(other.id, "ticket-1", first_waiter.id)
     second_waiter = _run(session, workspace.id, "run_same_waiting")
-    queued_same = await service.queue_run(workspace.id, "ticket-1", second_waiter.id)
+    queued_same = service.queue_run(workspace.id, "ticket-1", second_waiter.id)
 
     assert (queued_other["position"], queued_same["position"]) == (1, 2)
 
-    with patch("loregarden.services.run_service.schedule_agent_run"):
-        await service.on_run_complete(occupant.id)
+    with patch("loregarden.services.runs.run_service.schedule_agent_run"):
+        service.on_run_complete(occupant.id)
 
     assert _slot_for(session, first_waiter.id).slot_number == 1
 
@@ -186,8 +192,8 @@ async def test_run_options_reach_the_run(session, workspace):
     )
 
     with patch.object(service.orchestration, "start_run", return_value=run) as start:
-        with patch("loregarden.services.run_service.schedule_agent_run"):
-            await service.create_parallel_run(
+        with patch("loregarden.services.runs.run_service.schedule_agent_run"):
+            service.create_parallel_run(
                 ticket,
                 auto_approve=True,
                 timeout_seconds=900,
@@ -217,8 +223,8 @@ async def test_run_options_default_to_the_agents_own(session, workspace):
     )
 
     with patch.object(service.orchestration, "start_run", return_value=run) as start:
-        with patch("loregarden.services.run_service.schedule_agent_run"):
-            await service.create_parallel_run(ticket)
+        with patch("loregarden.services.runs.run_service.schedule_agent_run"):
+            service.create_parallel_run(ticket)
 
     assert start.call_args.kwargs["auto_approve"] is False
     assert start.call_args.kwargs["timeout_override_seconds"] is None
@@ -249,7 +255,7 @@ async def test_finishing_a_run_gives_its_slot_back(session, workspace):
     session.add(run)
     session.commit()
 
-    await service.queue_run(workspace.id, ticket.id, run.id, preferred_slot=2)
+    service.queue_run(workspace.id, ticket.id, run.id, preferred_slot=2)
     assert _slot_for(session, run.id).slot_number == 2
 
     OrchestrationService(session).complete_run(
@@ -278,13 +284,13 @@ async def test_finishing_a_run_starts_whatever_waited_behind_it(session, workspa
     occupant.ticket_id = ticket.id
     session.add(occupant)
     session.commit()
-    await service.queue_run(workspace.id, ticket.id, occupant.id)
+    service.queue_run(workspace.id, ticket.id, occupant.id)
 
     waiting = _run(session, workspace.id, "run_waiting")
-    queued = await service.queue_run(workspace.id, ticket.id, waiting.id)
+    queued = service.queue_run(workspace.id, ticket.id, waiting.id)
     assert queued["status"] == "queued"
 
-    with patch("loregarden.services.run_service.schedule_agent_run") as dispatch:
+    with patch("loregarden.services.runs.run_service.schedule_agent_run") as dispatch:
         OrchestrationService(session).complete_run(
             occupant, status=RunStatus.SUCCEEDED, advance_workflow=False
         )
@@ -319,7 +325,7 @@ def test_a_run_gets_its_own_worktree_only_when_the_policy_asks(session, workspac
     with (
         patch.object(service.orchestration, "start_run", return_value=run),
         patch(
-            "loregarden.services.git_automation_config.resolve_git_automation",
+            "loregarden.services.git.git_automation_config.resolve_git_automation",
             return_value=GitAutomationConfig(worktree=policy),
         ),
         patch("loregarden.services.worktree_service.repo_path_for_workspace", return_value="."),

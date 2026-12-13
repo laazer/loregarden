@@ -39,7 +39,7 @@ from loregarden.services.finding_bar import (
     settle_review,
     settled_as_recorded,
 )
-from loregarden.services.stage_report import parse_stage_report
+from loregarden.services.stages.stage_report import parse_stage_report
 from loregarden.services.workflow_service import resolve_ticket_stages
 from sqlmodel import Session, col, select
 

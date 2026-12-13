@@ -23,7 +23,7 @@ from __future__ import annotations
 from pathlib import Path
 from unittest import mock
 
-from loregarden.services.git_tree_paths import paths_committed_since, working_tree_paths
+from loregarden.services.git.git_tree_paths import paths_committed_since, working_tree_paths
 
 
 def test_a_missing_repo_root_reads_as_cannot_say(tmp_path: Path):
@@ -91,7 +91,7 @@ def test_a_missing_repo_root_does_not_abandon_the_run(db_session, tmp_path: Path
     Asserted at the function cli.py actually calls, so the test fails for the
     reason the defect existed rather than pinning the shape of the call site.
     """
-    from loregarden.agents.cli_adapters import CliInvocation
+    from loregarden.agents.cli_invocation import CliInvocation
     from loregarden.agents.executors.run_evidence import record_run_evidence
     from loregarden.services.seed import seed_database
     from tests.factories import make_agent_run, make_workspace_ticket

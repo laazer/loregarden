@@ -59,6 +59,16 @@ def slow_module_fixture():
     time.sleep(0.3)
 
 
+@pytest.fixture(scope="module")
+def slow_lazy_module_fixture():
+    time.sleep(0.3)
+
+
+@pytest.fixture
+def function_fixture_requesting_a_slow_module_one(request):
+    request.getfixturevalue("slow_lazy_module_fixture")
+
+
 def test_fast():
     pass
 
@@ -72,6 +82,12 @@ def test_slow_in_a_function_fixture(slow_function_fixture):
 
 
 def test_slow_only_in_a_module_fixture(slow_module_fixture):
+    pass
+
+
+def test_slow_only_in_a_module_fixture_a_function_fixture_requested(
+    function_fixture_requesting_a_slow_module_one,
+):
     pass
 
 
@@ -148,6 +164,91 @@ def _run(
         return {}, run.stdout + run.stderr
     cases = ET.parse(junit).getroot().iter("testcase")
     return {case.get("name"): case for case in cases}, run.stdout
+
+
+BUDGET_CONFTEST = """
+from tests import slow_test_ceiling
+
+slow_test_ceiling.MODULE_SETUP_BUDGET_SECONDS = 0.5
+slow_test_ceiling.load_factor = lambda: 1.0
+
+
+def pytest_configure(config):
+    slow_test_ceiling.register(config, [])
+"""
+
+#: Four tests at 0.2s of function-scoped setup each: 0.8s, over a 0.5s budget,
+#: and no worker of two sees more than 0.4s of it on its own.
+BUDGET_OVER = """
+import time
+
+import pytest
+
+
+@pytest.fixture
+def rebuilt_per_test():
+    time.sleep(0.2)
+
+
+@pytest.mark.parametrize("n", range(4))
+def test_reads_the_same_build(rebuilt_per_test, n):
+    pass
+"""
+
+#: The same four builds, each test marked slow: left out of the sum.
+BUDGET_MARKED = """
+import time
+
+import pytest
+
+
+@pytest.fixture
+def rebuilt_per_test():
+    time.sleep(0.2)
+
+
+@pytest.mark.slow(reason="each test needs its own build, on purpose")
+@pytest.mark.parametrize("n", range(4))
+def test_reads_its_own_build(rebuilt_per_test, n):
+    pass
+"""
+
+BUDGET_UNDER = """
+def test_needs_nothing():
+    pass
+"""
+
+
+def _run_budget(
+    tmp_path: Path, extra_env: dict[str, str], workers: tuple[str, ...]
+) -> subprocess.CompletedProcess:
+    """The budget fixtures, under ``workers`` (``-n 2`` makes the sum cross workers)."""
+    (tmp_path / "conftest.py").write_text(BUDGET_CONFTEST)
+    (tmp_path / "test_over.py").write_text(BUDGET_OVER)
+    (tmp_path / "test_marked.py").write_text(BUDGET_MARKED)
+    (tmp_path / "test_under.py").write_text(BUDGET_UNDER)
+    env = {k: v for k, v in os.environ.items() if k not in {"MUTANT_UNDER_TEST", "CI"}}
+    env["PYTHONPATH"] = str(SERVER)
+    env.update(extra_env)
+    return subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-p",
+            "no:cacheprovider",
+            *workers,
+            "--rootdir",
+            str(tmp_path),
+            str(tmp_path),
+        ],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120,
+    )
 
 
 def _failure(case: ET.Element) -> str | None:
@@ -248,6 +349,15 @@ def test_off_ci_an_overrun_is_reported_in_the_summary_and_fails_nothing(local):
     assert "test_slow_and_marked took" not in stdout
 
 
+def test_a_module_fixture_requested_from_a_function_fixture_is_not_the_tests_cost(local):
+    """Read off CI, where nothing is rerun: in CI the warm rerun finds the module
+    fixture already built and would pass the test either way."""
+    _, stdout = local
+
+    assert "test_slow_in_a_function_fixture took" in stdout
+    assert "test_slow_only_in_a_module_fixture_a_function_fixture_requested took" not in stdout
+
+
 def test_off_ci_a_blank_reason_still_fails(local):
     cases, _ = local
 
@@ -267,3 +377,35 @@ def test_ci_refuses_to_enforce_without_the_rerun(tmp_path):
 
     assert cases == {}
     assert "pytest-rerunfailures is not installed" in output
+
+
+@pytest.fixture(scope="module")
+def budget_in_ci(tmp_path_factory) -> subprocess.CompletedProcess:
+    return _run_budget(tmp_path_factory.mktemp("budget-ci"), {"CI": "true"}, ("-n", "2"))
+
+
+def test_a_module_over_the_setup_budget_fails_the_run_in_ci(budget_in_ci):
+    """Every test passed and each stayed under the ceiling: the run fails on the
+    module's sum, which only the controller sees whole."""
+    output = budget_in_ci.stdout
+
+    assert "9 passed" in output and "failed" not in output
+    assert budget_in_ci.returncode == 1, output
+    assert "modules over the per-module setup budget (these fail the run)" in output
+    assert "test_over.py: its tests spent 0.8" in output
+    assert "per-module budget of 0.50s" in output
+
+
+def test_the_setup_budget_leaves_out_slow_tests_and_modules_under_it(budget_in_ci):
+    output = budget_in_ci.stdout
+
+    assert "test_marked.py" not in output
+    assert "test_under.py" not in output
+
+
+def test_off_ci_a_module_over_the_budget_is_reported_and_fails_nothing(tmp_path):
+    run = _run_budget(tmp_path, {}, ("-p", "no:xdist"))
+
+    assert run.returncode == 0, run.stdout
+    assert "modules over the per-module setup budget (reported; CI fails these)" in run.stdout
+    assert "test_over.py: its tests spent 0.8" in run.stdout

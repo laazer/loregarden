@@ -16,14 +16,13 @@ from loregarden.models.domain.chat_tables import *  # noqa: F401,F403
 from loregarden.models.domain.chat_wait_enums import *  # noqa: F401,F403
 from loregarden.models.domain.chat_wait_tables import *  # noqa: F401,F403
 from loregarden.models.domain.checkout_enums import *  # noqa: F401,F403
-from loregarden.models.domain.code_signal_enums import *  # noqa: F401,F403
-from loregarden.models.domain.code_signal_tables import *  # noqa: F401,F403
 from loregarden.models.domain.criterion_tables import *  # noqa: F401,F403
 from loregarden.models.domain.cycle_schemas import *  # noqa: F401,F403
 from loregarden.models.domain.discovery_tables import *  # noqa: F401,F403
 from loregarden.models.domain.disk_tables import *  # noqa: F401,F403
 from loregarden.models.domain.docker_tables import *  # noqa: F401,F403
 from loregarden.models.domain.doctor_enums import *  # noqa: F401,F403
+from loregarden.models.domain.drive_schemas import *  # noqa: F401,F403
 from loregarden.models.domain.enums import *  # noqa: F401,F403
 from loregarden.models.domain.enums_capacity import *  # noqa: F401,F403
 from loregarden.models.domain.enums_exit_actions import *  # noqa: F401,F403

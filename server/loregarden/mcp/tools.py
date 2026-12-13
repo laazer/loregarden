@@ -12,10 +12,12 @@ from loregarden.agents.executors.tool_auto_approve import (
     reject_orchestrated_argument_denial,
     reject_orchestrated_tool_denial,
 )
+from loregarden.core.json_payload import as_text
 from loregarden.mcp.artifact_tools import attach_evidence
 from loregarden.mcp.asserted_not_proven_tools import ASSERTED_NOT_PROVEN_TOOL_DEFINITIONS
 from loregarden.mcp.block_ticket_args import normalize_block_ticket
 from loregarden.mcp.branch_moves_tool import TOOL_DEFINITION as BRANCH_MOVES_TOOL_DEFINITION
+from loregarden.mcp.canary_purge_tool import TOOL_DEFINITIONS as CANARY_PURGE_TOOL_DEFINITIONS
 from loregarden.mcp.criterion_tools import CRITERION_TOOL_DEFINITIONS, settle_criterion_tool
 from loregarden.mcp.deferral_tool import TOOL_DEFINITION as DEFER_TICKET_TOOL_DEFINITION
 from loregarden.mcp.devdocs_tool import TOOL_DEFINITION as DEVDOCS_TOOL_DEFINITION
@@ -86,10 +88,11 @@ from loregarden.mcp.tool_schemas import tool_schema as _tool_schema
 from loregarden.mcp.ui_action_tools import TOOL_DEFINITIONS as UI_ACTION_TOOL_DEFINITIONS
 from loregarden.mcp.ux_answers_tools import UX_ANSWERS_TOOL_DEFINITIONS
 from loregarden.mcp.visual_qa_tools import VISUAL_QA_TOOL_DEFINITIONS
+from loregarden.mcp.worktree_setup_tools import TOOL_DEFINITIONS as WORKTREE_SETUP_TOOL_DEFINITIONS
 from loregarden.services.evidence import EVIDENCE_KINDS
 from loregarden.services.operations import Caller, Transport
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
-from loregarden.services.run_resolution import (
+from loregarden.services.runs.run_resolution import (
     TICKET_RUN_ID_DESCRIPTION,
     attributed_agent_run_id,
     resolve_run_ref,
@@ -188,10 +191,16 @@ def _normalize_stage_scoped(name: str, args: dict[str, Any]) -> dict[str, Any]:
     return payload
 
 
+def _content_json_text(value: object) -> str | None:
+    """`content_json` as text: a string passes through, any other JSON value is encoded."""
+    if value is None:
+        return None
+    text = as_text(value)
+    return text if text is not None else json.dumps(value)
+
+
 def _normalize_attach_evidence(args: dict[str, Any]) -> dict[str, Any]:
-    content_json = args.get("content_json")
-    if content_json is not None and not isinstance(content_json, str):
-        content_json = json.dumps(content_json)
+    content_json = _content_json_text(args.get("content_json"))
     return {
         "run_id": _coerce_string(args.get("run_id"), field="run_id"),
         "evidence_kind": _coerce_string(args.get("evidence_kind"), field="evidence_kind"),
@@ -339,11 +348,7 @@ def normalize_tool_arguments(name: str, arguments: Any) -> dict[str, Any]:
         return _normalize_attach_evidence(args)
 
     if name == "loregarden_attach_artifact":
-        content_json = args.get("content_json")
-        if isinstance(content_json, dict):
-            content_json = json.dumps(content_json)
-        elif content_json is not None and not isinstance(content_json, str):
-            content_json = json.dumps(content_json)
+        content_json = _content_json_text(args.get("content_json"))
         return {
             "run_id": _coerce_string(args.get("run_id"), field="run_id"),
             "kind": _coerce_string(args.get("kind"), field="kind"),
@@ -369,8 +374,9 @@ def normalize_tool_arguments(name: str, arguments: Any) -> dict[str, Any]:
 
     if name == "loregarden_write_handoff":
         checklist = args.get("checklist")
-        if isinstance(checklist, str):
-            stripped = checklist.strip()
+        checklist_text = as_text(checklist)
+        if checklist_text is not None:
+            stripped = checklist_text.strip()
             if stripped:
                 try:
                     checklist = json.loads(stripped)
@@ -546,6 +552,19 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "inside the piece's own estimate range, which is then kept as its baseline. Re-setting it "
             "(is_conceptual true) needs a written reason instead. Each transition is one "
             "event on the ticket's history; a refusal names the condition that failed."
+        ),
+    },
+    {
+        "name": McpTool.SET_INITIATIVE_ARCHETYPE,
+        "description": (
+            "Re-choose how an initiative's structure is drawn: tower (sequential work "
+            "with prerequisite layering), bridge (independent workstreams converging on "
+            "an integration point) or village (relatively independent assemblies). The "
+            "archetype is chosen for you from the dependency shape the first time the "
+            "initiative holds a piece and then frozen, so this is the explicit action "
+            "that changes it; loregarden_update_ticket refuses the field. The reply "
+            "names both ends of the move. reason is optional and recorded on the "
+            "initiative's history; a refusal names the condition that failed."
         ),
     },
     {
@@ -749,9 +768,10 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                                 "Catalog label text (must match the key's catalog text)."
                             ),
                             "status": _enum_string_prop(
-                                "Item status. 'deferred' only on an item with required: "
-                                "false; a required item holds this stage until it is "
-                                "complete, so a required deferral is refused.",
+                                "Item status. A required item holds this stage until it is "
+                                "complete, so a required item in any other status is "
+                                "refused, every one named. 'incomplete', 'deferred' and "
+                                "'blocked' only on an item with required: false.",
                                 ["complete", "incomplete", "deferred", "blocked"],
                             ),
                             "evidence": _string_prop("Evidence (path or attestation text)."),
@@ -877,6 +897,8 @@ TOOL_DEFINITIONS.extend(UI_ACTION_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(LOCAL_INSTANCE_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(PUSH_FOOTPRINT_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(FALLBACK_CHAIN_TOOL_DEFINITIONS)
+TOOL_DEFINITIONS.extend(WORKTREE_SETUP_TOOL_DEFINITIONS)
+TOOL_DEFINITIONS.extend(CANARY_PURGE_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(INITIATIVE_PLAN_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(INITIATIVE_MEMBERSHIP_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(FEATURE_LOOP_TOOL_DEFINITIONS + CHAT_WAIT_TOOL_DEFINITIONS)
@@ -916,6 +938,35 @@ _RUN_AWARE_HANDLERS = {
 }
 
 
+def _run_ticket_sanctions_tool(
+    session: Session, run_id: str, name: str, arguments: dict[str, Any]
+) -> bool:
+    """Whether the ticket this run belongs to has a rule naming this exact call.
+
+    The denial list stops a stage agent wandering into a tool it should not
+    reach; a ticket-scoped allowlist rule is a person deciding that this ticket
+    is the exception (lg-carry-product-3293). Without a `run_id` there is no
+    ticket to read a rule off, so nothing is sanctioned.
+    """
+    if not run_id:
+        return False
+    from loregarden.models.domain import AgentRun  # noqa: PLC0415
+    from loregarden.services.permission_allowlist import (  # noqa: PLC0415
+        ticket_allowlist_sanctions,
+    )
+
+    run = session.get(AgentRun, run_id)
+    if run is None or not run.ticket_id:
+        return False
+    return ticket_allowlist_sanctions(
+        session,
+        ticket_id=run.ticket_id,
+        stage_key=run.stage_key,
+        tool_name=name,
+        tool_input=arguments,
+    )
+
+
 @keeps_own_spec_edits
 def execute_tool(
     session: Session,
@@ -943,10 +994,14 @@ def execute_tool(
     for exactly that reason. That gap is recorded debt (a9-create-ticket-mcp-tool),
     pending a2-per-agent-server-policy's real per-agent x per-server policy table.
     """
-    reject_orchestrated_tool_denial(name, orchestrated=orchestrated)
+    arguments = normalize_tool_arguments(name, arguments)
+    reject_orchestrated_tool_denial(
+        name,
+        orchestrated=orchestrated,
+        sanctioned=_run_ticket_sanctions_tool(session, run_id, name, arguments),
+    )
 
     svc = OrchestrationCallbackService(session)
-    arguments = normalize_tool_arguments(name, arguments)
     reject_orchestrated_argument_denial(name, arguments, orchestrated=orchestrated)
 
     table_handler = EXTENDED_TOOLS.get(name)

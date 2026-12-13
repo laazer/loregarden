@@ -9,7 +9,10 @@ rather than growing a second dialect of the same idea.
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass
+
+from loregarden.services.thresholds.interpolate import UnresolvedThreshold, resolve_into
 
 logger = logging.getLogger(__name__)
 
@@ -49,6 +52,12 @@ class PromptTruncation:
         )
 
 
+#: A markdown heading at the start of a line, any depth. Matched at a line
+#: start rather than after a literal "\n" so a heading on the body's own first
+#: line is seen too (and then skipped as a seam).
+_HEADING_LINE = re.compile(r"^#{1,6} ", re.MULTILINE)
+
+
 def _cut_at_section(body: str, cap: int) -> str:
     """`body` shortened to at most `cap`, at a section boundary where possible.
 
@@ -57,13 +66,25 @@ def _cut_at_section(body: str, cap: int) -> str:
     before the cap means the agent receives whole sections and the seam is
     legible — and a body whose first section already exceeds the cap falls back
     to a hard cut, because half a section is still better than none.
+
+    A heading of ANY depth is a boundary. This searched only `\n## ` and `\n# `,
+    which match no `###` heading — `"\n### "` has `#` where `"\n## "` needs a
+    space — so for every block whose sections are `###` the boundary was never
+    found and the fallback hard cut ran every time. Seven context builders
+    render `###` bodies (`group_context`, `inherited_wisdom`, `plan_context`,
+    `stage_context`, `stage_digest`, `verify_context`,
+    `verified_locations_context`), so the guarantee this function advertises,
+    and that `prompt_reports` repeats to the operator, did not hold for any of
+    them.
     """
     if len(body) <= cap:
         return body
     window = body[:cap]
-    boundary = max(window.rfind("\n## "), window.rfind("\n# "))
-    if boundary > 0:
-        return window[:boundary]
+    boundaries = [match.start() for match in _HEADING_LINE.finditer(window)]
+    # A heading at offset 0 is the body's own first line, not a seam to cut at.
+    usable = [start for start in boundaries if start > 0]
+    if usable:
+        return body[: usable[-1]]
     return window
 
 
@@ -97,6 +118,7 @@ def titled_block(
     *,
     cap: int = 0,
     truncations: list[PromptTruncation] | None = None,
+    unresolved: list[UnresolvedThreshold] | None = None,
 ) -> list[str]:
     """A titled prompt block, or nothing when the body is empty.
 
@@ -105,9 +127,16 @@ def titled_block(
     Pass `truncations` to be told when `cap` actually bites. Without it a cut is
     still made at a section boundary and still logged, but the caller has no way
     to report it — which is why the executor passes a list.
+
+    Threshold placeholders are resolved HERE, before `cap` is measured or
+    applied. Resolving after the cut would halve a placeholder in exactly the
+    long bodies the cap exists for, and the cut's own notice would then report a
+    length the agent never received. `unresolved` is the same shape as
+    `truncations`, for the same reason.
     """
     if not body:
         return []
+    body = resolve_into(body, unresolved)
     if not cap or len(body) <= cap:
         return ["", title, body]
 
@@ -121,6 +150,11 @@ def titled_block(
     return ["", title, kept]
 
 
-def raw_block(body: str) -> list[str]:
-    """An untitled prompt block that supplies its own headings."""
-    return ["", body] if body else []
+def raw_block(body: str, *, unresolved: list[UnresolvedThreshold] | None = None) -> list[str]:
+    """An untitled prompt block that supplies its own headings.
+
+    Resolves placeholders too: wiring only `titled_block` would leave every
+    common-asset module that supplies its own headings unresolved, and the
+    braces would reach the agent raw.
+    """
+    return ["", resolve_into(body, unresolved)] if body else []

@@ -74,6 +74,26 @@ class FollowMainState(StrEnum):
     REFUSED = "refused"
     #: Main's tip could not be fetched or the checkout could not be read.
     GIT_FAILED = "git_failed"
+    #: The checkout follows main, but `client/node_modules` is older than
+    #: `client/package-lock.json`: the post-merge `npm ci` failed or never ran.
+    DEPS_FAILED = "deps_failed"
 
 
-__all__ = ["BranchHolder", "DirtyCheckoutCause", "FollowMainState", "PrimaryCheckoutUse"]
+class WorktreeSetupSource(StrEnum):
+    """Where the steps that provisioned a worktree came from (`worktree_environment`)."""
+
+    #: The workspace's stored `worktree_setup_json`, which replaces detection whole.
+    WORKSPACE = "workspace"
+    #: The lockfiles the tree tracks.
+    DETECTED = "detected"
+    #: Nothing to install: no Python project the tree tracks needs one.
+    NONE = "none"
+
+
+__all__ = [
+    "BranchHolder",
+    "DirtyCheckoutCause",
+    "FollowMainState",
+    "PrimaryCheckoutUse",
+    "WorktreeSetupSource",
+]

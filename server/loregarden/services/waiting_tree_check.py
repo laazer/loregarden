@@ -32,12 +32,12 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import threading
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from loregarden.core.background import start_in_background
 from loregarden.core.event_bus import event_bus
 from loregarden.db.session import engine
 from loregarden.models.domain import (
@@ -55,10 +55,11 @@ from loregarden.models.domain import (
     utcnow,
 )
 from loregarden.models.domain.merge_queue_enums import MERGE_QUEUE_TERMINAL_STATES
+from loregarden.services import approval_state
 from loregarden.services.active_workspaces import active_workspaces
 from loregarden.services.drain import is_draining, refuse_reason
-from loregarden.services.git_automation_config import base_branch, resolve_git_automation
-from loregarden.services.git_merge_noco import is_ancestor, merge_candidate
+from loregarden.services.git.git_automation_config import base_branch, resolve_git_automation
+from loregarden.services.git.git_merge_noco import is_ancestor, merge_candidate
 from loregarden.services.integration_branch_health import integration_tips, tree_roots
 from loregarden.services.integration_conflict_card import pending_cards
 from loregarden.services.integration_merge_agent import merge_base_by_agent
@@ -186,7 +187,7 @@ def check_waiting_trees(session: Session) -> list[WaitingTree]:
     for workspace in workspaces:
         try:
             due.extend(t for t in waiting_trees(session, workspace) if is_due(session, t, now=now))
-        except Exception:  # silent-ok: logged with traceback; one bad repo must not hide the others
+        except Exception:  # logged with traceback; one bad repo must not hide the others
             failures += 1
             logger.exception("Waiting-tree check failed for workspace %s", workspace.slug)
     if workspaces and failures == len(workspaces):
@@ -205,16 +206,8 @@ def schedule_check(tree: WaitingTree) -> None:
         if _RUNNING:
             return
         _RUNNING.add(tree.branch)
-    if os.environ.get("LOREGARDEN_SYNC_RUNS") == "1":
-        run_check(tree)
-        return
     try:
-        threading.Thread(
-            target=run_check,
-            args=(tree,),
-            name=f"loregarden-waiting-tree-{tree.branch}",
-            daemon=True,
-        ).start()
+        start_in_background(run_check, (tree,), name=f"loregarden-waiting-tree-{tree.branch}")
     except RuntimeError:
         _finished(tree)
         raise
@@ -420,9 +413,10 @@ def clear_card(session: Session, root: Ticket, tree: WaitingTree) -> int:
     """Close the pending card for ``tree``, if any. Returns how many closed."""
     cards = pending_cards(session, root, card_title(tree.branch, tree.base))
     for card in cards:
-        card.status = ApprovalStatus.APPROVED
+        approval_state.transition(
+            card, ApprovalStatus.APPROVED, caller="waiting_tree_check.clear_card"
+        )
         card.resolved_by = "automation"
-        card.resolved_at = utcnow()
         session.add(card)
     if not cards:
         return 0

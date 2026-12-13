@@ -117,6 +117,12 @@ NEEDS_A_BLOCKED_TICKET = "loregarden_defer_ticket"
 #   is a refusal. test_conceptual_transitions.py drives both directions over REST and
 #   through the service.
 NEEDS_A_CONCEPTUAL_PIECE = "loregarden_set_ticket_conceptual"
+#   loregarden_set_initiative_archetype -> re-chooses an INITIATIVE's archetype and
+#   refuses anything else by name: the seed ticket is not an initiative, and an
+#   initiative with no pieces in its subtree has no structure to re-shape, so its
+#   honest answer here is a refusal. test_archetype_operation.py drives it over MCP,
+#   the CLI and REST against a planted initiative.
+NEEDS_AN_INITIATIVE_WITH_PIECES = "loregarden_set_initiative_archetype"
 #   loregarden_ask_earlier_stage -> resumes an earlier stage's claude session in a
 #   subprocess, so a well-formed call needs a stage run, an earlier one with a session
 #   and a checkout, and a claude CLI. test_stage_ask.py drives it through execute_tool
@@ -127,6 +133,12 @@ NEEDS_A_CLAUDE_SESSION = "loregarden_ask_earlier_stage"
 #   runs. test_operator_relay.py drives it through execute_tool, as a chat caller and as
 #   a refused pipeline stage.
 NEEDS_A_PENDING_INBOX_ITEM = "loregarden_relay_operator_answer"
+#   loregarden_record_delivery -> records the base commit that delivered a done ticket
+#   whose work shipped under another ticket, so it needs a done ticket, a git repository
+#   with a remote, and a commit the base holds; the seed has none of that, and its honest
+#   answer here is a refusal. test_delivery_record.py drives it through execute_tool
+#   against a real repository, recording one delivery and refusing an open ticket.
+NEEDS_A_DELIVERED_COMMIT = "loregarden_record_delivery"
 
 
 def _rpc(client: TestClient, method: str, params: dict | None = None, rpc_id: int = 1) -> dict:
@@ -423,7 +435,10 @@ def _args_for(
         },
         "loregarden_fallback_chain": {"workspace_slug": ws},
         "loregarden_set_fallback_chain": {"workspace_slug": ws, "entries": []},
+        "loregarden_worktree_setup": {"workspace_slug": ws},
+        "loregarden_set_worktree_setup": {"workspace_slug": ws, "steps": []},
         "loregarden_clear_provider_unavailable": {"workspace_slug": ws, "adapter": "codex"},
+        "loregarden_purge_failed_canaries": {"workspace_slug": ws},
         # hooks_status only reads: the smoke test must not rewrite a real repo's
         # lefthook.yml, and `check` would shell out to both checkers over the
         # whole workspace.
@@ -555,7 +570,7 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
     assert run_id, f"start_orchestration returned no run id: {run}"
     stage_key = run.get("current_stage_key") or "triage"
     # A gate approval signs off work that ran; on an agent stage nothing has run
-    # it is refused (`services.gate_approvals`). Give the stage its run first.
+    # it is refused (`services.gates.gate_approvals`). Give the stage its run first.
     with Session(isolated_db) as session:
         seeded = session.get(Ticket, ticket_id)
         assert seeded is not None
@@ -692,7 +707,10 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
         "loregarden_set_push_footprint",
         "loregarden_fallback_chain",
         "loregarden_set_fallback_chain",
+        "loregarden_worktree_setup",
+        "loregarden_set_worktree_setup",
         "loregarden_clear_provider_unavailable",
+        "loregarden_purge_failed_canaries",
         "loregarden_intervention_metric",
         "loregarden_list_instances",
         "loregarden_launch_instance",
@@ -717,8 +735,10 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
         *NEEDS_A_QUEUED_PULL_REQUEST,
         NEEDS_A_BLOCKED_TICKET,
         NEEDS_A_CONCEPTUAL_PIECE,
+        NEEDS_AN_INITIATIVE_WITH_PIECES,
         NEEDS_A_CLAUDE_SESSION,
         NEEDS_A_PENDING_INBOX_ITEM,
+        NEEDS_A_DELIVERED_COMMIT,
     }
     assert set(ordered) | exempt >= advertised, (
         f"tool advertised but not covered here: {sorted(advertised - (set(ordered) | exempt))}"

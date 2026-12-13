@@ -25,7 +25,7 @@ from loregarden.models.domain import (
 )
 from loregarden.services.hierarchy_service import build_tree, reparent_ticket
 from loregarden.services.subtree_auto_run import child_sort_key
-from loregarden.services.ticket_service import TicketService
+from loregarden.services.tickets.ticket_service import TicketService
 from sqlmodel import Session, select
 from tests.domain_assignments import domain_assignment_source
 
@@ -952,7 +952,7 @@ class TestImportSortKeyRanksInitiative:
 
     def test_import_sort_key_ranks_initiative_before_milestone(self):
         from loregarden.models.domain import TicketImportItem
-        from loregarden.services import ticket_import_service as tis
+        from loregarden.services.tickets import ticket_import_service as tis
 
         init_item = TicketImportItem(
             title="sort init",

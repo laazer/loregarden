@@ -48,6 +48,9 @@ GATES = [
     pytest.param(
         [sys.executable, str(_SCRIPTS / "py_ref_writers_check.py")], "src/pkg/m.py", id="py-ref"
     ),
+    pytest.param(
+        [sys.executable, str(_SCRIPTS / "py_one_home_check.py")], "src/pkg/m.py", id="py-one-home"
+    ),
     pytest.param([sys.executable, str(_SCRIPTS / "md_report_check.py")], "notes/m.md", id="md"),
     pytest.param(
         ["node", str(_SCRIPTS / "ts_organization_check.cjs")], "client/src/m.ts", id="ts-org"
@@ -58,6 +61,11 @@ GATES = [
         ["node", str(_SCRIPTS / "ts_motion_check.cjs")], "client/src/m.css", id="ts-motion"
     ),
     pytest.param(["node", str(_SCRIPTS / "ts_type_check.cjs")], "client/src/m.css", id="ts-type"),
+    pytest.param(
+        ["node", str(_SCRIPTS / "ts_text_overflow_check.cjs")],
+        "client/src/m.css",
+        id="ts-text-overflow",
+    ),
     pytest.param(
         ["node", str(_SCRIPTS / "ts_no_silent_failures_check.cjs")],
         "client/src/m.ts",

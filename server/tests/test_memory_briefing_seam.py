@@ -21,7 +21,8 @@ from loregarden.models.domain import (
     WorkflowStageDef,
     Workspace,
 )
-from loregarden.services.memory_store import AgentMemoryService, ObsidianMemoryStore
+from loregarden.services.memory_service import AgentMemoryService
+from loregarden.services.memory_store import ObsidianMemoryStore
 from loregarden.services.seed import seed_database
 from loregarden.services.studio_routing import VERIFY_STAGE_TYPE
 from loregarden.services.workspace_paths import resolve_agent_context_dir

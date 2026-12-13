@@ -28,14 +28,15 @@ from datetime import datetime
 from pathlib import Path
 
 from loregarden.config import settings
+from loregarden.core.periodic import run_every
 from loregarden.db.session import engine
 from loregarden.models.domain import (
     VALID_HIERARCHY,
     OrchestrationRun,
     Ticket,
-    TicketState,
 )
 from loregarden.models.domain.enums import utcnow
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.models.domain.survey_enums import (
     LicenceBasis,
     LicenceUse,
@@ -91,11 +92,11 @@ from loregarden.services.reference_survey.rereview import (
 )
 from loregarden.services.reference_survey.research_context import brief_lines, source_research
 from loregarden.services.reference_survey.upstream import UpstreamUnavailable, refresh_stale
-from loregarden.services.run_concurrency import ACTIVE_ORCHESTRATION_STATUSES
-from loregarden.services.ticket_growth_guard import MAX_DESCRIPTION_CHARS
-from loregarden.services.ticket_service import TicketService
-from loregarden.services.ticket_tags import load_tags
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.runs.run_concurrency import ACTIVE_ORCHESTRATION_STATUSES
+from loregarden.services.tickets.ticket_growth_guard import MAX_DESCRIPTION_CHARS
+from loregarden.services.tickets.ticket_service import TicketService
+from loregarden.services.tickets.ticket_tags import load_tags
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.workflow_service import WorkflowService
 from sqlmodel import Session, col, or_, select
 
@@ -147,7 +148,7 @@ def carrier_parent(session: Session, workspace_id: str) -> Ticket | None:
     candidates = session.exec(
         select(Ticket).where(
             col(Ticket.tags_json).contains(CARRIER_PARENT_TAG),
-            col(Ticket.state).not_in((TicketState.DONE, TicketState.WONT_DO)),
+            col(Ticket.state).not_in(CLOSED_TICKET_STATES),
         )
     ).all()
     tagged = [t for t in candidates if CARRIER_PARENT_TAG in load_tags(t.tags_json)]
@@ -164,7 +165,7 @@ def _settle_abandoned(session: Session) -> int:
         .join(Ticket, col(Ticket.id) == SurveyPass.carrier_ticket_id)
         .where(
             SurveyPass.status == SurveyPassStatus.DISPATCHED,
-            col(Ticket.state).in_((TicketState.DONE, TicketState.WONT_DO)),
+            col(Ticket.state).in_(CLOSED_TICKET_STATES),
         )
     ).all()
     for survey_pass, carrier in running:
@@ -718,21 +719,13 @@ def _tick() -> None:
         logger.info("Reference survey feed: %s", result)
 
 
-async def run_survey_loop(interval_seconds: float) -> None:
-    while True:
-        try:
-            await asyncio.sleep(interval_seconds)
-            await asyncio.to_thread(_tick)
-        except asyncio.CancelledError:
-            raise
-        except Exception:  # noqa: BLE001 — the loop outliving a bad tick is the point; logged below
-            logger.exception("Reference survey loop iteration failed; continuing")
-
-
 def start_survey_loop(interval_seconds: float | None = None) -> asyncio.Task | None:
     """Start the loop, or None when the interval is non-positive (the off switch)."""
     if interval_seconds is None:
         interval_seconds = settings.reference_survey_interval_seconds
     if interval_seconds <= 0:
         return None
-    return asyncio.create_task(run_survey_loop(interval_seconds), name="reference-survey-feeder")
+    return asyncio.create_task(
+        run_every(interval_seconds, _tick, logger=logger, what="Reference survey loop iteration"),
+        name="reference-survey-feeder",
+    )

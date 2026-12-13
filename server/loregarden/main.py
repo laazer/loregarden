@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import os
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 from enum import Enum
 
@@ -20,8 +21,10 @@ from loregarden.api import (
     branch_triage,
     bulk_queue_operations,
     calendar_events,
+    canaries,
     chat_turn_events,
     ci,
+    claude_login,
     composer_notes,
     diff_review,
     docker_capacity,
@@ -46,7 +49,6 @@ from loregarden.api import (
     queue_events,
     queue_lanes,
     queue_management,
-    queue_review,
     reference_areas,
     reference_library,
     reference_repos,
@@ -85,6 +87,7 @@ from loregarden.db.session import engine, init_db
 from loregarden.services import reload_hold
 from loregarden.services.autopilot_schedule import start_autopilot_loop
 from loregarden.services.baxter_chat_run_service import fail_interrupted_baxter_chat_turns
+from loregarden.services.boot_timing import BootTimer
 from loregarden.services.branch_triage_run_service import fail_interrupted_branch_triage_turns
 from loregarden.services.btw_run_service import fail_interrupted_asides
 from loregarden.services.chat_branch_sweep import sweep_all_chat_branches
@@ -98,14 +101,15 @@ from loregarden.services.github_sync_scheduler import start_github_sync_loop
 from loregarden.services.initiative_planner_service import fail_interrupted_planner_turns
 from loregarden.services.instance_idle import start_instance_idle_loop
 from loregarden.services.integration_branch_moves import enable_ref_logs_in_workspaces
+from loregarden.services.interrupted_releases import finish_interrupted_releases
 from loregarden.services.local_instances import register_main
 from loregarden.services.orchestration_recovery import resume_interrupted_orchestrations
 from loregarden.services.reconcile_timer import start_reconcile_loop
 from loregarden.services.reconciliation import reconcile_once
 from loregarden.services.reference_survey.feeder import start_survey_loop
 from loregarden.services.reference_survey.research_scheduler import start_research_schedule_loop
-from loregarden.services.run_reattach import reattach_surviving_runs
-from loregarden.services.run_service import (
+from loregarden.services.runs.run_reattach import reattach_surviving_runs
+from loregarden.services.runs.run_service import (
     fail_interrupted_orchestration_runs,
     fail_interrupted_runs,
     settle_stranded_stages,
@@ -117,44 +121,58 @@ from loregarden.services.sandbox_endpoint import (
     verify_this_instance,
 )
 from loregarden.services.seed import seed_database
-from loregarden.services.ticket_studio_run_service import fail_interrupted_studio_turns
+from loregarden.services.tickets.ticket_studio_run_service import fail_interrupted_studio_turns
 from loregarden.services.triage_run_service import fail_interrupted_triage_turns
 from loregarden.services.worktree_lifecycle import reconcile_worktrees
 
 logger = logging.getLogger(__name__)
 
 
-def _recover_previous_boot(session: Session) -> None:
-    """Settle what the last process left running, and resume what it was doing."""
+def _recover_previous_boot(session: Session, timer: BootTimer | None = None) -> None:
+    """Settle what the last process left running, and resume what it was doing.
+
+    `timer`, when the boot passes one, records each step for its slow-boot report.
+    """
+    timer = timer or BootTimer()
+
+    def run(name: str, step: Callable[[Session], object]) -> None:
+        with timer.step(name):
+            step(session)
+
     # Before the reapers, and before anything reads a run's status: since
     # 317 detaches the agent, a run at RUNNING here may have a live process
     # behind it. Adopting it keeps its row and starts renewing its lease in
     # this process; the reapers below skip exactly what this adopted (470).
-    reattach_surviving_runs(session)
-    fail_interrupted_runs(session)
-    fail_interrupted_orchestration_runs(session)
-    fail_interrupted_triage_turns(session)
-    fail_interrupted_branch_triage_turns(session)
-    fail_interrupted_baxter_chat_turns(session)
-    fail_interrupted_studio_turns(session)
-    fail_interrupted_planner_turns(session)
+    run("reattach_surviving_runs", reattach_surviving_runs)
+    run("fail_interrupted_runs", fail_interrupted_runs)
+    run("fail_interrupted_orchestration_runs", fail_interrupted_orchestration_runs)
+    run("fail_interrupted_triage_turns", fail_interrupted_triage_turns)
+    run("fail_interrupted_branch_triage_turns", fail_interrupted_branch_triage_turns)
+    run("fail_interrupted_baxter_chat_turns", fail_interrupted_baxter_chat_turns)
+    run("fail_interrupted_studio_turns", fail_interrupted_studio_turns)
+    run("fail_interrupted_planner_turns", fail_interrupted_planner_turns)
     # An aside has no run row of its own, so nothing above would ever reach it.
-    fail_interrupted_asides(session)
+    run("fail_interrupted_asides", fail_interrupted_asides)
     # After the chat reapers: origin turns that were RUNNING are now settled, so
     # a GONE child can continue without double-inflight. UNKNOWN at boot writes
     # the Boot UNKNOWN system message; ALIVE keeps watching.
-    resume_chat_waits(session)
+    run("resume_chat_waits", resume_chat_waits)
     # The turns those four just settled are exactly the ones whose live
     # thinking rows outlived them; nothing is left watching for that text.
-    clear_orphaned_chat_turn_thinking(session)
+    run("clear_orphaned_chat_turn_thinking", clear_orphaned_chat_turn_thinking)
     # Last: the reaps above settle stages as they complete their runs, so this
     # only sees stages no run will ever account for.
-    settle_stranded_stages(session)
+    run("settle_stranded_stages", settle_stranded_stages)
     # The trees those dead runs were working in. After the reaps, so a
     # ticket the crash left mid-stage counts as unfinished and keeps its
     # worktree for the resume below. Startup only: it is the one sweep that
     # deletes, and boot is the only moment nothing is in flight.
-    reconcile_worktrees(session)
+    # First, what the last process was part way through releasing: a checkout
+    # it parked and never deleted, and the registration it never pruned
+    # (lg-workflow-integrity-3254/3255). Before the sweep below settles those
+    # rows, whose recorded path now reads absent.
+    run("finish_interrupted_releases", finish_interrupted_releases)
+    run("reconcile_worktrees", reconcile_worktrees)
     # The chat rail's equivalent, and startup-only for the same reason. It
     # walks the trees `reconcile_worktrees` cannot judge — a chat thread has
     # no ticket whose state could say it is finished — and removes only the
@@ -162,17 +180,18 @@ def _recover_previous_boot(session: Session) -> None:
     # nothing reachable. Opt-in per workspace; see `chat_branch_sweep`.
     # Before anything below moves or deletes a branch: git then keeps a
     # reflog for every ref, so a move is recorded twice (the ledger is the other).
-    enable_ref_logs_in_workspaces(session)
-    sweep_all_chat_branches(session)
+    run("enable_ref_logs_in_workspaces", enable_ref_logs_in_workspaces)
+    run("sweep_all_chat_branches", sweep_all_chat_branches)
     # Lanes and parents, from the same pass the timer runs. After the reaps,
     # so the runs they just failed count as finished and the slots they held
     # come back rather than staying claimed by a run this process will never
     # hear from again — and so every child has reached the state it will
     # actually be in before its parents are summarised from it.
-    reconcile_once(session, at_startup=True)
+    with timer.step("reconcile_once"):
+        reconcile_once(session, at_startup=True)
     # Resume only after every orphan row and stranded stage has been made
     # durable. Recovery adds a fresh run; the failed rows remain the audit trail.
-    resume_interrupted_orchestrations(session)
+    run("resume_interrupted_orchestrations", resume_interrupted_orchestrations)
 
 
 def _start_sandbox_endpoint_check() -> asyncio.Task[None]:
@@ -227,10 +246,14 @@ def _start_background_loops() -> list[asyncio.Task]:
 
 def _prepare_database_and_recover() -> None:
     """Migrate, seed, settle what the last process left, and note the build now running."""
-    init_db()
-    drop_retired_tables(engine)
+    timer = BootTimer()
+    with timer.step("init_db"):
+        init_db()
+    with timer.step("drop_retired_tables"):
+        drop_retired_tables(engine)
     with Session(engine) as session:
-        seed_database(session)
+        with timer.step("seed_database"):
+            seed_database(session)
         if settings.sandbox:
             # Everything the recovery pass acts on — run processes, worktrees,
             # orchestrations — is main's, described by a snapshot of main's
@@ -241,9 +264,11 @@ def _prepare_database_and_recover() -> None:
             )
         else:
             mark_booted()
-            _recover_previous_boot(session)
+            _recover_previous_boot(session, timer)
     # A sandbox never follows main, but still answers "which build is this?".
-    remember_running_build()
+    with timer.step("remember_running_build"):
+        remember_running_build()
+    timer.report(logger)
 
 
 class BootMode(Enum):
@@ -391,6 +416,7 @@ app.include_router(diff_review.router, prefix="/api")
 app.include_router(workspaces.router, prefix="/api")
 app.include_router(workspace_fallback.router, prefix="/api")
 app.include_router(workspace_dashboard.router, prefix="/api")
+app.include_router(canaries.router, prefix="/api")
 app.include_router(calendar_events.router, prefix="/api")
 app.include_router(editor.router, prefix="/api")
 app.include_router(branch_triage.router, prefix="/api")
@@ -423,6 +449,7 @@ app.include_router(reference_library.router, prefix="/api")
 app.include_router(reference_areas.router, prefix="/api")
 app.include_router(reference_research.router, prefix="/api")
 app.include_router(usage.router, prefix="/api")
+app.include_router(claude_login.router, prefix="/api")
 app.include_router(ci.router, prefix="/api")
 app.include_router(done_ticket_ship.router, prefix="/api")
 app.include_router(github_issues.router, prefix="/api")
@@ -431,7 +458,6 @@ app.include_router(queue_lanes.router)
 app.include_router(merge_queue.router)
 app.include_router(queue_management.router)
 app.include_router(bulk_queue_operations.router)
-app.include_router(queue_review.router)
 app.include_router(analytics.router)
 app.include_router(terminal.router)
 app.include_router(queue_events.router)

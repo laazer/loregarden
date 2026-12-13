@@ -21,6 +21,7 @@ function assistant(content: string, parts: ChatMessageView["parts"] = [], id = "
 describe("followUpPrompts", () => {
   it("offers the openers on an empty thread", () => {
     expect(followUpPrompts("ticket-triage", null, [])).toEqual([
+      "Drive this ticket to done",
       "What is blocking this ticket?",
       "Summarise what the last run changed",
       "Why did the last stage fail?",

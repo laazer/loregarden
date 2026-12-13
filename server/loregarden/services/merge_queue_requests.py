@@ -22,7 +22,7 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.services import merge_queue
-from loregarden.services.git_automation_config import base_branch
+from loregarden.services.git.git_automation_config import base_branch
 from loregarden.services.merge_queue import (
     STATE_STEP,
     STEPS,
@@ -37,6 +37,7 @@ from loregarden.services.merge_queue_github import (
     QueueGitHub,
     StagedPullRequest,
     gating_checks,
+    gating_head,
     read_gating,
 )
 from loregarden.services.merge_queue_pull_heads import fetch_pull_head
@@ -311,8 +312,9 @@ def entry_detail(
 
 def _live_checks(github: QueueGitHub, entry: MergeQueueEntry) -> list[CheckReading]:
     """The entry's required checks on its PR head, as GitHub reports them now."""
-    gating = gating_checks(github, entry.base_branch, entry.head_sha)
-    return read_gating(github.read_pull_request(entry.pr_number).checks, gating.contexts)
+    pr = github.read_pull_request(entry.pr_number)
+    gating = gating_checks(github, entry.base_branch, gating_head(entry, pr))
+    return read_gating(pr.checks, gating.contexts)
 
 
 def enqueue_ticket(
@@ -343,6 +345,10 @@ def enqueue_ticket(
             f"(loregarden_land_ticket ticket_id={root.external_id})"
         )
     number, url = found
+    # The PR's own head, which is not `tip`: `tip` is the local integration
+    # branch, and the publish ref carries a squash of it. The remote has only
+    # the latter, and that is the commit a required-checks stand-in is read off.
+    pr_head = github.read_pull_request(number).head_sha
     return merge_queue.enqueue(
         session,
         root,
@@ -353,6 +359,7 @@ def enqueue_ticket(
             pr_head_branch=head_branch,
             source_branch=branch,
             head_sha=tip,
+            pr_head_sha=pr_head,
             base_branch=base_branch(workspace),
         ),
     )
@@ -397,6 +404,7 @@ def enqueue_pull_request(
             pr_head_branch=pr.head_branch,
             source_branch=pr.head_branch,
             head_sha=head,
+            pr_head_sha=head,
             base_branch=base,
         ),
     )

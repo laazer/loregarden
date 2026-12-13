@@ -26,7 +26,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 
 #: The checkout's directory, inside the repository's git common directory: out of
 #: the work tree, so no `git status` lists it, and shared by every worktree.

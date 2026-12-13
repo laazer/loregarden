@@ -25,6 +25,7 @@ import { WaiveUnresolvedModal } from "./WaiveUnresolvedModal";
 import { Button } from "./ui/Button";
 import { Input } from "./ui/Input";
 import { Select } from "./ui/Select";
+import { StatusChip } from "./ui/StatusChip";
 import { OperatorWords } from "./OperatorWords";
 import { Textarea } from "./ui/Textarea";
 
@@ -393,7 +394,15 @@ export function ApprovalCard({
         style={clamped ? { maxHeight: COLLAPSED_BODY_MAX_HEIGHT } : undefined}
       >
       <div ref={bodyRef} style={{ padding: 12 }}>
-        <div style={{ fontWeight: 600, marginBottom: 8 }}>{approval.title}</div>
+        <div style={{ fontWeight: 600, marginBottom: 8 }}>
+          {approval.title}
+          {approval.merged_later ? (
+            <>
+              {" "}
+              <StatusChip tone="done" label="Merged later" title="This PR merged through the queue after it stopped" />
+            </>
+          ) : null}
+        </div>
         <div style={{ fontSize: "var(--fs-micro)", color: "var(--txl)", marginBottom: 8 }}>
           {/* Gate titles name the stage, not the ticket, so a batch of tickets
               parked at one gate read as the same card repeated. */}
@@ -753,7 +762,42 @@ export function ApprovalCard({
       )}
       {isGate && <BringInChangesButton workspaceSlug={approval.workspace_slug} />}
       <div style={{ display: "flex", borderTop: "1px solid var(--bd)" }}>
-        {approval.close_only ? (
+        {approval.self_closing ? (
+          // A publish card: Approve and Reject are refused until the base holds
+          // the work, when the sweep closes it. Dismiss always closes it; the
+          // server files a fresh card if the next publish fails too.
+          <div style={{ display: "flex", flexDirection: "column", width: "100%" }}>
+            <p role="note" style={{ margin: 0, padding: "8px 12px", fontSize: "var(--fs-small)", color: "var(--txm)" }}>
+              This closes by itself once the base holds the work. To publish now, run the command above.
+              Dismissing it loses nothing: if the work is still unpublished, the next attempt files a new card.
+            </p>
+            <Button
+              variant="secondary"
+              style={{ flex: 1, borderRadius: 0 }}
+              disabled={isSubmitting}
+              aria-haspopup={requestIgnore && ignoreConfirms ? "dialog" : undefined}
+              aria-expanded={requestIgnore && ignoreConfirms ? ignoreModalOpen : undefined}
+              onClick={requestIgnore ?? (() => onReject())}
+            >
+              Dismiss
+            </Button>
+          </div>
+        ) : approval.ignore_only ? (
+          // A stopped merge-queue entry: nothing acts on Approve or Reject, and
+          // its retry is the command the card shows. Inspect, where the surface
+          // has it, still follows. Without an Ignore flow on this surface,
+          // Reject is the close, as on a close-only card.
+          <Button
+            variant="secondary"
+            style={{ flex: 1, borderRadius: 0 }}
+            disabled={isSubmitting}
+            aria-haspopup={requestIgnore && ignoreConfirms ? "dialog" : undefined}
+            aria-expanded={requestIgnore && ignoreConfirms ? ignoreModalOpen : undefined}
+            onClick={requestIgnore ?? (() => onReject())}
+          >
+            Ignore
+          </Button>
+        ) : approval.close_only ? (
           <CloseOnlyActions
             approval={approval}
             isSubmitting={isSubmitting}

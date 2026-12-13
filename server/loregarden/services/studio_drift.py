@@ -30,10 +30,10 @@ from loregarden.models.domain import (
     StudioWorkflow,
     StudioWorkflowStage,
     Ticket,
-    TicketState,
     WorkflowInstance,
     WorkflowTemplate,
 )
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.models.domain.studio_drift import (
     StageFieldDrift,
     StrandedInstances,
@@ -116,7 +116,7 @@ def stranded_instances(
         .where(
             col(WorkflowInstance.template_id) == template.id,
             col(WorkflowInstance.template_version).is_(None),
-            col(Ticket.state).not_in([TicketState.DONE, TicketState.WONT_DO]),
+            col(Ticket.state).not_in(CLOSED_TICKET_STATES),
             col(WorkflowInstance.current_stage_key).in_(removed_keys),
         )
     ).all()
@@ -153,18 +153,28 @@ def detect_drift(session: Session, workflow: StudioWorkflow) -> WorkflowDrift:
     }
     draft_transitions = len(json.loads(workflow.transitions_json or "[]"))
     template_transitions = len(json.loads(template.transitions_json or "[]"))
+    draft_gates = json.loads(workflow.gate_commands_json or "[]")
+    template_gates = json.loads(template.gate_commands_json or "[]")
     ungated, unreadable = gate_coverage(session, template, edges(workflow.transitions_json))
 
     return WorkflowDrift(
         slug=workflow.slug,
         published_template_slug=template.slug,
         published=True,
-        drifted=bool(added or removed or changed or draft_transitions != template_transitions),
+        drifted=bool(
+            added
+            or removed
+            or changed
+            or draft_transitions != template_transitions
+            or draft_gates != template_gates
+        ),
         stages_added=added,
         stages_removed=removed,
         stages_changed=changed,
         draft_transition_count=draft_transitions,
         template_transition_count=template_transitions,
+        draft_gate_commands=draft_gates,
+        template_gate_commands=template_gates,
         template_version=template.version,
         stranded=stranded_instances(session, template, removed),
         ungated_edges=ungated,

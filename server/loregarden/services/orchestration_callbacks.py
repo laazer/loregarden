@@ -9,7 +9,6 @@ from datetime import datetime, timezone
 
 from loregarden.core.event_bus import event_bus
 from loregarden.core.stage_groups import group_members, group_would_be_emptied
-from loregarden.core.state_machine import StateMachine
 from loregarden.mcp.shaped_errors import UnknownWorkspaceSlug
 from loregarden.mcp.tool_ids import McpTool
 from loregarden.models.domain import (
@@ -36,6 +35,7 @@ from loregarden.models.domain import (
     WorkflowStageDef,
     Workspace,
 )
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.agent_group_runs import (
     advance_group_cursor,
     group_run_for_completion,
@@ -49,11 +49,11 @@ from loregarden.services.criterion_settle_check import refuse_pass_with_unsettle
 from loregarden.services.dependency_hold import refuse_held_dispatch
 from loregarden.services.discovered_work import refuse_undecided
 from loregarden.services.finding_bar import refuse_unshown_reject, settle_stage_claim
-from loregarden.services.gate_approvals import (
+from loregarden.services.gates.gate_approvals import (
     gate_on_orchestrator_pass,
     request_exit_action_gate,
 )
-from loregarden.services.gate_dispatch_check import refuse_unchecked_gate
+from loregarden.services.gates.gate_dispatch_check import refuse_unchecked_gate
 from loregarden.services.hold_line import truncate_for_storage
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_children import fail_in_flight_children
@@ -67,22 +67,22 @@ from loregarden.services.prepared_action import (
 from loregarden.services.queue_lanes import QueueLaneService
 from loregarden.services.requeue import live_stage_run
 from loregarden.services.rework_pause import file_rework_pause
-from loregarden.services.run_concurrency import (
+from loregarden.services.runs.run_concurrency import (
     OrchestrationAlreadyRunning,
     find_active_orchestration_run,
     find_active_run,
 )
-from loregarden.services.run_interruption import (
+from loregarden.services.runs.run_interruption import (
     blocked_by_interruption,
 )
-from loregarden.services.run_worktree_commit import commit_succeeded_run_worktree
+from loregarden.services.runs.run_worktree_commit import commit_succeeded_run_worktree
 from loregarden.services.sibling_overlap_order import order_on_claim
-from loregarden.services.stage_report import Finding
-from loregarden.services.stage_retry_budget import (
+from loregarden.services.stages.stage_report import Finding
+from loregarden.services.stages.stage_retry_budget import (
     DispatchOrigin,
     guard_standalone_stage_dispatch,
 )
-from loregarden.services.stage_verdict import (
+from loregarden.services.stages.stage_verdict import (
     StageCompletion,
     StageVerdict,
     UnresolvedItem,
@@ -99,10 +99,10 @@ from loregarden.services.studio_routing import (
     is_prunable_stage,
     prunable_stage_keys,
 )
-from loregarden.services.ticket_discovery import looks_like_ticket_uuid
-from loregarden.services.ticket_ids import TicketNotFound, resolve_one
-from loregarden.services.ticket_state_service import choose
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_discovery import looks_like_ticket_uuid
+from loregarden.services.tickets.ticket_ids import TicketNotFound, resolve_one
+from loregarden.services.tickets.ticket_state_service import choose
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.unresolved_ledger import LedgerActor, settle_unresolved
 from loregarden.services.workflow_routing import apply_stage_route
 from loregarden.services.workflow_state import parse_stage_map, set_stage_status
@@ -168,6 +168,9 @@ def _commit_before_pass(
     """
     if is_parallel_stage(stage) or claim_from_tool_outcome(outcome) is not StageReportStatus.PASS:
         return
+    # The commit's hooks take minutes. What is staged by now (`complete_stage`'s
+    # lease touch, nothing of the verdict) must not hold the write lock across them.
+    session.commit()
     commit = commit_succeeded_run_worktree(session, ticket, run)
     if commit.error:
         raise ValueError(
@@ -397,7 +400,7 @@ class OrchestrationCallbackService:
         if active:
             raise OrchestrationAlreadyRunning(active)
 
-        if ticket.state in StateMachine.TERMINAL_TICKET_STATES:
+        if ticket.state in CLOSED_TICKET_STATES:
             now = datetime.now(timezone.utc)
             run = OrchestrationRun(
                 run_code=_orch_code(),
@@ -1153,10 +1156,7 @@ class OrchestrationCallbackService:
         status: OrchestrationRunStatus,
         message: str = "",
     ) -> OrchestrationRun:
-        if status == OrchestrationRunStatus.SUCCEEDED and ticket.state not in (
-            TicketState.DONE,
-            TicketState.WONT_DO,
-        ):
+        if status == OrchestrationRunStatus.SUCCEEDED and ticket.state not in CLOSED_TICKET_STATES:
             instance, stages = self.orch._resolve_stages(ticket)
             if instance and stages:
                 self.orch.reconcile_ticket(ticket)

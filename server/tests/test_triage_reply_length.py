@@ -23,7 +23,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
-from loregarden.agents.executors.permission_bridge import HOME_CHAT_STAGE_KEY, BridgeResult
+from loregarden.agents.executors.bridge_state import BridgeResult
+from loregarden.agents.executors.permission_bridge import HOME_CHAT_STAGE_KEY
 from loregarden.models.domain import RunStatus, Ticket, TriageMessage, Workspace
 from loregarden.services import agent_turn_runner, cli_agent_runner, triage_run_service
 from loregarden.services.agent_turn_runner import (
@@ -32,6 +33,7 @@ from loregarden.services.agent_turn_runner import (
     run_agent_turn,
 )
 from loregarden.services.cli_agent_runner import run_cli_agent_turn
+from loregarden.services.runs import run_state
 from loregarden.services.triage_run_service import TriageTurnExecutor, start_triage_run
 from loregarden.services.triage_service import TRIAGE_CLI_PROFILE
 from sqlmodel import Session, select
@@ -159,6 +161,8 @@ def test_acting_turn_keeps_a_long_reply_above_its_work_note(
     client: TestClient, db_session: Session, ticket: Ticket, long_acting_turn
 ):
     _, run = start_triage_run(db_session, ticket, "explain everything")
+    # What `execute_triage_turn_background` does before it hands the turn over.
+    run_state.transition(run, RunStatus.RUNNING, caller="test")
     TriageTurnExecutor(db_session).execute(run, ticket)
 
     assert _kept_whole_or_marked(_last_triage_message(db_session, ticket.id))

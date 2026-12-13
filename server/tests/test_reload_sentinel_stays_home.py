@@ -20,16 +20,16 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.services import own_tree_files
-from loregarden.services.git_automation import PublishSubject, _commit
-from loregarden.services.git_automation_config import serialize_override
+from loregarden.services.git.git_automation import PublishSubject, _commit
+from loregarden.services.git.git_automation_config import serialize_override
 from loregarden.services.own_tree_files import excluding_own_files
 from loregarden.services.reload_sentinel import RELOAD_SENTINEL
 from loregarden.services.reload_sentinel_invariant import (
     RELOAD_SENTINEL_STAYS_IN_LOREGARDEN,
     branches_holding_the_sentinel,
 )
-from loregarden.services.run_worktree_commit import commit_succeeded_run_worktree
-from loregarden.services.ticket_worktree import resolve_execution_root
+from loregarden.services.runs.run_worktree_commit import commit_succeeded_run_worktree
+from loregarden.services.tickets.ticket_worktree import resolve_execution_root
 from sqlmodel import Session
 from tests.worktree_helpers import git, make_repo
 

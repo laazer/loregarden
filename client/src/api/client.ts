@@ -9,6 +9,7 @@ import { referenceLibraryApi } from "./referenceLibraryApi";
 import { operatorQuestionApi } from "./operatorQuestionApi";
 import { ticketEdgeApi } from "./ticketEdgeApi";
 import { ticketLandingApi } from "./ticketLandingApi";
+import { ticketCriteriaApi } from "./ticketCriteriaApi";
 import { autoDecisionApi } from "./autoDecisionApi";
 import { ticketPullRequestApi } from "./ticketPullRequestApi";
 import type { ApprovalHistoryItem, ApprovalResolutionAction, BaxterChatThreadMode } from "./chatTypes";
@@ -403,12 +404,22 @@ export const api = {
       method: "POST",
       body: JSON.stringify(body),
     }),
-  previewTicketImportPaths: (body: { workspace_slug: string; file_paths: string[] }) =>
+  previewTicketImportPaths: (body: {
+    workspace_slug: string;
+    file_paths: string[];
+    /** The directory the picker was browsing, so the server can answer `source_relative_path`. */
+    browse_root?: string;
+  }) =>
     request<TicketImportPreviewResponse>("/api/tickets/import/preview-paths", {
       method: "POST",
       body: JSON.stringify(body),
     }),
-  importTickets: (body: { workspace_slug: string; tickets: TicketImportItem[] }) =>
+  importTickets: (body: {
+    workspace_slug: string;
+    tickets: TicketImportItem[];
+    /** Default parent for items carrying none of their own; never an override. */
+    parent_external_id?: string;
+  }) =>
     request<TicketImportResult>("/api/tickets/import", {
       method: "POST",
       body: JSON.stringify(body),
@@ -572,6 +583,7 @@ export const api = {
   ...operatorQuestionApi,
   ...ticketPullRequestApi,
   ...ticketLandingApi,
+  ...ticketCriteriaApi,
   ...autoDecisionApi,
   ...initiativeApi,
   ...memoryApi,
@@ -811,10 +823,18 @@ export const api = {
     description?: string;
     stages: StudioWorkflowStage[];
     transitions?: WorkflowTransition[];
+    gate_commands?: string[];
   }) => request<StudioWorkflow>("/api/studio/workflows", { method: "POST", body: JSON.stringify(body) }),
   updateStudioWorkflow: (
     slug: string,
-    body: Partial<{ name: string; description: string; stages: StudioWorkflowStage[]; transitions: WorkflowTransition[] }>,
+    body: Partial<{
+      name: string;
+      description: string;
+      stages: StudioWorkflowStage[];
+      transitions: WorkflowTransition[];
+      /** Replaces the workflow's own gate commands; omitted, they are kept. */
+      gate_commands: string[];
+    }>,
   ) =>
     request<StudioWorkflow>(`/api/studio/workflows/${slug}`, {
       method: "PATCH",

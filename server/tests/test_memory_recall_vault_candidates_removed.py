@@ -15,12 +15,9 @@ from unittest.mock import patch
 
 import pytest
 from loregarden.models.domain import MemoryStoreKind
-from loregarden.services.memory_store import (
-    AgentMemoryService,
-    MemoryGraphStore,
-    MemoryStoreReadError,
-    ObsidianMemoryStore,
-)
+from loregarden.services.memory_errors import MemoryStoreReadError
+from loregarden.services.memory_service import AgentMemoryService
+from loregarden.services.memory_store import MemoryGraphStore, ObsidianMemoryStore
 
 
 @pytest.fixture

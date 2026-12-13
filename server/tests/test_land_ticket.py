@@ -11,6 +11,7 @@ from unittest import mock
 
 import pytest
 from loregarden.agents.registry import REPAIR_AGENT_ID
+from loregarden.db.write_lock_hold import write_lock_held_here
 from loregarden.models.domain import (
     StageStatus,
     Ticket,
@@ -18,9 +19,11 @@ from loregarden.models.domain import (
     WorkItemType,
     Workspace,
 )
+from loregarden.services import landing
 from loregarden.services.land_ticket import LandSkip, land_ticket
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.target_branch import resolve_target_branch
+from loregarden.services.workflow_state import set_stage_status
 from sqlmodel import Session
 from tests.history_helpers import decision_kinds
 from tests.worktree_helpers import (
@@ -32,7 +35,7 @@ from tests.worktree_helpers import (
 )
 
 #: lg-milestone-that-928's fallback is logged by the helper that could not answer.
-NOCO_LOGGER = "loregarden.services.git_merge_noco"
+NOCO_LOGGER = "loregarden.services.git.git_merge_noco"
 
 
 @pytest.fixture(name="session")
@@ -239,6 +242,35 @@ def test_finishing_the_workflow_lands_the_work_and_marks_the_ticket_done(
     assert tip in _parents(repo, ticket.landed_sha)
 
 
+def test_the_landing_runs_with_no_write_lock_held(session, workspace, repo, milestone):
+    """Landing is git work; what finishing the workflow staged is committed before it.
+
+    A forced finish settles the stages it never ran (an aggregator's), staging
+    them; the canary check's read autoflushed that, and the landing's merge and
+    verification then ran under the write lock (42 s, 2026-12-10).
+    """
+    ticket, _, _ = _ticket_with_work(session, workspace, repo, milestone, "lg-l-lock")
+    at_terminal_stage(session, ticket)
+    orch = OrchestrationService(session)
+    instance, stages = orch._resolve_stages(ticket)
+    set_stage_status(ticket, instance, stages, "work", StageStatus.PENDING)
+    session.add(instance)
+    session.commit()
+    real = landing.land_ticket
+    held_at_landing = []
+
+    def spy(*args):
+        held_at_landing.append(write_lock_held_here())
+        return real(*args)
+
+    with mock.patch.object(landing, "land_ticket", side_effect=spy):
+        orch.finalize_workflow(ticket, force=True)
+    session.refresh(ticket)
+
+    assert held_at_landing == [None]
+    assert ticket.state == TicketState.DONE
+
+
 def test_landing_runs_once_per_finish(session, workspace, repo, milestone):
     ticket, target, _ = _ticket_with_work(session, workspace, repo, milestone, "lg-l-8")
 
@@ -293,7 +325,7 @@ def test_landing_happens_before_done_is_derived(session, workspace, repo, milest
 
 def test_a_git_failure_blocks_with_its_text(session, workspace, repo, milestone):
     ticket, target, _ = _ticket_with_work(session, workspace, repo, milestone, "lg-l-11")
-    from loregarden.services import git_merge_noco as module
+    from loregarden.services.git import git_merge_noco as module
 
     real = module.run_git
 
@@ -355,7 +387,7 @@ def _refusing_refresh(branch):
     target's. A compare-and-swap refusal is one of the non-conflict failures
     AC3 names, and it leaves `conflicted_files` empty.
     """
-    from loregarden.services import git_merge_noco as module
+    from loregarden.services.git import git_merge_noco as module
 
     real = module.run_git
 
@@ -464,54 +496,79 @@ def test_an_untracked_file_in_the_refreshs_way_blocks_the_landing(
     assert (tree / "sibling.txt").read_text() == "mine\n", "their file is not discarded"
 
 
-def test_unrelated_work_in_the_worktree_survives_the_refresh(
+def test_unrelated_work_in_the_worktree_refuses_the_refresh_and_survives_it(
     session, workspace, repo, milestone, tmp_path
 ):
+    """Nothing is discarded — and since lg-milestone-that-3250 the land is refused.
+
+    Until then the refresh aligned a worktree whose tracked edit was out of the
+    move's way and landed, which kept the edit but left the operator's reading
+    of that checkout decided by whether git happened to collide. The guard that
+    now runs at every ref writer refuses on ANY tracked dirt in a checkout
+    holding the branch (decision A2 on lg-milestone-that-3250), because that is
+    the rule its criteria 3, 6 and 7 pin: the move is stopped before the ref
+    goes anywhere, rather than applied to a tree whose owner never asked for it.
+
+    lg-milestone-that-920's rule is untouched and is what the file assertions
+    below are: whatever happens, the worktree's own work is not discarded.
+    """
     ticket, target, _ = _ticket_with_work(session, workspace, repo, milestone, "lg-l-18")
-    _advance_the_target(repo, target)
+    target_before = _advance_the_target(repo, target)
     tree = _worktree_on(repo, ticket.branch, tmp_path / "wt-18")
     (tree / "seed.txt").write_text("edited\n")
     (tree / "notes.txt").write_text("notes\n")
 
     _finish(session, ticket)
 
-    assert ticket.state == TicketState.DONE
+    assert ticket.state == TicketState.BLOCKED
+    assert str(tree) in blocking_text(session, ticket), "which worktree is in the way"
     assert (tree / "seed.txt").read_text() == "edited\n", "a tracked edit is not theirs to discard"
     assert (tree / "notes.txt").read_text() == "notes\n"
-    assert (tree / "sibling.txt").read_text() == "another ticket\n"
+    assert not (tree / "sibling.txt").exists(), (
+        "the refresh was refused, so its commit must not have been applied to this checkout "
+        "either: a refusal that still writes the tree is the half-done move 3250 is about"
+    )
+    assert _sha(repo, target) == target_before, "nothing landed over a refused refresh"
 
 
 def test_staged_work_in_the_worktree_survives_the_refresh(
     session, workspace, repo, milestone, tmp_path
 ):
-    """A staged addition is the operator's, and the repair may not discard it.
+    """A staged addition is the operator's, and nothing here may discard it.
 
     `read-tree -m -u HEAD` is a *one-tree* read-tree, whose documented meaning
     is "reset the index to this tree". A staged addition is in neither the
     index's tree nor `HEAD`, so it is dropped from the index *and* the working
     tree at rc=0 — no refusal, nothing on the `LandResult`, nothing blocked
-    (lg-milestone-that-920). The two-tree form applies the ref move instead.
+    (lg-milestone-that-920). That is still the oracle, and it is what the
+    assertions below are: the file on disk, and the index entry beside it.
+
+    What changed on lg-milestone-that-3250 is the verdict, not the survival: a
+    staged addition is tracked dirt, so the checkout guard refuses the move
+    before the ref goes anywhere (decision A2) rather than aligning around it.
+    Either way the one thing that must never happen is the staged entry
+    disappearing, which a one-tree `read-tree` or a `--reset` would do silently.
 
     `_advance_the_target` is what makes the refresh write a commit, which is
-    the only leg that reaches the repair at all; without it this exercises
+    the only leg that reaches the guard at all; without it this exercises
     `already_contained` and passes on the broken code too.
     """
     ticket, target, _ = _ticket_with_work(session, workspace, repo, milestone, "lg-l-23")
-    _advance_the_target(repo, target)
+    target_before = _advance_the_target(repo, target)
     tree = _worktree_on(repo, ticket.branch, tmp_path / "wt-23")
     (tree / "staged.txt").write_text("staged\n")
     git(tree, "add", "staged.txt")
 
     _finish(session, ticket)
 
-    assert ticket.state == TicketState.DONE
+    assert ticket.state == TicketState.BLOCKED
+    assert str(tree) in blocking_text(session, ticket), "which worktree is in the way"
     assert (tree / "staged.txt").exists(), "the staged addition was discarded from the worktree"
     assert (tree / "staged.txt").read_text() == "staged\n"
     assert "A  staged.txt" in git(tree, "status", "--porcelain").stdout, (
         "it is still staged, not merely left on disk"
     )
-    # The refresh really ran, so the test cannot pass by the repair never happening.
-    assert (tree / "sibling.txt").read_text() == "another ticket\n"
+    assert _sha(repo, target) == target_before, "nothing landed over a refused refresh"
 
 
 def test_a_worktree_is_untouched_when_the_refresh_wrote_nothing(
@@ -588,9 +645,12 @@ def test_a_worktree_that_vanishes_mid_refresh_blocks_rather_than_raising(
     """The same directory, lost between the listing and the read-tree.
 
     Nothing between `run_git` and `_finish_workflow` catches an `OSError`, so
-    unhandled it leaves the ticket mid-flight with no block and no landing.
+    unhandled it leaves the ticket mid-flight with no block and no landing. The
+    `read-tree` is `git_checkouts`' since lg-milestone-that-3250, so that is
+    where the vanishing is injected; the leg that catches it is
+    `git_checkouts._read_tree`, and it answers a `str` like every other refusal.
     """
-    from loregarden.services import land_ticket as module
+    from loregarden.services.git import git_checkouts as module
 
     ticket, target, _ = _ticket_with_work(session, workspace, repo, milestone, "lg-l-22")
     target_before = _advance_the_target(repo, target)
@@ -832,7 +892,7 @@ def test_a_landing_commit_that_cannot_be_resolved_falls_back_loudly(
     fallback is a '' from `first_containing`, which always logs; the call site
     adds no second, quieter one.
     """
-    from loregarden.services import git_merge_noco as module
+    from loregarden.services.git import git_merge_noco as module
 
     ticket, target, tip, merge = _landed_by_hand(
         session, workspace, repo, milestone, "lg-l-928-blind"

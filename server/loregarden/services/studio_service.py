@@ -10,6 +10,7 @@ from uuid import uuid4
 from loregarden.agents.registry import AGENTS
 from loregarden.agents.registry import list_agents as list_builtin_agents
 from loregarden.config import settings
+from loregarden.core.json_payload import as_list
 from loregarden.core.workflow_loader import write_template_version
 from loregarden.mcp.tool_ids import (
     MEMORY_DEFAULT_MCP_TOOLS,
@@ -252,9 +253,10 @@ def _seeded_mcp_tools(session: Session, agent: StudioAgent) -> list[str] | None:
             agent.slug,
         )
         return None
-    if not isinstance(tools, list):  # py-org: allow-isinstance
+    names = as_list(tools)
+    if names is None:
         return None
-    return [str(name) for name in tools]
+    return [str(name) for name in names]
 
 
 def reconcile_builtin_mcp_tools(session: Session) -> list[str]:
@@ -425,6 +427,7 @@ def _workflow_view(session: Session, workflow: StudioWorkflow) -> StudioWorkflow
         description=workflow.description,
         stages=[_studio_stage_from(item) for item in json.loads(workflow.stages_json or "[]")],
         transitions=json.loads(workflow.transitions_json or "[]"),
+        gate_commands=json.loads(workflow.gate_commands_json or "[]"),
         published_template_id=workflow.published_template_id,
         published_template_slug=template_slug,
         built_in=False,
@@ -480,6 +483,7 @@ def _template_workflow_view(template: WorkflowTemplate) -> StudioWorkflowView:
         description=template.description,
         stages=stages,
         transitions=json.loads(template.transitions_json or "[]"),
+        gate_commands=json.loads(template.gate_commands_json or "[]"),
         published_template_id=template.id,
         published_template_slug=template.slug,
         built_in=not template.source_path.startswith("studio:"),
@@ -504,6 +508,7 @@ def _template_snapshot_view(template: WorkflowTemplate, snap: dict) -> StudioWor
         description=snap.get("description", ""),
         stages=stages,
         transitions=json.loads(snap.get("transitions_json") or "[]"),
+        gate_commands=json.loads(snap.get("gate_commands_json") or "[]"),
         published_template_id=template.id,
         published_template_slug=template.slug,
         built_in=bool(snap.get("built_in", not source_path.startswith("studio:"))),
@@ -892,6 +897,7 @@ class StudioService:
             description=body.description.strip(),
             stages_json=json.dumps([stage.model_dump() for stage in stages]),
             transitions_json=json.dumps(transitions),
+            gate_commands_json=json.dumps(_clean_gate_commands(body.gate_commands)),
             created_at=now,
             updated_at=now,
         )
@@ -941,6 +947,8 @@ class StudioService:
             stored = [_studio_stage_from(item) for item in json.loads(workflow.stages_json or "[]")]
             validate_agent_groups(self.session, stored, body.transitions)
             workflow.transitions_json = json.dumps(body.transitions)
+        if body.gate_commands is not None:
+            workflow.gate_commands_json = json.dumps(_clean_gate_commands(body.gate_commands))
         workflow.updated_at = datetime.now(timezone.utc)
         self.session.add(workflow)
         self.session.commit()
@@ -1026,6 +1034,7 @@ class StudioService:
             template.description = workflow.description or f"Studio workflow · {workflow.slug}"
             template.stages_json = json.dumps(stage_defs)
             template.transitions_json = json.dumps(transitions)
+            template.gate_commands_json = workflow.gate_commands_json or "[]"
             template.source_path = f"studio:{workflow.slug}"
             template.built_in = False
             template.version += 1
@@ -1036,6 +1045,7 @@ class StudioService:
                 description=workflow.description or f"Studio workflow · {workflow.slug}",
                 stages_json=json.dumps(stage_defs),
                 transitions_json=json.dumps(transitions),
+                gate_commands_json=workflow.gate_commands_json or "[]",
                 source_path=f"studio:{workflow.slug}",
                 version=1,
                 built_in=False,
@@ -1124,6 +1134,8 @@ class StudioService:
                 for field in ("name", "description", "stages_json", "transitions_json")
                 if field in snap
             }
+            # A snapshot from before workflow gates existed had none.
+            | {"gate_commands_json": snap.get("gate_commands_json") or "[]"}
         )
         template.version += 1
         self.session.add(template)
@@ -1141,12 +1153,23 @@ class StudioService:
             workflow.description = template.description
             workflow.stages_json = template.stages_json
             workflow.transitions_json = template.transitions_json
+            workflow.gate_commands_json = template.gate_commands_json
             workflow.updated_at = datetime.now(timezone.utc)
             self.session.add(workflow)
             self.session.commit()
             self.session.refresh(workflow)
             return _workflow_view(self.session, workflow)
         return _template_workflow_view(template)
+
+
+def _clean_gate_commands(commands: list[str]) -> list[str]:
+    """Trimmed, non-blank, each once, in the order given.
+
+    A blank entry gates nothing and the runner drops it anyway; a repeat runs
+    once (`collect_gate_commands`). Storing neither keeps drift and the matrix
+    from reporting a difference that changes nothing.
+    """
+    return list(dict.fromkeys(command.strip() for command in commands if command.strip()))
 
 
 def _auto_transitions(stages: list[StudioWorkflowStage]) -> list[dict[str, str]]:

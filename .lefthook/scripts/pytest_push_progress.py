@@ -22,7 +22,7 @@ for two different readers, and the difference between them matters:
 
 * **$LOREGARDEN_PROGRESS_FILE — when a capacity holder named one.** The
   holder copies it onto the lease (see
-  server/loregarden/services/capacity_progress.py), so the queue board and
+  server/loregarden/services/capacity/capacity_progress.py), so the queue board and
   every push waiting behind this one read "412/1830" instead of "holding".
   Without that variable this half does nothing.
 

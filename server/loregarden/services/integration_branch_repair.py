@@ -26,8 +26,9 @@ from enum import StrEnum
 from pathlib import Path
 
 from loregarden.models.domain import Ticket, Workspace
-from loregarden.services.git_automation_config import base_branch
-from loregarden.services.git_merge_noco import read_branch_tips
+from loregarden.services.git.git_automation_config import base_branch
+from loregarden.services.git.git_merge_noco import read_branch_tips
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.integration_branch_health import MergeTurn, schedule_merge_turn
 from loregarden.services.integration_branch_moves import mover
 from loregarden.services.integration_conflict_card import (
@@ -41,7 +42,7 @@ from loregarden.services.target_branch import (
     integration_branch_for,
     refresh_from_tips,
 )
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.tree_root import subtree_root
 from loregarden.services.work_landed import landing_commit
 from loregarden.services.workspace_paths import resolve_workspace_root
@@ -103,6 +104,7 @@ def repair_integration_branch(session: Session, ticket: Ticket) -> IntegrationRe
         raise ValueError(f"{repo_root} is not a git repository")
     base = base_branch(workspace)
     branch = integration_branch_for(root)
+    take_base_from_origin(repo_root, base)
     tips = read_branch_tips(repo_root, branch, base)
     if tips.error:
         raise ValueError(f"Cannot read {branch} and {base} in {repo_root}: {tips.error}")
@@ -132,6 +134,43 @@ def repair_integration_branch(session: Session, ticket: Ticket) -> IntegrationRe
         landing_commit(repo_root, branch_sha, base_sha) if outcome is RepairOutcome.RESET else ""
     )
     return IntegrationRepair(outcome, root.external_id, branch, base, holder=holder)
+
+
+def take_base_from_origin(repo_root: Path, base: str) -> str:
+    """Fast-forward the local ``base`` ref to origin's, and say why it could not ("" when it did).
+
+    The refresh merges the *local* base branch, while the publish cuts from the
+    remote's (`publish_tree.publish_base`). A checkout whose base ref sits
+    behind the remote therefore answers `current` — the branch already holds
+    everything local `master` has — while the publish that follows conflicts
+    with the base its PR targets, and the repair a person asked for is a dead
+    end they can run forever. lmkr-execution-leaves-10 sat there: local
+    `master` at 0581b030 against origin's 5ed182a2, which held the tree's own
+    work as one squash.
+
+    A fetch without ``+`` refuses anything but a fast-forward, so a base ref
+    with local commits the remote lacks is left alone, and so is a base branch
+    that is checked out. Either way the reason is logged and the repair goes on
+    with the ref as it stands: a stale base is worth saying, not worth refusing
+    the repair over.
+    """
+    fetched = run_git(
+        ["fetch", "--quiet", "origin", f"refs/heads/{base}:refs/heads/{base}"],
+        cwd=str(repo_root),
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if fetched.returncode == 0:
+        return ""
+    reason = (fetched.stderr or fetched.stdout or "git fetch failed").strip()
+    logger.warning(
+        "Repairing against the local %s in %s: it could not take origin's: %s",
+        base,
+        repo_root,
+        reason,
+    )
+    return reason
 
 
 def _conflicted(

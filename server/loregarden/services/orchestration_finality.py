@@ -22,7 +22,7 @@ import logging
 from loregarden.models.domain import OrchestrationRun
 from loregarden.models.domain.enums import utcnow
 from loregarden.services.hold_line import truncate_for_storage
-from loregarden.services.run_concurrency import ACTIVE_ORCHESTRATION_STATUSES
+from loregarden.services.runs.run_concurrency import ACTIVE_ORCHESTRATION_STATUSES
 from sqlmodel import Session
 
 logger = logging.getLogger(__name__)

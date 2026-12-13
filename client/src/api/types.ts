@@ -22,7 +22,7 @@ export type TicketState =
 /**
  * What is executing on a ticket, which `state` does not say: most of the
  * in-progress pile is idle between stages. Derived server-side from the run
- * tables — see services/ticket_activity.py.
+ * tables — see services/tickets/ticket_activity.py.
  */
 export type TicketActivity = "running" | "awaiting" | "queued" | "idle";
 export type StageStatus = "pending" | "running" | "blocked" | "awaiting" | "done" | "wont_do";
@@ -889,44 +889,6 @@ export interface CreateTicketRequest {
   external_id?: string;
 }
 
-export interface TicketImportFile {
-  name: string;
-  content: string;
-}
-
-export interface TicketImportItem {
-  title: string;
-  work_item_type: WorkItemType;
-  description?: string;
-  acceptance_criteria?: string[];
-  priority?: number;
-  milestone?: string;
-  external_id?: string;
-  parent_external_id?: string;
-  parent_ticket_id?: string | null;
-  source_format?: string;
-  source_label?: string;
-  preview_markdown?: string;
-}
-
-export interface TicketImportPreviewResponse {
-  tickets: TicketImportItem[];
-  errors: string[];
-  warnings: string[];
-  total: number;
-  by_type: Record<string, number>;
-  formats: string[];
-  show_preview: boolean;
-  mode?: string;
-  studio_context?: Record<string, unknown> | null;
-}
-
-export interface TicketImportResult {
-  created_count: number;
-  ticket_ids: string[];
-  errors: string[];
-}
-
 export type {
   UsageBreakdownItem,
   UsageMeter,
@@ -1139,6 +1101,7 @@ export interface WorkflowReassignmentPreview {
 }
 
 export type * from "./gateTypes";
+export type * from "./ticketImportTypes";
 export type * from "./editorTypes";
 export type * from "./studioTypes";
 
@@ -1149,7 +1112,8 @@ export type ProviderUnavailableCause =
   | "auth_failure"
   | "transient_budget_exhausted"
   | "harness_blocked"
-  | "provider_error";
+  | "provider_error"
+  | "model_unavailable";
 
 /** One entry of a workspace's provider fallback order, as saved. */
 export interface FallbackChainEntry {

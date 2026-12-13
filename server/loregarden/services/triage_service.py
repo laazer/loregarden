@@ -12,6 +12,7 @@ from loregarden.agents.chat_role_prompt import (
 from loregarden.agents.mcp_context import build_mcp_triage_context
 from loregarden.agents.prompt_blocks import raw_block
 from loregarden.agents.registry import get_agent
+from loregarden.agents.ticket_drive_prompt import ticket_drive_blocks
 from loregarden.models.domain import (
     AgentRun,
     Approval,
@@ -25,6 +26,7 @@ from loregarden.models.domain import (
     WorkspaceRuntimeUpdate,
 )
 from loregarden.models.domain.enums import utcnow
+from loregarden.models.domain.status_groups import IN_PROGRESS_RUN_STATUSES
 from loregarden.services.agent_turn_runner import (
     AdapterCapabilities,
     TurnIntent,
@@ -50,13 +52,14 @@ from loregarden.services.cli_settings import (
     resolve_chat_adapter,
 )
 from loregarden.services.codex_model_availability import require_available_codex_model
-from loregarden.services.gate_checklist import gate_checklist_for_ticket
+from loregarden.services.gates.gate_checklist import gate_checklist_for_ticket
 from loregarden.services.hierarchy_service import collect_ticket_scope_ids
 from loregarden.services.landing_status import landing_summary, ticket_landing_status
 from loregarden.services.review_kit import TicketReviewKit, review_kits_for
-from loregarden.services.run_concurrency import IN_FLIGHT_STATUSES, find_stage_run_beside_chat
+from loregarden.services.runs.run_concurrency import find_stage_run_beside_chat
 from loregarden.services.studio_agent_prompt import build_studio_prompt_sections
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.ticket_done_check import done_check_lines, ticket_done_check
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.triage_decision_section import build_decision_section
 from sqlmodel import Session, col, select
 
@@ -206,7 +209,7 @@ def _checkout_note(run: AgentRun) -> str:
     Without it the chat read its own checkout as some other agent it could not
     reach (blob-sprite-studio-227, 2026-12-04) and sent the operator to the UI.
     """
-    if run.status not in IN_FLIGHT_STATUSES or run.external_harness is None:
+    if run.status not in IN_PROGRESS_RUN_STATUSES or run.external_harness is None:
         return ""
     if run.checked_out_by_run_id:
         return (
@@ -538,6 +541,13 @@ def build_triage_prompt(
             ]
         )
     _append_triage_ticket_card(sections, ticket, ac, list(runs))
+    sections.extend(
+        ticket_drive_blocks(
+            ticket.external_id,
+            ticket.title,
+            done_check_lines(ticket_done_check(session, ticket)),
+        )
+    )
     sections.extend(build_decision_section(session, ticket))
 
     if history:

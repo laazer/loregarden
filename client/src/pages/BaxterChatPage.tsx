@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { api, type Approval, type TicketSummary } from "../api/client";
-import { BaxterAvatar } from "../components/chat/BaxterAvatar";
+import { BaxterHero, BaxterWelcomeIntro } from "../components/chat/BaxterWelcome";
 import { ChatComposerMenu } from "../components/chat/ChatComposerMenu";
 import { ChatHistorySidebar } from "../components/chat/ChatHistorySidebar";
 import { ChatPanelControls } from "../components/chat/ChatPanelControls";
@@ -23,7 +23,8 @@ import { ChatWaitStatus } from "../components/chat/ChatWaitStatus";
 import { StudioChatComposer, StudioChatMessages } from "../components/studio/StudioChat";
 import { useApprovalResolution } from "../hooks/useApprovalResolution";
 import type { ChatArchive } from "../hooks/useActiveChatSession";
-import { useBaxterChatSession } from "../hooks/useBaxterChatSession";
+import { useChatSessionUrl } from "../hooks/useChatSessionUrl";
+import { useBaxterChatSession, type BaxterChatSessionBinding } from "../hooks/useBaxterChatSession";
 import {
   composerQueueKey,
   useComposerCommands,
@@ -34,11 +35,16 @@ import { useComposerHostActions } from "../hooks/useComposerHostActions";
 import { useChatWorkbench } from "../hooks/useChatWorkbench";
 import { useChatWorkbenchState } from "../hooks/useChatWorkbenchActions";
 import { useChatMessageActions } from "../hooks/useChatMessageActions";
-import { useChatScope } from "../hooks/useChatScope";
-import { chatScopeWorkspaceSlug, isGlobalChatScope } from "../lib/chatScope";
+import { useChatScope, type ChatScopeState } from "../hooks/useChatScope";
+import { chatScopeInitiativeId, chatScopeWorkspaceSlug, isGlobalChatScope } from "../lib/chatScope";
 import { sendCardAnswer, showsChatWalker } from "../lib/chatSession";
 import { TRIAGE_AGENT_NAME } from "../lib/triageAgent";
-import { BAXTER_RESEARCH, TRY_ASKING, withReplyPrompts } from "../lib/dockChatPrompts";
+import {
+  BAXTER_RESEARCH,
+  INITIATIVE_TRIAGE,
+  TRY_ASKING,
+  withReplyPrompts,
+} from "../lib/dockChatPrompts";
 import { takeHomeBaxterFiles, takeHomeBaxterPrompt } from "../lib/homeBaxter";
 import { useUiStore } from "../state/uiStore";
 import { showChatMessage } from "../lib/chatJump";
@@ -114,21 +120,6 @@ const PROMPT_LIMIT = 4;
 
 function pendingApprovals(approvals: Approval[] | undefined): Approval[] {
   return (approvals ?? []).filter((a) => !a.status || a.status === "pending");
-}
-
-function greetingFor(now: Date): string {
-  const hour = now.getHours();
-  if (hour < 12) return "Good morning";
-  if (hour < 18) return "Good afternoon";
-  return "Good evening";
-}
-
-function formatDateLine(now: Date): string {
-  return now.toLocaleDateString(undefined, {
-    weekday: "long",
-    month: "short",
-    day: "numeric",
-  });
 }
 
 function suggestionChips(approvals: Approval[], tickets: TicketSummary[]): string[] {
@@ -236,11 +227,7 @@ function BaxterHeroAsk({
   const composer = useBaxterComposer({ commandOptions, onSend, busy, blocked, menu });
 
   return (
-    <section className="baxter-chat-hero" aria-label="Ask Baxter">
-      <div className="baxter-chat-hero-avatar">
-        <BaxterAvatar variant="head" state="idle" size={64} label="Baxter" />
-      </div>
-      <div className="baxter-chat-hero-body">
+    <BaxterHero>
         <StudioChatComposer
           {...composer}
           onStop={onStop}
@@ -253,8 +240,7 @@ function BaxterHeroAsk({
           iconOnlySend={false}
         />
         {prompts}
-      </div>
-    </section>
+    </BaxterHero>
   );
 }
 
@@ -298,15 +284,41 @@ function BaxterReplyDock({
   );
 }
 
+/** `/chat`: the chat view on the thread the scope picker has chosen. */
 export function BaxterChatPage() {
-  const historyOpen = useUiStore((s) => s.baxterHistoryOpen);
-  const setHistoryOpen = useUiStore((s) => s.setBaxterHistoryOpen);
-
   const { scope, initiatives } = useChatScope();
   const chat = useBaxterChatSession(scope);
+  useChatSessionUrl(scope);
+  return <BaxterChatView scope={scope} initiatives={initiatives} chat={chat} globalThread />;
+}
+
+/**
+ * The chat view, on whichever thread the caller binds: `/chat`'s own, or an
+ * initiative's Drive tab (`InitiativeDrivePage`), which is this same page on
+ * that initiative's own thread rather than a second chat to keep in step.
+ */
+export function BaxterChatView({
+  scope,
+  initiatives,
+  chat,
+  globalThread = false,
+}: {
+  scope: string;
+  initiatives: ChatScopeState["initiatives"];
+  chat: BaxterChatSessionBinding;
+  /**
+   * The thread `/chat` shows, which the topbar's New chat and Home's hand-off
+   * address through the store. Another binding owns neither: it starts its
+   * own new chats, and Home's prompt is not for it.
+   */
+  globalThread?: boolean;
+}) {
+  const historyOpen = useUiStore((s) => s.baxterHistoryOpen);
+  const setHistoryOpen = useUiStore((s) => s.setBaxterHistoryOpen);
   const unpublishedDelete = useUnpublishedChatDelete(chat.deleteSession);
   // A global chat spans workspaces, so it has none of its own: "" there.
   const isGlobal = isGlobalChatScope(scope);
+  const onInitiative = chatScopeInitiativeId(scope) !== null;
   const workspaceSlug = chatScopeWorkspaceSlug(scope);
   // Where file mentions and notes resolve: the checkout the turns run in. For a
   // global chat that is its host, known once the first message creates the thread.
@@ -327,8 +339,8 @@ export function BaxterChatPage() {
   // and only this one must not offer Stop (`stopTurn` still names the previous
   // conversation's id until the create lands).
   const [handOffPending, setHandOffPending] = useState(false);
-  const initialPromptRef = useRef(takeHomeBaxterPrompt());
-  const initialFilesRef = useRef(takeHomeBaxterFiles());
+  const initialPromptRef = useRef(globalThread ? takeHomeBaxterPrompt() : "");
+  const initialFilesRef = useRef<File[]>(globalThread ? takeHomeBaxterFiles() : []);
   const resetNonce = useUiStore((s) => s.baxterChatResetNonce);
   const requestChatReset = useUiStore((s) => s.requestBaxterChatReset);
   const toggleHistory = useUiStore((s) => s.toggleBaxterHistory);
@@ -556,7 +568,7 @@ export function BaxterChatPage() {
   };
 
   useEffect(() => {
-    if (resetNonce === resetSeenRef.current) return;
+    if (!globalThread || resetNonce === resetSeenRef.current) return;
     resetSeenRef.current = resetNonce;
     startNewChat();
     // Only the nonce should trigger this.
@@ -608,11 +620,12 @@ export function BaxterChatPage() {
     }
     // A research thread asks about other projects; the workspace's tickets are not its openers.
     if (chat.mode === "research" && !hasThread) return TRY_ASKING[BAXTER_RESEARCH];
-    if (!hasThread) return EMPTY_CHIPS;
+    // A chat on an initiative opens on finishing it, not on the workspace's backlog.
+    if (!hasThread) return onInitiative ? TRY_ASKING[INITIATIVE_TRIAGE] : EMPTY_CHIPS;
     const openers =
       chat.mode === "research" ? TRY_ASKING[BAXTER_RESEARCH] : suggestionChips(approvals, tickets);
     return withReplyPrompts(openers, chat.messages).slice(0, PROMPT_LIMIT);
-  }, [galleryTurns, hasThread, approvals, tickets, chat.messages, chat.mode]);
+  }, [galleryTurns, hasThread, onInitiative, approvals, tickets, chat.messages, chat.mode]);
 
   const promptsDisabled = busy || !scope;
   // One place at a time: the workbench while it is open, under the composer
@@ -650,7 +663,7 @@ export function BaxterChatPage() {
       historyOpen={historyOpen}
       onToggleWorkbench={() => setWorkbenchOpen(!workbenchOpen)}
       onToggleHistory={toggleHistory}
-      onNewChat={requestChatReset}
+      onNewChat={globalThread ? requestChatReset : startNewChat}
     />
   );
 
@@ -719,16 +732,17 @@ export function BaxterChatPage() {
       <div ref={chatRef} className={`baxter-chat${isEmpty ? "" : " baxter-chat--garden"}`}>
         {isEmpty ? (
           <div className="baxter-chat-welcome">
-            <header className="baxter-chat-intro">
-              <p className="baxter-chat-kicker">{formatDateLine(now)}</p>
-              <h1 className="baxter-chat-greeting">{greetingFor(now)}</h1>
-              <p className="baxter-chat-summary">{research ? RESEARCH_SUMMARY : summaryLine}</p>
-              <ChatScopeNote
-                scope={scope}
-                initiatives={initiatives}
-                hostSlug={chat.snapshot?.host_workspace_slug ?? null}
-              />
-            </header>
+            <BaxterWelcomeIntro
+              now={now}
+              summary={research ? RESEARCH_SUMMARY : summaryLine}
+              note={
+                <ChatScopeNote
+                  scope={scope}
+                  initiatives={initiatives}
+                  hostSlug={chat.snapshot?.host_workspace_slug ?? null}
+                />
+              }
+            />
 
             <BaxterHeroAsk
               onSend={(text, files) => respond(text, "", files)}

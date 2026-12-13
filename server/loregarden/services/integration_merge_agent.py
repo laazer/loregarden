@@ -47,7 +47,6 @@ from __future__ import annotations
 
 import logging
 import shutil
-import tempfile
 import threading
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -76,15 +75,15 @@ from loregarden.services.cli_agent_runner import (
 )
 from loregarden.services.cli_auth_errors import format_cli_auth_hint, format_cli_missing_hint
 from loregarden.services.cli_output import extract_triage_reply
-from loregarden.services.git_automation_config import resolve_git_automation
-from loregarden.services.git_merge_noco import (
+from loregarden.services.git.git_automation_config import resolve_git_automation
+from loregarden.services.git.git_merge_noco import (
     MoveRef,
     is_ancestor,
     read_branch_tips,
     rev,
     signs_commits,
 )
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.integration_branch_moves import mover
 from loregarden.services.integration_merge_budget import (
     INTEGRATION_MERGE_STAGE,
@@ -98,10 +97,11 @@ from loregarden.services.organization_gate_service import (
     check_merge_drops,
     check_repo,
 )
-from loregarden.services.run_concurrency import new_run_code
-from loregarden.services.run_failure import set_run_status
-from loregarden.services.run_lease import lease_renewal
-from loregarden.services.run_log_stream import bootstrap_run_log, finalize_run_log_artifact
+from loregarden.services.runs import run_state
+from loregarden.services.runs.run_concurrency import new_run_code
+from loregarden.services.runs.run_lease import lease_renewal
+from loregarden.services.runs.run_log_stream import bootstrap_run_log, finalize_run_log_artifact
+from loregarden.services.temp_holders import make_holder
 from sqlmodel import Session
 
 logger = logging.getLogger(__name__)
@@ -374,10 +374,11 @@ def _finish_run(
         # counted, so a missed path costs a retry rather than buying endless ones.
         logger.warning("Merge turn %s failed without a kind; counting it", run.run_code)
     ensure_terminal_usage_status(session, run)
-    set_run_status(
+    run_state.transition(
         run,
         RunStatus.SUCCEEDED if resolution.ok else RunStatus.FAILED,
         failure_kind=resolution.kind or BlockKind.WORK,
+        caller="integration_merge_agent._finish_run",
     )
     run.stdout = reply
     run.stderr = "" if resolution.ok else resolution.detail[:4000]
@@ -414,7 +415,7 @@ def _merge_in_worktree(
     move: MoveRef,
 ) -> tuple[MergeResolution, str]:
     branch_sha, base_sha = tips
-    holder = Path(tempfile.mkdtemp(prefix="loregarden-integration-merge-"))
+    holder = make_holder("loregarden-integration-merge-")
     tree = holder / "tree"
     added = _git(repo_root, "worktree", "add", "--detach", str(tree), branch_sha)
     if added.returncode != 0:

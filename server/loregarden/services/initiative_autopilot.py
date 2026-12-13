@@ -4,8 +4,9 @@ A plan is rooted at an initiative or at any parent ticket — a milestone, a
 feature (`load_plan_root`); a parent's plan is its subtree as one phase. The
 same engine, settings and log serve both, so a milestone can run its features
 in parallel without an initiative around it. Plans may nest: each one's
-`max_parallel` counts everything in flight in its own subtree, whoever started
-it, so an inner plan never pushes an outer one past its cap.
+`max_parallel` counts the running work in its own subtree, whoever started it,
+so an inner plan never pushes an outer one past its cap. A ticket parked on a
+person's gate is in flight but spends no slot (`_spending_a_slot`).
 
 Deterministic, not an agent turn: choosing the next ticket is mechanical once
 the plan is a graph, and a model deciding it every minute would cost money to
@@ -15,7 +16,7 @@ needs a person; this executes it.
 Each tick, per plan with autopilot on:
 
 1. Build the plan graph (`initiative_graph`).
-2. Pick `READY` tickets in schedule order, at most `max_parallel` in flight
+2. Pick `READY` tickets in schedule order, at most `max_parallel` running
    across the initiative. Lanes do not limit it: each ticket gets its own
    worktree, and the machine's capacity queue meters the load. `NEEDS_PERSON`
    tickets are never picked, nor a prerequisite outside the initiative, which
@@ -72,6 +73,7 @@ from loregarden.models.domain import (
     Ticket,
     TicketState,
     WorkItemType,
+    Workspace,
     comparable_utc,
     utcnow,
 )
@@ -104,16 +106,17 @@ from loregarden.services.initiative_graph import (
     build_plan,
 )
 from loregarden.services.initiative_service import load_plan_root
+from loregarden.services.integration_conflict_hold import surface, tree_conflict_hold
 from loregarden.services.orchestration import ApprovalService
 from loregarden.services.queue_lanes import QueueLaneService, least_busy_lane
 from loregarden.services.queue_repair import prepare_rerun
-from loregarden.services.run_concurrency import (
+from loregarden.services.runnable_readiness import held_sentence
+from loregarden.services.runs.run_concurrency import (
     find_active_orchestration_run,
     find_driving_ancestor,
 )
-from loregarden.services.runnable_readiness import held_sentence
-from loregarden.services.ticket_tags import load_tags, serialize_tags
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_tags import load_tags, serialize_tags
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from sqlmodel import Session, col, select
 
 logger = logging.getLogger(__name__)
@@ -143,7 +146,7 @@ def select_next(
     taken = {n.id for n in in_flight}
     picked: list[PlanNode] = []
     for node in candidates:
-        if len(picked) >= max_parallel - len(in_flight):
+        if len(picked) >= max_parallel - len(_spending_a_slot(in_flight)):
             break
         if _related(ctx.graph.nodes, node) & taken:
             continue
@@ -185,6 +188,21 @@ def _candidates(
         ),
     )
     return in_flight, candidates
+
+
+def _spending_a_slot(in_flight: list[PlanNode]) -> list[PlanNode]:
+    """The in-flight tickets that occupy an agent, out of those holding a lane.
+
+    A ticket parked on a workflow gate holds its lane — it is mid-workflow, and
+    starting it again would run it twice — but it occupies no agent and no
+    capacity while it waits for a person. Counting it against `max_parallel`
+    idled this plan behind five unanswered gates with 142 ready tickets
+    (2026-12-13), so the budget counts running work only. The cost is a
+    transient overshoot when several gates are answered at once: those stages
+    resume beside the work started meanwhile, and the machine's capacity queue
+    meters the load.
+    """
+    return [n for n in in_flight if n.status is not NodeStatus.NEEDS_PERSON]
 
 
 def _related(nodes: dict[str, PlanNode], node: PlanNode) -> set[str]:
@@ -345,44 +363,9 @@ def _dispatch(
             detail="ticket has no workspace",
         )
         return False
-    if undecided(session, ticket.id) is not None:
-        _record_once(
-            session,
-            plan.initiative_id,
-            ticket.id,
-            "waiting for its scope decision: a run filed it as a finding, and its source's spec decides it",
-        )
-        return False
-    running_above = find_driving_ancestor(session, ticket)
-    if running_above is not None:
-        _record_once(
-            session,
-            plan.initiative_id,
-            ticket.id,
-            f"waiting: {running_above.external_id} is running and works through its children",
-        )
-        return False
-    unmet = unmet_prerequisites_for_start(session, ticket, workspace)
-    if unmet:
-        detail = "waiting for prerequisite work to land: " + ", ".join(
-            f"{u.ticket.external_id} ({u.reason.value}{' on ' + u.target if u.target else ''})"
-            for u in unmet
-        )
-        _record_once(session, plan.initiative_id, ticket.id, detail)
-        return False
-    # A parent carries no stages of its own: its run works through its children.
-    # Checking only the picked row's prerequisites passes a parent whose every
-    # child is held, which then cuts a lane, finds nothing to run, and pauses —
-    # and the pause is a success, so the same pick wins the next tick forever.
-    # Reading the subtree here costs the same git calls one layer earlier.
-    subtree_hold = subtree_start_hold(session, ticket, workspace)
-    if subtree_hold:
-        _record_once(
-            session,
-            plan.initiative_id,
-            ticket.id,
-            f"waiting: nothing under it can start yet — {subtree_hold}",
-        )
+    waiting = _why_waiting(session, ticket, workspace)
+    if waiting:
+        _record_once(session, plan.initiative_id, ticket.id, waiting)
         return False
     try:
         if retry is not None:
@@ -410,6 +393,48 @@ def _dispatch(
         detail=queued if retry is None else f"blocked, but {retry}; {queued}",
     )
     return True
+
+
+def _why_waiting(session: Session, ticket: Ticket, workspace: Workspace) -> str:
+    """Why a pick must wait for something else to move first; "" when nothing holds it."""
+    if undecided(session, ticket.id) is not None:
+        return (
+            "waiting for its scope decision: a run filed it as a finding, and its source's "
+            "spec decides it"
+        )
+    running_above = find_driving_ancestor(session, ticket)
+    if running_above is not None:
+        return f"waiting: {running_above.external_id} is running and works through its children"
+    unmet = unmet_prerequisites_for_start(session, ticket, workspace)
+    if unmet:
+        return "waiting for prerequisite work to land: " + ", ".join(
+            f"{u.ticket.external_id} ({u.reason.value}{' on ' + u.target if u.target else ''})"
+            for u in unmet
+        )
+    # A parent carries no stages of its own: its run works through its children.
+    # Checking only the picked row's prerequisites passes a parent whose every
+    # child is held, which then cuts a lane, finds nothing to run, and pauses —
+    # and the pause is a success, so the same pick wins the next tick forever.
+    # Reading the subtree here costs the same git calls one layer earlier.
+    subtree_hold = subtree_start_hold(session, ticket, workspace)
+    if subtree_hold:
+        return f"waiting: nothing under it can start yet — {subtree_hold}"
+    return _tree_conflict_wait(session, ticket)
+
+
+def _tree_conflict_wait(session: Session, ticket: Ticket) -> str:
+    """Why the pick's tree cannot start: its branch cannot take its base and no merge turn may try.
+
+    Its run, and every other in the tree, would fail at the checkout in under a
+    second: lor-shared-groundwork-189 and -190 were started 22 times in 74
+    minutes that way (`integration_conflict_hold`). The tree's conflict card is
+    the one surface, filed here in case the sweep has not reached it yet.
+    """
+    hold = tree_conflict_hold(session, ticket)
+    if hold is None:
+        return ""
+    surface(session, hold)
+    return hold.sentence()
 
 
 def _sign_off_parked_gates(session: Session, plan: InitiativePlan) -> set[str]:
@@ -550,7 +575,7 @@ def _dispatch_candidates(
     and the refusal is logged once, so the page read "on, idle" for hours
     with ready work behind it.
     """
-    budget = plan.max_parallel - len(in_flight)
+    budget = plan.max_parallel - len(_spending_a_slot(in_flight))
     taken = {n.id for n in in_flight}
     dispatched = 0
     refused: list[PlanNode] = []
@@ -706,7 +731,11 @@ def autopilot_view(
         enabled=bool(plan and plan.autopilot),
         max_parallel=max_parallel,
         paused_reason=pause_reason_now(session, plan),
-        in_flight=sum(1 for n in ctx.graph.nodes.values() if n.holds_lane and not n.external),
+        in_flight=len(
+            _spending_a_slot(
+                [n for n in ctx.graph.nodes.values() if n.holds_lane and not n.external]
+            )
+        ),
         next_up=[n.id for n in select_next(ctx, max_parallel)],
         available=not settings.sandbox,
         recent=[
@@ -753,6 +782,10 @@ def start_ready_work(
     ctx, plan = _plan_nodes(session, initiative_id)
     lanes = QueueLaneService(session)
     outcome: dict[str, StartWorkOutcome] = {}
+    # The autopilot's budget, so a start by name cannot run past `max_parallel`:
+    # the Drive chat names ready tickets in batches, and nothing counted them.
+    in_flight, _ = _candidates(ctx, frozenset())
+    running = len(_spending_a_slot(in_flight))
     for ticket_id in ticket_ids:
         node = ctx.graph.nodes.get(ticket_id)
         if node is None or node.external:
@@ -777,8 +810,17 @@ def start_ready_work(
                 detail=f"not ready: {node.status.value}"
                 + (f" (waiting on {waiting})" if waiting else ""),
             )
+        elif running >= plan.max_parallel:
+            outcome[ticket_id] = StartWorkOutcome(
+                status=StartWorkStatus.REFUSED,
+                detail=(
+                    f"every slot is taken ({running} running of max_parallel "
+                    f"{plan.max_parallel}); start it when one frees up, or raise max_parallel"
+                ),
+            )
         else:
             queued = _dispatch(session, plan, node, lanes)
+            running += int(queued)
             outcome[ticket_id] = StartWorkOutcome(
                 status=StartWorkStatus.QUEUED if queued else StartWorkStatus.REFUSED,
                 detail="queued" if queued else "refused — see the autopilot log",

@@ -10,6 +10,7 @@ post-dispatch writers.
 from __future__ import annotations
 
 from loregarden.models.domain import AgentRun, RunStatus, RunUsageStatus
+from loregarden.models.domain.status_groups import TERMINAL_RUN_STATUSES
 from sqlmodel import Session
 
 #: Statuses that say why a settle had no figures. ``mark_usage_absent`` accepts
@@ -43,19 +44,24 @@ def run_has_cli_evidence(run: AgentRun) -> bool:
 
 
 def mark_usage_absent(session: Session, run: AgentRun, *, why: RunUsageStatus) -> None:
-    """Stamp NOT_RUN, INTERRUPTED or NO_TURN on a settle that has no figures.
+    """Stamp NOT_RUN, INTERRUPTED or NO_TURN on a settle that has no figures, and commit.
 
-    The only writer of those two statuses. Callers that parse a CLI transcript
+    The only writer of those statuses. Callers that parse a CLI transcript
     use ``record_usage`` instead; inventing a third absent status here is how
     UNKNOWN re-enters under a new name.
     """
+    _stamp_usage_absent(session, run, why=why)
+    session.commit()
+
+
+def _stamp_usage_absent(session: Session, run: AgentRun, *, why: RunUsageStatus) -> None:
+    """`mark_usage_absent` without the commit: the stamp joins the caller's transaction."""
     if why not in _ABSENT_USAGE_STATUSES:
         raise ValueError(
             f"mark_usage_absent only accepts NOT_RUN, INTERRUPTED or NO_TURN, got {why!r}"
         )
     run.usage_status = why
     session.add(run)
-    session.commit()
 
 
 def mark_interrupted_usage_if_cli_evidence(session: Session, run: AgentRun) -> None:
@@ -76,7 +82,7 @@ def ensure_terminal_usage_status(
 ) -> None:
     """Close UNKNOWN on a settle that does not go through ``complete_run``.
 
-    Interrupt reapers that use ``set_run_status`` directly pass ``interrupted=True``
+    Interrupt reapers that use ``run_state.fail_run_in_place`` pass ``interrupted=True``
     so a live CLI becomes INTERRUPTED and a never-spawned row becomes NOT_RUN.
     """
     if run.usage_status is not RunUsageStatus.UNKNOWN:
@@ -87,18 +93,20 @@ def ensure_terminal_usage_status(
     mark_usage_absent(session, run, why=RunUsageStatus.NOT_RUN)
 
 
-_TERMINAL_RUN_STATUSES = frozenset({RunStatus.SUCCEEDED, RunStatus.FAILED, RunStatus.CANCELLED})
-
-
 def backstop_unknown_as_not_run(session: Session, run: AgentRun, *, status: RunStatus) -> None:
     """``complete_run`` backstop: terminal + still UNKNOWN → NOT_RUN.
 
     Spawned paths record before ``complete_run``; never-spawned settles
     (sibling overlap, checkout, capacity) land here still UNKNOWN.
     Interrupt reapers mark INTERRUPTED themselves when CLI-evidence is present.
+
+    Does not commit. ``complete_run`` calls this between its status claim and the
+    commit that writes the run's stderr, finish time and failure kind; a commit
+    here made the claim durable on its own, so a process killed in between left a
+    final run with none of those (lg-workflow-integrity-3272).
     """
-    if status not in _TERMINAL_RUN_STATUSES:
+    if status not in TERMINAL_RUN_STATUSES:
         return
     if run.usage_status is not RunUsageStatus.UNKNOWN:
         return
-    mark_usage_absent(session, run, why=RunUsageStatus.NOT_RUN)
+    _stamp_usage_absent(session, run, why=RunUsageStatus.NOT_RUN)

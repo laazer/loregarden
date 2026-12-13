@@ -53,6 +53,7 @@ class McpTool(StrEnum):
     PIN_STAGE_AGENT = "loregarden_pin_stage_agent"
     LAND_TICKET = "loregarden_land_ticket"
     REPAIR_INTEGRATION_BRANCH = "loregarden_repair_integration_branch"
+    RECORD_DELIVERY = "loregarden_record_delivery"
     MERGE_PULL_REQUEST = "loregarden_merge_pull_request"
     MERGE_QUEUE_STATUS = "loregarden_merge_queue_status"
     ENQUEUE_MERGE = "loregarden_enqueue_merge"
@@ -96,6 +97,9 @@ class McpTool(StrEnum):
     FALLBACK_CHAIN = "loregarden_fallback_chain"
     SET_FALLBACK_CHAIN = "loregarden_set_fallback_chain"
     CLEAR_PROVIDER_UNAVAILABLE = "loregarden_clear_provider_unavailable"
+    WORKTREE_SETUP = "loregarden_worktree_setup"
+    SET_WORKTREE_SETUP = "loregarden_set_worktree_setup"
+    PURGE_FAILED_CANARIES = "loregarden_purge_failed_canaries"
     LIST_INSTANCES = "loregarden_list_instances"
     LIST_UI_ACTIONS = "loregarden_list_ui_actions"
     INVOKE_UI_ACTION = "loregarden_invoke_ui_action"
@@ -111,6 +115,7 @@ class McpTool(StrEnum):
     MARK_NEEDS_PERSON = "loregarden_mark_needs_person"
     ADD_INITIATIVE_MEMBER = "loregarden_add_initiative_member"
     REMOVE_INITIATIVE_MEMBER = "loregarden_remove_initiative_member"
+    SET_INITIATIVE_ARCHETYPE = "loregarden_set_initiative_archetype"
     PROPOSE_FEATURE_CRITERIA = "loregarden_propose_feature_criteria"
     REGISTER_CHAT_WAIT = "loregarden_register_chat_wait"
     ASK_EARLIER_STAGE = "loregarden_ask_earlier_stage"
@@ -169,7 +174,7 @@ RESEARCH_MCP_TOOLS: tuple[McpTool, ...] = (
 #:
 #: A stage that declares a `docker_footprint` does not need these — the
 #: orchestrator takes its lease around the whole run
-#: (`services/stage_docker_capacity.py`), so capacity is held before the agent's
+#: (`services/stages/stage_docker_capacity.py`), so capacity is held before the agent's
 #: first turn. These cover the ad-hoc case: a stack started outside a stage that
 #: declared one.
 DOCKER_CAPACITY_MCP_TOOLS: tuple[McpTool, ...] = (
@@ -250,7 +255,7 @@ STAGE_DEFAULT_MCP_TOOLS: tuple[McpTool, ...] = (
     *LOCAL_INSTANCE_MCP_TOOLS,
     # A fact or a reason an earlier stage on the ticket already has, asked of
     # its session instead of re-derived. Offered to every stage; the handler
-    # refuses a judging one (`services.stage_ask`).
+    # refuses a judging one (`services.stages.stage_ask`).
     McpTool.ASK_EARLIER_STAGE,
 )
 
@@ -520,6 +525,10 @@ TRIAGE_OPS_MCP_TOOLS: tuple[McpTool, ...] = (
     McpTool.REQUEUE_TICKET,
     McpTool.PIN_STAGE_AGENT,
     McpTool.LAND_TICKET,
+    # Records the base commit that delivered a ticket closed as already shipped
+    # under another ticket: triage's own reading, which no stage makes about the
+    # ticket it runs (`services.delivery_record`).
+    McpTool.RECORD_DELIVERY,
     # Repairs the tree's integration branch: the move a "Merge conflict:" card
     # asks for, when the base already holds the work or the merge is clean.
     McpTool.REPAIR_INTEGRATION_BRANCH,
@@ -599,6 +608,10 @@ ORCHESTRATED_DENIED_MCP_TOOLS: frozenset[McpTool] = frozenset(
         # Chat-only: a pipeline stage has no wait table to write, and granting
         # it here would be the TRIAGE_OPS pattern inverted.
         McpTool.REGISTER_CHAT_WAIT,
+        # The stored steps run in the server's own process, with its network and
+        # none of a stage's sandbox, in every later tree of the workspace. An agent
+        # setting them would run what it liked outside the sandbox it is in.
+        McpTool.SET_WORKTREE_SETUP,
     }
 )
 

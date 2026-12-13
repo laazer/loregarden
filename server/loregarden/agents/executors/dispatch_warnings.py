@@ -11,7 +11,7 @@ told at the top of the log that the agent itself will never say.
 import json
 import logging
 
-from loregarden.agents.cli_adapters import CliInvocation
+from loregarden.agents.cli_invocation import CliInvocation
 from loregarden.models.domain import AgentRun, WorkflowStageDef, Workspace
 from loregarden.models.domain.enums import CliAdapter
 from loregarden.services.cli_settings import (
@@ -23,7 +23,7 @@ from loregarden.services.cli_settings import (
     weak_mcp_model_warning,
 )
 from loregarden.services.provider_fallback import RuntimeChoice, switch_note
-from loregarden.services.run_log_stream import RunLogStreamer
+from loregarden.services.runs.run_log_stream import RunLogStreamer
 from loregarden.services.symbol_map import RefreshReport
 
 logger = logging.getLogger(__name__)

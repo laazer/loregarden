@@ -39,7 +39,7 @@ from loregarden.models.domain import (
 from loregarden.services.block_classification import block_message_for, record_block
 from loregarden.services.block_repair import RepairOffer, offer_repair
 from loregarden.services.orchestrator_decisions import record_orchestrator_decision
-from loregarden.services.run_concurrency import find_active_run
+from loregarden.services.runs.run_concurrency import find_active_run
 from sqlmodel import Session, or_, select
 
 

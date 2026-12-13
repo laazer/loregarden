@@ -17,7 +17,7 @@ from typing import Any
 
 from sqlmodel import Session
 
-from loregarden.agents.registry import SPEC_AGENT_ID, VERIFIER_AGENT_ID
+from loregarden.agents.registry import REPAIR_AGENT_ID, SPEC_AGENT_ID, VERIFIER_AGENT_ID
 from loregarden.mcp.tool_ids import McpTool
 from loregarden.mcp.tool_schemas import (
     enum_string_prop,
@@ -89,20 +89,37 @@ CRITERION_TOOL_DEFINITIONS: list[dict[str, Any]] = [
 ]
 
 
-def _owners(session: Session, ticket: Ticket, disposition: CriterionDisposition) -> list[str]:
-    """The agents a disposition belongs to on this ticket, when a pipeline run records it.
+def _owners(
+    session: Session, ticket: Ticket, disposition: CriterionDisposition
+) -> tuple[list[str], set[str]]:
+    """The agents a disposition belongs to on this ticket, and the stage keys they own.
 
     Delegating is the spec stage's. Met is the verifier's, and also the stage
     that settles criteria in the ticket's own workflow (`settler_of`) when that
     is another agent: Blobert TDD has no verify stage, and its AC gate settles them.
+    The stage keys let a repair turn re-running one of those stages settle as it.
     """
-    if disposition is CriterionDisposition.DELEGATED:
-        return [SPEC_AGENT_ID]
     _, stages = resolve_ticket_stages(session, ticket)
-    settler = settler_of(stages)
-    if settler is None or settler.agent_id == VERIFIER_AGENT_ID:
-        return [VERIFIER_AGENT_ID]
-    return [VERIFIER_AGENT_ID, settler.agent_id]
+    if disposition is CriterionDisposition.DELEGATED:
+        owners = [SPEC_AGENT_ID]
+    else:
+        settler = settler_of(stages)
+        owners = [VERIFIER_AGENT_ID]
+        if settler is not None and settler.agent_id != VERIFIER_AGENT_ID:
+            owners.append(settler.agent_id)
+    return owners, {stage.key for stage in stages if stage.agent_id in owners}
+
+
+def _acts_as_owner(run: AgentRun, owners: list[str], owned_stages: set[str]) -> bool:
+    """The run is an owner, or the repair turn re-running an owner's stage.
+
+    A blocked stage is re-armed for one turn under the repair agent
+    (`services.block_repair`), which then does that stage's work; refusing it
+    here left a verify repair that had proven every criterion unable to record one.
+    """
+    if run.agent_id in owners:
+        return True
+    return run.agent_id == REPAIR_AGENT_ID and run.stage_key in owned_stages
 
 
 def _settler(
@@ -117,8 +134,8 @@ def _settler(
     if not orchestrated:
         return "operator"
     run = session.get(AgentRun, run_id) if run_id else None
-    owners = _owners(session, ticket, disposition)
-    if run is None or run.agent_id not in owners or run.ticket_id != ticket.id:
+    owners, owned_stages = _owners(session, ticket, disposition)
+    if run is None or run.ticket_id != ticket.id or not _acts_as_owner(run, owners, owned_stages):
         raise ValueError(
             f"A criterion is recorded {disposition.value} by the {' or '.join(owners)} stage of its own "
             "ticket. Name it in your stage report instead (unmet_criteria)."
