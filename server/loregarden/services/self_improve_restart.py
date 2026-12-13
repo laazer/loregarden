@@ -20,7 +20,10 @@ from loregarden.models.domain.status_groups import IN_PROGRESS_RUN_STATUSES
 from loregarden.services.drain import begin_drain, end_drain, wait_for_quiescence
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.reload_sentinel import RELOAD_SENTINEL, SELF_IMPROVE_WORKSPACE
-from loregarden.services.runs.run_concurrency import ORCHESTRATION_LEASE
+from loregarden.services.runs.run_concurrency import (
+    ORCHESTRATION_LEASE,
+    orchestration_lease_expired,
+)
 from loregarden.services.runs.run_lease import run_has_renewer
 from loregarden.services.runs.run_service import fail_stale_handoff_runs
 from loregarden.services.studio_routing import is_agentless_stage
@@ -104,9 +107,13 @@ def _last_heard(row: AgentRun | OrchestrationRun) -> datetime | None:
 
 
 def _silent_outside(
-    runs: list[AgentRun], orchestrations: list[OrchestrationRun], *, now: datetime
+    session: Session,
+    runs: list[AgentRun],
+    orchestrations: list[OrchestrationRun],
+    *,
+    now: datetime,
 ) -> tuple[list[AgentRun], list[OrchestrationRun]]:
-    """Work driven from outside this server that has said nothing for longer than the lease.
+    """In-flight work that has said nothing for longer than the lease.
 
     A restart cannot kill it: it runs in another process, which is why the drain
     a shutdown takes does not wait on it either (`run_is_locally_supervised`).
@@ -119,6 +126,18 @@ def _silent_outside(
 
     `ORCHESTRATION_LEASE` is the silence after which a lane stops counting an
     orchestration as alive; the same silence stops it holding the reload.
+
+    A *builtin* orchestration past that lease does not hold it either. Waiting
+    on one this server drives is normally right — the restart is what would kill
+    it — but a driver that has stopped advancing is already dead by the lane's
+    own reckoning, and the lease sweep is about to fail it. Waiting on it froze
+    all six lanes for the full hold: orch_9b17fc went RUNNING at 07:59 on
+    2026-12-13 with its plan stage done, never renewed, and started no agent,
+    while 17 entries sat queued behind five idle lanes and the reload it blocked
+    was the thing that would have cleared it. The lane's own predicate decides
+    it, not `quiet` alone: `orchestration_lease_expired` vetoes on a live agent
+    anywhere in the subtree and counts a just-finished child as activity, which
+    is what keeps a healthy run mid-handoff out of this list.
     """
 
     def quiet(row: AgentRun | OrchestrationRun) -> bool:
@@ -141,19 +160,40 @@ def _silent_outside(
     silent_orchestrations = [
         orch
         for orch in orchestrations
-        if orch.driver is not OrchestrationDriver.BUILTIN_AUTOPILOT
-        and orch.id not in live_parents
-        and quiet(orch)
+        if orch.id not in live_parents
+        and (
+            quiet(orch)
+            if orch.driver is not OrchestrationDriver.BUILTIN_AUTOPILOT
+            else orchestration_lease_expired(session, orch)
+        )
     ]
     return silent_runs, silent_orchestrations
 
 
 def _not_waited_on(runs: list[AgentRun], orchestrations: list[OrchestrationRun]) -> list[str]:
-    lines = []
-    for row in [*runs, *orchestrations]:
+    """Why each quiet row stopped holding the reload, for the follow-main status.
+
+    "outside this server" is the external case; a builtin orchestration lands
+    here because its own driver stopped advancing it, which reads differently to
+    an operator deciding whether the reload is safe.
+    """
+
+    def line(row: AgentRun | OrchestrationRun, where: str) -> str:
         heard = _last_heard(row)
         since = heard.strftime("%Y-%m-%d %H:%MZ") if heard else "never"
-        lines.append(f"{row.run_code} runs outside this server and has been silent since {since}")
+        return f"{row.run_code} {where} and has been silent since {since}"
+
+    outside = "runs outside this server"
+    lines = [line(run, outside) for run in runs]
+    lines += [
+        line(
+            orch,
+            "its driver has stopped advancing it"
+            if orch.driver is OrchestrationDriver.BUILTIN_AUTOPILOT
+            else outside,
+        )
+        for orch in orchestrations
+    ]
     return lines
 
 
@@ -192,7 +232,7 @@ def _in_flight_state(session: Session) -> dict:
     )
 
     silent_runs, silent_orchestrations = _silent_outside(
-        active_agent_runs, active_orchestrations, now=datetime.now(timezone.utc)
+        session, active_agent_runs, active_orchestrations, now=datetime.now(timezone.utc)
     )
     quiet_ids = {run.id for run in [*silent_runs, *silent_orchestrations]}
     active_agent_runs = [run for run in active_agent_runs if run.id not in quiet_ids]
