@@ -124,6 +124,7 @@ from loregarden.services.reference_survey.invariants import (
     SURVEY_MAPS_SPLIT_WHAT_NO_PASS_CAN_HOLD,
 )
 from loregarden.services.reload_sentinel_invariant import RELOAD_SENTINEL_STAYS_IN_LOREGARDEN
+from loregarden.services.requeued_block_decisions import REQUEUED_BLOCKS_LEAVE_NO_DECISION_CARD
 from loregarden.services.rework_cap_checks import REWORK_PAUSES_STAND_ON_CHARGED_ROUNDS
 from loregarden.services.runs.run_ending_invariants import (
     FINAL_RUNS_RECORD_THEIR_COMPLETION,
@@ -141,6 +142,9 @@ from loregarden.services.scope_invariants import (
     RUN_FILINGS_ARE_FINDINGS,
     UNDECIDED_FINDINGS_DO_NOT_RUN,
     UNRESOLVED_OPEN_SHRINK_IS_AUDITED,
+)
+from loregarden.services.staged_removal_blocks import (
+    NO_COMMIT_IS_REFUSED_FOR_A_PATH_GIT_CANNOT_MATCH,
 )
 from loregarden.services.stale_stage_card_invariant import STALE_STAGE_CARDS_ARE_CLOSED
 from loregarden.services.start_key_invariants import (
@@ -194,6 +198,7 @@ from loregarden.services.worktree_invariants import (
 
 #: Ordered as `reconciliation.PERIODIC_STEPS` schedules them.
 INVARIANTS: tuple[Invariant, ...] = (
+    NO_COMMIT_IS_REFUSED_FOR_A_PATH_GIT_CANNOT_MATCH,
     NO_TICKET_IS_BLOCKED_BY_A_REFUSED_LAUNCH,
     CLOSED_TICKETS_TAKE_NO_ANSWERS,
     CLEARED_PIECES_NAME_ADMITTED_EVIDENCE,
@@ -299,6 +304,7 @@ INVARIANTS: tuple[Invariant, ...] = (
     PARKED_GATES_ARE_SIGNED_WHEN_THE_RULE_ALLOWS,
     REQUEUES_SUPERSEDE_EARLIER_REPORTS,
     SPENT_REPORTS_RAISE_NO_OPEN_DECISION,
+    REQUEUED_BLOCKS_LEAVE_NO_DECISION_CARD,
     ANSWERS_OUTRANK_THE_ASKING_RUN,
     UNJUDGED_GATES_CLOSE,
     NO_STAGE_RUNS_PAST_AN_UNRUN_GATE,
