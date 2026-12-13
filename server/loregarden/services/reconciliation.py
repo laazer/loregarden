@@ -124,6 +124,7 @@ from loregarden.services.invariant_registry import (
     NO_TICKET_IS_STRANDED_BY_A_REFUSED_OVERLAP_WAIT,
     NO_WAIT_LOOP_THROUGH_A_PARENT,
     NO_WORKSPACE_RUNS_ON_AN_UNPINNED_STUB,
+    ONE_WAITING_ENTRY_PER_TICKET,
     ORCHESTRATIONS_NAME_THEIR_STAGE,
     ORPHANED_SYMBOL_MAP_PARTITION,
     PARENTS_CLOSE_WITH_THEIR_OWN_WORK,
@@ -310,6 +311,9 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # Before the lanes are driven: a waiting entry whose own run is live would be
     # started a second time by that pass.
     _invariant(WAITING_ENTRIES_HAVE_NO_LIVE_WORK),
+    # Also before the lanes are driven: a ticket carrying several waiting entries
+    # would have each of them run its stage in turn (3297).
+    _invariant(ONE_WAITING_ENTRY_PER_TICKET),
     SweepStep("reconcile_lanes", _reconcile_lanes),
     # After the lanes are driven, which is where a hold settles: a settled hold
     # whose stage is still re-armed is blocked again here (1420).

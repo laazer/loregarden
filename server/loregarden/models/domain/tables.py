@@ -186,6 +186,12 @@ class Ticket(SQLModel, table=True):
     # holding it. Empty while it is not on the base, or before anything looked:
     # `landed_sha` set and this empty is "landed, not on main".
     on_base_sha: str = ""
+    # The absolute path of the file a ticket was imported from
+    # (`ticket_import_service`), written through `create_ticket(on_insert=…)`.
+    # Empty for every ticket no import created, by design and not back-filled:
+    # nothing read this column before it existed, so there is no source path
+    # left to recover for an earlier import. Nothing parses it.
+    source_ref: str = ""
     milestone: str = ""
     work_item_type: WorkItemType = Field(
         default=WorkItemType.TASK,

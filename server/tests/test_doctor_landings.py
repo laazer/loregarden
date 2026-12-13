@@ -167,3 +167,38 @@ def test_it_runs_with_the_other_checks(session, workspace, repo):
     assert DoctorCheck.LANDED_FILES_REACH_BASE in CHECKS
     (finding,) = run_checks(session, workspace, repo, checks=(DoctorCheck.LANDED_FILES_REACH_BASE,))
     assert finding.status is DoctorStatus.FAIL
+
+
+def test_a_file_the_base_renamed_reached_it_under_the_new_name(session, workspace, repo):
+    """lor-shared-groundwork-137: the landing added agents/environment.py; the rollup moved it.
+
+    The rename lived on the integration branch the rollup squashed, so it is in
+    neither history, and the check called delivered work lost.
+    """
+    body = "def sanitize():\n    return {}\n"
+    git(repo, "branch", "-f", BRANCH, "main")
+    sha = commit_on(repo, BRANCH, "python/lore_eden/agents/environment.py", body)
+    _done(session, workspace, "lg-renamed-137", sha)
+    commit_on(repo, "main", "python/lore_eden/environment.py", body)
+    git(repo, "branch", "-f", BRANCH, "main")
+
+    finding = _check(session, workspace, repo)
+
+    assert finding.status is DoctorStatus.PASS
+    assert "under a new name" in finding.finding
+    assert "python/lore_eden/environment.py" in finding.finding
+
+
+def test_a_rename_elsewhere_does_not_clear_a_genuinely_lost_file(session, workspace, repo):
+    """The rename must be of the landing's own path, not any rename in the base."""
+    sha = _landing_on_tree(repo, "src/lost.py")
+    _done(session, workspace, "lg-dropped-rename", sha)
+    git(repo, "branch", "-f", BRANCH, "main")
+    commit_on(repo, "main", "src/other.py", "other\n")
+    git(repo, "mv", "src/other.py", "src/moved.py")
+    git(repo, "commit", "-q", "-m", "move something else")
+
+    finding = _check(session, workspace, repo)
+
+    assert finding.status is DoctorStatus.FAIL
+    assert "src/lost.py" in finding.finding

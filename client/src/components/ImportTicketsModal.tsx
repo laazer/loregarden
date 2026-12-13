@@ -1,6 +1,6 @@
 import { IconCloseButton } from "./IconCloseButton";
 
-import { useEffect, useId, useState, type KeyboardEvent } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 
 import {
   ImportTicketFileExplorer,
@@ -19,10 +19,24 @@ export interface ImportTicketsModalProps {
   isLoading: boolean;
   errorMessage?: string | null;
   onClose: () => void;
-  onContinue: (filePaths: string[], mode: ImportMode) => void | Promise<void>;
+  /** The chosen paths, the mode, and the directory the picker was browsing. */
+  onContinue: (
+    filePaths: string[],
+    mode: ImportMode,
+    browseRoot: string,
+  ) => void | Promise<void>;
   initialMode?: ImportMode;
   /** Hide the Regular/Smart selector and lock the modal to `initialMode`. */
   lockMode?: boolean;
+  /**
+   * Identifies one picking session. `open` alone cannot tell a fresh open from a
+   * return out of a later step (the confirm step's `Back to files` closes this
+   * picker and reopens it), so a caller that can send the operator back here
+   * names the session and bumps the key only on a genuine open: the same key
+   * coming back means keep what they picked. A caller that sends none keeps the
+   * older behaviour — every open starts clean.
+   */
+  sessionKey?: string | number;
 }
 
 function normalizeInitialMode(mode: unknown): ImportMode {
@@ -39,11 +53,21 @@ export function ImportTicketsModal({
   onContinue,
   initialMode = "regular",
   lockMode = false,
+  sessionKey,
 }: ImportTicketsModalProps) {
   const normalizedInitialMode = normalizeInitialMode(initialMode);
   const [selectedFiles, setSelectedFiles] = useState<Map<string, SelectedImportFile>>(new Map());
   const [mode, setMode] = useState<ImportMode>(normalizedInitialMode);
   const [hasSubmitted, setHasSubmitted] = useState(false);
+  // Where the operator actually is, not where the picker opened: every source
+  // path shown on a preview card is relative to this, and `initialBrowsePath`
+  // is only the seed.
+  const [browseRoot, setBrowseRoot] = useState(initialBrowsePath);
+  // Where to reopen the explorer when the operator comes back mid-session;
+  // empty on a fresh open, where the explorer's own start path is the answer.
+  const [restoreBrowsePath, setRestoreBrowsePath] = useState("");
+  // The session this picker last cleared itself for; see `sessionKey`.
+  const lastResetSession = useRef<string | null>(null);
   const descriptionId = useId();
 
   // Two options, so every arrow lands on the other one. Focus goes with the
@@ -58,11 +82,26 @@ export function ImportTicketsModal({
 
   useEffect(() => {
     if (!open) return;
+    // The guard against a duplicate submission belongs to one press, never to a
+    // session: leaving it set would reopen the picker with Continue dead.
+    setHasSubmitted(false);
+    const session = sessionKey === undefined ? null : `session:${sessionKey}`;
+    if (session !== null && lastResetSession.current === session) {
+      // A return, not a fresh open: keep the files, and reopen the explorer in
+      // the folder they were picked from. That folder is the root every source
+      // path is shown relative to (UI-PROVENANCE), so letting the explorer fall
+      // back to its start path would silently re-root the provenance of files
+      // the operator never re-picked.
+      setRestoreBrowsePath(browseRoot);
+      return;
+    }
+    lastResetSession.current = session;
     setSelectedFiles(new Map());
     setMode(normalizedInitialMode);
-    setHasSubmitted(false);
+    setBrowseRoot(initialBrowsePath);
+    setRestoreBrowsePath("");
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open]);
+  }, [open, sessionKey]);
 
   // A new onContinue means the caller is offering a fresh submission path
   // (e.g. a retry handler); don't leave the button stuck disabled from a
@@ -112,7 +151,7 @@ export function ImportTicketsModal({
     // fire onContinue more than once for a given submission.
     setHasSubmitted(true);
     try {
-      const result = onContinue(selected.map((file) => file.path), mode);
+      const result = onContinue(selected.map((file) => file.path), mode, browseRoot);
       if (result instanceof Promise) {
         result.catch(() => {
           // silent-ok: the failure belongs to the caller's mutation, which
@@ -197,6 +236,8 @@ export function ImportTicketsModal({
           onToggleFiles={toggleFiles}
           disabled={isLoading}
           startPath={initialBrowsePath}
+          navigateTo={restoreBrowsePath}
+          onCurrentPathChange={setBrowseRoot}
         />
 
         {selected.length > 0 && (
@@ -219,7 +260,10 @@ export function ImportTicketsModal({
       </div>
 
       <div className="modal-footer">
-        <Button variant="secondary" disabled={isLoading} onClick={onClose}>
+        {/* Live while files are read: reading has written nothing, so there is
+            something to abandon and no half-done state to leave behind.
+            Escape and the backdrop stay inert, so leaving is a deliberate press. */}
+        <Button variant="secondary" onClick={onClose}>
           Cancel
         </Button>
         <Button
@@ -227,7 +271,9 @@ export function ImportTicketsModal({
           disabled={!canContinue}
           onClick={handleContinue}
         >
-          {isLoading ? "Reading files…" : `Continue with ${selected.length || 0} file${selected.length === 1 ? "" : "s"}`}
+          {isLoading
+            ? `Reading ${selected.length} file${selected.length === 1 ? "" : "s"}…`
+            : `Continue with ${selected.length || 0} file${selected.length === 1 ? "" : "s"}`}
         </Button>
       </div>
     </ModalShell>

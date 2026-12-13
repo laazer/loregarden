@@ -13,9 +13,8 @@ from loregarden.services.merge_preservation import DroppedLine, target_preserved
 from tests.worktree_helpers import git
 
 
-def _commit(repo: Path, parents: list[str], files: dict[str, str], message: str) -> str:
-    """A commit holding exactly ``files`` on top of ``parents``, made without a checkout."""
-    index = repo / ".git" / f"index-{message}"
+def _runner(repo: Path, index: Path):
+    """`git` in ``repo`` against a scratch ``index``, returning its stripped stdout."""
     env = {"GIT_INDEX_FILE": str(index), "PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin"}
     env |= {
         "GIT_AUTHOR_NAME": "t",
@@ -35,6 +34,13 @@ def _commit(repo: Path, parents: list[str], files: dict[str, str], message: str)
             text=True,
         ).stdout.strip()
 
+    return run
+
+
+def _commit(repo: Path, parents: list[str], files: dict[str, str], message: str) -> str:
+    """A commit holding exactly ``files`` on top of ``parents``, made without a checkout."""
+    index = repo / ".git" / f"index-{message}"
+    run = _runner(repo, index)
     for path, content in files.items():
         blob = run("hash-object", "-w", "--stdin", stdin=content)
         run("update-index", "--add", "--cacheinfo", f"100644,{blob},{path}")
@@ -145,3 +151,36 @@ def test_git_that_cannot_answer_raises_rather_than_passing(repo, history):
     _, target, source = history
     with pytest.raises(RuntimeError):
         target_preserved(repo, target_sha=target, source_sha=source, result_sha="f" * 40)
+
+
+def _commit_with_binary(repo: Path, parent: str, text_files: dict[str, str], path: str) -> str:
+    """``parent``'s tree plus a real binary blob at ``path`` (a PNG's first bytes)."""
+    index = repo / ".git" / "index-binary"
+    run = _runner(repo, index)
+    for name, content in text_files.items():
+        blob = run("hash-object", "-w", "--stdin", stdin=content)
+        run("update-index", "--add", "--cacheinfo", f"100644,{blob},{name}")
+    raw = repo / "blob.bin"
+    raw.write_bytes(b"\x89PNG\r\n\x1a\n" + bytes(range(256)))
+    blob = run("hash-object", "-w", str(raw))
+    raw.unlink()
+    run("update-index", "--add", "--cacheinfo", f"100644,{blob},{path}")
+    tree = run("write-tree")
+    index.unlink()
+    return run("commit-tree", tree, "-p", parent, "-m", "binary")
+
+
+def test_a_binary_file_in_the_result_does_not_raise_out_of_the_check(repo, history):
+    """A merged tree carrying a PNG is read, not decoded: the cycle must not die on it."""
+    _, target, source = history
+    result = _commit_with_binary(
+        repo,
+        target,
+        {"a.txt": "one\ntwo\nmain-a\n", "b.txt": "keep\nmain-b\nmain-b\n"},
+        "art/sprite.png",
+    )
+
+    report = target_preserved(repo, target_sha=target, source_sha=source, result_sha=result)
+
+    assert report.ok, report
+    assert not report.structural
