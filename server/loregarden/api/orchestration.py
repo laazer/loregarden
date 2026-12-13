@@ -20,14 +20,14 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.services.discovered_work import undecided
-from loregarden.services.gate_runner import (
+from loregarden.services.gates.gate_runner import (
     dry_run_gate_commands,
     gates_can_run,
     resolved_transition_script,
     sample_gate_context,
     transition_name,
 )
-from loregarden.services.git_automation_config import profile_git
+from loregarden.services.git.git_automation_config import profile_git
 from loregarden.services.operations import OperationId
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.orchestration_profile import (

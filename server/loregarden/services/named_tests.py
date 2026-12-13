@@ -13,6 +13,7 @@ so, so a test that was not run is never reported as one that was.
 
 from __future__ import annotations
 
+import re
 import shlex
 import tempfile
 from dataclasses import dataclass, field
@@ -20,23 +21,100 @@ from pathlib import Path
 
 from loregarden.models.domain import GateOutcome, OrchestrationRun, Ticket, Workspace
 from loregarden.models.domain.enums_capacity import DockerFootprint
-from loregarden.services.gate_capacity import GateCapacityUnavailable, acquire_gate_capacity
+from loregarden.services.gates.gate_capacity import GateCapacityUnavailable, acquire_gate_capacity
 from loregarden.services.land_verification import run_verify_command
 from loregarden.services.orchestration_capacity import parent_lease_for
 from loregarden.services.orchestration_profile import (
     CriterionTestCommand,
     resolve_orchestration_profile,
 )
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from sqlmodel import Session
 
 #: A rerun of a handful of named tests; long enough for a cold `uv run`.
 _LEASE_TTL_SECONDS = 900
 
+#: The one wording for a test id, beside the parser that implements it, so every
+#: place that teaches an agent what to write cannot teach a different thing
+#: (lg-carry-product-3010 R1). It names the two SHAPES and leaves which one is
+#: actually rerun to the workspace's own prefix table: `criterion_test_commands`
+#: is `default_factory=list`, and three of four sibling profiles carry pytest
+#: prefixes only, so a sentence promising that jest runs would be false
+#: everywhere but here.
+TEST_ID_SHAPE: str = (
+    "'path::test_name' (a pytest node id) or 'path::\"exact jest name\"' (a jest file and "
+    "the test's exact name in quotes); the workspace's own criterion_test_commands "
+    "prefixes decide which of the two actually runs"
+)
+
+
+#: A jest id's quoted NAME, read by the grammar the write boundary already
+#: accepts (`.github/scripts/fix_coverage_refs.py:JEST_TEST_REF`): one or more
+#: characters that are neither a quote, a backslash nor a newline, or a
+#: backslash escape, between the delimiting quotes. Mirrored here rather than
+#: shared because the two answer different questions — that one decides what is
+#: an acceptable Prevention reference at the WRITE boundary, this one reads a
+#: stored id at the USE boundary — but they must not disagree about what a name
+#: IS. Reading the name POSITIONALLY instead (drop index 0, `removesuffix` a
+#: trailing quote) tolerates a missing closing quote and so parses a remainder
+#: of nothing but quote characters into a one-character name: `\"\"\"` -> `"`.
+#: Such a name is in essentially every file, so an index-read name turns the
+#: existence check below into "does this file contain a quote". The consumers
+#: that pay are `named_test_exists`'s own: `criterion_check` and `reject_tests`
+#: take their ids from `criterion_ledger.test_ids`, a bare `list[str]` no
+#: grammar gates, and a criterion settled on the strength of that check reads
+#: as proven. (`listing.owed_test_resolves` cannot arrive here with such a
+#: remainder since lg-carry-product-3191 — it selects its jest branch with
+#: `fix_coverage.JEST_TEST_REF.fullmatch`, which refuses it before delegating
+#: — but it is not the only caller, and this grammar is what the others have.)
+#: A grammar refuses every one of those spellings; an index cannot.
+_JEST_NAME = re.compile(r'"(?P<name>(?:[^"\\\n]|\\.)+)"')
+
+
+def is_jest_test_id(test_id: str) -> bool:
+    """True when ``test_id`` spells the jest shape: `path::"exact name"`.
+
+    The ONE reading of the shape in this tree (lg-carry-product-3170 AC1),
+    beside the parser that branches on it and the `TEST_ID_SHAPE` wording that
+    describes it. A second inline copy elsewhere is the next drift, and its
+    failure is silent in the opposite direction: the python branch asking
+    `def renders [draft] badge(` leaves such claims permanently unclosable.
+
+    The question is asked of the REMAINDER after the first `::`, not of the
+    whole string — a bare quoted name is not an id — and the remainder is
+    stripped first, so a padded pointer is still jest.
+    """
+    return test_id.partition("::")[2].strip().startswith('"')
+
 
 def split_test_id(test_id: str) -> tuple[str, str]:
+    """Split a test id into its path and the test's name.
+
+    One parser, two shapes, and a trimming rule belongs to exactly one of them
+    (lg-carry-product-3170). Pytest's two rules — `rsplit("::", 1)[-1]` for a
+    class-qualified id and `split("[", 1)[0]` for a parametrized one — each
+    truncate a legitimate jest name, and `named_test_exists` then matched the
+    surviving fragment. A quoted jest name is already delimited by its quotes,
+    so it is returned whole with NEITHER rule applied.
+
+    The pytest branch keeps both rules in this order: live stored settlements
+    are class-qualified AND parametrized, so dropping or reordering them sends
+    `named_test_exists` False and a met criterion reads as a gap.
+
+    The jest name is read by `_JEST_NAME`'s grammar and not by index, so a
+    pointer that merely STARTS with a quote does not become a name: a remainder
+    of nothing but quote characters parses to the empty string, which every
+    caller already refuses.
+    """
     path, _, rest = test_id.partition("::")
-    name = rest.rsplit("::", 1)[-1].split("[", 1)[0].strip().strip("\"'")
+    if is_jest_test_id(test_id):
+        # By grammar, never by index: `_JEST_NAME` requires both delimiters and
+        # a non-empty body between them, so an unterminated or quotes-only
+        # remainder yields the empty name every caller already refuses.
+        match = _JEST_NAME.fullmatch(rest.strip())
+        name = match.group("name") if match else ""
+    else:
+        name = rest.rsplit("::", 1)[-1].split("[", 1)[0].strip().strip("\"'")
     return path.strip(), name
 
 

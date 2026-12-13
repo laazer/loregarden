@@ -16,12 +16,13 @@ from __future__ import annotations
 
 import ctypes
 import ctypes.util
-import os
 import shutil
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from loregarden.config import settings
+from loregarden.core.process_liveness import pid_alive
 from loregarden.dev_supervisor import STATE_DIR, ReloadState, read_status
 from loregarden.models.domain import (
     BinaryArch,
@@ -31,8 +32,12 @@ from loregarden.models.domain import (
     FollowMainState,
     Workspace,
 )
-from loregarden.services.follow_main_status import read_follow_status
-from loregarden.services.native_git import (
+from loregarden.services.follow_main_status import (
+    WAITING_STATES,
+    FollowStatus,
+    read_follow_status,
+)
+from loregarden.services.git.native_git import (
     NATIVE_GIT_CANDIDATES,
     NATIVE_GIT_REMEDY,
     GitChoice,
@@ -46,18 +51,6 @@ from sqlmodel import Session
 FINDING_TAIL = 8
 #: Outcomes that leave the current build serving.
 _SERVING = frozenset({ReloadState.OK, ReloadState.STARTING})
-
-
-def _alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except (
-        ProcessLookupError
-    ):  # silent-ok: no such process is the answer this asks for, not a failure
-        return False
-    except PermissionError:  # silent-ok: the process exists under another user; that is the answer
-        return True
-    return True
 
 
 def check_dev_server_reload(
@@ -78,7 +71,7 @@ def check_dev_server_reload(
             finding=f"The dev server's reload status is unreadable: {exc}",
             remediation="Run ./scripts/reload-backend.sh to record a fresh one.",
         )
-    if status is None or not _alive(status.supervisor_pid):
+    if status is None or not pid_alive(status.supervisor_pid):
         return DoctorFinding(
             check=DoctorCheck.DEV_SERVER_RELOAD,
             status=DoctorStatus.PASS,
@@ -203,7 +196,7 @@ def check_native_git(_session: Session, _workspace: Workspace, _repo_root: Path)
 
     An Intel git on Apple silicon took 98ms a call against 50ms native, and test
     workers spent half their time waiting on child processes. `run_git` and the
-    hooks pick a native git when one is installed (`services.native_git`); this
+    hooks pick a native git when one is installed (`services.git.native_git`); this
     reports when none was, and when the hooks' bash is Intel: a translated
     process starts the x86_64 slice of a universal git, so a hook script's own
     git calls stay translated (pytest and the Python gates are unaffected).
@@ -243,7 +236,35 @@ _FOLLOW_REMEDIATION = {
     "changed; the next CI poll tick pulls and reloads.",
     FollowMainState.GIT_FAILED: "Run the git command it names in the server's checkout to see "
     "why; a network failure clears on its own.",
+    FollowMainState.DEPS_FAILED: "Run `npm ci` in the server checkout's client/ and read why it "
+    "fails; the dev client restarts itself once the install finishes.",
 }
+
+
+def _waited_too_long(status: FollowStatus) -> str | None:
+    """How long a wait has run, once it has outlasted a whole reload hold; else None.
+
+    The hold (`reload_hold`) is how a wait ends: past its start delay, its length
+    and the cooldown after one that did not work, a wait is no longer the machine
+    being busy but something the hold cannot move. That is when it reads as PASS
+    for a day while nothing that lands reaches the server.
+    """
+    if status.state not in WAITING_STATES or not status.waiting_since:
+        return None
+    # Written by `follow_main` with this format; a stamp that does not parse raises.
+    since = datetime.strptime(status.waiting_since, "%Y-%m-%dT%H:%M:%SZ").replace(
+        tzinfo=timezone.utc
+    )
+    waited = datetime.now(timezone.utc) - since
+    cycle = timedelta(
+        seconds=settings.follow_main_hold_after_seconds
+        + settings.follow_main_hold_seconds
+        + settings.follow_main_hold_cooldown_seconds
+    )
+    if waited <= cycle:
+        return None
+    hours, rest = divmod(int(waited.total_seconds()) // 60, 60)
+    return f"{hours}h {rest:02d}m"
 
 
 def check_server_follows_main(
@@ -270,6 +291,16 @@ def check_server_follows_main(
             status=DoctorStatus.PASS,
             finding="This server does not follow main (not the dev server, or "
             "LOREGARDEN_FOLLOW_MAIN is off); not applicable.",
+        )
+    if (waited := _waited_too_long(status)) is not None:
+        return DoctorFinding(
+            check=DoctorCheck.SERVER_FOLLOWS_MAIN,
+            status=DoctorStatus.WARN,
+            finding=f"The server has waited {waited} to reload onto what landed "
+            f"({status.state.value} since {status.waiting_since}): {status.detail}. "
+            "What the merge queue lands is not running here.",
+            remediation="Finish or stop the in-flight work it names; the next CI poll tick "
+            "reloads once nothing holds it.",
         )
     remediation = _FOLLOW_REMEDIATION.get(status.state)
     if remediation is None:

@@ -35,7 +35,7 @@ from loregarden.services.oversized_ticket_split import (
     SPLIT_AT_ACCEPTANCE_CRITERIA,
     TICKET_SPLIT_CLI_PROFILE,
 )
-from loregarden.services.ticket_dependencies import TicketDependencyService
+from loregarden.services.tickets.ticket_dependencies import TicketDependencyService
 from loregarden.services.workflow_state import parse_stage_map, set_stage_status
 from loregarden.testing.factories import DEFAULT_CRITERIA
 from sqlalchemy import text
@@ -46,7 +46,6 @@ from tests.hold_line_helpers import (
     parse_hold_line,
 )
 from tests.repo_templates import from_template
-from tests.worktree_helpers import seed_stage_report_contract
 
 # Stage shapes the ticket names explicitly:
 #   work    - ordinary agent stage, nothing special
@@ -188,9 +187,6 @@ def _build_git_repo(root: Path) -> None:
         ["git", "config", "user.name", "Test"], cwd=root, check=True, capture_output=True
     )
     (root / "README.md").write_text("seed\n", encoding="utf-8")
-    # A workspace with no stage-report contract cannot dispatch: the preflight
-    # refuses it, because agents there would be given no report format at all.
-    seed_stage_report_contract(root)
     subprocess.run(["git", "add", "-A"], cwd=root, check=True, capture_output=True)
     subprocess.run(["git", "commit", "-q", "-m", "seed"], cwd=root, check=True, capture_output=True)
 
@@ -744,7 +740,7 @@ def test_ask_user_question_still_pauses_for_an_auto_approved_run(tmp_path):
     must still stop and create a pending CLI_QUESTION approval when the agent asks
     a clarifying question — auto-mode answers nothing on the agent's behalf.
     """
-    from loregarden.agents.cli_adapters import build_interactive_invocation
+    from loregarden.agents.cli_claude import build_interactive_invocation
     from loregarden.agents.executors.permission_bridge import PermissionBridgeRunner
     from loregarden.services.seed import seed_database
     from sqlmodel import SQLModel, create_engine

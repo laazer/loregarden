@@ -34,7 +34,7 @@ from unittest.mock import patch
 
 import pytest
 from loregarden.services.memory_scope import graph_path_for_workspace
-from loregarden.services.memory_store import AgentMemoryService
+from loregarden.services.memory_service import AgentMemoryService
 from tests.mcp_helpers import call_mcp
 
 #: Shapes no workspace slug takes and every path rule must refuse. `''` is

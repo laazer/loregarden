@@ -24,7 +24,8 @@ from loregarden.models.domain import (
     WorkItemType,
     Workspace,
 )
-from loregarden.services import git_automation, merge_queue, tree_publish_scheduler
+from loregarden.services import merge_queue, tree_publish_scheduler
+from loregarden.services.git import git_automation
 from loregarden.services.invariant_registry import PUBLISH_CARDS_CLOSE
 from loregarden.services.land_ticket import land_ticket
 from loregarden.services.orchestration import ApprovalService

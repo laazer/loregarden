@@ -11,10 +11,12 @@ this record, and its pass is sent back without one (`missing_fix_coverage`).
 The record is validated by the PR check's own shape rules when it is written.
 Two of the PR check's rules are *not* applied here, on purpose: at spec time the
 invariant and the prevention test are planned, not written, so the record names
-them and the PR check later proves they exist.
+them and the ticket's landing proves they exist, running the PR check against
+the tree it lands (`fix_coverage_proof`).
 
 The learning is written to the memory graph by the same call
-(`mcp.fix_coverage_tools`), so a recorded fix always leaves one.
+(`services.operations.fix_coverage_operations`), so a recorded fix always
+leaves one.
 """
 
 from __future__ import annotations
@@ -28,7 +30,7 @@ from types import ModuleType
 
 from loregarden.agents.registry import SPEC_AGENT_ID
 from loregarden.models.domain import Artifact, ArtifactKind, Ticket, WorkItemType
-from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from sqlmodel import Session, col, select
 
 # Mirrors `.github/scripts/pr_fix_coverage_check.py`, which cannot be imported
@@ -104,6 +106,14 @@ _REFS = load_refs(Path(__file__))
 #: things (lg-carry-product-1384 AC10/AC11).
 PREVENTION_SHAPE: str = _REFS.PREVENTION_SHAPE
 
+#: The shared shapes themselves, re-exported so a second consumer reaches them
+#: through this module's one `load_refs` instance rather than loading the file
+#: again (lg-carry-product-3010 R7: `asserted_not_proven/schemas.py` is that
+#: consumer). Both are `.search` patterns at source — a consumer that needs a
+#: whole-string pointer anchors them itself.
+PY_TEST_REF = _REFS.PY_TEST_REF
+JEST_TEST_REF = _REFS.JEST_TEST_REF
+
 
 def _answered(value: str, minimum: int) -> bool:
     return len(value) >= minimum and not value.startswith("<")
@@ -113,13 +123,38 @@ class FixCoverage(BaseModel):
     """The four answers, or why the fix leaves no state behind. One line each:
     the PR section reads a field to the end of its line."""
 
-    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    #: `use_attribute_docstrings`: the field prose below is what the recording
+    #: tool's generated schema advertises to the spec stage, so a field's
+    #: existence and its meaning are written in one place. It goes HERE, on the
+    #: model that declares the fields, because the config on a subclass (the
+    #: tool's `Call`, `services/operations/fix_coverage_operations.py`) does not
+    #: reach a parent's fields. A `#:` comment is invisible to pydantic.
+    model_config = ConfigDict(
+        extra="forbid", str_strip_whitespace=True, use_attribute_docstrings=True
+    )
 
     existing: str = ""
+    """How rows already in the bad state are found and repaired, or the query
+    and count showing there are none."""
     reentry: str = ""
-    prevention: str = ""
+    """The invariant name, in backticks, that catches the state coming back; or
+    'no detector: <reason>'."""
+    # `Field(description=...)` rather than an attribute docstring, because the
+    # one wording naming both accepted spellings is computed above: the refusals
+    # a person meets and the prose an agent reads before writing cannot teach
+    # different things (lg-carry-product-1384 AC10/AC11).
+    prevention: str = Field(
+        default="",
+        description=(
+            "The test proving the state cannot be entered, given "
+            f"{PREVENTION_SHAPE}. A server guard is a pytest test; a client guard "
+            "is a jest test, named by the exact string it was given."
+        ),
+    )
     learning: str = ""
+    """Why the state was reachable, as a reusable rule."""
     not_a_state_bug: str = ""
+    """Instead of the four: why this fix leaves no state behind (20+ characters)."""
 
     @model_validator(mode="after")
     def _as_the_check_reads_them(self) -> FixCoverage:
@@ -149,9 +184,7 @@ class FixCoverage(BaseModel):
                     "or give not_a_state_bug instead of all four"
                 )
         self._check_reentry()
-        if not _REFS.PY_TEST_REF.search(self.prevention) and not _REFS.JEST_TEST_REF.search(
-            self.prevention
-        ):
+        if not PY_TEST_REF.search(self.prevention) and not JEST_TEST_REF.search(self.prevention):
             raise ValueError(f"prevention names no test: give it {PREVENTION_SHAPE}")
         return self
 

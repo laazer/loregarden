@@ -8,10 +8,10 @@ from unittest import mock
 
 import loregarden
 import pytest
-from loregarden.agents.cli_adapters import CliInvocation, invocation_env
+from loregarden.agents.cli_invocation import CliInvocation, invocation_env
 from loregarden.models.domain import Ticket, WorkItemType
-from loregarden.services.git_branch import ensure_ticket_branch
-from loregarden.services.git_subprocess import (
+from loregarden.services.git.git_branch import ensure_ticket_branch
+from loregarden.services.git.git_subprocess import (
     GH_AUTH_REQUIRED_EXIT,
     GH_BINARY_ENV,
     GH_USER_ENV,
@@ -80,6 +80,35 @@ def test_scrubbed_git_env_drops_every_location_var():
     polluted = dict.fromkeys(GIT_LOCATION_ENV_VARS, "/elsewhere")
     # Only the marker remains: sync-deps.sh leaves a worktree the server made alone.
     assert scrubbed_git_env(polluted) == {SERVER_GIT_ENV: "1"}
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        # Named literally, not derived from GIT_LOCATION_ENV_VARS: the test above
+        # passes whichever names the tuple happens to hold, so it cannot notice
+        # one being dropped from it.
+        "GIT_DIR",
+        "GIT_CONFIG_COUNT",
+        "GIT_CONFIG_PARAMETERS",
+    ],
+)
+def test_scrubbed_git_env_drops_both_spellings_of_environment_config(name):
+    """Config injected through the environment has two spellings, and git itself
+    writes the second one.
+
+    `GIT_CONFIG_PARAMETERS` is how git propagates `-c` to its own subprocesses,
+    so it reaches us from any ancestor that used `-c` — a wrapper setting
+    `safe.bareRepository=explicit` in it makes every test that builds a bare
+    origin fail at setup. Enumerating one spelling and not the other leaves the
+    chokepoint open, and `core.hooksPath` arriving that way would be a route
+    past `agents/hook_bypass_guard.py`.
+    """
+    assert name in GIT_LOCATION_ENV_VARS, (
+        f"{name} must stay in the scrub: the autouse `scrub_ambient_git_env` "
+        "fixture and every server git call are derived from this tuple"
+    )
+    assert name not in scrubbed_git_env({name: "core.hooksPath=/tmp/evil", "PATH": "/usr/bin"})
 
 
 def test_scrubbed_git_env_defaults_to_ambient_environment(monkeypatch):
@@ -193,7 +222,7 @@ def _spawned_gh(monkeypatch, binary: str | None) -> list[str]:
         monkeypatch.setenv(GH_BINARY_ENV, binary)
     completed = subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr="")
     with mock.patch(
-        "loregarden.services.git_subprocess.subprocess.run", return_value=completed
+        "loregarden.services.git.git_subprocess.subprocess.run", return_value=completed
     ) as spawn:
         run_gh(["pr", "list"], cwd=Path("."))
     return spawn.call_args.args[0]
@@ -211,7 +240,7 @@ def test_run_gh_scrubs_repo_bindings_and_passes_its_timeout(monkeypatch):
     monkeypatch.setenv("GIT_DIR", "/elsewhere/.git")
     completed = subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr="")
     with mock.patch(
-        "loregarden.services.git_subprocess.subprocess.run", return_value=completed
+        "loregarden.services.git.git_subprocess.subprocess.run", return_value=completed
     ) as spawn:
         run_gh(["pr", "view"], cwd=Path("."), gh_token="t0k", timeout=10)
     kwargs = spawn.call_args.kwargs
@@ -277,7 +306,7 @@ def _token(value: str) -> subprocess.CompletedProcess:
 def test_run_gh_acts_as_the_configured_account_not_the_active_one(monkeypatch):
     monkeypatch.setenv(GH_USER_ENV, "laazer")
     run, calls = _gh_answering(_token("laazer-token"))
-    with mock.patch("loregarden.services.git_subprocess.subprocess.run", side_effect=run):
+    with mock.patch("loregarden.services.git.git_subprocess.subprocess.run", side_effect=run):
         result = run_gh(["pr", "create"], cwd=Path("."))
 
     assert result.returncode == 0
@@ -291,7 +320,7 @@ def test_run_gh_acts_as_the_configured_account_not_the_active_one(monkeypatch):
 def test_the_configured_token_is_looked_up_once(monkeypatch):
     monkeypatch.setenv(GH_USER_ENV, "laazer")
     run, calls = _gh_answering(_token("laazer-token"))
-    with mock.patch("loregarden.services.git_subprocess.subprocess.run", side_effect=run):
+    with mock.patch("loregarden.services.git.git_subprocess.subprocess.run", side_effect=run):
         run_gh(["pr", "view"], cwd=Path("."))
         run_gh(["pr", "merge"], cwd=Path("."))
 
@@ -301,7 +330,7 @@ def test_the_configured_token_is_looked_up_once(monkeypatch):
 def test_an_explicit_token_beats_the_configured_account(monkeypatch):
     monkeypatch.setenv(GH_USER_ENV, "laazer")
     run, calls = _gh_answering(_token("laazer-token"))
-    with mock.patch("loregarden.services.git_subprocess.subprocess.run", side_effect=run):
+    with mock.patch("loregarden.services.git.git_subprocess.subprocess.run", side_effect=run):
         run_gh(["pr", "list"], cwd=Path("."), gh_token="explicit")
 
     assert [(argv[1:], env["GH_TOKEN"]) for argv, env in calls] == [(["pr", "list"], "explicit")]
@@ -310,7 +339,7 @@ def test_an_explicit_token_beats_the_configured_account(monkeypatch):
 def test_an_unset_account_leaves_gh_on_its_active_one(monkeypatch):
     monkeypatch.delenv("GH_TOKEN", raising=False)
     run, calls = _gh_answering(_token("never-asked"))
-    with mock.patch("loregarden.services.git_subprocess.subprocess.run", side_effect=run):
+    with mock.patch("loregarden.services.git.git_subprocess.subprocess.run", side_effect=run):
         run_gh(["pr", "list"], cwd=Path("."))
 
     assert [(argv[1:], "GH_TOKEN" in env) for argv, env in calls] == [(["pr", "list"], False)]
@@ -322,7 +351,7 @@ def test_an_unresolvable_account_fails_the_call_instead_of_using_the_active_one(
         args=[], returncode=1, stdout="", stderr="no account found for laazer"
     )
     run, calls = _gh_answering(missing)
-    with mock.patch("loregarden.services.git_subprocess.subprocess.run", side_effect=run):
+    with mock.patch("loregarden.services.git.git_subprocess.subprocess.run", side_effect=run):
         result = run_gh(["pr", "merge"], cwd=Path("."))
 
     assert [argv[1:3] for argv, _ in calls] == [["auth", "token"]]
@@ -333,11 +362,11 @@ def test_an_unresolvable_account_fails_the_call_instead_of_using_the_active_one(
 def test_a_failed_lookup_is_not_cached(monkeypatch):
     monkeypatch.setenv(GH_USER_ENV, "laazer")
     missing = subprocess.CompletedProcess(args=[], returncode=1, stdout="", stderr="no")
-    with mock.patch("loregarden.services.git_subprocess.subprocess.run", return_value=missing):
+    with mock.patch("loregarden.services.git.git_subprocess.subprocess.run", return_value=missing):
         with pytest.raises(GhAccountUnavailable):
             gh_token_for_user("laazer")
     with mock.patch(
-        "loregarden.services.git_subprocess.subprocess.run", return_value=_token("fixed")
+        "loregarden.services.git.git_subprocess.subprocess.run", return_value=_token("fixed")
     ):
         assert gh_token_for_user("laazer") == "fixed"
 
@@ -346,7 +375,7 @@ def test_agents_get_the_configured_accounts_token(monkeypatch):
     monkeypatch.setenv(GH_USER_ENV, "laazer")
     invocation = CliInvocation(argv=["claude"])
     with mock.patch(
-        "loregarden.services.git_subprocess.subprocess.run", return_value=_token("laazer-token")
+        "loregarden.services.git.git_subprocess.subprocess.run", return_value=_token("laazer-token")
     ):
         assert invocation_env(invocation)["GH_TOKEN"] == "laazer-token"
 
@@ -356,5 +385,75 @@ def test_an_agent_still_spawns_when_the_account_cannot_be_resolved(monkeypatch):
     monkeypatch.delenv("GH_TOKEN", raising=False)
     invocation = CliInvocation(argv=["claude"])
     missing = subprocess.CompletedProcess(args=[], returncode=1, stdout="", stderr="no")
-    with mock.patch("loregarden.services.git_subprocess.subprocess.run", return_value=missing):
+    with mock.patch("loregarden.services.git.git_subprocess.subprocess.run", return_value=missing):
         assert "GH_TOKEN" not in invocation_env(invocation)
+
+
+def _plain_repo(path: Path, user_name: str) -> Path:
+    path.mkdir(parents=True)
+    for args in (
+        ["init", "-q", "-b", "main", "."],
+        ["config", "user.email", "t@example.invalid"],
+        ["config", "user.name", user_name],
+    ):
+        subprocess.run(["git", *args], cwd=path, env=scrubbed_git_env(), check=True)
+    return path
+
+
+#: What reached the dev server on 2026-12-08 from the Claude Code terminal that
+#: started it, plus a GIT_DIR naming another repository and one GIT_CONFIG_*
+#: pair, the other env-config spelling.
+_LEAK_USER = "leaked-via-env"
+
+
+@pytest.fixture(name="leaked_agent")
+def leaked_agent_fixture(tmp_path):
+    """The env `invocation_env` hands an agent while the server's own carries a leak,
+    and the repository that agent was given."""
+    repo = _plain_repo(tmp_path / "workspace", "t")
+    decoy = _plain_repo(tmp_path / "decoy", "decoy")
+    leak = {
+        "GIT_CONFIG_PARAMETERS": f"'user.name={_LEAK_USER}'",
+        "GIT_DIR": str(decoy / ".git"),
+        "GIT_CONFIG_COUNT": "1",
+        "GIT_CONFIG_KEY_0": "user.email",
+        "GIT_CONFIG_VALUE_0": "leaked@example.invalid",
+    }
+    with (
+        mock.patch.dict(os.environ, leak),
+        mock.patch("loregarden.agents.cli_invocation.configured_gh_token", return_value=None),
+    ):
+        env = invocation_env(CliInvocation(argv=["true"], cwd=str(repo)))
+    return env, repo
+
+
+def test_a_spawned_agent_inherits_no_git_binding(leaked_agent):
+    env, _ = leaked_agent
+    leaked = {"GIT_CONFIG_PARAMETERS", "GIT_DIR", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0"}
+    assert sorted(leaked & env.keys()) == []
+
+
+def test_a_spawned_agents_git_ignores_the_servers_leaked_git_env(leaked_agent):
+    """Asserted by running git under the agent's env, not by comparing a list."""
+    env, repo = leaked_agent
+
+    def ask(*args: str) -> str:
+        done = subprocess.run(
+            ["git", *args], cwd=repo, env=env, check=True, capture_output=True, text=True
+        )
+        return done.stdout.strip()
+
+    assert ask("config", "--get", "user.name") == "t"
+    assert ask("config", "--get", "user.email") == "t@example.invalid"
+    assert Path(ask("rev-parse", "--absolute-git-dir")).resolve() == (repo / ".git").resolve()
+
+
+def test_an_invocations_own_git_overlay_still_wins(tmp_path):
+    """The scrub is of what is inherited; a caller that passes GIT_DIR keeps it."""
+    mine = str(tmp_path / "mine.git")
+    invocation = CliInvocation(argv=["true"], env={"GIT_DIR": mine})
+    with (
+        mock.patch.dict(os.environ, {"GIT_DIR": str(tmp_path / "inherited.git")}),
+        mock.patch("loregarden.agents.cli_invocation.configured_gh_token", return_value=None),
+    ):
+        assert invocation_env(invocation)["GIT_DIR"] == mine

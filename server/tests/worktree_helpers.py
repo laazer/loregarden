@@ -7,14 +7,11 @@ copies of that is how the DRY gate starts failing.
 
 from __future__ import annotations
 
-import pathlib
 import subprocess
+from contextlib import AbstractContextManager
 from pathlib import Path
+from unittest.mock import patch
 
-from loregarden.agents.mcp_context import (
-    STAGE_REPORT_SECTION_TITLE,
-    WORKFLOW_ENFORCEMENT_DOC_REL,
-)
 from tests.repo_templates import from_template
 
 
@@ -36,10 +33,6 @@ def _build_repo(root: Path) -> None:
     git(root, "config", "user.email", "t@example.com")
     git(root, "config", "user.name", "Test")
     (root / "seed.txt").write_text("seed\n")
-    # Seeded before the commit so the tree stays clean: an untracked
-    # agent_context would make `git status --porcelain` non-empty and trip the
-    # "checks do not write to the repository" invariant.
-    seed_stage_report_contract(root)
     git(root, "add", "-A")
     git(root, "commit", "-q", "-m", "seed")
 
@@ -300,25 +293,6 @@ def blocking_text(session, ticket) -> str:
     return " ".join([ticket.blocking_issues or "", *(e.content_json or "" for e in errors)])
 
 
-def seed_stage_report_contract(repo_root) -> None:
-    """Give a throwaway repo the workflow-enforcement doc a real workspace has.
-
-    `DoctorCheck.STAGE_REPORT_CONTRACT` refuses to dispatch when this is missing,
-    because a workspace without it hands every agent an empty report format and
-    every stage then fails on a report it was never told how to write (the
-    blobert 0-vs-3303 measurement). A fixture repo without it is not a neutral
-    fixture — it is a workspace that could not actually run.
-    """
-    path = pathlib.Path(repo_root) / "agent_context" / WORKFLOW_ENFORCEMENT_DOC_REL
-    path.parent.mkdir(parents=True, exist_ok=True)
-    divider = "-" * 30
-    path.write_text(
-        f"intro\n\n{divider}\n{STAGE_REPORT_SECTION_TITLE}\n{divider}\n"
-        "Report the stage with a status line and a summary.\n",
-        encoding="utf-8",
-    )
-
-
 def make_agent_stage_ticket(
     session,
     workspace,
@@ -447,6 +421,18 @@ def land_branch_onto(repo: Path, branch: str, target: str = "main") -> str:
     sha = git(tree, "rev-parse", "HEAD").stdout.strip()
     git(repo, "worktree", "remove", "--force", str(tree))
     return sha
+
+
+def judged_on_the_record_alone() -> AbstractContextManager[object]:
+    """Turn off the ticket arm's content proof, leaving only the landing record.
+
+    For a test whose subject is the RECORD: a forged or half-written
+    `landed_sha` / `landed_branch`. Those tests land the branch for real to get
+    a real digest, and a real landing puts the branch's work in `main`, which
+    the content proof would accept on its own. Without this they would pass
+    for a reason they are not about.
+    """
+    return patch("loregarden.services.worktree_receipt.branch_holding_the_work", return_value="")
 
 
 def grant_receipt(session, ticket, repo: Path, *, branch: str = "", target: str = "main") -> str:

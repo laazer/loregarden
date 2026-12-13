@@ -8,13 +8,10 @@ from pathlib import Path
 from unittest import mock
 
 import pytest
-from loregarden.agents import cli_adapters
-from loregarden.agents.cli_adapters import (
-    SESSION_RESUME_UNSUPPORTED,
-    CliInvocation,
-    claude_resume_invocation,
-    session_resume_unsupported,
-)
+from loregarden.agents import cli_claude, cli_cursor
+from loregarden.agents.cli_adapters import SESSION_RESUME_UNSUPPORTED, session_resume_unsupported
+from loregarden.agents.cli_claude import claude_resume_invocation
+from loregarden.agents.cli_invocation import CliInvocation
 from loregarden.agents.executors import cli as cli_module
 from loregarden.agents.executors import stage_turn
 from loregarden.agents.executors.cli import CliAgentExecutor
@@ -37,7 +34,7 @@ from loregarden.services.rework_resume import (
     rework_round_tokens,
     session_id_of,
 )
-from loregarden.services.run_log_stream import RunLogStreamer
+from loregarden.services.runs.run_log_stream import RunLogStreamer
 from loregarden.services.session_prompt import (
     keep_session_prompt,
     read_session_prompt,
@@ -302,17 +299,15 @@ def test_an_old_runs_session_is_read_from_its_output():
 
 def test_a_claude_print_resume_keeps_the_stage_prompt_and_swaps_the_user_prompt(tmp_path):
     prompt_file = tmp_path / "prompt.md"
-    fresh = cli_adapters._claude_print_invocation(prompt_file=prompt_file, workspace_root=tmp_path)
+    fresh = cli_claude.claude_print_invocation(prompt_file=prompt_file, workspace_root=tmp_path)
 
     resumed = claude_resume_invocation(fresh, session_id=SESSION, prompt="the finding")
 
     assert resumed.argv[1:4] == ["-p", "--resume", SESSION]
     assert str(prompt_file) in resumed.argv
-    assert "the finding" in resumed.argv
-    assert cli_adapters.DEFAULT_CLAUDE_USER_PROMPT not in resumed.argv
-    assert sorted(set(resumed.argv) - set(fresh.argv)) == sorted(
-        {"--resume", SESSION, "the finding"}
-    )
+    assert resumed.stdin_prompt == "the finding"
+    assert fresh.stdin_prompt == cli_claude.DEFAULT_CLAUDE_USER_PROMPT
+    assert sorted(set(resumed.argv) - set(fresh.argv)) == sorted({"--resume", SESSION})
     assert resumed.resume_session_id == SESSION
 
 
@@ -341,7 +336,7 @@ def test_a_command_that_cannot_carry_a_resume_runs_fresh(db_session, ticket, rep
 
 def _cursor(tmp_path: Path) -> CliInvocation:
     with mock.patch.dict("os.environ", {"LOREGARDEN_CURSOR_OUTPUT_FORMAT": "stream-json"}):
-        return cli_adapters._cursor_print_invocation(
+        return cli_cursor.cursor_print_invocation(
             prompt="the stage prompt", workspace_root=tmp_path, orchestrated=True
         )
 
@@ -508,7 +503,7 @@ NEW_PROMPT = "a freshly rendered stage prompt"
 def _claude(tmp_path: Path) -> CliInvocation:
     prompt_file = tmp_path / "fresh-prompt.md"
     prompt_file.write_text(NEW_PROMPT, encoding="utf-8")
-    return cli_adapters._claude_print_invocation(prompt_file=prompt_file, workspace_root=tmp_path)
+    return cli_claude.claude_print_invocation(prompt_file=prompt_file, workspace_root=tmp_path)
 
 
 def _system_prompt_file(invocation: CliInvocation) -> Path:
@@ -525,9 +520,8 @@ def test_a_claude_resume_given_the_kept_prompt_swaps_only_that_file(tmp_path):
 
     assert _system_prompt_file(resumed) == kept
     assert str(_system_prompt_file(fresh)) not in resumed.argv
-    assert sorted(set(resumed.argv) - set(fresh.argv)) == sorted(
-        {"--resume", SESSION, "the finding", str(kept)}
-    )
+    assert sorted(set(resumed.argv) - set(fresh.argv)) == sorted({"--resume", SESSION, str(kept)})
+    assert resumed.stdin_prompt == "the finding"
 
 
 def test_a_claude_plan_carries_the_earlier_runs_kept_prompt(db_session, ticket, repo_root):
@@ -739,7 +733,7 @@ def test_an_unreadable_kept_prompt_reads_as_none_and_warns(db_session, ticket, r
 
 def test_the_executor_resumes_a_claude_round_under_the_kept_prompt(db_session, ticket, repo_root):
     """End to end: the resumed claude turn's system prompt is the earlier session's,
-    byte for byte, and the finding rides in the turn's message."""
+    byte for byte, and the finding rides in the turn's message on stdin."""
     prior = _run(
         db_session, ticket, repo_root=repo_root, code="run_1", stdout=_stream(), minutes_ago=10
     )
@@ -766,5 +760,6 @@ def test_the_executor_resumes_a_claude_round_under_the_kept_prompt(db_session, t
     invocation = spawned.call_args.kwargs["invocation"]
     assert invocation.argv[invocation.argv.index("--resume") + 1] == SESSION
     assert _system_prompt_file(invocation).read_text(encoding="utf-8") == OLD_PROMPT
-    assert any(FINDING in arg for arg in invocation.argv)
+    assert FINDING in (invocation.stdin_prompt or "")
+    assert not any(FINDING in arg for arg in invocation.argv)
     assert completed.resumed_from_run_id == prior.id

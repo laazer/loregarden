@@ -26,9 +26,9 @@ The design these tests pin, so the implementer is not guessing at names:
 - **Called as the first statement of each agent-facing door**, not inside
   `OrchestrationCallbackService.attach_artifact`. Write authority is a property
   of the CALLER — did this string come from a model? — and not of the function.
-  `mcp/fix_coverage_tools.py:84`, `mcp/ux_answers_tools.py:66` and
-  `mcp/artifact_tools.py:62` all pass a reserved kind through that method as
-  CODE, so a guard there would break three working tools and need a
+  `services/operations/fix_coverage_operations.py`,
+  `services/operations/ux_answers_operations.py` and `mcp/artifact_tools.py:62`
+  all pass a reserved kind through that method as CODE, so a guard there would break three working tools and need a
   `platform_write=` keyword on a 14-caller method: a switch the next contributor
   flips to silence a refusal. The dedicated writers never reach the boundary
   guard at all, so AC4 holds by construction rather than by a branch.
@@ -64,12 +64,10 @@ from fastapi.testclient import TestClient
 from loregarden.mcp import (
     artifact_tools,
     document_tools,
-    fix_coverage_tools,
-    ux_answers_tools,
-    visual_qa_tools,
 )
 from loregarden.mcp.tool_ids import McpTool
 from loregarden.mcp.tool_registry import EXTENDED_TOOLS
+from loregarden.mcp.tools import execute_tool
 from loregarden.models.domain import (
     Artifact,
     ArtifactKind,
@@ -95,7 +93,7 @@ from loregarden.services.land_verification_receipt_writer import (
 from loregarden.services.operations import Caller, OperationId, Transport, run_operation
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.reconciliation import PERIODIC_STEPS
-from loregarden.services.ticket_documents import write_document
+from loregarden.services.tickets.ticket_documents import write_document
 from loregarden.testing.factories import (
     make_agent_run,
     make_artifact,
@@ -131,6 +129,8 @@ RESERVED_KINDS = frozenset(
         "unresolved_open",
         "unresolved_waiver",
         "unresolved_clear",
+        # Read as "this tip passed on the base", which spaces the next check.
+        "waiting_tree_check",
     }
 )
 
@@ -289,7 +289,7 @@ def _door_two_the_http_callback(harness: _Harness, kind: str) -> str:
 
 
 def _door_three_write_document(harness: _Harness, kind: str) -> str:
-    """`services.ticket_documents.write_document` — a free-form `kind` param.
+    """`services.tickets.ticket_documents.write_document` — a free-form `kind` param.
 
     It constructs `Artifact(...)` directly, bypassing the service method
     entirely, which is why the guard cannot live there. Reached by an agent
@@ -314,7 +314,7 @@ def _door_three_write_document(harness: _Harness, kind: str) -> str:
 DOORS = (
     _Door("loregarden_attach_artifact (operations.artifact_attach)", _door_one_the_mcp_tool),
     _Door("POST /api/orchestration/runs/{run_id}/attach_artifact", _door_two_the_http_callback),
-    _Door("services.ticket_documents.write_document", _door_three_write_document),
+    _Door("services.tickets.ticket_documents.write_document", _door_three_write_document),
 )
 
 
@@ -448,18 +448,20 @@ _KIND_WRITERS = frozenset({"attach_artifact", "write_document", "Artifact", "mak
 #:   `arguments.get("kind") or DEFAULT_DOCUMENT_KIND`. It needs no guard of its
 #:   own because it funnels into door 3 below, which is guarded — but it is
 #:   named here rather than left for the next reader to rediscover.
-#: - `services/ticket_documents.py::write_document` — **door 3**. A free-form
+#: - `services/tickets/ticket_documents.py::write_document` — **door 3**. A free-form
 #:   `kind` param carrying a `# py-org: allow-string` waiver, constructing
 #:   `Artifact(...)` directly and bypassing the service method. GUARDED.
 #: - `services/orchestration_callbacks.py::attach_artifact` — the shared service
 #:   method, deliberately NOT guarded: 14 callers, three of which legitimately
-#:   pass a reserved kind as code (`mcp/fix_coverage_tools.py:84`,
-#:   `mcp/ux_answers_tools.py:66`, `mcp/artifact_tools.py:62`). It keeps its own
+#:   pass a reserved kind as code
+#:   (`services/operations/fix_coverage_operations.py`,
+#:   `services/operations/ux_answers_operations.py`, `mcp/artifact_tools.py:62`).
+#:   It keeps its own
 #:   narrower `UnresolvedArtifactKind` refusal, whose scope is every internal
 #:   caller and therefore wider than these doors.
 #: - `services/artifact_service.py::_upsert_artifact` — a private pass-through;
 #:   all five of its callers are in that module and pass their kind as code.
-#: - `services/run_completion.py::persist_run_artifacts` — `item.get("kind")`
+#: - `services/runs/run_completion.py::persist_run_artifacts` — `item.get("kind")`
 #:   over dicts built in code (`run_evidence.run_context_artifacts`, the failure
 #:   row, `_stage_report_artifact`). `artifacts` reaches `complete_run` only
 #:   from in-process executors; no API body and no MCP argument supplies it.
@@ -473,8 +475,8 @@ DATA_DRIVEN_KIND_WRITERS = frozenset(
         ("loregarden/services/operations/run_callbacks.py", "_attach_artifact"),
         ("loregarden/services/artifact_service.py", "_upsert_artifact"),
         ("loregarden/services/orchestration_callbacks.py", "attach_artifact"),
-        ("loregarden/services/run_completion.py", "persist_run_artifacts"),
-        ("loregarden/services/ticket_documents.py", "write_document"),
+        ("loregarden/services/runs/run_completion.py", "persist_run_artifacts"),
+        ("loregarden/services/tickets/ticket_documents.py", "write_document"),
         ("loregarden/testing/factories.py", "make_artifact"),
         ("loregarden/testing/prod_shape.py", "_add_worked_history"),
     }
@@ -1011,7 +1013,7 @@ def _attempt(harness: _Harness, door_name: str, kind: str) -> None:
     try:
         if door_name == "loregarden_attach_artifact (operations.artifact_attach)":
             _attach_artifact_over_mcp(harness, kind)
-        elif door_name == "services.ticket_documents.write_document":
+        elif door_name == "services.tickets.ticket_documents.write_document":
             write_document(
                 harness.session,
                 harness.ticket,
@@ -1052,7 +1054,7 @@ def test_no_door_can_store_a_row_whose_kind_is_writer_owned(harness: _Harness, s
     """
     doors = (
         "loregarden_attach_artifact (operations.artifact_attach)",
-        "services.ticket_documents.write_document",
+        "services.tickets.ticket_documents.write_document",
         "mcp.document_tools.write_document_tool",
     )
     for kind in sorted(WRITER_OWNED_KINDS):
@@ -1175,8 +1177,9 @@ def test_the_four_tools_that_pass_a_reserved_kind_as_code_still_write_their_row(
         },
         run_id=None,
     )
-    next(iter(ux_answers_tools.HANDLERS.values()))(
+    execute_tool(
         session,
+        "loregarden_record_ux_answers",
         {
             "ticket_id": ticket.external_id,
             "no_change_reason": (
@@ -1184,8 +1187,9 @@ def test_the_four_tools_that_pass_a_reserved_kind_as_code_still_write_their_row(
             ),
         },
     )
-    next(iter(fix_coverage_tools.HANDLERS.values()))(
+    execute_tool(
         session,
+        "loregarden_record_fix_coverage",
         {
             "ticket_id": ticket.external_id,
             "existing": "measured read-only on the live database; no forged receipt exists",
@@ -1200,8 +1204,9 @@ def test_the_four_tools_that_pass_a_reserved_kind_as_code_still_write_their_row(
         },
     )
 
-    next(iter(visual_qa_tools.HANDLERS.values()))(
+    execute_tool(
         session,
+        "loregarden_record_visual_qa_result",
         {
             "ticket_id": ticket.external_id,
             "built_surface": {
@@ -1370,7 +1375,7 @@ def test_the_census_classifier_tells_a_coded_kind_from_one_that_arrives_as_data(
 _KIND_WRITER_SIGNATURES = (
     ("loregarden.models.domain", "Artifact"),
     ("loregarden.services.orchestration_callbacks", "OrchestrationCallbackService"),
-    ("loregarden.services.ticket_documents", "write_document"),
+    ("loregarden.services.tickets.ticket_documents", "write_document"),
     ("loregarden.testing.factories", "make_artifact"),
 )
 

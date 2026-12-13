@@ -34,6 +34,8 @@ export type ArtifactTab =
   | "pr"
   | "approvals"
   | "hive"
+  /** Baxter's thread on this ticket, beside its cards: where it is driven to done. */
+  | "chat"
   /**
    * The only pane that is not about the selected ticket: every workflow-monitor
    * finding across every ticket. It lives here rather than in its own page
@@ -44,7 +46,7 @@ export type ArtifactTab =
   | "monitor";
 
 /** Every routable ticket pane. */
-export const ARTIFACT_TABS: ArtifactTab[] = ["timeline", "map", "diff", "outputs", "pr", "approvals", "hive", "monitor"];
+export const ARTIFACT_TABS: ArtifactTab[] = ["timeline", "map", "diff", "outputs", "pr", "approvals", "hive", "chat", "monitor"];
 
 /** The tab strip; the rest sit behind "More". */
 export const PRIMARY_ARTIFACT_TABS: ArtifactTab[] = ["timeline", "map", "diff", "outputs", "pr", "approvals"];
@@ -113,9 +115,10 @@ function decodeSegment(segment: string): string {
 
 // --- Gate Studio (lg-gate-studio-863) ---------------------------------------
 // Three levels, all in the URL so a deep link renders what a click would:
-// /studio/gates/:workspace, /studio/gates/:workspace/:workflow, and
+// /studio/gates/:workspace (the index), /studio/gates/:workspace/:workflow, and
 // /studio/gates/:workspace/:workflow/:controlId. The workflow segment `_` means
-// "workspace-wide" — the transition commands no single workflow owns.
+// "workspace-wide" — the transition commands no single workflow owns — and
+// /studio/gates/:workspace/_ is their editor.
 const GATE_STUDIO_PATH_RE = /^\/studio\/gates(?:\/([^/]+))?(?:\/([^/]+))?(?:\/([^/]+))?\/?$/;
 
 export const GATE_STUDIO_WORKSPACE_SCOPE = "_";
@@ -124,12 +127,14 @@ export interface GateStudioTarget {
   workspaceSlug: string | null;
   workflowSlug: string | null;
   controlId: string | null;
+  /** The workspace-wide editor rather than the index; meaningless with a workflow. */
+  workspaceWide?: boolean;
 }
 
 export function gateStudioPath(target: GateStudioTarget): string {
   if (!target.workspaceSlug) return "/studio/gates";
   const workspace = encodeURIComponent(target.workspaceSlug);
-  if (!target.workflowSlug && !target.controlId) return `/studio/gates/${workspace}`;
+  if (!target.workflowSlug && !target.controlId && !target.workspaceWide) return `/studio/gates/${workspace}`;
   const workflow = target.workflowSlug
     ? encodeURIComponent(target.workflowSlug)
     : GATE_STUDIO_WORKSPACE_SCOPE;
@@ -148,6 +153,9 @@ export function gateStudioTargetFromPath(pathname: string): GateStudioTarget {
     workspaceSlug: match[1] ? decodeSegment(match[1]) : null,
     workflowSlug: workflowSegment === GATE_STUDIO_WORKSPACE_SCOPE ? null : workflowSegment,
     controlId: match[3] ? decodeSegment(match[3]) : null,
+    // The editor is `_` alone; `_/<control>` is a control. Set only when true, so
+    // a target without it round-trips through the URL unchanged.
+    ...(workflowSegment === GATE_STUDIO_WORKSPACE_SCOPE && !match[3] ? { workspaceWide: true } : {}),
   };
 }
 
@@ -244,6 +252,11 @@ export function ticketUuidForRef(
   return uuidByRef[ref] ?? null;
 }
 
+/** Whether `pathname` is a ticket's Chat view, which composes its own thread. */
+export function isTicketChatPath(pathname: string): boolean {
+  return artifactTabFromPath(pathname) === "chat";
+}
+
 export function artifactTabFromPath(pathname: string): ArtifactTab | null {
   const match = pathname.match(TICKET_PATH_RE);
   if (!match?.[2]) return null;
@@ -276,6 +289,26 @@ export const INITIATIVE_SUGGESTIONS_PATH = "/initiatives/suggest";
 export function initiativePath(initiativeId: string): string {
   const ref = useTicketRefStore.getState().refByUuid[initiativeId] ?? initiativeId;
   return `/initiatives/${encodeURIComponent(ref)}`;
+}
+
+/** An initiative's Drive view: Baxter finishing it, in the chat layout. */
+export function initiativeDrivePath(initiativeId: string): string {
+  return `${initiativePath(initiativeId)}/drive`;
+}
+
+/**
+ * One thread in an initiative's Drive view, as a shareable URL. The initiative
+ * is the thread's scope, so the path needs nothing else; an empty id is the
+ * Drive view itself.
+ */
+export function initiativeDriveSessionPath(initiativeId: string, sessionId: string): string {
+  const drive = initiativeDrivePath(initiativeId);
+  return sessionId ? `${drive}/${encodeURIComponent(sessionId)}` : drive;
+}
+
+/** Whether a path is an initiative's Drive view, which composes for its own thread. */
+export function isInitiativeDrivePath(pathname: string): boolean {
+  return /^\/initiatives\/[^/]+\/drive(\/[^/]+)?\/?$/.test(pathname);
 }
 
 /** The id a `/initiatives/:id` URL names — usually the shareable id, not the UUID — or null on the list, the suggestions and elsewhere. */

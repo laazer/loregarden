@@ -34,12 +34,8 @@ from loregarden.services.sql_like import like_contains
 from loregarden.services.term_overlap import select_terms
 
 if TYPE_CHECKING:  # import cycle: these are this module's callers
-    from loregarden.services.memory_store import (
-        AgentMemoryService,
-        MemoryGraphStore,
-        MemoryNote,
-        ObsidianMemoryStore,
-    )
+    from loregarden.services.memory_service import AgentMemoryService
+    from loregarden.services.memory_store import MemoryGraphStore, MemoryNote, ObsidianMemoryStore
 
 #: How many vault notes one leg reads before it stops. The vault has no
 #: predicate to narrow with — matching means reading the file — so this bound
@@ -237,9 +233,10 @@ def agent_search(
         else None
     )
 
-    vault_corpus = vault_examined = 0
+    vault_corpus = vault_examined = vault_evicted = 0
     if service.obsidian:
         vault_corpus = service.obsidian.count_notes(workspace_slug=workspace_slug)
+        vault_evicted = service.obsidian.count_evicted_notes(workspace_slug=workspace_slug)
         scan = vault_notes_for_terms(
             service.obsidian, selection.kept, workspace_slug=workspace_slug
         )
@@ -292,6 +289,7 @@ def agent_search(
             graph_hits=graph_hits,
             obsidian_hits=obsidian_hits,
             reductions=reductions,
+            not_downloaded=vault_evicted,
         ),
     }
 

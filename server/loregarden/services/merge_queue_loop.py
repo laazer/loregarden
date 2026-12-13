@@ -93,9 +93,9 @@ from loregarden.models.domain import (
     comparable_utc,
     utcnow,
 )
-from loregarden.services.git_automation import push_commit_as
-from loregarden.services.git_merge_noco import MergeOutcome, restack_onto
-from loregarden.services.git_subprocess import run_gh, run_git
+from loregarden.services.git.git_automation import push_commit_as
+from loregarden.services.git.git_merge_noco import MergeOutcome, restack_onto
+from loregarden.services.git.git_subprocess import run_gh, run_git
 from loregarden.services.github_pr_listing import GitHubReadError
 from loregarden.services.merge_preservation import target_preserved
 from loregarden.services.merge_queue import (
@@ -120,6 +120,7 @@ from loregarden.services.merge_queue_github import (
     StagedPullRequest,
     gating_basis,
     gating_checks,
+    gating_head,
     gating_refusal,
     read_gating,
     unreported,
@@ -128,7 +129,7 @@ from loregarden.services.merge_queue_landed_tickets import close_landed_tickets
 from loregarden.services.merge_queue_pull_heads import (
     author_owns_head,
     drop_pull_pin,
-    fetch_pull_head,
+    fetch_branch_head,
 )
 from loregarden.services.merge_queue_reports import (
     artifact_open,
@@ -194,6 +195,10 @@ def merge_verdict(outcome: MergeOutcome) -> MergeVerdict:
 #: How many entries one cycle moves through when each ends at once (a conflict
 #: or a refusal), so a run of dead candidates does not cost a tick apiece.
 _ENTRIES_PER_CYCLE = 4
+
+#: How git words a ``--force-with-lease`` refusal: the branch is not at the
+#: commit the lease names. Someone pushed after the read, never a network fault.
+_LEASE_REFUSED = "(stale info)"
 
 
 class MergeQueueLoop:
@@ -328,13 +333,18 @@ class MergeQueueLoop:
             # took); counted, so a push that never succeeds ends in FAILED.
             self.report.errors.append(f"PR #{entry.pr_number}: push failed: {pushed.detail}")
             logger.warning("Merge queue: PR #%s push failed: %s", entry.pr_number, pushed.detail)
+            why = (
+                f"{entry.pr_head_branch} moved after it was read, so the lease refused the push"
+                if _LEASE_REFUSED in pushed.detail
+                else "push of the staged commit failed"
+            )
             return self._hold(
                 entry,
                 MergeQueueState.STAGING,
                 when="after its push failed",
                 state=MergeQueueState.QUEUED,
                 attempts=entry.attempts + 1,
-                detail=f"push of the staged commit failed, staging again: {pushed.detail}",
+                detail=f"{why}, staging again: {pushed.detail}",
             )
         if not transition(
             self.session,
@@ -364,7 +374,7 @@ class MergeQueueLoop:
         waited: the entry adopts it and stages again next cycle, and the push
         leases on the value read here so one landing in between is refused.
         """
-        held, failure = fetch_pull_head(self.repo_root, entry.pr_number)
+        held, failure = fetch_branch_head(self.repo_root, entry.pr_number, entry.pr_head_branch)
         if failure:
             self.report.errors.append(f"PR #{entry.pr_number}: {failure}")
             self._hold(
@@ -524,7 +534,7 @@ class MergeQueueLoop:
             )
         try:
             pr = self.github.read_pull_request(entry.pr_number)
-            gating = gating_checks(self.github, entry.base_branch, entry.head_sha)
+            gating = gating_checks(self.github, entry.base_branch, gating_head(entry, pr))
         except GitHubReadError as exc:
             self.report.errors.append(f"PR #{entry.pr_number}: {exc}")
             return self._hold(

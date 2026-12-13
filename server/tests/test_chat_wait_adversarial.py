@@ -36,7 +36,7 @@ from loregarden.models.domain.enums import utcnow
 from loregarden.services.chat_wait import continuation_blocks, outstanding_for, register
 from loregarden.services.chat_wait_watch import poll_chat_waits, resume_chat_waits
 from loregarden.services.process_identity import IdentityReading, identify, session_of
-from loregarden.services.run_concurrency import TRIAGE_STAGE_KEY
+from loregarden.services.runs.run_concurrency import TRIAGE_STAGE_KEY
 from loregarden.services.triage_run_service import cancel_triage_turn
 from loregarden.services.triage_service import TRIAGE_AGENT_ID, triage_snapshot
 from sqlalchemy.exc import IntegrityError
@@ -47,6 +47,8 @@ from tests.test_chat_wait import (
     CAP_COPY,
     COMMAND,
     _child,
+    _continued,
+    _ended_triage,
     _home_session,
     _log,
     _running_home,
@@ -652,9 +654,11 @@ def test_cap_counts_only_continued_rows(db_session, ticket, tmp_path, status):
 
 
 def test_third_gone_still_continues(db_session, ticket, tmp_path):
+    first = _ended_triage(db_session, ticket, "run_chain_0")
+    second = _ended_triage(db_session, ticket, "run_chain_1")
     origin = _running_triage(db_session, ticket)
-    _settled_wait(db_session, ticket, origin, ChatWaitStatus.CONTINUED)
-    _settled_wait(db_session, ticket, origin, ChatWaitStatus.CONTINUED)
+    _continued(db_session, ticket, first, second)
+    _continued(db_session, ticket, second, origin)
     with _child(new_session=True) as child:
         origin.status = RunStatus.RUNNING
         db_session.add(origin)
@@ -670,17 +674,19 @@ def test_third_gone_still_continues(db_session, ticket, tmp_path):
         child.kill()
         child.wait()
         poll_chat_waits(db_session, on_unknown=ChatWaitUnknownPolicy.SKIP)
-    assert len(_runs_for_ticket(db_session, ticket.id)) == 2
-    continued = db_session.exec(
-        select(ChatWait).where(ChatWait.status == ChatWaitStatus.CONTINUED)
-    ).all()
-    assert len(continued) == 3
+    assert len(_runs_for_ticket(db_session, ticket.id)) == 4
+    third = db_session.exec(select(ChatWait).where(ChatWait.origin_run_id == origin.id)).one()
+    assert third.status is ChatWaitStatus.CONTINUED
+    assert third.continued_index == 3
 
 
-def test_boot_gone_with_three_continued_writes_cap_not_a_fourth_run(db_session, ticket, tmp_path):
+def test_boot_gone_three_continuations_deep_writes_cap_not_a_fourth_run(
+    db_session, ticket, tmp_path
+):
+    chain = [_ended_triage(db_session, ticket, f"run_chain_{i}") for i in range(3)]
     origin = _running_triage(db_session, ticket)
-    for _ in range(3):
-        _settled_wait(db_session, ticket, origin, ChatWaitStatus.CONTINUED)
+    for earlier, later in zip(chain, [*chain[1:], origin]):
+        _continued(db_session, ticket, earlier, later)
     with _child(new_session=True) as child:
         origin.status = RunStatus.RUNNING
         db_session.add(origin)
@@ -696,7 +702,7 @@ def test_boot_gone_with_three_continued_writes_cap_not_a_fourth_run(db_session, 
         child.kill()
         child.wait()
         resume_chat_waits(db_session)
-    assert len(_runs_for_ticket(db_session, ticket.id)) == 1
+    assert len(_runs_for_ticket(db_session, ticket.id)) == 4
     capped = db_session.exec(select(ChatWait).where(ChatWait.status == ChatWaitStatus.CAPPED)).one()
     assert _system_triage(db_session, ticket.id)[0].content == CAP_COPY.format(
         command=COMMAND, log_path=capped.log_path

@@ -82,8 +82,8 @@ from loregarden.models.domain import (
 from loregarden.services import land_verification
 from loregarden.services.artifact_records import is_system_record, run_log_artifact_title
 from loregarden.services.artifact_service import BLOCKING_ISSUE_INLINE_LIMIT
-from loregarden.services.gate_runner import GATE_EX_UNAVAILABLE
-from loregarden.services.git_merge_noco import (
+from loregarden.services.gates.gate_runner import GATE_EX_UNAVAILABLE
+from loregarden.services.git.git_merge_noco import (
     merge_tips,
     read_branch_tips,
 )
@@ -252,7 +252,7 @@ def _configure(session, ticket, **override):
     verifying nothing. The guard turns that into a loud failure here rather
     than a green test over an unconfigured land.
     """
-    from loregarden.services.git_automation_config import parse_override
+    from loregarden.services.git.git_automation_config import parse_override
 
     ticket.git_automation_json = json.dumps(override, sort_keys=True)
     session.add(ticket)
@@ -607,6 +607,20 @@ def test_a_passing_verification_with_undecodable_output_passes(tmp_path):
 
     assert (outcome.outcome, outcome.ok, outcome.exit_code) == (GateOutcome.PASSED, True, 0)
     assert "ok" in outcome.output and "bad" in outcome.output, outcome.output
+
+
+def test_a_verify_command_does_not_inherit_the_servers_repo_root(tmp_path):
+    """lg-code-knowledge-1335: the server's LOREGARDEN_REPO_ROOT names the primary
+    checkout, so a tree-scanning test read main instead of the checkout under test."""
+    probe = shlex.join(
+        [sys.executable, "-c", "import os; print(os.environ.get('LOREGARDEN_REPO_ROOT', 'unset'))"]
+    )
+
+    with mock.patch.dict("os.environ", {"LOREGARDEN_REPO_ROOT": "/primary/checkout"}):
+        outcome = run_verify_command(probe, tmp_path, footprint=DockerFootprint.NONE)
+
+    assert outcome.ok, outcome.output
+    assert outcome.output.strip() == "unset"
 
 
 def test_undecodable_output_from_a_command_that_timed_out_is_kept(tmp_path):
@@ -1135,7 +1149,7 @@ def test_a_ticket_may_override_the_land_verification_commands(session, workspace
     configures through, and a field added outside the model would break it
     silently.
     """
-    from loregarden.services.git_automation_config import resolve_git_automation
+    from loregarden.services.git.git_automation_config import resolve_git_automation
 
     ticket = Ticket(
         external_id="lg-v-40",
@@ -1373,7 +1387,7 @@ def test_the_commands_cannot_be_aimed_at_another_repository_by_the_ambient_envir
         "the commands ran against the repository the ambient GIT_DIR named, not "
         f"the candidate's tree: {outcome.outcome} exit={outcome.exit_code} "
         f"{outcome.output[:200]!r} — the environment must be scrubbed "
-        "(services/git_subprocess.scrubbed_git_env), as the gates already do"
+        "(services/git/git_subprocess.scrubbed_git_env), as the gates already do"
     )
 
 
@@ -1666,7 +1680,7 @@ def test_the_verifier_reaches_land_ticket_without_a_lazy_import():
     """The import this stage ran into, pinned where it is cheap to read.
 
     Measured in this worktree: giving `land_verification` a module-level
-    `from loregarden.services.gate_runner import GATE_EX_UNAVAILABLE` — which
+    `from loregarden.services.gates.gate_runner import GATE_EX_UNAVAILABLE` — which
     `test_the_unavailable_exit_status_is_imported_and_not_re_spelled` requires
     — and `land_ticket` a module-level `land_verifier` makes
     `import loregarden.services.orchestration` raise:
@@ -1726,3 +1740,29 @@ def test_the_verifier_reaches_land_ticket_without_a_lazy_import():
         "import hides the cycle above rather than fixing it, and the next module "
         "to need the capacity ledger from the land path meets it again"
     )
+
+
+def test_a_tree_whose_environment_cannot_be_installed_is_refused_unavailable_unrun(
+    session, workspace, repo, milestone, tmp_path
+):
+    """The suite never runs against a tree missing its environments: `No module
+    named …` would read as the ticket's failing test, a claim about the code."""
+    from loregarden.services.land_verification import land_verifier
+    from loregarden.services.worktree_environment import WorktreeSetupStep, dump_setup_steps
+
+    ran = tmp_path / "suite-ran"
+    workspace.worktree_setup_json = dump_setup_steps(
+        [WorktreeSetupStep(command=("python3", "-c", "import sys; print('no index'); sys.exit(2)"))]
+    )
+    session.add(workspace)
+    session.commit()
+    ticket, target, _ = _ticket_with_work(session, workspace, repo, milestone, "lg-v-env")
+    _configure(session, ticket, land_verify_commands=[f"touch {ran}"])
+
+    outcome = land_verifier(session, ticket, workspace)(
+        _merge_candidate(repo, target, ticket.branch)
+    )
+
+    assert outcome.outcome is GateOutcome.UNAVAILABLE and not outcome.ok, outcome
+    assert "exit 2" in outcome.detail and "no index" in outcome.detail, outcome.detail
+    assert not ran.exists(), "the suite ran in a tree without its environment"

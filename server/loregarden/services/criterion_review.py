@@ -46,6 +46,16 @@ def review_criteria(session: Session, ticket: Ticket) -> list[ReviewCriterion]:
     return criteria
 
 
+class TicketCriteria(BaseModel):
+    """One ticket's criteria with how each was answered for, for its Criteria card."""
+
+    criteria: list[ReviewCriterion]
+
+
+def ticket_criteria(session: Session, ticket: Ticket) -> TicketCriteria:
+    return TicketCriteria(criteria=review_criteria(session, ticket))
+
+
 def gate_criteria_lines(session: Session, ticket: Ticket) -> list[str]:
     """The criteria section of a gate's brief.
 

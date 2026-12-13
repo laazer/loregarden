@@ -23,12 +23,12 @@ from loregarden.services.missing_input_decision import options_for_missing
 from loregarden.services.operator_questions import gate_hold_detail, is_gate_stage
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.prepared_action import PreparedAction
-from loregarden.services.stage_readiness import (
+from loregarden.services.stages.stage_readiness import (
     block_line,
     missing_inputs,
     record_inputs_missing,
 )
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.workflow_service import resolve_ticket_stages, workflow_instance_for
 from loregarden.services.workflow_state import next_executable_stage, parse_stage_map
 from loregarden.services.workspace_paths import resolve_workspace_root

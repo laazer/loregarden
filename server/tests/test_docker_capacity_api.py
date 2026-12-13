@@ -18,7 +18,7 @@ from loregarden.models.domain import (
     DockerLeaseEndReason,
     DockerLeaseStatus,
 )
-from loregarden.services import docker_leases
+from loregarden.services.capacity import docker_leases
 from sqlmodel import Session
 from tests.factories import make_agent_run, make_workspace
 

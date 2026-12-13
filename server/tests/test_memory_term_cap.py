@@ -40,12 +40,14 @@ every one of them would pass against the current code.
 from __future__ import annotations
 
 import json
+from contextlib import contextmanager
 from unittest.mock import patch
 
 import pytest
 from loregarden.services import term_overlap
 from loregarden.services.memory_agent_search import graph_rows_for_terms
-from loregarden.services.memory_store import AgentMemoryService, ObsidianMemoryStore
+from loregarden.services.memory_service import AgentMemoryService
+from loregarden.services.memory_store import ObsidianMemoryStore
 from loregarden.services.term_overlap import select_terms
 from tests.mcp_helpers import call_mcp
 
@@ -344,13 +346,6 @@ class _SpyConnection:
         self._seen.append(sql)
         return self._inner.execute(sql, parameters)
 
-    def __enter__(self):
-        self._inner.__enter__()
-        return self
-
-    def __exit__(self, *exc):
-        return self._inner.__exit__(*exc)
-
     def __getattr__(self, name):
         return getattr(self._inner, name)
 
@@ -372,8 +367,10 @@ def test_the_predicate_count_is_bounded_regardless_of_query_length(tmp_path):
     seen: list[str] = []
     real = graph.connection
 
+    @contextmanager
     def spy():
-        return _SpyConnection(real(), seen)
+        with real() as conn:
+            yield _SpyConnection(conn, seen)
 
     graph.connection = spy
     rows = graph_rows_for_terms(graph, select_terms(_query()).kept, workspace_slug="loregarden")

@@ -29,7 +29,7 @@ from pathlib import Path
 import pytest
 import yaml
 from loregarden.models.domain import GateOutcome
-from loregarden.services import gate_runner
+from loregarden.services.gates import gate_runner
 from tests.repo_paths import REPO_ROOT
 
 _REPO_ROOT = REPO_ROOT
@@ -42,6 +42,7 @@ GUARDED_ENTRY_POINTS = [
     "py_silent_except_check.py",
     "py_git_subprocess_check.py",
     "py_ref_writers_check.py",
+    "py_one_home_check.py",
     "md_report_check.py",
     "gate_scope_json.py",
     "select_pytest_targets.py",

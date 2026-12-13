@@ -20,11 +20,7 @@ from collections.abc import Sequence
 from datetime import date
 
 from loregarden.core.event_bus import event_bus
-from loregarden.db.closed_workflow_guard import (
-    CLOSED_STATES,
-    close_stale_card,
-    stage_bound_human_action_clause,
-)
+from loregarden.db.closed_workflow_guard import close_stale_card, stage_bound_human_action_clause
 from loregarden.models.domain import (
     STAGE_RERUNNING_APPROVAL_KINDS,
     Approval,
@@ -33,6 +29,7 @@ from loregarden.models.domain import (
     InvariantReentry,
     Ticket,
 )
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.invariants import Invariant, Violation
 from sqlalchemy import ColumnElement
 from sqlmodel import Session, col, select
@@ -50,7 +47,7 @@ def _stale_cards(session: Session, which: ColumnElement[bool]) -> list[tuple[App
         .join(Ticket, col(Ticket.id) == Approval.ticket_id)
         .where(Approval.status == ApprovalStatus.PENDING)
         .where(which)
-        .where(col(Ticket.state).in_(CLOSED_STATES))
+        .where(col(Ticket.state).in_(CLOSED_TICKET_STATES))
     ).all()
     return [(approval, ticket) for approval, ticket in rows]
 

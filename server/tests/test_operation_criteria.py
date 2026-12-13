@@ -12,7 +12,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
-from loregarden.mcp.fix_coverage_tools import HANDLERS as FIX_COVERAGE_HANDLERS
+from loregarden.mcp.tools import execute_tool
 from loregarden.models.domain import (
     AgentRun,
     Approval,
@@ -157,8 +157,9 @@ def ticket_fixture(db_session: Session, tmp_path) -> Ticket:
     db_session.commit()
     # A bug's spec pass also owes its fix coverage (`fix_coverage`); recorded
     # here so these tests reach the operation-criteria hold they are about.
-    FIX_COVERAGE_HANDLERS["loregarden_record_fix_coverage"](
+    execute_tool(
         db_session,
+        "loregarden_record_fix_coverage",
         {
             "ticket_id": ticket.external_id,
             "not_a_state_bug": "The fixture is about operation criteria, not a persisted state",
@@ -212,7 +213,7 @@ def _question(session: Session, ticket: Ticket) -> Approval | None:
 
 def _answer(session: Session, approval: Approval, choice: str) -> bool:
     question = json.loads(approval.tool_input_json)["questions"][0]["question"]
-    with patch("loregarden.services.run_service.schedule_orchestration") as scheduled:
+    with patch("loregarden.services.runs.run_service.schedule_orchestration") as scheduled:
         ApprovalService(session).resolve(approval.id, approved=True, answers={question: choice})
     return scheduled.called
 

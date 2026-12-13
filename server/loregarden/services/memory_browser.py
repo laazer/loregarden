@@ -26,16 +26,16 @@ from datetime import datetime
 from loregarden.models.domain import (
     AgentRun,
     KnowledgeGraphSource,
-    LearningOutcomeRung,
     MemoryNodeType,
     MemoryOriginKind,
+    OutcomeRung,
     RelationDirection,
     utcnow,
 )
 from loregarden.services.learning_confidence import LearningConfidence
 from loregarden.services.learning_outcomes import confidence_for, ladder_counts
 from loregarden.services.memory_inferred_groups import GroupableNode, InferredGroup, inferred_groups
-from loregarden.services.memory_store import AgentMemoryService
+from loregarden.services.memory_service import AgentMemoryService
 from pydantic import BaseModel
 from sqlmodel import Session, col, select
 
@@ -171,7 +171,7 @@ class MemoryNodeRecord(BaseModel):
     relations: list[NodeRelation]
     superseded_by: list[NodeRef]
     confidence: ConfidenceView
-    ladder: dict[LearningOutcomeRung, int]
+    ladder: dict[OutcomeRung, int]
 
 
 def _graph_node(row: dict) -> GraphNode:

@@ -9,8 +9,8 @@ from fastapi import APIRouter, Depends, HTTPException
 from loregarden.db.session import get_session
 from loregarden.models.domain import Ticket
 from loregarden.services.landing_status import TicketLandingStatus, ticket_landing_status
-from loregarden.services.ticket_ids import resolve as resolve_external_id
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_ids import resolve as resolve_external_id
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from sqlmodel import Session
 
 router = APIRouter(prefix="/tickets", tags=["tickets"])

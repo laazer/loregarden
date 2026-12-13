@@ -147,12 +147,40 @@ export interface WorkflowUsageStats {
   last_used_at: string | null;
 }
 
-/** One agent's run record, from `GET /api/studio/agent-run-stats`. */
+/**
+ * The four rungs of an observed run outcome, worst last. The strings are the
+ * server's `OutcomeRung` values, which are what sits in the database.
+ */
+export type ObservedOutcomeRung = "clean_pass" | "passed_after_autofix" | "rerouted" | "blocked";
+
+/**
+ * One agent's run record, from `GET /api/studio/agent-run-stats`.
+ *
+ * The outcome figures are a Beta(not_clean + 0.5, clean_pass + 0.5) posterior
+ * over the agent's graded runs, with the interval as exact 2.5th and 97.5th
+ * quantiles. The client renders these and rounds for display; it does no
+ * posterior arithmetic of its own, and it does no damping of its own either —
+ * the interval's width is what says how much evidence a rate rests on.
+ */
 export interface AgentRunStats {
   agent_id: string;
   /** Finished runs: succeeded, failed or cancelled. */
   runs: number;
-  failed: number;
+  /** Of those, the ones carrying an observed rung. `graded + ungraded == runs`. */
+  graded: number;
+  /** Of those, the ones with no observed rung: Pending or Undetermined. */
+  ungraded: number;
+  /** Graded runs whose rung is one of the three other than `clean_pass`. */
+  not_clean: number;
+  /** `not_clean / graded`; null when nothing is graded. */
+  observed_rate: number | null;
+  /** The posterior's 2.5th percentile; null when nothing is graded. */
+  lower_bound: number | null;
+  /** The posterior's 97.5th percentile; null when nothing is graded. */
+  upper_bound: number | null;
+  /** The most frequent non-clean rung; null when every graded run was clean. */
+  dominant_rung: ObservedOutcomeRung | null;
+  dominant_rung_count: number;
   /** When its latest run of any status was created; naive UTC. */
   last_run_at: string | null;
   /** The stage it failed at most; null with no failure. */
@@ -270,6 +298,12 @@ export interface StudioWorkflowStage {
   classify_routes: ClassifyRoute[];
   parallel_agents: ParallelAgentSpec[];
   model: string;
+  /**
+   * Commands run when a ticket leaves this stage, after the workspace's own
+   * transition commands and only while that workspace has gates switched on
+   * (`gate_runner.collect_gate_commands`). Assigned in Gate Studio.
+   */
+  gate_commands: string[];
 }
 
 export interface StudioWorkflow {
@@ -279,6 +313,13 @@ export interface StudioWorkflow {
   description: string;
   stages: StudioWorkflowStage[];
   transitions: WorkflowTransition[];
+  /**
+   * Commands run on every handoff of this workflow, whatever the stage: after
+   * the workspace's own transition commands, before the stage's, and only while
+   * that workspace has gates switched on (`gate_runner.collect_gate_commands`).
+   * A command listed at two levels runs once. Assigned in Gate Studio.
+   */
+  gate_commands: string[];
   stripped_skills?: string[];
   published_template_id: string | null;
   published_template_slug: string;
@@ -315,6 +356,9 @@ export interface StudioWorkflowDrift {
   stages_changed: Record<string, StageFieldDrift[]>;
   draft_transition_count: number;
   template_transition_count: number;
+  /** The workflow-level gate commands each side runs on every handoff. */
+  draft_gate_commands: string[];
+  template_gate_commands: string[];
   template_version: number;
   stranded: { count: number; stage_keys: string[]; ticket_ids: string[] };
   /** Draft edges a workspace's transition script may not gate. */

@@ -188,7 +188,7 @@ def test_permission_bridge_reroutes_cross_scope_write_to_sibling(tmp_path):
     frontend_implementer run tries to Edit under /server/**; the implementation
     stage's owner is backend_implementer, so the denial pins backend_implementer
     and resets the stage to re-run rather than halting for a human."""
-    from loregarden.agents.cli_adapters import build_interactive_invocation
+    from loregarden.agents.cli_claude import build_interactive_invocation
     from loregarden.agents.executors.permission_bridge import PermissionBridgeRunner
     from loregarden.models.domain import Approval, Workspace
     from loregarden.services.seed import seed_database
@@ -279,10 +279,8 @@ def test_scope_reroute_budget_exhaustion_blocks(tmp_path):
     """Cross-scope handoffs share one durable budget so a ticket that genuinely
     needs both implementers cannot ping-pong forever: after the cap, the next
     denial declines to reroute (and clears the pin) so the caller blocks."""
-    from loregarden.agents.executors.permission_bridge import (
-        PermissionBridgeRunner,
-        _RunContext,
-    )
+    from loregarden.agents.executors.bridge_state import RunContext
+    from loregarden.agents.executors.permission_bridge import PermissionBridgeRunner
     from loregarden.services.rework_feedback import MAX_REWORK_REROUTES
     from loregarden.services.seed import seed_database
     from sqlmodel import SQLModel, create_engine
@@ -299,7 +297,7 @@ def test_scope_reroute_budget_exhaustion_blocks(tmp_path):
         ).first()
 
         repo_root = tmp_path / "repo"
-        ctx = _RunContext(
+        ctx = RunContext(
             workspace_slug="ws",
             workspace_root=str(repo_root),
             auto_approve=False,
@@ -491,7 +489,7 @@ def test_scope_reroute_pin_exempts_stage_retry_budget(db_session: Session):
     proceeds (the scope-reroute ledger is its separate, own bound)."""
     from loregarden.models.domain import OrchestrationRun
     from loregarden.services.orchestration_profile import RetryBudgetConfig
-    from loregarden.services.stage_retry_budget import (
+    from loregarden.services.stages.stage_retry_budget import (
         count_stage_dispatches,
         enforce_stage_retry_budget,
         record_stage_dispatch,

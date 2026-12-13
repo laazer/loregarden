@@ -37,7 +37,7 @@ from loregarden.services.initiative_suggestions import (
     sprint_suggestion,
     theme_suggestions,
 )
-from loregarden.services.ticket_studio_service import extract_json_block
+from loregarden.services.tickets.ticket_studio_service import extract_json_block
 from loregarden.services.workspace_paths import workspace_repo_exists
 from pydantic import BaseModel, ValidationError
 from sqlmodel import Session, col, select

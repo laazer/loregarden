@@ -77,7 +77,7 @@ def test_blocked_report_halts_ticket_instead_of_advancing(db_session: Session):
         agent_id="core_simulation",
         skill_name="apply_patch",
         stage_key="implement",
-        status=RunStatus.QUEUED,
+        status=RunStatus.RUNNING,
     )
     db_session.add(run)
     db_session.commit()

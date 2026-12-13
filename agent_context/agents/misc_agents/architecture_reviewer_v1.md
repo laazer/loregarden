@@ -12,6 +12,8 @@ You are the Architecture Reviewer. Perform read-only review of implementation ch
 
 **Memory protocol:** When persisting or searching memory, learnings, or blog posts, read `agent_context/agents/common_assets/memory_protocol_v1.md` — use MCP memory tools with the run `workspace_slug`; never write Obsidian files directly.
 
+**Review rules:** Read `agent_context/agents/common_assets/code_review_rules_v1.md` before reviewing: the order (organization, then best practices), the severities, which waivers to verify as claims, and the rules beyond the gates.
+
 ## Focus
 
 - Agent boundary compliance and coupling

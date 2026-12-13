@@ -14,7 +14,7 @@ import subprocess
 from unittest import mock
 
 import pytest
-from loregarden.mcp.ux_answers_tools import HANDLERS
+from loregarden.mcp.tools import execute_tool
 from loregarden.models.domain import (
     Approval,
     ApprovalKind,
@@ -22,8 +22,9 @@ from loregarden.models.domain import (
     WorkItemType,
     Workspace,
 )
-from loregarden.services import git_automation, ux_answers
-from loregarden.services.git_automation import GENERATED_END, GENERATED_START
+from loregarden.services import tree_publish_scheduler, ux_answers
+from loregarden.services.git import git_automation
+from loregarden.services.git.git_automation import GENERATED_END, GENERATED_START
 from loregarden.services.land_ticket import land_ticket
 from loregarden.services.publish_tree import publish_tree
 from loregarden.services.target_branch import resolve_target_branch
@@ -134,7 +135,7 @@ def tree_fixture(session, workspace, repo):
 
 
 def _record(session, ticket, **answers) -> str:
-    return HANDLERS[RECORD](session, {"ticket_id": ticket.external_id, **answers})
+    return execute_tool(session, RECORD, {"ticket_id": ticket.external_id, **answers})
 
 
 def _changed(repo, target) -> list[str]:
@@ -250,6 +251,48 @@ def test_a_surface_change_no_landing_accounts_for_is_the_roots(
     assert "#### ms: Ticket ms" in github.body
     [card] = _cards(session, ms)
     assert "`ms`" in card.impact and "Root.tsx" in card.impact
+
+
+def _relanded_at(session, ticket, sha: str) -> None:
+    ticket.landed_sha = sha
+    session.add(ticket)
+    session.commit()
+
+
+def test_a_landing_whose_commit_is_gone_does_not_stop_the_publish(
+    session, workspace, repo, tree, github
+):
+    """lg-reference-sources-358: its integration branch was re-cut from main, and
+    1401's recorded landing `b14eead62de0` was collected; every publish failed
+    with "bad object" while the work on the new branch waited."""
+    ms, c1, _ = tree
+    _relanded_at(session, c1, "b14eead62de0a939d695695b87c78acba8c22e50")
+
+    outcome = publish_tree(session, ms, workspace)
+
+    assert outcome.ok, outcome.detail
+    # Nothing in the branch is c1's any more, so the surface is the root's.
+    assert "#### ms: Ticket ms" in github.body and "#### c1" not in github.body
+
+
+def test_a_landing_outside_the_branch_claims_none_of_its_files(
+    session, workspace, repo, tree, github
+):
+    """A landing from before a re-cut can still exist (another ref holds it) and
+    touch the same file; it did not bring that file into this branch."""
+    ms, c1, _ = tree
+    _record(session, c1, **ANSWERS)
+    git(repo, "branch", "old-incarnation", "main")
+    side = commit_on(repo, "old-incarnation", SURFACE, "export const page = 0;\n")
+    tree_sha = git(repo, "rev-parse", f"{side}^{{tree}}").stdout.strip()
+    merge = git(
+        repo, "commit-tree", tree_sha, "-p", "main", "-p", side, "-m", "old landing"
+    ).stdout.strip()
+    _relanded_at(session, c1, merge)
+
+    assert publish_tree(session, ms, workspace).ok
+
+    assert "#### ms: Ticket ms" in github.body and "#### c1" not in github.body
 
 
 # --- recording the answers ------------------------------------------------------
@@ -389,3 +432,51 @@ def test_an_amended_record_publishes_no_as_built_line(session, workspace, repo, 
     assert check.problems(github.body, _changed(repo, target)) == []
     assert "ship_with_fixes" not in github.body
     assert "built_surface" not in github.body
+
+
+# --- a section recorded after the publish -----------------------------------------
+
+
+def test_answers_recorded_after_the_publish_reach_the_pr_with_no_new_landing(
+    session, workspace, repo, tree, github
+):
+    """lg-carry-product-817: answers recorded after the tree published reached nothing.
+
+    The tip had not moved, so a republish returned "already published" before
+    rebuilding the description, and the UX check failed three times on an
+    empty section the ticket had answered.
+    """
+    ms, c1, target = tree
+    assert publish_tree(session, ms, workspace).ok
+    assert check.problems(github.body, _changed(repo, target))
+
+    with mock.patch.object(tree_publish_scheduler, "schedule_tree_publish") as scheduled:
+        _record(session, c1, **ANSWERS)
+    scheduled.assert_called_once_with(ms.id, workspace.id)
+
+    outcome = publish_tree(session, ms, workspace)
+
+    assert outcome.ok and outcome.skipped, outcome.detail
+    assert github.edits == 1, "the open PR's description was refreshed at the same tip"
+    assert check.problems(github.body, _changed(repo, target)) == []
+    assert _cards(session, ms) == []
+
+
+def test_a_republish_at_the_same_tip_with_nothing_new_edits_nothing(
+    session, workspace, repo, tree, github
+):
+    ms, c1, _ = tree
+    _record(session, c1, **ANSWERS)
+    assert publish_tree(session, ms, workspace).ok
+
+    assert publish_tree(session, ms, workspace).ok
+
+    assert github.edits == 0
+
+
+def test_answers_recorded_before_any_publish_ask_for_none(session, tree):
+    """An unpublished tree reads the record on its first publish."""
+    _, c1, _ = tree
+    with mock.patch.object(tree_publish_scheduler, "schedule_tree_publish") as scheduled:
+        _record(session, c1, **ANSWERS)
+    scheduled.assert_not_called()

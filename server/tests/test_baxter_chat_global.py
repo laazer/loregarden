@@ -196,6 +196,9 @@ def test_a_global_turn_sees_every_workspace_and_the_initiatives_plan(
     assert "## Focused initiative" in prompt
     assert "Cross-repo launch" in prompt
     assert "ms-1" in prompt
+    # The thread is told to finish the initiative, and what finished is checked against.
+    assert "### Your job on this thread: finish Cross-repo launch" in prompt
+    assert "Done ledger:" in prompt
     tools = set(captured_turn["tools"])
     assert {"loregarden_get_ticket", *mcp_tool_values(INITIATIVE_PLANNER_MCP_TOOLS)} <= tools
 

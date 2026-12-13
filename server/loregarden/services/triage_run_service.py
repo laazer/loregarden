@@ -9,14 +9,13 @@ workflow stage.
 from __future__ import annotations
 
 import logging
-import os
 import secrets
-import threading
 from contextlib import nullcontext
 from datetime import datetime, timezone
 
 from loregarden.agents.registry import get_agent
 from loregarden.agents.usage_absent import ensure_terminal_usage_status
+from loregarden.core.background import InlineSwitch, runs_inline, start_in_background
 from loregarden.db.session import engine
 from loregarden.models.domain import (
     AgentRun,
@@ -28,6 +27,7 @@ from loregarden.models.domain import (
     TriageMessage,
     Workspace,
 )
+from loregarden.models.domain.status_groups import IN_PROGRESS_RUN_STATUSES, UNFINISHED_RUN_STATUSES
 from loregarden.services.agent_turn_runner import (
     AgentTurnRequest,
     TurnIntent,
@@ -54,16 +54,16 @@ from loregarden.services.cli_agent_runner import stub_response
 from loregarden.services.cli_auth_errors import format_agent_unavailable
 from loregarden.services.cli_settings import CHAT_SURFACE_DEFAULT, resolve_chat_adapter
 from loregarden.services.interruption_messages import restart_interruption_message
-from loregarden.services.run_cancellation import request_cancel
-from loregarden.services.run_concurrency import (
+from loregarden.services.runs import run_state
+from loregarden.services.runs.run_cancellation import request_cancel
+from loregarden.services.runs.run_concurrency import (
     TRIAGE_STAGE_KEY,
     find_active_run,
     new_run_code,
 )
-from loregarden.services.run_failure import set_run_status
-from loregarden.services.run_lease import supervised
-from loregarden.services.run_service import fail_stale_handoff_runs
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.runs.run_lease import supervised
+from loregarden.services.runs.run_service import fail_stale_handoff_runs
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.triage_service import (
     TRIAGE_AGENT_ID,
     TRIAGE_AGENT_NAME,
@@ -180,7 +180,7 @@ def start_triage_continuation(
     session.commit()
     session.refresh(run)
     attach_continuation_run(session, wait, run.id)
-    if os.environ.get("LOREGARDEN_SYNC_RUNS") != "1":
+    if not runs_inline(InlineSwitch.RUNS):
         schedule_triage_turn(run.id)
     return run
 
@@ -317,6 +317,15 @@ class TriageTurnExecutor:
             return f"\n\n---\n**Could not determine where this turn's work landed:** {exc}"
         return outcome.as_note() if outcome else ""
 
+    def _already_answered(self, run_id: str) -> bool:
+        """Whether this turn's thread already holds a reply for ``run_id``."""
+        reply = self.session.exec(
+            select(TriageMessage.id).where(
+                TriageMessage.run_id == run_id, TriageMessage.role == "assistant"
+            )
+        ).first()
+        return reply is not None
+
     def _finish(
         self,
         run: AgentRun,
@@ -337,9 +346,17 @@ class TriageTurnExecutor:
             # Triage settles skip complete_run; close UNKNOWN after the chat
             # usage_sink has had its chance (or for never-spawned failures).
             ensure_terminal_usage_status(self.session, run)
-            set_run_status(run, status, failure_text=stderr)
-            run.stderr = stderr[:4000]
-            run.finished_at = datetime.now(timezone.utc)
+            if run_state.settle(
+                run, status, failure_text=stderr, caller="triage_run_service._finish"
+            ):
+                run.stderr = stderr[:4000]
+                run.finished_at = datetime.now(timezone.utc)
+            elif self._already_answered(run.id):
+                # A stop or restart reap ended this turn and replied for it; its
+                # verdict, stderr and reply stand (`settle` logged the refusal).
+                finish_chat_turn_thinking(self.session, turn_id)
+                self.session.commit()
+                return
             self.session.add(run)
         settled = settle_reply(
             self.session,
@@ -363,6 +380,28 @@ class TriageTurnExecutor:
         self.session.commit()
 
 
+def _skip_ended_turn(session: Session, run: AgentRun, ticket: Ticket) -> None:
+    """Leave a turn something ended before it started (a cancel while queued).
+
+    Replies for it when nothing has, so the thread does not wait on a turn that
+    will never answer.
+    """
+    session.refresh(run)
+    logger.warning(
+        "Triage turn %s was %s before its starter ran; not starting it",
+        run.run_code,
+        run.status.value,
+    )
+    if TriageTurnExecutor(session)._already_answered(run.id):
+        return
+    session.add(
+        TriageMessage(
+            ticket_id=ticket.id, role="assistant", content=CANCELLED_TURN_MESSAGE, run_id=run.id
+        )
+    )
+    session.commit()
+
+
 def execute_triage_turn_background(run_id: str) -> None:
     """Fresh-session background execution; mirrors run_service.execute_agent_run_background."""
     try:
@@ -375,7 +414,14 @@ def execute_triage_turn_background(run_id: str) -> None:
             if not ticket:
                 logger.error("Background triage run ticket not found: %s", run_id)
                 return
-            run.status = RunStatus.RUNNING
+            if not run_state.claim(
+                session,
+                run,
+                RunStatus.RUNNING,
+                caller="triage_run_service.execute_triage_turn_background",
+            ):
+                _skip_ended_turn(session, run, ticket)
+                return
             run.started_at = datetime.now(timezone.utc)
             session.add(run)
             session.commit()
@@ -397,8 +443,13 @@ def execute_triage_turn_background(run_id: str) -> None:
         try:
             with Session(engine) as session:
                 run = session.get(AgentRun, run_id)
-                if run and run.status in {RunStatus.RUNNING, RunStatus.AWAITING_PERMISSION}:
-                    set_run_status(run, RunStatus.FAILED, failure_text=str(exc))
+                if run and run.status in IN_PROGRESS_RUN_STATUSES:
+                    run_state.transition(
+                        run,
+                        RunStatus.FAILED,
+                        failure_text=str(exc),
+                        caller="triage_run_service.execute_triage_turn_background",
+                    )
                     run.stderr = str(exc)[:4000]
                     run.finished_at = datetime.now(timezone.utc)
                     session.add(run)
@@ -436,18 +487,14 @@ def fail_interrupted_triage_turns(
     orphaned = session.exec(
         select(AgentRun).where(
             AgentRun.agent_id == TRIAGE_AGENT_ID,
-            col(AgentRun.status).in_(
-                [RunStatus.QUEUED, RunStatus.RUNNING, RunStatus.AWAITING_PERMISSION]
-            ),
+            col(AgentRun.status).in_(UNFINISHED_RUN_STATUSES),
         )
     ).all()
     settled: list[AgentRun] = []
     for run in orphaned:
-        ensure_terminal_usage_status(session, run, interrupted=True)
-        set_run_status(run, RunStatus.FAILED, failure_text=message)
-        run.stderr = message[:4000]
-        run.finished_at = datetime.now(timezone.utc)
-        session.add(run)
+        run_state.fail_run_in_place(
+            session, run, message, caller="triage_run_service.fail_interrupted_triage_turns"
+        )
         if run.ticket_id:
             session.add(
                 TriageMessage(
@@ -465,16 +512,9 @@ def fail_interrupted_triage_turns(
 
 def schedule_triage_turn(run_id: str) -> None:
     """Queue triage-turn execution without blocking the API request thread."""
-    if os.environ.get("LOREGARDEN_SYNC_RUNS") == "1":
-        execute_triage_turn_background(run_id)
-        return
-    thread = threading.Thread(
-        target=execute_triage_turn_background,
-        args=(run_id,),
-        name=f"loregarden-triage-{run_id[:8]}",
-        daemon=True,
+    start_in_background(
+        execute_triage_turn_background, (run_id,), name=f"loregarden-triage-{run_id[:8]}"
     )
-    thread.start()
 
 
 def cancel_triage_turn(
@@ -511,11 +551,9 @@ def cancel_triage_turn(
         # is waiting on, so this is not a failure of the stop.
         logger.warning("Triage run %s would not take a cancel request", run.id)
 
-    ensure_terminal_usage_status(session, run, interrupted=True)
-    set_run_status(run, RunStatus.FAILED, failure_text=message)
-    run.stderr = message[:4000]
-    run.finished_at = datetime.now(timezone.utc)
-    session.add(run)
+    run_state.fail_run_in_place(
+        session, run, message, caller="triage_run_service.cancel_triage_turn"
+    )
     session.add(
         TriageMessage(
             ticket_id=ticket_id,

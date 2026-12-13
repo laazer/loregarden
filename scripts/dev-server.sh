@@ -5,12 +5,9 @@ cd "$ROOT/server"
 export LOREGARDEN_REPO_ROOT="$ROOT"
 
 # Optional local overrides (gitignored). Example: LOREGARDEN_ALLOW_PERMISSION_BYPASS=1
-if [[ -f "$ROOT/.env" ]]; then
-  set -a
-  # shellcheck disable=SC1091
-  source "$ROOT/.env"
-  set +a
-fi
+# shellcheck source=lib/local-env.sh
+source "$ROOT/scripts/lib/local-env.sh"
+load_local_env "$ROOT"
 
 # CLI adapters — Loregarden routes permission prompts to the approval inbox by default.
 #   LOREGARDEN_CLI_ADAPTER=local|claude|cursor|lmstudio
@@ -81,8 +78,9 @@ fi
 
 uv sync
 
+# Not touched here: the supervisor creates it once it holds the port. A touch
+# from a start that then loses the port reloads the server already running.
 RELOAD_TRIGGER="$ROOT/server/.self-improve-restart"
-touch "$RELOAD_TRIGGER"
 
 # Loopback unless asked otherwise. LOREGARDEN_DEV_HOST=0.0.0.0 serves the whole
 # local network — do that only on a network you trust, because the API writes

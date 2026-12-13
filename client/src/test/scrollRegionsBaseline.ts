@@ -231,6 +231,11 @@ export const BASELINE: readonly BaselineEntry[] = [
     note: "tab stop in the subtree: <Button> components/chat/ChatArtifactsList.tsx:42",
   },
   {
+    selector: ".ticket-chat-messages",
+    reason: "focusable-descendant",
+    note: "tab stop in the subtree: <button> components/chat/MarkdownContent.tsx:114",
+  },
+  {
     selector: ".copilot-dock-messages",
     reason: "focusable-descendant",
     note: "tab stop in the subtree: <button> components/chat/MarkdownContent.tsx:114",
@@ -292,18 +297,14 @@ export const BASELINE: readonly BaselineEntry[] = [
     reason: "focusable-descendant",
     note: "tab stop in the subtree: <Button> components/QueueHistoryRail.tsx:108 (gated on runtime state)",
   },
-  {
-    selector: ".diff-content",
-    reason: "focusable-descendant",
-    note: "tab stop in the subtree: <Textarea> components/QueueDiffViewer.tsx:95 (gated on runtime state)",
-  },
-  {
-    selector: ".modal-content",
-    reason: "focusable-descendant",
-    note: "tab stop in the subtree: <Select> components/QueueOperationReview.tsx:209",
-  },
+
+
   {
     selector: ".fanout-attempt__diff",
+    reason: "tabbable",
+  },
+  {
+    selector: ".fanout-attempt__summary",
     reason: "tabbable",
   },
   {
@@ -398,12 +399,12 @@ export const BASELINE: readonly BaselineEntry[] = [
   {
     selector: ".plan-main",
     reason: "focusable-descendant",
-    note: "tab stop in the subtree: <Button> pages/InitiativePlanPage.tsx:232",
+    note: "tab stop in the subtree: <Button> pages/InitiativePlanPage.tsx:235",
     sites: [
       {
-        where: "pages/InitiativePlanPage.tsx:247",
+        where: "pages/InitiativePlanPage.tsx:250",
         reason: "placeholder-site",
-        note: "placeholder branch, no collection render and no control, at pages/InitiativePlanPage.tsx:247",
+        note: "placeholder branch, no collection render and no control, at pages/InitiativePlanPage.tsx:250",
       },
     ],
   },
@@ -511,11 +512,6 @@ export const BASELINE: readonly BaselineEntry[] = [
   {
     selector: ".gate-row-output",
     reason: "tabbable",
-  },
-  {
-    selector: ".gate-rail-scroll",
-    reason: "focusable-descendant",
-    note: "tab stop in the subtree: <Link> components/studio/gates/GateStudioPanel.tsx:191",
   },
   {
     selector: ".tf-lines",
@@ -631,11 +627,6 @@ export const BASELINE: readonly BaselineEntry[] = [
     selector: ".scroll-list",
     reason: "focusable-descendant",
     note: "tab stop in the subtree: <button> components/dashboard/DashboardWorkspacesPane.tsx:82",
-  },
-  {
-    selector: ".studio-editor",
-    reason: "focusable-descendant",
-    note: "tab stop in the subtree: <Button> components/studio/gates/GateStudioPanel.tsx:277",
   },
   {
     selector: ".studio-version-body",

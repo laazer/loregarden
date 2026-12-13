@@ -17,14 +17,12 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from loregarden.agents.cli_adapters import (
-    STATE_BINDING_ENV_VARS,
-    CliInvocation,
     build_triage_invocation,
-    invocation_env,
     render_terminal_handoff_command,
     resolve_cli_invocation,
     resolve_terminal_handoff_invocation,
 )
+from loregarden.agents.cli_invocation import STATE_BINDING_ENV_VARS, CliInvocation, invocation_env
 from loregarden.mcp.caller import ORCHESTRATED_ENV
 from loregarden.models.domain import Workspace
 from loregarden.models.domain.enums import DiscoveryStatus
@@ -42,7 +40,7 @@ from loregarden.services.opencode_discovery import (
     list_opencode_models,
     opencode_model_options,
 )
-from loregarden.services.run_log_stream import format_stream_payload
+from loregarden.services.runs.run_log_stream import format_stream_payload
 
 
 @pytest.fixture(autouse=True)
@@ -184,6 +182,17 @@ def test_invocation_env_drops_the_bindings_to_this_servers_state(tmp_path, monke
         assert name not in resolved
     # Only the state bindings go; the adapter knobs an agent's CLI reads stay.
     assert resolved["LOREGARDEN_CLAUDE_MODEL"] == "claude-sonnet-5"
+    assert resolved["PATH"] == os.environ["PATH"]
+
+
+def test_invocation_env_drops_the_servers_own_virtualenv(tmp_path, monkeypatch):
+    """poetry and uv obey VIRTUAL_ENV over the agent's own project: a loremaker
+    verify run's `poetry run pytest` used loregarden's venv and collected nothing."""
+    monkeypatch.setenv("VIRTUAL_ENV", "/srv/loregarden/server/.venv")
+
+    resolved = invocation_env(_stage_invocation(tmp_path, _workspace()))
+
+    assert "VIRTUAL_ENV" not in resolved
     assert resolved["PATH"] == os.environ["PATH"]
 
 

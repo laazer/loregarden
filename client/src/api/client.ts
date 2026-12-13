@@ -9,6 +9,7 @@ import { referenceLibraryApi } from "./referenceLibraryApi";
 import { operatorQuestionApi } from "./operatorQuestionApi";
 import { ticketEdgeApi } from "./ticketEdgeApi";
 import { ticketLandingApi } from "./ticketLandingApi";
+import { ticketCriteriaApi } from "./ticketCriteriaApi";
 import { autoDecisionApi } from "./autoDecisionApi";
 import { ticketPullRequestApi } from "./ticketPullRequestApi";
 import type { ApprovalHistoryItem, ApprovalResolutionAction, BaxterChatThreadMode } from "./chatTypes";
@@ -572,6 +573,7 @@ export const api = {
   ...operatorQuestionApi,
   ...ticketPullRequestApi,
   ...ticketLandingApi,
+  ...ticketCriteriaApi,
   ...autoDecisionApi,
   ...initiativeApi,
   ...memoryApi,
@@ -709,10 +711,12 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify({ title }),
     }),
-  deleteBaxterChatSession: (scope: string, sessionId: string) =>
-    request<{ deleted: string }>(`${baxterChatSessionsPath(scope)}/${sessionId}`, {
-      method: "DELETE",
-    }),
+  /** `confirmUnpublished` answers the 409 a thread whose branch holds unlanded commits returns. */
+  deleteBaxterChatSession: (scope: string, sessionId: string, confirmUnpublished = false) =>
+    request<{ deleted: string }>(
+      `${baxterChatSessionsPath(scope)}/${sessionId}${confirmUnpublished ? "?confirm_unpublished=true" : ""}`,
+      { method: "DELETE" },
+    ),
   /** Switch a thread between general and research; its next turn gets that mode's tools. */
   setBaxterChatMode: (scope: string, sessionId: string, mode: BaxterChatThreadMode) =>
     request<BaxterChatSnapshot>(`${baxterChatSessionsPath(scope)}/${sessionId}/mode`, {
@@ -809,10 +813,18 @@ export const api = {
     description?: string;
     stages: StudioWorkflowStage[];
     transitions?: WorkflowTransition[];
+    gate_commands?: string[];
   }) => request<StudioWorkflow>("/api/studio/workflows", { method: "POST", body: JSON.stringify(body) }),
   updateStudioWorkflow: (
     slug: string,
-    body: Partial<{ name: string; description: string; stages: StudioWorkflowStage[]; transitions: WorkflowTransition[] }>,
+    body: Partial<{
+      name: string;
+      description: string;
+      stages: StudioWorkflowStage[];
+      transitions: WorkflowTransition[];
+      /** Replaces the workflow's own gate commands; omitted, they are kept. */
+      gate_commands: string[];
+    }>,
   ) =>
     request<StudioWorkflow>(`/api/studio/workflows/${slug}`, {
       method: "PATCH",

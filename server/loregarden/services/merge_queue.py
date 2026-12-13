@@ -38,6 +38,7 @@ from loregarden.models.domain import (
 )
 from loregarden.services.canary_guard import canary_refusal
 from loregarden.services.merge_queue_cards import close_card
+from loregarden.services.merge_queue_state import check_transition
 from sqlalchemy import and_, exists, func, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import aliased
@@ -61,6 +62,8 @@ class Candidate:
     source_branch: str
     head_sha: str
     base_branch: str
+    #: The PR's head on GitHub, which for a tree is not ``head_sha``.
+    pr_head_sha: str = ""
 
 
 @dataclass(frozen=True)
@@ -178,33 +181,48 @@ def later_entry_for_same_work():
 
 def is_superseded(session: Session, entry: MergeQueueEntry) -> bool:
     """Whether a later entry for ``entry``'s pull request exists."""
-    return (
-        entry.state in STOPPED_STATES
-        and session.exec(
+    return entry.id in superseded_ids(session, [entry])
+
+
+def superseded_ids(session: Session, entries: list[MergeQueueEntry]) -> set[str]:
+    """The ids among ``entries`` that `is_superseded` holds for, in one query."""
+    stopped = [entry.id for entry in entries if entry.state in STOPPED_STATES]
+    if not stopped:
+        return set()
+    return set(
+        session.exec(
             select(MergeQueueEntry.id)
-            .where(MergeQueueEntry.id == entry.id)
+            .where(col(MergeQueueEntry.id).in_(stopped))
             .where(later_entry_for_same_work())
-        ).first()
-        is not None
+        ).all()
     )
 
 
-def entries_for(session: Session, workspace_id: str, *, limit: int = 50) -> list[MergeQueueEntry]:
-    """The live entries in order, then the most recent finished ones, newest first.
+def finished_entries(session: Session, workspace_id: str, *, limit: int) -> list[MergeQueueEntry]:
+    """The most recent finished entries, newest first.
 
     A stopped entry whose work was queued again later is left out: the later
     entry (live, landed or stopped itself) is the one that answers for it.
     """
     stopped = col(MergeQueueEntry.state).in_(list(STOPPED_STATES))
-    finished = session.exec(
-        select(MergeQueueEntry)
-        .where(MergeQueueEntry.workspace_id == workspace_id)
-        .where(col(MergeQueueEntry.state).in_(list(MERGE_QUEUE_TERMINAL_STATES)))
-        .where(~and_(stopped, later_entry_for_same_work()))
-        .order_by(col(MergeQueueEntry.state_changed_at).desc())
-        .limit(limit)
-    ).all()
-    return [*live_entries(session, workspace_id), *finished]
+    return list(
+        session.exec(
+            select(MergeQueueEntry)
+            .where(MergeQueueEntry.workspace_id == workspace_id)
+            .where(col(MergeQueueEntry.state).in_(list(MERGE_QUEUE_TERMINAL_STATES)))
+            .where(~and_(stopped, later_entry_for_same_work()))
+            .order_by(col(MergeQueueEntry.state_changed_at).desc())
+            .limit(limit)
+        ).all()
+    )
+
+
+def entries_for(session: Session, workspace_id: str, *, limit: int = 50) -> list[MergeQueueEntry]:
+    """The live entries in order, then the most recent finished ones, newest first."""
+    return [
+        *live_entries(session, workspace_id),
+        *finished_entries(session, workspace_id, limit=limit),
+    ]
 
 
 def ahead_of(session: Session, entry: MergeQueueEntry) -> int:
@@ -229,7 +247,11 @@ def place_in_line(ahead: int) -> str:
 
 def head_entry(session: Session, workspace_id: str) -> MergeQueueEntry | None:
     """The entry the loop acts on: the active one, else the first queued."""
-    live = live_entries(session, workspace_id)
+    return head_of(live_entries(session, workspace_id))
+
+
+def head_of(live: list[MergeQueueEntry]) -> MergeQueueEntry | None:
+    """`head_entry` over live entries already read, in queue order."""
     active = [entry for entry in live if entry.state in MERGE_QUEUE_ACTIVE_STATES]
     if active:
         return active[0]
@@ -288,6 +310,7 @@ def _take_new_head(session: Session, entry: MergeQueueEntry, candidate: Candidat
         state=MergeQueueState.QUEUED,
         wait=MergeQueueWait.NONE,
         head_sha=candidate.head_sha,
+        admitted_head_sha=candidate.pr_head_sha or entry.admitted_head_sha,
         pr_url=candidate.pr_url or entry.pr_url,
         pr_head_branch=candidate.pr_head_branch or entry.pr_head_branch,
         source_branch=candidate.source_branch or entry.source_branch,
@@ -311,6 +334,17 @@ def entry_ticket(session: Session, entry: MergeQueueEntry) -> Ticket | None:
     return session.get(Ticket, entry.ticket_id) if entry.ticket_id else None
 
 
+def entry_tickets(session: Session, entries: list[MergeQueueEntry]) -> dict[str, Ticket]:
+    """`entry_ticket` for every entry, by ticket id, in one query."""
+    ids = list({entry.ticket_id for entry in entries if entry.ticket_id})
+    if not ids:
+        return {}
+    return {
+        ticket.id: ticket
+        for ticket in session.exec(select(Ticket).where(col(Ticket.id).in_(ids))).all()
+    }
+
+
 def _workspace(session: Session, entry: MergeQueueEntry) -> Workspace:
     workspace = session.get(Workspace, entry.workspace_id)
     if workspace is None:
@@ -330,6 +364,7 @@ def _insert(
             pr_head_branch=candidate.pr_head_branch,
             source_branch=candidate.source_branch,
             head_sha=candidate.head_sha,
+            admitted_head_sha=candidate.pr_head_sha,
             base_branch=candidate.base_branch,
             position=_next_position(session, workspace.id),
             detail="waiting its turn",
@@ -401,12 +436,19 @@ def transition(
     named outcome callers handle, never an error to log and continue past.
     ``fields`` are column values, checked against the model so a misspelled
     name fails here rather than writing nothing.
+
+    The edge ``expected -> state`` (a self-edge when ``state`` is not passed)
+    is checked against `merge_queue_state.MERGE_QUEUE_TRANSITIONS` first: an
+    illegal one raises `IllegalMergeQueueTransition` and writes nothing. That
+    is a writer's bug, not a race, so it is never folded into the False above.
     """
     unknown = set(fields) - set(MergeQueueEntry.model_fields)
     if unknown:
         raise TypeError(f"not merge queue entry columns: {sorted(unknown)}")
     values = dict(fields)
-    if values.get("state", expected) is not expected:
+    target = values.get("state", expected)
+    check_transition(entry, current=expected, target=target)
+    if target is not expected:
         values["state_changed_at"] = utcnow()
     result = session.execute(
         update(MergeQueueEntry)

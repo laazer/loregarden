@@ -9,6 +9,7 @@ import threading
 from unittest import mock
 
 import pytest
+from loregarden.db.versions.merge_queue_admitted_head import m_merge_queue_admitted_head
 from loregarden.db.versions.merge_queue_entries import m_merge_queue_entries
 from loregarden.db.versions.merge_queue_stop_reason import m_merge_queue_stop_reason
 from loregarden.db.versions.merge_queue_ticketless_entries import (
@@ -34,6 +35,7 @@ from loregarden.services.merge_queue import (
 )
 from sqlalchemy import inspect, text
 from sqlmodel import Session, select
+from tests.merge_queue_helpers import place
 
 
 @pytest.fixture(name="session")
@@ -81,6 +83,8 @@ def test_migration_creates_the_table_and_reruns_as_a_no_op(isolated_db):
         m_merge_queue_ticketless_entries(conn)
         m_merge_queue_stop_reason(conn)
         m_merge_queue_stop_reason(conn)
+        m_merge_queue_admitted_head(conn)
+        m_merge_queue_admitted_head(conn)
     inspector = inspect(isolated_db)
     columns = {column["name"]: column for column in inspector.get_columns("merge_queue_entries")}
     assert set(columns) == set(MergeQueueEntry.model_fields)
@@ -180,8 +184,8 @@ def test_no_step_that_mutates_shared_state_is_cancellable():
 def test_withdraw_follows_the_steps_declaration(session, workspace, ticket):
     testing = enqueue(session, ticket, workspace, _candidate("a" * 40, pr=7)).entry
     merging = enqueue(session, ticket, workspace, _candidate("b" * 40, pr=8)).entry
-    assert transition(session, testing, MergeQueueState.QUEUED, state=MergeQueueState.TESTING)
-    assert transition(session, merging, MergeQueueState.QUEUED, state=MergeQueueState.MERGING)
+    assert place(session, testing, MergeQueueState.TESTING)
+    assert place(session, merging, MergeQueueState.MERGING)
 
     assert withdraw(session, testing.id, reason="operator").state is MergeQueueState.WITHDRAWN
     with pytest.raises(QueueRefusal, match="merging"):
@@ -201,7 +205,7 @@ def test_transition_refuses_an_entry_someone_else_moved(session, workspace, tick
 def test_retry_sends_a_failed_entry_to_the_back(session, workspace, ticket):
     failed = enqueue(session, ticket, workspace, _candidate("a" * 40, pr=7)).entry
     behind = enqueue(session, ticket, workspace, _candidate("b" * 40, pr=8)).entry
-    transition(session, failed, MergeQueueState.QUEUED, state=MergeQueueState.FAILED)
+    place(session, failed, MergeQueueState.FAILED)
 
     retried = retry(session, failed.id)
 
@@ -218,7 +222,7 @@ def test_place_in_line_counts_live_entries_not_lifetime_positions(session, works
     as "queued at position 18" for a PR with nothing ahead of it.
     """
     landed = enqueue(session, ticket, workspace, _candidate("a" * 40, pr=7)).entry
-    transition(session, landed, MergeQueueState.QUEUED, state=MergeQueueState.MERGED)
+    place(session, landed, MergeQueueState.MERGED)
 
     head = enqueue(session, ticket, workspace, _candidate("b" * 40, pr=8))
     behind = enqueue(session, ticket, workspace, _candidate("c" * 40, pr=9))
@@ -236,11 +240,11 @@ def test_a_stopped_attempt_replaced_by_a_later_entry_leaves_the_board(session, w
     """PR #839 failed, was queued again as a new row and merged; its failed row stayed
     on the board with a Retry that would re-queue a head the PR had moved past."""
     first_try = enqueue(session, None, workspace, _candidate("a" * 40, pr=8)).entry
-    transition(session, first_try, MergeQueueState.QUEUED, state=MergeQueueState.FAILED)
+    place(session, first_try, MergeQueueState.FAILED)
     still_failed = enqueue(session, None, workspace, _candidate("b" * 40, pr=9)).entry
-    transition(session, still_failed, MergeQueueState.QUEUED, state=MergeQueueState.FAILED)
+    place(session, still_failed, MergeQueueState.FAILED)
     second_try = enqueue(session, None, workspace, _candidate("c" * 40, pr=8)).entry
-    transition(session, second_try, MergeQueueState.QUEUED, state=MergeQueueState.MERGED)
+    place(session, second_try, MergeQueueState.MERGED)
 
     listed = {entry.id for entry in merge_queue.entries_for(session, workspace.id)}
 

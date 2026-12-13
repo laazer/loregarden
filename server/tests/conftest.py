@@ -1,8 +1,10 @@
 import importlib.util
+import itertools
 import os
 import shutil
 import subprocess
 import time
+from collections.abc import Callable
 from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import patch
@@ -14,15 +16,15 @@ from fastapi.testclient import TestClient
 from lore_eden.testing import pytest_profile
 from loregarden import main as main_module
 from loregarden.config import settings
+from loregarden.db import write_lock_hold
 from loregarden.db.session import get_session, init_db
 from loregarden.main import BootMode, app
 from loregarden.models.domain import Workspace
 from loregarden.services import (
+    claude_rate_limit_events,
     claude_session_usage,
     codex_discovery,
     discovery_cache,
-    docker_capacity,
-    git_subprocess,
     lmstudio_discovery,
     local_instances,
     opencode_discovery,
@@ -33,33 +35,44 @@ from loregarden.services import (
     usage_service,
     usage_snapshot_cache,
 )
-from loregarden.services.capacity_progress import PROGRESS_ENV
+from loregarden.services.capacity import docker_capacity
+from loregarden.services.capacity.capacity_progress import PROGRESS_ENV
 from loregarden.services.cli_settings import ADAPTER_BINARIES
-from loregarden.services.git_subprocess import GH_BINARY_ENV, GH_USER_ENV, GIT_LOCATION_ENV_VARS
-from loregarden.services.memory_store import (
-    AgentMemoryService,
-    MemoryGraphStore,
-    ObsidianMemoryStore,
-)
-from loregarden.services.run_output_files import tmux_argv
+from loregarden.services.git import git_subprocess
+from loregarden.services.git.git_subprocess import GH_BINARY_ENV, GH_USER_ENV, GIT_LOCATION_ENV_VARS
+from loregarden.services.memory_service import AgentMemoryService
+from loregarden.services.memory_store import MemoryGraphStore, ObsidianMemoryStore
+from loregarden.services.runs.run_output_files import tmux_argv
 from loregarden.services.seed import seed_database
 from sqlmodel import Session, create_engine, select
-from tests.db_templates import SeededTemplate, build_schema_template, copy_database
+from tests.db_templates import (
+    SeededTemplate,
+    build_schema_template,
+    copy_database,
+    open_wal,
+    without_fsync,
+)
 from tests.memory_guard import forbidden_memory_roots, reject_if_forbidden
 from tests.prod_shape_templates import ProdShapeTemplate, build_prod_shape_template
 from tests.repo_paths import REPO_ROOT
 from tests.repo_templates import from_template, set_template_root, settle_template
+from tests.shared_builds import register as register_shared_builds
 from tests.slow_test_ceiling import register as register_slow_test_ceiling
 from tests.slow_test_ratchet import INHERITED as INHERITED_SLOW_TESTS
 from tests.source_ast import _package_trees  # noqa: F401 - registers the `package_trees` fixture
 from tests.tmux_reaper import TEST_SOCKET_PREFIX, reap_orphaned_test_servers
-from tests.worktree_helpers import seed_stage_report_contract
 
 # Every git a test runs, in-process or in a subprocess, sees CI's config, not the
 # developer's: no global identity, default branch or excludes. `run_git` keeps
-# these two variables (it scrubs only repo bindings and GIT_CONFIG_KEY_/VALUE_).
+# these two variables (it scrubs repo bindings, GIT_CONFIG_KEY_/VALUE_ and
+# GIT_CONFIG_PARAMETERS, none of which these are).
 os.environ["GIT_CONFIG_GLOBAL"] = str(Path(__file__).with_name("hermetic.gitconfig"))
 os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
+
+# A test that reaches a `git commit` while its thread holds the database write
+# lock fails, where a server only logs it: that is how a worktree commit's hooks
+# held every writer off for 849 s (`write_lock_hold.refuse_slow_work_under_write_lock`).
+write_lock_hold.REFUSE_SLOW_WORK = True
 
 _RECEIPTS = importlib.util.spec_from_file_location(
     "pass_receipt", REPO_ROOT / ".lefthook" / "scripts" / "pass_receipt.py"
@@ -76,6 +89,7 @@ def pytest_configure(config):
     """
     pytest_profile.register(config, suite="server")
     register_slow_test_ceiling(config, INHERITED_SLOW_TESTS)
+    register_shared_builds(config)
     # The queue board's file for this run. `pytest_push_progress` takes it out of
     # the environment; a run without that plugin (`capacity run -- pytest -n 3`)
     # left it, and a test running a suite script wrote "1 file, 68/68 (100%)" over
@@ -95,23 +109,25 @@ def pytest_configure(config):
 _ENGINE_BINDINGS = (
     "loregarden.db.session.engine",
     "loregarden.main.engine",
-    "loregarden.services.run_service.engine",
-    "loregarden.services.run_log_stream.engine",
+    "loregarden.services.runs.run_service.engine",
+    "loregarden.services.runs.run_log_stream.engine",
     "loregarden.services.chat_thinking.engine",
     "loregarden.api.chat_turn_events.engine",
     "loregarden.services.builtin_orchestrator.engine",
-    "loregarden.services.stage_fanout_service.engine",
+    "loregarden.services.stages.stage_fanout_service.engine",
     "loregarden.services.drain.engine",
     "loregarden.services.integration_branch_health.engine",
     "loregarden.services.tree_publish_scheduler.engine",
+    "loregarden.services.waiting_tree_check.engine",
     "loregarden.services.process_identity.engine",
-    "loregarden.services.run_cancellation.engine",
-    "loregarden.services.run_lease.engine",
+    "loregarden.services.runs.run_cancellation.engine",
+    "loregarden.services.runs.run_lease.engine",
     "loregarden.agents.executors.permission_bridge.engine",
+    "loregarden.agents.executors.approval_resolution.engine",
     "loregarden.services.triage_run_service.engine",
     "loregarden.services.branch_triage_run_service.engine",
     "loregarden.services.baxter_chat_run_service.engine",
-    "loregarden.services.ticket_studio_run_service.engine",
+    "loregarden.services.tickets.ticket_studio_run_service.engine",
     "loregarden.services.initiative_planner_service.engine",
     "loregarden.services.autopilot_schedule.engine",
     # Its loop ticks inside any TestClient that lives past the interval; unbound,
@@ -221,6 +237,26 @@ def _no_github_push_worker_in_tests():
 
 
 @pytest.fixture(autouse=True)
+def no_write_lock_outlives_its_test():
+    """Fail the test that leaves a write transaction open, not the next one on its thread.
+
+    A session a fixture never closes keeps the transaction an autoflushed write
+    opened. `REFUSE_SLOW_WORK` then refused the next test on that xdist worker's
+    first `git commit`, naming a test in another file (merge queue, 2026-12-10).
+    The hold is rolled back here either way, so one leak fails one test.
+    """
+    yield
+    leaked = write_lock_hold.release_abandoned_holds()
+    if leaked:
+        pytest.fail(
+            "this test left a database write transaction open (taken at "
+            + "; ".join(began.frames for began in leaked)
+            + "): close or roll back its session",
+            pytrace=False,
+        )
+
+
+@pytest.fixture(autouse=True)
 def scrub_ambient_git_env(monkeypatch):
     """Keep this suite's own git calls resolving through `cwd`.
 
@@ -235,6 +271,30 @@ def scrub_ambient_git_env(monkeypatch):
     """
     for name in GIT_LOCATION_ENV_VARS:
         monkeypatch.delenv(name, raising=False)
+
+
+#: `run_log_dir` as `loregarden.config` resolved it at import, before
+#: `isolate_run_log_dir` replaces it in every test.
+_RESOLVED_RUN_LOG_DIR = settings.run_log_dir
+
+
+@pytest.fixture
+def resolved_run_log_dir():
+    """The real `run_log_dir`, for a test of how the setting resolves."""
+    return _RESOLVED_RUN_LOG_DIR
+
+
+@pytest.fixture(autouse=True)
+def isolate_run_log_dir(tmp_path, monkeypatch):
+    """Keep every detached run's files in this test's own directory.
+
+    Only a few test files isolated it themselves, so the rest wrote fake-agent
+    transcripts into the operator's real `data/run-logs`: 35,376 of them by
+    2026-12-07 (lg-workflow-integrity-3070). A test that wants its own path
+    still patches it over this one; one that checks the real value asks for
+    `resolved_run_log_dir`.
+    """
+    monkeypatch.setattr(settings, "run_log_dir", tmp_path / "run-logs")
 
 
 @pytest.fixture(autouse=True)
@@ -400,6 +460,13 @@ def no_live_usage_providers(monkeypatch, tmp_path, isolated_db):
     monkeypatch.setattr(
         claude_session_usage, "session_key_file_path", lambda: tmp_path / "empty-data" / "key"
     )
+    # Every run that records usage writes its rate_limit_event readings here,
+    # and the usage fallback reads them back; neither may touch the live file.
+    monkeypatch.setattr(
+        claude_rate_limit_events,
+        "observed_path",
+        lambda: tmp_path / "empty-data" / claude_rate_limit_events.OBSERVED_FILENAME,
+    )
     monkeypatch.setattr(usage_service, "_read_cursor_access_token", lambda: None)
     transcript_token_index.reset_index()
     usage_snapshot_cache.reset_cache()
@@ -455,6 +522,16 @@ def _no_nightly_canary(monkeypatch):
     in its workspaces, or not, depending on the hour the suite ran.
     """
     monkeypatch.setattr(settings, "nightly_canary_enabled", False)
+
+
+@pytest.fixture(autouse=True)
+def _no_orphaned_temp_process_sweep(monkeypatch):
+    """The orphaned temp process sweep is off; its own tests turn it back on.
+
+    It signals real processes on the host, so a test that calls
+    `reconcile_once` would stop whatever leaked on the machine running it.
+    """
+    monkeypatch.setattr(settings, "orphaned_temp_process_sweep_enabled", False)
 
 
 @pytest.fixture(autouse=True)
@@ -542,8 +619,8 @@ def isolated_db_fixture(tmp_path, monkeypatch, request, schema_template):
     # "cannot commit - no transaction is active", or reads a row a peer already
     # rolled back (ObjectDeletedError). WAL lets those per-thread connections
     # write concurrently instead of serialising on the whole file.
-    with engine.connect() as conn:
-        conn.exec_driver_sql("PRAGMA journal_mode=WAL")
+    without_fsync(engine)
+    open_wal(engine, database)
     _bind_engine(monkeypatch, engine)
     # Chat attachments are files beside the database; keep them beside this one.
     monkeypatch.setattr(settings, "chat_attachments_dir", tmp_path / "chat-attachments")
@@ -606,6 +683,10 @@ def prod_shape_template_fixture(tmp_path_factory, seeded_template) -> ProdShapeT
     may be minutes old when read: a test that measures the scenario's timestamps
     against its own clock wants a module template from
     `tests/prod_shape_templates.py` instead.
+
+    Once per process is once per xdist worker that runs a test asking for it,
+    so the files that do are one scheduling unit (`tests/shared_builds.py`):
+    one worker, one build, per shard.
     """
     root = tmp_path_factory.mktemp("prod-shape-template")
     return build_prod_shape_template(root, seeded_template.database)
@@ -678,10 +759,6 @@ def _init_seeded_workspace_repo(repo) -> None:
     git("config", "user.email", "test@example.com")
     git("config", "user.name", "Test")
     (repo / "README.md").write_text("# test\n", encoding="utf-8")
-    # The dispatch preflight refuses a workspace with no stage-report contract,
-    # so a repo standing in for a real workspace has to carry one. Before the
-    # commit, so the tree it hands to orchestration is clean.
-    seed_stage_report_contract(repo)
     git("add", ".")
     git("commit", "-m", "init")
     settle_template(repo, env)
@@ -893,8 +970,30 @@ def _build_git_repo(root) -> None:
     git("commit", "-q", "-m", "seed")
 
 
+@pytest.fixture(name="per_test_dir", scope="session")
+def per_test_dir_fixture(tmp_path_factory) -> Callable[[str], Path]:
+    """A fresh directory for one test, outside its `tmp_path`, without `mktemp`'s cost.
+
+    `tmp_path_factory.mktemp` numbers a directory by listing every entry already
+    in the base temp directory, and nothing removes these until the session
+    ends. The two autouse fixtures below made two a test, so a worker's last
+    tests each listed thousands of entries three times over (their own
+    `tmp_path` too): 5 ms a listing at 6,000 entries on this machine, growing
+    with every test. Here the numbering is a counter, and the listing is gone.
+    """
+    root = tmp_path_factory.mktemp("per-test")
+    numbers = itertools.count()
+
+    def make(name: str) -> Path:
+        path = root / f"{name}{next(numbers)}"
+        path.mkdir()
+        return path
+
+    return make
+
+
 @pytest.fixture(autouse=True)
-def isolated_instance_registry(tmp_path_factory, monkeypatch):
+def isolated_instance_registry(per_test_dir, monkeypatch):
     """Keep the suite out of the developer's real `~/.lore-eden/instances`.
 
     Every app lifespan may advertise itself there (`register_main`), and the
@@ -902,7 +1001,7 @@ def isolated_instance_registry(tmp_path_factory, monkeypatch):
     LOREGARDEN_DEV_PORT would otherwise have the suite registering test apps as
     the developer's main server, which every branch client then proxies to.
     """
-    monkeypatch.setenv("LORE_EDEN_INSTANCES_DIR", str(tmp_path_factory.mktemp("instances")))
+    monkeypatch.setenv("LORE_EDEN_INSTANCES_DIR", str(per_test_dir("instances")))
     monkeypatch.setattr(settings, "dev_port", None)
     local_instances.get_registry.cache_clear()
     local_instances.get_instance_manager.cache_clear()
@@ -914,7 +1013,7 @@ def isolated_instance_registry(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def isolated_memory_store(tmp_path_factory, monkeypatch):
+def isolated_memory_store(per_test_dir, monkeypatch):
     """Keep the suite out of the real Obsidian vault.
 
     isolated_db redirects the ticket database but not the memory store, so the
@@ -926,7 +1025,7 @@ def isolated_memory_store(tmp_path_factory, monkeypatch):
     Allocated outside the test's own tmp_path: tests that list tmp_path would
     otherwise see this directory, and one that asserts on its contents did.
     """
-    root = tmp_path_factory.mktemp("memory_store")
+    root = per_test_dir("memory_store")
     vault = root / "vault"
     vault.mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(settings, "obsidian_vault_dir", str(vault), raising=False)

@@ -29,8 +29,8 @@ from loregarden.models.domain import (
     Ticket,
 )
 from loregarden.models.domain.enums import StageBudgetArtifactKind
-from loregarden.services.run_service import settle_orphaned_agent_runs
-from loregarden.services.stage_retry_budget import (
+from loregarden.services.runs.run_service import settle_orphaned_agent_runs
+from loregarden.services.stages.stage_retry_budget import (
     count_stage_dispatches,
     record_stage_dispatch,
 )

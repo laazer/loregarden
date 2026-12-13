@@ -10,13 +10,13 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import threading
 from collections.abc import Sequence
 from datetime import datetime, timezone
 
 from loregarden.agents.executors.approval_scope import HOME_CHAT_STAGE_KEY
 from loregarden.agents.usage_absent import ensure_terminal_usage_status
+from loregarden.core.background import InlineSwitch, runs_inline, start_in_background
 from loregarden.db.session import engine
 from loregarden.models.domain import (
     AgentRun,
@@ -63,9 +63,14 @@ from loregarden.services.chat_wait import (
 )
 from loregarden.services.cli_auth_errors import format_agent_unavailable
 from loregarden.services.cli_settings import apply_runtime_overrides
+from loregarden.services.initiative_drive_wakes import (
+    settle_wake_for_reply,
+    wake_for_run,
+    wake_turn_content,
+)
 from loregarden.services.interruption_messages import restart_interruption_message
-from loregarden.services.run_concurrency import new_run_code
-from loregarden.services.run_failure import set_run_status
+from loregarden.services.runs import run_state
+from loregarden.services.runs.run_concurrency import new_run_code
 from loregarden.services.triage_service import TRIAGE_AGENT_ID, TRIAGE_AGENT_NAME
 from loregarden.skills.registry import list_skills
 from sqlmodel import Session, col, select
@@ -147,10 +152,19 @@ def start_baxter_chat_turn(
     return user_message, assistant_message
 
 
-def start_baxter_chat_continuation(
-    session: Session, chat_session: BaxterChatSession, *, origin: AgentRun, wait: ChatWait
-) -> AgentRun:
-    """Mint a Home continuation run and pending assistant. No user row."""
+def mint_unprompted_turn(
+    session: Session,
+    chat_session: BaxterChatSession,
+    *,
+    auto_approve: bool,
+    worktree_id: str | None,
+) -> tuple[AgentRun, BaxterChatMessage]:
+    """A queued Home run and its pending assistant row, added but not committed.
+
+    The control plane starts these turns, not the operator, so there is no
+    user row: a wait's continuation, and a Drive wake (`initiative_drive`).
+    Schedule the turn with ``schedule_baxter_chat_turn`` after committing.
+    """
     run = AgentRun(
         run_code=new_run_code(),
         ticket_id=None,
@@ -158,8 +172,8 @@ def start_baxter_chat_continuation(
         agent_id=TRIAGE_AGENT_ID,
         stage_key=HOME_CHAT_STAGE_KEY,
         status=RunStatus.QUEUED,
-        auto_approve=origin.auto_approve,
-        worktree_id=origin.worktree_id,
+        auto_approve=auto_approve,
+        worktree_id=worktree_id,
     )
     assistant = BaxterChatMessage(
         session_id=chat_session.id,
@@ -170,11 +184,21 @@ def start_baxter_chat_continuation(
     )
     session.add(run)
     session.add(assistant)
+    return run, assistant
+
+
+def start_baxter_chat_continuation(
+    session: Session, chat_session: BaxterChatSession, *, origin: AgentRun, wait: ChatWait
+) -> AgentRun:
+    """Mint a Home continuation run and pending assistant. No user row."""
+    run, assistant = mint_unprompted_turn(
+        session, chat_session, auto_approve=origin.auto_approve, worktree_id=origin.worktree_id
+    )
     session.commit()
     session.refresh(run)
     session.refresh(assistant)
     attach_continuation_run(session, wait, run.id)
-    if os.environ.get("LOREGARDEN_SYNC_RUNS") != "1":
+    if not runs_inline(InlineSwitch.RUNS):
         schedule_baxter_chat_turn(assistant.id)
     return run
 
@@ -197,6 +221,12 @@ def _settle(
     # Operator stop (or a restart reap) may settle the row while the CLI is still
     # working — do not let a late success overwrite the cancelled turn.
     if assistant.status != "pending":
+        logger.warning(
+            "Baxter chat turn %s settled late as %s; it was already %s, which stands",
+            assistant_id,
+            status,
+            assistant.status,
+        )
         return assistant
     assistant.content = content
     assistant.status = status
@@ -207,16 +237,22 @@ def _settle(
         if run:
             failed = status != "complete"
             ensure_terminal_usage_status(session, run)
-            set_run_status(
+            # An interactive turn's run was already ended by agent_turn_runner;
+            # its stderr and finished_at stand (`settle` logs the refusal).
+            if run_state.settle(
                 run,
                 RunStatus.FAILED if failed else RunStatus.SUCCEEDED,
                 failure_text=content,
-            )
-            if failed:
-                run.stderr = content[:4000]
-            run.finished_at = datetime.now(timezone.utc)
+                caller="baxter_chat_run_service._settle",
+            ):
+                if failed:
+                    run.stderr = content[:4000]
+                run.finished_at = datetime.now(timezone.utc)
             session.add(run)
     session.commit()
+    settle_wake_for_reply(
+        session, assistant, failed=status != "complete", transcript=thinking.transcript
+    )
     chat_session = session.get(BaxterChatSession, assistant.session_id)
     if chat_session:
         touch_chat_session(session, chat_session)
@@ -233,6 +269,35 @@ def _latest_user_message(session: Session, session_id: str) -> BaxterChatMessage
         .order_by(col(BaxterChatMessage.created_at).desc())
         .limit(1)
     ).first()
+
+
+def _start_turn(session: Session, assistant: BaxterChatMessage) -> bool:
+    """Claim the turn's run ``queued -> running``; False when something ended it first.
+
+    A turn cancelled while queued is not started: its pending reply is settled
+    with the stop message instead, and the skip logged at warning.
+    """
+    run = session.get(AgentRun, assistant.run_id) if assistant.run_id else None
+    if run is None:
+        return True
+    if not run_state.claim(
+        session,
+        run,
+        RunStatus.RUNNING,
+        caller="baxter_chat_run_service.execute_baxter_chat_turn_background",
+    ):
+        session.refresh(run)
+        logger.warning(
+            "Home chat turn %s was %s before its starter ran; not starting it",
+            run.run_code,
+            run.status.value,
+        )
+        _settle(session, assistant.id, content=CANCELLED_TURN_MESSAGE, status="failed")
+        return False
+    run.started_at = datetime.now(timezone.utc)
+    session.add(run)
+    session.commit()
+    return True
 
 
 def execute_baxter_chat_turn_background(assistant_id: str) -> None:
@@ -259,13 +324,8 @@ def execute_baxter_chat_turn_background(assistant_id: str) -> None:
             # Settled rows only, so the pending assistant row is not fed back as history.
             history = list_chat_messages(session, chat_session.id)
             try:
-                if assistant.run_id:
-                    run = session.get(AgentRun, assistant.run_id)
-                    if run:
-                        run.status = RunStatus.RUNNING
-                        run.started_at = datetime.now(timezone.utc)
-                        session.add(run)
-                        session.commit()
+                if not _start_turn(session, assistant):
+                    return
                 payload = take_continuation(session, assistant.run_id) if assistant.run_id else None
                 extra = (
                     continuation_blocks(
@@ -277,16 +337,24 @@ def execute_baxter_chat_turn_background(assistant_id: str) -> None:
                     if payload is not None
                     else ()
                 )
+                wake = wake_for_run(session, assistant.run_id) if assistant.run_id else None
+                # A Drive wake speaks for itself: the operator's last message
+                # is history, not this turn's question.
+                prompted = latest_user if wake is None else None
                 outcome = invoke_baxter_chat_model(
                     session,
                     effective_workspace,
-                    content=latest_user.content if latest_user else "",
+                    content=(
+                        wake_turn_content(session, wake)
+                        if wake is not None
+                        else (latest_user.content if latest_user else "")
+                    ),
                     chat_session=chat_session,
                     history=history,
                     turn_id=assistant_id,
-                    skill_name=latest_user.skill_name if latest_user else "",
+                    skill_name=prompted.skill_name if prompted else "",
                     attachments=(
-                        load_attachments_json(latest_user.attachments_json) if latest_user else []
+                        load_attachments_json(prompted.attachments_json) if prompted else []
                     ),
                     extra_sections=extra,
                     run_id=assistant.run_id or "",
@@ -341,16 +409,11 @@ def execute_baxter_chat_turn_background(assistant_id: str) -> None:
 
 def schedule_baxter_chat_turn(assistant_id: str) -> None:
     """Queue turn execution without blocking the API request thread."""
-    if os.environ.get("LOREGARDEN_SYNC_RUNS") == "1":
-        execute_baxter_chat_turn_background(assistant_id)
-        return
-    thread = threading.Thread(
-        target=execute_baxter_chat_turn_background,
-        args=(assistant_id,),
+    start_in_background(
+        execute_baxter_chat_turn_background,
+        (assistant_id,),
         name=f"loregarden-baxter-chat-{assistant_id[:8]}",
-        daemon=True,
     )
-    thread.start()
 
 
 def fail_interrupted_baxter_chat_turns(
@@ -372,11 +435,12 @@ def fail_interrupted_baxter_chat_turns(
         if assistant.run_id:
             run = session.get(AgentRun, assistant.run_id)
             if run:
-                ensure_terminal_usage_status(session, run, interrupted=True)
-                set_run_status(run, RunStatus.FAILED, failure_text=message)
-                run.stderr = message[:4000]
-                run.finished_at = datetime.now(timezone.utc)
-                session.add(run)
+                run_state.fail_run_in_place(
+                    session,
+                    run,
+                    message,
+                    caller="baxter_chat_run_service.fail_interrupted_baxter_chat_turns",
+                )
         settled.append(assistant)
     if settled:
         session.commit()
@@ -493,13 +557,8 @@ def execute_chat_publish_background(chat_session_id: str, run_id: str) -> None:
 
 def schedule_chat_publish(chat_session_id: str, run_id: str) -> None:
     """Queue publishing without holding up the turn that produced the work."""
-    if os.environ.get("LOREGARDEN_SYNC_RUNS") == "1":
-        execute_chat_publish_background(chat_session_id, run_id)
-        return
-    thread = threading.Thread(
-        target=execute_chat_publish_background,
-        args=(chat_session_id, run_id),
+    start_in_background(
+        execute_chat_publish_background,
+        (chat_session_id, run_id),
         name=f"loregarden-chat-publish-{chat_session_id[:8]}",
-        daemon=True,
     )
-    thread.start()

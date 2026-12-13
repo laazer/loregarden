@@ -16,10 +16,12 @@ model? — and not of the function. This module is a pure mapping and a pure
 refusal, called as the first statement of each agent-facing door that takes a
 kind as a free-form string. The dedicated writers pass their kind as code from
 inside the service that owns it and never reach a door at all, so they need no
-exemption and cannot be exempted by reflex: `mcp/fix_coverage_tools.py`,
-`mcp/ux_answers_tools.py` and `mcp/artifact_tools.attach_evidence` all pass a
-reserved kind through `OrchestrationCallbackService.attach_artifact`, which is
-exactly why the guard is not in that 14-caller method.
+exemption and cannot be exempted by reflex:
+`services/operations/fix_coverage_operations.py`,
+`services/operations/ux_answers_operations.py` and
+`mcp/artifact_tools.attach_evidence` all pass a reserved kind through
+`OrchestrationCallbackService.attach_artifact`, which is exactly why the guard
+is not in that 14-caller method.
 
 Owners are named as STRINGS. That keeps this module importing nothing but the
 enums, so it carries none of the land-verification dependency tree and stays
@@ -38,7 +40,11 @@ from __future__ import annotations
 from collections.abc import Mapping
 from types import MappingProxyType
 
-from loregarden.models.domain.enums import ArtifactKind, UnresolvedArtifactKind
+from loregarden.models.domain.enums import (
+    ArtifactKind,
+    UnresolvedArtifactKind,
+    WaitingTreeArtifactKind,
+)
 
 #: Writer-owned kind → the service or tool that owns producing it.
 #:
@@ -68,6 +74,10 @@ WRITER_OWNED_KINDS: Mapping[str, str] = MappingProxyType(
         UnresolvedArtifactKind.OPEN.value: "loregarden.services.unresolved_ledger",
         UnresolvedArtifactKind.WAIVER.value: "loregarden.services.unresolved_ledger",
         UnresolvedArtifactKind.CLEAR.value: "loregarden.services.unresolved_ledger",
+        # Read as "this tip passed on the base", which spaces the next check.
+        WaitingTreeArtifactKind.CHECK.value: (
+            "loregarden.services.waiting_tree_check.record_check"
+        ),
     }
 )
 
@@ -100,6 +110,9 @@ _INSTEAD: Mapping[str, str] = MappingProxyType(
         ),
         UnresolvedArtifactKind.CLEAR.value: (
             "no tool — a clear is recorded when the producing stage resolves the name"
+        ),
+        WaitingTreeArtifactKind.CHECK.value: (
+            "no tool — a waiting tree's check is recorded by the reconcile step that ran it"
         ),
     }
 )

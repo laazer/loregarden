@@ -51,6 +51,19 @@ workspace declares an instance template, and a captured verdict is refused for
 citing copy the design stage never decided, so every backend-only ticket's
 review stage came back NEEDS_REWORK on every round with no record it could
 honestly write. A hold with no honest way out is not a standard; it is an outage.
+
+And the surface that is not a web page. A sprite batch's change is a set of
+images: there is no instance to drive and no viewport to size, so the browser
+rules (an instance template that resolves, a desktop and a phone width) have
+nothing to apply to, and its lane had no record it could honestly write. Its
+stage declares `review_surface: rendered_asset`, and the record says the same in
+`surface`; then the instance and viewport rules stand aside and every other one
+still applies — what was compared, the captures by id, a line per severity, the
+baseline, the decided copy. The STAGE declares it, never the lane, so the hold
+refuses a record whose surface differs from its stage's: a web-page ticket's lane
+cannot write itself out of the browser. blob-sprite-studio-226 (2026-12-04) was
+held three rounds on a sprite review that had already found its one defect,
+because the only record that wrote was `not_captured`.
 """
 
 from __future__ import annotations
@@ -60,12 +73,20 @@ import logging
 from enum import StrEnum
 
 from loregarden.agents.registry import VISUAL_QA_AGENT_ID
-from loregarden.models.domain import Artifact, ArtifactKind, Ticket, Workspace
+from loregarden.mcp.tool_ids import McpTool
+from loregarden.models.domain import (
+    Artifact,
+    ArtifactKind,
+    Ticket,
+    VisualReviewSurface,
+    Workspace,
+)
 from loregarden.services.instance_launch_record import visual_lane_launch_fault
 from loregarden.services.local_instances import get_template_source
 from loregarden.services.review_config import CONFIG_FILE, readable_config
-from loregarden.services.review_kit import is_capture_id
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.review_kit import capture_exists, is_capture_id
+from loregarden.services.studio_routing import ticket_stage_definition
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.ux_answers import latest_ux_answers
 from loregarden.services.workspace_instance_templates import (
     SEPARATOR,
@@ -119,7 +140,15 @@ class HoldStatus(StrEnum):
 
 
 class _Record(BaseModel):
-    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    #: `use_attribute_docstrings`: the field prose below is what the recording
+    #: tool's generated schema advertises to the lane, so a field's existence
+    #: and its meaning are written in one place. It goes HERE, on the model that
+    #: declares the fields, because the config on a subclass (the tool's `Call`,
+    #: `services/operations/visual_qa_operations.py`) does not reach a parent's
+    #: fields. A `#:` comment is invisible to pydantic; a docstring is not.
+    model_config = ConfigDict(
+        extra="forbid", str_strip_whitespace=True, use_attribute_docstrings=True
+    )
 
 
 class Viewport(_Record):
@@ -278,37 +307,61 @@ class NotCaptured(_Record):
 class VisualQaResult(_Record):
     """One `visual_qa` lane's verdict, in the shape its pass is judged against."""
 
-    #: The ticket's workspace. `instance_template` must be qualified with it.
     workspace_slug: str
-    #: `<workspace>/<name>`, as `workspace_instance_templates` names them. Empty
-    #: only for a non-capture, where there was no instance to drive.
-    instance_template: str
+    """The TICKET'S workspace slug. `instance_template` must be qualified with it."""
+    surface: VisualReviewSurface = VisualReviewSurface.WEB_PAGE
+    """web_page or rendered_asset: the surface this stage declares, which the
+    stage brief names. rendered_asset reviews images the change produces (sprite
+    sheets, contact sheets, loops, in-scene previews): send no instance_template
+    and no viewports, and name each compared image and the scale it was viewed at
+    in compared_regions. A record whose surface differs from the stage's is held."""
+    instance_template: str = ""
+    """The instance template driven, as <workspace>/<name>, as
+    `workspace_instance_templates` names them. Required for a captured web_page
+    record; empty for a non-capture and for a rendered_asset record, where there
+    was no instance to drive."""
     outcome: VisualQaOutcome
-    #: Empty defaults everywhere below, and they are not a way out: the
-    #: validators refuse an empty one wherever the verdict needs it — two
-    #: viewports in the two width bands, a severity line, a baseline, both
-    #: captures measured, a compared region, a capture_id. Absent and empty mean
-    #: the same thing for these, and the honesty is in the refusal rather than
-    #: in forcing the lane to spell out a null.
+    """pass, findings or not_captured."""
+    # Empty defaults everywhere below, and they are not a way out: the
+    # validators refuse an empty one wherever the verdict needs it — two
+    # viewports in the two width bands, a severity line, a baseline, both
+    # captures measured, a compared region, a capture_id. Absent and empty mean
+    # the same thing for these, and the honesty is in the refusal rather than
+    # in forcing the lane to spell out a null.
     viewports: list[Viewport] = Field(default_factory=list)
+    """The viewports compared, one >= 1280 CSS px and one <= 430."""
     reference: Capture | None = None
+    """The reference side of the comparison, measured in DEVICE pixels."""
     implementation: Capture | None = None
+    """The implementation side of the comparison, measured in DEVICE pixels."""
     fidelity: FidelityClaim = FidelityClaim.NOT_CLAIMED
+    """full_page, bounded_regions or not_claimed."""
     compared_regions: list[str] = Field(default_factory=list)
+    """What was compared, named."""
     severities: list[SeverityReport] = Field(default_factory=list)
+    """A count or an explicit none at each severity."""
     accepted_differences: list[AcceptedDifference] = Field(default_factory=list)
-    #: The one field with NO default, and the exception proves the rule above: no
-    #: validator can tell "the console was clean" from "nobody read the console",
-    #: so a `[]` default would collapse the two. Absent is refused;
-    #: empty-and-present is the clean answer.
+    """The differences this lane accepts, each with the reason it is accepted."""
+    # The one field with NO default, and the exception proves the rule above: no
+    # validator can tell "the console was clean" from "nobody read the console",
+    # so a `[]` default would collapse the two. Absent is refused;
+    # empty-and-present is the clean answer.
     console_errors: list[str]
+    """Browser console errors seen. Send [] when there were none; omitting the
+    field is refused, because absent and empty are different claims."""
     baseline: Baseline | None = None
-    #: The literal copy the design stage decided, which this lane compared against.
+    """Pre-existing failures kept apart from the ones this change introduced."""
     decided_copy_compared: list[str] = Field(default_factory=list)
+    """The literal copy the design stage decided, which this lane compared against."""
     accepted_limits: list[LimitReport] = Field(default_factory=list)
+    """Each boundary the design accepted, and whether the lane reached it."""
     holds: list[Hold] = Field(default_factory=list)
+    """What is held for a person to establish, with who, what act and why."""
     evidence_capture_ids: list[str] = Field(default_factory=list)
+    """capture_ids a review kit stored for this ticket. Never a path."""
     not_captured: NotCaptured | None = None
+    """Instead of a verdict: the workspace that could not be captured and what
+    it is missing."""
 
     @property
     def captured(self) -> bool:
@@ -320,8 +373,11 @@ class VisualQaResult(_Record):
         self._check_evidence()
         if not self.captured:
             return self
-        self._check_instance()
-        self._check_viewports()
+        if self.surface is VisualReviewSurface.RENDERED_ASSET:
+            self._check_rendered_asset()
+        else:
+            self._check_instance()
+            self._check_viewports()
         self._check_fidelity()
         self._check_findings()
         return self
@@ -369,6 +425,28 @@ class VisualQaResult(_Record):
                 f"instance template {self.instance_template!r} belongs to {workspace!r}, and "
                 f"this ticket is {self.workspace_slug!r}: a lane that drove {workspace!r}'s own "
                 f"instance reviewed the wrong product. Name a {self.workspace_slug!r} template."
+            )
+
+    def _check_rendered_asset(self) -> None:
+        """No instance and no viewport, and saying what was compared instead.
+
+        An instance or viewport on a rendered-asset record is a claim about a
+        browser nobody drove, so it is refused rather than ignored.
+        """
+        if self.instance_template:
+            raise ValueError(
+                f"a rendered_asset record names instance template {self.instance_template!r}: "
+                "no instance runs for a rendered asset, so send instance_template empty"
+            )
+        if self.viewports:
+            raise ValueError(
+                "a rendered_asset record carries viewports: an image has no viewport, so send "
+                "none and name the scale each image was viewed at in compared_regions"
+            )
+        if not [region for region in self.compared_regions if region]:
+            raise ValueError(
+                "a rendered_asset record must name what it compared (each sheet, loop and "
+                "in-scene preview, and the scale it was viewed at) in compared_regions"
             )
 
     def _check_viewports(self) -> None:
@@ -541,17 +619,88 @@ def missing_visual_qa_result(session: Session, ticket: Ticket, *, agent_id: str)
             workspace,
             ticket,
         )
-    if workspace is not None and not resolves_for_workspace(
-        session, workspace, result.instance_template, ticket
-    ):
+    surface_fault = _surface_fault(session, ticket, workspace, result)
+    if surface_fault:
+        return surface_fault
+    unopenable = _missing_evidence(ticket, result)
+    if unopenable:
+        return unopenable
+    return _amendment_owed(session, ticket)
+
+
+def _surface_fault(
+    session: Session, ticket: Ticket, workspace: Workspace | None, result: VisualQaResult
+) -> str:
+    """Why a captured record does not match what its stage reviews, or "".
+
+    The surface first: a record whose surface the stage did not declare is held
+    whichever way round, because the template decides what the lane looks at.
+    Then, on a web page only, the instance it names must resolve; a rendered
+    asset launches nothing, so there is no instance to resolve.
+    """
+    declared = stage_review_surface(session, ticket)
+    if result.surface is not declared:
         return _hold(
-            f"{ticket.external_id}'s visual QA result names instance template "
-            f"{result.instance_template!r}, which does not resolve for {workspace.slug}",
+            f"{ticket.external_id}'s visual QA result reviews a {result.surface.value} surface, "
+            f"and its stage {ticket.workflow_stage_key!r} declares {declared.value}: the "
+            "workflow template decides what this lane looks at, not the lane",
             session,
             workspace,
             ticket,
         )
-    return _amendment_owed(session, ticket)
+    if declared is VisualReviewSurface.RENDERED_ASSET or workspace is None:
+        return ""
+    if resolves_for_workspace(session, workspace, result.instance_template, ticket):
+        return ""
+    return _hold(
+        f"{ticket.external_id}'s visual QA result names instance template "
+        f"{result.instance_template!r}, which does not resolve for {workspace.slug}",
+        session,
+        workspace,
+        ticket,
+    )
+
+
+def _missing_evidence(ticket: Ticket, result: VisualQaResult) -> str:
+    """Why the record's captures cannot be opened, or "".
+
+    The record's own validators check that every capture id is SHAPED like an
+    id this store wrote; nothing checked that it ever wrote one, so the single
+    rule that ties this lane's verdict to pixels somebody else can open was
+    discharged by a well-formed invented string.
+
+    Read-time, and not a validator: `latest_visual_qa_result` raises on a record
+    that no longer validates, so an existence check there would turn an honest
+    past record into an unreadable verdict the day its captures were pruned. A
+    hold is where "nobody can open this evidence" belongs, and it names every
+    id it could not open — the measured ceiling is 15 on one live record, about
+    540 characters, so hiding any of them would only cost a rework round each.
+
+    Ordered before `_amendment_owed` for the reason that function's own
+    docstring gives: do not send the lane to amend a record whose more basic
+    fault went unsaid for a round.
+    """
+    cited = list(result.evidence_capture_ids)
+    for side in (result.reference, result.implementation):
+        # Both sides are optional — absent on a `not_claimed` record — so an
+        # absent one is skipped rather than dereferenced inside a verdict.
+        if side is not None:
+            cited.append(side.capture_id)
+    missing = [
+        capture_id
+        for capture_id in dict.fromkeys(cited)
+        if not capture_exists(ticket.id, capture_id)
+    ]
+    if not missing:
+        return ""
+    return (
+        f"{ticket.external_id}'s visual QA result names capture ids no file answers under the "
+        f"review capture store ({', '.join(missing)}), so its evidence is a well-formed string "
+        "rather than pixels anybody else can open. Store each screenshot with "
+        f"`{McpTool.ATTACH_EVIDENCE.value}`, in a review-kit `screenshots` block, which copies "
+        f"the bytes in and hands back the capture_id it stored; call `{RECORD_TOOL}` again with "
+        "those ids, then report pass again."
+    )
 
 
 def _amendment_owed(session: Session, ticket: Ticket) -> str:
@@ -616,6 +765,11 @@ def visual_qa_environment_fault(session: Session, ticket: Ticket, *, agent_id: s
     except ValueError:
         return ""
     if result is None or result.captured or _owes_no_capture(session, ticket):
+        return ""
+    if stage_review_surface(session, ticket) is VisualReviewSurface.RENDERED_ASSET:
+        # Nothing is launched to review a rendered asset, so no missing
+        # declaration can be why nothing was looked at: the non-capture stays
+        # the lane's own hold in `missing_visual_qa_result`.
         return ""
     _declared, missing = workspace_declarations(session, workspace, ticket)
     if not missing:
@@ -699,8 +853,31 @@ def _owes_no_capture(session: Session, ticket: Ticket) -> bool:
         return False
 
 
+def stage_review_surface(session: Session, ticket: Ticket) -> VisualReviewSurface:
+    """The surface ``ticket``'s current stage declares for its visual lane.
+
+    `WEB_PAGE` when the stage cannot be read (no workflow, or a key the template
+    does not define): that is the stricter surface, so an unreadable stage map
+    can only cost the lane a capture, never excuse it from one.
+    """
+    stage = ticket_stage_definition(session, ticket)
+    if stage is None:
+        return VisualReviewSurface.WEB_PAGE
+    return stage.review_surface
+
+
 def _hold(problem: str, session: Session, workspace: Workspace | None, ticket: Ticket) -> str:
     """``problem``, plus what the workspace declares for ``ticket`` and the tool that answers it."""
+    if stage_review_surface(session, ticket) is VisualReviewSurface.RENDERED_ASSET:
+        return (
+            f"{problem}, and this lane cannot pass without one: a claimed pass with no "
+            "conforming record is a surface nobody looked at. This stage reviews a rendered "
+            f"asset, so no instance is launched. Call `{RECORD_TOOL}` with surface="
+            "rendered_asset, no instance_template and no viewports, compared_regions naming "
+            "each image and the scale it was viewed at, a count or an explicit none at each "
+            "severity, the baseline, the decided copy compared, console_errors (send []) and "
+            "the capture_ids of the images a review kit stored — then report pass again."
+        )
     where = ""
     if workspace is not None:
         declared, missing = workspace_declarations(session, workspace, ticket)

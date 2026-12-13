@@ -38,6 +38,8 @@ const ICON_PATHS: Record<string, string> = {
 const KINDS: Record<string, { icon: keyof typeof ICON_PATHS; tint: PrimitiveTint }> = {
   ticket: { icon: "ticket", tint: "work" },
   ticket_workflow: { icon: "ticket", tint: "work" },
+  ticket_criteria: { icon: "ticket", tint: "work" },
+  ticket_done: { icon: "ticket", tint: "work" },
   parent_ticket: { icon: "ticket", tint: "work" },
   ticket_list: { icon: "ticket_list", tint: "work" },
   status_column: { icon: "kanban", tint: "work" },

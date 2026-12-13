@@ -20,7 +20,7 @@ the landing in reverse. That leg is the publish chain's (771).
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from enum import Enum
@@ -29,8 +29,8 @@ from pathlib import Path
 from loregarden.models.domain import Ticket, Workspace
 from loregarden.services.branch_names import resolve_ticket_branch
 from loregarden.services.canary_guard import canary_refusal
-from loregarden.services.git_automation_config import base_branch
-from loregarden.services.git_merge_noco import (
+from loregarden.services.git.git_automation_config import base_branch
+from loregarden.services.git.git_merge_noco import (
     describe_signing,
     first_containing,
     is_ancestor,
@@ -39,12 +39,12 @@ from loregarden.services.git_merge_noco import (
     read_branch_tips,
     rev,
 )
-from loregarden.services.git_subprocess import run_git
 from loregarden.services.integration_branch_moves import mover
 from loregarden.services.land_verification import (
     LandVerifier,
     VerifyOutcome,
     land_verifier,
+    receipt_on_file,
     record_land_verification,
 )
 from loregarden.services.landing_carried_work import empty_landing
@@ -56,7 +56,7 @@ from loregarden.services.target_branch import (
     resolve_target_branch,
     target_branch_name,
 )
-from loregarden.services.ticket_worktree import resolve_ticket_root
+from loregarden.services.tickets.ticket_worktree import resolve_ticket_root
 from loregarden.services.work_landed import landing_commit
 from loregarden.services.workspace_paths import resolve_workspace_root
 from loregarden.services.worktree_receipt import landing_on_record
@@ -114,6 +114,8 @@ class _Landing:
 
     branch: str
     target: str
+    #: The receipt's one writer, bound by `_recording_the_verification`.
+    file_receipt: Callable[[str, VerifyOutcome | None], None]
     #: Set by `_record`: a landing was stamped on the ticket this pass. An
     #: idempotent re-land does not stamp one, and must not add a second row.
     recorded_sha: str = ""
@@ -126,11 +128,26 @@ class _Landing:
     def verdict(self) -> tuple[str, VerifyOutcome] | None:
         return self.verifier.verdict if self.verifier is not None else None
 
-    @property
-    def is_a_landing(self) -> bool:
-        """Whether a receipt is owed: a verdict was produced, or a landing was
-        recorded without one (the target already held the branch)."""
-        return self.verdict is not None or bool(self.recorded_sha)
+    def verify(self, candidate: str) -> VerifyOutcome:
+        """The verifier `merge_tips` calls, with its verdict filed as it is given.
+
+        Filed HERE, between the suite and the `update-ref`, and not on the way
+        out of `land_ticket` (lg-workflow-integrity-3253): the ref move, the
+        move ledger, `landed_sha` and the receipt are four separate durable
+        writes, and a process killed after the first lost a passing verdict for
+        good. The re-land found the branch already contained, so no suite ran
+        and no candidate existed; it could only write `disabled`, or nothing at
+        all when `landed_sha` had already committed. A verdict durable before
+        the ref moves survives any crash after it.
+
+        A verdict whose ref then never moves (a refusal, a lost compare-and-swap)
+        keeps its receipt, which is what the exit writer always did with it.
+        """
+        if self.verifier is None:
+            raise RuntimeError("land_ticket asked for a verdict before it made a verifier")
+        outcome = self.verifier(candidate)
+        self.file_receipt(candidate, outcome)
+        return outcome
 
 
 @contextmanager
@@ -146,23 +163,34 @@ def _recording_the_verification(
     The census in `test_land_verification_receipt.py` is what holds this to one
     writer; see the lg-milestone-that-1418 learning.
 
-    Nothing is written when the body raises: an exception is not a landing, and
-    a receipt claiming one would be worse than the traceback.
+    Two moments use it. A verdict is filed the moment the suite gives it, before
+    the ref moves (`_Landing.verify`). A landing recorded with no verdict (the
+    target already held the branch) is filed on the way out, as `disabled` —
+    unless a verdict about that very commit is already on file: that is a
+    re-land after a crash past the ref move, and the passing receipt the first
+    pass filed is the answer, not a second row saying nobody checked.
+
+    Nothing is written on the way out when the body raises: an exception is not
+    a landing, and a receipt claiming one would be worse than the traceback.
     """
-    landing = _Landing(branch=branch, target=target)
+
+    def file_receipt(candidate: str, outcome: VerifyOutcome | None) -> None:
+        record_land_verification(
+            session,
+            ticket,
+            branch=branch,
+            target=target,
+            candidate_sha=candidate,
+            outcome=outcome,
+        )
+
+    landing = _Landing(branch=branch, target=target, file_receipt=file_receipt)
     yield landing
-    if not landing.is_a_landing:
+    if landing.verdict is not None or not landing.recorded_sha:
         return
-    verdict = landing.verdict
-    candidate, outcome = verdict if verdict is not None else ("", None)
-    record_land_verification(
-        session,
-        ticket,
-        branch=landing.branch,
-        target=landing.target,
-        candidate_sha=candidate or landing.recorded_sha,
-        outcome=outcome,
-    )
+    if receipt_on_file(session, ticket, landing.recorded_sha):
+        return
+    file_receipt(landing.recorded_sha, None)
 
 
 def land_ticket(session: Session, ticket: Ticket, workspace: Workspace) -> LandResult:
@@ -245,15 +273,17 @@ def _land(session: Session, ticket: Ticket, workspace: Workspace) -> LandResult:
         # the `update-ref`, so a refusal means this function never reaches
         # `_record` and `landed_sha` has nothing to be stamped from.
         verification = land_verifier(session, ticket, workspace)
-        # The verdict rides back on the verifier, so the receipt's one writer
-        # outside this block can read it however this function exits.
+        # `landing.verify` files each verdict as it is given, before the ref
+        # moves; the verdict also rides back on the verifier for the result.
+        # No verifier, no verify: `test_land_verification`'s mutation control
+        # removes the wiring by making this None, and must still measure it.
         landing.verifier = verification
         outcome = merge_without_checkout(
             repo_root,
             target=target,
             source=branch,
             subject=subject,
-            verify=verification,
+            verify=landing.verify if verification is not None else None,
             move=mover(
                 session,
                 workspace,
@@ -562,13 +592,13 @@ def _refresh_branch(repo_root: Path, branch: str, target: str) -> LandResult | N
         # contains must not take a merge commit here: that would leave it
         # un-landed again and the landing no longer idempotent.
         return None
-    # Read BEFORE the merge, and passed down. A "before" recomputed after
-    # `update-ref` has moved the ref IS the after, and `read-tree -m -u <after>
-    # <after>` is a legal merge between identical trees: it refuses nothing,
-    # writes nothing, and leaves every worktree exactly as stale as doing
-    # nothing at all. The repair would then examine nothing and return ""
-    # (lg-milestone-that-1419).
-    before = rev(repo_root, f"refs/heads/{branch}")
+    # The worktrees holding `branch` are brought along by the move itself, inside
+    # `git_merge_noco._move`, from the tip it compared against — not from a
+    # "before" read again out here (lg-milestone-that-3250). A before recomputed
+    # after `update-ref` has moved the ref IS the after, and `read-tree -m -u
+    # <after> <after>` is a legal merge between identical trees: it refuses
+    # nothing, writes nothing, and leaves every worktree exactly as stale as
+    # doing nothing at all (lg-milestone-that-1419).
     refresh = merge_without_checkout(
         repo_root,
         target=branch,
@@ -583,92 +613,7 @@ def _refresh_branch(repo_root: Path, branch: str, target: str) -> LandResult | N
             detail=f"refreshing {branch} from {target} failed: {refresh.detail}",
             conflicted_files=refresh.conflicted_files,
         )
-    if refresh.already_contained:
-        return None
-    stale = _align_worktrees(repo_root, branch, before=before, after=refresh.sha)
-    if stale:
-        return LandResult(ok=False, branch=branch, target=target, detail=stale)
     return None
-
-
-def _align_worktrees(repo_root: Path, branch: str, *, before: str, after: str) -> str:
-    """Bring every worktree holding `branch` into line with the ref just moved.
-
-    `update-ref` moves a ref that is checked out in a worktree without refusing
-    or warning, which leaves that worktree staged-dirty in reverse — the files
-    the refresh brought in read as staged deletions, and the orchestrator
-    commits the whole working tree when a stage finishes.
-
-    **Two trees, not one** (lg-milestone-that-1419). `read-tree -m -u HEAD` is a
-    ONE-tree read-tree, and git's documented meaning for that is "reset the
-    index to this tree": a staged addition is in neither the index's tree nor
-    the one named, so it was dropped from the index *and* the working tree at
-    rc=0 — no refusal, nothing on the `LandResult`, nothing blocked. That is
-    `lg-milestone-that-920`'s data loss, and it was still happening.
-
-    `read-tree -m -u <before> <after>` is the two-tree form: it applies the move
-    from the tree the worktree is actually at to the tree the ref now holds,
-    keeps local work that is out of its way, and REFUSES rather than writing
-    over a local edit or an untracked file at an incoming path. A refusal is
-    returned as git's own words — `error: Entry '<path>' not uptodate. Cannot
-    merge.` — and refuses the landing with it, which is the same answer the
-    untracked-collision leg already gave. The alternative (skip the worktree and
-    land anyway) leaves a stale tree for the orchestrator's sweep to commit,
-    which is the same loss by another route.
-
-    Returns git's own words when it could not be done, "" when it was. git is
-    asked which worktrees hold the branch rather than the `Worktree` table,
-    because git also sees the ones the table has lost track of.
-    """
-    listed = _git(repo_root, "worktree", "list", "--porcelain", "-z")
-    if listed.returncode != 0:
-        return f"refreshing {branch} could not list the worktrees holding it: {_words(listed)}"
-    for path, attributes in _worktrees(listed.stdout):
-        if f"branch refs/heads/{branch}" not in attributes:
-            continue
-        if any(attribute.split(" ", 1)[0] == "prunable" for attribute in attributes):
-            # git keeps listing a worktree whose directory is gone, with its
-            # branch. Running in it raises before git is reached, and pruning
-            # it is not this step's to do, so it is left to `worktree prune`.
-            continue
-        try:
-            done = _git(Path(path), "read-tree", "-m", "-u", before, after)
-        except OSError as exc:
-            return _stale(branch, path, str(exc))
-        if done.returncode != 0:
-            return _stale(branch, path, _words(done))
-    return ""
-
-
-def _worktrees(listed: str) -> Iterator[tuple[str, list[str]]]:
-    """Each `worktree list --porcelain -z` record, as its path and attributes.
-
-    `-z`, not newlines: `--porcelain` emits a worktree's path raw and escapes
-    nothing, so a path containing a newline forges whatever attribute line it
-    likes — including the `branch` line that decides which working tree is
-    written to. Under `-z` every attribute is one NUL-terminated field and a
-    record ends on an empty one, so such a newline stays inside the path.
-    """
-    path = ""
-    attributes: list[str] = []
-    for entry in listed.split("\0"):
-        if not entry:
-            if path:
-                yield path, attributes
-            path, attributes = "", []
-        elif entry.startswith("worktree "):
-            path = entry.removeprefix("worktree ")
-        else:
-            attributes.append(entry)
-    if path:
-        yield path, attributes
-
-
-def _stale(branch: str, path: str, words: str) -> str:
-    return (
-        f"refreshing {branch} left the worktree at {path} stale "
-        f"and it could not be brought into line: {words}"
-    )
 
 
 def _tips(repo_root: Path, *branches: str) -> list[str]:
@@ -682,14 +627,6 @@ def _tips(repo_root: Path, *branches: str) -> list[str]:
     if tips.error:
         logger.warning("Could not read branch tips in %s: %s", repo_root, tips.error)
     return [tips.of(branch) for branch in branches]
-
-
-def _git(cwd: Path, *args: str):
-    return run_git(list(args), cwd=str(cwd), check=False, capture_output=True, text=True)
-
-
-def _words(done) -> str:
-    return (done.stderr or done.stdout or "git failed with no output").strip()
 
 
 def _record(session: Session, ticket: Ticket, sha: str, target: str, landing: _Landing) -> None:

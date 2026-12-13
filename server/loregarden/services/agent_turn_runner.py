@@ -22,11 +22,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Literal
 
-from loregarden.agents.cli_adapters import (
-    CliInvocation,
-    build_interactive_invocation,
-    permission_bypass_enabled,
-)
+from loregarden.agents.cli_adapters import permission_bypass_enabled
+from loregarden.agents.cli_claude import build_interactive_invocation
+from loregarden.agents.cli_invocation import CliInvocation
 from loregarden.agents.executors.permission_bridge import PermissionBridgeRunner
 from loregarden.agents.tool_grants import agent_tool_grants
 from loregarden.agents.usage_absent import ensure_terminal_usage_status
@@ -58,15 +56,15 @@ from loregarden.services.cli_settings import (
     resolve_model_for_adapter,
 )
 from loregarden.services.primary_checkout import DirtyPrimaryCheckoutError
-from loregarden.services.run_concurrency import (
+from loregarden.services.runs import run_state
+from loregarden.services.runs.run_concurrency import (
     find_active_chat_thread_run,
     find_active_workspace_chat_run,
     find_blocking_chat_run,
     new_run_code,
 )
-from loregarden.services.run_failure import set_run_status
-from loregarden.services.run_lease import lease_renewal
-from loregarden.services.ticket_worktree import resolve_execution_root, resolve_ticket_root
+from loregarden.services.runs.run_lease import lease_renewal
+from loregarden.services.tickets.ticket_worktree import resolve_execution_root, resolve_ticket_root
 from loregarden.services.workspace_paths import resolve_workspace_root
 from sqlmodel import Session
 
@@ -413,9 +411,11 @@ def _finish_run(session: Session, run_id: str, *, status: RunStatus, stderr: str
     # Chat settles skip orchestration.complete_run, so the NOT_RUN backstop
     # lives here for never-spawned / recorder-failed turns.
     ensure_terminal_usage_status(session, run)
-    set_run_status(run, status, failure_text=stderr)
-    run.stderr = stderr[:4000]
-    run.finished_at = datetime.now(timezone.utc)
+    # A run something else already ended (a stop, a reaper, the Home settle)
+    # keeps the stderr and finished_at that ending wrote; `settle` logs the refusal.
+    if run_state.settle(run, status, failure_text=stderr, caller="agent_turn_runner._finish_run"):
+        run.stderr = stderr[:4000]
+        run.finished_at = datetime.now(timezone.utc)
     session.add(run)
     session.commit()
 

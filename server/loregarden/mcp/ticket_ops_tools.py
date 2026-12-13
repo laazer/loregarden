@@ -34,13 +34,13 @@ from loregarden.models.domain import (
 from loregarden.services.land_ticket import LandSkip, land_ticket
 from loregarden.services.landing import parked_on_failed_landing
 from loregarden.services.orchestration import OrchestrationService
-from loregarden.services.stage_agent_pin import pin_stage_agent
-from loregarden.services.ticket_dependencies import refuse_reparent_onto_a_prerequisite
-from loregarden.services.ticket_ids import reissue_in_workspace
-from loregarden.services.ticket_relations import TicketRelationService
-from loregarden.services.ticket_service import TicketService
-from loregarden.services.ticket_state_payload import ticket_state_payload
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.stages.stage_agent_pin import pin_stage_agent
+from loregarden.services.tickets.ticket_dependencies import refuse_reparent_onto_a_prerequisite
+from loregarden.services.tickets.ticket_ids import reissue_in_workspace
+from loregarden.services.tickets.ticket_relations import TicketRelationService
+from loregarden.services.tickets.ticket_service import TicketService
+from loregarden.services.tickets.ticket_state_payload import ticket_state_payload
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.tree_publish_scheduler import publish_and_settle
 
 
@@ -333,6 +333,21 @@ TICKET_OPS_TOOL_DEFINITIONS: list[dict[str, Any]] = [
             },
             required=["ticket_id"],
         ),
+    },
+    {
+        "name": McpTool.REPAIR_INTEGRATION_BRANCH,
+        "description": (
+            "Repair a tree's integration branch so it takes its base again: what a "
+            "'Merge conflict: integration/… cannot take main' inbox card needs. Pass any "
+            "ticket in the tree. Merges the base in when it merges cleanly; moves the "
+            "branch to the base tip when the base already holds all its work (a squash "
+            "publish), which is never done to a branch with work the base lacks; hands a "
+            "real conflict to the merge agent in the background. Closes the card on "
+            "success, and on a conflict no agent may take, updates it with why. "
+            "`outcome` is current, merged, reset, merge_turn_started, conflicted or "
+            "no_branch."
+        ),
+        # No inputSchema: it is generated from the operation's args model.
     },
     {
         "name": McpTool.MERGE_PULL_REQUEST,

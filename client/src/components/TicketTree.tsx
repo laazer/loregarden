@@ -261,13 +261,13 @@ function TreeRow({
                 </span>
                 {node.waiting_on?.length ? (
                   <>
-                    <span style={{ color: "var(--bd2)" }}>·</span>
+                    <span style={{ color: "var(--txm)" }}>·</span>
                     <WaitingOnLinks refs={node.waiting_on} here={node.workspace_slug} shown={2} />
                   </>
                 ) : null}
                 {node.workspace_slug ? (
                   <>
-                    <span style={{ color: "var(--bd2)" }}>·</span>
+                    <span style={{ color: "var(--txm)" }}>·</span>
                     <span
                       style={{ fontFamily: "var(--mono)", fontSize: "var(--fs-micro)", color: "var(--txl)" }}
                     >

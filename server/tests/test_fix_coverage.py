@@ -14,7 +14,7 @@ from uuid import uuid4
 
 import pytest
 from loregarden.agents.registry import SPEC_AGENT_ID
-from loregarden.mcp.fix_coverage_tools import HANDLERS
+from loregarden.mcp.tools import execute_tool
 from loregarden.models.domain import (
     AgentRun,
     OrchestrationRun,
@@ -34,7 +34,7 @@ from loregarden.services.fix_coverage import (
     latest_fix_coverage,
     missing_fix_coverage,
 )
-from loregarden.services.memory_store import AgentMemoryService
+from loregarden.services.memory_service import AgentMemoryService
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.rework_feedback import MAX_REWORK_REROUTES, render_rework_feedback
 from loregarden.services.workflow_state import initial_stages_json, parse_stage_map
@@ -155,8 +155,8 @@ def _spec_status(session: Session, ticket: Ticket) -> StageStatus:
 
 def _record(session: Session, ticket: Ticket, **answers: str) -> dict:
     return json.loads(
-        HANDLERS["loregarden_record_fix_coverage"](
-            session, {"ticket_id": ticket.external_id, **answers}
+        execute_tool(
+            session, "loregarden_record_fix_coverage", {"ticket_id": ticket.external_id, **answers}
         )
     )
 
@@ -237,8 +237,16 @@ def test_a_learning_that_cannot_be_written_leaves_no_record(db_session, bug, mon
 
 
 def test_a_bad_record_is_refused_with_every_reason(db_session, bug):
+    """The ticket is named in the refusal, and the reason is the model's own.
+
+    `bug.external_id` is asserted because validation moved into `run_operation`
+    (lg-carry-product-2941), which validates BEFORE the handler: a wrapper that
+    forgot to name the ticket would send the next stage back for something this
+    one did, which is the whole reason these three tools validate on write.
+    """
     with pytest.raises(ValueError, match="not recorded") as refused:
         _record(db_session, bug, **{**ANSWERS, "reentry": "the reconciler will notice"})
+    assert bug.external_id in str(refused.value)
     assert "names no invariant" in str(refused.value)
     assert latest_fix_coverage(db_session, bug) is None
 

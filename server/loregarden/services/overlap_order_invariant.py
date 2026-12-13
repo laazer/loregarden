@@ -1,9 +1,13 @@
 """Invariant: a no-diff ticket waits on no sibling for files only its plan named.
 
 `sibling_overlap_order` links a ticket to wait for an in-flight sibling whose
-files it claims. A ticket with a `no_diff_reason` changes nothing in its own
-repository, so its plan's `modules_touched` predicts no write there
-(`path_claims._planned_paths`). Before that guard, lg-carry-product-887's
+files it claims. A ticket with a `no_diff_reason` has declared that its branch
+carries no change, whichever of the two reasons holds — its deliverable is
+control-plane state in this repository (an artifact revision, a ticket edit, a
+workflow-template change), or it lands in another repository — so its plan's
+`modules_touched` predicts no write to this tree (`path_claims._planned_paths`,
+which reads the field and not its prose). Before that guard,
+lg-carry-product-887's
 "server/loregarden/ — UNTOUCHED" was read as a claim on every server file, and
 887 was linked to wait on three unrelated siblings. This finds any such edge
 whose overlap no longer stands and removes it.
@@ -15,23 +19,39 @@ import logging
 from collections.abc import Sequence
 from datetime import date
 
-from loregarden.models.domain import InvariantReentry, Ticket, TicketDependency, TicketState
+from loregarden.models.domain import InvariantReentry, Ticket, TicketDependency
+from loregarden.models.domain.path_claim_enums import ClaimOutcome
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.invariants import Invariant, Violation
 from loregarden.services.path_claims import sibling_overlaps
 from loregarden.services.sibling_overlap_order import ORDER_CREATED_BY
-from loregarden.services.ticket_dependencies import TicketDependencyService
+from loregarden.services.tickets.ticket_dependencies import TicketDependencyService
 from sqlmodel import Session, col, select
 
 logger = logging.getLogger(__name__)
 
-_CLOSED = (TicketState.DONE, TicketState.WONT_DO)
-
 
 def _unfounded(session: Session, edge: TicketDependency) -> bool:
+    """Whether no current overlap supports ``edge``, said only when that is known.
+
+    Removing the edge un-orders two siblings about to write the same file, so
+    it needs a trustworthy zero and not merely an empty one: on an UNAVAILABLE
+    read nothing here knows whether the overlap still stands, and the edge
+    stays. The repair is for an edge that is provably unfounded, which is what
+    makes it safe to run on a timer.
+    """
     ticket = session.get(Ticket, edge.ticket_id)
-    if ticket is None or not ticket.no_diff_reason or ticket.state in _CLOSED:
+    if ticket is None or not ticket.no_diff_reason or ticket.state in CLOSED_TICKET_STATES:
         return False
-    return all(o.sibling.id != edge.depends_on_ticket_id for o in sibling_overlaps(session, ticket))
+    read = sibling_overlaps(session, ticket)
+    if read.outcome is ClaimOutcome.UNAVAILABLE:
+        logger.warning(
+            "%s: the sibling claims read is unavailable, so its ordering edge on %s stands",
+            ticket.external_id,
+            edge.depends_on_ticket_id,
+        )
+        return False
+    return all(o.sibling.id != edge.depends_on_ticket_id for o in read.overlaps)
 
 
 def unfounded_overlap_orders(session: Session) -> list[Violation]:

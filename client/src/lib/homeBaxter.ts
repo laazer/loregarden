@@ -8,6 +8,16 @@ export function chatPath(): string {
   return "/chat";
 }
 
+/**
+ * The shareable URL of one Baxter thread. A session id resolves only within its
+ * scope's archive (`lib/chatScope`), so the scope is part of the link.
+ * An empty id is the chat page itself.
+ */
+export function chatSessionPath(scope: string, sessionId: string): string {
+  if (!sessionId) return chatPath();
+  return `/chat/${encodeURIComponent(sessionId)}?scope=${encodeURIComponent(scope)}`;
+}
+
 export function takeHomeBaxterPrompt(): string {
   try {
     const prompt = sessionStorage.getItem(HOME_BAXTER_PROMPT_KEY)?.trim() ?? "";

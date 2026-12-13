@@ -40,6 +40,7 @@ from loregarden.models.domain import (
     TicketState,
     Workspace,
 )
+from loregarden.services import fix_coverage
 from loregarden.services.asserted_not_proven.record import (
     ClaimLifecycle,
     StoredClaim,
@@ -47,9 +48,13 @@ from loregarden.services.asserted_not_proven.record import (
     from_payload,
     latest_row,
 )
-from loregarden.services.asserted_not_proven.schemas import AssertedNotProvenClaim
-from loregarden.services.git_subprocess import run_git
-from loregarden.services.ticket_documents import MAX_ARTIFACT_LIST_LIMIT
+from loregarden.services.asserted_not_proven.schemas import (
+    AssertedNotProvenClaim,
+    escapes_checkout,
+)
+from loregarden.services.git.git_subprocess import run_git
+from loregarden.services.named_tests import named_test_exists
+from loregarden.services.tickets.ticket_documents import MAX_ARTIFACT_LIST_LIMIT
 from sqlmodel import Session, col, select
 
 #: The question, verbatim on every response. The operator reads it to know what
@@ -141,20 +146,76 @@ class Member:
         )
 
 
-def owed_test_resolves(repo_root: Path | None, owed_artifact: str) -> bool:
-    """True when the owed `path.py::test_name` exists in this checkout.
+def _within_checkout(repo_root: Path, relpath: str) -> bool:
+    """True when ``relpath`` names a file this checkout actually contains.
 
-    Both halves: the file exists AND defines that test. A file-exists check
-    alone closes members that are still owed, which is the one direction this
-    must not be wrong in.
+    Two rules, and both are load-bearing. The textual one is the write
+    boundary's own (`schemas.escapes_checkout`), shared rather than written a
+    second time so the answer this resolver gives about a string cannot drift
+    from the answer `owed_artifact` got when it was written. The resolved one
+    is this resolver's addition, because `evidence` reaches here without ever
+    passing that boundary: a symlink inside the tree carries no `..` and no
+    leading `/`, so only comparing the resolved target against the root
+    catches it. The root is resolved too — against an unresolved root, a
+    checkout reached through a symlink (`/tmp` and `/var` on macOS, a worktree
+    behind one) refuses every pointer it really holds.
     """
-    if repo_root is None or "::" not in owed_artifact:
+    if escapes_checkout(relpath):
         return False
-    relpath, name = owed_artifact.split("::", 1)
+    root = repo_root.resolve()
+    return (repo_root / relpath).resolve().is_relative_to(root)
+
+
+def owed_test_resolves(repo_root: Path | None, owed_artifact: str) -> bool:
+    """True when the owed test — pytest or jest — exists in this checkout.
+
+    Both halves either way: the file exists AND holds that test. A file-exists
+    check alone closes members that are still owed, which is the one direction
+    this must not be wrong in.
+
+    Branch selection is the same grammar the write boundary accepts the value
+    with — `fix_coverage.JEST_TEST_REF.fullmatch` / `.PY_TEST_REF.fullmatch`
+    (`schemas._owed_pointer`) — not a leading-quote heuristic
+    (`named_tests.is_jest_test_id`, right for routing a value already known to
+    be a test id, wrong as a gate on an arbitrary string). `evidence`
+    (`asserted_claims.py`) reaches here as a bare string that never passed that
+    boundary, so `.env::"<secret>"` used to read `startswith('"')` as "this is
+    jest" and hand `named_test_exists` an arbitrary file to search for an
+    arbitrary substring. `JEST_TEST_REF` requires the path to look like a jest
+    test file first; a pointer that matches neither pattern reaches no file
+    read on either branch (lg-carry-product-3191).
+
+    The two spellings are read differently, deliberately (lg-carry-product-3010
+    R7). `schemas.py` accepts a jest pointer, whose name is a STRING with spaces
+    in it, so `def {name}(` can never appear and a python-only resolver would
+    make every jest claim permanently unclosable. `named_tests.named_test_exists`
+    already parses both shapes and asks "is this name anywhere in the file",
+    which is right for jest — the name is a string literal jest matches on — and
+    too weak for python, where a comment or a parametrize list mentioning
+    `test_y` would close a member nobody wrote a test for. So the python branch
+    keeps asking for a definition, and only the jest branch delegates.
+
+    Either way the pointer must name a file this checkout contains, checked
+    before anything is opened (R12), using the matched `path` group — never a
+    second parse of the raw string — so the containment question and the open
+    are asked about the same substring.
+    """
+    if repo_root is None:
+        return False
+    jest_ref = fix_coverage.JEST_TEST_REF.fullmatch(owed_artifact)
+    py_ref = None if jest_ref is not None else fix_coverage.PY_TEST_REF.fullmatch(owed_artifact)
+    match = jest_ref or py_ref
+    if match is None:
+        return False
+    relpath = match.group("path")
+    if not _within_checkout(repo_root, relpath):
+        return False
+    if jest_ref is not None:
+        return named_test_exists(repo_root, owed_artifact)
     target = repo_root / relpath
     if not target.is_file():
         return False
-    return f"def {name}(" in target.read_text(encoding="utf-8", errors="replace")
+    return f"def {match.group('name')}(" in target.read_text(encoding="utf-8", errors="replace")
 
 
 def stored_members(

@@ -3,14 +3,17 @@ reference is added, when one is reviewed now, and on the source afterwards."""
 
 from __future__ import annotations
 
+import json
 from unittest import mock
 
 import pytest
 from fastapi.testclient import TestClient
 from loregarden.models.domain import Approval, ApprovalStatus, Ticket, WorkItemType
+from loregarden.models.domain.survey_area_tables import SurveyArea, SurveySourceArea
 from loregarden.models.domain.survey_enums import (
     BulkAddOutcome,
     SurveyPassMode,
+    SurveyPassStatus,
     SurveySourceKind,
     SurveySourceStatus,
 )
@@ -23,6 +26,7 @@ from loregarden.services.reference_survey.queue import enqueue_source, target_wo
 from loregarden.services.reference_survey.report import pass_brief
 from loregarden.services.reference_survey.schedule import ReviewNowIn, review_now
 from loregarden.services.reference_survey.schemas import BulkSourceIn, SourceIn
+from loregarden.services.reference_survey.unserve import unserve_workspaces
 from sqlmodel import Session, select
 from tests.factories import make_ticket
 from tests.survey_support import MIT_TEXT, build_world, running_pass, second_workspace, write_tree
@@ -307,3 +311,85 @@ def test_adding_a_source_still_waiting_on_its_card_queues_it_and_closes_the_card
     assert session.get(Approval, card_id).status is ApprovalStatus.APPROVED
     initial = session.exec(select(SurveyPass).where(SurveyPass.source_id == waiting.id)).all()
     assert [(p.ordinal, p.mode) for p in initial] == [(1, SurveyPassMode.INITIAL)]
+
+
+# --- Unlinking a workspace ------------------------------------------------------
+
+
+def _serving_both(session, world, other, tree):
+    source = _surveyed(session, world, tree)
+    enqueue_source(
+        session,
+        SourceIn(workspace_slugs=[other.slug], kind=source.kind, url=source.url),
+        admitted=True,
+    )
+    return source
+
+
+def test_unlinking_a_workspace_narrows_its_queued_passes_and_keeps_the_rest(ctx):
+    session, world, other, _, tree = ctx
+    source = _serving_both(session, world, other, tree)
+    theirs = SurveyArea(workspace_id=other.id, slug="rigging", name="Rigging")
+    ours = SurveyArea(workspace_id=world.workspace_id, slug="memory", name="Memory")
+    session.add_all([theirs, ours])
+    session.commit()
+    session.add_all([SurveySourceArea(source_id=source.id, area_id=a.id) for a in (theirs, ours)])
+    session.commit()
+    scoped = session.exec(
+        select(SurveyPass).where(SurveyPass.source_id == source.id, SurveyPass.ordinal == 2)
+    ).one()
+    # "Review now" for one workspace narrows its pass to that workspace alone.
+    scoped.workspaces_json = json.dumps([other.slug])
+    session.add(scoped)
+    session.commit()
+    result = unserve_workspaces(session, source.id, [other.slug])
+    assert (result.detached, result.home, result.refused_passes) == (
+        [other.slug],
+        world.workspace_slug,
+        [2],
+    )
+    assert _served(session, source.id) == [world.workspace_slug]
+    session.refresh(scoped)
+    # It read only for the workspace that left, so nobody wants it now.
+    assert scoped.status is SurveyPassStatus.REFUSED
+    session.refresh(source)
+    assert source.status is SurveySourceStatus.DONE
+    # An area makes a source serve its workspace, so the unlinked one's area goes too.
+    areas = session.exec(
+        select(SurveySourceArea.area_id).where(SurveySourceArea.source_id == source.id)
+    ).all()
+    assert areas == [ours.id]
+
+
+def test_unlinking_the_home_moves_it_and_the_last_workspace_stays(ctx):
+    session, world, other, _, tree = ctx
+    source = _serving_both(session, world, other, tree)
+    result = unserve_workspaces(session, source.id, [world.workspace_slug])
+    assert result.home == other.slug
+    session.refresh(source)
+    assert source.workspace_id == other.id
+    with pytest.raises(SurveyError, match="at least one workspace"):
+        unserve_workspaces(session, source.id, [other.slug])
+    with pytest.raises(SurveyError, match="does not serve"):
+        unserve_workspaces(session, source.id, [world.workspace_slug])
+    with pytest.raises(SurveyNotFound):
+        unserve_workspaces(session, source.id, ["nope"])
+    assert _served(session, source.id) == [other.slug]
+
+
+def test_the_source_page_unlinks_a_workspace(client: TestClient, isolated_db, tmp_path):
+    with Session(isolated_db) as session:
+        world = build_world(session)
+        other = second_workspace(session, world)
+        source_id = _serving_both(
+            session, world, other, write_tree(tmp_path / "u", {"a.py": "a"})
+        ).id
+        home, other_slug = world.workspace_slug, other.slug
+    url = f"/api/reference-library/{source_id}/workspaces"
+    response = client.delete(f"{url}/{other_slug}")
+    assert response.status_code == 200, response.text
+    assert response.json()["detached"] == [other_slug]
+    assert client.delete(f"{url}/{home}").status_code == 422  # its last
+    assert client.delete(f"{url}/nope").status_code == 404
+    with Session(isolated_db) as session:
+        assert _served(session, source_id) == [home]

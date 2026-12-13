@@ -28,10 +28,10 @@ no publish anyway is the `landed_work_reaches_the_base` invariant's
 from __future__ import annotations
 
 import logging
-import os
 import threading
 from dataclasses import dataclass
 
+from loregarden.core.background import start_in_background
 from loregarden.core.event_bus import event_bus
 from loregarden.db.session import engine
 from loregarden.models.domain import (
@@ -42,14 +42,15 @@ from loregarden.models.domain import (
     HumanActionTier,
     Ticket,
     Workspace,
-    utcnow,
 )
+from loregarden.services import approval_state
 from loregarden.services.drain import is_draining, refuse_reason
-from loregarden.services.git_automation_config import base_branch, resolve_git_automation
-from loregarden.services.git_merge_noco import rev
+from loregarden.services.git.git_automation_config import base_branch, resolve_git_automation
+from loregarden.services.git.git_merge_noco import rev
 from loregarden.services.prepared_action import PreparedAction
 from loregarden.services.publish_cards import (
     PUBLISH_CARD_PREFIX,
+    note_card_tip,
     pending_publish_cards,
     publish_card_title,
 )
@@ -60,7 +61,8 @@ from loregarden.services.publish_tree import (
     published_branch,
     tree_chain,
 )
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tree_root import subtree_root
 from loregarden.services.tree_ux_section import MISSING_UX_CARD_PREFIX
 from loregarden.services.work_landed import landing_commit
 from loregarden.services.workspace_paths import resolve_workspace_root
@@ -87,20 +89,35 @@ def schedule_tree_publish(root_id: str, workspace_id: str) -> None:
             _AGAIN.add(root_id)
             return
         _IN_FLIGHT.add(root_id)
-    if os.environ.get("LOREGARDEN_SYNC_RUNS") == "1":
-        run_tree_publish(root_id, workspace_id)
-        return
     try:
-        threading.Thread(
-            target=run_tree_publish,
-            args=(root_id, workspace_id),
-            name=f"loregarden-tree-publish-{root_id[:8]}",
-            daemon=True,
-        ).start()
+        start_in_background(
+            run_tree_publish, (root_id, workspace_id), name=f"loregarden-tree-publish-{root_id[:8]}"
+        )
     except RuntimeError:
         with _GUARD:
             _IN_FLIGHT.discard(root_id)
         raise
+
+
+def refresh_published_tree(session: Session, ticket: Ticket) -> bool:
+    """Republish ``ticket``'s tree if it has published, so its PR carries a section just recorded.
+
+    UX answers, fix coverage and asserted-not-proven claims are read into the
+    PR's description only when the tree publishes; one recorded after that
+    reached nothing until the tip moved. A tree that has not published yet
+    reads the record on its first publish. Answers whether a publish was asked for.
+    """
+    root = subtree_root(session, ticket)
+    if not root.landed_sha:
+        return False
+    workspace = workspace_for_ticket(session, root)
+    if workspace is None:
+        logger.warning(
+            "Not refreshing %s's PR: it has no workspace to publish from", root.external_id
+        )
+        return False
+    schedule_tree_publish(root.id, workspace.id)
+    return True
 
 
 def publish_in_flight(root_id: str) -> bool:
@@ -162,6 +179,7 @@ def publish_and_settle(session: Session, root: Ticket, workspace: Workspace) -> 
 
 def report_publish_failure(session: Session, root: Ticket, outcome: PublishOutcome) -> Approval:
     """File the card, or refresh the pending one with the latest reason and action."""
+    note_card_tip(root.id, outcome.tip)
     where, command = _what_failed(root, outcome)
     impact = (
         f"{where}\n\n{outcome.detail}\n\n"
@@ -265,13 +283,15 @@ def close_publish_card(session: Session, root: Ticket, *, reason: str = "") -> i
 
 def _resolve(session: Session, root: Ticket, cards: list[Approval], *, reason: str) -> int:
     for card in cards:
-        card.status = ApprovalStatus.APPROVED
+        approval_state.transition(
+            card, ApprovalStatus.APPROVED, caller="tree_publish_scheduler._resolve"
+        )
         card.resolved_by = RESOLVED_BY_PUBLISH
-        card.resolved_at = utcnow()
         session.add(card)
     if not cards:
         return 0
     session.commit()
+    note_card_tip(root.id, "")
     for card in cards:
         event_bus.publish(
             session,
@@ -358,7 +378,7 @@ def _base_holds(root: Ticket, workspace: Workspace) -> str:
         try:
             holder = landing_commit(repo_root, tip, base_sha)
         except RuntimeError as exc:
-            # silent-ok: retried on the next reconcile pass; the card stays open meanwhile
+            # retried on the next reconcile pass; the card stays open meanwhile
             logger.warning("Could not tell whether %s holds %s: %s", ref, branch, exc)
             continue
         if holder == tip:

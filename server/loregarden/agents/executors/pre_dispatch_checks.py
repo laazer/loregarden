@@ -1,9 +1,10 @@
 """The checks a stage passes before its agent starts, each able to park it.
 
-In order: the environment preflight (`services.doctor`), the handoff boundary
+In order: the provider (`services.runs.provider_dispatch_hold`: one out until a
+known time is not started), the environment preflight (`services.doctor`), the handoff boundary
 (`services.handoff_boundary`), then sibling file overlap. Each failure parks
 the stage on an inbox approval rather than blocking the ticket (see
-`services.stage_parking`), except an overlap, which orders the ticket after the
+`services.stages.stage_parking`), except an overlap, which orders the ticket after the
 sibling (`services.sibling_overlap_order`) and holds the stage until it lands;
 only an overlap that cannot be ordered parks (`services.sibling_overlap_park`).
 
@@ -25,10 +26,11 @@ from loregarden.models.domain import (
     Ticket,
     Workspace,
 )
+from loregarden.models.domain.path_claim_enums import ClaimOutcome
 from loregarden.services.dependency_hold import holding_prerequisites, record_hold
 from loregarden.services.dependency_readiness import UnmetPrerequisite
 from loregarden.services.doctor import park_for_environment, preflight_run, preflight_summary
-from loregarden.services.git_boundary import boundary_of_tree, stamp_run_boundary
+from loregarden.services.git.git_boundary import boundary_of_tree, stamp_run_boundary
 from loregarden.services.handoff_boundary import (
     boundary_enforced,
     park_for_boundary,
@@ -37,12 +39,10 @@ from loregarden.services.handoff_boundary import (
 )
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.preflight_ledger import PreflightLedger
-from loregarden.services.sibling_overlap_order import (
-    OverlapOrdering,
-    order_after_overlapping_siblings,
-)
+from loregarden.services.runs.provider_dispatch_hold import held_for_unavailable_provider
+from loregarden.services.sibling_overlap_order import order_after_overlapping_siblings
 from loregarden.services.sibling_overlap_park import park_for_sibling_overlap
-from loregarden.services.stage_retry_budget import refund_stage_dispatch_budget
+from loregarden.services.stages.stage_retry_budget import refund_stage_dispatch_budget
 from loregarden.services.workflow_state import set_stage_status
 from loregarden.services.worktree_snapshot import TreeSnapshot
 from sqlmodel import Session
@@ -73,6 +73,13 @@ def park_unless_fit_to_run(
     stamp_run_boundary(session, run, boundary_of_tree(before))
     waived = bool(run.dispatch_waiver_approval_id)
 
+    # Before anything else, and whatever a waiver says: a waiver answers a check
+    # this machine ran, while a provider out until a known time refuses any run
+    # before then, so spawning one only spends it.
+    held = held_for_unavailable_provider(session, orchestration, run, ticket, workspace)
+    if held is not None:
+        return held
+
     # The environment first: a stage started in a checkout with core.bare set,
     # or under a leaked GIT_DIR, fails in ways that point at anything but the
     # cause. Recorded on the run whatever happens next.
@@ -88,7 +95,15 @@ def park_unless_fit_to_run(
 
     if waived:
         return None
-    ordering = _order_overlaps(session, ticket, run.stage_key)
+    # Dispatch requires a read that answered. An overlap nobody could order is
+    # a person's question, and so is a check that could not be run at all: the
+    # empty ordering this used to return reads exactly like a clear lane, and
+    # proceeding on it is what put 11 conflicts on the integration branch in 60
+    # days (`services.path_claims`' module docstring).
+    ordering = order_after_overlapping_siblings(session, ticket, stage_key=run.stage_key)
+    if ordering.outcome is ClaimOutcome.UNAVAILABLE:
+        park_for_sibling_overlap(session, run=run, ticket=ticket, drops=ordering.drops)
+        return _cancel(orchestration, run, _awaiting("The sibling file-claim check could not run"))
     if ordering.refused:
         park_for_sibling_overlap(session, run=run, ticket=ticket, refused=ordering.refused)
         return _cancel(orchestration, run, _awaiting("Sibling tickets claim the same files"))
@@ -96,20 +111,6 @@ def park_unless_fit_to_run(
     if unmet:
         return _hold(session, orchestration, run, ticket, unmet)
     return None
-
-
-def _order_overlaps(session: Session, ticket: Ticket, stage_key: str) -> OverlapOrdering:
-    """Order ``ticket`` after the siblings it overlaps; nothing ordered when the check fails.
-
-    The check is advice about ordering; the stage it guards can run correctly
-    without it, and the prompt still carries its own warning. A failure is
-    logged with its traceback rather than stopping the run.
-    """
-    try:
-        return order_after_overlapping_siblings(session, ticket, stage_key=stage_key)
-    except Exception:  # noqa: BLE001 - silent-ok: logged with traceback; the stage runs unordered, as it did before this check existed
-        logger.exception("sibling overlap check failed for %s", ticket.external_id)
-        return OverlapOrdering(ordered=(), refused=())
 
 
 def _hold(

@@ -37,7 +37,7 @@ from loregarden.models.domain import (
 )
 from loregarden.models.domain.enums import MemoryStoreState
 from loregarden.services.artifact_service import block_ticket_for_unresolved_blocker
-from loregarden.services.memory_store import AgentMemoryService
+from loregarden.services.memory_service import AgentMemoryService
 from loregarden.services.operations.memory_discredit import refuse_unreasoned_discredit
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.retrieval_basis import envelope_partial
@@ -51,7 +51,7 @@ from loregarden.services.symbol_map.grounding import (
     claim_verdicts,
     resolve_anchors,
 )
-from loregarden.services.ticket_worktree import resolve_ticket_root
+from loregarden.services.tickets.ticket_worktree import resolve_ticket_root
 
 logger = logging.getLogger(__name__)
 

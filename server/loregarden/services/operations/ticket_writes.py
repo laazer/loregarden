@@ -39,6 +39,11 @@ from loregarden.services.agent_ticket_filing import (
     record_filing,
 )
 from loregarden.services.discovered_work import record_discovery
+from loregarden.services.initiative_appetite import (
+    appetite_for_new_initiative,
+    refuse_appetite_on_non_initiative,
+    refuse_appetite_out_of_range,
+)
 from loregarden.services.intervention_guard import (
     BlockSnapshot,
     guard_cleared_block,
@@ -55,12 +60,12 @@ from loregarden.services.operations.spec import (
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.piece_model import ESTIMATE_BOUNDS, PIECE_FIELD_NAMES, parse_kind
-from loregarden.services.ticket_dependencies import resolve_prerequisites
-from loregarden.services.ticket_detail_view import ticket_detail
-from loregarden.services.ticket_revision_guard import guard_ticket_revision
-from loregarden.services.ticket_service import TicketService
-from loregarden.services.ticket_state_payload import ticket_state_payload
-from loregarden.services.ticket_tags import normalize_tags
+from loregarden.services.tickets.ticket_dependencies import resolve_prerequisites
+from loregarden.services.tickets.ticket_detail_view import ticket_detail
+from loregarden.services.tickets.ticket_revision_guard import guard_ticket_revision
+from loregarden.services.tickets.ticket_service import TicketService
+from loregarden.services.tickets.ticket_state_payload import ticket_state_payload
+from loregarden.services.tickets.ticket_tags import normalize_tags
 from pydantic import BaseModel, ConfigDict, Field
 from sqlmodel import Session
 
@@ -129,6 +134,12 @@ class TicketCreateArgs(BaseModel):
     """
     is_theme: bool = False
     """A standing Inventory area: never completes and never holds a blueprint."""
+    appetite_cycles: int | None = None
+    """Cycles this INITIATIVE is willing to spend, written as its appetite version 1.
+    An initiative carries its appetite from the moment it is established, before any
+    blueprint is shaped to it; this is how that is reachable in the same call. Refused
+    on any other work_item_type. 1 or more.
+    """
 
 
 @dataclass(frozen=True)
@@ -170,6 +181,13 @@ def _prerequisites(session: Session, refs: list[str]) -> list[Ticket]:
 
 def _create(session: Session, args: TicketCreateArgs, caller: Caller) -> FiledTicket:
     work_item_type = _work_item_type(args.work_item_type)
+    # Before anything is filed: a 400 raised after the row exists leaves a
+    # ticket behind that the caller was told failed.
+    refuse_appetite_on_non_initiative(work_item_type, args.appetite_cycles)
+    # The value, checked at the same point as the type: `set_appetite` runs
+    # after `create_ticket` has committed, so an out-of-range value refused
+    # there leaves the initiative and the pool number it consumed behind.
+    refuse_appetite_out_of_range(args.appetite_cycles)
     parent_ticket_id = _parent_id(session, args.parent)
     prerequisites = _prerequisites(session, args.depends_on)
 
@@ -203,6 +221,7 @@ def _create(session: Session, args: TicketCreateArgs, caller: Caller) -> FiledTi
         on_insert=on_insert,
         **args.model_dump(include=set(PIECE_FIELD_NAMES)),
     )
+    appetite_for_new_initiative(session, ticket.id, args.appetite_cycles)
     if run is not None:
         record_filing(session, run, ticket)
     return FiledTicket(ticket=ticket, placed=placed)
@@ -271,9 +290,11 @@ class TicketUpdateArgs(BaseModel):
     Replaces the stored list; read the ticket first. Reviewers check findings against it.
     """
     no_diff_reason: str | None = None
-    """Why this ticket's own branch changes nothing by design, e.g. its deliverable lands in
-    another repository. Set, the verify and review stages run without a diff instead of blocking
-    on an empty branch, and their agents read this reason. Send "" to clear it.
+    """Why this ticket's own branch changes nothing by design: its deliverable is control-plane
+    state in this repository (an artifact revision, a ticket edit, a workflow-template change),
+    or it lands in another repository. Say which. Set, the verify and review stages run without
+    a diff instead of blocking on an empty branch, and their agents read this reason, judging it
+    against the criteria ledger. Send "" to clear it.
     """
     tags: list[str] | None = None
     """Free-form labels. Replaces the stored tags outright — read the ticket first and resend the

@@ -46,9 +46,31 @@ def normalize_work_model_args(
     for field in bools:
         if args.get(field) is not None:
             payload[field] = coerce_bool(args.get(field))
+    refuse_archetype_patch(args)
     if not creating:
         refuse_conceptual_patch(args)
     return payload
+
+
+def refuse_archetype_patch(args: dict[str, Any]) -> None:
+    """Refuse any ticket edit that names `archetype`, pointing at the tool that owns it.
+
+    UNCONDITIONAL, unlike `refuse_conceptual_patch`, which is skipped while
+    creating: `archetype` is not a create-time value either, because a new
+    initiative has no pieces and the choice is deferred until its first one.
+
+    Load-bearing rather than belt-and-braces. `TicketUpdateArgs` is
+    `extra="ignore"`, so absence alone silently DROPS the key and answers 200 to
+    a write it discarded — which is how the archetype would appear to flip on
+    an edit that never touched it.
+    """
+    if "archetype" in args:
+        raise ValueError(
+            "archetype cannot be set through a ticket edit: it is chosen from the "
+            "initiative's dependency shape the first time it holds a piece and then "
+            "frozen, so changing it is an explicit action with a record. Use "
+            "loregarden_set_initiative_archetype."
+        )
 
 
 def refuse_conceptual_patch(args: dict[str, Any]) -> None:

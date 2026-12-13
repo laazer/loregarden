@@ -34,8 +34,8 @@ import inspect
 
 import pytest
 from loregarden.agents.registry import UI_DESIGN_AGENT_ID
-from loregarden.mcp import ux_answers_tools
-from loregarden.mcp.ux_answers_tools import HANDLERS
+from loregarden.mcp.operation_tools import operation_tool_schema
+from loregarden.mcp.tools import execute_tool
 from loregarden.models.domain import Artifact, ArtifactKind, Ticket
 from loregarden.services import ux_answers
 from loregarden.services.ux_answers import UxAnswers, UxState, latest_ux_answers, missing_ux_answers
@@ -156,7 +156,7 @@ def ticket_fixture(db_session: Session) -> Ticket:
 
 
 def _record(session: Session, ticket: Ticket, **payload) -> None:
-    HANDLERS[RECORD_TOOL](session, {"ticket_id": ticket.external_id, **payload})
+    execute_tool(session, RECORD_TOOL, {"ticket_id": ticket.external_id, **payload})
 
 
 def _held(session: Session, ticket: Ticket) -> str:
@@ -303,21 +303,93 @@ def test_an_empty_live_controls_list_is_not_the_same_as_saying_none_stay_live(
 
 
 @pytest.mark.parametrize("property_name", ["draft_survives", "retry_offered", "dismissible"])
-def test_an_error_state_that_does_not_claim_a_required_property_is_sent_back(
+def test_a_decided_false_error_state_property_is_an_answer(
     db_session: Session, ticket: Ticket, property_name: str
 ):
-    """AC10's four assertable properties for the error state. A `False` here is
-    a design that drops the operator's draft, offers no retry, or cannot be
-    dismissed — each one of which the criterion forbids."""
+    """AC10's four assertable properties: a decided `False` DECIDES one.
+
+    The first half of the pair. lg-code-knowledge-1342 decided its "could not
+    check" card must not be dismissible, and a checker that read `False` as
+    silence asked it to either claim a Dismiss it must not build or argue its
+    way out of the check. `False` is a claim the implementer is held to.
+    """
     _record(
         db_session,
         ticket,
         **_ui_output(error_state=_error_state(**{property_name: False})),
     )
 
+    assert _held(db_session, ticket) == ""
+
+
+@pytest.mark.parametrize("property_name", ["draft_survives", "retry_offered", "dismissible"])
+def test_an_unanswered_error_state_property_is_sent_back(
+    db_session: Session, ticket: Ticket, property_name: str
+):
+    """The other half: only the properties nobody answered are owed.
+
+    Omission rather than an explicit `False`, because that is the whole
+    distinction — the record is dumped with `exclude_none`, so an undecided
+    property is absent from the stored row.
+    """
+    error_state = _error_state()
+    error_state.pop(property_name)
+    _record(db_session, ticket, **_ui_output(error_state=error_state))
+
     held = _held(db_session, ticket)
-    assert held
-    assert property_name.split("_")[0] in held.lower(), held
+    assert f"error_state.{property_name}" in held, held
+
+
+def test_an_error_state_property_declined_in_accepted_limits_with_a_reason_passes(
+    db_session: Session, ticket: Ticket
+):
+    """A design may argue against a property, as lg-code-knowledge-1342 argued its
+    "could not check" card must not be dismissible, by naming it as a boundary it
+    does not claim, with the reason. Undecided here, since a decided `False`
+    passes on its own answer."""
+    error_state = _error_state()
+    error_state.pop("dismissible")
+    _record(
+        db_session,
+        ticket,
+        **_ui_output(
+            error_state=error_state,
+            accepted_limits=[
+                {
+                    "boundary": "the error state is NOT dismissible",
+                    "reason": "dismissing it leaves a card that reads as no collision",
+                }
+            ],
+        ),
+    )
+
+    assert _held(db_session, ticket) == ""
+
+
+@pytest.mark.parametrize(
+    "limit",
+    [
+        {"boundary": "the error state is NOT dismissible", "reason": ""},
+        {"boundary": "retry is not offered", "reason": "a retry cannot differ"},
+    ],
+    ids=["no-reason", "names-another-property"],
+)
+def test_an_undecided_property_needs_a_reasoned_limit_naming_it(
+    db_session: Session, ticket: Ticket, limit: dict
+):
+    """The limit is the second way to discharge an UNDECIDED property, so the
+    property is omitted here: a decided `False` would pass on its own answer and
+    prove nothing about the limit."""
+    error_state = _error_state()
+    error_state.pop("dismissible")
+    _record(
+        db_session,
+        ticket,
+        **_ui_output(error_state=error_state, accepted_limits=[limit]),
+    )
+
+    held = _held(db_session, ticket)
+    assert "error_state.dismissible" in held, held
 
 
 def test_a_ui_output_with_no_error_state_block_is_sent_back(db_session: Session, ticket: Ticket):
@@ -1056,7 +1128,7 @@ def test_the_design_recording_tool_cannot_write_a_built_surface_or_a_revision(
     `built_surface` the design agent could mint its own as-built block, and
     `missing_visual_qa_result`'s new hold would clear with nobody having looked.
     """
-    schema = ux_answers_tools.UX_ANSWERS_TOOL_DEFINITIONS[0]["inputSchema"]["properties"]
+    schema = operation_tool_schema(RECORD_TOOL)["properties"]
 
     assert "built_surface" not in schema
     assert "revision" not in schema
@@ -1066,7 +1138,7 @@ def test_the_design_recording_tool_accepts_every_new_design_field():
     """And the matching positive: a field the model validates that the tool's
     schema does not list is a field the design stage is held to and cannot
     send."""
-    schema = ux_answers_tools.UX_ANSWERS_TOOL_DEFINITIONS[0]["inputSchema"]["properties"]
+    schema = operation_tool_schema(RECORD_TOOL)["properties"]
 
     assert set(NEW_DESIGN_FIELDS) <= set(schema), sorted(set(NEW_DESIGN_FIELDS) - set(schema))
 
@@ -1141,3 +1213,27 @@ def test_the_amendment_amends_this_tickets_record_and_leaves_another_alone(
     assert latest_ux_answers(db_session, ticket).built_surface is not None
     assert latest_ux_answers(db_session, other).built_surface is None
     assert latest_ux_answers(db_session, other).revision == 0
+
+
+# ---- a re-recorded design output outranks the amendment it replaces -------------------
+
+
+def test_a_design_output_recorded_after_an_amendment_is_the_one_read(
+    db_session: Session, ticket: Ticket
+):
+    """Every writer of the kind, in the order that stranded blob-sprite-studio-224:
+    a design output, the visual lane's amendments, then the design stage
+    re-recording. The re-recorded output must be what readers and the design
+    hold see, not the amendment ranked above it."""
+    _record(db_session, ticket, **_ui_output())
+    _amend(db_session, ticket)
+    _amend(db_session, ticket)
+    amended = latest_ux_answers(db_session, ticket)
+
+    reason = "Sprite-sheet data only; no page or component in this repo changes."
+    _record(db_session, ticket, no_change_reason=reason)
+
+    latest = latest_ux_answers(db_session, ticket)
+    assert latest.no_change_reason == reason
+    assert latest.revision == amended.revision + 1
+    assert _held(db_session, ticket) == ""

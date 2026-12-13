@@ -1,6 +1,6 @@
 """Invariants over the lane queue: what an entry says against the work it names.
 
-Split out of `invariant_registry`, which sits at its line cap and re-exports them.
+`invariant_registry` lists them in `INVARIANTS`.
 """
 
 from __future__ import annotations
@@ -10,24 +10,31 @@ from datetime import date
 
 from loregarden.models.domain import (
     AgentRun,
+    AgentSlot,
     InvariantReentry,
     OrchestrationRun,
     QueuedRun,
     QueuePosition,
-    RunStatus,
     Ticket,
 )
+from loregarden.models.domain.enums import utcnow
+from loregarden.models.domain.status_groups import IN_PROGRESS_RUN_STATUSES
 from loregarden.services.invariants import Invariant, Violation
-from loregarden.services.parallel_queue import LIVE_ORCHESTRATION_STATUSES, WAITING_STATUSES
-from loregarden.services.queue_repair import held_but_blocked, rearm_held
+from loregarden.services.parallel_queue import (
+    LIVE_ORCHESTRATION_STATUSES,
+    WAITING_STATUSES,
+    last_lane_entry,
+    record_ghost_reclaim,
+    release_slot,
+)
+from loregarden.services.queue_lanes import QueueLaneService
+from loregarden.services.queue_repair import escalated_hold, held_but_blocked, rearm_held
+from loregarden.services.queue_slot_claims import claim_is_fresh, slot_is_busy_with_nothing
 from loregarden.services.settled_hold_checks import (
     reblock_settled_violations,
     settled_hold_violations,
 )
 from sqlmodel import Session, col, or_, select
-
-#: A shared-queue run is QUEUED while its entry waits, so only these are running.
-_RUNNING = (RunStatus.RUNNING, RunStatus.AWAITING_PERMISSION)
 
 
 def _waiting_with_live_work(session: Session) -> list[QueuedRun]:
@@ -42,7 +49,8 @@ def _waiting_with_live_work(session: Session) -> list[QueuedRun]:
             .where(col(QueuedRun.status).in_(WAITING_STATUSES))
             .where(
                 or_(
-                    col(AgentRun.status).in_(_RUNNING),
+                    # A shared-queue run is QUEUED while its entry waits, so only these are running.
+                    col(AgentRun.status).in_(IN_PROGRESS_RUN_STATUSES),
                     col(OrchestrationRun.status).in_(LIVE_ORCHESTRATION_STATUSES),
                 )
             )
@@ -138,5 +146,142 @@ SETTLED_HOLDS_READ_BLOCKED = Invariant(
     prevented_by=(
         "server/tests/test_held_repairs_settle_blocked.py::"
         "test_every_way_a_hold_settles_leaves_the_ticket_blocked"
+    ),
+)
+
+
+def _escalated_holds(session: Session) -> list[QueuedRun]:
+    held = session.exec(select(QueuedRun).where(QueuedRun.status == QueuePosition.REPAIRING)).all()
+    return [entry for entry in held if escalated_hold(session, entry)]
+
+
+def escalated_holds(session: Session) -> list[Violation]:
+    """`entered_at` is when the hold began: the moment the escalation was undone."""
+    return [
+        Violation(
+            subject_id=entry.id,
+            ticket_id=entry.ticket_id,
+            entered_at=entry.repairing_since,
+            detail=(
+                f"lane {entry.slot_number} is held to re-run a block on ticket {entry.ticket_id} "
+                "that its settlement escalated to a person"
+            ),
+        )
+        for entry in _escalated_holds(session)
+    ]
+
+
+def settle_escalated_holds(session: Session, violations: Sequence[Violation]) -> int:
+    """Settle each hold as the block it was; the lane service re-checks each entry."""
+    lanes = QueueLaneService(session)
+    settled = 0
+    for violation in violations:
+        entry = session.get(QueuedRun, violation.subject_id)
+        if entry is not None and entry.status == QueuePosition.REPAIRING:
+            settled += int(lanes.settle_escalated_hold(entry))
+    return settled
+
+
+ESCALATED_BLOCKS_HOLD_NO_LANE = Invariant(
+    name="escalated_blocks_hold_no_lane",
+    ticket="lg-workflow-integrity-3043",
+    statement=(
+        "no lane is held to re-run a failed stage whose block was settled under auto-repair "
+        "and escalated to a person"
+    ),
+    detect=escalated_holds,
+    repair=settle_escalated_holds,
+    reentry=InvariantReentry.DEFECT,
+    # The day after the guard was written: the live server keeps granting these
+    # holds until it reloads on the merged build.
+    since=date(2026, 12, 8),
+    prevented_by=(
+        "server/tests/test_lane_repair_hold.py"
+        "::test_a_block_whose_repair_turn_failed_does_not_hold_its_lane"
+    ),
+)
+
+
+def _ghost_lanes(session: Session) -> list[AgentSlot]:
+    """Slots that read busy, name no occupant, and whose claim may be taken.
+
+    The two legal ways a slot holds no ids are excluded by the same predicate
+    the lane and the sweep answer from, which is what makes `DEFECT` an honest
+    policy here rather than a guard that cries wolf:
+
+    - a slot just taken by `claim_free_slot` and not yet bound — both ids are
+      null on purpose, and it is inside `RESERVATION_GRACE`;
+    - a slot held for repair — it names its occupant, so it is not busy with
+      *nothing* at all, and the hold `reconcile_slots` recognises by that id
+      survives this pass untouched.
+
+    "Busy with an occupant that finished" is deliberately not here: that is the
+    ordinary residue `reconcile_slots` has swept since before 775, and a
+    detector merging the two would report a DEFECT re-entry every time a run
+    exited uncleanly.
+    """
+    now = utcnow()
+    return [
+        slot
+        for slot in session.exec(
+            select(AgentSlot)
+            .where(AgentSlot.is_available == False)  # noqa: E712
+            .order_by(col(AgentSlot.slot_number))
+        ).all()
+        if slot_is_busy_with_nothing(slot) and not claim_is_fresh(slot, now=now)
+    ]
+
+
+def _busy_lanes_with_no_occupant(session: Session) -> list[Violation]:
+    """`entered_at` is `assigned_at`: when the lane was taken is the only date a
+    slot carries, and it is the right one — the claim is what was never undone."""
+    violations: list[Violation] = []
+    for slot in _ghost_lanes(session):
+        last = last_lane_entry(session, slot.slot_number)
+        violations.append(
+            Violation(
+                subject_id=slot.id,
+                ticket_id=last.ticket_id if last else None,
+                entered_at=slot.assigned_at,
+                detail=(
+                    f"lane {slot.slot_number} reads busy with no occupant "
+                    f"(claimed {slot.assigned_at}); nothing can release it"
+                ),
+            )
+        )
+    return violations
+
+
+def _reclaim_busy_lanes(session: Session, violations: Sequence[Violation]) -> int:
+    """Give back exactly the lanes this pass detected, re-reading each first.
+
+    The existing ghost reclaim, narrowed to these subjects — not a call to
+    `reconcile_slots`, which would also reclaim rows this pass never detected
+    and never reported, while the count said it repaired one. Re-detecting is
+    what keeps a reservation that took the lane between the two reads: detect
+    and repair are two reads of a world that moves.
+    """
+    wanted = {v.subject_id for v in violations}
+    repaired = 0
+    for slot in _ghost_lanes(session):
+        if slot.id not in wanted:
+            continue
+        release_slot(session, slot)
+        record_ghost_reclaim(session, slot)
+        repaired += 1
+    return repaired
+
+
+EVERY_BUSY_LANE_HAS_AN_OCCUPANT = Invariant(
+    name="every_busy_lane_has_an_occupant",
+    ticket="lg-milestone-that-775",
+    statement="no execution slot reads busy with no occupant",
+    detect=_busy_lanes_with_no_occupant,
+    repair=_reclaim_busy_lanes,
+    reentry=InvariantReentry.DEFECT,
+    since=date(2026, 9, 21),
+    prevented_by=(
+        "server/tests/test_queue_lanes.py"
+        "::test_completion_releases_the_slot_the_entry_names_even_with_its_ids_cleared"
     ),
 )

@@ -19,15 +19,14 @@ from pathlib import Path
 from unittest import mock
 
 import pytest
-from loregarden.agents import cli_adapters, shared_stash_guard
+from loregarden.agents import cli_hook_settings, shared_stash_guard
 from loregarden.agents.cli_adapters import (
     STASH_GUARD_UNSUPPORTED,
-    build_interactive_invocation,
     build_triage_invocation,
-    chat_hook_settings,
     resolve_cli_invocation,
-    stage_run_hook_settings,
 )
+from loregarden.agents.cli_claude import build_interactive_invocation
+from loregarden.agents.cli_hook_settings import chat_hook_settings, stage_run_hook_settings
 from loregarden.agents.executors.tool_auto_approve import (
     denied_cli_tool_message,
     is_chat_auto_approved_cli_tool,
@@ -35,7 +34,7 @@ from loregarden.agents.executors.tool_auto_approve import (
 from loregarden.agents.shared_stash_guard import denial, stash_commands
 from loregarden.mcp.caller import ORCHESTRATED_ENV
 from loregarden.models.domain import CliAdapter
-from loregarden.services.git_subprocess import scrubbed_git_env
+from loregarden.services.git.git_subprocess import scrubbed_git_env
 from tests.repo_paths import REPO_ROOT
 
 SHA = "ddd1db5c299c442c5b1ebd4684c4e18b1a5f3c20"
@@ -96,7 +95,9 @@ ALLOWED = [
 def test_the_incidents_own_command_is_refused_and_told_what_to_do_instead():
     reason = denial(INCIDENT, agent_run=True)
     assert "checkpoint log" in reason
-    assert "temporary commit" in reason
+    assert "git show HEAD:<path>" in reason
+    # The agent rule forbids a stage committing; the refusal must not prescribe one.
+    assert "git commit" not in reason
 
 
 @pytest.mark.parametrize("command", ["git stash", "git stash pop"])
@@ -442,7 +443,9 @@ def test_every_adapter_says_whether_a_hook_reaches_its_shell():
 @pytest.mark.parametrize("adapter", [a for a, why in STASH_GUARD_UNSUPPORTED.items() if why])
 @pytest.mark.parametrize("build", [_stage, _triage])
 def test_an_adapter_no_hook_reaches_is_named_when_it_runs(build, adapter, tmp_path):
-    with mock.patch.object(cli_adapters.logger, "warning") as warning:
+    # `cli_hook_settings`, not `cli_adapters`: the warning moved with
+    # `warn_if_stash_unguarded` when that module was split out of it.
+    with mock.patch.object(cli_hook_settings.logger, "warning") as warning:
         build(tmp_path, adapter.value)
     assert STASH_GUARD_UNSUPPORTED[adapter] in warning.call_args.args
 

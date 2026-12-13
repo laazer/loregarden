@@ -1,4 +1,5 @@
-"""The autopilot's clock: each minute, apply schedules, then tick every plan that is on.
+"""The autopilot's clock: each minute, apply schedules, tick every plan that is on,
+then let Drive wake the triage thread of any initiative that stalled.
 
 A schedule turns a plan on (`AutopilotSchedule`): once at `start_at`, and each
 time its weekly `window` opens. It is edge-triggered, not level-triggered:
@@ -19,6 +20,7 @@ import logging
 from datetime import datetime
 
 from loregarden.config import settings
+from loregarden.core.periodic import run_every
 from loregarden.db.session import engine
 from loregarden.models.domain import (
     AutopilotAction,
@@ -36,6 +38,7 @@ from loregarden.services.initiative_autopilot import (
     set_autopilot,
     stop_autopilot,
 )
+from loregarden.services.initiative_drive import drive_ids, run_drive
 from sqlmodel import Session, col, select
 
 logger = logging.getLogger(__name__)
@@ -134,9 +137,21 @@ def _enabled_ids() -> list[str]:
         )
 
 
+def _drive_tick() -> None:
+    """After the autopilot, so a breaker it tripped this minute wakes the thread this minute."""
+    with Session(engine) as session:
+        initiative_ids = drive_ids(session)
+    for initiative_id in initiative_ids:
+        try:
+            with Session(engine) as session:
+                run_drive(session, initiative_id)
+        except Exception:  # noqa: BLE001 — one initiative's failure must not stop the others
+            logger.exception("Drive tick failed for initiative %s; continuing", initiative_id)
+
+
 def _tick() -> int:
     """Schedules first, so a plan they turn on is ticked this minute; then every
-    plan with autopilot on, each in its own session. Returns tickets queued."""
+    plan with autopilot on, each in its own session; then Drive. Returns tickets queued."""
     now = utcnow()
     for initiative_id in _scheduled_ids():
         try:
@@ -151,18 +166,8 @@ def _tick() -> int:
                 total += run_autopilot(session, initiative_id)
         except Exception:  # noqa: BLE001 — one initiative's failure must not stop the others
             logger.exception("Autopilot tick failed for initiative %s; continuing", initiative_id)
+    _drive_tick()
     return total
-
-
-async def run_autopilot_loop(interval_seconds: float) -> None:
-    while True:
-        try:
-            await asyncio.sleep(interval_seconds)
-            await asyncio.to_thread(_tick)
-        except asyncio.CancelledError:
-            raise
-        except Exception:  # noqa: BLE001 — the loop outliving a bad tick is the point
-            logger.exception("Autopilot loop iteration failed; continuing")
 
 
 def start_autopilot_loop(interval_seconds: float | None = None) -> asyncio.Task | None:
@@ -171,4 +176,7 @@ def start_autopilot_loop(interval_seconds: float | None = None) -> asyncio.Task 
         interval_seconds = settings.autopilot_interval_seconds
     if interval_seconds <= 0:
         return None
-    return asyncio.create_task(run_autopilot_loop(interval_seconds), name="initiative-autopilot")
+    return asyncio.create_task(
+        run_every(interval_seconds, _tick, logger=logger, what="Autopilot loop iteration"),
+        name="initiative-autopilot",
+    )

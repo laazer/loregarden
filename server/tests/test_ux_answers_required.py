@@ -13,7 +13,7 @@ from uuid import uuid4
 
 import pytest
 from loregarden.agents.registry import UI_DESIGN_AGENT_ID
-from loregarden.mcp.ux_answers_tools import HANDLERS
+from loregarden.mcp.tools import execute_tool
 from loregarden.models.domain import (
     AgentRun,
     OrchestrationRun,
@@ -124,7 +124,9 @@ def _stages(session: Session, ticket: Ticket) -> dict[str, StageStatus]:
 
 
 def _record(session: Session, ticket: Ticket, **answers) -> None:
-    HANDLERS["loregarden_record_ux_answers"](session, {"ticket_id": ticket.external_id, **answers})
+    execute_tool(
+        session, "loregarden_record_ux_answers", {"ticket_id": ticket.external_id, **answers}
+    )
 
 
 def test_a_design_pass_with_no_answers_goes_back_to_the_design_stage(db_session, ticket):

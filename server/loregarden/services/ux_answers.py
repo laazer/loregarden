@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Sequence
 from enum import StrEnum
 
 from loregarden.agents.registry import UI_DESIGN_AGENT_ID
@@ -154,11 +155,21 @@ class StateCopy(_Section):
 
 
 class ErrorState(_Section):
-    """The error state's four assertable properties."""
+    """The error state's four assertable properties.
 
-    draft_survives: bool = False
-    retry_offered: bool = False
-    dismissible: bool = False
+    The three booleans are `None` until the design DECIDES one, because a
+    decided `False` and an unanswered property are different answers and a
+    plain `bool` could not tell them apart: lg-code-knowledge-1342 decided its
+    "could not check" card must not be dismissible, and its `False` read as
+    silence. `None` is owed; `True` and `False` are both answers the
+    implementer is held to. The record is dumped with `exclude_none`, so an
+    undecided property is ABSENT from the stored row rather than stored as
+    null.
+    """
+
+    draft_survives: bool | None = None
+    retry_offered: bool | None = None
+    dismissible: bool | None = None
     #: Where the control goes when the cause has a known recovery.
     recovery_destination: str = ""
 
@@ -261,46 +272,78 @@ class UxAnswers(BaseModel):
     """The three answers, or the reason there are none. One line each: the check
     reads a field to the end of its line."""
 
-    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    #: `use_attribute_docstrings`: the field prose below is what the recording
+    #: tool's generated schema advertises to the design stage, so a field's
+    #: existence and its meaning are written in one place. It goes HERE, on the
+    #: model that declares the fields, because the config on a subclass (the
+    #: tool's `Call`, `services/operations/ux_answers_operations.py`) does not
+    #: reach a parent's fields. A `#:` comment is invisible to pydantic.
+    model_config = ConfigDict(
+        extra="forbid", str_strip_whitespace=True, use_attribute_docstrings=True
+    )
 
     question: str = ""
+    """One sentence from the operator's side: what this surface answers for them."""
     action: str = ""
+    """The link, button or filter they use next."""
     real_data: str = ""
+    """What it showed on real data (task sandbox), with at least one measured number."""
     no_change_reason: str = ""
+    """Instead of the three: why nobody can see this change (20+ characters)."""
 
-    #: Decided sections. Every one defaults to empty, and nothing here is
-    #: required on the model — see the module docstring for why that is the
-    #: whole design rather than an oversight.
+    # Decided sections. Every one defaults to empty, and nothing here is
+    # required on the model — see the module docstring for why that is the
+    # whole design rather than an oversight.
     state_copy: list[StateCopy] = Field(default_factory=list)
+    """Each state's literal copy and the controls that stay usable in it."""
     error_state: ErrorState | None = None
+    """What the error state does with the operator's draft, a retry and a dismissal."""
     thresholds: list[Threshold] = Field(default_factory=list)
+    """Every number the design decided, with the alternative it beat and why."""
     tie_breaks: list[TieBreak] = Field(default_factory=list)
+    """Each choice made, and the asymmetry that decided it."""
     accepted_limits: list[AcceptedLimit] = Field(default_factory=list)
+    """Each boundary the design does not claim, and why it does not claim it."""
     holds: list[DesignHold] = Field(default_factory=list)
+    """What a person must establish, what they do, and why no check can reach it."""
 
-    #: The surface record's own subject: the files this output governs. Shape-
-    #: validated repo-relative and never checked against the disk — the design
-    #: stage runs BEFORE the implementer writes them, so an existence check
-    #: would refuse every honest design on a new surface.
+    # The surface record's own subject: the files this output governs. Shape-
+    # validated repo-relative and never checked against the disk — the design
+    # stage runs BEFORE the implementer writes them, so an existence check
+    # would refuse every honest design on a new surface.
     primary_target: str = ""
+    """The repo-relative source file this design governs, e.g.
+    client/src/pages/Review.tsx. It need not exist on disk yet."""
     related_targets: list[str] = Field(default_factory=list)
+    """The other repo-relative files it governs. A second surface goes here:
+    there is one surface record per ticket."""
 
-    #: What the surface is for, and the authority its decisions carry. Both
-    #: refuse silence in `_undecided` rather than defaulting: a default mode
-    #: makes every unnamed surface read as an operator one and silences the
-    #: restraint below, and a default effect makes silence claim an answer.
+    # What the surface is for, and the authority its decisions carry. Both
+    # refuse silence in `_undecided` rather than defaulting: a default mode
+    # makes every unnamed surface read as an operator one and silences the
+    # restraint below, and a default effect makes silence claim an answer.
     mode: SurfaceMode | None = None
+    """What the surface is for: persuade, operate, read or experience. There is
+    no default, because the same instruction inverts across them."""
     signature_move: list[str] = Field(default_factory=list)
+    """On an operate surface: the ONE move that is this surface's own. The mode
+    lends type, palette, density and one signature move — never the layout, the
+    navigation model or the controls."""
     standard_components: list[str] = Field(default_factory=list)
+    """On an operate surface: the platform components it is built from."""
     global_system_effect: GlobalSystemEffect | None = None
+    """scoped_adaptation or changes_global_system. Silence is not either answer."""
     global_system_note: str = ""
+    """The bound in words (20+ characters): who approved it, against which
+    revision, and how far the decision reaches."""
 
-    #: What the visual lane measured, amended on by `amend_with_built_surface`
-    #: and written by nothing else. `revision` is what makes the amendment
-    #: findable: it lives inside `content_json`, so `latest_ux_answers` sorts on
-    #: it in Python rather than in SQL.
     built_surface: BuiltSurface | None = None
+    """What the visual lane measured, amended on by `amend_with_built_surface`
+    and written by nothing else. Held back from the design stage's own tool."""
     revision: int = 0
+    """What makes the amendment findable: it lives inside `content_json`, so
+    `latest_ux_answers` sorts on it in Python rather than in SQL. Held back from
+    the design stage's own tool."""
 
     @model_validator(mode="after")
     def _as_the_check_reads_them(self) -> UxAnswers:
@@ -434,7 +477,7 @@ def _undecided(answers: UxAnswers) -> list[str]:
         *_mode_undecided(answers),
         *_authority_undecided(answers),
         *_states_undecided(answers.state_copy),
-        *_error_state_undecided(answers.error_state),
+        *_error_state_undecided(answers.error_state, answers.accepted_limits),
         *_argument_undecided(answers),
     ]
 
@@ -539,21 +582,50 @@ def _states_undecided(decided: list[StateCopy]) -> list[str]:
     return owed
 
 
-def _error_state_undecided(error_state: ErrorState | None) -> list[str]:
+def _declines(limits: list[AcceptedLimit], property_name: str) -> bool:
+    """Whether an accepted limit, with its reason, names ``property_name`` as not claimed.
+
+    A property is named by its own word in the limit's boundary ("the error state
+    is NOT dismissible"). A limit with no reason does not count: it is owed
+    already, by `_argument_undecided`.
+
+    This is the second way to answer one, and it stands beside the first: a
+    design that decides `False` has answered, and a design that leaves the
+    property undecided may still discharge it by arguing the boundary here.
+    """
+    word = re.compile(rf"\b{re.escape(property_name)}\b", re.IGNORECASE)
+    return any(limit.reason and word.search(limit.boundary) for limit in limits)
+
+
+def _error_state_undecided(
+    error_state: ErrorState | None, limits: list[AcceptedLimit]
+) -> list[str]:
+    """What the error state owes: the properties nobody answered, and no others.
+
+    A property is owed while it is `None`. A decided `False` is an answer, and
+    one the implementer is held to as firmly as a `True`:
+    lg-code-knowledge-1342 decided its "could not check" card must not be
+    dismissible, since dismissing it reads as "no collision", and its `False`
+    was refused as silence — a checker that cannot hear "no" asks every design
+    that means it to either lie or argue its way out. A design may still
+    discharge an undecided property by naming it in `accepted_limits` with its
+    reason, which the visual lane reports as accepted rather than as a finding.
+    """
     if error_state is None:
         return [
             "the error state's four properties (error_state: draft_survives, retry_offered, "
             "dismissible, and the destination a known recovery opens)"
         ]
-    claimed = (
+    decided = (
         ("draft_survives", error_state.draft_survives),
         ("retry_offered", error_state.retry_offered),
         ("dismissible", error_state.dismissible),
     )
     owed = [
-        f"error_state.{name}, which this design does not claim"
-        for name, is_claimed in claimed
-        if not is_claimed
+        f"error_state.{name}: answer it true or false, or name it in accepted_limits with "
+        "the reason this design does not decide it"
+        for name, answer in decided
+        if answer is None and not _declines(limits, name)
     ]
     if not _names_a_destination(error_state.recovery_destination):
         owed.append(
@@ -590,6 +662,105 @@ def _argument_undecided(answers: UxAnswers) -> list[str]:
     return owed
 
 
+def _stored_rows(session: Session, ticket: Ticket) -> Sequence[Artifact]:
+    """Every `ux_answers` row ``ticket`` has stored.
+
+    The `Artifact.ticket_id ==` clause is load-bearing: without it a reader
+    ranks another ticket's record first and a writer hands this ticket a
+    revision taken from somebody else's history.
+    """
+    return session.exec(
+        select(Artifact).where(
+            Artifact.ticket_id == ticket.id, Artifact.kind == ArtifactKind.UX_ANSWERS
+        )
+    ).all()
+
+
+def stored_body(artifact: Artifact) -> dict[str, object] | None:
+    """``artifact``'s stored body as a JSON object, or None when it is not one.
+
+    **The ONE place this column is parsed.** `content_json` is free text and
+    nothing on the table constrains it, so every question asked of a stored row
+    — what revision it claims, whether the shadow invariant's repair can copy
+    it forward — is asked through here. Two independent `json.loads` over one
+    column is how `raw_revision` came to be total against an enumerated list of
+    exceptions while `stored_body` was total against a closed shape: the second
+    catalogue missed `OverflowError`, and an `ArithmeticError` out of the rank
+    key passes every catch site, all of which catch `ValueError`
+    (lg-carry-product-3026 R3).
+
+    A fresh dict rather than the parsed object, so a caller may assign into it
+    without editing anything shared — `restore_newest_design_output` copies a
+    body forward and moves only `revision`, and a body that is not a JSON
+    object cannot take that assignment. Making the rank key total
+    (lg-carry-product-3026 R6) widened that detector over bodies the repair
+    still could not read, so the raise moved from the detector to the repair —
+    onto the reconcile timer, after `run_invariant` had already written the
+    re-entry finding (lg-carry-product-3228). Asking here, once, is what keeps
+    the two halves from parting.
+    """
+    try:
+        # Narrowed to the two failures a parse of this column has: `json.loads`
+        # raises ValueError on a body that is not JSON, and `{**x}` raises
+        # TypeError on JSON that is not an object (a list, a string, a number,
+        # null). Both mean "there is no object here", which is None. Nothing
+        # beyond the parse happens inside the `try`, which is what keeps this
+        # list closed — see `raw_revision` for the hole that opened when a
+        # coercion sat in here too.
+        return {**json.loads(artifact.content_json or "{}")}
+    # py-silent: allow - the answer IS the return value, not a swallow: None
+    # means "not a JSON object", which every caller branches on. Nothing is
+    # lost either — the row is handed to `latest_ux_answers_is_readable`, which
+    # reports it on every pass with the act that clears it.
+    except (ValueError, TypeError):
+        return None
+
+
+def raw_revision(artifact: Artifact) -> int:
+    """The revision ``artifact`` CLAIMS, read from its stored body without trusting it.
+
+    Total, and total by SHAPE rather than by a list of exceptions: the body is
+    parsed once by `stored_body`, and the stored value is then READ, not
+    coerced. Anything that is not an `int` claims nothing, which is 0 — a body
+    that is not JSON, JSON that is not an object, and a `revision` that is a
+    float, a numeric string, a bool or `null` all answer 0. Ranking runs over
+    rows the model refuses, so a rank key that raises only moves the outage one
+    layer down, where no catch site is watching for it.
+
+    `int()` used to do this job and it was wrong twice over. It RAISED on a
+    `revision` of `1e400` — valid RFC 8259 JSON, which `json.loads` makes
+    `float('inf')` and `int` refuses with `OverflowError`, an `ArithmeticError`
+    that no catch site holds (every one of them catches `ValueError`), so it
+    escaped all four readers, refused the re-record remedy through
+    `next_ux_revision`, and killed both reconcile detectors on the periodic
+    pass. And where it did not raise it INVENTED: `2.7` ranked 2, `"3"` ranked
+    3, `True` ranked 1 — revisions no row ever claimed. `type(...) is int`, not
+    `isinstance`, because `isinstance(True, int)` is True and a bool claims no
+    revision either.
+
+    0 is the right default in both directions: every row stored today carries no
+    `revision` at all, and the amendment's first write is `revision + 1`.
+
+    Public because it is reused: `ux_answers_revisions` imports it rather than
+    keeping a second copy. The two modules share this reader and NOT their sort
+    keys: `latest_ux_answers` ranks `(revision, created_at)` while `_shadowed`
+    ranks `(created_at, revision)` precisely to detect the two disagreeing.
+    """
+    body = stored_body(artifact)
+    claimed = body.get("revision", 0) if body is not None else 0
+    return claimed if type(claimed) is int else 0
+
+
+def latest_stored_row(artifacts: Sequence[Artifact]) -> Artifact:
+    """The row `latest_ux_answers` would return out of ``artifacts``.
+
+    Ranked `(raw revision, created_at)`, on the raw stored field, so the choice
+    is made before anything is validated. Shared with the readability invariant,
+    which must ask the same question of the same rows.
+    """
+    return max(artifacts, key=lambda artifact: (raw_revision(artifact), artifact.created_at))
+
+
 def latest_ux_answers(session: Session, ticket: Ticket) -> UxAnswers | None:
     """The answers last recorded for ``ticket``, or None when it has none.
 
@@ -599,26 +770,71 @@ def latest_ux_answers(session: Session, ticket: Ticket) -> UxAnswers | None:
     share a `created_at` with the design output it amends — a tie SQLite breaks
     by rowid, which is to say by luck.
 
+    **The read is lazy, and that is this function's contract.** Candidates are
+    ranked on the RAW `revision` and only the winner is validated. Validating
+    every row first turned one row written under a looser model into a
+    permanent outage on four readers, over append-only history no agent can
+    repair: a ticket with a valid newer record could not be read at all
+    (lg-carry-product-3026).
+
     A recorded artifact that no longer validates raises ``ValueError`` naming
     THAT row: this module wrote it, so a row that fails is a defect, not an
     answer, and whoever reads the hold is sent to the row that failed rather
-    than to one that validates fine.
+    than to one that validates fine. The raise is kept for the row RETURNED —
+    an older row nobody reads harms nobody, and skipping an invalid row that
+    wins would hand back a record the ticket superseded.
     """
-    artifacts = session.exec(
-        select(Artifact).where(
-            Artifact.ticket_id == ticket.id, Artifact.kind == ArtifactKind.UX_ANSWERS
-        )
-    ).all()
-    recorded = [(_validated(ticket, artifact), artifact) for artifact in artifacts]
-    if not recorded:
+    artifacts = _stored_rows(session, ticket)
+    if not artifacts:
         return None
-    answers, _artifact = max(recorded, key=lambda entry: (entry[0].revision, entry[1].created_at))
-    return answers
+    return _validated(ticket, latest_stored_row(artifacts))
+
+
+def next_ux_revision(session: Session, ticket: Ticket) -> int:
+    """The revision a new design output for ``ticket`` takes: one past the highest stored.
+
+    `latest_ux_answers` ranks by revision before time, and the visual lane's
+    amendment carries `revision + 1`. A design output re-recorded after an
+    amendment at revision 0 therefore read as OLDER than the amendment it
+    replaced, so the design stage could never supersede it: blob-sprite-studio-224
+    re-recorded twice and was held on a revision-3 amendment both times, until
+    the convergence guard blocked it as stuck.
+
+    **It validates nothing, so it cannot raise.** The only writer of a design
+    output calls it (`operations/ux_answers_operations._record`), so while it
+    read through `latest_ux_answers` the act both of the visual lane's held
+    messages name — "re-record the design answers, then report pass again" —
+    was refused by the record tool with the very `ValueError` that caused the
+    hold. Counting past the highest RAW revision, rather than the highest
+    readable one, also keeps the re-record above the unreadable row it
+    supersedes instead of tying with it.
+    """
+    return (
+        max((raw_revision(artifact) for artifact in _stored_rows(session, ticket)), default=-1) + 1
+    )
+
+
+def unreadable_reason(artifact: Artifact) -> str:
+    """Why ``artifact`` can no longer be read back, or "" when it reads fine.
+
+    The question `_validated` asks, without the raise, for the readability
+    invariant's detector: a detector that validated by catching the reader's
+    own exception would have to re-derive which row the reader picked.
+    """
+    try:
+        _parsed(artifact)
+    except (ValidationError, ValueError) as exc:
+        return str(exc)
+    return ""
+
+
+def _parsed(artifact: Artifact) -> UxAnswers:
+    return UxAnswers.model_validate(json.loads(artifact.content_json or "{}"))
 
 
 def _validated(ticket: Ticket, artifact: Artifact) -> UxAnswers:
     try:
-        return UxAnswers.model_validate(json.loads(artifact.content_json or "{}"))
+        return _parsed(artifact)
     except (ValidationError, ValueError) as exc:
         raise ValueError(
             f"{ticket.external_id}'s recorded UX answers ({artifact.id}) no longer validate: {exc}"

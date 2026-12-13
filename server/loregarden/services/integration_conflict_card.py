@@ -33,8 +33,8 @@ from loregarden.models.domain import (
     EventType,
     HumanActionTier,
     Ticket,
-    utcnow,
 )
+from loregarden.services import approval_state
 from loregarden.services.prepared_action import PreparedAction
 from sqlmodel import Session, select
 
@@ -65,9 +65,12 @@ def _message(branch: str, base: str, files: tuple[str, ...], automatic: str) -> 
         f"{listed}\n\n"
         f"Until this is resolved, every stage run in this tree refuses to start, and chat "
         f"turns run on `{branch}` as it is, without `{base}`'s newer commits.\n\n"
-        f"Resolve it by merging `{base}` into `{branch}` in a throwaway worktree, fixing the "
-        f"files above, and committing. This card closes itself once the branch takes "
-        f"`{base}` cleanly."
+        f"First try `loregarden_repair_integration_branch` on any ticket in the tree: it "
+        f"moves `{branch}` to `{base}` when `{base}` already holds its work (a squash "
+        f"publish), merges when the merge is clean, and otherwise hands the conflict to the "
+        f"merge agent. If it reports `conflicted`, merge `{base}` into `{branch}` in a "
+        f"throwaway worktree, fix the files above, and commit. This card closes itself once "
+        f"the branch takes `{base}` cleanly."
     )
 
 
@@ -76,7 +79,8 @@ def _command(branch: str, base: str) -> str:
     return f"git worktree add {worktree} {branch} && git -C {worktree} merge {base}"
 
 
-def _pending(session: Session, root: Ticket, title: str) -> list[Approval]:
+def pending_cards(session: Session, root: Ticket, title: str) -> list[Approval]:
+    """The pending human-action cards on ``root`` titled ``title``."""
     return list(
         session.exec(
             select(Approval).where(
@@ -105,7 +109,7 @@ def report_integration_conflict(
     """
     title = conflict_card_title(branch, base)
     message = _message(branch, base, files, automatic)
-    existing = _pending(session, root, title)
+    existing = pending_cards(session, root, title)
     if existing:
         card = existing[0]
         # The periodic sweep reports without `automatic`; it must not erase the
@@ -155,11 +159,12 @@ def report_integration_conflict(
 
 def clear_integration_conflict(session: Session, root: Ticket, *, branch: str, base: str) -> int:
     """Close the pending card for ``branch``, if any. Returns how many closed."""
-    cards = _pending(session, root, conflict_card_title(branch, base))
+    cards = pending_cards(session, root, conflict_card_title(branch, base))
     for card in cards:
-        card.status = ApprovalStatus.APPROVED
+        approval_state.transition(
+            card, ApprovalStatus.APPROVED, caller="clear_integration_conflict"
+        )
         card.resolved_by = RESOLVED_BY_SWEEP
-        card.resolved_at = utcnow()
         session.add(card)
     if not cards:
         return 0

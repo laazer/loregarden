@@ -5,9 +5,16 @@ stage. A canary run that night would have found it the night the declaration
 moved onto a branch, at the cost of one throwaway ticket instead of five real
 stages. This module starts and settles those canaries; it holds no clock of its
 own. The reconciliation pass (`reconciliation.PERIODIC_STEPS`) calls
-`settle_canaries` and then `start_due_canaries` on its timer, and a night is
-due only inside its window (`settings.nightly_canary_utc_hour` plus
-`nightly_canary_window_hours`), once per workspace (the row's unique night).
+`settle_canaries` and then `start_due_canaries` on its timer. A night starts at
+`settings.nightly_canary_utc_hour` UTC and stays due until the next one starts,
+once per workspace (the row's unique night).
+
+**A night the server slept through.** The timer only runs while the server
+does, and a machine asleep at the hour used to skip that night without a trace:
+nothing was written, and the doctor kept reporting the last pass as current. So
+a night is caught up late, whenever the server is back before the next one
+starts, and a night that passes with the server down throughout is written as a
+`CanaryStatus.MISSED` row when the next canary starts, which the doctor reports.
 
 **What a canary is.** A parentless milestone and one feature under it, created
 through `TicketService.create_ticket` with the canary row written in the same
@@ -31,7 +38,11 @@ uses, so it runs exactly what a real ticket runs:
 runs first; a gap there is the canary's failure, found at zero tokens.
 
 **Settling.** A canary that reaches done passed: its cost is recorded, the
-workspace's failure card closes, and its tickets are purged. One that blocks,
+workspace's failure card closes, and its tickets are purged. So did one parked
+at a gate that only a person may answer (`waits_on_a_persons_judgment`): a
+real ticket stops there by design, not by defect, and waiting for nobody would
+only fail it at the timeout. The stage is recorded on the row, since the
+stages after it went unexercised. One that blocks,
 parks for a person or closes short of done failed at that stage, and one still
 running at `nightly_canary_timeout_hours` failed by timeout. A failure is
 recorded on the row and reported as a doctor finding and an inbox card
@@ -46,11 +57,14 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
-from datetime import datetime, timedelta
+from datetime import date, datetime, time, timedelta
 
 from loregarden.config import settings
 from loregarden.models.domain import (
     AgentRun,
+    Approval,
+    ApprovalKind,
+    ApprovalStatus,
     CanaryFailurePoint,
     CanaryStatus,
     StageStatus,
@@ -62,15 +76,17 @@ from loregarden.models.domain import (
     comparable_utc,
     utcnow,
 )
+from loregarden.services.autopilot_sign_off import signer_for_gate
 from loregarden.services.canary_findings import close_failure_card, file_failure_card
 from loregarden.services.canary_purge import canary_tickets, purge_canary
+from loregarden.services.exit_action_ledger import gate_is_operator_judgment_only
 from loregarden.services.orchestration_profile import (
     ProfileUnreadableError,
     resolve_orchestration_profile,
 )
 from loregarden.services.queue_lanes import QueueLaneService, least_busy_lane
-from loregarden.services.run_token_usage import totals_for
-from loregarden.services.ticket_service import TicketService
+from loregarden.services.runs.run_token_usage import totals_for
+from loregarden.services.tickets.ticket_service import TicketService
 from loregarden.services.workspace_paths import resolve_workspace_root
 from loregarden.services.workspace_readiness import workspace_gaps
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
@@ -99,19 +115,22 @@ def queue_canary(session: Session, ticket: Ticket) -> None:
 # ---- when ------------------------------------------------------------------
 
 
-def open_night(now: datetime) -> str | None:
-    """The night whose start window ``now`` falls in, as `YYYY-MM-DD`, or None.
+def night_start(night: date) -> datetime:
+    """When ``night`` starts: `nightly_canary_utc_hour` UTC on its date (naive UTC)."""
+    return datetime.combine(night, time(hour=settings.nightly_canary_utc_hour))
 
-    A night starts at `nightly_canary_utc_hour` UTC on its date and may start
-    canaries for `nightly_canary_window_hours` after that.
+
+def due_night(now: datetime) -> str:
+    """The latest night that has started by ``now``, as `YYYY-MM-DD`.
+
+    It stays due until the next night starts, so a canary the server was not
+    up to start at the hour starts late instead of not at all.
     """
     now = comparable_utc(now)
-    start = now.replace(hour=settings.nightly_canary_utc_hour, minute=0, second=0, microsecond=0)
-    if start > now:
-        start -= timedelta(days=1)
-    if now - start >= timedelta(hours=settings.nightly_canary_window_hours):
-        return None
-    return start.date().isoformat()
+    night = now.date()
+    if comparable_utc(night_start(night)) > now:
+        night -= timedelta(days=1)
+    return night.isoformat()
 
 
 def active_workspaces(session: Session) -> list[Workspace]:
@@ -138,10 +157,7 @@ def start_due_canaries(
     """
     if not settings.nightly_canary_enabled or settings.sandbox:
         return []
-    now = now or utcnow()
-    night = open_night(now)
-    if night is None:
-        return []
+    night = due_night(now or utcnow())
     started = []
     for workspace in active_workspaces(session):
         run = start_canary(session, workspace, night, dispatch=dispatch)
@@ -161,6 +177,61 @@ def _has_canary(session: Session, workspace: Workspace, night: str) -> bool:
         ).first()
         is not None
     )
+
+
+def record_missed_nights(session: Session, workspace: Workspace, night: str) -> list[str]:
+    """Write a MISSED row for every night between the workspace's last one and ``night``.
+
+    Nothing before the workspace's first canary is missed: a workspace with no
+    row yet has no nights owed. Returns the nights written.
+    """
+    last = session.exec(
+        select(WorkspaceCanaryRun.night)
+        .where(WorkspaceCanaryRun.workspace_id == workspace.id)
+        .order_by(col(WorkspaceCanaryRun.night).desc())
+    ).first()
+    if last is None:
+        return []
+    missed = []
+    day = date.fromisoformat(last) + timedelta(days=1)
+    until = date.fromisoformat(night)
+    while day < until:
+        missed.append(day)
+        day += timedelta(days=1)
+    if not missed:
+        return []
+    hour = settings.nightly_canary_utc_hour
+    for day in missed:
+        start = night_start(day)
+        session.add(
+            WorkspaceCanaryRun(
+                workspace_id=workspace.id,
+                night=day.isoformat(),
+                status=CanaryStatus.MISSED,
+                cause=(
+                    f"No canary started for {day.isoformat()}: the server was not running at "
+                    f"any point from {hour:02d}:00 UTC that day until the next night's start "
+                    f"(or the canary was off for {workspace.slug} then)."
+                ),
+                started_at=start,
+                finished_at=start,
+            )
+        )
+    try:
+        session.commit()
+    except (
+        IntegrityError
+    ):  # silent-ok: a concurrent pass wrote these nights first; they are recorded
+        session.rollback()
+        return []
+    nights = [day.isoformat() for day in missed]
+    logger.warning(
+        "Nightly canary for %s missed %d night(s): %s",
+        workspace.slug,
+        len(nights),
+        ", ".join(nights),
+    )
+    return nights
 
 
 def _claim_night(session: Session, workspace: Workspace, night: str) -> WorkspaceCanaryRun | None:
@@ -188,12 +259,14 @@ def start_canary(
     try:
         profile = resolve_orchestration_profile(workspace)
     except ProfileUnreadableError as exc:
+        record_missed_nights(session, workspace, night)
         run = _claim_night(session, workspace, night)
         if run is not None:
             fail(session, run, CanaryFailurePoint.SETUP, f"its orchestration profile: {exc}")
         return run
     if not profile.canary.enabled:
         return None
+    record_missed_nights(session, workspace, night)
     run = _claim_night(session, workspace, night)
     if run is None:
         return None
@@ -313,9 +386,10 @@ def fail(
         file_failure_card(session, run, workspace)
 
 
-def _pass(session: Session, run: WorkspaceCanaryRun, now: datetime) -> None:
+def _pass(session: Session, run: WorkspaceCanaryRun, now: datetime, *, note: str = "") -> None:
     _record_cost(session, run, now)
     run.status = CanaryStatus.PASSED
+    run.cause = note
     session.add(run)
     session.commit()
     workspace = session.get(Workspace, run.workspace_id)
@@ -346,6 +420,31 @@ def purge(session: Session, run: WorkspaceCanaryRun, now: datetime) -> bool:
     return not detail
 
 
+def waits_on_a_persons_judgment(session: Session, ticket: Ticket) -> bool:
+    """Whether ``ticket`` is parked at a gate only a person may answer.
+
+    The gate asks operator judgment and nothing else, and `signer_for_gate`,
+    the one rule for who signs, leaves it to a person. A gate automation will
+    sign is not this: the canary waits for the signature. A grant or a recheck
+    is not either: it asks for something a passing canary should never need.
+    """
+    if ticket.workflow_stage_status is not StageStatus.AWAITING:
+        return False
+    gate = session.exec(
+        select(Approval).where(
+            Approval.ticket_id == ticket.id,
+            Approval.kind == ApprovalKind.WORKFLOW_GATE,
+            Approval.status == ApprovalStatus.PENDING,
+            Approval.stage_key == ticket.workflow_stage_key,
+        )
+    ).first()
+    return (
+        gate is not None
+        and gate_is_operator_judgment_only(gate)
+        and signer_for_gate(session, ticket, None, gate) is None
+    )
+
+
 def _settle_running(session: Session, run: WorkspaceCanaryRun, now: datetime) -> None:
     ticket = session.get(Ticket, run.canary_ticket_id) if run.canary_ticket_id else None
     if ticket is None:
@@ -361,6 +460,15 @@ def _settle_running(session: Session, run: WorkspaceCanaryRun, now: datetime) ->
         _pass(session, run, now)
         return
     stage = ticket.workflow_stage_key
+    if waits_on_a_persons_judgment(session, ticket):
+        _pass(
+            session,
+            run,
+            now,
+            note=f"Reached `{stage}`, whose gate waits on a person's judgment; "
+            "the stages after it were not exercised.",
+        )
+        return
     if ticket.state in _STOPPED or ticket.workflow_stage_status is StageStatus.BLOCKED:
         fail(
             session,

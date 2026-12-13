@@ -18,7 +18,7 @@ import logging
 from datetime import datetime, timezone
 from pathlib import Path
 
-from loregarden.agents.cli_adapters import CliInvocation
+from loregarden.agents.cli_invocation import CliInvocation
 from loregarden.agents.executors.read_paths import record_read_paths
 from loregarden.agents.usage_absent import (  # noqa: F401 - re-export for callers
     ensure_terminal_usage_status,
@@ -29,7 +29,7 @@ from loregarden.agents.usage_absent import (  # noqa: F401 - re-export for calle
 from loregarden.agents.usage_record import record_usage
 from loregarden.models.domain import AgentRun, RunStatus, Ticket
 from loregarden.services.artifact_records import RUN_CONTEXT_ARTIFACT_TITLE
-from loregarden.services.git_commit_push_service import paths_committed_since
+from loregarden.services.git.git_tree_paths import paths_committed_since
 from loregarden.services.worktree_snapshot import TreeSnapshot, read_tree
 from sqlmodel import Session
 

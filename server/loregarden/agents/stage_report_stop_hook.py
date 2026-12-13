@@ -33,7 +33,7 @@ settling as a pass after the run. Both read the database the server names
 with ``--db``, read-only, and let the stop through, saying why on stderr,
 whenever they cannot run.
 
-Wired in by ``cli_adapters.stage_report_hook_settings``; run as
+Wired in by ``cli_hook_settings.stage_report_hook_settings``; run as
 ``python -m loregarden.agents.stage_report_stop_hook --db <path>``.
 """
 
@@ -51,7 +51,7 @@ from loregarden.agents.stage_report_criteria import unsettled_refusal
 from loregarden.agents.stage_report_reject import unshown_reject_refusal
 from loregarden.mcp.caller import GROUP_STAGE_KEYS_ENV, RUN_ID_ENV
 from loregarden.models.domain import StageReportStatus
-from loregarden.services.stage_report import (
+from loregarden.services.stages.stage_report import (
     REPORT_BLOCK_REMINDER,
     StageReport,
     parse_stage_report,

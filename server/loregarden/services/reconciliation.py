@@ -43,10 +43,10 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from loregarden.services.base_delivery import record_base_holdings
+from loregarden.services.capacity.docker_reaper import reap_docker_leases
 from loregarden.services.chat_feature_loop import advance_feature_loops
 from loregarden.services.chat_wait_watch import poll_chat_waits
 from loregarden.services.dependency_release import mark_parked_waits
-from loregarden.services.docker_reaper import reap_docker_leases
 from loregarden.services.done_ticket_ship import (
     probe_all_workspaces,
     retract_resolved_ships,
@@ -54,36 +54,55 @@ from loregarden.services.done_ticket_ship import (
 from loregarden.services.integration_branch_health import check_integration_branches
 from loregarden.services.intervention_review import run_weekly_reviews
 from loregarden.services.invariant_registry import (
+    ABANDONED_LAND_VERIFY_CHECKOUTS_ARE_RECLAIMED,
     ACTIVE_WORKTREE_ROWS_HAVE_THEIR_CHECKOUT,
+    ANSWERS_OUTRANK_THE_ASKING_RUN,
     AWAITING_STAGES_ARE_ASKED,
     BLOCK_REASONS_CARRY_NO_TERMINAL_CODES,
     BLOCK_REASONS_NAME_A_CAUSE,
+    BLOCKS_TAKE_THEIR_FAILED_RUNS_KIND,
     BRIEFINGS_COUNT_WHAT_THEY_DELIVERED,
     CAPACITY_BLOCKS_RESUME,
     CAPACITY_WAITS_ARE_NOT_WORK,
+    CHAT_TURNS_CANCELLED_WHILE_QUEUED_STAY_UNSTARTED,
+    CHECKOUTS_FOLLOW_THEIR_BRANCH,
     CHECKOUTS_KEEP_THEIR_BRANCH,
     CLEANED_WORKTREE_ROWS_LEAVE_NO_CHECKOUT,
+    CLEANED_WORKTREE_ROWS_LEAVE_NO_REGISTRATION,
+    CLEARED_PIECES_NAME_ADMITTED_EVIDENCE,
     CLOSED_TICKETS_HAVE_CLOSED_WORKFLOWS,
     CLOSED_TICKETS_HOLD_NO_PENDING_CARDS,
     CLOSED_TICKETS_HOLD_NO_PENDING_HANDOVERS,
     CLOSED_TICKETS_TAKE_NO_ANSWERS,
     CONCLUDED_RUNS_GRADE_THEIR_LEARNINGS,
+    DELIVERIES_OUTSIDE_THE_PIPELINE_ARE_RECORDED,
     DIFFS_SHOW_NO_DELETED_FILE_HEADER,
     DONE_TICKET_SHIP_IS_OBSERVABLE,
     DONE_TICKETS_CARRY_NO_BLOCK,
     DONE_TICKETS_HAVE_SETTLED_CRITERIA,
+    ESCALATED_BLOCKS_HOLD_NO_LANE,
     EVERY_BLOCK_IS_SETTLED,
     EVERY_BUSY_LANE_HAS_AN_OCCUPANT,
     EXHAUSTED_GATES_BLOCK,
     EXTERNAL_RUNS_RECORD_THEIR_START,
     FAILED_RUNS_HAVE_A_FAILURE_KIND,
+    FANOUT_ATTEMPTS_END_WITH_THEIR_RUN,
+    FINAL_RUNS_RECORD_THEIR_COMPLETION,
     FINDINGS_OUTLIVE_THEIR_SOURCE,
     FINISHED_PASSES_CLOSE_THEIR_CARRIER,
+    FINISHED_RUNS_LEAVE_NO_WAITING_APPROVAL,
+    FINISHED_TICKETS_HOLD_NO_UNLANDED_WORK,
+    FINISHED_TICKETS_LEAVE_NO_LANDED_BRANCH,
+    FINISHED_TICKETS_RELEASE_LANDED_TREES,
     FIXABLE_LAND_FAILURES_GET_A_REPAIR_TURN,
     FOLLOW_UPS_LEAVE_THEIR_SOURCE,
+    HANDOFFS_DEFER_NO_REQUIRED_ITEM,
+    HANDOFFS_LEAVE_NO_REQUIRED_ITEM_UNFINISHED,
     HELD_REPAIRS_READ_IN_PROGRESS,
     HELD_TICKETS_RESUME,
+    IDLE_SYMBOL_MAP_PARTITIONS_RETIRE,
     IDLE_TICKETS_ARE_HELD,
+    INTEGRATION_MERGE_RUNS_RECORD_THEIR_USAGE,
     LAND_VERIFICATION_RAN,
     LAND_VERIFICATION_RECEIPT_IS_SERVICE_WRITTEN,
     LANDED_WORK_IS_COMMITTED,
@@ -92,25 +111,34 @@ from loregarden.services.invariant_registry import (
     LANDING_RESOLVERS_HAVE_A_LOOP,
     LANDINGS_CARRY_THE_WORK,
     LANDINGS_SURVIVE_THEIR_BRANCH,
+    LATEST_UX_ANSWERS_IS_READABLE,
     LIVE_WORKSPACES_HAVE_REAL_REPOS,
+    NEWEST_DESIGN_OUTPUT_IS_READ,
     NO_DIFF_TICKETS_WAIT_ON_NO_PLANNED_OVERLAP,
     NO_PIN_NAMES_AN_UNAVAILABLE_CODEX_MODEL,
+    NO_STAGE_IS_REDISPATCHED_INTO_A_MISSING_REPO,
     NO_STAGE_RUNS_PAST_AN_UNRUN_GATE,
     NO_TICKET_DEPENDS_ON_AN_ANCESTOR,
     NO_TICKET_IS_BLOCKED_BY_A_LIVE_RUN,
+    NO_TICKET_IS_BLOCKED_BY_A_REFUSED_LAUNCH,
     NO_TICKET_IS_STRANDED_BY_A_REFUSED_OVERLAP_WAIT,
     NO_WAIT_LOOP_THROUGH_A_PARENT,
     NO_WORKSPACE_RUNS_ON_AN_UNPINNED_STUB,
+    ORCHESTRATIONS_NAME_THEIR_STAGE,
     ORPHANED_SYMBOL_MAP_PARTITION,
     PARENTS_CLOSE_WITH_THEIR_OWN_WORK,
     PARENTS_RUN_THEIR_OWED_GATE,
+    PARKED_GATES_ARE_SIGNED_WHEN_THE_RULE_ALLOWS,
     PARKED_STARTS_KEEP_THEIR_KEY,
+    PRE_SPAWN_FAILURES_ARE_NOT_WORK,
     PROVEN_EVIDENCE_IS_NOT_HELD_OPEN,
+    PROVIDER_REFUSALS_ARE_MARKED,
     PUBLISH_CARDS_CLOSE,
     QUESTIONS_AND_DECISIONS_ARE_ONE_ITEM,
     QUEUED_ENTRIES_NAME_THE_CURRENT_HEAD,
     QUEUED_OVERRIDES_APPLY,
     REFUSED_LANDINGS_WAIT_FOR_A_CHANGE,
+    RELEASES_LEAVE_NO_PARKED_CHECKOUT,
     RELOAD_SENTINEL_STAYS_IN_LOREGARDEN,
     REQUEUES_SUPERSEDE_EARLIER_REPORTS,
     REWORK_PAUSES_STAND_ON_CHARGED_ROUNDS,
@@ -118,11 +146,18 @@ from loregarden.services.invariant_registry import (
     RUN_PARENTS_END_WITH_THEIR_RUN,
     RUNNING_STAGES_HAVE_A_LIVE_RUN,
     RUNS_COMPLETE_ONCE,
+    RUNS_END_THROUGH_THEIR_COMPLETION,
+    SETTLED_ATTEMPTS_LEAVE_NO_SPARE_TREE,
     SETTLED_HOLDS_READ_BLOCKED,
-    STALE_PARKS_ARE_CLOSED,
+    SETTLED_RUNS_LEAVE_NO_OUTPUT_FILES,
+    SOURCES_HOLD_NO_FIRST_IN_LINE_PRIORITY,
+    SPENT_REPORTS_RAISE_NO_OPEN_DECISION,
+    STALE_STAGE_CARDS_ARE_CLOSED,
     STOPPED_CARDS_CLOSE_WHEN_QUEUED_AGAIN,
     STOPPED_ENTRIES_OUTLIVE_NO_CLOSED_PR,
     STOPPED_RUNS_DO_NOT_STAY_IN_FLIGHT,
+    STOPPED_TRIAGE_TURNS_KEEP_THE_STOP,
+    STORED_TRANSCRIPTS_ARE_BOUNDED,
     SURVEY_CARDS_CLOSE,
     SURVEY_MAPS_SPLIT_WHAT_NO_PASS_CAN_HOLD,
     TERMINAL_RUNS_HAVE_A_USAGE_STATUS,
@@ -131,6 +166,7 @@ from loregarden.services.invariant_registry import (
     UNAVAILABLE_GATES_ARE_NOT_WORK,
     UNDECIDED_FINDINGS_DO_NOT_RUN,
     UNJUDGED_GATES_CLOSE,
+    UNREFERENCED_SYMBOL_CONTENTS_ARE_REMOVED,
     UNRESOLVED_OPEN_SHRINK_IS_AUDITED,
     UNRUN_GATES_RETRY,
     UNSTARTED_RUNS_HOLD_NO_START_KEY,
@@ -138,25 +174,30 @@ from loregarden.services.invariant_registry import (
     WAITING_ENTRIES_HAVE_NO_LIVE_WORK,
     WONT_DO_TICKETS_CARRY_NO_BLOCK,
     WORKSPACE_HOLDS_NAME_A_LIVE_GAP,
+    WORKSPACE_SLUGS_ARE_BARE_PATH_SEGMENTS,
     WORKTREE_PARKED_AT_NAMES_A_LIVE_PATH,
 )
 from loregarden.services.invariants import Invariant, run_invariant
 from loregarden.services.network_wait_resume import resume_network_waits
 from loregarden.services.nightly_canary import settle_canaries, start_due_canaries
 from loregarden.services.orphaned_orchestrations import ORCHESTRATIONS_OUTLIVE_NO_DRIVER
+from loregarden.services.orphaned_temp_processes import reap_orphaned_temp_processes
 from loregarden.services.parked_stage_resume import (
     resume_stranded_stages,
     resume_usage_limit_waits,
 )
 from loregarden.services.queue_lanes import QueueLaneService
-from loregarden.services.run_service import (
+from loregarden.services.runs.run_service import (
     settle_expired_agent_runs,
     settle_expired_orchestration_leases,
     settle_orphaned_agent_runs,
     settle_stranded_stages,
 )
+from loregarden.services.stranded_drives import FAILED_DRIVES_CONTINUE_PAST_FINISHED_STAGES
+from loregarden.services.temp_holders import sweep_orphaned_holders
 from loregarden.services.terminal_stage_sweep import finish_parked_terminal_tickets
-from loregarden.services.ticket_rollup import reconcile_all_parents
+from loregarden.services.tickets.ticket_rollup import reconcile_all_parents
+from loregarden.services.waiting_tree_check import check_waiting_trees
 from loregarden.services.workflow_monitor import sweep as monitor_sweep
 from sqlmodel import Session
 
@@ -234,6 +275,11 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     SweepStep("settle_nightly_canaries", settle_canaries, at_startup=False),
     SweepStep("settle_expired_agent_runs", settle_expired_agent_runs),
     SweepStep("settle_orphaned_agent_runs", settle_orphaned_agent_runs),
+    # After the run sweeps, so an attempt whose run they just ended is settled
+    # this pass and its fan-out can be promoted or declined.
+    _invariant(FANOUT_ATTEMPTS_END_WITH_THEIR_RUN),
+    # A settle the receipt gate refused for a passing reason is retried here.
+    _invariant(SETTLED_ATTEMPTS_LEAVE_NO_SPARE_TREE),
     # Before the lease sweep, which would fail an orphan and leave its ticket
     # for a person: a driver that died in a restart is replaced here, its
     # ticket queued to carry on from the stage its surviving agent finished.
@@ -243,6 +289,10 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # rather than repaired quietly (lg-tickets-reach-2975).
     _invariant(RUNNING_STAGES_HAVE_A_LIVE_RUN),
     SweepStep("settle_stranded_stages", settle_stranded_stages),
+    # After the lease sweep and the stranded-stage settle: a drive either just
+    # failed between two stages is queued to carry on this same pass, and a stage
+    # still reading running is theirs, not this one's (lg-workflow-integrity-3220).
+    _invariant(FAILED_DRIVES_CONTINUE_PAST_FINISHED_STAGES),
     # Before `reconcile_lanes`, and that order is the whole point. The lane
     # sweep *repairs* a ghost lane already — quietly, as backlog — so running
     # this after it would mean the detector never saw one and a DEFECT re-entry
@@ -253,6 +303,9 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # independent of the ghost-lane detector above: that one reads `agent_slots`
     # rows naming no occupant, this one reads a held entry against its ticket's
     # state, so either order gives the same answer.
+    # Before the re-arm below and the drive: a hold an older build granted to a
+    # block its settlement had escalated is settled, not re-dispatched (3043).
+    _invariant(ESCALATED_BLOCKS_HOLD_NO_LANE),
     _invariant(HELD_REPAIRS_READ_IN_PROGRESS),
     # Before the lanes are driven: a waiting entry whose own run is live would be
     # started a second time by that pass.
@@ -268,6 +321,15 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # Before the landings below: a landing waits for host capacity, and one
     # queued behind a lease this step would free waits its whole budget.
     SweepStep("reap_docker_leases", reap_docker_leases),
+    # Temp checkouts whose maker died before its `finally` (a server restart
+    # mid land verification). Only a holder whose owner file names a process
+    # that is gone; before the process sweep, which then stops whatever its
+    # tests left running from it.
+    SweepStep("sweep_orphaned_holders", sweep_orphaned_holders),
+    # Processes an agent's tests left running from a temp checkout loregarden
+    # has since deleted (a killed pytest never ran its teardown). Acts only on a
+    # holder directory that is gone, so work still under way is never touched.
+    SweepStep("reap_orphaned_temp_processes", reap_orphaned_temp_processes),
     # Periodic by the same rule: it selects only tickets with no agent run and
     # no orchestration behind them. It sits after the settlers so a stage they
     # just settled is read at its new status, and before `reconcile_all_parents`
@@ -345,6 +407,9 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # marker (one from before #618, or a writer that skipped it) is parked
     # here, so the resume below can take it in the same pass.
     _invariant(USAGE_LIMIT_BLOCKS_ARE_PARKED),
+    # Marks a provider whose quota refusal nothing recorded, so the next dispatch
+    # onto it is held (`provider_dispatch_hold`) rather than spawned into it.
+    _invariant(PROVIDER_REFUSALS_ARE_MARKED),
     SweepStep("resume_usage_limit_waits", resume_usage_limit_waits),
     SweepStep("resume_stranded_stages", resume_stranded_stages),
     # Report-only, like the monitor scan: it previews each live tree's refresh
@@ -352,6 +417,10 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # the base move, so without it a conflict surfaced only when a stage or a
     # chat turn next tripped on it.
     SweepStep("check_integration_branches", check_integration_branches),
+    # A published tree re-tested on the base as it is now, one at a time, so a
+    # clean merge whose tests fail is found on the tree, not in the merge queue
+    # (lg-intervention-guards-3083). Red goes to the same merge turn as above.
+    SweepStep("check_waiting_trees", check_waiting_trees),
     # A publish card closed only when a later publish succeeded, so one whose PR
     # a person merged by hand stayed open in a tree with nothing left to land.
     _invariant(PUBLISH_CARDS_CLOSE),
@@ -364,6 +433,11 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # Records when the base holds a landing, for the ticket's "not on main" row.
     # Not at startup: its first pass asks git about every landing once.
     SweepStep("record_base_holdings", record_base_holdings, at_startup=False),
+    # The same record for a ticket `record_base_holdings` never asks about,
+    # because no `land_ticket` wrote its landing: a plain PR merged on GitHub.
+    # After it, so a ticket it just recorded is no longer awaiting one.
+    # Not at startup: it reads the base's whole history per workspace.
+    _invariant(DELIVERIES_OUTSIDE_THE_PIPELINE_ARE_RECORDED, at_startup=False),
     # A survey card closed only by a click, so "clone failed" stayed pending for
     # days after the next pass cloned without trouble. The feeder now closes
     # them as it succeeds; this catches any it did not.
@@ -376,6 +450,10 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # one local clone per map that needs it (47 on the first pass, 2026-11-06),
     # so periodic only, off the boot path.
     _invariant(SURVEY_MAPS_SPLIT_WHAT_NO_PASS_CAN_HOLD, at_startup=False),
+    # A source below priority 1 sends every pass on it ahead of its workspace's
+    # others (lg-reference-sources-3218). An unindexed scan of a few hundred
+    # sources; a repair is a column write.
+    _invariant(SOURCES_HOLD_NO_FIRST_IN_LINE_PRIORITY),
     # Report-only: work left in a finished ticket's tree is a person's call to
     # commit or discard. Reads `git status` of the trees `worktree_lifecycle`
     # kept, which is a handful, not one per ticket.
@@ -397,6 +475,9 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # A probe once wrote three workspaces on temp-directory repos into the live
     # database (lg-milestone-that-1319); every sweep over workspaces met them.
     _invariant(LIVE_WORKSPACES_HAVE_REAL_REPOS),
+    # Report-only: a slug is a directory name, and only a person can move the
+    # memory graph directory a bad one points at.
+    _invariant(WORKSPACE_SLUGS_ARE_BARE_PATH_SEGMENTS),
     # Closing a ticket never touched its stages, so 361 of 466 closed tickets
     # still showed pending or blocked ones (lg-workflow-integrity-1328). The
     # flush guard closes them now; this repairs the backlog and reports a writer
@@ -436,6 +517,9 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     _invariant(HELD_TICKETS_RESUME),
     _invariant(UNDECIDED_FINDINGS_DO_NOT_RUN),
     _invariant(CLOSED_TICKETS_TAKE_NO_ANSWERS),
+    # A resolved piece whose stored ticket evidence sits outside the
+    # admitted set — usually an edge unlinked after the clear. Report-only.
+    _invariant(CLEARED_PIECES_NAME_ADMITTED_EVIDENCE),
     # An override queued behind a run that ended outside completion.
     _invariant(QUEUED_OVERRIDES_APPLY),
     # A finding whose source finished without a scope round: the decision it
@@ -465,6 +549,10 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # guard at the artifact doors is the prevention, and a forgery that copies
     # every key and stamps no run is invisible here by construction.
     _invariant(LAND_VERIFICATION_RECEIPT_IS_SERVICE_WRITTEN),
+    # A land verification's scratch checkout whose process died before its
+    # `finally` removed it (lg-workflow-integrity-3252). Its owner lock is free,
+    # so it is reclaimed, at boot and on the timer; a live one keeps its lock.
+    _invariant(ABANDONED_LAND_VERIFY_CHECKOUTS_ARE_RECLAIMED),
     # An active row whose recorded checkout is gone: the control plane goes on
     # believing a checkout is there, and `resolve_execution_root` reuses the
     # row (lg-external-harness-1452). The self-repair that destroyed the
@@ -477,14 +565,39 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # (lg-external-harness-1416). The checkout is still owned; clear the
     # false locator, do not settle the row.
     _invariant(WORKTREE_PARKED_AT_NAMES_A_LIVE_PATH),
+    # A checkout a release parked and never deleted, which no row names: the
+    # process died between the claim and the delete (lg-workflow-integrity-3255).
+    # Boot finishes the server's own; this finishes a CLI process's.
+    _invariant(RELEASES_LEAVE_NO_PARKED_CHECKOUT),
     # A cleanup row whose checkout is still there: a removal that failed read as
     # one that worked (lg-external-harness-954). Report-only; whether the
     # directory holds work is a person's call.
     _invariant(CLEANED_WORKTREE_ROWS_LEAVE_NO_CHECKOUT),
+    # A settled row whose vanished checkout git still registers, which keeps
+    # its branch checked out (lg-workflow-integrity-3254). After the parked
+    # finish above, which prunes what it deletes.
+    _invariant(CLEANED_WORKTREE_ROWS_LEAVE_NO_REGISTRATION),
     # A checkout still on disk whose branch is gone: a discard deleted the only
     # ref to its commits after the removal failed (lg-external-harness-1166).
     # Report-only; the commits may still be wanted.
     _invariant(CHECKOUTS_KEEP_THEIR_BRANCH),
+    # A live checkout whose index sits at an ancestor of the branch it holds: a
+    # ref moved out from under it and the alignment that follows the move did
+    # not land (lg-milestone-that-3250). Repaired with the same two-tree
+    # `read-tree` the guard uses, which refuses rather than overwriting.
+    _invariant(CHECKOUTS_FOLLOW_THEIR_BRANCH),
+    # A finished ticket's tree whose work is on base, kept until the next boot
+    # because the startup sweep is the only pass that retires one
+    # (lg-worktrees-branches-3058). Not at startup: `reconcile_worktrees` already
+    # decides every such tree there, on the same premises.
+    _invariant(FINISHED_TICKETS_RELEASE_LANDED_TREES, at_startup=False),
+    # A finished ticket's tree holding committed work its base does not.
+    # Report-only; landing it or discarding it is a person's call.
+    _invariant(FINISHED_TICKETS_HOLD_NO_UNLANDED_WORK),
+    # A finished ticket's local branch whose work is on base, after its tree
+    # went: releasing a tree keeps the branch (lg-ticket-branches-3075).
+    # After the tree invariants, so a tree released this pass frees its branch.
+    _invariant(FINISHED_TICKETS_LEAVE_NO_LANDED_BRANCH),
     # A recorded unresolved name that left OPEN without CLEAR/WAIVER is an
     # unaudited delete. Restore the previous OPEN; do not invent an audit row.
     _invariant(UNRESOLVED_OPEN_SHRINK_IS_AUDITED),
@@ -501,9 +614,25 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # rewrote the verdict and wiped its stderr (lg-run-durability-2093). The repair
     # writes the lost history back onto the row; the status is left as acted on.
     _invariant(RUNS_COMPLETE_ONCE),
+    # A run ended outside complete_run before it, so its completion was refused
+    # and no tail ran; report-only (lg-workflow-integrity-3266).
+    _invariant(RUNS_END_THROUGH_THEIR_COMPLETION),
+    # A run whose completion tail died with an earlier process: its event and its
+    # log's terminal line are written back (lg-workflow-integrity-3273). After the
+    # two above, which own a run completed twice or refused late.
+    _invariant(FINAL_RUNS_RECORD_THEIR_COMPLETION),
     # After RUNS_COMPLETE_ONCE, which may settle a run; at boot too, since the
     # repair is also the backfill of runs failed before the guard.
     _invariant(FAILED_RUNS_HAVE_A_FAILURE_KIND),
+    # After the backfill above, which classifies with the same function: a run
+    # refused before its agent started that still reads as work, then the block
+    # settled from such a run (lg-workflow-integrity-3044).
+    _invariant(PRE_SPAWN_FAILURES_ARE_NOT_WORK),
+    _invariant(NO_TICKET_IS_BLOCKED_BY_A_REFUSED_LAUNCH),
+    _invariant(BLOCKS_TAKE_THEIR_FAILED_RUNS_KIND),
+    # A builtin orchestration that still names a stage its runs have moved
+    # past (lg-workflow-integrity-3072).
+    _invariant(ORCHESTRATIONS_NAME_THEIR_STAGE),
     # After the failure-kind guard: a terminal run whose usage_status is still
     # UNKNOWN means a writer skipped record_usage / mark_usage_absent
     # (lg-cycles-one-2849). Report-only; historical UNKNOWN rows are left.
@@ -512,19 +641,43 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # (lg-workflow-integrity-2751). Settled CANCELLED, which leaves the stage
     # PENDING with no block, as the stop would have.
     _invariant(STOPPED_RUNS_DO_NOT_STAY_IN_FLIGHT),
+    # A stopped triage turn whose late settle rewrote the stop's stderr and
+    # time; both are put back (lg-workflow-integrity-3264).
+    _invariant(STOPPED_TRIAGE_TURNS_KEEP_THE_STOP),
+    # A chat turn its starter revived after a cancel while queued; report-only
+    # (lg-workflow-integrity-3265).
+    _invariant(CHAT_TURNS_CANCELLED_WHILE_QUEUED_STAY_UNSTARTED),
+    # A finished run's CLI card can never be answered; close it (3115).
+    _invariant(FINISHED_RUNS_LEAVE_NO_WAITING_APPROVAL),
     _invariant(IDLE_TICKETS_ARE_HELD),
+    # Not at startup: the first passes after this landed compact a backlog of
+    # multi-megabyte transcripts, 50 rows a pass (lg-workflow-integrity-3066).
+    _invariant(STORED_TRANSCRIPTS_ARE_BOUNDED, at_startup=False),
     # A ticket the workspace readiness check holds for a gap it no longer finds:
     # nothing re-asks once the file lands (lg-intervention-guards-3027). Report-only.
     _invariant(WORKSPACE_HOLDS_NAME_A_LIVE_GAP),
+    # A stage dispatched again into a missing repo path: the hold above it should
+    # have refused it (lg-workflow-integrity-3261). Report-only.
+    _invariant(NO_STAGE_IS_REDISPATCHED_INTO_A_MISSING_REPO),
+    _invariant(HANDOFFS_DEFER_NO_REQUIRED_ITEM),
+    _invariant(HANDOFFS_LEAVE_NO_REQUIRED_ITEM_UNFINISHED),
     # A start's idempotency key on a claim that never ran, or missing from the run
     # a lane started for it: a retry would replay nothing, or start a second run
     # (lg-workflow-integrity-2797).
     _invariant(UNSTARTED_RUNS_HOLD_NO_START_KEY),
     _invariant(PARKED_STARTS_KEEP_THEIR_KEY),
-    # A park card whose stage left AWAITING without it being answered (a
-    # requeue, a hand move): every answer on it would move a stage it no longer
-    # describes (lg-workflow-integrity-2759). Closed as superseded.
-    _invariant(STALE_PARKS_ARE_CLOSED),
+    # A stage card whose stage left the status it stands on without it being
+    # answered (a requeue, a pass, a hand move): a park off AWAITING
+    # (lg-workflow-integrity-2759), a rework pause off BLOCKED, a handover whose
+    # stage already ran. Every answer on one would move a stage it no longer
+    # describes. Closed as superseded.
+    _invariant(STALE_STAGE_CARDS_ARE_CLOSED),
+    # A gate a parked ticket waits on for a person, though the sign-off rule now
+    # lets automation answer it: raised before the rule changed, or before its
+    # criteria check landed (lg-workflow-integrity-3200). Signed with the rule and
+    # the history record a run's end uses. After the close above, so a gate whose
+    # stage moved on is closed rather than signed.
+    _invariant(PARKED_GATES_ARE_SIGNED_WHEN_THE_RULE_ALLOWS),
     # An ordering edge a no-diff ticket got from prose its plan wrote
     # ("server/loregarden/ — UNTOUCHED"), holding it behind siblings it shares
     # no file with (lg-intervention-guards-3014). Removed.
@@ -533,6 +686,16 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # orchestrator's pass read the old run's `report:blocked` (blob-sprite-studio-227).
     # Report-only: running the stage again is the operator's call.
     _invariant(REQUEUES_SUPERSEDE_EARLIER_REPORTS),
+    # A decision card raised by the report of a run a requeue had already
+    # replaced (lg-workflow-integrity-3217): it restates an answered question.
+    # Before the next step, which skips a ticket with any open decision.
+    _invariant(SPENT_REPORTS_RAISE_NO_OPEN_DECISION),
+    # A ticket re-blocked by the report of the run that asked a question the
+    # operator answered while it still ran (blob-sprite-studio-194). Repaired as
+    # the answer would have been: the stage is requeued and its drive resumed.
+    _invariant(ANSWERS_OUTRANK_THE_ASKING_RUN),
+    _invariant(NEWEST_DESIGN_OUTPUT_IS_READ),
+    _invariant(LATEST_UX_ANSWERS_IS_READABLE),
     # A stage sign-off waiting on a person whose ticket's review kit says nothing
     # is theirs to judge: opened outside a run, or the kit came later
     # (lg-gate-studio-2810). Approved, with the kit's proof on the history.
@@ -546,6 +709,10 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # walked around one (lg-milestone-that-2250). Report-only — only a person
     # decides what a too-large ticket splits into.
     _invariant(TICKETS_ARE_CREATED_UNDER_THE_SIZE_CAPS),
+    # An integration merge run that recorded neither the model it ran on nor why
+    # it could not be priced: nothing tried (lg-milestone-that-1428). Report-only
+    # — a finished run's figures are gone, and only a code fix stops the next one.
+    _invariant(INTEGRATION_MERGE_RUNS_RECORD_THEIR_USAGE),
     # The nightly canary starts here, after the settle at the head of the pass;
     # see that step. Not at startup: the timer's first tick is a minute away.
     SweepStep("start_nightly_canaries", start_due_canaries, at_startup=False),
@@ -572,6 +739,15 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # found. Not at startup: it is a filesystem walk that repairs nothing a
     # minute later would not.
     _invariant(ORPHANED_SYMBOL_MAP_PARTITION, at_startup=False),
+    # After the orphan sweep, which settles partitions whose checkout is gone
+    # first; this one retires the ones still on disk but idle (3070).
+    _invariant(IDLE_SYMBOL_MAP_PARTITIONS_RETIRE, at_startup=False),
+    # After both partition sweeps, so a content their deletes should have
+    # released is checked on the same pass.
+    _invariant(UNREFERENCED_SYMBOL_CONTENTS_ARE_REMOVED, at_startup=False),
+    # Not at startup: a reattaching run is settled during startup, and its
+    # files belong to `run_resupervise` until then (3070).
+    _invariant(SETTLED_RUNS_LEAVE_NO_OUTPUT_FILES, at_startup=False),
     # After everything that settles a run or finishes a ticket this pass, so a run
     # that concluded a step ago is graded now. Not at startup: the first passes
     # grade a backlog, and boot should not wait on it (lg-improved-memory-2772).

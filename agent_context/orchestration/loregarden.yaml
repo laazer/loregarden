@@ -4,7 +4,6 @@ driver: builtin_autopilot
 workflow_template: loregarden-tdd
 orchestrator:
   skill: autopilot
-  pipeline: agents/common_assets/pipeline_stages_v1.md
 gates:
   enabled: true
   # Static-analysis gate: each check is paired with a fixer of the same name in
@@ -12,16 +11,18 @@ gates:
   # human. Commands run from the workspace root via `bash -c` so they find the
   # per-subproject tooling (uv-managed venv for server/, node_modules for client/).
   #
-  # `npx --no-install` on the client checks, deliberately. A ticket runs in a
-  # git worktree and node_modules is gitignored, so no worktree has one — plain
-  # `npx` then tries to fetch oxlint over the network on every gate and blows
-  # the 300s budget. --no-install turns that into an immediate "not installed",
-  # which the runner classifies UNAVAILABLE and routes to a human instead of
-  # spending an agent attempt on a toolchain no agent can install.
+  # The client checks run through wrappers, not `npx`. A ticket runs in a git
+  # worktree and node_modules is gitignored; plain `npx` then fetches the tool
+  # over the network on every gate and blows the 300s budget, and `npx
+  # --no-install` exits 1 ("npx canceled due to missing packages"), which the
+  # runner reads as lint errors and sends to the stage's agent. The wrappers run
+  # the checkout's own node_modules/.bin tool and exit 69 without one, so the
+  # runner classifies it UNAVAILABLE and routes it to a person
+  # (`.lefthook/scripts/client-toolchain.sh`).
   commands:
     - bash -c "cd server && uv run ruff check ."
     - bash -c "cd server && uv run ruff format --check ."
-    - bash -c "cd client && npx --no-install oxlint ."
+    - bash {loregarden_root}/.lefthook/scripts/client-oxlint.sh --repo {workspace_root}
     # Organization and silent-exception guardrails. Same checks the pre-commit
     # hook runs, scoped to the working tree because an agent's edits are
     # uncommitted when this fires. No fixer pairs with these: naming a
@@ -36,10 +37,23 @@ gates:
     - node {loregarden_root}/.lefthook/scripts/ts_motion_check.cjs --repo {workspace_root} --scope worktree
     # loregarden only for now: it reads the app's entry from client/index.html.
     - node {loregarden_root}/.lefthook/scripts/ts_unreachable_check.cjs --repo {workspace_root} --scope worktree
+    # Type checks. mypy ran only at pre-commit and `tsc -b` only at pre-push, so
+    # no stage boundary type-checked anything and review agents ran both by
+    # hand: 189 of 916 review-class runs in the 30 days to 2026-12-07, and one
+    # type error still reached review. No fixer pairs with either: a type error
+    # is a code decision, so it goes to the stage's own agent.
+    # mypy on the changed server/script Python since the merge base, in the
+    # checked tree's own environment (uv builds one in a ticket worktree).
+    - bash {loregarden_root}/.lefthook/scripts/mypy-changed.sh --repo {workspace_root} --scope worktree
+    # The whole client, as `tsc -b` checks it, but with no incremental state:
+    # a ticket worktree's node_modules (and the build info in it) is the parent
+    # checkout's, shared by every tree. Exits 69 with no toolchain, where a
+    # bare `npx --no-install tsc` exits 1 and reads as a type error.
+    - bash {loregarden_root}/.lefthook/scripts/client-typecheck.sh --repo {workspace_root}
   autofix_commands:
     - bash -c "cd server && uv run ruff check --fix ."
     - bash -c "cd server && uv run ruff format ."
-    - bash -c "cd client && npx --no-install oxlint --fix ."
+    - bash {loregarden_root}/.lefthook/scripts/client-oxlint.sh --repo {workspace_root} --fix
   autofix_agent_fallback: true
   # The check before the gate reruns the tests each acceptance criterion names
   # (`criterion_gate`). No shell, cwd at the checkout root, so `--directory
@@ -74,6 +88,12 @@ gates:
   # its keep, the evidence for lowering it is the XPASS/fix rate of attempt 3,
   # not the argument above.
   autofix_max_agent_attempts: 3
+  # `stack` (2 cpu / 4 GB), not the `service` default sized when this set was
+  # static analysis alone (7s, 85 MB). client-typecheck.sh, measured
+  # 2026-12-07: 22s wall, ~29 CPU-seconds, 1.42 GB peak RSS, which `service`'s
+  # 1 GB under-books. Against the parent-lease arithmetic in GatesConfig (6
+  # lanes at 0.5 + 6 agent runs at 0.25 + one gate) that is 6.5 of 7.0 cpu.
+  capacity_footprint: stack
 subagents:
   spawn_via: cli
 callbacks:
@@ -174,6 +194,13 @@ git:
   # `client/`; `link_ignored_toolchains` links the primary checkout's
   # `client/node_modules` into the throwaway tree, and `jest.config.cjs` sizes
   # its workers from the grant (`LOREGARDEN_CAPACITY_WORKERS`).
+  #
+  # The same commands run on a tree's publish cut before it is pushed
+  # (`publish_tree._unverified`): the cut is the branch merged onto the base's
+  # tip, which no landing ran. #1261 reached the merge queue with a module that
+  # no longer imported, and every server shard failed there instead. A bug
+  # ticket's candidate also runs `.github/scripts/pr_fix_coverage_check.py`
+  # first (`fix_coverage_proof`).
   land_verify_commands:
     - npm --prefix client test -- --ci
     - bash .lefthook/scripts/server-tests.sh

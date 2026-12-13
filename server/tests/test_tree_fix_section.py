@@ -12,9 +12,9 @@ import json
 from unittest import mock
 
 import pytest
-from loregarden.mcp.fix_coverage_tools import HANDLERS
+from loregarden.mcp.tools import execute_tool
 from loregarden.models.domain import WorkItemType, Workspace
-from loregarden.services import git_automation
+from loregarden.services.git import git_automation
 from loregarden.services.publish_tree import publish_tree
 from loregarden.services.tree_fix_section import tree_fix_section
 from sqlmodel import Session
@@ -64,8 +64,8 @@ def _landed(session, workspace, external_id, *, parent, kind):
 
 
 def _record(session, ticket, **answers) -> None:
-    HANDLERS["loregarden_record_fix_coverage"](
-        session, {"ticket_id": ticket.external_id, **answers}
+    execute_tool(
+        session, "loregarden_record_fix_coverage", {"ticket_id": ticket.external_id, **answers}
     )
 
 

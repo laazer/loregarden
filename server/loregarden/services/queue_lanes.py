@@ -41,9 +41,13 @@ from loregarden.models.domain import (
     Ticket,
     TicketState,
 )
+from loregarden.models.domain.status_groups import (
+    CLOSED_TICKET_STATES,
+    SETTLED_TICKET_STATES,
+    UNFINISHED_RUN_STATUSES,
+)
 from loregarden.services.parallel_queue import (
     LIVE_ORCHESTRATION_STATUSES,
-    LIVE_RUN_STATUSES,
     WAITING_STATUSES,
     ParallelQueueService,
     claim_lane_slot,
@@ -57,8 +61,10 @@ from loregarden.services.queue_refusals import (
     server_stopping_reason,
 )
 from loregarden.services.queue_repair import (
+    ESCALATED_HOLD_REASON,
     REPAIR_ATTEMPT_CAP,
     end_repair,
+    escalated_hold,
     hold_for_repair,
     prepare_rerun,
     repair_exhausted,
@@ -695,7 +701,7 @@ class QueueLaneService:
             select(QueuedRun, Ticket.state)
             .join(Ticket, col(Ticket.id) == col(QueuedRun.ticket_id))
             .where(col(QueuedRun.status).in_(WAITING_STATUSES))
-            .where(col(Ticket.state).in_((TicketState.DONE, TicketState.WONT_DO)))
+            .where(col(Ticket.state).in_(CLOSED_TICKET_STATES))
         ).all()
         if not stale:
             return []
@@ -731,7 +737,7 @@ class QueueLaneService:
             return not orch or orch.status not in LIVE_ORCHESTRATION_STATUSES
         if entry.run_id:
             run = self.session.get(AgentRun, entry.run_id)
-            return not run or run.status not in LIVE_RUN_STATUSES
+            return not run or run.status not in UNFINISHED_RUN_STATUSES
         # Names nothing — `_requeue_stranded_entries` owns that shape.
         return False
 
@@ -856,7 +862,7 @@ class QueueLaneService:
         if ticket is None:
             self._settle_repair(entry, "the ticket went away while its block was being repaired")
             return True
-        if ticket.state in (TicketState.DONE, TicketState.WONT_DO, TicketState.PARKED):
+        if ticket.state in SETTLED_TICKET_STATES:
             self._settle_repair(
                 entry, f"the ticket is {ticket.state.value}; nothing left to repair"
             )
@@ -865,6 +871,9 @@ class QueueLaneService:
         spent = repair_exhausted(entry)
         if spent:
             self._settle_repair(entry, spent)
+            return True
+
+        if self.settle_escalated_hold(entry):
             return True
 
         if (
@@ -933,6 +942,18 @@ class QueueLaneService:
             entry.ticket_id,
             entry.slot_number,
         )
+        return True
+
+    def settle_escalated_hold(self, entry: QueuedRun) -> bool:
+        """End a hold that re-runs a block its settlement escalated; True if it did.
+
+        `resolve_repair_route` no longer grants one (lg-workflow-integrity-3043),
+        so this settles a hold an older build made, here and from the
+        `escalated_blocks_hold_no_lane` invariant: the person decides, not a re-run.
+        """
+        if not escalated_hold(self.session, entry):
+            return False
+        self._settle_repair(entry, ESCALATED_HOLD_REASON)
         return True
 
     def _settle_repair(self, entry: QueuedRun, reason: str) -> None:

@@ -30,28 +30,29 @@ from pathlib import Path
 
 from loregarden.models.domain import (
     AgentRun,
+    BaxterChatMessage,
     BaxterChatSession,
     Ticket,
     Workspace,
     Worktree,
 )
 from loregarden.models.domain.chat_primitives import PrCyclePart
-from loregarden.services.git_automation import (
+from loregarden.services.git.git_automation import (
     AutomationResult,
     StepResult,
     publish_run,
     subject_for_chat_session,
 )
-from loregarden.services.git_automation_config import resolve_git_automation
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_automation_config import base_branch, resolve_git_automation
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.own_tree_files import excluding_own_files
-from loregarden.services.run_worktree_commit import (
+from loregarden.services.runs.run_worktree_commit import (
     RunWorktreeCommit,
     WorktreeCommitSkip,
     commit_succeeded_run_worktree,
 )
 from loregarden.services.workspace_paths import resolve_run_root, resolve_workspace_root
-from sqlmodel import Session
+from sqlmodel import Session, col, select
 
 logger = logging.getLogger(__name__)
 
@@ -66,7 +67,7 @@ class TurnPublishOutcome:
     #: The branch the work is on, or "" when the turn ran in the shared checkout
     #: and is therefore on whatever the operator had checked out.
     branch: str
-    #: Whether the turn left changes behind at all.
+    #: Whether the turn left uncommitted changes behind.
     dirty: bool
     #: The publish chain's report. None when nothing tried to publish — either
     #: the turn changed nothing, or this surface deliberately does not publish.
@@ -75,6 +76,16 @@ class TurnPublishOutcome:
     #: Distinct from an automation of None with no handler: "nobody published
     #: this" and "the ticket's pipeline will" need different advice.
     deferred_to: str = ""
+    #: Commits on the thread's branch that neither the base nor any remote
+    #: reached when the turn settled, before publishing (the steps say what then
+    #: became of them): work the agent committed itself, which leaves the tree clean and
+    #: is just as stranded as an uncommitted edit until something pushes it.
+    unpublished_commits: int = 0
+
+    @property
+    def left_work(self) -> bool:
+        """Whether there is anything on this checkout nobody has published yet."""
+        return self.dirty or self.unpublished_commits > 0
 
     def cycle_part(self, workspace_slug: str) -> PrCyclePart | None:
         """The `pr_cycle` card for this publish, or None when nothing was pushed.
@@ -102,18 +113,27 @@ class TurnPublishOutcome:
     def summary(self) -> str:
         """One sentence on where the work is, or "" when there is nothing to say.
 
-        Empty only when the turn changed nothing — the one case where there is
-        genuinely nothing to tell anyone. Separate from :meth:`as_note` because
+        Empty only when the checkout holds nothing unpublished — the one case
+        where there is genuinely nothing to tell anyone. Separate from :meth:`as_note` because
         the Home rail delivers this as a message of its own rather than appended
         to a reply, and a leading `---` in a standalone message is a rule across
         an empty bubble.
         """
-        if not self.dirty:
+        if not self.left_work:
             return ""
 
         where = f"`{self.branch}`" if self.branch else f"`{self.repo_root}` (shared checkout)"
         if self.deferred_to:
             return f"**Work left on {where}**, for {self.deferred_to} to commit."
+
+        commits = _commits(self.unpublished_commits)
+        if (self.automation is None or not self.automation.steps) and not self.dirty:
+            return (
+                f"**{commits} on {where}, not pushed.** This workspace's git "
+                "automation has publishing off, so nothing pushed them or opened "
+                "a pull request. Push the branch yourself, or turn `push` and "
+                "`open_pr` on in the workspace's orchestration profile."
+            )
 
         if self.automation is None or not self.automation.steps:
             return (
@@ -135,13 +155,43 @@ class TurnPublishOutcome:
             # The common case under a commit-only policy, and "published" would
             # overstate it: the branch is local, and a reader who believed
             # otherwise would go looking for a pull request that is not there.
-            return f"**Committed to {where}.** Not pushed."
+            if self.dirty:
+                return f"**Committed to {where}.** Not pushed."
+            return f"**{commits} on {where}.** Not pushed."
 
         done = ", ".join(f"`{step}`" for step in steps)
         line = f"**Published from {where}:** {done}."
         if self.automation.pr_url:
             line += f" {self.automation.pr_url}"
         return line
+
+
+def _commits(count: int) -> str:
+    return "1 commit" if count == 1 else f"{count} commits"
+
+
+def unpublished_commits(repo_root: Path, base: str) -> int | None:
+    """Commits at HEAD that neither ``base`` nor any remote-tracking ref reaches.
+
+    None when git could not count (logged): each caller decides what an
+    unknown count means for it, and a display must not render it as zero.
+    """
+    counted = run_git(
+        ["rev-list", "--count", "HEAD", "--not", base, "--remotes"],
+        cwd=repo_root,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if counted.returncode != 0:
+        logger.warning(
+            "Could not count unpublished commits in %s against %s: %s",
+            repo_root,
+            base,
+            (counted.stderr or "").strip(),
+        )
+        return None
+    return int(counted.stdout.strip() or 0)
 
 
 def _is_dirty(repo_root: Path) -> bool | None:
@@ -174,6 +224,9 @@ class _TurnCheckout:
     repo_root: Path
     branch: str
     dirty: bool
+    #: Only counted on a branch the turn owns; 0 in the shared checkout, whose
+    #: commits are the operator's.
+    unpublished_commits: int = 0
 
 
 def _inspect(session: Session, run_id: str, workspace: Workspace) -> _TurnCheckout | None:
@@ -184,14 +237,21 @@ def _inspect(session: Session, run_id: str, workspace: Workspace) -> _TurnChecko
 
     repo_root = resolve_run_root(session, run, resolve_workspace_root(workspace))
     worktree = session.get(Worktree, run.worktree_id) if run.worktree_id else None
+    branch = worktree.branch if worktree else ""
     # An unreadable status counts as dirty: the note is the only thing that tells
     # the operator where to look, and staying quiet because git would not answer
     # is exactly the failure this module exists to prevent.
     return _TurnCheckout(
         run=run,
         repo_root=repo_root,
-        branch=worktree.branch if worktree else "",
+        branch=branch,
         dirty=_is_dirty(repo_root) is not False,
+        unpublished_commits=(
+            # Unknown reads as 0 here: the uncommitted check still reports a
+            # tree git cannot read, and "N commits not pushed" said on a guess
+            # would send the operator looking for work that may not exist.
+            (unpublished_commits(repo_root, base_branch(workspace)) or 0) if branch else 0
+        ),
     )
 
 
@@ -210,11 +270,13 @@ def publish_chat_turn(
     checkout = _inspect(session, run_id, workspace)
     if checkout is None:
         return None
-    if not checkout.dirty:
+    if not checkout.dirty and not checkout.unpublished_commits:
         return TurnPublishOutcome(
             repo_root=checkout.repo_root, branch=checkout.branch, dirty=False, automation=None
         )
 
+    # A clean tree with commits ahead still runs the chain: `commit` answers
+    # "nothing to commit" and `push`/`open_pr` publish what the agent committed.
     automation = publish_run(
         session,
         checkout.run,
@@ -229,8 +291,9 @@ def publish_chat_turn(
     return TurnPublishOutcome(
         repo_root=checkout.repo_root,
         branch=checkout.branch,
-        dirty=True,
+        dirty=checkout.dirty,
         automation=automation if automation.steps else None,
+        unpublished_commits=checkout.unpublished_commits,
     )
 
 
@@ -277,3 +340,47 @@ def _ticket_turn_automation(result: RunWorktreeCommit) -> AutomationResult | Non
     if result.error:
         return AutomationResult(steps=[StepResult("commit", False, result.error)])
     return None
+
+
+@dataclass(frozen=True)
+class UnpushedThreadWork:
+    branch: str
+    commits: int
+
+
+def unpushed_thread_work(
+    session: Session, chat_session: BaxterChatSession
+) -> UnpushedThreadWork | None:
+    """Commits the thread's latest turn left on its branch that no remote has.
+
+    None when there are none, when the turn had no branch of its own, or when
+    the workspace's git automation does not push (there "not pushed" is the
+    policy, already said on the thread, not a stall). A Drive thread's three
+    fixes sat like this behind a publish that failed, and nothing looked.
+    """
+    workspace = session.get(Workspace, chat_session.workspace_id)
+    if workspace is None or not resolve_git_automation(workspace).push:
+        return None
+    run_id = session.exec(
+        select(BaxterChatMessage.run_id)
+        .where(
+            BaxterChatMessage.session_id == chat_session.id,
+            col(BaxterChatMessage.run_id).is_not(None),
+        )
+        .order_by(col(BaxterChatMessage.created_at).desc())
+        .limit(1)
+    ).first()
+    if not run_id:
+        return None
+    run = session.get(AgentRun, run_id)
+    worktree = session.get(Worktree, run.worktree_id) if run and run.worktree_id else None
+    if run is None or worktree is None or not worktree.branch:
+        return None
+    repo_root = resolve_run_root(session, run, resolve_workspace_root(workspace))
+    if not repo_root.is_dir():
+        # The worktree was reaped; whatever it held is no longer the thread's to push.
+        return None
+    commits = unpublished_commits(repo_root, base_branch(workspace))
+    if not commits:
+        return None
+    return UnpushedThreadWork(branch=worktree.branch, commits=commits)

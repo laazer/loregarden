@@ -22,7 +22,7 @@ export type TicketState =
 /**
  * What is executing on a ticket, which `state` does not say: most of the
  * in-progress pile is idle between stages. Derived server-side from the run
- * tables — see services/ticket_activity.py.
+ * tables — see services/tickets/ticket_activity.py.
  */
 export type TicketActivity = "running" | "awaiting" | "queued" | "idle";
 export type StageStatus = "pending" | "running" | "blocked" | "awaiting" | "done" | "wont_do";
@@ -1147,7 +1147,10 @@ export type ProviderUnavailableCause =
   | "usage_limit"
   | "binary_missing"
   | "auth_failure"
-  | "transient_budget_exhausted";
+  | "transient_budget_exhausted"
+  | "harness_blocked"
+  | "provider_error"
+  | "model_unavailable";
 
 /** One entry of a workspace's provider fallback order, as saved. */
 export interface FallbackChainEntry {

@@ -36,7 +36,7 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.services.builtin_orchestrator import BuiltinOrchestrator
-from loregarden.services.gate_recovery import GateDecision
+from loregarden.services.gates.gate_recovery import GateDecision
 from loregarden.services.handoff_store import build_handoff_doc, store_handoff
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
@@ -47,7 +47,7 @@ from loregarden.services.parallel_stage import (
     reconcile_parallel_stage,
 )
 from loregarden.services.rework_feedback import render_rework_feedback, rework_reroute_count
-from loregarden.services.stage_verdict import StageVerdict, routing_outcome
+from loregarden.services.stages.stage_verdict import StageVerdict, routing_outcome
 from loregarden.services.superseded_report_blocks import blocked_on_a_superseded_report
 from loregarden.services.workflow_routing import apply_stage_route
 from loregarden.services.workflow_state import initial_stages_json, parse_stage_map
@@ -61,22 +61,22 @@ _SOURCE_ROOT = pathlib.Path(__file__).resolve().parents[1] / "loregarden"
 #: and how it reaches derive_verdict. Discovery fails if a new writer appears
 #: unlisted. `exempt:` is for the operator override this ticket does not own.
 VERDICT_WRITERS: dict[str, str] = {
-    "services/run_completion.py:_pass_held": "derives",
-    "services/run_completion.py:advance_stage_after_run": "delegates: _pass_held",
+    "services/runs/run_report_settlement.py:pass_held": "derives",
+    "services/runs/run_completion.py:advance_stage_after_run": "delegates: pass_held",
     "services/orchestration_callbacks.py:complete_stage": "derives",
     "services/parallel_stage.py:member_result": "derives",
     "services/parallel_stage.py:member_passed": "derives",
     "services/parallel_stage.py:reconcile_parallel_stage": "delegates: member_result",
-    "services/orchestration.py:advance_stage": (
+    "services/orchestration_stage_lifecycle.py:advance_stage": (
         "visible_unresolved check; refuse DONE/finish while names remain — "
         "not a derive site (136 closed the 135 Advance exemption)"
     ),
-    "services/orchestration.py:route_workflow_stage": (
+    "services/orchestration_stage_lifecycle.py:route_workflow_stage": (
         "exempt: human/API reject routing, not DONE on a claimed pass — "
         "Advance refusal lives on advance_stage, not this router"
     ),
-    "services/run_completion.py:_reroute_or_block_for_rework": (
-        "delegates: _pass_held — reject settlement after derive; "
+    "services/runs/run_report_settlement.py:_reroute_or_block_for_rework": (
+        "delegates: pass_held — reject settlement after derive; "
         "apply_stage_route here is the rework route, not DONE on a claimed pass"
     ),
 }
@@ -89,12 +89,12 @@ _DERIVE_NAMES = frozenset({"derive_verdict", "collect_signals"})
 #: Every derive / DONE writer that must settle the unresolved ledger. Discovery
 #: fails if a new site skips settle. Pattern: test_block_settlement.BLOCK_WRITERS.
 UNRESOLVED_WRITERS: dict[str, str] = {
-    "services/run_completion.py:_pass_held": "settles",
-    "services/run_completion.py:_stamp_derived_report": "settles",
-    "services/run_completion.py:_settled_pessimistic_report": "settles",
+    "services/runs/run_report_settlement.py:pass_held": "settles",
+    "services/runs/run_report_settlement.py:_stamp_derived_report": "settles",
+    "services/runs/run_report_settlement.py:settled_pessimistic_report": "settles",
     "services/orchestration_callbacks.py:complete_stage": "settles",
     "services/parallel_stage.py:member_result": "settles",
-    "services/orchestration.py:advance_stage": "visible_check",
+    "services/orchestration_stage_lifecycle.py:advance_stage": "visible_check",
 }
 
 
@@ -313,7 +313,7 @@ def test_sentinel_pass_with_incomplete_checklist_does_not_advance_clean_exit(db_
     run = _agent_run(
         db_session, ticket, orch, agent_id="spec", stage_key=stage.key, status=RunStatus.RUNNING
     )
-    with patch("loregarden.services.run_completion._advance_clean_exit") as advance:
+    with patch("loregarden.services.runs.run_completion._advance_clean_exit") as advance:
         OrchestrationService(db_session).complete_run(
             run, status=RunStatus.SUCCEEDED, stdout=_pass_stdout()
         )
@@ -759,10 +759,16 @@ def _discovered_claimed_pass_done_writers() -> dict[str, bool]:
     """Functions in the three write-path modules that mark DONE on a claimed pass."""
     found: dict[str, bool] = {}
     scoped = (
-        "services/run_completion.py",
+        "services/runs/run_completion.py",
+        "services/runs/run_report_settlement.py",
+        "services/runs/run_provider_recovery.py",
+        "services/runs/run_stage_block.py",
         "services/orchestration_callbacks.py",
         "services/parallel_stage.py",
         "services/orchestration.py",
+        "services/orchestration_workflow.py",
+        "services/orchestration_stage_lifecycle.py",
+        "services/orchestration_run_start.py",
     )
     for relative in scoped:
         tree = _tree(relative)
@@ -790,10 +796,10 @@ def test_every_agent_facing_done_on_claimed_pass_writer_goes_through_derive_verd
     )
 
     judges = {
-        "services/run_completion.py:_pass_held",
+        "services/runs/run_report_settlement.py:pass_held",
         "services/parallel_stage.py:member_result",
         "services/parallel_stage.py:member_passed",
-        "services/run_completion.py:advance_stage_after_run",
+        "services/runs/run_completion.py:advance_stage_after_run",
         "services/parallel_stage.py:reconcile_parallel_stage",
         "services/orchestration_callbacks.py:complete_stage",
     }
@@ -863,12 +869,12 @@ def test_every_unresolved_writer_persists():
     Literal name: invariant unresolved_open_shrink_is_audited.prevented_by points here.
     """
     must = {
-        "services/run_completion.py:_pass_held",
-        "services/run_completion.py:_stamp_derived_report",
-        "services/run_completion.py:_settled_pessimistic_report",
+        "services/runs/run_report_settlement.py:pass_held",
+        "services/runs/run_report_settlement.py:_stamp_derived_report",
+        "services/runs/run_report_settlement.py:settled_pessimistic_report",
         "services/orchestration_callbacks.py:complete_stage",
         "services/parallel_stage.py:member_result",
-        "services/orchestration.py:advance_stage",
+        "services/orchestration_stage_lifecycle.py:advance_stage",
     }
     missing = sorted(must - set(UNRESOLVED_WRITERS))
     assert not missing, f"Must-settle writers are not enumerated: {missing}"
@@ -905,13 +911,11 @@ def test_settled_pessimistic_report_collects_derives_and_settles():
     The writer census only checks settle_unresolved. An empty-live settle would
     pass that check and skip first-persist.
     """
-    node = _function_def("services/run_completion.py", "_settled_pessimistic_report")
-    assert node is not None, "_settled_pessimistic_report does not exist"
+    node = _function_def("services/runs/run_report_settlement.py", "settled_pessimistic_report")
+    assert node is not None, "settled_pessimistic_report does not exist"
     called = _called_names(node)
     missing = sorted({"collect_signals", "derive_verdict", "settle_unresolved"} - called)
-    assert not missing, (
-        f"_settled_pessimistic_report must collect+derive+settle; missing: {missing}"
-    )
+    assert not missing, f"settled_pessimistic_report must collect+derive+settle; missing: {missing}"
 
 
 def test_apply_stage_route_with_routing_outcome_reject_does_not_take_linear_next(
@@ -1151,8 +1155,11 @@ def test_parallel_drivers_and_hotspots_do_not_call_derive_verdict():
         "services/builtin_orchestrator.py",
         "services/external_harness.py",
         "services/review_relens.py",
-        "services/run_resupervise.py",
+        "services/runs/run_resupervise.py",
         "services/orchestration.py",
+        "services/orchestration_workflow.py",
+        "services/orchestration_stage_lifecycle.py",
+        "services/orchestration_run_start.py",
         "mcp/tools.py",
     )
     for relative in forbidden:

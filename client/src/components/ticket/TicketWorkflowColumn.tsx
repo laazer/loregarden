@@ -5,6 +5,7 @@ import { canHaveChildren } from "../../lib/workItemHierarchy";
 import { ChildTicketsList } from "../dashboard/ChildTicketsList";
 import { SubtreeAutopilotCard } from "../SubtreeAutopilotCard";
 import { SharedFilesCard } from "./SharedFilesCard";
+import { TicketCriteriaCard } from "./TicketCriteriaCard";
 import { TicketLinksCard } from "./TicketLinksCard";
 import { TicketPartsList } from "./TicketPartsList";
 import { TicketWorkflowCard } from "./TicketWorkflowCard";
@@ -23,7 +24,7 @@ interface TicketWorkflowColumnProps {
 /**
  * The ticket page's left column: a split ticket's parts, a parent's children
  * and their autopilot, or a leaf ticket's Workflow card; then, for all of them,
- * the tickets it is linked to, and for a leaf, the siblings sharing its files.
+ * its criteria and the tickets it is linked to, and for a leaf, the siblings sharing its files.
  */
 export function TicketWorkflowColumn({
   ticket,
@@ -46,6 +47,7 @@ export function TicketWorkflowColumn({
           <SubtreeAutopilotCard ticketId={ticket.id} workItemType={ticket.work_item_type} onOpenTicket={onOpenTicket} />
         ) : null}
         <div className="ticket-workflow-cards ticket-workflow-cards--below">
+          <TicketCriteriaCard ticketId={ticket.id} />
           <TicketLinksCard ticket={ticket} />
         </div>
       </div>
@@ -69,6 +71,7 @@ export function TicketWorkflowColumn({
           onAddChild={onAddChild}
         />
         <div className="ticket-workflow-cards ticket-workflow-cards--below">
+          <TicketCriteriaCard ticketId={ticket.id} />
           <TicketLinksCard ticket={ticket} />
         </div>
       </div>
@@ -78,6 +81,7 @@ export function TicketWorkflowColumn({
   return (
     <div className="ticket-workflow-cards">
       <TicketWorkflowCard ticket={ticket} work={work} />
+      <TicketCriteriaCard ticketId={ticket.id} />
       <TicketLinksCard ticket={ticket} />
       {/* A leaf's plan names its files; a parent's work is its children's. */}
       <SharedFilesCard ticket={ticket} />

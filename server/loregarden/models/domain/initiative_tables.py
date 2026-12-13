@@ -15,12 +15,17 @@ definition (`services.initiative_forecast` computes them on read).
 
 from __future__ import annotations
 
+import json
 from datetime import date, datetime
 from uuid import uuid4
 
+from loregarden.models.domain.appetite_enums import AppetiteSource
 from loregarden.models.domain.enums import str_enum_column, utcnow
+from loregarden.models.domain.initiative_schemas import BaselinePiece
 from loregarden.models.domain.plan_enums import (
     AutopilotAction,
+    DriveTrigger,
+    DriveWakeOutcome,
     PlannerRole,
     PlannerTurnMode,
     PlannerTurnStatus,
@@ -28,6 +33,7 @@ from loregarden.models.domain.plan_enums import (
     ProposalStatus,
     ScheduleMode,
 )
+from sqlalchemy import UniqueConstraint
 from sqlmodel import Field, SQLModel
 
 #: There is one initiative counter for the whole control plane.
@@ -85,6 +91,16 @@ class InitiativePlan(SQLModel, table=True):
     #: Provider/model override for the planner conversation, layered over the
     #: workspace it runs in (`cli_settings.apply_runtime_overrides`). `{}` is none.
     planner_runtime_json: str = "{}"
+    #: Wake the initiative's triage thread when the initiative stalls
+    #: (`services.initiative_drive`). Off until the operator turns it on.
+    drive: bool = False
+    #: When Drive was last turned on: its no-progress count starts here.
+    drive_since: datetime | None = None
+    #: Why Drive turned itself off; blank while it has not.
+    drive_stopped_reason: str = ""
+    #: The stall conditions present at the last drive tick, so each one wakes
+    #: the thread once when it appears rather than every tick while it holds.
+    drive_seen_json: str = "[]"
     updated_at: datetime = Field(default_factory=utcnow)
 
 
@@ -169,6 +185,46 @@ class AutopilotEvent(SQLModel, table=True):
     created_at: datetime = Field(default_factory=utcnow, index=True)
 
 
+class InitiativeDriveWake(SQLModel, table=True):
+    """One time Drive woke an initiative's triage thread, or turned itself off.
+
+    A wake with a turn links its pending assistant row and run; the thread
+    renders that reply as a compact activity row built from this one. The
+    ledger counts (`DriveLedgerCounts`) before and after are what the
+    no-progress stop compares.
+    """
+
+    __tablename__ = "initiative_drive_wakes"
+
+    id: str = Field(default_factory=lambda: str(uuid4()), primary_key=True)
+    initiative_id: str = Field(foreign_key="tickets.id", index=True)
+    chat_session_id: str | None = Field(default=None, foreign_key="baxter_chat_sessions.id")
+    #: The reply this wake's turn writes; null on a stop row.
+    assistant_message_id: str | None = Field(
+        default=None, foreign_key="baxter_chat_messages.id", index=True
+    )
+    run_id: str | None = Field(default=None, foreign_key="agent_runs.id")
+    #: The headline trigger; null on a stop row.
+    trigger: DriveTrigger | None = Field(
+        default=None, sa_column=str_enum_column(DriveTrigger, nullable=True)
+    )
+    #: `list[DriveCondition]`: every new stall condition this wake named.
+    conditions_json: str = "[]"
+    outcome: DriveWakeOutcome = Field(
+        default=DriveWakeOutcome.RUNNING,
+        sa_column=str_enum_column(DriveWakeOutcome, DriveWakeOutcome.RUNNING, index=True),
+    )
+    #: Write tool calls the turn made (`services.initiative_drive_wakes.moves_from`).
+    moves_json: str = "[]"
+    #: `DriveLedgerCounts` when the wake started, and when its turn settled.
+    ledger_before_json: str = "{}"
+    ledger_after_json: str = "{}"
+    #: What a stop row told the operator, or why a wake failed.
+    note: str = ""
+    created_at: datetime = Field(default_factory=utcnow, index=True)
+    settled_at: datetime | None = None
+
+
 class InitiativeMember(SQLModel, table=True):
     """A ticket an initiative tracks without parenting it.
 
@@ -186,8 +242,79 @@ class InitiativeMember(SQLModel, table=True):
     added_by: str = ""
 
 
+class InitiativeAppetiteVersion(SQLModel, table=True):
+    """One appetite an initiative has carried, in cycles (`lg-cycles-one-2852` AC2).
+
+    **Append-only, with no mutable current-value column.** Current is
+    ``max(version)``; original is version 1. "The original appetite stays
+    readable after any rebaseline" is then true for free rather than
+    maintained, which is the difference between an invariant and a promise —
+    and the original is what `lg-scope-control-2855`'s circuit breaker measures
+    against.
+
+    ``source`` decides whether a *frozen* appetite accepts the row: once a
+    baseline exists only `AppetiteSource.REPLAN_REVIEW` does.
+    """
+
+    __tablename__ = "initiative_appetite_versions"
+    __table_args__ = (
+        UniqueConstraint("initiative_id", "version", name="uq_initiative_appetite_version"),
+    )
+
+    id: str = Field(default_factory=lambda: str(uuid4()), primary_key=True)
+    initiative_id: str = Field(foreign_key="tickets.id", index=True)
+    #: From 1, dense. `set_appetite` is the only writer.
+    version: int = Field(ge=1)
+    #: Whole cycles, 1 or more. Zero is refused: it is indistinguishable on
+    #: screen from having no appetite, and would put every initiative instantly
+    #: over it.
+    appetite_cycles: int = Field(ge=1)
+    source: AppetiteSource = Field(sa_column=str_enum_column(AppetiteSource))
+    #: The operator's "why this number"; "" when they gave none.
+    note: str = ""
+    created_by: str = ""
+    created_at: datetime = Field(default_factory=utcnow)
+
+
+class InitiativeBaseline(SQLModel, table=True):
+    """The scope an initiative's blueprint was accepted at, frozen against an appetite.
+
+    Growth is measured against this snapshot and the circuit breaker against
+    the *original* appetite, so both have to stay readable after a rebaseline —
+    hence a row per acceptance rather than one mutable row.
+
+    ``pieces_json`` is a list of `BaselinePiece`, read through `pieces()`. A
+    snapshot and not a set of references: a later edit to a ticket's estimate
+    must not move the baseline it was compared against.
+    `lg-construction-view-2899` adds columns here and fields to that model
+    rather than creating a parallel table.
+    """
+
+    __tablename__ = "initiative_baselines"
+    __table_args__ = (
+        UniqueConstraint("initiative_id", "version", name="uq_initiative_baseline_version"),
+    )
+
+    id: str = Field(default_factory=lambda: str(uuid4()), primary_key=True)
+    initiative_id: str = Field(foreign_key="tickets.id", index=True)
+    #: From 1, dense. A rebaseline appends.
+    version: int = Field(ge=1)
+    #: The appetite version this baseline froze — the one accepted, not
+    #: whichever is newest now. A later replan appends a version above it and
+    #: this must still point at the number somebody actually accepted.
+    appetite_version: int = Field(ge=1)
+    pieces_json: str = "[]"
+    created_at: datetime = Field(default_factory=utcnow)
+
+    def pieces(self) -> list[BaselinePiece]:
+        """The snapshot, as models rather than as raw JSON."""
+        return [BaselinePiece.model_validate(row) for row in json.loads(self.pieces_json or "[]")]
+
+
 __all__ = [
     "GLOBAL_INITIATIVE_POOL_ID",
+    "InitiativeAppetiteVersion",
+    "InitiativeBaseline",
     "InitiativeMember",
     "InitiativeNumberPool",
     "InitiativePlan",
@@ -195,4 +322,5 @@ __all__ = [
     "ScheduleProposal",
     "InitiativePlannerMessage",
     "AutopilotEvent",
+    "InitiativeDriveWake",
 ]

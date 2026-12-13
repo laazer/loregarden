@@ -27,7 +27,7 @@ from loregarden.agents.stage_context import build_orchestration_context
 from loregarden.models.domain import AgentRun, RunStatus, Ticket, TicketState
 from loregarden.models.domain.enums import utcnow
 from loregarden.services.builtin_orchestrator import BuiltinOrchestrator
-from loregarden.services.gate_recovery import GATE_FIX_AUTHORITY
+from loregarden.services.gates.gate_recovery import GATE_FIX_AUTHORITY
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.repair_brief import gate_fix_brief_for, record_gate_fix_brief
 from tests.history_helpers import decision_kinds

@@ -25,6 +25,7 @@ import sys
 from pathlib import Path
 from typing import Any, NamedTuple
 
+from loregarden.core.json_payload import as_list, as_object, as_text
 from loregarden.models.domain import (
     ArtifactKind,
     ClaimCertainty,
@@ -33,10 +34,18 @@ from loregarden.models.domain import (
 )
 from loregarden.models.domain.enums import HandoffGateSkip
 from loregarden.services.evidence import resolve_head_sha
-from loregarden.services.git_boundary import read_boundary
+from loregarden.services.git.git_boundary import read_boundary
 from loregarden.services.handoff_certainty import standing_of, unresolvable_evidence
 from loregarden.services.handoff_committed_work import uncommitted_ticket_work
+from loregarden.services.handoff_feed import HandoffItemStatus
 from loregarden.services.handoff_pairs import template_runs_pair
+from loregarden.services.handoff_requirements import (
+    GATE_MODULE_RELPATH,
+    HandoffShortfall,
+    RequiredItemView,
+    handoff_shortfalls,
+    required_catalog_keys,
+)
 from loregarden.services.handoff_store import (
     HANDOFF_SCRATCH_SUBDIR,
     build_handoff_doc,
@@ -45,15 +54,15 @@ from loregarden.services.handoff_store import (
 )
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.orchestrator_decisions import record_orchestrator_decision
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
-from loregarden.services.ticket_worktree import resolve_ticket_root
+from loregarden.services.runs.run_worktree_commit import orchestrator_commits_stage_end
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_worktree import resolve_ticket_root
 from loregarden.services.workflow_service import resolve_ticket_stages
 from loregarden.services.workspace_paths import resolve_workspace_root
 from sqlmodel import Session
 
 logger = logging.getLogger(__name__)
 
-GATE_MODULE_RELPATH = "ci/scripts/gates/handoff_validation_check.py"
 GATE_PACKAGE_ROOT = "ci/scripts"
 VALIDATION_TIMEOUT_SECONDS = 60
 VALID_STATUSES = frozenset({"complete", "incomplete", "deferred", "blocked"})
@@ -72,22 +81,81 @@ class HandoffWriteError(ValueError):
     """Raised for caller-fixable input problems (bad checklist, missing repo)."""
 
 
+def incomplete_handoff_refusal(
+    checklist: list[dict[str, Any]], shortfalls: list[HandoffShortfall]
+) -> str:
+    """Every item that would hold the stage, and what each needs, in one refusal.
+
+    The verdict holds the stage that wrote a handoff on each of these
+    (`handoff_requirements.handoff_shortfalls`, read by
+    `stage_verdict._handoff_signals`) and reruns the whole stage. Refusing them
+    here costs the author one corrected call in the same turn instead, and
+    naming them all at once costs one call, not one per item.
+    """
+    index = {item["item_key"]: i for i, item in enumerate(checklist)}
+    lines = [
+        (f"checklist[{index[gap.item_key]}] " if gap.item_key in index else "missing item ")
+        + gap.what_it_needs()
+        for gap in shortfalls
+    ]
+    return (
+        f"Handoff not stored: {len(shortfalls)} required item(s) would hold this stage "
+        f"and rerun it. Fix every one and call again:\n- " + "\n- ".join(lines)
+    )
+
+
+def _refuse_shortfalls(
+    session: Session,
+    ticket: Ticket,
+    from_agent: str,
+    to_agent: str,
+    checklist: list[dict[str, Any]],
+) -> None:
+    """Raise, naming them all, when any item would hold the stage that writes this."""
+    shortfalls = handoff_shortfalls(
+        [RequiredItemView.model_validate(item) for item in checklist],
+        required_catalog_keys(session, ticket, from_agent, to_agent),
+    )
+    if shortfalls:
+        raise HandoffWriteError(incomplete_handoff_refusal(checklist, shortfalls))
+
+
+def _status_and_required(entry: dict[str, Any], *, index: int) -> tuple[HandoffItemStatus, bool]:
+    """The item's status and coerced `required` flag.
+
+    Whether the pair holds the stage is `handoff_requirements`' question, asked
+    of the whole checklist once it is read (`write_handoff`).
+    """
+    written = str(entry.get("status", "")).strip()
+    if written not in VALID_STATUSES:
+        raise HandoffWriteError(
+            f"checklist[{index}].status must be one of {sorted(VALID_STATUSES)}, got {written!r}"
+        )
+    status = HandoffItemStatus(written)
+    # `str(True)` is "True", so booleans, 1/0 and the string spellings all read
+    # through one path.
+    required = str(entry.get("required", True)).strip().lower() in {"1", "true", "yes", "on"}
+    return status, required
+
+
 def _normalize_checklist(raw: Any) -> list[dict[str, Any]]:
-    if isinstance(raw, str):
+    text = as_text(raw)
+    if text is not None:
         try:
-            raw = json.loads(raw)
+            raw = json.loads(text)
         except json.JSONDecodeError as exc:
             raise HandoffWriteError(f"checklist is not valid JSON: {exc}") from exc
-    if not isinstance(raw, list) or not raw:
+    entries = as_list(raw)
+    if not entries:
         raise HandoffWriteError("checklist must be a non-empty list of items")
 
     items: list[dict[str, Any]] = []
-    for i, entry in enumerate(raw):
-        if not isinstance(entry, dict):
+    for i, value in enumerate(entries):
+        entry = as_object(value)
+        if entry is None:
             raise HandoffWriteError(f"checklist[{i}] must be an object")
         item_key = str(entry.get("item_key", "")).strip()
         label = str(entry.get("item", "")).strip()
-        status = str(entry.get("status", "")).strip()
         if not item_key:
             raise HandoffWriteError(f"checklist[{i}].item_key is required")
         if not label:
@@ -95,31 +163,14 @@ def _normalize_checklist(raw: Any) -> list[dict[str, Any]]:
                 f"checklist[{i}].item (label) is required and must match the catalog text for "
                 f"{item_key!r}"
             )
-        if status not in VALID_STATUSES:
-            raise HandoffWriteError(
-                f"checklist[{i}].status must be one of {sorted(VALID_STATUSES)}, got {status!r}"
-            )
-
-        evidence_raw = entry.get("evidence", "")
-        evidence = evidence_raw if isinstance(evidence_raw, str) else str(evidence_raw)
-        required = entry.get("required", True)
-        required = (
-            bool(required)
-            if not isinstance(required, str)
-            else required.strip().lower()
-            in {
-                "1",
-                "true",
-                "yes",
-                "on",
-            }
-        )
+        evidence = str(entry.get("evidence", ""))
+        status, required = _status_and_required(entry, index=i)
 
         item: dict[str, Any] = {
             "item_key": item_key,
             "item": label,
             "required": required,
-            "status": status,
+            "status": status.value,
             "evidence": evidence,
             "certainty": _certainty(entry, index=i),
             "evidence_artifact_id": str(entry.get("evidence_artifact_id", "")).strip(),
@@ -245,13 +296,12 @@ def _validate_via_workspace_gate(
                 "skip": HandoffGateSkip.UNPARSEABLE,
                 "reason": f"Gate produced unparseable output: {stdout[:400]}",
             }
-        if not isinstance(result, dict):  # py-org: allow-isinstance
+        result_object = as_object(result)
+        if result_object is None:
             # Valid JSON of the wrong shape — a gate that returns None prints
             # `null`, which parses. Reading `.get` off it raised AttributeError
             # out of this function and out of `write_handoff`, so a gate with a
-            # missing return crashed the caller instead of failing closed. The
-            # payload is a third-party gate's stdout, which is the foreign
-            # object the organization gate's waiver exists for.
+            # missing return crashed the caller instead of failing closed.
             return {
                 "ran": False,
                 "skip": HandoffGateSkip.UNPARSEABLE,
@@ -259,11 +309,11 @@ def _validate_via_workspace_gate(
             }
         return {
             "ran": True,
-            "status": result.get("status", "FAIL"),
-            "message": result.get("message", ""),
-            "violations": result.get("violations", []),
-            "remediation_hints": result.get("remediation_hints", []),
-            "gaps": result.get("gaps", []),
+            "status": result_object.get("status", "FAIL"),
+            "message": result_object.get("message", ""),
+            "violations": result_object.get("violations", []),
+            "remediation_hints": result_object.get("remediation_hints", []),
+            "gaps": result_object.get("gaps", []),
         }
 
     stderr = (completed.stderr or "").strip()
@@ -389,6 +439,8 @@ def write_handoff(
     if not workspace_root.is_dir():
         raise HandoffWriteError(f"Workspace repo path does not exist: {workspace_root}")
 
+    _refuse_shortfalls(session, ticket, from_agent, to_agent, normalized)
+
     dangling = unresolvable_evidence(session, ticket, normalized)
     if dangling:
         # Reported in the gate's own shape so an agent fixes it the same way it
@@ -431,15 +483,16 @@ def write_handoff(
     ticket_root = resolve_ticket_root(session, ticket, workspace)
     boundary = read_boundary(ticket_root)
 
-    # 429. Checked here, before the handoff is stored, because the transition
-    # gate already catches this — but only after the stage has been declared
-    # complete, with no repair path. The agent writing this call can still
-    # commit; the gate reading it later cannot.
+    # 429. Checked here, before the handoff is stored, because nothing used to
+    # commit the work before the next stage read it. Where the orchestrator now
+    # commits it when the stage passes, the dirt is reported, not refused: the
+    # agent was told to leave it in the tree.
     uncommitted = uncommitted_ticket_work(
         session,
         ticket,
         ticket_root=ticket_root,
         is_ticket_worktree=ticket_root != workspace_root,
+        orchestrator_commits=orchestrator_commits_stage_end(session, ticket),
     )
     if uncommitted.blocks_handoff:
         raise HandoffWriteError(uncommitted.message())

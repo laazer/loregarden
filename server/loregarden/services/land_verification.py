@@ -42,7 +42,6 @@ import shlex
 import shutil
 import signal
 import subprocess
-import tempfile
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -60,21 +59,27 @@ from loregarden.models.domain import (
 )
 from loregarden.services.artifact_service import BLOCKING_ISSUE_INLINE_LIMIT
 from loregarden.services.branch_names import resolve_ticket_branch
-from loregarden.services.capacity_environment import grant_environment
-from loregarden.services.capacity_line import OrchestrationLeaseKeepAlive
-from loregarden.services.capacity_progress import PROGRESS_ENV, LeaseProgress, ProgressSync
-from loregarden.services.docker_capacity import CLASS_WEIGHTS, resolve_weights
-from loregarden.services.gate_capacity import (
+from loregarden.services.capacity.capacity_environment import REPO_ROOT_ENV, grant_environment
+from loregarden.services.capacity.capacity_line import OrchestrationLeaseKeepAlive
+from loregarden.services.capacity.capacity_progress import PROGRESS_ENV, LeaseProgress, ProgressSync
+from loregarden.services.capacity.docker_capacity import CLASS_WEIGHTS, resolve_weights
+from loregarden.services.fix_coverage_proof import coverage_check_command
+from loregarden.services.gates.gate_capacity import (
     GateCapacityUnavailable,
     GateLease,
     acquire_gate_capacity,
 )
-from loregarden.services.gate_runner import GATE_EX_UNAVAILABLE, strip_ansi
-from loregarden.services.git_automation_config import resolve_git_automation
-from loregarden.services.git_subprocess import run_git, scrubbed_git_env
+from loregarden.services.gates.gate_runner import GATE_EX_UNAVAILABLE, strip_ansi
+from loregarden.services.git.git_automation_config import resolve_git_automation
+from loregarden.services.git.git_subprocess import run_git, scrubbed_git_env
+from loregarden.services.land_verify_checkouts import LAND_VERIFY_HOLDER_PREFIX, TREE_NAME
 from loregarden.services.target_branch import target_branch_name
+from loregarden.services.temp_holders import held_holder
 from loregarden.services.toolchain_links import link_ignored_toolchains
+from loregarden.services.tree_fix_section import ticket_fix_section
 from loregarden.services.workspace_paths import resolve_workspace_root
+from loregarden.services.worktree_environment import provision_worktree
+from pydantic import BaseModel, ValidationError
 from sqlmodel import Session, col, select
 
 logger = logging.getLogger(__name__)
@@ -171,6 +176,14 @@ class VerifyOutcome:
 
 
 @dataclass(frozen=True)
+class _Coverage:
+    """The PR text a candidate must prove its fix coverage for, and the title it goes under."""
+
+    title: str
+    body: str
+
+
+@dataclass(frozen=True)
 class LandVerifier:
     """The `merge_tips` verifier for one ticket, and what to say if it checked nothing.
 
@@ -206,11 +219,21 @@ class LandVerifier:
         return self.verdicts[-1] if self.verdicts else None
 
 
-def land_verifier(session: Session, ticket: Ticket, workspace: Workspace) -> LandVerifier:
+def land_verifier(
+    session: Session,
+    ticket: Ticket,
+    workspace: Workspace,
+    *,
+    fix_coverage: str | None = None,
+) -> LandVerifier:
     """The verification this ticket's land must pass, as `merge_tips` wants it.
 
     Resolves the workspace's (and the ticket's) configuration once, here, so the
     candidate-shaped callback it returns needs nothing but a sha.
+
+    ``fix_coverage`` is the PR text whose "Fix coverage" section the candidate
+    must prove (`fix_coverage_proof`): a publish passes its whole PR body; a
+    landing passes nothing and proves the ticket's own block.
     """
     automation = resolve_git_automation(workspace, ticket)
     repo_root = resolve_workspace_root(workspace)
@@ -232,6 +255,11 @@ def land_verifier(session: Session, ticket: Ticket, workspace: Workspace) -> Lan
             ),
         )
 
+    coverage = _Coverage(
+        title=f"{ticket.external_id}: {ticket.title}",
+        body=ticket_fix_section(session, ticket) if fix_coverage is None else fix_coverage,
+    )
+
     def verify(candidate: str) -> VerifyOutcome:
         outcome = _verify_candidate(
             session,
@@ -242,10 +270,18 @@ def land_verifier(session: Session, ticket: Ticket, workspace: Workspace) -> Lan
             commands=automation.land_verify_commands,
             footprint=automation.land_verify_capacity_footprint,
             lead=lead,
+            coverage=coverage,
         )
         return outcome
 
     return LandVerifier(note="", verify=verify)
+
+
+def _verify_base_env() -> dict[str, str]:
+    """The ambient environment minus what names a checkout other than `cwd`."""
+    env = scrubbed_git_env()
+    env.pop(REPO_ROOT_ENV, None)
+    return env
 
 
 def run_verify_command(
@@ -279,6 +315,12 @@ def run_verify_command(
     checkout and exit 0: a pass over a tree nobody read, which is the channel
     this module closes.
 
+    `LOREGARDEN_REPO_ROOT` is dropped for the same reason. The server exports
+    it pointing at the primary checkout, and a loregarden test that scans the
+    tree resolves `settings.repo_root` from it, so it read main and failed a
+    ticket whose own checkout passed (lg-code-knowledge-1335). Unset, the
+    child finds the checkout it runs in.
+
     `extra_env` is what `_verify_candidate` adds for this landing: the diff
     base (`LAND_BASE_ENV`) and the progress file the lease copies
     (`PROGRESS_ENV`).
@@ -303,7 +345,7 @@ def run_verify_command(
     granted = grant_environment(cpus) if cpus > 0 else {}
     try:
         returncode, raw_output = _run_to_deadline(
-            argv, cwd=cwd, env={**scrubbed_git_env(), **granted, **(extra_env or {})}
+            argv, cwd=cwd, env={**_verify_base_env(), **granted, **(extra_env or {})}
         )
     except OSError as exc:
         # Not on PATH, or there and not executable. A fact about the machine,
@@ -453,6 +495,7 @@ def _verify_candidate(
     commands: list[str],
     footprint: DockerFootprint,
     lead: int,
+    coverage: _Coverage,
 ) -> VerifyOutcome:
     """Run every configured command against `candidate`, stopping at the first refusal.
 
@@ -460,9 +503,42 @@ def _verify_candidate(
     — so a runner that reads only the first entry verifies the cheap half of it,
     and one that lets a later pass overwrite an earlier failure verifies none of
     it. The first command that does not pass decides.
+
+    The checkout is cut in a holder whose lock this process holds until it
+    returns (`temp_holders.held_holder`): a process killed before its `finally`
+    removes the checkout leaves the lock free, and the reconcile pass reclaims
+    the checkout and its registration by it (lg-workflow-integrity-3252).
     """
-    holder = Path(tempfile.mkdtemp(prefix="loregarden-land-verify-"))
-    tree = holder / "tree"
+    with held_holder(LAND_VERIFY_HOLDER_PREFIX) as holder:
+        return _verify_in(
+            session,
+            ticket,
+            workspace,
+            holder=holder,
+            repo_root=repo_root,
+            candidate=candidate,
+            commands=commands,
+            footprint=footprint,
+            lead=lead,
+            coverage=coverage,
+        )
+
+
+def _verify_in(
+    session: Session,
+    ticket: Ticket,
+    workspace: Workspace,
+    *,
+    holder: Path,
+    repo_root: Path,
+    candidate: str,
+    commands: list[str],
+    footprint: DockerFootprint,
+    lead: int,
+    coverage: _Coverage,
+) -> VerifyOutcome:
+    """`_verify_candidate` inside the holder it owns."""
+    tree = holder / TREE_NAME
     added = run_git(
         ["worktree", "add", "--detach", str(tree), candidate],
         cwd=str(repo_root),
@@ -507,10 +583,27 @@ def _verify_candidate(
             ) as lease,
             _syncing_progress(session, lease, progress),
         ):
-            for index, command in enumerate(commands, start=1):
+            # The environments a ticket tree gets, installed under the lease the
+            # suite holds. A suite run without them reports `No module named …`
+            # as a test failure, which is a refusal no agent can fix.
+            _announce(progress, "installing the tree's environments")
+            environment = provision_worktree(workspace, repo_root, tree)
+            if not environment.ok:
+                return _refusal(
+                    VerifyOutcome(
+                        ok=False,
+                        outcome=GateOutcome.UNAVAILABLE,
+                        detail=environment.describe_failure(),
+                    ),
+                    lead=lead,
+                )
+            # The fix-coverage proof first: it reads files and takes a second,
+            # and its finding is the cheapest refusal to act on.
+            proof = coverage_check_command(tree, holder, title=coverage.title, body=coverage.body)
+            for index, command in enumerate([proof, *commands] if proof else commands, start=1):
                 # Ours first, so the lease names the command even when it never
                 # reports; a command that does (server-tests.sh) overwrites it.
-                _announce(progress, f"{command} ({index}/{len(commands)})")
+                _announce(progress, f"{command} ({index}/{len(commands) + bool(proof)})")
                 outcome = run_verify_command(
                     command, tree, footprint=footprint, extra_env=extra_env
                 )
@@ -845,3 +938,39 @@ def record_land_verification(
     session.add(receipt)
     session.commit()
     return receipt
+
+
+def receipt_on_file(session: Session, ticket: Ticket, candidate_sha: str) -> bool:
+    """Whether a receipt about exactly ``candidate_sha`` is already filed for ``ticket``.
+
+    A landing whose first pass filed its verdict and then died past the ref move
+    is re-landed as already contained, with the very commit that verdict was
+    about (lg-workflow-integrity-3253). `land_ticket` asks this before filing a
+    `disabled` row for it, so the passing verdict stays the landing's answer.
+    """
+    bodies = session.exec(
+        select(Artifact.content_json).where(
+            col(Artifact.ticket_id) == ticket.id,
+            col(Artifact.kind) == ArtifactKind.LAND_VERIFICATION,
+        )
+    ).all()
+    return any(_receipt_candidate(body) == candidate_sha for body in bodies)
+
+
+def _receipt_candidate(body: str | None) -> str:
+    """The commit a receipt body is about; "" for a body that names none.
+
+    An unreadable body is about no commit, and that is an answer rather than a
+    failure: `land_verification_receipt_is_service_written` reports such a row.
+    """
+    try:
+        return _ReceiptSubject.model_validate_json(body or "").candidate_sha
+    # silent-ok: an unreadable body names no commit; the writer invariant reports it
+    except ValidationError:
+        return ""
+
+
+class _ReceiptSubject(BaseModel):
+    """The one receipt key `receipt_on_file` reads."""
+
+    candidate_sha: str = ""

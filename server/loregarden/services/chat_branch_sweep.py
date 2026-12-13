@@ -16,7 +16,12 @@ that cannot be resolved — is left exactly where it is and stays visible in bra
 triage for a person to judge.
 
 Startup only, for the reason `reconciliation` gives about `reconcile_worktrees`:
-this deletes, and boot is the only moment we know nothing is in flight. Off
+this deletes, and boot is the moment the least is in flight. Not nothing: boot
+resumes chat waits first, and a wait whose process ended mints its continuation
+turn there, in the thread's tree. So a thread with a turn pending or a wait
+outstanding keeps its tree. Without that, on 2026-12-12 a landed Drive thread's
+tree was removed under the continuation boot had just started, the turn died on
+"Path … does not exist", and the thread went quiet. Off
 unless a workspace opts in with `git.prune_landed_chat_branches`, because
 removing refs from someone's remote is not something to infer from `push`.
 """
@@ -28,11 +33,13 @@ import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from loregarden.models.domain import Workspace, Worktree, WorktreeState
+from loregarden.models.domain import ChatSurface, Workspace, Worktree, WorktreeState
 from loregarden.services.active_workspaces import active_workspaces
 from loregarden.services.artifact_service import git_base_ref
-from loregarden.services.git_automation_config import resolve_git_automation
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.baxter_chat_service import latest_pending_turn
+from loregarden.services.chat_wait import outstanding_for
+from loregarden.services.git.git_automation_config import resolve_git_automation
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.workspace_paths import resolve_workspace_root
 from loregarden.services.worktree_lifecycle import Retirement, retire_worktree
 from loregarden.services.worktree_service import WorktreeService
@@ -133,6 +140,15 @@ def _active_chat_worktrees(session: Session, workspace_id: str) -> list[Worktree
     )
 
 
+def _in_flight(session: Session, chat_session_id: str) -> str:
+    """Why the thread may still use its tree, or "" when nothing on it is running."""
+    if latest_pending_turn(session, chat_session_id) is not None:
+        return "a turn on the thread is pending"
+    if outstanding_for(session, ChatSurface.HOME, chat_session_id) is not None:
+        return "the thread is waiting on background work it started"
+    return ""
+
+
 def sweep_chat_branches(session: Session, workspace: Workspace) -> ChatBranchSweep:
     """Clear every chat branch in `workspace` whose work is already in base."""
     result = ChatBranchSweep()
@@ -155,6 +171,10 @@ def sweep_chat_branches(session: Session, workspace: Workspace) -> ChatBranchSwe
         branch = worktree.branch
         if not branch:
             result.kept.append(("<unnamed>", "the worktree row records no branch"))
+            continue
+        busy = _in_flight(session, worktree.chat_session_id) if worktree.chat_session_id else ""
+        if busy:
+            result.kept.append((branch, busy))
             continue
         # No pre-check of its own. "Has this landed?" is the gate's FIRST
         # premise now (lg-external-harness-1026 AC1/AC17), and a second

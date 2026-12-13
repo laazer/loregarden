@@ -5,10 +5,11 @@ from unittest.mock import patch
 
 import pytest
 from loregarden.models.domain import MemoryRelationType
+from loregarden.services import memory_service as memory_service_module
 from loregarden.services import memory_store as memory_store_module
+from loregarden.services.memory_service import AgentMemoryService
 from loregarden.services.memory_store import (
     CHECKPOINT_ENTRY_DELIMITER,
-    AgentMemoryService,
     MemoryGraphStore,
     ObsidianMemoryStore,
 )
@@ -1481,10 +1482,10 @@ def test_memory_store_imports_nothing_from_the_symbol_map(service_368):
     """R2's seam. The memory graph is per-workspace iCloud SQLite reached by raw
     sqlite3; the symbol map is control-plane SQLite behind an ORM Session. There
     is no join, and the column stays opaque JSON on this side of it."""
-    source = Path(memory_store_module.__file__).read_text(encoding="utf-8")
-
-    for name in imported_names(source):
-        assert not name.startswith("loregarden.services.symbol_map"), name
+    for module in (memory_store_module, memory_service_module):
+        source = Path(module.__file__).read_text(encoding="utf-8")
+        for name in imported_names(source):
+            assert not name.startswith("loregarden.services.symbol_map"), name
 
 
 # ---------------------------------------------------------------------------
@@ -1499,12 +1500,8 @@ def test_memory_store_imports_nothing_from_the_symbol_map(service_368):
 
 def _write_anchor_column(graph: MemoryGraphStore, node_id: str, raw) -> None:
     """Put a value in the column that no writer in this codebase would put there."""
-    conn = graph._connect()
-    try:
+    with graph.connection() as conn:
         conn.execute("UPDATE memory_nodes SET anchors_json = ? WHERE id = ?", (raw, node_id))
-        conn.commit()
-    finally:
-        conn.close()
 
 
 @pytest.mark.parametrize("raw", [None, "[]", "null"], ids=["null", "empty-list", "json-null"])
@@ -1575,3 +1572,25 @@ def test_anchors_survive_a_round_trip_in_the_order_they_were_written(graph_368):
     read = graph_368.get_node(node_id)
 
     assert read["anchors"] == [_OTHER_ANCHOR, _ANCHOR]
+
+
+def test_a_graph_closes_its_connection_when_each_operation_ends(tmp_path):
+    """The last connection to close checkpoints the WAL and removes it. A
+    connection left for the garbage collector kept the WAL, and wrote it into
+    the file whenever the collector happened to run."""
+    graph = MemoryGraphStore(tmp_path / "memory.db")
+    graph.upsert_node(title="Pin the retry budget", body="Two retries.", workspace_slug="lg")
+
+    assert not graph.db_path.with_name("memory.db-wal").exists()
+
+
+def test_a_graph_connection_rolls_back_a_failed_block_and_still_closes(tmp_path):
+    graph = MemoryGraphStore(tmp_path / "memory.db")
+    node_id = graph.upsert_node(title="Before", body="b", workspace_slug="lg")["id"]
+
+    with pytest.raises(RuntimeError), graph.connection() as conn:
+        conn.execute("UPDATE memory_nodes SET title = 'After' WHERE id = ?", (node_id,))
+        raise RuntimeError("abandon the block")
+
+    assert graph.get_node(node_id)["title"] == "Before"
+    assert not graph.db_path.with_name("memory.db-wal").exists()

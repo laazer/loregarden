@@ -26,9 +26,9 @@ from loregarden.models.domain import (
     EventType,
     HumanActionTier,
     Ticket,
-    utcnow,
 )
-from loregarden.services.git_subprocess import run_git
+from loregarden.services import approval_state
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.hierarchy_service import descendants_by_root
 from loregarden.services.prepared_action import PreparedAction
 from loregarden.services.ux_answers import UxAnswers, is_surface, latest_ux_answers
@@ -87,12 +87,50 @@ def _changed(repo_root: Path, older: str, newer: str) -> list[str]:
     return [line for line in listed.stdout.splitlines() if line]
 
 
-def _landing_files(repo_root: Path, landed_sha: str) -> set[str]:
+def _in_history(repo_root: Path, landed_sha: str, tip: str) -> bool:
+    """Whether ``landed_sha`` is in the branch's history as of ``tip``.
+
+    An integration branch can be deleted and cut again from the base; the
+    landings recorded on the old one stay in the database while their commits
+    leave the branch, and once collected, the repository. Such a landing brought
+    nothing into what is being published now. lg-reference-sources-358's
+    publish failed on 1401's ``b14eead62de0``, collected weeks after its branch
+    was re-cut, and five other landings from before the re-cut still exist but
+    sit outside the branch, where their diffs could claim the current PR's files.
+    """
+    exists = run_git(
+        ["cat-file", "-e", f"{landed_sha}^{{commit}}"],
+        cwd=str(repo_root),
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if exists.returncode != 0:
+        return False
+    ancestor = run_git(
+        ["merge-base", "--is-ancestor", landed_sha, tip],
+        cwd=str(repo_root),
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if ancestor.returncode not in (0, 1):
+        raise RuntimeError(
+            f"git merge-base failed for {landed_sha[:12]} and {tip[:12]}: "
+            f"{(ancestor.stderr or ancestor.stdout).strip()}"
+        )
+    return ancestor.returncode == 0
+
+
+def _landing_files(repo_root: Path, landed_sha: str, tip: str) -> set[str]:
     """What one landing merge brought onto the branch: the diff from its first parent.
 
     A landing that merged nothing records the branch tip, which has one parent;
-    its files cannot be told from the commit, so it claims none.
+    its files cannot be told from the commit, so it claims none. Nor does a
+    landing outside the branch's history (`_in_history`).
     """
+    if not _in_history(repo_root, landed_sha, tip):
+        return set()
     parents = run_git(
         ["rev-list", "--parents", "-n1", landed_sha],
         cwd=str(repo_root),
@@ -120,7 +158,13 @@ def _owner(session: Session, ticket: Ticket, files: list[str]) -> SurfaceOwner:
 
 
 def surface_owners(
-    session: Session, repo_root: Path, root: Ticket, *, branch: str, surfaces: list[str]
+    session: Session,
+    repo_root: Path,
+    root: Ticket,
+    *,
+    branch: str,
+    tip: str,
+    surfaces: list[str],
 ) -> list[SurfaceOwner]:
     """Each landed ticket in ``root``'s tree with the surface files its landing changed.
 
@@ -131,7 +175,7 @@ def surface_owners(
     for ticket in descendants_by_root(session, [root.id])[root.id]:
         if ticket.landed_branch != branch or not ticket.landed_sha:
             continue
-        brought = _landing_files(repo_root, ticket.landed_sha)
+        brought = _landing_files(repo_root, ticket.landed_sha, tip)
         files = [path for path in remaining if path in brought]
         if files:
             owners.append(_owner(session, ticket, files))
@@ -167,8 +211,12 @@ def tree_ux_section(
     branch: str,
     base_sha: str,
     head_sha: str,
+    tip: str,
 ) -> TreeUxSection:
     """The section for publishing ``head_sha`` over ``base_sha``; empty when no surface changed.
+
+    ``head_sha`` is the squashed cut; ``tip`` is the integration branch it was
+    cut from, whose history says which landings are in it.
 
     Raises ``RuntimeError`` when git cannot say what changed: a PR described
     from a guess is worse than a publish that reports it could not tell.
@@ -176,7 +224,9 @@ def tree_ux_section(
     surfaces = [path for path in _changed(repo_root, base_sha, head_sha) if is_surface(path)]
     if not surfaces:
         return TreeUxSection()
-    owners = tuple(surface_owners(session, repo_root, root, branch=branch, surfaces=surfaces))
+    owners = tuple(
+        surface_owners(session, repo_root, root, branch=branch, tip=tip, surfaces=surfaces)
+    )
     lines = [
         "",
         SECTION_HEADING,
@@ -273,9 +323,8 @@ def close_missing_ux_answers(session: Session, root: Ticket) -> int:
     """Close the pending card on ``root``, if any. Returns how many closed."""
     cards = _pending(session, root)
     for card in cards:
-        card.status = ApprovalStatus.APPROVED
+        approval_state.transition(card, ApprovalStatus.APPROVED, caller="close_missing_ux_answers")
         card.resolved_by = RESOLVED_BY_PUBLISH
-        card.resolved_at = utcnow()
         session.add(card)
     if not cards:
         return 0

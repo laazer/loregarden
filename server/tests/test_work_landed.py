@@ -24,7 +24,8 @@ from pathlib import Path
 from unittest import mock
 
 import pytest
-from loregarden.services import git_merge_noco, work_landed
+from loregarden.services import work_landed
+from loregarden.services.git import git_merge_noco
 from loregarden.services.work_landed import landing_commit
 from tests.source_ast import parse_path
 
@@ -184,6 +185,22 @@ def test_every_shape_of_history_gets_its_answer(repo: _Repo, shape: Shape):
         repo.git("merge-base", "--is-ancestor", holder, repo.tip("main"))
 
 
+def test_a_squash_followed_by_more_base_commits_than_the_scan_limit_is_landed(repo: _Repo):
+    """The squash is the oldest base commit after the fork, so a scan capped at
+    the newest N never reached it once the base had N more commits on the
+    branch's paths: lg-external-harness-463's tree read as unlanded behind 204,
+    and its conflict card could never close. Scaled down by patching the limit."""
+    _squashed(repo)
+    squash = repo.tip("main")
+    for n in range(3):
+        repo.commit(f"later edit {n}", **{"shared.txt": f"one\nTWO, revision {n}\nthree\n"})
+    work_landed._landing_commit.cache_clear()
+    with mock.patch.object(git_merge_noco, "SUPERSEDE_SCAN_LIMIT", 2):
+        holder = landing_commit(repo.root, repo.tip("feature"), repo.tip("main"))
+
+    assert holder == squash
+
+
 def _ancestry_check_fails(real_git: Callable[..., subprocess.CompletedProcess[str]]):
     """`git merge-base --is-ancestor` exiting 128, as it does when git cannot tell."""
 
@@ -221,7 +238,7 @@ def test_a_failing_ancestry_check_never_reads_as_not_landed(repo: _Repo, shape: 
 _BUILDING_BLOCKS = frozenset({"superseding_commit", "adds_nothing"})
 
 #: Where they may still be used: their definition, and the one owner.
-_OWNERS = frozenset({"services/git_merge_noco.py", "services/work_landed.py"})
+_OWNERS = frozenset({"services/git/git_merge_noco.py", "services/work_landed.py"})
 
 
 @pytest.mark.usefixtures("package_trees")

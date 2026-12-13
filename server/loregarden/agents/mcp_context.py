@@ -26,6 +26,7 @@ from loregarden.models.domain import (
     ContractAudience,
     ControlPlaneTransport,
     Ticket,
+    ToolCallForm,
     WorkflowStageDef,
     Workspace,
 )
@@ -55,6 +56,17 @@ CLAUDE_MCP_TOOL_PREFIX = f"mcp__{MCP_SERVER_NAME}__"
 #: How a CLI-transport run invokes a control-plane tool from Bash. The wrapper
 #: runs the tool in-process against the database, so it needs no server.
 CLI_TOOL_COMMAND = "./scripts/loregarden-cli.sh mcp call"
+#: Where Codex's code mode puts MCP tools: an object inside its `exec` tool,
+#: not its visible tool list (`ToolCallForm.MCP_CODE_MODE`).
+CODE_MODE_TOOL_NAMESPACE = "tools."
+#: How long Codex waits for `scripts/mcp-server.sh` to answer `initialize`. Its own
+#: default is 10 s, and the server measured 8.8 s alone on 2026-12-09 (imports
+#: ~4.6 s, setup ~3.5 s): a run that misses it has no loregarden tools at all, and
+#: 11 Codex stage runs that month looked for them and found none
+#: (lg-workflow-integrity-3227).
+# ceiling: a server start slower than 60 s on a loaded host — upgrade: start one shared
+# stdio server per process and hand Codex its HTTP endpoint instead.
+CODEX_MCP_STARTUP_TIMEOUT_SECONDS = 60
 
 #: Where cursor-agent looks for MCP servers, relative to its project root and to
 #: the home directory. It has no flag for any other location.
@@ -220,9 +232,20 @@ def _names_loregarden(config_path: Path) -> bool:
     return True
 
 
-def tool_reference(name: str, transport: ControlPlaneTransport) -> str:
-    """How the agent invokes control-plane tool ``name`` on its own transport."""
-    if transport is ControlPlaneTransport.MCP:
+def tool_call_form(transport: ControlPlaneTransport, adapter: str) -> ToolCallForm:
+    """How a run on ``adapter`` writes a control-plane call over ``transport``."""
+    if transport is ControlPlaneTransport.CLI:
+        return ToolCallForm.CLI
+    if _adapter_or_none(adapter) is CliAdapter.CODEX:
+        return ToolCallForm.MCP_CODE_MODE
+    return ToolCallForm.MCP_NATIVE
+
+
+def tool_reference(name: str, form: ToolCallForm) -> str:
+    """How the agent invokes control-plane tool ``name``, in its own runner's syntax."""
+    if form is ToolCallForm.MCP_CODE_MODE:
+        return f"`{CODE_MODE_TOOL_NAMESPACE}{CLAUDE_MCP_TOOL_PREFIX}{name}`"
+    if form is ToolCallForm.MCP_NATIVE:
         return f"`{CLAUDE_MCP_TOOL_PREFIX}{name}`"
     return f"`{CLI_TOOL_COMMAND} {name}`"
 
@@ -382,6 +405,7 @@ def loregarden_mcp_cli_config_json(
     run_id: str = "",
     granted_servers: Sequence[str] | None = None,
     chat_run_id: str = "",
+    project_servers: dict[str, dict[str, Any]] | None = None,
 ) -> str:
     """Claude Code `--mcp-config` payload (full settings shape with mcpServers).
 
@@ -402,8 +426,13 @@ def loregarden_mcp_cli_config_json(
     ``granted_servers`` restricts the registered servers to an agent's own grant.
     ``None`` means every enabled server, which is what every caller did before
     per-agent grants existed and what stage runs still do.
+
+    ``project_servers`` are the workspace's own ``.mcp.json`` servers, carried
+    into the payload for a run isolated with ``--strict-mcp-config`` (which would
+    otherwise drop them). Written first, so the registry and loregarden win a
+    name clash; not subject to the agent grant, because they never were.
     """
-    servers: dict[str, dict] = {}
+    servers: dict[str, dict] = dict(project_servers or {})
     if session is not None:
         try:
             registered = cli_server_entries(session)
@@ -424,6 +453,43 @@ def loregarden_mcp_cli_config_json(
         orchestrated=orchestrated, run_id=run_id, chat_run_id=chat_run_id
     )
     return json.dumps({"mcpServers": servers})
+
+
+class _ProjectMcpConfig(BaseModel):
+    """The part of a workspace's ``.mcp.json`` an isolated run carries over."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    mcpServers: dict[str, dict[str, Any]] = {}  # noqa: N815 - Claude Code's own key
+
+
+PROJECT_MCP_CONFIG_NAME = ".mcp.json"
+
+
+def project_mcp_servers(project_root: Path) -> dict[str, dict[str, Any]] | None:
+    """The servers ``project_root/.mcp.json`` declares; ``{}`` when it has none.
+
+    ``None`` means the file exists but could not be read, which is not the same
+    answer as "declares nothing": the caller then must not run strict, or the
+    workspace's servers would vanish from the run without a word.
+    """
+    path = project_root / PROJECT_MCP_CONFIG_NAME
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}
+    except OSError:
+        logger.warning(
+            "Could not read %s; this run keeps your user MCP servers", path, exc_info=True
+        )
+        return None
+    try:
+        return _ProjectMcpConfig.model_validate_json(raw).mcpServers
+    except ValidationError:
+        logger.warning(
+            "Could not parse %s; this run keeps your user MCP servers", path, exc_info=True
+        )
+        return None
 
 
 def mcp_cli_injection_enabled() -> bool:
@@ -506,6 +572,7 @@ def append_mcp_cli_args(
     run_id: str = "",
     granted_servers: Sequence[str] | None = None,
     chat_run_id: str = "",
+    isolate_in: Path | None = None,
 ) -> None:
     """Inject Loregarden MCP into headless Claude/Cursor/Codex agent subprocesses.
 
@@ -523,12 +590,19 @@ def append_mcp_cli_args(
 
     opencode is absent by design: it has no MCP flag, so its config rides in the
     subprocess environment instead — see ``mcp_cli_env``.
+
+    ``isolate_in`` (claude only) is the run's working tree. When given, the run
+    gets exactly that tree's ``.mcp.json`` servers, the registry and loregarden
+    (``--strict-mcp-config``) — not the operator's user-scope servers, which
+    are personal, unrelated to the ticket, and cost every turn their tool
+    names and instructions. Leave it out for a human's own terminal session.
     """
     if not mcp_cli_injection_enabled():
         return
     if _adapter_or_none(adapter) not in MCP_WIRED_ADAPTERS:
         return
     if adapter == "claude":
+        project_servers = project_mcp_servers(isolate_in) if isolate_in is not None else None
         argv.extend(
             [
                 "--mcp-config",
@@ -538,9 +612,12 @@ def append_mcp_cli_args(
                     run_id=run_id,
                     granted_servers=granted_servers,
                     chat_run_id=chat_run_id,
+                    project_servers=project_servers,
                 ),
             ]
         )
+        if project_servers is not None:
+            argv.append("--strict-mcp-config")
     elif adapter == "cursor" and "--approve-mcps" not in argv:
         argv.append("--approve-mcps")
     elif adapter == "codex":
@@ -558,6 +635,8 @@ def append_mcp_cli_args(
                 f"mcp_servers.{MCP_SERVER_NAME}.args=[]",
                 "-c",
                 f'mcp_servers.{MCP_SERVER_NAME}.default_tools_approval_mode="approve"',
+                "-c",
+                f"mcp_servers.{MCP_SERVER_NAME}.startup_timeout_sec={CODEX_MCP_STARTUP_TIMEOUT_SECONDS}",
             ]
         )
         for key, value in env.items():
@@ -600,9 +679,15 @@ def load_loregarden_mcp_doc(*, transport: ControlPlaneTransport) -> str:
     return select_transport_blocks(path.read_text(encoding="utf-8"), transport)
 
 
-def load_memory_protocol_doc(agent_context_dir: Path) -> str:
-    path = agent_context_dir / MEMORY_DOC_REL
+def load_memory_protocol_doc() -> str:
+    """The memory module, from this control plane's own ``agent_context``.
+
+    It documents this server's memory tools, so, as with the MCP module, a
+    workspace copy can only be a stale fork; blobert's dated from July.
+    """
+    path = settings.agent_context_dir / MEMORY_DOC_REL
     if not path.is_file():
+        logger.warning("Loregarden memory module missing at %s; prompts will omit it", path)
         return ""
     return path.read_text(encoding="utf-8")
 
@@ -633,49 +718,46 @@ def select_audience_blocks(text: str, audience: ContractAudience) -> str:
     return _AUDIENCE_BLOCK_RE.sub(_keep, text)
 
 
-#: Workspace agent_context dirs already warned about falling back, so the
-#: warning is once per process rather than once per dispatch.
-_contract_fallback_warned: set[str] = set()
-
-
 class StageReportContract(BaseModel):
     """The STAGE REPORT CONTRACT section an agent is given, and where it came from.
 
-    ``text`` is empty only when neither the workspace nor this control plane has
-    the section. ``fallback`` is True when the workspace's own copy lacked it and
-    this control plane's was used instead.
+    ``text`` is empty only when this control plane's own module has lost the
+    section. ``ignored_copy`` is a workspace's own copy of the section, which no
+    agent is given (`resolve_stage_report_contract`).
     """
 
     model_config = ConfigDict(frozen=True)
 
     text: str
     source: Path | None
-    fallback: bool
+    ignored_copy: Path | None = None
 
 
 def resolve_stage_report_contract(
     agent_context_dir: Path, *, audience: ContractAudience
 ) -> StageReportContract:
-    """The workspace's STAGE REPORT CONTRACT section, or this control plane's.
+    """This control plane's STAGE REPORT CONTRACT section, whatever the workspace holds.
 
-    The workspace's own copy wins when it has the section: a workspace may have
-    tuned it. When it does not, this control plane's copy is used rather than
-    an empty contract, because no installer carries the module into other
-    workspaces: loremaker's had no such section, and every one of its stages
-    parked at preflight before an agent ran (2026-11-22). The doctor
-    check reports the fallback as a warning, so the gap stays visible.
+    The contract describes the report that `stage_report` parses and
+    `finding_bar` judges, and both run from this checkout, so the contract has
+    to come from here too. A workspace's own copy used to win when it had the
+    section. Blobert's was copied in once, when it had none, and never changed
+    again; it predates the `findings` rules, so its review agents were never
+    told what a reject must carry, and 22 of their rejects on 7 tickets were
+    settled as passes for naming no blocking finding.
+
+    A workspace copy that has the section is returned as ``ignored_copy`` so
+    the doctor can say it does nothing (`agent_context_dir` is only read for that).
     """
-    own = agent_context_dir / WORKFLOW_ENFORCEMENT_DOC_REL
-    text = _contract_section(own, audience)
-    if text:
-        return StageReportContract(text=text, source=own, fallback=False)
     shared = settings.agent_context_dir / WORKFLOW_ENFORCEMENT_DOC_REL
-    if shared.resolve() == own.resolve():
-        return StageReportContract(text="", source=None, fallback=False)
+    own = agent_context_dir / WORKFLOW_ENFORCEMENT_DOC_REL
     text = _contract_section(shared, audience)
-    if not text:
-        return StageReportContract(text="", source=None, fallback=False)
-    return StageReportContract(text=text, source=shared, fallback=True)
+    shadow = own.resolve() != shared.resolve() and bool(_contract_section(own, audience))
+    return StageReportContract(
+        text=text,
+        source=shared if text else None,
+        ignored_copy=own if shadow else None,
+    )
 
 
 def load_stage_report_contract_doc(agent_context_dir: Path, *, audience: ContractAudience) -> str:
@@ -686,19 +768,10 @@ def load_stage_report_contract_doc(agent_context_dir: Path, *, audience: Contrac
     ticket markdown files that do not exist, and pins a stage enum that predates
     `workflow_templates`, whose values would poison `reroute_to_stage`. Within it,
     the rules only a judging stage uses (findings, rechecks, when a reject
-    stands) reach only a judging stage. Falls back to this control plane's copy
+    stands) reach only a judging stage. Always this control plane's copy
     (`resolve_stage_report_contract`).
     """
-    contract = resolve_stage_report_contract(agent_context_dir, audience=audience)
-    if contract.fallback and str(agent_context_dir) not in _contract_fallback_warned:
-        _contract_fallback_warned.add(str(agent_context_dir))
-        logger.warning(
-            "%s has no %s section; agents get this control plane's copy from %s",
-            agent_context_dir / WORKFLOW_ENFORCEMENT_DOC_REL,
-            STAGE_REPORT_SECTION_TITLE,
-            contract.source,
-        )
-    return contract.text
+    return resolve_stage_report_contract(agent_context_dir, audience=audience).text
 
 
 def _contract_section(path: Path, audience: ContractAudience) -> str:
@@ -713,23 +786,45 @@ def _contract_section(path: Path, audience: ContractAudience) -> str:
     return ""
 
 
-def tool_invocation(name: str, transport: ControlPlaneTransport, args: dict[str, str]) -> str:
+def tool_invocation(name: str, form: ToolCallForm, args: dict[str, str]) -> str:
     """A worked call of ``name`` with real values, in this run's own syntax."""
-    if transport is ControlPlaneTransport.MCP:
+    if form is ToolCallForm.MCP_CODE_MODE:
+        rendered = ", ".join(f"{key}: {json.dumps(value)}" for key, value in args.items())
+        return (
+            f"`await {CODE_MODE_TOOL_NAMESPACE}{CLAUDE_MCP_TOOL_PREFIX}{name}({{{rendered}}})` "
+            "inside `exec`"
+        )
+    if form is ToolCallForm.MCP_NATIVE:
         rendered = ", ".join(f'`{key}="{value}"`' for key, value in args.items())
-        return f"{tool_reference(name, transport)} with {rendered}"
+        return f"{tool_reference(name, form)} with {rendered}"
     rendered = " ".join(f"{key}={value}" for key, value in args.items())
     return f"`{CLI_TOOL_COMMAND} {name} {rendered}`"
 
 
-def _transport_header_lines(transport: ControlPlaneTransport) -> list[str]:
+def _transport_header_lines(form: ToolCallForm) -> list[str]:
     """How this run talks to the control plane, stated once, at the top.
 
     Only one of these is ever rendered. Handing an agent both is what let a
     supervised run be told about a Bash fallback it has no need of, and an
     externally driven one be told to call MCP tools it was never given.
     """
-    if transport is ControlPlaneTransport.MCP:
+    if form is ToolCallForm.MCP_CODE_MODE:
+        return [
+            "## Loregarden MCP (required for workflow state)",
+            f"The `{MCP_SERVER_NAME}` MCP server is **attached** to this run. Its tools are not "
+            "in your visible tool list: Codex's code mode puts them on the `tools` object "
+            "inside `exec`, so call them from there — "
+            f"`await {CODE_MODE_TOOL_NAMESPACE}{CLAUDE_MCP_TOOL_PREFIX}<tool>({{...}})` "
+            f"(example: `await {CODE_MODE_TOOL_NAMESPACE}{CLAUDE_MCP_TOOL_PREFIX}"
+            'loregarden_get_ticket({ticket_id: "..."})`).',
+            "List them with `ALL_TOOLS.filter(t => t.name.includes("
+            f'"{MCP_SERVER_NAME}"))`. Use `{CLI_TOOL_COMMAND}` only if that list is empty or a '
+            "call errors: this run's sandbox lets the CLI read the database but not write it.",
+            "Do **not** initialize MCP via Bash/curl or manual JSON-RPC.",
+            "",
+            f"HTTP endpoint (operators only): `{resolve_mcp_url()}`",
+        ]
+    if form is ToolCallForm.MCP_NATIVE:
         return [
             "## Loregarden MCP (required for workflow state)",
             f"The `{MCP_SERVER_NAME}` MCP server is **pre-configured** for this run — "
@@ -763,24 +858,24 @@ def _transport_header_lines(transport: ControlPlaneTransport) -> list[str]:
     ]
 
 
-def _artifact_section_lines(workspace: Workspace, transport: ControlPlaneTransport) -> list[str]:
+def _artifact_section_lines(workspace: Workspace, form: ToolCallForm) -> list[str]:
     return [
         "## Loregarden artifacts (memory, learnings, blog posts, checkpoints)",
         "Workspace-scoped **Obsidian markdown** + optional **SQLite memory graph**. "
         "**Never write files or SQL directly.**",
         f'Always pass `workspace_slug="{workspace.slug}"` on memory tools.',
         "**Discover backends:** "
-        + tool_invocation("loregarden_memory_status", transport, {"workspace_slug": workspace.slug})
+        + tool_invocation("loregarden_memory_status", form, {"workspace_slug": workspace.slug})
         + " → Obsidian dirs + `memory_sqlite_path` (graph DB for memory/learnings nodes).",
         "SQLite stores `memory` and `learning` nodes in `memory_nodes` + "
         "`memory_relations`. Blog posts and checkpoints are Obsidian-only.",
-        f"**Memory:** {tool_reference('loregarden_upsert_memory', transport)} · "
-        f"**learnings:** {tool_reference('loregarden_append_learning', transport)} · "
-        f"**blog posts:** {tool_reference('loregarden_upsert_blog_post', transport)} · "
-        f"**checkpoints:** {tool_reference('loregarden_append_checkpoint', transport)} "
+        f"**Memory:** {tool_reference('loregarden_upsert_memory', form)} · "
+        f"**learnings:** {tool_reference('loregarden_append_learning', form)} · "
+        f"**blog posts:** {tool_reference('loregarden_upsert_blog_post', form)} · "
+        f"**checkpoints:** {tool_reference('loregarden_append_checkpoint', form)} "
         "(see checkpoint protocol module below) · "
-        f"**graph links:** {tool_reference('loregarden_create_memory_relation', transport)} · "
-        f"**search:** {tool_reference('loregarden_search_memory', transport)} "
+        f"**graph links:** {tool_reference('loregarden_create_memory_relation', form)} · "
+        f"**search:** {tool_reference('loregarden_search_memory', form)} "
         "(Obsidian + SQLite).",
         "See Memory protocol module below.",
     ]
@@ -793,35 +888,37 @@ def build_mcp_run_context(
     workspace: Workspace,
     stage_def: WorkflowStageDef | None = None,
     transport: ControlPlaneTransport,
+    adapter: str,
     offer_stage_ask: bool = False,
 ) -> str:
-    """The control-plane block of a stage prompt.
+    """The control-plane block of a stage prompt, in ``adapter``'s call syntax.
 
     ``offer_stage_ask`` is False for a judging stage, which the ask tool refuses
-    (`services.stage_ask`): telling it about the tool would invite a refusal.
+    (`services.stages.stage_ask`): telling it about the tool would invite a refusal.
     """
+    form = tool_call_form(transport, adapter)
     lines = [
-        *_transport_header_lines(transport),
+        *_transport_header_lines(form),
         "",
         "**First call — load ticket state (use these exact values):**",
         "- "
         + tool_invocation(
             "loregarden_get_ticket_by_external",
-            transport,
+            form,
             {"workspace_slug": workspace.slug, "external_id": ticket.external_id},
         ),
         "- or "
-        + tool_invocation("loregarden_get_ticket", transport, {"ticket_id": ticket.id})
+        + tool_invocation("loregarden_get_ticket", form, {"ticket_id": ticket.id})
         + " (UUID), or the same tool with "
         f"`ticket_id={ticket.external_id}` + `workspace_slug={workspace.slug}` (external id)",
         "",
         "**Discover related or other tickets:**",
         "- "
-        + tool_invocation("loregarden_list_tickets", transport, {"workspace_slug": workspace.slug})
+        + tool_invocation("loregarden_list_tickets", form, {"workspace_slug": workspace.slug})
         + " and optional `search`, `parent_external_id`, or `state` filters",
         "- `loregarden_get_ticket` responses include a `hierarchy` block "
         "(parent, siblings, children)",
-        *_stage_ask_lines(ticket, transport, offer=offer_stage_ask),
+        *_stage_ask_lines(ticket, form, offer=offer_stage_ask),
         "",
         f"- ticket_id: `{ticket.id}`",
         f"- external_id: `{ticket.external_id}`",
@@ -842,15 +939,17 @@ def build_mcp_run_context(
             "sentinel with `pass|fail|needs_rework|blocked` as the last thing in "
             "your response. A clean exit with no report **blocks** the stage.",
             "Do **not** call "
-            f"{tool_reference('loregarden_complete_stage', transport)} "
-            "(or skip/block orchestration tools) from a stage run — those are for "
-            "the orchestrator / autopilot. Attach detail with "
-            f"{tool_reference('loregarden_attach_artifact', transport)} when needed.",
+            f"{tool_reference('loregarden_complete_stage', form)} "
+            f"or {tool_reference('loregarden_skip_stage', form)} from a stage run — "
+            "those are for "
+            "the orchestrator / autopilot. To stop on something you cannot get past, "
+            "report `blocked` with its `blocked_kind` in the stage report. Attach detail with "
+            f"{tool_reference('loregarden_attach_artifact', form)} when needed.",
             "",
-            *_artifact_section_lines(workspace, transport),
+            *_artifact_section_lines(workspace, form),
             "",
             "## Handoff artifact (workflow gate)",
-            *_handoff_section_lines(stage_def, transport),
+            *_handoff_section_lines(stage_def, form),
             "",
             "Available tools: " + ", ".join(_tool_names()),
         ]
@@ -858,12 +957,12 @@ def build_mcp_run_context(
     return "\n".join(lines)
 
 
-def _stage_ask_lines(ticket: Ticket, transport: ControlPlaneTransport, *, offer: bool) -> list[str]:
+def _stage_ask_lines(ticket: Ticket, form: ToolCallForm, *, offer: bool) -> list[str]:
     if not offer:
         return []
     call = tool_invocation(
         "loregarden_ask_earlier_stage",
-        transport,
+        form,
         {
             "ticket_id": ticket.external_id,
             "stage_key": "<earlier stage>",
@@ -878,9 +977,7 @@ def _stage_ask_lines(ticket: Ticket, transport: ControlPlaneTransport, *, offer:
     ]
 
 
-def _handoff_section_lines(
-    stage_def: WorkflowStageDef | None, transport: ControlPlaneTransport
-) -> list[str]:
+def _handoff_section_lines(stage_def: WorkflowStageDef | None, form: ToolCallForm) -> list[str]:
     """Handoff instructions for the run's stage.
 
     A parallel stage's several agents are co-reviewers of one stage, not a chain
@@ -896,15 +993,15 @@ def _handoff_section_lines(
         return [
             "This is a **parallel review stage** — you are one of several co-reviewers, not the",
             "stage's finishing agent. Do **not** call "
-            f"{tool_reference('loregarden_write_handoff', transport)}; a parallel reviewer does not own a",
+            f"{tool_reference('loregarden_write_handoff', form)}; a parallel reviewer does not own a",
             "`(from_agent → to_agent)` handoff pair, and inventing one is rejected by the workspace",
             "handoff gate. Record your review through the stage report (and "
-            f"{tool_reference('loregarden_attach_artifact', transport)} for detail); the orchestrator runs",
+            f"{tool_reference('loregarden_attach_artifact', form)} for detail); the orchestrator runs",
             "the stage-boundary transition gate for you.",
         ]
     return [
         "**Finishing agents:** write `handoff-latest.yaml` via "
-        f"{tool_reference('loregarden_write_handoff', transport)} "
+        f"{tool_reference('loregarden_write_handoff', form)} "
         "(structured `checklist`, not hand-written YAML). It renders canonical schema, computes the "
         "counters, validates against the workspace handoff gate, and returns violations on FAIL so you "
         "fix and retry before the orchestrator runs the blocking transition gate. Write the "

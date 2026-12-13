@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import pytest
 from loregarden.services import ux_answers
+from loregarden.services.review_kit import captures_root
 from loregarden.services.visual_qa_result import (
     AcceptedDifference,
     AcceptedLimitOutcome,
@@ -53,6 +54,48 @@ IMPLEMENTATION_ID = "b" * 32 + ".png"
 
 DESKTOP = {"label": "desktop", "width_css_px": 1440, "height_css_px": 900}
 PHONE = {"label": "phone", "width_css_px": 390, "height_css_px": 844}
+
+
+#: What `review_kit._store_capture` writes: an image the review page can serve.
+#: Existence is the only question `review_kit.capture_exists` owns, so the
+#: content is deliberately not load-bearing — but it is a real image, because a
+#: fixture that could not have come from the store teaches the wrong shape.
+PNG = b"\x89PNG\r\n\x1a\n" + b"\0" * 32
+
+
+def capture_ids_cited(payload: dict) -> list[str]:
+    """Every capture id ``payload`` references: the evidence list and both sides.
+
+    Both `Capture` sides are OPTIONAL — absent on a `not_claimed` record — so an
+    absent side is skipped rather than dereferenced, which is the same trap
+    `visual_qa_result._missing_evidence` has to avoid. Deduped in order: the
+    canonical payload cites the same two ids in its evidence list AND on both
+    sides, which is the honest shape.
+    """
+    ids = list(payload.get("evidence_capture_ids") or [])
+    for side in ("reference", "implementation"):
+        capture = payload.get(side)
+        if capture:
+            ids.append(capture["capture_id"])
+    return list(dict.fromkeys(ids))
+
+
+def store_captures(ticket_id: str, *capture_ids: str) -> None:
+    """Write bytes where the store keeps ``ticket_id``'s captures.
+
+    PER-TICKET, as `review_kit._store_capture` writes them (lg-carry-product-2946):
+    `captures_root()` is `settings.review_captures_dir`, which `conftest` points
+    at each test's own `tmp_path`. A flat `captures_root()/<capture_id>` would be
+    a different store — the one the lane's evidence hold must NOT read, because
+    all 188 live capture ids are missing from it.
+
+    Any test that records a CAPTURED verdict through the tool stores the captures
+    it cites, because a lane that recorded an id attached the screenshot first.
+    """
+    directory = captures_root() / ticket_id
+    directory.mkdir(parents=True, exist_ok=True)
+    for capture_id in capture_ids:
+        (directory / capture_id).write_bytes(PNG)
 
 
 def _capture(capture_id: str, **overrides) -> dict:

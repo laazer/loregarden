@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 
 import httpx
+from loregarden.core.json_payload import as_list, as_object, objects_in, parse_object
 from loregarden.models.domain import McpServer
 from loregarden.services.mcp_registry import parse_args
 from sqlmodel import Session
@@ -83,13 +84,13 @@ def _tool_names(payload: dict | None) -> list[str] | None:
     """
     if not payload or payload.get("error"):
         return None
-    result = payload.get("result")
-    if not isinstance(result, dict):
+    result = as_object(payload.get("result"))
+    if result is None:
         return None
     tools = result.get("tools")
-    if not isinstance(tools, list):
+    if as_list(tools) is None:
         return None
-    return [str(tool["name"]) for tool in tools if isinstance(tool, dict) and tool.get("name")]
+    return [str(tool["name"]) for tool in objects_in(tools) if tool.get("name")]
 
 
 def _looks_like_initialize_result(payload: dict) -> bool:
@@ -100,8 +101,8 @@ def _looks_like_initialize_result(payload: dict) -> bool:
     """
     if payload.get("error"):
         return False
-    result = payload.get("result")
-    if not isinstance(result, dict):
+    result = as_object(payload.get("result"))
+    if result is None:
         return False
     return "protocolVersion" in result or "capabilities" in result or "serverInfo" in result
 
@@ -215,8 +216,8 @@ def _json_payloads(body: str) -> list[dict]:
     if not text:
         return []
     try:
-        parsed = json.loads(text)
-        return [parsed] if isinstance(parsed, dict) else []
+        parsed = parse_object(text)
+        return [parsed] if parsed is not None else []
     except json.JSONDecodeError:
         pass  # silent-ok: expected for SSE/multi-object bodies, parsed by the line scan below
 
@@ -227,11 +228,11 @@ def _json_payloads(body: str) -> list[dict]:
             continue
         candidate = line[len("data:") :].strip() if line.startswith("data:") else line
         try:
-            parsed = json.loads(candidate)
+            frame = parse_object(candidate)
         except json.JSONDecodeError:
             continue  # silent-ok: SSE frames carry non-JSON lines (event:, id:, comments)
-        if isinstance(parsed, dict):
-            payloads.append(parsed)
+        if frame is not None:
+            payloads.append(frame)
     return payloads
 
 

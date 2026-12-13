@@ -31,10 +31,10 @@ from loregarden.models.domain import (
     MergeQueueEntry,
     MergeQueueStopReason,
     Ticket,
-    TicketState,
     WorkItemType,
     Workspace,
 )
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.merge_queue_cards import (
     RESOLVED_BY_QUEUE,
     pending_cards,
@@ -42,7 +42,7 @@ from loregarden.services.merge_queue_cards import (
 )
 from loregarden.services.merge_queue_stop_reasons import stop_policy
 from loregarden.services.prepared_action import PreparedAction
-from loregarden.services.ticket_service import TicketService
+from loregarden.services.tickets.ticket_service import TicketService
 from sqlmodel import Session, select
 
 logger = logging.getLogger(__name__)
@@ -244,7 +244,7 @@ def artifact_open(session: Session, entry: MergeQueueEntry) -> bool | None:
             entry.artifact_ref,
         )
         return False
-    return ticket.state not in (TicketState.DONE, TicketState.WONT_DO)
+    return ticket.state not in CLOSED_TICKET_STATES
 
 
 def report_still_blocked(entry: MergeQueueEntry) -> None:

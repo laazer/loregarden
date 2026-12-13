@@ -6,6 +6,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from loregarden.models.domain.process_enums import AgentTransport
 from loregarden.services.claude_oauth_env import prime_claude_oauth_token_env
 from loregarden.services.gh_account_env import prime_gh_user_env
+from loregarden.services.locale_env import prime_locale_env
 from loregarden.services.path_resolve import (
     expand_path,
     resolve_icloud_root,
@@ -43,22 +44,39 @@ class Settings(BaseSettings):
     #: out past twenty thousand requests in flight. SQLite keeps a closed
     #: connection's database descriptor for reuse while any other is open, so the
     #: count after a burst stays at that burst's peak and does not grow.
-    db_pool_size: int = 20
+    #:
+    #: The idle size is the burst it absorbs without opening a connection. Every
+    #: connection past it is opened for the burst and closed on return, and
+    #: opening one runs the per-connection pragmas (`_configure_sqlite_connection`,
+    #: 5.3% of the server's active time in a 120s profile, 2026-12-07). The live
+    #: server then held 40 database descriptors, so its bursts reached 40
+    #: connections against an idle pool of 20; 48 holds that peak with headroom.
+    #: The limit stays at -1, so this changes what is kept, never what may wait.
+    db_pool_size: int = 48
     db_max_overflow: int = -1
     #: Seconds between reconciliation passes. Short enough that a wedged lane or
     #: a stranded stage clears itself well inside the time it takes an operator
     #: to notice; 0 or less turns the timer off and leaves repair to startup,
     #: which is the cadence this replaced.
     reconcile_interval_seconds: float = 30.0
+    #: Stopping processes left running from a deleted loregarden temp checkout
+    #: (`services.orphaned_temp_processes`), on the reconciliation pass. A
+    #: sandbox never runs it: the main server owns this machine's processes.
+    orphaned_temp_process_sweep_enabled: bool = True
+    #: Removing a loregarden temp checkout whose owner file names a process
+    #: that is gone (`services.temp_holders`), on the reconciliation pass. A
+    #: sandbox never runs it, for the same reason as the process sweep.
+    orphaned_temp_holder_sweep_enabled: bool = True
     #: The nightly workspace canary (`services.nightly_canary`), started by the
     #: reconciliation pass. Off here turns it off everywhere; a workspace's
     #: profile (`canary.enabled`) turns it off for that workspace alone.
     nightly_canary_enabled: bool = True
-    #: The UTC hour a night's canaries may start from (7 is 02:00 US Eastern),
-    #: and how many hours after it they still may. A server down for the whole
-    #: window skips that night rather than starting one mid-day.
+    #: The UTC hour a night's canaries start (7 is 02:00 US Eastern). A night
+    #: stays due until the next one starts, so a server that was down (or a
+    #: machine asleep) at the hour starts that night's canary late when it is
+    #: back; a night that passes with the server down throughout is recorded
+    #: as missed (`CanaryStatus.MISSED`).
     nightly_canary_utc_hour: int = Field(default=7, ge=0, le=23)
-    nightly_canary_window_hours: int = Field(default=4, ge=1, le=24)
     #: A canary still unfinished this long after it started is failed, naming
     #: the stage it was on.
     nightly_canary_timeout_hours: float = Field(default=8.0, gt=0)
@@ -275,7 +293,7 @@ class Settings(BaseSettings):
     docker_lease_inline_wait_max_seconds: float = 10.0
     # A stage that declared a footprint waits in line while it moves; when nothing
     # ahead has finished or been seen working for this long its run fails
-    # (services/capacity_line.py). The orchestrator is a background thread, so it
+    # (services/capacity/capacity_line.py). The orchestrator is a background thread, so it
     # may block where an MCP handler may not.
     docker_stage_wait_seconds: float = 300.0
     # Wait estimation and poll back-pressure. The estimate is what makes the
@@ -306,15 +324,15 @@ class Settings(BaseSettings):
     # ledger already holds something — GNU make's `-l` rule — for at most
     # `host_load_patience_seconds` of that claim's wait, after which it is judged
     # on the ceiling alone so a box that is always busy cannot starve the line.
-    # See services/host_capacity.py.
+    # See services/capacity/host_capacity.py.
     host_load_aware: bool = True
     host_load_gate_min_cpus: float = 1.0
     host_load_patience_seconds: float = 600.0
     host_load_max_age_seconds: float = 15.0
     # Every agent run holds a small host lease for its lifetime (see
-    # services/run_capacity.py). A run waits in line while it moves; when nothing
+    # services/runs/run_capacity.py). A run waits in line while it moves; when nothing
     # ahead has finished or been seen working for this long it fails naming who
-    # holds the line (services/capacity_line.py). It once failed after this long
+    # holds the line (services/capacity/capacity_line.py). It once failed after this long
     # however fast the line moved, which blocked a survey pass behind an orderly
     # queue of suites.
     agent_run_capacity_enabled: bool = True
@@ -322,8 +340,17 @@ class Settings(BaseSettings):
     # A transition's gate commands keep their place in line while it moves; when
     # nothing ahead has finished or been seen working for this long the gate
     # reports UNAVAILABLE naming who holds the line — never passes unexamined
-    # (services/capacity_line.py).
+    # (services/capacity/capacity_line.py).
     gate_capacity_wait_seconds: float = 1800.0
+    # The verified-locations brief injected into an implementer's prompt
+    # (agents/verified_locations_context.py). Fields rather than constants because
+    # the budgets are autodev-studio's starting point, to be tuned against this
+    # control plane's own measured spend; `verified_locations_enabled` is what
+    # makes a before/after measurement reproducible on one ticket and one tree.
+    verified_locations_enabled: bool = True
+    verified_locations_excerpt_total_chars: int = 9000
+    verified_locations_excerpt_per_file_chars: int = 4000
+    verified_locations_block_chars: int = 16000
 
     @field_validator("repo_root")
     @classmethod
@@ -336,7 +363,8 @@ class Settings(BaseSettings):
     @field_validator("database_url", "memory_sqlite_url", mode="before")
     @classmethod
     def _strip_sqlite_url(cls, value: object) -> object:
-        if isinstance(value, str):
+        # isinstance: pydantic before-validator receives raw input
+        if isinstance(value, str):  # py-org: allow-isinstance
             return value.strip()
         return value
 
@@ -365,6 +393,8 @@ _prime_cursor_api_key_env()
 # The `gh` account a publish acts as, for every launcher and not only
 # dev-server.sh in the primary checkout; see `gh_account_env`.
 prime_gh_user_env(repo_root=settings.repo_root)
+# The locale a shell would give every workspace command; see `locale_env`.
+prime_locale_env()
 
 from loregarden.services.memory_config import load_local_memory_config_into_settings  # noqa: E402
 from loregarden.services.memory_scope import graph_path_for_workspace  # noqa: E402

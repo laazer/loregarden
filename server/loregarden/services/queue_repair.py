@@ -15,9 +15,15 @@ keep that honest:
 three mechanisms that make one different, and nothing else qualifies. Three
 blocks are deliberately excluded: the retry breaker's own, which exists to stop
 exactly this retry; a ticket with a pending approval, because a lane held for
-work only a person can do is capacity spent on waiting; and a stage whose agent
+work only a person can do is capacity spent on waiting; a stage whose agent
 *declared* a blocker rather than failing — that run answered the question, and
-asking it again costs a whole agent turn to hear the same answer.
+asking it again costs a whole agent turn to hear the same answer; and a failed
+run whose block `settle_block` already decided under an orchestrator that could
+spend its repair turn. That orchestrator either armed the repair (and the ticket
+is not blocked) or recorded `repair_escalated` — the repair failed, was spent,
+or no agent turn can clear the block — and re-running the stage here undid that
+decision silently (lg-workflow-integrity-3043: 129 re-dispatches of escalated
+blocks on 40 tickets in 30 days, bounded only by the 12-dispatch stage budget).
 
 **The hold is bounded twice.** `REPAIR_ATTEMPT_CAP` bounds how many
 re-dispatches one lane occupancy may spend, and `REPAIR_WALL_CLOCK` bounds how
@@ -36,6 +42,7 @@ from loregarden.models.domain import (
     Approval,
     ApprovalStatus,
     BlockKind,
+    OrchestrationRun,
     QueuedRun,
     QueuePosition,
     RepairRoute,
@@ -44,14 +51,17 @@ from loregarden.models.domain import (
     Ticket,
     TicketState,
 )
-from loregarden.services.run_interruption import blocked_by_interruption
-from loregarden.services.stage_retry_budget import (
+from loregarden.models.domain.status_groups import SETTLED_TICKET_STATES
+from loregarden.services.integration_conflict_hold import tree_conflict_hold
+from loregarden.services.runs.run_failure import is_target_conflict
+from loregarden.services.runs.run_interruption import blocked_by_interruption
+from loregarden.services.stages.stage_retry_budget import (
     blocked_on_stage_retry_budget,
     resolve_stage_retry_budget,
     stage_retry_budget_state,
 )
-from loregarden.services.ticket_merge_turn import ticket_merge_turn_refusal
-from loregarden.services.ticket_rollup import reconcile_ancestors
+from loregarden.services.tickets.ticket_merge_turn import ticket_merge_turn_refusal
+from loregarden.services.tickets.ticket_rollup import reconcile_ancestors
 from loregarden.services.workflow_service import resolve_ticket_stages, workflow_instance_for
 from loregarden.services.workflow_state import set_stage_status
 from sqlmodel import Session, col, select
@@ -69,10 +79,16 @@ REPAIR_ATTEMPT_CAP = 3
 #: otherwise occupy a lane on a schedule nothing ends.
 REPAIR_WALL_CLOCK = timedelta(minutes=15)
 
+#: Written onto an entry whose hold re-ran an escalated block, when it is settled.
+ESCALATED_HOLD_REASON = (
+    "The block was settled under auto-repair and escalated to a person; the lane does not "
+    "re-run it."
+)
+
 
 def _settled_by_a_person(session: Session, ticket: Ticket) -> bool:
     """Whether a person has decided this ticket's course, so no repair may override it."""
-    if ticket.state in (TicketState.DONE, TicketState.WONT_DO, TicketState.PARKED):
+    if ticket.state in SETTLED_TICKET_STATES:
         return True
     # An operator who set the state by hand has decided; repairing past that
     # would overwrite the decision with a retry.
@@ -92,7 +108,7 @@ def resolve_repair_route(session: Session, ticket: Ticket) -> RepairRoute | None
     # may run on the branch's tip. Without one, every re-dispatch refuses at the
     # same checkout, so none of the routes below would make it differ.
     if ticket.block_kind is BlockKind.CONFLICT:
-        return None if ticket_merge_turn_refusal(session, ticket) else RepairRoute.MERGE_TURN
+        return None if _conflict_refusal(session, ticket) else RepairRoute.MERGE_TURN
 
     if blocked_by_interruption(ticket):
         return RepairRoute.INTERRUPTION
@@ -106,7 +122,8 @@ def resolve_repair_route(session: Session, ticket: Ticket) -> RepairRoute | None
     # it fired precisely to stop the stage being dispatched again.
     if blocked_on_stage_retry_budget(session, ticket, stage_key):
         return None
-    if not _stage_run_failed(session, ticket, stage_key):
+    failed = _failed_stage_run(session, ticket, stage_key)
+    if failed is None or _settled_with_a_repair_turn(session, failed):
         return None
     budget = stage_retry_budget_state(
         session, ticket, stage_key, resolve_stage_retry_budget(session, ticket)
@@ -116,8 +133,29 @@ def resolve_repair_route(session: Session, ticket: Ticket) -> RepairRoute | None
     return RepairRoute.STAGE_RETRY
 
 
-def _stage_run_failed(session: Session, ticket: Ticket, stage_key: str) -> bool:
-    """Whether this stage's own last run *failed*, rather than declared a blocker.
+def _conflict_refusal(session: Session, ticket: Ticket) -> str:
+    """Why re-dispatching a conflict-blocked ticket would refuse at the same checkout; "".
+
+    Which branch conflicted decides whose budget is asked. A conflict on the
+    tree's integration branch is the root's merge turn on that branch's tip:
+    asking the ticket's own branch instead found no refused turns there and
+    re-ran the block into the same checkout (lor-shared-groundwork-189/190,
+    2026-12-02). Once nothing holds the tree, that block re-runs: the branch
+    takes its base again, or a turn may still run on it. Read from the failed
+    run, whose words are whole; `blocking_issues` is abbreviated.
+    """
+    held = tree_conflict_hold(session, ticket)
+    if held is not None:
+        return held.sentence()
+    stage_key = ticket.workflow_stage_key
+    failed = _failed_stage_run(session, ticket, stage_key) if stage_key else None
+    if failed is not None and is_target_conflict(failed.stderr):
+        return ""
+    return ticket_merge_turn_refusal(session, ticket)
+
+
+def _failed_stage_run(session: Session, ticket: Ticket, stage_key: str) -> AgentRun | None:
+    """This stage's own last run, when it *failed* rather than declared a blocker.
 
     The discriminator between a block worth retrying and one that is a
     statement. An agent that calls `loregarden_block_ticket` because the work
@@ -131,7 +169,41 @@ def _stage_run_failed(session: Session, ticket: Ticket, stage_key: str) -> bool:
         .where(AgentRun.stage_key == stage_key)
         .order_by(col(AgentRun.created_at).desc())
     ).first()
-    return run is not None and run.status is RunStatus.FAILED
+    return run if run is not None and run.status is RunStatus.FAILED else None
+
+
+def _settled_with_a_repair_turn(session: Session, run: AgentRun) -> bool:
+    """Whether `settle_block` could spend a repair turn on this run's block.
+
+    Exactly the two refusals `block_repair._run_refusal` makes before it reads
+    the block at all: no orchestration to spend the turn, or one started with
+    auto-repair off. Only then did nobody decide the block, and a re-run is how
+    it gets its turn — the autopilot's own runs have auto-repair on, so a repeat
+    block is offered one. Under any other orchestration the settlement already
+    decided: it armed the repair, or it escalated the block to a person, and that
+    escalation has to stand.
+    """
+    if not run.orchestration_run_id:
+        return False
+    parent = session.get(OrchestrationRun, run.orchestration_run_id)
+    return parent is not None and parent.auto_repair
+
+
+def escalated_hold(session: Session, entry: QueuedRun) -> bool:
+    """Whether this held entry re-runs a block `settle_block` already escalated.
+
+    The hold re-arms its stage at once, so the ticket no longer reads BLOCKED
+    and `resolve_repair_route` cannot be asked again; this asks the part of it
+    that still applies — whose failed run the hold is retrying, and whether that
+    run's block was settled by an orchestrator that could spend its repair turn.
+    """
+    if entry.repair_route is not RepairRoute.STAGE_RETRY:
+        return False
+    ticket = session.get(Ticket, entry.ticket_id)
+    if ticket is None or not ticket.workflow_stage_key:
+        return False
+    failed = _failed_stage_run(session, ticket, ticket.workflow_stage_key)
+    return failed is not None and _settled_with_a_repair_turn(session, failed)
 
 
 def awaiting_a_person(session: Session, ticket: Ticket) -> bool:

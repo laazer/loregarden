@@ -44,10 +44,12 @@ from loregarden.models.domain import FollowMainState, Workspace
 from loregarden.services import reload_hold
 from loregarden.services.follow_main_status import (
     FOLLOW_FILE,
+    WAITING_STATES,
     FollowStatus,
+    read_follow_status,
 )
-from loregarden.services.git_automation_config import base_branch
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_automation_config import base_branch
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.merge_queue_loop import fetch_base
 from loregarden.services.self_improve_restart import (
     SELF_IMPROVE_WORKSPACE,
@@ -61,6 +63,12 @@ logger = logging.getLogger(__name__)
 
 #: The tree whose change means the running process is stale.
 SERVER_TREE = "server/"
+#: The client's lockfile, and the file npm rewrites at the end of each install of it.
+CLIENT_LOCKFILE = "client/package-lock.json"
+CLIENT_INSTALL_STAMP = "client/node_modules/.package-lock.json"
+
+#: Outcomes where the server is keeping up, so a stale client install is the news.
+_KEEPING_UP = frozenset({FollowMainState.CURRENT, FollowMainState.PULLED})
 
 #: Outcomes that leave the hold as it is.
 _HOLD_KEPT = frozenset(
@@ -123,11 +131,13 @@ def follow_main(session: Session, workspace: Workspace) -> FollowStatus:
     except _GitError as exc:
         status = FollowStatus(FollowMainState.GIT_FAILED, str(exc))
     _settle_hold(status, reload_requested=_running.reload_requested_for != asked_before)
+    at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     status = FollowStatus(
         status.state,
         status.detail,
         head=status.head,
-        at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        at=at,
+        waiting_since=_waiting_since(repo, status.state, at),
     )
     _record(repo, status)
     return status
@@ -147,6 +157,7 @@ def _follow(session: Session, workspace: Workspace, repo: Path) -> FollowStatus:
         raise _GitError(failure)
     head = _git(repo, "rev-parse", "HEAD")
     pulled = False
+    hook_said = ""
     if head != tip:
         ahead = int(_git(repo, "rev-list", "--count", f"{tip}..{head}"))
         if ahead:
@@ -175,7 +186,42 @@ def _follow(session: Session, workspace: Workspace, repo: Path) -> FollowStatus:
             )
         logger.info("follow-main: fast-forwarded %s from %s to %s", base, head[:12], tip[:12])
         head, pulled = tip, True
-    return _reload_if_stale(session, workspace, repo, head, pulled=pulled)
+        hook_said = _sync_deps_lines(merged.stdout, merged.stderr)
+    status = _reload_if_stale(session, workspace, repo, head, pulled=pulled)
+    if status.state in _KEEPING_UP and (behind := _client_install_behind(repo)):
+        said = f"; the post-merge dependency sync said: {hook_said}" if pulled and hook_said else ""
+        return FollowStatus(FollowMainState.DEPS_FAILED, f"{behind}{said}", head)
+    return status
+
+
+def _sync_deps_lines(*streams: str | None) -> str:
+    """What `.lefthook/scripts/sync-deps.sh` printed during the fast-forward.
+
+    The merge's output is captured, and a post-merge hook cannot change git's
+    exit status, so a failed `npm ci` is otherwise read by nobody.
+    """
+    lines = [line for out in streams for line in (out or "").splitlines() if "sync-deps:" in line]
+    return " ".join(lines)[-500:]
+
+
+def _client_install_behind(repo: Path) -> str:
+    """Why `client/node_modules` is behind its lockfile, or "" when it is not.
+
+    The same test `scripts/dev-client.sh` makes before it starts Vite: npm
+    rewrites `node_modules/.package-lock.json` on every install, so that file
+    being older than `package-lock.json` means the tree predates its lockfile.
+    Read from the files on every tick, not from the hook's output once, so the
+    state holds until the install is fixed.
+    """
+    lockfile = repo / CLIENT_LOCKFILE
+    if not lockfile.exists():
+        return ""
+    installed = repo / CLIENT_INSTALL_STAMP
+    if not installed.exists():
+        return f"{CLIENT_INSTALL_STAMP} is missing, so the client has no install"
+    if installed.stat().st_mtime_ns < lockfile.stat().st_mtime_ns:
+        return f"client/node_modules predates {CLIENT_LOCKFILE}"
+    return ""
 
 
 def _reload_if_stale(
@@ -208,6 +254,12 @@ def _waiting(session: Session, workspace: Workspace, what: str, head: str) -> Fo
     """What this tick waits for, starting or keeping a hold; None when nothing is in flight."""
     in_flight = evaluate_reload_readiness(session, workspace_slug=workspace.slug)
     if not in_flight["blockers"]:
+        if in_flight["not_waited_on"]:
+            logger.warning(
+                "follow-main: %s without waiting for %s",
+                what,
+                "; ".join(in_flight["not_waited_on"]),
+            )
         return None
     hold = reload_hold.note_waiting(in_flight["cannot_yield"])
     detail = f"{what}; waiting for in-flight work to finish ({', '.join(in_flight['blockers'])})"
@@ -265,6 +317,20 @@ def _git(repo: Path, *args: str) -> str:
     if result.returncode != 0:
         raise _GitError(f"git {' '.join(args)} failed: {result.stderr.strip()}")
     return result.stdout.strip()
+
+
+def _waiting_since(repo: Path, state: FollowMainState, at: str) -> str:
+    """When this run of waiting ticks began, so the doctor can tell a long wait from a new one."""
+    if state not in WAITING_STATES:
+        return ""
+    try:
+        previous = read_follow_status(repo)
+    except ValueError:
+        logger.warning("follow-main: the last status is unreadable; the wait is counted from now")
+        return at
+    if previous is None or previous.state not in WAITING_STATES:
+        return at
+    return previous.waiting_since or at
 
 
 def _record(repo: Path, status: FollowStatus) -> None:

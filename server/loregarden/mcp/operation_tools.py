@@ -45,6 +45,7 @@ OPERATION_TOOLS: Mapping[str, OperationId] = {
     McpTool.DEQUEUE_MERGE.value: OperationId.MERGE_QUEUE_ENTRY_ACTION,
     McpTool.ADD_INITIATIVE_MEMBER.value: OperationId.INITIATIVE_MEMBER_ADD,
     McpTool.REMOVE_INITIATIVE_MEMBER.value: OperationId.INITIATIVE_MEMBER_REMOVE,
+    McpTool.SET_INITIATIVE_ARCHETYPE.value: OperationId.INITIATIVE_ARCHETYPE_SET,
     McpTool.GET_INITIATIVE_PLAN.value: OperationId.INITIATIVE_PLAN,
     McpTool.SET_INITIATIVE_AUTOPILOT.value: OperationId.PLAN_AUTOPILOT_SET,
     McpTool.START_INITIATIVE_WORK.value: OperationId.INITIATIVE_WORK_START,
@@ -64,6 +65,9 @@ OPERATION_TOOLS: Mapping[str, OperationId] = {
     McpTool.FALLBACK_CHAIN.value: OperationId.FALLBACK_CHAIN,
     McpTool.SET_FALLBACK_CHAIN.value: OperationId.FALLBACK_CHAIN_SET,
     McpTool.CLEAR_PROVIDER_UNAVAILABLE.value: OperationId.PROVIDER_UNAVAILABILITY_CLEAR,
+    McpTool.WORKTREE_SETUP.value: OperationId.WORKTREE_SETUP,
+    McpTool.SET_WORKTREE_SETUP.value: OperationId.WORKTREE_SETUP_SET,
+    McpTool.PURGE_FAILED_CANARIES.value: OperationId.CANARY_PURGE,
     McpTool.DISK_USAGE.value: OperationId.DISK_USAGE,
     McpTool.INTERVENTION_METRIC.value: OperationId.INTERVENTION_METRIC,
     McpTool.SYNC_GITHUB_ISSUES.value: OperationId.GITHUB_ISSUES,
@@ -76,6 +80,7 @@ OPERATION_TOOLS: Mapping[str, OperationId] = {
     McpTool.UPDATE_TICKET.value: OperationId.TICKET_UPDATE,
     McpTool.SET_TICKET_WORKFLOW.value: OperationId.TICKET_WORKFLOW_SET,
     McpTool.MERGE_PULL_REQUEST.value: OperationId.TICKET_PULL_REQUEST_MERGE,
+    McpTool.REPAIR_INTEGRATION_BRANCH.value: OperationId.INTEGRATION_BRANCH_REPAIR,
     # A stage's question for the operator, and the ticket's list of them.
     McpTool.ASK_OPERATOR.value: OperationId.OPERATOR_QUESTION_ASK,
     McpTool.LIST_OPERATOR_QUESTIONS.value: OperationId.OPERATOR_QUESTION_LIST,
@@ -85,6 +90,12 @@ OPERATION_TOOLS: Mapping[str, OperationId] = {
     McpTool.OPEN_CLAIMS.value: OperationId.ASSERTED_CLAIMS_OPEN,
     # A stage's question to an earlier stage on its ticket.
     McpTool.ASK_EARLIER_STAGE.value: OperationId.STAGE_ASK,
+    # The three records a stage writes and a `missing_*` hold reads back. Each
+    # args model IS its record model, subclassed to add the ticket, and each
+    # refusal names that ticket (`spec.TicketNamedRefusal`).
+    McpTool.RECORD_VISUAL_QA_RESULT.value: OperationId.VISUAL_QA_RESULT_RECORD,
+    McpTool.RECORD_UX_ANSWERS.value: OperationId.UX_ANSWERS_RECORD,
+    McpTool.RECORD_FIX_COVERAGE.value: OperationId.FIX_COVERAGE_RECORD,
 }
 
 
@@ -155,6 +166,13 @@ TOOL_SHAPES: Mapping[str, ToolShape] = {
             }
         )
     ),
+    # The visual lane's amendment to this record, and the revision that makes
+    # it findable, are written by `amend_with_built_surface` and nothing else.
+    # `UxAnswers` carries both because that amendment re-validates the composed
+    # record; the design stage's door must carry neither, or the design agent
+    # could mint its own as-built block and clear the visual lane's hold with
+    # nobody having looked.
+    McpTool.RECORD_UX_ANSWERS.value: ToolShape(hidden=frozenset({"built_surface", "revision"})),
 }
 _WHOLE_MODEL = ToolShape()
 

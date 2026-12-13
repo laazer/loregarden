@@ -13,7 +13,9 @@ passes ``CEILING_SECONDS`` fails with its measured time and the ceiling, unless:
 **What is timed.** The call, plus the setup of the test's *function-scoped*
 fixtures. Those are the test's own cost: a fixture it asks for is paid on every
 test that asks. Session- and module-scoped setup is not counted, since it lands
-on whichever test happens to run first and would fail that one at random.
+on whichever test happens to run first and would fail that one at random; that
+holds for one a function fixture requests from its body too (each fixture is
+charged its own setup, less what it requested).
 Teardown is not counted either (pytest has no hook that brackets one fixture's
 finalizer); a slow teardown shows in the CI profile instead.
 
@@ -57,6 +59,21 @@ when it crosses the ceiling and twice more while it stays over, and the breach
 message carries those samples: a busy wait on a SQLite lock, a subprocess, a
 `time.sleep` or plain Python each name themselves.
 
+**The per-module setup budget.** A fixture rebuilt for every test can stay under
+the ceiling on each and still cost minutes: ``test_agent_run_stats_adversarial``
+wrote 480 runs through the app for each of 96 grid tests, ~1.5 s apiece and
+148 s of one CI run (run 48884112460), when every one of them read the same
+rows. So the function-scoped setup of a module's tests is also summed, across
+xdist workers, and a module over ``MODULE_SETUP_BUDGET_SECONDS`` fails the run in
+CI and is reported elsewhere, naming the module and its sum. Why 30 s: in that
+run no other module's setup, *all* scopes counted, came to more than 25 s
+(``test_reads_write_nothing``, nearly all of it one session-scoped build this
+does not count), so a module over 30 s of its own is repeating work. The budget
+scales with the load factor as the ceiling does; a test marked ``slow`` or
+inherited is left out of its module's sum, as it is out of the ceiling. A module
+whose tests each need their own expensive state builds it once into a template
+and copies it per test (``tests/db_templates.py``, ``tests/prod_shape_templates.py``).
+
 A blank or missing ``reason`` fails everywhere: that is not a timing question.
 
 Not enforced under ``--pdb``/``--trace`` (a person is stepping through it) or under
@@ -78,6 +95,9 @@ import pytest
 #: Seconds of call + function-scoped fixture setup, idle. See the module docstring.
 CEILING_SECONDS = 5.0
 
+#: Seconds of function-scoped fixture setup summed over one module's tests, idle.
+MODULE_SETUP_BUDGET_SECONDS = 30.0
+
 MARKER = "slow"
 MARKER_HELP = (
     f"{MARKER}(reason=...): this test may exceed the {CEILING_SECONDS:g}s per-test "
@@ -90,6 +110,10 @@ _CI_ENV = "CI"
 #: The `user_properties` key a worker's report carries an over-ceiling message
 #: under, so the controller can list it when the ceiling only reports.
 _REPORTED = "slow_test_ceiling"
+
+#: The `user_properties` key a report carries its function-scoped setup seconds
+#: under, so the controller can sum a module's across workers.
+_SETUP = "slow_test_ceiling_setup"
 
 #: What a breach reruns on, matched by pytest-rerunfailures against
 #: ``f"{type(exc).__name__}: {exc}"``.
@@ -133,6 +157,21 @@ def marker_error(item: pytest.Item) -> str | None:
                 "test cannot be faster"
             )
     return None
+
+
+def module_of(nodeid: str) -> str:
+    return nodeid.split("::", 1)[0]
+
+
+def over_budget_message(module: str, seconds: float, budget: float, factor: float) -> str:
+    scaled = f" ({MODULE_SETUP_BUDGET_SECONDS:g}s x load factor {factor:.2f})" if factor > 1 else ""
+    return (
+        f"{module}: its tests spent {seconds:.2f}s in function-scoped fixture setup, over "
+        f"the per-module budget of {budget:.2f}s{scaled}.\n"
+        "A fixture rebuilt for every test is repeating work: build it once (module or "
+        "session scope, or a template copied per test) and prove the tests cannot "
+        "change what they share."
+    )
 
 
 def over_ceiling_message(nodeid: str, seconds: float, ceiling: float, factor: float) -> str:
@@ -216,17 +255,29 @@ def with_samples(message: str, samples: list[str]) -> str:
 class SlowTestCeiling:
     """The pytest plugin. Registered by conftest.py's `pytest_configure`."""
 
-    def __init__(self, inherited: Iterable[str], enforce: bool, fail: bool) -> None:
+    def __init__(
+        self, inherited: Iterable[str], enforce: bool, fail: bool, worker: bool = False
+    ) -> None:
         self._inherited = frozenset(inherited)
         self._enforce = enforce
         self._fail = fail
+        #: An xdist worker: its reports reach the controller, which does the summing.
+        self._worker = worker
         self._reported: list[str] = []
+        #: Function-scoped setup per module, summed from the reports.
+        self._module_setup: dict[str, float] = {}
+        #: Modules over the budget, found at session end, for the summary.
+        self._over_budget: list[str] = []
+        #: Function-scoped setup, per test, from the call wrapper to the report.
+        self._setup_seconds: dict[str, float] = {}
         self._fixture_seconds: dict[str, float] = {}
         #: Call + function-scoped setup, per test, from the call wrapper to the report.
         self._seconds: dict[str, float] = {}
         #: Stack samples taken while a test was over the ceiling, for its report.
         self._samples: dict[str, list[str]] = {}
         self._current: str | None = None
+        #: Per fixture setup in progress, the seconds its nested setups took.
+        self._nested: list[float] = []
         self._watch = StackWatch()
 
     @pytest.hookimpl(hookwrapper=True)
@@ -240,10 +291,24 @@ class SlowTestCeiling:
 
     @pytest.hookimpl(hookwrapper=True)
     def pytest_fixture_setup(self, fixturedef: pytest.FixtureDef) -> Generator[None, None, None]:
+        """Time one fixture's own setup, less any fixture it requested from its body.
+
+        `request.getfixturevalue` inside a function fixture sets the requested
+        fixture up within this one's setup. A session-scoped build reached that
+        way (`isolated_db` asks for the prod-shape template) is not the test's
+        cost, so each fixture is charged only its exclusive time.
+        """
+        self._nested.append(0.0)
         started = time.perf_counter()
-        yield
+        try:
+            yield
+        finally:
+            elapsed = time.perf_counter() - started
+            exclusive = elapsed - self._nested.pop()
+            if self._nested:
+                self._nested[-1] += elapsed
         if fixturedef.scope == "function" and self._current is not None:
-            self._fixture_seconds[self._current] += time.perf_counter() - started
+            self._fixture_seconds[self._current] += exclusive
 
     @pytest.hookimpl(hookwrapper=True)
     def pytest_runtest_call(self, item: pytest.Item) -> Generator[None, None, None]:
@@ -260,8 +325,11 @@ class SlowTestCeiling:
             samples = self._watch.disarm() if applies else []
         # Popped only now: a fixture the test requests mid-call
         # (request.getfixturevalue) still adds its setup time to this key.
-        seconds = self._fixture_seconds.pop(item.nodeid, 0.0) + time.perf_counter() - started
+        setup = self._fixture_seconds.pop(item.nodeid, 0.0)
+        seconds = setup + time.perf_counter() - started
         self._seconds[item.nodeid] = seconds
+        if applies:
+            self._setup_seconds[item.nodeid] = setup
         self._samples[item.nodeid] = samples
         if not self._fail or outcome.excinfo is not None or not applies:
             return
@@ -291,6 +359,9 @@ class SlowTestCeiling:
         report = outcome.get_result()
         seconds = self._seconds.pop(item.nodeid, 0.0)
         samples = self._samples.pop(item.nodeid, [])
+        setup = self._setup_seconds.pop(item.nodeid, None)
+        if setup is not None:
+            report.user_properties.append((_SETUP, setup))
         # In CI the call wrapper already failed it; here only the local report.
         if self._fail or not report.passed or not self._applies(item):
             return
@@ -301,15 +372,41 @@ class SlowTestCeiling:
             report.user_properties.append((_REPORTED, with_samples(message, samples)))
 
     def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
-        """Collect reported (not failed) overruns, from this process or an xdist worker."""
+        """Collect reported (not failed) overruns, from this process or an xdist worker,
+        and sum each module's function-scoped setup. A call a rerun replaces is not
+        counted: its replacement carries the setup again."""
         self._reported.extend(value for key, value in report.user_properties if key == _REPORTED)
+        if self._worker or report.outcome == "rerun":
+            return
+        for key, value in report.user_properties:
+            if key == _SETUP:
+                module = module_of(report.nodeid)
+                self._module_setup[module] = self._module_setup.get(module, 0.0) + value
+
+    def pytest_sessionfinish(self, session: pytest.Session) -> None:
+        """Name every module over the setup budget; in CI, fail the run for it."""
+        if self._worker or not self._enforce or _MUTMUT_ENV in os.environ:
+            return
+        factor = load_factor()
+        budget = MODULE_SETUP_BUDGET_SECONDS * factor
+        self._over_budget = [
+            over_budget_message(module, seconds, budget, factor)
+            for module, seconds in sorted(self._module_setup.items())
+            if seconds > budget
+        ]
+        if self._over_budget and self._fail and session.exitstatus == pytest.ExitCode.OK:
+            session.exitstatus = pytest.ExitCode.TESTS_FAILED
 
     def pytest_terminal_summary(self, terminalreporter) -> None:
-        if not self._reported:
-            return
-        terminalreporter.section("tests over the per-test ceiling (reported; CI fails these)")
-        for message in self._reported:
-            terminalreporter.write_line(message.splitlines()[0])
+        if self._reported:
+            terminalreporter.section("tests over the per-test ceiling (reported; CI fails these)")
+            for message in self._reported:
+                terminalreporter.write_line(message.splitlines()[0])
+        if self._over_budget:
+            verdict = "these fail the run" if self._fail else "reported; CI fails these"
+            terminalreporter.section(f"modules over the per-module setup budget ({verdict})")
+            for message in self._over_budget:
+                terminalreporter.write_line(message)
 
     def _applies(self, item: pytest.Item) -> bool:
         if not self._enforce or _MUTMUT_ENV in os.environ:
@@ -333,6 +430,8 @@ def register(
             "the per-test ceiling fails tests in CI only through one warm rerun, and "
             "pytest-rerunfailures is not installed (or was disabled with -p no:rerunfailures)"
         )
+    worker = hasattr(config, "workerinput")
     config.pluginmanager.register(
-        SlowTestCeiling(inherited, enforce=not stepping, fail=fail), "slow_test_ceiling"
+        SlowTestCeiling(inherited, enforce=not stepping, fail=fail, worker=worker),
+        "slow_test_ceiling",
     )

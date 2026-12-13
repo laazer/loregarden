@@ -27,19 +27,19 @@ pass with nothing moved runs one `for-each-ref` per workspace and no merges.
 from __future__ import annotations
 
 import logging
-import os
 import threading
 from dataclasses import dataclass
 from pathlib import Path
 
-from loregarden.core.state_machine import StateMachine
+from loregarden.core.background import start_in_background
 from loregarden.db.session import engine
 from loregarden.models.domain import Approval, ApprovalKind, Ticket, Workspace
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.active_workspaces import active_workspaces
 from loregarden.services.drain import is_draining, refuse_reason
-from loregarden.services.git_automation_config import base_branch
-from loregarden.services.git_merge_noco import MergeOutcome, merge_preview
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_automation_config import base_branch
+from loregarden.services.git.git_merge_noco import MergeOutcome, merge_preview
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.integration_conflict_card import (
     CONFLICT_CARD_PREFIX,
     clear_integration_conflict,
@@ -48,8 +48,10 @@ from loregarden.services.integration_conflict_card import (
 )
 from loregarden.services.integration_merge_agent import merge_base_by_agent
 from loregarden.services.integration_merge_budget import merge_turn_refusal
+from loregarden.services.publish_cards import pending_publish_card
 from loregarden.services.publish_ref import INTEGRATION_PREFIX
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tree_publish_scheduler import schedule_tree_publish
 from loregarden.services.work_landed import work_is_on
 from loregarden.services.workspace_paths import resolve_workspace_root
 from sqlmodel import Session, col, select
@@ -73,7 +75,7 @@ class BranchHealth:
     conflicted_files: tuple[str, ...]
 
 
-def _tips(repo_root: Path, base: str) -> dict[str, str]:
+def integration_tips(repo_root: Path, base: str) -> dict[str, str]:
     result = run_git(
         [
             "for-each-ref",
@@ -98,7 +100,7 @@ def _tips(repo_root: Path, base: str) -> dict[str, str]:
     return tips
 
 
-def _roots(session: Session, workspace: Workspace, slugs: list[str]) -> dict[str, Ticket]:
+def tree_roots(session: Session, workspace: Workspace, slugs: list[str]) -> dict[str, Ticket]:
     """Each slug's root ticket. `integration_branch_for` uses the external id,
     or the first 8 characters of the id when there is none."""
     found: dict[str, Ticket] = {}
@@ -122,7 +124,8 @@ def _roots(session: Session, workspace: Workspace, slugs: list[str]) -> dict[str
     return found
 
 
-def _preview(repo_root: Path, branch_sha: str, base_sha: str) -> MergeOutcome:
+def preview_refresh(repo_root: Path, branch_sha: str, base_sha: str) -> MergeOutcome:
+    """Whether ``branch_sha`` takes ``base_sha``, as the next cut would find; cached by the pair."""
     key = (branch_sha, base_sha)
     cached = _PREVIEWS.get(key)
     if cached is None:
@@ -164,19 +167,20 @@ def refuse_closing_conflicted(session: Session, approval: Approval) -> None:
     if not (repo_root / ".git").exists():
         return
     base = base_branch(workspace)
-    tips = _tips(repo_root, base)
+    tips = integration_tips(repo_root, base)
     base_sha = tips.pop(base, "")
     branch = next((name for name in tips if conflict_card_title(name, base) == approval.title), "")
     if not branch or not base_sha:
         return
-    outcome = _preview(repo_root, tips[branch], base_sha)
+    outcome = preview_refresh(repo_root, tips[branch], base_sha)
     if outcome.conflicted:
         raise ValueError(
             f"`{branch}` still cannot take `{base}` (conflicts in "
             f"{', '.join(outcome.conflicted_files) or 'files git did not name'}), so closing "
             "this card would leave every stage run in the tree refusing to start with nothing "
-            f"saying why. Merge `{base}` into `{branch}` and the card closes by itself; to "
-            f"abandon the tree, delete `{branch}` first."
+            f"saying why. Run `loregarden_repair_integration_branch` on a ticket in the tree, "
+            f"or merge `{base}` into `{branch}`, and the card closes by itself; to abandon "
+            f"the tree, delete `{branch}` first."
         )
     if not outcome.ok:
         raise ValueError(
@@ -191,21 +195,21 @@ def check_workspace(session: Session, workspace: Workspace) -> list[BranchHealth
     if not (repo_root / ".git").exists():
         return []
     base = base_branch(workspace)
-    tips = _tips(repo_root, base)
+    tips = integration_tips(repo_root, base)
     base_sha = tips.pop(base, "")
     if not base_sha or not tips:
         return []
     slugs = [name.removeprefix(INTEGRATION_PREFIX) for name in tips]
-    roots = _roots(session, workspace, slugs)
+    roots = tree_roots(session, workspace, slugs)
 
     report: list[BranchHealth] = []
     for branch, branch_sha in sorted(tips.items()):
         root = roots.get(branch.removeprefix(INTEGRATION_PREFIX))
         # A branch with no root ticket here is not a tree this control plane
         # runs, and a finished tree's branch is never cut from again.
-        if root is None or root.state in StateMachine.TERMINAL_TICKET_STATES:
+        if root is None or root.state in CLOSED_TICKET_STATES:
             continue
-        outcome = _preview(repo_root, branch_sha, base_sha)
+        outcome = preview_refresh(repo_root, branch_sha, base_sha)
         if outcome.conflicted:
             refusal = merge_turn_refusal(session, workspace, root, branch_sha=branch_sha)
             if refusal:
@@ -268,16 +272,10 @@ def schedule_merge_turn(turn: MergeTurn) -> None:
         if turn.key in _IN_FLIGHT:
             return
         _IN_FLIGHT.add(turn.key)
-    if os.environ.get("LOREGARDEN_SYNC_RUNS") == "1":
-        run_merge_turn(turn)
-        return
     try:
-        threading.Thread(
-            target=run_merge_turn,
-            args=(turn,),
-            name=f"loregarden-integration-merge-{turn.branch}",
-            daemon=True,
-        ).start()
+        start_in_background(
+            run_merge_turn, (turn,), name=f"loregarden-integration-merge-{turn.branch}"
+        )
     except RuntimeError:
         _finished(turn)
         raise
@@ -313,6 +311,7 @@ def run_merge_turn(turn: MergeTurn) -> None:
             )
             if resolution.ok:
                 clear_integration_conflict(session, root, branch=turn.branch, base=turn.base)
+                _republish_if_carded(session, root, workspace)
             else:
                 report_integration_conflict(
                     session,
@@ -327,6 +326,24 @@ def run_merge_turn(turn: MergeTurn) -> None:
         _report_crash(turn, exc)
     finally:
         _finished(turn)
+
+
+def _republish_if_carded(session: Session, root: Ticket, workspace: Workspace) -> None:
+    """Publish a tree whose last publish failed, now that its branch takes the base.
+
+    A publish that hits a conflict files a card saying the tree publishes once the
+    branch takes the base, and the card holds off the `landed_work_reaches_the_base`
+    sweep. Nothing else publishes again until the next landing, so before this the
+    resolved tree sat unpublished behind a card whose cause was gone
+    (lg-code-knowledge-273, 2026-12-10: 1342 and 1354 stranded after their merge turn).
+    """
+    if pending_publish_card(session, root) is None:
+        return
+    logger.warning(
+        "Publishing %s again: its merge turn resolved the conflict its publish card names",
+        root.external_id,
+    )
+    schedule_tree_publish(root.id, workspace.id)
 
 
 def _report_crash(turn: MergeTurn, exc: Exception) -> None:
@@ -357,7 +374,7 @@ def check_integration_branches(session: Session) -> list[BranchHealth]:
     for workspace in workspaces:
         try:
             report.extend(check_workspace(session, workspace))
-        except Exception:  # silent-ok: logged with traceback; one bad repo must not hide the others
+        except Exception:  # logged with traceback; one bad repo must not hide the others
             failures += 1
             logger.exception("Integration-branch check failed for workspace %s", workspace.slug)
     if workspaces and failures == len(workspaces):

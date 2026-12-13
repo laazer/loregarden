@@ -16,7 +16,6 @@ from loregarden.models.domain import (
     OrchestrationRun,
     OrchestrationRunStatus,
     RouteWorkflowRequest,
-    RunStatus,
     StartOrchestrationRequest,
     StartRunRequest,
     Ticket,
@@ -31,11 +30,13 @@ from loregarden.models.domain import (
     TicketTreeNode,
     WorkItemType,
 )
+from loregarden.models.domain.status_groups import UNFINISHED_RUN_STATUSES
 from loregarden.services import artifact_service
 from loregarden.services.blocked_on import (
     blocked_on_with_retry,
     prerequisite_refs_map,
 )
+from loregarden.services.criterion_review import TicketCriteria
 from loregarden.services.dependency_hold import (
     DependencyHold,
     admit_named_start,
@@ -49,23 +50,31 @@ from loregarden.services.path_browser import read_import_files
 from loregarden.services.piece_model import ESTIMATE_BOUNDS
 from loregarden.services.queue_admission import QueueAdmissionService
 from loregarden.services.review_kit import TicketVisuals
-from loregarden.services.run_cancellation import request_cancel, request_orchestration_cancel
-from loregarden.services.run_ledger import capacity_waits, failed_run_error_tails, ledger_payload
-from loregarden.services.run_service import RunService, schedule_agent_run, schedule_orchestration
 from loregarden.services.runnable_readiness import StartHeld, refuse_held_start
-from loregarden.services.stage_retry_budget import (
+from loregarden.services.runs.run_cancellation import request_cancel, request_orchestration_cancel
+from loregarden.services.runs.run_ledger import (
+    capacity_waits,
+    failed_run_error_tails,
+    ledger_payload,
+)
+from loregarden.services.runs.run_service import (
+    RunService,
+    schedule_agent_run,
+    schedule_orchestration,
+)
+from loregarden.services.stages.stage_retry_budget import (
     StageRetryBudgetExceeded,
 )
-from loregarden.services.ticket_activity import (
+from loregarden.services.tickets.ticket_activity import (
     summarize_ticket_status,
 )
-from loregarden.services.ticket_detail_view import (
+from loregarden.services.tickets.ticket_detail_view import (
     ticket_detail,
 )
-from loregarden.services.ticket_ids import resolve as resolve_external_id
-from loregarden.services.ticket_import_service import TicketImportService
-from loregarden.services.ticket_service import TicketService
-from loregarden.services.ticket_summaries import apply_ticket_query_filters, workspace_scope
+from loregarden.services.tickets.ticket_ids import resolve as resolve_external_id
+from loregarden.services.tickets.ticket_import_service import TicketImportService
+from loregarden.services.tickets.ticket_service import TicketService
+from loregarden.services.tickets.ticket_summaries import apply_ticket_query_filters, workspace_scope
 from loregarden.services.workflow_reassignment import describe_reassignment
 from loregarden.services.workflow_service import (
     prime_workflow_instances,
@@ -199,7 +208,7 @@ class TicketListQuery(
 def list_tickets(
     query: Annotated[TicketListQuery, Query()], session: Session = Depends(get_session)
 ) -> list[TicketSummary]:
-    """The board's ticket list; see `services.ticket_summaries`."""
+    """The board's ticket list; see `services.tickets.ticket_summaries`."""
     return run_rest_operation(session, OperationId.TICKET_SUMMARIES, query.model_dump())
 
 
@@ -459,6 +468,12 @@ def get_ticket_visuals(ticket_id: str, session: Session = Depends(get_session)) 
     return run_rest_operation(session, OperationId.TICKET_VISUALS, {"ticket_id": ticket_id})
 
 
+@router.get("/{ticket_id}/criteria", response_model=TicketCriteria)
+def get_ticket_criteria(ticket_id: str, session: Session = Depends(get_session)) -> TicketCriteria:
+    """Each acceptance criterion with how it was answered for: met, delegated, a person's, or unproven."""
+    return run_rest_operation(session, OperationId.TICKET_CRITERIA, {"ticket_id": ticket_id})
+
+
 class OperatorQuestionsQuery(
     OperationQuery,
     operation=OperationId.OPERATOR_QUESTION_LIST,
@@ -669,6 +684,35 @@ def set_ticket_conceptual(
     )
 
 
+class InitiativeArchetypeRequest(
+    OperationBody, operation=OperationId.INITIATIVE_ARCHETYPE_SET, supplied={"ticket_id"}
+):
+    """Re-choose how an initiative's structure is drawn (lg-construction-view-2895).
+
+    `archetype` stays a string so an unknown name is answered with the sentence
+    naming the three archetypes, as a 400, rather than pydantic's own 422.
+    """
+
+
+@router.post("/{ticket_id}/archetype")
+def set_initiative_archetype(
+    ticket_id: str,
+    body: InitiativeArchetypeRequest,
+    session: Session = Depends(get_session),
+):
+    """Answers both ends of the move plus the ticket detail; a refusal is a 400.
+
+    No `response_model`: the reply is the move's own sentence ("…: Bridge ->
+    Village, chosen by operator") beside the refetched detail, which is what the
+    surface drawing the structure needs in one payload.
+    """
+    return run_rest_operation(
+        session,
+        OperationId.INITIATIVE_ARCHETYPE_SET,
+        {**body.model_dump(), "ticket_id": ticket_id},
+    )
+
+
 @router.post("/{ticket_id}/open-pr", response_model=TicketDetail)
 def open_ticket_pr(ticket_id: str, session: Session = Depends(get_session)) -> TicketDetail:
     ticket = session.get(Ticket, ticket_id)
@@ -688,7 +732,7 @@ def commit_push_ticket(ticket_id: str, session: Session = Depends(get_session)) 
     ticket = session.get(Ticket, ticket_id)
     if not ticket:
         raise HTTPException(404, "Ticket not found")
-    from loregarden.services.git_commit_push_service import (
+    from loregarden.services.git.git_commit_push_service import (
         NothingToCommitError,
         commit_and_push_ticket_branch,
     )
@@ -772,9 +816,7 @@ def stop_ticket(ticket_id: str, session: Session = Depends(get_session)) -> Tick
     in_flight = session.exec(
         select(AgentRun).where(
             AgentRun.ticket_id == ticket_id,
-            AgentRun.status.in_(
-                [RunStatus.QUEUED, RunStatus.RUNNING, RunStatus.AWAITING_PERMISSION]
-            ),
+            AgentRun.status.in_(UNFINISHED_RUN_STATUSES),
         )
     ).all()
     for run in in_flight:

@@ -11,9 +11,9 @@ from unittest import mock
 
 import pytest
 from loregarden.models.domain import AgentRun, RunStatus, Ticket, Workspace
-from loregarden.services import git_automation
-from loregarden.services.git_automation import PublishSubject, publish_run
-from loregarden.services.git_automation_config import (
+from loregarden.services.git import git_automation
+from loregarden.services.git.git_automation import PublishSubject, publish_run
+from loregarden.services.git.git_automation_config import (
     enabled_steps,
     parse_override,
     resolve_git_automation,
@@ -169,6 +169,38 @@ def test_an_empty_tree_is_not_a_failure(session, run, ticket):
     assert result.steps[0].detail == "nothing to commit"
 
 
+def test_a_tree_holding_only_loregardens_own_files_has_nothing_to_commit(
+    session, run, ticket, repo
+):
+    """`add -A` leaves loregarden's own files out, so nothing is staged and git
+    says "nothing *added* to commit". That wording once read as a failure, and a
+    Drive thread's three commits sat unpushed behind it."""
+    (repo / "node_modules").write_text("loregarden's own link stands in here\n")
+    own = ["--", ":/", ":(top,exclude,glob)[n]ode_modules"]
+
+    with mock.patch.object(git_automation, "excluding_own_files", return_value=own):
+        result = _publish(session, run, ticket, GitAutomationConfig(commit=True))
+
+    assert result.ok, result.as_dict()
+    assert result.steps[0].detail == "nothing to commit"
+
+
+def test_a_refused_commit_keeps_gits_own_reason_from_stdout():
+    """A commit's hooks write to stderr, git's own reason to stdout; stderr
+    alone told the operator only "summary: (done in 0.13 seconds)"."""
+    refused = subprocess.CompletedProcess(
+        args=["git", "commit"],
+        returncode=1,
+        stdout="On branch chat/x\nnothing added to commit but untracked files present\n",
+        stderr="summary: (done in 0.13 seconds)\n",
+    )
+
+    detail = git_automation._refusal(refused, "git commit failed", "git commit")
+
+    assert detail.startswith("summary: (done in 0.13 seconds)")
+    assert "nothing added to commit but untracked files present" in detail
+
+
 def test_a_failed_push_stops_the_pipeline_before_the_pr(session, run, ticket, repo):
     (repo / "new.txt").write_text("work\n")
 
@@ -243,7 +275,7 @@ def test_the_run_commits_in_its_worktree_not_the_workspace(session, workspace, t
 def test_a_ticket_override_round_trips_through_the_patch_field(session, workspace, ticket):
     """The override is only useful if something can set it."""
     from loregarden.models.domain import UpdateTicketRequest
-    from loregarden.services.ticket_manual_edit import _apply_operator_edits
+    from loregarden.services.tickets.ticket_manual_edit import _apply_operator_edits
 
     _apply_operator_edits(ticket, UpdateTicketRequest(git_automation={"commit": True}))
     session.add(ticket)

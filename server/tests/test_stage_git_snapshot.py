@@ -32,7 +32,7 @@ from loregarden.agents.executors import stage_turn
 from loregarden.agents.executors.cli import CliAgentExecutor
 from loregarden.agents.executors.run_evidence import record_run_evidence
 from loregarden.config import settings
-from loregarden.mcp.ux_answers_tools import HANDLERS as UX_ANSWERS_HANDLERS
+from loregarden.mcp.tools import execute_tool
 from loregarden.models.domain import (
     AgentRun,
     Artifact,
@@ -45,10 +45,10 @@ from loregarden.models.domain import (
 )
 from loregarden.services import doctor, reconcile_timer
 from loregarden.services.doctor import preflight_run
-from loregarden.services.gate_producer import snapshot_worktree
-from loregarden.services.git_commit_push_service import commit_paths
+from loregarden.services.gates.gate_producer import snapshot_worktree
+from loregarden.services.git.git_commit_push_service import commit_paths
 from loregarden.services.preflight_ledger import PreflightLedger
-from loregarden.services.ticket_worktree import resolve_execution_root, resolve_ticket_root
+from loregarden.services.tickets.ticket_worktree import resolve_execution_root, resolve_ticket_root
 from sqlmodel import Session, col, select
 from tests.factories import make_workspace_ticket
 from tests.worktree_helpers import git, make_repo
@@ -173,8 +173,9 @@ def _record_ux_waivers(engine, ticket_ids: tuple[str, ...]) -> None:
     `ui-design` and leave the ceiling divided by too few runs."""
     with Session(engine) as session:
         for ticket_id in ticket_ids:
-            UX_ANSWERS_HANDLERS["loregarden_record_ux_answers"](
+            execute_tool(
                 session,
+                "loregarden_record_ux_answers",
                 {
                     "ticket_id": ticket_id,
                     "no_change_reason": "Git-ceiling fixture; the stubbed agents change no surface",

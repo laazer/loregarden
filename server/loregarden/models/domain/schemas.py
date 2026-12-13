@@ -4,6 +4,7 @@ from datetime import datetime
 from typing import Any
 
 from loregarden.models.domain.block_kinds import AgentRetry, BlockedOn, BlockKind, WaitingReason
+from loregarden.models.domain.cycle_schemas import PieceCyclesView
 from loregarden.models.domain.enums import (
     CliTool,
     Delivery,
@@ -16,9 +17,9 @@ from loregarden.models.domain.enums import (
     OrchestrationRunStatus,
     RunStatus,
     StageStatus,
+    StructureArchetype,
     TicketActivity,
     TicketState,
-    TicketStudioSessionStatus,
     ToolGrantWarningCode,
     ToolPosture,
 )
@@ -27,6 +28,7 @@ from loregarden.models.domain.enums_exit_actions import (
     ApprovalResolutionAction,
     ExitActionResolutionMode,
 )
+from loregarden.models.domain.review_surface_enums import VisualReviewSurface
 from loregarden.models.domain.stage_input_enums import StageInput
 from loregarden.models.domain.start_hold import StartHold, ValidationReference
 from loregarden.models.domain.work_item_types import WorkItemType
@@ -87,7 +89,7 @@ class WorkflowStageDef(ExitActionsStage):
     # pass. Empty means unproven work advances, which is the old behaviour.
     required_evidence: list[str] = Field(default_factory=list)
     # What this stage must be given before its agent is spawned, the mirror of
-    # `required_evidence`: checked by `services.stage_readiness`, and a missing
+    # `required_evidence`: checked by `services.stages.stage_readiness`, and a missing
     # one blocks the stage without spawning. Empty means no check, as before.
     required_inputs: list[StageInput] = Field(default_factory=list)
     # Ends the workflow when reached. Falls back to `key == "done"` for templates
@@ -152,6 +154,12 @@ class WorkflowStageDef(ExitActionsStage):
     # no advance to refresh it, so it can still hold the PREVIOUS stage's agent —
     # which is how a stale hint once ran `learning` under `ac_gatekeeper`.
     agent_is_default: bool = False
+    #: What this stage's `visual_qa` lane reviews. `WEB_PAGE` (the default)
+    #: drives an instance of the ticket's workspace; `RENDERED_ASSET` reviews the
+    #: images the change produces, where no instance or viewport applies. The
+    #: template declares it so the lane cannot choose its own exemption from the
+    #: browser; `services.visual_qa_result` holds a record that disagrees.
+    review_surface: VisualReviewSurface = VisualReviewSurface.WEB_PAGE
 
 
 class WorkflowStageView(SQLModel):
@@ -389,6 +397,8 @@ class TicketDetail(TicketSummary):
     checked_acceptance_criteria: list[str]
     #: What the spec ruled out of scope, each with its reason.
     out_of_scope: list[str] = Field(default_factory=list)
+    #: Trips through this piece's workflow, and its subtree's (`cycle_payload`).
+    cycles: PieceCyclesView | None = None
     #: Why the ticket's branch changes nothing by design; "" when it should change something.
     no_diff_reason: str = ""
     #: Work model fields (design 2.1); see `services.piece_model`.
@@ -401,6 +411,10 @@ class TicketDetail(TicketSummary):
     risk_impact: str = ""
     is_integration_point: bool = False
     is_theme: bool = False
+    #: Initiatives only: how this structure is drawn (design §9). Null until the
+    #: subtree holds its first piece, which is a third state and not a fourth
+    #: archetype (`services.archetype_choice`).
+    archetype: StructureArchetype | None = None
     #: Snapshotted when the conceptual flag was cleared; null while unresolved.
     baseline_estimate_cycles: int | None = None
     #: What showed the approach was tried or built; null while unset.
@@ -598,7 +612,7 @@ class ExternalStageView(SQLModel):
     runs: list[ExternalStageRunView] = Field(default_factory=list)
     message: str = ""
     #: What this stage is, in words, with the next primitive named — see
-    #: ``services.stage_shape``.
+    #: ``services.stages.stage_shape``.
     stage_shape: str = ""
 
 
@@ -715,7 +729,7 @@ class GatesConfigUpdate(SQLModel):
     autofix_commands: list[str] | None = None
     autofix_agent_fallback: bool | None = None
     autofix_max_agent_attempts: int | None = Field(default=None, ge=0, le=10)
-    # The host capacity gate commands hold (services/gate_capacity.py); None
+    # The host capacity gate commands hold (services/gates/gate_capacity.py); None
     # keeps the saved value.
     capacity_footprint: DockerFootprint | None = None
 
@@ -1155,6 +1169,9 @@ class StudioWorkflowStage(ExitActionsStage):
     docker_footprint: DockerFootprint = DockerFootprint.NONE
     docker_cpus: float = 0.0
     docker_memory_mb: int = 0
+    #: See `WorkflowStageDef.review_surface`. Dropping it on publish would send
+    #: a rendered-asset review back to demanding a browser instance.
+    review_surface: VisualReviewSurface = VisualReviewSurface.WEB_PAGE
 
 
 class StudioWorkflowCreate(SQLModel):
@@ -1163,6 +1180,8 @@ class StudioWorkflowCreate(SQLModel):
     description: str = ""
     stages: list[StudioWorkflowStage] = Field(default_factory=list)
     transitions: list[dict[str, str]] = Field(default_factory=list)
+    #: See `StudioWorkflowView.gate_commands`.
+    gate_commands: list[str] = Field(default_factory=list)
 
 
 class StudioWorkflowUpdate(SQLModel):
@@ -1170,6 +1189,8 @@ class StudioWorkflowUpdate(SQLModel):
     description: str | None = None
     stages: list[StudioWorkflowStage] | None = None
     transitions: list[dict[str, str]] | None = None
+    #: Replaces the workflow's list when given; None leaves it as it is.
+    gate_commands: list[str] | None = None
     change_note: str | None = None
 
 
@@ -1180,6 +1201,9 @@ class StudioWorkflowView(SQLModel):
     description: str
     stages: list[StudioWorkflowStage]
     transitions: list[dict[str, str]]
+    #: Commands run on every handoff of this workflow, after the workspace's own
+    #: and before the stage's (`gate_runner.collect_gate_commands`).
+    gate_commands: list[str]
     published_template_id: str | None = None
     published_template_slug: str = ""
     built_in: bool = False
@@ -1220,155 +1244,6 @@ class StudioGeneratedWorkflow(SQLModel):
 
 class RunMessageCreate(SQLModel):
     content: str
-
-
-class TicketStudioDraftItem(SQLModel):
-    ref: str
-    work_item_type: WorkItemType
-    parent_ref: str | None = None
-    title: str
-    description: str = ""
-    acceptance_criteria: list[str] = Field(default_factory=list)
-    priority: int = 3
-    # Workflow this item should run, "" to inherit the workspace default. Per
-    # item so one commit can mix shapes — a feature planned in full while its
-    # tasks, already scoped here, take a shorter path.
-    workflow_template_slug: str = ""
-    selected: bool = True
-
-
-class TicketStudioSurveyFinding(SQLModel):
-    """One part of a reference repo the scoper thinks is worth pulling over."""
-
-    ref: str
-    title: str
-    repo_slug: str = ""
-    source_paths: list[str] = Field(default_factory=list)
-    what_it_gives: str = ""
-    fit: str = ""
-    risks: str = ""
-    # adopt (port largely as-is) | adapt (rework to our shape) | inspire (idea
-    # only, own implementation) | skip (looked, not worth it)
-    verdict: str = "adapt"
-    effort: str = ""  # S | M | L
-    selected: bool = False
-
-
-class TicketStudioSurveyUpdate(SQLModel):
-    findings: list[TicketStudioSurveyFinding]
-
-
-class TicketStudioReferenceReposUpdate(SQLModel):
-    reference_repo_ids: list[str]
-
-
-class ReferenceRepoCreate(SQLModel):
-    workspace_slug: str
-    url: str
-    notes: str = ""
-
-
-class ReferenceRepoView(SQLModel):
-    id: str
-    workspace_slug: str
-    url: str
-    slug: str
-    name: str
-    local_path: str
-    default_branch: str = ""
-    head_sha: str = ""
-    notes: str = ""
-    cloned: bool = False
-    last_synced_at: datetime | None = None
-    created_at: datetime
-    updated_at: datetime
-
-
-class TicketStudioSessionCreate(SQLModel):
-    workspace_slug: str
-    title: str
-    brief: str = ""
-    parent_ticket_id: str | None = None
-    is_preview: bool = False
-    imported_tickets: list[dict[str, Any]] = Field(default_factory=list)
-    reference_repo_ids: list[str] = Field(default_factory=list)
-
-
-class TicketStudioSessionUpdate(SQLModel):
-    title: str | None = None
-    brief: str | None = None
-    parent_ticket_id: str | None = None
-
-
-class TicketStudioDraftUpdate(SQLModel):
-    items: list[TicketStudioDraftItem]
-
-
-class TicketStudioClarificationsUpdate(SQLModel):
-    answers: list[str]
-
-
-class TicketStudioMessageCreate(SQLModel):
-    content: str
-
-
-class TicketStudioSessionView(SQLModel):
-    id: str
-    workspace_slug: str
-    title: str
-    brief: str
-    parent_ticket_id: str | None = None
-    parent_ticket_title: str = ""
-    status: TicketStudioSessionStatus
-    summary: str = ""
-    clarifying_questions: list[str] = Field(default_factory=list)
-    clarifying_answers: list[str] = Field(default_factory=list)
-    clarifying_resolved: bool = True
-    draft: list[TicketStudioDraftItem] = Field(default_factory=list)
-    messages: list[dict[str, Any]] = Field(default_factory=list)
-    #: A dump of `WorkspaceRuntimeSettings`, which is no longer all strings —
-    #: `lmstudio_max_iterations` is a bounded count. Typed `str | int` rather than
-    #: `Any` so the widening says what actually varies.
-    runtime: dict[str, str | int] = Field(default_factory=dict)
-    is_preview: bool = False
-    imported_tickets: list[dict[str, Any]] = Field(default_factory=list)
-    # idle | running. Server-derived, so a reload mid-turn still shows the
-    # scoper working instead of an idle panel that silently changes later.
-    run_status: str = "idle"
-    active_turn_id: str | None = None
-    reference_repos: list[ReferenceRepoView] = Field(default_factory=list)
-    survey: list[TicketStudioSurveyFinding] = Field(default_factory=list)
-    created_at: datetime
-    updated_at: datetime
-
-
-class TicketStudioCommitResult(SQLModel):
-    session_id: str
-    created_ticket_ids: list[str]
-    created_count: int
-    breakdown: dict[str, int] = Field(default_factory=dict)
-    root_ticket_id: str | None = None
-
-
-class HierarchyWorkItem(SQLModel):
-    external_id: str
-    title: str
-    work_item_type: WorkItemType
-    description: str = ""
-    acceptance_criteria: list[str] = Field(default_factory=list)
-    priority: int = 3
-    parent_ticket_id: str | None = None
-    children: list["HierarchyWorkItem"] = Field(default_factory=list)
-
-
-class FinalizeHierarchyRequest(SQLModel):
-    workspace_slug: str
-    hierarchy: list[HierarchyWorkItem]
-
-
-class FinalizeHierarchyResponse(SQLModel):
-    created_ids: list[str]
-    total_created: int
 
 
 class RunLogLineView(SQLModel):
@@ -1487,6 +1362,5 @@ class McpServerView(SQLModel):
     updated_at: datetime
 
 
-HierarchyWorkItem.model_rebuild()
 TicketTreeNode.model_rebuild()
 TicketDetail.model_rebuild()

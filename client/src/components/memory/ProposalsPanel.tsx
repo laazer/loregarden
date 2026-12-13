@@ -14,7 +14,7 @@ import { api } from "../../api/client";
 import type { MemoryProposal, ProposalKind } from "../../api/memoryApi";
 import { describeError, pushToast } from "../../state/toastStore";
 import { PaneSkeleton } from "../ui/PaneSkeleton";
-import { ReasonConfirmDialog } from "./ReasonConfirmDialog";
+import { ConfirmDialog } from "../ui/ConfirmDialog";
 
 const KIND_LABELS: Record<ProposalKind, { label: string; action: string }> = {
   generic_title: { label: "Titled by its ticket", action: "Retitle" },
@@ -239,7 +239,7 @@ export function ProposalsPanel({
         </h2>
       </header>
       {body}
-      <ReasonConfirmDialog
+      <ConfirmDialog
         key={pending ? `${pending.proposal.kind}:${pending.proposal.node_ids.join(":")}` : "closed"}
         open={pending !== null}
         title={
@@ -292,7 +292,7 @@ export function ProposalsPanel({
             onChange={(choice) => setPending({ ...pending, choice })}
           />
         )}
-      </ReasonConfirmDialog>
+      </ConfirmDialog>
     </section>
   );
 }

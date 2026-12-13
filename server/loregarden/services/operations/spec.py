@@ -52,6 +52,8 @@ class OperationId(StrEnum):
     ARTIFACT_DETAIL = "artifact_detail"
     #: The screenshots agents attached as evidence on one ticket, for chat's Artifacts tab.
     TICKET_VISUALS = "ticket_visuals"
+    #: One ticket's criteria with how each was answered for, for its Criteria card.
+    TICKET_CRITERIA = "ticket_criteria"
     #: Start a ticket's orchestration on the profile's driver, admitted to a lane.
     ORCHESTRATION_START = "orchestration_start"
     #: The calls a run makes back as it works (`run_callbacks.py`).
@@ -87,8 +89,20 @@ class OperationId(StrEnum):
     PLAN_AUTOPILOT_SET = "plan_autopilot_set"
     #: The Initiatives page's switch, which takes an initiative and nothing else.
     INITIATIVE_AUTOPILOT_SET = "initiative_autopilot_set"
+    #: The Finish card's Drive switch: wake the triage thread when the initiative stalls.
+    INITIATIVE_DRIVE_SET = "initiative_drive_set"
     INITIATIVE_WORK_START = "initiative_work_start"
+    #: An initiative's structure archetype, re-chosen by an explicit action
+    #: (`archetype.py`). The choice is recorded so it does not flip as pieces
+    #: are added, which is why it is an operation and not a patch field.
+    INITIATIVE_ARCHETYPE_SET = "initiative_archetype_set"
     INITIATIVE_NEEDS_PERSON = "initiative_needs_person"
+    #: Cycles spent, and the appetite the blueprint is shaped to
+    #: (`lg-cycles-one-2852`). The read is offered to agents on the plan tool;
+    #: the two writes are the dialogs', deliberately not an agent's.
+    INITIATIVE_CYCLES = "initiative_cycles"
+    INITIATIVE_APPETITE_SET = "initiative_appetite_set"
+    INITIATIVE_BASELINE_ACCEPT = "initiative_baseline_accept"
     #: Near-twins unified to the stricter rule (`ticket_requeue.py`,
     #: `memory_discredit.py`, `survey_queue.py`, `research_record.py`).
     TICKET_REQUEUE = "ticket_requeue"
@@ -114,6 +128,11 @@ class OperationId(StrEnum):
     FALLBACK_CHAIN = "fallback_chain"
     FALLBACK_CHAIN_SET = "fallback_chain_set"
     PROVIDER_UNAVAILABILITY_CLEAR = "provider_unavailability_clear"
+    #: How a workspace's fresh worktrees are provisioned (`worktree_setup_operations.py`).
+    WORKTREE_SETUP = "worktree_setup"
+    WORKTREE_SETUP_SET = "worktree_setup_set"
+    #: Clear failed nightly canaries' tickets (`canary_purge_operations.py`).
+    CANARY_PURGE = "canary_purge"
     #: An agent's one-call answer about disk use; may start a scan.
     DISK_USAGE = "disk_usage"
     DISK_OVERVIEW = "disk_overview"
@@ -123,6 +142,14 @@ class OperationId(StrEnum):
     INTERVENTION_METRIC = "intervention_metric"
     #: Which commit the server booted on and the page loaded (`version_operations.py`).
     RUNNING_VERSION = "running_version"
+    #: Claude Code's interactive login, from Settings (`claude_login_operations.py`).
+    CLAUDE_LOGIN = "claude_login"
+    CLAUDE_LOGIN_START = "claude_login_start"
+    CLAUDE_LOGIN_CODE = "claude_login_code"
+    CLAUDE_LOGIN_CANCEL = "claude_login_cancel"
+    #: Nightly canary history for the Workspaces table and a dashboard (`canary_operations.py`).
+    CANARIES = "canaries"
+    WORKSPACE_CANARIES = "workspace_canaries"
     #: The `loregarden_sync_github_issues` tool, dispatching on its action.
     GITHUB_ISSUES = "github_issues"
     GITHUB_ISSUE_LINK = "github_issue_link"
@@ -144,6 +171,9 @@ class OperationId(StrEnum):
     TICKET_UPDATE = "ticket_update"
     TICKET_WORKFLOW_SET = "ticket_workflow_set"
     TICKET_PULL_REQUEST_MERGE = "ticket_pull_request_merge"
+    #: Bringing a tree's integration branch up to its base on request
+    #: (`integration_branch_repairs.py`): what a conflict card needs.
+    INTEGRATION_BRANCH_REPAIR = "integration_branch_repair"
     #: A workflow agent's question, carried on past with a default
     #: (`operator_questions.py`), and the list a ticket shows of them.
     OPERATOR_QUESTION_ASK = "operator_question_ask"
@@ -167,6 +197,37 @@ class OperationId(StrEnum):
     REVIEW_PREVIEW_STATUS = "review_preview_status"
     REVIEW_PREVIEW_START = "review_preview_start"
     REVIEW_CAPTURE_PAGES = "review_capture_pages"
+    #: The three records a stage writes and a `missing_*` hold reads back
+    #: (`visual_qa_operations.py`, `ux_answers_operations.py`,
+    #: `fix_coverage_operations.py`). Each is refused ON WRITE with its ticket
+    #: named, which is what `Operation.ticket_named_refusal` below exists for.
+    VISUAL_QA_RESULT_RECORD = "visual_qa_result_record"
+    UX_ANSWERS_RECORD = "ux_answers_record"
+    FIX_COVERAGE_RECORD = "fix_coverage_record"
+
+
+@dataclass(frozen=True)
+class TicketNamedRefusal:
+    """An operation's declaration that its args refusals name its ticket.
+
+    `run_operation` validates before the handler runs, so a `ValidationError`
+    ordinarily carries no ticket id. A record that is refused on write owes the
+    opposite contract: the stage that sent the bad payload must be told, in the
+    same turn, which ticket was not recorded — otherwise a half-read record
+    fails later and blames the wrong stage.
+
+    Declared here rather than sniffed from a `ticket_id` key in the arguments.
+    16 operations take a `ticket_id`, and a sniff would change the exception
+    type and the message of every one of them, and put a database read on ~20
+    failure paths, with no test asking for it.
+    """
+
+    #: The argument that names the ticket.
+    ticket_arg: str
+    #: The words the refusal opens with: "<subject> for <external id> not
+    #: recorded: <reason>; <reason>". One subject per operation, because one
+    #: hardcoded wording in `run_operation` would misname two of the three.
+    subject: str
 
 
 @dataclass(frozen=True)
@@ -194,6 +255,10 @@ class Operation:
     #: ticket page with its detail). The effect is one; the reply is the
     #: transport's. A transport absent here gets the result as it is.
     replies: Mapping[Transport, Callable[[Session, Any], Any]] = field(default_factory=dict)
+    #: Opt in to naming this operation's ticket when its args are refused. None
+    #: — the default, and ~20 operations' answer — leaves the validation-failure
+    #: path byte-identical: the raw `ValidationError`, and no ticket resolved.
+    ticket_named_refusal: TicketNamedRefusal | None = None
 
 
 class OperationUnavailable(Exception):  # noqa: N818 — reads as the condition, like StopIteration

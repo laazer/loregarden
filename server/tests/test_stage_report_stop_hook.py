@@ -12,11 +12,9 @@ from unittest import mock
 
 import pytest
 from loregarden.agents import stage_report_stop_hook as hook
-from loregarden.agents.cli_adapters import (
-    build_interactive_invocation,
-    resolve_cli_invocation,
-    stage_report_hook_settings,
-)
+from loregarden.agents.cli_adapters import resolve_cli_invocation
+from loregarden.agents.cli_claude import build_interactive_invocation
+from loregarden.agents.cli_hook_settings import stage_report_hook_settings
 
 REPORT = (
     "<<<LOREGARDEN_STAGE_REPORT>>>\n"

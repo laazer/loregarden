@@ -10,8 +10,9 @@ from unittest import mock
 
 import pytest
 from loregarden.models.domain import Ticket, WorkItemType, Workspace
-from loregarden.services import git_commit_push_service
-from loregarden.services.git_commit_push_service import commit_paths, working_tree_paths
+from loregarden.services.git import git_commit_push_service
+from loregarden.services.git.git_commit_push_service import commit_paths
+from loregarden.services.git.git_tree_paths import working_tree_paths
 from sqlmodel import Session, SQLModel, create_engine
 
 
@@ -117,6 +118,36 @@ def test_a_file_untracked_because_it_is_ignored_is_committed_as_removed(
     ).stdout.split("\0")
     assert ".gitignore" in held and "built é.txt" not in held
     assert (git_repo / "built é.txt").is_file()
+
+
+@pytest.mark.parametrize("staged_first", [True, False], ids=["staged", "tracked-and-edited"])
+def test_a_tracked_file_inside_an_ignored_directory_is_committed(
+    session_and_ticket, git_repo, staged_first
+):
+    """blobert ignores `.loregarden/` in info/exclude; its canary marker lives there.
+
+    Git tracks such a file once it is force-added, and `git add -- <path>` of it
+    still exits 1 ("paths are ignored") unless forced.
+    """
+    session, ticket = session_and_ticket
+    exclude = git_repo / ".git" / "info" / "exclude"
+    exclude.parent.mkdir(parents=True, exist_ok=True)
+    exclude.write_text(".loregarden/\n")
+    marker = git_repo / ".loregarden" / "canary.txt"
+    marker.parent.mkdir()
+    marker.write_text("canary 2026-12-10\n")
+    subprocess.run(["git", "add", "-f", ".loregarden/canary.txt"], cwd=git_repo, check=True)
+    if not staged_first:
+        subprocess.run(["git", "commit", "-qm", "marker"], cwd=git_repo, check=True)
+        marker.write_text("canary 2026-12-11\n")
+    (git_repo / ".loregarden" / "scratch.txt").write_text("ignored and untracked\n")
+
+    committed = commit_paths(
+        session, ticket, "implement", [".loregarden/canary.txt", ".loregarden/scratch.txt"]
+    )
+
+    assert committed is True
+    assert _committed_files(git_repo) == {".loregarden/canary.txt"}
 
 
 def test_a_git_that_cannot_say_what_is_ignored_is_not_committed_past(session_and_ticket, git_repo):

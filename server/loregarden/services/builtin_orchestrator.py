@@ -24,6 +24,7 @@ from loregarden.models.domain import (
     WorkflowInstance,
     WorkflowStageDef,
 )
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services import orchestration_capacity, reload_hold
 from loregarden.services.agent_group_dispatch import (
     GroupSettlement,
@@ -43,11 +44,12 @@ from loregarden.services.criterion_gate import before_next_stage
 from loregarden.services.dependency_hold import DependencyHold, refuse_held_dispatch
 from loregarden.services.discovered_work import has_owned_children
 from loregarden.services.exit_actions import resolve_exit_actions
-from loregarden.services.gate_observability import record_gate_evaluation
-from loregarden.services.gate_recovery import GateDecision, GateRecovery
+from loregarden.services.gates.gate_observability import record_gate_evaluation
+from loregarden.services.gates.gate_recovery import GateDecision, GateRecovery
 from loregarden.services.hold_line import render_hold_line
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
+from loregarden.services.orchestration_finality import driver_outlived
 from loregarden.services.orchestration_profile import OrchestrationProfile
 from loregarden.services.oversized_ticket_split import split_oversized_ticket
 from loregarden.services.owed_gate import owed_gate, unrunnable_owed_gate
@@ -68,25 +70,25 @@ from loregarden.services.reload_yield import (
     yielded_to_reload,
 )
 from loregarden.services.review_relens import decide_lenses, record_relens_decisions
-from loregarden.services.run_boundary import boundary_block
-from loregarden.services.run_cancellation import (
+from loregarden.services.runs.run_boundary import block_at_run_boundary
+from loregarden.services.runs.run_cancellation import (
     orchestration_cancel_requested,
     settle_stopped_before_start,
 )
-from loregarden.services.run_capacity import host_capacity_for_run, run_capacity
-from loregarden.services.run_concurrency import OrchestrationAlreadyRunning
-from loregarden.services.run_interruption import blocked_by_interruption, interrupted_stage_key
-from loregarden.services.run_lease import RunStoppedBeforeStart, supervised
-from loregarden.services.stage_retry_budget import (
+from loregarden.services.runs.run_capacity import host_capacity_for_run, run_capacity
+from loregarden.services.runs.run_concurrency import OrchestrationAlreadyRunning
+from loregarden.services.runs.run_interruption import blocked_by_interruption, interrupted_stage_key
+from loregarden.services.runs.run_lease import RunStoppedBeforeStart, supervised
+from loregarden.services.stages.stage_retry_budget import (
     enforce_stage_retry_budget,
 )
-from loregarden.services.stage_timeouts import (  # re-exported: tests read them here
+from loregarden.services.stages.stage_timeouts import (  # re-exported: tests read them here
     STAGE_TIMEOUT_BUDGETS as STAGE_TIMEOUT_BUDGETS,
 )
-from loregarden.services.stage_timeouts import (
+from loregarden.services.stages.stage_timeouts import (
     stage_timeout_seconds as stage_timeout_seconds,
 )
-from loregarden.services.stage_transient_retry import (
+from loregarden.services.stages.stage_transient_retry import (
     latest_run_for_stage,
     stage_rearmed_for_latest_run,
 )
@@ -101,7 +103,7 @@ from loregarden.services.subtree_auto_run import (
     resolve_gate_if_permitted,
     ticket_workflow_complete,
 )
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.workflow_state import (
     next_executable_stage,
     parse_stage_map,
@@ -277,17 +279,7 @@ class BuiltinOrchestrator:
 
             self._complete_run(orch_run, ticket)
         except Exception as exc:  # noqa: BLE001 - run boundary; the ticket is blocked with this message
-            # An exception this driver caught at the run boundary; `run_boundary`
-            # decides by its type whose block it is.
-            block = boundary_block(exc)
-            self.callbacks.block_ticket(
-                orch_run,
-                ticket,
-                origin=BlockOrigin.CONTROL_PLANE,
-                repair=block.repair,
-                message=str(exc),
-                declared=block.declared,
-            )
+            block_at_run_boundary(self.session, self.callbacks, orch_run, ticket, exc)
         finally:
             # The run's standing host lease, handed back at every exit from this
             # method. The park predicate decides which parks hold it; this
@@ -747,7 +739,7 @@ class BuiltinOrchestrator:
     def _should_stop_orchestration(ticket: Ticket, orch_run: OrchestrationRun) -> bool:
         if orchestration_cancel_requested(orch_run.id):
             return True
-        if ticket.state in (TicketState.DONE, TicketState.WONT_DO):
+        if ticket.state in CLOSED_TICKET_STATES:
             return True
         return ticket.state == TicketState.BLOCKED and not blocked_by_interruption(ticket)
 
@@ -783,12 +775,13 @@ class BuiltinOrchestrator:
         loop (workflow just finished, or the gate auto-resolved), else the
         `orch_run` to return now.
         """
+        # Every agentless stage, not only the terminal one: landing runs the
+        # tree's verify suite, which takes minutes, and a human gate can wait
+        # days. Left on the last agent stage, the run read as idle there.
+        orch_run.current_stage_key = target_key
+        self.session.add(orch_run)
+        self.session.commit()
         if is_terminal_stage(stage_def):
-            # Landing runs the tree's verify suite, which takes minutes. Left on
-            # the last agent stage, the run read as idle there the whole time.
-            orch_run.current_stage_key = target_key
-            self.session.add(orch_run)
-            self.session.commit()
             self.orch.finalize_workflow(ticket)
             self.session.refresh(ticket)
             return None
@@ -916,22 +909,22 @@ class BuiltinOrchestrator:
         sub-agent failed), False to keep processing this pass normally.
         """
         covered = group_keys_for_dispatch(self.orch, ticket, target_key)
-        agent_run = self.orch.start_run(
+        completed = execute_stage_run(
+            self,
             ticket,
-            stage_key=target_key,
-            orchestration_run_id=orch_run.id,
+            orch_run,
+            target_key,
+            covered=covered,
             auto_approve=auto_approve,
-            timeout_override_seconds=timeout_seconds,
-            group_stage_keys=covered,
+            timeout_seconds=timeout_seconds,
         )
-        try:
-            with supervised(agent_run.id, run_capacity(self.session, agent_run)):
-                completed = self.executor.execute(agent_run, ticket)
-        except RunStoppedBeforeStart:
-            completed = settle_stopped_before_start(self.session, agent_run)
-        self.session.refresh(ticket)
         # A group run's step moved with the agent: settle the one it ended on.
         ended_on = completed.stage_key
+        # Finished by someone else while the stage ran (the reaper, a cancel):
+        # the ticket is no longer this driver's to move (lg-intervention-guards-3116).
+        if driver_outlived(self.session, orch_run, attempted=f"result of '{ended_on}'"):
+            return True
+        self.session.refresh(ticket)
 
         if completed.status == RunStatus.CANCELLED:
             # A stop is not a failure: completion left the stage PENDING with no
@@ -1301,7 +1294,7 @@ def _run_and_collect_parallel_results(
 
     from sqlmodel.pool import StaticPool
 
-    if isinstance(engine.pool, StaticPool):
+    if isinstance(engine.pool, StaticPool):  # py-org: allow-isinstance - SQLAlchemy pool class
         for run in runs:
             try:
                 results.append(_run_agent(run.id))
@@ -1322,3 +1315,29 @@ def _run_and_collect_parallel_results(
                     )
 
     return results
+
+
+def execute_stage_run(
+    driver: BuiltinOrchestrator,
+    ticket: Ticket,
+    orch_run: OrchestrationRun,
+    target_key: str,
+    *,
+    covered: list[str],
+    auto_approve: bool,
+    timeout_seconds: int | None,
+) -> AgentRun:
+    """Start ``target_key``'s run under ``orch_run`` and return it settled."""
+    agent_run = driver.orch.start_run(
+        ticket,
+        stage_key=target_key,
+        orchestration_run_id=orch_run.id,
+        auto_approve=auto_approve,
+        timeout_override_seconds=timeout_seconds,
+        group_stage_keys=covered,
+    )
+    try:
+        with supervised(agent_run.id, run_capacity(driver.session, agent_run)):
+            return driver.executor.execute(agent_run, ticket)
+    except RunStoppedBeforeStart:
+        return settle_stopped_before_start(driver.session, agent_run)

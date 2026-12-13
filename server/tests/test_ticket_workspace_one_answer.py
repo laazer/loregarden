@@ -11,7 +11,7 @@ primary key on any initiative-reachable path, and SQLAlchemy answers that with
 64 sites in the package re-derived that rule locally: 49 bare, 8 spelled as a
 truthiness ternary (one of which guards the wrong operand), 7 carrying the correct
 inline `is not None` guard. The fix is one read-side accessor,
-`services.ticket_workspace_binding.workspace_for_ticket`, and this census.
+`services.tickets.ticket_workspace_binding.workspace_for_ticket`, and this census.
 
 Why a shape-spelled AST walk and not a grep. The ticket's own verification grep is
 spelled against the variable name `ticket`, and 8 of the 64 sites name their receiver
@@ -50,14 +50,14 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import NamedTuple
 
+import loregarden
 import pytest
-from loregarden.services import ticket_workspace_binding as binding_module
 from tests.source_ast import parse_path, parse_source
 
 #: The module that owns the answer, and so the one place allowed the raw lookup.
 #: The allowlist holds the accessor module alone: leaving the canonical idiom
 #: inlined anywhere else leaves a template for the next copy.
-ACCESSOR_MODULE = Path("services/ticket_workspace_binding.py")
+ACCESSOR_MODULE = Path("services/tickets/ticket_workspace_binding.py")
 ACCESSOR_NAME = "workspace_for_ticket"
 
 #: The row type the accessor answers for, and so the one this census can name a
@@ -130,8 +130,46 @@ MIN_FILES_SCANNED = 500
 #: (`workspace_id: str`, `models/domain/canary_tables.py`, not nullable):
 #: `nightly_canary.fail`, `nightly_canary._pass` and `canary_purge.purge_canary`
 #: read the workspace the canary ran in. Package growth, not reach.
+#: 39 on `claude/n-plus-one-endpoints-4256ee` (2026-12-07): one site removed,
+#: `services/approval_views.approval_to_view`'s per-card
+#: `session.get(Workspace, approval.workspace_id)` on an `Approval` receiver
+#: (not nullable), now one `IN` read for the page in `_preload`. The other 39
+#: sites are unchanged (two moved lines only), so this is package shrinkage, not reach.
+#: 40 on `claude/waiting-tree-check` (2026-12-08): one site added,
+#: `services/waiting_tree_check.run_check`'s `session.get(Workspace,
+#: tree.workspace_id)` on a `WaitingTree` receiver (a frozen dataclass, field not
+#: optional), the check reopening its tree by id on its own thread. The other 39
+#: are unchanged, so this is package growth, not reach.
+#: 41 on `claude/chat-changes-card-state` (2026-12-08): one site added,
+#: `services/baxter_chat_branch._chat_workspace`'s `session.get(Workspace,
+#: chat_session.workspace_id)` on a `BaxterChatSession` receiver (`workspace_id: str`,
+#: `models/domain/tables.py`, not nullable), read by the delete check and the
+#: Changes card for the thread's base branch and slug. The other 40 are unchanged,
+#: so this is package growth, not reach.
+#: 40 on `refactor/one-home-copied-helpers` (2026-12-10): one site removed. The two
+#: identical `_selected_adapter` copies (`run_steering`, `run_resupervise`), each an
+#: `AgentRun` receiver (not nullable), became one `selected_run_adapter` in
+#: `services/exit_action_ledger.py`. The other 39 are unchanged, so this is package
+#: shrinkage, not reach.
+#: 41 on `worktree-agent-a16448ac20978f776` (2026-12-10): one site added,
+#: `services/fanout_attempt_invariant.remove_spare_attempt_trees`'s
+#: `session.get(Workspace, group.workspace_id)` on a `StageFanoutGroup` receiver
+#: (`workspace_id: str`, `models/domain/tables.py`, not nullable), the invariant
+#: repair reopening the group's repository to remove a spare attempt tree. The
+#: other 40 are unchanged, so this is package growth, not reach.
+#: 42 on `integration/lg-milestone-that-491` (2026-12-12): one site added,
+#: `services/stale_ticket_checkouts.stale_ticket_checkouts`'s `session.get(Workspace,
+#: row.workspace_id)` on a `Worktree` receiver (`workspace_id: str`,
+#: `models/domain/git_tables.py`, not nullable), the lg-milestone-that-3250 detector
+#: reopening a live worktree's repository to judge its checkout. The other 41 are
+#: unchanged (diffed against main `ee03e929`), so this is package growth, not reach.
+#: 43 on `claude/publish-failure-visible` (2026-12-12): one site added,
+#: `services/chat_publish.unpushed_thread_work`'s `session.get(Workspace,
+#: chat_session.workspace_id)` on a `BaxterChatSession` receiver (`workspace_id: str`,
+#: not nullable), Drive asking whether a thread left commits no remote has. Main
+#: `c06fa7c9` measures 42 with the same walk, so this is package growth, not reach.
 #: Move this number only with that distinction measured and written down.
-NON_NULLABLE_RECEIVER_LOOKUPS = 40
+NON_NULLABLE_RECEIVER_LOOKUPS = 43
 
 #: Receiver prefixes the walk must see through, because real sites use them.
 #: Spelled as a comment rather than a list: `self.ticket`, `orch.ticket` and
@@ -854,7 +892,7 @@ def _scopes(tree: ast.Module) -> list[tuple[ast.AST, str]]:
 
 
 def _package_root() -> Path:
-    return Path(binding_module.__file__).resolve().parent.parent
+    return Path(loregarden.__file__).resolve().parent
 
 
 def _package_sources() -> list[tuple[Path, str]]:
@@ -1144,7 +1182,7 @@ def test_the_model_package_declares_exactly_the_known_nullable_workspace_id_clas
         f"Boundary: the derivation reads {MODEL_PACKAGE} and nothing outside it. A "
         "nullable `workspace_id` declared elsewhere in the package is out of reach of "
         "this census. When that boundary was drawn the only two were the service-layer "
-        "value objects `CapacityRequest` (services/capacity_run.py) and `TrendFilter` "
+        "value objects `CapacityRequest` (services/capacity/capacity_run.py) and `TrendFilter` "
         "(services/token_usage_trend.py), neither a row type and neither keying a "
         "lookup; a row type declared outside this directory would need the boundary "
         "widened, not a name added to a list.\n"
@@ -1213,7 +1251,7 @@ def test_no_lookup_is_keyed_on_a_nullable_receiver_declared_outside_the_model_pa
     class and never reads a Workspace by it.
 
     Measured by injecting one such class plus its lookup into
-    `services/capacity_run.py`: the suite reds only on
+    `services/capacity/capacity_run.py`: the suite reds only on
     `test_the_non_nullable_receiver_denominator_is_unchanged`, at 33 lookups
     against the pinned 32, telling the author the package gained a lookup on a
     *non-nullable* receiver and to re-pin the constant. The receiver is nullable
@@ -1782,7 +1820,7 @@ def test_the_non_nullable_receiver_denominator_is_unchanged(package_scan):
     assert len(out_of_scope) == NON_NULLABLE_RECEIVER_LOOKUPS, (
         f"{len(out_of_scope)} lookups resolved to a receiver whose `workspace_id` is not "
         f"nullable, not the {NON_NULLABLE_RECEIVER_LOOKUPS} measured on "
-        "claude/intervention-ends-in-guard (0 nullable-keyed). Widening the ban does not move "
+        "claude/chat-changes-card-state (0 nullable-keyed). Widening the ban does not move "
         "this number, so a change here is one of two things, and they need different "
         "answers: the package gained or lost a lookup on a non-nullable receiver (re-pin, "
         "naming the site and its receiver class), or the walk's reach moved and it is now "

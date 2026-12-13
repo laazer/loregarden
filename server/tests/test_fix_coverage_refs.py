@@ -669,9 +669,24 @@ MODULES_READING_THIS_TREE = (
     "tests.test_pr_fix_coverage_check",
 )
 
-#: The scripts as they stood before this branch, so the skew is the real one the
-#: gate hit rather than an empty directory no checkout ever looks like.
-_BEFORE_THIS_BRANCH = "870a70580^"
+#: `pr_fix_coverage_check.py` as a checkout predating this branch holds it: no
+#: `PREVENTION_SHAPE`, and no `fix_coverage_refs` beside it to import. Written
+#: here rather than read from git history, because the commit before this branch
+#: exists only in the branch's own history: the merge queue squashes the branch
+#: onto main, and the staged commit CI checks out has no such ancestor.
+_FIX_COVERAGE_CHECK_BEFORE_THIS_BRANCH = (
+    '"""PR fix coverage check, as it stood before the shared Prevention-shape parser."""\n'
+    "\n"
+    "import sys\n"
+    "\n"
+    "\n"
+    "def main() -> int:\n"
+    "    return 0\n"
+    "\n"
+    "\n"
+    'if __name__ == "__main__":\n'
+    "    sys.exit(main())\n"
+)
 
 
 @pytest.fixture(name="another_checkout")
@@ -681,47 +696,59 @@ def another_checkout_fixture(tmp_path: Path) -> Path:
     Built in a fixture rather than in the test body so a build that stops working
     is an ERROR and not a silent pass. It holds `lefthook.yml`, which is what
     `tests.repo_paths.find_repo_root` demands of an override, and the two check
-    scripts at `870a70580^` -- where `fix_coverage_refs.py` does not exist and
-    `pr_fix_coverage_check.py` has no `PREVENTION_SHAPE`. That is exactly what the
-    criteria check read when it reran these tests against the primary checkout.
+    scripts as they stood before this branch -- where `fix_coverage_refs.py` does
+    not exist and `pr_fix_coverage_check.py` has no `PREVENTION_SHAPE`. That is
+    exactly what the criteria check read when it reran these tests against the
+    primary checkout. `pr_ux_section_check.py` is copied from this checkout, since
+    this branch does not change it.
     """
     other = tmp_path / "another-checkout"
     scripts = other / ".github" / "scripts"
     scripts.mkdir(parents=True)
     (other / "lefthook.yml").write_text("# a checkout predating this branch\n")
-    for name in ("pr_ux_section_check.py", "pr_fix_coverage_check.py"):
-        source = subprocess.run(  # noqa: S603
-            ["git", "show", f"{_BEFORE_THIS_BRANCH}:.github/scripts/{name}"],
-            cwd=str(OWN_CHECKOUT_ROOT),
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout
-        (scripts / name).write_text(source)
+    own_scripts = OWN_CHECKOUT_ROOT / ".github" / "scripts"
+    (scripts / "pr_ux_section_check.py").write_text(
+        (own_scripts / "pr_ux_section_check.py").read_text()
+    )
+    (scripts / "pr_fix_coverage_check.py").write_text(_FIX_COVERAGE_CHECK_BEFORE_THIS_BRANCH)
     assert not (scripts / "fix_coverage_refs.py").exists()
     assert "PREVENTION_SHAPE" not in (scripts / "pr_fix_coverage_check.py").read_text()
     return other
 
 
-def _root_seen_by(module: str, override: Path) -> str:
-    """``module._ROOT`` as imported in a process told to use ``override``."""
+#: Imports each named module in turn and prints ``{module: _ROOT}`` as JSON, or
+#: the import's own error for one that cannot load. One interpreter for all of
+#: them: each import pulls in the same package, and four cold starts of it cost
+#: the test twice the per-test ceiling (``tests/slow_test_ceiling.py``).
+_PRINT_ROOTS = """
+import importlib, json, sys
+seen = {}
+for name in sys.argv[1:]:
+    try:
+        seen[name] = str(importlib.import_module(name)._ROOT)
+    except Exception as exc:  # reported per module, below, as what it saw
+        seen[name] = f"import failed: {type(exc).__name__}: {exc}"
+print(json.dumps(seen))
+"""
+
+
+def _roots_seen_by(modules: tuple[str, ...], override: Path) -> dict[str, str]:
+    """Each ``module._ROOT`` as imported in one process told to use ``override``."""
     done = subprocess.run(  # noqa: S603
-        [
-            sys.executable,
-            "-c",
-            f"import importlib; print(importlib.import_module({module!r})._ROOT)",
-        ],
+        [sys.executable, "-c", _PRINT_ROOTS, *modules],
         cwd=str(OWN_CHECKOUT_ROOT / "server"),
         env={**os.environ, "LOREGARDEN_REPO_ROOT": str(override)},
         capture_output=True,
         text=True,
         check=False,
     )
-    if done.returncode != 0:
-        return f"import failed: {(done.stderr.strip().splitlines() or [''])[-1]}"
-    return done.stdout.strip()
+    assert done.returncode == 0, f"the import probe itself failed: {done.stderr.strip()}"
+    return json.loads(done.stdout.strip().splitlines()[-1])
 
 
+@pytest.mark.slow(
+    reason="imports four test modules in a fresh interpreter with the override set, which is the property under test; tests.test_fix_coverage alone pulls in loregarden.mcp.tools (~2.6s)"
+)
 def test_these_tests_read_their_own_checkout_whatever_the_process_was_told(another_checkout):
     """The criteria check that runs before the gate inherits ``LOREGARDEN_REPO_ROOT``
     naming the primary checkout while ``cwd`` is the ticket's worktree
@@ -739,10 +766,107 @@ def test_these_tests_read_their_own_checkout_whatever_the_process_was_told(anoth
     """
     expected = str(OWN_CHECKOUT_ROOT)
 
-    seen = {module: _root_seen_by(module, another_checkout) for module in MODULES_READING_THIS_TREE}
+    seen = _roots_seen_by(MODULES_READING_THIS_TREE, another_checkout)
 
     wrong = {module: root for module, root in seen.items() if root != expected}
     assert not wrong, (
         f"these modules followed LOREGARDEN_REPO_ROOT={another_checkout} instead of "
         f"reading their own checkout {expected}; bind _ROOT to OWN_CHECKOUT_ROOT: {wrong}"
+    )
+
+
+# =========================================================================== #
+# lg-carry-product-3010 R7 — the second consumer: asserted_not_proven
+# =========================================================================== #
+
+#: The third module that needed to know what a test reference looks like. It
+#: carried its own python-only `_TEST_REF`, which is exactly the duplication
+#: lg-carry-product-1384 removed between the record and the PR check.
+ANP_SCHEMAS = _ROOT / "server" / "loregarden" / "services" / "asserted_not_proven" / "schemas.py"
+
+
+def _anp_schemas() -> ModuleType:
+    from loregarden.services.asserted_not_proven import schemas
+
+    return schemas
+
+
+def test_asserted_not_proven_defines_no_ref_shape_of_its_own():
+    """R7. The same assertion `test_the_record_defines_no_ref_shape_of_its_own`
+    makes about `fix_coverage.py`, now that a third module reads the shape.
+
+    `_TEST_REF` must be GONE, not kept beside the shared module: a local copy
+    that happens to agree today is the drift this consolidation removes, and a
+    python-only local copy is this ticket's defect itself.
+    """
+    source = ANP_SCHEMAS.read_text(encoding="utf-8")
+
+    assert re.search(r"(?<![\w.])_TEST_REF\b", source) is None, (
+        "_TEST_REF must be gone, not kept beside the shared patterns"
+    )
+    inlined = [literal for literal in _compiled_literals(source) if "::" in literal]
+    assert inlined == [], f"schemas.py compiles a ref pattern of its own: {inlined}"
+    assert _patterns_by_role(_anp_schemas()) == {}, (
+        "schemas.py holds a ref pattern of its own; it must reach the shared ones"
+    )
+
+
+def test_asserted_not_proven_reaches_the_patterns_the_pr_check_holds():
+    """R7. Not equal copies — the same objects, through the one load path.
+
+    `fix_coverage.load_refs` is the single loader whose `sys.modules` identity
+    `test_the_one_module_instance_is_shared_through_sys_modules` already pins.
+    A second `spec_from_file_location` in `asserted_not_proven` would produce a
+    second module instance that passes every behavioural assertion and then
+    drifts silently, which is the failure mode this whole module exists for.
+    """
+    shared = _patterns_by_role(service.load_refs(SERVICE))
+    exposed = _patterns_by_role(service)
+
+    assert {"python", "jest"} <= set(exposed), (
+        "`services/fix_coverage.py` must expose the python and jest ref patterns, "
+        "because `asserted_not_proven/schemas.py` reaches them through it (R7)"
+    )
+    for role in ("python", "jest"):
+        assert exposed[role] is shared[role], (
+            f"fix_coverage's {role} ref pattern is not the object the PR check holds; "
+            "both must come from one `load_refs` instance"
+        )
+    source = ANP_SCHEMAS.read_text(encoding="utf-8")
+    assert "fix_coverage" in source, (
+        "schemas.py must reach the shared patterns through loregarden.services.fix_coverage"
+    )
+
+
+def test_the_shared_patterns_are_unanchored_at_source_which_is_why_the_consumer_anchors():
+    """R9's reason, asserted rather than asserted-about.
+
+    The docstring in `asserted_not_proven/schemas.py` says the `fullmatch`
+    anchoring is that module's own addition because both shared patterns are
+    `.search` patterns at source. That is a claim about this module's objects,
+    so it is checked here: if a later change anchors them centrally, the
+    consumer's docstring becomes wrong and this goes red.
+    """
+    shared = _patterns_by_role(service.load_refs(SERVICE))
+
+    assert shared["python"].search(f"TODO {PY_REF}") is not None
+    assert shared["python"].fullmatch(f"TODO {PY_REF}") is None
+    assert shared["jest"].search(f"TODO {JEST_REF}") is not None
+    assert shared["jest"].fullmatch(f"TODO {JEST_REF}") is None
+
+
+def test_the_asserted_not_proven_module_says_which_spellings_it_takes_and_why():
+    """R9. A reviewer must not have to open `fix_coverage.py` or `listing.py` to
+    learn which spellings this field accepts, that the patterns are shared, that
+    the anchoring is local, or that the closability resolver was extended with
+    them. Nothing else goes red if R9 is skipped, which is why this is here;
+    the assertions are on SYMBOL names, not on prose wording.
+    """
+    docstring = _anp_schemas().__doc__ or ""
+
+    for owed in ("PY_TEST_REF", "JEST_TEST_REF", "fullmatch", "fix_coverage"):
+        assert owed in docstring, f"the module docstring never mentions {owed}"
+    assert "closab" in docstring or "owed_test_resolves" in docstring, (
+        "the docstring must say the closability resolver was extended too: accepting a "
+        "jest pointer without it files claims that can never be closed"
     )

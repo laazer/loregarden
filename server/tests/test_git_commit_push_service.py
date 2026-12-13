@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 from loregarden.models.domain import Ticket, Workspace
-from loregarden.services import git_commit_push_service
+from loregarden.services.git import git_commit_push_service
 from sqlmodel import Session, select
 
 

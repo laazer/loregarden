@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from typing import Any
 
 from sqlmodel import Session
@@ -11,10 +12,12 @@ from loregarden.agents.executors.tool_auto_approve import (
     reject_orchestrated_argument_denial,
     reject_orchestrated_tool_denial,
 )
+from loregarden.core.json_payload import as_text
 from loregarden.mcp.artifact_tools import attach_evidence
 from loregarden.mcp.asserted_not_proven_tools import ASSERTED_NOT_PROVEN_TOOL_DEFINITIONS
 from loregarden.mcp.block_ticket_args import normalize_block_ticket
 from loregarden.mcp.branch_moves_tool import TOOL_DEFINITION as BRANCH_MOVES_TOOL_DEFINITION
+from loregarden.mcp.canary_purge_tool import TOOL_DEFINITIONS as CANARY_PURGE_TOOL_DEFINITIONS
 from loregarden.mcp.criterion_tools import CRITERION_TOOL_DEFINITIONS, settle_criterion_tool
 from loregarden.mcp.deferral_tool import TOOL_DEFINITION as DEFER_TICKET_TOOL_DEFINITION
 from loregarden.mcp.devdocs_tool import TOOL_DEFINITION as DEVDOCS_TOOL_DEFINITION
@@ -85,10 +88,11 @@ from loregarden.mcp.tool_schemas import tool_schema as _tool_schema
 from loregarden.mcp.ui_action_tools import TOOL_DEFINITIONS as UI_ACTION_TOOL_DEFINITIONS
 from loregarden.mcp.ux_answers_tools import UX_ANSWERS_TOOL_DEFINITIONS
 from loregarden.mcp.visual_qa_tools import VISUAL_QA_TOOL_DEFINITIONS
+from loregarden.mcp.worktree_setup_tools import TOOL_DEFINITIONS as WORKTREE_SETUP_TOOL_DEFINITIONS
 from loregarden.services.evidence import EVIDENCE_KINDS
 from loregarden.services.operations import Caller, Transport
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
-from loregarden.services.run_resolution import (
+from loregarden.services.runs.run_resolution import (
     TICKET_RUN_ID_DESCRIPTION,
     attributed_agent_run_id,
     resolve_run_ref,
@@ -187,10 +191,16 @@ def _normalize_stage_scoped(name: str, args: dict[str, Any]) -> dict[str, Any]:
     return payload
 
 
+def _content_json_text(value: object) -> str | None:
+    """`content_json` as text: a string passes through, any other JSON value is encoded."""
+    if value is None:
+        return None
+    text = as_text(value)
+    return text if text is not None else json.dumps(value)
+
+
 def _normalize_attach_evidence(args: dict[str, Any]) -> dict[str, Any]:
-    content_json = args.get("content_json")
-    if content_json is not None and not isinstance(content_json, str):
-        content_json = json.dumps(content_json)
+    content_json = _content_json_text(args.get("content_json"))
     return {
         "run_id": _coerce_string(args.get("run_id"), field="run_id"),
         "evidence_kind": _coerce_string(args.get("evidence_kind"), field="evidence_kind"),
@@ -222,12 +232,65 @@ def _normalize_start_orchestration(args: dict[str, Any]) -> dict[str, Any]:
     return payload
 
 
+#: Its own function rather than another branch in the chain below, which is
+#: at the complexity cap: `_NORMALIZERS` is the seam that exists for this.
+def _normalize_create_ticket(args: dict[str, Any]) -> dict[str, Any]:
+    # Deliberately loose here: title/workspace_slug are passed through
+    # (stripped, not rejected) so TicketService.create_ticket owns every
+    # validation message — duplicating "Title is required" here with
+    # different casing would silently diverge from the service's own text.
+    payload = {
+        "workspace_slug": _coerce_optional_string(args.get("workspace_slug")),
+        "title": _coerce_optional_string(args.get("title")),
+        "work_item_type": _coerce_optional_string(args.get("work_item_type")) or "task",
+        "description": _reject_truncated_call(
+            _coerce_optional_string(args.get("description")), field="description"
+        ),
+        "acceptance_criteria": _coerce_string_list(
+            args.get("acceptance_criteria") or [], field="acceptance_criteria"
+        ),
+        "priority": _coerce_optional_int(args.get("priority"), field="priority"),
+        "external_id": _coerce_optional_string(args.get("external_id")),
+        "parent": _coerce_optional_string(args.get("parent")),
+        "depends_on": _coerce_string_list(args.get("depends_on") or [], field="depends_on"),
+    }
+    if payload["priority"] is None:
+        payload["priority"] = 3
+    if args.get("appetite_cycles") is not None:
+        # An initiative carries its appetite from the moment it is
+        # established, so the one agent-reachable appetite write rides on
+        # the call that establishes it (`lg-cycles-one-2852` D7). Dropped
+        # here, the agent would get a 201 and no appetite.
+        payload["appetite_cycles"] = _coerce_optional_int(
+            args.get("appetite_cycles"), field="appetite_cycles"
+        )
+    payload.update(
+        normalize_work_model_args(
+            args,
+            coerce_int=_coerce_optional_int,
+            coerce_bool=_coerce_optional_bool,
+            creating=True,
+        )
+    )
+    return payload
+
+
+#: Dispatched by table instead of by a branch. `TABLE_NORMALIZERS` holds the
+#: ones `tool_args` can own; create_ticket's lives here because it needs the
+#: work-model coercion, which imports from `tool_args` and so cannot be
+#: imported back into it.
+_NORMALIZERS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
+    **_TABLE_NORMALIZERS,
+    McpTool.CREATE_TICKET.value: _normalize_create_ticket,
+}
+
+
 def normalize_tool_arguments(name: str, arguments: Any) -> dict[str, Any]:
     """Coerce Claude MCP bridge quirks (aliases, stringified JSON, camelCase)."""
     args = _coerce_mapping(arguments)
     _apply_aliases(name, args)
 
-    table = _TABLE_NORMALIZERS.get(name)
+    table = _NORMALIZERS.get(name)
     if table is not None:
         return table(args)
 
@@ -285,11 +348,7 @@ def normalize_tool_arguments(name: str, arguments: Any) -> dict[str, Any]:
         return _normalize_attach_evidence(args)
 
     if name == "loregarden_attach_artifact":
-        content_json = args.get("content_json")
-        if isinstance(content_json, dict):
-            content_json = json.dumps(content_json)
-        elif content_json is not None and not isinstance(content_json, str):
-            content_json = json.dumps(content_json)
+        content_json = _content_json_text(args.get("content_json"))
         return {
             "run_id": _coerce_string(args.get("run_id"), field="run_id"),
             "kind": _coerce_string(args.get("kind"), field="kind"),
@@ -313,42 +372,11 @@ def normalize_tool_arguments(name: str, arguments: Any) -> dict[str, Any]:
             coerce_bool=_coerce_optional_bool,
         )
 
-    if name == "loregarden_create_ticket":
-        # Deliberately loose here: title/workspace_slug are passed through
-        # (stripped, not rejected) so TicketService.create_ticket owns every
-        # validation message — duplicating "Title is required" here with
-        # different casing would silently diverge from the service's own text.
-        payload = {
-            "workspace_slug": _coerce_optional_string(args.get("workspace_slug")),
-            "title": _coerce_optional_string(args.get("title")),
-            "work_item_type": _coerce_optional_string(args.get("work_item_type")) or "task",
-            "description": _reject_truncated_call(
-                _coerce_optional_string(args.get("description")), field="description"
-            ),
-            "acceptance_criteria": _coerce_string_list(
-                args.get("acceptance_criteria") or [], field="acceptance_criteria"
-            ),
-            "priority": _coerce_optional_int(args.get("priority"), field="priority"),
-            "external_id": _coerce_optional_string(args.get("external_id")),
-            "parent": _coerce_optional_string(args.get("parent")),
-            "depends_on": _coerce_string_list(args.get("depends_on") or [], field="depends_on"),
-        }
-        if payload["priority"] is None:
-            payload["priority"] = 3
-        payload.update(
-            normalize_work_model_args(
-                args,
-                coerce_int=_coerce_optional_int,
-                coerce_bool=_coerce_optional_bool,
-                creating=True,
-            )
-        )
-        return payload
-
     if name == "loregarden_write_handoff":
         checklist = args.get("checklist")
-        if isinstance(checklist, str):
-            stripped = checklist.strip()
+        checklist_text = as_text(checklist)
+        if checklist_text is not None:
+            stripped = checklist_text.strip()
             if stripped:
                 try:
                     checklist = json.loads(stripped)
@@ -518,11 +546,25 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "Set or clear a piece's conceptual flag. Clearing it is the recorded "
             '"resolved" moment and is refused unless the piece has acceptance criteria '
             "and you pass a validation_reference showing the approach was tried or built "
-            "- {kind: ticket, ticket_id: <a DONE ticket>} or {kind: artifact, artifact_id: "
-            "<an artifact on this piece>} - plus a baseline_estimate_cycles inside the "
-            "piece's own estimate range, which is then kept as its baseline. Re-setting it "
+            "- {kind: ticket, ticket_id: <a DONE ticket that is a prerequisite of this "
+            "piece, sits in its subtree, or is related to it>} or {kind: artifact, "
+            "artifact_id: <an artifact on this piece>} - plus a baseline_estimate_cycles "
+            "inside the piece's own estimate range, which is then kept as its baseline. Re-setting it "
             "(is_conceptual true) needs a written reason instead. Each transition is one "
             "event on the ticket's history; a refusal names the condition that failed."
+        ),
+    },
+    {
+        "name": McpTool.SET_INITIATIVE_ARCHETYPE,
+        "description": (
+            "Re-choose how an initiative's structure is drawn: tower (sequential work "
+            "with prerequisite layering), bridge (independent workstreams converging on "
+            "an integration point) or village (relatively independent assemblies). The "
+            "archetype is chosen for you from the dependency shape the first time the "
+            "initiative holds a piece and then frozen, so this is the explicit action "
+            "that changes it; loregarden_update_ticket refuses the field. The reply "
+            "names both ends of the move. reason is optional and recorded on the "
+            "initiative's history; a refusal names the condition that failed."
         ),
     },
     {
@@ -700,7 +742,8 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "is not the same as it passing, and an error artifact says so on the ticket. Write "
             "the (from_agent → to_agent) pair your stage prompt names from the ticket's "
             "workflow, with the frozen catalog's exact item_key/item labels when the catalog "
-            "has that pair (see mandatory_workflow_gates_v1.md). A pair the workflow runs is "
+            "has that pair (see the workspace's own mandatory_workflow_gates_v1.md, where its "
+            "handoff gate ships one). A pair the workflow runs is "
             "stored even when the gate's pair table does not know it."
         ),
         "inputSchema": _tool_schema(
@@ -725,7 +768,10 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                                 "Catalog label text (must match the key's catalog text)."
                             ),
                             "status": _enum_string_prop(
-                                "Item status.",
+                                "Item status. A required item holds this stage until it is "
+                                "complete, so a required item in any other status is "
+                                "refused, every one named. 'incomplete', 'deferred' and "
+                                "'blocked' only on an item with required: false.",
                                 ["complete", "incomplete", "deferred", "blocked"],
                             ),
                             "evidence": _string_prop("Evidence (path or attestation text)."),
@@ -851,6 +897,8 @@ TOOL_DEFINITIONS.extend(UI_ACTION_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(LOCAL_INSTANCE_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(PUSH_FOOTPRINT_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(FALLBACK_CHAIN_TOOL_DEFINITIONS)
+TOOL_DEFINITIONS.extend(WORKTREE_SETUP_TOOL_DEFINITIONS)
+TOOL_DEFINITIONS.extend(CANARY_PURGE_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(INITIATIVE_PLAN_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(INITIATIVE_MEMBERSHIP_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(FEATURE_LOOP_TOOL_DEFINITIONS + CHAT_WAIT_TOOL_DEFINITIONS)
