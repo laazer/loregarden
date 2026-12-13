@@ -37,6 +37,7 @@ from loregarden.models.domain import (
 )
 from loregarden.models.domain.enums import MemoryStoreState
 from loregarden.services.artifact_service import block_ticket_for_unresolved_blocker
+from loregarden.services.initiative_coverage import initiative_workspace_slugs
 from loregarden.services.memory_service import AgentMemoryService
 from loregarden.services.operations.memory_discredit import refuse_unreasoned_discredit
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
@@ -105,6 +106,51 @@ def _resolved_slug(session: Session, workspace_slug: str) -> str:
     if not found:
         raise UnknownWorkspaceSlug(workspace_slug)
     return found.slug
+
+
+def _search_scope(session: Session, own_slug: str, ticket_id: str, run_id: str) -> list[str]:
+    """The workspaces this search reads, the caller's own first.
+
+    An initiative's knowledge is shared by every workspace it reaches
+    (lg-carry-product-829), so recall widens to that scope — but only once a
+    TICKET is known, because a ticket is what an initiative covers.
+
+    Three sources, in order: the explicit `ticket_id`, then the ticket of the
+    `AgentRun` making the call, then neither. The run is the one that makes
+    this reach the agents it is for: the handler already holds `run_id` and
+    `AgentRun.ticket_id` resolves the ticket, so an orchestrated stage gets
+    initiative scope with no argument and no prompt change. An agent that has
+    to pass its own ticket id will not.
+
+    `initiative_id` would have been the other argument, and it is the wrong
+    one: an agent knows its ticket — the run prompt states it — and would have
+    to look its initiative up.
+
+    When neither resolves, the scope is `[own_slug]`, which is exactly
+    today's behaviour. A `ticket_id` naming no ticket takes that same route
+    rather than raising or widening: a typo must not become a wider read.
+
+    The caller's own slug is forced first whatever the derivation says. It is
+    the workspace whose checkout the grounding verdicts are computable
+    against (`_annotate_search`), and the vault leg reads it alone.
+    """
+    ticket = _resolved_ticket(session, ticket_id, run_id)
+    if ticket is None:
+        return [own_slug]
+    derived = initiative_workspace_slugs(session, ticket)
+    return [own_slug, *(slug for slug in derived if slug != own_slug)]
+
+
+def _resolved_ticket(session: Session, ticket_id: str, run_id: str) -> Ticket | None:
+    """The ticket a search derives its scope from, by id, slug, or the run."""
+    if ticket_id:
+        found = (
+            session.get(Ticket, ticket_id)
+            or session.exec(select(Ticket).where(Ticket.external_id == ticket_id)).first()
+        )
+        return found
+    run = session.get(AgentRun, run_id) if run_id else None
+    return session.get(Ticket, run.ticket_id) if run is not None and run.ticket_id else None
 
 
 def _search_envelope(result: dict[str, Any]) -> dict[str, Any]:
@@ -228,12 +274,22 @@ def _resolved_anchors(
     return anchor_payloads(resolve_anchors(session, workspace_id, root, names))
 
 
-def _grounding_block(claim: ClaimGrounding | None, anchors: list[dict[str, Any]]) -> dict[str, Any]:
+def _grounding_block(
+    claim: ClaimGrounding | None,
+    anchors: list[dict[str, Any]],
+    *,
+    reason: str = _NO_RUN_REASON,
+) -> dict[str, Any]:
     """One hit's `grounding` object: the verdict, every anchor, and the reason.
 
     UNVERIFIABLE always carries a human-readable reason naming which cause it
     was. A verdict of UNVERIFIABLE with no reason is a defect, not a terse
-    reply, so the no-run case states its own.
+    reply, so each ungraded cause states its own — the call carrying no run,
+    or the claim belonging to another workspace.
+
+    The anchors survive either way. An anchored claim nobody could grade is
+    not the no-entry case, which `claim_verdicts` reserves for a claim that
+    was never anchored at all.
     """
     if claim is None:
         return {
@@ -246,7 +302,7 @@ def _grounding_block(claim: ClaimGrounding | None, anchors: list[dict[str, Any]]
                 }
                 for anchor in anchors
             ],
-            "reason": _NO_RUN_REASON,
+            "reason": reason,
         }
     return {
         "verdict": claim.verdict.value,
@@ -262,6 +318,22 @@ def _grounding_block(claim: ClaimGrounding | None, anchors: list[dict[str, Any]]
     }
 
 
+def _foreign_claim_reason(slug: str) -> str:
+    """Why a hit from another workspace carries no verdict from this checkout.
+
+    Names the workspace, because a reader told only "unverifiable" cannot go
+    and look. `MISSING` is the answer this replaces and it is the worst
+    verdict there is (`symbol_map_enums`): it asserts the code a claim
+    describes was DELETED, when the truth is that the code is in another
+    repository.
+    """
+    return (
+        f"this claim belongs to workspace {slug}, so its anchors name symbols in that "
+        "workspace's checkout rather than this one; grading them here would assert a "
+        "deletion nobody observed"
+    )
+
+
 def _annotate_search(session: Session, result: dict[str, Any], run_id: str) -> dict[str, Any]:
     """Add `grounding` to every ANCHORED graph hit, and to nothing else.
 
@@ -269,25 +341,53 @@ def _annotate_search(session: Session, result: dict[str, Any], run_id: str) -> d
     reader of this reply is touched. The verdicts are one batched call for the
     whole page: at 20 hits, a lookup per hit is twenty derivations of the same
     partition.
+
+    **Hits are partitioned by the workspace they came OUT OF, not by the
+    scope.** `claim_verdicts` resolves every anchor against one checkout's
+    partition and knows nothing about scope — that is correct, and it is why
+    the partition belongs here, the only place that knows where a hit came
+    from. Graded against the reader's checkout, a foreign anchored learning
+    resolves to `MISSING`: the worst-severity verdict, asserting a deletion
+    nobody observed, about code that simply lives elsewhere. So a foreign
+    anchored hit is UNVERIFIABLE with a reason naming its workspace, and an
+    own-workspace hit is graded exactly as it was.
+
+    Grading nothing because the scope is wider than one workspace is the other
+    wrong answer: an agent searching with initiative scope would lose
+    grounding on its OWN learnings, silently.
     """
     hits = result.get("graph") or []
+    own = result.get("workspace_slug") or ""
     anchored = [(hit["id"], hit["anchors"]) for hit in hits if hit.get("anchors")]
     if not anchored:
         return result
+    foreign = {
+        hit["id"]: hit.get("workspace_slug") or ""
+        for hit in hits
+        if hit.get("anchors") and (hit.get("workspace_slug") or "") != own
+    }
     checkout = _run_checkout(session, run_id)
     graded: dict[str, ClaimGrounding] = {}
-    if checkout is not None:
+    gradable = [(node_id, anchors) for node_id, anchors in anchored if node_id not in foreign]
+    if checkout is not None and gradable:
         workspace_id, root = checkout
         graded = dict(
             claim_verdicts(
                 session,
                 workspace_id,
                 root,
-                [(node_id, json.dumps(anchors)) for node_id, anchors in anchored],
+                [(node_id, json.dumps(anchors)) for node_id, anchors in gradable],
             )
         )
     annotated = {
-        node_id: _grounding_block(graded.get(node_id), anchors) for node_id, anchors in anchored
+        node_id: _grounding_block(
+            graded.get(node_id),
+            anchors,
+            reason=(
+                _foreign_claim_reason(foreign[node_id]) if node_id in foreign else _NO_RUN_REASON
+            ),
+        )
+        for node_id, anchors in anchored
     }
     return {
         **result,
@@ -405,7 +505,9 @@ def execute_memory_tool(
         slug = _resolved_slug(session, arguments.get("workspace_slug", ""))
         result = memory.search(
             arguments["query"],
-            workspace_slug=slug,
+            workspace_slugs=_search_scope(
+                session, slug, str(arguments.get("ticket_id") or ""), run_id
+            ),
             limit=int(arguments.get("limit") or 20),
         )
         return json.dumps(_annotate_search(session, _search_envelope(result), run_id), indent=2)

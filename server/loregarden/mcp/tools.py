@@ -826,15 +826,25 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": McpTool.SEARCH_MEMORY,
         "description": (
-            "Search Obsidian notes and memory graph nodes, optionally scoped to a "
-            "workspace. Every reply carries a calibrated verdict diagnostic beside "
-            "basis; Ordering (distinct-term overlap) is not a confidence and refuses "
+            "Search Obsidian notes and memory graph nodes. Memory graph recall is "
+            "scoped to the INITIATIVE the ticket belongs to: a learning recorded in "
+            "any workspace of that initiative is returned, each hit labelled with the "
+            "workspace it came from, and workspace_slugs in the reply names the scope "
+            "that was searched. Vault notes stay scoped to workspace_slug alone. "
+            "Every reply carries a calibrated verdict diagnostic beside basis; "
+            "Ordering (distinct-term overlap) is not a confidence and refuses "
             "to be read as one."
         ),
         "inputSchema": _tool_schema(
             properties={
                 "query": _string_prop("Search text."),
                 "workspace_slug": _string_prop("Optional workspace slug to scope results."),
+                "ticket_id": _string_prop(
+                    "Optional ticket whose initiative widens graph recall to every "
+                    "workspace that initiative reaches. Omit it on an orchestrated "
+                    "run and the run's own ticket is used; when neither resolves, "
+                    "the scope is workspace_slug alone."
+                ),
                 "limit": _integer_prop("Max results per backend (default 20)."),
             },
             required=["query"],

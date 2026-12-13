@@ -815,7 +815,14 @@ def test_service_search_matches_on_terms_and_keeps_its_envelope(vault_dir, tmp_p
     )
 
     found = service.search("Cap the call", workspace_slugs=["lg"])
-    assert set(found) == {"query", "workspace_slug", "obsidian", "graph", "basis"}
+    assert set(found) == {
+        "query",
+        "workspace_slug",
+        "workspace_slugs",
+        "obsidian",
+        "graph",
+        "basis",
+    }
     assert [row["title"] for row in found["graph"]] == ["Trusted server throttle"]
     assert all(row.get("note_type") == "blog_post" for row in found["obsidian"])
 
@@ -945,7 +952,14 @@ def test_agent_memory_service_search_includes_checkpoints(vault_dir, tmp_path):
     )
 
     found = service.search(_CHECKPOINT_NEEDLE, workspace_slugs=["loregarden"])
-    assert set(found) == {"query", "workspace_slug", "obsidian", "graph", "basis"}
+    assert set(found) == {
+        "query",
+        "workspace_slug",
+        "workspace_slugs",
+        "obsidian",
+        "graph",
+        "basis",
+    }
     checkpoint_hits = [
         row
         for row in found["obsidian"]

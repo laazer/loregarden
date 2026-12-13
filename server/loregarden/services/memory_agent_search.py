@@ -22,6 +22,7 @@ was too common".
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from loregarden.models.domain.enums import MemoryStoreKind, MemoryStoreState
@@ -199,11 +200,43 @@ def vault_notes_for_terms(
     )
 
 
+def search_scope(workspace_slugs: list[str]) -> list[str]:
+    """The slugs a fan-out will actually read: deduped, order kept, never empty.
+
+    `[]` is REFUSED rather than read as "no scope". An empty slug resolves to
+    the shared multi-tenant BASE graph file, which `graph_rows_for_terms`
+    filters by workspace only when the slug is non-empty — so a scope of
+    nothing, read as no scope, is every tenant's rows at once.
+
+    Duplicates are removed because a slug listed twice would search one graph
+    file twice, double-count its corpus in the basis, and hand the reader two
+    copies of one lesson to read as two corroborating lessons.
+    """
+    if not workspace_slugs:
+        raise ValueError(
+            "workspace_slugs is empty; a search must name the scope it reads. "
+            "An empty scope read as 'no scope' resolves to the shared base "
+            "graph file, which holds every tenant's rows"
+        )
+    return list(dict.fromkeys(workspace_slugs))
+
+
+def _merge_ordering(row: dict[str, Any]) -> tuple[int, str, str]:
+    """Rank one matched row independently of which workspace it came from.
+
+    The cap applies to the MERGED set (AC07), so the merge needs a total order
+    that the slug list cannot influence: concatenating each slug's rows and
+    slicing would let the order of `workspace_slugs` decide which equally-
+    matching hits survive, and nothing in the reply would show it.
+    """
+    return (row["ordering"].value, row.get("updated_at") or "", row["id"])
+
+
 def agent_search(
     service: AgentMemoryService,
     query: str,
     *,
-    workspace_slug: str = "",
+    workspace_slugs: list[str],
     limit: int = 20,
 ) -> dict[str, Any]:
     """Both legs searched on the reduced question, with the basis for the size.
@@ -211,35 +244,45 @@ def agent_search(
     Cutover R6 — vault hits are blog_post | checkpoint, graph hits are
     memory | learning.
 
-    `store_readiness` is sampled FIRST and decides whether the graph is opened
-    at all. That ordering is the criterion, not an optimisation: constructing
-    a `MemoryGraphStore` creates its file, so a basis built by opening the
-    store would report READ for a store that was never configured — "silently
+    **The GRAPH leg fans out over `workspace_slugs`; the vault leg does not.**
+    A lesson recorded in one workspace of an initiative is evidence for every
+    other workspace of it (lg-carry-product-829), and `memory_authority`
+    settles that the graph is the record for memory | learning. The vault leg
+    carries only blog_post | checkpoint — not the durable shared knowledge the
+    criterion names — so it stays scoped to the caller's own workspace, which
+    is `workspace_slugs[0]`. That also keeps the fan-out from scanning up to
+    `VAULT_SCAN_CAP` notes per workspace off iCloud-synced storage.
+
+    `store_readiness` is sampled PER SLUG and before that slug's store is
+    constructed. That ordering is the criterion, not an optimisation:
+    constructing a `MemoryGraphStore` mkdirs and schemas its path, so a
+    fan-out that sampled once and then looped would create an empty
+    `memory.db` in every initiative workspace that has none — "silently
     absent" recorded as "read, and empty", which is this layer's own failure
-    class.
+    class. Sampling also asks `require_bare_segment` for every slug, so no
+    second slug validator belongs here.
 
     Each leg reports what it MATCHED and what it EMITTED separately. Those are
     different sets whenever a cap binds, and reporting the second as the first
     is the defect this whole module exists to avoid one level down.
     """
-    readiness = service.store_readiness(workspace_slug=workspace_slug)
+    scope = search_scope(workspace_slugs)
+    own = scope[0]
+    # Every sample before every construction: see the docstring. This loop is
+    # also where a slug that is not a bare path segment is refused, for each
+    # slug rather than for the first.
+    readiness_by_slug = {slug: service.store_readiness(workspace_slug=slug) for slug in scope}
+    readiness = _scope_readiness(readiness_by_slug.values())
     selection = select_terms(query)
     obsidian_hits: list[dict[str, Any]] = []
     graph_hits: list[dict[str, Any]] = []
     reductions: dict[str, Reduction] = {}
-    graph = (
-        service.graph_for_workspace(workspace_slug)
-        if readiness[MemoryStoreKind.GRAPH] is MemoryStoreState.READ
-        else None
-    )
 
     vault_corpus = vault_examined = vault_evicted = 0
     if service.obsidian:
-        vault_corpus = service.obsidian.count_notes(workspace_slug=workspace_slug)
-        vault_evicted = service.obsidian.count_evicted_notes(workspace_slug=workspace_slug)
-        scan = vault_notes_for_terms(
-            service.obsidian, selection.kept, workspace_slug=workspace_slug
-        )
+        vault_corpus = service.obsidian.count_notes(workspace_slug=own)
+        vault_evicted = service.obsidian.count_evicted_notes(workspace_slug=own)
+        scan = vault_notes_for_terms(service.obsidian, selection.kept, workspace_slug=own)
         vault_examined = scan.examined
         matched_notes = [n for n in scan.matches if n.note_type in SEARCH_OBSIDIAN_KINDS]
         emitted_notes = matched_notes[:limit]
@@ -252,31 +295,47 @@ def agent_search(
         )
 
     graph_corpus = 0
-    if graph:
-        counts = graph.node_type_counts(workspace_slug.strip())
-        graph_corpus = sum(counts.values())
-        matched_rows = [
+    counts: dict[str, int] = {}
+    matched_rows: list[dict[str, Any]] = []
+    read_any_graph = False
+    for slug in scope:
+        if readiness_by_slug[slug][MemoryStoreKind.GRAPH] is not MemoryStoreState.READ:
+            continue
+        graph = service.graph_for_workspace(slug)
+        if graph is None:
+            continue
+        read_any_graph = True
+        for kind, count in graph.node_type_counts(slug).items():
+            counts[kind] = counts.get(kind, 0) + count
+            graph_corpus += count
+        matched_rows += [
             {**row, "source": "sqlite"}
-            for row in graph.search_terms(selection.kept, workspace_slug=workspace_slug)
-            if row.get("node_type") in SEARCH_GRAPH_KINDS
+            for row in graph.search_terms(selection.kept, workspace_slug=slug)
         ]
-        graph_hits = matched_rows[:limit]
+
+    if read_any_graph:
+        # Merge, THEN filter to the searchable kinds, THEN cap — in that
+        # order. Capping first lets an unsearchable foreign node occupy a
+        # slot; capping per slug lets the slug order decide which equally
+        # matching hits survive.
+        merged = sorted(matched_rows, key=_merge_ordering, reverse=True)
+        searchable = [row for row in merged if row.get("node_type") in SEARCH_GRAPH_KINDS]
+        graph_hits = searchable[:limit]
         reductions["graph"] = reduce_to(
-            [row["id"] for row in matched_rows],
+            [row["id"] for row in searchable],
             [row["id"] for row in graph_hits],
             reason=f"the reply carries at most {limit} graph hits",
             key=str,
         )
-    else:
-        counts = {}
 
     return {
         "query": query,
-        "workspace_slug": workspace_slug.strip() or None,
+        "workspace_slug": own.strip() or None,
+        "workspace_slugs": scope,
         "obsidian": obsidian_hits,
         "graph": graph_hits,
         "basis": search_basis(
-            workspace_slug=workspace_slug,
+            workspace_slugs=scope,
             readiness=readiness,
             selection=selection,
             node_type_counts=counts,
@@ -292,6 +351,26 @@ def agent_search(
             not_downloaded=vault_evicted,
         ),
     }
+
+
+def _scope_readiness(
+    samples: Iterable[dict[MemoryStoreKind, MemoryStoreState]],
+) -> dict[MemoryStoreKind, MemoryStoreState]:
+    """One readiness per leg for a scope of several workspaces: the UNION.
+
+    A leg is READ when some workspace in the scope was read, because a basis
+    reporting UNCONFIGURED beside hits that came out of a real store tells the
+    agent nothing was read. The other direction matters just as much: a union
+    that collapsed to "READ when the scope is non-empty" would report a store
+    nobody has, and `[]` under READ is the different claim that a healthy
+    store had nothing to say.
+    """
+    legs: dict[MemoryStoreKind, MemoryStoreState] = {}
+    for sample in samples:
+        for kind, state in sample.items():
+            if legs.get(kind) is not MemoryStoreState.READ:
+                legs[kind] = state
+    return legs
 
 
 def _vault_hit(note: MemoryNote) -> dict[str, Any]:

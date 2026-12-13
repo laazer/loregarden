@@ -98,7 +98,14 @@ def test_search_empty_and_whitespace_query_keeps_envelope_and_empty_hits(vault_d
     service = _both(vault_dir, tmp_path)
     for query in ("", "   ", "\t\n"):
         found = service.search(query, workspace_slugs=["lg"])
-        assert set(found) == {"query", "workspace_slug", "obsidian", "graph", "basis"}
+        assert set(found) == {
+            "query",
+            "workspace_slug",
+            "workspace_slugs",
+            "obsidian",
+            "graph",
+            "basis",
+        }
         assert found["obsidian"] == []
         assert found["graph"] == []
 
@@ -108,7 +115,14 @@ def test_search_limit_zero_returns_envelope_with_empty_arrays(vault_dir, tmp_pat
     service = _both(vault_dir, tmp_path)
     service.upsert_memory(title="Cap", body="limit-zero-needle", workspace_slug="lg")
     found = service.search("limit-zero-needle", workspace_slugs=["lg"], limit=0)
-    assert set(found) == {"query", "workspace_slug", "obsidian", "graph", "basis"}
+    assert set(found) == {
+        "query",
+        "workspace_slug",
+        "workspace_slugs",
+        "obsidian",
+        "graph",
+        "basis",
+    }
     assert found["obsidian"] == []
     assert found["graph"] == []
 
