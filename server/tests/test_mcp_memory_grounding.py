@@ -788,3 +788,50 @@ def test_the_partition_is_by_the_workspace_the_hit_came_from_not_by_the_scope(
 
     assert hit["workspace_slug"] == WS
     assert hit["grounding"]["verdict"] == GroundingVerdict.GROUNDED.value
+
+
+def test_a_hit_from_outside_the_runs_own_checkout_is_never_graded_missing(
+    two_workspace_world,
+):
+    """AC12 on the call that names another workspace's slug.
+
+    The partition keys on the REQUESTED slug, so a run standing in `kb` that
+    passes `workspace_slug=kb-other` reports every `kb-other` hit as its own
+    and grades it against `kb`'s partition — which is Risk 1 exactly: the
+    verdict comes back `missing`, the worst-severity verdict, asserting that
+    code nobody deleted was deleted, about a repository this checkout has
+    never seen. `missing` is named here as the wrong answer rather than only
+    asserting `unverifiable`, the same way the AC12 tests above do.
+
+    The grading question is "is this claim's code in the tree in front of
+    me", so the key is the workspace of the run's own checkout
+    (`_run_checkout`), not the slug the caller asked about.
+    """
+    session, _workspace, ticket, run, _other, _other_ticket, other_run = two_workspace_world
+    _foreign_anchored_memory(session, other_run)
+
+    reply = json.loads(
+        execute_tool(
+            session,
+            "loregarden_search_memory",
+            {
+                "query": "grounded",
+                "workspace_slug": FOREIGN_WS,
+                "ticket_id": ticket.external_id,
+            },
+            run_id=run.id,
+        )
+    )
+
+    [hit] = reply["graph"]
+    assert hit["workspace_slug"] == FOREIGN_WS
+    grounding = hit["grounding"]
+    assert grounding["verdict"] != GroundingVerdict.MISSING.value, (
+        "a claim about another repository is not a deletion in this one, "
+        "whichever slug the caller passed"
+    )
+    assert grounding["verdict"] == GroundingVerdict.UNVERIFIABLE.value
+    assert grounding["reason"], "UNVERIFIABLE with no reason is a defect, not a terse reply"
+    assert FOREIGN_WS in grounding["reason"], (
+        f"the reason must name the workspace the claim belongs to: {grounding['reason']!r}"
+    )

@@ -23,7 +23,7 @@ from __future__ import annotations
 import json
 import logging
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from sqlmodel import Session, select
 
@@ -130,9 +130,12 @@ def _search_scope(session: Session, own_slug: str, ticket_id: str, run_id: str) 
     today's behaviour. A `ticket_id` naming no ticket takes that same route
     rather than raising or widening: a typo must not become a wider read.
 
-    The caller's own slug is forced first whatever the derivation says. It is
-    the workspace whose checkout the grounding verdicts are computable
-    against (`_annotate_search`), and the vault leg reads it alone.
+    The caller's own slug is forced first whatever the derivation says,
+    because it is the workspace the reply's `workspace_slug` names and the one
+    the vault leg reads alone. It is NOT the workspace grounding verdicts are
+    computable against: this argument may name a workspace the run is not
+    standing in, so `_annotate_search` keys its partition on the run's own
+    checkout instead.
     """
     ticket = _resolved_ticket(session, ticket_id, run_id)
     if ticket is None:
@@ -228,7 +231,23 @@ def _write_origin(
 _NO_RUN_REASON = "this call carries no run, so there is no checkout to verify against"
 
 
-def _run_checkout(session: Session, run_id: str) -> tuple[str, Path] | None:
+class RunCheckout(NamedTuple):
+    """The tree a run is standing in, and whose workspace it is.
+
+    `workspace_slug` rides beside the id because grading needs BOTH: the id
+    selects the symbol-map partition, and the slug is what a memory hit's own
+    `workspace_slug` has to be compared against to know whether this checkout
+    could have the code the claim describes. Deriving the slug at the call
+    site from anything else — the requested `workspace_slug` argument, say —
+    answers a different question.
+    """
+
+    workspace_id: str
+    root: Path
+    workspace_slug: str
+
+
+def _run_checkout(session: Session, run_id: str) -> RunCheckout | None:
     """The workspace and the tree a run is standing in, or None (D8).
 
     `AgentRun` -> `ticket_id`/`workspace_id` -> `resolve_ticket_root`. A
@@ -249,7 +268,7 @@ def _run_checkout(session: Session, run_id: str) -> tuple[str, Path] | None:
         if ticket is not None
         else Path(workspace.repo_path)
     )
-    return workspace.id, root
+    return RunCheckout(workspace.id, root, workspace.slug)
 
 
 def _resolved_anchors(
@@ -270,8 +289,7 @@ def _resolved_anchors(
             "no tree to resolve an anchor against. To record the claim as it "
             f"stands, {UNGROUNDED_FALLBACK}"
         )
-    workspace_id, root = checkout
-    return anchor_payloads(resolve_anchors(session, workspace_id, root, names))
+    return anchor_payloads(resolve_anchors(session, checkout.workspace_id, checkout.root, names))
 
 
 def _grounding_block(
@@ -342,40 +360,59 @@ def _annotate_search(session: Session, result: dict[str, Any], run_id: str) -> d
     whole page: at 20 hits, a lookup per hit is twenty derivations of the same
     partition.
 
-    **Hits are partitioned by the workspace they came OUT OF, not by the
-    scope.** `claim_verdicts` resolves every anchor against one checkout's
-    partition and knows nothing about scope — that is correct, and it is why
+    **Hits are partitioned by the workspace they came OUT OF against the
+    workspace of the RUN'S OWN CHECKOUT — never against the slug the caller
+    asked for.** `claim_verdicts` resolves every anchor against one checkout's
+    partition and knows nothing about scope: that is correct, and it is why
     the partition belongs here, the only place that knows where a hit came
-    from. Graded against the reader's checkout, a foreign anchored learning
-    resolves to `MISSING`: the worst-severity verdict, asserting a deletion
-    nobody observed, about code that simply lives elsewhere. So a foreign
-    anchored hit is UNVERIFIABLE with a reason naming its workspace, and an
-    own-workspace hit is graded exactly as it was.
+    from. Graded against a checkout that never held the code, a foreign
+    anchored learning resolves to `MISSING` — the worst-severity verdict,
+    asserting a deletion nobody observed, about code that simply lives
+    elsewhere. So a hit from outside this checkout's workspace is UNVERIFIABLE
+    with a reason naming the workspace the claim belongs to, and a hit from
+    this checkout's own workspace is graded exactly as it was.
+
+    The requested `workspace_slug` is the WRONG key and was the first answer
+    here. It is only incidentally the run's own workspace: a run standing in
+    `kb` may legitimately pass `workspace_slug=kb-other`, and keying on the
+    argument then classified every `kb-other` hit as this checkout's own and
+    handed it to a partition that had never seen its anchors — `missing`,
+    with no reason, which is Risk 1 verbatim. The grading question is "is this
+    claim's code in the tree in front of me", so only the tree can answer it.
+    `agents/executors/cli.py` runs this same partition with no slug argument
+    at all, so keying on the checkout is also the one key both sites can share.
 
     Grading nothing because the scope is wider than one workspace is the other
     wrong answer: an agent searching with initiative scope would lose
     grounding on its OWN learnings, silently.
+
+    With no resolvable run there is no checkout to compare against and none to
+    grade against either, so every anchored hit takes the no-run reason —
+    which is the true cause, and a stronger statement than calling hits
+    foreign to a checkout that was never identified.
     """
     hits = result.get("graph") or []
-    own = result.get("workspace_slug") or ""
     anchored = [(hit["id"], hit["anchors"]) for hit in hits if hit.get("anchors")]
     if not anchored:
         return result
-    foreign = {
-        hit["id"]: hit.get("workspace_slug") or ""
-        for hit in hits
-        if hit.get("anchors") and (hit.get("workspace_slug") or "") != own
-    }
     checkout = _run_checkout(session, run_id)
+    foreign = (
+        {
+            hit["id"]: hit.get("workspace_slug") or ""
+            for hit in hits
+            if hit.get("anchors") and (hit.get("workspace_slug") or "") != checkout.workspace_slug
+        }
+        if checkout is not None
+        else {}
+    )
     graded: dict[str, ClaimGrounding] = {}
     gradable = [(node_id, anchors) for node_id, anchors in anchored if node_id not in foreign]
     if checkout is not None and gradable:
-        workspace_id, root = checkout
         graded = dict(
             claim_verdicts(
                 session,
-                workspace_id,
-                root,
+                checkout.workspace_id,
+                checkout.root,
                 [(node_id, json.dumps(anchors)) for node_id, anchors in gradable],
             )
         )
