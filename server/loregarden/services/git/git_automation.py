@@ -513,14 +513,48 @@ def publish_branch(
 
 
 def _branch_for_chat_run(session: Session, run: AgentRun, chat_session: BaxterChatSession) -> str:
-    """Same, for a chat thread: the tree's branch beats the derived name.
+    """Same, for a chat thread: what the tree has checked out beats either name.
 
     A thread renamed after its first acting turn derives a different branch than
     the one its worktree is checked out on, and pushing the derived name from
     that tree pushes commits that are not there.
+
+    The recorded branch goes stale the same way. A turn that cut a fix branch in
+    its own tree leaves `worktrees.branch` naming the thread branch, whose local
+    ref still sits where the last landing left it — so `push` pushed commits
+    already on main and `open_pr` reopened a pull request for them (#1353,
+    #1357), while the turn's actual work went unpublished. The checkout's own
+    HEAD is the only reading that is never behind the work.
     """
-    if run.worktree_id:
-        worktree = session.get(Worktree, run.worktree_id)
-        if worktree and worktree.branch:
-            return worktree.branch
+    worktree = session.get(Worktree, run.worktree_id) if run.worktree_id else None
+    if worktree and worktree.worktree_path:
+        checked_out = _current_branch(Path(worktree.worktree_path))
+        if checked_out:
+            return checked_out
+    if worktree and worktree.branch:
+        return worktree.branch
     return chat_session_branch(chat_session)
+
+
+def _current_branch(repo_root: Path) -> str:
+    """The branch `repo_root` has checked out; "" on a detached HEAD or no repo.
+
+    Empty rather than raising: the callers below have two further names to fall
+    back to, and a tree git will not answer about is not a reason to publish
+    nothing.
+    """
+    read = run_git(
+        ["symbolic-ref", "--quiet", "--short", "HEAD"],
+        cwd=repo_root,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if read.returncode != 0:
+        logger.warning(
+            "Could not read the checked-out branch in %s: %s",
+            repo_root,
+            (read.stderr or "").strip() or "detached HEAD",
+        )
+        return ""
+    return read.stdout.strip()

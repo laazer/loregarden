@@ -14,17 +14,23 @@ go" is not a question a mock can answer.
 from __future__ import annotations
 
 import logging
+from datetime import timedelta
 from unittest import mock
 
 import pytest
 from loregarden.models.domain import (
     AgentRun,
+    BaxterChatMessage,
     BaxterChatSession,
+    ChatSurface,
+    ChatWait,
+    ChatWaitStatus,
     RunStatus,
     Workspace,
     Worktree,
     WorktreeState,
 )
+from loregarden.models.domain.enums import utcnow
 from loregarden.services import chat_branch_sweep
 from loregarden.services.branch_names import chat_session_branch
 from loregarden.services.chat_branch_sweep import sweep_all_chat_branches, sweep_chat_branches
@@ -194,6 +200,51 @@ def test_work_that_has_not_landed_is_left_alone(session, workspace, repo, remote
     assert [name for name, _ in result.kept] == [branch]
     assert "not yet in" in result.kept[0][1]
     assert branch in _remote_branches(remote)
+    assert root.is_dir()
+
+
+def test_a_landed_thread_with_a_turn_pending_keeps_its_tree(
+    session, workspace, repo, remote, pruning
+):
+    """Boot resumes chat waits before it sweeps, and a wait whose process ended
+    starts its continuation turn in the thread's tree. Removing the tree under
+    that turn killed it with "Path … does not exist" (2026-12-12)."""
+    chat, run, branch, root = _thread_that_wrote(session, workspace, repo, landed=True)
+    session.add(
+        BaxterChatMessage(session_id=chat.id, role="assistant", status="pending", run_id=run.id)
+    )
+    session.commit()
+
+    result = sweep_chat_branches(session, workspace)
+
+    assert result.removed == []
+    assert result.kept == [(branch, "a turn on the thread is pending")]
+    assert root.is_dir()
+
+
+def test_a_landed_thread_waiting_on_background_work_keeps_its_tree(
+    session, workspace, repo, remote, pruning
+):
+    chat, run, branch, root = _thread_that_wrote(session, workspace, repo, landed=True)
+    session.add(
+        ChatWait(
+            surface=ChatSurface.HOME,
+            thread_key=chat.id,
+            origin_run_id=run.id,
+            pid=1,
+            pid_identity="t",
+            command="merge-queue wait",
+            log_path="/nonexistent.log",
+            deadline=utcnow() + timedelta(hours=1),
+            status=ChatWaitStatus.OUTSTANDING,
+        )
+    )
+    session.commit()
+
+    result = sweep_chat_branches(session, workspace)
+
+    assert result.removed == []
+    assert result.kept == [(branch, "the thread is waiting on background work it started")]
     assert root.is_dir()
 
 

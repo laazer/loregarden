@@ -208,3 +208,59 @@ def test_the_tool_is_a_triage_op_triage_needs_no_click_for(session, repo, tree):
     assert McpTool.REPAIR_INTEGRATION_BRANCH in TRIAGE_OPS_MCP_TOOLS
     assert McpTool.REPAIR_INTEGRATION_BRANCH in AUTO_APPROVED_MCP_TOOLS
     assert _pending_cards(session, ms) == []
+
+
+def _origin_ahead(repo, tmp_path) -> str:
+    """An `origin` whose main holds a commit the local main ref does not.
+
+    The checkout is parked off main so the fetch may move its ref, which is
+    the shape a primary checkout is in while a tree lands: main is a ref it
+    does not have checked out, and the remote keeps moving.
+    """
+    origin = tmp_path / "origin.git"
+    git(origin.parent, "init", "-q", "--bare", "-b", "main", str(origin))
+    git(repo, "remote", "add", "origin", str(origin))
+    git(repo, "push", "-q", "origin", "main")
+    git(repo, "checkout", "-q", "-b", "parked")
+    git(repo, "branch", "pub", "main")
+    commit_on(repo, "pub", "from_the_remote.txt", "merged elsewhere\n")
+    ahead = _tip(repo, "pub")
+    git(repo, "push", "-q", "origin", "pub:main")
+    git(repo, "branch", "-q", "-D", "pub")
+    return ahead
+
+
+def test_the_repair_takes_the_base_from_origin_before_it_reads_the_tips(
+    session, repo, tree, tmp_path
+):
+    """A base ref behind the remote made the repair answer `current` forever.
+
+    The publish cuts from the remote's base, so a repair measured against a
+    stale local base says the branch is current while the publish that follows
+    conflicts: lmkr-execution-leaves-10's local master sat at 0581b030 against
+    origin's 5ed182a2, and the repair a person ran cleared nothing.
+    """
+    ms, _ = tree
+    commit_on(repo, BRANCH, "tree.txt", "tree work\n")
+    ahead = _origin_ahead(repo, tmp_path)
+
+    repair = repair_integration_branch(session, ms)
+
+    assert repair.outcome is RepairOutcome.MERGED
+    assert _tip(repo, "main") == ahead
+    git(repo, "merge-base", "--is-ancestor", ahead, BRANCH)  # raises if it did not take it
+    assert git(repo, "show", f"{BRANCH}:tree.txt").stdout == "tree work\n"
+
+
+def test_a_base_ref_the_remote_cannot_fast_forward_is_left_alone_and_said(repo, tmp_path, caplog):
+    """A base with local commits the remote lacks is never rewritten by the fetch."""
+    _origin_ahead(repo, tmp_path)
+    commit_on(repo, "main", "local_only.txt", "not pushed\n")
+    local_tip = _tip(repo, "main")
+
+    with caplog.at_level("WARNING"):
+        reason = integration_branch_repair.take_base_from_origin(repo, "main")
+
+    assert reason
+    assert _tip(repo, "main") == local_tip
+    assert "could not take origin's" in caplog.text

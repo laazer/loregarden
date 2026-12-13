@@ -3361,8 +3361,13 @@ button.send-leaf:hover:not(:disabled) {
 }
 
 .import-quick-create {
-  flex: none;
+  /* Shrinkable, and never wider than the row it wrapped onto: `flex: none`
+     sized this to its max-content (729px inside a 598px modal field), which
+     gave the modal body a horizontal scrollbar and left it scrolled sideways
+     with its labels clipped after the panel closed. */
+  flex: 1 1 min(100%, 280px);
   min-width: min(100%, 280px);
+  max-width: 100%;
 }
 
 .import-quick-create-row {
@@ -3415,6 +3420,129 @@ button.send-leaf:hover:not(:disabled) {
   font-family: var(--mono);
   font-size: var(--fs-micro);
   color: var(--txm);
+}
+
+/* The collapsed card's one row: the whole header is the disclosure control. */
+.import-preview-card-disclosure-header {
+  width: 100%;
+  margin-bottom: 0;
+  padding: 2px 0 8px;
+  background: none;
+  border: 0;
+  border-bottom: 1px solid var(--bd);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  /* One row, whatever the file is called: the title gives way before the
+     chips do, because a chip is the thing the row exists to show. */
+  flex-wrap: nowrap;
+  overflow: hidden;
+}
+
+.import-preview-card-disclosure-header[aria-expanded="true"] {
+  margin-bottom: 10px;
+}
+
+.import-preview-card-disclosure-header:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+/* The only motion this surface adds: the arrow turns, the card's height does not. */
+.import-preview-disclosure {
+  flex: none;
+  width: 0;
+  height: 0;
+  border-left: 5px solid var(--txl);
+  border-top: 4px solid transparent;
+  border-bottom: 4px solid transparent;
+  transition: transform var(--t-fast) var(--ease-out);
+}
+
+.import-preview-disclosure[data-expanded="true"] {
+  transform: rotate(90deg);
+}
+
+.import-preview-card-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-small);
+  color: var(--tx);
+}
+
+.import-preview-card-disclosure-header .status-chip,
+.import-preview-card-disclosure-header .import-preview-card-type,
+.import-preview-card-disclosure-header .import-preview-card-index,
+.import-preview-card-disclosure-header .import-preview-card-source {
+  flex: none;
+  white-space: nowrap;
+}
+
+.import-preview-card-disclosure-header .import-preview-card-source {
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.import-preview-card-type {
+  font-size: var(--fs-micro);
+  color: var(--txl);
+}
+
+/* One row per dependency line the source file declared; nothing editable. */
+.import-preview-dependency-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.import-preview-dependency-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.import-preview-dependency-label {
+  font-size: var(--fs-small);
+  color: var(--txm);
+}
+
+.import-source-file-name {
+  font-family: var(--mono);
+}
+
+/* The action bar: narrow the batch on the left, act on it on the right. The
+   buttons are ordered for the eye with `order`; the DOM puts the primary
+   first so Import is one Tab from the filter rather than 56 cards away. */
+.import-confirm-footer {
+  flex-wrap: wrap;
+}
+
+.import-attention-filter {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-right: auto;
+}
+
+.import-mode-option[aria-pressed="true"] {
+  background: var(--ac);
+  color: var(--onac);
+  border-color: var(--ac);
+  font-weight: 600;
+}
+
+.import-mode-option[aria-pressed="true"]:not(:disabled):hover {
+  background: var(--ac2);
+  border-color: var(--ac2);
 }
 
 .import-preview-grid {

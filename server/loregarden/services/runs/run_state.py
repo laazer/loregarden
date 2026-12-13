@@ -328,8 +328,8 @@ def stamp_claimed(
         close_waiting_approvals(session, run.id, resolved_by=RUN_ENDED)
 
 
-def fail_run_in_place(session: Session, run: AgentRun, message: str, *, caller: str) -> None:
-    """Fail `run` now, without `OrchestrationService.complete_run`.
+def fail_run_in_place(session: Session, run: AgentRun, message: str, *, caller: str) -> bool:
+    """Fail `run` now, without `OrchestrationService.complete_run`; True when this call did.
 
     For a run whose failure must not move a workflow. A chat turn (Baxter,
     branch triage, ticket triage) shares the run table with stage runs, but
@@ -337,9 +337,25 @@ def fail_run_in_place(session: Session, run: AgentRun, message: str, *, caller: 
     chat message. This does the rest of what `complete_run` does to the row:
     marks its usage interrupted, sets FAILED with its kind, and stamps `stderr`
     and `finished_at`. The caller adds whatever reply the surface shows and commits.
+
+    A run something already ended keeps that verdict, as at `settle`. Two boot
+    reapers reach one row by design: `fail_interrupted_triage_turns` fails every
+    unfinished `triage` run, Home chat's included, and the Home chat reaper then
+    settles its pending reply and that same run. Raising there failed the whole
+    boot, four restarts in a row on 2026-12-12, with nothing serving.
     """
+    if run.status in TERMINAL_RUN_STATUSES:
+        logger.log(
+            logging.INFO if run.status is RunStatus.FAILED else logging.WARNING,
+            "Run %s: %s did not fail it: it was already %s, which stands",
+            run.run_code,
+            caller,
+            run.status.value,
+        )
+        return False
     ensure_terminal_usage_status(session, run, interrupted=True)
     transition(run, RunStatus.FAILED, caller=caller, failure_text=message)
     run.stderr = message[:4000]
     run.finished_at = utcnow()
     session.add(run)
+    return True

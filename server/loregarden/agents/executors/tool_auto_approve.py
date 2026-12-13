@@ -295,9 +295,16 @@ def orchestrated_denied_mcp_arguments(tool_name: str) -> frozenset[str]:
     return ORCHESTRATED_DENIED_MCP_ARGUMENTS.get(tool, frozenset())
 
 
-def reject_orchestrated_tool_denial(name: str, *, orchestrated: bool) -> None:
-    """Refuse a whole tool an orchestrated agent may not call at all."""
-    if orchestrated and is_orchestrated_agent_denied_mcp_tool(name):
+def reject_orchestrated_tool_denial(
+    name: str, *, orchestrated: bool, sanctioned: bool = False
+) -> None:
+    """Refuse a whole tool an orchestrated agent may not call at all.
+
+    `sanctioned` is True when a ticket- or stage-scoped permission allowlist rule
+    names this exact call: a person decided this ticket may make it, so the
+    denial does not apply (`services.permission_allowlist.ticket_allowlist_sanctions`).
+    """
+    if orchestrated and not sanctioned and is_orchestrated_agent_denied_mcp_tool(name):
         raise ValueError(
             f"{name} is not available to orchestrated pipeline agents. Do not route around "
             "this through the REST API or the database: say in your stage report what you "

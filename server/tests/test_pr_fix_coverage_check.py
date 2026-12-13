@@ -237,3 +237,10 @@ def test_a_client_test_absent_from_this_checkout_is_rejected(tmp_path):
         found = check.problems("fix: x", _body(reentry=_NO_DETECTOR, prevention=missing), root)
         assert any("does not exist in this checkout" in p for p in found), (root, found)
         assert any(missing.split("::")[0] in p for p in found), found
+
+
+def test_a_label_written_with_a_period_is_the_same_field():
+    """CLAUDE.md writes the four jobs as `**Existing.**`; the gate must read that spelling."""
+    body = _body().replace(":**", ".**")
+    assert ".**" in body
+    assert _problems("fix: x", body) == []
