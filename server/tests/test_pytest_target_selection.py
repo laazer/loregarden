@@ -6,8 +6,10 @@ the selector cannot map has to widen to the full suite, never narrow to a fast
 green. These tests pin the fallbacks first and the graph second.
 """
 
+import ast
 import importlib.util
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -1304,3 +1306,204 @@ def test_the_sample_a_push_falls_back_to_leaves_the_client_out(toolchain_repo: P
     assert result.returncode == selector.EXIT_SELECTED, result.stderr
     assert f"server/tests/{NEEDS_CLIENT_TEST}" not in result.stdout.split(), result.stdout
     assert result.stdout.split(), "the sample must still name something to run"
+
+
+# --------------------------------------------------------------------------- #
+# C12 (lg-carry-product-831, amended from finding lg-carry-product-3301) —
+# `needs_client_modules` answers on a real dependency, not on a substring
+#
+# C5's exclusion is only as honest as the predicate behind it. At the commit
+# this ticket's spec was amended, `needs_client_modules` was
+# `any(name in text for name in CLIENT_TOOLCHAIN_NAMES)` over the whole file,
+# so it answered True for the two modules that merely *write* those names into
+# fixture text — this module and `test_push_prerequisites.py` — and a push that
+# changed the selector or the hook therefore never ran either module's own
+# tests. The predicate that separates the three files is a real dependency on
+# `tests.toolchain`: `test_gate_scope_visibility.py` imports it, the other two
+# only quote it.
+#
+# A substring scan and a filename list both satisfy C12a's three named files by
+# accident, so the cases below are mostly mutation killers: a module that names
+# the predicate's own helpers in a string, one that imports a module whose name
+# merely *starts* with `tests.toolchain`, and an assertion that no test module
+# is named in the selector's code.
+# --------------------------------------------------------------------------- #
+
+#: The three real modules C12a names, and the answer each must get. The two
+#: False ones write `from tests.toolchain import …` into fixture strings;
+#: `test_gate_scope_visibility.py:43` really executes the import.
+C12_REAL_MODULES = {
+    "test_pytest_target_selection.py": False,
+    "test_push_prerequisites.py": False,
+    "test_gate_scope_visibility.py": True,
+}
+
+
+@pytest.mark.parametrize(("module", "expected"), sorted(C12_REAL_MODULES.items()))
+def test_needs_client_modules_answers_on_a_real_import_not_on_quoted_text(module, expected):
+    """C12a. The three files the criterion names, read from the real tree."""
+    answer = selector.needs_client_modules(_ROOT / "server" / "tests" / module)
+
+    assert answer is expected, f"{module}: needs_client_modules said {answer}"
+
+
+def _probe(tmp_path: Path, source: str) -> bool:
+    probe = tmp_path / "test_probe.py"
+    probe.write_text(source, encoding="utf-8")
+    return selector.needs_client_modules(probe)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        pytest.param("from tests.toolchain import require_client_modules\n", id="from-import"),
+        pytest.param("from tests.toolchain import NPM_CI\n", id="from-import-constant"),
+        pytest.param("import tests.toolchain\n", id="plain-import"),
+        pytest.param("from tests import toolchain\n", id="import-the-module-itself"),
+        pytest.param("from tests.toolchain import require_client_modules as need\n", id="aliased"),
+        pytest.param(
+            "def test_x():\n    from tests.toolchain import NPM_CI\n\n    assert NPM_CI\n",
+            id="imported-inside-the-test-body",
+        ),
+    ],
+)
+def test_every_real_dependency_on_the_toolchain_is_recognised(tmp_path: Path, source: str):
+    """C12a. A dependency is a dependency however it is spelled.
+
+    An implementation that only recognises `from tests.toolchain import X` would
+    pass the three named files and silently run a module that needs the client.
+    """
+    assert _probe(tmp_path, source) is True
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        pytest.param(
+            "# writes a fixture module for the selector under test\n"
+            'FIXTURE = "from tests.toolchain import require_client_modules\\n"\n',
+            id="the-shape-that-made-this-criterion-exist",
+        ),
+        pytest.param(
+            'SOURCE = "require_client_modules"\nOTHER = "NPM_CI"\n',
+            id="the-two-helper-names-as-bare-strings",
+        ),
+        pytest.param(
+            '"""Mentions tests.toolchain and require_client_modules in prose."""\n',
+            id="docstring-prose",
+        ),
+        pytest.param("# from tests.toolchain import NPM_CI\n", id="a-commented-out-import"),
+        pytest.param(
+            "from tests.toolchain_helpers import something\n",
+            id="a-module-whose-name-merely-starts-with-the-predicates",
+        ),
+        pytest.param(
+            "from other.toolchain import require_client_modules\n",
+            id="some-other-projects-toolchain",
+        ),
+        pytest.param("from tests.repo_paths import REPO_ROOT\n", id="an-ordinary-helper"),
+    ],
+)
+def test_naming_the_toolchain_without_depending_on_it_is_not_a_dependency(
+    tmp_path: Path, source: str
+):
+    """C12a. Each of these is a mutation that a substring scan gets wrong."""
+    assert _probe(tmp_path, source) is False
+
+
+def test_a_module_that_does_not_parse_is_answered_rather_than_raised(tmp_path: Path):
+    """C12a, failure state. The selector runs in a pre-push hook over whatever is
+    on disk, including a half-written module. A crash there refuses the push with
+    a traceback instead of an answer, which is the opposite of this ticket."""
+    answer = _probe(tmp_path, "def test_x(:\n    from tests.toolchain import NPM_CI\n")
+
+    assert answer in (True, False)
+
+
+def test_a_module_that_is_not_utf8_is_answered_rather_than_raised(tmp_path: Path):
+    """C12a, failure state. `errors="replace"` covered this before; an AST-based
+    predicate has to keep covering it."""
+    probe = tmp_path / "test_bytes.py"
+    probe.write_bytes(b'X = "\xff\xfe"\nfrom tests.toolchain import NPM_CI\n')
+
+    assert selector.needs_client_modules(probe) is True
+
+
+def test_the_answer_is_the_same_every_time(tmp_path: Path):
+    """C12a, determinism. A push that selects a different set on a re-run after a
+    fix is a selector nobody can reason about."""
+    source = "from tests.toolchain import NPM_CI\n"
+
+    assert _probe(tmp_path, source) is _probe(tmp_path, source) is True
+
+
+def test_the_selector_names_no_test_module_of_its_own(tmp_path: Path):
+    """C12c. A filename list satisfies C12a's three named files and nothing else.
+
+    Mirrors `test_push_prerequisites.py::test_the_check_names_no_test_module_of_its_own`
+    for the other half of the pair. Docstrings are excluded — the module's prose
+    cites `test_gate_scope_visibility.py` as the incident's evidence, which is
+    not a predicate; a literal in *code* is.
+    """
+    tree = ast.parse(_SELECTOR.read_text(encoding="utf-8"))
+    docstrings = {
+        id(node.body[0].value)
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+        and node.body
+        and isinstance(node.body[0], ast.Expr)
+        and isinstance(node.body[0].value, ast.Constant)
+        and isinstance(node.body[0].value.value, str)
+    }
+    named = [
+        found
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Constant)
+        and isinstance(node.value, str)
+        and id(node) not in docstrings
+        for found in re.findall(r"\btest_[A-Za-z0-9_]+\.py", node.value)
+    ]
+
+    assert named == [], named
+
+
+@pytest.fixture(scope="module")
+def _real_repo_selection() -> dict[str, set[str]]:
+    """What a push touching only the selector, and only the hook, selects.
+
+    Module-scoped: each call walks this repository's whole import graph (~7s).
+    """
+    return {
+        path: _names(selector.select(_ROOT, [path]))
+        for path in (
+            ".lefthook/scripts/select_pytest_targets.py",
+            ".lefthook/scripts/push-prerequisites.sh",
+        )
+    }
+
+
+@pytest.mark.parametrize(
+    ("changed", "expected"),
+    [
+        (".lefthook/scripts/select_pytest_targets.py", "test_pytest_target_selection.py"),
+        (".lefthook/scripts/push-prerequisites.sh", "test_push_prerequisites.py"),
+    ],
+)
+def test_a_push_that_changes_one_of_the_pair_runs_that_ones_tests(
+    _real_repo_selection, changed: str, expected: str
+):
+    """C12b. The cost of the substring predicate, stated as behaviour: neither
+    half of the "does this push need npm ci" pair had its own tests run by the
+    push that changed it, because both modules quote the helper names."""
+    assert expected in _real_repo_selection[changed], sorted(_real_repo_selection[changed])
+
+
+def test_a_diff_that_reaches_a_gate_script_still_selects_the_client_dependent_tests():
+    """C12, with C5b restated: narrowing the predicate must not narrow the reach.
+
+    `test_gate_scope_visibility.py` drives the real `.cjs` gates, so a diff that
+    reaches one still selects it and the push still asks for `npm ci`.
+    """
+    selected = _names(selector.select(_ROOT, [".lefthook/scripts/ts_organization_check.cjs"]))
+
+    assert "test_gate_scope_visibility.py" in selected, sorted(selected)

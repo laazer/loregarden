@@ -8,14 +8,14 @@ Three rules nothing asserted before this ticket (lg-carry-product-831):
    created; it is the whole reason creating one is safe (C4).
 2. **Every `run:` block is POSIX `sh`.** lefthook runs a job under `/bin/sh`,
    which is dash on most Linux CI runners, where a `[[` is `sh: 1: [[: not
-   found` — an exit code that reads exactly like a gate finding (C12a). The same
+   found` — an exit code that reads exactly like a gate finding (C11a). The same
    rule covers the block loregarden installs into blobert, lore-eden and
    loremaker, where the first symptom of a bashism is somebody else's broken
-   commit (C12b).
+   commit (C11b).
 3. **The declarations say what they are for.** The CI-only hook names its
    invoker and the manual equivalent (C3c); the one fix-capable job says why it
-   restages (C11a); and the install-race hazard this repository does not have is
-   recorded as an accurate negative rather than as a `piped: true` (C11b).
+   restages (C10a); and the install-race hazard this repository does not have is
+   recorded as an accurate negative rather than as a `piped: true` (C10b).
 
 The predicates here are functions, not inline assertions, so each is exercised
 twice: once against the real tree, where it must be green, and once against a
@@ -90,7 +90,7 @@ BASHISMS = (
 )
 
 #: Commands that install a toolchain. No hook job in this repository runs one
-#: (C11b), and the comment recording that negative is only honest while it holds.
+#: (C10b), and the comment recording that negative is only honest while it holds.
 INSTALL_COMMANDS = ("npm ci", "npm install", "uv sync", "pip install")
 
 
@@ -253,17 +253,17 @@ def test_a_hook_named_only_in_a_comment_or_a_step_label_has_no_invoker(tmp_path,
 
 
 # --------------------------------------------------------------------------- #
-# C12 — every run: block is POSIX sh
+# C11 — every run: block is POSIX sh
 # --------------------------------------------------------------------------- #
 
 
 def test_no_run_block_reaches_for_a_bash_only_construct():
-    """C12a. lefthook runs a job under /bin/sh — dash on most Linux runners."""
+    """C11a. lefthook runs a job under /bin/sh — dash on most Linux runners."""
     assert bashisms_in(lefthook_config.run_blocks(LEFTHOOK)) == []
 
 
 def test_run_blocks_are_read_through_the_same_parse_as_the_jobs():
-    """C12a. A second YAML reader is a second answer that can drift.
+    """C11a. A second YAML reader is a second answer that can drift.
 
     Every job `hook_jobs` reports must have its `run:` in `run_blocks`, so the
     POSIX check cannot be passing because it read a smaller config.
@@ -277,7 +277,7 @@ def test_run_blocks_are_read_through_the_same_parse_as_the_jobs():
 
 
 def test_a_planted_bashism_is_reported(planted):
-    """C12a. Red when a `[[` is planted — the mutation this exists for."""
+    """C11a. Red when a `[[` is planted — the mutation this exists for."""
     copy = planted(
         '\nplanted:\n  commands:\n    noop:\n      run: if [[ -n "$X" ]]; then true; fi\n'
     )
@@ -296,7 +296,7 @@ def test_a_planted_bashism_is_reported(planted):
     ],
 )
 def test_each_bash_only_construct_is_caught_on_its_own(body, tmp_path):
-    """C12a. One token's detection must not depend on another's being present."""
+    """C11a. One token's detection must not depend on another's being present."""
     copy = tmp_path / "lefthook.yml"
     copy.write_text(f"planted:\n  commands:\n    noop:\n      {body}\n", encoding="utf-8")
 
@@ -306,14 +306,14 @@ def test_each_bash_only_construct_is_caught_on_its_own(body, tmp_path):
 
 
 def test_the_block_installed_into_other_workspaces_is_posix_too():
-    """C12b. It runs on machines whose shell we do not choose."""
+    """C11b. It runs on machines whose shell we do not choose."""
     runs = [line.split("run:", 1)[1] for line in _installed_block() if "run:" in line]
 
     assert bashisms_in(runs) == []
 
 
 def test_the_installed_block_is_still_one_line_that_delegates():
-    """C12b. It names no gate and defers to the one list of them.
+    """C11b. It names no gate and defers to the one list of them.
 
     Growing it is the edit whose first symptom is somebody else's broken commit,
     and a reinstall in three repositories to undo.
@@ -419,12 +419,12 @@ def test_there_is_no_second_job_list_and_no_check_only_script():
 
 
 # --------------------------------------------------------------------------- #
-# C11 — the declarations carry their reasons, and the negative is accurate
+# C10 — the declarations carry their reasons, and the negative is accurate
 # --------------------------------------------------------------------------- #
 
 
 def test_stage_fixed_carries_its_reason_on_the_line():
-    """C11a. Why it batches the `git add`: the index lock, under `parallel: true`."""
+    """C10a. Why it batches the `git add`: the index lock, under `parallel: true`."""
     line = next(
         line
         for line in LEFTHOOK.read_text(encoding="utf-8").splitlines()
@@ -439,7 +439,7 @@ def test_stage_fixed_carries_its_reason_on_the_line():
 
 
 def test_the_install_race_is_recorded_as_a_negative_with_its_evidence():
-    """C11b. An accurate negative beats a `piped: true` for a hazard we lack."""
+    """C10b. An accurate negative beats a `piped: true` for a hazard we lack."""
     text = LEFTHOOK.read_text(encoding="utf-8")
     comments = "\n".join(line for line in text.splitlines() if line.strip().startswith("#"))
 
@@ -448,7 +448,7 @@ def test_the_install_race_is_recorded_as_a_negative_with_its_evidence():
 
 
 def test_no_hook_job_runs_an_install_so_the_negative_stays_true():
-    """C11b. The comment is only honest while this holds; this is what checks it."""
+    """C10b. The comment is only honest while this holds; this is what checks it."""
     for hook in declared_hooks():
         for name, job in hook_jobs(LEFTHOOK, hook).items():
             for command in INSTALL_COMMANDS:
@@ -459,7 +459,7 @@ def test_no_hook_job_runs_an_install_so_the_negative_stays_true():
 
 
 def test_piped_is_declared_only_where_it_was_already_earned():
-    """C11b. No `piped: true` is added for a hazard this repository does not have.
+    """C10b. No `piped: true` is added for a hazard this repository does not have.
 
     pre-push has it for a different, measured reason (a push already refused by
     server-tests queued 40 minutes for client-tests). Anywhere else it would
