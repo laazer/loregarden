@@ -24,7 +24,10 @@ from loregarden.agents.executors.tool_auto_approve import (
     is_orchestrated_agent_denied_mcp_tool,
     orchestrated_denied_mcp_arguments,
 )
-from loregarden.services.permission_allowlist import is_permission_allowed
+from loregarden.services.permission_allowlist import (
+    is_permission_allowed,
+    ticket_allowlist_sanctions,
+)
 from loregarden.services.rate_limit import rate_limit_denial
 from loregarden.services.tool_policy import (
     LOREGARDEN_SERVER,
@@ -180,7 +183,7 @@ class FastApproveMixin(BridgeRunnerBase):
         if self._deny_listed_cli_tool(ask):
             return True
 
-        if bare_mcp and self._orchestrated_denied(tool_name, tool_input):
+        if bare_mcp and self._orchestrated_denied(ask):
             # Checked first, ahead of every approval path including the human
             # inbox — a tool an orchestrated stage agent may not call is not
             # one it may call with a click either. See ORCHESTRATED_DENIED_MCP_TOOLS,
@@ -250,11 +253,24 @@ class FastApproveMixin(BridgeRunnerBase):
             ask.streamer.append("TOOL", f"Denied: {denied}", force=True)
         return True
 
-    def _orchestrated_denied(self, tool_name: str, tool_input: dict[str, Any]) -> bool:
+    def _orchestrated_denied(self, ask: _Ask) -> bool:
         """A Loregarden MCP tool, or one argument of it, orchestrated stage agents may not use."""
-        return self.track_workflow_stage and (
-            is_orchestrated_agent_denied_mcp_tool(tool_name)
-            or any(tool_input.get(a) for a in orchestrated_denied_mcp_arguments(tool_name))
+        if not self.track_workflow_stage:
+            return False
+        tool_name, tool_input = ask.tool_name, ask.tool_input
+        if any(tool_input.get(a) for a in orchestrated_denied_mcp_arguments(tool_name)):
+            return True
+        if not is_orchestrated_agent_denied_mcp_tool(tool_name):
+            return False
+        # A rule a person wrote on this ticket naming this exact call is the
+        # decision that the denial does not apply here (lg-carry-product-3293).
+        ticket = ask.scope.ticket
+        return not ticket_allowlist_sanctions(
+            self.session,
+            ticket_id=ask.scope.ticket_id or "",
+            stage_key=ticket.workflow_stage_key if ticket else "",
+            tool_name=tool_name,
+            tool_input=tool_input,
         )
 
     def _enriched_input(self, ask: _Ask) -> dict[str, Any]:
