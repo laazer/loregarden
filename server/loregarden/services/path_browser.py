@@ -231,8 +231,35 @@ def list_import_browse(path: Path, *, repo_root: Path | None = None) -> dict:
     }
 
 
-def read_import_files(paths: list[str]) -> list[tuple[str, str]]:
-    files: list[tuple[str, str]] = []
+def import_display_path(path: str, *, browse_root: str) -> str:
+    """How an imported file is shown: relative to the root it was browsed from.
+
+    Two rules and no more — relative where the file is under `browse_root`,
+    the absolute path everywhere else. A basename fallback is the drift R4
+    forbids: 56 files in one directory all share one, and a bare filename
+    reads as a real relative path to anyone looking at it (X6).
+    """
+    root = (browse_root or "").strip()
+    if not root:
+        return path
+    try:
+        return str(Path(path).resolve().relative_to(Path(root).resolve()))
+    except ValueError:
+        # silent-ok: relative_to raises ValueError to mean "not under root",
+        # which is this function's other answer, not a failure
+        return path
+
+
+def read_import_files(paths: list[str]) -> list[tuple[str, str, str]]:
+    """Each importable path as `(display name, content, resolved absolute path)`.
+
+    The path travels BESIDE the name rather than inside it: `name` already
+    feeds `source_label` and the parser's format detection, and one free-text
+    field read two ways is the drift the inherited learnings name. The path is
+    the resolved one, so two spellings of a file (a symlink and its target) are
+    one provenance value and one display path.
+    """
+    files: list[tuple[str, str, str]] = []
     for raw in paths:
         text = raw.strip()
         if not text:
@@ -242,5 +269,5 @@ def read_import_files(paths: list[str]) -> list[tuple[str, str]]:
             raise ValueError(f"Not a file: {text}")
         if not _is_importable_file(target.name):
             raise ValueError(f"Unsupported import file type: {target.name}")
-        files.append((target.name, target.read_text(encoding="utf-8-sig")))
+        files.append((target.name, target.read_text(encoding="utf-8-sig"), str(target)))
     return files
