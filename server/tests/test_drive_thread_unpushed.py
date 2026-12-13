@@ -1,0 +1,149 @@
+"""Drive wakes a thread whose own commits were never pushed.
+
+A Drive thread committed three fixes, its publish failed, and the commits sat
+on its branch for hours: Drive watched the initiative's tickets, which were
+moving, and never the thread's own work. `unpushed_thread_work` is what it now
+asks, against a real thread worktree.
+"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+from loregarden.models.domain import (
+    AgentRun,
+    BaxterChatMessage,
+    BaxterChatScope,
+    BaxterChatSession,
+    DriveTrigger,
+    InitiativeDriveWake,
+    RunStatus,
+    Ticket,
+    Workspace,
+)
+from loregarden.services import chat_publish, initiative_drive
+from loregarden.services.chat_publish import UnpushedThreadWork, unpushed_thread_work
+from loregarden.services.chat_worktree import resolve_chat_execution_root
+from loregarden.services.initiative_drive import DriveTick, run_drive, set_drive
+from loregarden.services.orchestration_profile import GitAutomationConfig
+from sqlmodel import Session, select
+from tests.test_initiative_graph import (  # noqa: F401 - fixtures are used by name
+    _initiative,
+    _item,
+    _milestone,
+    queue_fixture,
+    workspaces_fixture,
+)
+from tests.worktree_helpers import git, make_repo
+
+PUSHES = GitAutomationConfig(commit=True, push=True)
+
+
+@pytest.fixture(name="session")
+def session_fixture(isolated_db):
+    with Session(isolated_db) as session:
+        yield session
+
+
+@pytest.fixture(name="workspace")
+def workspace_fixture(session, tmp_path):
+    ws = Workspace(slug="proj", name="proj", repo_path=str(make_repo(tmp_path)))
+    session.add(ws)
+    session.commit()
+    session.refresh(ws)
+    return ws
+
+
+@pytest.fixture(name="chat")
+def chat_fixture(session, workspace):
+    chat = BaxterChatSession(workspace_id=workspace.id, title="Drive it")
+    session.add(chat)
+    session.commit()
+    session.refresh(chat)
+    return chat
+
+
+def _turn_that_committed(session, workspace, chat) -> AgentRun:
+    """A finished turn whose agent committed in the thread's own tree."""
+    run = AgentRun(
+        run_code="r1",
+        ticket_id=None,
+        workspace_id=workspace.id,
+        agent_id="triage",
+        stage_key="home-chat",
+        status=RunStatus.SUCCEEDED,
+    )
+    session.add(run)
+    session.commit()
+    session.refresh(run)
+    root = resolve_chat_execution_root(session, run, chat, workspace)
+    (root / "fix.py").write_text("x = 1\n")
+    git(root, "add", "fix.py")
+    git(root, "commit", "-qm", "the thread's fix")
+    session.add(
+        BaxterChatMessage(
+            session_id=chat.id, role="assistant", content="Fixed.", status="complete", run_id=run.id
+        )
+    )
+    session.commit()
+    return run
+
+
+def test_a_thread_commit_no_remote_has_is_unpushed_work(session, workspace, chat, monkeypatch):
+    monkeypatch.setattr(chat_publish, "resolve_git_automation", lambda _ws: PUSHES)
+    _turn_that_committed(session, workspace, chat)
+
+    work = unpushed_thread_work(session, chat)
+
+    assert work is not None
+    assert work.commits == 1
+    assert work.branch
+
+
+def test_a_pushed_thread_has_no_unpushed_work(session, workspace, chat, tmp_path, monkeypatch):
+    monkeypatch.setattr(chat_publish, "resolve_git_automation", lambda _ws: PUSHES)
+    remote = tmp_path / "origin.git"
+    git(tmp_path, "init", "--bare", "-q", str(remote))
+    repo = workspace.repo_path
+    git(repo, "remote", "add", "origin", str(remote))
+    run = _turn_that_committed(session, workspace, chat)
+    root = resolve_chat_execution_root(session, run, chat, workspace)
+    git(root, "push", "-q", "origin", "HEAD")
+    git(repo, "fetch", "-q", "origin")
+
+    assert unpushed_thread_work(session, chat) is None
+
+
+def test_a_workspace_that_does_not_push_is_not_a_stall(session, workspace, chat, monkeypatch):
+    monkeypatch.setattr(
+        chat_publish, "resolve_git_automation", lambda _ws: GitAutomationConfig(commit=True)
+    )
+    _turn_that_committed(session, workspace, chat)
+
+    assert unpushed_thread_work(session, chat) is None
+
+
+def test_unpushed_thread_work_wakes_the_drive_thread_once(db_session, workspaces, monkeypatch):
+    here, _ = workspaces
+    initiative: Ticket = _initiative(db_session)
+    _item(db_session, here, _milestone(db_session, here, "M", initiative), "ready-1")
+    thread = BaxterChatSession(
+        workspace_id=here.id, scope=BaxterChatScope.GLOBAL, initiative_id=initiative.id, title="D"
+    )
+    db_session.add(thread)
+    db_session.commit()
+    work = UnpushedThreadWork(branch="chat/drive-it", commits=3)
+    monkeypatch.setattr(initiative_drive, "unpushed_thread_work", lambda _s, _t: work)
+    set_drive(db_session, initiative.id, enabled=True)
+
+    assert run_drive(db_session, initiative.id) is DriveTick.WOKE
+    [wake] = db_session.exec(
+        select(InitiativeDriveWake).where(InitiativeDriveWake.initiative_id == initiative.id)
+    ).all()
+    assert wake.trigger is DriveTrigger.THREAD_UNPUSHED
+    assert (
+        "3 commits on `chat/drive-it` were never pushed"
+        in json.loads(wake.conditions_json)[0]["label"]
+    )
+    assert run_drive(db_session, initiative.id) is not DriveTick.WOKE
