@@ -122,6 +122,32 @@ def _ignored(repo_root: Path, paths: set[str]) -> set[str]:
     return {path for path in checked.stdout.split("\0") if path}
 
 
+def _already_removed(repo_root: Path, paths: set[str]) -> set[str]:
+    """Those of ``paths`` the index already records as gone.
+
+    A path renamed or `git rm`-ed by the stage is dirty (git status reports the
+    deletion) but is on neither disk nor the index, and `git add` of a pathspec
+    matching nothing is fatal, not a no-op — the error that blocked
+    lg-carry-product-3279 was `pathspec '.lefthook/scripts/ts_git_diff.cjs' did
+    not match any files` after the stage renamed that gate script. The index
+    already holds the removal, so the commit needs no add for it at all.
+
+    A deletion the stage has NOT staged is a different case and stays in: the
+    path is absent from disk but still listed by `ls-files`, and `git add` of it
+    is what records the removal.
+    """
+    listed = run_git(
+        ["ls-files", "-z", "--", *sorted(paths)],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+    )
+    if listed.returncode != 0:
+        raise ValueError((listed.stderr or "git ls-files failed").strip())
+    indexed = {path for path in listed.stdout.split("\0") if path}
+    return {path for path in paths if path not in indexed and not (repo_root / path).exists()}
+
+
 def _add_and_commit(repo_root: Path, message: str, live: set[str]) -> bool:
     if not live:
         return False
@@ -134,10 +160,14 @@ def _add_and_commit(repo_root: Path, message: str, live: set[str]) -> bool:
     # inside an ignored directory (a marker under an excluded `.loregarden/`) is
     # still refused by `git add` unless forced; nothing ignored-and-untracked is
     # left for `-f` to pull in.
-    to_add = sorted(live - _ignored(repo_root, live))
-    add = run_git(["add", "-f", "--", *to_add], cwd=repo_root, capture_output=True, text=True)
-    if add.returncode != 0:
-        raise ValueError((add.stderr or add.stdout or "git add failed").strip())
+    nameable = live - _ignored(repo_root, live)
+    to_add = sorted(nameable - _already_removed(repo_root, nameable))
+    # Everything dirty was a removal the index already holds: nothing to add,
+    # and `git add --` with no pathspec would stage the whole tree.
+    if to_add:
+        add = run_git(["add", "-f", "--", *to_add], cwd=repo_root, capture_output=True, text=True)
+        if add.returncode != 0:
+            raise ValueError((add.stderr or add.stdout or "git add failed").strip())
 
     commit = run_git(
         ["commit", "-m", message],

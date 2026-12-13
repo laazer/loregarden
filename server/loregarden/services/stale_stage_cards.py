@@ -179,3 +179,35 @@ def announce_closed(session: Session, approval: Approval) -> None:
         ticket_id=approval.ticket_id,
         payload={"approval_id": approval.id, "approved": False, "ignored": True},
     )
+
+
+def close_decided_block_cards(session: Session, ticket: Ticket, stage_key: str, *, why: str) -> int:
+    """Close ``ticket``'s pending BLOCK_DECISION cards on ``stage_key``. Commits.
+
+    A decision outlives its stage's status on purpose (`OUTLIVES_ITS_STAGE`), so
+    the caller must know something the status does not say: that the block the
+    card asks about is gone. `requeue.requeue_stage` knows it — it is the thing
+    that cleared it — and calls this only when the ticket it requeued really was
+    blocked (lg-carry-product-3304: lg-carry-product-2917 and
+    lg-carry-product-898 were requeued at 10:5xZ and their "Decision needed"
+    cards stayed in the inbox, asking about a block no longer on either ticket).
+
+    A card on a stage no requeue named is untouched, which is the case the
+    exemption was written for: lg-code-knowledge-1342's ui-design decision held
+    a later gate while nothing requeued ui-design.
+    """
+    pending = session.exec(
+        select(Approval).where(
+            Approval.ticket_id == ticket.id,
+            Approval.stage_key == stage_key,
+            Approval.kind == ApprovalKind.BLOCK_DECISION,
+            Approval.status == ApprovalStatus.PENDING,
+        )
+    ).all()
+    for approval in pending:
+        close_card(session, approval, why)
+    if pending:
+        session.commit()
+        for approval in pending:
+            announce_closed(session, approval)
+    return len(pending)

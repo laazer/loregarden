@@ -854,3 +854,185 @@ describe("the batch parent — escaping a batch where nothing names a parent", (
     await waitFor(() => expect(screen.getAllByRole("article")).toHaveLength(13));
   });
 });
+
+// ---------------------------------------------------------------------------
+// lg-carry-product-3281 — the advisory fields, and the gate that made a stale
+// note appear only once it had become false.
+//
+// `Notes` used to render on `preview.warnings.length > 0 && draftIssues.length
+// === 0`. The second clause hid a note for exactly as long as its condition
+// held and revealed it the instant the condition cleared, which on the real
+// corpus meant 56 copies of one frozen sentence appearing above a live
+// `Import 57 items`. The server no longer makes any statement about an item's
+// parent (proven in server/tests/test_ticket_import.py), and the field renders
+// un-gated.
+// ---------------------------------------------------------------------------
+
+describe("the advisory fields — Parse errors, Import blockers, Notes", () => {
+  const parentless = (count: number, extra: Record<string, unknown> = {}) =>
+    preview(batch(count, () => ({ parent: false })), extra);
+
+  /** The Notes row, or null — `queryByText` so absence is assertable. */
+  const notesRow = () => screen.queryByText("Notes")?.parentElement ?? null;
+
+  async function enabledBatchParent() {
+    const field = await screen.findByLabelText("Parent for items with none");
+    await waitFor(() => expect(field).toBeEnabled());
+    return field as HTMLSelectElement;
+  }
+
+  // -- Criterion 1: setting a parent leaves nothing claiming the import fails
+
+  it("leaves no `import will fail` text and no Notes once every card names a parent", async () => {
+    /* The per-card route. Three parentless items, so all three auto-expand
+       and all three selects are on screen; the fixed server sends no warning
+       for any of them, which is what makes the end state reachable at all. */
+    const { container } = renderConfirm({ preview: parentless(3) });
+    const selects = await screen.findAllByLabelText("Parent work item");
+    await waitFor(() => expect(selects[0]).toBeEnabled());
+    // The card's select keys existing containers by row id (`id:cap-0`); the
+    // batch default below keys them by external id. Two vocabularies, one
+    // question — which is why this criterion names both routes.
+    for (const select of selects) await userEvent.selectOptions(select, "id:cap-0");
+
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /^Import 3 items$/ })).toBeEnabled(),
+    );
+    expect(screen.queryByText("Import blockers")).not.toBeInTheDocument();
+    expect(notesRow()).toBeNull();
+    expect(container.textContent).not.toMatch(/import will fail/);
+  });
+
+  it("leaves the same end state when the batch parent answers for all of them", async () => {
+    /* The second route the criterion names: `importBatchParentSatisfies`
+       clears every blocker WITHOUT writing a parent into any item, so a fix
+       that only watched the items' own `parent_external_id` would still show
+       a stale note here. */
+    const { container } = renderConfirm({ preview: parentless(13) });
+    await screen.findByText(/Needs attention · 13 of 13/);
+    await userEvent.selectOptions(await enabledBatchParent(), "lor-c-0");
+
+    await waitFor(() => expect(screen.queryByText("Import blockers")).not.toBeInTheDocument());
+    expect(await screen.findByRole("button", { name: /^Import 13 items/ })).toBeEnabled();
+    expect(notesRow()).toBeNull();
+    expect(container.textContent).not.toMatch(/import will fail/);
+  });
+
+  // -- Criterion 3: the field survives, and renders beside live blockers
+
+  it("renders a note under Notes even while Import blockers is populated", async () => {
+    /* The gate's removal, stated as behaviour. A note whose subject the draft
+       has not changed — a parse-time note about the file text — is worth
+       reading whether or not anything else is also wrong, and hiding it until
+       the blockers clear is what made the old note arrive exactly when it had
+       stopped being true. */
+    renderConfirm({ preview: parentless(3, { warnings: ["two files declare no title"] }) });
+
+    expect(await screen.findByText("Import blockers")).toBeInTheDocument();
+    const notes = notesRow() as HTMLElement;
+    expect(notes).not.toBeNull();
+    expect(within(notes).getByText("two files declare no title")).toBeInTheDocument();
+  });
+
+  it("renders the Notes field with no blockers at all, unchanged", async () => {
+    // The state the old gate did allow — it must not become the only one.
+    renderConfirm({ preview: preview(batch(3), { warnings: ["two files declare no title"] }) });
+    const notes = (await screen.findByText("Notes")).parentElement as HTMLElement;
+    expect(within(notes).getByText("two files declare no title")).toBeInTheDocument();
+    expect(screen.queryByText("Import blockers")).not.toBeInTheDocument();
+  });
+
+  it("keeps the fold at the corpus's volume, beside a populated blocker list", async () => {
+    /* X: dropping the gate could be done by dropping the whole folded render
+       and inlining `preview.warnings.map`, which passes every assertion above
+       and reinstates the wall REPEATED names. 56 notes, one row. */
+    const many = Array.from({ length: 56 }, (_, n) => `TC-${n}.md: declares no description`);
+    renderConfirm({ preview: parentless(13, { warnings: many }) });
+
+    await screen.findByText("Import blockers");
+    const rows = within(notesRow() as HTMLElement).getAllByRole("listitem");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toHaveTextContent("56 items");
+    expect(rows[0]).toHaveTextContent("declares no description");
+  });
+
+  // -- Criterion 2, client half: the preview says nothing about a parent
+
+  it("says nothing under Notes while the blockers are the ones making the parent claim", async () => {
+    /* Criterion 4's last line, in the state the fixed server actually
+       produces: 13 parentless items, `warnings: []`. The claim about parents
+       is the blockers' alone, made live, and Notes does not repeat it. */
+    renderConfirm({ preview: parentless(13) });
+    const blockers = (await screen.findByText("Import blockers")).parentElement as HTMLElement;
+    expect(within(blockers).getAllByRole("listitem").length).toBeGreaterThan(0);
+    expect(notesRow()).toBeNull();
+  });
+
+  // -- Criteria 4 and 7: order, tone, label, and no second advisory field
+
+  it("renders Parse errors, Import blockers and Notes in that order, each in its own tone", async () => {
+    /* A field's tone is what states whether it blocks the import, so the
+       ordering and the three colours are the answer to "which of these cannot
+       import, and which are merely worth knowing". */
+    renderConfirm({
+      preview: parentless(3, {
+        errors: ["broken.md: no top-level heading"],
+        warnings: ["two files declare no title"],
+      }),
+    });
+    await screen.findByText("Notes");
+
+    const advisory = ["Parse errors", "Import blockers", "Notes"];
+    const labels = Array.from(document.querySelectorAll(".modal-field-label"))
+      .map((node) => node.textContent ?? "")
+      .filter((text) => advisory.includes(text));
+    expect(labels).toEqual(advisory);
+
+    const listOf = (label: string) =>
+      within(screen.getByText(label).parentElement as HTMLElement).getByRole("list");
+    expect(listOf("Parse errors")).toHaveStyle({ color: "var(--rdl)" });
+    expect(listOf("Import blockers")).toHaveStyle({ color: "var(--amb)" });
+    expect(listOf("Notes")).toHaveStyle({ color: "var(--txm)" });
+  });
+
+  it("leaves the Notes label bare — no badge, icon or parenthetical, and no second field", async () => {
+    // ui-design decided both against deliberately (artifact 1f85fc01): a badge
+    // would make an advisory field read as a blocker.
+    renderConfirm({ preview: parentless(3, { warnings: ["two files declare no title"] }) });
+    const label = await screen.findByText("Notes");
+    expect(label.textContent).toBe("Notes");
+    expect(screen.getAllByText("Notes")).toHaveLength(1);
+    const notes = label.parentElement as HTMLElement;
+    expect(within(notes).queryByRole("img")).not.toBeInTheDocument();
+  });
+
+  // -- Criteria 5 and 12: Notes carries no control and takes no focus
+
+  it("puts no control in the Notes field and no tab stop in it", async () => {
+    renderConfirm({ preview: parentless(3, { warnings: ["two files declare no title"] }) });
+    const notes = (await screen.findByText("Notes")).parentElement as HTMLElement;
+    expect(
+      notes.querySelectorAll("button, select, input, textarea, a[href], [tabindex]"),
+    ).toHaveLength(0);
+  });
+
+  // -- Criterion 9: an empty advisory field renders nothing, never a bare label
+
+  it("renders no Notes label at all when there are no notes", async () => {
+    /* X: un-gating by deleting the whole condition rather than one clause
+       would render `Notes` over an empty list on every clean batch, and an
+       empty-but-present field reads as "failed to load" rather than "no
+       notes". Both the clean case and the blocked case are checked, because
+       only the second one changed. */
+    renderConfirm({ preview: preview(batch(3)) });
+    await screen.findByRole("button", { name: /^Import 3 items$/ });
+    expect(notesRow()).toBeNull();
+    expect(screen.queryByText("Parse errors")).not.toBeInTheDocument();
+  });
+
+  it("renders no Notes label when the batch is blocked and carries no notes", async () => {
+    renderConfirm({ preview: parentless(3) });
+    await screen.findByText("Import blockers");
+    expect(notesRow()).toBeNull();
+  });
+});

@@ -156,28 +156,33 @@ describe("groupImportBlockers", () => {
 });
 
 describe("foldRepeatedImportNotes", () => {
-  const missingParent = (count: number) =>
-    Array.from(
-      { length: count },
-      (_, n) => `TC-${n}.md: missing parent — import will fail unless parent is set`,
-    );
+  /**
+   * A parse-time note, which is the only kind the preview's `warnings` can now
+   * carry: lg-carry-product-3281 deleted the per-item parent warning, because
+   * it was computed once at preview time and a draft edit could falsify it.
+   * This fixture used to be built from that sentence and stayed green while
+   * pinning a line nothing emits — the fold is sentence-agnostic, so what it
+   * folds is a fixture choice, and the choice must not teach a dead channel.
+   */
+  const parseNote = (count: number) =>
+    Array.from({ length: count }, (_, n) => `TC-${n}.md: declares no description`);
 
   it("leaves a short list of notes exactly as the server wrote them", () => {
-    const notes = missingParent(3);
+    const notes = parseNote(3);
     expect(foldRepeatedImportNotes(notes)).toEqual(notes);
   });
 
   it("folds one sentence repeated past the threshold", () => {
-    // Measured on the real corpus: 56 copies of this one line render in the
-    // Notes field directly above a live Import button.
-    const rows = foldRepeatedImportNotes(missingParent(56));
+    // The corpus's own volume: 56 copies of one line in the Notes field, which
+    // now renders un-gated and so may sit above a live Import button.
+    const rows = foldRepeatedImportNotes(parseNote(56));
     expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatch(/^56 items — missing parent/);
+    expect(rows[0]).toMatch(/^56 items — declares no description/);
     expect(rows[0]).toContain("and 53 more");
   });
 
   it("keeps a note carrying no label verbatim rather than folding it away", () => {
-    const rows = foldRepeatedImportNotes([...missingParent(56), "Two files declare no title"]);
+    const rows = foldRepeatedImportNotes([...parseNote(56), "Two files declare no title"]);
     expect(rows).toContain("Two files declare no title");
   });
 });

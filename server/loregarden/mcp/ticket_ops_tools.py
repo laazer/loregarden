@@ -335,6 +335,22 @@ TICKET_OPS_TOOL_DEFINITIONS: list[dict[str, Any]] = [
         ),
     },
     {
+        "name": McpTool.RECORD_DELIVERY,
+        "description": (
+            "Record the base commit that delivered a done ticket whose work shipped under "
+            "another ticket, so the done ledger can settle it. For a ticket closed as "
+            "'already fixed by <other ticket / PR>': the delivering commit names that other "
+            "ticket, so the trailer sweep can never settle this one. Verifies against git "
+            "that the commit exists and that the workspace's base holds it, and refuses a "
+            "ticket that is not done, one that landed through the pipeline, and one already "
+            "recorded against a different commit. It cannot verify whose work a commit "
+            "carries, so `reason` records how that was read. Writes on_base_sha only: a "
+            "landed_sha is a landing this control plane ran, with a verification receipt "
+            "these have none of."
+        ),
+        # No inputSchema: it is generated from the operation's args model.
+    },
+    {
         "name": McpTool.REPAIR_INTEGRATION_BRANCH,
         "description": (
             "Repair a tree's integration branch so it takes its base again: what a "
