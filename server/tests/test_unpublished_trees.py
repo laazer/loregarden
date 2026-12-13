@@ -23,6 +23,7 @@ from loregarden.services import merge_queue, publish_cards, tree_publish_schedul
 from loregarden.services.git import git_automation
 from loregarden.services.invariant_registry import INVARIANTS, LANDED_WORK_REACHES_THE_BASE
 from loregarden.services.landing import land_before_done
+from loregarden.services.orchestration import ApprovalService
 from loregarden.services.reconciliation import PERIODIC_STEPS
 from loregarden.services.tree_publish_scheduler import publish_card_title
 from loregarden.services.unpublished_trees import (
@@ -197,16 +198,17 @@ def test_a_failed_repair_leaves_a_card_and_stops_reporting(session, workspace, r
     assert violations(session) == [], "the card is in front of a person now"
 
 
-def test_a_card_closed_around_the_guard_is_found_again(session, workspace, repo, tmp_path):
-    """A card closed with the work still unpublished was how 854 and 133 were lost."""
+def test_a_dismissed_card_is_found_again(session, workspace, repo, tmp_path):
+    """A card closed with the work still unpublished was how 854 and 133 were lost.
+
+    A person may dismiss one now; this is what makes that safe.
+    """
     ms, _, _ = landed_tree(session, workspace, repo)
     _refuse_publish_pushes(repo)
     with mock.patch.object(git_automation, "_gh", side_effect=fake_gh()):
         publish_trees(session, violations(session))
     [card] = _cards(session, ms)
-    card.status = ApprovalStatus.IGNORED
-    session.add(card)
-    session.commit()
+    ApprovalService(session).ignore(card.id, reason="seen it")
 
     assert [v.subject_id for v in violations(session)] == [ms.id]
 

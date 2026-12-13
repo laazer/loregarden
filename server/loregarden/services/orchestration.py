@@ -275,7 +275,9 @@ class ApprovalService(ExitActionApprovalMixin):
         """Close a pending approval without deciding it; see `approval_ignore`."""
         approval = self.session.get(Approval, approval_id)
         if approval is not None and approval.status is ApprovalStatus.PENDING:
-            refuse_closing_unpublished(self.session, approval)
+            # A publish card may be dismissed with its work unpublished: the
+            # `unpublished_trees` invariant finds the tree again, publishes it,
+            # and files a fresh card if that fails. Approve still may not close it.
             refuse_closing_conflicted(self.session, approval)
         return ignore_approval(
             self.session,

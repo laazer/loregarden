@@ -129,6 +129,8 @@ export interface Approval {
   close_only?: boolean;
   /** Ignore is this card's one answer (a stopped merge-queue entry): no other button. */
   ignore_only?: boolean;
+  /** A publish card: Approve and Reject are refused until the base holds the work, which closes it; Dismiss always works. */
+  self_closing?: boolean;
   /** A merge-queue stopped card whose PR later merged through the queue. */
   merged_later?: boolean;
   status?: string;
