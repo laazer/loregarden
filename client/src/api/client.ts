@@ -404,12 +404,22 @@ export const api = {
       method: "POST",
       body: JSON.stringify(body),
     }),
-  previewTicketImportPaths: (body: { workspace_slug: string; file_paths: string[] }) =>
+  previewTicketImportPaths: (body: {
+    workspace_slug: string;
+    file_paths: string[];
+    /** The directory the picker was browsing, so the server can answer `source_relative_path`. */
+    browse_root?: string;
+  }) =>
     request<TicketImportPreviewResponse>("/api/tickets/import/preview-paths", {
       method: "POST",
       body: JSON.stringify(body),
     }),
-  importTickets: (body: { workspace_slug: string; tickets: TicketImportItem[] }) =>
+  importTickets: (body: {
+    workspace_slug: string;
+    tickets: TicketImportItem[];
+    /** Default parent for items carrying none of their own; never an override. */
+    parent_external_id?: string;
+  }) =>
     request<TicketImportResult>("/api/tickets/import", {
       method: "POST",
       body: JSON.stringify(body),

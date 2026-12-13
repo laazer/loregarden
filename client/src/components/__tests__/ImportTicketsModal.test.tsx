@@ -20,8 +20,23 @@ jest.mock("../ImportTicketFileExplorer", () => {
       onToggleFiles: (files: File[], checked: boolean) => void;
       disabled: boolean;
       startPath: string;
+      navigateTo?: string;
+      onCurrentPathChange?: (path: string) => void;
     }) => (
-      <div data-testid="mock-file-explorer" data-start-path={props.startPath}>
+      <div
+        data-testid="mock-file-explorer"
+        data-start-path={props.startPath}
+        data-navigate-to={props.navigateTo ?? ""}
+      >
+        {/* R12: the explorer reports the directory it is browsing. Mounting is
+            itself a report, so the modal never has to guess the first one. */}
+        <button
+          type="button"
+          data-testid="browse-to-elsewhere"
+          onClick={() => props.onCurrentPathChange?.("/elsewhere")}
+        >
+          browse elsewhere
+        </button>
         {FILES.map((file) => {
           const checked = props.selectedFiles.has(file.path);
           return (
@@ -66,7 +81,8 @@ function renderModal(overrides: Partial<ImportTicketsModalProps> = {}) {
 const toggle = (file: string) => userEvent.click(screen.getByTestId(`toggle-${file}`));
 const regular = () => screen.getByRole("radio", { name: "Regular import" });
 const smart = () => screen.getByRole("radio", { name: "Smart import" });
-const continueButton = () => screen.getByRole("button", { name: /continue|reading files/i });
+const continueButton = () =>
+  screen.getByRole("button", { name: /continue|reading \d+ files?…/i });
 const selectedList = () => screen.getByRole("list", { name: "Selected ticket files" });
 const selectedNames = () => within(selectedList()).getAllByRole("listitem").map((li) => li.textContent);
 
@@ -155,7 +171,11 @@ describe("the import mode", () => {
 
     await toggle("a.md");
     await userEvent.click(continueButton());
-    expect(props.onContinue).toHaveBeenCalledWith(["/repo/z/a.md"], "smart");
+    /* CHANGED by R4/R12: `onContinue` carries the browsed directory as a third
+       argument for every caller, not only the regular-import one, so the
+       preview can answer `source_relative_path`. With no reported path yet it
+       is the caller's start path, which here is the default `.`. */
+    expect(props.onContinue).toHaveBeenCalledWith(["/repo/z/a.md"], "smart", ".");
   });
 
   it("promises a scoping session only where the mode is locked to one", () => {
@@ -209,6 +229,36 @@ describe("the files picked", () => {
     expectMode("regular");
   });
 
+  /* UI-STATE-LOADING-EMPTY: `Back to files` closes this picker and reopens it,
+     which `open` alone cannot tell from a fresh open. A caller that can send the
+     operator back here names the session, and the same key coming back means the
+     56 files they chose are still chosen. */
+  it("survive a reopen within one session, and Continue is pressable again", async () => {
+    const { update } = renderModal({ sessionKey: "import-flow" });
+    await userEvent.click(screen.getByTestId("browse-to-elsewhere"));
+    await toggle("a.md");
+    await userEvent.click(smart());
+    await userEvent.click(continueButton());
+
+    update({ open: false });
+    update({ open: true });
+    expect(selectedNames()).toEqual(["a.md"]);
+    expectMode("smart");
+    expect(continueButton()).toBeEnabled();
+    // The folder they picked from is the root every source path is shown
+    // relative to, so the explorer reopens there rather than at its start path.
+    expect(screen.getByTestId("mock-file-explorer")).toHaveAttribute("data-navigate-to", "/elsewhere");
+  });
+
+  it("are cleared when the session key says this is a different open", async () => {
+    const { update } = renderModal({ sessionKey: "open-1" });
+    await toggle("a.md");
+
+    update({ open: false });
+    update({ open: true, sessionKey: "open-2" });
+    expect(screen.queryByText(/selected \(/i)).not.toBeInTheDocument();
+  });
+
   it("survive a change of error, loading or workspace while it is open", async () => {
     const { update } = renderModal();
     await toggle("a.md");
@@ -223,16 +273,31 @@ describe("the files picked", () => {
 
 describe("continuing", () => {
   it.each(["regular", "smart"] as const)("sends the paths in repo-path order, and %s mode", async (mode) => {
-    const { props } = renderModal();
+    const { props } = renderModal({ initialBrowsePath: "/repo" });
     await toggle("c.md");
     await toggle("a.md");
     await toggle("b.md");
     if (mode === "smart") await userEvent.click(smart());
 
     await userEvent.click(continueButton());
+    /* R4/R12: the directory the explorer is browsing travels as a third
+       argument, so the flow can send it as `browse_root` and the preview can
+       answer `source_relative_path`. Nothing else carries that root. */
     expect((props.onContinue as jest.Mock).mock.calls).toEqual([
-      [["/repo/z/a.md", "/repo/y/b.md", "/repo/x/c.md"], mode],
+      [["/repo/z/a.md", "/repo/y/b.md", "/repo/x/c.md"], mode, "/repo"],
     ]);
+  });
+
+  it("sends the directory the explorer last reported, not the caller's start path", async () => {
+    /* The picker is where the operator chooses a directory; `initialBrowsePath`
+       is only where it opened. Sending the start path would make every display
+       path relative to the repo root even when the operator browsed into a
+       vendored backlog elsewhere. */
+    const { props } = renderModal({ initialBrowsePath: "/repo" });
+    await toggle("a.md");
+    await userEvent.click(screen.getByTestId("browse-to-elsewhere"));
+    await userEvent.click(continueButton());
+    expect((props.onContinue as jest.Mock).mock.calls[0][2]).toBe("/elsewhere");
   });
 
   it("sends once however often it is clicked", async () => {
@@ -310,7 +375,12 @@ describe("leaving", () => {
     expect(props.onClose).toHaveBeenCalledTimes(1);
   });
 
-  it("is refused while files are read, and everything but the list is disabled", async () => {
+  it("is refused by Escape and the backdrop while files are read, but Cancel stays live", async () => {
+    /* CHANGED by UI-STATE-LOADING-EMPTY. Cancel was disabled with everything
+       else, which left no way out of a read that never returns: unlike the
+       import itself, reading files has written nothing, so abandoning it is
+       safe and must stay offered. Escape and the backdrop are still inert, so
+       the way out is a deliberate press. */
     const { props, update } = renderModal();
     await toggle("a.md");
     update({ isLoading: true });
@@ -318,11 +388,36 @@ describe("leaving", () => {
     await userEvent.click(overlay());
     await userEvent.keyboard("{Escape}");
     expect(props.onClose).not.toHaveBeenCalled();
-    expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled();
+
     expect(screen.getByRole("button", { name: /close/i })).toBeDisabled();
     expect(screen.getByTestId("toggle-a.md")).toBeDisabled();
-    expect(continueButton()).toHaveTextContent("Reading files…");
+    expect(regular()).toBeDisabled();
+    expect(smart()).toBeDisabled();
     expect(continueButton()).toBeDisabled();
+
+    const cancel = screen.getByRole("button", { name: "Cancel" });
+    expect(cancel).toBeEnabled();
+    await userEvent.click(cancel);
+    expect(props.onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("names how many files are being read, not just that reading is happening", async () => {
+    /* UI-STATE-LOADING-EMPTY. `Reading files…` says nothing about whether the
+       wait is for three files or fifty-six, which is the only thing that makes
+       a long wait legible as progress rather than as a hang. */
+    const { update } = renderModal();
+    await toggle("a.md");
+    await toggle("b.md");
+    await toggle("c.md");
+    update({ isLoading: true });
+    expect(continueButton()).toHaveTextContent("Reading 3 files…");
+  });
+
+  it("says `Reading 1 file…` in the singular", async () => {
+    const { update } = renderModal();
+    await toggle("a.md");
+    update({ isLoading: true });
+    expect(continueButton()).toHaveTextContent("Reading 1 file…");
   });
 
   it("renders no dialog until opened", () => {

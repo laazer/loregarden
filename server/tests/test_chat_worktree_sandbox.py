@@ -59,7 +59,7 @@ from loregarden.services.worktree_lifecycle import (
     release_chat_worktree,
 )
 from loregarden.services.worktree_service import CleanupRefusal, WorktreeService
-from sqlmodel import Session, select
+from sqlmodel import Session, col, select
 from tests.worktree_helpers import git, head_branch, make_repo, make_ticket
 
 
@@ -1839,3 +1839,22 @@ def test_the_changes_card_view_says_unknown_rather_than_zero_when_the_tree_is_go
     assert view is not None
     assert view["commits_ahead"] is None
     assert view["unpushed_commits"] is None
+
+
+def test_a_branch_the_turn_cut_in_its_tree_is_what_gets_published(session, workspace, chat_session):
+    """The checked-out branch beats the recorded one.
+
+    A turn that cuts a fix branch in the thread's tree leaves `worktrees.branch`
+    naming the thread branch, whose local ref sits where the last landing left
+    it. Publishing that name pushed already-landed commits and reopened a pull
+    request for them (#1353, #1357) while the turn's own work stayed unpushed.
+    """
+    run = _run(session, workspace)
+    root = resolve_chat_execution_root(session, run, chat_session, workspace)
+    recorded = session.exec(select(Worktree).where(col(Worktree.agent_run_id) == run.id)).first()
+    assert recorded is not None and recorded.branch == chat_session_branch(chat_session)
+    git(root, "checkout", "-q", "-b", "fix/the-turn-cut-this")
+
+    subject = subject_for_chat_session(session, session.get(AgentRun, run.id), chat_session)
+
+    assert subject.branch == "fix/the-turn-cut-this"

@@ -11,6 +11,7 @@ from collections.abc import Iterator
 from unittest import mock
 
 import pytest
+from loregarden.agents.executors.approval_scope import HOME_CHAT_STAGE_KEY
 from loregarden.config import settings
 from loregarden.models.domain import (
     AgentRun,
@@ -31,6 +32,7 @@ from loregarden.services.builtin_orchestrator import BuiltinOrchestrator
 from loregarden.services.queue_lanes import QueueLaneService
 from loregarden.services.reload_yield import RELOAD_YIELD_MESSAGE, Continuation
 from loregarden.services.self_improve_restart import evaluate_reload_readiness
+from loregarden.services.triage_service import TRIAGE_AGENT_ID
 from sqlmodel import Session, col, select
 from tests.factories import make_agent_run
 from tests.test_auto_mode_subtree import _make_ticket, _make_workspace, _profile
@@ -253,6 +255,27 @@ def test_an_agent_a_hold_cannot_stop_is_named(db_session: Session, ticket: Ticke
     (reason,) = _cannot_yield(db_session)
 
     assert run.run_code in reason
+
+
+def test_a_chat_turn_is_named(db_session: Session, workspace: Workspace):
+    """A Home chat turn is work no hold stops: it holds no lane and runs no ticket.
+
+    The Drive turn of init-tinkercg-build-1 that found this was the only
+    in-flight work for 40 minutes, and every lane sat behind the hold it caused.
+    """
+    run = make_agent_run(
+        db_session,
+        workspace_id=workspace.id,
+        ticket_id=None,
+        agent_id=TRIAGE_AGENT_ID,
+        stage_key=HOME_CHAT_STAGE_KEY,
+        status=RunStatus.RUNNING,
+    )
+
+    (reason,) = _cannot_yield(db_session)
+
+    assert run.run_code in reason
+    assert "chat turn" in reason
 
 
 def test_a_terminal_handoff_is_named(db_session: Session, ticket: Ticket):
