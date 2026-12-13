@@ -27,6 +27,7 @@ from loregarden.services.runs.run_concurrency import (
 from loregarden.services.runs.run_lease import run_has_renewer
 from loregarden.services.runs.run_service import fail_stale_handoff_runs
 from loregarden.services.studio_routing import is_agentless_stage
+from loregarden.services.triage_service import TRIAGE_AGENT_ID
 from sqlmodel import Session, col, select
 
 
@@ -79,11 +80,24 @@ def _cannot_yield(runs: list[AgentRun], orchestrations: list[OrchestrationRun]) 
 
     A prompt waits on a person, and a terminal agent answers to its own session:
     either can outlast any hold (`reload_hold`).
+
+    An interactive chat turn is the third, and the one that deadlocked the
+    lanes: a hold reaches lane entries and driven tickets, and a chat turn is
+    neither. On 2026-12-13 a Drive turn of init-tinkercg-build-1 was the only
+    in-flight work the watcher could see for 40 minutes; it held every lane
+    behind `RELOAD_HOLD_REASON` while the Drive thread -- woken by the stall it
+    was itself causing -- started another turn, and another. Holding for a turn
+    no hold stops idles the lanes for nothing.
     """
     reasons = [
         f"{run.run_code} waits for a person's approval"
         for run in runs
         if run.status is RunStatus.AWAITING_PERMISSION
+    ]
+    reasons += [
+        f"{run.run_code} is an interactive chat turn"
+        for run in runs
+        if run.agent_id == TRIAGE_AGENT_ID
     ]
     reasons += [
         f"{run.run_code} runs outside this server"
