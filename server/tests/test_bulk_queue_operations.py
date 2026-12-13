@@ -19,7 +19,10 @@ from loregarden.models.domain import (
     Ticket,
     Workspace,
 )
-from loregarden.services.queue_invariants import WAITING_ENTRIES_HAVE_NO_LIVE_WORK
+from loregarden.services.queue_invariants import (
+    ONE_WAITING_ENTRY_PER_TICKET,
+    WAITING_ENTRIES_HAVE_NO_LIVE_WORK,
+)
 from loregarden.testing.factories import make_agent_run, make_orchestration_run
 from sqlmodel import Session, select
 
@@ -353,3 +356,51 @@ def test_the_repair_leaves_an_entry_whose_run_ended_after_detection(db_session, 
     assert WAITING_ENTRIES_HAVE_NO_LIVE_WORK.repair(db_session, violations) == 0
     db_session.refresh(entry)
     assert entry.status is QueuePosition.QUEUED
+
+
+# ---- one waiting entry per ticket (3297) -------------------------------
+
+
+def _second_entry_for(session: Session, entry: QueuedRun, *, status=QueuePosition.QUEUED):
+    """Another entry on the same ticket, created after the first."""
+    extra = QueuedRun(
+        workspace_id=entry.workspace_id,
+        ticket_id=entry.ticket_id,
+        slot_number=entry.slot_number,
+        status=status,
+    )
+    session.add(extra)
+    session.commit()
+    session.refresh(extra)
+    return extra
+
+
+def test_a_second_entry_queued_for_one_ticket_is_cancelled_and_the_earliest_kept(
+    db_session, workspace
+):
+    first = _entry(db_session, workspace, "released-twice")
+    extra = _second_entry_for(db_session, first)
+
+    violations = ONE_WAITING_ENTRY_PER_TICKET.detect(db_session)
+
+    assert [v.subject_id for v in violations] == [extra.id]
+    assert ONE_WAITING_ENTRY_PER_TICKET.repair(db_session, violations) == 1
+    db_session.refresh(first)
+    db_session.refresh(extra)
+    assert first.status is QueuePosition.QUEUED
+    assert extra.status is QueuePosition.CANCELLED
+
+
+def test_an_entry_that_holds_a_slot_is_not_a_duplicate(db_session, workspace):
+    """ACTIVE is running work: cancelling it would interrupt the run it carries."""
+    running = _entry(db_session, workspace, "running", status=QueuePosition.ACTIVE)
+    _second_entry_for(db_session, running)
+
+    assert ONE_WAITING_ENTRY_PER_TICKET.detect(db_session) == []
+
+
+def test_two_tickets_each_with_one_entry_are_not_duplicates(db_session, workspace):
+    _entry(db_session, workspace, "one")
+    _entry(db_session, workspace, "two")
+
+    assert ONE_WAITING_ENTRY_PER_TICKET.detect(db_session) == []

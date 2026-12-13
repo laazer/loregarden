@@ -272,6 +272,71 @@ def _reclaim_busy_lanes(session: Session, violations: Sequence[Violation]) -> in
     return repaired
 
 
+def _duplicate_waiting_entries(session: Session) -> list[QueuedRun]:
+    """Every waiting entry but the earliest, per ticket. The earliest is the release."""
+    waiting = list(
+        session.exec(
+            select(QueuedRun)
+            .where(col(QueuedRun.status).in_(WAITING_STATUSES))
+            .order_by(col(QueuedRun.created_at))
+        ).all()
+    )
+    seen: set[str] = set()
+    extras: list[QueuedRun] = []
+    for entry in waiting:
+        if entry.ticket_id in seen:
+            extras.append(entry)
+        else:
+            seen.add(entry.ticket_id)
+    return extras
+
+
+def duplicate_waiting_entries(session: Session) -> list[Violation]:
+    return [
+        Violation(
+            subject_id=entry.id,
+            ticket_id=entry.ticket_id,
+            entered_at=entry.created_at,
+            detail=(
+                f"lane {entry.slot_number} entry {entry.id} is a second entry queued to run the "
+                "same ticket an earlier waiting entry already carries"
+            ),
+        )
+        for entry in _duplicate_waiting_entries(session)
+    ]
+
+
+def cancel_duplicate_waiting_entries(session: Session, violations: Sequence[Violation]) -> int:
+    """Cancel the extras, keeping the earliest. Re-read: a lane may have started one.
+
+    Only a waiting entry is cancelled, so nothing that holds a slot is touched
+    and no running work is interrupted.
+    """
+    wanted = {violation.subject_id for violation in violations}
+    extras = [entry for entry in _duplicate_waiting_entries(session) if entry.id in wanted]
+    for entry in extras:
+        entry.status = QueuePosition.CANCELLED
+        entry.failure_reason = "A single entry already carries this ticket's release."
+        session.add(entry)
+    session.commit()
+    return len(extras)
+
+
+ONE_WAITING_ENTRY_PER_TICKET = Invariant(
+    name="one_waiting_entry_per_ticket",
+    ticket="lg-carry-product-3297",
+    statement="no ticket has more than one lane entry waiting to run it",
+    detect=duplicate_waiting_entries,
+    repair=cancel_duplicate_waiting_entries,
+    reentry=InvariantReentry.DEFECT,
+    since=date(2026, 12, 13),
+    prevented_by=(
+        "server/tests/test_dependency_release.py"
+        "::test_a_held_ticket_whose_entry_is_already_queued_is_not_released_again"
+    ),
+)
+
+
 EVERY_BUSY_LANE_HAS_AN_OCCUPANT = Invariant(
     name="every_busy_lane_has_an_occupant",
     ticket="lg-milestone-that-775",

@@ -19,6 +19,8 @@ from loregarden.models.domain import (
     OrchestrationRun,
     OrchestrationRunStatus,
     OrchestratorDecision,
+    QueuedRun,
+    QueuePosition,
     RunStatus,
     StageStatus,
     Ticket,
@@ -215,6 +217,35 @@ def test_a_held_ticket_is_resumed_once_its_prerequisite_lands(db_session, runnin
     )
     (requests,) = start.call_args.args
     assert [request.ticket_id for request in requests] == [ticket.id]
+    assert releasable_tickets(db_session) == []
+
+
+def test_a_held_ticket_whose_entry_is_already_queued_is_not_released_again(db_session, running):
+    """One release, one entry. An entry that cannot start yet is still a release.
+
+    `reload_hold` holding lane starts, or a full pool, leaves the entry queued
+    and its claimed orchestration ends; nothing ran, so `ran_since` stays false.
+    Reading only that reserved another entry every pass: lor-what-new-110 held
+    24 live entries behind one 40-minute hold, each queued to run its stage.
+    """
+    ticket, _, prerequisite = running
+    _held_in_progress(db_session, ticket, prerequisite)
+    prerequisite.state = TicketState.WONT_DO
+    db_session.add(prerequisite)
+    db_session.commit()
+    assert [t.id for t in releasable_tickets(db_session)] == [ticket.id]
+
+    db_session.add(
+        QueuedRun(
+            ticket_id=ticket.id,
+            workspace_id=ticket.workspace_id,
+            slot_number=1,
+            position=1,
+            status=QueuePosition.QUEUED,
+        )
+    )
+    db_session.commit()
+
     assert releasable_tickets(db_session) == []
 
 
