@@ -11,7 +11,7 @@ import { FinishCard } from "../workbench/FinishCard";
 
 jest.mock("../../../api/client", () => {
   const actual = jest.requireActual("../../../api/client");
-  return { ...actual, api: { ...actual.api, initiativePlan: jest.fn(), setDrive: jest.fn() } };
+  return { ...actual, api: { ...actual.api, initiativePlan: jest.fn(), setDrive: jest.fn(), setAutopilot: jest.fn() } };
 });
 
 const mockedApi = api as jest.Mocked<typeof api>;
@@ -62,7 +62,7 @@ const DRIVE_OFF: DriveView = {
 function planWith(done: DoneLedger, paused = "", drive: Partial<DriveView> = {}): InitiativePlan {
   return {
     done_ledger: done,
-    autopilot: { enabled: !paused, paused_reason: paused },
+    autopilot: { enabled: !paused, paused_reason: paused, max_parallel: 4, in_flight: 1 },
     drive: { ...DRIVE_OFF, ...drive },
   } as unknown as InitiativePlan;
 }
@@ -253,5 +253,46 @@ describe("FinishCard's Drive switch", () => {
     const toggle = await screen.findByRole("switch", { name: "Drive off" });
     expect(toggle).toBeDisabled();
     expect(toggle).toHaveAttribute("title", expect.stringMatching(/Open a chat focused on this initiative/));
+  });
+});
+
+describe("FinishCard's run-at-once cap", () => {
+  beforeEach(() => {
+    mockedApi.initiativePlan.mockReset();
+    mockedApi.setAutopilot.mockReset();
+  });
+
+  it("shows the plan's cap and saves a new one with the autopilot off", async () => {
+    mockedApi.initiativePlan.mockResolvedValue(planWith(SOME_WORK, "paused"));
+    const saved = planWith(SOME_WORK, "paused");
+    (saved.autopilot as { max_parallel: number }).max_parallel = 2;
+    mockedApi.setAutopilot.mockResolvedValue(saved);
+    wrap(<FinishCard initiatives={[INITIATIVE]} busy={false} onDrive={jest.fn()} />);
+
+    const cap = await screen.findByRole("combobox", { name: "Most tickets that run at once" });
+    expect(cap).toHaveValue("4");
+    expect(screen.getByText("1 running · caps the autopilot and this chat")).toBeInTheDocument();
+    fireEvent.change(cap, { target: { value: "2" } });
+
+    await waitFor(() =>
+      expect(mockedApi.setAutopilot).toHaveBeenCalledWith("init-uuid", { max_parallel: 2 }),
+    );
+    await waitFor(() => expect(cap).toHaveValue("2"));
+  });
+
+  it("holds the picker while the change is in flight, and keeps the server's cap when it fails", async () => {
+    mockedApi.initiativePlan.mockResolvedValue(planWith(SOME_WORK));
+    let reject: (e: unknown) => void = () => {};
+    mockedApi.setAutopilot.mockReturnValue(new Promise((_, no) => (reject = no)));
+    wrap(<FinishCard initiatives={[INITIATIVE]} busy={false} onDrive={jest.fn()} />);
+
+    const cap = await screen.findByRole("combobox", { name: "Most tickets that run at once" });
+    fireEvent.change(cap, { target: { value: "8" } });
+
+    await waitFor(() => expect(cap).toBeDisabled());
+    expect(screen.getByText("Saving…")).toBeInTheDocument();
+    reject(new ApiError(500, "cap exploded"));
+    await waitFor(() => expect(cap).not.toBeDisabled());
+    expect(cap).toHaveValue("4");
   });
 });
