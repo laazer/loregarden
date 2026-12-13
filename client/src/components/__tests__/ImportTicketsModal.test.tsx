@@ -20,9 +20,14 @@ jest.mock("../ImportTicketFileExplorer", () => {
       onToggleFiles: (files: File[], checked: boolean) => void;
       disabled: boolean;
       startPath: string;
+      navigateTo?: string;
       onCurrentPathChange?: (path: string) => void;
     }) => (
-      <div data-testid="mock-file-explorer" data-start-path={props.startPath}>
+      <div
+        data-testid="mock-file-explorer"
+        data-start-path={props.startPath}
+        data-navigate-to={props.navigateTo ?? ""}
+      >
         {/* R12: the explorer reports the directory it is browsing. Mounting is
             itself a report, so the modal never has to guess the first one. */}
         <button
@@ -222,6 +227,36 @@ describe("the files picked", () => {
     update({ open: true });
     expect(screen.queryByText(/selected \(/i)).not.toBeInTheDocument();
     expectMode("regular");
+  });
+
+  /* UI-STATE-LOADING-EMPTY: `Back to files` closes this picker and reopens it,
+     which `open` alone cannot tell from a fresh open. A caller that can send the
+     operator back here names the session, and the same key coming back means the
+     56 files they chose are still chosen. */
+  it("survive a reopen within one session, and Continue is pressable again", async () => {
+    const { update } = renderModal({ sessionKey: "import-flow" });
+    await userEvent.click(screen.getByTestId("browse-to-elsewhere"));
+    await toggle("a.md");
+    await userEvent.click(smart());
+    await userEvent.click(continueButton());
+
+    update({ open: false });
+    update({ open: true });
+    expect(selectedNames()).toEqual(["a.md"]);
+    expectMode("smart");
+    expect(continueButton()).toBeEnabled();
+    // The folder they picked from is the root every source path is shown
+    // relative to, so the explorer reopens there rather than at its start path.
+    expect(screen.getByTestId("mock-file-explorer")).toHaveAttribute("data-navigate-to", "/elsewhere");
+  });
+
+  it("are cleared when the session key says this is a different open", async () => {
+    const { update } = renderModal({ sessionKey: "open-1" });
+    await toggle("a.md");
+
+    update({ open: false });
+    update({ open: true, sessionKey: "open-2" });
+    expect(screen.queryByText(/selected \(/i)).not.toBeInTheDocument();
   });
 
   it("survive a change of error, loading or workspace while it is open", async () => {

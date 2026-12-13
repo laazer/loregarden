@@ -140,6 +140,11 @@ export function ImportTicketsFlow({ workspaceSlug, browsePath, onClose }: Import
     <>
       <ImportTicketsModal
         open={!confirming}
+        /* Mounting this flow is the genuine open, so the picker has exactly one
+           session for the flow's lifetime: `Back to files` closes and reopens it
+           (`open={!confirming}`) and the operator's 56 chosen files survive the
+           round trip instead of being re-picked. */
+        sessionKey="import-flow"
         workspaceSlug={workspaceSlug}
         initialBrowsePath={browsePath}
         isLoading={picking}
