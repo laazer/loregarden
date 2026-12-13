@@ -31,10 +31,18 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
-from tests.repo_paths import OWN_CHECKOUT_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT, find_repo_root
 from tests.toolchain import NPM_CI, require_commands, require_path
 
 _ROOT = OWN_CHECKOUT_ROOT
+
+#: The checkout THIS file is in, found from this file rather than from whichever
+#: `tests.repo_paths` got imported. Run from the repo root instead of `server/`,
+#: `tests` resolves out of the primary checkout's installed package, so
+#: `OWN_CHECKOUT_ROOT` names that tree while this file is collected from the
+#: worktree: every waiver reads as absent and the suite reports sixteen failures
+#: indistinguishable from real ones. Checked below as one error naming the fix.
+_THIS_CHECKOUT = find_repo_root(Path(__file__).parent, environ={})
 _GATE = _ROOT / ".lefthook" / "scripts" / "ts_ux_states_check.cjs"
 _WAIVERS = _ROOT / ".lefthook" / "scripts" / "gate_waivers.cjs"
 _ESTREE = _ROOT / "client" / "node_modules" / "@typescript-eslint" / "typescript-estree"
@@ -116,6 +124,11 @@ WRAPPERS = {
 def _toolchain() -> None:
     require_commands("node")
     require_path(_ESTREE, NPM_CI)
+    assert _ROOT == _THIS_CHECKOUT, (
+        f"this file is in {_THIS_CHECKOUT} but is grading {_ROOT}, so every assertion below "
+        "is about a tree that does not hold the change; run pytest from `server/`, not the "
+        "repo root, or unset LOREGARDEN_REPO_ROOT"
+    )
 
 
 def _min_reason_chars() -> int:
@@ -382,28 +395,40 @@ def test_the_marker_is_what_clears_the_finding_and_not_a_word_in_its_reason(
 
 
 def test_ac2_is_verified_as_a_pair_of_runs_over_the_real_tree() -> None:
-    """AC2, both runs in one test so the vacuous one can never stand alone.
+    """AC2's two runs, in one test so the vacuous one can never stand alone.
 
-    RUN 1 (`--scope branch --base main`) is the committed command. It passes
-    today on an untouched tree because the gate is touched-line scoped and no
-    span is touched; after the waivers land it examines the five touched spans
-    and must still pass. Necessary, never sufficient.
+    RUN 1 (`--scope branch --base main`) is the committed command, and `exit 0`
+    is the ONLY thing assertable about it. AC2 says so itself: it is touched-line
+    scoped, so it passes over a tree where no span is touched. An earlier
+    revision of this test also asserted its verdict line, and added a
+    `--scope worktree` leg — both encode commit state rather than the change.
+    `worktree` selects uncommitted work, so that leg was green on the
+    implementer's dirty tree and red at HEAD the moment the orchestrator
+    committed the stage; the same is true of the verdict line here once this
+    lands on main and `main...HEAD` selects nothing. A test that needs the tree
+    to be dirty, or the branch to be unmerged, is testing neither.
+
+    So RUN 1 asserts only that the gate reports no finding at branch scope, and
+    the sufficiency AC2 demands comes from two places that cannot go vacuous:
+    RUN 3 below, and the per-file control
+    (`test_the_marker_is_what_clears_the_finding_and_not_a_word_in_its_reason`),
+    which builds its own tree and grades each file with and without its waiver.
 
     RUN 2 (`--all`) is the run that can fail. Asserted per file, never on the
-    exit code: it reports findings from other families in other files that this
-    ticket does not own, so it exits non-zero before and after.
+    exit code: it reports findings from other families in files this ticket does
+    not own, so it exits non-zero before and after.
+
+    RUN 3 is RUN 2 narrowed to the five named files — the same `--all` scope
+    with an explicit list. Not a third criterion run; the evidence that RUN 2's
+    silence about these five is a pass and not an absence. `--all` ignores diff
+    scoping entirely (`scanAll` makes the touched-line set null), so this run
+    grades all five whatever the tree's commit state, on a branch or on main.
     """
     require_commands("git")
-    for scope in (("--scope", "branch", "--base", "main"), ("--scope", "worktree")):
-        # `worktree` as well as the committed command: that is the scope the
-        # orchestration gates run at every stage transition, and the scope whose
-        # shared helper selected nothing — the bug that filed this ticket.
-        run1 = _gate(_ROOT, *scope)
-        assert run1.returncode == 0, f"RUN 1 {scope} failed: {run1.stdout}{run1.stderr}"
-        assert PASSED in run1.stdout, f"RUN 1 {scope} printed no verdict: {run1.stdout!r}"
+    run1 = _gate(_ROOT, "--scope", "branch", "--base", "main")
+    assert run1.returncode == 0, f"RUN 1 reported a finding: {run1.stdout}{run1.stderr}"
 
     run2 = _gate(_ROOT, "--all")
-    assert run2.stdout or run2.stderr, "RUN 2 printed nothing at all — it examined no files"
     offenders = sorted(
         {
             form.path
@@ -416,6 +441,13 @@ def test_ac2_is_verified_as_a_pair_of_runs_over_the_real_tree() -> None:
         "the --all run still reports a form-laid-out-on-the-page finding in "
         f"{offenders}:\n" + "\n".join(_inline_form_findings(run2))
     )
+
+    run3 = _gate(_ROOT, "--all", *(str(_SRC / form.path) for form in FORMS))
+    assert PASSED in run3.stdout, (
+        "the gate printed no verdict over the five files it was handed by name, so RUN 2's "
+        f"silence about them is not evidence it read them: {run3.stdout!r} {run3.stderr!r}"
+    )
+    assert run3.returncode == 0, f"RUN 3 over the five named files failed: {run3.stderr}"
 
 
 def test_the_audit_family_label_is_not_a_string_the_gates_print() -> None:
