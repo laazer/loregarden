@@ -30,13 +30,17 @@ test workspace the `client` fixture seeds, in an isolated database.
 from __future__ import annotations
 
 import re
+from copy import deepcopy
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 from loregarden.config import settings
-from loregarden.models.domain import Ticket, TicketDependency
+from loregarden.models.domain import Ticket, TicketDependency, Workspace
+from sqlalchemy.engine import Engine
 from sqlmodel import Session, select
+from tests.db_templates import copy_database
 
 CORPUS = Path(__file__).parent / "fixtures" / "tinkercg_backlog"
 
@@ -189,13 +193,16 @@ def batch_parent_fixture(client: TestClient) -> str:
     raise AssertionError("the seeded test workspace has no capability to parent under")
 
 
-@pytest.fixture(name="imported")
-def imported_fixture(client: TestClient, corpus_paths: list[str], batch_parent: str) -> dict:
-    """Preview the 56 files, then import them, and hand back both payloads.
+@dataclass(frozen=True)
+class _ImportedCorpus:
+    """The corpus imported once: the database it left, and the two payloads."""
 
-    Built as a fixture so a setup failure is a setup failure: an assertion in a
-    test body here would read as a defect in whatever the test was about.
-    """
+    database: Path
+    payloads: dict
+
+
+def _import_corpus(client: TestClient, corpus_paths: list[str], batch_parent: str) -> dict:
+    """Preview the 56 files, then import them, and hand back both payloads."""
     preview = client.post(
         "/api/tickets/import/preview-paths",
         json={
@@ -216,6 +223,89 @@ def imported_fixture(client: TestClient, corpus_paths: list[str], batch_parent: 
         },
     )
     return {"preview": preview_body, "status": result.status_code, "result": result.json()}
+
+
+def _restore(template: _ImportedCorpus, engine: Engine) -> None:
+    """Copy the template over this test's database, keeping its own workspace repo.
+
+    The template was written by the first test that paid for the import, whose
+    `client` had pointed the seeded workspace at a repository under *its* tmp
+    path — a directory this test does not have. So the repo path this test was
+    given is read before the copy and written back after, the way
+    `tests/prod_shape_templates.py` does it.
+    """
+    database = Path(engine.url.database)
+    with Session(engine) as session:
+        repo_path = _seeded_workspace(session).repo_path
+    engine.dispose()
+    copy_database(template.database, database)
+    # Outside any transaction, where SQLite honours it (as `isolated_db` sets it).
+    with engine.connect() as conn:
+        conn.exec_driver_sql("PRAGMA journal_mode=WAL")
+    with Session(engine) as session:
+        workspace = _seeded_workspace(session)
+        workspace.repo_path = repo_path
+        session.add(workspace)
+        session.commit()
+
+
+def _seeded_workspace(session: Session) -> Workspace:
+    return session.exec(select(Workspace).where(Workspace.slug == "loregarden")).one()
+
+
+@pytest.fixture(name="imported_corpus", scope="module")
+def imported_corpus_fixture(tmp_path_factory) -> list:
+    """One slot for the module's single import, filled by whichever test pays first.
+
+    Module scope, not session: the template holds a database the seeded
+    workspace's own rows are part of, and it is read inside this file's own run.
+    """
+    return []
+
+
+@pytest.fixture(name="imported_here")
+def imported_here_fixture(
+    client: TestClient,
+    corpus_paths: list[str],
+    batch_parent: str,
+    isolated_db: Engine,
+    imported_corpus: list,
+    tmp_path_factory,
+) -> dict:
+    """The 56 files imported into *this test's* database, and both payloads.
+
+    For a test that reads the rows the import wrote. Importing cost ~1.7s of
+    function-scoped setup and eight tests asked for it: CI failed the module on
+    the per-module setup budget (33.48s against 30.00s, run 49110564075) while
+    every test passed. So the first test to ask pays once, snapshots the
+    database the import left, and every later test copies that snapshot (~1ms)
+    instead of importing again. The rows are the same rows: the seeded database
+    is a copy of one template, and the import is deterministic over a corpus
+    checked byte-for-byte above.
+
+    Built as a fixture so a setup failure is a setup failure: an assertion in a
+    test body here would read as a defect in whatever the test was about.
+    """
+    if imported_corpus:
+        _restore(imported_corpus[0], isolated_db)
+        return deepcopy(imported_corpus[0].payloads)
+
+    payloads = _import_corpus(client, corpus_paths, batch_parent)
+    database = tmp_path_factory.mktemp("tinkercg-imported") / "imported.db"
+    copy_database(Path(isolated_db.url.database), database)
+    imported_corpus.append(_ImportedCorpus(database=database, payloads=payloads))
+    return deepcopy(payloads)
+
+
+@pytest.fixture(name="imported")
+def imported_fixture(imported_here: dict) -> dict:
+    """The payloads of one import of the corpus.
+
+    For a test that reads only the preview and result payloads, never the rows.
+    It costs the same as `imported_here` now that the import is paid once per
+    module, and asking for it says which of the two a test depends on.
+    """
+    return imported_here
 
 
 def _edges_by_tc_id(session: Session) -> set[tuple[str, str]]:
@@ -260,7 +350,7 @@ def test_the_corpus_creates_fifty_six_tickets(imported: dict):
 
 
 def test_the_forty_in_batch_edges_connect_exactly_the_expected_endpoint_pairs(
-    imported: dict, isolated_db
+    imported_here: dict, isolated_db
 ):
     """Criterion 1 + R6/X2. Compared as a SET OF RESOLVED PAIRS, not a count.
 
@@ -273,19 +363,19 @@ def test_the_forty_in_batch_edges_connect_exactly_the_expected_endpoint_pairs(
         assert _edges_by_tc_id(session) == EXPECTED_EDGES
 
 
-def test_the_result_counts_the_forty_edges_it_actually_wrote(imported: dict, isolated_db):
+def test_the_result_counts_the_forty_edges_it_actually_wrote(imported_here: dict, isolated_db):
     """R9 + X3. `edges_created` must agree with the database.
 
     Reported and stored are two answers to one question; a service that counts
     its intentions rather than its writes disagrees with the rows the moment
     `add_dependency` raises after the commit.
     """
-    assert imported["result"]["edges_created"] == 40
+    assert imported_here["result"]["edges_created"] == 40
     with Session(isolated_db) as session:
         assert len(_edges_by_tc_id(session)) == 40
 
 
-def test_no_edge_points_outside_the_imported_batch(imported: dict, isolated_db):
+def test_no_edge_points_outside_the_imported_batch(imported_here: dict, isolated_db):
     """R8. A foreign marker produces NO edge — not an edge to a stub ticket.
 
     Kills an implementation that "resolves" `adam Sprint 1` by creating a
@@ -306,7 +396,7 @@ def test_every_line_naming_something_outside_the_workspace_is_listed_not_dropped
 
 
 def test_every_dependency_line_survives_verbatim_in_the_stored_description(
-    imported: dict, isolated_db
+    imported_here: dict, isolated_db
 ):
     """Criterion 1 + R2. The bullets are kept as written, in the description.
 
@@ -331,7 +421,7 @@ def test_every_dependency_line_survives_verbatim_in_the_stored_description(
             assert bullet in stored[tc_id], (tc_id, bullet)
 
 
-def test_each_ticket_records_the_file_it_was_imported_from(imported: dict, isolated_db):
+def test_each_ticket_records_the_file_it_was_imported_from(imported_here: dict, isolated_db):
     """Criterion 1 + R5. `source_ref` is that ticket's OWN absolute source path.
 
     Checked per ticket, not "every row is non-empty": an `on_insert` closure
@@ -352,8 +442,8 @@ def test_each_ticket_records_the_file_it_was_imported_from(imported: dict, isola
     assert len(set(by_id.values())) == 56
 
 
-def test_source_ref_stays_empty_on_tickets_no_import_created(imported: dict, isolated_db):
-    """R5. The column means "imported from this file", so a seeded ticket's is
+def test_source_ref_stays_empty_on_tickets_no_import_created(imported_here: dict, isolated_db):
+    """R5. The column means "imported_here from this file", so a seeded ticket's is
     `""` — not the importing run's path leaking onto unrelated rows."""
     with Session(isolated_db) as session:
         others = [
@@ -678,7 +768,7 @@ def test_the_convergence_loop_terminates_on_a_self_referential_file(
 
 
 def test_importing_the_corpus_twice_is_refused_rather_than_duplicated(
-    imported: dict, client: TestClient, corpus_paths: list[str], batch_parent: str
+    imported_here: dict, client: TestClient, corpus_paths: list[str], batch_parent: str
 ):
     """X1, generalised. A second run of the same corpus must not silently
     create 56 more tickets over the first 56.
