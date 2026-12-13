@@ -30,16 +30,8 @@
 const fs = require("fs");
 const path = require("path");
 
-const { requireClientModule } = require("./gate_client_modules.cjs");
-const {
-  untrackedPaths,
-  stagedAdditions,
-  isTestFile,
-  parseArgv,
-  filesToCheck,
-  tsSourceRoot,
-  allSourceFiles,
-} = require("./ts_git_diff.cjs");
+const { requireClientModule, EX_UNAVAILABLE } = require("./gate_client_modules.cjs");
+const { isTestFile, parseArgv, resolveGateScope, runGate } = require("./ts_gate_scope.cjs");
 const { waiversFor, spanTouched, shortWaiverErrors } = require("./gate_waivers.cjs");
 const styles = require("./text_overflow_styles.cjs");
 
@@ -269,78 +261,79 @@ function cssErrors(filePath, content, flag, classIndex, usages) {
 // --------------------------------------------------------------------------- //
 
 const invocation = parseArgv(process.argv.slice(2), SOURCE);
-const { repoRoot, diffScope, baseRef, label, scanAll } = invocation;
-const args = filesToCheck(invocation);
+const { label } = invocation;
 
-if (args.length === 0) {
-  process.exit(0);
-}
+async function run() {
+  // `sourceFiles` is the whole tree under the detected root, not scoped to the
+  // diff: the class index and the usage index both need every stylesheet and
+  // every component, since a change on line N of a shared class can only be
+  // judged against every place that class renders data.
+  const { files: args, touched, repoRoot, sourceFiles } = await resolveGateScope(invocation);
+  if (args.length === 0) {
+    return 0;
+  }
 
-const sourceRoot = tsSourceRoot(repoRoot);
-const built = styles.buildClassIndex(allSourceFiles(sourceRoot, CSS), parseCss);
-errors.push(...built.errors);
-const classIndex = built.index;
+  const built = styles.buildClassIndex(sourceFiles.filter((f) => CSS.test(f)), parseCss);
+  errors.push(...built.errors);
+  const classIndex = built.index;
 
-let ts = null;
-function typescript() {
-  // Not `??=`: Node <15 cannot parse it, and the gate must load there far enough to report itself unavailable.
-  if (ts === null) ts = requireClientModule("typescript");
-  return ts;
-}
+  let ts = null;
+  function typescript() {
+    // Not `??=`: Node <15 cannot parse it, and the gate must load there far enough to report itself unavailable.
+    if (ts === null) ts = requireClientModule("typescript");
+    return ts;
+  }
 
-/** class → elements rendering data in it, across the whole tree; built on first need. */
-let usageIndex = null;
-function usages() {
-  if (usageIndex) return usageIndex;
-  usageIndex = new Map();
-  for (const file of allSourceFiles(sourceRoot, TSX)) {
-    if (isTestFile(file)) continue;
-    const rel = path.relative(repoRoot, file);
-    for (const el of dataElements(typescript(), rel, fs.readFileSync(file, "utf8"))) {
-      for (const cls of el.classes) {
-        if (!usageIndex.has(cls)) usageIndex.set(cls, []);
-        usageIndex.get(cls).push(el);
+  /** class → elements rendering data in it, across the whole tree; built on first need. */
+  let usageIndex = null;
+  function usages() {
+    if (usageIndex) return usageIndex;
+    usageIndex = new Map();
+    for (const file of sourceFiles.filter((f) => TSX.test(f))) {
+      if (isTestFile(file)) continue;
+      const rel = path.relative(repoRoot, file);
+      for (const el of dataElements(typescript(), rel, fs.readFileSync(file, "utf8"))) {
+        for (const cls of el.classes) {
+          if (!usageIndex.has(cls)) usageIndex.set(cls, []);
+          usageIndex.get(cls).push(el);
+        }
       }
     }
+    return usageIndex;
   }
-  return usageIndex;
-}
 
-const untracked = new Set(
-  diffScope === "worktree" ? untrackedPaths(repoRoot).map((p) => path.resolve(repoRoot, p)) : [],
-);
+  for (const filePath of args) {
+    if (isTestFile(filePath)) continue;
+    const content = fs.readFileSync(filePath, "utf8");
+    const lines = content.split("\n");
+    const waivers = waiversFor(ALLOW_MARKER, lines);
+    // The touched-line set comes from the scope that was RESOLVED, never from a
+    // fresh diff of this file against HEAD: on a clean tree that yields an empty
+    // added set, filters every finding out, and reproduces the silent-pass bug
+    // this gate's sibling checks fixed (lg-carry-product-3279). `--all` answers
+    // `null`, which `spanTouched` reads as "every line counts".
+    const { added } = touched(filePath, lines.length);
 
-for (const filePath of args) {
-  if (isTestFile(filePath)) continue;
-  const content = fs.readFileSync(filePath, "utf8");
-  const lines = content.split("\n");
-  const waivers = waiversFor(ALLOW_MARKER, lines);
-  const absolute = path.resolve(filePath);
-  const repoRel = path.relative(repoRoot, absolute);
-  // `--all` ignores diff scoping entirely: null means "every line counts".
-  const added = scanAll
-    ? null
-    : stagedAdditions(repoRel, repoRoot, diffScope, baseRef, untracked.has(absolute), lines.length)
-        .added;
-  if (added !== null && added.size === 0) continue;
-
-  const found = [];
-  const flag = flagger(found, filePath, added, waivers);
-  if (TSX.test(filePath)) tsxErrors(typescript(), filePath, content, flag, classIndex);
-  else errors.push(...cssErrors(filePath, content, flag, classIndex, usages));
-  errors.push(...found);
-  errors.push(
-    ...shortWaiverErrors(ALLOW_MARKER, filePath, lines, added, waivers, "say why this text always fits"),
-  );
-}
-
-if (errors.length > 0) {
-  console.error(`${label}: text overflow check failed:`);
-  for (const err of errors) {
-    console.error(` - ${err}`);
+    const found = [];
+    const flag = flagger(found, filePath, added, waivers);
+    if (TSX.test(filePath)) tsxErrors(typescript(), filePath, content, flag, classIndex);
+    else errors.push(...cssErrors(filePath, content, flag, classIndex, usages));
+    errors.push(...found);
+    errors.push(
+      ...shortWaiverErrors(ALLOW_MARKER, filePath, lines, added, waivers, "say why this text always fits"),
+    );
   }
-  process.exit(1);
+
+  if (errors.length > 0) {
+    console.error(`${label}: text overflow check failed:`);
+    for (const err of errors) {
+      console.error(` - ${err}`);
+    }
+    return 1;
+  }
+
+  console.log(`${label}: text overflow checks passed.`);
+  return 0;
 }
 
-console.log(`${label}: text overflow checks passed.`);
-process.exit(0);
+runGate(label, run, EX_UNAVAILABLE);

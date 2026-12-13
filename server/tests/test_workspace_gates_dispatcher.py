@@ -6,7 +6,9 @@ even after one fails, and the exit code keeps "could not run" (69) apart from
 "failed" (1) so the orchestration runner routes each to the right handler.
 
 The checkers are replaced with stubs that log their argv and exit with a code
-read from the environment, so these pin the dispatcher, not the rules.
+read from the environment, so these pin the dispatcher, not the rules. Each stub
+also prints an `examined N file(s)` line, because a gate that prints none is no
+longer a pass — `test_gate_verdict_lines.py` is where that rule lives.
 """
 
 import os
@@ -29,6 +31,7 @@ from pathlib import Path
 name = Path(__file__).name
 with open(os.environ["GATE_LOG"], "a") as log:
     log.write(name + " " + " ".join(sys.argv[1:]) + "\\n")
+print("gate: examined 3 file(s) — worktree and branch changes since main")
 sys.exit(int(os.environ.get("EXIT_" + name.split(".")[0], "0")))
 """
 
@@ -36,6 +39,7 @@ _TS_STUB = """const fs = require("fs");
 const path = require("path");
 const name = path.basename(__filename);
 fs.appendFileSync(process.env.GATE_LOG, name + " " + process.argv.slice(2).join(" ") + "\\n");
+console.log("gate: examined 3 file(s) — worktree and branch changes since main");
 process.exit(Number(process.env["EXIT_" + name.split(".")[0]] || "0"));
 """
 
@@ -240,7 +244,9 @@ def test_gate_output_reaches_stdout(stubbed: Path, tmp_path: Path):
     """The orchestration runner reports stderr *instead of* stdout when both
     exist, so one gate's warning on stderr would hide another's findings."""
     (stubbed / "ts_ux_states_check.cjs").write_text(
-        'console.error("x.ts:3: finding"); process.exit(1);\n'
+        'console.log("gate: examined 1 file(s) — staged changes");\n'
+        'console.error("x.ts:3: finding");\n'
+        "process.exit(1);\n"
     )
     result, _ = _run(stubbed, "x.ts")
     assert "x.ts:3: finding" in result.stdout
