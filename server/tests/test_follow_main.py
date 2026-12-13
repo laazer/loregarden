@@ -565,6 +565,74 @@ def test_outside_work_heard_within_the_lease_still_holds_the_reload(
     assert not repos.sentinel.exists()
 
 
+def _stalled_builtin_work(
+    session: Session, workspace: Workspace, *, quiet_for: timedelta, with_agent: bool
+) -> None:
+    """A builtin orchestration last heard `quiet_for` ago, with or without a live agent.
+
+    The shape of orch_9b17fc on 2026-12-13: RUNNING with its stage already done,
+    `last_seen_at` never moved past `started_at`, and no agent beneath it.
+    """
+    heard = datetime.now(timezone.utc) - quiet_for
+    ticket = make_ticket(
+        session,
+        workspace_id=workspace.id,
+        external_id="lg-stalled-1",
+        state=TicketState.IN_PROGRESS,
+    )
+    orch = make_orchestration_run(
+        session, workspace_id=workspace.id, ticket_id=ticket.id, run_code="orch_stalled"
+    )
+    orch.status = OrchestrationRunStatus.RUNNING
+    orch.driver = OrchestrationDriver.BUILTIN_AUTOPILOT
+    orch.started_at = heard
+    orch.last_seen_at = heard
+    session.add_all([ticket, orch])
+    session.commit()
+    if with_agent:
+        make_agent_run(
+            session,
+            workspace_id=workspace.id,
+            ticket_id=ticket.id,
+            run_code="run_stalled",
+            orchestration_run_id=orch.id,
+            stage_key="implement",
+            status=RunStatus.RUNNING,
+            started_at=heard,
+        )
+
+
+def test_a_builtin_driver_that_stopped_advancing_does_not_hold_the_reload(
+    db_session: Session, workspace: Workspace, repos: Repos, caplog
+):
+    """The reload is what clears it, so waiting on it idles every lane for nothing."""
+    _stalled_builtin_work(db_session, workspace, quiet_for=timedelta(hours=1), with_agent=False)
+    landed = repos.land("server/app.py", "VERSION = 2\n")
+
+    status = _tick(db_session, workspace)
+
+    assert status.state is FollowMainState.RELOADING
+    assert repos.head() == landed
+    assert repos.sentinel.exists()
+    assert "orch_stalled its driver has stopped advancing it" in caplog.text
+
+
+def test_a_builtin_run_with_an_agent_working_under_it_still_holds_the_reload(
+    db_session: Session, workspace: Workspace, repos: Repos
+):
+    """A long stage renews nothing; its agent is the liveness, and a reload would kill it."""
+    before = repos.head()
+    _stalled_builtin_work(db_session, workspace, quiet_for=timedelta(hours=1), with_agent=True)
+    repos.land("server/app.py", "VERSION = 2\n")
+
+    status = _tick(db_session, workspace)
+
+    assert status.state is FollowMainState.WAITING_FOR_IDLE
+    assert "active_orchestrations" in status.detail
+    assert repos.head() == before
+    assert not repos.sentinel.exists()
+
+
 def test_silent_outside_work_does_not_excuse_work_this_server_runs(
     db_session: Session, workspace: Workspace, repos: Repos
 ):
