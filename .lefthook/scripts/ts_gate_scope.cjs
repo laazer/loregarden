@@ -114,6 +114,7 @@ const SUFFIXES_BY_PATTERN = new Map([
   [String(/\.(ts|tsx)$/), [".ts", ".tsx"]],
   [String(/\.tsx?$/), [".ts", ".tsx"]],
   [String(/\.(ts|tsx|css)$/), [".ts", ".tsx", ".css"]],
+  [String(/\.(css|tsx)$/), [".tsx", ".css"]],
   [String(/\.css$/), [".css"]],
 ]);
 

@@ -62,6 +62,11 @@ GATES = [
     ),
     pytest.param(["node", str(_SCRIPTS / "ts_type_check.cjs")], "client/src/m.css", id="ts-type"),
     pytest.param(
+        ["node", str(_SCRIPTS / "ts_text_overflow_check.cjs")],
+        "client/src/m.css",
+        id="ts-text-overflow",
+    ),
+    pytest.param(
         ["node", str(_SCRIPTS / "ts_no_silent_failures_check.cjs")],
         "client/src/m.ts",
         id="ts-silent",

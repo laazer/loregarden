@@ -108,12 +108,13 @@ function InitiativeLedger({ initiativeId, title }: { initiativeId: string; title
       </p>
     );
   }
+  const progress = ledger.finished ? "finished" : `${settled(ledger)} of ${ledger.total} on main`;
   return (
     <div className="chat-wb-finish">
       <p className="chat-wb-ticket">
         <span className="chat-wb-row-main">{title}</span>
-        <span className="chat-wb-tag">
-          {ledger.finished ? "finished" : `${settled(ledger)} of ${ledger.total} on main`}
+        <span className="chat-wb-tag" title={progress}>
+          {progress}
         </span>
       </p>
       <progress
