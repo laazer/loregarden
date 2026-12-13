@@ -11,7 +11,8 @@ autopilot tick checks it for a stall condition it has not woken for yet:
 - the autopilot's circuit breaker paused it;
 - a plan item went blocked;
 - a done item's work has sat off main past `DRIVE_LANDING_STALL_SECONDS`;
-- the autopilot is on, nothing is in flight, and every ready item it tried was refused.
+- the autopilot is on, nothing is in flight, and every ready item it tried was refused;
+- the thread's own commits sit unpushed in a workspace that pushes (a publish failed).
 
 A new condition starts an unprompted turn on the initiative's triage thread
 (the newest one focused on it), through the same unprompted-turn path a chat
@@ -59,6 +60,7 @@ from loregarden.services.baxter_chat_run_service import (
     schedule_baxter_chat_turn,
 )
 from loregarden.services.baxter_chat_service import latest_pending_turn, touch_chat_session
+from loregarden.services.chat_publish import unpushed_thread_work
 from loregarden.services.chat_wait import outstanding_for
 from loregarden.services.initiative_done_ledger import done_ledger
 from loregarden.services.initiative_drive_wakes import (
@@ -146,6 +148,7 @@ def drive_conditions(
     ctx: PlanContext,
     ledger: DoneLedgerView,
     now: datetime,
+    thread: BaxterChatSession,
 ) -> list[DriveCondition]:
     """Every stall condition present now, headline trigger first."""
     found: list[DriveCondition] = []
@@ -175,6 +178,16 @@ def drive_conditions(
                 key=f"{DriveTrigger.AUTOPILOT_IDLE}:{latest.id}",
                 trigger=DriveTrigger.AUTOPILOT_IDLE,
                 label=f"The autopilot is idle with {len(ready)} ready: {latest.detail}",
+            )
+        )
+    unpushed = unpushed_thread_work(session, thread)
+    if unpushed is not None:
+        commits = "1 commit" if unpushed.commits == 1 else f"{unpushed.commits} commits"
+        found.append(
+            DriveCondition(
+                key=f"{DriveTrigger.THREAD_UNPUSHED}:{unpushed.branch}:{unpushed.commits}",
+                trigger=DriveTrigger.THREAD_UNPUSHED,
+                label=f"This thread's {commits} on `{unpushed.branch}` were never pushed",
             )
         )
     return found
@@ -425,7 +438,7 @@ def run_drive(session: Session, initiative_id: str, *, now: datetime | None = No
             "main. Drive is off, and nothing is needed from you.",
             counts,
         )
-    present = drive_conditions(session, plan, ctx, ledger, now)
+    present = drive_conditions(session, plan, ctx, ledger, now, thread)
     keys = {c.key for c in present}
     seen = set(json.loads(plan.drive_seen_json or "[]"))
     fresh = [c for c in present if c.key not in seen]

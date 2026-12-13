@@ -195,6 +195,9 @@ class DriveTrigger(StrEnum):
     LANDING_STALLED = "landing_stalled"
     #: The autopilot is on, nothing is in flight, and every ready item it tried was refused.
     AUTOPILOT_IDLE = "autopilot_idle"
+    #: The thread's own commits sit on its branch where no remote has them,
+    #: in a workspace whose git automation pushes. Fits `trigger`'s 16 chars.
+    THREAD_UNPUSHED = "thread_unpushed"
 
 
 class DriveWakeOutcome(StrEnum):
