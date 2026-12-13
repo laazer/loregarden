@@ -183,6 +183,10 @@ pre-commit:
             # Motion check (layout-property animation, hardcoded durations, reduced-motion policy)
             glob: "client/**/*.css"
             run: bash .lefthook/scripts/ts-motion.sh {staged_files}
+          - name: ts-text-overflow
+            # Text overflow check (data in a box that cannot shrink or wrap, dead ellipsis, silent clipping)
+            glob: "client/**/*.{tsx,css}"
+            run: bash .lefthook/scripts/ts-text-overflow.sh {staged_files}
           - name: ts-unreachable
             # Every client module is imported, or names the open ticket it waits for (kept-for:)
             glob: "client/**/*.{ts,tsx}"

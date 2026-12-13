@@ -41,8 +41,8 @@ export function createQueryClient(): QueryClient {
       },
     }),
   });
-  for (const [queryKey, staleTime] of NEAR_STATIC_QUERIES) {
-    client.setQueryDefaults(queryKey, { staleTime });
+  for (const [queryKey, defaults] of NEAR_STATIC_QUERIES) {
+    client.setQueryDefaults(queryKey, defaults);
   }
   return client;
 }
@@ -75,10 +75,21 @@ export function retryUnlessRefused(failureCount: number, error: unknown): boolea
  * `["workspaces"]` carries ticket counts that move without an edit here, so it
  * gets a minute rather than five. `["runtime-options"]` is absent on purpose:
  * `useRuntimeOptionsQuery` owns its refetch policy.
+ *
+ * `meta.errorTitle` is registered here too, for the same reason the staleTime
+ * is: a Query's `meta` is last-writer-wins across its observers, so a title set
+ * on one caller is erased the moment a meta-less observer of the same key
+ * mounts beside it — `["workspaces"]` has two dozen, and `AppLayout` wraps every
+ * page, so the Console's cold-cache toast read the generic "Load". A default
+ * sits beneath every observer instead, and a caller that sets its own meta
+ * still wins.
  */
-export const NEAR_STATIC_QUERIES: ReadonlyArray<readonly [QueryKey, number]> = [
-  [["workspaces"], 60_000],
-  [["workflow-templates"], 5 * 60_000],
-  [["studio-agents"], 5 * 60_000],
-  [["studio-workflows"], 5 * 60_000],
+export const NEAR_STATIC_QUERIES: ReadonlyArray<readonly [QueryKey, QueryKeyDefaults]> = [
+  [["workspaces"], { staleTime: 60_000, meta: { errorTitle: "Load workspaces" } }],
+  [["workflow-templates"], { staleTime: 5 * 60_000 }],
+  [["studio-agents"], { staleTime: 5 * 60_000 }],
+  [["studio-workflows"], { staleTime: 5 * 60_000 }],
 ];
+
+/** The per-key defaults `createQueryClient` registers. */
+type QueryKeyDefaults = { staleTime: number; meta?: { errorTitle: string } };

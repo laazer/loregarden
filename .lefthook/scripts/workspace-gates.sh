@@ -15,10 +15,27 @@
 # gate sees only its own language's and is skipped when there are none — what
 # lefthook's per-command globs used to do.
 #
-# Every gate runs even after one fails, so one commit reports everything. Exit:
+# Every gate runs even after one fails, so one commit reports everything, and
+# every gate it dispatches gets exactly one
+#   [loregarden gates] <checker> — <verdict> (examined N file(s))
+# line, whatever it found. The count is read out of the gate's own
+# `examined N file(s)` line and that line is CONSUMED rather than re-printed, so
+# the operator's output grows by one line per gate and a gate run by hand still
+# prints its own count in its own wording.
+#
+# A gate whose output carries no count at all printed no verdict: before, that
+# gate produced no line and the run exited 0, which is how five TypeScript gates
+# examined nothing at every stage boundary for as long as their shared helper
+# read `worktree` as `HEAD` (lg-carry-product-3279). "No findings" and "no
+# input" must be different outputs, so now it is `no verdict` and 69.
+# `examined 0` is NOT that case: a `.ts` gate honestly examines zero files on a
+# Python-only diff, and failing that would block every server-only branch.
+#
+# Exit:
 #   1   any gate failed
 #   69  none failed, but at least one could not run (EX_UNAVAILABLE — the
 #       orchestration runner routes that to a human, not to the stage's agent)
+#       or printed no examined-file count at all
 #   0   all passed
 # A real failure outranks an unavailable gate: its findings are fixable now, and
 # the unavailable one still reports itself on the next run.
@@ -115,19 +132,42 @@ for gate in "${GATES[@]}"; do
   output="$("${cmd[@]}" ${flags[@]+"${flags[@]}"} ${selected[@]+"${selected[@]}"} 2>&1)"
   rc=$?
 
+  # The gate's own scope line, lifted onto the verdict. `examined` is the one
+  # word every gate here prints it with; the prose around it is the gate's.
+  examined="$(printf '%s\n' "$output" | sed -n 's/.*examined[[:space:]]\{1,\}\([0-9]\{1,\}\)[[:space:]]\{1,\}file.*/\1/p' | head -n 1)"
+  # Consumed, not re-printed: two counts per gate is the multi-line block one
+  # line per gate was chosen over. Only the first such line goes.
+  if [ -n "$examined" ]; then
+    output="$(printf '%s\n' "$output" | awk '
+      !done && /examined[[:space:]]+[0-9]+[[:space:]]+file/ { done = 1; next }
+      { print }
+    ')"
+    count=" (examined $examined file(s))"
+  else
+    count=""
+  fi
+
   if [ "$rc" -eq 0 ]; then
-    verdict="passed"
+    if [ -n "$examined" ]; then
+      verdict="passed$count"
+    else
+      # Exited 0 having said nothing about what it read. That is
+      # indistinguishable from a gate that never ran, so it is not a pass.
+      verdict="no verdict (printed no examined-file count)"
+      unavailable=1
+    fi
   elif [ "$rc" -eq "$EX_UNAVAILABLE" ]; then
-    verdict="could not run (exit $rc)"
+    verdict="could not run (exit $rc)$count"
     unavailable=1
   else
-    verdict="failed (exit $rc)"
+    # A gate that exits non-zero before it can count anything — a crash, an
+    # unresolvable scope — is still a failure, not a `no verdict`: 69 would route
+    # it to a human instead of to the agent whose code failed.
+    verdict="failed (exit $rc)$count"
     failed=1
   fi
-  if [ "$rc" -ne 0 ] || [ -n "$output" ]; then
-    echo "[loregarden gates] $checker — $verdict"
-    [ -z "$output" ] || printf '%s\n' "$output"
-  fi
+  echo "[loregarden gates] $checker — $verdict"
+  [ -z "$output" ] || printf '%s\n' "$output"
 done
 
 if [ "$failed" -eq 1 ]; then exit 1; fi
