@@ -64,6 +64,7 @@ from loregarden.services.baxter_chat_run_service import (
 from loregarden.services.baxter_chat_service import latest_pending_turn, touch_chat_session
 from loregarden.services.chat_publish import unpushed_thread_work
 from loregarden.services.chat_wait import outstanding_for
+from loregarden.services.drive_thread_work import abandoned_wait, unlanded_thread_work
 from loregarden.services.initiative_done_ledger import done_ledger
 from loregarden.services.initiative_drive_wakes import (
     ledger_counts,
@@ -179,6 +180,43 @@ def _failed_turn_condition(session: Session, thread: BaxterChatSession) -> Drive
     )
 
 
+#: How much of a waited command a condition label quotes.
+_WAIT_COMMAND_QUOTE = 80
+
+
+def _unlanded_condition(
+    session: Session, thread: BaxterChatSession, now: datetime
+) -> DriveCondition | None:
+    """The thread's pushed work, when its content is not in base and nothing is landing it."""
+    stall = timedelta(seconds=DRIVE_LANDING_STALL_SECONDS)
+    unlanded = unlanded_thread_work(session, thread, now, stall)
+    if unlanded is None:
+        return None
+    return DriveCondition(
+        key=f"{DriveTrigger.THREAD_UNLANDED}:{unlanded.branch}:{unlanded.tip}",
+        trigger=DriveTrigger.THREAD_UNLANDED,
+        label=(
+            f"This thread's work on `{unlanded.branch}` is pushed but not on main, "
+            "and nothing is landing it"
+        ),
+    )
+
+
+def _abandoned_wait_condition(session: Session, thread: BaxterChatSession) -> DriveCondition | None:
+    """Background work the thread waited on that ended, with no turn since."""
+    wait = abandoned_wait(session, thread)
+    if wait is None:
+        return None
+    return DriveCondition(
+        key=f"{DriveTrigger.WAIT_ABANDONED}:{wait.id}",
+        trigger=DriveTrigger.WAIT_ABANDONED,
+        label=(
+            f"Background work `{wait.command[:_WAIT_COMMAND_QUOTE]}` ended "
+            f"({wait.status}) and no turn picked it up"
+        ),
+    )
+
+
 def drive_conditions(
     session: Session,
     plan: InitiativePlan,
@@ -227,9 +265,14 @@ def drive_conditions(
                 label=f"This thread's {commits} on `{unpushed.branch}` were never pushed",
             )
         )
-    failed = _failed_turn_condition(session, thread)
-    if failed is not None:
-        found.append(failed)
+    unlanded = None if unpushed is not None else _unlanded_condition(session, thread, now)
+    for condition in (
+        _failed_turn_condition(session, thread),
+        unlanded,
+        _abandoned_wait_condition(session, thread),
+    ):
+        if condition is not None:
+            found.append(condition)
     return found
 
 
