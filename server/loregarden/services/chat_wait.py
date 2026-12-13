@@ -112,15 +112,27 @@ def outstanding_for(session: Session, surface: ChatSurface, key: str) -> ChatWai
     ).first()
 
 
-def continued_count(session: Session, surface: ChatSurface, key: str) -> int:
-    rows = session.exec(
-        select(ChatWait).where(
-            ChatWait.surface == surface,
-            ChatWait.thread_key == key,
-            ChatWait.status == ChatWaitStatus.CONTINUED,
-        )
-    ).all()
-    return len(rows)
+def continuation_depth(session: Session, run_id: str) -> int:
+    """How many continuations in a row led to ``run_id``, up to the cap.
+
+    A turn a person or a Drive wake started is no wait's continuation, so its
+    depth is 0 and a chain it begins gets the full allowance. The cap bounds a
+    run of turns nobody asked for; counting every continuation a thread ever had
+    would end continuation for good on a long-lived thread.
+    """
+    depth = 0
+    while depth < MAX_CHAT_WAIT_CONTINUATIONS:
+        parent = session.exec(
+            select(ChatWait).where(
+                ChatWait.continuation_run_id == run_id,
+                ChatWait.status == ChatWaitStatus.CONTINUED,
+            )
+        ).first()
+        if parent is None:
+            break
+        depth += 1
+        run_id = parent.origin_run_id
+    return depth
 
 
 class WaitLanding(BaseModel):
@@ -213,7 +225,7 @@ def timeout_copy(command: str, log_path: str) -> str:
 
 def cap_copy(command: str, log_path: str) -> str:
     return (
-        f"This thread has already continued {MAX_CHAT_WAIT_CONTINUATIONS} times "
+        f"This thread has continued {MAX_CHAT_WAIT_CONTINUATIONS} times in a row "
         f"from background work. {command} finished but another turn was not started "
         f"— ask again, or watch {log_path}."
     )

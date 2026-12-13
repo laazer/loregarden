@@ -7,7 +7,11 @@ export type DriveTrigger =
   | "autopilot_paused"
   | "member_blocked"
   | "landing_stalled"
-  | "autopilot_idle";
+  | "autopilot_idle"
+  | "thread_unpushed"
+  | "turn_failed"
+  | "thread_unlanded"
+  | "wait_abandoned";
 
 export type DriveWakeOutcome =
   | "running"
@@ -70,6 +74,10 @@ export const DRIVE_TRIGGER_ORDER: readonly DriveTrigger[] = [
   "member_blocked",
   "landing_stalled",
   "autopilot_idle",
+  "thread_unpushed",
+  "turn_failed",
+  "thread_unlanded",
+  "wait_abandoned",
 ];
 
 export const DRIVE_TRIGGER_LABEL: Record<DriveTrigger, string> = {
@@ -77,6 +85,10 @@ export const DRIVE_TRIGGER_LABEL: Record<DriveTrigger, string> = {
   member_blocked: "An item went blocked",
   landing_stalled: "A landing sat off main",
   autopilot_idle: "Autopilot idle with ready work",
+  thread_unpushed: "This thread's work was never pushed",
+  turn_failed: "This thread's last turn failed",
+  thread_unlanded: "This thread's pushed work isn't landing",
+  wait_abandoned: "Background work ended with no turn",
 };
 
 export const DRIVE_OUTCOME_LABEL: Record<DriveWakeOutcome, string> = {

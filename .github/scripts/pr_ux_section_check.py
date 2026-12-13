@@ -39,7 +39,7 @@ _COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
 _SECTION = re.compile(r"^#{2,3}\s*User-facing surfaces\s*$", re.IGNORECASE | re.MULTILINE)
 _NEXT_HEADING = re.compile(r"^#{1,3}\s", re.MULTILINE)
 _FIELD = re.compile(
-    r"^\s*[-*]?\s*\*\*(?P<name>[^*]+?)\s*:?\*\*\s*:?\s*(?P<value>.*)$", re.MULTILINE
+    r"^\s*[-*]?\s*\*\*(?P<name>[^*]+?)\s*[.:]?\*\*\s*[.:]?\s*(?P<value>.*)$", re.MULTILINE
 )
 
 

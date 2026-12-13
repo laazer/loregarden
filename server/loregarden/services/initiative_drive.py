@@ -11,7 +11,9 @@ autopilot tick checks it for a stall condition it has not woken for yet:
 - the autopilot's circuit breaker paused it;
 - a plan item went blocked;
 - a done item's work has sat off main past `DRIVE_LANDING_STALL_SECONDS`;
-- the autopilot is on, nothing is in flight, and every ready item it tried was refused.
+- the autopilot is on, nothing is in flight, and every ready item it tried was refused;
+- the thread's own commits sit unpushed in a workspace that pushes (a publish failed);
+- the thread's latest turn failed, and the operator did not stop it.
 
 A new condition starts an unprompted turn on the initiative's triage thread
 (the newest one focused on it), through the same unprompted-turn path a chat
@@ -55,11 +57,14 @@ from loregarden.models.domain import (
 from loregarden.models.domain.enums import utcnow
 from loregarden.models.domain.initiative_schemas import DoneLedgerView
 from loregarden.services.baxter_chat_run_service import (
+    CANCELLED_TURN_MESSAGE,
     mint_unprompted_turn,
     schedule_baxter_chat_turn,
 )
 from loregarden.services.baxter_chat_service import latest_pending_turn, touch_chat_session
+from loregarden.services.chat_publish import unpushed_thread_work
 from loregarden.services.chat_wait import outstanding_for
+from loregarden.services.drive_thread_work import abandoned_wait, unlanded_thread_work
 from loregarden.services.initiative_done_ledger import done_ledger
 from loregarden.services.initiative_drive_wakes import (
     ledger_counts,
@@ -140,12 +145,85 @@ def _off_main_conditions(
     return found
 
 
+#: How much of a failed turn's reply a condition label quotes.
+_FAILED_REPLY_QUOTE = 160
+
+
+def _failed_turn_condition(session: Session, thread: BaxterChatSession) -> DriveCondition | None:
+    """The thread's latest turn, when it failed and the operator did not stop it.
+
+    Each failed reply is its own condition, so a wake whose turn fails too wakes
+    again (after the minimum interval), and `DRIVE_NO_PROGRESS_WAKES` bounds the
+    retries. Without it a thread whose turn died on a restart, and then on its
+    checkout being removed, sat quiet for hours with Drive on (2026-12-12).
+    """
+    last = session.exec(
+        select(BaxterChatMessage)
+        .where(
+            BaxterChatMessage.session_id == thread.id,
+            BaxterChatMessage.role == "assistant",
+            BaxterChatMessage.status != "pending",
+        )
+        .order_by(col(BaxterChatMessage.created_at).desc())
+        .limit(1)
+    ).first()
+    if last is None or last.content == CANCELLED_TURN_MESSAGE:
+        return None
+    # A chat reply's status, which has no enum; not DriveWakeOutcome's "failed".
+    if last.status != "failed":  # py-org: allow-string
+        return None
+    reason = next((line for line in last.content.splitlines() if line.strip()), "no reason given")
+    return DriveCondition(
+        key=f"{DriveTrigger.TURN_FAILED}:{last.id}",
+        trigger=DriveTrigger.TURN_FAILED,
+        label=f"This thread's last turn failed: {reason[:_FAILED_REPLY_QUOTE]}",
+    )
+
+
+#: How much of a waited command a condition label quotes.
+_WAIT_COMMAND_QUOTE = 80
+
+
+def _unlanded_condition(
+    session: Session, thread: BaxterChatSession, now: datetime
+) -> DriveCondition | None:
+    """The thread's pushed work, when its content is not in base and nothing is landing it."""
+    stall = timedelta(seconds=DRIVE_LANDING_STALL_SECONDS)
+    unlanded = unlanded_thread_work(session, thread, now, stall)
+    if unlanded is None:
+        return None
+    return DriveCondition(
+        key=f"{DriveTrigger.THREAD_UNLANDED}:{unlanded.branch}:{unlanded.tip}",
+        trigger=DriveTrigger.THREAD_UNLANDED,
+        label=(
+            f"This thread's work on `{unlanded.branch}` is pushed but not on main, "
+            "and nothing is landing it"
+        ),
+    )
+
+
+def _abandoned_wait_condition(session: Session, thread: BaxterChatSession) -> DriveCondition | None:
+    """Background work the thread waited on that ended, with no turn since."""
+    wait = abandoned_wait(session, thread)
+    if wait is None:
+        return None
+    return DriveCondition(
+        key=f"{DriveTrigger.WAIT_ABANDONED}:{wait.id}",
+        trigger=DriveTrigger.WAIT_ABANDONED,
+        label=(
+            f"Background work `{wait.command[:_WAIT_COMMAND_QUOTE]}` ended "
+            f"({wait.status}) and no turn picked it up"
+        ),
+    )
+
+
 def drive_conditions(
     session: Session,
     plan: InitiativePlan,
     ctx: PlanContext,
     ledger: DoneLedgerView,
     now: datetime,
+    thread: BaxterChatSession,
 ) -> list[DriveCondition]:
     """Every stall condition present now, headline trigger first."""
     found: list[DriveCondition] = []
@@ -177,6 +255,24 @@ def drive_conditions(
                 label=f"The autopilot is idle with {len(ready)} ready: {latest.detail}",
             )
         )
+    unpushed = unpushed_thread_work(session, thread)
+    if unpushed is not None:
+        commits = "1 commit" if unpushed.commits == 1 else f"{unpushed.commits} commits"
+        found.append(
+            DriveCondition(
+                key=f"{DriveTrigger.THREAD_UNPUSHED}:{unpushed.branch}:{unpushed.commits}",
+                trigger=DriveTrigger.THREAD_UNPUSHED,
+                label=f"This thread's {commits} on `{unpushed.branch}` were never pushed",
+            )
+        )
+    unlanded = None if unpushed is not None else _unlanded_condition(session, thread, now)
+    for condition in (
+        _failed_turn_condition(session, thread),
+        unlanded,
+        _abandoned_wait_condition(session, thread),
+    ):
+        if condition is not None:
+            found.append(condition)
     return found
 
 
@@ -425,7 +521,7 @@ def run_drive(session: Session, initiative_id: str, *, now: datetime | None = No
             "main. Drive is off, and nothing is needed from you.",
             counts,
         )
-    present = drive_conditions(session, plan, ctx, ledger, now)
+    present = drive_conditions(session, plan, ctx, ledger, now, thread)
     keys = {c.key for c in present}
     seen = set(json.loads(plan.drive_seen_json or "[]"))
     fresh = [c for c in present if c.key not in seen]

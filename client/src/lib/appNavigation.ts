@@ -296,9 +296,19 @@ export function initiativeDrivePath(initiativeId: string): string {
   return `${initiativePath(initiativeId)}/drive`;
 }
 
+/**
+ * One thread in an initiative's Drive view, as a shareable URL. The initiative
+ * is the thread's scope, so the path needs nothing else; an empty id is the
+ * Drive view itself.
+ */
+export function initiativeDriveSessionPath(initiativeId: string, sessionId: string): string {
+  const drive = initiativeDrivePath(initiativeId);
+  return sessionId ? `${drive}/${encodeURIComponent(sessionId)}` : drive;
+}
+
 /** Whether a path is an initiative's Drive view, which composes for its own thread. */
 export function isInitiativeDrivePath(pathname: string): boolean {
-  return /^\/initiatives\/[^/]+\/drive\/?$/.test(pathname);
+  return /^\/initiatives\/[^/]+\/drive(\/[^/]+)?\/?$/.test(pathname);
 }
 
 /** The id a `/initiatives/:id` URL names — usually the shareable id, not the UUID — or null on the list, the suggestions and elsewhere. */

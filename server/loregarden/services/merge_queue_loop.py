@@ -120,6 +120,7 @@ from loregarden.services.merge_queue_github import (
     StagedPullRequest,
     gating_basis,
     gating_checks,
+    gating_head,
     gating_refusal,
     read_gating,
     unreported,
@@ -533,7 +534,7 @@ class MergeQueueLoop:
             )
         try:
             pr = self.github.read_pull_request(entry.pr_number)
-            gating = gating_checks(self.github, entry.base_branch, entry.head_sha)
+            gating = gating_checks(self.github, entry.base_branch, gating_head(entry, pr))
         except GitHubReadError as exc:
             self.report.errors.append(f"PR #{entry.pr_number}: {exc}")
             return self._hold(

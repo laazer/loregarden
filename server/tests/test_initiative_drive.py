@@ -94,6 +94,19 @@ def thread(db_session: Session, workspaces, initiative: Ticket) -> BaxterChatSes
     return row
 
 
+@pytest.fixture
+def answering_model(monkeypatch) -> None:
+    """A woken turn that answers. Without it the local adapter fails the turn,
+    and a failed turn is a stall of its own (`DriveTrigger.TURN_FAILED`)."""
+
+    def model(_session, _workspace, **_kwargs):
+        return ChatTurnOutcome(reply="Looked. Moved nothing.", run_id="", acting=False)
+
+    monkeypatch.setattr(
+        "loregarden.services.baxter_chat_run_service.invoke_baxter_chat_model", model
+    )
+
+
 def _block(session: Session, workspace: Workspace, parent: Ticket, name: str) -> Ticket:
     return _item(session, workspace, parent, name, state=TicketState.BLOCKED)
 
@@ -223,7 +236,7 @@ def test_a_woken_turn_settles_its_wake_and_shows_as_an_activity_row(
 
 
 def test_a_condition_seen_once_does_not_wake_again(
-    db_session, workspaces, initiative, milestone, thread
+    db_session, workspaces, initiative, milestone, thread, answering_model
 ):
     here, _ = workspaces
     _block(db_session, here, milestone, "stuck")
@@ -237,7 +250,7 @@ def test_a_condition_seen_once_does_not_wake_again(
 
 
 def test_a_wake_inside_the_minimum_interval_is_held_and_fires_later(
-    db_session, workspaces, initiative, milestone, thread
+    db_session, workspaces, initiative, milestone, thread, answering_model
 ):
     here, _ = workspaces
     _block(db_session, here, milestone, "first")

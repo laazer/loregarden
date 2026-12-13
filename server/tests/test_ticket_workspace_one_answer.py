@@ -163,8 +163,19 @@ MIN_FILES_SCANNED = 500
 #: `models/domain/git_tables.py`, not nullable), the lg-milestone-that-3250 detector
 #: reopening a live worktree's repository to judge its checkout. The other 41 are
 #: unchanged (diffed against main `ee03e929`), so this is package growth, not reach.
+#: 43 on `claude/publish-failure-visible` (2026-12-12): one site added,
+#: `services/chat_publish.unpushed_thread_work`'s `session.get(Workspace,
+#: chat_session.workspace_id)` on a `BaxterChatSession` receiver (`workspace_id: str`,
+#: not nullable), Drive asking whether a thread left commits no remote has. Main
+#: `c06fa7c9` measures 42 with the same walk, so this is package growth, not reach.
+#: 44 on `claude/drive-stranded-work` (2026-12-13): one site added,
+#: `services/drive_thread_work.unlanded_thread_work`'s `session.get(Workspace,
+#: thread.workspace_id)` on a `BaxterChatSession` receiver (`workspace_id: str`,
+#: not nullable), Drive asking whether a thread's pushed work is landing. Main
+#: `ddaa65e7` measures 43 with the same walk and the other 43 sites are identical,
+#: so this is package growth, not reach.
 #: Move this number only with that distinction measured and written down.
-NON_NULLABLE_RECEIVER_LOOKUPS = 42
+NON_NULLABLE_RECEIVER_LOOKUPS = 44
 
 #: Receiver prefixes the walk must see through, because real sites use them.
 #: Spelled as a comment rather than a list: `self.ticket`, `orch.ticket` and

@@ -195,6 +195,18 @@ class DriveTrigger(StrEnum):
     LANDING_STALLED = "landing_stalled"
     #: The autopilot is on, nothing is in flight, and every ready item it tried was refused.
     AUTOPILOT_IDLE = "autopilot_idle"
+    #: The thread's own commits sit on its branch where no remote has them,
+    #: in a workspace whose git automation pushes. Fits `trigger`'s 16 chars.
+    THREAD_UNPUSHED = "thread_unpushed"
+    #: The thread's latest turn failed (a restart, a missing checkout, an agent
+    #: error) and nobody stopped it on purpose: nothing else would run it again.
+    TURN_FAILED = "turn_failed"
+    #: The thread's branch is pushed, its content is not in base, and nothing is
+    #: landing it: no merge-queue entry, and the thread is idle.
+    THREAD_UNLANDED = "thread_unlanded"
+    #: Background work the thread waited on ended (capped, timed out, lost on a
+    #: restart) and no turn has run since.
+    WAIT_ABANDONED = "wait_abandoned"
 
 
 class DriveWakeOutcome(StrEnum):

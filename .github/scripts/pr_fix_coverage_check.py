@@ -85,7 +85,7 @@ _SECTION = re.compile(r"^#{2,3}\s*Fix coverage\s*$", re.IGNORECASE | re.MULTILIN
 _NEXT_HEADING = re.compile(r"^#{1,3}\s", re.MULTILINE)
 _BLOCK = re.compile(r"^####\s+(?P<name>.+)$", re.MULTILINE)
 _FIELD = re.compile(
-    r"^\s*[-*]?\s*\*\*(?P<name>[^*]+?)\s*:?\*\*\s*:?\s*(?P<value>.*)$", re.MULTILINE
+    r"^\s*[-*]?\s*\*\*(?P<name>[^*]+?)\s*[.:]?\*\*\s*[.:]?\s*(?P<value>.*)$", re.MULTILINE
 )
 _BACKTICKED = re.compile(r"`([a-z][a-z0-9_]*)`")
 #: `it("name"`, `test.concurrent('name'`, `xit(\`name\``: the call and its first argument.

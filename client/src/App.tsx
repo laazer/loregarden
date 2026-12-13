@@ -109,7 +109,7 @@ export function AppShell() {
             <Route path="/initiatives" element={<InitiativesPage />} />
             <Route path="/initiatives/suggest" element={<InitiativeSuggestionsPage />} />
             <Route path="/initiatives/:initiativeId" element={<InitiativePlanRoute />} />
-            <Route path="/initiatives/:initiativeId/drive" element={<InitiativeDriveRoute />} />
+            <Route path="/initiatives/:initiativeId/drive/:sessionId?" element={<InitiativeDriveRoute />} />
             <Route path="/tickets/:ticketId" element={<TicketTabRedirect />} />
             <Route
               path="/tickets/:ticketId/:artifactTab"

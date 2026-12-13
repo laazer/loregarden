@@ -172,21 +172,52 @@ def _fail_text(result: subprocess.CompletedProcess, fallback: str) -> str:
     return ((result.stderr or result.stdout) or fallback).strip()
 
 
+#: How much of a refused command's stdout the failure keeps: enough of the end
+#: to name what failed and why.
+_STDOUT_TAIL_LINES = 15
+
+
+def _refusal(result: subprocess.CompletedProcess[str], fallback: str, label: str) -> str:
+    """stderr, then the end of stdout, for a git command that failed.
+
+    stderr alone can hide the reason. A push's pre-push report is on stdout.
+    A commit's hooks write to stderr, but git's own reason goes to stdout: a
+    refused publish once said only "summary: (done in 0.13 seconds)", lefthook's
+    line, while stdout said "nothing added to commit but untracked files present".
+    """
+    refusal = _fail_text(result, fallback)
+    tail = (result.stdout or "").strip().splitlines()[-_STDOUT_TAIL_LINES:]
+    if not tail or not result.stderr:
+        return refusal
+    return refusal + f"\n{label} output ends:\n" + "\n".join(tail)
+
+
 def _commit(repo_root: Path, subject: PublishSubject) -> StepResult:
     add = _git(["add", "-A", *excluding_own_files(repo_root)], repo_root)
     if add.returncode != 0:
         return StepResult("commit", False, _fail_text(add, "git add failed"))
 
+    # Asked of the index, not of git commit's wording. A stage that only read
+    # the codebase, or whose work a previous stage already committed, has
+    # nothing of its own, and stopping here would block a PR that should open.
+    # The wording was the test before: a tree whose only change was one of
+    # loregarden's own files (`add` leaves those out) made git say "nothing
+    # *added* to commit", which did not match, and a Drive thread's three
+    # commits sat unpushed behind a "failure" quoting lefthook's summary line.
+    staged = _git(["diff", "--cached", "--quiet"], repo_root)
+    if staged.returncode == 0:
+        return StepResult("commit", True, "nothing to commit")
+    if staged.returncode != 1:
+        return StepResult("commit", False, _fail_text(staged, "git diff --cached failed"))
+
     message = subject.commit_message
     commit = _git(["commit", "-m", message], repo_root)
     if commit.returncode != 0:
-        combined = f"{commit.stdout}\n{commit.stderr}".lower()
-        if "nothing to commit" in combined:
-            # Not a failure. A stage that only read the codebase, or whose work
-            # a previous stage already committed, has nothing of its own — and
-            # stopping the pipeline here would block a PR that should open.
+        if "nothing to commit" in f"{commit.stdout}\n{commit.stderr}".lower():
+            # A pre-commit hook that restaged its fixes can leave the index
+            # matching HEAD; that is still nothing of this stage's own.
             return StepResult("commit", True, "nothing to commit")
-        return StepResult("commit", False, _fail_text(commit, "git commit failed"))
+        return StepResult("commit", False, _refusal(commit, "git commit failed", "git commit"))
     return StepResult("commit", True, message)
 
 
@@ -249,11 +280,6 @@ def push_commit_as(
     return StepResult("push", True, f"pushed {head[:12]} as {branch}")
 
 
-#: How much of a refused push's stdout the failure keeps: the end of a pre-push
-#: hook's report, which names the command that failed and why.
-_HOOK_TAIL_LINES = 15
-
-
 def _push_failure(push: subprocess.CompletedProcess[str]) -> str:
     """Git's own refusal, then the end of what a pre-push hook printed.
 
@@ -261,11 +287,7 @@ def _push_failure(push: subprocess.CompletedProcess[str]) -> str:
     failing command on stdout; the stderr alone left blobert#117 saying only
     that six pushes failed, never that its pre-push suite had refused them.
     """
-    refusal = _fail_text(push, "git push failed")
-    tail = (push.stdout or "").strip().splitlines()[-_HOOK_TAIL_LINES:]
-    if not tail or not push.stderr:
-        return refusal
-    return refusal + "\npre-push output ends:\n" + "\n".join(tail)
+    return _refusal(push, "git push failed", "pre-push")
 
 
 def _gh(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
