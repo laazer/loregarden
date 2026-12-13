@@ -119,9 +119,24 @@ def sample_readiness(
     }
 
 
+def scope_sentence(workspace_slugs: list[str]) -> str:
+    """How a search names the scope it read, for the basis's own sentence.
+
+    Plural when it is plural. A basis that says `workspace alpha` about a
+    search that covered alpha and beta is the one failure this module exists
+    to prevent one level up — the basis is what lets an agent tell "nothing is
+    known" from "nothing was read", and a scope it misreports makes both
+    answers unreadable.
+    """
+    named = [slug.strip() or "base" for slug in workspace_slugs] or ["base"]
+    if len(named) == 1:
+        return f"workspace {named[0]}"
+    return f"workspaces {', '.join(named)}"
+
+
 def search_basis(
     *,
-    workspace_slug: str,
+    workspace_slugs: list[str],
     readiness: dict[MemoryStoreKind, MemoryStoreState],
     selection: TermSelection,
     node_type_counts: dict[str, int],
@@ -153,10 +168,14 @@ def search_basis(
     unread. What the reply dropped *after* matching is a `Reduction`, which
     is a different fact and is reported separately.
 
-    The untouched sentence names zero-hit kinds in the QUERIED workspace only.
-    Naming them in other workspaces would mean opening their SQLite files,
-    which is exactly the speculative work the readiness sample exists to
-    avoid, so the sentence says which scope it covers.
+    `workspace_slugs` is the SCOPE the caller searched, own workspace first —
+    not one workspace. The untouched sentence names zero-hit kinds across
+    exactly that scope and says so, because `node_type_counts` was gathered
+    for every slug whose store the caller actually READ. Naming kinds in a
+    workspace OUTSIDE the scope would still mean opening a SQLite file nobody
+    asked about, which is the speculative work the readiness sample exists to
+    avoid; naming them for one slug of a scope that covered several is the
+    quieter version of the same lie, and it is the one a fan-out introduces.
     """
     hit_kinds = {hit.get("node_type") for hit in graph_hits}
     ranked = [kind for kind, _ in sorted(node_type_counts.items(), key=lambda pair: -pair[1])]
@@ -170,7 +189,7 @@ def search_basis(
         ceiling_applied=selection.ceiling_applied,
         untouched_sentence=untouched(
             [kind for kind in ranked if kind not in hit_kinds],
-            scope=f"workspace {workspace_slug.strip() or 'base'}",
+            scope=scope_sentence(workspace_slugs),
         ),
         reductions=dict(reductions or {}),
         not_downloaded=not_downloaded,
