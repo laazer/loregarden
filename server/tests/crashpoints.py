@@ -63,6 +63,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
@@ -154,14 +155,29 @@ class CrashPoint:
 
 @dataclass
 class Tracer:
-    """Counts boundaries as a flow crosses them; raises `Crash` before write ``crash_at``."""
+    """Counts boundaries as a flow crosses them; raises `Crash` before write ``crash_at``.
+
+    Only the flow's own thread is traced. A background thread a flow starts
+    (`ProgressSync`, say) commits on a wall-clock interval, so both how many of
+    its writes land inside a run and where they fall between the flow's own are
+    timing, not sequence: tracing them would make the pinned prefix a stopwatch
+    reading, and arming a crash on one would raise `Crash` inside that thread
+    instead of the flow. They are counted in `offthread` so a run that makes
+    them does not look like a run that makes none.
+    """
 
     crash_at: int | None = None
     trace: list[CrashPoint] = field(default_factory=list)
+    #: Boundaries crossed off the flow's thread, by label: observed, not traced.
+    offthread: Counter[str] = field(default_factory=Counter)
+    _owner: int = field(default_factory=threading.get_ident)
     _seen: Counter[str] = field(default_factory=Counter)
     _writes: int = 0
 
     def hit(self, kind: str, label: str, *, writes: bool) -> None:
+        if threading.get_ident() != self._owner:
+            self.offthread[label] += 1
+            return
         dead = self.fired
         if dead is not None:
             # A killed process runs no `finally:` and no `__exit__`. Python
@@ -419,6 +435,14 @@ def describe(points: Sequence[CrashPoint]) -> str:
     return "\n".join(map(str, points))
 
 
+def describe_offthread(tracer: Tracer) -> str:
+    """The boundaries the run crossed off the flow's thread, if any."""
+    if not tracer.offthread:
+        return ""
+    made = ", ".join(f"{label}x{count}" for label, count in sorted(tracer.offthread.items()))
+    return f"\noff the flow's thread (not traced): {made}"
+
+
 class Scenario(Protocol):
     """One flow in one fresh world: what a flow module gives the generic tests below."""
 
@@ -466,6 +490,7 @@ def assert_clean_run(scenario: Scenario, pinned: Sequence[str], flow: str) -> No
         + "".join(f"    {name!r},\n" for name in made)
         + ")\n"
         + f"full trace:\n{describe(run.tracer.trace)}"
+        + describe_offthread(run.tracer)
     )
     assert_recovers(scenario, "after the last write")
 
@@ -492,6 +517,7 @@ def assert_crash_recovers(
         + "\n".join(
             difflib.unified_diff(list(pinned[:crash_at]), made, "pinned", "this run", lineterm="")
         )
+        + describe_offthread(run.tracer)
     )
     point = run.point
     assert point is not None and point.name == name, f"{name}: the crash never fired"
