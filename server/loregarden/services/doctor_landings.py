@@ -39,6 +39,7 @@ from loregarden.models.domain import (
 from loregarden.services.git.git_automation_config import base_branch
 from loregarden.services.git.git_merge_noco import is_ancestor, rev
 from loregarden.services.git.git_subprocess import run_git
+from loregarden.services.reload_sentinel import RELOAD_SENTINEL
 from sqlmodel import Session, col, select
 
 #: Tickets named in the finding before it says "and N more".
@@ -67,6 +68,13 @@ DELIVERED_IN_PART: dict[str, DeliveredInPart] = {
             }
         ),
         decided_in="#865",
+    ),
+    # loregarden's dev-server reload sentinel, meaningless in loremaker: the
+    # repair agent touched one and the stage-end sweep committed it (4e2b9410).
+    # Removed on purpose in 1e38206c, so the landing is right to leave it out.
+    "lmkr-execution-leaves-13": DeliveredInPart(
+        files=frozenset({str(RELOAD_SENTINEL)}),
+        decided_in="1e38206c",
     ),
 }
 
