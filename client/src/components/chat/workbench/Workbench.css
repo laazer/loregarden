@@ -16,11 +16,14 @@
   padding: 8px 12px;
 }
 
+/* Holds its width: every card title is a one- or two-word literal ("Changes &
+   runs" the longest), so the meta beside it is what gives way. Shrinking it
+   drew the title over the meta. */
 .chat-wb-card-toggle {
   display: inline-flex;
+  flex: none;
   align-items: center;
   gap: 6px;
-  min-width: 0;
   padding: 0;
   border: none;
   background: none;
@@ -43,8 +46,12 @@
   transform: rotate(-90deg);
 }
 
+/* Gives way before the card's title does: a narrow side panel clips it. */
 .chat-wb-card-meta {
   margin-left: auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: var(--fs-micro);
   color: var(--txl);
   white-space: nowrap;
@@ -126,8 +133,14 @@
   color: var(--txl);
 }
 
+/* Tags carry ticket and initiative ids of any length: they shrink to an
+   ellipsis (the full value is in the title) rather than push the card wide. */
 .chat-wb-tag {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
   padding: 1px 6px;
   border-radius: 6px;
   background: var(--bg2);

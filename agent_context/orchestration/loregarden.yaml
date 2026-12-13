@@ -35,6 +35,8 @@ gates:
     - node {loregarden_root}/.lefthook/scripts/ts_type_check.cjs --repo {workspace_root} --scope worktree
     # loregarden only for now: it asks for the --t-* motion tokens on :root.
     - node {loregarden_root}/.lefthook/scripts/ts_motion_check.cjs --repo {workspace_root} --scope worktree
+    # loregarden only for now: it reads class rules from client/src stylesheets.
+    - node {loregarden_root}/.lefthook/scripts/ts_text_overflow_check.cjs --repo {workspace_root} --scope worktree
     # loregarden only for now: it reads the app's entry from client/index.html.
     - node {loregarden_root}/.lefthook/scripts/ts_unreachable_check.cjs --repo {workspace_root} --scope worktree
     # Type checks. mypy ran only at pre-commit and `tsc -b` only at pre-push, so
