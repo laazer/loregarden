@@ -55,7 +55,7 @@ def test_a_graph_file_that_is_not_a_database_never_reads_as_read_and_empty(servi
     broken.write_bytes(b"this is not a SQLite database" * 64)
 
     try:
-        answer = service.search("retrieval", workspace_slug="ws")
+        answer = service.search("retrieval", workspace_slugs=["ws"])
     except sqlite3.DatabaseError:
         return  # raised: it reaches the agent as an error, not as emptiness
     assert answer["basis"].legs[MemoryStoreKind.GRAPH.value] is not MemoryStoreState.READ
@@ -67,7 +67,7 @@ def test_a_graph_directory_where_the_file_should_be_is_not_read(service, graph_b
     crash the whole reply."""
     (graph_base.parent / "ws" / graph_base.name).mkdir(parents=True)
     try:
-        answer = service.search("retrieval", workspace_slug="ws")
+        answer = service.search("retrieval", workspace_slugs=["ws"])
     except (sqlite3.DatabaseError, OSError):
         return  # raised: an error, not an empty answer
     assert answer["basis"].legs[MemoryStoreKind.GRAPH.value] is not MemoryStoreState.READ
@@ -80,7 +80,7 @@ def test_readiness_is_sampled_before_the_reply_even_when_the_store_is_written_du
     A first call against a workspace with no store must report UNCONFIGURED
     even if that same call goes on to create one.
     """
-    first = service.search("retrieval", workspace_slug="fresh")
+    first = service.search("retrieval", workspace_slugs=["fresh"])
     assert first["basis"].legs[MemoryStoreKind.GRAPH.value] is MemoryStoreState.UNCONFIGURED
 
 
@@ -131,7 +131,7 @@ def test_a_whitespace_slug_cannot_read_another_workspaces_nodes(service, graph_b
     base.upsert_node(title="Mine about retrieval", workspace_slug="ws", node_type="memory")
 
     try:
-        answer = service.search("retrieval", workspace_slug="   ")
+        answer = service.search("retrieval", workspace_slugs=["   "])
     except ValueError:
         return  # refused at the boundary, which is the stronger answer
     assert all("Theirs" not in hit["title"] for hit in answer["graph"])
@@ -201,3 +201,83 @@ def test_a_node_written_with_no_provenance_stores_null_and_not_a_default(graph_b
             "SELECT origin_kind, origin_ref FROM memory_nodes WHERE id = 'fresh'"
         ).fetchone()
     assert row == (None, None)
+
+
+# ==========================================================================
+# The fan-out's corners (lg-carry-product-829, C2/C4/AC06/AC08)
+# ==========================================================================
+#
+# Everything above is about one workspace. A scope is a list, and each corner
+# above has a list-shaped twin that an implementation reached by looping is
+# free to get wrong in only one of the N iterations.
+
+
+def test_a_corrupt_graph_for_one_workspace_in_the_scope_is_not_hidden_by_the_others(
+    service, graph_base
+):
+    """The union in AC08 must not launder a broken store.
+
+    `alpha` is healthy and answers; `beta` exists and is not a database. A
+    per-leg union that reports READ because *some* slug read turns a broken
+    store into a workspace with nothing to say — and the agent is reading a
+    scope it was told covered both.
+    """
+    service.require_graph("alpha").upsert_node(
+        title="A memory about retrieval", workspace_slug="alpha", node_type="memory"
+    )
+    broken = graph_base.parent / "beta" / graph_base.name
+    broken.parent.mkdir(parents=True)
+    broken.write_bytes(b"this is not a SQLite database" * 64)
+
+    try:
+        answer = service.search("retrieval", workspace_slugs=["alpha", "beta"])
+    except sqlite3.DatabaseError:
+        return  # raised: it reaches the agent as an error, not as emptiness
+    assert answer["basis"].legs[MemoryStoreKind.GRAPH.value] is not MemoryStoreState.READ, (
+        "one healthy workspace does not make the scope's graph leg READ"
+    )
+
+
+@pytest.mark.parametrize("bad", ["../other", "a/b", "..", "   "])
+def test_a_slug_that_is_not_a_bare_segment_is_refused_wherever_it_sits_in_the_scope(service, bad):
+    """C4: no second validator at the fan-out — the existing one inside
+    `graph_path_for_workspace` must still be ASKED, for every slug.
+
+    A loop that validated only `workspace_slugs[0]` passes the single-slug
+    suite above and walks out of the vault on the second iteration. A
+    whitespace slug is in the list because it is not empty and is not bare: it
+    strips to the shared multi-tenant BASE file.
+    """
+    with pytest.raises(ValueError):
+        service.search("retrieval", workspace_slugs=["ws", bad])
+
+
+def test_a_refused_slug_later_in_the_scope_leaves_no_directory_behind(service, graph_base):
+    """The refusal must come before construction for every slug, not just the
+    first. A scope refused after `ws` was opened still created `ws`'s file —
+    acceptable — but must have created nothing for the slug it refused."""
+    with pytest.raises(ValueError):
+        service.search("retrieval", workspace_slugs=["ws", "../other"])
+
+    assert not (graph_base.parent.parent / "other").exists()
+
+
+def test_readiness_is_sampled_per_slug_and_not_once_for_the_scope(service, graph_base):
+    """C2, stated as the property rather than as a file check.
+
+    Two slugs, neither with a store. A single sample reused across the loop is
+    indistinguishable from a per-slug sample HERE — which is why the pin is
+    the asymmetric case: `beta` gets a store between the two calls, and the
+    second call must see it without `alpha` having been created to find out.
+    """
+    first = service.search("retrieval", workspace_slugs=["alpha", "beta"])
+    assert first["basis"].legs[MemoryStoreKind.GRAPH.value] is MemoryStoreState.UNCONFIGURED
+
+    service.require_graph("beta").upsert_node(
+        title="A memory about retrieval", workspace_slug="beta", node_type="memory"
+    )
+    second = service.search("retrieval", workspace_slugs=["alpha", "beta"])
+
+    assert second["basis"].legs[MemoryStoreKind.GRAPH.value] is MemoryStoreState.READ
+    assert len(second["graph"]) == 1
+    assert not (graph_base.parent / "alpha").exists()

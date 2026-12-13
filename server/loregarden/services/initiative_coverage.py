@@ -24,7 +24,13 @@ from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime
 
-from loregarden.models.domain import InitiativeMember, Ticket, WorkItemType, comparable_utc
+from loregarden.models.domain import (
+    InitiativeMember,
+    Ticket,
+    WorkItemType,
+    Workspace,
+    comparable_utc,
+)
 from loregarden.services.hierarchy_service import descendants_by_root
 from sqlmodel import Session, col, select
 
@@ -141,6 +147,86 @@ def covered_ticket_ids(session: Session, ticket_id: str) -> list[str]:
     if ticket is not None and ticket.work_item_type == WorkItemType.INITIATIVE:
         return sorted(initiative_coverage(session, ticket_id).ticket_ids())
     return [t.id for t in descendants_by_root(session, [ticket_id])[ticket_id]]
+
+
+def initiative_workspace_slugs(session: Session, ticket: Ticket) -> list[str]:
+    """Every workspace the initiatives covering ``ticket`` reach, own slug first.
+
+    Recall fans out over this list (lg-carry-product-829): a lesson recorded
+    while building one workspace of an initiative is evidence about the work
+    in every other workspace of it. Writes never fan out — one lesson in N
+    graph files under N ids is not one lesson.
+
+    Coverage is the nearest INITIATIVE ancestor through the parent chain,
+    UNION every initiative holding the ticket **or any of its ancestors** as a
+    member. Asking about the ticket alone answers ``[own]`` for a task whose
+    milestone an initiative tracks, which is the common shape.
+
+    **Derived from an initiative's ROOTS, not its covered subtree.** The
+    expensive answer (`initiative_coverage` / `covered_ticket_ids`) looks like
+    the obvious one, and the next reader will want to "fix" it back, so the
+    reason is here rather than in a commit message:
+    `hierarchy_service.py:222` and `tickets/ticket_service.py:166` both refuse
+    a non-initiative parent in a different workspace, so a covered ticket
+    always shares its root's workspace. Measured read-only over all 7 live
+    initiatives, ``{workspaces of roots} == {workspaces of the whole covered
+    subtree}`` for every one — init-tinkercg-build-1 has 56 roots against 356
+    covered tickets and both sets are
+    ``{blobert, lore-eden, loregarden, loremaker, tinkercg}``. The push path
+    runs this derivation on every prompt build, so the order-of-magnitude
+    difference in rows read is the point.
+
+    The chain walk is guarded against a parent loop the way
+    `initiative_membership._ancestors` is, but it RETURNS what it reached
+    instead of raising. This is a recall path: refusing to recall anything
+    because one ticket's parent chain is malformed turns a data defect into
+    silently absent knowledge on every prompt in that tree, and an initiative
+    found below the loop was already reachable.
+
+    Knows nothing about memory: it reads tickets and initiative members only.
+    The slugs come off `Workspace` rows, so they still pass
+    `require_bare_segment` inside `graph_path_for_workspace` and no second
+    slug validator belongs at the fan-out.
+    """
+    chain: list[Ticket] = []
+    nearest: str | None = None
+    seen: set[str] = set()
+    current: Ticket | None = ticket
+    while current is not None and current.id not in seen:
+        seen.add(current.id)
+        if current.work_item_type == WorkItemType.INITIATIVE:
+            nearest = current.id
+            break
+        chain.append(current)
+        current = (
+            session.get(Ticket, current.parent_ticket_id) if current.parent_ticket_id else None
+        )
+
+    initiative_ids = list(
+        dict.fromkeys(
+            ([nearest] if nearest else [])
+            + initiatives_tracking(session, [link.id for link in chain])
+        )
+    )
+
+    workspace_ids: list[str] = [ticket.workspace_id] if ticket.workspace_id else []
+    for roots in initiative_roots(session, initiative_ids).values():
+        workspace_ids += [root.workspace_id for root in roots.roots if root.workspace_id]
+    if not workspace_ids:
+        return []
+
+    by_id = {
+        row.id: row.slug
+        for row in session.exec(
+            select(Workspace).where(col(Workspace.id).in_(set(workspace_ids)))
+        ).all()
+    }
+    own = by_id.get(ticket.workspace_id or "") or ""
+    # An initiative binds to no workspace, and a root of one can be another
+    # initiative: an empty slug here is not "no workspace" downstream, it is
+    # the shared multi-tenant BASE graph file.
+    others = sorted({by_id.get(wid) or "" for wid in workspace_ids} - {own, ""})
+    return ([own] if own else []) + others
 
 
 def initiatives_tracking(session: Session, ticket_ids: list[str]) -> list[str]:
