@@ -28,7 +28,7 @@ from loregarden.services.chat_wait import (
     MAX_CHAT_WAIT_CONTINUATIONS,
     boot_unknown_copy,
     cap_copy,
-    continued_count,
+    continuation_depth,
     settle_wait,
     timeout_copy,
 )
@@ -67,7 +67,8 @@ def _exit_code(log_path: str) -> int | None:
 def _continue_or_cap(session: Session, wait: ChatWait) -> None:
     if _origin_in_flight(session, wait):
         return
-    if continued_count(session, wait.surface, wait.thread_key) >= MAX_CHAT_WAIT_CONTINUATIONS:
+    depth = continuation_depth(session, wait.origin_run_id)
+    if depth >= MAX_CHAT_WAIT_CONTINUATIONS:
         settle_wait(
             session,
             wait,
@@ -89,7 +90,7 @@ def _continue_or_cap(session: Session, wait: ChatWait) -> None:
             message=boot_unknown_copy(wait.command, wait.log_path),
         )
         return
-    index = continued_count(session, wait.surface, wait.thread_key) + 1
+    index = depth + 1
     run = _start_continuation(session, wait, origin)
     if run is None:
         logger.warning("Chat wait %s could not start a continuation", wait.id)
