@@ -750,6 +750,21 @@
   color: var(--rdl);
 }
 
+/*
+ * What an accepted lane move says. A sibling of the error above, never the same
+ * node: a success must not overwrite a live refusal, and the two are announced
+ * differently (status against alert).
+ */
+.queue-inline-status {
+  margin-top: 16px;
+  padding: 10px 12px;
+  background: var(--bg2);
+  border: 1px solid var(--ln);
+  border-radius: 11px;
+  font-size: var(--fs-small);
+  color: var(--txl);
+}
+
 .queue-inline-error-dot {
   flex: none;
   width: 7px;

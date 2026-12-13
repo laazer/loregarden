@@ -6,7 +6,7 @@
  * a slot. One card, so a running ticket reads the same wherever it appears.
  */
 
-import { OverflowMenu, OverflowMenuItem } from './OverflowMenu';
+import { OverflowMenu, OverflowMenuItem, OverflowMenuSection } from './OverflowMenu';
 import type { RunningChildTicket } from '../hooks/useRunningChildTickets';
 import type { ActiveRun, TicketHierarchyNode } from '../lib/queueSocket';
 import { formatDuration, formatEstimate, treeSummary } from '../lib/queueRunFormat';
@@ -126,19 +126,59 @@ export function TicketMenuItems({
   );
 }
 
-/** A queued entry's own menu — the ticket's actions, and nothing about lanes. */
+/**
+ * One lane the queued entry can be moved to, as the row's menu offers it.
+ *
+ * The row is `draggable`, and dragging it onto a lane card is the only way it
+ * could be moved — which a keyboard reaches not at all. One item per lane in
+ * this menu is that same move, named by slot number, so pointer and keyboard
+ * go through one vocabulary rather than two.
+ */
+export type LaneMoveTarget = {
+  /** The destination lane, and the item's key. */
+  slotNumber: number;
+  /** `Move to slot {N}`, or `Send to back of this lane` for the entry's own. */
+  label: string;
+  /** Already last in its own lane, or this entry's move is in flight. */
+  disabled: boolean;
+  onSelect: () => void;
+};
+
+/**
+ * A queued entry's own menu — the ticket's actions, and the lane moves when the
+ * caller has any to offer.
+ *
+ * `moveTargets` is optional: `InitiativeNow` renders this menu for an entry it
+ * has no lane board behind, and gets the go-to items alone.
+ */
 export function LaneTicketMenu({
   label,
   ticketId,
   runningChild,
+  moveTargets,
 }: {
   label: string;
   ticketId: string;
   runningChild?: RunningChildTicket;
+  moveTargets?: LaneMoveTarget[];
 }) {
   return (
     <OverflowMenu label={`${label} actions`}>
       <TicketMenuItems ticketId={ticketId} runningChild={runningChild} />
+      {moveTargets?.length ? (
+        <>
+          <OverflowMenuSection title="Move" />
+          {moveTargets.map((target) => (
+            <OverflowMenuItem
+              key={target.slotNumber}
+              disabled={target.disabled}
+              onSelect={target.onSelect}
+            >
+              {target.label}
+            </OverflowMenuItem>
+          ))}
+        </>
+      ) : null}
     </OverflowMenu>
   );
 }
