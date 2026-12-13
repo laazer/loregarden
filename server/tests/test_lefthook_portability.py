@@ -38,16 +38,6 @@ from tests.repo_paths import REPO_ROOT
 # A registry check: runs on pre-commit (.lefthook/scripts/registry-checks.sh).
 pytestmark = pytest.mark.registry
 
-#: lg-carry-product-831 — C3/C6/C11/C12 are not implemented yet (that is
-#: `implement`'s job; this stage only writes the tests). Registry checks run
-#: at every commit in this worktree, so a red registry test here would block
-#: every commit — including the one that lands the fix — until `implement`
-#: runs. xfail keeps pre-commit green now; `strict=True` turns an unexpected
-#: XPASS red once the fix lands, so the implementer is the one who removes
-#: the marker.
-_AWAITING_IMPLEMENT = pytest.mark.xfail(
-    strict=True, reason="lg-carry-product-831 — awaiting implement (C3/C6/C11/C12)"
-)
 
 LEFTHOOK = REPO_ROOT / "lefthook.yml"
 WORKFLOWS = REPO_ROOT / ".github" / "workflows"
@@ -245,13 +235,16 @@ def test_a_hook_named_only_in_a_comment_or_a_step_label_has_no_invoker(tmp_path,
     """
     workflows = tmp_path / "workflows"
     workflows.mkdir()
+    # The real CI-only hook is invoked here for real, so the one hook this
+    # reports is the planted one and not simply every hook the stub forgot.
+    (ci_only,) = ci_only_hooks()
     (workflows / "ci.yml").write_text(
         "jobs:\n"
         "  gates:\n"
         "    steps:\n"
         "      # nobody-runs-this is the hook this job is about\n"
         "      - name: lefthook run nobody-runs-this\n"
-        "        run: echo unrelated\n",
+        f"        run: lefthook run {ci_only}\n",
         encoding="utf-8",
     )
     copy = planted("\nnobody-runs-this:\n  commands:\n    noop:\n      run: true\n")
@@ -264,13 +257,11 @@ def test_a_hook_named_only_in_a_comment_or_a_step_label_has_no_invoker(tmp_path,
 # --------------------------------------------------------------------------- #
 
 
-@_AWAITING_IMPLEMENT
 def test_no_run_block_reaches_for_a_bash_only_construct():
     """C12a. lefthook runs a job under /bin/sh — dash on most Linux runners."""
     assert bashisms_in(lefthook_config.run_blocks(LEFTHOOK)) == []
 
 
-@_AWAITING_IMPLEMENT
 def test_run_blocks_are_read_through_the_same_parse_as_the_jobs():
     """C12a. A second YAML reader is a second answer that can drift.
 
@@ -285,7 +276,6 @@ def test_run_blocks_are_read_through_the_same_parse_as_the_jobs():
             )
 
 
-@_AWAITING_IMPLEMENT
 def test_a_planted_bashism_is_reported(planted):
     """C12a. Red when a `[[` is planted — the mutation this exists for."""
     copy = planted(
@@ -305,7 +295,6 @@ def test_a_planted_bashism_is_reported(planted):
         'run: echo "${files[@]}"',
     ],
 )
-@_AWAITING_IMPLEMENT
 def test_each_bash_only_construct_is_caught_on_its_own(body, tmp_path):
     """C12a. One token's detection must not depend on another's being present."""
     copy = tmp_path / "lefthook.yml"
@@ -346,13 +335,11 @@ def ci_only_hooks() -> list[str]:
     return [hook for hook in declared_hooks() if hook not in GIT_HOOKS]
 
 
-@_AWAITING_IMPLEMENT
 def test_one_hook_exists_that_git_never_installs():
     """C3a. The gate jobs a server-only checkout has no other reason to install."""
     assert len(ci_only_hooks()) == 1, ci_only_hooks()
 
 
-@_AWAITING_IMPLEMENT
 def test_the_ci_only_hook_runs_a_node_dependent_gate_and_moves_no_script():
     """C3a. It holds the node-dependent gates; it does not rewrite them."""
     (hook,) = ci_only_hooks()
@@ -370,7 +357,6 @@ def test_the_ci_only_hook_runs_a_node_dependent_gate_and_moves_no_script():
             assert (REPO_ROOT / token).is_file(), f"the hook names {token}, which does not exist"
 
 
-@_AWAITING_IMPLEMENT
 def test_the_ci_only_hooks_jobs_are_read_by_name_in_written_order():
     """C3b. Through the existing seam, not a second parse."""
     (hook,) = ci_only_hooks()
@@ -380,7 +366,6 @@ def test_the_ci_only_hooks_jobs_are_read_by_name_in_written_order():
     assert list(hook_jobs(LEFTHOOK, hook)) == [job["name"] for job in section["jobs"]]
 
 
-@_AWAITING_IMPLEMENT
 def test_the_ci_only_hook_says_who_runs_it_and_how_to_run_it_by_hand():
     """C3c. Three claims on the declaration: CI-only, which step, the manual path."""
     (hook,) = ci_only_hooks()
@@ -418,7 +403,6 @@ def test_the_formatter_is_still_the_fix_capable_job_this_is_about():
     assert "pre-commit/format-staged" in fix_capable_jobs()
 
 
-@_AWAITING_IMPLEMENT
 def test_every_fix_capable_job_branches_on_check_only_in_its_own_run_block():
     """C6. Inline, per job — not a second job list and not a second script."""
     for label, job in fix_capable_jobs().items():
@@ -439,7 +423,6 @@ def test_there_is_no_second_job_list_and_no_check_only_script():
 # --------------------------------------------------------------------------- #
 
 
-@_AWAITING_IMPLEMENT
 def test_stage_fixed_carries_its_reason_on_the_line():
     """C11a. Why it batches the `git add`: the index lock, under `parallel: true`."""
     line = next(
@@ -455,7 +438,6 @@ def test_stage_fixed_carries_its_reason_on_the_line():
     assert "parallel" in comment
 
 
-@_AWAITING_IMPLEMENT
 def test_the_install_race_is_recorded_as_a_negative_with_its_evidence():
     """C11b. An accurate negative beats a `piped: true` for a hazard we lack."""
     text = LEFTHOOK.read_text(encoding="utf-8")

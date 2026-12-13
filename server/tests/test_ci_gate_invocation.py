@@ -18,25 +18,18 @@ What makes this provable rather than claimed: `--fail-on-changes` means the run
 
 from __future__ import annotations
 
+import re
 import subprocess
 from pathlib import Path
 
 import pytest
 import yaml
+from loregarden.testing.lefthook_config import hook_jobs
 from tests.repo_paths import REPO_ROOT
 
 # A registry check: runs on pre-commit (.lefthook/scripts/registry-checks.sh).
 pytestmark = pytest.mark.registry
 
-#: lg-carry-product-831 — C7/C8 are not implemented yet (that is `implement`'s
-#: job; this stage only writes the tests). Registry checks run at every commit
-#: in this worktree, so a red registry test here would block every commit —
-#: including the one that lands the fix — until `implement` runs. xfail keeps
-#: pre-commit green now; `strict=True` turns an unexpected XPASS red once the
-#: fix lands, so the implementer is the one who removes the marker.
-_AWAITING_IMPLEMENT = pytest.mark.xfail(
-    strict=True, reason="lg-carry-product-831 — awaiting implement (C7/C8)"
-)
 
 CI = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 LEFTHOOK = REPO_ROOT / "lefthook.yml"
@@ -129,13 +122,11 @@ def _comment_above(needle: str, path: Path = CI) -> str:
 # --------------------------------------------------------------------------- #
 
 
-@_AWAITING_IMPLEMENT
 def test_exactly_one_ci_step_invokes_the_hook():
     """C7a. Two invocations would be the second job list under another name."""
     assert len(_lefthook_steps()) == 1, [_step_text(step) for step in _lefthook_steps()]
 
 
-@_AWAITING_IMPLEMENT
 def test_the_step_invokes_the_ci_only_hook_by_name():
     """C7a. Cross-checked against lefthook.yml, not against a hardcoded name."""
     (step,) = _lefthook_steps()
@@ -143,7 +134,6 @@ def test_the_step_invokes_the_ci_only_hook_by_name():
     assert f"lefthook run {_ci_only_hook()}" in _step_text(step), _step_text(step)
 
 
-@_AWAITING_IMPLEMENT
 @pytest.mark.parametrize("flag", REQUIRED_FLAGS)
 def test_the_invocation_carries_every_flag_the_run_depends_on(flag):
     """C7a. Each flag separately: one missing is a different silent failure."""
@@ -152,7 +142,6 @@ def test_the_invocation_carries_every_flag_the_run_depends_on(flag):
     assert flag in _step_text(step), _step_text(step)
 
 
-@_AWAITING_IMPLEMENT
 def test_the_run_is_in_check_only_mode():
     """C7a. Without it a fix-capable job rewrites files on the runner."""
     (step,) = _lefthook_steps()
@@ -161,7 +150,6 @@ def test_the_run_is_in_check_only_mode():
     assert env.get("LEFTHOOK_CHECK_ONLY") == "1" or "LEFTHOOK_CHECK_ONLY=1" in _step_text(step)
 
 
-@_AWAITING_IMPLEMENT
 def test_the_run_is_fed_the_pull_requests_own_changed_files():
     """C7a. `--files-from-stdin` with nothing piped in grades nothing and exits 0.
 
@@ -176,6 +164,39 @@ def test_the_run_is_fed_the_pull_requests_own_changed_files():
     assert "|" in text, f"nothing is piped into --files-from-stdin: {text}"
     # Against the pull request's own base, not against main or HEAD~1.
     assert "github.base_ref" in text or "github.base_ref" in " ".join(env.values()), text
+
+
+def test_the_pull_requests_files_are_fed_nul_separated():
+    """C7a. Observed: lefthook does not strip a trailing newline.
+
+    Fed line-separated paths, `--files-from-stdin` handed the gates
+    `"<path>\n"`, which matches no gate's language filter, so every gate
+    examined nothing and the job was green over the whole pull request in 0.05s.
+    `git diff -z` is what makes the run grade anything at all.
+    """
+    (step,) = _lefthook_steps()
+    text = _step_text(step)
+    diff = next(line for line in text.splitlines() if "--name-only" in line)
+
+    assert " -z" in diff, diff
+
+
+def test_the_hook_job_grades_the_branchs_lines_and_ci_names_the_base():
+    """C7a. The other way this run is green over nothing.
+
+    A gate grades the *changed lines* of the files it is handed, and on a runner
+    `actions/checkout` leaves the index matching HEAD — so the default (staged)
+    scope resolves to zero lines and every gate passes. The hook job has to name
+    the scope, and the step has to supply the base it is measured from.
+    """
+    (job,) = hook_jobs(LEFTHOOK, _ci_only_hook()).values()
+    (step,) = _lefthook_steps()
+    env = {str(k): str(v) for k, v in (step.get("env") or {}).items()}
+
+    assert "--scope branch" in job["run"], job["run"]
+    named = re.findall(r'--base "\$(\w+)"', job["run"])
+    assert named, job["run"]
+    assert "github.base_ref" in env.get(named[0], ""), (named, env)
 
 
 # --------------------------------------------------------------------------- #
@@ -198,7 +219,6 @@ def test_no_gate_is_run_by_both_ci_and_a_hook_for_the_same_question(gate):
     )
 
 
-@_AWAITING_IMPLEMENT
 def test_ci_no_longer_calls_the_dispatcher_itself():
     """C7b. The duplicated diff-scoped step the hook replaces is deleted."""
     direct = [
@@ -220,7 +240,6 @@ def test_the_gate_list_is_not_empty():
 # --------------------------------------------------------------------------- #
 
 
-@_AWAITING_IMPLEMENT
 @pytest.mark.parametrize("command", WHOLE_TREE_STEPS)
 def test_every_whole_tree_step_names_the_question_it_answers(command):
     """C8. A deliberate departure from AC4's literal wording, labelled as one.

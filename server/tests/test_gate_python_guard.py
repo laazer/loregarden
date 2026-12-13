@@ -202,17 +202,34 @@ def test_orchestration_profiles_route_python_gates_through_the_wrapper(profile: 
     assert any("workspace-gates.sh" in c for c in commands), f"{profile}.yaml runs no gates"
 
 
+#: The interpreter names probed, and the parametrization the case below runs
+#: over. A static tuple, so collection launches nothing: resolving these is the
+#: session fixture's job, once.
+OLD_INTERPRETER_NAMES = ("python3.8", "python3.9", "python3.10")
+
+#: Seconds, for one case of the host-dependent test below — one interpreter
+#: launching one entry-point script. Provenance: .github/workflows/ci.yml runs
+#: the suite with `--timeout 300` because on 2026-11-23 all four xdist workers
+#: stalled at once and the tests they held failed the 120s ceiling together, at
+#: 182-187s. A stalled worker fails whatever test it is holding, so this budget
+#: outlasts the longest stall anyone has measured here and still stays under
+#: CI's ceiling: a case that trips it is hung, not merely queued behind a
+#: stall. The global ceiling in server/pyproject.toml reaches ~3,000 tests and
+#: is not this ticket's to re-decide (lg-carry-product-831).
+OLD_INTERPRETER_CASE_TIMEOUT_SECONDS = 240
+
+
 @pytest.fixture(name="old_interpreters", scope="session")
-def old_interpreters_fixture() -> list[str]:
-    """Every sub-3.11 interpreter on PATH, as the binary itself rather than its launcher.
+def old_interpreters_fixture() -> dict[str, str]:
+    """Each sub-3.11 interpreter on PATH by name, as the binary rather than its launcher.
 
     Probed once per session, and each probe reports `sys.executable`: a
     `python3.x` on PATH can be a pyenv shim, which re-resolves its version on
     every call — ~6s a call on a loaded host, paid per interpreter per
     parametrized script until one case passed pytest's 120s timeout.
     """
-    found = []
-    for name in ("python3.8", "python3.9", "python3.10"):
+    found = {}
+    for name in OLD_INTERPRETER_NAMES:
         path = shutil.which(name)
         if path is None:
             continue
@@ -224,45 +241,52 @@ def old_interpreters_fixture() -> list[str]:
         )
         is_old, _, executable = probe.stdout.strip().partition(" ")
         if is_old == "True" and executable:
-            found.append(executable)
+            found[name] = executable
     return found
 
 
+@pytest.mark.timeout(OLD_INTERPRETER_CASE_TIMEOUT_SECONDS)
 @pytest.mark.parametrize("script_name", GUARDED_ENTRY_POINTS)
+@pytest.mark.parametrize("interpreter_name", OLD_INTERPRETER_NAMES)
 def test_a_real_old_interpreter_refuses_rather_than_crashing(
-    script_name: str, tmp_path: Path, old_interpreters: list[str]
+    interpreter_name: str, script_name: str, tmp_path: Path, old_interpreters: dict[str, str]
 ) -> None:
     """End to end, on a genuine sub-3.11 interpreter when the host has one.
 
     This is the only host-dependent test here, and deliberately the one carrying
     the least weight — everything it would catch except "a real old interpreter
     matches the injected tuple" is already asserted deterministically above.
+
+    One interpreter x one script per case. The body used to loop every
+    interpreter the host had inside a single case, so the work per case scaled
+    with the host's interpreter count against one timeout, and three launches
+    of a pyenv shim could spend the whole budget before the first assertion
+    (lg-carry-product-831).
     """
-    interpreters = old_interpreters
-    if not interpreters:
-        pytest.skip("host has no interpreter below 3.11; the deterministic tests cover the rest")
+    interpreter = old_interpreters.get(interpreter_name)
+    if interpreter is None:
+        pytest.skip(f"host has no {interpreter_name} below 3.11; the deterministic tests cover it")
 
     subprocess.run(["git", "init", "-q", "-b", "main", str(tmp_path)], check=True)
 
-    for interpreter in interpreters:
-        completed = subprocess.run(
-            [
-                interpreter,
-                str(_SCRIPTS / script_name),
-                "--repo",
-                str(tmp_path),
-                "--scope",
-                "worktree",
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+    completed = subprocess.run(
+        [
+            interpreter,
+            str(_SCRIPTS / script_name),
+            "--repo",
+            str(tmp_path),
+            "--scope",
+            "worktree",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
 
-        assert completed.returncode == _guard().EX_UNAVAILABLE, (
-            f"{script_name} under {interpreter}: exit {completed.returncode}\n{completed.stderr}"
-        )
-        assert "Traceback" not in completed.stderr, completed.stderr
+    assert completed.returncode == _guard().EX_UNAVAILABLE, (
+        f"{script_name} under {interpreter}: exit {completed.returncode}\n{completed.stderr}"
+    )
+    assert "Traceback" not in completed.stderr, completed.stderr
 
 
 # --------------------------------------------------------------------------- #

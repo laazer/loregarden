@@ -170,6 +170,34 @@ def is_test_fixture(path: str) -> bool:
     return path.startswith("server/tests/") and not path.endswith(".py")
 
 
+#: How a test module says it cannot run without `client/node_modules`: it reaches
+#: for one of these two names in `server/tests/toolchain.py`. The same two names
+#: are what `push-prerequisites.sh` greps the selection for before a push queues,
+#: so the hook's answer ("does this push need `npm ci`") and this selection
+#: cannot drift — there is no list of filenames in either place.
+CLIENT_TOOLCHAIN_NAMES = ("require_client_modules", "NPM_CI")
+
+
+def needs_client_modules(test_file: Path) -> bool:
+    """Whether this test module cannot run without `client/node_modules`."""
+    text = test_file.read_text(encoding="utf-8", errors="replace")
+    return any(name in text for name in CLIENT_TOOLCHAIN_NAMES)
+
+
+def diff_needs_client_toolchain(paths: list[str]) -> bool:
+    """Whether anything in this diff is a reason to have `client/node_modules`.
+
+    A push from a worktree that had never run `npm ci` once queued 1h26m and
+    then failed in `test_gate_scope_visibility.py`, which drives the real `.cjs`
+    gates — while its diff reached neither `client/` nor a gate script, so
+    nothing about the change needed the toolchain. The *selection* did
+    (lg-carry-product-831). A diff that does reach either still selects those
+    tests: excluding them unconditionally would leave the `.cjs` gates untested
+    locally for exactly the changes that reach them.
+    """
+    return any(path.startswith(f"{CLIENT_DIR}/") or path.endswith(".cjs") for path in paths)
+
+
 #: Longest string constant kept as a possible script name; prose is longer.
 _MAX_NAME_LENGTH = 200
 
@@ -756,7 +784,7 @@ def select(repo: Path, paths: list[str]) -> list[Path]:
     if not _needs_graph(changes):
         return sorted(changes.tests)
     graph = build_graph(repo / "server" / PACKAGE, repo / "server" / "tests")
-    return sorted(_select(repo, changes, graph))
+    return sorted(_without_client_tests(_select(repo, changes, graph), paths, changes))
 
 
 def select_direct(repo: Path, paths: list[str]) -> list[Path]:
@@ -904,7 +932,23 @@ def run_first(repo: Path, paths: list[str], limit: int | None = None) -> list[Pa
         return []
     for test, hops in _source_readers(changes, graph).items():
         selected[test] = min(hops, selected.get(test, hops))
+    selected = _without_client_tests(selected, paths, changes)
     return sorted(selected, key=lambda test: (selected[test], test))
+
+
+def _without_client_tests(
+    selected: dict[Path, int], paths: list[str], changes: ChangeSet
+) -> dict[Path, int]:
+    """`selected` without the tests that need `client/node_modules`, when the
+    diff gives no reason to have it (see `diff_needs_client_toolchain`).
+
+    A changed test always runs itself, exclusion or not: otherwise editing the
+    gate test is the one change that never runs it.
+    """
+    if diff_needs_client_toolchain(paths):
+        return selected
+    kept = {test: hops for test, hops in selected.items() if not needs_client_modules(test)}
+    return kept | dict.fromkeys(changes.tests, 0)
 
 
 def _write_run_first(out: Path | None, repo: Path, tests: list[Path]) -> None:
@@ -933,15 +977,23 @@ def _positive_int(value: str) -> int:
     return number
 
 
-def _budgeted(repo: Path, selected: list[Path], budget: int, why: str | None) -> list[Path]:
+def _budgeted(
+    repo: Path, selected: list[Path], budget: int, why: str | None, paths: list[str]
+) -> list[Path]:
     """At most `budget` files, and on stderr what that left out and why.
 
     `why` is the reason a run without a budget would have been the full suite.
+    `paths` is the diff, which decides whether the even sample may contain a
+    test that needs `client/node_modules`: this is the arm the 2026-11-23 push
+    took, so a sample that can hold one is the original failure with a step in
+    front of it.
     """
     if why:
         print(f"{why}; not running the full suite on a push (CI does)", file=sys.stderr)
     if not selected:
         everything = sorted((repo / "server" / "tests").rglob("test_*.py"))
+        if not diff_needs_client_toolchain(paths):
+            everything = [test for test in everything if not needs_client_modules(test)]
         sample = spread(everything, budget)
         print(
             f"budget: nothing narrower to run, so an even sample of {len(sample)} "
@@ -988,11 +1040,11 @@ def main() -> int:
     )
     args = parser.parse_args()
     repo = args.repo.resolve()
-    selected, why = _selection(
+    selected, why, paths = _selection(
         repo, args.base, args.nearest, args.run_first_out, worktree=args.worktree
     )
     if args.budget is not None:
-        selected = _budgeted(repo, selected, args.budget, why)
+        selected = _budgeted(repo, selected, args.budget, why, paths)
     elif why:
         print(why, file=sys.stderr)
         return EXIT_RUN_EVERYTHING
@@ -1004,13 +1056,19 @@ def main() -> int:
 
 def _selection(
     repo: Path, base: str, nearest: bool, run_first_out: Path | None, worktree: bool = False
-) -> tuple[list[Path], str | None]:
-    """The tests to run first, closest first, and why the run should be the
-    full suite instead, if it should."""
+) -> tuple[list[Path], str | None, list[str]]:
+    """The tests to run first, closest first, why the run should be the full
+    suite instead, if it should, and the diff those answers came from.
+
+    The diff is returned rather than re-read: `_budgeted` needs it to decide
+    whether its even sample may contain a test that needs `client/node_modules`,
+    and a second `git diff` is a second answer that can differ under a
+    concurrent write.
+    """
     paths = changed_files(repo, base, worktree)
     if not paths:
         _write_run_first(run_first_out, repo, [])
-        return [], f"no diff against {base}"
+        return [], f"no diff against {base}", paths
 
     reason = full_suite_reason(paths)
     try:
@@ -1020,14 +1078,14 @@ def _selection(
         # to the change, so no subset is honest — not even as an order.
         _write_run_first(run_first_out, repo, [])
         prefix = f"{reason}\n" if reason else ""
-        return [], f"{prefix}cannot map the import graph: {exc}"
+        return [], f"{prefix}cannot map the import graph: {exc}", paths
     _write_run_first(run_first_out, repo, selected)
     if reason:
-        return selected, reason
+        return selected, reason, paths
     if not selected:
         # More often a hole in the graph than a module nothing tests.
-        return [], "no test file reaches the changed modules"
-    return selected, None
+        return [], "no test file reaches the changed modules", paths
+    return selected, None, paths
 
 
 if __name__ == "__main__":

@@ -24,17 +24,6 @@ from tests.repo_paths import REPO_ROOT
 # A registry check: runs on pre-commit (.lefthook/scripts/registry-checks.sh).
 pytestmark = pytest.mark.registry
 
-#: lg-carry-product-831 — C9's glob-only job is not implemented yet (that is
-#: `implement`'s job; this stage only writes the tests). Registry checks run
-#: at every commit in this worktree, so a red registry test here would block
-#: every commit — including the one that lands the fix — until `implement`
-#: runs. xfail keeps pre-commit green now; `strict=True` turns an unexpected
-#: XPASS red once the fix lands, so the implementer is the one who removes
-#: the marker. `test_globs_use_the_doublestar_matcher` below predates this
-#: ticket and is already green, so it is left unmarked.
-_AWAITING_IMPLEMENT = pytest.mark.xfail(
-    strict=True, reason="lg-carry-product-831 — awaiting implement (C9)"
-)
 
 REPO = REPO_ROOT
 
@@ -79,13 +68,11 @@ def _glob_only_jobs() -> dict:
     }
 
 
-@_AWAITING_IMPLEMENT
 def test_one_pre_commit_job_has_no_checker_script():
     """C9a. The glob alone decides; there is no script to crash."""
     assert len(_glob_only_jobs()) == 1, _glob_only_jobs()
 
 
-@_AWAITING_IMPLEMENT
 def test_the_glob_only_job_prints_what_it_matched_and_fails():
     """C9a. A job that matches and exits 0 enforces nothing."""
     (job,) = _glob_only_jobs().values()
@@ -96,7 +83,6 @@ def test_the_glob_only_job_prints_what_it_matched_and_fails():
     assert isinstance(job["glob"], str), job["glob"]
 
 
-@_AWAITING_IMPLEMENT
 def test_the_glob_only_job_says_why_it_runs_only_when_a_file_matches():
     """C9a. lefthook skips a job whose glob matches no files — the mechanism."""
     lines = (REPO / "lefthook.yml").read_text(encoding="utf-8").splitlines()
@@ -107,7 +93,6 @@ def test_the_glob_only_job_says_why_it_runs_only_when_a_file_matches():
     assert "glob" in stanza and ("skip" in stanza or "no files" in stanza), stanza
 
 
-@_AWAITING_IMPLEMENT
 @pytest.mark.parametrize("path", MUST_MATCH)
 def test_a_ticket_id_shaped_filename_matches(path):
     """C9b. Too narrow enforces nothing: each of AGENTS.md's three shapes."""
@@ -116,7 +101,6 @@ def test_a_ticket_id_shaped_filename_matches(path):
     assert lefthook_config.matches_glob(job["glob"], path), f"{path} must match {job['glob']}"
 
 
-@_AWAITING_IMPLEMENT
 @pytest.mark.parametrize("path", MUST_NOT_MATCH)
 def test_an_honest_filename_does_not_match(path):
     """C9b. Too broad fails honest work, with no output to tell anyone why.
@@ -132,7 +116,6 @@ def test_an_honest_filename_does_not_match(path):
     )
 
 
-@_AWAITING_IMPLEMENT
 def test_no_tracked_file_in_the_repository_matches_the_glob():
     """C9b. The new job must fail no file that is already here.
 
