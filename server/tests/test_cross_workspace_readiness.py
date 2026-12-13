@@ -92,8 +92,34 @@ def workspace_fixture(session, repo):
     return _workspace(session, "tinkercg", repo)
 
 
+@pytest.fixture(name="orchestration_profiles")
+def orchestration_profiles_fixture(tmp_path, monkeypatch):
+    """A profile directory `resolve_orchestration_profile` reads instead of the tree's.
+
+    The publish target names a base only when the workspace's profile declares
+    one — it asks no repository, because this path runs on every
+    `loregarden_get_ticket` poll and may add no git subprocess. So the base a
+    target carries has to be declared here rather than detected from the
+    prerequisite's checkout.
+    """
+    from loregarden.services import orchestration_profile
+
+    root = tmp_path / "orchestration"
+    root.mkdir()
+    monkeypatch.setattr(orchestration_profile, "orchestration_dir", lambda: root)
+    return root
+
+
 @pytest.fixture(name="upstream")
-def upstream_fixture(session, upstream_repo):
+def upstream_fixture(session, upstream_repo, orchestration_profiles):
+    """lore-eden, whose profile declares `trunk` as its base.
+
+    Declared, not detected: `upstream_repo` is still on `trunk` so the two
+    repositories genuinely differ, but the target is read from the profile.
+    """
+    (orchestration_profiles / "lore-eden.yaml").write_text(
+        "slug: lore-eden\nname: lore-eden\ngit:\n  base_branch: trunk\n", encoding="utf-8"
+    )
     return _workspace(session, "lore-eden", upstream_repo)
 
 
@@ -414,12 +440,19 @@ def test_the_foreign_workspaces_are_resolved_in_one_batched_select(
     )
 
 
-def test_no_branch_tips_are_read_for_a_cross_workspace_prerequisite(session, workspace, upstream):
+def test_no_branch_tips_are_read_for_a_cross_workspace_prerequisite(
+    session, workspace, upstream, monkeypatch
+):
     """No new git subprocess on this path. With nothing but foreign
     prerequisites there is no repository to ask, and asking anyway would ask
     the wrong one: `resolve_workspace_root_with_reason`'s EMPTY_REPO_PATH rung
     silently resolves a blank `repo_path` onto loregarden's own checkout."""
     _, dependent = _published(session, workspace, upstream)
+    # `read_branch_tips` is not the only way git gets onto this path: naming the
+    # publish target once reached `base_branch`, whose default-branch detection
+    # shells `git for-each-ref` through `repo_default_branch.run_git`. Patching
+    # the tips alone could never see that, so both are recorded here.
+    seen = _recording_run_git(monkeypatch)
 
     with mock.patch.object(
         dependency_readiness, "read_branch_tips", side_effect=AssertionError("git was asked")
@@ -427,6 +460,7 @@ def test_no_branch_tips_are_read_for_a_cross_workspace_prerequisite(session, wor
         entries = _entries(session, dependent, workspace)
 
     assert tips.call_count == 0
+    assert seen == [], f"git was run in {seen} on a path that may add no subprocess"
     assert [reason for _, reason, _ in entries] == [UnmetReason.NOT_ON_BASE]
 
 
@@ -735,3 +769,86 @@ def test_starting_past_it_records_the_reason_the_operator_was_shown(session, wor
 
     assert [entry.reason for entry in overridden] == [UnmetReason.NOT_ON_BASE]
     assert [entry.target for entry in overridden] == ["lore-eden:trunk"]
+
+
+# --- security review (run_ab7aab): the publish target must ask no foreign repository ---
+
+
+def _recording_run_git(monkeypatch) -> list[Path]:
+    """Record every repository `base_branch`'s default-branch detection asks git about."""
+    from loregarden.services import repo_default_branch
+
+    # `default_branch` reuses an answer for CACHE_SECONDS per repository, so a
+    # warm entry from an earlier test would make this check examine nothing.
+    repo_default_branch._cache.clear()
+    seen: list[Path] = []
+    real = repo_default_branch.run_git
+
+    def recording(args, **kwargs):
+        seen.append(Path(kwargs.get("cwd", ".")))
+        return real(args, **kwargs)
+
+    monkeypatch.setattr(repo_default_branch, "run_git", recording)
+    return seen
+
+
+def test_naming_the_publish_target_runs_no_git_in_the_foreign_repository(
+    session, workspace, upstream, monkeypatch
+):
+    """The bound the spec says may not be traded away: no git subprocess on this path.
+
+    `blocked_by_summaries` runs on every `loregarden_get_ticket` poll, and
+    `_publish_targets` reaches `base_branch(foreign_workspace)`, which falls
+    through to `default_branch(resolve_workspace_root(foreign_workspace))`
+    whenever the profile does not set `git.base_branch` — which no
+    `agent_context/orchestration/*.yaml` in this tree does. So every foreign
+    workspace's own checkout is shelled into to name the target.
+    """
+    _, dependent = _published(session, workspace, upstream)
+    seen = _recording_run_git(monkeypatch)
+
+    entries = _entries(session, dependent, workspace)
+
+    assert [reason for _, reason, _ in entries] == [UnmetReason.NOT_ON_BASE]
+    assert seen == [], f"git was run in {seen} to name the publish target"
+
+
+def test_a_foreign_workspace_with_no_repo_path_is_not_asked_through_loregardens_own_checkout(
+    session, workspace, monkeypatch
+):
+    """The wrong-repository face of the same call.
+
+    `resolve_workspace_root_with_reason`'s EMPTY_REPO_PATH rung maps a blank
+    `repo_path` onto loregarden's own checkout (two *active* workspaces, `ws`
+    and `other-tenant`, are recorded that way). Reaching `base_branch` for such
+    a prerequisite therefore runs git in loregarden's own repository and reports
+    *its* default branch as that workspace's publish target — the wrong-repo
+    answer the plan chose `on_base_sha` over git ancestry to avoid, and which
+    `unmet_prerequisites_for_start`'s own comment says this path does not do.
+    """
+    from loregarden.config import settings
+
+    ghost = Workspace(slug="other-tenant", name="other-tenant", repo_path="")
+    session.add(ghost)
+    session.commit()
+    session.refresh(ghost)
+    prerequisite = _ticket(
+        session,
+        ghost,
+        "oth-ghost-work-1",
+        state=TicketState.DONE,
+        landed_sha="deadbeef",
+        landed_branch="integration/oth-ghost-work-0",
+    )
+    dependent = _ticket(session, workspace, "tin-slice-card-16")
+    _depends(session, dependent, prerequisite)
+    seen = _recording_run_git(monkeypatch)
+
+    ((_, reason, target),) = _entries(session, dependent, workspace)
+
+    assert reason is UnmetReason.NOT_ON_BASE
+    own = settings.repo_root.resolve()
+    assert own not in [path.resolve() for path in seen], (
+        f"git was run in loregarden's own checkout ({own}) to answer for workspace "
+        f"'other-tenant', whose repo_path is empty; it reported target {target!r}"
+    )

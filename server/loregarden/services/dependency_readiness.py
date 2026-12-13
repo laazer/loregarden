@@ -47,6 +47,7 @@ from loregarden.services.branch_names import resolve_ticket_branch
 from loregarden.services.deferral_state import is_deferred
 from loregarden.services.git.git_automation_config import base_branch
 from loregarden.services.git.git_merge_noco import BranchTips, read_branch_tips
+from loregarden.services.orchestration_profile import resolve_orchestration_profile
 from loregarden.services.target_branch import target_branch_name
 from loregarden.services.tickets.ticket_dependencies import TicketDependencyService
 from loregarden.services.work_landed import landing_commit
@@ -128,6 +129,30 @@ def _holds(repo_root: Path, branch_tip: str, ref_sha: str, *, ref: str) -> bool:
         return False
 
 
+def _publish_target(workspace: Workspace) -> str:
+    """How this workspace's publish destination is named, asking no repository.
+
+    The base is read from the orchestration profile and only when the profile
+    sets it. `base_branch` would have been the obvious call and is the wrong
+    one here: with `git.base_branch` unset it falls through to
+    `default_branch(resolve_workspace_root(workspace))`, which runs `git
+    for-each-ref` in that workspace's checkout — on a path
+    `blocked_by_summaries` runs on every `loregarden_get_ticket` poll, which
+    the spec says may add no git subprocess — and, for a workspace whose
+    `repo_path` is blank, in *loregarden's own* checkout, via
+    `resolve_workspace_root_with_reason`'s EMPTY_REPO_PATH rung. That reported
+    loregarden's default branch as the foreign workspace's base: the
+    wrong-repository answer the plan chose `is_on_base` over foreign git
+    ancestry to avoid. A workspace whose profile declares no base is named by
+    its slug alone, which says where the work must be published without
+    claiming a branch nobody here can read.
+    """
+    git = resolve_orchestration_profile(workspace).git
+    if "base_branch" in git.model_fields_set:
+        return f"{workspace.slug}:{git.base_branch}"
+    return workspace.slug
+
+
 def _publish_targets(session: Session, foreign: list[Ticket]) -> dict[str, str]:
     """Where each foreign prerequisite's work has to be published to, by workspace.
 
@@ -140,7 +165,7 @@ def _publish_targets(session: Session, foreign: list[Ticket]) -> dict[str, str]:
         return {}
     workspace_ids = {prerequisite.workspace_id for prerequisite in foreign}
     rows = session.exec(select(Workspace).where(Workspace.id.in_(workspace_ids))).all()
-    return {row.id: f"{row.slug}:{base_branch(row)}" for row in rows}
+    return {row.id: _publish_target(row) for row in rows}
 
 
 def _classify(
