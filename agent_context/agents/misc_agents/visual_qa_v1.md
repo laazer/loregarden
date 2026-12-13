@@ -81,8 +81,8 @@ to NEEDS_REWORK without it, for this lane only. What it will refuse, and why:
 What was promised and what was built belong at ONE address. The design stage's record is that
 address, so your measurements go **onto it** rather than into a report of your own: send a
 `built_surface` block with `loregarden_record_visual_qa_result` and it is amended onto that
-record through `ux_answers.amend_with_built_surface`. The design
-stage's fields are not yours to send: one is refused. A captured verdict on a ticket whose design output names a
+record through `ux_answers.amend_with_built_surface`. The design stage's fields are not yours
+to send: one is refused. A captured verdict on a ticket whose design output names a
 surface does not pass without the block.
 
 What the block says, measured off the render and never off the intent:
