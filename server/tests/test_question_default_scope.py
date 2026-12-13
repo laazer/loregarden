@@ -337,9 +337,10 @@ def _block_decision_writers() -> set[tuple[str, str, str]]:
 def test_every_block_decision_writer_is_known_and_the_one_carrying_a_default_checks_it():
     """A new writer fails here until it says whether it offers a default, and checks it.
 
-    Only `ask_operator` files a decision carrying an agent's default; a stage
-    report's decision has options and no default, and the fold promotes a
-    question `ask_operator` already checked.
+    Only `ask_operator` files a decision carrying an agent's default (through
+    `_file_question`, which `ask_operator` wraps to post the question to its
+    chats); a stage report's decision has options and no default, and the fold
+    promotes a question `ask_operator` already checked.
     """
     assert _block_decision_writers() == {
         (
@@ -348,7 +349,7 @@ def test_every_block_decision_writer_is_known_and_the_one_carrying_a_default_che
             "Approval(kind=BLOCK_DECISION)",
         ),
         ("loregarden.services.block_classification", "record_block", "raise_decision"),
-        ("loregarden.services.operator_questions", "ask_operator", "raise_decision"),
+        ("loregarden.services.operator_questions", "_file_question", "raise_decision"),
         (
             "loregarden.services.decision_fold",
             "fold_question_into_decision",
@@ -361,7 +362,7 @@ def test_every_block_decision_writer_is_known_and_the_one_carrying_a_default_che
     ask = next(
         node
         for node in ast.walk(tree)
-        if isinstance(node, ast.FunctionDef) and node.name == "ask_operator"
+        if isinstance(node, ast.FunctionDef) and node.name == "_file_question"
     )
     calls = [
         node.func.id
