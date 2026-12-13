@@ -24,11 +24,20 @@ def _find_repo_root() -> Path:
     return here.parents[2]
 
 
+#: The control-plane database every entry point opens unless `LOREGARDEN_DATABASE_URL`
+#: says otherwise. Named once, because anything asking "is this target the live
+#: database?" has to resolve the same url `Settings.database_url` defaults to. A
+#: second spelling of this path agrees with this one right up until one of them
+#: changes, after which that question silently answers no — a failure with no
+#: symptom, which is why the name rather than the literal is what gets read.
+DEFAULT_DATABASE_URL = "sqlite:///data/loregarden.db"
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="LOREGARDEN_")
 
     repo_root: Path = _find_repo_root()
-    database_url: str = "sqlite:///data/loregarden.db"
+    database_url: str = DEFAULT_DATABASE_URL
     #: Idle connections the database pool keeps, and how many more it may open
     #: (-1: no limit). A limit deadlocks. FastAPI runs a sync endpoint in AnyIO's
     #: forty threads, and one with a response model then queues for a *second*
