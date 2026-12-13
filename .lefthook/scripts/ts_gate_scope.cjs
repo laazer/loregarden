@@ -257,8 +257,12 @@ async function resolveGateScope({
   // `--all` is caller-side policy over the payload, which is why the Python
   // resolver needs no `--all` of its own: it already carries `source_files`.
   // `added: null` means "every line counts" to `spanTouched`, so an audit run
-  // reports findings on lines no diff touched (AC6).
-  const graded = scanAll ? [...sourceFiles] : payload.files;
+  // reports findings on lines no diff touched (AC6). A caller that also named
+  // explicit files scoped the run on purpose (the resolver already narrowed
+  // `payload.files` to them) — `--all` on top of that widens the touched-line
+  // set, not the file list, or an audit of three named files silently grades
+  // the other 1,487 and fails on their standing violations instead.
+  const graded = scanAll ? (files.length > 0 ? payload.files : [...sourceFiles]) : payload.files;
   const touched = scanAll
     ? () => ({ added: null, addedCount: 0, deletedCount: 0 })
     : diffTouched;
