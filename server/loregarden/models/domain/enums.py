@@ -599,15 +599,6 @@ class RemovalOutcome(StrEnum):
     PARKED = "parked"
 
 
-class StudioPromptMode(StrEnum):
-    """Which instructions close a Ticket Studio scoper prompt."""
-
-    CHAT = "chat"
-    CLARIFY = "clarify"
-    SCOPE = "scope"
-    SURVEY = "survey"
-
-
 # One producer decides a member — `services.workspace_paths
 # .resolve_workspace_root_with_reason` — and every consumer that branches on
 # one is exhaustive over the members, so a member added here fails
