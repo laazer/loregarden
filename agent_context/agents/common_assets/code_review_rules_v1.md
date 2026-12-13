@@ -94,6 +94,11 @@ Loregarden-only client gates:
   `transition: all`; UI durations of 400ms or less use `--t-fast`/`--t-med`/`--t-slow`/
   `--t-stagger` and `--ease-out`. Motion in JS must check `prefers-reduced-motion` itself.
   Waive with `motion-ok:`.
+- **`ts-text-overflow`**: data (`{ticket.title}`, a template, a call) never sits in a box
+  that cannot shrink (`flex: none` in a row) or wrap (`nowrap`) unless it clips with
+  `overflow: hidden` + `text-overflow: ellipsis` (and a `title`), scrolls, or has a width
+  cap; an ellipsis needs `overflow: hidden`; nowrap + overflow hidden needs the ellipsis.
+  Waive with `overflow-ok:`.
 - **`ts-type`**: font sizes come from six tokens (`--fs-micro` 11, `--fs-small` 12,
   `--fs-body` 13, `--fs-lead` 15, `--fs-title` 19, `--fs-display` 24), never absolute
   lengths. The display face `var(--dp)` is only for the wordmark, Baxter's name, the

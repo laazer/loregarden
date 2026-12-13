@@ -55,7 +55,7 @@ def _node(service: AgentMemoryService, slug: str, title: str, **kw) -> dict:
 
 def test_the_search_envelope_carries_a_retrieval_basis(service):
     _node(service, "ws", "A memory about retrieval")
-    answer = service.search("retrieval", workspace_slug="ws")
+    answer = service.search("retrieval", workspace_slugs=["ws"])
     assert set(answer) >= {"query", "workspace_slug", "obsidian", "graph", "basis"}
     assert isinstance(answer["basis"], RetrievalBasis)
 
@@ -68,7 +68,7 @@ def test_an_unconfigured_leg_reports_unconfigured_and_not_read_and_empty(tmp_pat
     store said nothing" from "there was no store".
     """
     service = AgentMemoryService(obsidian=None, graph_sqlite_base=tmp_path / "nowhere" / "m.db")
-    answer = service.search("retrieval", workspace_slug="ws")
+    answer = service.search("retrieval", workspace_slugs=["ws"])
     assert answer["graph"] == []
     assert answer["basis"].legs[MemoryStoreKind.GRAPH.value] is MemoryStoreState.UNCONFIGURED
 
@@ -76,7 +76,7 @@ def test_an_unconfigured_leg_reports_unconfigured_and_not_read_and_empty(tmp_pat
 def test_a_configured_and_empty_leg_reports_read(service):
     """Empty is a real answer when a real store gave it."""
     service.require_graph("ws")  # the store now exists and holds nothing
-    answer = service.search("retrieval", workspace_slug="ws")
+    answer = service.search("retrieval", workspace_slugs=["ws"])
     assert answer["graph"] == []
     assert answer["basis"].legs[MemoryStoreKind.GRAPH.value] is MemoryStoreState.READ
 
@@ -90,14 +90,14 @@ def test_the_basis_is_built_without_opening_the_store(tmp_path):
     """
     missing = tmp_path / "nowhere" / "m.db"
     service = AgentMemoryService(obsidian=None, graph_sqlite_base=missing)
-    service.search("retrieval", workspace_slug="ws")
+    service.search("retrieval", workspace_slugs=["ws"])
     assert not missing.exists()
     assert not (missing.parent / "ws" / missing.name).exists()
 
 
 def test_the_leg_states_are_memory_store_state_members(service):
     _node(service, "ws", "A memory about retrieval")
-    basis = service.search("retrieval", workspace_slug="ws")["basis"]
+    basis = service.search("retrieval", workspace_slugs=["ws"])["basis"]
     assert basis.legs
     assert all(isinstance(state, MemoryStoreState) for state in basis.legs.values())
 
@@ -105,9 +105,9 @@ def test_the_leg_states_are_memory_store_state_members(service):
 def test_the_memory_path_memoizes_nothing(service):
     """The pin for the cache key deferred onto lg-code-knowledge-284."""
     _node(service, "ws", "First memory about retrieval")
-    assert len(service.search("retrieval", workspace_slug="ws")["graph"]) == 1
+    assert len(service.search("retrieval", workspace_slugs=["ws"])["graph"]) == 1
     _node(service, "ws", "Second memory about retrieval")
-    assert len(service.search("retrieval", workspace_slug="ws")["graph"]) == 2
+    assert len(service.search("retrieval", workspace_slugs=["ws"])["graph"]) == 2
 
 
 # --- AC11(a) partiality is one field carrying values, not key names ---------
@@ -148,7 +148,7 @@ def test_the_untouched_sentence_covers_the_queried_workspace_only(service):
         service.require_graph(slug).upsert_node(
             title="Something unrelated", workspace_slug=slug, node_type=kind
         )
-    sentence = service.search("retrieval", workspace_slug="ws")["basis"].untouched_sentence
+    sentence = service.search("retrieval", workspace_slugs=["ws"])["basis"].untouched_sentence
     assert "decision" in sentence and "workspace ws" in sentence
     assert "gotcha" not in sentence and "other" not in sentence
 
@@ -346,10 +346,10 @@ def test_an_agent_question_matches_a_node_its_whole_phrase_never_would(service):
     _node(service, "ws", "Retrieval basis for memory store")
 
     asked = service.search(
-        "how does the memory store build its retrieval basis", workspace_slug="ws"
+        "how does the memory store build its retrieval basis", workspace_slugs=["ws"]
     )
     assert len(asked["graph"]) == 1
-    assert len(service.search("retrieval", workspace_slug="ws")["graph"]) == 1
+    assert len(service.search("retrieval", workspace_slugs=["ws"])["graph"]) == 1
 
 
 def test_the_reduction_happens_at_the_agent_entry_point_not_in_the_graph_store(service, graph_base):
@@ -376,7 +376,7 @@ def test_a_term_keeps_its_escape_so_an_underscore_is_not_a_wildcard(service):
     _node(service, "ws", "About memory_store internals")
     _node(service, "ws", "About memoryXstore internals")
 
-    hits = service.search("memory_store", workspace_slug="ws")["graph"]
+    hits = service.search("memory_store", workspace_slugs=["ws"])["graph"]
     assert [row["title"] for row in hits] == ["About memory_store internals"]
 
 
@@ -386,7 +386,7 @@ def test_the_basis_says_the_ceiling_did_not_run_rather_than_reporting_a_zero(ser
     measured nothing — otherwise "no term was too common" and "nobody looked"
     are the same answer."""
     _node(service, "ws", "Retrieval basis for memory store")
-    basis = service.search("retrieval basis", workspace_slug="ws")["basis"]
+    basis = service.search("retrieval basis", workspace_slugs=["ws"])["basis"]
 
     assert basis.ceiling_applied is False
     assert basis.dropped_terms == {}
@@ -398,7 +398,7 @@ def test_a_question_of_only_stopwords_reports_no_terms_rather_than_no_overlap(se
     _node(service, "ws", "Retrieval basis for memory store")
     # Every word here is either a stopword or under the four-character floor,
     # so the allowlist builds no term at all.
-    basis = service.search("this that when then", workspace_slug="ws")["basis"]
+    basis = service.search("this that when then", workspace_slugs=["ws"])["basis"]
 
     assert basis.emptiness is RetrievalEmptiness.NO_TERMS
 
@@ -409,7 +409,7 @@ def test_the_graph_cap_is_reported_as_a_reduction_with_its_omitted_ids(service):
     for n in range(5):
         _node(service, "ws", f"Retrieval note number {n}")
 
-    answer = service.search("retrieval", workspace_slug="ws", limit=2)
+    answer = service.search("retrieval", workspace_slugs=["ws"], limit=2)
     reduction = answer["basis"].reductions["graph"]
 
     assert len(answer["graph"]) == 2
@@ -518,7 +518,7 @@ def test_every_graph_match_is_read_and_counted_not_just_the_first_page(service):
     """
     _bulk_nodes(service, "ws", 520, "retrievalterm node")
 
-    answer = service.search("retrievalterm", workspace_slug="ws", limit=20)
+    answer = service.search("retrievalterm", workspace_slugs=["ws"], limit=20)
     basis = answer["basis"]
     reduction = basis.reductions["graph"]
 
@@ -535,7 +535,7 @@ def test_the_vault_cap_is_reported_like_the_graph_cap(vault_dir_for_terms):
     `reductions`."""
     service = vault_dir_for_terms
 
-    answer = service.search("retrievalterm", workspace_slug="ws", limit=5)
+    answer = service.search("retrievalterm", workspace_slugs=["ws"], limit=5)
     reduction = answer["basis"].reductions["obsidian"]
 
     assert len(answer["obsidian"]) == 5
@@ -548,7 +548,7 @@ def test_a_vault_only_reply_does_not_report_a_zero_corpus_beside_its_hits(vault_
     said `corpus_total 0` next to five hits — firing the basis's own
     "zero corpus carries no information" note against an answer that matched.
     """
-    basis = vault_dir_for_terms.search("retrievalterm", workspace_slug="ws", limit=5)["basis"]
+    basis = vault_dir_for_terms.search("retrievalterm", workspace_slugs=["ws"], limit=5)["basis"]
 
     assert basis.corpus_total >= 30
     assert basis.scanned >= 30
@@ -763,3 +763,152 @@ def test_the_memory_status_tool_never_reports_a_path_outside_the_vault(client, c
     payload = json.dumps(response)
 
     assert "other/memory.db" not in payload
+
+
+# ==========================================================================
+# AC08 (lg-carry-product-829) — the basis describes the scope it SEARCHED
+# ==========================================================================
+#
+# Risk 3 on that ticket: a basis that names one workspace while the search
+# covered several is the one failure this whole module exists to prevent, one
+# level up. The basis exists so an agent can tell "nothing is known" from
+# "nothing was read"; a scope it misreports makes both answers unreadable.
+#
+# Each assertion below is paired with the plausible wrong answer it kills:
+# readiness sampled for the first slug only, a corpus summed over slugs that
+# were never opened, and a scope sentence left naming `workspace_slugs[0]`.
+
+
+def test_the_graph_leg_is_read_when_any_workspace_in_the_scope_has_a_store(service, graph_base):
+    """AC08's readiness union. `alpha` has no graph file and `beta` does.
+
+    Reporting UNCONFIGURED here — which is what sampling the caller's own slug
+    and reusing it does — tells the agent no store was read, beside hits that
+    came out of one.
+    """
+    _node(service, "beta", "A memory about retrieval")
+
+    basis = service.search("retrieval", workspace_slugs=["alpha", "beta"])["basis"]
+
+    assert basis.legs[MemoryStoreKind.GRAPH.value] is MemoryStoreState.READ
+    assert not (graph_base.parent / "alpha").exists(), "and nothing was created to find out"
+
+
+def test_the_graph_leg_is_unconfigured_when_no_workspace_in_the_scope_has_a_store(service):
+    """AC08's union, the other way: a union that collapsed to "READ if the
+    scope is non-empty" would pass the test above and report a store nobody
+    has. `[]` under READ is a healthy store with nothing to say."""
+    basis = service.search("retrieval", workspace_slugs=["alpha", "beta"])["basis"]
+
+    assert basis.legs[MemoryStoreKind.GRAPH.value] is MemoryStoreState.UNCONFIGURED
+
+
+def test_the_graph_corpus_sums_the_node_counts_of_every_workspace_that_was_read(service):
+    """AC08's corpus clause. Two READ stores, two and three visible nodes.
+
+    A corpus of 2 is the first slug's count; of 3, the last slug's — both
+    plausible, both making `not_examined` a number about a scope nobody
+    searched.
+    """
+    for index in range(2):
+        _node(service, "alpha", f"An alpha memory about retrieval {index}")
+    for index in range(3):
+        _node(service, "beta", f"A beta memory about retrieval {index}")
+
+    basis = service.search("retrieval", workspace_slugs=["alpha", "beta"])["basis"]
+
+    assert basis.corpus_total == 5
+    assert basis.scanned == 5, "the graph leg reads matches, so nothing is left unexamined"
+    assert basis.not_examined == 0
+
+
+def test_the_graph_corpus_counts_nothing_for_a_workspace_whose_store_was_never_opened(service):
+    """AC08: "over only the slugs whose store was READ".
+
+    A corpus that counted the absent workspace as a real, empty store would be
+    arithmetically identical here — zero either way — so the pin is that the
+    absent slug contributed no store at all, and the present one's count is
+    the whole total.
+    """
+    for index in range(2):
+        _node(service, "alpha", f"An alpha memory about retrieval {index}")
+
+    basis = service.search("retrieval", workspace_slugs=["alpha", "absent"])["basis"]
+
+    assert basis.corpus_total == 2
+    assert basis.not_examined == 0, "a negative or non-zero remainder means a mismatched scope"
+
+
+def test_the_scope_sentence_names_the_scope_and_not_one_workspace_of_it(service):
+    """AC08's sentence clause, against a two-workspace scope.
+
+    `search_basis` reasons in its docstring about naming zero-hit kinds in the
+    QUERIED workspace only, and builds `scope=f"workspace {slug}"`. Under a
+    fan-out that sentence is a claim about a scope the search did not have.
+    """
+    _node(service, "alpha", "An alpha memory about retrieval")
+    for slug, kind in (("alpha", "decision"), ("beta", "gotcha")):
+        service.require_graph(slug).upsert_node(
+            title="Something unrelated", workspace_slug=slug, node_type=kind
+        )
+
+    sentence = service.search("retrieval", workspace_slugs=["alpha", "beta"])[
+        "basis"
+    ].untouched_sentence
+
+    assert sentence, "a zero-hit kind in a store that was read still gets its sentence"
+    assert "alpha" in sentence and "beta" in sentence, f"names the scope: {sentence!r}"
+    assert "workspace alpha " not in sentence, (
+        f"the scope is two workspaces, not `workspace alpha`: {sentence!r}"
+    )
+
+
+def test_a_zero_hit_kind_in_a_foreign_workspace_of_the_scope_is_named(service):
+    """BREAKER for AC08: the untouched sentence is derived from
+    `node_type_counts`, and counts gathered for the first slug alone leave a
+    foreign kind unnamed. "Nothing matched under decision" while a whole
+    workspace's `gotcha` rows went unmentioned is the narrower claim."""
+    _node(service, "alpha", "An alpha memory about retrieval")
+    service.require_graph("beta").upsert_node(
+        title="Something unrelated", workspace_slug="beta", node_type="gotcha"
+    )
+
+    sentence = service.search("retrieval", workspace_slugs=["alpha", "beta"])[
+        "basis"
+    ].untouched_sentence
+
+    assert "gotcha" in sentence, f"the scope's zero-hit kinds, not the first slug's: {sentence!r}"
+
+
+def test_a_scope_of_several_workspaces_still_produces_a_sentence(service):
+    """BREAKER for AC08: `untouched` drops areas until the sentence fits a
+    240-character budget and returns `''` when even one will not fit. A scope
+    string that grows with the workspace count can silently empty the
+    sentence — and `''` reads as "every kind matched"."""
+    slugs = ["alpha", "beta", "gamma", "delta", "epsilon"]
+    _node(service, "alpha", "An alpha memory about retrieval")
+    for slug in slugs:
+        service.require_graph(slug).upsert_node(
+            title="Something unrelated", workspace_slug=slug, node_type="decision"
+        )
+
+    sentence = service.search("retrieval", workspace_slugs=slugs)["basis"].untouched_sentence
+
+    assert sentence, "a five-workspace scope must not silence the sentence"
+    assert "decision" in sentence
+
+
+def test_the_basis_legs_still_describe_the_vault_for_the_callers_workspace_alone(tmp_path):
+    """AC11's half of the basis: the vault leg is not fanned out, so its state
+    is the caller's own vault and nothing in the scope changes it."""
+    from loregarden.services.memory_store import ObsidianMemoryStore
+
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    service = AgentMemoryService(
+        obsidian=ObsidianMemoryStore(vault), graph_sqlite_base=tmp_path / "Loregarden" / "memory.db"
+    )
+
+    basis = service.search("retrieval", workspace_slugs=["alpha", "beta"])["basis"]
+
+    assert basis.legs[MemoryStoreKind.VAULT.value] is MemoryStoreState.READ
