@@ -351,6 +351,15 @@ def test_the_marker_is_what_clears_the_finding_and_not_a_word_in_its_reason(
     src.mkdir(parents=True)
     target = src / "Flagged.tsx"
 
+    # The gate's scope resolver runs `git diff --cached` against `--repo` even
+    # for an explicit-file `--all` run (resolve_gate_scope always asks it when
+    # `files` is non-empty). Outside any git repository that command falls into
+    # `--no-index` mode and refuses `--cached` outright, so a bare `tmp_path`
+    # cannot be examined at all — not "no findings", but "could not determine
+    # what to examine". An empty `git init` is enough: `--cached` against no
+    # commits and nothing staged diffs clean.
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+
     def graded(body: list[str]) -> subprocess.CompletedProcess[str]:
         target.write_text("\n".join(body))
         return _gate(tmp_path, "--all", str(target))
