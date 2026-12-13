@@ -45,9 +45,8 @@ from loregarden.models.domain import Ticket, TicketState, Workspace
 from loregarden.services.base_delivery import is_on_base
 from loregarden.services.branch_names import resolve_ticket_branch
 from loregarden.services.deferral_state import is_deferred
-from loregarden.services.git.git_automation_config import base_branch
+from loregarden.services.git.git_automation_config import base_branch, declared_base_branch
 from loregarden.services.git.git_merge_noco import BranchTips, read_branch_tips
-from loregarden.services.orchestration_profile import resolve_orchestration_profile
 from loregarden.services.target_branch import target_branch_name
 from loregarden.services.tickets.ticket_dependencies import TicketDependencyService
 from loregarden.services.work_landed import landing_commit
@@ -147,9 +146,9 @@ def _publish_target(workspace: Workspace) -> str:
     its slug alone, which says where the work must be published without
     claiming a branch nobody here can read.
     """
-    git = resolve_orchestration_profile(workspace).git
-    if "base_branch" in git.model_fields_set:
-        return f"{workspace.slug}:{git.base_branch}"
+    declared = declared_base_branch(workspace)
+    if declared is not None:
+        return f"{workspace.slug}:{declared}"
     return workspace.slug
 
 

@@ -61,6 +61,21 @@ def base_branch(workspace: Workspace) -> str:
     return profile_git(workspace).base_branch
 
 
+def declared_base_branch(workspace: Workspace) -> str | None:
+    """The base the workspace's own profile names, or `None` if it names none.
+
+    For a caller that must tell "the profile said so" apart from "nothing said
+    so and a repository was asked" without asking a repository itself —
+    `base_branch`/`profile_git` always answer with a branch, detecting one from
+    the checkout when the profile is silent, which is the wrong answer for a
+    caller that may run no git subprocess at all.
+    """
+    git = resolve_orchestration_profile(workspace).git
+    if "base_branch" in git.model_fields_set:
+        return git.base_branch
+    return None
+
+
 def profile_git(workspace: Workspace) -> GitAutomationConfig:
     """The workspace profile's git policy, with its base branch resolved.
 
