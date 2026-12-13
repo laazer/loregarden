@@ -114,6 +114,7 @@ from loregarden.services.invariant_registry import (
     LATEST_UX_ANSWERS_IS_READABLE,
     LIVE_WORKSPACES_HAVE_REAL_REPOS,
     NEWEST_DESIGN_OUTPUT_IS_READ,
+    NO_COMMIT_IS_REFUSED_FOR_A_PATH_GIT_CANNOT_MATCH,
     NO_DIFF_TICKETS_WAIT_ON_NO_PLANNED_OVERLAP,
     NO_PIN_NAMES_AN_UNAVAILABLE_CODEX_MODEL,
     NO_STAGE_IS_REDISPATCHED_INTO_A_MISSING_REPO,
@@ -141,6 +142,7 @@ from loregarden.services.invariant_registry import (
     REFUSED_LANDINGS_WAIT_FOR_A_CHANGE,
     RELEASES_LEAVE_NO_PARKED_CHECKOUT,
     RELOAD_SENTINEL_STAYS_IN_LOREGARDEN,
+    REQUEUED_BLOCKS_LEAVE_NO_DECISION_CARD,
     REQUEUES_SUPERSEDE_EARLIER_REPORTS,
     REWORK_PAUSES_STAND_ON_CHARGED_ROUNDS,
     RUN_FILINGS_ARE_FINDINGS,
@@ -500,6 +502,7 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # After the escapes go: a reason that is only a pointer to the Timeline tab
     # gets its failure's own words back from its error artifact (lg-tickets-reach-2976).
     _invariant(BLOCK_REASONS_NAME_A_CAUSE),
+    _invariant(NO_COMMIT_IS_REFUSED_FOR_A_PATH_GIT_CANNOT_MATCH),
     # Its stage cards close with it: an answer to one would re-run a stage a
     # closed ticket refuses (lg-carry-product-887's verify decision).
     _invariant(CLOSED_TICKETS_HOLD_NO_PENDING_CARDS),
@@ -694,6 +697,10 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # replaced (lg-workflow-integrity-3217): it restates an answered question.
     # Before the next step, which skips a ticket with any open decision.
     _invariant(SPENT_REPORTS_RAISE_NO_OPEN_DECISION),
+    # The mirror image: a decision card the requeue of its own stage answered by
+    # clearing the block it asks about (lg-carry-product-3304). Beside the one
+    # above, and before the step that skips a ticket with any open decision.
+    _invariant(REQUEUED_BLOCKS_LEAVE_NO_DECISION_CARD),
     # A ticket re-blocked by the report of the run that asked a question the
     # operator answered while it still ran (blob-sprite-studio-194). Repaired as
     # the answer would have been: the stage is requeued and its drive resumed.

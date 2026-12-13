@@ -75,6 +75,7 @@ from loregarden.services.decision_fold import (
     pending_decision_restated,
 )
 from loregarden.services.operator_relay_record import relay_record
+from loregarden.services.question_chat_posts import announce_question
 from loregarden.services.question_default_scope import (
     DefaultChanges,
     DefaultCheck,
@@ -387,8 +388,16 @@ def ask_operator(session: Session, ticket: Ticket, request: AskRequest) -> AskRe
     """File the question, or raise the decision block when it must stop the stage.
 
     Idempotent: asking the same words again on the same stage while the first
-    is open returns the first, so a retried call files nothing twice.
+    is open returns the first, so a retried call files nothing twice. A new
+    question is also posted to its ticket's chat and its initiatives' chats.
     """
+    result = _file_question(session, ticket, request)
+    if not result.existing or result.folded:
+        announce_question(session, ticket, result.approval, request.question.strip())
+    return result
+
+
+def _file_question(session: Session, ticket: Ticket, request: AskRequest) -> AskResult:
     question = request.question.strip()
     if not question:
         raise ValueError("question is empty")

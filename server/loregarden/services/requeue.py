@@ -29,7 +29,7 @@ from loregarden.models.domain import (
 )
 from loregarden.models.domain.status_groups import IN_PROGRESS_RUN_STATUSES
 from loregarden.services.orchestrator_decisions import record_orchestrator_decision
-from loregarden.services.stale_stage_cards import close_stale_stage_cards
+from loregarden.services.stale_stage_cards import close_decided_block_cards, close_stale_stage_cards
 from loregarden.services.tickets.ticket_stage_control import StageControl
 from loregarden.services.workflow_service import resolve_ticket_stages, workflow_instance_for
 from loregarden.services.workflow_state import parse_stage_map
@@ -237,6 +237,10 @@ def requeue_stage(
     if not stage_key:
         raise ValueError("This ticket is not on a workflow stage — nothing to requeue.")
 
+    # Read before the clear below: the decision card this requeue supersedes is
+    # identified by the block having been there, not by the stage's status.
+    was_blocked = bool(ticket.blocking_issues.strip()) or ticket.block_kind is not None
+
     unblocked = _blocked_after(session, ticket, stage_key)
     for later in unblocked:
         orch.update_ticket_manual(
@@ -299,3 +303,13 @@ def requeue_stage(
     # requeue by hours). A stage after it that was unblocked loses its pause too.
     for key in (stage_key, *unblocked):
         close_stale_stage_cards(session, ticket, key, why=f"Closed when '{key}' was requeued")
+    # A decision card asks whether to clear this block; the requeue is that
+    # answer, so the card should say it was taken rather than stay pending
+    # (lg-carry-product-3304).
+    if was_blocked:
+        close_decided_block_cards(
+            session,
+            ticket,
+            stage_key,
+            why=f"Closed when '{stage_key}' was requeued: {reason}",
+        )
