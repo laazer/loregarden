@@ -167,3 +167,50 @@ it("puts the cards away and brings them back", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Show the ticket cards" }));
   expect(screen.getByRole("complementary", { name: "Ticket cards" })).toBeInTheDocument();
 });
+
+it("asks a posted question once: its card in the thread, not again in the trailing ask", async () => {
+  const approval = (id: string, title: string, kind: string) => ({
+    id,
+    title,
+    kind,
+    level: "medium",
+    status: "pending",
+    stage_key: "implement",
+    stage_name: "Implement",
+    impact: "",
+    checklist: [],
+    route_options: [],
+    ticket_id: "t1",
+    ticket_external_id: "lg-save-1",
+    workspace_slug: "loregarden",
+    run_id: "",
+    tool_name: "",
+    tool_input_json: "{}",
+    cli_adapter: "",
+  });
+  mockApi.approvals.mockResolvedValue([
+    approval("ap-question", "Assumed — Save button", "operator_question"),
+    approval("ap-gate", "Gate — Implement", "workflow_gate"),
+  ] as never);
+  mockApi.ticketOperatorQuestions.mockResolvedValue({ ticket: "lg-save-1", questions: [] } as never);
+  mockApi.triage.mockResolvedValue({
+    messages: [
+      {
+        id: "m1",
+        role: "system",
+        content: "`lg-save-1` asked a question.",
+        created_at: "2026-12-01T10:00:00Z",
+        parts: [
+          { primitive: "text", content: "`lg-save-1` asked a question." },
+          { primitive: "operator_question", approval_id: "ap-question", ticket_id: "t1" },
+        ],
+      },
+    ],
+    run_status: "idle",
+  } as never);
+  renderView();
+
+  const asking = await screen.findByRole("region", { name: "Agent is asking" });
+  expect(within(asking).getByText("Gate — Implement")).toBeInTheDocument();
+  expect(within(asking).queryByText("Assumed — Save button")).not.toBeInTheDocument();
+});

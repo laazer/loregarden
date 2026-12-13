@@ -1,13 +1,13 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { QueryClientContext, useMutation, useQuery } from "@tanstack/react-query";
+import { useContext, useEffect, useId, useMemo, useRef, useState } from "react";
 
+/**
+ * The panel renders outside a QueryClientProvider in some hosts, and every `qc`
+ * use below already branches on null. `useQueryClient` throws in that case, so
+ * read the context itself: one unconditional hook call, same two outcomes.
+ */
 function useSafeQueryClient() {
-  try {
-    return useQueryClient();
-  } catch (e) {
-    // QueryClientProvider not available
-    return null;
-  }
+  return useContext(QueryClientContext) ?? null;
 }
 
 import {
