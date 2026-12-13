@@ -404,3 +404,24 @@ def test_two_tickets_each_with_one_entry_are_not_duplicates(db_session, workspac
     _entry(db_session, workspace, "two")
 
     assert ONE_WAITING_ENTRY_PER_TICKET.detect(db_session) == []
+
+
+def test_an_entry_queued_before_the_one_now_running_is_stale(db_session, workspace):
+    """The older release, not the continuation: it would run the stage again."""
+    stale = _entry(db_session, workspace, "stale-release")
+    running = _second_entry_for(db_session, stale, status=QueuePosition.ACTIVE)
+
+    violations = ONE_WAITING_ENTRY_PER_TICKET.detect(db_session)
+
+    assert [v.subject_id for v in violations] == [stale.id]
+    assert ONE_WAITING_ENTRY_PER_TICKET.repair(db_session, violations) == 1
+    db_session.refresh(running)
+    assert running.status is QueuePosition.ACTIVE
+
+
+def test_the_continuation_queued_for_a_live_run_is_kept(db_session, workspace):
+    """An entry queued *after* the run started continues the ticket at its next stage."""
+    running = _entry(db_session, workspace, "live", status=QueuePosition.ACTIVE)
+    _second_entry_for(db_session, running)
+
+    assert ONE_WAITING_ENTRY_PER_TICKET.detect(db_session) == []
