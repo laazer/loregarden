@@ -22,6 +22,8 @@ from loregarden.models.domain import (
     Ticket,
     Workspace,
 )
+from loregarden.models.domain.merge_queue_enums import MergeQueueState
+from loregarden.models.domain.merge_queue_tables import MergeQueueEntry
 from loregarden.services import chat_publish, initiative_drive
 from loregarden.services.baxter_chat_run_service import CANCELLED_TURN_MESSAGE
 from loregarden.services.chat_publish import UnpushedThreadWork, unpushed_thread_work
@@ -114,6 +116,61 @@ def test_a_pushed_thread_has_no_unpushed_work(session, workspace, chat, tmp_path
     git(repo, "fetch", "-q", "origin")
 
     assert unpushed_thread_work(session, chat) is None
+
+
+def test_a_head_the_queue_merged_is_not_unpushed_work(session, workspace, chat, monkeypatch):
+    """The queue squashes and the source branch is deleted, so the head is nowhere."""
+    monkeypatch.setattr(chat_publish, "resolve_git_automation", lambda _ws: PUSHES)
+    run = _turn_that_committed(session, workspace, chat)
+    root = resolve_chat_execution_root(session, run, chat, workspace)
+    head = git(root, "rev-parse", "HEAD").stdout.strip()
+    session.add(
+        MergeQueueEntry(
+            workspace_id=workspace.id,
+            pr_number=7,
+            head_sha=head,
+            position=1,
+            state=MergeQueueState.MERGED,
+        )
+    )
+    session.commit()
+
+    assert unpushed_thread_work(session, chat) is None
+
+
+def test_a_head_the_queue_has_not_merged_is_still_unpushed_work(
+    session, workspace, chat, monkeypatch
+):
+    monkeypatch.setattr(chat_publish, "resolve_git_automation", lambda _ws: PUSHES)
+    run = _turn_that_committed(session, workspace, chat)
+    root = resolve_chat_execution_root(session, run, chat, workspace)
+    session.add(
+        MergeQueueEntry(
+            workspace_id=workspace.id,
+            pr_number=7,
+            head_sha=git(root, "rev-parse", "HEAD").stdout.strip(),
+            position=1,
+            state=MergeQueueState.TESTING,
+        )
+    )
+    session.commit()
+
+    work = unpushed_thread_work(session, chat)
+
+    assert work is not None and work.commits == 1
+
+
+def test_the_branch_named_is_the_one_the_commits_are_on(session, workspace, chat, monkeypatch):
+    """The count comes from HEAD, so the label must too."""
+    monkeypatch.setattr(chat_publish, "resolve_git_automation", lambda _ws: PUSHES)
+    run = _turn_that_committed(session, workspace, chat)
+    root = resolve_chat_execution_root(session, run, chat, workspace)
+    git(root, "checkout", "-q", "-b", "fix/elsewhere")
+
+    work = unpushed_thread_work(session, chat)
+
+    assert work is not None
+    assert work.branch == "fix/elsewhere"
 
 
 def test_a_workspace_that_does_not_push_is_not_a_stall(session, workspace, chat, monkeypatch):
