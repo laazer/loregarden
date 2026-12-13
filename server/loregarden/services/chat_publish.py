@@ -25,6 +25,7 @@ never claims a later stage will commit the files.
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -173,27 +174,52 @@ def _commits(count: int) -> str:
 
 
 def unpublished_commits(repo_root: Path, base: str) -> int | None:
-    """Commits at HEAD that neither ``base`` nor any remote-tracking ref reaches.
+    """Commits at HEAD that no remote ref reaches and whose patch ``base`` lacks.
+
+    Both halves are needed. Reachability alone counted landed work: the merge
+    queue squashes the branch and deletes it, so a commit already on the base
+    is reachable from nothing, and Drive woke four times to publish it (#1347,
+    #1349, #1351, #1353); asking the queue for an identical head fixed only the
+    branches it merged itself, and a re-squashed landing still read as unpushed.
+    Patch equivalence alone would count work pushed to its own branch and
+    waiting on a pull request, which is published and nobody's to push again.
 
     None when git could not count (logged): each caller decides what an
     unknown count means for it, and a display must not render it as zero.
     """
-    counted = run_git(
-        ["rev-list", "--count", "HEAD", "--not", base, "--remotes"],
-        cwd=repo_root,
-        check=False,
-        capture_output=True,
-        text=True,
+    unreached = _git_shas(
+        repo_root,
+        ["rev-list", "HEAD", "--not", base, "--remotes"],
+        f"count unpublished commits against {base}",
     )
-    if counted.returncode != 0:
-        logger.warning(
-            "Could not count unpublished commits in %s against %s: %s",
-            repo_root,
-            base,
-            (counted.stderr or "").strip(),
-        )
+    if unreached is None:
         return None
-    return int(counted.stdout.strip() or 0)
+    if not unreached:
+        return 0
+    # `+ <sha>` is a commit the base carries no equivalent of; `- <sha>` is one it does.
+    absent = _git_shas(
+        repo_root,
+        ["cherry", base, "HEAD"],
+        f"compare HEAD's patches against {base}",
+        keep=lambda line: line.startswith("+"),
+    )
+    if absent is None:
+        return None
+    return len(unreached & absent)
+
+
+def _git_shas(
+    repo_root: Path,
+    args: list[str],
+    what: str,
+    keep: Callable[[str], bool] = lambda _line: True,
+) -> set[str] | None:
+    """The commit shas `args` lists, or None when git could not say (logged)."""
+    read = run_git(args, cwd=repo_root, check=False, capture_output=True, text=True)
+    if read.returncode != 0:
+        logger.warning("Could not %s in %s: %s", what, repo_root, (read.stderr or "").strip())
+        return None
+    return {line.split()[-1] for line in read.stdout.splitlines() if line.strip() and keep(line)}
 
 
 def _is_dirty(repo_root: Path) -> bool | None:

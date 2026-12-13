@@ -257,3 +257,33 @@ def test_a_failed_turn_followed_by_a_good_one_is_settled(db_session, workspaces)
     _reply(db_session, thread, "Done.", "complete")
 
     assert run_drive(db_session, initiative.id) is DriveTick.QUIET
+
+
+def test_a_commit_the_base_already_carries_under_another_sha_is_not_unpushed(tmp_path):
+    """The queue squashes the branch and deletes it, so the landed commit is
+    reachable from nothing: counting reachability woke Drive to publish work
+    already on main, and asking the queue for an identical head missed a
+    landing whose sha the squash changed."""
+    repo = make_repo(tmp_path, "landed")
+    git(repo, "checkout", "-q", "-b", "fix/x")
+    (repo / "fix.txt").write_text("fixed\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "fix the thing")
+    # main lands the same patch as its own commit, as a squash merge does.
+    git(repo, "checkout", "-q", "main")
+    (repo / "fix.txt").write_text("fixed\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "fix the thing (#1354)")
+    git(repo, "checkout", "-q", "fix/x")
+
+    assert chat_publish.unpublished_commits(repo, "main") == 0
+
+
+def test_a_commit_the_base_does_not_carry_is_still_unpushed(tmp_path):
+    repo = make_repo(tmp_path, "pending")
+    git(repo, "checkout", "-q", "-b", "fix/y")
+    (repo / "other.txt").write_text("other\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "other work")
+
+    assert chat_publish.unpublished_commits(repo, "main") == 1
