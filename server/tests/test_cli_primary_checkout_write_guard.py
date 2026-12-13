@@ -713,9 +713,8 @@ def test_the_code_root_is_named_once_and_exported_from_the_shared_guard() -> Non
     sits in" existed (`db/migrations._CODE_ROOT`, `config._find_repo_root`, and
     the guard's own parameter). A fourth, or a surviving private one, is how two
     answers to one question drift apart."""
-    assert (
-        shared_database_guard.CODE_ROOT == Path(shared_database_guard.__file__).resolve().parents[3]
-    )
+    guard_module_file = Path(shared_database_guard.__file__).resolve()
+    assert shared_database_guard.CODE_ROOT == guard_module_file.parents[3]
     assert not hasattr(db_migrations, "_CODE_ROOT")
     assert mcp_tools.CODE_ROOT is shared_database_guard.CODE_ROOT
 
