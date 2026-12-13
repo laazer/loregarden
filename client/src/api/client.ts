@@ -414,7 +414,12 @@ export const api = {
       method: "POST",
       body: JSON.stringify(body),
     }),
-  importTickets: (body: { workspace_slug: string; tickets: TicketImportItem[] }) =>
+  importTickets: (body: {
+    workspace_slug: string;
+    tickets: TicketImportItem[];
+    /** Default parent for items carrying none of their own; never an override. */
+    parent_external_id?: string;
+  }) =>
     request<TicketImportResult>("/api/tickets/import", {
       method: "POST",
       body: JSON.stringify(body),

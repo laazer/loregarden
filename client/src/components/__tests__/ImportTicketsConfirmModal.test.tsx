@@ -708,3 +708,149 @@ describe("UI-KEYBOARD-MOTION", () => {
     expect(header.querySelector("[class*=disclosure], [class*=arrow], [class*=caret]")).not.toBeNull();
   });
 });
+
+// ---------------------------------------------------------------------------
+// The batch-level parent, and the states it leaves behind
+//
+// Measured on the real corpus against a snapshot of tinkercg: the workspace
+// holds no capability, so every one of the 56 cards reads `No Capability
+// available`, all 56 fail `importDraftIssues`, and the first view is 56
+// expanded cards under a 56-line `Import blockers` list with Import disabled.
+// R7's `TicketImportRequest.parent_external_id` is what makes that escapable,
+// and these pin that it is sent as a default rather than written into the
+// items — and that the filter it empties says so instead of rendering nothing.
+// ---------------------------------------------------------------------------
+
+describe("the batch parent — escaping a batch where nothing names a parent", () => {
+  const parentless = (count: number) => preview(batch(count, () => ({ parent: false })));
+
+  /** A workspace with milestones only: nothing in it can parent a task. */
+  function withoutCapabilities() {
+    mockApi.tickets.mockResolvedValue(
+      workspaceTickets().filter((ticket) => ticket.work_item_type === "milestone"),
+    );
+  }
+
+  /** The batch defaults row, so a `+ Capability` here is not a card's own. */
+  async function batchParentRow() {
+    const field = await screen.findByLabelText("Parent for items with none");
+    // The workspace's own tickets arrive async, and every Select reads
+    // `Loading…` and stays disabled until they do (UI-STATE-LOADING-EMPTY).
+    await waitFor(() => expect(field).toBeEnabled());
+    return { field: field as HTMLSelectElement, row: field.closest(".modal-field") as HTMLElement };
+  }
+
+  const chooseBatchParent = async (value: string) => {
+    const { field } = await batchParentRow();
+    await userEvent.selectOptions(field, value);
+  };
+
+  it("folds 56 copies of one blocker into a row that names the count", async () => {
+    // REPEATED. 56 rows of the same sentence is a wall, and the wall hides
+    // that one selection answers every one of them.
+    renderConfirm({ preview: parentless(56) });
+    const blockers = (await screen.findByText("Import blockers")).parentElement as HTMLElement;
+    const rows = within(blockers).getAllByRole("listitem");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toHaveTextContent("56 items");
+    expect(rows[0]).toHaveTextContent("assign a parent work item before importing");
+  });
+
+  it("names each blocker in full while they still fit", async () => {
+    renderConfirm({ preview: parentless(4) });
+    const blockers = (await screen.findByText("Import blockers")).parentElement as HTMLElement;
+    expect(within(blockers).getAllByRole("listitem")).toHaveLength(4);
+  });
+
+  it("clears every blocker with one selection", async () => {
+    /* Just over the collapse threshold, per this file's own convention: a
+       selection re-renders every card, and a 56-card mount re-rendered twice
+       exceeds the 20s test budget on a loaded box without changing what is
+       being claimed. The 56-wide claims are the two whose wording names 56. */
+    renderConfirm({ preview: parentless(13) });
+    await screen.findByText(/Needs attention · 13 of 13/);
+    await chooseBatchParent("lor-c-0");
+    await waitFor(() => expect(screen.queryByText("Import blockers")).not.toBeInTheDocument());
+    expect(await screen.findByRole("button", { name: /^Import 13 items/ })).toBeEnabled();
+  });
+
+  it("sends it with the import instead of writing it into the items", async () => {
+    // R7 is a default, never an override: the items go up exactly as the
+    // operator left them, and the server applies the default only where one
+    // names no parent. A client that stamped all 56 would also overwrite the
+    // parents an operator had already chosen on individual cards.
+    const { onConfirm } = renderConfirm({ preview: parentless(13) });
+    await chooseBatchParent("lor-c-0");
+    await userEvent.click(await screen.findByRole("button", { name: /^Import 13 items/ }));
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+    const [tickets, parentExternalId] = onConfirm.mock.calls[0];
+    expect(parentExternalId).toBe("lor-c-0");
+    expect(tickets).toHaveLength(13);
+    expect(tickets.every((ticket: { parent_external_id: string }) => !ticket.parent_external_id)).toBe(true);
+  });
+
+  it("leaves a card that names its own parent alone", async () => {
+    const mixed = preview(batch(13, (n) => ({ parent: n === 0 })));
+    const { onConfirm } = renderConfirm({ preview: mixed });
+    await chooseBatchParent("lor-c-0");
+    await userEvent.click(await screen.findByRole("button", { name: /^Import 13 items/ }));
+    const [tickets] = onConfirm.mock.calls[0];
+    const named = tickets.filter((ticket: { parent_external_id: string }) => ticket.parent_external_id);
+    expect(named).toHaveLength(1);
+    expect(named[0].parent_external_id).toBe("lor-c-0");
+  });
+
+  it("states how many items the default will answer for", async () => {
+    renderConfirm({ preview: parentless(56) });
+    expect(await screen.findByText(/56 items carry no parent/)).toBeInTheDocument();
+  });
+
+  it("offers a way to create one when the workspace holds nothing that can be their parent", async () => {
+    // The corpus's own case: tinkercg has no capability at all, so a select
+    // over existing containers can only read "none available" — the state the
+    // real-surface run got stuck in.
+    withoutCapabilities();
+    renderConfirm({ preview: parentless(13) });
+    const { field, row } = await batchParentRow();
+    expect(field).toHaveDisplayValue("Nothing here can be their parent yet — create one");
+    expect(within(row).getByRole("button", { name: "+ Capability" })).toBeInTheDocument();
+    expect(within(row).getByRole("button", { name: "+ Feature" })).toBeInTheDocument();
+  });
+
+  it("adopts a capability created from that row as the batch default", async () => {
+    withoutCapabilities();
+    renderConfirm({ preview: parentless(13) });
+    await screen.findByText(/Needs attention · 13 of 13/);
+    const { row } = await batchParentRow();
+
+    await userEvent.click(within(row).getByRole("button", { name: "+ Feature" }));
+    await userEvent.type(within(row).getByPlaceholderText("New feature title"), "Ported backlog");
+    await userEvent.selectOptions(within(row).getByLabelText("Under milestone"), "lor-m-0");
+    await userEvent.click(within(row).getByRole("button", { name: "Add" }));
+
+    await userEvent.click(within(row).getByRole("button", { name: "+ Capability" }));
+    await userEvent.type(within(row).getByPlaceholderText("New capability title"), "TC cards");
+    await userEvent.selectOptions(
+      within(row).getByLabelText("Under feature"),
+      "ext:f-ported-backlog",
+    );
+    await userEvent.click(within(row).getByRole("button", { name: "Add" }));
+
+    await waitFor(() => expect(screen.queryByText("Import blockers")).not.toBeInTheDocument());
+    const { field } = await batchParentRow();
+    expect(field.value).toBe("c-tc-cards");
+  });
+
+  it("says nothing needs attention rather than rendering an empty stack", async () => {
+    // The filter defaults to Needs attention past 12 and is decided once per
+    // preview, so the last fix empties it. Without this the region under
+    // `Ticket previews` renders zero children and no message — a blank pane.
+    renderConfirm({ preview: parentless(13) });
+    await screen.findByText(/Needs attention · 13 of 13/);
+    await chooseBatchParent("lor-c-0");
+    await waitFor(() => expect(screen.queryAllByRole("article")).toHaveLength(0));
+    expect(await screen.findByText(/Nothing needs attention/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: /^Show all 13/ }));
+    await waitFor(() => expect(screen.getAllByRole("article")).toHaveLength(13));
+  });
+});

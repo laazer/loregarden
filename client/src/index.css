@@ -3361,8 +3361,13 @@ button.send-leaf:hover:not(:disabled) {
 }
 
 .import-quick-create {
-  flex: none;
+  /* Shrinkable, and never wider than the row it wrapped onto: `flex: none`
+     sized this to its max-content (729px inside a 598px modal field), which
+     gave the modal body a horizontal scrollbar and left it scrolled sideways
+     with its labels clipped after the panel closed. */
+  flex: 1 1 min(100%, 280px);
   min-width: min(100%, 280px);
+  max-width: 100%;
 }
 
 .import-quick-create-row {

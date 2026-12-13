@@ -86,9 +86,22 @@ export function ImportTicketsFlow({ workspaceSlug, browsePath, onClose }: Import
 
   const importTickets = useMutation({
     meta: { errorTitle: "Import tickets" },
-    mutationFn: (tickets: TicketImportPreviewResponse["tickets"]) =>
-      api.importTickets({ workspace_slug: workspaceSlug, tickets }),
-    onSuccess: (result, tickets) => {
+    // The batch parent travels as the request's own field, not written into the
+    // items: the server applies it only where an item names no parent (R7), so
+    // a card the operator set keeps what they chose.
+    mutationFn: ({
+      tickets,
+      parentExternalId,
+    }: {
+      tickets: TicketImportPreviewResponse["tickets"];
+      parentExternalId: string;
+    }) =>
+      api.importTickets({
+        workspace_slug: workspaceSlug,
+        tickets,
+        parent_external_id: parentExternalId,
+      }),
+    onSuccess: (result, { tickets }) => {
       qc.invalidateQueries({ queryKey: ["ticket-tree"] });
       qc.invalidateQueries({ queryKey: ["tickets"] });
       // Stay either way: navigating to the first created ticket unmounted this
@@ -150,8 +163,8 @@ export function ImportTicketsFlow({ workspaceSlug, browsePath, onClose }: Import
         onClose={() => {
           if (!importTickets.isPending) onClose();
         }}
-        onConfirm={(tickets) => {
-          if (tickets.length > 0) importTickets.mutate(tickets);
+        onConfirm={(tickets, parentExternalId) => {
+          if (tickets.length > 0) importTickets.mutate({ tickets, parentExternalId });
         }}
       />
     </>

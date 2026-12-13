@@ -41,11 +41,26 @@ class _FileLedger:
 
 
 class ImportFileReport:
-    """The per-source-file ledger an import fills in as it runs."""
+    """The per-source-file ledger an import fills in as it runs.
+
+    Only items that came from a file get a ledger. The confirm step's
+    quick-create controls append an item with no `source_path` at all — on a
+    corpus whose workspace holds no container, that control is the only way to
+    satisfy the parent rule, so every real import carries one. It is a work
+    item, not a source file, and `Source files now in loregarden` is the list
+    the operator reads before deleting files in the source repository: an entry
+    there that is not a file is a wrong answer to that question. Its edges and
+    unresolved refs are still counted — they are the import's, not a file's.
+    """
 
     def __init__(self, items: list[TicketImportItem]) -> None:
         self._files: dict[str, _FileLedger] = {}
+        # Items from no file: counted in the totals, never listed as a file.
+        self._fileless = _FileLedger(source_path="", source_relative_path="")
         for item in items:
+            if not _from_a_file(item):
+                self._fileless.expected_items += 1
+                continue
             ledger = self._files.setdefault(
                 self._key(item),
                 _FileLedger(
@@ -57,9 +72,11 @@ class ImportFileReport:
 
     @staticmethod
     def _key(item: TicketImportItem) -> str:
-        return item.source_path or item.source_label
+        return item.source_path
 
     def _ledger(self, item: TicketImportItem) -> _FileLedger:
+        if not _from_a_file(item):
+            return self._fileless
         return self._files[self._key(item)]
 
     def record_created(self, item: TicketImportItem, *, ticket_id: str, external_id: str) -> None:
@@ -82,10 +99,13 @@ class ImportFileReport:
 
     @property
     def edges_created(self) -> int:
-        return sum(ledger.edges_created for ledger in self._files.values())
+        return self._fileless.edges_created + sum(
+            ledger.edges_created for ledger in self._files.values()
+        )
 
     def unresolved_refs(self) -> list[str]:
-        return [ref for ledger in self._ordered() for ref in ledger.unresolved_refs]
+        refs = [ref for ledger in self._ordered() for ref in ledger.unresolved_refs]
+        return refs + list(self._fileless.unresolved_refs)
 
     def _ordered(self) -> list[_FileLedger]:
         return sorted(
@@ -107,6 +127,15 @@ class ImportFileReport:
             )
             for ledger in self._ordered()
         ]
+
+
+def _from_a_file(item: TicketImportItem) -> bool:
+    """Whether this item came from a file at all.
+
+    Tested against `source_path`, never the label: `source_label` is free text
+    an operator can type, so a label-shaped test is a rule anyone can trip.
+    """
+    return bool(item.source_path)
 
 
 def _is_complete(ledger: _FileLedger) -> bool:

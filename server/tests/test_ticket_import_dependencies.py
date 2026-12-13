@@ -562,3 +562,59 @@ def test_the_same_batch_imports_identically_whatever_order_the_files_arrive_in(
     assert result.json()["edges_created"] == 1
     with Session(isolated_db) as session:
         assert _tc_edges(session) == {("tc-7.2", "tc-7.1")}
+
+
+def test_a_quick_created_container_is_not_reported_as_a_source_file(
+    client: TestClient, tmp_path, monkeypatch, parent_ext: str
+):
+    """R9/UI-RESULT. `Source files now in loregarden` lists files, one per file.
+
+    The confirm step's `+ Capability` / `+ Milestone` controls append an item
+    carrying `source_format: "quick"` and `source_label: "(quick create)"` with
+    no path at all — and on the real corpus that control is the only way to
+    satisfy the parent rule, so every real import of it carries one. The report
+    keys its ledger on `source_path or source_label`, so that container becomes
+    a 57th "source file": the result step lists `(quick create)` under a heading
+    that answers "which of my files can I delete?", and its subtitle counts 57
+    source files for 56 files.
+    """
+    monkeypatch.setattr(settings, "browse_root", str(tmp_path))
+    paths = [_write(tmp_path, "TC-9.1-only-file.md", "Only file", [])]
+    preview = client.post(
+        "/api/tickets/import/preview-paths",
+        json={
+            "workspace_slug": "loregarden",
+            "file_paths": paths,
+            "browse_root": str(tmp_path),
+        },
+    )
+    assert preview.status_code == 200, preview.text
+    tickets = preview.json()["tickets"]
+    tickets.append(
+        {
+            "title": "Quick capability",
+            "work_item_type": "capability",
+            "external_id": "c-quick-capability",
+            "description": "",
+            "acceptance_criteria": [],
+            "priority": 3,
+            "milestone": "",
+            "parent_external_id": _feature_external_id(client),
+            "source_format": "quick",
+            "source_label": "(quick create)",
+        }
+    )
+    result = client.post(
+        "/api/tickets/import",
+        json={"workspace_slug": "loregarden", "tickets": tickets, "parent_external_id": parent_ext},
+    )
+    assert result.status_code == 201, result.text
+    source_files = result.json()["source_files"]
+    assert [f["source_relative_path"] for f in source_files] == ["TC-9.1-only-file.md"]
+
+
+def _feature_external_id(client: TestClient) -> str:
+    for ticket in client.get("/api/tickets?workspace=loregarden").json():
+        if ticket["work_item_type"] == "feature":
+            return str(ticket["external_id"])
+    raise AssertionError("feature not found")

@@ -16,17 +16,31 @@ import {
   milestoneOptionFromItem,
 } from "./importTicketPreview";
 
-/** The appended item, and the drafts with it attached where it was asked for. */
+/**
+ * The appended item, and the drafts with it attached where it was asked for.
+ *
+ * `created` is null only on the paths that had nothing to create under — a key
+ * naming no container — so a caller that adopts the new item as the batch
+ * default has one thing to check rather than a sentinel to recognise.
+ */
 export interface QuickCreateOutcome {
   drafts: TicketImportItem[];
-  created: TicketImportItem;
+  created: TicketImportItem | null;
 }
 
+/**
+ * Attach the new container to the one card that asked for it.
+ *
+ * `ticketIndex` is undefined when the control that asked sits in the batch
+ * defaults row rather than on a card: there is no one card to attach to, and
+ * the caller makes the new container the batch-level default instead.
+ */
 function attachAsParent(
   drafts: TicketImportItem[],
   created: TicketImportItem,
-  ticketIndex: number,
+  ticketIndex: number | undefined,
 ): TicketImportItem[] {
+  if (ticketIndex === undefined) return drafts;
   return drafts.map((ticket, index) =>
     index === ticketIndex
       ? applyParentToTicket(ticket, {
@@ -66,8 +80,8 @@ export function quickCreateCapability(
   title: string,
   featureKey: string,
   workspaceTickets: TicketSummary[],
-  ticketIndex: number,
-): TicketImportItem[] {
+  ticketIndex?: number,
+): QuickCreateOutcome {
   let parent_ticket_id: string | null = null;
   let parent_external_id = "";
   if (featureKey.startsWith("id:")) {
@@ -78,7 +92,7 @@ export function quickCreateCapability(
     // silent-ok: a key in neither spelling names no feature, so there is
     // nothing to create under; the Add control stays disabled until one is
     // chosen, which is where the operator is told.
-    return drafts;
+    return { drafts, created: null };
   }
 
   const featureTicket =
@@ -97,7 +111,7 @@ export function quickCreateCapability(
     parent_external_id,
     milestone: featureTicket?.milestone ?? "",
   });
-  return attachAsParent([...drafts, created], created, ticketIndex);
+  return { drafts: attachAsParent([...drafts, created], created, ticketIndex), created };
 }
 
 export function quickCreateFeature(
@@ -105,14 +119,14 @@ export function quickCreateFeature(
   title: string,
   milestoneKey: string,
   workspaceTickets: TicketSummary[],
-  ticketIndex: number,
-): TicketImportItem[] {
+  ticketIndex?: number,
+): QuickCreateOutcome {
   const milestone = buildImportMilestoneOptions(workspaceTickets, drafts).find(
     (option) => option.external_id === milestoneKey,
   );
   // silent-ok: as above — a key naming no milestone leaves the batch untouched,
   // and the control that sent it is disabled until one is selected.
-  if (!milestone) return drafts;
+  if (!milestone) return { drafts, created: null };
 
   const created = buildQuickImportItem({
     work_item_type: "feature",
@@ -122,5 +136,5 @@ export function quickCreateFeature(
     parent_external_id: milestone.id ? "" : milestone.external_id,
     milestone: milestone.milestone,
   });
-  return attachAsParent([...drafts, created], created, ticketIndex);
+  return { drafts: attachAsParent([...drafts, created], created, ticketIndex), created };
 }

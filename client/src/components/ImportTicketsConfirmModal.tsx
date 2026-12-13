@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import {
   api,
@@ -15,23 +15,28 @@ import {
 import {
   COLLAPSE_ABOVE,
   emptyImportBatchMessage,
+  foldRepeatedImportNotes,
+  groupImportBlockers,
   importItemNeedsAttention,
   orderedImportFileItems,
   type ImportPreviewFilter,
 } from "../lib/importPreviewStack";
 import {
   applyMilestoneToTicket,
+  buildImportBatchParentOptions,
   buildImportMilestoneOptions,
-  validateImportDraft,
+  type ImportBatchParent,
+  importDraftIssues,
+  importTicketHasParent,
+  importTicketNeedsParent,
 } from "../lib/importTicketPreview";
 import { workItemTypeLabel } from "../lib/workItemHierarchy";
 import { IconCloseButton } from "./IconCloseButton";
-import { ImportQuickCreate } from "./ImportQuickCreate";
+import { ImportBatchDefaults } from "./ImportBatchDefaults";
 import { ImportTicketPreviewCard } from "./ImportTicketPreviewCard";
 import { ImportTicketsResultStep } from "./ImportTicketsResultStep";
 import { Button } from "./ui/Button";
 import { ModalShell } from "./ui/ModalShell";
-import { Select } from "./ui/Select";
 
 /** An import that came back with tickets it did not create, and why. */
 export interface PartialImport {
@@ -55,8 +60,13 @@ export interface ImportTicketsConfirmModalProps {
   /** Back to the picker with the previous selection intact. */
   onBackToFiles?: () => void;
   onOpenTicket?: (ticketId: string) => void;
-  /** Starts the import. A failure comes back as `importError`, so there is nothing to await. */
-  onConfirm: (tickets: TicketImportItem[]) => void;
+  /**
+   * Starts the import. A failure comes back as `importError`, so there is
+   * nothing to await. `batchParentExternalId` is the default for items
+   * carrying no parent of their own, sent as the request's own field rather
+   * than written into the items (R7) — a card that names a parent keeps it.
+   */
+  onConfirm: (tickets: TicketImportItem[], batchParentExternalId: string) => void;
 }
 
 const LIST_STYLE = { margin: 0, paddingLeft: 18, fontSize: "var(--fs-small)" } as const;
@@ -73,8 +83,12 @@ const LIST_STYLE = { margin: 0, paddingLeft: 18, fontSize: "var(--fs-small)" } a
  *
  * Past twelve cards the stack renders collapsed, the filter defaults to the
  * items that cannot import as read, and both the filter and the Import
- * blockers ask `validateImportDraft` — one predicate, so a count and a blocker
+ * blockers ask `importDraftIssues` — one predicate, so a count and a blocker
  * list cannot disagree.
+ *
+ * A batch-level parent answers the items carrying none of their own, so a
+ * workspace holding no container of the required type is escapable in one
+ * selection rather than 56.
  *
  * The filter sits in the action bar rather than above the stack so the Import
  * button is one Tab from it: with 56 cards above the footer, a filter at the
@@ -97,9 +111,9 @@ export function ImportTicketsConfirmModal({
 }: ImportTicketsConfirmModalProps) {
   const [draftTickets, setDraftTickets] = useState<TicketImportItem[]>([]);
   const [bulkMilestoneId, setBulkMilestoneId] = useState("");
+  const [batchParentId, setBatchParentId] = useState("");
   const [filter, setFilter] = useState<ImportPreviewFilter>("all");
   const [expandedIndexes, setExpandedIndexes] = useState<ReadonlySet<number>>(new Set());
-  const bulkMilestoneFieldId = useId();
   const seededBatch = useRef("");
 
   useEffect(() => {
@@ -116,6 +130,7 @@ export function ImportTicketsConfirmModal({
     const seeded = preview.tickets.map((ticket) => ({ ...ticket }));
     setDraftTickets(seeded);
     setBulkMilestoneId("");
+    setBatchParentId("");
     setExpandedIndexes(new Set());
     // Decided once per preview, not per keystroke: a filter that flipped to
     // All the moment the last blocker was fixed would move the stack under the
@@ -138,14 +153,41 @@ export function ImportTicketsConfirmModal({
     [existingTickets, draftTickets],
   );
 
-  const draftIssues = useMemo(() => validateImportDraft(draftTickets), [draftTickets]);
+  const batchParentOptions = useMemo(
+    () => buildImportBatchParentOptions(existingTickets, draftTickets),
+    [existingTickets, draftTickets],
+  );
+  // Resolved to the option it names so its work item type travels with it: one
+  // id cannot parent every type, and a capability standing in for a feature is
+  // a 400 the whole batch dies on.
+  const batchParent: ImportBatchParent | null = useMemo(
+    () => batchParentOptions.find((option) => option.external_id === batchParentId) ?? null,
+    [batchParentOptions, batchParentId],
+  );
+
+  const draftIssues = useMemo(
+    () => importDraftIssues(draftTickets, batchParent),
+    [draftTickets, batchParent],
+  );
   const orderedItems = useMemo(() => orderedImportFileItems(draftTickets), [draftTickets]);
   const attentionItems = useMemo(
-    () => orderedItems.filter((entry) => importItemNeedsAttention(entry.ticket)),
-    [orderedItems],
+    () => orderedItems.filter((entry) => importItemNeedsAttention(entry.ticket, batchParent)),
+    [orderedItems, batchParent],
   );
   const quickContainers = useMemo(
     () => draftTickets.filter((ticket) => ticket.source_format === "quick"),
+    [draftTickets],
+  );
+  const parentlessCount = useMemo(
+    () =>
+      draftTickets.filter(
+        (ticket) =>
+          importTicketNeedsParent(ticket.work_item_type) && !importTicketHasParent(ticket),
+      ).length,
+    [draftTickets],
+  );
+  const parentRequired = useMemo(
+    () => draftTickets.some((ticket) => importTicketNeedsParent(ticket.work_item_type)),
     [draftTickets],
   );
 
@@ -192,23 +234,57 @@ export function ImportTicketsConfirmModal({
     setDraftTickets((current) => current.map((ticket) => applyMilestoneToTicket(ticket, milestone)));
   };
 
-  const handleQuickCreateMilestone = (title: string, ticketIndex?: number) => {
-    setDraftTickets((current) => {
-      const outcome = quickCreateMilestone(current, title, existingTickets, ticketIndex);
-      if (ticketIndex === undefined) setBulkMilestoneId(outcome.created.external_id ?? "");
-      return outcome.drafts;
-    });
+  /**
+   * A container created from the batch defaults row has no one card to attach
+   * to, so it becomes the batch default instead — but only when it is a
+   * container the batch could actually hang off: a feature created so that a
+   * capability can be made under it is not itself a parent for 56 tasks, and
+   * selecting it would read as done while the import still refuses.
+   */
+  const adoptAsBatchParent = (created: TicketImportItem | null, drafts: TicketImportItem[]) => {
+    const externalId = created?.external_id?.trim();
+    if (!externalId) return;
+    const options = buildImportBatchParentOptions(existingTickets, drafts);
+    if (options.some((option) => option.external_id === externalId)) setBatchParentId(externalId);
   };
 
-  const handleQuickCreateCapability = (title: string, featureKey: string, ticketIndex: number) =>
-    setDraftTickets((current) =>
-      quickCreateCapability(current, title, featureKey, existingTickets, ticketIndex),
-    );
+  const handleQuickCreateMilestone = (title: string, ticketIndex?: number) => {
+    const outcome = quickCreateMilestone(draftTickets, title, existingTickets, ticketIndex);
+    setDraftTickets(outcome.drafts);
+    if (ticketIndex === undefined) setBulkMilestoneId(outcome.created?.external_id ?? "");
+  };
 
-  const handleQuickCreateFeature = (title: string, milestoneKey: string, ticketIndex: number) =>
-    setDraftTickets((current) =>
-      quickCreateFeature(current, title, milestoneKey, existingTickets, ticketIndex),
+  const handleQuickCreateCapability = (
+    title: string,
+    featureKey: string,
+    ticketIndex?: number,
+  ) => {
+    const outcome = quickCreateCapability(
+      draftTickets,
+      title,
+      featureKey,
+      existingTickets,
+      ticketIndex,
     );
+    setDraftTickets(outcome.drafts);
+    if (ticketIndex === undefined) adoptAsBatchParent(outcome.created, outcome.drafts);
+  };
+
+  const handleQuickCreateFeature = (
+    title: string,
+    milestoneKey: string,
+    ticketIndex?: number,
+  ) => {
+    const outcome = quickCreateFeature(
+      draftTickets,
+      title,
+      milestoneKey,
+      existingTickets,
+      ticketIndex,
+    );
+    setDraftTickets(outcome.drafts);
+    if (ticketIndex === undefined) adoptAsBatchParent(outcome.created, outcome.drafts);
+  };
 
   const importLabel = isImporting
     ? `Importing ${draftTickets.length} item${draftTickets.length === 1 ? "" : "s"}…`
@@ -249,41 +325,28 @@ export function ImportTicketsConfirmModal({
         </div>
 
         {hasTickets && (
-          <div className="modal-field">
-            <label htmlFor={bulkMilestoneFieldId} className="modal-field-label">Assign milestone to all</label>
-            <div className="import-bulk-milestone-row">
-              <Select
-                id={bulkMilestoneFieldId}
-                className="btn-secondary filter-select"
-                style={{ flex: 1, fontSize: "var(--fs-small)" }}
-                value={bulkMilestoneId}
-                disabled={isImporting || optionsLoading}
-                onChange={(event) => setBulkMilestoneId(event.target.value)}
-              >
-                <option value="">{optionsLoading ? "Loading milestones…" : "Choose milestone…"}</option>
-                {milestoneOptions.map((option) => (
-                  <option key={`bulk-${option.source}-${option.external_id}`} value={option.external_id}>
-                    {option.external_id} · {option.title}
-                    {option.source === "quick" ? " (new)" : option.source === "import" ? " (import)" : ""}
-                  </option>
-                ))}
-              </Select>
-              <Button
-                variant="secondary" className="btn-compact"
-                disabled={isImporting || !bulkMilestoneId}
-                onClick={applyBulkMilestone}
-              >
-                Apply to all
-              </Button>
-              <ImportQuickCreate
-                label="+ Milestone"
-                placeholder="New milestone title"
-                actionLabel="Add"
-                disabled={isImporting}
-                onSubmit={(title) => handleQuickCreateMilestone(title)}
-              />
-            </div>
-          </div>
+          <ImportBatchDefaults
+            disabled={isImporting}
+            optionsLoading={optionsLoading}
+            existingTickets={existingTickets}
+            draftTickets={draftTickets}
+            milestoneOptions={milestoneOptions}
+            parentOptions={batchParentOptions}
+            parentRequired={parentRequired}
+            parentlessCount={parentlessCount}
+            bulkMilestoneId={bulkMilestoneId}
+            onBulkMilestoneChange={setBulkMilestoneId}
+            onApplyBulkMilestone={applyBulkMilestone}
+            batchParentId={batchParentId}
+            onBatchParentChange={setBatchParentId}
+            onQuickCreateMilestone={(title) => handleQuickCreateMilestone(title)}
+            onQuickCreateFeature={(title, milestoneKey) =>
+              handleQuickCreateFeature(title, milestoneKey)
+            }
+            onQuickCreateCapability={(title, featureKey) =>
+              handleQuickCreateCapability(title, featureKey)
+            }
+          />
         )}
 
         {parseErrors.length > 0 && (
@@ -300,8 +363,11 @@ export function ImportTicketsConfirmModal({
         {draftIssues.length > 0 && (
           <div className="modal-field">
             <div className="modal-field-label">Import blockers</div>
+            {/* Folded past REPEATED: 56 parentless tasks are 56 copies of one
+                sentence, and a wall of them hides that they all say the same
+                thing — and that one batch parent answers every one. */}
             <ul style={{ ...LIST_STYLE, color: "var(--amb)" }}>
-              {draftIssues.map((issue) => (
+              {groupImportBlockers(draftIssues).map((issue) => (
                 <li key={issue}>{issue}</li>
               ))}
             </ul>
@@ -311,8 +377,12 @@ export function ImportTicketsConfirmModal({
         {preview.warnings.length > 0 && draftIssues.length === 0 && (
           <div className="modal-field">
             <div className="modal-field-label">Notes</div>
+            {/* Folded by the same rule as the blockers: on the real corpus the
+                preview returns one `missing parent` warning per file, and 56
+                copies of one sentence directly above a live Import button is
+                the wall REPEATED names. */}
             <ul style={{ ...LIST_STYLE, color: "var(--txm)" }}>
-              {preview.warnings.map((warning) => (
+              {foldRepeatedImportNotes(preview.warnings).map((warning) => (
                 <li key={warning}>{warning}</li>
               ))}
             </ul>
@@ -340,31 +410,51 @@ export function ImportTicketsConfirmModal({
             <div className="modal-field-label">
               {orderedItems.length === 1 ? "Ticket preview" : "Ticket previews"}
             </div>
-            <div className="import-preview-stack">
-              {visibleItems.map((entry, position) => (
-                <ImportTicketPreviewCard
-                  key={`${entry.ticket.source_label}-${entry.index}`}
-                  ticket={entry.ticket}
-                  index={entry.index}
-                  position={position + 1}
-                  total={orderedItems.length}
-                  collapsible={collapsible}
-                  expanded={
-                    expandedIndexes.has(entry.index) || importItemNeedsAttention(entry.ticket)
-                  }
-                  onToggleExpanded={() => toggleExpanded(entry.index)}
-                  milestoneOptions={milestoneOptions}
-                  existingTickets={existingTickets}
-                  batchTickets={draftTickets}
+            {/* The filter defaults to Needs attention past 12, and the last fix
+                empties it — without this the region renders nothing at all,
+                under a label, with no way to read that the batch is now fine
+                (ux-ok: the empty state is this branch, stated with its way out). */}
+            {visibleItems.length === 0 ? (
+              <p className="modal-hint" style={{ margin: 0 }}>
+                Nothing needs attention — all {orderedItems.length} work item
+                {orderedItems.length === 1 ? "" : "s"} will import as read.{" "}
+                <Button
+                  variant="plain"
+                  className="import-mode-option"
                   disabled={isImporting}
-                  optionsLoading={optionsLoading}
-                  onChange={(updated) => updateTicket(entry.index, updated)}
-                  onQuickCreateMilestone={handleQuickCreateMilestone}
-                  onQuickCreateCapability={handleQuickCreateCapability}
-                  onQuickCreateFeature={handleQuickCreateFeature}
-                />
-              ))}
-            </div>
+                  onClick={() => setFilter("all")}
+                >
+                  Show all {orderedItems.length}
+                </Button>
+              </p>
+            ) : (
+              <div className="import-preview-stack">
+                {visibleItems.map((entry, position) => (
+                  <ImportTicketPreviewCard
+                    key={`${entry.ticket.source_label}-${entry.index}`}
+                    ticket={entry.ticket}
+                    index={entry.index}
+                    position={position + 1}
+                    total={orderedItems.length}
+                    collapsible={collapsible}
+                    expanded={
+                      expandedIndexes.has(entry.index) ||
+                      importItemNeedsAttention(entry.ticket, batchParent)
+                    }
+                    onToggleExpanded={() => toggleExpanded(entry.index)}
+                    milestoneOptions={milestoneOptions}
+                    existingTickets={existingTickets}
+                    batchTickets={draftTickets}
+                    disabled={isImporting}
+                    optionsLoading={optionsLoading}
+                    onChange={(updated) => updateTicket(entry.index, updated)}
+                    onQuickCreateMilestone={handleQuickCreateMilestone}
+                    onQuickCreateCapability={handleQuickCreateCapability}
+                    onQuickCreateFeature={handleQuickCreateFeature}
+                  />
+                ))}
+              </div>
+            )}
           </div>
         )}
 
@@ -406,7 +496,7 @@ export function ImportTicketsConfirmModal({
           variant="primary"
           style={{ order: 4 }}
           disabled={!canImport}
-          onClick={() => onConfirm(draftTickets)}
+          onClick={() => onConfirm(draftTickets, batchParentId)}
         >
           {importLabel}
         </Button>
