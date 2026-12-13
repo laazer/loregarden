@@ -205,8 +205,12 @@ describe("the move items a queued row's ⋯ menu offers", () => {
     for (const item of moveItems()) expect(item).toBeDisabled();
 
     // And a neighbouring entry is untouched — busy is per entry, not per board.
-    fireEvent.click(screen.getByRole("button", { name: "LG-109 actions" }));
-    expect(screen.getByRole("menuitem", { name: "Move to slot 2" })).toBeEnabled();
+    // Scoped to that row: `useDismissOnOutside` closes the first menu on
+    // `mousedown`, which `fireEvent.click` does not dispatch, so in jsdom alone
+    // both panels are open at once and a board-wide query finds two items.
+    const other = screen.getByTestId("lane-entry-entry-1b");
+    fireEvent.click(within(other).getByRole("button", { name: "LG-109 actions" }));
+    expect(within(other).getByRole("menuitem", { name: "Move to slot 2" })).toBeEnabled();
   });
 
   // AC6: nothing optimistic. The socket re-render is the state change, so a
