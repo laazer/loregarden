@@ -81,12 +81,22 @@ class PreservationReport:
 
 
 def _git(repo_root: Path, *args: str) -> str:
-    result = run_git(list(args), cwd=str(repo_root), check=False, capture_output=True, text=True)
+    """Whatever git wrote for ``args``, decoded leniently.
+
+    Bytes, not ``text=True``. git only calls a file binary when it finds a NUL
+    in the first 8000 bytes, so a PDF or a lockfile without one is diffed as
+    text and its raw bytes land in the diff: `git diff -U0` over a tinkercg
+    render spike raised UnicodeDecodeError on `%\x81\x81\x81\x81` in a PDF
+    header and killed the merge-queue cycle that called this
+    (lg-carry-product-3311). A byte no line can hold is a byte no target line
+    is made of, so replacing it loses nothing this check measures.
+    """
+    result = run_git(list(args), cwd=str(repo_root), check=False, capture_output=True)
     if result.returncode != 0:
         raise RuntimeError(
-            f"git {args[0]} failed: {(result.stderr or result.stdout or '').strip()}"
+            f"git {args[0]} failed: {(_text(result.stderr) or _text(result.stdout)).strip()}"
         )
-    return result.stdout
+    return _text(result.stdout)
 
 
 def target_preserved(

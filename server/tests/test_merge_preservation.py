@@ -170,6 +170,52 @@ def _commit_with_binary(repo: Path, parent: str, text_files: dict[str, str], pat
     return run("commit-tree", tree, "-p", parent, "-m", "binary")
 
 
+def _commit_with_text_looking_bytes(repo: Path, parent: str, text_files: dict[str, str]) -> str:
+    """``parent``'s tree plus a file git diffs as text whose bytes are not UTF-8.
+
+    A PDF header: `%PDF-1.7` then `%\x81\x81\x81\x81`, and no NUL anywhere, so
+    git's binary heuristic (a NUL in the first 8000 bytes) calls it text and
+    writes those bytes into the diff itself.
+    """
+    index = repo / ".git" / "index-textish"
+    run = _runner(repo, index)
+    for name, content in text_files.items():
+        blob = run("hash-object", "-w", "--stdin", stdin=content)
+        run("update-index", "--add", "--cacheinfo", f"100644,{blob},{name}")
+    raw = repo / "blob.pdf"
+    raw.write_bytes(b"%PDF-1.7\n%\x81\x81\x81\x81\n1 0 obj\n")
+    blob = run("hash-object", "-w", str(raw))
+    raw.unlink()
+    run("update-index", "--add", "--cacheinfo", f"100644,{blob},docs/sheet.pdf")
+    tree = run("write-tree")
+    index.unlink()
+    return run("commit-tree", tree, "-p", parent, "-m", "pdf")
+
+
+def test_a_diff_of_undecodable_bytes_does_not_raise_out_of_the_check(repo, history):
+    """The *diff* carries the bytes, not only the blob.
+
+    `_file_lines` reads a blob leniently, but the lines a target contributed are
+    read from `git diff -U0`, whose output holds the raw bytes of any file git
+    diffs as text. A tinkercg render spike added PDFs with `%\x81\x81\x81\x81`
+    in their header and no NUL: the diff was undecodable and the whole
+    merge-queue cycle died on it (lg-carry-product-3311).
+    """
+    base, _, _ = history
+    target = _commit_with_text_looking_bytes(
+        repo, base, {"a.txt": "one\ntwo\nmain-a\n", "b.txt": "keep\n"}
+    )
+    source = _commit(repo, [base], {"a.txt": "one\ntwo\nsrc\n", "b.txt": "keep\n"}, "src")
+    result = _commit_with_text_looking_bytes(
+        repo, target, {"a.txt": "one\ntwo\nmain-a\nsrc\n", "b.txt": "keep\n"}
+    )
+
+    report = target_preserved(repo, target_sha=target, source_sha=source, result_sha=result)
+
+    assert report.ok, report
+    assert not report.structural
+
+
 def test_a_binary_file_in_the_result_does_not_raise_out_of_the_check(repo, history):
     """A merged tree carrying a PNG is read, not decoded: the cycle must not die on it."""
     _, target, source = history
