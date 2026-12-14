@@ -74,7 +74,7 @@ from loregarden.services.git.git_automation_config import (
 from loregarden.services.git.git_merge_noco import MergeOutcome, rev, squash_onto
 from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.integration_branch_moves import mover
-from loregarden.services.land_verification import land_verifier
+from loregarden.services.land_verification import land_verifier, record_land_verification
 from loregarden.services.orchestration_profile import GitAutomationConfig
 from loregarden.services.publish_ref import publish_ref_for
 from loregarden.services.root_integration_sync import fold_root_branch
@@ -315,11 +315,28 @@ def _unverified(
 
     A chain that pushes nothing cut nothing (``head`` is empty), so there is
     nothing to verify.
+
+    The verdict is filed as a receipt, the same row a landing writes: the card
+    this refusal becomes carries only what fits inside
+    `BLOCKING_ISSUE_INLINE_LIMIT`, and without the receipt the suite's output
+    existed nowhere at all. Five publishes of integration/lg-carry-product-817
+    were refused in a row with no record naming a failing test
+    (lg-carry-product-3328). Filed on every verdict, not only refusals, for the
+    reason `record_land_verification` gives: a guard that writes only on failure
+    cannot be told from one that never ran.
     """
     head = prepared.subject.head
     if not head:
         return ""
     verdict = land_verifier(session, ticket, workspace, fix_coverage=prepared.subject.pr_body)(head)
+    record_land_verification(
+        session,
+        ticket,
+        branch=branch,
+        target=base_branch(workspace),
+        candidate_sha=head,
+        outcome=verdict,
+    )
     if verdict.ok:
         return ""
     return f"{branch} was not published: its cut {head[:12]} fails verification. {verdict.detail}"

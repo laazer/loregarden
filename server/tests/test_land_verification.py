@@ -88,7 +88,11 @@ from loregarden.services.git.git_merge_noco import (
     read_branch_tips,
 )
 from loregarden.services.land_ticket import land_ticket
-from loregarden.services.land_verification import decode_output, run_verify_command
+from loregarden.services.land_verification import (
+    _inline_block,
+    decode_output,
+    run_verify_command,
+)
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_profile import GitAutomationConfig
 from loregarden.services.target_branch import resolve_target_branch
@@ -1766,3 +1770,42 @@ def test_a_tree_whose_environment_cannot_be_installed_is_refused_unavailable_unr
     assert outcome.outcome is GateOutcome.UNAVAILABLE and not outcome.ok, outcome
     assert "exit 2" in outcome.detail and "no index" in outcome.detail, outcome.detail
     assert not ran.exists(), "the suite ran in a tree without its environment"
+
+
+def test_a_long_last_line_is_cut_into_the_excerpt_rather_than_dropped():
+    """A pytest run's last line is routinely longer than what is left of the
+    inline budget. Breaking on it left the whole refusal with no output at all:
+    five publishes of integration/lg-carry-product-817 were refused reading
+    only "the tests failed / exited 2 · $ bash …" (lg-carry-product-3328).
+    """
+    long_tail = "FAILED tests/test_publish_cut.py::test_the_cut_is_verified - " + "x" * 400
+
+    block = _inline_block(
+        lead=57,
+        verdict="the tests failed",
+        command="bash .lefthook/scripts/server-tests.sh",
+        exit_code=2,
+        reason="",
+        output=f"collecting …\n\n{long_tail}\n",
+    )
+
+    assert len(block) <= BLOCKING_ISSUE_INLINE_LIMIT - 57, block
+    assert "FAILED tests/test_publish_cut.py" in block, (
+        f"the head of the long line, which names the test, is what survives: {block!r}"
+    )
+
+
+def test_a_blank_line_in_the_tail_does_not_end_the_excerpt():
+    """pytest puts a blank line between its last test and its summary; ending
+    the excerpt there spent it on the blank and kept neither side."""
+    block = _inline_block(
+        lead=57,
+        verdict="the tests failed",
+        command="/bin/suite",
+        exit_code=2,
+        reason="",
+        output="FAILED tests/test_a.py::test_one\n\n1 failed, 2 passed\n",
+    )
+
+    assert "1 failed, 2 passed" in block, block
+    assert "FAILED tests/test_a.py::test_one" in block, block

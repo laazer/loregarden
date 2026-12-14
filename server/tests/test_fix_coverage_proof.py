@@ -13,14 +13,22 @@ from unittest import mock
 
 import pytest
 from loregarden.mcp.tools import execute_tool
-from loregarden.models.domain import GateOutcome, Ticket, TicketState, WorkItemType, Workspace
+from loregarden.models.domain import (
+    Artifact,
+    ArtifactKind,
+    GateOutcome,
+    Ticket,
+    TicketState,
+    WorkItemType,
+    Workspace,
+)
 from loregarden.services.git import git_automation
 from loregarden.services.git.git_merge_noco import merge_tips
 from loregarden.services.land_verification import land_verifier
 from loregarden.services.publish_ref import publish_ref_for
 from loregarden.services.publish_tree import publish_tree
 from loregarden.services.target_branch import read_branch_tips, resolve_target_branch
-from sqlmodel import Session
+from sqlmodel import Session, col, select
 from tests.repo_paths import OWN_CHECKOUT_ROOT
 from tests.test_tree_ux_section import FakeGitHub
 from tests.worktree_helpers import commit_on, git, make_repo, make_tree_ticket
@@ -215,3 +223,52 @@ def test_a_cut_that_passes_verification_is_published(session, workspace, repo, t
 
     assert outcome.ok, outcome.detail
     assert fake.body
+
+
+def _receipts(session, ticket) -> list[dict]:
+    """Every land-verification receipt filed for ``ticket``, oldest first."""
+    rows = session.exec(
+        select(Artifact)
+        .where(
+            col(Artifact.ticket_id) == ticket.id,
+            col(Artifact.kind) == ArtifactKind.LAND_VERIFICATION,
+        )
+        .order_by(col(Artifact.created_at))
+    ).all()
+    return [json.loads(row.content_json) for row in rows]
+
+
+def test_a_refused_cut_files_a_receipt_carrying_the_suites_output(
+    session, workspace, repo, tmp_path
+):
+    """Five publishes of integration/lg-carry-product-817 were refused with
+    "the tests failed" and nothing anywhere named a test: the cut's verdict was
+    read for its one-line detail and dropped (lg-carry-product-3328)."""
+    root, fake = _published_tree(session, tmp_path, repo, workspace, suite=FAILING_SUITE)
+
+    with mock.patch.object(git_automation, "_gh", side_effect=fake):
+        outcome = publish_tree(session, root, workspace)
+
+    assert not outcome.ok
+    filed = _receipts(session, root)
+    assert len(filed) == 1, f"a cut's verdict files exactly one receipt: {filed}"
+    assert filed[0]["status"] == "failed"
+    assert "ImportError: no module" in filed[0]["output"], (
+        "the receipt carries the suite's full output, which is the only place it survives"
+    )
+    assert filed[0]["exit_code"] == 1
+    assert filed[0]["candidate_sha"], "the receipt names the cut it is about"
+
+
+def test_a_published_cut_files_a_passing_receipt(session, workspace, repo, tmp_path):
+    """On every verdict, not only refusals: a guard that writes only on failure
+    cannot be told apart from one that never ran."""
+    root, fake = _published_tree(session, tmp_path, repo, workspace, suite=PASSING_SUITE)
+
+    with mock.patch.object(git_automation, "_gh", side_effect=fake):
+        outcome = publish_tree(session, root, workspace)
+
+    assert outcome.ok, outcome.detail
+    filed = _receipts(session, root)
+    assert [row["status"] for row in filed] == ["passed"], filed
+    assert "1 passed" in filed[0]["output"]
