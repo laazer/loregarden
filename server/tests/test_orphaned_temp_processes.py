@@ -258,6 +258,23 @@ def test_a_holder_is_found_past_a_loregarden_directory_that_is_not_a_root(tmp_pa
     assert holder == f"{root}/loregarden-run-xyz"
 
 
+def test_a_holder_is_found_past_a_live_holder_that_is_under_a_root(tmp_path: Path) -> None:
+    """On macOS the hook's `$TMPDIR/loregarden-pytest-*` run root is itself under a root.
+
+    So the outer `loregarden-*` directory matches, exists, and is not the
+    holder: the scan has to keep going to the deleted one underneath it.
+    """
+    outer = tmp_path / "T"
+    root = outer / "loregarden-pytest-abc" / "pytest" / "tmp-root"
+    root.mkdir(parents=True)
+
+    holder = deleted_holder(
+        f"/py {root}/loregarden-run-xyz/t.py", frozenset({str(outer), str(root)})
+    )
+
+    assert holder == f"{root}/loregarden-run-xyz"
+
+
 def test_a_holder_under_a_missing_temp_root_is_not_judged(tmp_path: Path) -> None:
     """An unmounted scratch volume makes every holder under it look deleted."""
     root = tmp_path / "unmounted"
