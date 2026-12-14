@@ -22,7 +22,9 @@ from pathlib import Path
 
 from loregarden.cli.errors import UsageError
 from loregarden.db import session as db_session
+from loregarden.mcp.caller import RUN_ID_ENV
 from loregarden.models.domain import CapacityClass, CapacityPool, DockerFootprint, Workspace
+from loregarden.services.capacity.capacity_children import agent_run_lease_id
 from loregarden.services.capacity.capacity_environment import (
     CALLER_CWD_ENV,
     INSTRUMENT_SELECT_ENV,
@@ -99,6 +101,31 @@ def _size(args: argparse.Namespace) -> tuple[DockerFootprint, float, int, dict[s
     return resolved.footprint, resolved.cpus, resolved.memory_mb, environment
 
 
+def _parent(named: str) -> tuple[str | None, bool]:
+    """The lease to nest under, and whether it was found rather than named.
+
+    Named (`--parent-lease` or `$LOREGARDEN_CAPACITY_LEASE_ID`) wins. Otherwise a
+    command started from inside a supervised agent run nests under that run's
+    host lease: an agent's shell carries its run id but not its lease id, and a
+    wrapped suite that queued top-level sat behind its own run and never moved.
+    """
+    if named:
+        return named, False
+    run_id = os.environ.get(RUN_ID_ENV, "")
+    if not run_id:
+        return None, False
+    with Session(db_session.engine) as session:
+        lease_id = agent_run_lease_id(session, run_id)
+    if lease_id is None:
+        _report(
+            f"capacity: agent run {run_id} holds no host lease to nest under; "
+            "joining the ordinary line."
+        )
+        return None, False
+    _report(f"capacity: nesting under agent run {run_id}'s lease {lease_id}.")
+    return lease_id, True
+
+
 def _run(args: argparse.Namespace) -> str:
     command = args.held_command[1:] if args.held_command[:1] == ["--"] else args.held_command
     if not command:
@@ -126,6 +153,7 @@ def _run(args: argparse.Namespace) -> str:
     cwd = _caller_cwd()
     db_session.open_db(_report)
     footprint, cpus, memory_mb, instrument_env = _size(args)
+    parent_lease_id, parent_derived = _parent(args.parent_lease)
     request = CapacityRequest(
         label=args.label,
         pool=CapacityPool(args.pool),
@@ -135,7 +163,8 @@ def _run(args: argparse.Namespace) -> str:
         stall_seconds=args.stall_timeout,
         ttl_seconds=args.ttl,
         workspace_id=_workspace_id(args.workspace),
-        parent_lease_id=args.parent_lease or None,
+        parent_lease_id=parent_lease_id,
+        parent_derived=parent_derived,
         capacity_class=capacity_class,
         repo_key=args.repo or "",
         priority_reason=args.priority or "",
