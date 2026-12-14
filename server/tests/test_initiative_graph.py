@@ -32,6 +32,7 @@ from loregarden.models.domain import (
 from loregarden.services.dependency_readiness import UnmetPrerequisite, UnmetReason
 from loregarden.services.initiative_autopilot import (
     BREAKER_LIMIT,
+    AutopilotRefusedError,
     mark_needs_person,
     run_autopilot,
     set_autopilot,
@@ -678,6 +679,33 @@ def test_the_planner_can_drive_through_mcp(db_session, workspaces, queue):
     )
     assert result == {"enabled": True, "max_parallel": 3, "queued_now": 1}
     assert _queued(lanes) == [build.id]
+
+
+def test_an_agent_may_lower_the_cap_but_not_raise_it(db_session, workspaces, queue):
+    """init-tinkercg-build-1: Drive turned the autopilot on at 4 over the operator's 1."""
+    lanes, _ = queue
+    here, _ = workspaces
+    initiative = _initiative(db_session)
+    m = _milestone(db_session, here, "M", initiative)
+    for lane in ("a", "b", "c"):
+        _item(db_session, here, m, f"build-{lane}", lane=lane)
+    set_autopilot(db_session, initiative.id, AutopilotUpdate(max_parallel=1), actor="operator")
+
+    with pytest.raises(AutopilotRefusedError, match="operator's ceiling .* \\(1\\)"):
+        _call(
+            db_session,
+            "loregarden_set_initiative_autopilot",
+            {"initiative_id": initiative.external_id, "enabled": True, "max_parallel": 4},
+        )
+    assert db_session.get(InitiativePlan, initiative.id).max_parallel == 1
+    assert _queued(lanes) == []
+
+    result = _call(
+        db_session,
+        "loregarden_set_initiative_autopilot",
+        {"initiative_id": initiative.external_id, "enabled": True, "max_parallel": 1},
+    )
+    assert result == {"enabled": True, "max_parallel": 1, "queued_now": 1}
 
 
 def test_a_young_workspace_is_paced_over_its_own_age(db_session, workspaces):
