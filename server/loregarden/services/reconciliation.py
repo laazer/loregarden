@@ -43,6 +43,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from loregarden.services.base_delivery import record_base_holdings
+from loregarden.services.capacity.agent_overuse import sample_agent_overuse
 from loregarden.services.capacity.docker_reaper import reap_docker_leases
 from loregarden.services.chat_feature_loop import advance_feature_loops
 from loregarden.services.chat_wait_watch import poll_chat_waits
@@ -328,6 +329,9 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # Before the landings below: a landing waits for host capacity, and one
     # queued behind a lease this step would free waits its whole budget.
     SweepStep("reap_docker_leases", reap_docker_leases),
+    # After the reaper, so only leases still held are measured: what held agent
+    # runs use past their bookings, counted as held by the next claim.
+    SweepStep("sample_agent_overuse", sample_agent_overuse, at_startup=False),
     # Temp checkouts whose maker died before its `finally` (a server restart
     # mid land verification). Only a holder whose owner file names a process
     # that is gone; before the process sweep, which then stops whatever its

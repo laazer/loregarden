@@ -27,6 +27,7 @@ from loregarden.models.domain import (
 )
 from loregarden.models.domain.docker_tables import POOL_ROW_IDS
 from loregarden.services.capacity.docker_capacity import Ceiling
+from loregarden.services.capacity.host_pressure import LOAD_CEILING_PER_CPU
 from pydantic import TypeAdapter, ValidationError
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session
@@ -140,19 +141,44 @@ def load_gate_cpus(
         lease,
         external_cpus=pool.external_cpus,
         held_cpus=pool.held_cpus,
+        load_per_cpu=pool.host_load_per_cpu,
         now=now or datetime.now(timezone.utc),
     )
     return pool.external_cpus if patience > 0 else 0.0
 
 
+def overuse_gate_cpus(name: CapacityPool, pool: DockerCapacityPool) -> float:
+    """CPU held agent runs use beyond their bookings, which every top-level host
+    claim counts as held; 0 outside the host pool.
+
+    No patience, unlike `load_gate_cpus`: this is the ledger's own holders running
+    past what they booked (an agent's serial suite, its lint), measured by
+    `agent_overuse`, not a browser the ledger cannot ask to wait.
+    """
+    return pool.overuse_cpus if name is CapacityPool.HOST else 0.0
+
+
 def load_patience_seconds(
-    lease: DockerLease, *, external_cpus: float, held_cpus: float, now: datetime
+    lease: DockerLease,
+    *,
+    external_cpus: float,
+    held_cpus: float,
+    now: datetime,
+    load_per_cpu: float = 0.0,
 ) -> float:
     """How much longer outside load counts against `lease`; 0 once it does not.
 
     Takes the figures rather than the pool so the wait estimate can ask it of a
     pool projected forward, and no estimate disagrees with the drain about when
     a claim stops being held back.
+
+    The patience is the base `host_load_patience_seconds` times
+    `patience_factor(load_per_cpu)`. A flat ten minutes made the escape the
+    normal route on this box: 2026-12-07..14, 480 of 1,999 host claims of a cpu
+    or more waited past it, and the host load as they ended averaged 4-7 per
+    cpu, two to three times `LOAD_CEILING_PER_CPU`. They were admitted into
+    that, and lg-carry-product-817's publish cut failed two wall-clock test
+    budgets three times running at 16 per cpu.
     """
     if not settings.host_load_aware or external_cpus <= 0 or held_cpus <= 0:
         return 0.0
@@ -160,7 +186,22 @@ def load_patience_seconds(
         return 0.0
     requested = as_utc(lease.requested_at)
     waited = (now - requested).total_seconds() if requested else 0.0
-    return max(0.0, settings.host_load_patience_seconds - waited)
+    patience = settings.host_load_patience_seconds * patience_factor(load_per_cpu)
+    return max(0.0, patience - waited)
+
+
+def patience_factor(load_per_cpu: float) -> float:
+    """How many base patiences outside load holds a claim back at `load_per_cpu`.
+
+    1 at or under `LOAD_CEILING_PER_CPU` (and for an unmeasured 0), rising with
+    how far past it the host is, to `host_load_patience_max_factor`. The load
+    average rather than busy cores because it is the only reading that goes
+    past "every core busy"; on its own it overstates on macOS (I/O waits), but
+    here it only sizes a wait that busy cores already decided to impose.
+    """
+    if load_per_cpu <= LOAD_CEILING_PER_CPU:
+        return 1.0
+    return min(settings.host_load_patience_max_factor, load_per_cpu / LOAD_CEILING_PER_CPU)
 
 
 def shortfalls(
@@ -176,7 +217,7 @@ def shortfalls(
     reason the drain is holding the claim back, not a second opinion of it.
     Outside load that holds the claim back (`load_gate_cpus`) counts as held.
     """
-    load = load_gate_cpus(name, pool, lease, now=now)
+    load = load_gate_cpus(name, pool, lease, now=now) + overuse_gate_cpus(name, pool)
     checks = (
         (CapacityResource.CPUS, lease.cpus, pool.held_cpus, load, pool.ceiling_cpus),
         (

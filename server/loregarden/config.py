@@ -328,6 +328,10 @@ class Settings(BaseSettings):
     host_load_aware: bool = True
     host_load_gate_min_cpus: float = 1.0
     host_load_patience_seconds: float = 600.0
+    # ...scaled by how far past `host_pressure.LOAD_CEILING_PER_CPU` the load
+    # average is, up to this many times: 5 x 600s stays under the capacity
+    # wrapper's one-hour stall timeout.
+    host_load_patience_max_factor: float = 5.0
     host_load_max_age_seconds: float = 15.0
     # Every agent run holds a small host lease for its lifetime (see
     # services/runs/run_capacity.py). A run waits in line while it moves; when nothing

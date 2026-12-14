@@ -25,7 +25,8 @@ So run only what finishes inside your turn, in the foreground.
 - **Otherwise, name the test files** that cover the changed modules and run those.
 - **Size the capacity request to the run.** A few test files need no reservation.
   Many files under `-n` take `capacity-run.sh --footprint heavy`, and an agent run that
-  skips it is refused. The Bash tool's
+  skips it is refused. Inside your run it nests under your run's own lease and starts
+  at once; it queues only when the machine cannot cover it, and says so. The Bash tool's
   ceiling is 10 minutes (`BASH_TOOL_TIMEOUT_MS`, `timeout: 600000`), and a few hundred files run in about
   7. If it times out still queued, report `blocked` with `blocked_kind: harness`
   naming the holder it printed. Never wait out your own run timeout.
