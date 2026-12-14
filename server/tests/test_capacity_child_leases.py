@@ -481,3 +481,115 @@ def test_an_agent_run_lease_is_not_reused_for_an_orchestration_claim(session, ho
     )
     assert second.granted and second.reused is False
     assert second.lease_id not in {agent.lease_id, parent.lease_id}
+
+
+# ---- a capacity run inside an agent run -------------------------------------
+
+
+def _agent_lease(session, *, parent_lease_id: str | None = None):
+    """A held 0.25-cpu AGENT_RUN host lease on a real agent run, as `run_capacity` takes one."""
+    from loregarden.models.domain import DockerHolderKind
+    from loregarden.services.capacity.docker_leases import reserve
+
+    orchestration, (run,) = _runs(session, 1)
+    common = {
+        "holder_label": "agent run backend_implementer · stage implement",
+        "footprint": DockerFootprint.CUSTOM,
+        "cpus": 0.25,
+        "memory_mb": 768,
+        "holder_kind": DockerHolderKind.AGENT_RUN,
+        "agent_run_id": run.id,
+        "orchestration_run_id": orchestration.id,
+    }
+    if parent_lease_id:
+        lease = reserve_child(
+            session, parent_lease_id=parent_lease_id, pool=CapacityPool.HOST, **common
+        )
+    else:
+        lease = reserve(session, pool=CapacityPool.HOST, takes_slot=False, **common)
+    assert lease.granted
+    return run, lease
+
+
+def test_an_agent_runs_held_lease_is_found_by_its_run_id(session, host) -> None:
+    """The agent's shell carries its run id, never its lease id: this is the bridge."""
+    from loregarden.services.capacity.capacity_children import agent_run_lease_id
+
+    run, lease = _agent_lease(session)
+
+    assert agent_run_lease_id(session, run.id) == lease.lease_id
+
+
+def test_an_agent_lease_nested_under_its_orchestration_is_found_too(session, host) -> None:
+    """`held_for_run` skips child leases; most agent leases are children of their
+    orchestration's standing lease, so this lookup must not."""
+    from loregarden.services.capacity.capacity_children import agent_run_lease_id
+
+    orchestration_lease = _top(session, "run orch_x", cpus=2)
+    run, lease = _agent_lease(session, parent_lease_id=orchestration_lease.lease_id)
+
+    assert agent_run_lease_id(session, run.id) == lease.lease_id
+
+
+def test_a_run_whose_lease_ended_has_none_to_nest_under(session, host) -> None:
+    from loregarden.services.capacity.capacity_children import agent_run_lease_id
+
+    run, lease = _agent_lease(session)
+    docker_leases.release_lease(session, lease.lease_id)
+
+    assert agent_run_lease_id(session, run.id) is None
+
+
+def test_a_suite_inside_an_agent_run_nests_instead_of_queueing_behind_it(session, host) -> None:
+    """The deadlock: a wrapped suite from inside a stage queued top-level behind
+    the 4-cpu pre-push ahead and its own run's lease, and never moved."""
+    _, agent = _agent_lease(session)
+    _top(session, "pre-push", cpus=6)
+    assert _top(session, "next push", cpus=4).state is DockerGrantState.QUEUED
+
+    reservation = acquire(
+        session,
+        CapacityRequest(
+            label="agent suite",
+            cpus=1.5,
+            memory_mb=512,
+            parent_lease_id=agent.lease_id,
+            parent_derived=True,
+        ),
+        report=lambda _line: None,
+    )
+
+    assert reservation.granted
+    assert _lease(session, reservation.lease_id).parent_lease_id == agent.lease_id
+
+
+def test_a_derived_parent_that_cannot_cover_joins_the_line_rather_than_failing(
+    session, host
+) -> None:
+    """Named, a parent that cannot cover refuses at once; found from the run id, the
+    command joins the ordinary line as it did before the parent was found."""
+    from loregarden.services.capacity.capacity_run import (
+        CapacityNotGranted,
+        CapacityQueueStalled,
+    )
+
+    _, agent = _agent_lease(session)
+    _top(session, "pre-push", cpus=7.75)
+    said: list[str] = []
+    request = {"label": "agent suite", "cpus": 4, "memory_mb": 512, "stall_seconds": 0}
+
+    with pytest.raises(CapacityNotGranted) as named:
+        acquire(
+            session,
+            CapacityRequest(**request, parent_lease_id=agent.lease_id),
+            report=said.append,
+        )
+    with pytest.raises(CapacityQueueStalled):
+        acquire(
+            session,
+            CapacityRequest(**request, parent_lease_id=agent.lease_id, parent_derived=True),
+            report=said.append,
+        )
+
+    assert type(named.value) is CapacityNotGranted, "a named parent still refuses at once"
+    assert any("joining the ordinary line" in line for line in said)

@@ -236,7 +236,9 @@ def estimate_waits(
             holders=_holders(holding, hold_stats, now=stamp, assume=assume),
             free={
                 name: _Free(
-                    cpus=row.ceiling_cpus - row.held_cpus,
+                    cpus=row.ceiling_cpus
+                    - row.held_cpus
+                    - (row.overuse_cpus if name is CapacityPool.HOST else 0.0),
                     memory_mb=row.ceiling_memory_mb - row.held_memory_mb,
                     leases=row.ceiling_leases - row.held_count,
                 )
@@ -244,6 +246,7 @@ def estimate_waits(
             },
             host_ceiling=Room(host.ceiling_cpus, host.ceiling_memory_mb),
             external_cpus=host.external_cpus,
+            load_per_cpu=host.host_load_per_cpu,
             started_at=stamp,
             assume=assume,
         )
@@ -309,6 +312,8 @@ class _Projection:
     host_ceiling: Room
     #: Busy cores outside the ledger, taken to stay as they are now.
     external_cpus: float
+    #: The host's load per cpu, taken to stay as it is now, which sizes the patience.
+    load_per_cpu: float
     started_at: datetime
     assume: Assume
     clock: float = 0.0
@@ -355,6 +360,7 @@ class _Projection:
             waiter,
             external_cpus=self.external_cpus,
             held_cpus=self.host_ceiling.cpus - free_cpus,
+            load_per_cpu=self.load_per_cpu,
             now=self.started_at + timedelta(seconds=self.clock),
         )
 
