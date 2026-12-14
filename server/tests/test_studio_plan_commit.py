@@ -863,3 +863,28 @@ def test_an_edge_between_two_items_in_different_workspaces_is_not_dropped(
 
     by_title = {row.title: row.external_id for row in tickets_in(db_session)}
     assert (by_title["Item away"], by_title["Item home"]) in dependency_pairs(db_session)
+
+
+def test_a_cross_workspace_PARENT_link_is_refused_before_anything_is_created(
+    db_session, plan_workspaces
+):
+    """`_validated_parent` allows no cross-workspace parent link, so a draft carrying
+    one used to die part way through creating the plan (measured on a real run: ten
+    rows existed before the refusal). PLAN-COMMIT-RESUMABLE (a) wants it reported with
+    every other violation, while nothing has been created."""
+    service, session_id = make_plan_session(
+        db_session,
+        [
+            draft_item(
+                "m-lore", work_item_type=WorkItemType.MILESTONE, workspace_slug="loregarden"
+            ),
+            draft_item("f-tinker", parent_ref="m-lore", workspace_slug="tinkercg"),
+        ],
+    )
+    before = len(tickets_in(db_session))
+
+    with pytest.raises(ValueError) as caught:
+        service.commit_session(session_id)
+
+    assert "may not cross a workspace" in str(caught.value)
+    assert len(tickets_in(db_session)) == before

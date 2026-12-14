@@ -262,3 +262,38 @@ class TestFindHierarchyViolations:
         ]
 
         assert find_hierarchy_violations(items, parent_type=None) == []
+
+
+def test_a_parentless_item_joins_the_initiative_root_instead_of_a_new_milestone():
+    """A draft with an initiative root that leaves an item parentless has forgotten a
+    `parent_ref`, not asked for a second root: `VALID_HIERARCHY[INITIATIVE]` takes a
+    feature directly, and synthesizing a milestone beside the initiative put a root
+    in the plan nobody planned (measured: three of them on one real scope turn)."""
+    items = [
+        TicketStudioDraftItem(ref="init", work_item_type=WorkItemType.INITIATIVE, title="Plan"),
+        TicketStudioDraftItem(
+            ref="ms", work_item_type=WorkItemType.MILESTONE, parent_ref="init", title="Milestone"
+        ),
+        TicketStudioDraftItem(ref="orphan", work_item_type=WorkItemType.FEATURE, title="Orphan"),
+    ]
+
+    repaired = repair_draft_hierarchy(items, parent_type=None, root_title="Plan")
+
+    by_ref = {item.ref: item for item in repaired}
+    assert by_ref["orphan"].parent_ref == "init"
+    assert [item.ref for item in repaired if item.parent_ref is None] == ["init"]
+    assert sum(1 for item in repaired if item.work_item_type == WorkItemType.MILESTONE) == 1
+
+
+def test_two_initiative_roots_still_get_the_old_treatment():
+    """ "Under which initiative" has no answer with two of them, so nothing is moved."""
+    items = [
+        TicketStudioDraftItem(ref="init-a", work_item_type=WorkItemType.INITIATIVE, title="A"),
+        TicketStudioDraftItem(ref="init-b", work_item_type=WorkItemType.INITIATIVE, title="B"),
+        TicketStudioDraftItem(ref="orphan", work_item_type=WorkItemType.FEATURE, title="Orphan"),
+    ]
+
+    repaired = repair_draft_hierarchy(items, parent_type=None, root_title="Plan")
+
+    by_ref = {item.ref: item for item in repaired}
+    assert by_ref["orphan"].parent_ref not in {"init-a", "init-b"}

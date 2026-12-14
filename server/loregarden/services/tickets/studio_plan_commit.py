@@ -181,6 +181,7 @@ class PlanCommit:
         """Every edge violation at once, then the two the draft alone cannot see."""
         violations = find_edge_violations(self.selected, known_workspace_slugs=self.plan_workspaces)
         violations.extend(self._unselected_edge_targets())
+        violations.extend(self._cross_workspace_parent_links())
         if violations:
             raise ValueError(
                 "This plan cannot be committed until these are fixed:\n"
@@ -201,6 +202,36 @@ class PlanCommit:
             for field, ref, target in _plan_edges(self.selected)
             if target in unselected
         ]
+
+    def _cross_workspace_parent_links(self) -> list[str]:
+        """Items whose workspace disagrees with their parent's.
+
+        `ticket_service._validated_parent` allows no cross-workspace parent link
+        (an initiative, which binds to no workspace, is the one exception), so a
+        draft carrying one dies PART WAY through creating the plan — measured on a
+        real run: ten rows existed before the refusal. PLAN-COMMIT-RESUMABLE (a)
+        wants it reported here instead, with every other violation, while nothing
+        has been created. The plan's own shape is the fix: a milestone's children
+        stay in its workspace, and work in another workspace goes under that
+        workspace's own milestone, linked by an edge.
+        """
+        by_ref = {item.ref: item for item in self.selected}
+        violations: list[str] = []
+        for item in self.selected:
+            parent = by_ref.get(item.parent_ref or "")
+            if parent is None or parent.work_item_type == WorkItemType.INITIATIVE:
+                continue
+            if item.work_item_type == WorkItemType.INITIATIVE:
+                continue
+            here = self._workspace_slug_for(item)
+            there = self._workspace_slug_for(parent)
+            if here != there:
+                violations.append(
+                    f"{item.ref}: lands in '{here}' but its parent {parent.ref} lands in "
+                    f"'{there}'; a parent link may not cross a workspace — put it under "
+                    f"a milestone in '{here}' and link the two with an edge instead"
+                )
+        return violations
 
     def pre_resolve_edge_targets(self) -> None:
         """Resolve every edge target that is not a draft ref, before creating a row.

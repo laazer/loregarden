@@ -137,8 +137,15 @@ def _plan_vocabulary_block(session_row: TicketStudioSession, workspace: Workspac
         "draft, or the external ids of tickets that already exist (for example "
         "`lg-carry-product-820`). Dependencies ACROSS workspaces are expected, not an error.",
         "- `related_to`: the same addressing, for work that is related rather than blocking.",
-        "An item may not depend on itself, on one of its own ancestors, or close a cycle; "
-        "the draft reports every such edge at once and refuses to commit until they are gone.",
+        "NEVER name an ANCESTOR in `depends_on`. An item's parent, grandparent or root "
+        "initiative is not something it waits for: a parent is complete only once its "
+        "children are, so an item waiting on its own ancestor deadlocks both, and the "
+        "draft reports every such edge at once and refuses to commit the WHOLE plan. "
+        "Measured on a real run of this prompt: 83 of 179 dependency edges named an "
+        "ancestor, and nothing could be created until they were gone.",
+        "Depend instead on SIBLINGS, on items under other parents, and on items in other "
+        "workspaces -- those are the edges that say something an operator cannot read off "
+        "the hierarchy already. Self-edges and cycles are refused on the same pass.",
         "A top-level `documents` array records the planning documents the plan needs, as an "
         "INDEX only -- `{ref, ticket_ref, kind, title, summary}`, no bodies. `ticket_ref` is "
         "the ref of the item the document is recorded against, normally the plan's root.",
@@ -149,14 +156,38 @@ def _plan_vocabulary_block(session_row: TicketStudioSession, workspace: Workspac
                 "",
                 "Workspaces in play for this plan, and the only slugs `workspace_slug` may "
                 "name: " + ", ".join(f"`{slug}`" for slug in plan_workspaces) + ".",
-                "This plan spans all of them. Give every one of those workspaces its own "
-                "milestone and its own tickets under that milestone, placed by their own "
-                "`workspace_slug` -- a plan that names one workspace and leaves the rest "
-                "empty is the wrong answer to this brief.",
+                "This plan spans all of them. Every one of those workspaces carries at "
+                "least one milestone of its own and the tickets under it, placed by their "
+                "own `workspace_slug` -- a plan that names one workspace and leaves the "
+                "rest empty is the wrong answer to this brief. Give a workspace TWO OR "
+                "MORE milestones where the brief gives it distinct bodies of work; one "
+                "milestone per workspace is a floor, not the shape to aim for.",
+                "Keep the milestone count proportionate, about two per workspace and no "
+                "more than eleven in the whole plan: past that a milestone is really a "
+                "feature, and the operator reading the plan cannot see the shape of the "
+                "work at all.",
                 "Root the plan in a single `initiative` item with no parent and no "
-                "workspace, put one milestone per workspace under it, and the work under "
-                "those milestones. A milestone's children stay in the milestone's own "
-                "workspace; cross-workspace links are edges, never parent links.",
+                "workspace, put those milestones under it, and the work under them. A "
+                "milestone's children stay in the milestone's own workspace; "
+                "cross-workspace links are edges, never parent links.",
+                "Edges are most of what makes this plan usable, so do not leave "
+                "`depends_on` empty by default: an item that cannot start until another "
+                "lands says so. A plan of this size carries about three dependency edges "
+                "for every two tickets, and roughly one relation edge for every four -- "
+                "counting only the edges that survive the ancestor rule above.",
+                "A feature or a capability with NO `depends_on` at all is the exception, "
+                "not the rule: it claims nothing in the plan has to land before it, which "
+                "of a mid-plan body of work is almost never true. Measured on a real run "
+                "of this prompt: 49 of 160 work items named nothing they wait for, and 40 "
+                "of those were features and capabilities, so the plan read as a hierarchy "
+                "with a few edges rather than an ordered one.",
+                "Keep each milestone's subtree PROPORTIONATE: about ten to twenty items "
+                "under one milestone, and about a hundred to a hundred and fifty items in "
+                "the whole plan. Measured on a real run: one expansion returned a 35-item "
+                "subtree beside peers of eight, which took the plan past the size an "
+                "operator can review in one sitting without making it any better ordered. "
+                "Work that does not fit belongs under a second milestone, not piled under "
+                "one.",
                 "That initiative is the ONLY item with a null `parent_ref`. Measured on a "
                 "real run of this prompt: one feature left without a parent grew a "
                 "synthesized milestone beside the initiative, a second root nobody planned.",

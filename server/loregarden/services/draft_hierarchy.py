@@ -194,6 +194,43 @@ def find_hierarchy_violations(
     return violations
 
 
+def _initiative_root_ref(items: list[TicketStudioDraftItem]) -> str:
+    """The ref of this draft's single parentless initiative, or "" if it has none.
+
+    A decomposed brief produces one initiative at the root and everything else
+    beneath it, and `VALID_HIERARCHY[INITIATIVE]` takes a milestone, a feature or a
+    bug directly. So a draft that already HAS that root and leaves another item
+    parentless has forgotten a `parent_ref`, not asked for a second root -- and the
+    repair's own answer before this was to synthesize a milestone beside the
+    initiative. Measured on a real scope turn over four plan workspaces: three
+    parentless items grew three such milestones, taking a 10-milestone plan to 13.
+
+    Only when there is EXACTLY one: two initiatives give no answer to "under which",
+    and `find_hierarchy_violations` already lets a lone milestone or feature root
+    stand on its own.
+    """
+    roots = [
+        item
+        for item in items
+        if not item.parent_ref and item.work_item_type == WorkItemType.INITIATIVE
+    ]
+    return roots[0].ref if len(roots) == 1 else ""
+
+
+def _adopt_parentless_items(items: list[TicketStudioDraftItem]) -> None:
+    """Put every parentless item under the draft's lone initiative root, in place.
+
+    A no-op when the draft has no single initiative root, which leaves a lone
+    milestone or feature root standing as `find_hierarchy_violations` allows.
+    """
+    initiative_ref = _initiative_root_ref(items)
+    if not initiative_ref:
+        return
+    for item in items:
+        if not item.parent_ref and item.ref != initiative_ref:
+            item.parent_ref = initiative_ref
+
+
 def repair_draft_hierarchy(
     items: list[TicketStudioDraftItem],
     *,
@@ -225,6 +262,8 @@ def repair_draft_hierarchy(
     used_refs = set(by_ref)
     wrappers: dict[tuple[str, int], TicketStudioDraftItem] = {}
     violations: list[str] = []
+
+    _adopt_parentless_items(items)
 
     for item in items:
         if item.parent_ref:
@@ -265,6 +304,14 @@ def repair_draft_hierarchy(
                     title=parent_title,
                     description=root_description if is_root_milestone else SYNTHESIZED_NOTE,
                     priority=item.priority,
+                    # The wrapper exists to hold THIS item, so it belongs in that
+                    # item's workspace. Left empty it landed in the session's own
+                    # instead, and the commit then refused the child it was built
+                    # for — `_validated_parent` allows no cross-workspace parent
+                    # link. Measured on a real plan: one lore-eden task gained a
+                    # loregarden feature and capability above it, and the commit
+                    # died after creating them.
+                    workspace_slug=item.workspace_slug,
                     selected=True,
                 )
                 wrappers[key] = wrapper
