@@ -26,6 +26,7 @@ from loregarden.models.domain import (
     AutopilotUpdate,
     DriveUpdate,
     InitiativeCyclesView,
+    InitiativePlan,
     InitiativePlanView,
     InitiativeView,
     StartWorkOutcome,
@@ -35,6 +36,7 @@ from loregarden.models.domain import (
 from loregarden.services.cycle_accounting import initiative_cycles
 from loregarden.services.initiative_appetite import accept_blueprint, set_appetite
 from loregarden.services.initiative_autopilot import (
+    AutopilotRefusedError,
     mark_needs_person,
     run_autopilot,
     set_autopilot,
@@ -232,9 +234,30 @@ def _accept_blueprint(session: Session, args: InitiativeRef, _caller: Caller) ->
     return plan_view(session, initiative.id)
 
 
+def _refuse_an_agent_raising_the_cap(
+    session: Session, root: Ticket, update: AutopilotUpdate, caller: Caller
+) -> None:
+    """The cap is the operator's ceiling: an agent may lower it, never raise it.
+
+    A Drive thread turned an initiative's autopilot on at max_parallel 4 when
+    the operator had set 1 (init-tinkercg-build-1, 2026-12-14), and four
+    tickets started at once. Like Drive's own switch, the ceiling is a person's.
+    """
+    if caller.transport is Transport.REST or update.max_parallel is None:
+        return
+    plan = session.get(InitiativePlan, root.id) or InitiativePlan(initiative_id=root.id)
+    if update.max_parallel > plan.max_parallel:
+        raise AutopilotRefusedError(
+            f"max_parallel is the operator's ceiling for {root.external_id} "
+            f"({plan.max_parallel}); an agent may lower it but not raise it to "
+            f"{update.max_parallel}. Leave max_parallel out to keep it, or ask the operator."
+        )
+
+
 def _switch(
     session: Session, root: Ticket, update: AutopilotUpdate, caller: Caller
 ) -> AutopilotSwitched:
+    _refuse_an_agent_raising_the_cap(session, root, update, caller)
     with _found():
         plan = set_autopilot(session, root.id, update, actor=_by(caller, "planner"))
     # Turning it on queues the first batch now rather than at the next tick.
