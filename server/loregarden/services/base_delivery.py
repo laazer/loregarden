@@ -268,15 +268,16 @@ def _tree_holdings(
             held = _contained(repo_root, tickets, tip, found)
     root = _root_of(session, workspace, branch)
     published = root.landed_sha if root and root.landed_branch == branch else ""
-    # The root's own answer, when it already has one. A publish squashed onto
-    # the base leaves no ancestry and, once the tree has moved on, no content
-    # match either, and only the root's id is in the cut's subject — so the
-    # root settles by subject and `holder` can answer for none of its children,
-    # which then read `landed, not on the base` with no publish left to run.
-    # Whatever the published tip contained reached the base at that commit.
-    if published and root is not None and root.on_base_sha:
-        rest = [ticket for ticket in tickets if ticket.id not in held]
-        held.update(_contained(repo_root, rest, published, root.on_base_sha))
+    # The root's `on_base_sha` is deliberately NOT read as an answer for its
+    # children (lg-carry-product-3337). It records the publish that settled the
+    # root, while `landed_sha` tracks the branch tip, which every later landing
+    # advances — so "contained in the root's landing" says nothing about which
+    # publish, if any, carried it. Read that way it settled five landings that
+    # are provably not on the base: lmkr-dockerbox-runs-19/20/140 against the
+    # 2026-12-12 publish 1808ecab, having landed on the 13th and 14th, and
+    # lmkr-execution-leaves-15/81 against 5ed182a2, whose tree still differs
+    # from the integration tip in 14 files. A publish that wants to answer for
+    # its children has to record the tip it cut, which is 3337's job.
     # The tips the branch was published from or reset away from: held ones hold
     # the landings they contain, though the branch has moved off them.
     for earlier in [published, *settled_tips(repo_root, branch)]:

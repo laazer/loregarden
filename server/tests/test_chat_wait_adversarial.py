@@ -39,7 +39,6 @@ from loregarden.services.process_identity import IdentityReading, identify, sess
 from loregarden.services.runs.run_concurrency import TRIAGE_STAGE_KEY
 from loregarden.services.triage_run_service import cancel_triage_turn
 from loregarden.services.triage_service import TRIAGE_AGENT_ID, triage_snapshot
-from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 from tests.factories import make_workspace_ticket
 from tests.test_chat_wait import (
@@ -367,29 +366,41 @@ def test_two_tickets_can_wait_independently(db_session, ticket, tmp_path):
 # ---- R2 unique index / MCP schema ----------------------------------------
 
 
-def test_unique_partial_index_rejects_two_outstanding_rows(db_session, ticket):
+def test_two_outstanding_children_of_one_thread_are_allowed(db_session, ticket):
+    """A turn starts a push and a merge-queue wait; both must be watchable.
+
+    The partial index is a lookup, not a constraint: the refusal of a duplicate
+    lives in `register`, which turns away only a repeat of the same pid.
+    """
     origin = _running_triage(db_session, ticket)
     _settle(db_session, origin)
 
-    def row() -> ChatWait:
+    def row(pid: int) -> ChatWait:
         return ChatWait(
             surface=ChatSurface.TICKET_TRIAGE,
             thread_key=ticket.id,
             origin_run_id=origin.id,
-            pid=1,
+            pid=pid,
             pid_identity="stamp",
             command=COMMAND,
-            log_path="/tmp/a.log",
+            log_path=f"/tmp/{pid}.log",
             registered_at=utcnow(),
             deadline=utcnow() + timedelta(seconds=7200),
             status=ChatWaitStatus.OUTSTANDING,
         )
 
-    db_session.add(row())
+    db_session.add(row(1))
     db_session.commit()
-    db_session.add(row())
-    with pytest.raises(IntegrityError):
-        db_session.commit()
+    db_session.add(row(2))
+    db_session.commit()
+
+    rows = db_session.exec(
+        select(ChatWait).where(
+            ChatWait.thread_key == ticket.id,
+            ChatWait.status == ChatWaitStatus.OUTSTANDING,
+        )
+    ).all()
+    assert sorted(r.pid for r in rows) == [1, 2]
 
 
 def test_two_continued_rows_on_one_thread_are_allowed(db_session, ticket):
