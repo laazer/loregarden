@@ -73,6 +73,13 @@ def describe_unmet(entry: UnmetPrerequisite) -> str:
     if entry.reason is UnmetReason.NOT_LANDED:
         where = f" on {entry.target}" if entry.target else ""
         return f"{entry.ticket.external_id} (done, not landed{where})"
+    if entry.reason is UnmetReason.NOT_ON_BASE:
+        # Its own clause, not the "(done)" fallthrough: "held because it is
+        # done" is wrong on the history rail and in the `override_prerequisites`
+        # decision record. Landed is not published, and the two holds have
+        # different remedies, so this does not share the branch above.
+        where = f" to {entry.target}" if entry.target else ""
+        return f"{entry.ticket.external_id} (landed, not published{where})"
     return f"{entry.ticket.external_id} ({entry.ticket.state.value.replace('_', ' ')})"
 
 
