@@ -46,6 +46,7 @@ from loregarden.services.base_delivery import record_base_holdings
 from loregarden.services.capacity.agent_overuse import sample_agent_overuse
 from loregarden.services.capacity.docker_reaper import reap_docker_leases
 from loregarden.services.chat_feature_loop import advance_feature_loops
+from loregarden.services.chat_wait_invariant import OUTSTANDING_CHAT_WAITS_NAME_A_LIVE_CHILD
 from loregarden.services.chat_wait_watch import poll_chat_waits
 from loregarden.services.dependency_release import mark_parked_waits
 from loregarden.services.done_ticket_ship import (
@@ -664,6 +665,9 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # A chat turn its starter revived after a cancel while queued; report-only
     # (lg-workflow-integrity-3265).
     _invariant(CHAT_TURNS_CANCELLED_WHILE_QUEUED_STAY_UNSTARTED),
+    # A chat thread still waiting on a child that has exited: the watcher's own
+    # pass continues it (lg-carry-product-3302).
+    _invariant(OUTSTANDING_CHAT_WAITS_NAME_A_LIVE_CHILD),
     # A finished run's CLI card can never be answered; close it (3115).
     _invariant(FINISHED_RUNS_LEAVE_NO_WAITING_APPROVAL),
     _invariant(IDLE_TICKETS_ARE_HELD),
