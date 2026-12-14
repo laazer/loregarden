@@ -1,0 +1,67 @@
+/* A wait's log: wide enough to read a suite's lines. The modal body scrolls,
+   so the header and footer stay in view. */
+.lg-chat-wait-log-panel {
+  width: min(960px, calc(100vw - 32px));
+}
+
+.lg-chat-wait-log-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.lg-chat-wait-log {
+  min-height: 240px;
+  margin: 0;
+  padding: 10px 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: var(--mono);
+  font-size: var(--fs-small);
+  line-height: 1.45;
+  color: var(--tx);
+  background: var(--bg0);
+  border: 1px solid var(--bd);
+  border-radius: 6px;
+}
+
+.lg-chat-wait-log-command,
+.lg-chat-wait-log-path {
+  font-family: var(--mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lg-chat-wait-log-empty {
+  margin: 0;
+  color: var(--txm);
+  font-size: var(--fs-body);
+}
+
+.lg-chat-wait-log-error {
+  margin: 0;
+  color: var(--rdl);
+  font-size: var(--fs-body);
+}
+
+.lg-chat-wait-log-footer {
+  gap: 12px;
+}
+
+.lg-chat-wait-log-path {
+  flex: 1;
+  min-width: 0;
+  color: var(--txm);
+  font-size: var(--fs-small);
+}
+
+.lg-chat-wait-log-status {
+  flex-shrink: 0;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--txm);
+  font-size: var(--fs-small);
+}

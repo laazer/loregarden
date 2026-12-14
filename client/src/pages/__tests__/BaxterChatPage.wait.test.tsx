@@ -72,6 +72,7 @@ describe("BaxterChatPage — a waiting turn", () => {
       run_status: "waiting",
       active_turn_id: null,
       wait: {
+        id: "wait-1",
         command: "git push origin HEAD",
         log_path: "/tmp/lg-wait/push.log",
         registered_at: "2026-10-27T21:00:00Z",
@@ -94,6 +95,7 @@ describe("BaxterChatPage — a waiting turn", () => {
     expect(status).toHaveTextContent("git push origin HEAD");
     expect(status).toHaveTextContent("/tmp/lg-wait/push.log");
     expect(status).toHaveTextContent(/left/);
+    expect(screen.getByRole("button", { name: "Open log" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Stop" })).toBeEnabled();
     expect(screen.getByPlaceholderText("Reply to Baxter…")).toBeEnabled();
     const suggested = screen.queryByRole("group", { name: "Suggested prompts" });
@@ -122,6 +124,7 @@ describe("BaxterChatPage — a waiting turn", () => {
       run_status: "waiting",
       active_turn_id: null,
       wait: {
+        id: "wait-1",
         command: "git push origin HEAD",
         log_path: "/tmp/lg-wait/push.log",
         registered_at: "2026-10-27T21:00:00Z",
