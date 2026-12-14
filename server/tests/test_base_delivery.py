@@ -182,17 +182,28 @@ def _publish_and_settle_the_root_only(session, workspace, repo):
     return ms, child, branch
 
 
-def test_a_root_already_on_the_base_settles_the_children_its_publish_carried(
+def test_a_settled_root_does_not_answer_for_the_children_its_landing_contains(
     session, workspace, repo
 ):
+    """lg-carry-product-3337: the root's own answer is not its children's.
+
+    `on_base_sha` records the publish that settled the root; `landed_sha` tracks
+    the branch tip, which every later landing advances. So a child contained in
+    the root's landing may have landed long after the publish that settled it,
+    and reading the root's answer as the child's settled five landings that are
+    provably not on the base. Only a recorded published tip can answer.
+    """
     ms, child, _ = _publish_and_settle_the_root_only(session, workspace, repo)
     assert not child.on_base_sha
+    ms.landed_sha = child.landed_sha
+    session.add(ms)
+    session.commit()
 
     record_base_holdings(session)
 
     session.refresh(child)
-    assert child.on_base_sha == ms.on_base_sha
-    assert delivery_of(session, child).state is Delivery.ON_BASE
+    assert not child.on_base_sha
+    assert delivery_of(session, child).state is Delivery.LANDED_NOT_ON_BASE
 
 
 def test_a_landing_the_publish_did_not_carry_is_still_not_on_the_base(session, workspace, repo):

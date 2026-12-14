@@ -21,7 +21,10 @@ from loregarden.models.domain import (
 from loregarden.models.domain.chat_wait_enums import ChatWaitStatus, ChatWaitUnknownPolicy
 from loregarden.models.domain.chat_wait_tables import ChatWait
 from loregarden.models.domain.enums import utcnow
-from loregarden.models.domain.status_groups import IN_PROGRESS_RUN_STATUSES
+from loregarden.models.domain.status_groups import (
+    IN_PROGRESS_RUN_STATUSES,
+    UNFINISHED_RUN_STATUSES,
+)
 from loregarden.services.baxter_chat_run_service import start_baxter_chat_continuation
 from loregarden.services.branch_triage_run_service import start_branch_triage_continuation
 from loregarden.services.chat_wait import (
@@ -56,6 +59,33 @@ def _origin_in_flight(session: Session, wait: ChatWait) -> bool:
     return origin is not None and origin.status in IN_PROGRESS_RUN_STATUSES
 
 
+def _sibling_continuation_in_flight(session: Session, wait: ChatWait) -> bool:
+    """Another child of this thread already woke it and that turn is still running.
+
+    A thread may watch several children (lg-carry-product-3302). When two exit in
+    one poll the first continues and the second must hold for that turn, or the
+    thread runs two turns at once. The second is picked up on a later poll, which
+    is also where its own `_origin_in_flight` check lands once the first turn has
+    become its origin's successor.
+    """
+    siblings = session.exec(
+        select(ChatWait).where(
+            ChatWait.surface == wait.surface,
+            ChatWait.thread_key == wait.thread_key,
+            ChatWait.status == ChatWaitStatus.CONTINUED,
+        )
+    ).all()
+    for sibling in siblings:
+        if sibling.id == wait.id or not sibling.continuation_run_id:
+            continue
+        run = session.get(AgentRun, sibling.continuation_run_id)
+        # QUEUED counts: a continuation holds the thread's next turn from the
+        # moment it is minted, before the runner picks it up.
+        if run is not None and run.status in UNFINISHED_RUN_STATUSES:
+            return True
+    return False
+
+
 def _log_tail(log_path: str) -> str:
     return read_output_text(Path(log_path))[-_LOG_TAIL_CHARS:]
 
@@ -65,7 +95,7 @@ def _exit_code(log_path: str) -> int | None:
 
 
 def _continue_or_cap(session: Session, wait: ChatWait) -> None:
-    if _origin_in_flight(session, wait):
+    if _origin_in_flight(session, wait) or _sibling_continuation_in_flight(session, wait):
         return
     depth = continuation_depth(session, wait.origin_run_id)
     if depth >= MAX_CHAT_WAIT_CONTINUATIONS:

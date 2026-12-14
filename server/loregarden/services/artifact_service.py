@@ -29,6 +29,7 @@ from loregarden.services.artifact_content_bound import (
 )
 from loregarden.services.artifact_records import is_system_record
 from loregarden.services.block_settlement import settle_block
+from loregarden.services.capacity.host_pressure import load_per_cpu
 from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.log_storage import read_log_lines
 from loregarden.services.parent_ref import live_diff_base
@@ -48,6 +49,25 @@ MAX_UNTRACKED_FILES = 20
 _artifact_upsert_lock = threading.Lock()
 
 
+#: Seconds a diff for one ticket's worktree gets on an idle machine. Scaled by
+#: the run queue per core at the call, the same reading the slow-test ceiling
+#: and the pid wait use: this control plane routinely runs several suites and a
+#: land verification at once, and under that a diff of a handful of files has
+#: been measured past 30 s while nothing was wrong with it.
+DIFF_TIMEOUT_SECONDS = 30.0
+
+#: The most the load reading may stretch it. Past this a diff is hung, not slow,
+#: and the point of a timeout is to tell those apart: this machine has been seen
+#: at 18 queued per core, which unbounded would give one git call nine minutes.
+MAX_DIFF_TIMEOUT_SCALE = 4.0
+
+
+def _diff_timeout() -> float:
+    """`DIFF_TIMEOUT_SECONDS`, stretched by how oversubscribed the host is."""
+    scale = min(MAX_DIFF_TIMEOUT_SCALE, max(1.0, load_per_cpu()))
+    return DIFF_TIMEOUT_SECONDS * scale
+
+
 def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
     # quotepath off: a path with a non-ASCII character is printed as itself,
     # not as a quoted octal escape no file on disk or in a manifest is named.
@@ -55,15 +75,29 @@ def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
     # byte) puts raw non-UTF-8 bytes in the patch, and a strict decode raised
     # out of run completion, blocking a run whose agent had finished. Every
     # caller here only displays or parses this output, so U+FFFD loses nothing.
-    return run_git(
-        ["-c", "core.quotepath=off", "-C", str(cwd), *args],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=30,
-        check=False,
-    )
+    argv = ["-c", "core.quotepath=off", "-C", str(cwd), *args]
+    try:
+        return run_git(
+            argv,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=_diff_timeout(),
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        # A diff is what the Diff tab shows; a run that finished its work is not
+        # failed by it. Raising here blocked the whole run (and the ticket) on a
+        # git call the machine was too busy to answer. Non-zero: every caller
+        # already reads that as "git could not diff" (lg-carry-product-3336).
+        logger.warning(
+            "git %s in %s timed out after %.0fs; no diff captured",
+            " ".join(args),
+            cwd,
+            exc.timeout or 0.0,
+        )
+        return subprocess.CompletedProcess(argv, returncode=124, stdout="", stderr=str(exc))
 
 
 #: The first base `git_base_ref` tries, and the one nearly every repository has.
