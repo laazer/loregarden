@@ -871,7 +871,23 @@ def _trailing(output: str, *, room: int) -> list[str]:
     spent = 0
     for line in reversed(output.strip().splitlines()[-_INLINE_OUTPUT_LINES:]):
         stripped = line.strip()
-        if not stripped or spent + 1 + len(stripped) > room:
+        # A blank line inside the tail is skipped, not an end: pytest puts one
+        # between its last test and its summary, and ending there spent the
+        # excerpt on the blank and kept neither.
+        if not stripped:
+            continue
+        left = room - spent - 1
+        if left <= 0:
+            break
+        if len(stripped) > left:
+            # Cut, never dropped. A pytest run's last line is routinely longer
+            # than what is left of the budget, and dropping it left the whole
+            # message with no output at all: five publishes of
+            # integration/lg-carry-product-817 were refused reading only "the
+            # tests failed / exited 2 · $ bash .lefthook/scripts/server-tests.sh",
+            # naming no test (lg-carry-product-3328). Its head is kept, which is
+            # where a pytest line says which file and which test.
+            kept.append(stripped[:left])
             break
         kept.append(stripped)
         spent += 1 + len(stripped)
