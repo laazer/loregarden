@@ -86,6 +86,7 @@ from loregarden.services.triage_service import (
 )
 from sqlmodel import Session, col, select
 from tests.factories import make_workspace_ticket
+from tests.slow_test_ceiling import load_factor
 
 STOP_COPY = (
     "Stopped waiting for {command} at your request. "
@@ -852,13 +853,19 @@ def test_the_documented_detach_recipe_runs_and_registers(db_session, workspace, 
     chat = _home_session(db_session, workspace)
     _as_bridge_run(db_session, _running_home(db_session, workspace, chat))
     log_path = tmp_path / "push.log"
-    script = DETACH_RECIPE.replace("<command>", "echo started; sleep 1; exit 3")
+    # The child waits for the test rather than for a clock: with `sleep 1` it
+    # exited before `session_of` asked about it whenever the recipe's python
+    # took longer than a second to print and exit, which a loaded box does
+    # (load factor 21, lg-carry-product-817's publish cut).
+    release = tmp_path / "release"
+    command = f'echo started; while [ ! -e "{release}" ]; do sleep 0.05; done; exit 3'
+    script = DETACH_RECIPE.replace("<command>", command)
     started = subprocess.run(
         ["sh", "-c", script],
         env={**os.environ, "LOG": str(log_path)},
         capture_output=True,
         text=True,
-        timeout=10,
+        timeout=10 * load_factor(),
         check=True,
     )
     pid = int(started.stdout.strip())
@@ -867,13 +874,14 @@ def test_the_documented_detach_recipe_runs_and_registers(db_session, workspace, 
         result = register(
             db_session,
             pid=pid,
-            command="echo started; sleep 1; exit 3",
+            command=command,
             log_path=str(log_path),
             chat_session_id=chat.id,
         )
         assert result["ok"] is True, result
+        release.touch()
         rc_path = log_path.with_name(log_path.name + ".rc")
-        deadline = time.monotonic() + 10
+        deadline = time.monotonic() + 10 * load_factor()
         while not rc_path.exists() and time.monotonic() < deadline:
             time.sleep(0.1)
         assert rc_path.read_text(encoding="utf-8").strip() == "3"
