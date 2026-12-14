@@ -184,6 +184,7 @@ from loregarden.services.invariants import Invariant, run_invariant
 from loregarden.services.network_wait_resume import resume_network_waits
 from loregarden.services.nightly_canary import settle_canaries, start_due_canaries
 from loregarden.services.orphaned_orchestrations import ORCHESTRATIONS_OUTLIVE_NO_DRIVER
+from loregarden.services.orphaned_run_processes import reap_orphaned_run_processes
 from loregarden.services.orphaned_temp_processes import reap_orphaned_temp_processes
 from loregarden.services.parked_stage_resume import (
     resume_stranded_stages,
@@ -336,6 +337,11 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # has since deleted (a killed pytest never ran its teardown). Acts only on a
     # holder directory that is gone, so work still under way is never touched.
     SweepStep("reap_orphaned_temp_processes", reap_orphaned_temp_processes),
+    # Processes an agent's shell put in the background and left behind when its
+    # command ended: Claude Code runs each command in a session of its own, so
+    # the run's `killpg` never reaches them. Acts only on an adopted process
+    # whose session has ended, in a worktree no run holds.
+    SweepStep("reap_orphaned_run_processes", reap_orphaned_run_processes),
     # Periodic by the same rule: it selects only tickets with no agent run and
     # no orchestration behind them. It sits after the settlers so a stage they
     # just settled is read at its new status, and before `reconcile_all_parents`
