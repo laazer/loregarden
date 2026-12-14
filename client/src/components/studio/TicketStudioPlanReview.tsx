@@ -177,7 +177,12 @@ function PlanRow({
       </td>
       <td className="plan-review-type">{workItemTypeLabel(item.work_item_type)}</td>
       <td className="plan-review-ref">{item.ref}</td>
-      <td className="plan-review-title">
+      {/*
+        * No class of its own: the clamp belongs to the button inside it and the
+        * cap mark to its own span, so a `plan-review-title` hook would name no
+        * rule — which `classNamesResolve` refuses, rightly.
+        */}
+      <td>
         <Button
           variant="plain"
           className="plan-review-open"

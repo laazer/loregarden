@@ -83,7 +83,7 @@
  * legible.
  */
 .plan-review-table th.plan-review-include {
-  width: 6%;
+  width: 11%;
 }
 
 /*
@@ -98,7 +98,7 @@
 }
 
 .plan-review-table th.plan-review-col-workspace {
-  width: 13%;
+  width: 12%;
 }
 
 /*
@@ -108,7 +108,7 @@
  * be squeezed to make room for a longer title.
  */
 .plan-review-table th.plan-review-col-title {
-  width: 28%;
+  width: 24%;
 }
 
 .plan-review-table th.plan-review-waits-for-col,
@@ -162,18 +162,6 @@
   color: var(--txm);
 }
 
-/*
- * `white-space: normal` against an inherited `nowrap`: two refs and `+<N> more`
- * measure 132px, and the edge columns are 97px on a 528px pane, so the cell
- * overflowed by 43px and took the `Unresolvable` chip after it — the one marker
- * the surface cannot afford to put off-screen. It wraps between the refs
- * instead; `overflow-wrap` on the cell catches a single ref longer than the
- * column.
- */
-.plan-review-edges {
-  white-space: normal;
-}
-
 .plan-review-waits-for,
 .plan-review-relates-to {
   display: table-cell;
@@ -214,8 +202,15 @@
   color: var(--txm);
 }
 
+/*
+ * `nowrap` here let the header word out of its own column and across `Type`:
+ * at 6% the cell was 32px against 47px of text. The column is wide enough for
+ * the word now, and the cell no longer lets anything past its edge — the header
+ * is one of the six `UI-QUESTION` names, so hiding or truncating it is not an
+ * option.
+ */
 .plan-review-include {
-  white-space: nowrap;
+  white-space: normal;
 }
 
 /* The group header is a row, not a region: one line, no box of its own. */
@@ -320,12 +315,18 @@
   }
 }
 
-/* One row per draft item; no entrance, no stagger, nothing that moves. */
+/*
+ * One row per draft item; no entrance, no stagger, nothing that moves.
+ *
+ * Its cells WRAP. `nowrap` here, with `Title` the one exemption, is what made
+ * the table as wide as its longest ref and its longest edge list — 2172px of
+ * intrinsic width against a 528px pane — and so what pushed `Waits for`,
+ * `Relates to` and the `Unresolvable` chip on them off the pane at every desk
+ * width. Under the fixed layout above a column cannot grow to fit its content,
+ * so a cell that refuses to wrap escapes into its neighbour instead: measured,
+ * `m-loregarden` ran 24px into `Title`.
+ */
 .plan-review-row > td {
-  white-space: nowrap;
-}
-
-.plan-review-title {
   white-space: normal;
 }
 
