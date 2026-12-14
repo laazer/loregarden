@@ -175,6 +175,17 @@ def test_the_drive_carries_the_ledger_and_forbids_asking_for_allowed_moves():
     assert "force-push" in text.split("Ask first:")[1]
 
 
+def test_the_drive_never_raises_the_cap_without_asking():
+    """The operator set 1 on init-tinkercg-build-1 and two threads raised it to 4."""
+    text = "\n".join(initiative_drive_blocks("Ship it", ["Done ledger: 0 of 1 … NOT finished."]))
+    allowed, asked = text.split("Ask first:")
+
+    assert "raise its max_parallel" not in allowed
+    assert "raise max_parallel" not in text.replace("never raise max_parallel", "")
+    assert "max_parallel above 1" in asked
+    assert "max_parallel 1 when you do" in allowed
+
+
 def test_the_plan_view_carries_the_ledger(
     db_session: Session, workspace: Workspace, initiative: Ticket, milestone: Ticket
 ):

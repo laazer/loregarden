@@ -58,6 +58,7 @@ from loregarden.testing.lefthook_config import hook_jobs
 from sqlalchemy import create_engine
 from sqlmodel import Session, select
 from tests.repo_paths import REPO_ROOT
+from tests.slow_test_ceiling import load_factor
 
 SERVER_ROOT = Path(__file__).resolve().parents[1]
 
@@ -664,6 +665,13 @@ def _cli(*args: str) -> list[str]:
 
 
 def _wait_for_status(database: Path, status: DockerLeaseStatus, *, timeout: float = 60.0) -> None:
+    """Poll the ledger until a lease reaches `status`, within `timeout` x load factor.
+
+    Each wait covers a `capacity run` CLI booting its interpreter and imports, and
+    a flat minute was not enough at a load factor of 21 (lg-carry-product-817's
+    publish cut): the second CLI had not asked for its lease when the wait gave up.
+    """
+    timeout *= load_factor()
     engine = create_engine(f"sqlite:///{database}")
     deadline = time.monotonic() + timeout
     try:
@@ -692,7 +700,7 @@ def test_two_runs_with_room_for_one_do_not_overlap(tmp_path) -> None:
     release = tmp_path / "release"
     stamp = (
         "import os, sys, time; open(sys.argv[1], 'w').write(str(time.time())); "
-        "deadline = time.monotonic() + 120\n"
+        f"deadline = time.monotonic() + {120 * load_factor()}\n"
         "while not os.path.exists(sys.argv[3]) and time.monotonic() < deadline: time.sleep(0.05)\n"
         "open(sys.argv[2], 'w').write(str(time.time()))"
     )
@@ -723,8 +731,8 @@ def test_two_runs_with_room_for_one_do_not_overlap(tmp_path) -> None:
     second = run("second")
     _wait_for_status(database, DockerLeaseStatus.WAITING)
     release.touch()
-    assert first.wait(timeout=120) == 0
-    assert second.wait(timeout=120) == 0
+    assert first.wait(timeout=120 * load_factor()) == 0
+    assert second.wait(timeout=120 * load_factor()) == 0
 
     first_end = float((tmp_path / "first.end").read_text())
     second_start = float((tmp_path / "second.start").read_text())

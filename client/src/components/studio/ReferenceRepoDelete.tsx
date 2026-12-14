@@ -16,6 +16,7 @@ import { useState } from "react";
 
 import { api } from "../../api/client";
 import type { ReferenceRepo } from "../../api/types";
+import { useDismissedInFlightFailure } from "../../hooks/useDismissedInFlightFailure";
 import { describeError } from "../../state/toastStore";
 import { Button } from "../ui/Button";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
@@ -42,11 +43,19 @@ export function ReferenceRepoDelete({
   // arming its removal is a choice made per repo.
   const [removeClone, setRemoveClone] = useState(false);
 
+  // `ConfirmDialog` can be dismissed mid-flight, so the inline alert below is
+  // not always still on screen when the delete answers.
+  const dismissed = useDismissedInFlightFailure(`Delete ${repo.slug}`);
+
   const remove = useMutation({
     // The dialog keeps the failure inline beside the clone checkbox the
-    // operator may want to change; the global toast would duplicate it.
+    // operator may want to change; the global toast would duplicate it. When
+    // the dialog is gone, `onError` below toasts it instead of nothing.
     meta: { suppressErrorToast: true },
     mutationFn: () => api.deleteReferenceRepo(repo.id, removeClone),
+    onError: (error) => {
+      dismissed.reportIfDismissed(error);
+    },
     onSuccess: () => {
       setOpen(false);
       void qc.invalidateQueries({ queryKey: ["reference-repos", workspaceSlug] });
@@ -70,7 +79,13 @@ export function ReferenceRepoDelete({
         aria-label={`Delete ${repo.slug} from the catalog`}
         aria-haspopup="dialog"
         aria-expanded={open}
-        onClick={() => setOpen(true)}
+        onClick={() => {
+          // A failure already toasted is not shown inline a second time on the
+          // next open. Never while the request is still in flight: the reset
+          // would detach the observer and lose the answer altogether.
+          if (!remove.isPending) remove.reset();
+          setOpen(true);
+        }}
       >
         Delete
       </Button>
@@ -91,7 +106,10 @@ export function ReferenceRepoDelete({
         isSaving={remove.isPending}
         onClose={() => {
           setOpen(false);
-          remove.reset();
+          // A dismissal mid-flight keeps the observer attached, or the delete's
+          // failure would reach nobody at all: it is toasted instead.
+          if (remove.isPending) dismissed.noteDismissal();
+          else remove.reset();
         }}
         onConfirm={() => remove.mutate()}
       >

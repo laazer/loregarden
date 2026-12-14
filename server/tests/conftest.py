@@ -572,6 +572,18 @@ def _host_pool_never_binds(monkeypatch):
         monkeypatch.setattr(settings, name, value)
 
 
+@pytest.fixture(autouse=True)
+def _land_verify_host_is_calm(monkeypatch):
+    """A failing verify command is UNAVAILABLE when the host is at its limit, and
+    the suite itself loads the host: a test expecting FAILED would pass or fail on
+    the machine's load. A test about that classification patches its own reading."""
+    from loregarden.services import land_verification
+    from loregarden.services.capacity.host_pressure import HostReading
+
+    calm = HostReading(memory_available_pct=60.0, load_per_cpu=0.5, cpu_busy_fraction=0.3)
+    monkeypatch.setattr(land_verification, "sample_host", lambda: calm)
+
+
 #: Whether `isolated_db` handed this test the seeded template, for `client` to read.
 _SEEDED_FROM_TEMPLATE = pytest.StashKey[bool]()
 

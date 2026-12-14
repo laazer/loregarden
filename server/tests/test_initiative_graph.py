@@ -32,6 +32,7 @@ from loregarden.models.domain import (
 from loregarden.services.dependency_readiness import UnmetPrerequisite, UnmetReason
 from loregarden.services.initiative_autopilot import (
     BREAKER_LIMIT,
+    AutopilotRefusedError,
     mark_needs_person,
     run_autopilot,
     set_autopilot,
@@ -676,8 +677,60 @@ def test_the_planner_can_drive_through_mcp(db_session, workspaces, queue):
         "loregarden_set_initiative_autopilot",
         {"initiative_id": initiative.external_id, "enabled": True},
     )
-    assert result == {"enabled": True, "max_parallel": 3, "queued_now": 1}
+    assert result == {"enabled": True, "max_parallel": 1, "queued_now": 1}
     assert _queued(lanes) == [build.id]
+
+
+def test_an_agent_may_not_ask_for_more_than_one_at_once(db_session, workspaces, queue):
+    """init-tinkercg-build-1: Drive turned the autopilot on at 4 over the operator's 1."""
+    lanes, _ = queue
+    here, _ = workspaces
+    initiative = _initiative(db_session)
+    m = _milestone(db_session, here, "M", initiative)
+    for lane in ("a", "b", "c"):
+        _item(db_session, here, m, f"build-{lane}", lane=lane)
+    set_autopilot(db_session, initiative.id, AutopilotUpdate(max_parallel=1), actor="operator")
+
+    with pytest.raises(AutopilotRefusedError, match="only to 1, not 4"):
+        _call(
+            db_session,
+            "loregarden_set_initiative_autopilot",
+            {"initiative_id": initiative.external_id, "enabled": True, "max_parallel": 4},
+        )
+    assert db_session.get(InitiativePlan, initiative.id).max_parallel == 1
+    assert _queued(lanes) == []
+
+
+def test_an_agent_turning_it_on_runs_one_at_a_time(db_session, workspaces, queue):
+    """A higher cap the operator stored is lowered to one, not run under."""
+    lanes, _ = queue
+    here, _ = workspaces
+    initiative = _initiative(db_session)
+    m = _milestone(db_session, here, "M", initiative)
+    for lane in ("a", "b", "c"):
+        _item(db_session, here, m, f"build-{lane}", lane=lane)
+    set_autopilot(db_session, initiative.id, AutopilotUpdate(max_parallel=4), actor="operator")
+
+    result = _call(
+        db_session,
+        "loregarden_set_initiative_autopilot",
+        {"initiative_id": initiative.external_id, "enabled": True},
+    )
+
+    assert result == {"enabled": True, "max_parallel": 1, "queued_now": 1}
+    assert len(_queued(lanes)) == 1
+
+
+def test_the_operator_still_turns_it_on_at_any_cap(client, db_session, workspaces):
+    initiative = _initiative(db_session)
+    _milestone(db_session, workspaces[0], "M", initiative)
+
+    res = client.patch(
+        f"/api/initiatives/{initiative.id}/autopilot", json={"enabled": True, "max_parallel": 6}
+    )
+
+    assert res.status_code == 200, res.text
+    assert res.json()["autopilot"]["max_parallel"] == 6
 
 
 def test_a_young_workspace_is_paced_over_its_own_age(db_session, workspaces):

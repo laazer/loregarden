@@ -162,3 +162,49 @@ def test_a_ticket_with_no_tree_is_asked_on_its_own(session, workspace, repo):
 
 def test_it_is_a_reconcile_step():
     assert "record_base_holdings" in [step.name for step in PERIODIC_STEPS]
+
+
+def _publish_and_settle_the_root_only(session, workspace, repo):
+    """A squash publish as the base records it: the root settled, its child not.
+
+    The cut's subject names the root alone and carries no `Ticket:` trailer, so
+    the root is recorded by subject while `holder` can answer for neither it nor
+    anything it carried — no ancestry past a squash, and no content match once
+    the tree has moved on.
+    """
+    ms, child, branch = landed_tree(session, workspace, repo)
+    with mock.patch.object(git_automation, "_gh", side_effect=fake_gh()):
+        assert publish_and_settle(session, ms, workspace).ok
+    session.refresh(ms)
+    ms.on_base_sha = git(repo, "rev-parse", "main").stdout.strip()
+    session.add(ms)
+    session.commit()
+    return ms, child, branch
+
+
+def test_a_root_already_on_the_base_settles_the_children_its_publish_carried(
+    session, workspace, repo
+):
+    ms, child, _ = _publish_and_settle_the_root_only(session, workspace, repo)
+    assert not child.on_base_sha
+
+    record_base_holdings(session)
+
+    session.refresh(child)
+    assert child.on_base_sha == ms.on_base_sha
+    assert delivery_of(session, child).state is Delivery.ON_BASE
+
+
+def test_a_landing_the_publish_did_not_carry_is_still_not_on_the_base(session, workspace, repo):
+    ms, _, branch = _publish_and_settle_the_root_only(session, workspace, repo)
+    later = make_tree_ticket(session, workspace, "ms-c2", parent=ms)
+    git(repo, "branch", later.branch, branch)
+    commit_on(repo, later.branch, "c2.txt", "landed after the publish\n")
+    assert land_ticket(session, later, workspace).ok
+    session.refresh(later)
+
+    record_base_holdings(session)
+
+    session.refresh(later)
+    assert not later.on_base_sha
+    assert delivery_of(session, later).state is Delivery.LANDED_NOT_ON_BASE

@@ -43,6 +43,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from loregarden.services.base_delivery import record_base_holdings
+from loregarden.services.capacity.agent_overuse import sample_agent_overuse
 from loregarden.services.capacity.docker_reaper import reap_docker_leases
 from loregarden.services.chat_feature_loop import advance_feature_loops
 from loregarden.services.chat_wait_watch import poll_chat_waits
@@ -184,6 +185,7 @@ from loregarden.services.invariants import Invariant, run_invariant
 from loregarden.services.network_wait_resume import resume_network_waits
 from loregarden.services.nightly_canary import settle_canaries, start_due_canaries
 from loregarden.services.orphaned_orchestrations import ORCHESTRATIONS_OUTLIVE_NO_DRIVER
+from loregarden.services.orphaned_run_processes import reap_orphaned_run_processes
 from loregarden.services.orphaned_temp_processes import reap_orphaned_temp_processes
 from loregarden.services.parked_stage_resume import (
     resume_stranded_stages,
@@ -327,6 +329,9 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # Before the landings below: a landing waits for host capacity, and one
     # queued behind a lease this step would free waits its whole budget.
     SweepStep("reap_docker_leases", reap_docker_leases),
+    # After the reaper, so only leases still held are measured: what held agent
+    # runs use past their bookings, counted as held by the next claim.
+    SweepStep("sample_agent_overuse", sample_agent_overuse, at_startup=False),
     # Temp checkouts whose maker died before its `finally` (a server restart
     # mid land verification). Only a holder whose owner file names a process
     # that is gone; before the process sweep, which then stops whatever its
@@ -336,6 +341,11 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # has since deleted (a killed pytest never ran its teardown). Acts only on a
     # holder directory that is gone, so work still under way is never touched.
     SweepStep("reap_orphaned_temp_processes", reap_orphaned_temp_processes),
+    # Processes an agent's shell put in the background and left behind when its
+    # command ended: Claude Code runs each command in a session of its own, so
+    # the run's `killpg` never reaches them. Acts only on an adopted process
+    # whose session has ended, in a worktree no run holds.
+    SweepStep("reap_orphaned_run_processes", reap_orphaned_run_processes),
     # Periodic by the same rule: it selects only tickets with no agent run and
     # no orchestration behind them. It sits after the settlers so a stage they
     # just settled is read at its new status, and before `reconcile_all_parents`

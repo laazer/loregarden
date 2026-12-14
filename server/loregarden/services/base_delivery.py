@@ -37,6 +37,14 @@ base holds its work (`integration_branch_moves` guards every move with
 So per integration branch, the tip, the root's last published tip, and each tip
 the branch was moved away from (`settled_refs`) are asked once; a ticket with
 no tree, or a child none of them covers, is asked on its own.
+
+A root that is *already* recorded on the base answers for the tip it published
+without git being asked again. The cut's subject names the root alone and it
+carries no `Ticket:` trailer, so the root settles by subject while `holder`
+answers for none of its children — and once the tree has moved on there is no
+content match left to find, so they read "landed, not on the base" with no
+publish left to run. `lmkr-execution-leaves-15` and `-81` sat that way behind a
+root whose own `on_base_sha` was on master.
 A "no" is cached until the base moves, so a pass with nothing new costs one
 `for-each-ref`.
 """
@@ -260,6 +268,15 @@ def _tree_holdings(
             held = _contained(repo_root, tickets, tip, found)
     root = _root_of(session, workspace, branch)
     published = root.landed_sha if root and root.landed_branch == branch else ""
+    # The root's own answer, when it already has one. A publish squashed onto
+    # the base leaves no ancestry and, once the tree has moved on, no content
+    # match either, and only the root's id is in the cut's subject — so the
+    # root settles by subject and `holder` can answer for none of its children,
+    # which then read `landed, not on the base` with no publish left to run.
+    # Whatever the published tip contained reached the base at that commit.
+    if published and root is not None and root.on_base_sha:
+        rest = [ticket for ticket in tickets if ticket.id not in held]
+        held.update(_contained(repo_root, rest, published, root.on_base_sha))
     # The tips the branch was published from or reset away from: held ones hold
     # the landings they contain, though the branch has moved off them.
     for earlier in [published, *settled_tips(repo_root, branch)]:
@@ -312,6 +329,24 @@ def _root_of(session: Session, workspace: Workspace, branch: str) -> Ticket | No
 
 
 # -- reading it -----------------------------------------------------------------
+
+
+def is_on_base(ticket: Ticket) -> bool:
+    """Whether the base is known to hold ``ticket``'s work — the publish bar.
+
+    The one answer to "can a consumer in another repository rely on this
+    ticket's output", and the only bar that means published. `landed_sha` is
+    not it: it records that the work reached the *tree's* integration branch,
+    which nobody outside the tree can see. 679's tests sat on an unpublished
+    `integration/lg-run-durability-314` for three weeks with every ticket on
+    it reading `done` and a `landed_sha` recorded, delivering nothing.
+
+    Read it through here rather than off the column, so the bar has one
+    definition to change (`doctor_landings`, `landing_survival`,
+    `initiative_done_ledger` and `ticket_done_check` read it raw, and that is
+    four readers already).
+    """
+    return bool(ticket.on_base_sha)
 
 
 def delivery_of(session: Session, ticket: Ticket) -> DeliveryView:

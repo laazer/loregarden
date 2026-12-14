@@ -107,7 +107,7 @@ def test_orphan_sweep_records_a_foreign_owned_pid_instead_of_crashing() -> None:
             raise PermissionError(errno.EPERM, "not ours")
 
     sweep = OrphanSweep()
-    orphaned_temp_processes._stop(  # noqa: SLF001 - the sweep's own stop step
+    orphaned_temp_processes.stop_processes(
         [(ProcessRow(pid=4242, uid=0, command="x"), "/tmp/gone")],
         send_signal=send,
         grace_seconds=0.0,

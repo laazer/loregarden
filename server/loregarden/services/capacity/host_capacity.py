@@ -64,7 +64,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 
 from loregarden.config import settings
@@ -251,6 +251,11 @@ class ExternalLoad:
 
     cpus: float
     error: str = ""
+    #: The one-minute load average per cpu, or 0.0 where it was not read. Not
+    #: what holds a claim back (busy cores are, above); how LONG it is held back
+    #: (`docker_ledger.load_patience_seconds`), because only the load average
+    #: can say demand is more than the cores, where utilisation stops at 100%.
+    load_per_cpu: float = 0.0
 
 
 def external_cpus(
@@ -370,7 +375,11 @@ def resolve_host_ceiling(
 
 
 def host_external_load(
-    ceiling: Ceiling, *, held_cpus: float, read_load: LoadReader | None = None
+    ceiling: Ceiling,
+    *,
+    held_cpus: float,
+    read_load: LoadReader | None = None,
+    read_loadavg: Callable[[], tuple[float, float, float]] | None = None,
 ) -> ExternalLoad:
     """The outside load to record beside `ceiling`; zero where it is not measured.
 
@@ -392,4 +401,11 @@ def host_external_load(
     )
     if load.error:
         logger.warning("Host load probe failed, counting the host as busy: %s", load.error)
-    return load
+    try:
+        per_cpu = round((read_loadavg or os.getloadavg)()[0] / ncpu, 2)
+    except OSError as exc:
+        # The patience then stays at its base, as it was before it scaled: the
+        # claim is still held back by the busy cores read above.
+        logger.warning("Host load average unreadable; patience stays at its base: %s", exc)
+        return replace(load, error="; ".join(e for e in (load.error, f"load average: {exc}") if e))
+    return replace(load, load_per_cpu=per_cpu)
