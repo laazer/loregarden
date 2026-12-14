@@ -405,7 +405,7 @@ class AutopilotUpdate(BaseModel):
     enabled: bool | None = None
     """On queues ready tickets now and every minute; off finishes what is running, then stops."""
     max_parallel: int | None = Field(default=None, ge=1, le=12)
-    """How many of its tickets may run at once (1-12)."""
+    """How many of its tickets may run at once (1-12). Only the operator sets more than 1: an agent may set 1, and an agent turning it on runs it at 1."""
     stops: list[AutopilotStop] | None = None
     schedule: AutopilotSchedule | None = None
 

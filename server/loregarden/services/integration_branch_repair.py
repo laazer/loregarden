@@ -27,6 +27,7 @@ from pathlib import Path
 
 from loregarden.models.domain import Ticket, Workspace
 from loregarden.services.git.git_automation_config import base_branch
+from loregarden.services.git.git_boundary import current_branch
 from loregarden.services.git.git_merge_noco import read_branch_tips
 from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.integration_branch_health import MergeTurn, schedule_merge_turn
@@ -149,10 +150,17 @@ def take_base_from_origin(repo_root: Path, base: str) -> str:
     work as one squash.
 
     A fetch without ``+`` refuses anything but a fast-forward, so a base ref
-    with local commits the remote lacks is left alone, and so is a base branch
-    that is checked out. Either way the reason is logged and the repair goes on
-    with the ref as it stands: a stale base is worth saying, not worth refusing
-    the repair over.
+    with local commits the remote lacks is left alone. The reason is logged and
+    the repair goes on with the ref as it stands: a stale base is worth saying,
+    not worth refusing the repair over.
+
+    git also refuses to fetch into a branch that is checked out, and the
+    primary checkout sits on its base branch as its resting state — so that
+    refusal was not an edge, it was every repair run there. lg-carry-product-826
+    blocked three times on a land-verify against a base the fix had already
+    reached, while this function reported only a warning. A base checked out in
+    ``repo_root`` is fast-forwarded in the working tree instead; a tree too
+    dirty to take it keeps git's own refusal as the reason.
     """
     fetched = run_git(
         ["fetch", "--quiet", "origin", f"refs/heads/{base}:refs/heads/{base}"],
@@ -164,6 +172,11 @@ def take_base_from_origin(repo_root: Path, base: str) -> str:
     if fetched.returncode == 0:
         return ""
     reason = (fetched.stderr or fetched.stdout or "git fetch failed").strip()
+    if current_branch(repo_root) == base:
+        checked_out = _fast_forward_checked_out_base(repo_root, base)
+        if not checked_out:
+            return ""
+        reason = checked_out
     logger.warning(
         "Repairing against the local %s in %s: it could not take origin's: %s",
         base,
@@ -171,6 +184,35 @@ def take_base_from_origin(repo_root: Path, base: str) -> str:
         reason,
     )
     return reason
+
+
+def _fast_forward_checked_out_base(repo_root: Path, base: str) -> str:
+    """Fast-forward the working tree sitting on ``base`` to origin's, or say why not.
+
+    ``--ff-only`` keeps this as safe as the refspec fetch it stands in for: a
+    base holding local commits the remote lacks is refused rather than
+    rewritten, and so is a tree whose uncommitted work the base would
+    overwrite.
+    """
+    fetched = run_git(
+        ["fetch", "--quiet", "origin", base],
+        cwd=str(repo_root),
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if fetched.returncode != 0:
+        return (fetched.stderr or fetched.stdout or "git fetch failed").strip()
+    merged = run_git(
+        ["merge", "--ff-only", "--quiet", "FETCH_HEAD"],
+        cwd=str(repo_root),
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if merged.returncode == 0:
+        return ""
+    return (merged.stderr or merged.stdout or "git merge --ff-only failed").strip()
 
 
 def _conflicted(

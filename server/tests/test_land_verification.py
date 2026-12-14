@@ -82,6 +82,7 @@ from loregarden.models.domain import (
 from loregarden.services import land_verification
 from loregarden.services.artifact_records import is_system_record, run_log_artifact_title
 from loregarden.services.artifact_service import BLOCKING_ISSUE_INLINE_LIMIT
+from loregarden.services.capacity.host_pressure import HostReading
 from loregarden.services.gates.gate_runner import GATE_EX_UNAVAILABLE
 from loregarden.services.git.git_merge_noco import (
     merge_tips,
@@ -536,6 +537,34 @@ def test_a_command_that_is_not_on_the_path_reports_unavailable_rather_than_faile
 
     assert outcome.outcome is GateOutcome.UNAVAILABLE and not outcome.ok
     assert outcome.detail, "the OS's own words, or the land is refused for no stated reason"
+
+
+_SATURATED = HostReading(memory_available_pct=60.0, load_per_cpu=16.3, cpu_busy_fraction=1.0)
+_FAILING = "python3 -c 'import sys; print(\"FAILED tests/test_x.py::test_y\"); sys.exit(2)'"
+
+
+def test_a_red_taken_at_the_hosts_limit_refuses_as_unavailable_not_failed(tmp_path):
+    """lg-carry-product-817's cut failed at 16 runnable threads per cpu, on two
+    tests' wall-clock budgets, and came back as "the tests failed" three times.
+    A red at the limit still refuses, but it says the machine, with the reading."""
+    with mock.patch.object(land_verification, "sample_host", return_value=_SATURATED):
+        outcome = run_verify_command(_FAILING, tmp_path, footprint=DockerFootprint.NONE)
+
+    assert not outcome.ok, "nothing unverified lands, whatever the host was doing"
+    assert outcome.outcome is GateOutcome.UNAVAILABLE
+    assert outcome.exit_code == 2
+    assert "load 16.30 per cpu" in outcome.detail
+    assert "FAILED tests/test_x.py::test_y" in outcome.output, "the output is kept"
+
+
+def test_a_red_below_the_hosts_limit_is_still_a_failure_about_the_code(tmp_path):
+    busy_but_not_saturated = HostReading(
+        memory_available_pct=60.0, load_per_cpu=16.3, cpu_busy_fraction=0.6
+    )
+    with mock.patch.object(land_verification, "sample_host", return_value=busy_but_not_saturated):
+        outcome = run_verify_command(_FAILING, tmp_path, footprint=DockerFootprint.NONE)
+
+    assert outcome.outcome is GateOutcome.FAILED, "a high load over idle cores excuses nothing"
 
 
 def test_a_verification_that_times_out_refuses_rather_than_passing(
