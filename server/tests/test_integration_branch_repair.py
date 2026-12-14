@@ -264,3 +264,37 @@ def test_a_base_ref_the_remote_cannot_fast_forward_is_left_alone_and_said(repo, 
     assert reason
     assert _tip(repo, "main") == local_tip
     assert "could not take origin's" in caplog.text
+
+
+def test_a_base_checked_out_in_the_repo_is_fast_forwarded_rather_than_left_stale(repo, tmp_path):
+    """git refuses to fetch into a checked-out branch, and the base is normally checked out.
+
+    The primary checkout rests on its base branch, so the refspec fetch was
+    refused on every repair run there and the repair measured the branch
+    against a base commits behind the remote. lg-carry-product-826 blocked
+    three times on a land-verify whose failures origin/main had already fixed.
+    """
+    ahead = _origin_ahead(repo, tmp_path)
+    git(repo, "checkout", "-q", "main")
+
+    reason = integration_branch_repair.take_base_from_origin(repo, "main")
+
+    assert reason == ""
+    assert _tip(repo, "main") == ahead
+
+
+def test_a_checked_out_base_with_local_commits_the_remote_lacks_is_still_left_alone(
+    repo, tmp_path, caplog
+):
+    """--ff-only keeps the working-tree path as safe as the refspec fetch it stands in for."""
+    _origin_ahead(repo, tmp_path)
+    commit_on(repo, "main", "local_only.txt", "not pushed\n")
+    git(repo, "checkout", "-q", "main")
+    local_tip = _tip(repo, "main")
+
+    with caplog.at_level("WARNING"):
+        reason = integration_branch_repair.take_base_from_origin(repo, "main")
+
+    assert reason
+    assert _tip(repo, "main") == local_tip
+    assert "could not take origin's" in caplog.text
