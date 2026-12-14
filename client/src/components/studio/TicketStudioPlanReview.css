@@ -42,20 +42,88 @@
 }
 
 /*
- * The six columns need ~770px. Where the pane is narrower than that the table
- * scrolls sideways inside this box; `overflow: visible` spilled `Relates to`
- * past the viewport edge, where no scroll of any kind reached it — measured at
- * 1600, 1920 and 2560, because the pane's width does not follow the monitor's.
+ * `overflow: visible` here spilled `Relates to` past the viewport edge, where no
+ * scroll of any kind reached it — measured at 1600, 1920 and 2560, because the
+ * pane's width does not follow the monitor's. `auto` made it reachable, and that
+ * was not enough: measured again on real titles the table's intrinsic width was
+ * 2172px (Include 55, Type 69, Ref 214, Title 998, Waits for 412, Relates to
+ * 425) against a wrap of 528px at 1280, 683px at 1440, 960px at 1920 and 1280px
+ * at 2560, so BOTH edge columns began past the wrap's right edge at every desk
+ * width. An operator had to discover a horizontal scrollbar to read the half of
+ * the table that answers "waiting on the right things" — and the `Unresolvable`
+ * chip sits on the offending CELL by design, so the surface's one signature move
+ * lived entirely in the off-screen half. Raising the pane's basis cannot fix it:
+ * the pane is at most half the viewport. The cause was the table sizing itself
+ * from its content, so it no longer does (`table-layout: fixed` below). The
+ * scroll stays as the floor under a pane narrowed past what six columns can hold.
  */
 .plan-review-table-wrap {
   min-width: 0;
   overflow-x: auto;
 }
 
+/*
+ * Fixed, so the columns are the shares below and a long title cannot widen the
+ * table past the pane. The shares leave `Waits for` and `Relates to` a fifth
+ * each — they carry at most two refs then `+<N> more`, and the unresolvable chip
+ * — and give `Title` the remainder, where it wraps rather than being clipped.
+ */
 .plan-review-table {
   width: 100%;
+  table-layout: fixed;
   border-collapse: collapse;
   font-size: var(--fs-small);
+}
+
+/*
+ * The six shares sum to 100%, so each column is exactly its share of the pane.
+ * A px width here instead left 17% unallocated, which a fixed layout hands back
+ * to every column in proportion — the checkbox column reached 128px on a wide
+ * pane, taking room `Title` had given up to keep `Waits for` and `Relates to`
+ * legible.
+ */
+.plan-review-table th.plan-review-include {
+  width: 6%;
+}
+
+/*
+ * 13% is 69px on the narrowest pane this surface meets (528px at a 1280
+ * viewport), which is the room `Capability` needs to stay on one line.
+ * Measured: at 9% it had 28px and wrapped three deep, which
+ * `findUsabilityProblems` reports as `squeezed-text` — a column of a word per
+ * line is the thing UI-REAL-DATA's zero-hit requirement is about.
+ */
+.plan-review-table th.plan-review-col-type {
+  width: 13%;
+}
+
+.plan-review-table th.plan-review-col-workspace {
+  width: 13%;
+}
+
+/*
+ * Title takes what is left rather than the most: it is clamped to two lines with
+ * the whole of it in the button's `title` and in the modal the row opens, while
+ * `Waits for` and `Relates to` carry the answer the operator came for and cannot
+ * be squeezed to make room for a longer title.
+ */
+.plan-review-table th.plan-review-col-title {
+  width: 28%;
+}
+
+.plan-review-table th.plan-review-waits-for-col,
+.plan-review-table th.plan-review-relates-to-col {
+  width: 20%;
+}
+
+/*
+ * Under a fixed layout a cell's content no longer widens its column, so an
+ * unbreakable token — a long ref, a title with no spaces — would spill out of
+ * the cell instead. Break inside the word rather than let it escape.
+ */
+.plan-review-table td,
+.plan-review-table th {
+  overflow-wrap: anywhere;
 }
 
 .plan-review-table th {
@@ -94,6 +162,18 @@
   color: var(--txm);
 }
 
+/*
+ * `white-space: normal` against an inherited `nowrap`: two refs and `+<N> more`
+ * measure 132px, and the edge columns are 97px on a 528px pane, so the cell
+ * overflowed by 43px and took the `Unresolvable` chip after it — the one marker
+ * the surface cannot afford to put off-screen. It wraps between the refs
+ * instead; `overflow-wrap` on the cell catches a single ref longer than the
+ * column.
+ */
+.plan-review-edges {
+  white-space: normal;
+}
+
 .plan-review-waits-for,
 .plan-review-relates-to {
   display: table-cell;
@@ -104,7 +184,22 @@
   margin-left: 6px;
 }
 
+/*
+ * Two lines, the rest clamped — the same treatment the research table gives a
+ * summary. `Button`'s shared `white-space: nowrap` is what the row inherits
+ * otherwise, and a real title then overflowed the cell by up to 624px on a
+ * 528px pane, which is how `Waits for` and `Relates to` ended up off-screen in
+ * the first place. Nothing is lost by clamping: the full title is this button's
+ * own `title`, and pressing it opens the modal that holds the whole item.
+ */
 .plan-review-open {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  max-width: 100%;
   border: none;
   background: transparent;
   padding: 0;
@@ -120,7 +215,6 @@
 }
 
 .plan-review-include {
-  width: 1%;
   white-space: nowrap;
 }
 

@@ -31,6 +31,7 @@ from loregarden.models.domain import (
     TicketStudioDraftItem,
     TicketStudioSessionStatus,
     WorkItemType,
+    Workspace,
 )
 from loregarden.models.domain.ticket_studio_schemas import TicketStudioSessionCreate
 from loregarden.services.draft_hierarchy import DraftHierarchyError
@@ -888,3 +889,80 @@ def test_a_cross_workspace_PARENT_link_is_refused_before_anything_is_created(
 
     assert "may not cross a workspace" in str(caught.value)
     assert len(tickets_in(db_session)) == before
+
+
+# --- the document index is model-supplied, and `write_document` refuses some of it ---
+
+
+@pytest.mark.parametrize("reserved_kind", ["evidence", "land_verification", "handoff"])
+def test_a_document_kind_write_document_refuses_is_reported_before_anything_is_created(
+    db_session, plan_workspaces, reserved_kind
+):
+    """`artifact_kind_owners.refuse_if_writer_owned` raises on a writer-owned kind.
+
+    `kind` on a document index entry comes from the scoper's own reply
+    (`parse_scope_documents` defaults it to "document" and otherwise passes the
+    model's string straight through), and `write_documents` runs AFTER every item
+    and every edge has landed. So a reply naming one of these kinds — "evidence"
+    is an ordinary word for a planning document — creates the whole plan and then
+    raises, leaving the session in DRAFT with no way to finish it.
+
+    PLAN-COMMIT-RESUMABLE (a) wants every refusal reported in the draft while
+    nothing has been created; PLAN-COMMIT-FIDELITY wants the index recorded or
+    nothing created. Parametrized over the kinds rather than one, so the fix
+    cannot land on a single string.
+    """
+    before = len(tickets_in(db_session))
+    items = [
+        draft_item("m-1", work_item_type=WorkItemType.MILESTONE),
+        draft_item("a", parent_ref="m-1"),
+    ]
+    service, session_id = make_plan_session(
+        db_session,
+        items,
+        documents=[
+            {
+                "ref": "doc-1",
+                "ticket_ref": "a",
+                "kind": reserved_kind,
+                "title": "Phasing plan",
+                "summary": "Ordered phases for the build",
+            }
+        ],
+    )
+
+    with pytest.raises(ValueError):
+        service.commit_session(session_id)
+
+    assert len(tickets_in(db_session)) == before, (
+        "the refusal must be reported in the draft, before any row is created"
+    )
+    assert service.get_session(session_id).status == TicketStudioSessionStatus.DRAFT
+
+
+def test_a_plan_workspace_deleted_after_it_was_set_is_refused_before_anything_is_created(
+    db_session, plan_workspaces
+):
+    """`plan_workspaces` is validated when it is SET, and `find_edge_violations` only
+    checks an item's slug against that stored set — so a workspace removed between the
+    two made `create_ticket` raise `UnknownWorkspaceSlug` part way through the item
+    pass: the same half-landed state, from the same cause, as the late document
+    refusal this change hoisted."""
+    service, session_id = make_plan_session(
+        db_session,
+        [
+            draft_item("m-1", work_item_type=WorkItemType.MILESTONE, workspace_slug="tinkercg"),
+            draft_item("a", parent_ref="m-1", workspace_slug="tinkercg"),
+        ],
+    )
+    gone = db_session.exec(select(Workspace).where(Workspace.slug == "tinkercg")).one()
+    db_session.delete(gone)
+    db_session.commit()
+    before = len(tickets_in(db_session))
+
+    with pytest.raises(ValueError) as caught:
+        service.commit_session(session_id)
+
+    assert "names no workspace in this database" in str(caught.value)
+    assert len(tickets_in(db_session)) == before
+    assert service.get_session(session_id).status == TicketStudioSessionStatus.DRAFT

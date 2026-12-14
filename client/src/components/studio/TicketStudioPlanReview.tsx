@@ -182,6 +182,11 @@ function PlanRow({
           variant="plain"
           className="plan-review-open"
           aria-label={`Open ${item.title}`}
+          // The cell clamps the title to two lines, so the whole of it has to be
+          // reachable without opening the row: the accessible name is fixed at
+          // `Open <title>` by UI-STATE-KEYBOARD-AND-MOTION, and this is what a
+          // pointer reads.
+          title={item.title}
           disabled={readOnly}
           onClick={() => onOpenItem(item.ref)}
         >
@@ -480,8 +485,12 @@ export function TicketStudioPlanReview({
                 {sortHeader("type", "Type")}
                 {sortHeader("workspace", "Ref")}
                 {sortHeader("title", "Title")}
-                <th scope="col">Waits for</th>
-                <th scope="col">Relates to</th>
+                <th scope="col" className="plan-review-waits-for-col">
+                  Waits for
+                </th>
+                <th scope="col" className="plan-review-relates-to-col">
+                  Relates to
+                </th>
               </tr>
             </thead>
             {groups.map((group) => (

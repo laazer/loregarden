@@ -81,6 +81,17 @@ export function TicketStudioPanel({
   const [expandedDraftIndex, setExpandedDraftIndex] = useState<number | null>(null);
   const clarifyCardRef = useRef<HTMLDivElement | null>(null);
   const [finalizeOpen, setFinalizeOpen] = useState(false);
+  // True from the moment the commit POST leaves until it settles. The session
+  // queries poll on it as well as on `run_status`, which tracks the SCOPER's
+  // background turn only: `commit_session` is a synchronous POST that starts no
+  // run, so `run_status` stays "idle" throughout and nothing would re-read the
+  // ledger while the plan is landing. The in-flight counts need that poll, not
+  // one read at the end — `begin_ledger` writes the totals only after the POST
+  // begins, so the cache entry the commit starts from is all zeros.
+  // State rather than `commitSession.isPending` read inline: the mutation is
+  // declared below the queries, and a `refetchInterval` callback that react-query
+  // may evaluate during their own render would reach it in its temporal dead zone.
+  const [commitInFlight, setCommitInFlight] = useState(false);
   const fieldId = useId();
 
   const sessions = useQuery({
@@ -90,7 +101,10 @@ export function TicketStudioPanel({
     // A scoper turn runs in the background now, so the reply arrives by polling
     // rather than in the response to whatever started it.
     refetchInterval: (query) =>
-      (query.state.data ?? []).some((s) => s.run_status && s.run_status !== "idle") ? 2000 : false,
+      commitInFlight ||
+      (query.state.data ?? []).some((s) => s.run_status && s.run_status !== "idle")
+        ? 2000
+        : false,
   });
 
   const sessionById = useQuery({
@@ -98,7 +112,9 @@ export function TicketStudioPanel({
     queryFn: () => api.ticketStudioSession(selectedSessionId!),
     enabled: Boolean(selectedSessionId) && !!qc,
     refetchInterval: (query) =>
-      query.state.data && query.state.data.run_status !== "idle" ? 2000 : false,
+      commitInFlight || (query.state.data && query.state.data.run_status !== "idle")
+        ? 2000
+        : false,
   });
 
   const studioWorkflows = useQuery({
@@ -364,11 +380,25 @@ export function TicketStudioPanel({
   const commitSession = useMutation({
     meta: { errorTitle: "Create tickets" },
     mutationFn: (sessionId: string) => api.commitTicketStudioSession(sessionId),
+    onMutate: () => setCommitInFlight(true),
     onSuccess: () => {
       if (qc) {
-        qc.invalidateQueries({ queryKey: ["ticket-studio-sessions", workspaceSlug] });
         qc.invalidateQueries({ queryKey: ["tickets", workspaceSlug] });
         qc.invalidateQueries({ queryKey: ["ticket-tree", workspaceSlug] });
+      }
+    },
+    // On SETTLED, not onSuccess: a commit that fails is exactly the one whose
+    // ledger has to be read back, because the counts in UI-STATE-ERROR's
+    // sentence are the item number a half-commit's recovery needs. Both keys,
+    // because `selectedSession` reads the list entry first and falls back to the
+    // by-id one — invalidating only the list leaves the other stale.
+    onSettled: () => {
+      setCommitInFlight(false);
+      if (qc) {
+        qc.invalidateQueries({ queryKey: ["ticket-studio-sessions", workspaceSlug] });
+        if (selectedSessionId) {
+          qc.invalidateQueries({ queryKey: ["ticket-studio-session", selectedSessionId] });
+        }
       }
     },
   });

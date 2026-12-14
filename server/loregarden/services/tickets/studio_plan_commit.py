@@ -42,6 +42,7 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.models.domain.ticket_studio_schemas import TicketStudioPlanDocument
+from loregarden.services.artifact_kind_owners import WRITER_OWNED_KINDS
 from loregarden.services.draft_hierarchy import topo_sort_draft_items
 from loregarden.services.integration_review import ensure_reviews_for_tickets
 from loregarden.services.tickets.studio_plan_edges import find_edge_violations
@@ -49,7 +50,11 @@ from loregarden.services.tickets.ticket_dependencies import (
     TicketDependencyService,
     resolve_prerequisites,
 )
-from loregarden.services.tickets.ticket_documents import write_document
+from loregarden.services.tickets.ticket_documents import (
+    DEFAULT_DOCUMENT_KIND,
+    MAX_DOCUMENT_CHARS,
+    write_document,
+)
 from loregarden.services.tickets.ticket_relations import TicketRelationService
 from loregarden.services.tickets.ticket_service import TicketService
 from loregarden.services.workflow_service import WorkflowService
@@ -83,6 +88,9 @@ class CommitLedger(BaseModel):
     items: dict[str, str] = Field(default_factory=dict)
     #: Edge keys already written; see `_edge_key`.
     edges: list[str] = Field(default_factory=list)
+    #: `doc:{ref}` for each index entry already recorded, so a resume does not
+    #: write a second version of a document the first pass landed.
+    documents: list[str] = Field(default_factory=list)
     total_items: int = 0
     total_edges: int = 0
 
@@ -178,10 +186,19 @@ class PlanCommit:
     # --- refusals, all of them before anything is created ---------------------
 
     def refuse_invalid_draft(self) -> None:
-        """Every edge violation at once, then the two the draft alone cannot see."""
+        """Every violation this commit can see, at once, before anything is created.
+
+        `find_edge_violations` is the pure, draft-only half. The rest need the
+        database or the session, and each one of them used to surface only once
+        the write it governs was reached -- which is the half-landed state
+        PLAN-COMMIT-RESUMABLE (a) exists to make impossible, not a lesser
+        version of it.
+        """
         violations = find_edge_violations(self.selected, known_workspace_slugs=self.plan_workspaces)
         violations.extend(self._unselected_edge_targets())
         violations.extend(self._cross_workspace_parent_links())
+        violations.extend(self._unresolvable_workspaces())
+        violations.extend(self._document_violations())
         if violations:
             raise ValueError(
                 "This plan cannot be committed until these are fixed:\n"
@@ -230,6 +247,76 @@ class PlanCommit:
                     f"{item.ref}: lands in '{here}' but its parent {parent.ref} lands in "
                     f"'{there}'; a parent link may not cross a workspace — put it under "
                     f"a milestone in '{here}' and link the two with an edge instead"
+                )
+        return violations
+
+    def _unresolvable_workspaces(self) -> list[str]:
+        """Plan workspaces that name no row in this database.
+
+        `plan_workspaces` is validated when it is SET, not at commit time, and
+        `find_edge_violations` only checks an item's slug against that stored
+        set -- so a workspace deleted or renamed between the two makes
+        `TicketService.create_ticket` raise `UnknownWorkspaceSlug` part way
+        through the item pass, from the same cause and with the same half-landed
+        result as any other late refusal. Resolved here, once, over the slugs the
+        selected items will actually land in.
+        """
+        wanted = {
+            slug for slug in (self._workspace_slug_for(item) for item in self.selected) if slug
+        }
+        if not wanted:
+            return []
+        known = {
+            row.slug
+            for row in self.session.exec(select(Workspace).where(Workspace.slug.in_(wanted))).all()
+        }
+        return [
+            f"workspace '{slug}' is in this plan but names no workspace in this database; "
+            "it was removed or renamed after the plan's workspaces were set"
+            for slug in sorted(wanted - known)
+        ]
+
+    def _document_violations(self) -> list[str]:
+        """Index entries `write_document` would refuse, and ones it would not see.
+
+        `kind`, `title`, `summary` and `ticket_ref` all come from the scoper's
+        own reply -- `parse_scope_documents` passes the model's strings straight
+        through -- and `write_documents` runs AFTER every item and every edge has
+        landed. So a reply naming a writer-owned kind ("evidence" is an ordinary
+        word for a planning document) created the whole plan and THEN raised:
+        `finish` never ran, the session stayed in DRAFT, and every resume raised
+        at the same entry, with the surface's document table read-only so the
+        operator could not drop it. Each refusal below is `write_document`'s own,
+        asked on the value the row WOULD carry (it normalizes its kind before it
+        asks, so this does too), plus the one that writer cannot make: a
+        `ticket_ref` naming nothing in this commit, which used to be skipped in
+        silence and so lost an approved document with no word to anybody.
+        """
+        selected_refs = {item.ref for item in self.selected}
+        violations: list[str] = []
+        for document in self.documents:
+            label = f"document '{document.ref or document.title or '(unnamed)'}'"
+            kind = document.kind.strip() or DEFAULT_DOCUMENT_KIND
+            if kind in WRITER_OWNED_KINDS:
+                violations.append(
+                    f"{label}: kind '{kind}' is owned by {WRITER_OWNED_KINDS[kind]} and is "
+                    "refused from a plan; name an ordinary document kind instead"
+                )
+            if not document.title.strip():
+                violations.append(
+                    f"{label}: a document needs a title; it is the key later versions are "
+                    "filed under"
+                )
+            body = document.summary or document.title
+            if len(body) > MAX_DOCUMENT_CHARS:
+                violations.append(
+                    f"{label}: its summary is {len(body)} characters and the document limit "
+                    f"is {MAX_DOCUMENT_CHARS}; shorten it or split it"
+                )
+            if document.ticket_ref not in selected_refs:
+                violations.append(
+                    f"{label}: ticket_ref names '{document.ticket_ref}', which is not an item "
+                    "selected for this commit; point it at one, or deselect the document"
                 )
         return violations
 
@@ -423,13 +510,20 @@ class PlanCommit:
         ``write_document`` versions by (ticket, kind, title), so the real body
         lands as version 2 when it is written.
         """
+        landed = set(self.ledger["documents"])
         for document in self.documents:
-            ticket_id = self.ref_to_id.get(document.ticket_ref)
-            if not ticket_id:
+            key = f"doc:{document.ref}"
+            if key in landed:
                 continue
-            ticket = self.session.get(Ticket, ticket_id)
+            # `refuse_invalid_draft` has already refused a ticket_ref naming no
+            # selected item, so this resolves or the commit has a real defect
+            # worth raising over rather than a document worth dropping quietly.
+            ticket = self.session.get(Ticket, self.ref_to_id[document.ticket_ref])
             if ticket is None:
-                continue
+                raise ValueError(
+                    f"document '{document.ref}' is recorded against {document.ticket_ref}, "
+                    "whose ticket this commit created and cannot read back"
+                )
             write_document(
                 self.session,
                 ticket,
@@ -438,6 +532,8 @@ class PlanCommit:
                 kind=document.kind,
                 summary=document.summary,
             )
+            self.ledger["documents"].append(key)
+            self._persist_ledger()
 
     # --- finishing ------------------------------------------------------------------
 

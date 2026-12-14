@@ -174,3 +174,65 @@ it("offers no create button for a committed plan", async () => {
     expect(screen.queryByRole("button", { name: /Create .* items across/ })).not.toBeInTheDocument(),
   );
 });
+
+/**
+ * PLAN-COMMIT-RESUMABLE (c) and UI-STATE-ERROR: the half-commit copy's counts
+ * come from a session read taken WHILE/AFTER the commit, not from the cache the
+ * commit started with. The surface's own suites pass `ledger` as a prop, so only
+ * the panel seam can show whether that read is ever taken.
+ */
+it("re-reads the session's ledger after a commit fails, so the half-commit copy names the real item", async () => {
+  const user = userEvent.setup();
+  // No unresolvable edge, so the commit button is live.
+  const clean = buildSession({
+    draft: [
+      item({ ref: "m-lg", work_item_type: "milestone", parent_ref: null, title: "loregarden milestone" }),
+      item({ ref: "lg-1", parent_ref: "m-lg", title: "A loregarden item", depends_on: ["m-lg"] }),
+    ],
+    documents: [],
+  });
+  // The ledger the commit left behind: 60 of 129 items landed before it died.
+  const halfCommitted = {
+    ...clean,
+    commit_ledger: {
+      items: Object.fromEntries(
+        Array.from({ length: 60 }, (_, i) => [`r-${i}`, `lg-carry-product-${i}`]),
+      ),
+      edges: [],
+      total_items: 129,
+      total_edges: 236,
+    },
+  };
+
+  api.ticketStudioSessions.mockResolvedValue([clean]);
+  api.ticketStudioSession.mockResolvedValue(clean);
+  api.studioAgents.mockResolvedValue([]);
+  api.commitTicketStudioSession.mockImplementation(async () => {
+    // From here on, any read of the session sees the progress the commit made.
+    api.ticketStudioSessions.mockResolvedValue([halfCommitted]);
+    api.ticketStudioSession.mockResolvedValue(halfCommitted);
+    throw new Error("Creating the plan stopped part way");
+  });
+
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  });
+  render(
+    <QueryClientProvider client={queryClient}>
+      <MemoryRouter initialEntries={[`/studio/tickets/${SESSION_ID}`]}>
+        <TicketStudioPanel workspaceSlug="loregarden" onClose={jest.fn()} />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+
+  await user.click(
+    await screen.findByRole("button", { name: /Create \d+ items across \d+ workspaces/ }),
+  );
+
+  const failure = await screen.findByTestId("plan-commit-failure");
+  await waitFor(() =>
+    expect(failure).toHaveTextContent(
+      "Creating the plan stopped at item 61 of 129. 60 items exist. Resume to finish; nothing is created twice.",
+    ),
+  );
+});
