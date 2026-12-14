@@ -18,6 +18,7 @@ import { formatApprovalResolveError } from "../../utils/approvalErrors";
 import { BaxterHero, BaxterWelcomeIntro } from "../chat/BaxterWelcome";
 import { ChatPromptRow } from "../chat/ChatPromptRow";
 import { ChatWaitStatus } from "../chat/ChatWaitStatus";
+import { ChatWaitLogButton } from "../chat/ChatWaitLogDialog";
 import { useTicketTimeline, VisitItem } from "../dashboard/TicketTimeline";
 import { PendingApprovalsSection } from "../PendingApprovalsSection";
 import { StudioChatComposer, StudioChatMessages } from "../studio/StudioChat";
@@ -206,7 +207,7 @@ export function TicketChatView({
               messages={session.messages}
               emptyMessage={session.isLoading ? "" : undefined}
               isThinking={showsChatWalker(session.isBusy, session.runStatus) && pending.length === 0}
-              trailingStatus={session.runStatus === "waiting" && session.wait ? <ChatWaitStatus wait={session.wait} /> : null}
+              trailingStatus={session.runStatus === "waiting" && session.wait ? <ChatWaitStatus wait={session.wait} logAction={<ChatWaitLogButton wait={session.wait} />} /> : null}
               thinkingMessage="Baxter is looking…"
               activeTurnId={session.activeTurnId}
               assistantLabel="Baxter"

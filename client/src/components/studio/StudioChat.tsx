@@ -26,6 +26,7 @@ import {
   withLivePlans,
 } from "../chat/primitives/agentPlan";
 import { widestPrimitiveSize } from "../chat/primitives/primitiveFrame";
+import { SupersededPrCycles, supersededPrCycleParts } from "../chat/primitives/prCycleThread";
 import type { ChatPart, PrimitiveSubmit, ThreadPrimitiveSubmit } from "../chat/primitives/types";
 import {
   chatMessageBody,
@@ -202,6 +203,8 @@ export const StudioChatMessages = memo(function StudioChatMessages({
   // `primitiveHistory` runs for the dock's artifacts panel, so the two surfaces
   // cannot disagree about a card they both render.
   const laterReplies = useMemo(() => laterUserReplies(shownMessages), [shownMessages]);
+  // A push a later push of the same branch replaced collapses its card.
+  const supersededPrCycles = useMemo(() => supersededPrCycleParts(shownMessages), [shownMessages]);
   const threadPlanIdentities = useMemo(
     () =>
       new Set(
@@ -448,12 +451,14 @@ export const StudioChatMessages = memo(function StudioChatMessages({
       aria-label={ariaLabel}
     >
       {leadingContent}
-      {shownMessages.map((message) => (
-        <Fragment key={message.id}>
-          {renderTurn(message)}
-          {afterTurn?.(message)}
-        </Fragment>
-      ))}
+      <SupersededPrCycles.Provider value={supersededPrCycles}>
+        {shownMessages.map((message) => (
+          <Fragment key={message.id}>
+            {renderTurn(message)}
+            {afterTurn?.(message)}
+          </Fragment>
+        ))}
+      </SupersededPrCycles.Provider>
       {trailingActivity}
       {hasTrailingAsk ? (
         <div key="lg-chat-trailing-ask" className="lg-chat-turn lg-chat-turn--assistant lg-chat-turn--ask">

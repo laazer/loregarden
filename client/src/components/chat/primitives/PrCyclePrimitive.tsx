@@ -1,12 +1,14 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useRef, useState } from "react";
+import { useContext, useRef, useState } from "react";
 
 import { mergeQueueApi, mergeQueueKeys } from "../../../api/mergeQueueApi";
 import { describeError } from "../../../state/toastStore";
 import { Button } from "../../ui/Button";
 import { VineNode } from "../../vine/VineNode";
 import { PrimitiveCard } from "./PrimitiveCard";
+import { OverflowMenuItem } from "../../OverflowMenu";
 import { planPrCycle, prCycleIsMoving, type PrCycleAction } from "./prCycle";
+import { SupersededPrCycles } from "./prCycleThread";
 import type { PrCyclePart } from "./types";
 import "./PrCyclePrimitive.css";
 
@@ -58,6 +60,10 @@ function ActionButton({
 /**
  * A branch from push to base: pre-push checks, PR checks, merge queue, with
  * one button for the next move (Repair, Enqueue PR, or disabled while it waits).
+ *
+ * An abandoned push collapses to its head and one line: a later card in the
+ * thread names the same branch (that card says where the branch stands now),
+ * or its PR was closed without merging. Show opens it; nothing is hidden.
  */
 export function PrCyclePrimitive({
   part,
@@ -68,11 +74,16 @@ export function PrCyclePrimitive({
 }) {
   const prNumber = part.pr_number ?? null;
   const qc = useQueryClient();
+  const superseded = useContext(SupersededPrCycles).has(part);
+  // Null until the operator opens or folds it; until then it follows the rule.
+  const [shownByOperator, setShownByOperator] = useState<boolean | null>(null);
   const query = useQuery({
     queryKey: mergeQueueKeys.prCycle(part.workspace_slug, part.branch, prNumber),
     queryFn: () => mergeQueueApi.prCycle(part.workspace_slug, part.branch, prNumber),
     // A failed pre-push stops the cycle before the PR: no GitHub call to make.
-    enabled: part.pre_push !== "failed",
+    // A replaced card asks nothing of GitHub until someone opens it: a thread
+    // that pushed one branch twenty times would otherwise make twenty calls.
+    enabled: part.pre_push !== "failed" && (!superseded || shownByOperator === true),
     refetchInterval: (q) =>
       q.state.data && prCycleIsMoving(planPrCycle(part, q.state.data)) ? MOVING_REFETCH_MS : false,
   });
@@ -99,13 +110,45 @@ export function PrCyclePrimitive({
       ? `GitHub didn't answer for this branch's PR: ${read.error}`
       : null;
   const repairSent = plan.action.kind === "repair" && repairSentFor === plan.action.prompt;
+  const closed = pr?.state === "closed";
+  const abandoned = superseded || closed;
+  const collapsed = abandoned && shownByOperator !== true;
+  const title = part.title ?? pr?.title ?? part.branch;
+  const refLine = pr ? `#${pr.number} · ${part.branch} → ${pr.base}` : `${part.workspace_slug} · ${part.branch}`;
+
+  if (collapsed) {
+    return (
+      <PrimitiveCard
+        kind="pr_cycle"
+        title={title}
+        refLine={refLine}
+        copyRef={part.branch}
+        status={superseded ? { tone: "idle", label: "Superseded" } : plan.status}
+        footerHint={
+          superseded
+            ? "A later push of this branch replaced this card"
+            : `PR #${pr?.number} was closed without merging`
+        }
+        actions={
+          <Button variant="secondary" compact aria-expanded={false} onClick={() => setShownByOperator(true)}>
+            Show
+          </Button>
+        }
+      />
+    );
+  }
 
   return (
     <PrimitiveCard
       kind="pr_cycle"
-      title={part.title ?? pr?.title ?? part.branch}
-      refLine={pr ? `#${pr.number} · ${part.branch} → ${pr.base}` : `${part.workspace_slug} · ${part.branch}`}
+      title={title}
+      refLine={refLine}
       copyRef={part.branch}
+      menu={
+        abandoned ? (
+          <OverflowMenuItem onSelect={() => setShownByOperator(false)}>Collapse</OverflowMenuItem>
+        ) : null
+      }
       status={query.isLoading ? null : plan.status}
       loading={query.isLoading}
       skeletonLines={3}

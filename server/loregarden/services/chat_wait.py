@@ -180,6 +180,7 @@ def wait_payload(wait: ChatWait, *, landing: WaitLanding | None = None) -> dict[
     # them as its own wall clock, and the card's countdown ran a whole UTC
     # offset long ("6h 59m left" on a 2h ceiling, lg-code-knowledge-1055).
     return {
+        "id": wait.id,
         "command": wait.command,
         "log_path": wait.log_path,
         "registered_at": as_utc(wait.registered_at).isoformat(),
@@ -212,6 +213,68 @@ def last_log_line(log_path: str) -> str:
     lines = [line.strip() for line in strip_ansi(tail).replace("\r", "\n").split("\n")]
     last = next((line for line in reversed(lines) if line), "")
     return last[:_LOG_LINE_CHARS]
+
+
+#: How much of a wait's log the log modal shows: its end, where a suite names
+#: what it is doing and a failure names its cause.
+WAIT_LOG_TAIL_BYTES = 256 * 1024
+
+
+class WaitLog(BaseModel):
+    """The end of a wait's log, as the card's log modal reads it."""
+
+    wait_id: str
+    log_path: str
+    status: ChatWaitStatus
+    #: Whether the log file exists yet; the shell creates it when the child starts.
+    exists: bool
+    #: The file's size in bytes, so "the last 256 KB of 4 MB" can be said.
+    size_bytes: int
+    #: True when ``text`` starts partway through the file.
+    truncated: bool
+    text: str
+
+
+def read_wait_log(wait: ChatWait, *, max_bytes: int = WAIT_LOG_TAIL_BYTES) -> WaitLog:
+    """The last ``max_bytes`` of ``wait``'s own log, without terminal escapes.
+
+    Only a registered wait's ``log_path`` is ever read: the route takes a wait
+    id, never a path, so it cannot be pointed at another file. An unreadable
+    log raises ``OSError`` for the caller to report; a missing one is the
+    truthful "nothing written yet".
+    """
+    path = Path(wait.log_path)
+    try:
+        with path.open("rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            size = handle.tell()
+            handle.seek(max(0, size - max_bytes))
+            raw = handle.read()
+    except FileNotFoundError:
+        # silent-ok: the shell creates the log when the child starts; the
+        # response says exists=False and the modal says so.
+        return WaitLog(
+            wait_id=wait.id,
+            log_path=wait.log_path,
+            status=wait.status,
+            exists=False,
+            size_bytes=0,
+            truncated=False,
+            text="",
+        )
+    # A progress bar redraws its line with a bare carriage return; what a
+    # terminal would show is the text after the last one on each line.
+    lines = strip_ansi(raw.decode("utf-8", errors="replace")).replace("\r\n", "\n").split("\n")
+    text = "\n".join(line.rstrip("\r").rsplit("\r", 1)[-1] for line in lines)
+    return WaitLog(
+        wait_id=wait.id,
+        log_path=wait.log_path,
+        status=wait.status,
+        exists=True,
+        size_bytes=size,
+        truncated=size > max_bytes,
+        text=text,
+    )
 
 
 def continuation_blocks(
