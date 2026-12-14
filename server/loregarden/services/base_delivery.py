@@ -38,13 +38,17 @@ So per integration branch, the tip, the root's last published tip, and each tip
 the branch was moved away from (`settled_refs`) are asked once; a ticket with
 no tree, or a child none of them covers, is asked on its own.
 
-A root that is *already* recorded on the base answers for the tip it published
-without git being asked again. The cut's subject names the root alone and it
-carries no `Ticket:` trailer, so the root settles by subject while `holder`
-answers for none of its children — and once the tree has moved on there is no
-content match left to find, so they read "landed, not on the base" with no
-publish left to run. `lmkr-execution-leaves-15` and `-81` sat that way behind a
-root whose own `on_base_sha` was on master.
+The cut's subject names the root alone and carries no `Ticket:` trailer, so the
+root settles by subject while `holder` answers for none of its children: a
+squash leaves no ancestry, and once the tree has moved on there is no content
+match left to find either. So the publishes themselves are read. The merge
+queue records, per entry, the integration tip it admitted (`head_sha`) and the
+base commit it produced (`merge_commit`); a child whose landing that tip
+contained reached the base at that commit. The root's own `on_base_sha` is not
+read for its children: `landed_sha` tracks the branch tip, which every later
+landing advances, so containment in it says nothing about which publish carried
+the work, and read that way it settled five landings provably not on the base
+(lg-carry-product-3337).
 A "no" is cached until the base moves, so a pass with nothing new costs one
 `for-each-ref`.
 """
@@ -58,7 +62,14 @@ from collections import defaultdict
 from collections.abc import Sequence
 from pathlib import Path
 
-from loregarden.models.domain import Delivery, DeliveryView, Ticket, Workspace
+from loregarden.models.domain import (
+    Delivery,
+    DeliveryView,
+    MergeQueueEntry,
+    MergeQueueState,
+    Ticket,
+    Workspace,
+)
 from loregarden.services.active_workspaces import active_workspaces
 from loregarden.services.git.git_automation_config import base_branch
 from loregarden.services.git.git_merge_noco import is_ancestor, rev
@@ -276,12 +287,19 @@ def _tree_holdings(
     # are provably not on the base: lmkr-dockerbox-runs-19/20/140 against the
     # 2026-12-12 publish 1808ecab, having landed on the 13th and 14th, and
     # lmkr-execution-leaves-15/81 against 5ed182a2, whose tree still differs
-    # from the integration tip in 14 files. A publish that wants to answer for
-    # its children has to record the tip it cut, which is 3337's job.
+    # from the integration tip in 14 files.
+    # What answers instead is the cut each publish actually made: the merge
+    # queue records the tip it admitted (`head_sha`, fixed for the life of the
+    # entry) beside the base commit it produced (`merge_commit`). A child whose
+    # landing that tip contained reached the base at that commit; one that
+    # landed after the cut did not, and is left for a later publish.
+    held.update(
+        _held_by_published_cuts(session, repo_root, workspace, branch, _rest(tickets, held), bases)
+    )
     # The tips the branch was published from or reset away from: held ones hold
     # the landings they contain, though the branch has moved off them.
     for earlier in [published, *settled_tips(repo_root, branch)]:
-        rest = [ticket for ticket in tickets if ticket.id not in held]
+        rest = _rest(tickets, held)
         if not rest:
             break
         if not earlier or earlier == tip:
@@ -290,6 +308,68 @@ def _tree_holdings(
         if found:
             held.update(_contained(repo_root, rest, earlier, found))
     return held
+
+
+def _rest(tickets: list[Ticket], held: dict[str, str]) -> list[Ticket]:
+    """Those of ``tickets`` nothing has answered for yet."""
+    return [ticket for ticket in tickets if ticket.id not in held]
+
+
+def _held_by_published_cuts(
+    session: Session,
+    repo_root: Path,
+    workspace: Workspace,
+    branch: str,
+    tickets: list[Ticket],
+    bases: Sequence[str],
+) -> dict[str, str]:
+    """Ticket id → base commit, for the landings ``branch``'s published cuts carried."""
+    held: dict[str, str] = {}
+    for cut in _published_cuts(session, workspace, branch):
+        rest = _rest(tickets, held)
+        if not rest:
+            break
+        if not _known(repo_root, cut.head_sha) or not _known(repo_root, cut.merge_commit):
+            continue
+        if holder(repo_root, cut.merge_commit, bases):
+            held.update(_contained(repo_root, rest, cut.head_sha, cut.merge_commit))
+    return held
+
+
+def _known(repo_root: Path, sha: str) -> bool:
+    """Whether this clone has ``sha``. A cut's commits can be absent from a fresh clone."""
+    if not sha:
+        return False
+    return (
+        run_git(
+            ["cat-file", "-e", f"{sha}^{{commit}}"],
+            cwd=str(repo_root),
+            check=False,
+            capture_output=True,
+            text=True,
+        ).returncode
+        == 0
+    )
+
+
+def _published_cuts(session: Session, workspace: Workspace, branch: str) -> list[MergeQueueEntry]:
+    """The merged merge-queue entries that published ``branch``, newest first.
+
+    Each one is a publish that reached the base: ``head_sha`` is the integration
+    tip it cut, ``merge_commit`` the base commit it produced.
+    """
+    return list(
+        session.exec(
+            select(MergeQueueEntry)
+            .where(
+                col(MergeQueueEntry.workspace_id) == workspace.id,
+                col(MergeQueueEntry.source_branch) == branch,
+                col(MergeQueueEntry.state) == MergeQueueState.MERGED,
+                col(MergeQueueEntry.merge_commit) != "",
+            )
+            .order_by(col(MergeQueueEntry.state_changed_at).desc())
+        ).all()
+    )
 
 
 def _contained(repo_root: Path, tickets: list[Ticket], tip: str, found: str) -> dict[str, str]:
