@@ -54,6 +54,8 @@ class ProcessRow:
     pid: int
     uid: int
     command: str
+    #: 1 once whatever started it has exited and launchd adopted it; 0 when unknown.
+    ppid: int = 0
 
 
 @dataclass(frozen=True)
@@ -90,7 +92,7 @@ def list_processes() -> list[ProcessRow]:
     the one tick nobody could look.
     """
     result = subprocess.run(  # noqa: S603 - fixed argv, no shell
-        ["ps", "axww", "-o", "pid=,uid=,command="],  # noqa: S607 - ps is on every POSIX PATH
+        ["ps", "axww", "-o", "pid=,ppid=,uid=,command="],  # noqa: S607 - ps is on every POSIX PATH
         capture_output=True,
         text=True,
         check=False,
@@ -100,9 +102,13 @@ def list_processes() -> list[ProcessRow]:
         raise RuntimeError(f"ps exited {result.returncode}: {result.stderr.strip()}")
     rows: list[ProcessRow] = []
     for line in result.stdout.splitlines():
-        parts = line.split(None, 2)
-        if len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit():
-            rows.append(ProcessRow(pid=int(parts[0]), uid=int(parts[1]), command=parts[2]))
+        parts = line.split(None, 3)
+        if len(parts) == 4 and all(part.isdigit() for part in parts[:3]):
+            rows.append(
+                ProcessRow(
+                    pid=int(parts[0]), ppid=int(parts[1]), uid=int(parts[2]), command=parts[3]
+                )
+            )
     return rows
 
 
@@ -153,13 +159,19 @@ def deleted_holder(command: str, roots: frozenset[str]) -> str:
     return ""
 
 
-def _stop(
+def stop_processes(
     targets: Iterable[tuple[ProcessRow, str]],
     *,
     send_signal: SendSignal,
     grace_seconds: float,
     sweep: OrphanSweep,
 ) -> None:
+    """SIGTERM each target, SIGKILL whatever outlives the grace window; record both on ``sweep``.
+
+    ``holder`` is the evidence each target is judged on, named in the report:
+    a deleted temp checkout here, a worktree no run holds in
+    `orphaned_run_processes`.
+    """
     signalled: list[tuple[ProcessRow, str]] = []
     for row, holder in targets:
         try:
@@ -218,7 +230,7 @@ def reap_orphaned_temp_processes(
     ]
     if not targets:
         return sweep
-    _stop(targets, send_signal=send_signal, grace_seconds=grace_seconds, sweep=sweep)
+    stop_processes(targets, send_signal=send_signal, grace_seconds=grace_seconds, sweep=sweep)
     for stopped in sweep.stopped:
         logger.warning(
             "Stopped pid %s, left running from deleted %s%s: %s",
