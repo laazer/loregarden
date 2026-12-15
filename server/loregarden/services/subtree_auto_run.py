@@ -81,16 +81,19 @@ def mark_aggregator_done(session: Session, orch: OrchestrationService, ticket: T
     instance or template drift) — the parent's children carry the work, so its own
     stage shape must not block it.
 
-    The state is set BEFORE the stages are pruned, and the order is load-bearing
-    (lg-carry-product-3275). `set_stage_status` reconciles on every pass, so on
-    the last pass every required stage is resolved with none DONE — the shape a
-    waived ticket is in — and `_derive_ticket_state` answers WONT_DO. On a
-    ticket that is not yet DONE, `reconcile_workflow_state`'s `sticky_done`
-    does not cover that write, so `derive` wrote WONT_DO and the `choose(DONE)`
-    that used to follow raised `InvalidTicketTransition`
-    (`_CHOSEN_TRANSITIONS[WONT_DO]` is `{BACKLOG, IN_PROGRESS}`) and the parent
-    never closed. Closing first puts the ticket under `sticky_done` for every
-    reconcile the pruning triggers.
+    The order below is not what makes this work. `set_stage_status` reconciles
+    on every pass, so on the last pass every required stage is resolved with
+    none DONE — the shape a waived ticket is in — and `_derive_ticket_state`
+    answers WONT_DO. What keeps that off the parent is a guard in
+    `reconcile_workflow_state`, which accepts a derived WONT_DO only onto a
+    ticket already closed; the prune leaves this parent open, so the write is
+    refused whichever side of the prune the `choose(DONE)` sits on
+    (lg-carry-product-3366). Before that guard the ordering was the only
+    protection, and `choose(DONE)` after the prune raised
+    `InvalidTicketTransition` (`_CHOSEN_TRANSITIONS[WONT_DO]` is
+    `{BACKLOG, IN_PROGRESS}`), so the parent never closed — pinned now by
+    `tests/test_waived_ticket_state.py
+    ::test_an_aggregator_parent_closes_with_the_prune_ahead_of_the_choose`.
     """
     choose(session, ticket, TicketState.DONE, actor="orchestrator", emit=False)
     ticket.state_locked = True

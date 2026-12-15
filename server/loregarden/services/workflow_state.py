@@ -19,6 +19,7 @@ from loregarden.models.domain import (
     WorkflowStageDef,
     WorkflowStageView,
 )
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services import stage_state
 from loregarden.services.tickets.ticket_state_service import derive, record_derived_change
 from sqlalchemy import inspect as sa_inspect
@@ -317,7 +318,28 @@ def reconcile_workflow_state(
     # template change) must not silently un-finish a ticket. `derive` owns the
     # state_locked / wont_do guards and the revision bookkeeping.
     sticky_done = ticket.state == TicketState.DONE and ticket_state != TicketState.DONE
-    if owns_state and not sticky_done and derive(ticket, ticket_state, actor="workflow"):
+    # Never abandon a ticket from a tally. A derived WONT_DO (every required
+    # stage resolved, none DONE) is accepted only onto a ticket somebody already
+    # closed — the same reason `derive` refuses to LEAVE `wont_do` says it must
+    # not ENTER it here. `derive`'s refusals cover leaving that state, not
+    # reaching it, and `sticky_done` covers only the already-DONE direction, so
+    # on an open ticket neither fires and the write lands one-way: afterwards
+    # `derive` refuses every recomputation that would put the ticket back, and
+    # `workflow_invariants.WAIVED_TICKETS_READ_WONT_DO` cannot see it, because
+    # stages pruned by an ordinary writer carry no close note. The guard lives
+    # at this single write rather than at each writer that prunes stages on an
+    # open ticket — a per-writer rule is the hand-written protection
+    # lg-carry-product-3366 was filed against. Only the state write is refused;
+    # the stage bookkeeping below still runs (lg-carry-product-3275).
+    abandoning_an_open_ticket = (
+        ticket_state is TicketState.WONT_DO and ticket.state not in CLOSED_TICKET_STATES
+    )
+    if (
+        owns_state
+        and not sticky_done
+        and not abandoning_an_open_ticket
+        and derive(ticket, ticket_state, actor="workflow")
+    ):
         record_derived_change(ticket, actor="workflow")
 
     instance.current_stage_key = current_key

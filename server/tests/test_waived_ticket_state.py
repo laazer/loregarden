@@ -527,7 +527,6 @@ def test_the_guard_refuses_the_state_write_without_skipping_the_stage_bookkeepin
     """
     _, stages = resolve_ticket_stages(db_session, unstarted)
     instance = _instance(db_session, unstarted)
-    last = max(stages, key=lambda s: s.order)
     for stage in stages:
         set_stage_status(unstarted, instance, stages, stage.key, StageStatus.WONT_DO)
     db_session.add_all([unstarted, instance])
@@ -544,7 +543,16 @@ def test_the_guard_refuses_the_state_write_without_skipping_the_stage_bookkeepin
 
     assert unstarted.state == TicketState.IN_PROGRESS
     assert set(stage_map.values()) == {StageStatus.WONT_DO}
-    assert _instance(db_session, unstarted).current_stage_key == last.key
+    # The bogus key was rewritten, which is what this test is for. It is NOT
+    # rewritten to the last stage: `_cursor_stage` honours the ticket's own
+    # cursor whenever it names a real stage, and only falls through to the last
+    # key when it does not — behaviour that predates this ticket and that AC11
+    # does not touch. This assertion read `== max(stages, key=order).key` as
+    # written, which the derivation has never answered for a ticket carrying a
+    # valid cursor; it was unreachable while the state assertion above was red
+    # (lg-carry-product-3275, implement).
+    assert _instance(db_session, unstarted).current_stage_key == unstarted.workflow_stage_key
+    assert _instance(db_session, unstarted).current_stage_key in {s.key for s in stages}
     assert unstarted.workflow_stage_status == StageStatus.WONT_DO
 
 
