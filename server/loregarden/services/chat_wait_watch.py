@@ -95,8 +95,30 @@ def _exit_code(log_path: str) -> int | None:
     return recorded_exit_status(Path(f"{log_path}.rc"))
 
 
-def _continue_or_cap(session: Session, wait: ChatWait) -> None:
-    if _origin_in_flight(session, wait) or _sibling_continuation_in_flight(session, wait):
+def held_by_a_turn_in_flight(session: Session, wait: ChatWait) -> bool:
+    """Whether continuing this wait now would run two turns of its thread at once.
+
+    Read by the invariant as well, so what it reports is what the repair can act
+    on: a wait held here is waiting for a turn, not stranded.
+    """
+    return _origin_in_flight(session, wait) or _sibling_continuation_in_flight(session, wait)
+
+
+def _continue_or_cap(session: Session, wait: ChatWait, now: datetime) -> None:
+    if held_by_a_turn_in_flight(session, wait):
+        # Held, but not forever. A thread the drive loop keeps waking always has
+        # a turn in flight, so a dead child's wait would otherwise be passed over
+        # on every poll for the life of the session, reading "in flight" to the
+        # operator for a process that exited hours ago. Past its own deadline the
+        # wake is moot anyway — later turns have read the world since — so it
+        # times out exactly as an alive child past the deadline does.
+        if _past_deadline(wait, now):
+            settle_wait(
+                session,
+                wait,
+                ChatWaitStatus.TIMED_OUT,
+                message=timeout_copy(wait.command, wait.log_path),
+            )
         return
     wait.exit_code = _exit_code(wait.log_path)
     wait.log_tail = _log_tail(wait.log_path)
@@ -202,7 +224,7 @@ def _handle_wait(
             )
         return
     if state is ProcessState.GONE:
-        _continue_or_cap(session, wait)
+        _continue_or_cap(session, wait, now)
         return
     # UNKNOWN
     if on_unknown is ChatWaitUnknownPolicy.INTERRUPT:
