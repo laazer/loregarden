@@ -390,6 +390,11 @@ def _args_for(
             "query": "smoke prior work",
             "workspace_slug": "loregarden",
         },
+        # Reads the shared UI library through the `lore-eden` workspace row,
+        # which this seed does not have: the honest answer is a stated failure
+        # (`unresolved_scope`) carried in the basis, not an isError and not a
+        # bare empty list.
+        "loregarden_list_blocks": {"query": "confirm dialog"},
         # A `light` claim, and a real grant: the pool is empty on a fresh test
         # database, so this reserves and holds. Nothing releases it, which is
         # fine — the database is thrown away with the test, and a lease left
@@ -664,6 +669,7 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
         "loregarden_attach_evidence",
         "loregarden_claim_paths",
         "loregarden_search_prior_work",
+        "loregarden_list_blocks",
         "loregarden_check_organization",
         "loregarden_doctor",
         "loregarden_disk_usage",
