@@ -1008,3 +1008,354 @@ def test_removal_outcome_is_not_widened(session):
     from loregarden.models.domain import RemovalOutcome
 
     assert sorted(member.value for member in RemovalOutcome) == ["deleted", "parked", "refused"]
+
+
+# ===========================================================================
+# C4 — the ignored-file question, asked once for every removal surface
+# ===========================================================================
+#
+# `checkout_guard.checkout_removal_refusal` is the one question the receipt
+# gate cannot ask: git ignores an `.env`, a database, a key or a nested
+# repository, so `git status` never lists them and `checkout_loss` never sees
+# them. Two surfaces ask it (`checkout_release.py`, `disk_usage/safety.py`);
+# this ticket shipped a third removal surface that asks nothing, so the three
+# hold different bars for one directory — the exact thing `checkout_guard`'s
+# own module docstring says cannot happen.
+#
+# Every test below grants the ordinary premises first: the tree is COMMITTED
+# and CLEAN, so `discarded_work_keep_reason` passes it. What is left to keep
+# it is the guard alone, which is this section's subject. A test that let the
+# tree be dirty would pass against an operation that still asks nothing.
+
+
+def _ignoring(path: Path, pattern: str) -> None:
+    """Commit a `.gitignore` on the checkout's own branch, then nothing else.
+
+    Committed, not written-and-left: an untracked `.gitignore` is itself
+    uncommitted work, so the UNCOMMITTED premise would refuse the tree and
+    every assertion below would pass against an operation that never asked the
+    guard at all.
+    """
+    (path / ".gitignore").write_text(f"{pattern}\n")
+    git(path, "add", "-A")
+    git(path, "commit", "-q", "-m", "ignores")
+
+
+def _precious_tree(session, workspace, ignore=".env", relative=".env", external_id="LG-ENV"):
+    """A CLOSED ticket's clean, committed, never-landed checkout holding one
+    ignored file nothing regenerates. Returns the ticket, the tree, the file."""
+    ticket, path, _run = _tree(session, workspace, external_id)
+    _ignoring(path, ignore)
+    kept = path / relative
+    kept.parent.mkdir(parents=True, exist_ok=True)
+    kept.write_text("irreplaceable\n")
+    _close(session, ticket)
+    return ticket, path, kept
+
+
+@pytest.mark.parametrize(
+    ("ignore", "relative", "needle"),
+    [
+        (".env", ".env", ".env"),
+        ("*.db", "notes.db", "notes.db"),
+        ("id_ed25519", "id_ed25519", "id_ed25519"),
+        ("vendor/", "vendor/dep/.git/HEAD", ".git"),
+    ],
+    ids=["env", "database", "private-key", "nested-repo"],
+)
+def test_an_ignored_file_nothing_regenerates_keeps_a_closed_tickets_checkout(
+    session, workspace, ignore, relative, needle
+):
+    """C4. The tree is clean and committed, so only the guard can refuse it.
+
+    Parametrized over all four shapes C4 names, because the guard answers each
+    through a different branch of `is_precious`/`find_precious` (an exact name,
+    a suffix, a name in `PRECIOUS_NAMES`, a nested `.git` found by the walk);
+    an operation that asks the guard only for files and not for directories
+    passes the first three and destroys the fourth.
+    """
+    ticket, path, kept = _precious_tree(session, workspace, ignore, relative)
+
+    result = _release_tool(session, ticket)
+
+    assert result["outcome"] == "refused", result
+    # No second vocabulary: the key the three surfaces already use for "this
+    # tree holds content that exists nowhere else".
+    assert result["reason"] == KeepReason.UNCOMMITTED.name.lower(), result
+    assert result["detail"].startswith("Nothing was deleted: "), result
+    assert needle in result["detail"], result
+    # A refusal is an answer, not a nothing-attempted: something looked.
+    assert result["not_attempted"] == "" and result["parked_path"] == "", result
+    # The claim C4 actually makes. "refused" is a string; these are the bytes.
+    assert path.is_dir()
+    assert kept.read_text() == "irreplaceable\n"
+    # Refused BEFORE the release, so the row was never settled either: an
+    # implementation that releases and then relabels the payload "refused"
+    # leaves a CLEANUP row behind a directory it says it kept.
+    row = _row(session, ticket)
+    assert row is not None and row.state is WorktreeState.ACTIVE
+    assert row.unresolved_reason == ""
+
+
+def test_discard_uncommitted_does_not_pass_the_ignored_file_refusal(session, workspace):
+    """C4, DECIDED and named: an `.env` is not the tree's WORK.
+
+    The argument's own denial reason speaks only of uncommitted work, and one
+    flag must not come to mean two different kinds of loss. So the refusal is
+    IDENTICAL on both arms — not merely "also refused", because an
+    implementation that refused the discard arm for a different reason (the
+    claimant premise, say) would satisfy a weaker assertion while leaving the
+    guard unasked on the arm that destroys most.
+    """
+    ticket, path, kept = _precious_tree(session, workspace, external_id="LG-DISCARD")
+
+    plain = _release_tool(session, ticket)
+    discarding = _release_tool(session, ticket, discard_uncommitted=True)
+
+    assert plain["outcome"] == "refused", plain
+    assert discarding == plain, discarding
+    assert path.is_dir() and kept.exists()
+
+
+def test_a_regenerable_ignored_file_is_not_a_reason_to_keep_a_checkout(session, workspace):
+    """C4's complement, and the mutation that would otherwise pass everything
+    above: "refuse whenever git ignores anything".
+
+    A package manager puts `node_modules` back, so it loses nothing — and an
+    operation that refused on it would refuse nearly every real checkout,
+    turning the tool this ticket exists to build into one that never removes.
+    """
+    ticket, path, _run = _tree(session, workspace, "LG-REGEN")
+    _ignoring(path, "node_modules/")
+    (path / "node_modules" / "pkg").mkdir(parents=True)
+    (path / "node_modules" / "pkg" / "index.js").write_text("module.exports = {}\n")
+    _close(session, ticket)
+
+    result = _release_tool(session, ticket)
+
+    assert result["outcome"] == "deleted", result
+    assert not path.exists()
+
+
+def test_branch_triages_removal_and_the_ticket_release_refuse_one_directory_alike(
+    session, workspace
+):
+    """C4: a fourth caller added later cannot hold a fourth bar.
+
+    The drift test. It asserts the REFUSAL from each surface before comparing
+    them: two surfaces that both answered "deleted" would compare equal and
+    prove nothing, which is how a vacuous conformance test passes for years.
+    """
+    from loregarden.services.checkout_release import release_checkout
+
+    ticket, path, kept = _precious_tree(session, workspace, external_id="LG-DRIFT")
+
+    triage = release_checkout(session, str(path))
+    release = _release_tool(session, ticket)
+
+    assert triage.outcome.value == "refused" and triage.detail.startswith("Nothing was deleted: ")
+    assert release["outcome"] == "refused" and release["detail"].startswith("Nothing was deleted: ")
+    assert (release["reason"], release["detail"]) == (triage.reason, triage.detail)
+    assert path.is_dir() and kept.exists()
+
+
+def test_the_sentence_has_one_producer_and_the_operation_does_not_respell_it(session, workspace):
+    """C4/R5: ONE public function in `checkout_release`, called by both.
+
+    `checkout_release._precious_refusal` — the spelling C4 names — does not
+    exist; the sentence was built inline inside `checkout_refusal`. Lift that
+    construction, do not copy it: two producers of one sentence is the drift
+    C4 exists to prevent, and the second copy is always the one a wording
+    change misses.
+    """
+    from loregarden.services import checkout_release
+
+    source = Path(checkout_release.__file__).read_text(encoding="utf-8")
+    assert source.count("def unregenerable_refusal(") == 1, (
+        "checkout_release must expose ONE public builder for the sentence"
+    )
+    operation = Path(
+        REPO_ROOT / "server/loregarden/services/operations/ticket_checkout_release_operations.py"
+    ).read_text(encoding="utf-8")
+    assert "Nothing was deleted" not in operation, "the detail is re-spelled in the operation"
+    assert "unregenerable_refusal" in operation, "the operation must call the one builder"
+
+
+def test_the_one_builder_answers_a_clean_tree_with_nothing_rather_than_a_refusal(
+    session, workspace
+):
+    """C4: the builder is a refusal ONLY — an absence licenses nothing.
+
+    Asked of the lifted function directly, because the `None` arm is what every
+    removal in this file depends on: a builder that returned a truthy empty
+    `WorktreeRemoval` for a clean tree would refuse every checkout, and a
+    caller reading `if refusal:` would not notice.
+    """
+    from loregarden.services.checkout_release import unregenerable_refusal
+
+    _ticket_, path, _run = _tree(session, workspace, "LG-BUILDER")
+    _commit_in(path)
+
+    assert unregenerable_refusal(str(path)) is None
+
+    (path / ".gitignore").write_text(".env\n")
+    git(path, "add", "-A")
+    git(path, "commit", "-q", "-m", "ignores")
+    (path / ".env").write_text("TOKEN=secret\n")
+    refusal = unregenerable_refusal(str(path))
+    assert refusal is not None
+    assert refusal.reason == KeepReason.UNCOMMITTED.name.lower()
+    assert refusal.detail.startswith("Nothing was deleted: ")
+    assert refusal.path == str(path)
+
+
+# ---- where the question is asked, and where it must not be ----------------
+
+
+def test_an_open_ticket_holding_a_precious_file_is_still_nothing_attempted(session, workspace):
+    """C4's placement: AFTER the CLOSED guard.
+
+    A guard asked first would report a refusal for a ticket the tool has no
+    business touching, and "refused" reads as "a premise judged your tree"
+    rather than "this tool does not act on open tickets".
+    """
+    ticket, path, _run = _tree(session, workspace, "LG-OPEN-ENV")
+    _ignoring(path, ".env")
+    (path / ".env").write_text("TOKEN=secret\n")
+
+    result = _release_tool(session, ticket)
+
+    assert result["not_attempted"] == NotAttempted.TICKET_NOT_CLOSED.value, result
+    assert result["outcome"] == "" and result["reason"] == "", result
+    assert (path / ".env").exists()
+
+
+def test_a_live_run_outranks_the_precious_file_answer(session, workspace):
+    """C4's placement: AFTER the live-run guard too.
+
+    Both answers are true of this tree, and only one of them is the one the
+    caller must act on first — a tree something is still working in is not a
+    tree with a stray `.env`.
+    """
+    ticket, path, run = _tree(session, workspace, "LG-LIVE-ENV", finished=False)
+    _ignoring(path, ".env")
+    (path / ".env").write_text("TOKEN=secret\n")
+    _close(session, ticket)
+
+    result = _release_tool(session, ticket)
+
+    assert result["not_attempted"] == NotAttempted.LIVE_RUN.value, result
+    assert result["live_runs"] == 1, result
+    assert result["outcome"] == "", result
+    assert run.status not in (RunStatus.SUCCEEDED,)
+
+
+def test_a_closed_ticket_with_no_checkout_row_never_judges_the_servers_own_directory(
+    session, workspace
+):
+    """C4's empty-path trap, pinned.
+
+    `_checkout_path` returns `""` when no ACTIVE row names the ticket, and
+    `Path("")` is `.` — which exists, and under the test runner IS this
+    repository's main working tree, so an unguarded
+    `checkout_removal_refusal(Path(path))` answers "It is the repository's main
+    checkout" and the no-row case comes back as a refusal about the wrong tree.
+    The guard is asked only for a non-empty path.
+    """
+    ticket = _ticket(session, workspace, external_id="LG-NOPATH-ENV")
+    _close(session, ticket)
+
+    result = _release_tool(session, ticket)
+
+    assert result["not_attempted"] == NotAttempted.NO_ACTIVE_CHECKOUT.value, result
+    assert result["outcome"] == "" and result["reason"] == "", result
+    assert result["path"] == "" and result["detail"] == "", result
+
+
+def test_the_guard_is_not_moved_into_the_shared_gate(session, workspace):
+    """Out of scope, pinned: `discarded_work_keep_reason`'s body stays
+    byte-identical, because `release_chat_worktree` shares it.
+
+    A chat thread's clean checkout holding an ignored `.env` is NOT this
+    ticket's subject, and moving the question into the gate would change that
+    surface's behaviour silently. The gate answers on its own premises only.
+    """
+    ticket, path, _run = _tree(session, workspace, "LG-GATE-ENV")
+    _ignoring(path, ".env")
+    (path / ".env").write_text("TOKEN=secret\n")
+    _close(session, ticket)
+    row = _row(session, ticket)
+    assert row is not None
+
+    assert discarded_work_keep_reason(session, row) is None, (
+        "the ignored-file question belongs in the operation, not in the shared gate"
+    )
+
+
+def test_the_tool_description_says_the_primary_checkout_is_out_of_reach(session, workspace):
+    """C4's last clause: the main-working-tree half rides the same call, and the
+    description says so rather than leaving the question unasked.
+
+    `WorktreeService._refuse_if_outside_base` also bars it, so the behaviour is
+    covered by construction; what is NOT covered by construction is a caller
+    who does not know, and reads "no such checkout" as "it worked".
+    """
+    from loregarden.mcp.tools import TOOL_DEFINITIONS
+
+    [definition] = [t for t in TOOL_DEFINITIONS if t["name"] == TOOL]
+    description = definition["description"].lower()
+    assert "ignore" in description, "the ignored-file refusal is not described"
+    assert "main checkout" in description or "primary checkout" in description, description
+
+
+def test_git_failing_to_say_what_it_ignores_keeps_the_checkout(session, workspace):
+    """C4 fails CLOSED. The failing-dependency case from the edge matrix.
+
+    `_ignored_entries` returns None when `git status --ignored` exits non-zero,
+    and a guard that read "no ignored entries" from that would destroy exactly
+    the tree it cannot see into. The git subprocess is the one true external
+    boundary here, so it is the only thing mocked.
+    """
+    ticket, path, _run = _tree(session, workspace, "LG-GITFAIL")
+    _commit_in(path)
+    _close(session, ticket)
+    failed = mock.Mock(returncode=128, stdout="", stderr="fatal: not a git repository")
+
+    with mock.patch("loregarden.services.checkout_guard.run_git", return_value=failed):
+        result = _release_tool(session, ticket)
+
+    assert result["outcome"] == "refused", result
+    assert result["detail"].startswith("Nothing was deleted: "), result
+    assert path.is_dir()
+
+
+def test_the_tool_cannot_delete_the_repositorys_main_checkout(session, workspace, repo):
+    """The highest-cost loss on this ticket, pinned as a standing floor.
+
+    This one PASSES today — `WorktreeService._refuse_if_outside_base` already
+    bars a path outside the workspace's `.worktrees/` base — and it is here
+    because C4 answers the same question a second way and the two must not both
+    be removable in one refactor. A row pointing at the repository root is
+    hand-built: nothing in production writes one.
+    """
+    ticket = _ticket(session, workspace, external_id="LG-MAINTREE")
+    run = make_run(session, workspace, ticket, "run-maintree")
+    session.add(
+        Worktree(
+            workspace_id=workspace.id,
+            agent_run_id=run.id,
+            ticket_id=ticket.id,
+            branch=ticket.branch,
+            worktree_path=str(repo),
+            state=WorktreeState.ACTIVE,
+        )
+    )
+    run.status = RunStatus.SUCCEEDED
+    session.add(run)
+    session.commit()
+    _close(session, ticket)
+
+    result = _release_tool(session, ticket)
+
+    assert result["outcome"] == "refused", result
+    assert (repo / "seed.txt").exists(), "the repository's main checkout was removed"
