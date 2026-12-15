@@ -11,8 +11,13 @@ import subprocess
 from unittest import mock
 
 import pytest
-from loregarden.models.domain import Delivery
-from loregarden.services.base_delivery import delivery_of, record_base_holdings
+from loregarden.models.domain import Delivery, MergeQueueEntry, MergeQueueState
+from loregarden.services.base_delivery import (
+    _tree_holdings,
+    base_shas,
+    delivery_of,
+    record_base_holdings,
+)
 from loregarden.services.git import git_automation
 from loregarden.services.git.git_merge_noco import read_branch_tips
 from loregarden.services.integration_branch_moves import mover
@@ -162,3 +167,125 @@ def test_a_ticket_with_no_tree_is_asked_on_its_own(session, workspace, repo):
 
 def test_it_is_a_reconcile_step():
     assert "record_base_holdings" in [step.name for step in PERIODIC_STEPS]
+
+
+def _publish_and_settle_the_root_only(session, workspace, repo):
+    """A squash publish as the base records it: the root settled, its child not.
+
+    The cut's subject names the root alone and carries no `Ticket:` trailer, so
+    the root is recorded by subject while `holder` can answer for neither it nor
+    anything it carried — no ancestry past a squash, and no content match once
+    the tree has moved on.
+    """
+    ms, child, branch = landed_tree(session, workspace, repo)
+    with mock.patch.object(git_automation, "_gh", side_effect=fake_gh()):
+        assert publish_and_settle(session, ms, workspace).ok
+    session.refresh(ms)
+    ms.on_base_sha = git(repo, "rev-parse", "main").stdout.strip()
+    session.add(ms)
+    session.commit()
+    return ms, child, branch
+
+
+def test_a_settled_root_does_not_answer_for_the_children_its_landing_contains(
+    session, workspace, repo
+):
+    """lg-carry-product-3337: the root's own answer is not its children's.
+
+    `on_base_sha` records the publish that settled the root; `landed_sha` tracks
+    the branch tip, which every later landing advances. So a child contained in
+    the root's landing may have landed long after the publish that settled it,
+    and reading the root's answer as the child's settled five landings that are
+    provably not on the base. Only a recorded published tip can answer.
+    """
+    ms, child, _ = _publish_and_settle_the_root_only(session, workspace, repo)
+    assert not child.on_base_sha
+    ms.landed_sha = child.landed_sha
+    session.add(ms)
+    session.commit()
+
+    record_base_holdings(session)
+
+    session.refresh(child)
+    assert not child.on_base_sha
+    assert delivery_of(session, child).state is Delivery.LANDED_NOT_ON_BASE
+
+
+def test_a_landing_the_publish_did_not_carry_is_still_not_on_the_base(session, workspace, repo):
+    ms, _, branch = _publish_and_settle_the_root_only(session, workspace, repo)
+    later = make_tree_ticket(session, workspace, "ms-c2", parent=ms)
+    git(repo, "branch", later.branch, branch)
+    commit_on(repo, later.branch, "c2.txt", "landed after the publish\n")
+    assert land_ticket(session, later, workspace).ok
+    session.refresh(later)
+
+    record_base_holdings(session)
+
+    session.refresh(later)
+    assert not later.on_base_sha
+    assert delivery_of(session, later).state is Delivery.LANDED_NOT_ON_BASE
+
+
+def _merged_entry(session, workspace, branch: str, *, head: str, merge_commit: str, position: int):
+    """The merge queue's record of one publish: the tip it cut and the commit it produced."""
+    entry = MergeQueueEntry(
+        workspace_id=workspace.id,
+        pr_number=position,
+        source_branch=branch,
+        head_sha=head,
+        base_branch="main",
+        position=position,
+        state=MergeQueueState.MERGED,
+        merge_commit=merge_commit,
+    )
+    session.add(entry)
+    session.commit()
+    return entry
+
+
+def test_a_published_cut_settles_the_children_it_carried_and_no_others(session, workspace, repo):
+    """lg-carry-product-3337: the publish's own record answers, where the root cannot.
+
+    The cut is squashed onto the base, so neither ancestry nor — once the tree
+    has moved on — a content match finds it. The merge queue kept the tip it
+    admitted beside the base commit it produced, and that pair is the answer:
+    the landing the tip contained is on the base at that commit, and the one
+    that landed after the cut is not.
+    """
+    ms, child, branch = landed_tree(session, workspace, repo)
+    cut = git(repo, "rev-parse", branch).stdout.strip()
+    squash_onto_remote_main(repo)
+    merge_commit = git(repo, "rev-parse", "main").stdout.strip()
+    _merged_entry(session, workspace, branch, head=cut, merge_commit=merge_commit, position=1)
+    later = make_tree_ticket(session, workspace, "ms-c2", parent=ms)
+    git(repo, "branch", later.branch, branch)
+    commit_on(repo, later.branch, "c2.txt", "landed after the cut\n")
+    assert land_ticket(session, later, workspace).ok
+    session.refresh(later)
+
+    # The tree's own answer, without the per-ticket content match behind it: a
+    # squash leaves no ancestry, so only the recorded cut can settle a child.
+    held = _tree_holdings(session, repo, workspace, branch, [child, later], base_shas(repo, "main"))
+
+    assert held.get(child.id) == merge_commit
+    assert later.id not in held
+
+    record_base_holdings(session)
+
+    session.refresh(child)
+    session.refresh(later)
+    assert child.on_base_sha == merge_commit
+    assert delivery_of(session, child).state is Delivery.ON_BASE
+    assert not later.on_base_sha
+
+
+def test_a_cut_whose_merge_commit_the_base_lacks_settles_nothing(session, workspace, repo):
+    """A recorded merge commit is not taken on trust: the base is still asked for it."""
+    _, child, branch = landed_tree(session, workspace, repo)
+    cut = git(repo, "rev-parse", branch).stdout.strip()
+    stranded = commit_on(repo, branch, "e.txt", "the publish never reached main\n")
+    _merged_entry(session, workspace, branch, head=cut, merge_commit=stranded, position=1)
+
+    held = _tree_holdings(session, repo, workspace, branch, [child], base_shas(repo, "main"))
+
+    assert held == {}

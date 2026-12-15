@@ -63,6 +63,7 @@ from loregarden.services.capacity.capacity_environment import REPO_ROOT_ENV, gra
 from loregarden.services.capacity.capacity_line import OrchestrationLeaseKeepAlive
 from loregarden.services.capacity.capacity_progress import PROGRESS_ENV, LeaseProgress, ProgressSync
 from loregarden.services.capacity.docker_capacity import CLASS_WEIGHTS, resolve_weights
+from loregarden.services.capacity.host_pressure import sample_host
 from loregarden.services.fix_coverage_proof import coverage_check_command
 from loregarden.services.gates.gate_capacity import (
     GateCapacityUnavailable,
@@ -393,15 +394,42 @@ def run_verify_command(
             detail=f"exit {returncode}: a command it runs was not found or not executable",
         )
     if returncode != 0:
+        return _failed(command, returncode, output)
+    return VerifyOutcome(
+        ok=True, outcome=GateOutcome.PASSED, command=command, exit_code=0, output=output
+    )
+
+
+def _failed(command: str, returncode: int, output: str) -> VerifyOutcome:
+    """A red, FAILED unless the host was past its limit when it ended.
+
+    `capacity run` already reads a red taken at the host's limit as the
+    machine's (`capacity_run.classify_end`); this verifier never asked, so a
+    suite whose wall-clock budgets ran out at load 21 per cpu came back as "the
+    tests failed" and filed a publish card naming the code three times
+    (lg-carry-product-817). It still refuses — nothing unverified lands — but as
+    UNAVAILABLE, which routes to a person rather than arming a repair turn
+    against code that may be fine, and says what the host read.
+    """
+    reading = sample_host()
+    if reading.at_limit:
         return VerifyOutcome(
             ok=False,
-            outcome=GateOutcome.FAILED,
+            outcome=GateOutcome.UNAVAILABLE,
             command=command,
             exit_code=returncode,
             output=output,
+            detail=(
+                f"exit {returncode} while the host was at its limit ({reading.describe()}), "
+                "so the red says nothing about the code"
+            ),
         )
     return VerifyOutcome(
-        ok=True, outcome=GateOutcome.PASSED, command=command, exit_code=0, output=output
+        ok=False,
+        outcome=GateOutcome.FAILED,
+        command=command,
+        exit_code=returncode,
+        output=output,
     )
 
 
@@ -566,7 +594,11 @@ def _verify_in(
         said: list[str] = []
         ran = ""
         progress = holder / "progress.json"
-        extra_env = {PROGRESS_ENV: str(progress)}
+        # Pin the subprocess's repo root to `tree`: the server's own ambient
+        # LOREGARDEN_REPO_ROOT would otherwise be inherited and win over cwd in
+        # server/tests/repo_paths.find_repo_root, pointing this landing worktree's
+        # rerun at the primary checkout's fixtures instead of its own.
+        extra_env = {PROGRESS_ENV: str(progress), "LOREGARDEN_REPO_ROOT": str(tree)}
         base = _land_base(repo_root, candidate)
         if base:
             extra_env[LAND_BASE_ENV] = base
@@ -839,7 +871,23 @@ def _trailing(output: str, *, room: int) -> list[str]:
     spent = 0
     for line in reversed(output.strip().splitlines()[-_INLINE_OUTPUT_LINES:]):
         stripped = line.strip()
-        if not stripped or spent + 1 + len(stripped) > room:
+        # A blank line inside the tail is skipped, not an end: pytest puts one
+        # between its last test and its summary, and ending there spent the
+        # excerpt on the blank and kept neither.
+        if not stripped:
+            continue
+        left = room - spent - 1
+        if left <= 0:
+            break
+        if len(stripped) > left:
+            # Cut, never dropped. A pytest run's last line is routinely longer
+            # than what is left of the budget, and dropping it left the whole
+            # message with no output at all: five publishes of
+            # integration/lg-carry-product-817 were refused reading only "the
+            # tests failed / exited 2 · $ bash .lefthook/scripts/server-tests.sh",
+            # naming no test (lg-carry-product-3328). Its head is kept, which is
+            # where a pytest line says which file and which test.
+            kept.append(stripped[:left])
             break
         kept.append(stripped)
         spent += 1 + len(stripped)

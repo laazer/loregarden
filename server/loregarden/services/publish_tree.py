@@ -46,13 +46,21 @@ integration branch first, so they are what gets pushed (`root_integration_sync`)
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 from dataclasses import dataclass, replace
 from pathlib import Path
 
 from loregarden.core.event_bus import event_bus
-from loregarden.models.domain import EventType, MergeQueueAdmission, Ticket, Workspace
+from loregarden.models.domain import (
+    Artifact,
+    ArtifactKind,
+    EventType,
+    MergeQueueAdmission,
+    Ticket,
+    Workspace,
+)
 from loregarden.services import merge_queue
 from loregarden.services.asserted_not_proven.tree_section import asserted_not_proven_section
 from loregarden.services.branch_names import resolve_ticket_branch
@@ -74,7 +82,7 @@ from loregarden.services.git.git_automation_config import (
 from loregarden.services.git.git_merge_noco import MergeOutcome, rev, squash_onto
 from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.integration_branch_moves import mover
-from loregarden.services.land_verification import land_verifier
+from loregarden.services.land_verification import VerifyOutcome, land_verifier
 from loregarden.services.orchestration_profile import GitAutomationConfig
 from loregarden.services.publish_ref import publish_ref_for
 from loregarden.services.root_integration_sync import fold_root_branch
@@ -322,7 +330,66 @@ def _unverified(
     verdict = land_verifier(session, ticket, workspace, fix_coverage=prepared.subject.pr_body)(head)
     if verdict.ok:
         return ""
-    return f"{branch} was not published: its cut {head[:12]} fails verification. {verdict.detail}"
+    title = _file_verify_output(session, ticket, verdict, branch=branch, head=head)
+    failures = "".join(f"\n{line}" for line in _failure_lines(verdict.output))
+    return (
+        f"{branch} was not published: its cut {head[:12]} fails verification. {verdict.detail}"
+        f'{failures}\nFull output: the ticket\'s "{title}" artifact.'
+    )
+
+
+#: A pytest summary line naming a test that failed or errored.
+_FAILURE_LINE = re.compile(r"^(FAILED|ERROR) \S")
+#: How many of them the card carries; the artifact has the rest.
+_CARD_FAILURE_LINES = 10
+
+
+def _failure_lines(output: str) -> list[str]:
+    """The suite's FAILED/ERROR summary lines, which the card's excerpt never has.
+
+    `verdict.detail` is sized for a 200-character blocking issue and keeps the
+    output's tail only while it fits, so a suite whose last line is long (the
+    wall-time summary always is) leaves the card with the command and nothing
+    it said. The card has no such limit, and these lines are what a person acts on.
+    """
+    stripped = (line.strip() for line in output.splitlines())
+    return [line for line in stripped if _FAILURE_LINE.match(line)][:_CARD_FAILURE_LINES]
+
+
+def _file_verify_output(
+    session: Session, ticket: Ticket, verdict: VerifyOutcome, *, branch: str, head: str
+) -> str:
+    """File the refused cut's full suite output on the root, and return its title.
+
+    The card carries `verdict.detail`, an excerpt sized for a blocking issue,
+    and on a long pytest run that excerpt can be the run's progress lines
+    rather than what failed. Before this, the output existed nowhere: the
+    land path files a receipt (`record_land_verification`) and this path filed
+    nothing, so `lg-carry-product-817`'s card said "the tests failed" six times
+    with no failing test to read. A `log`, not a `land_verification` receipt:
+    receipts are read as the ticket's LANDING verdicts (`landing_status`,
+    coverage), and a publish refusal is not a refused landing.
+    """
+    title = f"Publish verification output — {branch} @ {head[:12]}"
+    session.add(
+        Artifact(
+            ticket_id=ticket.id,
+            kind=ArtifactKind.LOG,
+            title=title,
+            content_json=json.dumps(
+                {
+                    "branch": branch,
+                    "candidate_sha": head,
+                    "outcome": verdict.outcome.value,
+                    "command": verdict.command,
+                    "exit_code": verdict.exit_code,
+                    "output": verdict.output,
+                }
+            ),
+        )
+    )
+    session.commit()
+    return title
 
 
 def _enqueue_into_queue(

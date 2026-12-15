@@ -86,6 +86,7 @@ from loregarden.services.triage_service import (
 )
 from sqlmodel import Session, col, select
 from tests.factories import make_workspace_ticket
+from tests.slow_test_ceiling import load_factor
 
 STOP_COPY = (
     "Stopped waiting for {command} at your request. "
@@ -542,14 +543,46 @@ def test_empty_stamp_from_identify_is_not_a_row(db_session, ticket, tmp_path):
         assert result["error_kind"] == ChatWaitRefuseReason.NOT_ALIVE.value
 
 
-def test_second_register_on_the_same_thread_is_already_waiting(db_session, ticket, tmp_path):
+def test_a_turn_registers_both_children_it_started(db_session, ticket, tmp_path):
+    """lg-carry-product-3302 AC1. The usual pair: a push, and a merge-queue wait."""
     _running_triage(db_session, ticket)
     log_path = _log(tmp_path)
-    with _child(new_session=True) as first, _child(new_session=True) as second:
+    with _child(new_session=True) as push, _child(new_session=True) as queue_wait:
+        first = register(
+            db_session,
+            pid=push.pid,
+            command=COMMAND,
+            log_path=str(log_path),
+            ticket_id=ticket.id,
+        )
+        second = register(
+            db_session,
+            pid=queue_wait.pid,
+            command="merge-queue wait abc",
+            log_path=str(log_path),
+            ticket_id=ticket.id,
+        )
+        assert first["ok"] is True
+        assert second["ok"] is True, second
+        assert first["wait_id"] != second["wait_id"]
+        rows = db_session.exec(
+            select(ChatWait).where(
+                ChatWait.thread_key == ticket.id,
+                ChatWait.status == ChatWaitStatus.OUTSTANDING,
+            )
+        ).all()
+        assert {row.pid for row in rows} == {push.pid, queue_wait.pid}
+
+
+def test_registering_the_same_child_twice_is_already_waiting(db_session, ticket, tmp_path):
+    """A repeated call is not a second child; the thread keeps one row for it."""
+    _running_triage(db_session, ticket)
+    log_path = _log(tmp_path)
+    with _child(new_session=True) as child:
         assert (
             register(
                 db_session,
-                pid=first.pid,
+                pid=child.pid,
                 command=COMMAND,
                 log_path=str(log_path),
                 ticket_id=ticket.id,
@@ -558,8 +591,8 @@ def test_second_register_on_the_same_thread_is_already_waiting(db_session, ticke
         )
         result = register(
             db_session,
-            pid=second.pid,
-            command="pytest -q",
+            pid=child.pid,
+            command=COMMAND,
             log_path=str(log_path),
             ticket_id=ticket.id,
         )
@@ -572,6 +605,36 @@ def test_second_register_on_the_same_thread_is_already_waiting(db_session, ticke
             )
         ).all()
         assert len(rows) == 1
+
+
+def test_a_wait_whose_child_exited_does_not_refuse_the_next_registration(
+    db_session, ticket, tmp_path
+):
+    """lg-carry-product-3302 AC2. A sequential pair works before the watcher reaps."""
+    _running_triage(db_session, ticket)
+    log_path = _log(tmp_path)
+    with _child(new_session=True) as first:
+        assert (
+            register(
+                db_session,
+                pid=first.pid,
+                command=COMMAND,
+                log_path=str(log_path),
+                ticket_id=ticket.id,
+            )["ok"]
+            is True
+        )
+        first.kill()
+        first.wait()
+    with _child(new_session=True) as second:
+        result = register(
+            db_session,
+            pid=second.pid,
+            command="merge-queue wait abc",
+            log_path=str(log_path),
+            ticket_id=ticket.id,
+        )
+        assert result["ok"] is True, result
 
 
 def test_queued_or_awaiting_permission_is_not_an_in_flight_turn(db_session, ticket, tmp_path):
@@ -852,13 +915,19 @@ def test_the_documented_detach_recipe_runs_and_registers(db_session, workspace, 
     chat = _home_session(db_session, workspace)
     _as_bridge_run(db_session, _running_home(db_session, workspace, chat))
     log_path = tmp_path / "push.log"
-    script = DETACH_RECIPE.replace("<command>", "echo started; sleep 1; exit 3")
+    # The child waits for the test rather than for a clock: with `sleep 1` it
+    # exited before `session_of` asked about it whenever the recipe's python
+    # took longer than a second to print and exit, which a loaded box does
+    # (load factor 21, lg-carry-product-817's publish cut).
+    release = tmp_path / "release"
+    command = f'echo started; while [ ! -e "{release}" ]; do sleep 0.05; done; exit 3'
+    script = DETACH_RECIPE.replace("<command>", command)
     started = subprocess.run(
         ["sh", "-c", script],
         env={**os.environ, "LOG": str(log_path)},
         capture_output=True,
         text=True,
-        timeout=10,
+        timeout=10 * load_factor(),
         check=True,
     )
     pid = int(started.stdout.strip())
@@ -867,13 +936,14 @@ def test_the_documented_detach_recipe_runs_and_registers(db_session, workspace, 
         result = register(
             db_session,
             pid=pid,
-            command="echo started; sleep 1; exit 3",
+            command=command,
             log_path=str(log_path),
             chat_session_id=chat.id,
         )
         assert result["ok"] is True, result
+        release.touch()
         rc_path = log_path.with_name(log_path.name + ".rc")
-        deadline = time.monotonic() + 10
+        deadline = time.monotonic() + 10 * load_factor()
         while not rc_path.exists() and time.monotonic() < deadline:
             time.sleep(0.1)
         assert rc_path.read_text(encoding="utf-8").strip() == "3"
@@ -954,6 +1024,63 @@ def test_triage_register_then_child_exit_starts_second_agent_run(db_session, tic
         )
     ).all()
     assert users == []
+
+
+def test_each_of_two_children_wakes_the_thread_once(db_session, ticket, tmp_path):
+    """lg-carry-product-3302 AC1. Two exits, two turns, never two at a time."""
+    origin = _running_triage(db_session, ticket)
+    push_log = _log(tmp_path, body="push ok\n", rc=0)
+    queue_log = tmp_path / "queue.log"
+    queue_log.write_text("merged\n", encoding="utf-8")
+    queue_log.with_name(queue_log.name + ".rc").write_text("0", encoding="utf-8")
+    with _child(new_session=True) as push, _child(new_session=True) as queue_wait:
+        assert (
+            register(
+                db_session,
+                pid=push.pid,
+                command=COMMAND,
+                log_path=str(push_log),
+                ticket_id=ticket.id,
+            )["ok"]
+            is True
+        )
+        assert (
+            register(
+                db_session,
+                pid=queue_wait.pid,
+                command="merge-queue wait abc",
+                log_path=str(queue_log),
+                ticket_id=ticket.id,
+            )["ok"]
+            is True
+        )
+        origin.status = RunStatus.SUCCEEDED
+        db_session.add(origin)
+        db_session.commit()
+        for child in (push, queue_wait):
+            child.kill()
+            child.wait()
+        poll_chat_waits(db_session, on_unknown=ChatWaitUnknownPolicy.SKIP)
+
+        # The first exit continues the thread; the second holds for that turn.
+        runs = _runs_for_ticket(db_session, ticket.id)
+        assert len(runs) == 2, [run.run_code for run in runs]
+        waits = db_session.exec(select(ChatWait).where(ChatWait.thread_key == ticket.id)).all()
+        assert sorted(wait.status.value for wait in waits) == ["continued", "outstanding"]
+
+        # That turn ends: the held child's own continuation follows.
+        _succeed_run(db_session, runs[1])
+        poll_chat_waits(db_session, on_unknown=ChatWaitUnknownPolicy.SKIP)
+
+    runs = _runs_for_ticket(db_session, ticket.id)
+    assert len(runs) == 3, [run.run_code for run in runs]
+    waits = db_session.exec(select(ChatWait).where(ChatWait.thread_key == ticket.id)).all()
+    assert all(wait.status is ChatWaitStatus.CONTINUED for wait in waits)
+    assert {wait.command for wait in waits} == {COMMAND, "merge-queue wait abc"}
+    payload = take_continuation(db_session, runs[2].id)
+    assert payload is not None
+    assert payload.command == "merge-queue wait abc"
+    assert "merged" in payload.log_tail
 
 
 @pytest.mark.parametrize("rc", [1, None])

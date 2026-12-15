@@ -174,6 +174,9 @@ class OperationId(StrEnum):
     #: Bringing a tree's integration branch up to its base on request
     #: (`integration_branch_repairs.py`): what a conflict card needs.
     INTEGRATION_BRANCH_REPAIR = "integration_branch_repair"
+    #: Recording the base commit that delivered a ticket closed as already
+    #: shipped under another ticket (`delivery_operations.py`).
+    DELIVERY_RECORD = "delivery_record"
     #: A workflow agent's question, carried on past with a default
     #: (`operator_questions.py`), and the list a ticket shows of them.
     OPERATOR_QUESTION_ASK = "operator_question_ask"

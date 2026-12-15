@@ -225,7 +225,9 @@ def refresh_ceiling(
     external = ExternalLoad(cpus=0.0)
     if pool_name is CapacityPool.HOST:
         ceiling = resolve_host_ceiling(previous=previous)
-        external = host_external_load(ceiling, held_cpus=pool.held_cpus)
+        # What agents use past their bookings is the ledger's, not outside load:
+        # counted once, as overuse, rather than again in `external_cpus`.
+        external = host_external_load(ceiling, held_cpus=pool.held_cpus + pool.overuse_cpus)
     else:
         ceiling = resolve_ceiling(invoke=invoke, previous=previous, use_cache=use_cache)
     pool = load_pool(session, pool_name)
@@ -236,6 +238,7 @@ def refresh_ceiling(
     pool.probed_at = ceiling.probed_at
     pool.probe_error = "; ".join(error for error in (ceiling.error, external.error) if error)
     pool.external_cpus = external.cpus
+    pool.host_load_per_cpu = external.load_per_cpu
     session.add(pool)
     session.commit()
     return ceiling
@@ -340,6 +343,7 @@ def claim_pool_capacity(
     revision: int,
     count: int = 1,
     load_gate: bool = False,
+    count_overuse: bool = False,
 ) -> bool:
     """Book `cpus`/`memory_mb` (and `count` lease slots) against one pool, or say it did not fit.
 
@@ -357,6 +361,10 @@ def claim_pool_capacity(
     to look.
     """
     held_cpus = DockerCapacityPool.held_cpus
+    if count_overuse:
+        # Agent runs' use past their bookings (`docker_ledger.overuse_gate_cpus`),
+        # read from the same row `revision` pins.
+        held_cpus = held_cpus + DockerCapacityPool.overuse_cpus
     if load_gate:
         # Outside load counts as held for this claim (`docker_ledger.load_gate_cpus`
         # decided it applies, from the row `revision` pins).
@@ -633,6 +641,7 @@ def _book_capacity_for(
                 revision=revisions[pool],
                 count=booked(lease).count,
                 load_gate=gated[pool],
+                count_overuse=pool is CapacityPool.HOST,
             )
             for pool in pools
         ):

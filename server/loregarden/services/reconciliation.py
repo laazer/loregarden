@@ -43,8 +43,10 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from loregarden.services.base_delivery import record_base_holdings
+from loregarden.services.capacity.agent_overuse import sample_agent_overuse
 from loregarden.services.capacity.docker_reaper import reap_docker_leases
 from loregarden.services.chat_feature_loop import advance_feature_loops
+from loregarden.services.chat_wait_invariant import OUTSTANDING_CHAT_WAITS_NAME_A_LIVE_CHILD
 from loregarden.services.chat_wait_watch import poll_chat_waits
 from loregarden.services.dependency_release import mark_parked_waits
 from loregarden.services.done_ticket_ship import (
@@ -114,6 +116,7 @@ from loregarden.services.invariant_registry import (
     LATEST_UX_ANSWERS_IS_READABLE,
     LIVE_WORKSPACES_HAVE_REAL_REPOS,
     NEWEST_DESIGN_OUTPUT_IS_READ,
+    NO_COMMIT_IS_REFUSED_FOR_A_PATH_GIT_CANNOT_MATCH,
     NO_DIFF_TICKETS_WAIT_ON_NO_PLANNED_OVERLAP,
     NO_PIN_NAMES_AN_UNAVAILABLE_CODEX_MODEL,
     NO_STAGE_IS_REDISPATCHED_INTO_A_MISSING_REPO,
@@ -141,6 +144,7 @@ from loregarden.services.invariant_registry import (
     REFUSED_LANDINGS_WAIT_FOR_A_CHANGE,
     RELEASES_LEAVE_NO_PARKED_CHECKOUT,
     RELOAD_SENTINEL_STAYS_IN_LOREGARDEN,
+    REQUEUED_BLOCKS_LEAVE_NO_DECISION_CARD,
     REQUEUES_SUPERSEDE_EARLIER_REPORTS,
     REWORK_PAUSES_STAND_ON_CHARGED_ROUNDS,
     RUN_FILINGS_ARE_FINDINGS,
@@ -182,6 +186,7 @@ from loregarden.services.invariants import Invariant, run_invariant
 from loregarden.services.network_wait_resume import resume_network_waits
 from loregarden.services.nightly_canary import settle_canaries, start_due_canaries
 from loregarden.services.orphaned_orchestrations import ORCHESTRATIONS_OUTLIVE_NO_DRIVER
+from loregarden.services.orphaned_run_processes import reap_orphaned_run_processes
 from loregarden.services.orphaned_temp_processes import reap_orphaned_temp_processes
 from loregarden.services.parked_stage_resume import (
     resume_stranded_stages,
@@ -325,6 +330,9 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # Before the landings below: a landing waits for host capacity, and one
     # queued behind a lease this step would free waits its whole budget.
     SweepStep("reap_docker_leases", reap_docker_leases),
+    # After the reaper, so only leases still held are measured: what held agent
+    # runs use past their bookings, counted as held by the next claim.
+    SweepStep("sample_agent_overuse", sample_agent_overuse, at_startup=False),
     # Temp checkouts whose maker died before its `finally` (a server restart
     # mid land verification). Only a holder whose owner file names a process
     # that is gone; before the process sweep, which then stops whatever its
@@ -334,6 +342,11 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # has since deleted (a killed pytest never ran its teardown). Acts only on a
     # holder directory that is gone, so work still under way is never touched.
     SweepStep("reap_orphaned_temp_processes", reap_orphaned_temp_processes),
+    # Processes an agent's shell put in the background and left behind when its
+    # command ended: Claude Code runs each command in a session of its own, so
+    # the run's `killpg` never reaches them. Acts only on an adopted process
+    # whose session has ended, in a worktree no run holds.
+    SweepStep("reap_orphaned_run_processes", reap_orphaned_run_processes),
     # Periodic by the same rule: it selects only tickets with no agent run and
     # no orchestration behind them. It sits after the settlers so a stage they
     # just settled is read at its new status, and before `reconcile_all_parents`
@@ -500,6 +513,7 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # After the escapes go: a reason that is only a pointer to the Timeline tab
     # gets its failure's own words back from its error artifact (lg-tickets-reach-2976).
     _invariant(BLOCK_REASONS_NAME_A_CAUSE),
+    _invariant(NO_COMMIT_IS_REFUSED_FOR_A_PATH_GIT_CANNOT_MATCH),
     # Its stage cards close with it: an answer to one would re-run a stage a
     # closed ticket refuses (lg-carry-product-887's verify decision).
     _invariant(CLOSED_TICKETS_HOLD_NO_PENDING_CARDS),
@@ -651,6 +665,9 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # A chat turn its starter revived after a cancel while queued; report-only
     # (lg-workflow-integrity-3265).
     _invariant(CHAT_TURNS_CANCELLED_WHILE_QUEUED_STAY_UNSTARTED),
+    # A chat thread still waiting on a child that has exited: the watcher's own
+    # pass continues it (lg-carry-product-3302).
+    _invariant(OUTSTANDING_CHAT_WAITS_NAME_A_LIVE_CHILD),
     # A finished run's CLI card can never be answered; close it (3115).
     _invariant(FINISHED_RUNS_LEAVE_NO_WAITING_APPROVAL),
     _invariant(IDLE_TICKETS_ARE_HELD),
@@ -694,6 +711,10 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # replaced (lg-workflow-integrity-3217): it restates an answered question.
     # Before the next step, which skips a ticket with any open decision.
     _invariant(SPENT_REPORTS_RAISE_NO_OPEN_DECISION),
+    # The mirror image: a decision card the requeue of its own stage answered by
+    # clearing the block it asks about (lg-carry-product-3304). Beside the one
+    # above, and before the step that skips a ticket with any open decision.
+    _invariant(REQUEUED_BLOCKS_LEAVE_NO_DECISION_CARD),
     # A ticket re-blocked by the report of the run that asked a question the
     # operator answered while it still ran (blob-sprite-studio-194). Repaired as
     # the answer would have been: the stage is requeued and its drive resumed.

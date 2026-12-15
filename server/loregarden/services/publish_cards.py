@@ -39,6 +39,13 @@ def card_tip(root_id: str) -> str | None:
         return _CARD_TIPS.get(root_id)
 
 
+def is_publish_card(approval: Approval) -> bool:
+    """True for a tree's "Publish failed" card, pending or not."""
+    return approval.kind is ApprovalKind.HUMAN_ACTION and approval.title.startswith(
+        PUBLISH_CARD_PREFIX
+    )
+
+
 def publish_card_title(root: Ticket) -> str:
     return f"{PUBLISH_CARD_PREFIX}{root.external_id or root.id[:8]}"
 

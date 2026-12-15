@@ -102,14 +102,36 @@ def thread_key(
     raise ValueError(f"chat wait is not offered on {surface.value}")
 
 
+def outstanding_all(session: Session, surface: ChatSurface, key: str) -> list[ChatWait]:
+    """Every child this thread is watching, oldest first.
+
+    A turn that starts a push and a merge-queue wait registers both, so a thread
+    holds as many outstanding waits as it started children
+    (lg-carry-product-3302). Callers asking only *whether* the thread is waiting
+    use `outstanding_for`.
+    """
+    return list(
+        session.exec(
+            select(ChatWait)
+            .where(
+                ChatWait.surface == surface,
+                ChatWait.thread_key == key,
+                ChatWait.status == ChatWaitStatus.OUTSTANDING,
+            )
+            .order_by(col(ChatWait.registered_at))
+        ).all()
+    )
+
+
 def outstanding_for(session: Session, surface: ChatSurface, key: str) -> ChatWait | None:
-    return session.exec(
-        select(ChatWait).where(
-            ChatWait.surface == surface,
-            ChatWait.thread_key == key,
-            ChatWait.status == ChatWaitStatus.OUTSTANDING,
-        )
-    ).first()
+    """The thread's oldest outstanding wait, or None. 'Is this thread waiting?'"""
+    waits = outstanding_all(session, surface, key)
+    return waits[0] if waits else None
+
+
+def _already_registered(session: Session, surface: ChatSurface, key: str, pid: int) -> bool:
+    """This exact child is already watched — a repeated call, not a second child."""
+    return any(wait.pid == pid for wait in outstanding_all(session, surface, key))
 
 
 def continuation_depth(session: Session, run_id: str) -> int:
@@ -467,7 +489,7 @@ def register(
     if origin is None:
         return _refuse(ChatWaitRefuseReason.NO_IN_FLIGHT_TURN)
 
-    if outstanding_for(session, surface, key) is not None:
+    if _already_registered(session, surface, key, pid):
         return _refuse(ChatWaitRefuseReason.ALREADY_WAITING)
 
     reading = identify(pid)

@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -168,13 +169,36 @@ def _git(args: list[str], cwd: Path) -> subprocess.CompletedProcess:
     return run_git(args, cwd=cwd, capture_output=True, text=True)
 
 
-def _fail_text(result: subprocess.CompletedProcess, fallback: str) -> str:
-    return ((result.stderr or result.stdout) or fallback).strip()
+#: What a hook prints while it waits in the capacity queue (capacity-run.sh):
+#: true while printed, noise once the command has ended. A pre-push that waited
+#: 33 minutes left a publish failure of nothing but these, every two minutes.
+#: The line saying how the wait ended ("holding …", "exited …", "could not
+#: reserve …") is kept.
+_QUEUE_PROGRESS = re.compile(
+    r"^capacity:\s+(waiting for host capacity|ahead:|… and \d+ more holding)"
+)
 
+#: How much of a refused command's stderr the failure keeps. A pre-push run's
+#: whole output once made one chat message 1,979 lines long; the reason a push
+#: or commit stopped is at its end.
+_STDERR_TAIL_LINES = 25
 
 #: How much of a refused command's stdout the failure keeps: enough of the end
 #: to name what failed and why.
 _STDOUT_TAIL_LINES = 15
+
+
+def _tail(text: str, keep: int) -> list[str]:
+    """The last ``keep`` lines of ``text`` that are not queue progress."""
+    lines = [line for line in text.strip().splitlines() if not _QUEUE_PROGRESS.match(line)]
+    if len(lines) <= keep:
+        return lines
+    return [f"… {len(lines) - keep} earlier lines omitted", *lines[-keep:]]
+
+
+def _fail_text(result: subprocess.CompletedProcess, fallback: str) -> str:
+    text = (result.stderr or result.stdout or "").strip()
+    return "\n".join(_tail(text, _STDERR_TAIL_LINES)) or fallback
 
 
 def _refusal(result: subprocess.CompletedProcess[str], fallback: str, label: str) -> str:
@@ -186,7 +210,7 @@ def _refusal(result: subprocess.CompletedProcess[str], fallback: str, label: str
     line, while stdout said "nothing added to commit but untracked files present".
     """
     refusal = _fail_text(result, fallback)
-    tail = (result.stdout or "").strip().splitlines()[-_STDOUT_TAIL_LINES:]
+    tail = _tail(result.stdout or "", _STDOUT_TAIL_LINES)
     if not tail or not result.stderr:
         return refusal
     return refusal + f"\n{label} output ends:\n" + "\n".join(tail)
@@ -226,7 +250,7 @@ def _push(repo_root: Path, branch: str, head: str = "", *, base: str = "main") -
         return push_commit_as(repo_root, branch, head, base=base)
     push = _git(["push", "-u", "origin", branch], repo_root)
     if push.returncode != 0:
-        return StepResult("push", False, _fail_text(push, "git push failed"))
+        return StepResult("push", False, _push_failure(push))
     return StepResult("push", True, f"pushed {branch}")
 
 

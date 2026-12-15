@@ -13,20 +13,31 @@ from unittest import mock
 
 import pytest
 from loregarden.mcp.tools import execute_tool
-from loregarden.models.domain import GateOutcome, Ticket, TicketState, WorkItemType, Workspace
+from loregarden.models.domain import (
+    Artifact,
+    ArtifactKind,
+    GateOutcome,
+    Ticket,
+    TicketState,
+    WorkItemType,
+    Workspace,
+)
 from loregarden.services.git import git_automation
 from loregarden.services.git.git_merge_noco import merge_tips
 from loregarden.services.land_verification import land_verifier
 from loregarden.services.publish_ref import publish_ref_for
 from loregarden.services.publish_tree import publish_tree
 from loregarden.services.target_branch import read_branch_tips, resolve_target_branch
-from sqlmodel import Session
+from sqlmodel import Session, select
 from tests.repo_paths import OWN_CHECKOUT_ROOT
 from tests.test_tree_ux_section import FakeGitHub
 from tests.worktree_helpers import commit_on, git, make_repo, make_tree_ticket
 
 PASSING_SUITE = "python3 -c 'print(\"1 passed\")'"
-FAILING_SUITE = "python3 -c 'import sys; print(\"ImportError: no module\"); sys.exit(1)'"
+FAILING_SUITE = (
+    'python3 -c \'import sys; print("ImportError: no module"); '
+    'print("FAILED tests/test_x.py::test_y - assert 1 == 2"); sys.exit(1)\''
+)
 REGISTERED = "every_widget_is_settled"
 ANSWERS = {
     "existing": "0 rows: `select count(*) from widgets where settled = 0` on live",
@@ -205,6 +216,32 @@ def test_a_cut_that_fails_verification_is_not_pushed(session, workspace, repo, t
     assert pushed == "", "nothing was pushed"
     session.refresh(root)
     assert not root.landed_sha, "a refused publish records no published tip"
+
+
+def test_a_refused_cut_files_its_full_output_and_the_card_names_it(
+    session, workspace, repo, tmp_path
+):
+    root, fake = _published_tree(session, tmp_path, repo, workspace, suite=FAILING_SUITE)
+
+    with mock.patch.object(git_automation, "_gh", side_effect=fake):
+        outcome = publish_tree(session, root, workspace)
+
+    logs = session.exec(
+        select(Artifact).where(Artifact.ticket_id == root.id, Artifact.kind == ArtifactKind.LOG)
+    ).all()
+    assert len(logs) == 1, "the refused cut's output is filed once on the root"
+    body = json.loads(logs[0].content_json)
+    assert "ImportError: no module" in body["output"]
+    assert body["exit_code"] == 1
+    assert body["candidate_sha"] and body["branch"] == root.branch
+    assert f'"{logs[0].title}"' in outcome.detail, "the card points at the full output"
+    assert "FAILED tests/test_x.py::test_y - assert 1 == 2" in outcome.detail, "and names the test"
+    receipts = session.exec(
+        select(Artifact).where(
+            Artifact.ticket_id == root.id, Artifact.kind == ArtifactKind.LAND_VERIFICATION
+        )
+    ).all()
+    assert receipts == [], "a publish refusal is not a landing receipt"
 
 
 def test_a_cut_that_passes_verification_is_published(session, workspace, repo, tmp_path):

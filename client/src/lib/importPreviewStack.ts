@@ -47,12 +47,14 @@ export function groupImportBlockers(issues: ImportDraftIssue[]): string[] {
 /**
  * The same fold over the preview's own warnings, which arrive pre-formatted.
  *
- * Measured on the real corpus: the server returns one `<file>: missing parent —
- * import will fail unless parent is set` per file, so the Notes field renders
- * 56 copies of one sentence — the same wall `REPEATED` names, in a section the
- * operator reads right above a live Import button. A line carrying no `: ` is
- * its own reason and simply stays verbatim, so an unfamiliar warning is never
- * folded into a count that hides it.
+ * The fold is sentence-agnostic, and deliberately so: the preview no longer
+ * makes any statement about an item's parent — `importDraftIssues` answers that
+ * live — so what fills this field is whatever parse-time note the parser emits,
+ * one per file. At the corpus's 56 files that is still 56 copies of one
+ * sentence, the wall `REPEATED` names, in a section the operator reads right
+ * above a live Import button. A line carrying no `: ` is its own reason and
+ * simply stays verbatim, so an unfamiliar note is never folded into a count
+ * that hides it.
  */
 export function foldRepeatedImportNotes(notes: string[]): string[] {
   return foldByReason(

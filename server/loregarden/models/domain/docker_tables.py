@@ -103,6 +103,14 @@ class DockerCapacityPool(SQLModel, table=True):
     #: `server_default` because the pool rows are seeded by raw INSERTs in
     #: migrations that predate this column and name every column they knew of.
     external_cpus: float = Field(default=0.0, sa_column_kwargs={"server_default": "0"})
+    #: The load average per cpu measured with `external_cpus`, which scales how
+    #: long that load holds a claim back (`docker_ledger.load_patience_seconds`).
+    #: 0 is "not measured", which leaves the patience at its base.
+    host_load_per_cpu: float = Field(default=0.0, sa_column_kwargs={"server_default": "0"})
+    #: CPU held agent runs were measured using beyond what they booked, summed
+    #: (`agent_overuse`). Counted as held by every top-level host claim, with no
+    #: patience: it is the ledger's own holders, not the browser.
+    overuse_cpus: float = Field(default=0.0, sa_column_kwargs={"server_default": "0"})
 
     #: Bumped by every successful claim and release, so a racer can tell whether
     #: the pool moved under its read.
@@ -265,6 +273,9 @@ class DockerLease(SQLModel, table=True):
     #: How many readings the peak is over. A reading the sampler could not take
     #: does not count, so this is not the number of attempts.
     observed_peak_sample_count: int = 0
+    #: An agent run's process tree, measured in cpus over the last sampling window
+    #: (`agent_overuse`); 0.0 where it was not measured.
+    observed_cpus: float = Field(default=0.0, sa_column_kwargs={"server_default": "0"})
 
     #: How the held command ended, for a lease `capacity run` held: its exit
     #: status (128+N for signal N), and the host's free memory and load per cpu

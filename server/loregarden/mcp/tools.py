@@ -826,15 +826,25 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": McpTool.SEARCH_MEMORY,
         "description": (
-            "Search Obsidian notes and memory graph nodes, optionally scoped to a "
-            "workspace. Every reply carries a calibrated verdict diagnostic beside "
-            "basis; Ordering (distinct-term overlap) is not a confidence and refuses "
+            "Search Obsidian notes and memory graph nodes. Memory graph recall is "
+            "scoped to the INITIATIVE the ticket belongs to: a learning recorded in "
+            "any workspace of that initiative is returned, each hit labelled with the "
+            "workspace it came from, and workspace_slugs in the reply names the scope "
+            "that was searched. Vault notes stay scoped to workspace_slug alone. "
+            "Every reply carries a calibrated verdict diagnostic beside basis; "
+            "Ordering (distinct-term overlap) is not a confidence and refuses "
             "to be read as one."
         ),
         "inputSchema": _tool_schema(
             properties={
                 "query": _string_prop("Search text."),
                 "workspace_slug": _string_prop("Optional workspace slug to scope results."),
+                "ticket_id": _string_prop(
+                    "Optional ticket whose initiative widens graph recall to every "
+                    "workspace that initiative reaches. Omit it on an orchestrated "
+                    "run and the run's own ticket is used; when neither resolves, "
+                    "the scope is workspace_slug alone."
+                ),
                 "limit": _integer_prop("Max results per backend (default 20)."),
             },
             required=["query"],
@@ -938,6 +948,35 @@ _RUN_AWARE_HANDLERS = {
 }
 
 
+def _run_ticket_sanctions_tool(
+    session: Session, run_id: str, name: str, arguments: dict[str, Any]
+) -> bool:
+    """Whether the ticket this run belongs to has a rule naming this exact call.
+
+    The denial list stops a stage agent wandering into a tool it should not
+    reach; a ticket-scoped allowlist rule is a person deciding that this ticket
+    is the exception (lg-carry-product-3293). Without a `run_id` there is no
+    ticket to read a rule off, so nothing is sanctioned.
+    """
+    if not run_id:
+        return False
+    from loregarden.models.domain import AgentRun  # noqa: PLC0415
+    from loregarden.services.permission_allowlist import (  # noqa: PLC0415
+        ticket_allowlist_sanctions,
+    )
+
+    run = session.get(AgentRun, run_id)
+    if run is None or not run.ticket_id:
+        return False
+    return ticket_allowlist_sanctions(
+        session,
+        ticket_id=run.ticket_id,
+        stage_key=run.stage_key,
+        tool_name=name,
+        tool_input=arguments,
+    )
+
+
 @keeps_own_spec_edits
 def execute_tool(
     session: Session,
@@ -965,10 +1004,14 @@ def execute_tool(
     for exactly that reason. That gap is recorded debt (a9-create-ticket-mcp-tool),
     pending a2-per-agent-server-policy's real per-agent x per-server policy table.
     """
-    reject_orchestrated_tool_denial(name, orchestrated=orchestrated)
+    arguments = normalize_tool_arguments(name, arguments)
+    reject_orchestrated_tool_denial(
+        name,
+        orchestrated=orchestrated,
+        sanctioned=_run_ticket_sanctions_tool(session, run_id, name, arguments),
+    )
 
     svc = OrchestrationCallbackService(session)
-    arguments = normalize_tool_arguments(name, arguments)
     reject_orchestrated_argument_denial(name, arguments, orchestrated=orchestrated)
 
     table_handler = EXTENDED_TOOLS.get(name)

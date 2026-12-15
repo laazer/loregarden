@@ -21,6 +21,7 @@ from loregarden.services.orphaned_temp_processes import (
     reap_orphaned_temp_processes,
 )
 from loregarden.services.reconciliation import PERIODIC_STEPS
+from tests.slow_test_ceiling import load_factor
 
 #: Serves nothing, just stays up the way a leaked test server does. It writes
 #: its ready file once its SIGTERM disposition is set, so a test never deletes
@@ -41,19 +42,52 @@ def _sweep_on(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "sandbox", False)
 
 
+def _state(pid: int) -> str:
+    """The pid's process state letter, or "" once the pid is gone."""
+    shown = subprocess.run(
+        ["ps", "-o", "state=", "-p", str(pid)], capture_output=True, text=True, check=False
+    )
+    return shown.stdout.strip()[:1]
+
+
 def _alive(pid: int) -> bool:
+    """Running, not merely addressable.
+
+    `kill(pid, 0)` also succeeds for a process that has exited and is waiting to
+    be reaped: these orphans are reparented to pid 1, so between a SIGKILL and
+    that reap the pid is a zombie, and under machine contention that window has
+    outlasted a five-second wait. A zombie has exited, which is what the sweep
+    promised, so it counts as gone.
+    """
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
-    return True
+    return _state(pid) != "Z"
 
 
-def _wait_gone(pid: int, timeout: float = 5) -> bool:
-    deadline = time.monotonic() + timeout
+#: What a SIGKILLed sleeper needs to die and be reaped on an idle machine.
+WAIT_GONE_SECONDS = 5.0
+
+
+def _wait_gone(pid: int, timeout: float = WAIT_GONE_SECONDS) -> bool:
+    """Wait for the pid to exit, scaled by how loaded the machine is.
+
+    A land-verify runs this suite under xdist beside every other suite, and the
+    measured load factor there has reached 16: a flat five seconds is a wall
+    clock budget on a machine that is not giving this process a core. Scale it
+    the way the suite's own per-test ceiling does, so the assertion still means
+    'the sweep did not stop it' rather than 'the machine was busy'.
+    """
+    budget = timeout * load_factor()
+    deadline = time.monotonic() + budget
     while _alive(pid) and time.monotonic() < deadline:
         time.sleep(0.05)
-    return not _alive(pid)
+    if _alive(pid):
+        # Name what it is still doing: a bare False says nothing a fix can use.
+        print(f"pid {pid} still alive after {budget:.1f}s, ps state {_state(pid)!r}")
+        return False
+    return True
 
 
 @pytest.fixture
@@ -272,3 +306,19 @@ def test_a_sweep_turned_off_or_in_a_sandbox_lists_nothing(
 
 def test_the_sweep_runs_on_the_reconcile_timer() -> None:
     assert "reap_orphaned_temp_processes" in {step.name for step in PERIODIC_STEPS}
+
+
+def test_the_wait_for_a_pid_to_die_is_scaled_by_the_machine_load(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A loaded land-verify gets the same budget per core, not the same wall clock."""
+    # Patch the module object this test is running inside: under xdist the module
+    # can be imported as ``test_orphaned_temp_processes`` rather than
+    # ``tests.test_orphaned_temp_processes``, and the dotted-name form then patches
+    # a second copy while _wait_gone keeps reading the real load factor.
+    monkeypatch.setattr(sys.modules[__name__], "load_factor", lambda: 4.0)
+    started = time.monotonic()
+
+    assert not _wait_gone(os.getpid(), timeout=0.1)
+
+    assert time.monotonic() - started >= 0.4

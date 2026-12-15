@@ -15,6 +15,7 @@ from loregarden.services.operations.canary_operations import CANARY_OPERATIONS
 from loregarden.services.operations.canary_purge_operations import CANARY_PURGE_OPERATIONS
 from loregarden.services.operations.claude_login_operations import CLAUDE_LOGIN_OPERATIONS
 from loregarden.services.operations.conceptual import CONCEPTUAL_OPERATIONS
+from loregarden.services.operations.delivery_operations import DELIVERY_OPERATIONS
 from loregarden.services.operations.disk_operations import DISK_OPERATIONS
 from loregarden.services.operations.docker_capacity_operations import DOCKER_CAPACITY_OPERATIONS
 from loregarden.services.operations.fallback_chain_operations import FALLBACK_CHAIN_OPERATIONS
@@ -96,6 +97,7 @@ OPERATIONS: Mapping[OperationId, Operation] = {
         *TICKET_WRITES,
         *PULL_REQUEST_MERGES,
         *INTEGRATION_BRANCH_REPAIRS,
+        *DELIVERY_OPERATIONS,
         *OPERATOR_QUESTIONS,
         *OPERATOR_RELAY,
         *ASSERTED_CLAIMS,

@@ -16,6 +16,12 @@
  * Same contract as lore-eden's `ConfirmDialog`: focus trapped and returned,
  * Escape and the backdrop dismiss only while nothing is in flight, and a
  * required reason is required — whitespace does not count.
+ *
+ * The two dismiss CONTROLS — Cancel and the close icon — stay usable while the
+ * confirm is in flight, which is the whole of what that contract holds back:
+ * Escape and a backdrop click are dismissals a person makes by accident, and a
+ * button they press is not. Disabling them left an operator with a dialog they
+ * could only wait on, and a request that outlives the dialog either way.
  */
 
 import { useState, type ReactNode } from "react";
@@ -90,7 +96,7 @@ export function ConfirmDialog({
           </h2>
           {subtitle ? <p className="modal-subtitle">{subtitle}</p> : null}
         </div>
-        <IconCloseButton disabled={isSaving} onClick={onClose} />
+        <IconCloseButton onClick={onClose} />
       </div>
       <form
         onSubmit={(event) => {
@@ -120,7 +126,7 @@ export function ConfirmDialog({
           ) : null}
         </div>
         <div className="modal-footer">
-          <Button variant="secondary" disabled={isSaving} onClick={onClose}>
+          <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
           <Button
