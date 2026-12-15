@@ -57,6 +57,9 @@ from loregarden.services.done_ticket_ship import (
     probe_all_workspaces,
     retract_resolved_ships,
 )
+from loregarden.services.ghost_waiter_invariant import (
+    WAITING_LEASES_NAME_A_LIVE_LAUNCHER,
+)
 from loregarden.services.integration_branch_health import check_integration_branches
 from loregarden.services.intervention_review import run_weekly_reviews
 from loregarden.services.invariant_registry import (
@@ -690,6 +693,11 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # largest suite the hooks have measured on it (lg-carry-product-3354). Not at
     # startup: it shells out to the reaper, and boot is not where that belongs.
     _invariant(SCRATCH_VOLUMES_HOLD_A_SUITE, at_startup=False),
+    # Waiters holding a place in line for a command that is gone — a pre-push
+    # hook orphaned by a killed `git push` (lg-carry-product-3338). At startup
+    # too: a restart is exactly when the board carries ghosts from the session
+    # that ended, and the check is two reads and a `kill(pid, 0)`.
+    _invariant(WAITING_LEASES_NAME_A_LIVE_LAUNCHER),
     # Landed work that reaches no remote ref (lg-carry-product-3294). Not at
     # startup: the repair pushes, and boot is not where a network call belongs.
     _invariant(LANDINGS_REACH_A_REMOTE, at_startup=False),

@@ -146,6 +146,12 @@ class DockerLease(SQLModel, table=True):
     #: A shell the lease was taken from, when the caller supplied one. A pid that
     #: no longer exists settles liveness outright, with no docker call at all.
     holder_pid: int | None = None
+    #: The process whose death makes this reservation worthless: the `git push`
+    #: behind a pre-push hook, or the topmost ancestor below init. Resolved when
+    #: the lease is created, because an orphaned hook's chain no longer names it
+    #: (`capacity/capacity_launcher.py`). None when it could not be read, which
+    #: leaves the lease judged by `holder_pid` and the poll TTL alone.
+    launcher_pid: int | None = None
 
     #: A child lease draws on its parent's grant before the pools: a gate run
     #: inside an agent run that already holds capacity. `covered_*` is the part
