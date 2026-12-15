@@ -17,6 +17,7 @@ from loregarden.models.domain import (
     TicketState,
     WorkflowInstance,
 )
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.closed_workflow_sweep import close_workflows, open_workflows
 from loregarden.services.invariants import Invariant, Violation
 from loregarden.services.parked_stage_resume import rerun_unasked_awaits, resume_stranded_stages
@@ -174,11 +175,19 @@ def _waived_tickets_reading_otherwise(session: Session) -> list[Ticket]:
     correctly DONE — and that shape is reached by at least two histories without
     the row saying which, so a repair over it waives delivered work, which is
     worse than the state it repairs (finding 12ee00f2, 2026-12-12).
+
+    The note alone is not the record, which is why the ticket must also be
+    closed. `set_stage_status` now reserves the prefix, so no new note can be
+    planted — but a reader must not stand on the writer alone: the guard writes
+    the note only *while closing a ticket*, so an open ticket carrying one did
+    not get it from the guard whatever wrote it, and reporting such a row would
+    have the DEFECT repair waive live work on the reconcile timer.
     """
     rows = session.exec(
         select(Ticket, WorkflowInstance)
         .join(WorkflowInstance, onclause=col(WorkflowInstance.ticket_id) == col(Ticket.id))
         .where(col(Ticket.state) != TicketState.WONT_DO)
+        .where(col(Ticket.state).in_(CLOSED_TICKET_STATES))
         .where(col(WorkflowInstance.stages_json).contains(_WAIVED_WITH_TICKET))
     ).all()
     found: dict[str, Ticket] = {}

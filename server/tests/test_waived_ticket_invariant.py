@@ -30,6 +30,7 @@ from loregarden.models.domain import (
 from loregarden.services.invariant_registry import INVARIANTS
 from loregarden.services.invariants import run_invariant
 from loregarden.services.orchestration import OrchestrationService
+from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.tickets.ticket_state_service import choose
 from loregarden.services.workflow_invariants import WAIVED_TICKETS_READ_WONT_DO
 from loregarden.services.workflow_service import resolve_ticket_stages
@@ -211,3 +212,38 @@ def test_the_detector_reports_a_row_whose_sha_columns_are_empty_strings(
     assert (unstarted.landed_sha, unstarted.on_base_sha) == ("", "")
 
     assert run_invariant(db_session, WAIVED_TICKETS_READ_WONT_DO).found == 1
+
+
+# ---- The note is not the guard's alone -------------------------------------
+
+
+def test_an_agents_skip_reason_cannot_spoof_the_guards_waived_note(db_session: Session):
+    """A stage note is NOT written only by `closed_workflow_guard`.
+
+    `OrchestrationCallbackService.skip_stage` stores its caller's free-text
+    `reason` verbatim (truncated to 500) as that stage's `note`, in the same
+    `stages_json` rows the detector reads — and `agents/stage_context.py:94`
+    tells every stage agent to call it with a reason. So an agent's reason
+    beginning with the guard's marker plants the exact string the detector
+    keys on, on a ticket that is open and running. The DEFECT repair then
+    writes WONT_DO over live work on the next reconcile pass.
+    """
+    from tests.test_stage_pruning import OPTIONAL_STAGE, _setup
+
+    ticket, _instance_row, _stages, orch_run = _setup(db_session, external_id="waived-note-spoof")
+    OrchestrationCallbackService(db_session).skip_stage(
+        orch_run,
+        ticket,
+        stage_key=OPTIONAL_STAGE,
+        reason=f"{CLOSED_WITH_TICKET} (wont_do) while pending — upstream dependency dropped it",
+    )
+    db_session.commit()
+    db_session.expire_all()
+    db_session.refresh(ticket)
+    assert ticket.state is TicketState.IN_PROGRESS
+
+    result = run_invariant(db_session, WAIVED_TICKETS_READ_WONT_DO)
+
+    db_session.refresh(ticket)
+    assert result.found == 0, "an agent-written skip reason is not the guard's own record"
+    assert ticket.state is TicketState.IN_PROGRESS, "a live ticket was waived by the reconciler"

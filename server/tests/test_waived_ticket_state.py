@@ -34,7 +34,7 @@ import json
 from uuid import uuid4
 
 import pytest
-from loregarden.db.closed_workflow_guard import CLOSED_WITH_TICKET
+from loregarden.db.closed_workflow_guard import CLOSED_WITH_TICKET, reopen_stage_rows
 from loregarden.models.domain import (
     StageStatus,
     Ticket,
@@ -50,9 +50,11 @@ from loregarden.services.subtree_auto_run import mark_aggregator_done
 from loregarden.services.tickets.ticket_state_service import choose
 from loregarden.services.workflow_service import resolve_ticket_stages
 from loregarden.services.workflow_state import (
+    CALLER_WROTE_IT,
     derive_workflow,
     initial_stages_json,
     parse_stage_map,
+    parse_stage_notes,
     reconcile_workflow_state,
     set_stage_status,
 )
@@ -374,3 +376,68 @@ def test_mark_aggregator_done_still_closes_a_parent_with_no_terminal_stage(
     assert set(parse_stage_map(_instance(db_session, aggregator), stages).values()) == {
         StageStatus.WONT_DO
     }
+
+
+# ---- the note the guard's readers key on is the guard's alone ---------------
+
+
+def test_a_caller_supplied_note_cannot_claim_the_guards_reserved_prefix(
+    db_session: Session, unstarted: Ticket
+):
+    """`CLOSED_WITH_TICKET` is proof of authorship to two readers, and
+    `set_stage_status` is the only writer of a caller-supplied note — so a
+    `skip_stage` reason opening with it is stored attributed, not verbatim.
+    Without this an agent's reason plants the marker on an OPEN ticket and the
+    invariant's DEFECT repair waives live work on the reconcile timer.
+    """
+    _, stages = resolve_ticket_stages(db_session, unstarted)
+    first = min(stages, key=lambda s: s.order).key
+    instance = _instance(db_session, unstarted)
+    forged = f"{CLOSED_WITH_TICKET} (wont_do) while pending — upstream dropped it"
+
+    set_stage_status(unstarted, instance, stages, first, StageStatus.WONT_DO, note=forged)
+    db_session.add_all([unstarted, instance])
+    db_session.commit()
+
+    stored = parse_stage_notes(_instance(db_session, unstarted))[first]
+    assert not stored.startswith(CLOSED_WITH_TICKET), "the marker was claimed by its caller"
+    assert stored == f"{CALLER_WROTE_IT} {forged}", "the words themselves must survive"
+
+
+def test_an_ordinary_note_is_stored_verbatim(db_session: Session, unstarted: Ticket):
+    """The mirror, and the mutation the test above invites: a guard that
+    attributed every note would relabel the ordinary ones too."""
+    _, stages = resolve_ticket_stages(db_session, unstarted)
+    first = min(stages, key=lambda s: s.order).key
+    instance = _instance(db_session, unstarted)
+
+    set_stage_status(unstarted, instance, stages, first, StageStatus.WONT_DO, note="not needed")
+    db_session.add_all([unstarted, instance])
+    db_session.commit()
+
+    assert parse_stage_notes(_instance(db_session, unstarted))[first] == "not needed"
+
+
+def test_reopening_does_not_restore_a_stage_a_caller_pruned(db_session: Session, unstarted: Ticket):
+    """The second reader of the same prefix. `reopen_stage_rows` restores
+    exactly the stages the guard closed, so a caller's note claiming the prefix
+    would have a reopen un-prune a stage an agent deliberately skipped."""
+    _, stages = resolve_ticket_stages(db_session, unstarted)
+    first = min(stages, key=lambda s: s.order).key
+    instance = _instance(db_session, unstarted)
+    set_stage_status(
+        unstarted,
+        instance,
+        stages,
+        first,
+        StageStatus.WONT_DO,
+        note=f"{CLOSED_WITH_TICKET} (wont_do) while pending",
+    )
+    db_session.add_all([unstarted, instance])
+    db_session.commit()
+    stored = _instance(db_session, unstarted)
+    assert parse_stage_notes(stored)[first], "the fixture stored no note, so this asserts nothing"
+
+    reopened = reopen_stage_rows(stored.stages_json)
+
+    assert first not in reopened.keys
