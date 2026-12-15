@@ -53,6 +53,9 @@ class MapItemView(BaseModel):
     detail: str
     topic_id: str | None
     happened_at: datetime
+    #: The chat message holding the card this came from, to show it in the
+    #: thread; none on a ticket's map, or once the record is gone.
+    message_id: str | None = None
 
 
 class LivingMapView(BaseModel):
@@ -78,11 +81,17 @@ def living_map(session: Session, scope: MapScope, ref: str) -> LivingMapView:
         .where(LivingMapItem.scope == scope, LivingMapItem.scope_id == scope_id)
         .order_by(col(LivingMapItem.seq))
     ).all()
+    messages = {record.source_ref: record.message_id for record in read.records}
     return LivingMapView(
         scope=scope,
         scope_id=scope_id,
         title=title,
-        items=[MapItemView.model_validate(item, from_attributes=True) for item in items],
+        items=[
+            MapItemView.model_validate(item, from_attributes=True).model_copy(
+                update={"message_id": messages.get(item.source_ref)}
+            )
+            for item in items
+        ],
         sources=read.sources,
     )
 
