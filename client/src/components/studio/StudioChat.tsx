@@ -15,6 +15,8 @@ import { DriveActivityRow } from "../chat/DriveActivityRow";
 import { GardenBed } from "../chat/GardenBed";
 import { LiveThinkingStream } from "../chat/LiveThinkingStream";
 import { MarkdownContent } from "../chat/MarkdownContent";
+import { NoticeRun } from "../chat/NoticeRun";
+import { groupNoticeRuns } from "../chat/noticeRuns";
 import { StreamingReply } from "../chat/StreamingReply";
 import { PrimitiveParts } from "../chat/primitives/PrimitiveParts";
 import { Button } from "../ui/Button";
@@ -204,6 +206,8 @@ export const StudioChatMessages = memo(function StudioChatMessages({
   // `primitiveHistory` runs for the dock's artifacts panel, so the two surfaces
   // cannot disagree about a card they both render.
   const laterReplies = useMemo(() => laterUserReplies(shownMessages), [shownMessages]);
+  // Many notices in a row from the control plane read as one row (`NoticeRun`).
+  const threadItems = useMemo(() => groupNoticeRuns(shownMessages), [shownMessages]);
   // A push a later push of the same branch replaced collapses its card.
   const supersededPrCycles = useMemo(() => supersededPrCycleParts(shownMessages), [shownMessages]);
   const threadPlanIdentities = useMemo(
@@ -458,12 +462,23 @@ export const StudioChatMessages = memo(function StudioChatMessages({
     >
       {leadingContent}
       <SupersededPrCycles.Provider value={supersededPrCycles}>
-        {shownMessages.map((message) => (
-          <Fragment key={message.id}>
-            {renderTurn(message)}
-            {afterTurn?.(message)}
-          </Fragment>
-        ))}
+        {threadItems.map((item) =>
+          item.kind === "message" ? (
+            <Fragment key={item.message.id}>
+              {renderTurn(item.message)}
+              {afterTurn?.(item.message)}
+            </Fragment>
+          ) : (
+            // Keyed by the run's first notice, so a notice joining the run
+            // keeps it open or closed as the operator left it.
+            <Fragment key={item.messages[0].id}>
+              <NoticeRun messages={item.messages} renderTurn={renderTurn} />
+              {item.messages.map((message) => (
+                <Fragment key={message.id}>{afterTurn?.(message)}</Fragment>
+              ))}
+            </Fragment>
+          ),
+        )}
       </SupersededPrCycles.Provider>
       {trailingActivity}
       {hasTrailingAsk ? (
