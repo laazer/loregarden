@@ -188,6 +188,20 @@ def test_the_drive_never_raises_the_cap_without_asking():
     assert "max_parallel 1 when you do" in allowed
 
 
+def test_the_drive_leaves_an_autopilot_the_operator_turned_off_off():
+    """init-tinkercg-build-1, 2026-12-15: told to turn on any autopilot that was off,
+    a thread undid the operator's off and its 12h timer three times in a day."""
+    text = "\n".join(initiative_drive_blocks("Ship it", ["Done ledger: 0 of 1 … NOT finished."]))
+    allowed, asked = text.split("Ask first:")
+
+    assert "the autopilot off," not in allowed
+    assert (
+        "If the operator turned it off, or its timer or schedule stopped it, leave it off"
+        in allowed
+    )
+    assert "turning the autopilot back on after the operator turned it off" in asked
+
+
 def test_the_plan_view_carries_the_ledger(
     db_session: Session, workspace: Workspace, initiative: Ticket, milestone: Ticket
 ):

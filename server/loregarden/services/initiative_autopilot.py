@@ -643,6 +643,43 @@ class AutopilotRefusedError(ValueError):
     """The autopilot cannot be turned on for this plan, and why."""
 
 
+#: The actor a person's own switch is recorded under ("by human").
+OPERATOR_ACTOR = "human"
+
+
+def off_by_operator_or_clock(session: Session, initiative_id: str) -> AutopilotEvent | None:
+    """The event that turned it off, when only the operator may turn it back on.
+
+    That is the operator's own "Turn off", or its timer or schedule stopping it
+    (`stop_autopilot`). The breaker's pause and an agent's own turn-off are not:
+    an agent may clear those. None when it was last turned off by either of
+    those, or never.
+
+    Read while it is off: every writer of `autopilot = False` records one of
+    DISABLED, STOPPED or PAUSED as it does, so the newest of them is the reason
+    it is off now. (The STOPPED that `set_autopilot` writes for a stop already
+    past is written as it turns on, so a later turn-off always outdates it.)
+    """
+    latest = session.exec(
+        select(AutopilotEvent)
+        .where(
+            AutopilotEvent.initiative_id == initiative_id,
+            col(AutopilotEvent.action).in_(
+                (AutopilotAction.DISABLED, AutopilotAction.STOPPED, AutopilotAction.PAUSED)
+            ),
+        )
+        .order_by(col(AutopilotEvent.created_at).desc())
+        .limit(1)
+    ).first()
+    if latest is None:
+        return None
+    if latest.action == AutopilotAction.STOPPED:
+        return latest
+    if latest.action == AutopilotAction.DISABLED and latest.detail == f"by {OPERATOR_ACTOR}":
+        return latest
+    return None
+
+
 def _has_children(session: Session, root: Ticket) -> bool:
     if root.work_item_type == WorkItemType.INITIATIVE:
         return True  # members count too; an empty initiative just has nothing ready

@@ -26,15 +26,19 @@ from loregarden.agents.drive_posture import (
 
 #: Moves the thread takes without asking. Decided by the operator on 2026-12-12; on
 #: 2026-12-14 the operator took back raising max_parallel, after two threads raised a
-#: cap of 1 to 4 within an hour: a thread's autopilot runs one ticket at a time.
+#: cap of 1 to 4 within an hour: a thread's autopilot runs one ticket at a time. On
+#: 2026-12-15 the operator took back turning on an autopilot they turned off, or that
+#: stopped on its own timer, after a thread turned it back on three times that day.
 WITHOUT_ASKING = (
     "requeue a ticket; unlink a wrong or cyclic dependency; defer or settle stale findings; "
-    "turn the autopilot on (it runs at max_parallel 1 when you do); fix code, commit, push and open a PR; "
+    "turn the autopilot on when its breaker paused it or nobody turned it off (it runs at "
+    "max_parallel 1 when you do); fix code, commit, push and open a PR; "
     "enqueue a merge with loregarden_enqueue_merge; file a bug the initiative needs and fix it"
 )
 #: Moves that still need the operator's yes in this thread, beyond `ALWAYS_ASK_FIRST`.
 ASK_FIRST = (
     "max_parallel above 1 (the operator sets how much runs at once); "
+    "turning the autopilot back on after the operator turned it off or its timer stopped it; "
     "won't-do on work that was not delivered somewhere else; "
     "changing what the initiative is for (its scope or acceptance criteria)"
 )
@@ -57,8 +61,11 @@ def initiative_drive_blocks(title: str, ledger: Sequence[str]) -> list[str]:
         "2. Then move the initiative. Take the move that unblocks the most, in this order: "
         "a landing or publish that stalled (landed, not on main); a done item with no landing "
         "recorded (look for its work on main: if it is there, name the commit; if not, "
-        "requeue it); a blocked item (read the block and clear its cause); the autopilot off, "
-        "paused, or idle while items are ready (turn it on; it runs one at a time, and never raise max_parallel); a "
+        "requeue it); a blocked item (read the block and clear its cause); the autopilot "
+        "never turned on, paused by its breaker, or idle while items are ready (turn it on; it runs one at a "
+        "time, and never raise max_parallel). If the operator turned it off, or its timer or "
+        "schedule stopped it, leave it off: the tool refuses you, and you name it in your "
+        "last line as the decision you need; a "
         "needs_person item (put the exact decision to the operator, with your default).",
         "3. Keep going in the same turn while there is a move you can take. Stop only when "
         "every open item is running, waiting on running work, or needs the operator.",
