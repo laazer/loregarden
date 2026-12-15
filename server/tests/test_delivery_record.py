@@ -217,3 +217,49 @@ def test_the_mcp_tool_records_the_delivery_and_refuses_an_open_ticket(session, w
     make_tree_ticket(session, workspace, "lg-elsewhere-21")
     with pytest.raises(ValueError, match="not done"):
         _over_mcp(session, ticket_id="lg-elsewhere-21", commit=sha, reason=WHY)
+
+
+def _orphaned(repo, filename: str) -> str:
+    """A landing commit no ref reaches: a branch squashed away without a settled ref.
+
+    What `integration/lmkr-deployment-primitives-22` did to
+    lmkr-deployment-primitives-25 and -87 on 2026-12-15.
+    """
+    git(repo, "checkout", "-q", "-b", "integration/lg-squashed-away")
+    (repo / filename).write_text(filename)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", f"Land lg-elsewhere: {filename}")
+    sha = git(repo, "rev-parse", "HEAD").stdout.strip()
+    git(repo, "checkout", "-q", "main")
+    git(repo, "branch", "-q", "-D", "integration/lg-squashed-away")
+    return sha
+
+
+def test_a_landing_no_ref_reaches_is_recorded_because_the_recorder_never_can(
+    session, workspace, repo
+):
+    """`record_base_holdings` answers by ancestry against refs; there are none left here."""
+    ticket = _done(session, workspace, "lg-elsewhere-10")
+    ticket.landed_sha = _orphaned(repo, "orphan.txt")
+    ticket.landed_branch = "integration/lg-squashed-away"
+    session.add(ticket)
+    session.commit()
+    sha = _pushed(repo, "published.txt", "lg-squashed-away: the tree, squashed (#70)\n")
+
+    recorded = record_delivery(session, ticket, sha, WHY)
+
+    assert (recorded.commit, recorded.written) == (sha, True)
+    session.refresh(ticket)
+    assert ticket.on_base_sha == sha
+
+
+def test_a_landing_a_ref_still_reaches_is_refused(session, workspace, repo):
+    """While a ref reaches it, the recorder is the thing that answers."""
+    ticket = _done(session, workspace, "lg-elsewhere-11")
+    ticket.landed_sha = _unpushed(repo, "still-reachable.txt")
+    session.add(ticket)
+    session.commit()
+    sha = _pushed(repo, "other.txt", "fix: it (#513)\n\nTicket: lg-other-9\n")
+
+    with pytest.raises(ValueError, match="which a ref still reaches"):
+        record_delivery(session, ticket, sha, WHY)
