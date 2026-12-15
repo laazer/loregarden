@@ -13,8 +13,9 @@ timestamp back out of SQLite.
 from __future__ import annotations
 
 import logging
+import os
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from loregarden.config import settings
 from loregarden.core.timestamps import as_utc as _as_utc_aware
@@ -38,6 +39,14 @@ logger = logging.getLogger(__name__)
 #: its containers are confirmed to still be running, so the machine really is
 #: that busy, and freeing it would over-book a box that is genuinely loaded.
 OCCUPYING = (DockerLeaseStatus.HELD, DockerLeaseStatus.ORPHANED)
+
+#: How long a lease held by work inside the serving process may go unrenewed
+#: before `heartbeat_stale` reports it. Well under the shortest gate TTL (900s)
+#: and a sixteenth of the 1800s a queued publish would otherwise serve behind
+#: such a lease; well above the renew interval
+#: (`capacity_heartbeat.HEARTBEAT_INTERVAL_SECONDS`), so one missed write — a
+#: locked database, a slow sample — costs nothing.
+HEARTBEAT_BOUND_SECONDS = 120
 
 #: How far below the normal line the priority tier sits. Normal positions are
 #: tickets from a counter starting near zero; a prioritized waiter takes a fresh
@@ -240,6 +249,34 @@ def shortfalls(
         for resource, needed, held, outside, ceiling in checks
         if held + outside + needed > ceiling
     ]
+
+
+def in_server_hold(lease: DockerLease) -> bool:
+    """Whether this lease names the serving process itself as its holder.
+
+    A gate run or a land verification driven over MCP runs in a uvicorn worker
+    and stamps `holder_pid` with `os.getpid()`, which is alive for as long as
+    loregarden is up. `holder_gone` can therefore never free such a lease, so it
+    promises a renew instead (`capacity/capacity_heartbeat.py`).
+    """
+    return lease.holder_pid is not None and lease.holder_pid == os.getpid()
+
+
+def heartbeat_stale(lease: DockerLease, *, now: datetime | None = None) -> bool:
+    """Whether a lease that promised a renew has stopped performing it.
+
+    False for a lease that promised none: a null bound is "not judged by the
+    renew", never "stale". Reading it the other way would reclaim every
+    in-server lease written by a build older than the column, and over-booking
+    the host is the one failure this ledger exists to prevent.
+    """
+    bound = lease.heartbeat_bound_seconds
+    if bound is None:
+        return False
+    last = as_utc(lease.last_renewed_at) or as_utc(lease.granted_at) or as_utc(lease.requested_at)
+    if last is None:
+        return False
+    return (now or datetime.now(timezone.utc)) - last > timedelta(seconds=bound)
 
 
 def as_utc(stamp: datetime | None) -> datetime | None:

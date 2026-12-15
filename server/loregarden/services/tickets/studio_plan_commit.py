@@ -73,6 +73,18 @@ _DEPENDS_ON = "depends_on"
 _RELATED_TO = "related_to"
 
 
+def _document_row_body(document: TicketStudioPlanDocument) -> str:
+    """The body the document row WOULD carry, asked once for both callers.
+
+    `write_documents` passes `summary or title` and `write_document` refuses a
+    body that is blank after `strip()`. The pre-commit mirror has to ask its
+    refusals on this exact expression or the two drift: a summary of `"   "` is
+    truthy, so the title fallback never applies and the mirror read a body the
+    writer never sees (lg-carry-product-3342).
+    """
+    return document.summary or document.title
+
+
 class CommitLedger(BaseModel):
     """``ref → created external_id`` plus the edges landed, and both denominators.
 
@@ -307,7 +319,11 @@ class PlanCommit:
                     f"{label}: a document needs a title; it is the key later versions are "
                     "filed under"
                 )
-            body = document.summary or document.title
+            body = _document_row_body(document)
+            if not body.strip():
+                violations.append(
+                    f"{label}: a document needs a body; to retire one, write a version saying so"
+                )
             if len(body) > MAX_DOCUMENT_CHARS:
                 violations.append(
                     f"{label}: its summary is {len(body)} characters and the document limit "
@@ -528,7 +544,7 @@ class PlanCommit:
                 self.session,
                 ticket,
                 title=document.title,
-                body=document.summary or document.title,
+                body=_document_row_body(document),
                 kind=document.kind,
                 summary=document.summary,
             )
