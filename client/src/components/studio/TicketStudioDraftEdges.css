@@ -1,0 +1,56 @@
+/*
+ * The dependency and relation editor in the draft modal
+ * (TicketStudioDraftEdges.tsx). Chips over a list, because an edge is one
+ * short identifier and a column of them reads as a wall.
+ */
+
+.draft-edge-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 0 6px;
+  padding: 0;
+  list-style: none;
+}
+
+.draft-edge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 4px 1px 7px;
+  border-radius: 4px;
+  background: var(--bg3);
+}
+
+.draft-edge-ref {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--fs-micro);
+  color: var(--txh);
+}
+
+.draft-edge-remove {
+  border: none;
+  background: transparent;
+  padding: 0 2px;
+  cursor: pointer;
+  color: var(--txl);
+  font-size: var(--fs-small);
+  line-height: 1;
+}
+
+.draft-edge-remove:hover,
+.draft-edge-remove:focus-visible {
+  color: var(--txh);
+}
+
+.draft-edge-by-id {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.draft-edge-by-id .modal-field-label {
+  flex: none;
+}

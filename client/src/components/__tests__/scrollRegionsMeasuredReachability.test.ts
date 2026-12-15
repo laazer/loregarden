@@ -798,7 +798,14 @@ describe("bounded scrolling regions, measured on both axes", () => {
       .map((candidate) => candidate.selector)
       .sort();
     expect(sideways).toEqual(
-      [".branch-worktrees-info", ".lg-chat-prompt-row", ".running-lane-tabs", ".tab-bar-scroll", ".terminal-tabs"].sort(),
+      [
+        ".branch-worktrees-info",
+        ".lg-chat-prompt-row",
+        ".plan-review-table-wrap",
+        ".running-lane-tabs",
+        ".tab-bar-scroll",
+        ".terminal-tabs",
+      ].sort(),
     );
   });
 

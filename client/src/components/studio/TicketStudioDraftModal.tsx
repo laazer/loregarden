@@ -14,6 +14,7 @@ import { Button } from "../ui/Button";
 import { Select } from "../ui/Select";
 import { Textarea } from "../ui/Textarea";
 import { ModalShell } from "../ui/ModalShell";
+import { TicketStudioDraftEdges } from "./TicketStudioDraftEdges";
 
 const TYPE_OPTIONS = ["feature", "capability", "task", "bug", "milestone", "initiative"] as const;
 const PRIORITY_OPTIONS = [1, 2, 3] as const;
@@ -23,6 +24,12 @@ export interface TicketStudioDraftModalProps {
   allItems: TicketStudioDraftItem[];
   workflowOptions: StudioWorkflow[];
   isOpen: boolean;
+  /**
+   * The session's plan workspaces, for the workspace picker. An item's own slug
+   * is shown even when it is not in this list, so a stale draft never silently
+   * loses its choice.
+   */
+  planWorkspaces?: string[];
   readOnly?: boolean;
   onClose: () => void;
   onSave?: (item: TicketStudioDraftItem) => void;
@@ -38,6 +45,9 @@ function draftEquals(a: TicketStudioDraftItem, b: TicketStudioDraftItem): boolea
     a.priority === b.priority &&
     (a.workflow_template_slug ?? "") === (b.workflow_template_slug ?? "") &&
     a.selected === b.selected &&
+    a.workspace_slug === b.workspace_slug &&
+    a.depends_on.join("\n") === b.depends_on.join("\n") &&
+    a.related_to.join("\n") === b.related_to.join("\n") &&
     a.acceptance_criteria.join("\n") === b.acceptance_criteria.join("\n")
   );
 }
@@ -47,6 +57,7 @@ export function TicketStudioDraftModal({
   allItems,
   workflowOptions,
   isOpen,
+  planWorkspaces = [],
   readOnly = false,
   onClose,
   onSave,
@@ -63,7 +74,7 @@ export function TicketStudioDraftModal({
     }
     setDraft({ ...item, acceptance_criteria: [...item.acceptance_criteria] });
     setAcceptanceText(formatAcceptanceCriteriaText(item.acceptance_criteria));
-  }, [item?.ref, item?.title, item?.description, item?.work_item_type, item?.parent_ref, item?.priority, item?.workflow_template_slug, item?.selected, item?.acceptance_criteria]);
+  }, [item?.ref, item?.title, item?.description, item?.work_item_type, item?.parent_ref, item?.priority, item?.workflow_template_slug, item?.selected, item?.acceptance_criteria, item?.workspace_slug, item?.depends_on, item?.related_to]);
 
   const parentOptions = useMemo(
     () => allItems.filter((candidate) => candidate.ref !== item?.ref),
@@ -91,6 +102,12 @@ export function TicketStudioDraftModal({
   const hasCustomWorkflow = Boolean(
     nextDraft.workflow_template_slug &&
       !workflowSlugs.has(nextDraft.workflow_template_slug),
+  );
+  // Same decision for the workspace: a stale draft never silently loses its
+  // choice, so a slug this session's plan no longer registers is still offered
+  // and still selected.
+  const hasCustomWorkspace = Boolean(
+    nextDraft.workspace_slug && !planWorkspaces.includes(nextDraft.workspace_slug),
   );
 
   const patch = (patch: Partial<TicketStudioDraftItem>) => {
@@ -221,6 +238,48 @@ export function TicketStudioDraftModal({
         </div>
 
         <div className="modal-field">
+          <label className="modal-field-label" htmlFor="studio-draft-workspace">
+            Workspace
+          </label>
+          <Select
+            id="studio-draft-workspace"
+            className="btn-secondary filter-select"
+            style={{ width: "100%" }}
+            value={draft.workspace_slug}
+            disabled={readOnly}
+            onChange={(e) => patch({ workspace_slug: e.target.value })}
+          >
+            <option value="">No workspace (an initiative)</option>
+            {planWorkspaces.map((slug) => (
+              <option key={slug} value={slug}>
+                {slug}
+              </option>
+            ))}
+            {hasCustomWorkspace && (
+              <option value={nextDraft.workspace_slug}>
+                {nextDraft.workspace_slug} (not in this plan)
+              </option>
+            )}
+          </Select>
+        </div>
+
+        <TicketStudioDraftEdges
+          kind="dependency"
+          refs={draft.depends_on}
+          options={parentOptions}
+          readOnly={readOnly}
+          onChange={(depends_on) => patch({ depends_on })}
+        />
+
+        <TicketStudioDraftEdges
+          kind="relation"
+          refs={draft.related_to}
+          options={parentOptions}
+          readOnly={readOnly}
+          onChange={(related_to) => patch({ related_to })}
+        />
+
+        <div className="modal-field">
           <label className="modal-field-label" htmlFor="studio-draft-description">
             Description
           </label>
@@ -270,7 +329,7 @@ export function TicketStudioDraftModal({
         </Button>
         {!readOnly && onSave && (
           <Button variant="primary" disabled={!canSave} onClick={handleSave}>
-            Save to draft
+            Save draft item
           </Button>
         )}
       </div>

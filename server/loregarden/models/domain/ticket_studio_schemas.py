@@ -25,7 +25,35 @@ class TicketStudioDraftItem(SQLModel):
     # item so one commit can mix shapes — a feature planned in full while its
     # tasks, already scoped here, take a shorter path.
     workflow_template_slug: str = ""
+    # The workspace this item is created in; "" means the session's own. An
+    # `initiative` item carries none at all — it binds to no workspace. Named to
+    # match `create_ticket`'s own parameter, as `depends_on` and `related_to`
+    # match `create_ticket`'s `depends_on` and `link_relation`'s `related_to`.
+    workspace_slug: str = ""
+    # Refs of the draft items (or external ids of tickets predating the plan)
+    # this item waits for, and the ones it is merely related to. `default_factory`
+    # rather than `= []`: a shared class-level list would make one row's
+    # dependency appear silently on every other item in the draft.
+    depends_on: list[str] = Field(default_factory=list)
+    related_to: list[str] = Field(default_factory=list)
     selected: bool = True
+
+
+class TicketStudioPlanDocument(SQLModel):
+    """One entry in a plan's approved planning-document index.
+
+    The INDEX only. Document bodies are deliberately not drafted: 24 of them at
+    up to 122k chars inside `draft_json` is ~400KB shipped to the client on every
+    session poll. Bodies are written one per turn after the commit by
+    `ticket_documents.write_document`, which versions them by (ticket, kind, title).
+    """
+
+    ref: str
+    #: The draft ref of the ticket this document is recorded against.
+    ticket_ref: str = ""
+    kind: str = "document"
+    title: str
+    summary: str = ""
 
 
 class TicketStudioSurveyFinding(SQLModel):
@@ -89,6 +117,13 @@ class TicketStudioSessionUpdate(SQLModel):
     title: str | None = None
     brief: str | None = None
     parent_ticket_id: str | None = None
+    #: The workspaces this plan spans, validated against `workspaces` on write.
+    #: The session's own workspace is always one of them.
+    plan_workspaces: list[str] | None = None
+    #: The approved planning-document INDEX. On this update rather than a route of
+    #: its own: all 17 ticket-studio routes are ledgered legacy, and the criteria
+    #: add none.
+    documents: list[TicketStudioPlanDocument] | None = None
 
 
 class TicketStudioDraftUpdate(SQLModel):
@@ -129,6 +164,13 @@ class TicketStudioSessionView(SQLModel):
     active_turn_id: str | None = None
     reference_repos: list[ReferenceRepoView] = Field(default_factory=list)
     survey: list[TicketStudioSurveyFinding] = Field(default_factory=list)
+    #: The plan's workspaces, its approved document index, and the commit ledger.
+    #: The ledger is `{"items": {ref: external_id}, "edges": [...], "total_items":
+    #: int, "total_edges": int}` and is readable WHILE a commit runs, which is
+    #: where the in-flight and half-commit copy reads its counts from.
+    plan_workspaces: list[str] = Field(default_factory=list)
+    documents: list[TicketStudioPlanDocument] = Field(default_factory=list)
+    commit_ledger: dict[str, Any] = Field(default_factory=dict)
     created_at: datetime
     updated_at: datetime
 
