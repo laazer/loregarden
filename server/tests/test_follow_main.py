@@ -15,6 +15,8 @@ from pathlib import Path
 from unittest import mock
 
 import pytest
+from loregarden.agents.executors.approval_scope import HOME_CHAT_STAGE_KEY
+from loregarden.config import settings as real_settings
 from loregarden.dev_supervisor import STATE_DIR
 from loregarden.models.domain import (
     DoctorCheck,
@@ -32,6 +34,7 @@ from loregarden.services import doctor, follow_main, reload_hold
 from loregarden.services.doctor_dev_server import check_server_follows_main
 from loregarden.services.follow_main_status import FollowStatus, read_follow_status
 from loregarden.services.self_improve_restart import RELOAD_SENTINEL
+from loregarden.services.triage_service import TRIAGE_AGENT_ID
 from sqlmodel import Session
 from tests.factories import make_agent_run, make_orchestration_run, make_ticket, make_workspace
 from tests.repo_templates import from_template
@@ -122,6 +125,9 @@ def server_settings(repos: Repos):
         follow_main_hold_after_seconds=600.0,
         follow_main_hold_seconds=2700.0,
         follow_main_hold_cooldown_seconds=7200.0,
+        follow_main_drain_after_seconds=7200.0,
+        follow_main_drain_seconds=2700.0,
+        follow_main_behind_warn_seconds=1800.0,
     )
     with (
         mock.patch("loregarden.services.follow_main.settings", fake),
@@ -676,12 +682,12 @@ def _waited(hours: float) -> str:
 
 
 @pytest.mark.parametrize(
-    ("hours", "expected"), [(2.0, DoctorStatus.PASS), (21.0, DoctorStatus.WARN)]
+    ("hours", "expected"), [(0.25, DoctorStatus.PASS), (21.0, DoctorStatus.WARN)]
 )
 def test_a_wait_longer_than_a_whole_hold_is_a_doctor_warning(
     db_session: Session, workspace: Workspace, repos: Repos, hours, expected
 ):
-    """The hold's start delay, length and cooldown come to 2h55m; past that the hold cannot move it."""
+    """Past `follow_main_behind_warn_seconds` (30 min) behind main, the doctor says so."""
     follow_main._record(
         repos.server,
         FollowStatus(
@@ -700,3 +706,105 @@ def test_a_wait_longer_than_a_whole_hold_is_a_doctor_warning(
         assert "has waited 21h" in finding.finding
         assert "active_agent_runs" in finding.finding
         assert finding.remediation
+
+
+# ---- the bound: the server reaches main however busy the machine is -------
+
+#: Half an hour, not the CI poll's two minutes, to keep the test fast: the bound
+#: is clock time, and a slower tick can only make the reload later, never earlier.
+TICK = 1800.0
+
+
+def _chat_turn(session: Session, workspace: Workspace, n: int):
+    return make_agent_run(
+        session,
+        workspace_id=workspace.id,
+        ticket_id=None,
+        run_code=f"run_chat{n}",
+        agent_id=TRIAGE_AGENT_ID,
+        stage_key=HOME_CHAT_STAGE_KEY,
+        status=RunStatus.RUNNING,
+    )
+
+
+@pytest.mark.parametrize("drain_after", [7200.0, 0.0], ids=["bounded", "unbounded-control"])
+def test_follow_main_reloads_within_the_bound_while_work_is_continuously_in_flight(
+    db_session: Session, workspace: Workspace, repos: Repos, drain_after: float
+):
+    """The 2026-12-15 shape: a driven stage always running, and Drive chat turns
+    starting and ending between ticks, each one ending the hold. The server sat
+    14 hours behind main. With the bound it reloads within drain-after + drain +
+    one tick; the control (no drain) shows the same traffic never lets it reload.
+    """
+    _stalled_builtin_work(db_session, workspace, quiet_for=timedelta(0), with_agent=True)
+    landed = repos.land("server/app.py", "VERSION = 2\n")
+    start = 1_000.0
+    window = real_settings.follow_main_drain_seconds
+    now = start
+    chat = None
+    reloaded_at = None
+    # Past the bounded case's deadline: the control must still be waiting there.
+    horizon = start + real_settings.follow_main_drain_after_seconds + window + 2 * TICK
+    # Nothing lands during the loop, so one fetch answers every tick.
+    fetched = follow_main.fetch_base(repos.server, "main")
+    with (
+        mock.patch.object(real_settings, "follow_main_drain_after_seconds", drain_after),
+        mock.patch.object(follow_main, "fetch_base", return_value=fetched),
+    ):
+        while now <= horizon and reloaded_at is None:
+            if chat is None:
+                chat = _chat_turn(db_session, workspace, int(now))
+            else:
+                _finish(db_session, chat)
+                chat = None
+            with mock.patch.object(reload_hold, "_now", return_value=now):
+                status = _tick(db_session, workspace)
+                held = reload_hold.holds_starts()
+            if status.state is FollowMainState.RELOADING:
+                reloaded_at = now
+                assert held, "work started now would be killed by the reload"
+            elif drain_after and now >= start + drain_after:
+                assert status.state is FollowMainState.HOLDING
+                assert held, "a chat turn ended the drain's hold"
+                assert "run_stalled" in status.detail
+            now += TICK
+
+    if not drain_after:
+        assert reloaded_at is None
+        assert not repos.sentinel.exists()
+        return
+    assert reloaded_at is not None
+    assert start + drain_after + window <= reloaded_at <= start + drain_after + window + TICK
+    assert repos.head() == landed
+    assert repos.sentinel.exists()
+
+
+def test_a_wait_names_what_is_holding_it(db_session: Session, workspace: Workspace, repos: Repos):
+    _stalled_builtin_work(db_session, workspace, quiet_for=timedelta(0), with_agent=True)
+    repos.land("server/app.py", "VERSION = 2\n")
+
+    status = _tick(db_session, workspace)
+
+    assert status.state is FollowMainState.WAITING_FOR_IDLE
+    assert "active_agent_runs: run_stalled" in status.detail
+    assert "active_orchestrations: orch_stalled" in status.detail
+
+
+def test_a_server_behind_main_past_the_threshold_warns_naming_the_holder(
+    db_session: Session, workspace: Workspace, repos: Repos
+):
+    _stalled_builtin_work(db_session, workspace, quiet_for=timedelta(0), with_agent=True)
+    repos.land("server/app.py", "VERSION = 2\n")
+    _tick(db_session, workspace)
+    recorded = read_follow_status(repos.server)
+    follow_main._record(
+        repos.server,
+        FollowStatus(recorded.state, recorded.detail, recorded.head, recorded.at, _waited(0.75)),
+    )
+
+    finding = check_server_follows_main(db_session, workspace, repos.server)
+
+    assert finding.status is DoctorStatus.WARN
+    assert "has waited 0h 45m" in finding.finding
+    assert "run_stalled" in finding.finding
+    assert "2h behind main" in finding.remediation

@@ -22,6 +22,7 @@ refusal added back fails here.
 from __future__ import annotations
 
 import ast
+import functools
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -101,8 +102,14 @@ EXEMPT_TURN_STARTERS = {
 }
 
 
-def _callers(name: str) -> set[str]:
-    found: set[str] = set()
+@functools.cache
+def _calls_by_name() -> dict[str, frozenset[str]]:
+    """Every name called anywhere in the server, mapped to where it is called.
+
+    Parsed once for every case: parsing the whole tree per starter took each
+    case past the per-test ceiling.
+    """
+    found: dict[str, set[str]] = {}
     for path in SERVER.rglob("*.py"):
         tree = ast.parse(path.read_text(), filename=str(path))
         relative = path.relative_to(SERVER).as_posix()
@@ -112,10 +119,16 @@ def _callers(name: str) -> set[str]:
             for node in ast.walk(fn):
                 callee = node.func if isinstance(node, ast.Call) else None
                 called = getattr(callee, "id", None) or getattr(callee, "attr", None)
-                if called == name:
+                if called:
                     module_level = relative.startswith("api/")
-                    found.add(relative if module_level else f"{relative}:{fn.name}")
-    return found
+                    found.setdefault(called, set()).add(
+                        relative if module_level else f"{relative}:{fn.name}"
+                    )
+    return {called: frozenset(where) for called, where in found.items()}
+
+
+def _callers(name: str) -> set[str]:
+    return set(_calls_by_name().get(name, frozenset()))
 
 
 @pytest.mark.parametrize("starter", sorted(EXEMPT_TURN_STARTERS))
