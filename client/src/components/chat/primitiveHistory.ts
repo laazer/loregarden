@@ -46,6 +46,7 @@ const KIND_LABELS: Record<string, string> = {
   branch_history: "Branch history",
   commit: "Commit",
   qa: "Question",
+  operator_question: "Agent question",
   btw: "Aside",
   giphy: "GIF",
   review_shots: "Screenshots",

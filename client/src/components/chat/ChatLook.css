@@ -537,6 +537,13 @@
   max-width: min(520px, 92%);
 }
 
+/* A message kept for when the running turn ends (`queue_if_busy`). */
+.lg-chat-queued-note {
+  margin: 0;
+  font-size: var(--fs-small);
+  color: var(--txm);
+}
+
 .lg-chat-user-col > .lg-chat-user-bubble,
 .lg-chat-user-col > .lg-chat-user-stack {
   max-width: 100%;

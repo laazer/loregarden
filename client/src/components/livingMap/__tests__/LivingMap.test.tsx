@@ -23,6 +23,7 @@ function item(overrides: Partial<MapItem>): MapItem {
     topic_id: null,
     happened_at: "2026-10-27T10:00:00Z",
     message_id: null,
+    card_kind: null,
     ...overrides,
   };
 }

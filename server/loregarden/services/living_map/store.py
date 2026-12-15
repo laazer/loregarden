@@ -56,6 +56,9 @@ class MapItemView(BaseModel):
     #: The chat message holding the card this came from, to show it in the
     #: thread; none on a ticket's map, or once the record is gone.
     message_id: str | None = None
+    #: The card's `primitive` (``qa``, ``todo_list``, ``kanban``…), so the chat
+    #: workbench names the card a row stands for; none on a ticket's map.
+    card_kind: str | None = None
 
 
 class LivingMapView(BaseModel):
@@ -81,19 +84,21 @@ def living_map(session: Session, scope: MapScope, ref: str) -> LivingMapView:
         .where(LivingMapItem.scope == scope, LivingMapItem.scope_id == scope_id)
         .order_by(col(LivingMapItem.seq))
     ).all()
-    messages = {record.source_ref: record.message_id for record in read.records}
+    records = {record.source_ref: record for record in read.records}
     return LivingMapView(
         scope=scope,
         scope_id=scope_id,
         title=title,
-        items=[
-            MapItemView.model_validate(item, from_attributes=True).model_copy(
-                update={"message_id": messages.get(item.source_ref)}
-            )
-            for item in items
-        ],
+        items=[_view(item, records.get(item.source_ref)) for item in items],
         sources=read.sources,
     )
+
+
+def _view(item: LivingMapItem, record: MapRecord | None) -> MapItemView:
+    view = MapItemView.model_validate(item, from_attributes=True)
+    if record is None:
+        return view
+    return view.model_copy(update={"message_id": record.message_id, "card_kind": record.card_kind})
 
 
 def _read(session: Session, scope: MapScope, ref: str) -> tuple[str, str, RecordRead]:

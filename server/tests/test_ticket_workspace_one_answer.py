@@ -174,8 +174,15 @@ MIN_FILES_SCANNED = 500
 #: not nullable), Drive asking whether a thread's pushed work is landing. Main
 #: `ddaa65e7` measures 43 with the same walk and the other 43 sites are identical,
 #: so this is package growth, not reach.
+#: 45 on `claude/queued-chat-answer` (2026-12-15): one site added,
+#: `services/branch_triage_run_service._start_next_queued_for`'s
+#: `session.get(Workspace, assistant.workspace_id)` on a `BranchTriageMessage`
+#: receiver (`workspace_id: str`, not nullable), a branch turn's end finding its
+#: thread's key to start the operator's kept message. Main `cdaf2e3bf5` measures
+#: 44 and the diff against it adds this one lookup and no other, so this is
+#: package growth, not reach.
 #: Move this number only with that distinction measured and written down.
-NON_NULLABLE_RECEIVER_LOOKUPS = 44
+NON_NULLABLE_RECEIVER_LOOKUPS = 45
 
 #: Receiver prefixes the walk must see through, because real sites use them.
 #: Spelled as a comment rather than a list: `self.ticket`, `orch.ticket` and

@@ -30,14 +30,20 @@ from loregarden.services.branch_triage_chat_service import (
     latest_pending_turn,
 )
 from loregarden.services.chat_primitives import EMPTY_PARTS_JSON, cli_card_corrector, settle_reply
+from loregarden.services.chat_queue import (
+    ChatThreadGoneError,
+    QueueSurface,
+    register_surface,
+    start_next_queued,
+)
 from loregarden.services.chat_run_cancel import request_chat_run_cancel
 from loregarden.services.chat_thinking import finish_chat_turn_thinking, with_thinking_part
 from loregarden.services.chat_turn_survival import turn_agent_is_gone
 from loregarden.services.chat_wait import (
     attach_continuation_run,
+    branch_thread_parts,
     cancel_wait,
     continuation_blocks,
-    outstanding_for,
     take_continuation,
     thread_key,
 )
@@ -77,12 +83,9 @@ def start_branch_triage_run(
             f"{TRIAGE_AGENT_NAME} is still working on this branch — wait for the current "
             "turn to finish."
         )
-    wait_key = thread_key(ChatSurface.BRANCH_TRIAGE, workspace_slug=workspace.slug, branch=branch)
-    if outstanding_for(session, ChatSurface.BRANCH_TRIAGE, wait_key) is not None:
-        raise BranchTriageConflictError(
-            f"{TRIAGE_AGENT_NAME} is still working on this branch — wait for the current "
-            "turn to finish."
-        )
+    # An outstanding wait does not refuse the operator: the wait holds while
+    # their turn runs (`chat_wait_watch.held_by_a_turn_in_flight`). A card's
+    # answer sent while a turn runs is kept instead of refused (`chat_queue`).
 
     user_message = BranchTriageMessage(
         workspace_id=workspace.id,
@@ -192,7 +195,26 @@ def _settle(
                 run.finished_at = datetime.now(timezone.utc)
             session.add(run)
     session.commit()
+    _start_next_queued_for(session, assistant)
     return assistant
+
+
+def _start_next_queued_for(session: Session, assistant: BranchTriageMessage) -> None:
+    workspace = session.get(Workspace, assistant.workspace_id)
+    if workspace is None:
+        logger.warning(
+            "Branch chat %s names workspace %s which is gone; its queued messages stay",
+            assistant.branch,
+            assistant.workspace_id,
+        )
+        return
+    start_next_queued(
+        session,
+        ChatSurface.BRANCH_TRIAGE,
+        thread_key(
+            ChatSurface.BRANCH_TRIAGE, workspace_slug=workspace.slug, branch=assistant.branch
+        ),
+    )
 
 
 def _start_turn(session: Session, assistant: BranchTriageMessage) -> bool:
@@ -361,6 +383,8 @@ def fail_interrupted_branch_triage_turns(
         settled.append(assistant)
     if settled:
         session.commit()
+    for assistant in settled:
+        _start_next_queued_for(session, assistant)
     return settled
 
 
@@ -394,3 +418,28 @@ def cancel_branch_triage_turn(
         return None
 
     return _settle(session, pending.id, content=message, status="failed")
+
+
+def _workspace_branch(session: Session, key: str) -> tuple[Workspace, str]:
+    slug, branch = branch_thread_parts(key)
+    workspace = session.exec(select(Workspace).where(Workspace.slug == slug)).first()
+    if workspace is None:
+        raise ChatThreadGoneError(f"Workspace {slug} is gone")
+    return workspace, branch
+
+
+def _branch_busy(session: Session, key: str) -> bool:
+    workspace, branch = _workspace_branch(session, key)
+    return latest_pending_turn(session, workspace.id, branch) is not None
+
+
+def _start_queued_branch_turn(session: Session, key: str, content: str):
+    workspace, branch = _workspace_branch(session, key)
+    _user, assistant = start_branch_triage_run(session, workspace, branch, content)
+    return lambda: schedule_branch_triage_turn(assistant.id)
+
+
+register_surface(
+    ChatSurface.BRANCH_TRIAGE,
+    QueueSurface(busy=_branch_busy, start=_start_queued_branch_turn),
+)
