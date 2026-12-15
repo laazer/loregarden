@@ -204,6 +204,7 @@ from loregarden.services.runs.run_service import (
     settle_orphaned_agent_runs,
     settle_stranded_stages,
 )
+from loregarden.services.scratch_space_invariant import SCRATCH_VOLUMES_HOLD_A_SUITE
 from loregarden.services.stranded_drives import FAILED_DRIVES_CONTINUE_PAST_FINISHED_STAGES
 from loregarden.services.temp_holders import sweep_orphaned_holders
 from loregarden.services.terminal_stage_sweep import finish_parked_terminal_tickets
@@ -684,6 +685,10 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # startup — the boot reaper has just run, and a turn spared there is spared
     # on purpose; this pass is what settles it later.
     _invariant(PENDING_CHAT_TURNS_NAME_A_LIVE_AGENT, at_startup=False),
+    # The scratch volume every test suite writes its basetemp to, against the
+    # largest suite the hooks have measured on it (lg-carry-product-3354). Not at
+    # startup: it shells out to the reaper, and boot is not where that belongs.
+    _invariant(SCRATCH_VOLUMES_HOLD_A_SUITE, at_startup=False),
     # A finished run's CLI card can never be answered; close it (3115).
     _invariant(FINISHED_RUNS_LEAVE_NO_WAITING_APPROVAL),
     _invariant(IDLE_TICKETS_ARE_HELD),

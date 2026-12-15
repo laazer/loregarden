@@ -124,7 +124,34 @@ push_run_finish() {
     --files "$RAN_FILES" --full-suite-reason "$FULL_SUITE_REASON" ${requested[@]+"${requested[@]}"} ||
     echo "pre-push: WARNING: could not record this run in push_run_log.py; the push itself is unaffected" >&2
 }
-trap 'rc=$?; progress_finish "$rc"; push_run_finish "$rc"; rm -rf "$RUN_TEMP" 2>/dev/null || true' EXIT
+# This run's own basetemp: measured on the way out, then removed. The size is
+# the only honest source for "how much room one suite needs" (scratch_space.py),
+# and the removal is the only thing that ever removes it, so a failure to remove
+# is said out loud rather than swallowed — the next run inherits the space.
+release_pytest_temp_root() {
+  local size_kb
+  size_kb="$(du -sk "$RUN_TEMP" 2>/dev/null | cut -f1)"
+  if [ -n "$size_kb" ]; then
+    bash "$LEFTHOOK_SCRIPTS/server_python.sh" "$LEFTHOOK_SCRIPTS/scratch_space.py" record \
+      --repo "$ROOT" --volume "${TMPDIR:-/tmp}" --bytes "$((size_kb * 1024))" ||
+      echo "server-tests: WARNING: could not record this run's scratch use; the run itself is unaffected" >&2
+  fi
+  if [ -d "$RUN_TEMP" ] && ! rm -rf "$RUN_TEMP" 2>/dev/null; then
+    echo "server-tests: WARNING: could not remove this run's temp root $RUN_TEMP" \
+      "($(du -sh "$RUN_TEMP" 2>/dev/null | cut -f1) on ${TMPDIR:-/tmp}); a later run reaps it by pid" >&2
+  fi
+}
+
+# A failure on a volume that has less room than a suite is known to need is
+# ENOSPC, whatever test it surfaced in. Said here with the volume, its free bytes
+# and the reaper, so the first failure above is read for what it is.
+report_scratch_space_on_failure() {
+  [ "$1" -eq 0 ] && return 0
+  bash "$LEFTHOOK_SCRIPTS/server_python.sh" "$LEFTHOOK_SCRIPTS/scratch_space.py" check \
+    --repo "$ROOT" --path "${TMPDIR:-/tmp}" >/dev/null || true
+}
+
+trap 'rc=$?; progress_finish "$rc"; push_run_finish "$rc"; report_scratch_space_on_failure "$rc"; release_pytest_temp_root' EXIT
 STEPS=5
 [ -n "$LINT_ONLY" ] && STEPS=3
 progress_begin "server-tests" "$STEPS"
@@ -225,6 +252,15 @@ export LOREGARDEN_TEST_COUNT_FILE="$RUN_TEMP/test-count.json"
 export LOREGARDEN_FILE_DURATIONS_FILE="$RUN_TEMP/file-durations.json"
 WALL_LIMIT=(python3 "$LEFTHOOK_SCRIPTS/wall_limit.py" --seconds "$TEST_WALL_LIMIT_SECONDS"
   --elapsed "$((SECONDS - RUN_STARTED))" --durations "$LOREGARDEN_FILE_DURATIONS_FILE" --)
+
+# Before pytest writes a byte: a volume with less room than a suite has been
+# measured to need will fail, and it will fail inside whichever test was writing.
+# Say it here instead, with the volume, its free bytes and the reaper to run.
+# Unmeasured means no requirement, so this passes until a run has measured one.
+if ! bash "$LEFTHOOK_SCRIPTS/server_python.sh" "$LEFTHOOK_SCRIPTS/scratch_space.py" check \
+  --repo "$ROOT" --path "${TMPDIR:-/tmp}"; then
+  exit 2
+fi
 
 if [ -z "$TARGETS" ]; then
   FULL_SUITE_REASON="${SELECT_REASON:-selection unavailable}"
