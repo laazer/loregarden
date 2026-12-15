@@ -53,6 +53,9 @@ from loregarden.services.done_ticket_blocks import (
     DONE_TICKETS_CARRY_NO_BLOCK,
     WONT_DO_TICKETS_CARRY_NO_BLOCK,
 )
+from loregarden.services.duplicate_push_invariant import (
+    NO_TWO_PUSHES_OF_ONE_REF_RUN_TWO_SUITES,
+)
 from loregarden.services.external_run_boundary import EXTERNAL_RUNS_RECORD_THEIR_START
 from loregarden.services.fanout_attempt_invariant import (
     FANOUT_ATTEMPTS_END_WITH_THEIR_RUN,
@@ -269,6 +272,7 @@ INVARIANTS: tuple[Invariant, ...] = (
     NO_TICKET_IS_BLOCKED_BY_A_LIVE_RUN,
     NO_TICKET_IS_STRANDED_BY_A_REFUSED_OVERLAP_WAIT,
     NO_TICKET_DEPENDS_ON_AN_ANCESTOR,
+    NO_TWO_PUSHES_OF_ONE_REF_RUN_TWO_SUITES,
     LANDED_WORK_IS_COMMITTED,
     LANDINGS_CARRY_THE_WORK,
     LAND_VERIFICATION_RAN,
