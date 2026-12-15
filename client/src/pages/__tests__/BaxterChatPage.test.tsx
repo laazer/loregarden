@@ -858,7 +858,7 @@ describe("BaxterChatPage", () => {
     );
   });
 
-  it("lists the thread in the workbench's one Map card, each row a jump to its card", async () => {
+  it("draws the thread in the workbench's one Map card, each row's details a jump to its card", async () => {
     const threads = fakeChatServer();
     threads.set("s9", {
       id: "s9",
@@ -897,6 +897,7 @@ describe("BaxterChatPage", () => {
           happened_at: "2026-07-29T09:00:01Z",
           message_id: "m2",
           card_kind: "qa",
+          card_keys: ["m2:0"],
         },
       ],
       sources: [],
@@ -912,12 +913,14 @@ describe("BaxterChatPage", () => {
     const turn = container.querySelector<HTMLElement>('.lg-chat-turn--assistant[data-message-id="m2"]');
     expect(turn).not.toBeNull();
 
+    fireEvent.click(row);
+    const answer = within(workbench).getByRole("button", { name: "Answer in thread" });
     // jsdom has no scrollIntoView; stand one in for this assertion only.
     const original = Element.prototype.scrollIntoView;
     const scrolled = jest.fn();
     Element.prototype.scrollIntoView = scrolled;
     try {
-      fireEvent.click(row);
+      fireEvent.click(answer);
       expect(scrolled.mock.instances[0]).toBe(turn);
     } finally {
       Element.prototype.scrollIntoView = original;

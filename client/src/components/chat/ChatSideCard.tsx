@@ -7,12 +7,12 @@ import type {
   FeatureLoopStartRequest,
 } from "../../api/chatWorkbenchTypes";
 import { useDialogDismiss } from "../../hooks/useDialogDismiss";
+import { LivingMap } from "../livingMap/LivingMap";
 import { Button } from "../ui/Button";
 import { ChatPromptRow } from "./ChatPromptRow";
 import { ChangesCard } from "./workbench/ChangesCard";
 import { FeatureCard } from "./workbench/FeatureCard";
 import { FinishCard } from "./workbench/FinishCard";
-import { MapCard } from "./workbench/MapCard";
 import { ScopeCard } from "./workbench/ScopeCard";
 import { WorkbenchCard } from "./workbench/WorkbenchCard";
 import "./ChatSideCard.css";
@@ -50,10 +50,11 @@ export interface ChatWorkbenchState {
  * main and starts a drive to finish it; Scope says what the chat is about and
  * where it runs; Feature holds the
  * feature loop's criteria and what waits on the operator; Changes & runs is
- * the branch and the loop's agent runs; Map is everything the thread holds,
- * each item once: what waits on you, what is open, what was settled, and the
- * cards Baxter sent, which were otherwise only findable by scrolling back;
- * and Suggestions is what to ask next.
+ * the branch and the loop's agent runs; Map is the conversation's living map,
+ * everything the thread holds drawn once on its vine (what waits on you, what
+ * is open, what was settled), each card Baxter sent marked on the row it
+ * belongs to and gathered under the Sent lens; and Suggestions is what to ask
+ * next.
  *
  * The prompts live here only while the workbench is open; the page draws them
  * under the composer when it is closed.
@@ -82,7 +83,7 @@ export function ChatSideCard({
   /** History, New chat and the toggle that hides this card (ChatPanelControls). */
   controls: ReactNode;
   workbench: ChatWorkbenchState;
-  /** The open chat, whose living map the Map card lists; "" before it has one. */
+  /** The open chat, whose living map the Map card draws; "" before it has one. */
   sessionId: string;
 }) {
   useDialogDismiss(overlay ? onCollapse : null);
@@ -144,7 +145,24 @@ export function ChatSideCard({
           hasLoop={workbench.feature !== null}
         />
 
-        <MapCard sessionId={sessionId} onShowInThread={jumpTo} onOpenGallery={onOpenGallery} />
+        <WorkbenchCard
+          title="Map"
+          action={
+            <Button variant="plain" className="chat-side-card-link" onClick={onOpenGallery}>
+              Gallery
+            </Button>
+          }
+        >
+          {sessionId ? (
+            <LivingMap scope="chat" scopeRef={sessionId} onShowInThread={jumpTo} />
+          ) : (
+            <p className="chat-side-card-empty">
+              Start the conversation, and its plans, questions and topics, and the tickets, boards
+              and diffs Baxter sends, are mapped here as they happen. Open the gallery to see every
+              kind of card.
+            </p>
+          )}
+        </WorkbenchCard>
 
         {prompts.length ? (
           <WorkbenchCard title="Suggestions">

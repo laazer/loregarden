@@ -202,6 +202,56 @@ def test_every_card_a_turn_sent_is_filed_once_with_its_kind_and_message(db_sessi
     assert len({i.id for i in view.items}) == len(view.items)
 
 
+def test_each_card_sent_is_carried_by_one_row_and_counted_as_the_thread_counts_it(db_session, chat):
+    # The Sent lens counts these keys, and it must count what the old Cards
+    # list counted: one per card the thread shows, a re-emitted plan once.
+    thread, say = chat
+    ticket = {"primitive": "ticket", "ticket_id": "lg-x-9", "title": "Kiln"}
+    plan = {
+        "primitive": "todo_list",
+        "plan_id": "Ship",
+        "title": "Ship it",
+        "items": [{"id": "a", "text": "Build"}, {"id": "b", "text": "Land"}],
+    }
+    first = say(
+        "assistant",
+        3,
+        ticket,
+        {"primitive": "kanban", "title": "Release board"},
+        {
+            "primitive": "qa",
+            "items": [{"id": "q1", "question": "Today?"}, {"id": "q2", "question": "Who?"}],
+        },
+        plan,
+    )
+    later = say(
+        "assistant",
+        4,
+        ticket,
+        {
+            **plan,
+            "items": [{"id": "a", "text": "Build", "checked": True}, {"id": "b", "text": "Land"}],
+        },
+        {"primitive": "todo_list", "owner": "user", "items": [{"id": "c", "text": "Mine"}]},
+    )
+
+    view = living_map(db_session, MapScope.CHAT, thread.id)
+
+    mine = {first.id, later.id}
+    carried = {i.title: i.card_keys for i in view.items if i.card_keys and i.message_id in mine}
+    assert carried == {
+        # Relayed twice: one row, two cards.
+        "Kiln": [f"{first.id}:0", f"{later.id}:0"],
+        "Release board": [f"{first.id}:1"],
+        # A question card is its first question's row, not a row of its own.
+        "Today?": [f"{first.id}:2"],
+        # Re-emitted under its id: one card, as the thread shows only the latest.
+        "Ship it": ["plan:id:ship"],
+        "Your checklist": [f"{later.id}:2"],
+    }
+    assert len({key for keys in carried.values() for key in keys}) == 6
+
+
 def test_an_agents_question_takes_its_state_from_the_inbox_and_is_one_item(db_session, chat):
     thread, say = chat
     ticket = make_ticket(db_session, workspace_id=make_workspace(db_session, slug="lm-q").id)
