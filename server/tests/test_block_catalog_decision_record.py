@@ -42,6 +42,7 @@ from loregarden.services.ux_answers import (
 )
 from sqlmodel import Session
 from tests.factories import make_ticket, make_workspace
+from tests.repo_paths import REPO_ROOT
 
 RECORD_TOOL = "loregarden_record_ux_answers"
 SERVER_PACKAGE = Path(__file__).resolve().parents[1] / "loregarden"
@@ -459,7 +460,7 @@ THIS_REPOSITORYS_OWN_PLATFORM_COMPONENTS = (
     "StaleReadNotice",
 )
 
-CLIENT_UI = Path(__file__).resolve().parents[2] / "client" / "src" / "components" / "ui"
+CLIENT_UI = REPO_ROOT / "client" / "src" / "components" / "ui"
 
 
 @pytest.mark.parametrize("component", THIS_REPOSITORYS_OWN_PLATFORM_COMPONENTS)

@@ -33,6 +33,7 @@ from loregarden.models.domain import AgentRun, MemoryBriefingAssembly, Ticket, W
 from loregarden.services.seed import seed_database
 from loregarden.services.workspace_paths import resolve_agent_context_dir
 from sqlmodel import Session, select
+from tests.repo_paths import REPO_ROOT
 
 TOOL_IDS_SRC = Path(__file__).resolve().parents[1] / "loregarden" / "mcp" / "tool_ids.py"
 
@@ -499,13 +500,7 @@ def test_the_control_plane_asset_still_fits_its_cap():
     """
     from loregarden.agents.mcp_context import CONTROL_PLANE_MODULE_CAP
 
-    asset = (
-        Path(__file__).resolve().parents[2]
-        / "agent_context"
-        / "agents"
-        / "common_assets"
-        / "loregarden_mcp_v1.md"
-    )
+    asset = REPO_ROOT / "agent_context" / "agents" / "common_assets" / "loregarden_mcp_v1.md"
     if not asset.is_file():
         pytest.skip(f"{asset} is not in this checkout")
 
