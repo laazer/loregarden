@@ -152,6 +152,16 @@ class DockerLease(SQLModel, table=True):
     #: (`capacity/capacity_launcher.py`). None when it could not be read, which
     #: leaves the lease judged by `holder_pid` and the poll TTL alone.
     launcher_pid: int | None = None
+    #: How long this lease may go unrenewed before it is reclaimed, for work
+    #: that runs INSIDE the serving process. Such a lease stamps `holder_pid`
+    #: with the server's own pid, which is alive for as long as loregarden is
+    #: up, so `holder_gone` can never free it and only the TTL ever does
+    #: (`services/capacity/capacity_heartbeat.py`). Null means no heartbeat was
+    #: promised, which leaves the lease judged by `holder_pid` and the TTL as
+    #: before — never "stale". The bound is stamped per lease rather than read
+    #: from the constant so that retuning it cannot retroactively reclaim a
+    #: lease taken under the old one.
+    heartbeat_bound_seconds: int | None = None
 
     #: A child lease draws on its parent's grant before the pools: a gate run
     #: inside an agent run that already holds capacity. `covered_*` is the part

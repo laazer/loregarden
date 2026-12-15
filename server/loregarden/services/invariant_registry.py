@@ -72,6 +72,7 @@ from loregarden.services.handoff_deferral_invariant import (
     HANDOFFS_LEAVE_NO_REQUIRED_ITEM_UNFINISHED,
 )
 from loregarden.services.idle_run_invariant import IDLE_TICKETS_ARE_HELD
+from loregarden.services.in_server_lease_invariant import IN_SERVER_HOLDS_RENEW_OR_END
 from loregarden.services.invariants import Invariant
 from loregarden.services.land_verification_invariant import (
     LAND_VERIFICATION_RAN,
@@ -318,6 +319,7 @@ INVARIANTS: tuple[Invariant, ...] = (
     PENDING_CHAT_TURNS_NAME_A_LIVE_AGENT,
     SCRATCH_VOLUMES_HOLD_A_SUITE,
     WAITING_LEASES_NAME_A_LIVE_LAUNCHER,
+    IN_SERVER_HOLDS_RENEW_OR_END,
     LANDINGS_REACH_A_REMOTE,
     FINISHED_RUNS_LEAVE_NO_WAITING_APPROVAL,
     IDLE_TICKETS_ARE_HELD,
