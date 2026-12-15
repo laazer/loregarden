@@ -61,8 +61,12 @@ export function itemMark(item: MapItem): VineMark {
   }
 }
 
-/** Every row is this tall, so a row's top is its index times this. */
-export const MAP_ROW_PX = 32;
+/**
+ * Every row is this tall, so a row's top is its index times this: room for a
+ * title on two lines and the topic and age under it, so a question can be
+ * read where it sits rather than only in a tooltip.
+ */
+export const MAP_ROW_PX = 56;
 
 /**
  * A topic's tendril: from the topic's row down the right-hand gutter, with a

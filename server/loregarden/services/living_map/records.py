@@ -29,7 +29,6 @@ from loregarden.models.domain.chat_enums import ChatMessageRole
 from loregarden.models.domain.chat_primitives import (
     ChatPart,
     QAPart,
-    TicketListPart,
     TicketPart,
     TodoListPart,
 )
@@ -84,6 +83,8 @@ class MapRecord(BaseModel):
     happened_at: datetime
     #: The `source_ref` of the topic this hangs off.
     topic_ref: str | None = None
+    #: The chat message that holds the card this came from; none on a ticket.
+    message_id: str | None = None
 
 
 class SourceReport(BaseModel):
@@ -111,6 +112,11 @@ def _title(text: str) -> str:
 def chat_records(session: Session, session_id: str) -> RecordRead:
     """A Baxter chat's map: its plans' tasks, its questions, and the tickets it
     talked about as topics.
+
+    A ticket-list card is not a topic: its title is a caption of what a turn
+    did ("Filed this turn", "Cleared this turn"), so filing it as one made
+    most of a chat's rows headings that named nothing, and hung the questions
+    after it off a caption.
 
     A question is answered once the operator replies after it. The `qa` part
     stores no answer of its own (none of the live ones do); the reply that
@@ -165,6 +171,7 @@ def _topic(ref: str, title: str, message: BaxterChatMessage) -> tuple[list[MapRe
         state=MapItemState.OPEN,
         title=_title(title),
         happened_at=message.created_at,
+        message_id=message.id,
     )
     return [record], ref
 
@@ -173,14 +180,6 @@ def _ticket_topic(
     part: TicketPart, message: BaxterChatMessage, _topic_ref: str | None, _replied: bool
 ) -> tuple[list[MapRecord], str | None]:
     return _topic(f"ticket:{part.ticket_id}", part.title or part.ticket_id, message)
-
-
-def _ticket_list_topic(
-    part: TicketListPart, message: BaxterChatMessage, _topic_ref: str | None, _replied: bool
-) -> tuple[list[MapRecord], str | None]:
-    if not part.title:
-        return [], None
-    return _topic(f"ticket-list:{part.title}", part.title, message)
 
 
 def _task_records(
@@ -199,7 +198,6 @@ def _question_records(
 
 _CHAT_READERS: dict[type, _ChatReader] = {
     TicketPart: _ticket_topic,
-    TicketListPart: _ticket_list_topic,
     TodoListPart: _task_records,
     QAPart: _question_records,
 }
@@ -224,6 +222,7 @@ def _tasks(part: TodoListPart, message: BaxterChatMessage) -> list[MapRecord]:
             title=_title(item.text),
             happened_at=message.created_at,
             topic_ref=plan_ref,
+            message_id=message.id,
         )
         for item in part.items
     ]
@@ -241,6 +240,7 @@ def _questions(
             detail=item.answer,
             happened_at=message.created_at,
             topic_ref=topic_ref,
+            message_id=message.id,
         )
         for item in part.items
     ]
