@@ -209,6 +209,21 @@ def _load_check(root: Path, relative: Path = _CHECK) -> ModuleType | None:
     return module
 
 
+def _load_ux_check(root: Path) -> ModuleType | None:
+    """The UX-section check, or `Unreadable` when it cannot import its own siblings.
+
+    The same version skew `_load_fix_check` covers: this check reads the shared
+    field parser from `body_fields.py` (lg-carry-product-3286), so a checkout
+    whose `.github/scripts/` predates that module raises `ImportError` from the
+    check's module body. A skew is a note, not a broken repository; nothing
+    broader is caught, for the reason stated below.
+    """
+    try:
+        return _load_check(root)
+    except ImportError as exc:
+        raise Unreadable(f"{_CHECK} cannot import what it needs: {exc}") from exc
+
+
 def _load_fix_check(root: Path) -> ModuleType | None:
     """The fix coverage check, or `Unreadable` when it cannot import its own siblings.
 
@@ -310,7 +325,7 @@ def decide(payload: dict) -> tuple[str | None, str] | None:
         root = Path(_git(workdir, "rev-parse", "--show-toplevel"))
         # Before the body is read: a repository without the check (the plugin
         # runs this hook everywhere) gets no note about a check it never had.
-        check = _load_check(root)
+        check = _load_ux_check(root)
         if check is None:
             return None
         args = _gh_args(command, match)

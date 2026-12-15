@@ -28,7 +28,7 @@
  * `logFeedState.ts` and `ignoreReason.ts`'s own tests, not here.
  */
 
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -46,6 +46,33 @@ const { waiversFor, commentLines } = require(GATE_WAIVERS) as {
 
 const REPO = join(__dirname, "..", "..", "..", "..");
 const MARKER = "ux-ok:";
+
+/**
+ * The revision these diffs are graded against. A local checkout carries `main`;
+ * a CI checkout of a pull-request head carries only `origin/main`, and a stale
+ * local `main` grades the diff against the wrong tree. So resolve the first ref
+ * that exists, newest-first, and fail loudly naming what was tried rather than
+ * letting `git diff main` die with `bad revision`.
+ */
+function baseRev(): string {
+  const tried = ["origin/main", "main"];
+  for (const ref of tried) {
+    const probe = spawnSync("git", ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], {
+      cwd: REPO,
+      encoding: "utf8",
+    });
+    if (probe.status === 0 && probe.stdout.trim() !== "") return probe.stdout.trim();
+  }
+  throw new Error(`no base revision to diff against: none of ${tried.join(", ")} resolves in ${REPO}`);
+}
+
+/** `git diff --unified=0 <base> -- <path>`, against whichever base ref exists. */
+function diffAgainstBase(relPath: string): string {
+  return execFileSync("git", ["diff", "--unified=0", baseRev(), "--", relPath], {
+    cwd: REPO,
+    encoding: "utf8",
+  });
+}
 
 /** The two files criterion 1 resolves with a waiver, and what criterion 11 says each reason must name. */
 const WAIVED = [
@@ -141,10 +168,7 @@ describe.each(WAIVED)("$path — the ux-ok: waiver criterion 1 asks for", ({ pat
   // decided (LaneLogView) or unreachable (IgnoreApprovalModal). A comment adds
   // no element, so an honest waiver's whole diff is added comment lines.
   it("nothing but comment lines was added, and nothing was removed", () => {
-    const diff = execFileSync("git", ["diff", "--unified=0", "main", "--", path], {
-      cwd: REPO,
-      encoding: "utf8",
-    });
+    const diff = diffAgainstBase(path);
     const body = diff.split("\n").filter((l) => !/^(diff |index |--- |\+\+\+ |@@)/.test(l));
 
     const removed = body.filter((l) => l.startsWith("-"));
@@ -173,10 +197,7 @@ describe(`${PANE} — the finding criterion 1 resolves with copy, not a waiver`,
   // on the workspace icon is explicitly out of scope, so this grades added
   // lines only — the same scope the gates use.
   it("adds no colour literal and no font-size on its new lines", () => {
-    const diff = execFileSync("git", ["diff", "--unified=0", "main", "--", PANE], {
-      cwd: REPO,
-      encoding: "utf8",
-    });
+    const diff = diffAgainstBase(PANE);
     const added = diff
       .split("\n")
       .filter((l) => l.startsWith("+") && !l.startsWith("+++"))
@@ -187,5 +208,19 @@ describe(`${PANE} — the finding criterion 1 resolves with copy, not a waiver`,
       expect(line).not.toMatch(/\brgba?\(/);
       expect(line).not.toMatch(/font-size|fontSize/);
     }
+  });
+});
+
+// The diffs above are only evidence if they ran. `git diff main` died with
+// `bad revision` on a CI checkout of a pull-request head, where no local `main`
+// exists — three assertions reported as failures that had graded nothing.
+describe("the base revision these diffs are graded against", () => {
+  it("resolves to a commit without depending on a local main branch", () => {
+    expect(baseRev()).toMatch(/^[0-9a-f]{40}$/);
+  });
+
+  it("passes no literal branch name to git", () => {
+    const source = readFileSync(join(__dirname, "uxOkWaiverResolutions.test.ts"), "utf8");
+    expect(source).not.toMatch(/"diff",\s*"--unified=0",\s*"(main|origin\/main)"/);
   });
 });

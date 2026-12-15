@@ -44,7 +44,13 @@ ANSWERS = {
     "prevention": "server/tests/test_widget_guard.py::test_every_widget_writer_settles",
     "learning": "A widget written outside settle reads as handled when nothing handled it",
 }
-_SCRIPTS = (".github/scripts/pr_fix_coverage_check.py", ".github/scripts/fix_coverage_refs.py")
+# Every sibling the check imports by bare name, not just the entry point: a copied tree
+# missing one dies with ModuleNotFoundError, which reads as the check refusing the body.
+_SCRIPTS = (
+    ".github/scripts/pr_fix_coverage_check.py",
+    ".github/scripts/fix_coverage_refs.py",
+    ".github/scripts/body_fields.py",
+)
 
 
 @pytest.fixture(name="session")

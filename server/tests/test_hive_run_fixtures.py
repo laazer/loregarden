@@ -40,7 +40,6 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
-from loregarden.config import resolved_database_path
 from loregarden.services.runs.run_log_stream import format_stream_payload
 from tests.repo_paths import OWN_CHECKOUT_ROOT, REPO_ROOT
 
@@ -100,8 +99,12 @@ EXPECTED_SHAPE = {
 
 
 def _live_db() -> Path | None:
+    # The checkout's own `data/loregarden.db`, not `resolved_database_path()`: under `isolated_db`
+    # that setting names this test's own per-test SQLite file, which carries the schema and none of
+    # these runs — so the test would compare a fixture against an empty database and report a
+    # stale fixture. What it wants is the live control plane, or nothing.
     raw = os.environ.get("LOREGARDEN_HIVE_FIXTURE_DB")
-    candidate = Path(raw) if raw else resolved_database_path()
+    candidate = Path(raw) if raw else REPO_ROOT / "data" / "loregarden.db"
     if not candidate.is_file():
         return None
     # A worktree can hold an empty placeholder database (no schema); it is not a live one.

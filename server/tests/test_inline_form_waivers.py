@@ -31,7 +31,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
-from tests.repo_paths import OWN_CHECKOUT_ROOT, find_repo_root
+from tests.repo_paths import OWN_CHECKOUT_ROOT, existing_base_ref, find_repo_root
 from tests.toolchain import NPM_CI, require_commands, require_path
 
 _ROOT = OWN_CHECKOUT_ROOT
@@ -403,6 +403,11 @@ def test_the_marker_is_what_clears_the_finding_and_not_a_word_in_its_reason(
     )
 
 
+@pytest.mark.slow(
+    reason="AC2 is two whole-tree gate runs, and the pair is the assertion: a narrower "
+    "scope would make RUN 1 vacuous, which the docstring below is entirely about. "
+    "7.4s locally, over the 5s ceiling on a quiet machine."
+)
 def test_ac2_is_verified_as_a_pair_of_runs_over_the_real_tree() -> None:
     """AC2's two runs, in one test so the vacuous one can never stand alone.
 
@@ -434,7 +439,10 @@ def test_ac2_is_verified_as_a_pair_of_runs_over_the_real_tree() -> None:
     grades all five whatever the tree's commit state, on a branch or on main.
     """
     require_commands("git")
-    run1 = _gate(_ROOT, "--scope", "branch", "--base", "main")
+    # The base ref this checkout holds: CI's clone has only `origin/main`, and a hardcoded
+    # `main` dies with "cannot determine what to examine" — the gate's refusal message,
+    # reading as a finding about the tree rather than about the ref.
+    run1 = _gate(_ROOT, "--scope", "branch", "--base", existing_base_ref(_ROOT))
     assert run1.returncode == 0, f"RUN 1 reported a finding: {run1.stdout}{run1.stderr}"
 
     run2 = _gate(_ROOT, "--all")

@@ -33,7 +33,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from tests.repo_paths import OWN_CHECKOUT_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT, existing_base_ref
 from tests.toolchain import NPM_CI, require_commands, require_path
 
 _ROOT = OWN_CHECKOUT_ROOT
@@ -120,6 +120,9 @@ def test_the_same_command_at_main_exits_1_with_the_three_findings(tmp_path: Path
     and graded by the same `--all` invocation.
     """
     require_commands("git")
+    # Resolved, not hardcoded: CI's clone holds `origin/main` and no local `main`, where
+    # `git show main:<path>` exits 128 and the control proves nothing.
+    base = existing_base_ref(_ROOT)
     repo = tmp_path / "at-main"
     (repo / "client" / "src").mkdir(parents=True)
     _git(repo, "init", "-q", "-b", "main", ".")
@@ -128,7 +131,7 @@ def test_the_same_command_at_main_exits_1_with_the_three_findings(tmp_path: Path
 
     for relative in NAMED_PATHS:
         blob = subprocess.run(
-            ["git", "show", f"main:{relative}"],
+            ["git", "show", f"{base}:{relative}"],
             cwd=_ROOT,
             capture_output=True,
             text=True,
@@ -152,11 +155,11 @@ def test_the_same_command_at_main_exits_1_with_the_three_findings(tmp_path: Path
     output = result.stderr + result.stdout
 
     assert result.returncode == 1, output
-    # The three anchors the ticket names: `JSXOpeningElement` start lines, a few
-    # lines above the attribute each finding is about.
-    assert "InlineCodeDiffReview.tsx:833" in output, output
-    assert "ParallelQueueVisualization.tsx:487" in output, output
-    assert "StudioChat.tsx:654" in output, output
+    # One finding per named surface. By file and rule, never by line number: the copies
+    # graded here come from whatever the base ref holds now, and a pinned line is a test
+    # that fails on the next commit to main touching the file above the finding.
+    for relative in NAMED_PATHS:
+        assert f"{Path(relative).name}:" in output, output
     assert RULE_6 in output, output
     assert RULE_7_DRAG in output, output
     assert RULE_7_DROP in output, output

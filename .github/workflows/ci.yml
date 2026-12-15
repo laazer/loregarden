@@ -204,7 +204,12 @@ jobs:
       run:
         working-directory: client
     steps:
+      # fetch-depth: 0 so `origin/main` exists: the waiver-resolution suite
+      # grades its diff against the base branch, and a depth-1 checkout of a
+      # pull-request head carries no ref to diff against at all.
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Node
         uses: actions/setup-node@v4
