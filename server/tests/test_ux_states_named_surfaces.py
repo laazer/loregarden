@@ -33,7 +33,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from tests.repo_paths import OWN_CHECKOUT_ROOT, existing_base_ref
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 from tests.toolchain import NPM_CI, require_commands, require_path
 
 _ROOT = OWN_CHECKOUT_ROOT
@@ -52,6 +52,11 @@ NAMED_PATHS = (
 RULE_6 = "exposes none of aria-pressed, aria-expanded, aria-checked, aria-selected"
 RULE_7_DRAG = "can be dragged but has no key handler"
 RULE_7_DROP = "takes dropped data, and nothing in this file takes the same input another way"
+
+# The tree the audit graded: the commit before #1393 carried the fix to all three
+# files. A sha rather than a ref because the control is about a tree that no longer
+# moves; CI checks out with `fetch-depth: 0`, so it is in the clone.
+FILED_TREE = "5f1500c5b4248a7cb3ee1c382fca95c99e2a7a33"
 
 
 @pytest.fixture(autouse=True)
@@ -110,19 +115,25 @@ def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
     )
 
 
-def test_the_same_command_at_main_exits_1_with_the_three_findings(tmp_path: Path) -> None:
+def test_the_same_command_at_the_filed_tree_exits_1_with_the_three_findings(
+    tmp_path: Path,
+) -> None:
     """AC4's named control: proof the command can fail.
 
     Without it, the verdict above is a pass line that cannot be told apart from
     a run that examined nothing — the exact failure the audit that filed this
-    ticket was about. `main`'s copies of the three files are checked out into a
-    throwaway repo (never into this tree, which the orchestrator commits whole)
-    and graded by the same `--all` invocation.
+    ticket was about. The three files as the audit found them are checked out
+    into a throwaway repo (never into this tree, which the orchestrator commits
+    whole) and graded by the same `--all` invocation.
+
+    Pinned to ``FILED_TREE``, not to whatever the base ref holds now. Read
+    against the base, this control asserted that *main still carried the bug*,
+    so it passed only until the fix landed and then failed on every commit
+    after it — which is what happened at ``c4b1bef747`` (#1393), the merge that
+    carried the fix to all three files. A control is about a tree that is
+    settled, and the filed tree is the only one that stays settled.
     """
     require_commands("git")
-    # Resolved, not hardcoded: CI's clone holds `origin/main` and no local `main`, where
-    # `git show main:<path>` exits 128 and the control proves nothing.
-    base = existing_base_ref(_ROOT)
     repo = tmp_path / "at-main"
     (repo / "client" / "src").mkdir(parents=True)
     _git(repo, "init", "-q", "-b", "main", ".")
@@ -131,7 +142,7 @@ def test_the_same_command_at_main_exits_1_with_the_three_findings(tmp_path: Path
 
     for relative in NAMED_PATHS:
         blob = subprocess.run(
-            ["git", "show", f"{base}:{relative}"],
+            ["git", "show", f"{FILED_TREE}:{relative}"],
             cwd=_ROOT,
             capture_output=True,
             text=True,
