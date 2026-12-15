@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import ast
 from pathlib import Path
+from typing import NamedTuple
 from unittest import mock
 
 import pytest
@@ -476,8 +477,7 @@ def _forwards_a_callers_argv(function: _Function, module: ast.Module, runners: s
     """
     return any(
         _callee_name(node.func) in runners and isinstance(_argv(node, module, function), _Forwarded)
-        for node in ast.walk(function)
-        if isinstance(node, ast.Call)
+        for node in _index(module).calls[id(function)]
     )
 
 
@@ -486,9 +486,8 @@ def _argv_forwarding_wrappers(trees: dict[Path, ast.Module], runners: set[str]) 
     return {
         node.name
         for tree in trees.values()
-        for node in ast.walk(tree)
-        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
-        and _forwards_a_callers_argv(node, tree, runners)
+        for node in _index(tree).functions
+        if _forwards_a_callers_argv(node, tree, runners)
     }
 
 
@@ -535,13 +534,79 @@ def _git_runner_names(trees: dict[Path, ast.Module]) -> set[str]:
     return {"run_git"} | _argv_forwarding_wrappers(trees, {"run_git"})
 
 
+#: Nodes CPython interns and shares across every tree (`ast.Load()`, `ast.Not()`
+#: and their kind). Their `id` collides between unrelated modules, so an entry
+#: for one answers a question about whichever tree wrote it last. The census
+#: only ever looks a `Call` up, so they are left out rather than answered wrong.
+_SHARED_SINGLETONS = (ast.expr_context, ast.boolop, ast.operator, ast.unaryop, ast.cmpop)
+
+
+class _TreeIndex(NamedTuple):
+    """What one descent of a module answers for every census question below."""
+
+    #: Every function definition in the module, outer before inner.
+    functions: list[_Function]
+    #: Each node's enclosing function, by `id` — the OUTERMOST one, for a
+    #: nested def, which is the answer `_add_sites` has always read.
+    enclosing: dict[int, _Function]
+    #: Every call in a function's subtree, by that function's `id`, listed
+    #: under each function above it as `ast.walk(function)` lists it.
+    calls: dict[int, list[ast.Call]]
+
+
+#: One index per tree, by `id`, with the tree held so the id stays its own.
+#: `source_ast` hands every census the same trees and forbids mutating them, so
+#: the index is reusable. The census reads the package up to five times in a
+#: single test (a wrapper scan per level, then an add pass per level); without
+#: this each of those walks every node of all 1,400 modules again.
+_INDEX: dict[int, tuple[ast.Module, _TreeIndex]] = {}
+
+
+def _index(tree: ast.Module) -> _TreeIndex:
+    """``tree`` read once: its functions, their calls, and each node's function.
+
+    One descent carrying the functions in scope, rather than `ast.walk` of
+    every function's whole subtree inside another `ast.walk` of the module.
+    """
+    cached = _INDEX.get(id(tree))
+    if cached is not None and cached[0] is tree:
+        return cached[1]
+    index = _TreeIndex(functions=[], enclosing={}, calls={})
+    stack: list[tuple[ast.AST, tuple[_Function, ...]]] = [(tree, ())]
+    while stack:
+        node, chain = stack.pop()
+        for child in ast.iter_child_nodes(node):
+            inner = chain
+            if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef):
+                index.functions.append(child)
+                inner = (*chain, child)
+                index.calls.setdefault(id(child), [])
+            if inner and not isinstance(child, _SHARED_SINGLETONS):
+                index.enclosing[id(child)] = inner[0]
+            if isinstance(child, ast.Call):
+                for function in chain:
+                    index.calls[id(function)].append(child)
+            stack.append((child, inner))
+    _INDEX[id(tree)] = (tree, index)
+    return index
+
+
 def _enclosing_functions(tree: ast.Module) -> dict[int, _Function]:
-    enclosing: dict[int, _Function] = {}
-    for node in ast.walk(tree):
-        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-            for child in ast.walk(node):
-                enclosing.setdefault(id(child), node)
-    return enclosing
+    return _index(tree).enclosing
+
+
+@pytest.fixture(name="package_census", scope="session")
+def package_census_fixture(package_trees: dict[Path, ast.Module]) -> dict[Path, ast.Module]:
+    """``package_trees`` with every tree indexed, paid once per worker.
+
+    Session setup for the same reason `source_ast` parses there: an index
+    filled on first use bills the whole package to whichever census happens to
+    run first, inside its call, which the per-test ceiling times. The index
+    belongs to no one test, so it is built where no one test pays for it.
+    """
+    for tree in package_trees.values():
+        _index(tree)
+    return package_trees
 
 
 def _add_sites(
@@ -625,12 +690,12 @@ _SUBTRACTING_ADD = "services/git/git_commit_push_service.py"
 
 
 def test_no_other_automated_commit_names_a_pathspec_without_subtracting_removals(
-    package_trees: dict[Path, ast.Module],
+    package_census: dict[Path, ast.Module],
 ):
     accounted: dict[str, str] = {}
     offenders: list[str] = []
-    wrappers = _git_runner_names(package_trees)
-    for path, tree in package_trees.items():
+    wrappers = _git_runner_names(package_census)
+    for path, tree in package_census.items():
         relative = path.relative_to(PACKAGE).as_posix()
         for line, call, function in _add_sites(tree, wrappers):
             why = _why_this_add_cannot_name_a_path_git_would_refuse(call, function, tree)
@@ -813,7 +878,7 @@ def test_the_census_sees_a_pathspec_naming_add_however_it_is_spelled(shape: str,
 
 
 def test_a_second_level_of_wrapper_resolution_finds_no_further_add(
-    package_trees: dict[Path, ast.Module],
+    package_census: dict[Path, ast.Module],
 ):
     """`_git_runner_names` resolves wrappers ONE level, which is a claim.
 
@@ -825,19 +890,21 @@ def test_a_second_level_of_wrapper_resolution_finds_no_further_add(
     another level and assert no add site appears that the first level missed.
     A wrapper wrapping a wrapper, with an add behind it, fails here.
     """
-    one_level = _git_runner_names(package_trees)
-    two_levels = one_level | _argv_forwarding_wrappers(package_trees, one_level)
+    one_level = _git_runner_names(package_census)
+    two_levels = one_level | _argv_forwarding_wrappers(package_census, one_level)
 
     def sites(wrappers: set[str]) -> set[str]:
         return {
             f"{path.relative_to(PACKAGE).as_posix()}:{line}"
-            for path, tree in package_trees.items()
+            for path, tree in package_census.items()
             for line, _call, _function in _add_sites(tree, wrappers)
         }
 
-    assert sites(two_levels) == sites(one_level), (
+    reached, examined = sites(two_levels), sites(one_level)
+
+    assert reached == examined, (
         "a second level of wrapper resolution reaches an add the census did not examine: "
-        f"{sorted(sites(two_levels) - sites(one_level))}"
+        f"{sorted(reached - examined)}"
     )
 
 
