@@ -3366,6 +3366,32 @@ button.send-leaf:hover:not(:disabled) {
   flex-wrap: wrap;
 }
 
+/* select.filter-select in these two rows carries no floor of its own, and a flex
+   item's min-width: auto resolves to a non-wrapping select's min-content —
+   its widest option. With 2,313 full `external_id · title` parent options that
+   measured 1,427px inside a 366.594px panel, so the selected value and the
+   row's hint sat up to 800px past the panel edge at 390 CSS px. Replacing the
+   auto floor is the fix; max-width alone loses the clamp to it. The value
+   truncates at its END, where the leading external id identifies the option
+   and the tail is prose nobody chooses on, and the full label stays
+   recoverable by opening the list.
+
+   Element-qualified on select deliberately: import-quick-create is a direct
+   child of BOTH rows and renders the `New milestone title` text input with the
+   same class, and an end-ellipsis there would hide the tail of a title the
+   operator just typed. The floor borrows import-quick-create's own
+   min(100%, Npx) idiom below, so it can never exceed the row it wrapped onto.
+   120px is only reached on a row narrower than the control deserves, where a
+   bare 0 would collapse this flex: 1 basis-0 item to its arrow. */
+.import-bulk-milestone-row select.filter-select,
+.import-preview-control-row select.filter-select {
+  min-width: min(100%, 120px);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .import-quick-create-toggle {
   flex: none;
   white-space: nowrap;
