@@ -1469,15 +1469,20 @@ def test_the_selector_names_no_test_module_of_its_own(tmp_path: Path):
 
 @pytest.fixture(scope="module")
 def _real_repo_selection() -> dict[str, set[str]]:
-    """What a push touching only the selector, and only the hook, selects.
+    """What a push touching one path of this repository selects.
 
     Module-scoped: each call walks this repository's whole import graph (~7s).
+    Every test that needs a real-repo selection reads it from here — one that
+    called `selector.select(_ROOT, ...)` in its own body paid the walk again,
+    charged to its function-scoped setup, and broke the per-test ceiling at
+    13.99s in CI run 49454627080.
     """
     return {
         path: _names(selector.select(_ROOT, [path]))
         for path in (
             ".lefthook/scripts/select_pytest_targets.py",
             ".lefthook/scripts/push-prerequisites.sh",
+            ".lefthook/scripts/ts_organization_check.cjs",
         )
     }
 
@@ -1498,12 +1503,14 @@ def test_a_push_that_changes_one_of_the_pair_runs_that_ones_tests(
     assert expected in _real_repo_selection[changed], sorted(_real_repo_selection[changed])
 
 
-def test_a_diff_that_reaches_a_gate_script_still_selects_the_client_dependent_tests():
+def test_a_diff_that_reaches_a_gate_script_still_selects_the_client_dependent_tests(
+    _real_repo_selection,
+):
     """C12, with C5b restated: narrowing the predicate must not narrow the reach.
 
     `test_gate_scope_visibility.py` drives the real `.cjs` gates, so a diff that
     reaches one still selects it and the push still asks for `npm ci`.
     """
-    selected = _names(selector.select(_ROOT, [".lefthook/scripts/ts_organization_check.cjs"]))
+    selected = _real_repo_selection[".lefthook/scripts/ts_organization_check.cjs"]
 
     assert "test_gate_scope_visibility.py" in selected, sorted(selected)
