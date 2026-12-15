@@ -25,17 +25,21 @@ from loregarden.models.domain import (
     DriveWakeOutcome,
     InitiativeDriveWake,
     InitiativePlan,
+    ShipProbe,
+    ShipViolation,
     Ticket,
     TicketState,
     Workspace,
 )
-from loregarden.models.domain.enums import utcnow
+from loregarden.models.domain.enums import PrListingState, ShipReason, utcnow
+from loregarden.services import initiative_drive
 from loregarden.services.autopilot_schedule import _tick
 from loregarden.services.baxter_chat_run_service import (
     execute_baxter_chat_turn_background,
     start_baxter_chat_turn,
 )
 from loregarden.services.baxter_chat_service import ChatTurnOutcome, chat_session_snapshot
+from loregarden.services.drive_side_worktrees import SideWork
 from loregarden.services.initiative_autopilot import BREAKER_LIMIT, set_autopilot
 from loregarden.services.initiative_drive import (
     DRIVE_LANDING_STALL_SECONDS,
@@ -52,6 +56,7 @@ from loregarden.services.initiative_drive_wakes import (
     ledger_counts,
     moves_from,
 )
+from loregarden.services.orchestration_profile import GitAutomationConfig
 from sqlmodel import Session, col, select
 from tests.test_initiative_graph import (  # noqa: F401 - fixtures are used by name
     _initiative,
@@ -543,3 +548,153 @@ def test_a_wake_names_a_few_conditions_per_trigger_and_counts_the_rest():
     assert lines[0] == "- breaker"
     assert len(lines) == 1 + NAMED_PER_TRIGGER + 1
     assert lines[-1] == "- and 29 more like these (landing_stalled)"
+
+
+# ---- a red carrying PR (ci_failing) --------------------------------------
+# Before this a thread learned a push was red only through a wait it registered
+# on CI itself; on PR #1393 (2026-12-15) the run went red with 17 new failures
+# while the thread's waits sat capped. The read is the ship probe the reconcile
+# pass records, so a Drive tick asks GitHub nothing.
+
+PR_URL = "https://github.com/owner/repo/pull/1393"
+CHECKS = ["Server tests (1)", "Server tests (2)", "Server tests (4)", "Server (Python)", "CI"]
+
+
+@pytest.fixture
+def done_item(db_session: Session, workspaces, milestone: Ticket) -> Ticket:
+    here, _ = workspaces
+    item = _item(db_session, here, milestone, "carried", state=TicketState.DONE)
+    item.landed_sha = "abc123"
+    item.resolved_at = utcnow()
+    db_session.add(item)
+    db_session.commit()
+    return item
+
+
+def _record_probe(
+    session: Session,
+    workspace: Workspace,
+    ticket: Ticket,
+    *,
+    head_sha: str,
+    reason: ShipReason = ShipReason.FAILING,
+) -> None:
+    row = session.exec(select(ShipProbe).where(ShipProbe.workspace_id == workspace.id)).first()
+    row = row or ShipProbe(workspace_id=workspace.id)
+    row.listing_state = PrListingState.COMPLETE
+    row.set_violations(
+        [
+            ShipViolation(
+                ticket_id=ticket.id,
+                external_id=ticket.external_id,
+                title=ticket.title,
+                reason=reason,
+                pr_number=1393,
+                pr_url=PR_URL,
+                check_names=CHECKS,
+                carrying_branch="integration/lg-carry-product-817",
+                head_sha=head_sha,
+            )
+        ]
+    )
+    session.add(row)
+    session.commit()
+
+
+def _labels(wake) -> list[str]:
+    return [c["label"] for c in json.loads(wake.conditions_json)]
+
+
+def test_a_red_carrying_pr_wakes_the_thread_naming_its_failing_checks(
+    db_session, workspaces, initiative, thread, done_item
+):
+    here, _ = workspaces
+    _record_probe(db_session, here, done_item, head_sha="2aa457006163ada8")
+    set_drive(db_session, initiative.id, enabled=True)
+
+    assert run_drive(db_session, initiative.id) is DriveTick.WOKE
+
+    [wake] = _wakes(db_session, initiative)
+    assert wake.trigger is DriveTrigger.CI_FAILING
+    [label] = _labels(wake)
+    assert label.startswith("PR #1393 (`integration/lg-carry-product-817`, carrying 1 done item)")
+    assert "2aa457006" in label
+    assert "Server tests (1), Server tests (2), Server tests (4), Server (Python), CI" in label
+
+
+def test_each_red_head_wakes_once(
+    db_session, workspaces, initiative, thread, done_item, answering_model
+):
+    here, _ = workspaces
+    _record_probe(db_session, here, done_item, head_sha="aaaaaaaaaaaa")
+    set_drive(db_session, initiative.id, enabled=True)
+    t0 = utcnow()
+    assert run_drive(db_session, initiative.id, now=t0) is DriveTick.WOKE
+    _finish_turn(db_session, _wakes(db_session, initiative)[0])
+
+    # The same red head is the same condition: no second wake.
+    assert run_drive(db_session, initiative.id, now=t0 + 2 * INTERVAL) is DriveTick.QUIET
+
+    # A new push that is still red is news.
+    _record_probe(db_session, here, done_item, head_sha="bbbbbbbbbbbb")
+    assert run_drive(db_session, initiative.id, now=t0 + 4 * INTERVAL) is DriveTick.WOKE
+    latest = _wakes(db_session, initiative)[-1]
+    assert latest.trigger is DriveTrigger.CI_FAILING
+    assert "bbbbbbbbb" in _labels(latest)[0]
+
+
+def test_a_pending_ship_does_not_wake(db_session, workspaces, initiative, thread, done_item):
+    here, _ = workspaces
+    _record_probe(db_session, here, done_item, head_sha="cccccccccccc", reason=ShipReason.PENDING)
+    set_drive(db_session, initiative.id, enabled=True)
+
+    assert run_drive(db_session, initiative.id) is DriveTick.QUIET
+
+
+def test_a_red_pr_carrying_no_item_of_this_initiative_does_not_wake(
+    db_session, workspaces, initiative, thread
+):
+    here, other = workspaces
+    elsewhere = _milestone(db_session, other, "Elsewhere", _initiative(db_session))
+    stranger = _item(db_session, other, elsewhere, "elsewhere", state=TicketState.DONE)
+    _record_probe(db_session, here, stranger, head_sha="dddddddddddd")
+    set_drive(db_session, initiative.id, enabled=True)
+
+    assert run_drive(db_session, initiative.id) is DriveTick.QUIET
+
+
+# ---- unpushed commits in a checkout the thread added ---------------------
+
+
+def test_drive_wakes_naming_the_checkout_and_asks_for_the_trees_published_branch(
+    db_session: Session, workspaces, initiative, milestone: Ticket, thread, monkeypatch
+):
+    here, _ = workspaces
+    root = _item(db_session, here, milestone, "carried", state=TicketState.DONE)
+    root.landed_sha = "abc123"
+    root.resolved_at = utcnow()
+    db_session.add(root)
+    db_session.commit()
+    asked: list[set[str]] = []
+
+    def side_work(_repo_root, _base, branches):  # stands in for git over real worktrees
+        asked.append(set(branches))
+        return SideWork(path="/tmp/lg817-pub", head="2aa457006163ada8", onto="origin/x", commits=3)
+
+    monkeypatch.setattr(initiative_drive, "unpushed_side_work", side_work)
+    monkeypatch.setattr(
+        initiative_drive,
+        "resolve_git_automation",
+        lambda _ws: GitAutomationConfig(commit=True, push=True),
+    )
+    set_drive(db_session, initiative.id, enabled=True)
+
+    assert run_drive(db_session, initiative.id) is DriveTick.WOKE
+
+    [wake] = _wakes(db_session, initiative)
+    assert wake.trigger is DriveTrigger.THREAD_UNPUSHED
+    [label] = [c["label"] for c in json.loads(wake.conditions_json)]
+    assert label == (
+        "3 commits in `/tmp/lg817-pub` on top of `origin/x` were never pushed (HEAD 2aa457006)"
+    )
+    assert any(any(b.startswith("publish/integration/") for b in branches) for branches in asked)

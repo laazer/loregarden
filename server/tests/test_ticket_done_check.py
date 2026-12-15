@@ -153,6 +153,8 @@ def test_the_drive_carries_the_check_and_the_authority_split():
     assert "Done check: NOT finished." in text
     assert "Never end a turn on 'want me to…?'" in text
     assert "loregarden_register_chat_wait" in text
+    assert "run the exact tests CI named" in text
+    assert "LOREGARDEN_FULL_TESTS=1" in text
     assert "force-push" in text.split("Ask first:")[1]
     assert "loregarden_enqueue_merge" in text.split("Ask first:")[0]
 

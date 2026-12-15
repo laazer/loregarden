@@ -172,6 +172,8 @@ def test_the_drive_carries_the_ledger_and_forbids_asking_for_allowed_moves():
     assert "Done ledger: 0 of 1 … NOT finished." in text
     assert "Never end a turn on 'want me to…?'" in text
     assert "loregarden_register_chat_wait" in text
+    assert "run the exact tests CI named" in text
+    assert "LOREGARDEN_FULL_TESTS=1" in text
     assert "force-push" in text.split("Ask first:")[1]
 
 
