@@ -893,6 +893,80 @@ def test_the_census_sees_an_add_spelled_the_four_further_ways(shape: str, source
     ] == [""], f"the census accounted for an unguarded add written through {shape}"
 
 
+# ---- AC8: the census's cross-module reach ----------------------------------
+#
+# `_runners_visible_in` reaches a wrapper a module IMPORTS as well as one it
+# defines, which is how a cross-module `_git` is found. Nothing exercises that
+# arm today: the real-package scan hands it `package_wrappers &
+# _imported_names(tree)`, and no module under `server/loregarden/` imports a
+# wrapper, so the intersection is always empty and the arm is implemented but
+# unproven. An implemented-but-unreached arm of a guard is exactly the
+# "reported an answer after examining nothing" defect this whole family exists
+# to retire.
+
+#: `change_pr.py:68` defines `_git(repo, *args)` and `:174` already calls
+#: `_git(worktree, "add", "-A")` through it. This is the same wrapper, imported
+#: into another module and handed pathspecs — the shape that is fatal.
+_ADD_THROUGH_A_WRAPPER_IMPORTED_FROM_ANOTHER_MODULE = """
+from loregarden.services.change_pr import _git
+
+
+def stage(repo_root, paths):
+    _git(repo_root, "add", "-f", "--", *paths)
+"""
+
+#: The one line the census must anchor its report to.
+_THE_IMPORTED_WRAPPER_ADD = '    _git(repo_root, "add", "-f", "--", *paths)'
+
+#: The same add, through the same NAME, in a module that imports nothing. A
+#: module that neither defines nor imports `_git` cannot call it (that is a
+#: NameError), so the wrapper set alone must not make the name a runner —
+#: without this the import arm could be replaced by a bare union with
+#: `package_wrappers` and every assertion above would still pass.
+_ADD_THROUGH_THE_SAME_NAME_WITHOUT_THE_IMPORT = """
+def stage(repo_root, paths):
+    _git(repo_root, "add", "-f", "--", *paths)
+"""
+
+
+def test_the_census_sees_an_add_through_a_wrapper_imported_from_another_module():
+    """The `package_wrappers & _imported_names(tree)` arm, proven rather than assumed.
+
+    Two halves, and the second is what makes the first mean anything. With the
+    package wrapper set handed in, the add must be FOUND, reported with the
+    `path:line` of the call itself, and accounted for by nothing. With an EMPTY
+    wrapper set the same fixture must NOT be reported at all — otherwise the
+    test could go green through `{"run_git"} | local` and never touch the import
+    arm it claims to prove.
+    """
+    tree = ast.parse(_ADD_THROUGH_A_WRAPPER_IMPORTED_FROM_ANOTHER_MODULE)
+    expected_line = (
+        _ADD_THROUGH_A_WRAPPER_IMPORTED_FROM_ANOTHER_MODULE.splitlines().index(
+            _THE_IMPORTED_WRAPPER_ADD
+        )
+        + 1
+    )
+
+    sites = _add_sites(tree, {"_git"})
+
+    assert [line for line, _call, _function in sites] == [expected_line], (
+        "the census did not report the imported wrapper's add at the line of the call: "
+        f"{[line for line, _call, _function in sites]}"
+    )
+    assert [
+        _why_this_add_cannot_name_a_path_git_would_refuse(call, function, tree)
+        for _line, call, function in sites
+    ] == [""], "the census accounted for an unguarded add through an imported wrapper"
+    assert _add_sites(tree, set()) == [], (
+        "the fixture is reachable without the package wrapper set, so this test does not "
+        "prove the import arm"
+    )
+    assert _add_sites(ast.parse(_ADD_THROUGH_THE_SAME_NAME_WITHOUT_THE_IMPORT), {"_git"}) == [], (
+        "a module that neither defines nor imports `_git` was read as calling it, so the "
+        "wrapper set is trusted wholesale rather than intersected with the imports"
+    )
+
+
 def test_the_census_refuses_an_argv_it_cannot_read_rather_than_skipping_it():
     """Fail-closed, which is the reading the rest of the census already takes.
 
