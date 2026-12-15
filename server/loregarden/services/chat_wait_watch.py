@@ -38,6 +38,7 @@ from loregarden.services.chat_wait import (
     drive_off_copy,
     moved_work,
     settle_wait,
+    superseded_copy,
     timeout_copy,
 )
 from loregarden.services.process_identity import liveness
@@ -126,6 +127,45 @@ def driven_while_off(session: Session, wait: ChatWait) -> bool:
     return plan is None or not plan.drive
 
 
+def _fold_duplicate_siblings(session: Session, wait: ChatWait) -> int:
+    """Settle this thread's other outstanding watches of the same command.
+
+    Before lg-carry-product-3369 register deduped on the pid alone, so a thread
+    could watch one merge-queue entry three times and take three turns to learn
+    it merged once. A sibling whose child is still alive is left alone: it is a
+    genuine retry, and its own exit is still news.
+    """
+    siblings = session.exec(
+        select(ChatWait).where(
+            ChatWait.status == ChatWaitStatus.OUTSTANDING,
+            ChatWait.surface == wait.surface,
+            ChatWait.thread_key == wait.thread_key,
+            ChatWait.command == wait.command,
+            ChatWait.id != wait.id,
+        )
+    ).all()
+    folded = 0
+    for sibling in siblings:
+        if liveness(sibling.pid, sibling.pid_identity) is ProcessState.ALIVE:
+            continue
+        settle_wait(
+            session,
+            sibling,
+            ChatWaitStatus.CANCELLED,
+            message=superseded_copy(sibling.command, sibling.log_path, by_wait_id=wait.id),
+        )
+        folded += 1
+    if folded:
+        logger.warning(
+            "Chat wait %s folded %d duplicate watch(es) of %r on thread %s",
+            wait.id,
+            folded,
+            wait.command,
+            wait.thread_key,
+        )
+    return folded
+
+
 def _continue_or_cap(session: Session, wait: ChatWait, now: datetime) -> None:
     if held_by_a_turn_in_flight(session, wait):
         # Held, but not forever. A thread the drive loop keeps waking always has
@@ -146,6 +186,7 @@ def _continue_or_cap(session: Session, wait: ChatWait, now: datetime) -> None:
     wait.log_tail = _log_tail(wait.log_path)
     session.add(wait)
     session.commit()
+    _fold_duplicate_siblings(session, wait)
     if driven_while_off(session, wait):
         settle_wait(
             session,

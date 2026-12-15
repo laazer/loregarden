@@ -92,6 +92,35 @@ def gate_evaluation_title(outcome: str, from_stage: str, to_stage: str) -> str:
     return f"Gate {outcome} — {from_stage} → {to_stage}"
 
 
+#: What the artifact says for a field the snapshot could not determine. Not
+#: omitted and not "clean": a reader must be able to tell "looked, and it was
+#: clean" from "could not look".
+_UNRECORDED = "unrecorded"
+
+
+def tree_rows(producer: dict) -> list[dict[str, str]]:
+    """The tree a gate ran against, as artifact rows.
+
+    A blocking gate used to record its output and nothing about its tree, so the
+    only way to answer "did this fail against a different tree than HEAD now" was
+    to re-run it — the re-roll CLAUDE.md forbids (lg-carry-product-3344).
+    """
+    dirty = producer.get("tree_dirty")
+    operation = producer.get("operation_in_progress")
+    rows = [
+        {"k": "HEAD", "v": producer.get("head_sha") or _UNRECORDED},
+        {"k": "Tree", "v": producer.get("tree_sha") or _UNRECORDED},
+        {
+            "k": "Working tree",
+            "v": _UNRECORDED if dirty is None else ("dirty" if dirty else "clean"),
+        },
+        {"k": "In progress", "v": operation or ("none" if dirty is not None else _UNRECORDED)},
+    ]
+    if producer.get("snapshot_error"):
+        rows.append({"k": "Tree unreadable", "v": producer["snapshot_error"]})
+    return rows
+
+
 def record_gate_evaluation(
     session: Session,
     callbacks,
@@ -112,6 +141,11 @@ def record_gate_evaluation(
     resolved = result.outcome or (GateOutcome.PASSED if result.ok else GateOutcome.FAILED)
     outcome = resolved.value
     message = result.message or (result.stderr if not result.ok else "")
+    # Computed once and used twice: the event payload below carries it for
+    # queries, and the context artifact shows it to whoever opens the block.
+    producer = gate_producer_payload(
+        session, ticket, orch_run, from_stage=from_stage, evaluated_at=utcnow()
+    )
     event_bus.publish(
         session,
         EventType.GATE_EVALUATED,
@@ -141,9 +175,7 @@ def record_gate_evaluation(
             # Which agent run's output this judged, on which tree — so an
             # outcome can be scored against the adapter and model that ran,
             # and a failure replayed from the exact state the gate saw.
-            **gate_producer_payload(
-                session, ticket, orch_run, from_stage=from_stage, evaluated_at=utcnow()
-            ),
+            **producer,
         },
     )
     title = gate_evaluation_title(outcome, from_stage, to_stage)
@@ -162,6 +194,7 @@ def record_gate_evaluation(
                     if fix_tier is not GateFixTier.NONE
                     else []
                 ),
+                *tree_rows(producer),
             ],
         },
         # Same reason as the event above: `Artifact.run_id` references
