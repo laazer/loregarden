@@ -5,10 +5,12 @@ everything behind it, including an agent run wanting a quarter of a cpu that was
 free the whole time. Over 2026-11-09..23, 32 of 309 agent runs waited more than
 10 minutes for 0.25 cpus, the longest 111 minutes.
 
-**Who may pass.** A *small standing claim*: an agent run's host lease, or the
-host lease its orchestration holds between gates. Neither takes a slot, because
-neither is work the slots space out, and both are under
-`host_load_gate_min_cpus`. Everything else keeps its place.
+**Who may pass.** A *small host claim*: one under `host_load_gate_min_cpus`
+charged to the host pool alone. That is an agent run's standing lease, the one
+its orchestration holds between gates, and small work: a light push, a lint, a
+single test file. Standing claims alone passing left a 0.5-cpu push waiting 26
+minutes behind a 2-cpu head on 2026-12-14 while 3.5 cpus were free. Big claims,
+docker claims and sweeps keep their place.
 
 **When.** Passing must never make the head wait. The obvious way to promise that
 is to prove a passing claim ends before the head starts, and nothing here can:
@@ -18,6 +20,10 @@ stalled on this). So time is not used at all. A claim may pass only if, for
 standing claims and this one whenever it would fit beside none. The head then
 starts on the same release it would have started on. That also bounds how much
 can pass: on 7 cpus with a 4-cpu suite running and another at the head, 3 cpus.
+
+Slots are judged like cpus and memory: a passing claim that takes one may not
+take the slot the head needs. The agents' overuse counts as standing, since
+admission charges it to the head.
 
 This is EASY backfill's second rule (a job may use only what the head's
 reservation leaves over), judged on the worst case rather than on predicted
@@ -40,6 +46,7 @@ from loregarden.models.domain import (
     DockerLeaseStatus,
 )
 from loregarden.services.capacity.docker_ledger import CHARGED_BY, OCCUPYING, booked
+from loregarden.services.sweep_limit import is_sweep
 from sqlmodel import Session, col, select
 
 #: Claims held for as long as an agent or an orchestration lives, rather than for
@@ -56,15 +63,31 @@ class Room:
 
     cpus: float = 0.0
     memory_mb: int = 0
+    #: Lease-count slots, judged like cpus and memory.
+    slots: int = 0
 
     def __add__(self, other: Room) -> Room:
-        return Room(self.cpus + other.cpus, self.memory_mb + other.memory_mb)
+        return Room(
+            self.cpus + other.cpus, self.memory_mb + other.memory_mb, self.slots + other.slots
+        )
 
     def __sub__(self, other: Room) -> Room:
-        return Room(self.cpus - other.cpus, self.memory_mb - other.memory_mb)
+        return Room(
+            self.cpus - other.cpus, self.memory_mb - other.memory_mb, self.slots - other.slots
+        )
 
     def fits(self, ceiling: Room) -> bool:
-        return self.cpus <= ceiling.cpus + _CPU_SLACK and self.memory_mb <= ceiling.memory_mb
+        return (
+            self.cpus <= ceiling.cpus + _CPU_SLACK
+            and self.memory_mb <= ceiling.memory_mb
+            and self.slots <= ceiling.slots
+        )
+
+
+def room_of(lease: DockerLease) -> Room:
+    """What `lease` books against the host pool, slot included."""
+    booking = booked(lease)
+    return Room(booking.cpus, booking.memory_mb, booking.count)
 
 
 def is_standing(lease: DockerLease) -> bool:
@@ -77,11 +100,15 @@ def is_standing(lease: DockerLease) -> bool:
 
 
 def may_pass_head(lease: DockerLease) -> bool:
-    """Whether this waiter is of the kind that may start ahead of a blocked head."""
+    """Whether this waiter is of the kind that may start ahead of a blocked head.
+
+    Not a sweep: the sweep rule (`sweep_limit`) decides when one may start, and
+    one that rule holds back must not slip through here.
+    """
     return (
-        is_standing(lease)
-        and lease.pool is CapacityPool.HOST
+        lease.pool is CapacityPool.HOST
         and lease.cpus < settings.host_load_gate_min_cpus
+        and not is_sweep(lease)
     )
 
 
@@ -116,8 +143,8 @@ def host_work(session: Session) -> list[Room]:
             col(DockerLease.pool).in_(CHARGED_BY[CapacityPool.HOST]),
         )
     ).all()
-    bookings = [booked(row) for row in rows if not is_standing(row)]
-    return [Room(b.cpus, b.memory_mb) for b in bookings if b.cpus > 0 or b.memory_mb > 0]
+    rooms = [room_of(row) for row in rows if not is_standing(row)]
+    return [room for room in rooms if room != Room()]
 
 
 def may_pass_now(
@@ -126,14 +153,16 @@ def may_pass_now(
     """`passing_leaves_head_alone` on the host pool as `pool` reads now.
 
     Only the host pool: the claims that pass are charged to nothing else, and
-    every head is charged to it.
+    every head is charged to it. The agents' overuse is held as admission holds
+    it (`docker_ledger.overuse_gate_cpus`); it rises and falls with no release,
+    so it counts as standing.
     """
     return passing_leaves_head_alone(
-        ceiling=Room(pool.ceiling_cpus, pool.ceiling_memory_mb),
-        held=Room(pool.held_cpus, pool.held_memory_mb),
+        ceiling=Room(pool.ceiling_cpus, pool.ceiling_memory_mb, pool.ceiling_leases),
+        held=Room(pool.held_cpus + pool.overuse_cpus, pool.held_memory_mb, pool.held_count),
         work=host_work(session),
-        head=Room(head.cpus, head.memory_mb),
-        claim=Room(claim.cpus, claim.memory_mb),
+        head=room_of(head),
+        claim=room_of(claim),
     )
 
 
@@ -148,7 +177,8 @@ def next_to_pass(session: Session, head: DockerLease) -> DockerLease | None:
         .where(
             DockerLease.status == DockerLeaseStatus.WAITING,
             DockerLease.position > head.position,
-            col(DockerLease.holder_kind).in_(STANDING_KINDS),
+            DockerLease.pool == CapacityPool.HOST,
+            col(DockerLease.cpus) < settings.host_load_gate_min_cpus,
         )
         .order_by(col(DockerLease.position))
     ).all()
