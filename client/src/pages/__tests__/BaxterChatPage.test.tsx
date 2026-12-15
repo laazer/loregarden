@@ -18,6 +18,11 @@ import {
   showWorkbenchFromComposer,
 } from "./baxterChatPageHarness";
 
+const mockMapRefresh = jest.fn();
+jest.mock("../../api/livingMapApi", () => ({
+  livingMapApi: { refresh: (...args: unknown[]) => mockMapRefresh(...args) },
+}));
+
 jest.mock("../../api/client", () => {
   const actual = jest.requireActual("../../api/client");
   return {
@@ -66,6 +71,9 @@ const APPROVAL_FIXTURE = {
 describe("BaxterChatPage", () => {
   beforeEach(() => {
     resetBaxterChatPage();
+    // A map with nothing on it, unless a test files something.
+    mockMapRefresh.mockReset();
+    mockMapRefresh.mockResolvedValue({ scope: "chat", scope_id: "", title: "", items: [], sources: [] });
   });
 
   it("shows a welcoming empty shell with the large Ask Baxter composer", async () => {
@@ -850,29 +858,67 @@ describe("BaxterChatPage", () => {
     );
   });
 
-  it("indexes the thread's cards in the workbench, newest first, each a jump to its card", async () => {
+  it("lists the thread in the workbench's one Map card, each row a jump to its card", async () => {
+    const threads = fakeChatServer();
+    threads.set("s9", {
+      id: "s9",
+      workspace_id: "w1",
+      scope: "workspace",
+      initiative_id: null,
+      host_workspace_slug: "loregarden",
+      mode: "general",
+      ...NO_WORKBENCH,
+      title: "Yesterday's triage",
+      messages: [
+        { id: "m1", role: "user", content: "Where did we stop?", created_at: "2026-07-29T09:00:00Z" },
+        { id: "m2", role: "assistant", content: "On the retro-tokens gate.", created_at: "2026-07-29T09:00:01Z" },
+      ],
+      runtime: DEFAULT_RUNTIME,
+      run_status: "idle",
+      active_turn_id: null,
+      created_at: "2026-07-29T09:00:00Z",
+      updated_at: "2026-07-29T09:00:01Z",
+    });
+    useUiStore.setState({ baxterChatSessionId: "s9" });
+    mockMapRefresh.mockResolvedValue({
+      scope: "chat",
+      scope_id: "s9",
+      title: "Yesterday's triage",
+      items: [
+        {
+          id: "q1",
+          seq: 1,
+          kind: "question",
+          state: "waiting",
+          source: "record",
+          title: "Keep the retro tokens?",
+          detail: "",
+          topic_id: null,
+          happened_at: "2026-07-29T09:00:01Z",
+          message_id: "m2",
+          card_kind: "qa",
+        },
+      ],
+      sources: [],
+    });
     const { container } = renderChat();
-    act(() => useUiStore.getState().setBaxterHistoryOpen(true));
-    await screen.findByRole("complementary", { name: "Chat history" });
-    fireEvent.click(screen.getByRole("button", { name: /UI Primitive gallery/i }));
 
     const workbench = await screen.findByRole("complementary", { name: "Workbench" });
-    await waitFor(() =>
-      expect(workbench.querySelectorAll(".chat-side-history-entry").length).toBeGreaterThan(1),
-    );
-    // An index, not a second rendering of the card.
-    expect(workbench.querySelector(".lg-primitive-parts")).toBeNull();
-    const entries = workbench.querySelectorAll<HTMLButtonElement>(".chat-side-history-entry");
-    const turns = container.querySelectorAll<HTMLElement>(".lg-chat-turn--assistant[data-message-id]");
+    const row = await within(workbench).findByRole("button", { name: /^Question.*Keep the retro tokens\?/ });
+    expect(mockMapRefresh).toHaveBeenCalledWith("chat", "s9");
+    // One Map card where Map and Cards stood.
+    expect(within(workbench).queryByRole("region", { name: "Cards" })).not.toBeInTheDocument();
+    await screen.findByText("On the retro-tokens gate.");
+    const turn = container.querySelector<HTMLElement>('.lg-chat-turn--assistant[data-message-id="m2"]');
+    expect(turn).not.toBeNull();
 
     // jsdom has no scrollIntoView; stand one in for this assertion only.
     const original = Element.prototype.scrollIntoView;
     const scrolled = jest.fn();
     Element.prototype.scrollIntoView = scrolled;
     try {
-      // Newest first: the top entry is the last assistant turn's card.
-      fireEvent.click(entries[0]);
-      expect(scrolled.mock.instances[0]).toBe(turns[turns.length - 1]);
+      fireEvent.click(row);
+      expect(scrolled.mock.instances[0]).toBe(turn);
     } finally {
       Element.prototype.scrollIntoView = original;
     }
