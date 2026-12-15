@@ -38,6 +38,9 @@ from loregarden.services.closed_ticket_cards import (
     CLOSED_TICKETS_HOLD_NO_PENDING_CARDS,
     CLOSED_TICKETS_HOLD_NO_PENDING_HANDOVERS,
 )
+from loregarden.services.closed_ticket_orchestrations import (
+    ORCHESTRATIONS_OUTLIVE_NO_CLOSED_TICKET,
+)
 from loregarden.services.codex_pin_invariant import NO_PIN_NAMES_AN_UNAVAILABLE_CODEX_MODEL
 from loregarden.services.decision_fold_invariant import QUESTIONS_AND_DECISIONS_ARE_ONE_ITEM
 from loregarden.services.dependency_invariants import (
@@ -252,6 +255,7 @@ INVARIANTS: tuple[Invariant, ...] = (
     QUESTIONS_AND_DECISIONS_ARE_ONE_ITEM,
     AWAITING_STAGES_ARE_ASKED,
     ORCHESTRATIONS_OUTLIVE_NO_DRIVER,
+    ORCHESTRATIONS_OUTLIVE_NO_CLOSED_TICKET,
     # After the orphan sweep, which settles a still-active run; this takes failed ones.
     FAILED_DRIVES_CONTINUE_PAST_FINISHED_STAGES,
     HELD_TICKETS_RESUME,
