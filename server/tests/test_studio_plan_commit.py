@@ -23,6 +23,8 @@ assumption on the ticket.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 from loregarden.models.domain import (
     Ticket,
@@ -35,7 +37,9 @@ from loregarden.models.domain import (
 )
 from loregarden.models.domain.ticket_studio_schemas import TicketStudioSessionCreate
 from loregarden.services.draft_hierarchy import DraftHierarchyError
+from loregarden.services.tickets import studio_plan_commit
 from loregarden.services.tickets import ticket_service as ticket_service_module
+from loregarden.services.tickets.ticket_documents import MAX_DOCUMENT_CHARS
 from loregarden.services.tickets.ticket_studio_service import TicketStudioService
 from loregarden.testing.factories import make_ticket, make_workspace_with_workflow
 from sqlmodel import Session, select
@@ -938,6 +942,92 @@ def test_a_document_kind_write_document_refuses_is_reported_before_anything_is_c
         "the refusal must be reported in the draft, before any row is created"
     )
     assert service.get_session(session_id).status == TicketStudioSessionStatus.DRAFT
+
+
+@pytest.mark.parametrize(
+    "entry,expected",
+    [
+        pytest.param(
+            {"kind": "evidence", "title": "Phasing plan", "summary": "Ordered phases"},
+            "is owned by",
+            id="writer-owned-kind",
+        ),
+        pytest.param(
+            {"title": "   ", "summary": "Ordered phases"},
+            "a document needs a title",
+            id="blank-title",
+        ),
+        pytest.param(
+            {"title": "Phasing plan", "summary": "   "},
+            "a document needs a body",
+            id="whitespace-only-summary",
+        ),
+        pytest.param(
+            {"title": "Phasing plan", "summary": "x" * (MAX_DOCUMENT_CHARS + 1)},
+            "the document limit is",
+            id="over-long-body",
+        ),
+    ],
+)
+def test_every_refusal_write_document_makes_is_reported_before_anything_is_created(
+    db_session, plan_workspaces, entry, expected
+):
+    """All four of `write_document`'s refusals, mirrored in the draft.
+
+    `write_documents` runs AFTER every item and every edge has landed, so any
+    refusal it reaches creates the whole plan and then raises: the session stays
+    DRAFT, the ledger covers the items and the edges, and every resume raises at
+    the same entry. `_document_violations` is the mirror that exists to stop
+    that, and it mirrored three of the four — a summary of `"   "` is truthy, so
+    the `summary or title` fallback never applied and `body.strip()` was empty
+    at the writer (lg-carry-product-3342).
+
+    Parametrized over all four rather than only the new one: the gap was a
+    mirror that covered most of a writer's refusals, and one case per refusal is
+    what makes the next omission fail here.
+    """
+    before = len(tickets_in(db_session))
+    items = [
+        draft_item("m-1", work_item_type=WorkItemType.MILESTONE),
+        draft_item("a", parent_ref="m-1"),
+    ]
+    service, session_id = make_plan_session(
+        db_session,
+        items,
+        documents=[{"ref": "doc-1", "ticket_ref": "a", **entry}],
+    )
+
+    with pytest.raises(ValueError) as refusal:
+        service.commit_session(session_id)
+
+    message = str(refusal.value)
+    assert expected in message, message
+    assert "doc-1" in message, f"the refusal must name the entry: {message}"
+    assert len(tickets_in(db_session)) == before, (
+        "the refusal must be reported in the draft, before any row is created"
+    )
+    assert service.get_session(session_id).status == TicketStudioSessionStatus.DRAFT
+
+
+def test_the_mirror_and_the_writer_read_one_body_expression(db_session, plan_workspaces):
+    """The drift this ticket is about, asked of the code rather than a run.
+
+    The mirror refused on `summary or title` written out a second time; the
+    writer passed its own copy. Two copies of one expression is how the blank
+    body got past the mirror and reached `write_document`. Both now call
+    `_document_row_body`, and this fails if either grows its own copy again.
+    """
+    source = (
+        Path(studio_plan_commit.__file__)
+        .read_text(encoding="utf-8")
+        .replace("return document.summary or document.title", "")
+    )
+    assert "document.summary or document.title" not in source, (
+        "the body expression lives in _document_row_body alone; a second copy is the drift"
+    )
+    assert source.count("_document_row_body(document)") == 2, (
+        "both the mirror and the writer must ask _document_row_body"
+    )
 
 
 def test_a_plan_workspace_deleted_after_it_was_set_is_refused_before_anything_is_created(
