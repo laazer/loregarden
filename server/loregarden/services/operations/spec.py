@@ -210,6 +210,10 @@ class OperationId(StrEnum):
     UX_ANSWERS_RECORD = "ux_answers_record"
     FIX_COVERAGE_RECORD = "fix_coverage_record"
 
+    #: What the shared UI library already provides, read at decision time rather
+    #: than rendered into every prompt (`block_catalog_operations.py`).
+    BLOCK_CATALOG_READ = "block_catalog_read"
+
 
 @dataclass(frozen=True)
 class TicketNamedRefusal:

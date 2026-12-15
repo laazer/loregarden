@@ -782,7 +782,7 @@ def test_a_no_change_output_owes_no_mode(db_session: Session, ticket: Ticket):
         no_change_reason="Adds a server-side validator; nothing on screen moves at all",
     )
 
-    assert ux_answers._undecided(latest_ux_answers(db_session, ticket)) == []
+    assert ux_answers._undecided(db_session, latest_ux_answers(db_session, ticket)) == []
 
 
 # ---- R5: on an operate surface the mode is a restraint -------------------------------

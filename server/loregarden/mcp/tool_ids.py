@@ -119,6 +119,7 @@ class McpTool(StrEnum):
     PROPOSE_FEATURE_CRITERIA = "loregarden_propose_feature_criteria"
     REGISTER_CHAT_WAIT = "loregarden_register_chat_wait"
     ASK_EARLIER_STAGE = "loregarden_ask_earlier_stage"
+    LIST_BLOCKS = "loregarden_list_blocks"
 
     @classmethod
     def try_parse(cls, name: str) -> McpTool | None:
@@ -257,6 +258,10 @@ STAGE_DEFAULT_MCP_TOOLS: tuple[McpTool, ...] = (
     # its session instead of re-derived. Offered to every stage; the handler
     # refuses a judging one (`services.stages.stage_ask`).
     McpTool.ASK_EARLIER_STAGE,
+    # What the shared UI library already provides, asked rather than injected.
+    # The inventory is never rendered into a prompt, so this grant is the only
+    # thing that tells an agent the catalog can be asked at all.
+    McpTool.LIST_BLOCKS,
 )
 
 MEMORY_DEFAULT_MCP_TOOLS: tuple[McpTool, ...] = (
