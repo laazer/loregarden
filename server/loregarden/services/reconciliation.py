@@ -48,6 +48,9 @@ from loregarden.services.capacity.docker_reaper import reap_docker_leases
 from loregarden.services.chat_feature_loop import advance_feature_loops
 from loregarden.services.chat_wait_invariant import OUTSTANDING_CHAT_WAITS_NAME_A_LIVE_CHILD
 from loregarden.services.chat_wait_watch import poll_chat_waits
+from loregarden.services.closed_ticket_orchestrations import (
+    ORCHESTRATIONS_OUTLIVE_NO_CLOSED_TICKET,
+)
 from loregarden.services.dependency_release import mark_parked_waits
 from loregarden.services.done_ticket_ship import (
     probe_all_workspaces,
@@ -290,6 +293,9 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # for a person: a driver that died in a restart is replaced here, its
     # ticket queued to carry on from the stage its surviving agent finished.
     _invariant(ORCHESTRATIONS_OUTLIVE_NO_DRIVER),
+    # Before the lease sweep below, which would otherwise fail a run whose ticket
+    # closed under it — a failure against work that succeeded (lg-carry-product-3347).
+    _invariant(ORCHESTRATIONS_OUTLIVE_NO_CLOSED_TICKET),
     SweepStep("settle_expired_orchestration_leases", _settle_leases),
     # Before the sweep that settles the same state, so a re-entry is detected
     # rather than repaired quietly (lg-tickets-reach-2975).
