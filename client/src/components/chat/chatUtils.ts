@@ -13,6 +13,8 @@ export interface ChatMessageView {
   attachments?: ChatAttachment[];
   /** A reply Drive woke the thread for; drawn as a compact activity row. */
   wake?: DriveWake | null;
+  /** Home chat: sent while a turn was running; it starts when that turn ends. */
+  queued?: boolean;
 }
 
 export function chatRoleLabel(role: string, assistantLabel = "Assistant"): string {

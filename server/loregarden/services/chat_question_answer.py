@@ -8,6 +8,7 @@ names the card it answers (`answers_question`) is checked here first:
 - the message must be an assistant turn in *this* conversation that holds a `qa`
   card, or the answer is refused as a bad request;
 - the card must still be open. It is answered by the first user turn after it,
+  a message still queued behind a running turn included (`chat_queue`),
   which is the rule the chat card (`laterUserReply`) and the Living Map
   (`living_map/records.py`) already settle on, so a second click, a second tab,
   or a stale page cannot answer the same question twice.
@@ -15,9 +16,10 @@ names the card it answers (`answers_question`) is checked here first:
 
 from __future__ import annotations
 
-from loregarden.models.domain import BaxterChatMessage, TriageMessage
+from loregarden.models.domain import BaxterChatMessage, ChatSurface, TriageMessage
 from loregarden.models.domain.chat_primitives import QAPart
 from loregarden.services.chat_primitives import parse_primitive_parts
+from loregarden.services.chat_queue import queued_since
 from sqlmodel import Session, col, select
 
 _QA_PRIMITIVE = QAPart.model_fields["primitive"].default
@@ -68,7 +70,9 @@ def ensure_triage_question_open(session: Session, ticket_id: str, message_id: st
                 col(TriageMessage.created_at) > card.created_at,
             )
         ).first()
-        answered = reply is not None
+        answered = reply is not None or queued_since(
+            session, ChatSurface.TICKET_TRIAGE, ticket_id, card.created_at
+        )
     _refuse_unless_open(message_id, card, answered)
 
 
@@ -86,5 +90,7 @@ def ensure_home_question_open(session: Session, chat_session_id: str, message_id
                 col(BaxterChatMessage.created_at) > card.created_at,
             )
         ).first()
-        answered = reply is not None
+        answered = reply is not None or queued_since(
+            session, ChatSurface.HOME, chat_session_id, card.created_at
+        )
     _refuse_unless_open(message_id, card, answered)

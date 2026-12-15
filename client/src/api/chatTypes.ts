@@ -197,6 +197,8 @@ export interface TriageMessage {
   /** Home chat user turns only; absent on every other surface. */
   attachments?: ChatAttachment[];
   created_at: string;
+  /** Home chat: sent while a turn was running; it starts when that turn ends. */
+  queued?: boolean;
   /** Set on a reply Drive woke the thread for; the thread draws it as an activity row. */
   wake?: DriveWake | null;
 }
@@ -346,6 +348,7 @@ export interface TriageSnapshot {
 
 export interface TriageSendResult {
   user_message: TriageMessage;
-  run_id: string;
-  status: "queued";
+  /** Null when the message was kept for the running turn (`status: "kept"`). */
+  run_id: string | null;
+  status: "queued" | "kept";
 }

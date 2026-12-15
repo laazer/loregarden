@@ -915,6 +915,10 @@ class TriageMessageCreate(SQLModel):
     #: The assistant message holding the question card this message answers.
     #: Refused when that card is not a question here or is already answered.
     answers_question: str | None = None
+    #: While a turn is running, keep the message and start it when that turn
+    #: ends instead of refusing it (`chat_queue`). A question card's answer
+    #: sends this; the composer does not.
+    queue_if_busy: bool = False
 
 
 class BtwQuestionCreate(SQLModel):
