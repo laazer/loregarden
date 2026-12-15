@@ -70,6 +70,7 @@ OPERATION_TOOLS: Mapping[str, OperationId] = {
     McpTool.WORKTREE_SETUP.value: OperationId.WORKTREE_SETUP,
     McpTool.SET_WORKTREE_SETUP.value: OperationId.WORKTREE_SETUP_SET,
     McpTool.PURGE_FAILED_CANARIES.value: OperationId.CANARY_PURGE,
+    McpTool.RELEASE_TICKET_CHECKOUT.value: OperationId.TICKET_CHECKOUT_RELEASE,
     McpTool.DISK_USAGE.value: OperationId.DISK_USAGE,
     McpTool.INTERVENTION_METRIC.value: OperationId.INTERVENTION_METRIC,
     McpTool.SYNC_GITHUB_ISSUES.value: OperationId.GITHUB_ISSUES,

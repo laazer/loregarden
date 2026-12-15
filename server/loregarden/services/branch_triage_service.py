@@ -49,7 +49,7 @@ from loregarden.services.own_tree_files import excluding_own_files
 from loregarden.services.publish_ref import INTEGRATION_PREFIX, branch_for_pr_head
 from loregarden.services.workspace_paths import resolve_workspace_root
 from pydantic import BaseModel, Field, TypeAdapter
-from sqlmodel import Session, select
+from sqlmodel import Session, col, select
 
 logger = logging.getLogger(__name__)
 
@@ -520,6 +520,50 @@ def resolve_branch_checkout(workspace: Workspace, branch: str) -> Path | None:
     return None
 
 
+@dataclass(frozen=True)
+class _KeptReason:
+    """What a `worktrees` row says about why its checkout is still on disk.
+
+    `worktrees.unresolved_reason` had no reader in `api/`, `mcp/` or `client/`
+    since it was added: the one surface that lists an operator's checkouts
+    built them from git plus a dirty check and never joined the table, so "why
+    is this directory still here?" had no answer anywhere. Only the two columns
+    the writer sets (`worktree_lifecycle._record_refusal`), and no premise KEY:
+    the row does not carry one, and parsing the sentence to recover one would
+    be a second parser for the writer's own vocabulary.
+    """
+
+    unresolved_reason: str
+    parked_at: str
+
+
+#: The answer for a path no row owns. Shared rather than built per miss, so the
+#: absence cannot drift into a fabricated sentence at one call site.
+_NO_KEPT_REASON = _KeptReason(unresolved_reason="", parked_at="")
+
+
+def _kept_reasons(session: Session, workspace_id: str) -> dict[str, _KeptReason]:
+    """Every recorded checkout of this workspace, keyed by `worktree_path`.
+
+    One statement for all paths. Later rows win on a duplicated path: the
+    column is not unique, and the newest row is the one whose refusal the last
+    pass wrote.
+    """
+    rows = session.exec(
+        select(Worktree)
+        .where(col(Worktree.workspace_id) == workspace_id)
+        .order_by(col(Worktree.created_at))
+    ).all()
+    return {
+        row.worktree_path: _KeptReason(
+            unresolved_reason=row.unresolved_reason or "",
+            parked_at=row.parked_at or "",
+        )
+        for row in rows
+        if row.worktree_path
+    }
+
+
 def branch_triage_snapshot(session: Session, workspace: Workspace) -> dict[str, Any]:
     repo_root = resolve_workspace_root(workspace)
     if not _is_git_repo(repo_root):
@@ -546,14 +590,25 @@ def branch_triage_snapshot(session: Session, workspace: Workspace) -> dict[str, 
             sorted({item["path"] for item in branch_worktrees}),
         )
     )
+    # ONE query for every path, never one per path: the dirty check above
+    # already does parallel subprocess work per checkout, and a read inside the
+    # loop below would multiply it by the row count.
+    kept_by_path = _kept_reasons(session, workspace.id)
     worktrees_by_branch: dict[str, list[dict[str, Any]]] = {}
     for item in branch_worktrees:
+        # Empty strings where no row owns the path — the primary checkout, or a
+        # worktree git lists that the table never recorded. That absence is the
+        # `no_receipt` case `checkout_release` already names, and it must not
+        # read as "kept for no reason".
+        kept = kept_by_path.get(item["path"], _NO_KEPT_REASON)
         worktrees_by_branch.setdefault(item["branch"], []).append(
             {
                 "path": item["path"],
                 "label": item["label"],
                 "dirty": dirty_by_path.get(item["path"], False),
                 "is_primary": item["path"] == main_repo_path,
+                "unresolved_reason": kept.unresolved_reason,
+                "parked_at": kept.parked_at,
             }
         )
 

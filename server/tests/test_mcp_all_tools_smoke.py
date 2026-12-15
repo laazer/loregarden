@@ -442,6 +442,15 @@ def _args_for(
         "loregarden_set_fallback_chain": {"workspace_slug": ws, "entries": []},
         "loregarden_worktree_setup": {"workspace_slug": ws},
         "loregarden_set_worktree_setup": {"workspace_slug": ws, "steps": []},
+        # lg-carry-product-3031: the smoke ticket is open and has no checkout,
+        # so this answers "nothing was attempted" — the call is wired up and
+        # removes nothing. `discard_uncommitted` is deliberately not sent: it
+        # is denied to an orchestrated caller and tested in
+        # tests/test_ticket_checkout_release.py.
+        "loregarden_release_ticket_checkout": {
+            "ticket_id": external_id,
+            "workspace_slug": ws,
+        },
         "loregarden_clear_provider_unavailable": {"workspace_slug": ws, "adapter": "codex"},
         "loregarden_purge_failed_canaries": {"workspace_slug": ws},
         # hooks_status only reads: the smoke test must not rewrite a real repo's
@@ -715,6 +724,7 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
         "loregarden_set_fallback_chain",
         "loregarden_worktree_setup",
         "loregarden_set_worktree_setup",
+        "loregarden_release_ticket_checkout",
         "loregarden_clear_provider_unavailable",
         "loregarden_purge_failed_canaries",
         "loregarden_intervention_metric",

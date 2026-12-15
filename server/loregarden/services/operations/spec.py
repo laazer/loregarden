@@ -133,6 +133,9 @@ class OperationId(StrEnum):
     WORKTREE_SETUP_SET = "worktree_setup_set"
     #: Clear failed nightly canaries' tickets (`canary_purge_operations.py`).
     CANARY_PURGE = "canary_purge"
+    #: Remove a closed ticket's unlanded checkout on demand
+    #: (`ticket_checkout_release_operations.py`).
+    TICKET_CHECKOUT_RELEASE = "ticket_checkout_release"
     #: An agent's one-call answer about disk use; may start a scan.
     DISK_USAGE = "disk_usage"
     DISK_OVERVIEW = "disk_overview"
