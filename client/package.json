@@ -16,6 +16,7 @@
     "test:watch": "node --expose-gc ./node_modules/.bin/jest --watch",
     "visual-qa": "node scripts/visual-qa.mjs",
     "probe:scrollable": "node scripts/probe-scrollable-region.mjs",
+    "probe:import-overflow": "node scripts/probe-import-confirm-overflow.mjs",
     "measure-toast-clamp": "node scripts/measure-toast-clamp.mjs"
   },
   "dependencies": {
