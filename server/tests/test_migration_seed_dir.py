@@ -545,15 +545,15 @@ ROLE_TABLE_NAMES = ("ROLES",)
 RETIRED_ROLE_TABLE_NAMES = ("REFRESHES", "_ROLES")
 
 #: Floors, so a walk that silently matches nothing cannot pass. Measured at
-#: 0718aed0c over this tree: 28 seed-reading modules, 22 of them exporting a
-#: role table, and 22 modules calling `refresh_role_from_seed`.
-SEED_READING_MIGRATION_FLOOR = 28
-ROLE_TABLE_MIGRATION_FLOOR = 22
+#: cdaf2e3bf plus `visual_qa_role_under_cap`: 29 seed-reading modules, 23 of them
+#: exporting a role table, and 23 modules calling `refresh_role_from_seed`.
+SEED_READING_MIGRATION_FLOOR = 29
+ROLE_TABLE_MIGRATION_FLOOR = 23
 
-#: How many modules call `refresh_role_from_seed`, measured at 0718aed0c. The
+#: How many modules call `refresh_role_from_seed`, measured as above. The
 #: caller set itself is derived by AST below; this is the floor-and-ceiling that
 #: makes a walk matching nothing, or matching a mention, fail.
-REFRESH_CALLER_COUNT = 22
+REFRESH_CALLER_COUNT = 23
 
 #: The module that DEFINES `refresh_role_from_seed`. It names the function on
 #: every line of its own body and must not count itself as a caller.
@@ -885,12 +885,13 @@ def test_the_floors_and_the_comment_above_them_say_what_is_true_at_this_commit()
     comment = _floors_comment()
 
     assert comment, "the `#:` comment above the floors is gone"
-    assert "0718aed0c" in comment, (
+    assert "cdaf2e3bf" in comment, (
         f"the comment does not name the commit the floors were measured at: {comment!r}"
     )
-    assert "f5493b60d" not in comment, (
-        "the comment still quotes f5493b60d, whose census was 27/11 and is wrong now"
-    )
+    for superseded in ("f5493b60d", "0718aed0c"):
+        assert superseded not in comment, (
+            f"the comment still quotes {superseded}, whose census is wrong now"
+        )
     for number in (SEED_READING_MIGRATION_FLOOR, ROLE_TABLE_MIGRATION_FLOOR, REFRESH_CALLER_COUNT):
         assert str(number) in comment, (
             f"the floors say {number} and the comment above them does not: {comment!r}"
