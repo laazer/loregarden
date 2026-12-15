@@ -183,6 +183,11 @@ def test_the_fixture_draft_is_itself_of_the_reference_shape():
     assert len(REFERENCE) == 5  # the snapshot is recorded, not re-derived
 
 
+@pytest.mark.slow(
+    reason="the fixture commits the 121-item / 279-edge reference plan through the real "
+    "commit_session, which is the subject under test; that path costs 14.2s and 40,805 SQL "
+    "statements measured with cProfile (lg-carry-product-3348), ~12s on a CI runner"
+)
 def test_exactly_one_workspace_less_initiative_is_committed(committed_plan):
     initiatives = [
         row for row in plan_rows(committed_plan) if row.work_item_type == WorkItemType.INITIATIVE
@@ -192,6 +197,11 @@ def test_exactly_one_workspace_less_initiative_is_committed(committed_plan):
     assert initiatives[0].workspace_id is None
 
 
+@pytest.mark.slow(
+    reason="the fixture commits the 121-item / 279-edge reference plan through the real "
+    "commit_session, which is the subject under test; that path costs 14.2s and 40,805 SQL "
+    "statements measured with cProfile (lg-carry-product-3348), ~12s on a CI runner"
+)
 def test_the_committed_milestone_count_is_inside_the_bound(committed_plan):
     milestones = [
         row for row in plan_rows(committed_plan) if row.work_item_type == WorkItemType.MILESTONE
@@ -200,10 +210,20 @@ def test_the_committed_milestone_count_is_inside_the_bound(committed_plan):
     assert MIN_MILESTONES <= len(milestones) <= MAX_MILESTONES
 
 
+@pytest.mark.slow(
+    reason="the fixture commits the 121-item / 279-edge reference plan through the real "
+    "commit_session, which is the subject under test; that path costs 14.2s and 40,805 SQL "
+    "statements measured with cProfile (lg-carry-product-3348), ~12s on a CI runner"
+)
 def test_the_committed_item_count_is_inside_the_bound(committed_plan):
     assert MIN_ITEMS <= len(plan_rows(committed_plan)) <= MAX_ITEMS
 
 
+@pytest.mark.slow(
+    reason="the fixture commits the 121-item / 279-edge reference plan through the real "
+    "commit_session, which is the subject under test; that path costs 14.2s and 40,805 SQL "
+    "statements measured with cProfile (lg-carry-product-3348), ~12s on a CI runner"
+)
 def test_every_plan_workspace_carries_a_milestone_and_ten_items(committed_plan):
     from loregarden.models.domain import Workspace
 
@@ -216,6 +236,11 @@ def test_every_plan_workspace_carries_a_milestone_and_ten_items(committed_plan):
         assert len(here) >= MIN_ITEMS_PER_WORKSPACE, f"{slug} carries only {len(here)} items"
 
 
+@pytest.mark.slow(
+    reason="the fixture commits the 121-item / 279-edge reference plan through the real "
+    "commit_session, which is the subject under test; that path costs 14.2s and 40,805 SQL "
+    "statements measured with cProfile (lg-carry-product-3348), ~12s on a CI runner"
+)
 def test_the_dependency_and_relation_edge_counts_meet_the_bound(committed_plan):
     ids = {row.id for row in plan_rows(committed_plan)}
     dependencies = [
@@ -233,6 +258,11 @@ def test_the_dependency_and_relation_edge_counts_meet_the_bound(committed_plan):
     assert len(relations) >= MIN_RELATION_EDGES
 
 
+@pytest.mark.slow(
+    reason="the fixture commits the 121-item / 279-edge reference plan through the real "
+    "commit_session, which is the subject under test; that path costs 14.2s and 40,805 SQL "
+    "statements measured with cProfile (lg-carry-product-3348), ~12s on a CI runner"
+)
 def test_enough_dependency_edges_cross_a_workspace_boundary(committed_plan):
     """The measure that a four-workspace plan is a PLAN and not four plans."""
     rows = {row.id: row for row in plan_rows(committed_plan)}
@@ -249,6 +279,11 @@ def test_enough_dependency_edges_cross_a_workspace_boundary(committed_plan):
     assert len(crossing) >= MIN_CROSS_WORKSPACE_DEPENDENCIES
 
 
+@pytest.mark.slow(
+    reason="the fixture commits the 121-item / 279-edge reference plan through the real "
+    "commit_session, which is the subject under test; that path costs 14.2s and 40,805 SQL "
+    "statements measured with cProfile (lg-carry-product-3348), ~12s on a CI runner"
+)
 def test_no_committed_row_is_counted_twice(committed_plan):
     """Every bound above is a count; a duplicated external id inflates all of them."""
     rows = plan_rows(committed_plan)
