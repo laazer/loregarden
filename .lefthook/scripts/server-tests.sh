@@ -41,6 +41,8 @@ source "$(cd "$(dirname "$0")" && pwd)/test-count-guard.sh"
 source "$(cd "$(dirname "$0")" && pwd)/test-prerequisites.sh"
 # shellcheck source=push-base.sh
 source "$(cd "$(dirname "$0")" && pwd)/push-base.sh"
+# shellcheck source=pytest-temp-reap.sh
+source "$(cd "$(dirname "$0")" && pwd)/pytest-temp-reap.sh"
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 PY_ROOT="$ROOT/server"
@@ -73,7 +75,13 @@ resolve_server_runner
 # that removes it — not a belt-and-braces extra. It must never fail the push on
 # its own: a temp dir that outlives a run costs disk, a cleanup that raises
 # costs the push.
+#
+# A trap does not run when the shell is killed, so before claiming a new root we
+# remove the ones whose owner is gone: on this machine TMPDIR is a small scratch
+# volume, and one abandoned tree fails every later suite with ENOSPC.
+reap_pytest_temp_roots "${TMPDIR:-/tmp}"
 RUN_TEMP="$(mktemp -d "${TMPDIR:-/tmp}/loregarden-pytest-XXXXXX")"
+stamp_pytest_temp_root "$RUN_TEMP"
 # pytest OWNS its basetemp: given one, `_pytest.tmpdir` rmtree's it at the first
 # `tmp_path` use, which is after collection. So the count file lives beside that
 # directory rather than inside it; in it, a serial run would have its recorded
