@@ -32,6 +32,7 @@ from loregarden.services.branch_triage_chat_service import (
 from loregarden.services.chat_primitives import EMPTY_PARTS_JSON, cli_card_corrector, settle_reply
 from loregarden.services.chat_run_cancel import request_chat_run_cancel
 from loregarden.services.chat_thinking import finish_chat_turn_thinking, with_thinking_part
+from loregarden.services.chat_turn_survival import turn_agent_is_gone
 from loregarden.services.chat_wait import (
     attach_continuation_run,
     cancel_wait,
@@ -333,10 +334,16 @@ def schedule_branch_triage_turn(assistant_id: str) -> None:
 def fail_interrupted_branch_triage_turns(
     session: Session, *, message: str = INTERRUPTED_TURN_MESSAGE
 ) -> list[BranchTriageMessage]:
-    """Settle turns orphaned by a restart so no branch chat stays stuck working."""
-    orphaned = session.exec(
+    """Settle turns orphaned by a restart so no branch chat stays stuck working.
+
+    Same liveness test as the Home sweep, for the same reason and off the same
+    permission-bridge spawn: branch triage records its agent pid too, so a turn
+    still working through a restart keeps its row (lg-carry-product-3340).
+    """
+    pending = session.exec(
         select(BranchTriageMessage).where(BranchTriageMessage.status == "pending")
     ).all()
+    orphaned = [assistant for assistant in pending if turn_agent_is_gone(session, assistant.run_id)]
     settled: list[BranchTriageMessage] = []
     for assistant in orphaned:
         assistant.content = message

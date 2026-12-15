@@ -34,6 +34,8 @@ from loregarden.models.domain import (
     BaxterChatSession,
     BranchTriageMessage,
     ChatSurface,
+    InitiativeDriveWake,
+    InitiativePlan,
     ProcessState,
     RunStatus,
     Ticket,
@@ -1823,3 +1825,75 @@ def test_switching_home_archive_sessions_does_not_cancel_the_wait_left_behind(
 
 
 # ---- R7 leave-alone -----------------------------------------------------
+
+
+# ---- Drive off: a Drive wake's chain stops waking its thread ----------------
+
+DRIVE_OFF_COPY = (
+    "Drive is off, so {command} finishing did not start another turn here "
+    "— turn Drive on, or ask here. Its log is {log_path}."
+)
+
+
+def _woke(db_session: Session, ticket: Ticket, run: AgentRun, *, drive: bool) -> None:
+    """``run`` is a Drive wake's turn on an initiative whose Drive reads ``drive``."""
+    db_session.add(InitiativePlan(initiative_id=ticket.id, drive=drive))
+    db_session.add(InitiativeDriveWake(initiative_id=ticket.id, run_id=run.id))
+    db_session.commit()
+
+
+def test_with_drive_off_a_wait_from_a_drive_wakes_chain_starts_no_turn(
+    db_session, ticket, tmp_path
+):
+    """2026-12-15: off at night, a Drive chain's waits kept waking the thread, and one turn
+    turned Drive back on. The wake is two links back, so the chain's start is what counts."""
+    wake = _ended_triage(db_session, ticket, "run_drive_wake")
+    middle = _ended_triage(db_session, ticket, "run_drive_1")
+    origin = _running_triage(db_session, ticket)
+    _continued_with(db_session, ticket, wake, middle, PUSHED_LOG)
+    _continued_with(db_session, ticket, middle, origin, PUSHED_LOG)
+    _woke(db_session, ticket, wake, drive=False)
+    runs_before = len(_runs_for_ticket(db_session, ticket.id))
+
+    stopped = _wait_from(db_session, ticket, origin, tmp_path, body=PUSHED_LOG)
+
+    assert stopped.status is ChatWaitStatus.CANCELLED
+    assert [m.content for m in _system_triage(db_session, ticket.id)] == [
+        DRIVE_OFF_COPY.format(command=COMMAND, log_path=stopped.log_path)
+    ]
+    assert len(_runs_for_ticket(db_session, ticket.id)) == runs_before
+
+
+def test_a_drive_chain_past_the_ceiling_is_still_traced_to_its_wake(db_session, ticket, tmp_path):
+    """The ceiling bounds how many turns follow a start, not how far back the start is."""
+    chain = [
+        _ended_triage(db_session, ticket, f"run_drive_long_{i}")
+        for i in range(MAX_CHAT_WAIT_CHAIN + 1)
+    ]
+    origin = _running_triage(db_session, ticket)
+    for earlier, later in zip(chain, [*chain[1:], origin]):
+        _continued_with(db_session, ticket, earlier, later, PUSHED_LOG)
+    _woke(db_session, ticket, chain[0], drive=False)
+
+    assert _wait_from(db_session, ticket, origin, tmp_path).status is ChatWaitStatus.CANCELLED
+
+
+def test_with_drive_on_a_drive_wakes_chain_continues(db_session, ticket, tmp_path):
+    origin = _running_triage(db_session, ticket)
+    _woke(db_session, ticket, origin, drive=True)
+
+    waited = _wait_from(db_session, ticket, origin, tmp_path)
+
+    assert waited.status is ChatWaitStatus.CONTINUED
+    assert _system_triage(db_session, ticket.id) == []
+
+
+def test_a_chain_a_person_started_continues_with_drive_off(db_session, ticket, tmp_path):
+    """Off stops what Drive started; a turn the operator asked for still gets its wait."""
+    origin = _running_triage(db_session, ticket)
+    other = _ended_triage(db_session, ticket, "run_some_drive_wake")
+    _woke(db_session, ticket, other, drive=False)
+
+    waited = _wait_from(db_session, ticket, origin, tmp_path)
+
+    assert waited.status is ChatWaitStatus.CONTINUED

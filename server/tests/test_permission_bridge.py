@@ -53,6 +53,10 @@ class _FakeStdin:
 
 
 class _FakeProc:
+    #: Every `Popen` has one, and the bridge records it so the restart reapers
+    #: can test whether this turn's agent is still alive (lg-carry-product-3340).
+    pid = os.getpid()
+
     returncode = 0
 
     def __init__(self, lines):
@@ -767,6 +771,10 @@ def test_permission_bridge_finishes_on_result_when_process_stays_alive(tmp_path)
         )
 
         class HungAfterResultProc:
+            #: Every `Popen` has one, and the bridge records it so the restart reapers
+            #: can test whether this turn's agent is still alive (lg-carry-product-3340).
+            pid = os.getpid()
+
             returncode = None
             killed = False
 
@@ -958,6 +966,10 @@ def test_permission_bridge_agent_timeout(tmp_path):
                 return ""
 
         class HungProc:
+            #: Every `Popen` has one, and the bridge records it so the restart reapers
+            #: can test whether this turn's agent is still alive (lg-carry-product-3340).
+            pid = os.getpid()
+
             returncode = None
 
             def __init__(self):
@@ -1021,6 +1033,10 @@ class _ScriptedProc:
     framing and select, and faking that would test the fake. The bytes are real;
     only their *timing* is the test's to decide.
     """
+
+    #: Every `Popen` has one, and the bridge records it so the restart reapers
+    #: can test whether this turn's agent is still alive (lg-carry-product-3340).
+    pid = os.getpid()
 
     def __init__(self, chunks: list[bytes]) -> None:
         read_fd, write_fd = os.pipe()

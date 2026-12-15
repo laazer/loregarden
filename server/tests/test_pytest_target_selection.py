@@ -1149,7 +1149,20 @@ def test_server_hook_gives_pytest_a_private_temp_root():
     # handed, so the test-count file lives beside it, and removing the parent is
     # what removes both.
     assert 'BASETEMP="$RUN_TEMP/pytest"' in script
-    assert 'rm -rf "$RUN_TEMP" 2>/dev/null || true' in trap
+    # The removal moved into `release_pytest_temp_root`, which the trap calls, so
+    # the trap can name the path and the bytes it could not remove instead of
+    # swallowing the failure (lg-carry-product-3354 AC1). The property is the
+    # same: the trap reaches a removal of $RUN_TEMP, and that removal cannot fail
+    # the push. So it is read through the function rather than off the trap line.
+    assert "release_pytest_temp_root" in trap
+    body = script.split("release_pytest_temp_root() {", 1)[1].split("\n}", 1)[0]
+    assert 'rm -rf "$RUN_TEMP"' in body, "the trap still removes the root"
+    for line in body.splitlines():
+        if 'rm -rf "$RUN_TEMP"' not in line:
+            continue
+        assert line.strip().startswith("if "), (
+            f"the removal must not be able to fail the push, and this one can: {line.strip()}"
+        )
 
 
 def test_client_hook_narrows_jest_and_keeps_the_wide_checks():

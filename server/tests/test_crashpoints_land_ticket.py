@@ -67,6 +67,7 @@ WRITE_POINTS: tuple[str, ...] = (
     "commit@docker_leases.reserve#1",
     "commit@docker_leases._book_capacity_for#1",
     "commit@docker_leases._claim_promotion#1",
+    "commit@capacity_heartbeat._promise#1",
     "fs replace#1",
     "fs replace#2",
     "commit@capacity_progress.record_progress#1",

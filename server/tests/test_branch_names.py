@@ -110,3 +110,59 @@ def test_branch_names_imports_nothing_that_could_close_the_cycle():
     assert reached <= {"re", "loregarden.models.domain"} | {
         m for m in reached if m.startswith("loregarden.models")
     }, f"a leaf reaches only `re` and the domain models; it also reaches {reached}"
+
+
+def _initiative(external_id: str = "init-pre-tinkercg-3", title: str = "Pre-TinkerCG") -> Ticket:
+    return Ticket(
+        external_id=external_id,
+        work_item_type=WorkItemType.INITIATIVE,
+        title=title,
+        workspace_id=None,
+    )
+
+
+def test_a_drive_chat_branch_names_its_initiative_not_its_opening_line():
+    """Every Drive chat opens "Drive this initiative to done"; the branch must say which one."""
+    initiative = _initiative()
+    chat = BaxterChatSession(title="Drive this initiative to done", initiative_id=initiative.id)
+
+    branch = _helpers().chat_session_branch(chat, initiative)
+
+    assert branch == f"drive/init-pre-tinkercg-3-{chat.id[:8]}"
+    _helpers().validate_branch_name(branch)
+
+
+def test_two_drive_chats_on_one_initiative_get_distinct_branches():
+    initiative = _initiative()
+    first = BaxterChatSession(title="Drive this initiative to done", initiative_id=initiative.id)
+    second = BaxterChatSession(title="Drive this initiative to done", initiative_id=initiative.id)
+
+    assert _helpers().chat_session_branch(first, initiative) != _helpers().chat_session_branch(
+        second, initiative
+    )
+
+
+def test_a_drive_chat_falls_back_to_the_initiative_title_without_an_external_id():
+    initiative = _initiative(external_id="", title="Always-on agents")
+    chat = BaxterChatSession(initiative_id=initiative.id)
+
+    assert (
+        _helpers().chat_session_branch(chat, initiative) == f"drive/always-on-agents-{chat.id[:8]}"
+    )
+
+
+@pytest.mark.parametrize("passed", ["missing", "another"])
+def test_a_drive_chat_refuses_to_be_named_without_its_own_initiative(passed):
+    """A caller that forgot to load the initiative must not silently mint a `chat/` name."""
+    initiative = _initiative()
+    chat = BaxterChatSession(initiative_id=initiative.id)
+    given = None if passed == "missing" else _initiative(external_id="init-other-9")
+
+    with pytest.raises(ValueError, match=initiative.id):
+        _helpers().chat_session_branch(chat, given)
+
+
+def test_an_unfocused_chat_keeps_its_chat_branch():
+    chat = BaxterChatSession(title="Rename the pane editor")
+
+    assert _helpers().chat_session_branch(chat) == f"chat/rename-the-pane-editor-{chat.id[:8]}"

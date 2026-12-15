@@ -68,6 +68,7 @@ from loregarden.models.domain import (
     Ticket,
     Workspace,
 )
+from loregarden.services.process_identity import record_process_identity
 from loregarden.services.runs import run_state
 from loregarden.services.runs.run_cancellation import cancel_requested
 from loregarden.services.runs.run_errors import TIMEOUT_HARD_CAP_MULTIPLIER, agent_timeout_message
@@ -415,6 +416,10 @@ class PermissionBridgeRunner(FastApproveMixin, ScopeRerouteMixin):
                 bufsize=0,
             )
             assert proc.stdin and proc.stdout
+            # Before the first line is read: this child outlives a server
+            # restart, and the restart reapers need a pid to test before they
+            # declare the turn interrupted (lg-carry-product-3340).
+            record_process_identity(run_id, proc.pid)
 
             stdout_reader = SubprocessLineReader(proc.stdout)
 
