@@ -16,6 +16,19 @@ WAIT_ON_WHAT_YOU_START = (
     "when it finishes. Never leave it as 'in flight' with nothing watching it."
 )
 
+#: How a thread fixes a red check. On PR #1393 (2026-12-15) a thread pushed a change to
+#: the shared test fixture, pre-push ran the 40 nearest test files and passed, and CI
+#: failed 17 tests the fixture reaches; three fixes it committed sat unpushed meanwhile.
+FIX_A_RED_CHECK = (
+    "Fixing a red check: run the exact tests CI named, see them fail, fix, see them pass, "
+    "then push. A change to setup many tests share (a `conftest.py`, a fixture, a test "
+    "helper package, a script tests copy into a temp tree) reaches far past the files "
+    "pre-push samples: run the whole suite of that area before you push "
+    "(`LOREGARDEN_FULL_TESTS=1` on the push, or the suite under capacity-run). Push every "
+    "commit from the checkout you made it in before you end the turn, and say a fix is "
+    "done only when the PR's new run is green."
+)
+
 #: Moves no drive takes without the operator's yes. Decided by the operator on 2026-12-12.
 ALWAYS_ASK_FIRST = "force-push; deleting a branch"
 

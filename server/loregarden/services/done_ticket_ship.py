@@ -318,6 +318,7 @@ def _violation_for(
             check_names=_non_green_required_names(pr.checks),
             carrying_branch=branch,
             ci_run_result=_root_ci_status(session, root),
+            head_sha=pr.head_sha,
         )
     if any(branch in listed_branches for branch in candidates):
         # A pull request exists on a carrying branch and its required checks are
@@ -536,6 +537,23 @@ def _probe_view(workspace_id: str, slug: str, row: ShipProbe | None) -> ShipProb
         error=row.error or None,
         violations=row.violations(),
     )
+
+
+def failing_ships(session: Session, ticket_ids: set[str]) -> list[ShipViolation]:
+    """The recorded FAILING ships of ``ticket_ids``, from every workspace's probe.
+
+    A read of what the reconcile pass last recorded, never of GitHub: Drive asks
+    it on every tick. A probe GitHub could not answer keeps its previous
+    violations, which were true when recorded, so they are read too.
+    """
+    if not ticket_ids:
+        return []
+    return [
+        violation
+        for row in session.exec(select(ShipProbe)).all()
+        for violation in row.violations()
+        if violation.reason is ShipReason.FAILING and violation.ticket_id in ticket_ids
+    ]
 
 
 def load_probes(session: Session, *, workspace: str = "") -> list[ShipProbeView]:
