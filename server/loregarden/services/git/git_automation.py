@@ -125,6 +125,61 @@ def generated_text(body: str) -> str | None:
     return body[start + len(GENERATED_START) : end]
 
 
+#: The longest pull request description GitHub accepts; past it `createPullRequest`
+#: refuses with "Body is too long (maximum is 65536 characters)". A milestone tree's
+#: publish hit it — the ticket description plus the user-facing-surface table, the fix
+#: coverage and the asserted-not-proven section of a root with 109 children ran past it —
+#: and the refusal failed the publish at `open_pr` with the branch already pushed.
+#: https://docs.github.com/en/rest/pulls/pulls#create-a-pull-request
+PR_BODY_LIMIT = 65536
+
+
+def _trim_notice(dropped: int) -> str:
+    return (
+        f"\n\n_Trimmed to fit GitHub's {PR_BODY_LIMIT}-character body limit: "
+        f"{dropped} characters cut. The whole text is on the ticket._"
+    )
+
+
+def fit_pr_body(body: str) -> str:
+    """``body`` cut down to what GitHub accepts, saying where it was cut.
+
+    The generated part is what gets trimmed, not the body as a whole: the markers
+    have to survive so a later refresh still splices into them rather than
+    overwriting what a person wrote outside them. When even an empty generated
+    part would not fit — more than the whole limit sits outside the markers — the
+    body is trimmed flat and loses them, which leaves a later refresh treating it
+    as a description a person wrote, unchanged.
+    """
+    if len(body) <= PR_BODY_LIMIT:
+        return body
+    inner = generated_text(body)
+    if inner is not None:
+        within = _fit_inside_markers(body, inner)
+        if within is not None:
+            return within
+    return _trim_to_fit(body, lambda text: text)
+
+
+def _fit_inside_markers(body: str, inner: str) -> str | None:
+    """``body`` with its generated part trimmed to fit, or None when that is not enough."""
+    if splice_generated(body, inner) is None:
+        return None
+    fitted = _trim_to_fit(inner, lambda text: splice_generated(body, text) or text)
+    return fitted if len(fitted) <= PR_BODY_LIMIT else None
+
+
+def _trim_to_fit(text: str, wrap: Callable[[str], str]) -> str:
+    """``wrap`` of ``text`` shortened until it fits, or of nothing when it cannot."""
+    keep = len(text)
+    while True:
+        candidate = wrap(text[:keep].rstrip() + _trim_notice(len(text) - keep))
+        over = len(candidate) - PR_BODY_LIMIT
+        if over <= 0 or keep == 0:
+            return candidate
+        keep = max(0, keep - over)
+
+
 def splice_generated(existing: str, text: str) -> str | None:
     """``existing`` with its generated part replaced by ``text``; None when it has none.
 
@@ -364,7 +419,7 @@ def _open_pr(repo_root: Path, subject: PublishSubject, base: str) -> tuple[StepR
             "--title",
             subject.pr_title,
             "--body",
-            subject.pr_body,
+            fit_pr_body(subject.pr_body),
             "--head",
             subject.branch,
             "--base",
@@ -409,6 +464,7 @@ def _refresh_body(repo_root: Path, pr_url: str, body: str) -> StepResult:
         return StepResult(
             "open_pr", True, f"already open: {pr_url} (description predates markers; unchanged)"
         )
+    spliced = fit_pr_body(spliced)
     if spliced == current:
         return StepResult("open_pr", True, f"already open: {pr_url}")
     edited = _gh(["pr", "edit", pr_url, "--body", spliced], repo_root)
