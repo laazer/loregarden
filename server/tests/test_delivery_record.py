@@ -261,5 +261,38 @@ def test_a_landing_a_ref_still_reaches_is_refused(session, workspace, repo):
     session.commit()
     sha = _pushed(repo, "other.txt", "fix: it (#513)\n\nTicket: lg-other-9\n")
 
-    with pytest.raises(ValueError, match="which a ref still reaches"):
+    with pytest.raises(ValueError, match="which a branch or settled ref still reaches"):
+        record_delivery(session, ticket, sha, WHY)
+
+
+def test_a_landing_only_a_stale_remote_tracking_ref_reaches_is_recorded(session, workspace, repo):
+    """The recorder reads local branches and settled refs, never `refs/remotes/`.
+
+    lg-improved-memory-804 and lg-bug-hole-574: their integration branches moved
+    on locally, a stale `origin/integration/*` still reached each landing, and
+    the guard refused both though nothing would ever settle them.
+    """
+    ticket = _done(session, workspace, "lg-elsewhere-12")
+    ticket.landed_sha = _orphaned(repo, "stale-remote.txt")
+    ticket.landed_branch = "integration/lg-squashed-away"
+    session.add(ticket)
+    session.commit()
+    git(repo, "update-ref", "refs/remotes/origin/integration/lg-squashed-away", ticket.landed_sha)
+    sha = _pushed(repo, "published.txt", "lg-squashed-away: the tree, squashed (#70)\n")
+
+    recorded = record_delivery(session, ticket, sha, WHY)
+
+    assert (recorded.commit, recorded.written) == (sha, True)
+
+
+def test_a_landing_a_settled_ref_reaches_is_refused(session, workspace, repo):
+    """A settled ref is one the recorder reads, so it is still the recorder's to answer."""
+    ticket = _done(session, workspace, "lg-elsewhere-13")
+    ticket.landed_sha = _orphaned(repo, "settled.txt")
+    session.add(ticket)
+    session.commit()
+    git(repo, "update-ref", "refs/loregarden/settled/integration/lg-x/1", ticket.landed_sha)
+    sha = _pushed(repo, "other.txt", "fix: it (#514)\n")
+
+    with pytest.raises(ValueError, match="which a branch or settled ref still reaches"):
         record_delivery(session, ticket, sha, WHY)

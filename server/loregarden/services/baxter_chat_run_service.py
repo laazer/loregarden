@@ -54,6 +54,7 @@ from loregarden.services.chat_publish import publish_chat_turn
 from loregarden.services.chat_question_answer import ensure_home_question_open
 from loregarden.services.chat_run_cancel import request_chat_run_cancel
 from loregarden.services.chat_thinking import finish_chat_turn_thinking, with_thinking_part
+from loregarden.services.chat_turn_survival import turn_agent_is_gone
 from loregarden.services.chat_wait import (
     attach_continuation_run,
     cancel_wait,
@@ -419,10 +420,18 @@ def schedule_baxter_chat_turn(assistant_id: str) -> None:
 def fail_interrupted_baxter_chat_turns(
     session: Session, *, message: str = INTERRUPTED_TURN_MESSAGE
 ) -> list[BaxterChatMessage]:
-    """Settle turns orphaned by a restart so no Home chat stays stuck working."""
-    orphaned = session.exec(
+    """Settle turns orphaned by a restart so no Home chat stays stuck working.
+
+    Orphaned, not merely pending: a Home turn's CLI is reparented rather than
+    killed when this server is replaced, and settling a live one both lied to
+    the operator and refused every `register_chat_wait` for the rest of the turn
+    (lg-carry-product-3340). `turn_agent_is_gone` spares the turns whose agent
+    answered, and the chat-turn liveness invariant settles them when it stops.
+    """
+    pending = session.exec(
         select(BaxterChatMessage).where(BaxterChatMessage.status == "pending")
     ).all()
+    orphaned = [assistant for assistant in pending if turn_agent_is_gone(session, assistant.run_id)]
     settled: list[BaxterChatMessage] = []
     for assistant in orphaned:
         # The live row outlives the process; fold it in before startup clears

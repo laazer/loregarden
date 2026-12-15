@@ -33,7 +33,6 @@ from loregarden.models.domain import AgentRun, MemoryBriefingAssembly, Ticket, W
 from loregarden.services.seed import seed_database
 from loregarden.services.workspace_paths import resolve_agent_context_dir
 from sqlmodel import Session, select
-from tests.repo_paths import REPO_ROOT
 
 TOOL_IDS_SRC = Path(__file__).resolve().parents[1] / "loregarden" / "mcp" / "tool_ids.py"
 
@@ -497,17 +496,23 @@ def test_the_control_plane_asset_still_fits_its_cap():
     That module owns the general rule; this one names the number for this
     ticket's reviewer, because the asset had 147 characters of headroom when
     this stage ran and a row naming the tool must trade at least that much out.
+
+    The cap governs what reaches a prompt, which is the asset *rendered for one
+    transport* — the file holds a block per transport and only one of them is
+    ever sent. Measuring the raw file instead would fail the moment anyone adds
+    a transport block, for a prompt that never grew.
     """
-    from loregarden.agents.mcp_context import CONTROL_PLANE_MODULE_CAP
-
-    asset = REPO_ROOT / "agent_context" / "agents" / "common_assets" / "loregarden_mcp_v1.md"
-    if not asset.is_file():
-        pytest.skip(f"{asset} is not in this checkout")
-
-    size = len(asset.read_text(encoding="utf-8"))
-
-    assert size <= CONTROL_PLANE_MODULE_CAP, (
-        f"the control-plane asset is {size} characters against a cap of "
-        f"{CONTROL_PLANE_MODULE_CAP}; over the cap `titled_block` truncates it on EVERY "
-        "prompt of every stage rather than failing this feature"
+    from loregarden.agents.mcp_context import (
+        CONTROL_PLANE_MODULE_CAP,
+        load_loregarden_mcp_doc,
     )
+    from loregarden.models.domain import ControlPlaneTransport
+
+    for transport in ControlPlaneTransport:
+        size = len(load_loregarden_mcp_doc(transport=transport))
+
+        assert size <= CONTROL_PLANE_MODULE_CAP, (
+            f"the control-plane asset renders {size} characters for {transport.value} "
+            f"against a cap of {CONTROL_PLANE_MODULE_CAP}; over the cap `titled_block` "
+            "truncates it on EVERY prompt of every stage rather than failing this feature"
+        )

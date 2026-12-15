@@ -31,7 +31,11 @@ from loregarden.core.json_payload import parse_object
 from loregarden.db import session as db_session
 from loregarden.db.migrations import MIGRATIONS
 from loregarden.db.migrations_runner import unknown_migration_ids
-from loregarden.db.shared_database_guard import CODE_ROOT, primary_checkout
+from loregarden.db.shared_database_guard import (
+    CODE_ROOT,
+    UnshippedMigrationError,
+    primary_checkout,
+)
 from loregarden.mcp.caller import (
     chat_run_id_from_env,
     chat_turn_caller,
@@ -380,6 +384,70 @@ def _read_only_database_error(name: str, exc: OperationalError) -> ReadOnlyDatab
     )
 
 
+class BuildAheadOfDatabaseError(RuntimeError):
+    """A read that failed because this build's model is ahead of the database's schema."""
+
+
+def _names_missing_schema(exc: OperationalError) -> bool:
+    """Whether SQLite refused the statement for a column or table it does not have.
+
+    The primary code for both is `SQLITE_ERROR`; the two messages are what
+    separates a schema the database lacks from any other statement error, and
+    sqlite3 exposes no narrower code for them.
+    """
+    if cast(_SqliteError, exc.orig).sqlite_errorcode & 0xFF != sqlite3.SQLITE_ERROR:
+        return False
+    return str(exc.orig).startswith(("no such column", "no such table"))
+
+
+def _main_build_root() -> str:
+    """Where main's own build sits, for a message that must not raise.
+
+    `primary_checkout` raises rather than guessing when git cannot say which
+    repository a checkout belongs to. That contract is right for a guard and
+    wrong inside an error message: raising here would replace the diagnosis with
+    an unrelated `UnshippedMigrationError` and lose the failure it explains.
+    """
+    try:
+        return f"{primary_checkout(CODE_ROOT)}/data/cli-main-build"
+    except UnshippedMigrationError:
+        return "<the primary checkout>/data/cli-main-build"
+
+
+def _build_ahead_error(
+    name: str, exc: OperationalError, pending: list[str]
+) -> BuildAheadOfDatabaseError:
+    """Say that this build is ahead of the database it read, and name the remedy.
+
+    `refuse_stale_write` covers the other direction — a build OLDER than the
+    database, for writes — with a diagnosable message. There was no counterpart
+    for a build NEWER than the database, for reads, though every worktree off an
+    integration branch carrying an unlanded additive migration is in exactly
+    that state: `open_db_for_read` migrates nothing (it must not migrate the
+    live database), so the first statement selecting the new column dies on a
+    raw `OperationalError` naming one column, with nothing saying the build is
+    ahead and nothing naming what to do. That contradicts the "reads work from
+    any checkout" sentence this CLI's own docs carry at four sites.
+
+    Not a refusal: a read that touches no unapplied column still works, and
+    refusing every read from such a worktree would take away more than the
+    confusion is worth. This diagnoses the failure that actually happens.
+    """
+    return BuildAheadOfDatabaseError(
+        f"{name} could not read the database at {resolved_database_path()}: this build "
+        f"carries {len(pending)} migration(s) it has not applied there "
+        f"({', '.join(pending[:3])}{', …' if len(pending) > 3 else ''}), so its model knows "
+        f"schema the database lacks ({exc.orig}). That is expected from a worktree on an "
+        "integration branch: a worktree build deliberately migrates nothing in the shared "
+        "database. Call the tool through the run's attached `loregarden` MCP server "
+        f"(`mcp__loregarden__{name}`; under Codex, the `loregarden` server's `{name}`), or "
+        "run this CLI from main's own build at "
+        f"`{_main_build_root()}/scripts/loregarden-cli.sh`. "
+        "Once this branch's migration lands on main, main's server applies it and this read "
+        "works from here too."
+    )
+
+
 def _run_tool(
     name: str,
     arguments: dict[str, Any],
@@ -392,10 +460,13 @@ def _run_tool(
     # has already run `create_all` and the migrations against the live database,
     # which would make the refusal true about the tool and false about the process.
     refuse_primary_checkout_write(name)
+    pending: list[str] = []
     if _is_read_only(name):
         # A read migrates nothing: from a worktree carrying an unshipped
-        # migration, `init_db` is refused by `shared_database_guard`.
-        db_session.open_db_for_read()
+        # migration, `init_db` is refused by `shared_database_guard`. What it
+        # returns is this build's own migrations the database has not applied —
+        # held so a statement that dies on schema the database lacks can say so.
+        pending = db_session.open_db_for_read()
     else:
         db_session.init_db()
     try:
@@ -420,6 +491,8 @@ def _run_tool(
     except OperationalError as exc:
         if _is_read_only_database(exc):
             raise _read_only_database_error(name, exc) from exc
+        if pending and _names_missing_schema(exc):
+            raise _build_ahead_error(name, exc, pending) from exc
         raise
 
 

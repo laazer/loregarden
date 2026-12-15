@@ -30,6 +30,7 @@ from pathlib import Path
 from loregarden.models.domain import (
     AgentRun,
     BaxterChatSession,
+    Ticket,
     Workspace,
     Worktree,
 )
@@ -613,7 +614,10 @@ def _branch_for_chat_run(session: Session, run: AgentRun, chat_session: BaxterCh
             return checked_out
     if worktree and worktree.branch:
         return worktree.branch
-    return chat_session_branch(chat_session)
+    initiative = (
+        session.get(Ticket, chat_session.initiative_id) if chat_session.initiative_id else None
+    )
+    return chat_session_branch(chat_session, initiative)
 
 
 def _current_branch(repo_root: Path) -> str:

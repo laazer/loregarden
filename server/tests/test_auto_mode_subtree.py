@@ -7,6 +7,7 @@ use a dedicated fixture: ``auto_approve`` must never resolve those gates.
 """
 
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -718,6 +719,10 @@ class _FakeStdin:
 
 
 class _FakeProc:
+    #: Every `Popen` has one, and the bridge records it so the restart reapers
+    #: can test whether this turn's agent is still alive (lg-carry-product-3340).
+    pid = os.getpid()
+
     returncode = 0
 
     def __init__(self, lines):

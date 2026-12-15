@@ -31,14 +31,33 @@ def default_ticket_branch(ticket: Ticket) -> str:
     return f"{prefix}/{slug}"
 
 
-def chat_session_branch(chat_session: BaxterChatSession) -> str:
+def chat_session_branch(chat_session: BaxterChatSession, initiative: Ticket | None = None) -> str:
     """The branch a Home chat thread's acting turns commit to.
 
     Derived from the thread's own id rather than its title: a title is derived
     from the first message and the operator can rename it, and a branch that
     moves when a conversation is renamed is a branch that loses its commits.
     The title only decorates, so a thread is recognisable in `git branch`.
+
+    A thread focused on an initiative (a Drive chat) is decorated with the
+    initiative's external id instead, under `drive/`: every Drive chat opens
+    with the same "Drive this initiative to done", so the title told those
+    branches apart by nothing but the id. The name is only minted when a
+    worktree is cut; every later lookup reads `worktrees.branch`, so threads
+    already on a `chat/…` branch keep it.
+
+    `initiative` is required for a focused thread and must be its initiative:
+    a caller that forgot to load it would otherwise mint the old name silently.
     """
+    if chat_session.initiative_id:
+        if initiative is None or initiative.id != chat_session.initiative_id:
+            raise ValueError(
+                f"chat session {chat_session.id} is focused on initiative "
+                f"{chat_session.initiative_id}; pass that initiative to name its branch"
+            )
+        label = _slugify(initiative.external_id) or _slugify(initiative.title)
+        stem = f"{label}-{chat_session.id[:8]}" if label else chat_session.id[:8]
+        return f"drive/{stem}"
     slug = _slugify(chat_session.title)
     stem = f"{slug}-{chat_session.id[:8]}" if slug else chat_session.id[:8]
     return f"chat/{stem}"

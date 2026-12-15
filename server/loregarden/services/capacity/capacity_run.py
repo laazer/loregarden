@@ -92,6 +92,7 @@ from loregarden.services.capacity.capacity_environment import (  # noqa: F401
     child_environment,
 )
 from loregarden.services.capacity.capacity_label import parse_holder_label
+from loregarden.services.capacity.capacity_launcher import resolve_launcher_pid
 from loregarden.services.capacity.capacity_line import leases_ahead
 from loregarden.services.capacity.capacity_progress import (
     PROGRESS_ENV,
@@ -272,6 +273,9 @@ def acquire(
         holder_kind=DockerHolderKind.AD_HOC,
         workspace_id=request.workspace_id,
         holder_pid=os.getpid(),
+        # The command this reservation is for, resolved now: an orphaned hook's
+        # chain no longer names the `git push` that died (capacity_launcher).
+        launcher_pid=resolve_launcher_pid(),
         pool=request.pool,
         capacity_class=request.capacity_class,
         repo_key=request.repo_key,
