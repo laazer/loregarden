@@ -29,6 +29,7 @@ from loregarden.models.domain.status_groups import (
 )
 from loregarden.services.baxter_chat_run_service import start_baxter_chat_continuation
 from loregarden.services.branch_triage_run_service import start_branch_triage_continuation
+from loregarden.services.chat_queue import has_queued, is_busy, start_idle_queued
 from loregarden.services.chat_wait import (
     MAX_CHAT_WAIT_CHAIN,
     boot_unknown_copy,
@@ -106,7 +107,25 @@ def held_by_a_turn_in_flight(session: Session, wait: ChatWait) -> bool:
     Read by the invariant as well, so what it reports is what the repair can act
     on: a wait held here is waiting for a turn, not stranded.
     """
-    return _origin_in_flight(session, wait) or _sibling_continuation_in_flight(session, wait)
+    return (
+        _origin_in_flight(session, wait)
+        or _sibling_continuation_in_flight(session, wait)
+        or _thread_turn_in_flight(session, wait)
+    )
+
+
+def _thread_turn_in_flight(session: Session, wait: ChatWait) -> bool:
+    """Any turn on the thread holds its waits, the operator's own included, and so
+    does a message of theirs still queued for one.
+
+    An outstanding wait no longer refuses the operator's message, so their turn
+    can be running when a child exits; neither its origin nor a sibling
+    continuation, it is caught only here. A queued message goes first
+    (`chat_queue`): the operator asked before the child finished.
+    """
+    return is_busy(session, wait.surface, wait.thread_key) or has_queued(
+        session, wait.surface, wait.thread_key
+    )
 
 
 def driven_while_off(session: Session, wait: ChatWait) -> bool:
@@ -325,6 +344,10 @@ def poll_chat_waits(
     )
     for wait in waits:
         _handle_wait(session, wait, on_unknown=on_unknown, now=now)
+    # The net under every turn-ending path: a queued message whose thread went
+    # idle without starting it (a path that missed the call, or a process that
+    # died between a turn's settle and the start) starts here.
+    start_idle_queued(session)
     return len(waits)
 
 

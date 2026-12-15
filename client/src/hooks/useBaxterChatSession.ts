@@ -61,6 +61,7 @@ interface TurnRequest {
   skill?: string;
   files?: File[];
   answersQuestion?: string;
+  queueIfBusy?: boolean;
 }
 
 /**
@@ -74,14 +75,14 @@ interface TurnRequest {
 async function postTurn(
   scope: string,
   sessionId: string,
-  { content, skill = "", files = [], answersQuestion }: TurnRequest,
+  { content, skill = "", files = [], answersQuestion, queueIfBusy = false }: TurnRequest,
 ) {
   const attachmentIds: string[] = [];
   for (const file of files) {
     const stored = await api.uploadBaxterChatAttachment(scope, sessionId, file);
     attachmentIds.push(stored.id);
   }
-  return api.sendBaxterChatMessage(scope, sessionId, content, skill, attachmentIds, answersQuestion);
+  return api.sendBaxterChatMessage(scope, sessionId, content, skill, attachmentIds, answersQuestion, queueIfBusy);
 }
 
 /** What one fork asks for: where to cut, and an optional first turn on the branch. */
@@ -383,7 +384,9 @@ export function useBaxterChatSessionAt(
         skill: options?.skill,
         files: options?.files,
         answersQuestion: options?.answersQuestion,
+        queueIfBusy: options?.queueIfBusy,
       }),
+    queuesWhileBusy: true,
     sendInNewChat: (content: string, options) =>
       sendInNewChat.mutateAsync({ content, files: options?.files }),
     forkSession: (body = "") => forkSession.mutateAsync({ body }),

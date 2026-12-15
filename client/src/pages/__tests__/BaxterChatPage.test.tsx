@@ -100,6 +100,7 @@ describe("BaxterChatPage", () => {
         "",
         [],
         undefined,
+        false,
       );
     });
     await waitFor(() => {
@@ -247,6 +248,7 @@ describe("BaxterChatPage", () => {
         "",
         [],
         undefined,
+        false,
       );
     });
   });
@@ -291,6 +293,7 @@ describe("BaxterChatPage", () => {
         "",
         [],
         undefined,
+        false,
       );
     });
   });
@@ -428,6 +431,7 @@ describe("BaxterChatPage", () => {
         "",
         ["att-trace.log"],
         undefined,
+        false,
       ),
     );
     // Taken once: a later visit to the chat page does not resend them.
@@ -807,6 +811,7 @@ describe("BaxterChatPage", () => {
         "",
         ["att-trace.log"],
         undefined,
+        false,
       ),
     );
     expect(mockedApi.uploadBaxterChatAttachment).toHaveBeenCalledWith("loregarden", "s1", file);
@@ -840,6 +845,7 @@ describe("BaxterChatPage", () => {
         "",
         [],
         undefined,
+        false,
       ),
     );
   });

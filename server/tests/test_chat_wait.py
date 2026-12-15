@@ -55,12 +55,10 @@ from loregarden.services.baxter_chat_run_service import (
     start_baxter_chat_turn,
 )
 from loregarden.services.baxter_chat_service import (
-    BaxterChatConflictError,
     baxter_chat_run_status,
 )
 from loregarden.services.branch_triage_chat_service import branch_triage_run_status
 from loregarden.services.branch_triage_run_service import (
-    BranchTriageConflictError,
     cancel_branch_triage_turn,
     start_branch_triage_run,
 )
@@ -77,7 +75,6 @@ from loregarden.services.chat_wait_watch import poll_chat_waits, resume_chat_wai
 from loregarden.services.process_identity import identify, session_of
 from loregarden.services.runs.run_concurrency import TRIAGE_STAGE_KEY, new_run_code
 from loregarden.services.triage_run_service import (
-    TriageConflictError,
     cancel_triage_turn,
     start_triage_run,
 )
@@ -879,70 +876,8 @@ def test_branch_register_on_a_branch_without_this_branchs_running_turn_is_refuse
     assert result["error_kind"] == ChatWaitRefuseReason.NO_IN_FLIGHT_TURN.value
 
 
-def test_start_triage_raises_in_flight_conflict_while_a_wait_is_outstanding(
-    db_session, ticket, tmp_path
-):
-    origin = _running_triage(db_session, ticket)
-    origin.status = RunStatus.SUCCEEDED
-    db_session.add(origin)
-    db_session.commit()
-    log_path = _log(tmp_path)
-    with _child(new_session=True) as child:
-        origin.status = RunStatus.RUNNING
-        db_session.add(origin)
-        db_session.commit()
-        assert (
-            register(
-                db_session,
-                pid=child.pid,
-                command=COMMAND,
-                log_path=str(log_path),
-                ticket_id=ticket.id,
-            )["ok"]
-            is True
-        )
-        origin.status = RunStatus.SUCCEEDED
-        db_session.add(origin)
-        db_session.commit()
-        with pytest.raises(TriageConflictError):
-            start_triage_run(db_session, ticket, "next question")
-
-
-def test_start_home_and_branch_raise_in_flight_conflict_while_waiting(
-    db_session, workspace, tmp_path
-):
-    chat = _home_session(db_session, workspace)
-    home_run = _running_home(db_session, workspace, chat)
-    branch_run = _running_branch(db_session, workspace)
-    log_path = _log(tmp_path)
-    with _child(new_session=True) as home_child, _child(new_session=True) as branch_child:
-        assert (
-            register(
-                db_session,
-                pid=home_child.pid,
-                command=COMMAND,
-                log_path=str(log_path),
-                chat_session_id=chat.id,
-            )["ok"]
-            is True
-        )
-        assert (
-            register(
-                db_session,
-                pid=branch_child.pid,
-                command=COMMAND,
-                log_path=str(log_path),
-                workspace_slug=workspace.slug,
-                branch=BRANCH,
-            )["ok"]
-            is True
-        )
-        _succeed_run(db_session, home_run)
-        _succeed_run(db_session, branch_run)
-        with pytest.raises(BaxterChatConflictError):
-            start_baxter_chat_turn(db_session, chat, "next")
-        with pytest.raises(BranchTriageConflictError):
-            start_branch_triage_run(db_session, workspace, BRANCH, "next")
+# An outstanding wait refusing the operator's message, and its hold for their
+# turn, are checked on every surface in `test_chat_busy_send_conformance.py`.
 
 
 def test_start_star_empty_content_is_still_refused_for_operator_turns(

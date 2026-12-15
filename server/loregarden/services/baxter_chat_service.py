@@ -108,6 +108,7 @@ from loregarden.services.chat_primitives import (
     parse_primitive_parts,
     reply_preview,
 )
+from loregarden.services.chat_queue import queued_for, queued_view
 from loregarden.services.chat_wait import outstanding_for, wait_payload
 from loregarden.services.cli_agent_runner import stub_response
 from loregarden.services.cli_settings import (
@@ -700,7 +701,10 @@ def chat_session_snapshot(session: Session, chat_session: BaxterChatSession) -> 
         # Where a global thread runs; the same workspace's slug on a scoped one.
         "host_workspace_slug": workspace.slug if workspace else None,
         "title": chat_session.title or UNTITLED_SESSION_TITLE,
-        "messages": [_message_view(message, wakes.get(message.id)) for message in messages],
+        "messages": [
+            *(_message_view(message, wakes.get(message.id)) for message in messages),
+            *(queued_view(row) for row in queued_for(session, ChatSurface.HOME, chat_session.id)),
+        ],
         "pending_approvals": list_home_chat_pending_approvals(session, chat_session),
         "runtime": parse_runtime_settings(chat_session.runtime_json).model_dump(),
         "adapter_capabilities": caps,
