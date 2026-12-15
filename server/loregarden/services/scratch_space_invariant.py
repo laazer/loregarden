@@ -14,13 +14,17 @@ not a threshold worth waking anyone for.
 
 The repair runs the same reaper the hooks call, which removes the run temps no
 live process owns. Space taken by anything else is not ours to reclaim, so a
-volume still short after the repair is reported again next pass.
+short volume with nothing abandoned on it is not reported at all: there would
+be nothing to repair, and a violation whose repair frees nothing refires on
+every pass forever. The hooks still refuse the run itself in that case, naming
+the volume and the reaper.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import os
 import shutil
 import subprocess
 import time
@@ -39,6 +43,8 @@ LEDGER = "loregarden-scratch-runs.jsonl"
 KEEP_DAYS = 30
 DAY = 24 * 3600
 REAPER = Path(".lefthook/scripts/reap-pytest-temps.sh")
+#: Mirrors LOREGARDEN_PYTEST_TEMP_STALE_MINUTES's default in pytest-temp-reap.sh.
+STALE_MINUTES = 30
 
 
 def _ledger_path() -> Path | None:
@@ -90,8 +96,65 @@ def _free_bytes(volume: str) -> int | None:
         return None
 
 
+def abandoned_roots(volume: str, now: float) -> list[Path]:
+    """Run temps on ``volume`` this pass may remove: the reaper's rule, read in Python.
+
+    A root whose stamped owner is alive is a run in progress, and an unstamped
+    one may belong to a run that has not stamped yet; both are left alone. Same
+    rule as `.lefthook/scripts/pytest-temp-reap.sh`, which is what actually
+    removes them.
+    """
+    try:
+        candidates = sorted(Path(volume).glob("loregarden-pytest-*"))
+    except OSError as exc:
+        logger.warning("scratch space: cannot list run temps on %s: %s", volume, exc)
+        return []
+    abandoned = []
+    for root in candidates:
+        if not root.is_dir():
+            continue
+        owner = root / "owner.pid"
+        if owner.is_file():
+            try:
+                pid = int(owner.read_text(encoding="utf-8").strip() or 0)
+            except (OSError, ValueError):
+                pid = 0
+            if pid > 0 and _alive(pid):
+                continue
+        else:
+            try:
+                age = now - root.stat().st_mtime
+            except OSError:  # removed under us by the reaper or another run
+                continue
+            if age <= STALE_MINUTES * 60:
+                continue
+        abandoned.append(root)
+    return abandoned
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:  # silent-ok: a gone pid is the answer, not a failure
+        return False
+    except PermissionError:  # alive, owned by another user
+        return True
+    except OSError as exc:
+        logger.warning("scratch space: cannot tell whether pid %s is alive: %s", pid, exc)
+        return True
+    return True
+
+
 def scratch_volumes_hold_a_suite(session: Session) -> list[Violation]:  # noqa: ARG001 — filesystem state
-    """Volumes the hooks have measured a suite on that no longer hold one."""
+    """Volumes short of one suite that this pass can do something about.
+
+    A volume short of the need with nothing abandoned on it is not reported:
+    the space belongs to live runs or to files that are not ours, the reaper
+    would free nothing, and a report that cannot be repaired would refire on
+    every pass forever. That case is not unseen — `server-tests.sh` refuses the
+    run itself, before pytest writes a byte, naming the volume and the reaper
+    (AC3) — it is simply not this pass's to fix.
+    """
     now = time.time()
     need = measured_need(_ledger_path(), now)
     if need["bytes"] is None:
@@ -101,6 +164,9 @@ def scratch_volumes_hold_a_suite(session: Session) -> list[Violation]:  # noqa: 
         free = _free_bytes(volume)
         if free is None or free >= need["bytes"]:
             continue
+        abandoned = abandoned_roots(volume, now)
+        if not abandoned:
+            continue
         violations.append(
             Violation(
                 subject_id=volume,
@@ -108,8 +174,9 @@ def scratch_volumes_hold_a_suite(session: Session) -> list[Violation]:  # noqa: 
                 entered_at=None,
                 detail=(
                     f"{volume} has {free // (1024 * 1024)} MiB free; one test suite has "
-                    f"needed up to {need['bytes'] // (1024 * 1024)} MiB. A suite run now "
-                    f"fails with ENOSPC inside whichever test is writing."
+                    f"needed up to {need['bytes'] // (1024 * 1024)} MiB, and "
+                    f"{len(abandoned)} abandoned run temp(s) are still on it. A suite run "
+                    f"now fails with ENOSPC inside whichever test is writing."
                 ),
             )
         )

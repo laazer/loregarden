@@ -152,17 +152,59 @@ def test_an_unreadable_line_is_skipped_not_fatal(tmp_path: Path) -> None:
     assert inv.measured_need(ledger, now)["bytes"] == 7
 
 
+def _abandoned(tmp_path: Path, name: str = "loregarden-pytest-dead") -> Path:
+    """A run temp whose stamped owner is gone: what the reaper would remove."""
+    root = tmp_path / name
+    root.mkdir()
+    (root / "owner.pid").write_text("999999999\n", encoding="utf-8")
+    return root
+
+
 def test_the_invariant_reports_a_volume_that_no_longer_holds_a_suite(tmp_path, monkeypatch) -> None:
     ledger = tmp_path / "ledger.jsonl"
+    volume = tmp_path / "scratch"
+    volume.mkdir()
+    _abandoned(volume)
     ledger.write_text(
-        json.dumps({"at": time.time(), "volume": "/scratch", "bytes": 8 << 30}) + "\n"
+        json.dumps({"at": time.time(), "volume": str(volume), "bytes": 8 << 30}) + "\n"
     )
     monkeypatch.setattr(inv, "_ledger_path", lambda: ledger)
     monkeypatch.setattr(inv, "_free_bytes", lambda volume: 100 << 20)
     violations = inv.scratch_volumes_hold_a_suite(None)
-    assert [v.subject_id for v in violations] == ["/scratch"]
+    assert [v.subject_id for v in violations] == [str(volume)]
     assert "100 MiB free" in violations[0].detail
     assert "8192 MiB" in violations[0].detail
+    assert "1 abandoned run temp" in violations[0].detail
+
+
+def test_a_short_volume_with_nothing_abandoned_is_not_reported(tmp_path, monkeypatch) -> None:
+    """Nothing the reaper can free is nothing this pass repairs, so it refires forever.
+
+    The run itself is still refused: `server-tests.sh` checks the volume before
+    pytest writes a byte.
+    """
+    volume = tmp_path / "scratch"
+    volume.mkdir()
+    live = volume / "loregarden-pytest-live"
+    live.mkdir()
+    (live / "owner.pid").write_text(f"{os.getpid()}\n", encoding="utf-8")
+    ledger = tmp_path / "ledger.jsonl"
+    ledger.write_text(
+        json.dumps({"at": time.time(), "volume": str(volume), "bytes": 8 << 30}) + "\n"
+    )
+    monkeypatch.setattr(inv, "_ledger_path", lambda: ledger)
+    monkeypatch.setattr(inv, "_free_bytes", lambda volume: 100 << 20)
+    assert inv.scratch_volumes_hold_a_suite(None) == []
+
+
+def test_an_unstamped_run_temp_counts_only_once_it_is_stale(tmp_path) -> None:
+    volume = tmp_path / "scratch"
+    volume.mkdir()
+    fresh = volume / "loregarden-pytest-fresh"
+    fresh.mkdir()
+    now = time.time()
+    assert inv.abandoned_roots(str(volume), now) == []
+    assert inv.abandoned_roots(str(volume), now + (inv.STALE_MINUTES + 1) * 60) == [fresh]
 
 
 def test_the_invariant_is_quiet_when_the_volume_still_holds_one(tmp_path, monkeypatch) -> None:
