@@ -124,6 +124,42 @@ def test_on_main_and_wont_do_together_are_finished(
     ]
 
 
+def test_a_plan_whose_every_leaf_was_waived_is_finished(
+    db_session: Session, workspace: Workspace, initiative: Ticket, milestone: Ticket
+):
+    """lg-carry-product-3275 AC10, and the boundary the test above does not reach:
+    with no `on_base` leaf to carry it, `finished` rests on `dropped` being
+    counted as settled and never consulted by the predicate itself. This is
+    regression cover only — `finished` already never reads `dropped`, so the
+    ledger half of that ticket needs no edit; what blocked FINISHED was a waived
+    leaf reading `done`, which lands in `done_not_landed` and is the derivation.
+    """
+    _leaf(db_session, workspace, milestone, "t-1", TicketState.WONT_DO)
+    _leaf(db_session, workspace, milestone, "t-2", TicketState.WONT_DO)
+
+    ledger = _ledger(db_session, initiative)
+
+    assert _ids(ledger.dropped) == ["t-1", "t-2"]
+    assert (ledger.done_not_landed, ledger.landed_not_on_base, ledger.open_count) == ([], [], 0)
+    assert ledger.finished
+    assert "FINISHED." in ledger_lines(ledger)[0]
+
+
+def test_a_waived_leaf_reading_done_is_what_blocks_finished(
+    db_session: Session, workspace: Workspace, initiative: Ticket, milestone: Ticket
+):
+    """The defect's shape in the ledger: the leaf was waived, its state derived
+    back to `done`, and with no landing it buckets as `done_not_landed` — which
+    `finished` does consult. The fix is the derivation, not the bucketing."""
+    _leaf(db_session, workspace, milestone, "t-1", TicketState.DONE, landed="a", on_base="b")
+    _leaf(db_session, workspace, milestone, "t-waived", TicketState.DONE)
+
+    ledger = _ledger(db_session, initiative)
+
+    assert _ids(ledger.done_not_landed) == ["t-waived"]
+    assert not ledger.finished
+
+
 def test_an_empty_plan_is_not_finished(db_session: Session, initiative: Ticket):
     ledger = _ledger(db_session, initiative)
 
