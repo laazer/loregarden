@@ -59,7 +59,7 @@ from loregarden.models.domain import (
 from loregarden.models.domain.enums import utcnow
 from loregarden.services.capacity.capacity_activity import describe_hang, seconds_since_working
 from loregarden.services.capacity.capacity_errors import CapacityWaitStopped
-from loregarden.services.capacity.capacity_passing import is_standing
+from loregarden.services.capacity.capacity_passing import is_standing, may_pass_head
 from loregarden.services.capacity.docker_leases import (
     DockerReservation,
     drain_waiters,
@@ -92,10 +92,10 @@ def leases_ahead(session: Session, lease: DockerLease) -> dict[str, DockerLease]
     A waiter ahead that is granted stays in the set — it moved, but nothing
     freed up. Only a lease leaving the set means capacity came back.
 
-    A standing claim that asked later and passed this one is not ahead of it: it
+    A small claim that asked later and passed this one is not ahead of it: it
     was let through because it cannot delay it (`capacity_passing`). Counting it
-    would also let a stream of agents finishing every few minutes read as the
-    line moving, and a hung holder would never be reported.
+    would also let a stream of agents or light pushes finishing every few minutes
+    read as the line moving, and a hung holder would never be reported.
     """
     rows = session.exec(
         select(DockerLease).where(
@@ -110,7 +110,7 @@ def leases_ahead(session: Session, lease: DockerLease) -> dict[str, DockerLease]
 
 
 def _passed(row: DockerLease, waiter: DockerLease) -> bool:
-    return is_standing(row) and as_utc(row.requested_at) > as_utc(waiter.requested_at)
+    return may_pass_head(row) and as_utc(row.requested_at) > as_utc(waiter.requested_at)
 
 
 def _alive_since(
