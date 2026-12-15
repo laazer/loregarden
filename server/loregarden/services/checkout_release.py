@@ -82,7 +82,7 @@ class WorktreeRemoval:
         }
 
 
-def unregenerable_refusal(path: str) -> WorktreeRemoval | None:
+def unregenerable_refusal(path: str, lost: str | None = None) -> WorktreeRemoval | None:
     """What removing the checkout at `path` would lose that no receipt speaks for.
 
     `checkout_guard` asks the one question the receipt gate cannot. A receipt
@@ -116,8 +116,18 @@ def unregenerable_refusal(path: str) -> WorktreeRemoval | None:
     `path` is never empty: `Path("")` is `.`, the caller's own directory, and
     judging that answers about the wrong tree. A caller holding a possibly
     empty recorded path asks only when it has one.
+
+    `lost` is the guard's sentence when the caller has ALREADY got one — the
+    ticket release asks `checkout_guard.unregenerable_loss` to decide whether a
+    refusal is owed, and passing that answer back here shapes it without
+    walking the directory a second time (C5). It is the same sentence from the
+    same module either way; what it must not become is a sentence the caller
+    wrote, which is the drift this function is the one producer against.
+    Omitted, the whole guard is asked here, so branch triage's pre-flight is
+    unchanged.
     """
-    lost = checkout_removal_refusal(Path(path))
+    if lost is None:
+        lost = checkout_removal_refusal(Path(path))
     if lost is None:
         return None
     return WorktreeRemoval(

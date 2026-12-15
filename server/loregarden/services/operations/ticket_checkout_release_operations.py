@@ -164,11 +164,8 @@ def _removal_payload(removal: WorktreeRemoval, live_runs: int) -> dict[str, Any]
 def _unregenerable(path: str) -> WorktreeRemoval | None:
     """The ignored-file refusal for the recorded path, or None to carry on.
 
-    Asked of `checkout_release.unregenerable_refusal`, the one producer branch
-    triage's removal asks, so the two surfaces cannot hold different bars for
-    one directory (C4).
-
-    `unregenerable_loss` decides WHETHER to ask. It is the half of the guard no
+    `unregenerable_loss` DECIDES and `checkout_release.unregenerable_refusal`
+    SHAPES, from that one answer. The deciding half is the half of the guard no
     premise can see — the repository's main checkout, and the files git was
     told to ignore — and asking only on it is what keeps the gate below the
     author of every answer about the tree's own work: that gate reports the
@@ -178,13 +175,22 @@ def _unregenerable(path: str) -> WorktreeRemoval | None:
     narrow branch triage's pre-flight with it, and `delete_branch` checks every
     checkout of a branch before it removes any.
 
+    The sentence is handed to the shaper rather than re-derived there, so
+    `git status --ignored` and `find_precious` each run ONCE per directory on
+    this path (C5); the shaper is still the one producer of the detail branch
+    triage's removal reads, so the two surfaces cannot hold different bars for
+    one directory (C4).
+
     The path must be NON-EMPTY: `_checkout_path` returns "" with no ACTIVE row
     and `Path("")` is `.`, which exists and under a server IS a real checkout,
     so the no-row case would come back as a refusal about the wrong tree.
     """
-    if not path or unregenerable_loss(Path(path)) is None:
+    if not path:
         return None
-    return unregenerable_refusal(path)
+    lost = unregenerable_loss(Path(path))
+    if lost is None:
+        return None
+    return unregenerable_refusal(path, lost=lost)
 
 
 def _release(session: Session, args: ReleaseTicketCheckout, _caller: Caller) -> dict[str, Any]:
