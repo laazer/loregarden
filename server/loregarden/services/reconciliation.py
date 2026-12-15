@@ -46,6 +46,7 @@ from loregarden.services.base_delivery import record_base_holdings
 from loregarden.services.capacity.agent_overuse import sample_agent_overuse
 from loregarden.services.capacity.docker_reaper import reap_docker_leases
 from loregarden.services.chat_feature_loop import advance_feature_loops
+from loregarden.services.chat_turn_liveness_invariant import PENDING_CHAT_TURNS_NAME_A_LIVE_AGENT
 from loregarden.services.chat_wait_invariant import OUTSTANDING_CHAT_WAITS_NAME_A_LIVE_CHILD
 from loregarden.services.chat_wait_watch import poll_chat_waits
 from loregarden.services.closed_ticket_orchestrations import (
@@ -678,6 +679,11 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # A chat thread still waiting on a child that has exited: the watcher's own
     # pass continues it (lg-carry-product-3302).
     _invariant(OUTSTANDING_CHAT_WAITS_NAME_A_LIVE_CHILD),
+    # A chat turn spared at boot because its agent was still alive, or unknown:
+    # settled once that pid is provably gone (lg-carry-product-3340). Not at
+    # startup — the boot reaper has just run, and a turn spared there is spared
+    # on purpose; this pass is what settles it later.
+    _invariant(PENDING_CHAT_TURNS_NAME_A_LIVE_AGENT, at_startup=False),
     # A finished run's CLI card can never be answered; close it (3115).
     _invariant(FINISHED_RUNS_LEAVE_NO_WAITING_APPROVAL),
     _invariant(IDLE_TICKETS_ARE_HELD),
