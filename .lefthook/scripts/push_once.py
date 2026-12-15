@@ -21,8 +21,11 @@ contains its local tip the first push landed its work, so there is nothing left
 to test: it says so and exits 0. Nothing is dropped: a tip the remote does not
 have still runs its own suite, because the work is genuinely different.
 
-Exit 0 here lets git proceed with a push that is then a fast "Everything
-up-to-date" — cheap, where the suite is minutes under a heavy lease.
+Exit 0 here lets git proceed with its own push. That push is often a fast
+"Everything up-to-date", but not always: once the winner has moved the ref, git
+still sends the update it planned against the older value and the server refuses
+it. A publish reads that refusal against `git ls-remote` and calls it success
+when the ref holds exactly the commit it carried (lg-carry-product-3362).
 
 Never silent: the skip prints to the push's own output and logs at warning.
 The wait prints who is ahead.
@@ -222,8 +225,9 @@ def main(argv: list[str]) -> int:
         )
         print(message, flush=True)
         print(
-            "pre-push: nothing here is untested; git's own push is a no-op "
-            "('Everything up-to-date').",
+            "pre-push: nothing here is untested. The remote already holds this tip, so git may "
+            "still refuse the ref update it planned against the older value; a publish reads "
+            "that refusal as success once ls-remote reports exactly this commit.",
             flush=True,
         )
         logger.warning("push_once: %s", message)
