@@ -226,7 +226,12 @@ class WorktreeService:
             )
             self._retire_missing(existing)
 
-        branch = chat_session_branch(chat_session)
+        initiative = (
+            self.session.get(Ticket, chat_session.initiative_id)
+            if chat_session.initiative_id
+            else None
+        )
+        branch = chat_session_branch(chat_session, initiative)
         validate_branch_name(branch)
         slug = branch.replace("/", "-")[:32]
         return self._add_worktree(
