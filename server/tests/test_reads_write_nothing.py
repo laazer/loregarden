@@ -58,6 +58,10 @@ from loregarden.models.domain import (
 )
 from loregarden.models.domain.chat_wait_tables import ChatWait
 from loregarden.models.domain.enums import ChatSurface, utcnow
+from loregarden.models.domain.friction_enums import FrictionExit, FrictionRole
+from loregarden.services.friction import record_friction
+from loregarden.services.friction.rollup import plan_graph_ticket_ids
+from loregarden.services.friction.schemas import FrictionRecord
 from loregarden.services.operations import OPERATIONS, Effect, OperationId
 from loregarden.services.review_kit import captures_root
 from loregarden.services.slot_pool import fit_slot_pool, fitted_slot_numbers
@@ -257,6 +261,44 @@ def _made_as_rows(
         }
 
 
+def _a_filed_friction_loop(engine: Engine, initiative_id: str, *, run_id: str) -> str:
+    """One friction loop with evidence under ``initiative_id``, and its key.
+
+    The evidence route is scoped to the initiative exactly as `evidence_count`
+    is, and answers 404 for a loop with no evidence under it — so the row has to
+    be filed against a ticket the initiative holds, not just any ticket.
+    """
+    with Session(engine) as writer:
+        initiative = writer.get(Ticket, initiative_id)
+        assert initiative is not None
+        # The same plan the evidence route scopes itself by: a member row is not
+        # enough, because the route reads the plan graph, and this filing has to
+        # land inside it or the route answers 404 and the sweep reads it as
+        # unreachable.
+        in_plan = plan_graph_ticket_ids(writer, initiative, now=utcnow())
+        assert in_plan, "the scenario's initiative holds no ticket this test can file on"
+        piece = writer.get(Ticket, in_plan[0])
+        assert piece is not None
+        workspace = writer.get(Workspace, piece.workspace_id)
+        assert workspace is not None
+        filed = record_friction(
+            writer,
+            FrictionRecord(
+                loop="the GET-route sweep needs a loop that exists to read one back",
+                role=FrictionRole.RETRY,
+                what_was_manual="nothing: filed by the fixture so the evidence route has data",
+                should_the_system_have_handled_it=True,
+                proposed_exit=FrictionExit.MECHANICAL_CHECK,
+                proposed_owner_workspace=workspace.slug,
+                outside_judge="this test, which 404s when the loop is missing",
+                improvement_metric="GET routes this sweep cannot reach",
+            ),
+            ticket=piece,
+            run_id=run_id,
+        )
+    return str(filed["loop_key"])
+
+
 @pytest.fixture(name="world")
 def world_fixture(prod_shape_session, isolated_db, reader, monkeypatch) -> World:
     """The scenario, plus one of each entity it has none of, made as the app makes them."""
@@ -290,6 +332,8 @@ def world_fixture(prod_shape_session, isolated_db, reader, monkeypatch) -> World
         "the scenario lost a row this test needs"
     )
 
+    loop_key = _a_filed_friction_loop(isolated_db, initiative_id, run_id=run.id)
+
     return World(
         ids={
             "ticket_id": ticket.id,
@@ -308,6 +352,7 @@ def world_fixture(prod_shape_session, isolated_db, reader, monkeypatch) -> World
             "capture_id": capture_id,
             "source_id": source.id,
             "instance_id": "no-such-instance",
+            "loop_key": loop_key,
             # A turn's thinking lives only while the turn runs, and answers empty after.
             "turn_id": "no-turn-running",
             **made,
