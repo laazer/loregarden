@@ -260,7 +260,7 @@ def test_graph_record_and_vault_export_bodies_match(tmp_path):
     memory = _both(tmp_path)
     written = memory.append_learning(ticket_id="t-02", workspace_slug="lg", content=_HEADED_BODY)
 
-    found = memory.search("throttled", workspace_slug="lg")
+    found = memory.search("throttled", workspace_slugs=["lg"])
     assert found["obsidian"] == []
     assert [n["body"] for n in found["graph"]] == [_HEADED_BODY]
     assert found["graph"][0]["id"] == written["graph"]["id"]

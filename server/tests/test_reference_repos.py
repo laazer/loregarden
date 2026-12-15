@@ -21,8 +21,8 @@ from loregarden.services.reference_repo_service import (
 )
 from loregarden.services.tickets.ticket_studio_service import (
     _assert_adapter_can_read_extra_dirs,
-    _selected_findings_block,
     build_studio_prompt,
+    selected_findings_block,
 )
 from sqlmodel import select
 
@@ -391,7 +391,7 @@ def test_deleting_a_catalog_repo_leaves_its_ticket_studio_sessions_readable(
 
 def _findings_block(*findings: dict) -> list[str]:
     row = TicketStudioSession(workspace_id="ws", survey_json=json.dumps(list(findings)))
-    return _selected_findings_block(row)
+    return selected_findings_block(row)
 
 
 def test_the_scoper_is_told_only_the_findings_the_operator_selected() -> None:

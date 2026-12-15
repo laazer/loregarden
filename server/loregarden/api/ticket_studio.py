@@ -32,6 +32,18 @@ class TicketStudioClarifyRequest(BaseModel):
     auto_scope: bool = False
 
 
+class TicketStudioScopeRequest(BaseModel):
+    """``expand_ref`` expands one ref of the draft instead of replacing it.
+
+    On this route rather than a new one: all 17 ticket-studio routes are
+    ledgered legacy (`tests/operation_ledger/rest_routes.txt`), so a new route
+    would have to run an Operation. The body stays optional — the plain scope
+    turn posts none at all, and "" means replace.
+    """
+
+    expand_ref: str = ""
+
+
 def _accept_turn(session: Session, view: TicketStudioSessionView) -> dict:
     """Queue the turn the caller just started and return the session as it stands.
 
@@ -210,9 +222,18 @@ def save_ticket_studio_clarifications(
 
 
 @router.post("/sessions/{session_id}/scope", status_code=202)
-def generate_ticket_studio_scope(session_id: str, session: Session = Depends(get_session)) -> dict:
+def generate_ticket_studio_scope(
+    session_id: str,
+    body: TicketStudioScopeRequest | None = None,
+    session: Session = Depends(get_session),
+) -> dict:
     try:
-        return _accept_turn(session, TicketStudioService(session).generate_scope(session_id))
+        return _accept_turn(
+            session,
+            TicketStudioService(session).generate_scope(
+                session_id, expand_ref=body.expand_ref if body else ""
+            ),
+        )
     except TicketStudioConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:

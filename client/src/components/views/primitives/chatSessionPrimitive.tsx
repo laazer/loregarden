@@ -36,7 +36,7 @@ import { sendCardAnswer, showsChatWalker } from "../../../lib/chatSession";
 import { ChatWaitStatus } from "../../chat/ChatWaitStatus";
 import { ChatWaitLogButton } from "../../chat/ChatWaitLogDialog";
 import { useComposerAttachments } from "../../../hooks/useComposerAttachments";
-import { ComposerAttachButton, ComposerAttachmentTray } from "../../chat/ComposerAttachments";
+import { ComposerAttachmentTray } from "../../chat/ComposerAttachments";
 import { StudioChatComposer, StudioChatMessages } from "../../studio/StudioChat";
 import { usePaneSize } from "../paneSize";
 import { definePrimitive } from "./definePrimitive";
@@ -119,7 +119,6 @@ function ChatSessionPane({ workspaceSlug, sessionId }: ChatSessionSettings) {
         accessory={
           <ComposerAttachmentTray items={attachments.items} onRemove={attachments.remove} />
         }
-        toolbar={<ComposerAttachButton onFiles={attachments.add} />}
       />
     </div>
   );

@@ -34,6 +34,7 @@ point.
 from __future__ import annotations
 
 import os
+import subprocess
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -67,3 +68,35 @@ REPO_ROOT = find_repo_root(Path(__file__).parent)
 
 #: The checkout holding the tests themselves, never redirected by the override.
 OWN_CHECKOUT_ROOT = find_repo_root(Path(__file__).parent, environ={})
+
+
+#: Base refs a loregarden checkout can hold, newest-known first. A CI clone fetches
+#: `origin/main` and never creates a local `main`; a developer's checkout has both.
+BASE_REF_CANDIDATES = ("origin/main", "main")
+
+
+class BaseRefNotFound(RuntimeError):
+    """No candidate base ref exists in the checkout, so a diff against one cannot be graded."""
+
+
+def existing_base_ref(root: Path, candidates: tuple[str, ...] = BASE_REF_CANDIDATES) -> str:
+    """The first candidate base ref ``root`` actually holds.
+
+    A test that hardcodes ``main`` is green on a developer's checkout and dies with
+    ``fatal: bad revision 'main...HEAD'`` in CI, where the clone has only
+    ``origin/main`` — a failure that reads as the gate under test refusing the tree.
+    Resolve it instead, and when none exists say which were tried rather than
+    letting git's message stand in for the diagnosis.
+    """
+    env = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE")}
+    for ref in candidates:
+        probe = subprocess.run(
+            ["git", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        if probe.returncode == 0:
+            return ref
+    raise BaseRefNotFound(f"{root} holds none of {', '.join(candidates)}")

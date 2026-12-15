@@ -412,6 +412,24 @@ def _root_of(session: Session, workspace: Workspace, branch: str) -> Ticket | No
 # -- reading it -----------------------------------------------------------------
 
 
+def is_on_base(ticket: Ticket) -> bool:
+    """Whether the base is known to hold ``ticket``'s work — the publish bar.
+
+    The one answer to "can a consumer in another repository rely on this
+    ticket's output", and the only bar that means published. `landed_sha` is
+    not it: it records that the work reached the *tree's* integration branch,
+    which nobody outside the tree can see. 679's tests sat on an unpublished
+    `integration/lg-run-durability-314` for three weeks with every ticket on
+    it reading `done` and a `landed_sha` recorded, delivering nothing.
+
+    Read it through here rather than off the column, so the bar has one
+    definition to change (`doctor_landings`, `landing_survival`,
+    `initiative_done_ledger` and `ticket_done_check` read it raw, and that is
+    four readers already).
+    """
+    return bool(ticket.on_base_sha)
+
+
 def delivery_of(session: Session, ticket: Ticket) -> DeliveryView:
     """Where ``ticket``'s work stands against the base, and the publish card holding it up.
 

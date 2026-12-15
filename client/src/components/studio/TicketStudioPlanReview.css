@@ -1,0 +1,360 @@
+/*
+ * The plan review table (TicketStudioPlanReview.tsx).
+ *
+ * No motion here, deliberately: the restraint pass removed all of it from this
+ * table. Hundreds of rows that stagger in are a surface animating rather than
+ * appearing, and a commit's progress is text because a half-commit's recovery
+ * needs the item number. The only loop on the surface is PaneSkeleton's
+ * shimmer, which stops when the rows land.
+ */
+
+.plan-review {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.plan-review-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.plan-review-filter-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.plan-review-filter-label {
+  font: 500 var(--fs-micro) / 1.5 var(--ui);
+  color: var(--txm);
+}
+
+.plan-review-filter-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-small);
+  color: var(--txm);
+}
+
+/*
+ * `overflow: visible` here spilled `Relates to` past the viewport edge, where no
+ * scroll of any kind reached it — measured at 1600, 1920 and 2560, because the
+ * pane's width does not follow the monitor's. `auto` made it reachable, and that
+ * was not enough: measured again on real titles the table's intrinsic width was
+ * 2172px (Include 55, Type 69, Ref 214, Title 998, Waits for 412, Relates to
+ * 425) against a wrap of 528px at 1280, 683px at 1440, 960px at 1920 and 1280px
+ * at 2560, so BOTH edge columns began past the wrap's right edge at every desk
+ * width. An operator had to discover a horizontal scrollbar to read the half of
+ * the table that answers "waiting on the right things" — and the `Unresolvable`
+ * chip sits on the offending CELL by design, so the surface's one signature move
+ * lived entirely in the off-screen half. Raising the pane's basis cannot fix it:
+ * the pane is at most half the viewport. The cause was the table sizing itself
+ * from its content, so it no longer does (`table-layout: fixed` below). The
+ * scroll stays as the floor under a pane narrowed past what six columns can hold.
+ */
+.plan-review-table-wrap {
+  min-width: 0;
+  overflow-x: auto;
+}
+
+/*
+ * Fixed, so the columns are the shares below and a long title cannot widen the
+ * table past the pane. The shares leave `Waits for` and `Relates to` a fifth
+ * each — they carry at most two refs then `+<N> more`, and the unresolvable chip
+ * — and give `Title` the remainder, where it wraps rather than being clipped.
+ */
+.plan-review-table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-size: var(--fs-small);
+}
+
+/*
+ * The six shares sum to 100%, so each column is exactly its share of the pane.
+ * A px width here instead left 17% unallocated, which a fixed layout hands back
+ * to every column in proportion — the checkbox column reached 128px on a wide
+ * pane, taking room `Title` had given up to keep `Waits for` and `Relates to`
+ * legible.
+ */
+.plan-review-table th.plan-review-include {
+  width: 11%;
+}
+
+/*
+ * 13% is 69px on the narrowest pane this surface meets (528px at a 1280
+ * viewport), which is the room `Capability` needs to stay on one line.
+ * Measured: at 9% it had 28px and wrapped three deep, which
+ * `findUsabilityProblems` reports as `squeezed-text` — a column of a word per
+ * line is the thing UI-REAL-DATA's zero-hit requirement is about.
+ */
+.plan-review-table th.plan-review-col-type {
+  width: 13%;
+}
+
+.plan-review-table th.plan-review-col-workspace {
+  width: 12%;
+}
+
+/*
+ * Title takes what is left rather than the most: it is clamped to two lines with
+ * the whole of it in the button's `title` and in the modal the row opens, while
+ * `Waits for` and `Relates to` carry the answer the operator came for and cannot
+ * be squeezed to make room for a longer title.
+ */
+.plan-review-table th.plan-review-col-title {
+  width: 24%;
+}
+
+.plan-review-table th.plan-review-waits-for-col,
+.plan-review-table th.plan-review-relates-to-col {
+  width: 20%;
+}
+
+/*
+ * Under a fixed layout a cell's content no longer widens its column, so an
+ * unbreakable token — a long ref, a title with no spaces — would spill out of
+ * the cell instead. Break inside the word rather than let it escape.
+ */
+.plan-review-table td,
+.plan-review-table th {
+  overflow-wrap: anywhere;
+}
+
+.plan-review-table th {
+  padding: 5px 8px;
+  text-align: left;
+  font: 500 var(--fs-micro) / 1.5 var(--ui);
+  color: var(--txm);
+  border-bottom: 1px solid var(--bd2);
+}
+
+.plan-review-table td {
+  padding: 5px 8px;
+  vertical-align: top;
+  border-bottom: 1px solid var(--bd1);
+  color: var(--txh);
+}
+
+.plan-review-sort {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: none;
+  background: transparent;
+  padding: 0;
+  cursor: pointer;
+  color: inherit;
+  font: inherit;
+}
+
+/* Refs are identifiers: mono, and figures that line up down the column. */
+.plan-review-ref,
+.plan-review-edges {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--fs-micro);
+  color: var(--txm);
+}
+
+.plan-review-waits-for,
+.plan-review-relates-to {
+  display: table-cell;
+}
+
+.plan-review-waits-for .status-chip,
+.plan-review-relates-to .status-chip {
+  margin-left: 6px;
+}
+
+/*
+ * Two lines, the rest clamped — the same treatment the research table gives a
+ * summary. `Button`'s shared `white-space: nowrap` is what the row inherits
+ * otherwise, and a real title then overflowed the cell by up to 624px on a
+ * 528px pane, which is how `Waits for` and `Relates to` ended up off-screen in
+ * the first place. Nothing is lost by clamping: the full title is this button's
+ * own `title`, and pressing it opens the modal that holds the whole item.
+ */
+.plan-review-open {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+  border: none;
+  background: transparent;
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
+  color: inherit;
+  font: inherit;
+}
+
+.plan-review-open:disabled {
+  cursor: default;
+  color: var(--txm);
+}
+
+/*
+ * `nowrap` here let the header word out of its own column and across `Type`:
+ * at 6% the cell was 32px against 47px of text. The column is wide enough for
+ * the word now, and the cell no longer lets anything past its edge — the header
+ * is one of the six `UI-QUESTION` names, so hiding or truncating it is not an
+ * option.
+ */
+.plan-review-include {
+  white-space: normal;
+}
+
+/* The group header is a row, not a region: one line, no box of its own. */
+.plan-review-group > td {
+  padding-top: 12px;
+  background: var(--bg2);
+}
+
+.plan-review-group-name {
+  font: 600 var(--fs-micro) / 1.5 var(--ui);
+  color: var(--txh);
+}
+
+.plan-review-group-count {
+  margin-left: 8px;
+  font-size: var(--fs-micro);
+  color: var(--txl);
+}
+
+.plan-review-progress,
+.plan-review-failure-copy {
+  margin: 0;
+  font-size: var(--fs-small);
+  color: var(--txh);
+}
+
+.plan-review-failure {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--red);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--red) 10%, transparent);
+}
+
+/*
+ * 129 created ids would be a screen of them above the table the operator came
+ * here to read, so the list scrolls inside the notice. Safe to clip: every row
+ * is a link, so a keyboard reaches the region by tabbing into it — which is
+ * exactly what `scrollable-region-focusable` asks of a clipped region.
+ */
+.plan-review-created {
+  margin: 0;
+  max-height: 180px;
+  overflow-y: auto;
+  padding-left: 18px;
+  font-family: var(--mono);
+  font-size: var(--fs-micro);
+  color: var(--txm);
+}
+
+.plan-review-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  font-size: var(--fs-small);
+  color: var(--txm);
+}
+
+.plan-review-empty p {
+  margin: 0;
+}
+
+.plan-review-doc-heading {
+  margin: 0 0 6px;
+  font: 600 var(--fs-micro) / 1.5 var(--ui);
+  color: var(--txm);
+}
+
+.plan-review-doc-summary {
+  color: var(--txm);
+}
+
+.plan-review-footer {
+  display: flex;
+  justify-content: flex-end;
+}
+
+/*
+ * At phone width six columns stop being comparable, so each row becomes a
+ * stacked block again — the list fallback UI-QUESTION names, and the only
+ * phone-width treatment this desk surface has.
+ */
+@media (max-width: 640px) {
+  .plan-review-table thead {
+    display: none;
+  }
+
+  .plan-review-table tr {
+    display: block;
+    padding: 6px 0;
+    border-bottom: 1px solid var(--bd1);
+  }
+
+  .plan-review-table td {
+    display: block;
+    border: none;
+    padding: 1px 0;
+  }
+}
+
+/*
+ * One row per draft item; no entrance, no stagger, nothing that moves.
+ *
+ * Its cells WRAP. `nowrap` here, with `Title` the one exemption, is what made
+ * the table as wide as its longest ref and its longest edge list — 2172px of
+ * intrinsic width against a 528px pane — and so what pushed `Waits for`,
+ * `Relates to` and the `Unresolvable` chip on them off the pane at every desk
+ * width. Under the fixed layout above a column cannot grow to fit its content,
+ * so a cell that refuses to wrap escapes into its neighbour instead: measured,
+ * `m-loregarden` ran 24px into `Title`.
+ */
+.plan-review-row > td {
+  white-space: normal;
+}
+
+.plan-review-type {
+  color: var(--txm);
+}
+
+.plan-review-documents {
+  min-width: 0;
+}
+
+.plan-review-doc-table {
+  margin-top: 2px;
+}
+
+.plan-review-doc-title {
+  color: var(--txh);
+}
+
+/*
+ * The acceptance-criteria cap mark, inside the Title cell. Red-tinted like the
+ * `Unresolvable` chip because it refuses the same commit, but plain text rather
+ * than a StatusChip: the chip is the surface's one signature move and belongs to
+ * the unresolvable edge.
+ */
+.plan-review-over-cap {
+  display: block;
+  margin-top: 2px;
+  font-size: var(--fs-micro);
+  color: var(--rdl);
+}

@@ -11,7 +11,6 @@ import { ChatScopeNote } from "../components/chat/ChatScopeNote";
 import { ChatSideCard } from "../components/chat/ChatSideCard";
 import { useUnpublishedChatDelete } from "../components/chat/UnpublishedChatDeleteDialog";
 import {
-  ComposerAttachButton,
   ComposerAttachmentTray,
   MessageAttachments,
 } from "../components/chat/ComposerAttachments";
@@ -193,12 +192,9 @@ function useBaxterComposer({
     canSendEmpty: attachments.items.length > 0,
     onFiles: attachments.add,
     accessory: <ComposerAttachmentTray items={attachments.items} onRemove={attachments.remove} />,
-    toolbar: (
-      <>
-        <ComposerAttachButton onFiles={attachments.add} disabled={blocked} />
-        {menu}
-      </>
-    ),
+    // The paperclip is StudioChatComposer's own now, gated on the same
+    // `onFiles` its drop path is, and it takes `disabled` from the composer.
+    toolbar: menu,
   };
 }
 

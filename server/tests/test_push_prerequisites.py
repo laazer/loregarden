@@ -13,9 +13,11 @@ stubbed.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -259,12 +261,243 @@ def test_the_suites_ask_the_same_question_when_run_without_the_hook():
         assert asks in lines, f"{name} no longer calls {asks}"
 
 
-def test_every_test_that_needs_the_client_is_recognised():
-    """The check greps for the helpers; a test that names node_modules through
-    tests/toolchain.py under another name would be missed."""
-    toolchain = (REPO_ROOT / "server/tests/toolchain.py").read_text(encoding="utf-8")
+# --------------------------------------------------------------------------- #
+# C1 (lg-carry-product-831) — the refusal arrives before the queue, not in it
+#
+# The mechanism shipped in #961/#970/#985 and the 18 tests above assert what it
+# says. The one clause nothing pinned is "within seconds": a refusal is only
+# worth having if it lands before the push joins the capacity line, and nothing
+# stopped a future edit from putting a minute of work in front of it.
+# --------------------------------------------------------------------------- #
+
+#: Seconds, deliberately not milliseconds. This is not a benchmark — it is the
+#: difference between "refused before it queued" and "refused from inside the
+#: queue", whose granularity is tens of seconds at best (capacity-run.sh sleeps
+#: between polls, and a grant behind a heavy suite is minutes away). Measured
+#: here at 0.34s for the client path and 0.77s for the server one, so this still
+#: leaves 13x on a loaded box while failing any edit that puts real work —
+#: another selection, a network call, an install probe — in front of the refusal.
+REFUSAL_BUDGET_SECONDS = 10.0
+
+
+def _timed(checkout: Checkout, suite: str) -> tuple[subprocess.CompletedProcess[str], float]:
+    started = time.monotonic()
+    result = checkout.check(suite)
+    return result, time.monotonic() - started
+
+
+def test_a_client_push_is_refused_within_seconds_not_from_inside_the_queue(checkout):
+    """C1. The refusal names the install and arrives before anything reserves."""
+    result, elapsed = _timed(checkout, "client-tests")
+
+    assert result.returncode == 1
+    assert INSTALL in result.stderr
+    assert elapsed < REFUSAL_BUDGET_SECONDS, f"the refusal took {elapsed:.1f}s"
+
+
+def test_the_client_refusal_costs_no_test_selection_at_all(checkout):
+    """C1. The cheapest refusal must stay cheap by construction, not by timing.
+
+    A wall-clock bound alone would still pass if the client path started paying
+    for a selection on a fast host. The selector is replaced with one that
+    records being called; the client path must never call it.
+    """
+    marker = checkout.root / "selector-ran"
+    selector = checkout.root / ".lefthook" / "scripts" / "select_pytest_targets.py"
+    selector.write_text(f"open({str(marker)!r}, 'w').close()\n", encoding="utf-8")
+
+    assert checkout.check("client-tests").returncode == 1
+    assert not marker.exists(), "the client prerequisite check ran a test selection"
+
+
+def test_a_server_push_that_needs_the_client_is_also_refused_within_seconds(checkout):
+    """C1. The path that does pay for a selection still refuses in seconds.
+
+    The selection's own cost is bounded by the selector's tests, not here; what
+    this pins is that the shell around it adds nothing a person waits on.
+    """
+    checkout.selects(("test_gate.py", NEEDS_CLIENT))
+
+    result, elapsed = _timed(checkout, "server-tests")
+
+    assert result.returncode == 1
+    assert INSTALL in result.stderr
+    assert elapsed < REFUSAL_BUDGET_SECONDS, f"the refusal took {elapsed:.1f}s"
+
+
+# --------------------------------------------------------------------------- #
+# C5 — the question the hook asks stays a question about the selection
+# --------------------------------------------------------------------------- #
+
+
+def test_the_check_names_no_test_module_of_its_own():
+    """C5. The exclusion belongs in the selector, not in a list in the shell.
+
+    Answering C5 by excluding modules here would leave the land path, CI and
+    `task ci` selecting them, and the list would drift from the real one the
+    moment a gate test is added. The script asks the selector what will run and
+    greps the answer; that is the seam, and this keeps it the only one.
+    """
     script = (SCRIPTS / "push-prerequisites.sh").read_text(encoding="utf-8")
+
+    named = re.findall(r"\btest_\w*\.py", script)
+
+    assert named == [], named
+
+
+# --------------------------------------------------------------------------- #
+# C12 (amended from finding lg-carry-product-3301) — the hook and the selector
+# ask one question, through one predicate
+#
+# `server_tests_need_client` greps the selection for `require_client_modules|
+# NPM_CI`, which is the same substring scan the selector used, so the two agreed
+# by coincidence rather than by construction: both answered True for a module
+# that merely writes those names into fixture text. The comment at
+# `select_pytest_targets.py` claims they cannot drift. These tests are what
+# checks that claim, through the real selector and the real shell rather than
+# through the stub, because a stub selector cannot answer a question the hook
+# delegates to it.
+# --------------------------------------------------------------------------- #
+
+#: The real selector, and the two sibling modules it imports from its own
+#: directory (`sys.path` is set to it at import time). Copying the selector
+#: alone leaves it exiting on `ModuleNotFoundError`, which the hook reads as
+#: "could not narrow", i.e. the full suite — so every assertion below would
+#: have been about the import failure rather than about the predicate.
+SELECTOR = "select_pytest_targets.py"
+SELECTOR_IMPORTS = (SELECTOR, "gate_python_guard.py", "precommit_git_diff.py")
+#: A test that reaches the `.cjs` gates, shaped like test_gate_scope_visibility.py:
+#: it executes the import *and* names the gate script, which is how a diff that
+#: reaches the gate still selects it (C5b).
+REALLY_NEEDS_CLIENT = (
+    "from loregarden.services import middle\n"
+    "from tests.toolchain import NPM_CI, require_path\n\n"
+    'GATE = "ts_organization_check.cjs"\n\n'
+    "def test_gate():\n    assert middle and NPM_CI and require_path and GATE\n"
+)
+#: A test that only *writes* those names, the shape this module and
+#: test_pytest_target_selection.py have. Nothing here needs node_modules.
+ONLY_QUOTES_THE_HELPERS = (
+    "from loregarden.services import middle\n\n"
+    'FIXTURE = "from tests.toolchain import require_client_modules\\n"\n'
+    'ALSO = "NPM_CI"\n\n'
+    "def test_quotes():\n    assert middle and FIXTURE and ALSO\n"
+)
+
+
+@pytest.fixture(name="real_selector")
+def real_selector_fixture(checkout: Checkout) -> Checkout:
+    """`checkout` with the real selector and a tree it can build a graph from.
+
+    Every other test here replaces the selector with a stub that prints names.
+    That cannot answer C12: if the hook stops grepping and asks the selector
+    whether the run needs the client, a stub that only prints filenames would
+    make either answer look right.
+    """
+    root = checkout.root
+    for name in SELECTOR_IMPORTS:
+        shutil.copy(SCRIPTS / name, root / ".lefthook" / "scripts" / name)
+    pkg = root / "server" / "loregarden" / "services"
+    pkg.mkdir(parents=True)
+    (root / "server" / "loregarden" / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "leaf.py").write_text("VALUE = 1\n", encoding="utf-8")
+    (pkg / "middle.py").write_text("from loregarden.services.leaf import VALUE\n", encoding="utf-8")
+    tests = root / "server" / "tests"
+    tests.mkdir(parents=True, exist_ok=True)
+    (tests / "toolchain.py").write_text(
+        "from pathlib import Path\n\n"
+        'CLIENT_MODULES = Path(__file__).parents[2] / "client" / "node_modules"\n'
+        'NPM_CI = "run `npm ci` in client/"\n\n'
+        "def require_path(path, fix) -> None:\n    assert path and fix\n\n"
+        "def require_client_modules() -> None:\n    require_path(CLIENT_MODULES, NPM_CI)\n",
+        encoding="utf-8",
+    )
+    (tests / "test_real_gate.py").write_text(REALLY_NEEDS_CLIENT, encoding="utf-8")
+    (tests / "test_only_quotes.py").write_text(ONLY_QUOTES_THE_HELPERS, encoding="utf-8")
+    gate = root / ".lefthook" / "scripts" / "ts_organization_check.cjs"
+    gate.write_text("// a gate\n", encoding="utf-8")
+    # The stub selector the base fixture installed is gone; commit the tree so
+    # the push has a base, then let each test make the diff it needs.
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", "real selector")
+    git(root, "update-ref", "refs/remotes/origin/main", "HEAD")
+    return checkout
+
+
+def _commit(checkout: Checkout, path: str, body: str) -> None:
+    target = checkout.root / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(body, encoding="utf-8")
+    git(checkout.root, "add", "-A")
+    git(checkout.root, "commit", "-qm", f"change {path}")
+
+
+def test_a_push_whose_tests_only_quote_the_helpers_asks_for_no_install(real_selector):
+    """C12c. The drift, as behaviour: the hook must answer the question the
+    selector answers, and a module that writes `from tests.toolchain import …`
+    into a fixture string depends on nothing.
+
+    Red while either side scans for substrings — the grep sees the quoted names
+    in the selected module, or the selector excludes that module and an empty
+    selection makes the hook say yes anyway.
+    """
+    _commit(real_selector, "server/loregarden/services/leaf.py", "VALUE = 2\n")
+
+    result = real_selector.check("server-tests")
+
+    assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
+    assert INSTALL not in result.stderr, result.stderr
+
+
+def test_a_push_that_reaches_the_gate_script_is_still_refused(real_selector):
+    """C12c with C5b: narrowing the predicate must not narrow the reach. A diff
+    that touches a `.cjs` gate selects the test that drives it, and that test
+    really does import the toolchain, so the refusal must still arrive."""
+    _commit(real_selector, ".lefthook/scripts/ts_organization_check.cjs", "// changed\n")
+
+    result = real_selector.check("server-tests")
+
+    assert result.returncode == 1, f"{result.stdout}\n{result.stderr}"
+    assert INSTALL in result.stderr, result.stderr
+
+
+def test_an_installed_client_is_never_asked_about_at_all(real_selector):
+    """C12c, control. Both answers above must come from the predicate, not from
+    the install probe in front of it: with node_modules present the hook exits
+    before any selection, whichever tests are selected."""
+    real_selector.install_client()
+    _commit(real_selector, ".lefthook/scripts/ts_organization_check.cjs", "// changed\n")
+
+    assert real_selector.check("server-tests").returncode == 0
+
+
+def test_the_client_question_is_defined_in_exactly_one_place():
+    """C12c. One predicate, not two that happen to agree.
+
+    `push-prerequisites.sh` and the selector both knowing the helper names is
+    how they drifted: each is then free to read them its own way, and the hook
+    read them as substrings of the file's text. The selector owns the predicate;
+    the hook asks it. Replaces the earlier census, which asserted the opposite
+    (that the hook names the helpers) and would hold a wrong answer in place.
+    """
+    toolchain = (REPO_ROOT / "server/tests/toolchain.py").read_text(encoding="utf-8")
+    selector = (SCRIPTS / SELECTOR).read_text(encoding="utf-8")
+    hook = (SCRIPTS / "push-prerequisites.sh").read_text(encoding="utf-8")
 
     for helper in ("def require_client_modules", "NPM_CI ="):
         assert helper in toolchain
-        assert helper.removeprefix("def ").removesuffix(" =") in script
+        name = helper.removeprefix("def ").removesuffix(" =")
+        assert name in selector, f"the selector no longer knows {name}"
+
+    # `require_client_modules` also names a *shell* function in ensure-node.sh —
+    # the install check itself, which is the hook's job and stays. What must go
+    # is the hook reading the selected files for those names, which is the
+    # selector's predicate re-implemented one layer away from it.
+    scans = [
+        line.strip()
+        for line in hook.splitlines()
+        if re.search(r"\bgrep\b", line) and re.search(r"require_client_modules|NPM_CI", line)
+    ]
+
+    assert scans == [], f"the hook re-asks the selector's question: {scans}"

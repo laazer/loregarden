@@ -917,7 +917,39 @@ export interface TicketStudioDraftItem {
   priority: number;
   /** Workflow this item commits onto; "" or absent inherits the workspace default. */
   workflow_template_slug?: string;
+  /**
+   * Workspace this item commits into; "" means the session's own workspace, and
+   * an `initiative` item commits into none. Validated against the session's plan
+   * workspaces.
+   */
+  workspace_slug: string;
+  /** Draft refs or existing external ids this item waits on. */
+  depends_on: string[];
+  /** Draft refs or existing external ids this item relates to. */
+  related_to: string[];
   selected: boolean;
+}
+
+/** One row of the approved planning-document index; bodies are written after commit. */
+export interface TicketStudioPlanDocument {
+  ref: string;
+  ticket_ref: string;
+  kind: string;
+  title: string;
+  summary: string;
+}
+
+/**
+ * The commit ledger, readable from the session read WHILE a commit runs, which
+ * is where the in-flight and half-commit copy reads its counts from.
+ */
+export interface TicketStudioCommitLedger {
+  /** Draft ref to the external id created for it. */
+  items: Record<string, string>;
+  /** Edges already written, as opaque keys. */
+  edges: string[];
+  total_items: number;
+  total_edges: number;
 }
 
 export interface TicketStudioMessage {
@@ -983,6 +1015,15 @@ export interface TicketStudioSession {
   active_turn_id: string | null;
   reference_repos: ReferenceRepo[];
   survey: TicketStudioSurveyFinding[];
+  /** The workspaces this plan spans; the session's own is always one of them. */
+  plan_workspaces: string[];
+  /** The approved planning-document index. Bodies are written after the commit. */
+  documents: TicketStudioPlanDocument[];
+  /**
+   * Readable WHILE a commit runs, which is where the in-flight and half-commit
+   * copy reads its counts from rather than from the commit POST's return value.
+   */
+  commit_ledger: TicketStudioCommitLedger;
   created_at: string;
   updated_at: string;
 }

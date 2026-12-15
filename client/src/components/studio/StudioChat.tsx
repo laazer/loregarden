@@ -8,6 +8,7 @@ import {
   ChatMessageActions,
   type ChatMessageActionHandlers,
 } from "../chat/ChatMessageActions";
+import { ComposerAttachButton } from "../chat/ComposerAttachments";
 import { ComposerCommandMenu } from "../chat/ComposerCommandMenu";
 import { ComposerNotes } from "../chat/ComposerNotes";
 import { DriveActivityRow } from "../chat/DriveActivityRow";
@@ -656,6 +657,15 @@ export function StudioChatComposer({
         .join(" ")}
     >
       {commands ? <ComposerNotes commands={commands} /> : null}
+      {/*
+        ux-ok: the drop path below is paired with a keyboard-reachable picker —
+        ComposerAttachButton (client/src/components/chat/ComposerAttachments.tsx),
+        rendered in the toolbar under this same `onFiles` gate, which owns the
+        hidden file input and calls the same onFiles a drop calls. Rule 7
+        cannot see it: ts_ux_states_check.cjs:793 tests /type\s*=\s*["']file["']/
+        against this file's own text, so an imported component is invisible to
+        it. The input is deliberately NOT duplicated here.
+      */}
       <div
         className={["lg-chat-composer", dropActive ? "lg-chat-composer--drop" : ""]
           .filter(Boolean)
@@ -743,6 +753,9 @@ export function StudioChatComposer({
           />
         </div>
         <div className="lg-chat-composer-toolbar">
+          {/* Ahead of the send control in tab order, and gated on the same prop
+              the drop path is, so no caller can wire a drop with no picker. */}
+          {onFiles ? <ComposerAttachButton onFiles={onFiles} disabled={disabled} /> : null}
           {toolbar}
           <div className="lg-chat-composer-spacer" />
           {showShortcut && !showStop ? (

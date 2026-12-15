@@ -71,6 +71,26 @@ test("does not dismiss on Escape or the backdrop while the action is in flight",
   expect(screen.getByRole("dialog")).toBeInTheDocument();
 });
 
+test("keeps both dismiss CONTROLS usable while the action is in flight", () => {
+  // The contract holds back only the accidental dismissals — Escape and the
+  // backdrop. A button press is not one, and disabling Cancel left an operator
+  // with a dialog they could only wait on. Callers whose only failure surface
+  // is this dialog must therefore survive being dismissed mid-flight: see
+  // `useDismissedInFlightFailure`.
+  render(<ConfirmDialog {...BASE} isSaving pendingLabel="Deleting coolify…" />);
+  const dialog = screen.getByRole("dialog");
+
+  const cancel = within(dialog).getByRole("button", { name: "Cancel" });
+  expect(cancel).toBeEnabled();
+  fireEvent.click(cancel);
+  expect(BASE.onClose).toHaveBeenCalledTimes(1);
+
+  const close = within(dialog).getByRole("button", { name: /close/i });
+  expect(close).toBeEnabled();
+  fireEvent.click(close);
+  expect(BASE.onClose).toHaveBeenCalledTimes(2);
+});
+
 test("dismisses on Escape and on the backdrop while idle", () => {
   const { unmount } = render(<ConfirmDialog {...BASE} />);
   fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });

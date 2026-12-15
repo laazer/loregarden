@@ -50,6 +50,7 @@ workspace vault, **never in repo files**. Reach them through the `loregarden_*` 
   `loregarden_append_checkpoint`, learnings → `loregarden_append_learning`.
 - **No MCP tools attached, or the server is down?** Every tool is a CLI command:
   `./scripts/loregarden-cli.sh mcp call <tool> key=value…` (`mcp list` / `mcp describe <tool>`).
+  Reads work from any checkout; a write from the primary checkout is refused, naming three commands.
 - **Never raw SQLite writes.** If you think you need one, you need a tool. Name a ticket by its
   `external_id` (`lg-verdict-outcome-137`), never a bare number: `ticket_number` is unique only
   within a workspace. Timestamps are UTC from `models.domain.enums.utcnow`, written through the ORM.
