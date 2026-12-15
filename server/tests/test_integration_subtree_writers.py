@@ -292,6 +292,11 @@ WAIVED_FILES: dict[str, str] = {
     "testing/prod_shape_tree.py": "prod-shape tree fixture builder",
     "testing/prod_shape_initiatives.py": "prod-shape initiative fixture builder",
     "db/versions/ticket_work_model.py": "migration backfill reads parentage in SQL; it writes only kind and is_integration_point",
+    "services/tickets/studio_plan_commit.py": (
+        "passes parent_ticket_id to TicketService.create_ticket (a PARENT_WRITER, so guarded "
+        "there); never assigns Ticket.parent_ticket_id itself. Every parent it names is either "
+        "the session's own parent work item or a ticket this same commit created a moment before"
+    ),
     "services/nightly_canary.py": (
         "passes parent_ticket_id to TicketService.create_ticket (a PARENT_WRITER, so guarded "
         "there); the parent is the canary's own milestone, created by the call before"

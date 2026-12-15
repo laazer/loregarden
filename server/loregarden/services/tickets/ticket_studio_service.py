@@ -7,11 +7,9 @@ import logging
 import re
 from datetime import datetime, timezone
 
-from loregarden.agents.mcp_context import resolve_mcp_url
 from loregarden.mcp.shaped_errors import UnknownWorkspaceSlug
 from loregarden.mcp.tool_ids import TICKET_STUDIO_MCP_TOOLS, mcp_tool_values
 from loregarden.models.domain import (
-    VALID_HIERARCHY,
     ReferenceRepo,
     Ticket,
     TicketStudioCommitResult,
@@ -28,7 +26,7 @@ from loregarden.models.domain import (
     WorkspaceRuntimeSettings,
     WorkspaceRuntimeUpdate,
 )
-from loregarden.models.domain.enums import StudioPromptMode
+from loregarden.models.domain.ticket_studio_schemas import TicketStudioPlanDocument
 from loregarden.services.chat_primitives import load_parts_json
 from loregarden.services.chat_thinking import ChatTurnThinkingSink
 from loregarden.services.cli_agent_runner import (
@@ -47,13 +45,56 @@ from loregarden.services.draft_hierarchy import (
     DraftHierarchyError,
     find_hierarchy_violations,
     repair_draft_hierarchy,
-    topo_sort_draft_items,
 )
-from loregarden.services.integration_review import ensure_reviews_for_tickets
 from loregarden.services.reference_repo_service import ReferenceRepoService, is_cloned
-from loregarden.services.tickets.ticket_service import TicketService
-from loregarden.services.workflow_service import WorkflowService
+from loregarden.services.tickets.studio_plan_commit import commit_plan, load_ledger
+from loregarden.services.tickets.studio_plan_merge import merge_expansion
+from loregarden.services.tickets.ticket_studio_prompt import (
+    build_studio_prompt,
+    selected_findings_block,
+)
+from loregarden.services.tickets.ticket_studio_state import (
+    ANSWERS_MESSAGE_HEADER,
+    MAX_STUDIO_BRIEF_CHARS,
+    MAX_STUDIO_HISTORY_MESSAGES,
+    MAX_STUDIO_MESSAGE_CHARS,
+    SCOPE_JSON_SCHEMA,
+    SCOPE_REPLY_CAP,
+    SURVEY_JSON_SCHEMA,
+    load_clarifying_answers,
+    load_documents,
+    load_draft,
+    load_plan_workspaces,
+    load_reference_repo_ids,
+    load_survey,
+)
+from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
 from sqlmodel import Session, col, select
+
+#: Re-exported for the callers and tests that import them from here; they live in
+#: `ticket_studio_state` and `ticket_studio_prompt` so the prompt builder and the
+#: session readers can be shared without importing this module back.
+__all__ = [
+    "ANSWERS_MESSAGE_HEADER",
+    "selected_findings_block",
+    "MAX_STUDIO_BRIEF_CHARS",
+    "MAX_STUDIO_HISTORY_MESSAGES",
+    "MAX_STUDIO_MESSAGE_CHARS",
+    "SCOPE_JSON_SCHEMA",
+    "SCOPE_REPLY_CAP",
+    "SURVEY_JSON_SCHEMA",
+    "TicketStudioConflictError",
+    "TicketStudioService",
+    "VALID_SURVEY_VERDICTS",
+    "apply_settled_turn",
+    "build_studio_prompt",
+    "extract_json_block",
+    "has_open_questions",
+    "invoke_ticket_studio_model",
+    "parse_scope_documents",
+    "parse_scope_payload",
+    "parse_survey_payload",
+]
 
 logger = logging.getLogger(__name__)
 
@@ -77,12 +118,6 @@ STUDIO_PROMPT_MODES = {
     STUDIO_TURN_SCOPE: "scope",
 }
 
-MAX_STUDIO_HISTORY_MESSAGES = 16
-MAX_STUDIO_MESSAGE_CHARS = 3000
-# Opens the user message that answering a round posts; marks it as a settled round.
-ANSWERS_MESSAGE_HEADER = "Answers to your clarifying questions:"
-MAX_STUDIO_BRIEF_CHARS = 8000
-SCOPE_REPLY_CAP = 200_000
 
 TICKET_STUDIO_CLI_PROFILE = CliAgentProfile(
     agent_id=TICKET_STUDIO_AGENT_ID,
@@ -94,53 +129,6 @@ TICKET_STUDIO_CLI_PROFILE = CliAgentProfile(
     reply_cap=12000,
 )
 
-SCOPE_JSON_SCHEMA = """```json
-{
-  "summary": "One paragraph overview of the scoped feature",
-  "clarifying_questions": ["Optional questions for the operator"],
-  "tickets": [
-    {
-      "ref": "feature-1",
-      "work_item_type": "feature",
-      "parent_ref": null,
-      "title": "Short title",
-      "description": "Problem statement and scope",
-      "acceptance_criteria": ["Testable criterion"],
-      "priority": 2
-    },
-    {
-      "ref": "cap-1",
-      "work_item_type": "capability",
-      "parent_ref": "feature-1",
-      "title": "Capability slice",
-      "description": "What this slice delivers",
-      "acceptance_criteria": ["Criterion"],
-      "priority": 2
-    }
-  ]
-}
-```"""
-
-
-SURVEY_JSON_SCHEMA = """```json
-{
-  "summary": "What this reference repo is and how much of it is relevant here",
-  "clarifying_questions": [],
-  "findings": [
-    {
-      "ref": "find-1",
-      "title": "Short name for the part",
-      "repo_slug": "github.com/owner/repo",
-      "source_paths": ["path/in/reference/repo", "another/path"],
-      "what_it_gives": "The capability we would gain, in our terms",
-      "fit": "How it lines up with our stack and where it would live here",
-      "risks": "Licensing, dependencies, conflicts with what we already have",
-      "verdict": "adopt | adapt | inspire | skip",
-      "effort": "S | M | L"
-    }
-  ]
-}
-```"""
 
 VALID_SURVEY_VERDICTS = ("adopt", "adapt", "inspire", "skip")
 
@@ -170,6 +158,26 @@ def extract_json_block(text: str) -> dict | None:
     except json.JSONDecodeError:
         return None
     return payload if isinstance(payload, dict) else None
+
+
+def _edge_refs(raw: object) -> list[str]:
+    """An edge list out of a model reply, whatever the model actually sent.
+
+    A string where a list belongs must not 500 the scope turn — this file
+    already substitutes "task" for an unknown work_item_type rather than
+    raising, and the same reply is the same single source of untrusted shape.
+    A bare string is read as the one ref it plainly is; anything else is empty.
+
+    Not a Pydantic model at the boundary, which is what the organization gate asks
+    for and is waived below: a model would REJECT the string, and reading it as the
+    one ref it plainly is — rather than dropping the operator's edge — is the whole
+    behaviour. `work_item_type` above substitutes "task" for the same reason.
+    """
+    if isinstance(raw, str):  # py-org: allow-isinstance - see the docstring: untrusted reply
+        return [raw.strip()] if raw.strip() else []
+    if not isinstance(raw, list):  # py-org: allow-isinstance - same reply, same reason
+        return []
+    return [str(entry).strip() for entry in raw if str(entry).strip()]
 
 
 def parse_scope_payload(text: str) -> tuple[str, list[str], list[TicketStudioDraftItem]]:
@@ -214,10 +222,75 @@ def parse_scope_payload(text: str) -> tuple[str, list[str], list[TicketStudioDra
                 description=str(raw.get("description") or "").strip(),
                 acceptance_criteria=acceptance,
                 priority=priority,
+                workspace_slug=str(raw.get("workspace_slug") or "").strip(),
+                depends_on=_edge_refs(raw.get("depends_on")),
+                related_to=_edge_refs(raw.get("related_to")),
                 selected=bool(raw.get("selected", True)),
             )
         )
     return summary, questions, items
+
+
+class _ScopeDocumentEntry(BaseModel):
+    """One `documents` entry as a scope REPLY may actually write it.
+
+    `TicketStudioPlanDocument` is what the session STORES, so `ref` and `title` are
+    required on it; a model's reply is not the stored index, and an entry arriving
+    short of one of them should cost that entry rather than the whole array. Every
+    field therefore defaults here, and `parse_scope_documents` decides which entries
+    survive into the stored shape.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    ref: str = ""
+    ticket_ref: str = ""
+    kind: str = "document"
+    title: str = ""
+    summary: str = ""
+
+
+_SCOPE_DOCUMENTS_ADAPTER = TypeAdapter(list[_ScopeDocumentEntry])
+
+
+def parse_scope_documents(text: str) -> list[TicketStudioPlanDocument]:
+    """The planning-document INDEX a scope reply carries, if any.
+
+    Separate from `parse_scope_payload` rather than a fourth element of its tuple:
+    the index is the session's, not the draft's, and every caller of that function
+    wants the tickets. The reply is cheap to re-read, and nothing else about the
+    draft changes when a document is added or dropped.
+
+    An entry with no title is dropped the way a ticket with no title is -- it names
+    nothing the operator could approve, and the index is a review surface.
+    """
+    payload = extract_json_block(text)
+    if not payload:
+        return []
+
+    try:
+        entries = _SCOPE_DOCUMENTS_ADAPTER.validate_python(payload.get("documents") or [])
+    except ValidationError as exc:
+        # Not silent: the stored index stays as it was, and the reason the reply's
+        # own documents were dropped is in the log rather than nowhere.
+        logger.warning("Scoper returned an unreadable `documents` array; ignoring it: %s", exc)
+        return []
+
+    documents: list[TicketStudioPlanDocument] = []
+    for entry in entries:
+        title = entry.title.strip()
+        if not title:
+            continue
+        documents.append(
+            TicketStudioPlanDocument(
+                ref=entry.ref.strip() or f"doc-{len(documents) + 1}",
+                ticket_ref=entry.ticket_ref.strip(),
+                kind=entry.kind.strip() or "document",
+                title=title,
+                summary=entry.summary.strip(),
+            )
+        )
+    return documents
 
 
 def parse_survey_payload(text: str) -> tuple[str, list[str], list[TicketStudioSurveyFinding]]:
@@ -260,63 +333,6 @@ def parse_survey_payload(text: str) -> tuple[str, list[str], list[TicketStudioSu
             )
         )
     return summary, questions, findings
-
-
-def _load_survey(session_row: TicketStudioSession) -> list[TicketStudioSurveyFinding]:
-    data = json.loads(session_row.survey_json or "[]")
-    return [TicketStudioSurveyFinding.model_validate(item) for item in data]
-
-
-def _load_reference_repo_ids(session_row: TicketStudioSession) -> list[str]:
-    data = json.loads(session_row.reference_repo_ids_json or "[]")
-    return [str(item) for item in data]
-
-
-def _reference_repo_block(session: Session, session_row: TicketStudioSession) -> list[str]:
-    repos = ReferenceRepoService(session).get_many(_load_reference_repo_ids(session_row))
-    available = [repo for repo in repos if repo.local_path and is_cloned(repo.local_path)]
-    if not available:
-        return []
-    lines = [
-        "## Reference repos",
-        "Read-only checkouts of other projects, outside this repo. Read and grep them "
-        "freely; never edit them, and never copy a file across without saying so in the "
-        "scope.",
-    ]
-    for repo in available:
-        lines.append(f"- {repo.slug} ({repo.url}) at `{repo.local_path}`")
-        if repo.notes:
-            lines.append(f"  Operator note: {repo.notes}")
-    return lines
-
-
-def _selected_findings_block(session_row: TicketStudioSession) -> list[str]:
-    selected = [finding for finding in _load_survey(session_row) if finding.selected]
-    if not selected:
-        return []
-    lines = [
-        "## Reference parts the operator selected",
-        "These are the surveyed parts to build tickets around. Anything not listed here "
-        "was reviewed and dropped — do not scope it.",
-    ]
-    for finding in selected:
-        paths = ", ".join(finding.source_paths) or "—"
-        lines.append(
-            f"- [{finding.ref}] {finding.title} ({finding.verdict}, effort {finding.effort or '?'})"
-        )
-        lines.append(f"  Source: {finding.repo_slug or '—'} :: {paths}")
-        if finding.what_it_gives:
-            lines.append(f"  Value: {finding.what_it_gives}")
-        if finding.fit:
-            lines.append(f"  Fit: {finding.fit}")
-        if finding.risks:
-            lines.append(f"  Risks: {finding.risks}")
-    return lines
-
-
-def _load_clarifying_answers(session_row: TicketStudioSession) -> list[str]:
-    data = json.loads(session_row.clarifying_answers_json or "[]")
-    return [str(item) for item in data]
 
 
 def clarifying_questions_resolved(questions: list[str], answers: list[str]) -> bool:
@@ -366,35 +382,6 @@ def _format_answers_message(questions: list[str], answers: list[str]) -> str:
     return "\n".join(lines)
 
 
-def _clarifications_block(questions: list[str], answers: list[str]) -> list[str]:
-    if not questions:
-        return []
-    lines = ["## Operator clarifications"]
-    for index, question in enumerate(questions):
-        answer = answers[index].strip() if index < len(answers) else ""
-        lines.append(f"Q: {question}")
-        lines.append(f"A: {answer or '—'}")
-    return lines
-
-
-def _settled_rounds_block(history: list[TicketStudioMessage]) -> list[str]:
-    """Answered rounds that have scrolled out of the conversation window.
-
-    Grilling runs many rounds, and each one replaces the stored questions, so
-    without this an early decision drops out of the prompt before scope is
-    generated, and the ticket ends up with an invented answer in its place.
-    """
-    older = history[:-MAX_STUDIO_HISTORY_MESSAGES]
-    rounds = [
-        msg.content
-        for msg in older
-        if msg.role == "user" and msg.content.startswith(ANSWERS_MESSAGE_HEADER)
-    ]
-    if not rounds:
-        return []
-    return ["## Settled decisions (earlier rounds)", *rounds]
-
-
 def _message_view(msg: TicketStudioMessage) -> dict:
     return {
         "id": msg.id,
@@ -406,11 +393,6 @@ def _message_view(msg: TicketStudioMessage) -> dict:
         "parts": load_parts_json(msg.parts_json),
         "created_at": msg.created_at.isoformat(),
     }
-
-
-def _load_draft(session_row: TicketStudioSession) -> list[TicketStudioDraftItem]:
-    data = json.loads(session_row.draft_json or "[]")
-    return [TicketStudioDraftItem.model_validate(item) for item in data]
 
 
 def _session_view(
@@ -428,7 +410,7 @@ def _session_view(
     if messages is None:
         messages = list_studio_messages(session, session_row.id)
     questions = json.loads(session_row.clarifying_questions_json or "[]")
-    answers = _load_clarifying_answers(session_row)
+    answers = load_clarifying_answers(session_row)
     imported_tickets = json.loads(session_row.imported_tickets_json or "[]")
     run_status, active_turn_id = studio_run_status(session, session_row.id)
     return TicketStudioSessionView(
@@ -443,7 +425,7 @@ def _session_view(
         clarifying_questions=questions,
         clarifying_answers=answers,
         clarifying_resolved=clarifying_questions_resolved(questions, answers),
-        draft=_load_draft(session_row),
+        draft=load_draft(session_row),
         messages=[_message_view(msg) for msg in messages],
         runtime=get_studio_runtime(session_row).model_dump(),
         is_preview=session_row.is_preview,
@@ -451,9 +433,12 @@ def _session_view(
         run_status=run_status,
         active_turn_id=active_turn_id,
         reference_repos=ReferenceRepoService(session).views_for(
-            _load_reference_repo_ids(session_row)
+            load_reference_repo_ids(session_row)
         ),
-        survey=_load_survey(session_row),
+        survey=load_survey(session_row),
+        plan_workspaces=load_plan_workspaces(session_row),
+        documents=load_documents(session_row),
+        commit_ledger=load_ledger(session_row),
         created_at=session_row.created_at,
         updated_at=session_row.updated_at,
     )
@@ -500,205 +485,9 @@ def studio_run_status(session: Session, session_id: str) -> tuple[str, str | Non
     return "idle", None
 
 
-def build_studio_prompt(
-    session_row: TicketStudioSession,
-    workspace: Workspace,
-    history: list[TicketStudioMessage],
-    latest_user_message: str,
-    *,
-    session: Session,
-    mode: str = "chat",
-) -> str:
-    parent_block: list[str] = []
-    if session_row.parent_ticket_id:
-        parent = session.get(Ticket, session_row.parent_ticket_id)
-        if parent:
-            parent_block = [
-                f"Parent work item: {parent.external_id} · {parent.title} ({parent.work_item_type.value})",
-                "Root scoped tickets must be valid children of this parent.",
-                f"Allowed root types: {[t.value for t in VALID_HIERARCHY.get(parent.work_item_type, [])]}",
-                "",
-            ]
-
-    brief = (session_row.brief or "—")[:MAX_STUDIO_BRIEF_CHARS]
-    if session_row.brief and len(session_row.brief) > MAX_STUDIO_BRIEF_CHARS:
-        brief += "…"
-
-    current_draft = _load_draft(session_row)
-    draft_lines = []
-    for item in current_draft:
-        draft_lines.append(
-            f"- [{item.ref}] {item.work_item_type.value}: {item.title}"
-            + (f" (parent: {item.parent_ref})" if item.parent_ref else "")
-        )
-
-    questions = json.loads(session_row.clarifying_questions_json or "[]")
-    answers = _load_clarifying_answers(session_row)
-
-    sections = [
-        "# Loregarden Ticket Studio",
-        "You are the Ticket Studio scoping assistant.",
-        "Help the operator break a feature or initiative into a hierarchy of Loregarden work items.",
-        "Respond in concise prose. When emitting structured scope, use a single fenced JSON block only — no markdown tables.",
-        "",
-        "Valid hierarchy — the only parent each type may have:",
-        "- milestone → feature | bug",
-        "- feature → capability | bug",
-        "- capability → task | bug",
-        "",
-        "Never skip a layer. A task's parent must be a capability, a capability's parent must",
-        "be a feature, and a feature's parent must be a milestone. A task hanging directly off",
-        "a feature or milestone is rejected, as is any ticket parented to a task or a bug.",
-        "",
-        "## Loregarden MCP",
-        f"MCP endpoint: `{resolve_mcp_url()}`",
-        f"workspace: `{workspace.slug}`",
-        "Ticket MCP tools are wired in and callable directly — use them to look up existing "
-        "tickets, create missing ones the operator asks for mid-chat, or update titles/"
-        "descriptions/acceptance criteria. Prefer MCP over guessing ids from memory.",
-        "Tools: " + ", ".join(mcp_tool_values(TICKET_STUDIO_MCP_TOOLS)),
-        "",
-        f"Workspace: {workspace.slug}",
-        f"Session title: {session_row.title}",
-        *parent_block,
-        "## Feature brief",
-        brief,
-        "",
-    ]
-
-    reference_lines = _reference_repo_block(session, session_row)
-    if reference_lines:
-        sections.extend([*reference_lines, ""])
-
-    if mode != "survey":
-        findings_lines = _selected_findings_block(session_row)
-        if findings_lines:
-            sections.extend([*findings_lines, ""])
-
-    if current_draft:
-        sections.extend(["## Current draft tickets", *draft_lines, ""])
-
-    clarification_lines = _clarifications_block(questions, answers)
-    if clarification_lines:
-        sections.extend([*clarification_lines, ""])
-
-    settled_lines = _settled_rounds_block(history)
-    if settled_lines:
-        sections.extend([*settled_lines, ""])
-
-    if history:
-        sections.append("## Conversation")
-        for msg in history[-MAX_STUDIO_HISTORY_MESSAGES:]:
-            speaker = "Operator" if msg.role == "user" else "Assistant"
-            content = msg.content
-            if len(content) > MAX_STUDIO_MESSAGE_CHARS:
-                content = content[:MAX_STUDIO_MESSAGE_CHARS] + "…"
-            sections.append(f"{speaker}: {content}")
-        sections.append("")
-
-    sections.extend(["## Latest operator message", latest_user_message, ""])
-
-    sections.extend(_task_section(StudioPromptMode(mode)))
-    return "\n".join(sections)
-
-
-def _task_section(mode: StudioPromptMode) -> list[str]:
-    """The per-mode instructions that close the scoper prompt."""
-    if mode == StudioPromptMode.SURVEY:
-        return [
-            "## Task",
-            "Survey the reference repos above against this repo and report which parts "
-            "are worth bringing over for the brief. This is the only job this turn — "
-            "do not propose tickets.",
-            "Work from the actual source: read and grep both the reference repo and "
-            "this repo before judging anything. A finding that does not name real "
-            "paths in the reference repo is worthless.",
-            "For each candidate part, decide honestly between:",
-            "- adopt: port it largely as-is, it fits our stack",
-            "- adapt: the idea and much of the code carry over, but it needs reshaping "
-            "to our models/services",
-            "- inspire: worth copying the approach, not the code",
-            "- skip: looked at it, not worth it here (say why — a skipped finding saves "
-            "the next person the same look)",
-            "Reject parts we already have. Check this repo first and say so in `fit` "
-            "when something duplicates existing code.",
-            "Reuse before you port. Find the module here that already does the nearest "
-            "thing — a service, a model, a client component — and name it in `fit` as what "
-            "the work would extend. A finding that rebuilds a primitive we own is a defect, "
-            "not a finding.",
-            "Carry only what the brief needs. A capability the reference repo is proud of, "
-            "that nothing in the brief asks for, is a `skip` — say so and move on.",
-            "We build what we keep. A finding is a pattern to reimplement here on our own "
-            "components — not a dependency to take on. Say in `risks` what porting it costs "
-            "us to own, not whether to own it.",
-            "Order findings by value to this project, highest first. Ten sharp findings "
-            "beat forty shallow ones.",
-            "Output JSON with `summary`, `clarifying_questions` (usually empty), and `findings`.",
-            SURVEY_JSON_SCHEMA,
-        ]
-    if mode == StudioPromptMode.CLARIFY:
-        return [
-            "## Task",
-            "Grill the operator on the feature brief until the scope is complete. "
-            "Completeness beats speed: a decision left open here gets invented downstream.",
-            "You have real Read/Grep/Bash access to this repo. Investigate existing code, "
-            "similar features, and config defaults first, and never ask what the repo answers.",
-            "Walk the decision tree branch by branch, most foundational first. Ask the next "
-            "3-5 open decisions, each with your recommended answer and its reason, so the "
-            "operator can accept it in one word. There is no cap on rounds; follow the new "
-            "branches each answer opens.",
-            "Before stopping, check the scope covers: the question it answers for the operator "
-            "and the action it leads to; what is out of scope; a testable acceptance criterion "
-            "per outcome; how failures surface; data and migration effects; dependencies; and, "
-            "for a user-facing surface, its loading, empty, error, in-flight and keyboard states.",
-            "Output JSON with `summary`, `clarifying_questions`, and `tickets: []`.",
-            "Do not propose tickets yet.",
-            "The operator's answers and settled decisions may appear above; never re-ask them. "
-            "A point the operator deferred takes your recommendation as a stated assumption.",
-            "Once nothing material is open, return an empty `clarifying_questions` array and "
-            "list the settled decisions in `summary`.",
-            SCOPE_JSON_SCHEMA,
-        ]
-    if mode == StudioPromptMode.SCOPE:
-        return [
-            "## Task",
-            "Produce the full ticket breakdown using operator clarifications when provided.",
-            "Output JSON with `summary`, `clarifying_questions: []`, and populated `tickets`.",
-            "Do not ask new clarifying questions — use reasonable defaults for anything still ambiguous.",
-            SCOPE_JSON_SCHEMA,
-            "",
-            "Rules:",
-            "- Size the hierarchy to the brief: a small, self-contained change should be a single",
-            "  task or bug ticket rather than a deep tree, and work scoped under an existing parent",
-            "  should start as close to that parent as the hierarchy allows.",
-            "- Keeping it small means fewer siblings, never a skipped layer. Do not invent extra",
-            "  capabilities to fill out the tree — but every task you emit still needs a capability",
-            "  parent, and every capability a feature parent, up to the root.",
-            "- Use unique `ref` values and `parent_ref` pointers (null for roots).",
-            "- Each ticket needs testable acceptance_criteria.",
-            "- Keep tasks small enough for one agent run.",
-            "- When a ticket comes from a selected reference part, name the reference "
-            "  repo and the exact source paths in its description, and say whether the "
-            "  implementer should port, adapt, or merely take the approach. The "
-            "  implementer cannot see this survey.",
-        ]
-    return [
-        "## Task",
-        "Reply conversationally in 2–6 sentences to refine the scope.",
-        "You have real Read/Grep/Bash access to this repo — before asking the operator "
-        "anything, check whether the codebase already answers it (existing similar "
-        "features, models/services, naming conventions, config defaults).",
-        "If the conversation leaves a decision open that would change the hierarchy, the "
-        "scope or an acceptance criterion, ask it, with your recommended answer. "
-        "Completeness beats speed.",
-        "If the operator asks to generate tickets, remind them to answer clarifying questions first,",
-        "then use Generate tickets. Only include JSON when explicitly asked to draft tickets.",
-    ]
-
-
 def _readable_reference_dirs(session: Session, session_row: TicketStudioSession) -> list[str]:
     repos: list[ReferenceRepo] = ReferenceRepoService(session).get_many(
-        _load_reference_repo_ids(session_row)
+        load_reference_repo_ids(session_row)
     )
     return [repo.local_path for repo in repos if repo.local_path and is_cloned(repo.local_path)]
 
@@ -801,7 +590,7 @@ def _carry_over_answers(session_row: TicketStudioSession, questions: list[str]) 
     the previous round's answers to entirely different questions.
     """
     previous_questions = json.loads(session_row.clarifying_questions_json or "[]")
-    previous_answers = _load_clarifying_answers(session_row)
+    previous_answers = load_clarifying_answers(session_row)
     answers: list[str] = []
     for index, question in enumerate(questions):
         unchanged = index < len(previous_questions) and previous_questions[index] == question
@@ -811,6 +600,27 @@ def _carry_over_answers(session_row: TicketStudioSession, questions: list[str]) 
     return answers
 
 
+def _apply_documents_to_session(
+    session_row: TicketStudioSession, reply: str, *, expand_ref: str
+) -> None:
+    """Fold a scope reply's document index into the session, next to its draft.
+
+    Replace and merge follow the draft exactly: an ordinary scope turn replaces the
+    whole plan, so its documents replace the whole index, while an expansion only
+    reshapes one subtree and so merges by `ref`, keeping the entries the earlier
+    turns wrote. A reply that carries no `documents` key leaves the stored index
+    alone either way -- a turn that mentions no document has not withdrawn one.
+    """
+    incoming = parse_scope_documents(reply)
+    if not incoming:
+        return
+    if expand_ref:
+        by_ref = {entry.ref: entry for entry in load_documents(session_row)}
+        by_ref.update({entry.ref: entry for entry in incoming})
+        incoming = list(by_ref.values())
+    session_row.documents_json = json.dumps([entry.model_dump(mode="json") for entry in incoming])
+
+
 def _apply_scope_to_session(
     session_row: TicketStudioSession,
     reply: str,
@@ -818,7 +628,19 @@ def _apply_scope_to_session(
     apply_tickets: bool = True,
     parent_type: WorkItemType | None = None,
     clear_questions_when_empty: bool = False,
+    expand_ref: str = "",
 ) -> bool:
+    """Fold a scope reply into the session.
+
+    With no ``expand_ref`` the reply REPLACES the draft, which is every ordinary
+    scope turn and what `test_ticket_studio_scope_and_commit` asserts. With one,
+    it replaces only the subtree under that ref and leaves every other item
+    byte-identical — the TinkerCG plan rendered whole is 505,018 characters
+    against a 200,000 reply cap, so a plan that size exists only as successive
+    expansions (PLAN-SCOPE-LOSSLESS b). The empty string is the route's own
+    default and means replace: reading it as "truthy-or-merge" would turn every
+    ordinary turn into a merge against a ref that does not exist.
+    """
     summary, questions, items = parse_scope_payload(reply)
     if not items and not summary and not questions:
         return False
@@ -835,10 +657,15 @@ def _apply_scope_to_session(
         session_row.clarifying_questions_json = "[]"
         session_row.clarifying_answers_json = "[]"
     if items and apply_tickets:
+        if expand_ref:
+            # Raises when the ref names nothing: appending the items at the root
+            # instead would file them under whichever parent happened to be there.
+            items = merge_expansion(load_draft(session_row), items, expand_ref=expand_ref)
         # An unrepairable proposal never becomes the draft: keep the previous one and
         # report why, rather than storing tickets that every later save would reject.
         items = _repair_draft_for_session(session_row, items, parent_type=parent_type)
         session_row.draft_json = json.dumps([item.model_dump(mode="json") for item in items])
+        _apply_documents_to_session(session_row, reply, expand_ref=expand_ref)
         session_row.clarifying_questions_json = "[]"
         session_row.clarifying_answers_json = "[]"
     return bool(items or summary or questions)
@@ -854,6 +681,7 @@ def apply_settled_turn(
     reply: str,
     *,
     mode: str,
+    expand_ref: str = "",
 ) -> None:
     """Fold a finished scoper reply into the session, the way its mode requires.
 
@@ -880,19 +708,32 @@ def apply_settled_turn(
             reply,
             apply_tickets=True,
             parent_type=parent.work_item_type if parent else None,
+            expand_ref=expand_ref,
         )
     except DraftHierarchyError as exc:
-        session_row.summary = (
-            "Scope generation returned a ticket hierarchy that cannot be repaired, so the "
-            "draft was left unchanged. Generate again, or fix the brief:\n"
-            + "\n".join(f"- {violation}" for violation in exc.violations)
-        )
+        _report_unusable_scope(session_row, exc.violations)
+        applied = True
+    except ValueError as exc:
+        # A merge whose `expand_ref` names nothing, which reads to the operator as
+        # the same thing: the reply could not become the draft, and the stored one
+        # is untouched. Reported rather than raised, because this runs on the
+        # background turn and a raise there settles as "assistant unavailable".
+        _report_unusable_scope(session_row, [str(exc)])
         applied = True
     if not applied:
         session_row.summary = (
             session_row.summary
             or "Scope generation did not return structured tickets — refine the brief or chat further."
         )
+
+
+def _report_unusable_scope(session_row: TicketStudioSession, violations: list[str]) -> None:
+    """Say why the reply was discarded, on the session the operator is looking at."""
+    session_row.summary = (
+        "Scope generation returned a ticket hierarchy that cannot be repaired, so the "
+        "draft was left unchanged. Generate again, or fix the brief:\n"
+        + "\n".join(f"- {violation}" for violation in violations)
+    )
 
 
 def has_open_questions(session_row: TicketStudioSession) -> bool:
@@ -910,35 +751,6 @@ def _validate_draft_hierarchy(
     )
     if violations:
         raise DraftHierarchyError(violations)
-
-
-def _apply_draft_workflow(session: Session, ticket: Ticket, template_slug: str) -> None:
-    """Put the committed ticket on the workflow the draft asked for.
-
-    create_ticket binds the workspace default, so without this a ticket scoped
-    here still runs the full pipeline no matter what it needs. Resetting to the
-    first stage is harmless: the ticket was created moments ago.
-    """
-    slug = (template_slug or "").strip()
-    if not slug:
-        return
-    WorkflowService(session).set_ticket_workflow_template(ticket, slug)
-
-
-def _record_integration_reviews(
-    session: Session, created_ids: list[str], breakdown: dict[str, int]
-) -> None:
-    """Create the integration-review child for each just-committed feature/milestone,
-    appending it to ``created_ids`` and counting it in ``breakdown`` in place."""
-    for review_id in ensure_reviews_for_tickets(
-        session, list(created_ids), created_by="ticket-studio"
-    ):
-        created_ids.append(review_id)
-        review = session.get(Ticket, review_id)
-        if review:
-            breakdown[review.work_item_type.value] = (
-                breakdown.get(review.work_item_type.value, 0) + 1
-            )
 
 
 class TicketStudioService:
@@ -963,6 +775,93 @@ class TicketStudioService:
             return None
         return _session_view(self.session, row)
 
+    def _validated_session_parent(
+        self, workspace_id: str | None, parent_ticket_id: str | None
+    ) -> Ticket | None:
+        """The work item this session may hang its draft off.
+
+        An INITIATIVE is legal whatever workspace it belongs to — it belongs to
+        none, and `ticket_service._validated_parent` already lets a null-workspace
+        initiative own a workspace-bound child, so the cross-workspace tree was
+        legal one layer down while this check refused to start it
+        (PLAN-COMMIT-FIDELITY). Everything else still has to be in the session's
+        own workspace: only the initiative case is widened.
+        """
+        if not parent_ticket_id:
+            return None
+        parent = self.session.get(Ticket, parent_ticket_id)
+        if not parent:
+            raise ValueError("Parent ticket not found in workspace")
+        if parent.work_item_type == WorkItemType.INITIATIVE:
+            return parent
+        if parent.workspace_id != workspace_id:
+            raise ValueError("Parent ticket not found in workspace")
+        return parent
+
+    def _validated_plan_workspaces(self, row: TicketStudioSession, slugs: list[str]) -> list[str]:
+        """The plan's workspaces, each one real, the session's own always among them.
+
+        Validated against `workspaces` because a scoper can invent a slug, and an
+        item committed into a workspace nobody chose is not recoverable by reading
+        the draft. The session's own workspace is always in the set: an item's
+        `workspace_slug` defaults to "" meaning "this session's workspace", and
+        without it that default would sit outside the set the edge check validates
+        against. A refusal writes nothing.
+        """
+        home = self.session.get(Workspace, row.workspace_id)
+        wanted = [slug.strip() for slug in slugs if slug.strip()]
+        if not wanted:
+            return []
+        known = {
+            workspace.slug
+            for workspace in self.session.exec(
+                select(Workspace).where(col(Workspace.slug).in_(wanted))
+            ).all()
+        }
+        unknown = sorted(set(wanted) - known)
+        if unknown:
+            raise ValueError(
+                f"These are not workspaces in this control plane: {unknown}. "
+                "A plan can only span workspaces that exist."
+            )
+        ordered = list(dict.fromkeys(wanted))
+        if home and home.slug not in ordered:
+            ordered.append(home.slug)
+        return ordered
+
+    def update_plan_workspaces(self, session_id: str, slugs: list[str]) -> TicketStudioSessionView:
+        """Set the workspaces this plan spans. Draft sessions only."""
+        row = self._editable_session(session_id)
+        row.plan_workspaces_json = json.dumps(self._validated_plan_workspaces(row, slugs))
+        return self._save(row)
+
+    def update_documents(self, session_id: str, documents: list[dict]) -> TicketStudioSessionView:
+        """Set the approved planning-document INDEX. Bodies are out of scope here.
+
+        Reached over REST through `update_session`'s `documents` field, not a route
+        of its own; kept as a method because the index is its own thing to set and
+        the plan's own tests drive it directly.
+        """
+        row = self._editable_session(session_id)
+        index = [TicketStudioPlanDocument.model_validate(entry) for entry in documents]
+        row.documents_json = json.dumps([entry.model_dump(mode="json") for entry in index])
+        return self._save(row)
+
+    def _editable_session(self, session_id: str) -> TicketStudioSession:
+        row = self.session.get(TicketStudioSession, session_id)
+        if not row:
+            raise ValueError("Ticket studio session not found")
+        if row.status != TicketStudioSessionStatus.DRAFT:
+            raise ValueError("Only draft sessions can be edited")
+        return row
+
+    def _save(self, row: TicketStudioSession) -> TicketStudioSessionView:
+        row.updated_at = datetime.now(timezone.utc)
+        self.session.add(row)
+        self.session.commit()
+        self.session.refresh(row)
+        return _session_view(self.session, row)
+
     def create_session(self, body: TicketStudioSessionCreate) -> TicketStudioSessionView:
         title = body.title.strip()
         if not title:
@@ -974,11 +873,7 @@ class TicketStudioService:
         if not ws:
             raise UnknownWorkspaceSlug(body.workspace_slug)
 
-        parent: Ticket | None = None
-        if body.parent_ticket_id:
-            parent = self.session.get(Ticket, body.parent_ticket_id)
-            if not parent or parent.workspace_id != ws.id:
-                raise ValueError("Parent ticket not found in workspace")
+        parent = self._validated_session_parent(ws.id, body.parent_ticket_id)
 
         now = datetime.now(timezone.utc)
         imported_tickets_json = json.dumps(body.imported_tickets) if body.imported_tickets else "[]"
@@ -1046,12 +941,16 @@ class TicketStudioService:
         if body.brief is not None:
             row.brief = body.brief.strip()
         if body.parent_ticket_id is not None:
-            if body.parent_ticket_id:
-                ws = self.session.get(Workspace, row.workspace_id)
-                parent = self.session.get(Ticket, body.parent_ticket_id)
-                if not parent or not ws or parent.workspace_id != ws.id:
-                    raise ValueError("Parent ticket not found in workspace")
+            self._validated_session_parent(row.workspace_id, body.parent_ticket_id)
             row.parent_ticket_id = body.parent_ticket_id or None
+        if body.plan_workspaces is not None:
+            row.plan_workspaces_json = json.dumps(
+                self._validated_plan_workspaces(row, body.plan_workspaces)
+            )
+        if body.documents is not None:
+            row.documents_json = json.dumps(
+                [entry.model_dump(mode="json") for entry in body.documents]
+            )
 
         row.updated_at = datetime.now(timezone.utc)
         self.session.add(row)
@@ -1117,13 +1016,13 @@ class TicketStudioService:
             raise ValueError("Only draft sessions can be edited")
 
         valid = self._validated_repo_ids(row.workspace_id, repo_ids)
-        detached = set(_load_reference_repo_ids(row)) - set(valid)
+        detached = set(load_reference_repo_ids(row)) - set(valid)
         row.reference_repo_ids_json = json.dumps(valid)
         if detached:
             # Findings cite a repo by slug and path; keeping them after that repo is
             # detached would scope tickets against source nobody can open.
             kept_slugs = {repo.slug for repo in ReferenceRepoService(self.session).get_many(valid)}
-            survey = [finding for finding in _load_survey(row) if finding.repo_slug in kept_slugs]
+            survey = [finding for finding in load_survey(row) if finding.repo_slug in kept_slugs]
             row.survey_json = json.dumps([item.model_dump(mode="json") for item in survey])
         row.updated_at = datetime.now(timezone.utc)
         self.session.add(row)
@@ -1231,6 +1130,7 @@ class TicketStudioService:
         *,
         user_content: str,
         mode: str,
+        expand_ref: str = "",
     ) -> TicketStudioSessionView:
         """Record the operator's turn and a pending scoper turn, then return.
 
@@ -1246,6 +1146,7 @@ class TicketStudioService:
             content="",
             status="pending",
             turn_mode=mode,
+            expand_ref=expand_ref,
         )
         self.session.add(assistant_message)
         row.updated_at = datetime.now(timezone.utc)
@@ -1316,7 +1217,14 @@ class TicketStudioService:
         transcript = _format_answers_message(questions, normalized)
         return self._start_turn(row, user_content=transcript, mode=STUDIO_TURN_CLARIFY)
 
-    def generate_scope(self, session_id: str) -> TicketStudioSessionView:
+    def generate_scope(self, session_id: str, *, expand_ref: str = "") -> TicketStudioSessionView:
+        """Hand the brief to the scoper.
+
+        With an ``expand_ref`` the reply expands that one ref instead of
+        replacing the draft, which is how a plan past `SCOPE_REPLY_CAP` is built
+        over successive turns. The ref is recorded on the TURN, not held on the
+        request, because the background worker is what folds the reply in.
+        """
         row = self.session.get(TicketStudioSession, session_id)
         if not row:
             raise ValueError("Ticket studio session not found")
@@ -1324,14 +1232,38 @@ class TicketStudioService:
             raise ValueError("Cannot scope a committed session")
 
         questions = json.loads(row.clarifying_questions_json or "[]")
-        answers = _load_clarifying_answers(session_row=row)
+        answers = load_clarifying_answers(session_row=row)
         if questions and not clarifying_questions_resolved(questions, answers):
             raise ValueError("Answer all clarifying questions before generating tickets")
 
-        prompt = "Generate the full ticket breakdown for this feature. Output tickets in the JSON scope block."
-        return self._start_turn(row, user_content=prompt, mode=STUDIO_TURN_SCOPE)
+        ref = expand_ref.strip()
+        if ref and ref not in {item.ref for item in load_draft(row)}:
+            raise ValueError(f"Cannot expand '{ref}': it is not a ref in this draft")
+        prompt = (
+            f"Expand '{ref}': return the full breakdown of the work under it, and only that. "
+            "Output tickets in the JSON scope block."
+            if ref
+            else "Generate the full ticket breakdown for this feature. "
+            "Output tickets in the JSON scope block."
+        )
+        return self._start_turn(row, user_content=prompt, mode=STUDIO_TURN_SCOPE, expand_ref=ref)
 
     def commit_session(self, session_id: str) -> TicketStudioCommitResult:
+        """Create the approved plan — and nothing before it.
+
+        Delegates to `studio_plan_commit`, which is where the cross-workspace,
+        edged, resumable behaviour lives. This method's whole job is to decide
+        that the session may be committed at all and to hand over what the plan
+        is measured against: the home workspace an item with no slug of its own
+        falls back to, the session's parent work item, the full draft (so an edge
+        pointing at an UNSELECTED item can be refused rather than silently
+        dropped), and the plan's workspace set.
+
+        ``status != DRAFT`` still refuses, which is the stated guard against two
+        concurrent commits of one session; resuming an INTERRUPTED commit is a
+        re-run of a session that never left DRAFT, so the guard and the resume do
+        not collide.
+        """
         row = self.session.get(TicketStudioSession, session_id)
         if not row:
             raise ValueError("Ticket studio session not found")
@@ -1342,82 +1274,27 @@ class TicketStudioService:
         if not workspace:
             raise UnknownWorkspaceSlug(row.workspace_id)
 
-        draft = [item for item in _load_draft(row) if item.selected]
-        if not draft:
+        draft = load_draft(row)
+        selected = [item for item in draft if item.selected]
+        if not selected:
             raise ValueError("No selected tickets in draft")
 
         parent_ticket = (
             self.session.get(Ticket, row.parent_ticket_id) if row.parent_ticket_id else None
         )
-        _validate_draft_hierarchy(draft, parent_ticket=parent_ticket)
+        _validate_draft_hierarchy(selected, parent_ticket=parent_ticket)
 
-        ticket_svc = TicketService(self.session)
-        ref_to_id: dict[str, str] = {}
-        created_ids: list[str] = []
-        breakdown: dict[str, int] = {}
-        synthetic_milestone_id: str | None = None
-        root_ticket_id: str | None = row.parent_ticket_id
-
-        for item in topo_sort_draft_items(draft):
-            parent_id: str | None
-            if item.parent_ref:
-                parent_id = ref_to_id.get(item.parent_ref)
-                if not parent_id:
-                    raise ValueError(f"Unresolved parent_ref for {item.ref}")
-            elif row.parent_ticket_id:
-                parent_id = row.parent_ticket_id
-            elif item.work_item_type == WorkItemType.MILESTONE:
-                parent_id = None
-            else:
-                # Root item has no session parent and isn't itself a milestone —
-                # synthesize one so it has a legal parent (only milestones may be parentless).
-                if not synthetic_milestone_id:
-                    milestone = ticket_svc.create_ticket(
-                        workspace_slug=workspace.slug,
-                        title=row.title or "Untitled scope",
-                        work_item_type=WorkItemType.MILESTONE,
-                        description=row.brief,
-                    )
-                    synthetic_milestone_id = milestone.id
-                    created_ids.append(milestone.id)
-                    breakdown[WorkItemType.MILESTONE.value] = (
-                        breakdown.get(WorkItemType.MILESTONE.value, 0) + 1
-                    )
-                    if root_ticket_id is None:
-                        root_ticket_id = synthetic_milestone_id
-                parent_id = synthetic_milestone_id
-
-            created = ticket_svc.create_ticket(
-                workspace_slug=workspace.slug,
-                title=item.title,
-                work_item_type=item.work_item_type,
-                parent_ticket_id=parent_id,
-                description=item.description,
-                acceptance_criteria=item.acceptance_criteria,
-                priority=item.priority,
-            )
-            _apply_draft_workflow(self.session, created, item.workflow_template_slug)
-            ref_to_id[item.ref] = created.id
-            created_ids.append(created.id)
-            breakdown[item.work_item_type.value] = breakdown.get(item.work_item_type.value, 0) + 1
-            if root_ticket_id is None and parent_id is None:
-                root_ticket_id = created.id
-
-        # Every feature/milestone we just created gets its integration-review child
-        # (a childless capability/feature that depends on its siblings, so it runs
-        # last). Post-commit on real tickets — the scope preview stays untouched.
-        _record_integration_reviews(self.session, created_ids, breakdown)
-
-        row.status = TicketStudioSessionStatus.COMMITTED
-        row.is_preview = False
-        row.updated_at = datetime.now(timezone.utc)
-        self.session.add(row)
-        self.session.commit()
-
-        return TicketStudioCommitResult(
-            session_id=row.id,
-            created_ticket_ids=created_ids,
-            created_count=len(created_ids),
-            breakdown=breakdown,
-            root_ticket_id=root_ticket_id,
+        return commit_plan(
+            self.session,
+            row,
+            home_workspace=workspace,
+            parent_ticket=parent_ticket,
+            selected=selected,
+            full_draft=draft,
+            # The session's own workspace is always in the plan set: an item's
+            # slug defaults to "" meaning exactly that workspace.
+            plan_workspaces=[
+                *dict.fromkeys([*load_plan_workspaces(row), workspace.slug]),
+            ],
+            documents=load_documents(row),
         )

@@ -235,8 +235,14 @@ def test_the_dispatcher_hands_it_only_markdown_at_pre_commit(repo):
         check=False,
     )
 
-    assert "md_report_check.py — failed (exit 1)" in result.stdout, result.stdout
-    assert "pre-commit: examined 1 file(s)" in result.stdout
+    # The markdown file, and only it: `a.py` went to the Python gates. The count
+    # reads off the dispatcher's verdict line, which consumes the gate's own
+    # `examined N file(s)` line rather than re-printing it (lg-carry-product-3279)
+    # — the assertion is unchanged, the line it lives on moved.
+    assert (
+        "[loregarden gates] md_report_check.py — failed (exit 1) (examined 1 file(s))"
+        in result.stdout
+    ), result.stdout
 
 
 def test_check_organization_reports_it(repo):

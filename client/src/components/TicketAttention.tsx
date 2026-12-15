@@ -4,6 +4,7 @@ import { useId, useState } from "react";
 import { api } from "../api/client";
 import type { TicketDetail } from "../api/client";
 import type { Delivery, MonitorFinding, StartHold } from "../api/types";
+import { holdsDespiteState } from "../lib/prerequisiteStatus";
 import { clearActionLabel, startHoldRows } from "../lib/startHold";
 import { formatRelativeAge, localizeIsoTimes } from "../lib/timestamps";
 import { navigateToTicketTab } from "../lib/useAppNavigation";
@@ -150,9 +151,9 @@ export function TicketAttention({
   // A reset time in the block ("waiting until …") reads in the operator's own zone.
   const block = failureShown ? "" : localizeIsoTimes(ticket.blocking_issues?.trim() ?? "");
   const runFailed = hasRunErrors && !failureShown;
-  const waiting = (ticket.waiting_on?.length ?? 0) > 0 || (ticket.dependencies ?? []).some(
-    (dep) => dep.unmet_reason === "not_landed" && !dep.overridden,
-  );
+  const waiting =
+    (ticket.waiting_on?.length ?? 0) > 0 ||
+    (ticket.dependencies ?? []).some(holdsDespiteState);
   const notOnBase = ticket.state === "done" && ticket.delivery?.state === "landed_not_on_base";
   // Part of the condition, not a row added after it: a criteria-less leaf has
   // no block, no findings and nothing to wait on, so the hold would render

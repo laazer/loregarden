@@ -900,10 +900,14 @@ def test_a_gate_script_edited_during_a_stage_is_graded_at_worktree_scope(
 # --------------------------------------------------------------------------- #
 
 
-#: Primitives that resolve *what a run examines*. The `.cjs` carried its own
-#: copy of every one of these — about 560 lines of hand-ported Python — and
-#: three of one review's nine defects were the two copies drifting apart (580).
-SCOPE_PRIMITIVES_THE_CJS_MUST_NOT_REIMPLEMENT = [
+#: Primitives that resolve *what a run examines*. `ts_organization_check.cjs`
+#: carried its own copy of every one of these — about 560 lines of hand-ported
+#: Python — and three of one review's nine defects were the two copies drifting
+#: apart (580). `ts_git_diff.cjs` then carried a smaller copy with a different
+#: answer for `worktree`, which is what made five gates examine nothing at every
+#: stage boundary (lg-carry-product-3279). So the guard covers every gate that
+#: reads a diff, plus the shared module they all reach it through.
+SCOPE_PRIMITIVES_NO_GATE_MAY_REIMPLEMENT = [
     ("spawns git itself", 'execFileSync("git"'),
     ("spawns git itself", '"git",'),
     ("decodes git's quoted paths", "decodeGitPath"),
@@ -916,38 +920,69 @@ SCOPE_PRIMITIVES_THE_CJS_MUST_NOT_REIMPLEMENT = [
     ("lists untracked paths", "function untrackedPaths"),
 ]
 
+#: The shared module every TypeScript gate resolves its scope through, and the
+#: six gates that do. `ts_unreachable_check.cjs` is deliberately absent: it is
+#: not diff-scoped — its own `listSources()` lists the whole tree with
+#: `git ls-files` and never consults a diff — so it is the one gate here that
+#: may spawn git, and it has no scope to reimplement.
+SHARED_SCOPE_MODULE = "ts_gate_scope.cjs"
+DIFF_SCOPED_GATES = [
+    "ts_organization_check.cjs",
+    "ts_ux_states_check.cjs",
+    "ts_no_silent_failures_check.cjs",
+    "ts_theme_check.cjs",
+    "ts_type_check.cjs",
+    "ts_motion_check.cjs",
+]
 
-@pytest.mark.parametrize(("what", "needle"), SCOPE_PRIMITIVES_THE_CJS_MUST_NOT_REIMPLEMENT)
-def test_the_ts_gate_does_not_reimplement_scope_resolution(what: str, needle: str) -> None:
+
+@pytest.mark.parametrize("script", [SHARED_SCOPE_MODULE, *DIFF_SCOPED_GATES])
+@pytest.mark.parametrize(("what", "needle"), SCOPE_PRIMITIVES_NO_GATE_MAY_REIMPLEMENT)
+def test_no_typescript_gate_reimplements_scope_resolution(
+    what: str, needle: str, script: str
+) -> None:
     """AC1/AC2 of 580, as a standing guard rather than a one-time cleanup.
 
     The conformance table catches drift between two implementations *after* it
     happens, on the repo states it enumerates. This removes the surface: there
-    is one implementation, in Python, and the `.cjs` asks it. A future edit that
-    quietly re-adds a git call here would restore the whole defect class, and
-    would otherwise look like a small local convenience.
+    is one implementation, in Python, and the JavaScript asks it. A future edit
+    that quietly re-adds a git call here would restore the whole defect class,
+    and would otherwise look like a small local convenience.
 
-    Scoped to the primitives that decide what gets examined. The gate still does
-    plenty of its own work — reading files, parsing TypeScript, applying rules.
+    Scoped to the primitives that decide what gets examined. The gates still do
+    plenty of their own work — reading files, parsing TypeScript, applying rules.
     """
-    source = (_SCRIPTS / "ts_organization_check.cjs").read_text()
+    source = (_SCRIPTS / script).read_text()
 
     assert needle not in source, (
-        f"ts_organization_check.cjs {what} again ({needle!r}); scope policy "
+        f"{script} {what} again ({needle!r}); scope policy "
         "belongs to precommit_git_diff.py --emit-scope-json"
     )
 
 
-def test_the_ts_gate_asks_the_python_resolver() -> None:
+def test_the_shared_module_asks_the_python_resolver() -> None:
     """The other half: not reimplementing is only right if it delegates.
 
     Without this, deleting the shell-out along with the mirror would satisfy
-    every assertion above while leaving the gate with no scope at all.
+    every assertion above while leaving the gates with no scope at all.
     """
-    source = (_SCRIPTS / "ts_organization_check.cjs").read_text()
+    source = (_SCRIPTS / SHARED_SCOPE_MODULE).read_text()
 
     assert "--emit-scope-json" in source
     assert "server_python.sh" in source, "must not call a bare python3 (657)"
+
+
+@pytest.mark.parametrize("gate", DIFF_SCOPED_GATES)
+def test_every_diff_scoped_gate_reaches_the_resolver_through_the_shared_module(
+    gate: str,
+) -> None:
+    """Delegation asserted per gate, not once. The defect this closes was five
+    gates sharing a *different* answer to `worktree` than the sixth, so "one of
+    them delegates" is not the claim — all of them do."""
+    source = (_SCRIPTS / gate).read_text()
+
+    assert f'require("./{SHARED_SCOPE_MODULE}")' in source, gate
+    assert "resolveGateScope" in source, gate
 
 
 def _load_script(module_name: str):

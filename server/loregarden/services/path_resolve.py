@@ -124,7 +124,10 @@ def collides(source: Path, target: Path) -> tuple[Path, Path] | None:
     a target that IS the source — so the comparison is asked in four places
     (the `take_snapshot` precheck, the `_clear` sites in `_copy_database` and
     `_backup`, and `snapshot_captures`) and implemented once, here, in the one
-    module all of them can import. Written twice it drifts, and the second copy
+    module all of them can import. `cli.mcp_tools.refuse_primary_checkout_write`
+    asks it for the same reason: "is this write's target the live database?" is
+    the same question as "is this delete's target the live database?", and a
+    case-variant spelling defeats a string comparison of either. Written twice it drifts, and the second copy
     is the one that gets the message wrong.
 
     It answers identity ONLY. `snapshot_captures` legitimately refuses a nested

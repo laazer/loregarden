@@ -60,9 +60,19 @@ jobs:
       - name: Install dependencies
         run: uv sync --extra dev
 
+      # Graded over the whole tree, deliberately not among the diff-scoped gates
+      # the `ci-gates` hook runs. The question it answers is "does main lint
+      # clean", which a run over the pull request's changed files cannot answer:
+      # a violation can be sitting in a file this branch never touched. See the
+      # comment on the gates job below — #595 grew enums.py past the cap on main
+      # precisely because a diff-scoped gate was the only thing watching.
       - name: Ruff lint
         run: uv run ruff check .
 
+      # The whole tree, for the same reason: "is every file in it formatted",
+      # which a diff-scoped run cannot answer, and which is also what makes the
+      # formatter safe to skip under LEFTHOOK_CHECK_ONLY (lefthook.yml). #595 is
+      # the regression that says why this is not folded into the diff-scoped run.
       - name: Ruff format check
         run: uv run ruff format --check .
 
@@ -194,7 +204,12 @@ jobs:
       run:
         working-directory: client
     steps:
+      # fetch-depth: 0 so `origin/main` exists: the waiver-resolution suite
+      # grades its diff against the base branch, and a depth-1 checkout of a
+      # pull-request head carries no ref to diff against at all.
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Node
         uses: actions/setup-node@v4
@@ -206,14 +221,24 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      # The whole tree, not diff-scoped: the question is "does the client lint
+      # clean", and oxlint's findings are per-file but their cause need not be
+      # in a file the pull request touched. #595 (see the gates job below) grew
+      # enums.py past the cap on main because a diff-scoped gate was the only
+      # thing watching; this step is what stops the same thing here.
       - name: Lint
         run: npm run lint
 
+      # The whole tree by construction: `tsc -b` type-checks the project, so a type
+      # error surfaces in the file that *reads* a changed type, which a run over
+      # the pull request's changed files does not include. Same #595 reasoning.
       - name: Type check
         run: npx tsc -b
 
-      # Whole-tree, so it is here and not among the PR-diff gates: what strands a
-      # module is usually an import removed somewhere else.
+      # The whole tree, so it is here and not among the PR-diff gates: what strands a
+      # module is usually an import removed somewhere else — a diff-scoped run
+      # grades the file that lost the import, never the module it stranded. Same
+      # #595 reasoning as the steps above.
       - name: Unreachable modules
         run: node ../.lefthook/scripts/ts_unreachable_check.cjs --repo .. --scope branch
 
@@ -368,12 +393,36 @@ jobs:
         working-directory: client
         run: npm ci
 
+      # lefthook, pinned to the version this config is written against. The run
+      # below is the only place CI grades the diff, so a different lefthook is a
+      # different answer.
+      - name: Install lefthook
+        run: npm install --global lefthook@2.1.10
+
+      # One job list, two surfaces. CI runs lefthook's own `ci-gates` jobs over
+      # the pull request's changed files instead of keeping a second copy of the
+      # gate list here, which is what drifted before (lg-carry-product-831).
+      #   --files-from-stdin: the diff is piped in, so each gate grades only it,
+      #     NUL-separated (`-z`) because lefthook does not strip a trailing
+      #     newline: fed line-separated paths it ran the gates on "<path>\n",
+      #     which matches no gate's language filter, so every gate reported
+      #     nothing and the job was green over zero files
+      #   --no-auto-install:  a CI run must not write .git/hooks on the runner
+      #   --no-stage-fixed:   a fix-capable job must not stage into CI's tree
+      #   --fail-on-changes:  makes "CI's tree is unmodified" an observation
+      # with LEFTHOOK_CHECK_ONLY=1, which the fix-capable job reads itself.
       # Exit 69 (a gate could not run) fails the job too: an ungraded diff is
       # not a passing one.
-      - name: Run the workspace gates on the PR's diff
+      - name: Run the hook's gate jobs on the PR's diff
         env:
           BASE: origin/${{ github.base_ref }}
-        run: bash .lefthook/scripts/workspace-gates.sh --repo . --scope branch --base "$BASE"
+          # The hook job grades the branch's changed lines against this.
+          LOREGARDEN_GATE_BASE: origin/${{ github.base_ref }}
+          LEFTHOOK_CHECK_ONLY: "1"
+        run: >-
+          git diff --name-only -z --diff-filter=d "$BASE"...HEAD
+          | lefthook run ci-gates --files-from-stdin --no-auto-install
+          --no-stage-fixed --fail-on-changes
 
   ci:
     name: CI

@@ -469,9 +469,19 @@ _KIND_WRITERS = frozenset({"attach_artifact", "write_document", "Artifact", "mak
 #:   plants the rows a guard exists to refuse (this module's own fixtures use it).
 #: - `testing/prod_shape.py::_add_worked_history` — the scenario builder, over a
 #:   `row["kind"]` from its own spec, writing a test database and never the live one.
+#: - `services/tickets/studio_plan_commit.py::write_documents` — a FIFTH way a
+#:   model-supplied kind reaches the column, through Ticket Studio's plan commit:
+#:   `parse_scope_documents` passes the scoper's own `kind` string through with no
+#:   allowed list. It needs no guard of its own because the kind is refused BEFORE
+#:   anything is created — `PlanCommit.refuse_invalid_draft` reports a
+#:   `WRITER_OWNED_KINDS` kind with every edge violation, which is what
+#:   PLAN-COMMIT-RESUMABLE (a) asks for; guarding it here instead would raise only
+#:   after every ticket and edge had landed, leaving a half-created plan that no
+#:   resume could finish. Door 3 below guards it again at the write.
 DATA_DRIVEN_KIND_WRITERS = frozenset(
     {
         ("loregarden/mcp/document_tools.py", "write_document_tool"),
+        ("loregarden/services/tickets/studio_plan_commit.py", "write_documents"),
         ("loregarden/services/operations/run_callbacks.py", "_attach_artifact"),
         ("loregarden/services/artifact_service.py", "_upsert_artifact"),
         ("loregarden/services/orchestration_callbacks.py", "attach_artifact"),

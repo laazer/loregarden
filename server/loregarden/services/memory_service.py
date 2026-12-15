@@ -436,17 +436,19 @@ class AgentMemoryService:
         self,
         query: str,
         *,
-        workspace_slug: str = "",
+        workspace_slugs: list[str],
         limit: int = 20,
     ) -> dict[str, Any]:
         """Hits from both legs, with the basis for however many there are.
 
-        The orchestration lives in `services/memory_agent_search.py`: the
-        reduction of the agent's question, the search of each leg on the
-        resulting tokens, and the cap that becomes a reportable `Reduction`
-        are one subject, and it is this ticket's subject.
+        `workspace_slugs` is the SCOPE, caller's own workspace first. The
+        graph leg reads every slug in it (an initiative's knowledge is shared
+        across its workspaces); the vault leg reads the first alone. See
+        `agent_search`, where the orchestration lives: the reduction of the
+        agent's question, the search of each leg on the resulting tokens, and
+        the cap that becomes a reportable `Reduction` are one subject.
         """
-        return agent_search(self, query, workspace_slug=workspace_slug, limit=limit)
+        return agent_search(self, query, workspace_slugs=workspace_slugs, limit=limit)
 
     # How much of a body the dedupe key reads. Long enough that two notes
     # sharing an opening paragraph do not collide, short enough that the key

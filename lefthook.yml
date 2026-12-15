@@ -77,9 +77,26 @@ pre-commit:
   jobs:
     - name: format-staged
       # Format staged (ruff / oxlint --fix)
+      # The only fix-capable job here, so it is the only one that has to decide
+      # what LEFTHOOK_CHECK_ONLY means, inline, in its own run block: CI runs
+      # this config's jobs over a pull request's diff and must not rewrite its
+      # own tree. A second check-only job list, or a check-only script, would be
+      # the two-lists drift this change exists to remove. What it skips is not
+      # ungraded: ci.yml checks formatting whole-tree (ruff format --check .,
+      # npm run lint), and `lefthook run --fail-on-changes` observes a tree this
+      # job did modify rather than trusting it did not.
       glob: "{server/**/*.py,.claude/hooks/*.py,.lefthook/scripts/*.py,.github/scripts/*.py,client/**/*.{ts,tsx,js,jsx}}"
-      run: bash .lefthook/scripts/format-staged.sh {staged_files}
-      stage_fixed: true
+      run: >-
+        if [ -n "$LEFTHOOK_CHECK_ONLY" ]; then echo "check-only - the formatter
+        does not run; ci.yml grades formatting whole-tree"; else bash
+        .lefthook/scripts/format-staged.sh {staged_files}; fi
+      stage_fixed: true # one `git add` per job, batched: parallel `git add` calls race .git/index.lock, and the sibling checks group is parallel: true
+      # No install race to serialise against: no job in this config runs `npm ci`
+      # or `uv sync` (test_lefthook_portability.py checks that it stays true), so
+      # `piped: true` here would serialise the checks for a hazard we do not
+      # have. An install is a worktree's own one-time bootstrap, held by
+      # worktree-bootstrap.lock (.lefthook/scripts/test-prerequisites.sh), not
+      # something two hook jobs can enter at once.
     - name: checks
       group:
         parallel: true
@@ -135,6 +152,17 @@ pre-commit:
             # Report markdown written into the tree
             glob: "{*.md,**/*.md}"
             run: bash .lefthook/scripts/server_python.sh .lefthook/scripts/md_report_check.py {staged_files}
+          - name: ticket-ids-in-filenames
+            # No ticket IDs in filenames (AGENTS.md) — the one convention here
+            # that is purely "no changed file may match this glob", so the glob
+            # is the whole predicate and there is no script to crash. lefthook
+            # skips a job whose glob matches no files, which is why it runs only
+            # on a match. Its matcher is case-INSENSITIVE, so `TICKET_*` alone
+            # also caught 59 lowercase `ticket_*` modules: each shape needs a digit.
+            glob: "{**/TICKET_[0-9]*,**/test_[0-9]*,**/*-*-*-[0-9]*}"
+            run: >-
+              set -- {staged_files}; if [ -n "$1" ]; then printf 'AGENTS.md - no
+              ticket IDs in filenames. Rename %s\n' "$@"; exit 1; fi
           - name: py-git-subprocess
             # Python git subprocess routing (GIT_DIR safety)
             glob: "{server/**/*.py,.claude/hooks/*.py,.lefthook/scripts/*.py,.github/scripts/*.py}"
@@ -274,6 +302,33 @@ pre-push:
         bash .lefthook/scripts/capacity-run.sh "pre-push client-tests"
         --footprint stack --workspace loregarden
         -- bash .lefthook/scripts/client-tests.sh
+
+# ci-gates — not a git hook. Git never installs it, and only CI invokes it, by
+# name, from the `Workspace gates (PR diff)` job in .github/workflows/ci.yml.
+# It holds the gate jobs whose toolchain a server-only checkout has no other
+# reason to install: three of the seven gates are `.cjs` and parse with
+# client/node_modules, and a push whose diff reaches no client file should not
+# have to run `npm ci` to be graded (lg-carry-product-831). Nothing here is a
+# new gate — workspace-gates.sh is still the one list of them.
+#
+# To get the same feedback by hand, without the hook:
+#   cd client && npm ci
+#   bash .lefthook/scripts/workspace-gates.sh --repo . --scope worktree
+#
+# A jobs list, not a `commands` map: a map runs in name order, a list in the
+# order written (server/tests/test_lefthook_hook_order.py).
+ci-gates:
+  jobs:
+    - name: workspace-gates
+      # CI pipes the pull request's changed files into `lefthook run
+      # --files-from-stdin`, so {staged_files} is that diff, and names the scope
+      # those files are graded in. Both are needed: a gate grades the *changed
+      # lines* of the files it is handed, and on a runner the index matches HEAD,
+      # so the default (staged) scope would report every gate green over zero
+      # lines. LOREGARDEN_GATE_BASE is the pull request's own base, set by the
+      # step that invokes this. Exit 69 (a gate could not run) fails the job too:
+      # an ungraded diff is not a passing one.
+      run: bash .lefthook/scripts/workspace-gates.sh --repo . --scope branch --base "$LOREGARDEN_GATE_BASE" {staged_files}
 
 # Dependency sync: a pull, merge, rebase or branch switch that changes
 # server/uv.lock, server/pyproject.toml or client/package-lock.json re-runs

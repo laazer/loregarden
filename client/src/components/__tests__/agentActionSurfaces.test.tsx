@@ -112,6 +112,7 @@ describe("workspace.set_workflow", () => {
     <DashboardWorkspacesPane
       workspaces={[summary("alpha")] as never}
       archivedCount={0}
+      loadState="ready"
       selected={selected}
       allTicketCount={0}
       workflowTemplates={[{ slug: "tdd", name: "TDD", stage_count: 5 }, { slug: "lite", name: "Lite", stage_count: 2 }] as never}

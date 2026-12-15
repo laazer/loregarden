@@ -7,7 +7,6 @@ import type { ShipProbe } from "../api/types";
 import { AddToTabMenu } from "../components/AddToTabMenu";
 import { BaxterAvatar } from "../components/chat/BaxterAvatar";
 import {
-  ComposerAttachButton,
   ComposerAttachmentTray,
 } from "../components/chat/ComposerAttachments";
 import { HomeActivity } from "../components/home/HomeActivity";
@@ -243,7 +242,6 @@ export function HomePage() {
             accessory={
               <ComposerAttachmentTray items={attachments.items} onRemove={attachments.remove} />
             }
-            toolbar={<ComposerAttachButton onFiles={attachments.add} />}
             placeholder="What should we ship today?"
             sendLabel="Ask Baxter"
             variant="dock"

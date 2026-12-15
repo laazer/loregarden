@@ -53,9 +53,11 @@ def _repo(tmp_path: Path, touched: str) -> Path:
 
 def _build_repo(repo: Path, touched: str) -> None:
     (repo / ".github" / "scripts").mkdir(parents=True)
-    shutil.copy(
-        _ROOT / ".github" / "scripts" / "pr_ux_section_check.py", repo / ".github" / "scripts"
-    )
+    # The check and the sibling field parser it imports (`body_fields.py`): a
+    # synthetic repository carrying only the check is the version skew the hook
+    # degrades on, not the repository the hook is run in.
+    for script in ("pr_ux_section_check.py", "body_fields.py"):
+        shutil.copy(_ROOT / ".github" / "scripts" / script, repo / ".github" / "scripts")
     _git(["init", "-b", "main"], repo)
     _git(["config", "user.email", "t@example.com"], repo)
     _git(["config", "user.name", "T"], repo)
