@@ -249,3 +249,36 @@ def test_the_repair_does_nothing_without_violations(monkeypatch) -> None:
 
     monkeypatch.setattr(inv.subprocess, "run", refuse)
     assert inv.reap_scratch_volumes(None, []) == 0
+
+
+def test_a_finished_default_basetemp_counts_as_reclaimable(tmp_path, monkeypatch) -> None:
+    """The mirror must see every root the reaper can free, or it stays silent wrongly.
+
+    pytest's own `pytest-of-*/pytest-N` roots are what filled this machine's
+    volume; the run `current` points at is the live one and is not counted.
+    """
+    volume = tmp_path / "scratch"
+    parent = volume / "pytest-of-someone"
+    live = parent / "pytest-1059"
+    finished = parent / "pytest-1058"
+    for root in (live, finished):
+        root.mkdir(parents=True)
+    (parent / "current").symlink_to(live)
+    an_hour_ago = time.time() - 3600
+    for root in (live, finished):
+        os.utime(root, (an_hour_ago, an_hour_ago))
+
+    assert inv.abandoned_roots(str(volume), time.time()) == [finished]
+
+
+def test_a_stale_jest_cache_counts_and_a_fresh_one_does_not(tmp_path) -> None:
+    volume = tmp_path / "scratch"
+    jest = volume / "jest_dx"
+    stale = jest / "jest-transform-cache-aaaa"
+    fresh = jest / "jest-transform-cache-bbbb"
+    for cache in (stale, fresh):
+        cache.mkdir(parents=True)
+    two_days_ago = time.time() - 2 * 24 * 3600
+    os.utime(stale, (two_days_ago, two_days_ago))
+
+    assert inv.abandoned_roots(str(volume), time.time()) == [stale]

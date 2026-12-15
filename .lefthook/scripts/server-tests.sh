@@ -79,7 +79,7 @@ resolve_server_runner
 # A trap does not run when the shell is killed, so before claiming a new root we
 # remove the ones whose owner is gone: on this machine TMPDIR is a small scratch
 # volume, and one abandoned tree fails every later suite with ENOSPC.
-reap_pytest_temp_roots "${TMPDIR:-/tmp}"
+reap_scratch_temps "${TMPDIR:-/tmp}"
 RUN_TEMP="$(mktemp -d "${TMPDIR:-/tmp}/loregarden-pytest-XXXXXX")"
 stamp_pytest_temp_root "$RUN_TEMP"
 # pytest OWNS its basetemp: given one, `_pytest.tmpdir` rmtree's it at the first

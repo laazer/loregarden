@@ -92,3 +92,73 @@ def test_a_file_matching_the_name_is_not_a_root(tmp_path: Path) -> None:
 
     assert result.returncode == 0, result.stderr
     assert decoy.exists()
+
+
+def _reap_all(tmp_root: Path, stale_minutes: int = 30) -> subprocess.CompletedProcess[str]:
+    script = f'source "{REAPER}"; reap_scratch_temps "{tmp_root}"'
+    return subprocess.run(
+        ["bash", "-c", script],
+        capture_output=True,
+        text=True,
+        check=False,
+        env={**os.environ, "LOREGARDEN_PYTEST_TEMP_STALE_MINUTES": str(stale_minutes)},
+    )
+
+
+def _default_basetemp(tmp_root: Path, number: int, *, age_seconds: float = 3600) -> Path:
+    root = tmp_root / "pytest-of-someone" / f"pytest-{number}"
+    (root / "test_one0").mkdir(parents=True)
+    (root / "test_one0" / "big.db").write_bytes(b"x" * 4096)
+    when = time.time() - age_seconds
+    os.utime(root, (when, when))
+    return root
+
+
+def test_a_finished_default_basetemp_is_reaped(tmp_path: Path) -> None:
+    """What actually filled the volume: pytest's own basetemps, pruned only to three."""
+    root = _default_basetemp(tmp_path, 1057)
+
+    result = _reap_all(tmp_path)
+
+    assert result.returncode == 0, result.stderr
+    assert not root.exists()
+    assert "reaped 1 finished pytest basetemp" in result.stdout
+
+
+def test_the_basetemp_pytest_is_writing_now_is_left_alone(tmp_path: Path) -> None:
+    live = _default_basetemp(tmp_path, 1059)
+    finished = _default_basetemp(tmp_path, 1058)
+    (tmp_path / "pytest-of-someone" / "current").symlink_to(live)
+
+    result = _reap_all(tmp_path)
+
+    assert result.returncode == 0, result.stderr
+    assert (live / "test_one0" / "big.db").exists(), "pytest's `current` run must survive"
+    assert not finished.exists()
+
+
+def test_a_recent_default_basetemp_is_kept(tmp_path: Path) -> None:
+    root = _default_basetemp(tmp_path, 1060, age_seconds=0)
+
+    result = _reap_all(tmp_path)
+
+    assert result.returncode == 0, result.stderr
+    assert root.exists(), "a basetemp younger than the window may still be written"
+
+
+def test_a_stale_jest_transform_cache_is_dropped_and_a_fresh_one_is_kept(tmp_path: Path) -> None:
+    jest = tmp_path / "jest_dx"
+    stale = jest / "jest-transform-cache-aaaa"
+    fresh = jest / "jest-transform-cache-bbbb"
+    for cache in (stale, fresh):
+        cache.mkdir(parents=True)
+        (cache / "chunk").write_bytes(b"y" * 4096)
+    two_days_ago = time.time() - 2 * 24 * 3600
+    os.utime(stale, (two_days_ago, two_days_ago))
+
+    result = _reap_all(tmp_path)
+
+    assert result.returncode == 0, result.stderr
+    assert not stale.exists()
+    assert fresh.exists()
+    assert "reaped 1 stale jest transform cache" in result.stdout

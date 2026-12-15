@@ -61,3 +61,86 @@ stamp_pytest_temp_root() {
     echo "pre-push: WARNING: could not stamp $root; a later run reaps it on age instead" >&2
   return 0
 }
+
+# The private root above is not the only thing a loregarden run leaves on this
+# volume, and it was not what filled it on 2026-12-15. A direct `uv run pytest`
+# from an agent worktree gets pytest's DEFAULT basetemp — `pytest-of-<user>/
+# pytest-<n>` — which pytest prunes only to its last three; three runs of this
+# suite are 7.6 GiB, more than half the volume. Jest's transform cache under
+# `jest_dx` had grown to another 4.1 GiB across 1,036 directories. Together they
+# took the volume to 100% and the control plane's own SQLite reads failed with
+# "database or disk is full" — the third time this block landed, so the reaper
+# now covers every root on the volume rather than only the one we name.
+#
+# Both are safe to remove once nothing is writing them: a default basetemp
+# belongs to a finished run (the live one is pointed at by pytest's `current`
+# symlink), and a transform cache regenerates on the next jest run.
+
+# reap_default_pytest_basetemps <temp-dir> — remove finished pytest-of-*/pytest-N roots.
+reap_default_pytest_basetemps() {
+  local tmp_root="${1:-${TMPDIR:-/tmp}}"
+  local stale_after="${LOREGARDEN_PYTEST_TEMP_STALE_MINUTES:-30}"
+  local parent root current reaped=0 bytes=0 size
+  [[ "$stale_after" =~ ^[0-9]+$ ]] || stale_after=30
+  [ -d "$tmp_root" ] || return 0
+  for parent in "$tmp_root"/pytest-of-*; do
+    [ -d "$parent" ] || continue
+    # pytest points `current` at the run it is writing now; never touch that one.
+    current=""
+    [ -L "$parent/current" ] && current="$(readlink "$parent/current" 2>/dev/null || true)"
+    current="${current##*/}"
+    for root in "$parent"/pytest-[0-9]*; do
+      [ -d "$root" ] || continue
+      [ -n "$current" ] && [ "${root##*/}" = "$current" ] && continue
+      # Recent means a run may still be writing it: a default basetemp carries
+      # no owner stamp, so age is the only liveness signal there is.
+      [ -z "$(find "$root" -maxdepth 0 -mmin "+$stale_after" 2>/dev/null)" ] && continue
+      size="$(du -sk "$root" 2>/dev/null | cut -f1)"
+      [ -n "$size" ] || size=0
+      if rm -rf "$root" 2>/dev/null; then
+        reaped=$((reaped + 1))
+        bytes=$((bytes + size))
+      else
+        echo "pre-push: WARNING: could not remove finished pytest basetemp $root" >&2
+      fi
+    done
+  done
+  if [ "$reaped" -gt 0 ]; then
+    echo "pre-push: reaped $reaped finished pytest basetemp(s), $((bytes / 1024)) MiB, under $tmp_root"
+  fi
+  return 0
+}
+
+# reap_jest_transform_caches <temp-dir> — drop stale jest transform caches.
+reap_jest_transform_caches() {
+  local tmp_root="${1:-${TMPDIR:-/tmp}}"
+  local stale_after="${LOREGARDEN_JEST_CACHE_STALE_MINUTES:-1440}"
+  local cache reaped=0 bytes=0 size
+  [[ "$stale_after" =~ ^[0-9]+$ ]] || stale_after=1440
+  [ -d "$tmp_root/jest_dx" ] || return 0
+  for cache in "$tmp_root"/jest_dx/jest-transform-cache-*; do
+    [ -d "$cache" ] || continue
+    [ -z "$(find "$cache" -maxdepth 0 -mmin "+$stale_after" 2>/dev/null)" ] && continue
+    size="$(du -sk "$cache" 2>/dev/null | cut -f1)"
+    [ -n "$size" ] || size=0
+    if rm -rf "$cache" 2>/dev/null; then
+      reaped=$((reaped + 1))
+      bytes=$((bytes + size))
+    else
+      echo "pre-push: WARNING: could not remove stale jest transform cache $cache" >&2
+    fi
+  done
+  if [ "$reaped" -gt 0 ]; then
+    echo "pre-push: reaped $reaped stale jest transform cache(s), $((bytes / 1024)) MiB, under $tmp_root"
+  fi
+  return 0
+}
+
+# reap_scratch_temps <temp-dir> — every root on the volume a finished run left.
+reap_scratch_temps() {
+  local tmp_root="${1:-${TMPDIR:-/tmp}}"
+  reap_pytest_temp_roots "$tmp_root"
+  reap_default_pytest_basetemps "$tmp_root"
+  reap_jest_transform_caches "$tmp_root"
+  return 0
+}

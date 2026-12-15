@@ -6,4 +6,4 @@
 # person who hits a full scratch volume has one thing to run.
 set -euo pipefail
 source "$(cd "$(dirname "$0")" && pwd)/pytest-temp-reap.sh"
-reap_pytest_temp_roots "${1:-${TMPDIR:-/tmp}}"
+reap_scratch_temps "${1:-${TMPDIR:-/tmp}}"

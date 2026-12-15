@@ -45,6 +45,8 @@ DAY = 24 * 3600
 REAPER = Path(".lefthook/scripts/reap-pytest-temps.sh")
 #: Mirrors LOREGARDEN_PYTEST_TEMP_STALE_MINUTES's default in pytest-temp-reap.sh.
 STALE_MINUTES = 30
+#: Mirrors LOREGARDEN_JEST_CACHE_STALE_MINUTES's default in pytest-temp-reap.sh.
+JEST_CACHE_STALE_MINUTES = 1440
 
 
 def _ledger_path() -> Path | None:
@@ -102,7 +104,11 @@ def abandoned_roots(volume: str, now: float) -> list[Path]:
     A root whose stamped owner is alive is a run in progress, and an unstamped
     one may belong to a run that has not stamped yet; both are left alone. Same
     rule as `.lefthook/scripts/pytest-temp-reap.sh`, which is what actually
-    removes them.
+    removes them — including the two roots that filled this machine's volume on
+    2026-12-15: pytest's default `pytest-of-*/pytest-N` basetemps, which pytest
+    prunes only to its last three, and jest's `jest_dx` transform caches. If
+    this read were narrower than the reaper, the invariant would stay silent on
+    a volume the repair could still free, which is the state it exists to catch.
     """
     try:
         candidates = sorted(Path(volume).glob("loregarden-pytest-*"))
@@ -129,7 +135,68 @@ def abandoned_roots(volume: str, now: float) -> list[Path]:
             if age <= STALE_MINUTES * 60:
                 continue
         abandoned.append(root)
+    abandoned.extend(_finished_default_basetemps(volume, now))
+    abandoned.extend(_stale_jest_caches(volume, now))
     return abandoned
+
+
+def _finished_default_basetemps(volume: str, now: float) -> list[Path]:
+    """pytest's own `pytest-of-<user>/pytest-N` roots the reaper may remove.
+
+    The run pytest is writing now is the one its `current` symlink points at;
+    every other root older than the staleness window belongs to a finished run.
+    """
+    found: list[Path] = []
+    try:
+        parents = sorted(Path(volume).glob("pytest-of-*"))
+    except OSError as exc:
+        logger.warning("scratch space: cannot list pytest basetemps on %s: %s", volume, exc)
+        return []
+    for parent in parents:
+        if not parent.is_dir():
+            continue
+        current = ""
+        link = parent / "current"
+        try:
+            if link.is_symlink():
+                current = Path(os.readlink(link)).name
+        except OSError as exc:
+            logger.warning("scratch space: cannot read %s: %s", link, exc)
+        try:
+            roots = sorted(parent.glob("pytest-[0-9]*"))
+        except OSError as exc:
+            logger.warning("scratch space: cannot list %s: %s", parent, exc)
+            continue
+        for root in roots:
+            if not root.is_dir() or root.name == current:
+                continue
+            if not _older_than(root, STALE_MINUTES, now):
+                continue
+            found.append(root)
+    return found
+
+
+def _stale_jest_caches(volume: str, now: float) -> list[Path]:
+    """Jest transform caches the reaper may drop; they regenerate on the next run."""
+    try:
+        caches = sorted((Path(volume) / "jest_dx").glob("jest-transform-cache-*"))
+    except OSError as exc:
+        logger.warning("scratch space: cannot list jest caches on %s: %s", volume, exc)
+        return []
+    return [
+        cache
+        for cache in caches
+        if cache.is_dir() and _older_than(cache, JEST_CACHE_STALE_MINUTES, now)
+    ]
+
+
+def _older_than(path: Path, minutes: int, now: float) -> bool:
+    try:
+        return now - path.stat().st_mtime > minutes * 60
+    # silent-ok: a root removed under us by the reaper or a concurrent run is
+    # already reclaimed, which is the same answer as 'nothing to free here'.
+    except OSError:
+        return False
 
 
 def _alive(pid: int) -> bool:
