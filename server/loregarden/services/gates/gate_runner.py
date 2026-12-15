@@ -27,6 +27,7 @@ from loregarden.services import orchestration_capacity, verbatim_files
 from loregarden.services.gates.gate_capacity import GateCapacityUnavailable, acquire_gate_capacity
 from loregarden.services.gates.gate_dry_run_checkout import throwaway_checkout
 from loregarden.services.gates.gate_evidence import gate_config_digest
+from loregarden.services.gates.gate_producer import operation_in_progress_at
 from loregarden.services.gates.gate_tree_guard import fingerprint, rewrite_message, rewritten
 from loregarden.services.gates.workflow_gates import workflow_gate_commands_for
 from loregarden.services.git.git_subprocess import scrubbed_git_env
@@ -606,13 +607,39 @@ def _run_once_more_on_timeout(
     return replace(second, timeout_retries=(command,))
 
 
+def _naming_a_half_finished_operation(result: GateRunResult, repo_root: Path) -> GateRunResult:
+    """A failed gate's result, saying first that it ran inside a merge or rebase.
+
+    `lg-carry-product-831` blocked twice on the same gate output, and both times
+    the tree was the difference: once mid-merge, once missing a workflow step the
+    test reads. The block recorded the pytest output and nothing about the tree,
+    so the only available move was to re-run the gate by hand — the re-roll
+    CLAUDE.md forbids. A gate judging a half-merged tree is not judging the
+    stage's work, and the block must say so without anyone re-running anything.
+    """
+    operation = operation_in_progress_at(repo_root)
+    if not operation:
+        return result
+    logger.warning(
+        "gate %r failed in %s while a %s was in progress", result.command, repo_root, operation
+    )
+    note = (
+        f"the worktree was mid-{operation} when this gate ran, so it judged a tree that is "
+        f"part {operation} and not the stage's work alone. Finish or abort the {operation} "
+        "and re-run before reading the failure below as the stage's. "
+    )
+    return replace(result, message=f"{note}{result.message}")
+
+
 def _run_judging_an_unchanged_tree(
     command: str, repo_root: Path, *, env: dict[str, str], timeout: int
 ) -> GateRunResult:
     """The command's verdict, unless it passed and rewrote an existing file (`gate_tree_guard`)."""
     before = fingerprint(repo_root)
     result = _run_once_more_on_timeout(command, repo_root, env=env, timeout=timeout)
-    if not result.ok or before is None:
+    if not result.ok:
+        return _naming_a_half_finished_operation(result, repo_root)
+    if before is None:
         return result
     after = fingerprint(repo_root)
     changed = rewritten(before, after) if after is not None else []

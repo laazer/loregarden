@@ -177,3 +177,88 @@ def test_a_lock_that_never_comes_free_runs_the_suite_rather_than_dropping_it(
 def test_usage_without_a_command_is_refused(clone: Path):
     assert _run(clone, "server-tests").returncode == 2
     assert _run(clone, "server-tests", "--").returncode == 2
+
+
+def test_two_pushers_with_different_tmpdirs_still_share_one_lock(clone: Path, tmp_path: Path):
+    """The lock lives in the repository, not in whichever TMPDIR each push inherited.
+
+    This machine points an interactive shell's TMPDIR at a scratch volume while
+    the control plane's own pushes inherit launchd's. Keyed under `$TMPDIR` the
+    two pushes of one branch took two different lock files, and both ran a heavy
+    suite — the race the guard exists for, straight through it.
+    """
+    (clone / "b.txt").write_text("two\n")
+    _git(clone, "add", "b.txt")
+    _git(clone, "commit", "-m", "two")
+    marker = tmp_path / "suite-runs"
+    first_tmp = tmp_path / "tmp-one"
+    second_tmp = tmp_path / "tmp-two"
+    first_tmp.mkdir()
+    second_tmp.mkdir()
+
+    first = subprocess.Popen(
+        [
+            sys.executable,
+            str(_SCRIPT),
+            "server-tests",
+            "--",
+            "sh",
+            "-c",
+            f'echo ran >>"{marker}"; sleep 1; git push origin main',
+        ],
+        cwd=clone,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        env={**os.environ, "TMPDIR": str(first_tmp)},
+    )
+    deadline = time.monotonic() + 10
+    while not marker.exists() and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert marker.exists(), "the first push never started its suite"
+
+    second = _run(
+        clone,
+        "server-tests",
+        "--",
+        "sh",
+        "-c",
+        f'echo ran >>"{marker}"; echo RAN_THE_SUITE',
+        env={
+            "TMPDIR": str(second_tmp),
+            "LOREGARDEN_PUSH_LOCK_WAIT_SECONDS": "60",
+            "LOREGARDEN_PUSH_LOCK_POLL_SECONDS": "0.05",
+        },
+    )
+    first_out = first.communicate(timeout=120)[0]
+
+    assert first.returncode == 0, first_out
+    assert second.returncode == 0
+    assert "waiting for it" in second.stdout
+    assert marker.read_text().count("ran") == 1, "the suite ran twice"
+
+
+def test_the_lock_is_in_the_git_common_directory_and_a_worktree_shares_it(clone: Path):
+    """Every worktree of one repository locks the same file, whatever its TMPDIR."""
+    sys.path.insert(0, str(_SCRIPT.parent))
+    try:
+        import push_once
+    finally:
+        sys.path.pop(0)
+
+    here = Path.cwd()
+    os.chdir(clone)
+    try:
+        repo, branch = push_once.ref_key()
+        from_checkout = push_once.lock_path(repo, branch)
+        assert from_checkout.parent.parent == (clone / ".git").resolve()
+
+        linked = clone.parent / "linked"
+        _git(clone, "worktree", "add", "-b", "side", str(linked), "main")
+        os.chdir(linked)
+        linked_repo, linked_branch = push_once.ref_key()
+        linked_lock = push_once.lock_path(linked_repo, linked_branch)
+        assert linked_lock.parent == from_checkout.parent
+        assert linked_repo == repo
+    finally:
+        os.chdir(here)

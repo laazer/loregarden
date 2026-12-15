@@ -301,13 +301,57 @@ def _commit(repo_root: Path, subject: PublishSubject) -> StepResult:
     return StepResult("commit", True, message)
 
 
+def _remote_holds(repo_root: Path, branch: str, carried: str) -> str:
+    """The sha the *remote* holds for ``branch`` when it is exactly ``carried``, else "".
+
+    Asked of `git ls-remote`, never of `origin/<branch>`: a remote-tracking ref
+    is whatever the last fetch left behind, so a stale one would let a genuine
+    refusal read as a win (lg-carry-product-3362 C3). An ls-remote that itself
+    fails answers "" — unknown is not already-there.
+    """
+    if not carried:
+        return ""
+    listed = _git(["ls-remote", "origin", f"refs/heads/{branch}"], repo_root)
+    if listed.returncode != 0:
+        return ""
+    fields = listed.stdout.split()
+    held = fields[0] if fields else ""
+    return held if held == carried else ""
+
+
+def _push_outcome(
+    push: subprocess.CompletedProcess[str], repo_root: Path, branch: str, carried: str
+) -> StepResult:
+    """Read a refused push against what the remote actually holds.
+
+    Two pushes of one ref race: `push_once.py` dedupes the suite, but once the
+    winner has moved the ref, git still sends its update with the old-value it
+    planned against and the server refuses it. The desired state is reached, so
+    a refusal whose ref now holds exactly the sha we pushed is success — said in
+    those words, because "pushed <branch>" alone reads as "this push moved it".
+    A refusal where the remote holds something else, or nothing, keeps git's own
+    text and the pre-push tail (C2).
+    """
+    if push.returncode == 0:
+        return StepResult("push", True, f"pushed {branch}")
+    held = _remote_holds(repo_root, branch, carried)
+    if held:
+        return StepResult(
+            "push",
+            True,
+            f"git refused the ref update, and origin/{branch} already holds {held[:12]}, "
+            "exactly the commit this push carried: another push of the same tip won the race",
+        )
+    return StepResult("push", False, _push_failure(push))
+
+
 def _push(repo_root: Path, branch: str, head: str = "", *, base: str = "main") -> StepResult:
     if head:
         return push_commit_as(repo_root, branch, head, base=base)
+    carried = _git(["rev-parse", branch], repo_root)
+    tip = carried.stdout.strip() if carried.returncode == 0 else ""
     push = _git(["push", "-u", "origin", branch], repo_root)
-    if push.returncode != 0:
-        return StepResult("push", False, _push_failure(push))
-    return StepResult("push", True, f"pushed {branch}")
+    return _push_outcome(push, repo_root, branch, tip)
 
 
 #: Names the commit a staging push carries, for the pre-push hook's `skip`
@@ -356,6 +400,15 @@ def push_commit_as(
     except PushCheckoutError as exc:
         return StepResult("push", False, f"could not check out {head[:12]} to push from: {exc}")
     if push.returncode != 0:
+        settled = _remote_holds(repo_root, branch, head)
+        if settled:
+            return StepResult(
+                "push",
+                True,
+                f"git refused the ref update, and origin/{branch} already holds "
+                f"{settled[:12]}, exactly the commit this push carried: another push of the "
+                "same tip won the race",
+            )
         return StepResult("push", False, _push_failure(push))
     return StepResult("push", True, f"pushed {head[:12]} as {branch}")
 
