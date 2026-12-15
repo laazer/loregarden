@@ -29,7 +29,11 @@ from pathlib import Path
 from loregarden.models.domain import Ticket, Workspace
 from loregarden.services.branch_names import resolve_ticket_branch
 from loregarden.services.canary_guard import canary_refusal
-from loregarden.services.git.git_automation_config import base_branch
+from loregarden.services.git.git_automation_config import (
+    base_branch,
+    enabled_steps,
+    resolve_git_automation,
+)
 from loregarden.services.git.git_merge_noco import (
     describe_signing,
     first_containing,
@@ -309,14 +313,17 @@ def _land(session: Session, ticket: Ticket, workspace: Workspace) -> LandResult:
             landed = _already_landed_at(repo_root, ticket, target, outcome.sha)
             if (ticket.landed_sha, ticket.landed_branch) != (landed, target):
                 _record(session, ticket, landed, target, landing)
+            backup = _back_up_target(repo_root, ticket, workspace, target)
             return LandResult(
                 ok=True,
                 branch=branch,
                 target=target,
                 landed_sha=landed,
+                detail=backup,
                 skipped=LandSkip.ALREADY_LANDED,
             )
         _record(session, ticket, outcome.sha, target, landing)
+        backup = _back_up_target(repo_root, ticket, workspace, target)
         logger.info(
             "Landed %s (%s) on %s as %s (%s)",
             ticket.external_id,
@@ -333,8 +340,41 @@ def _land(session: Session, ticket: Ticket, workspace: Workspace) -> LandResult:
             # A workspace that configured no commands lands as it always did, and
             # the result says nobody checked it rather than letting that read as a
             # pass (AC20).
-            detail=verification.note if verification else "",
+            detail=" ".join(filter(None, (verification.note if verification else "", backup))),
         )
+
+
+def _back_up_target(
+    repo_root: Path,
+    ticket: Ticket,
+    workspace: Workspace,
+    target: str,
+) -> str:
+    """Push the integration branch this landing is now on; say so when it failed.
+
+    Landed work that lives only on a local branch is lost by a gc, a `branch -D`
+    or a reclone, and nothing reads a local-only branch back
+    (lg-carry-product-3294). The push is not allowed to fail the landing — the
+    work is committed and refusing it would be worse — so a failure comes back as
+    text on the result and is logged; `landings_reach_a_remote` carries the
+    branch on a later pass.
+
+    Only in a workspace whose git automation pushes: a chain that stops before
+    the push publishes nothing by design, and its branches are expected to stay
+    put.
+    """
+    # Imported here: landing_backup reaches `invariants`, which reaches
+    # `landing` through the ticket service, which imports this module.
+    from loregarden.services.landing_backup import push_branch
+
+    if "push" not in enabled_steps(resolve_git_automation(workspace, ticket)):
+        return ""
+    if push_branch(repo_root, target):
+        return ""
+    return (
+        f"landed, but {target} could not be pushed: the work is on a local branch only, "
+        f"and landings_reach_a_remote will carry it."
+    )
 
 
 def _ready_to_merge(

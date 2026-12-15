@@ -79,6 +79,7 @@ from loregarden.services.land_verification_receipt_writer import (
 from loregarden.services.land_verify_checkout_invariant import (
     ABANDONED_LAND_VERIFY_CHECKOUTS_ARE_RECLAIMED,
 )
+from loregarden.services.landing_backup import LANDINGS_REACH_A_REMOTE
 from loregarden.services.landing_invariants import (
     DELIVERIES_OUTSIDE_THE_PIPELINE_ARE_RECORDED,
     DONE_TICKET_SHIP_IS_OBSERVABLE,
@@ -153,6 +154,7 @@ from loregarden.services.scope_invariants import (
     UNDECIDED_FINDINGS_DO_NOT_RUN,
     UNRESOLVED_OPEN_SHRINK_IS_AUDITED,
 )
+from loregarden.services.scratch_space_invariant import SCRATCH_VOLUMES_HOLD_A_SUITE
 from loregarden.services.staged_removal_blocks import (
     NO_COMMIT_IS_REFUSED_FOR_A_PATH_GIT_CANNOT_MATCH,
 )
@@ -311,6 +313,8 @@ INVARIANTS: tuple[Invariant, ...] = (
     OUTSTANDING_CHAT_WAITS_NAME_A_LIVE_CHILD,
     CHAT_TURNS_CANCELLED_WHILE_QUEUED_STAY_UNSTARTED,
     PENDING_CHAT_TURNS_NAME_A_LIVE_AGENT,
+    SCRATCH_VOLUMES_HOLD_A_SUITE,
+    LANDINGS_REACH_A_REMOTE,
     FINISHED_RUNS_LEAVE_NO_WAITING_APPROVAL,
     IDLE_TICKETS_ARE_HELD,
     STALE_STAGE_CARDS_ARE_CLOSED,
