@@ -121,6 +121,11 @@ class DockerLeaseEndReason(StrEnum):
     CONTAINERS_GONE = "containers_gone"
     #: A waiter that stopped polling and was dropped from the line.
     ABANDONED = "abandoned"
+    #: A waiter whose launching command is gone while it kept polling: a
+    #: pre-push hook orphaned by a killed `git push`. Distinct from ABANDONED,
+    #: which is a waiter that went quiet, and from PID_GONE, which is the asker
+    #: itself. This one asked faithfully for a grant nothing would consume.
+    LAUNCHER_GONE = "launcher_gone"
     #: Taken back by an operator through the force-release tool.
     FORCE_RELEASED = "force_released"
     #: Its parent lease ended, and a child cannot outlive the grant it draws on.

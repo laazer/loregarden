@@ -52,6 +52,7 @@ from loregarden.models.domain import (
 )
 from loregarden.models.domain.docker_tables import GLOBAL_POOL_ID, POOL_ROW_IDS
 from loregarden.models.domain.enums_capacity import DockerCeilingSource
+from loregarden.services.capacity.capacity_launcher import launcher_gone
 from loregarden.services.capacity.capacity_passing import may_pass_now, next_to_pass
 from loregarden.services.capacity.docker_capacity import (
     Ceiling,
@@ -713,6 +714,7 @@ def reserve(
     ticket_id: str | None = None,
     workspace_id: str | None = None,
     holder_pid: int | None = None,
+    launcher_pid: int | None = None,
     pool: CapacityPool = CapacityPool.DOCKER,
     takes_slot: bool = True,
     capacity_class: CapacityClass = CapacityClass.ORDINARY,
@@ -795,6 +797,7 @@ def reserve(
         ticket_id=ticket_id,
         workspace_id=workspace_id,
         holder_pid=holder_pid,
+        launcher_pid=launcher_pid,
         pool=pool,
         takes_slot=takes_slot,
         capacity_class=capacity_class,
@@ -1076,6 +1079,17 @@ def _return_cover(session: Session, child: DockerLease) -> None:
 def holder_gone(lease: DockerLease) -> bool:
     """Whether the lease names a holder process that no longer exists. Decisive, and free."""
     return lease.holder_pid is not None and not pid_alive(lease.holder_pid)
+
+
+def launcher_dead(lease: DockerLease) -> bool:
+    """Whether the command this lease is *for* has exited while the asker polls on.
+
+    A waiter inside a pre-push hook whose `git push` was killed keeps a faithful
+    poll going for a grant nothing will ever consume, so neither `holder_gone`
+    nor the poll TTL can see it (lg-carry-product-3338). A lease that recorded
+    no launcher is never judged here: None means "could not be read", not "gone".
+    """
+    return launcher_gone(lease.launcher_pid)
 
 
 def reclaim_dead_holders(session: Session) -> list[str]:
