@@ -37,9 +37,21 @@ server_tests_need_client() {
   while IFS= read -r target; do
     files+=("$ROOT/$target")
   done <<< "$targets"
+  # The same predicate the selector applies (select_pytest_targets.py,
+  # needs_client_modules): a real dependency on server/tests/toolchain.py, in
+  # any of the spellings an import has, anchored so that a module which only
+  # writes one into a fixture string does not count. Reading those files for
+  # the helper *names* is what drifted from the selector in the first place
+  # (lg-carry-product-3301): both halves of this pair quote them.
+  local imports_toolchain='^[[:space:]]*('
+  imports_toolchain+='from[[:space:]]+tests\.toolchain[[:space:]]'
+  imports_toolchain+='|import[[:space:]]+tests\.toolchain([[:space:]]|$)'
+  imports_toolchain+='|from[[:space:]]+tests[[:space:]]+import[[:space:]]+'
+  imports_toolchain+='([^#]*[^[:alnum:]_])?toolchain([^[:alnum:]_]|$)'
+  imports_toolchain+=')'
   # A file grep cannot read (exit 2) must not read as "needs nothing".
   local status=0
-  grep -lqE 'require_client_modules|NPM_CI' "${files[@]}" || status=$?
+  grep -lqE "$imports_toolchain" "${files[@]}" || status=$?
   [ "$status" -ne 1 ]
 }
 
