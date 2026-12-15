@@ -236,6 +236,46 @@ THRESHOLDS: tuple[ThresholdSpec, ...] = (
         cannot_see="whether a wake's work is still in flight and will land later",
     ),
     _row(
+        "FOLLOW_MAIN_DRAIN_AFTER_SECONDS",
+        "python:server/loregarden/config.py:FOLLOW_MAIN_DRAIN_AFTER_SECONDS",
+        unit="seconds",
+        value_display="7200",
+        provenance_kind=ProvenanceKind.REASONED,
+        reason="the reload hold's start delay and length get a full try first; on"
+        " 2026-12-15 chat turns ended every hold for most of a day, so past two hours waiting"
+        " cannot be what ends the wait",
+        change_condition="lower it when landed fixes must reach the server sooner; raising it"
+        " leaves the server further behind main on a busy machine",
+        rerun_after="server/tests/test_follow_main.py::test_follow_main_reloads_within_the_bound_while_work_is_continuously_in_flight",
+        cannot_see="whether the work the reload cuts short was nearly done",
+    ),
+    _row(
+        "FOLLOW_MAIN_DRAIN_SECONDS",
+        "python:server/loregarden/config.py:FOLLOW_MAIN_DRAIN_SECONDS",
+        unit="seconds",
+        value_display="2700",
+        provenance_kind=ProvenanceKind.REASONED,
+        reason="the same length as the reload hold, which the agent runs in flight at a landing"
+        " nearly always ended inside, measured over the landings to 2026-11-24",
+        change_condition="change it with follow_main_hold_seconds, which states the same"
+        " judgement about how long a stage takes to finish",
+        rerun_after="server/tests/test_reload_hold.py::test_the_drain_reloads_when_its_window_closes_and_holds_through_the_reload",
+        cannot_see="how much work the reload interrupts, which the next boot's reap settles",
+    ),
+    _row(
+        "FOLLOW_MAIN_BEHIND_WARN_SECONDS",
+        "python:server/loregarden/config.py:FOLLOW_MAIN_BEHIND_WARN_SECONDS",
+        unit="seconds",
+        value_display="1800",
+        provenance_kind=ProvenanceKind.REASONED,
+        reason="three times the hold's start delay: by then the machine is not falling idle on"
+        " its own, and a fix that landed is not running",
+        change_condition="keep it under FOLLOW_MAIN_DRAIN_AFTER_SECONDS so the operator hears"
+        " before the drain cuts work short",
+        rerun_after="server/tests/test_follow_main.py::test_a_server_behind_main_past_the_threshold_warns_naming_the_holder",
+        cannot_see="whether what holds the reload is worth waiting for",
+    ),
+    _row(
         "MAX_REWORK_REROUTES",
         "python:server/loregarden/services/rework_feedback.py:MAX_REWORK_REROUTES",
         unit="reroutes",
