@@ -11,6 +11,9 @@ from typing import Any
 from loregarden.models.domain import Ticket
 from loregarden.services.operations.archetype import ARCHETYPE_OPERATIONS
 from loregarden.services.operations.asserted_claims import ASSERTED_CLAIMS
+from loregarden.services.operations.block_catalog_operations import (
+    BLOCK_CATALOG_OPERATIONS,
+)
 from loregarden.services.operations.canary_operations import CANARY_OPERATIONS
 from loregarden.services.operations.canary_purge_operations import CANARY_PURGE_OPERATIONS
 from loregarden.services.operations.chat_wait_operations import CHAT_WAIT_OPERATIONS
@@ -87,6 +90,7 @@ OPERATIONS: Mapping[OperationId, Operation] = {
         *WORKTREE_SETUP_OPERATIONS,
         *CANARY_PURGE_OPERATIONS,
         *DISK_OPERATIONS,
+        *BLOCK_CATALOG_OPERATIONS,
         *INTERVENTION_OPERATIONS,
         *VERSION_OPERATIONS,
         *CHAT_WAIT_OPERATIONS,
