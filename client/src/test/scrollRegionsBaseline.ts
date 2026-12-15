@@ -323,6 +323,11 @@ export const BASELINE: readonly BaselineEntry[] = [
     note: "tab stop in the subtree: <Button> components/chat/workbench/WorkbenchCard.tsx:30",
   },
   {
+    selector: ".chat-side-card .living-map-vine",
+    reason: "focusable-descendant",
+    note: "tab stop in the subtree: <Button> components/livingMap/LivingMap.tsx:197",
+  },
+  {
     selector: ".lg-composer-help-list",
     reason: "tabbable",
   },

@@ -22,6 +22,7 @@ function item(overrides: Partial<MapItem>): MapItem {
     detail: "",
     topic_id: null,
     happened_at: "2026-10-27T10:00:00Z",
+    message_id: null,
     ...overrides,
   };
 }
@@ -37,12 +38,12 @@ function map(items: MapItem[] = ITEMS, sources: LivingMapData["sources"] = []): 
   return { scope: "chat", scope_id: "chat-1", title: "Plan the release", items, sources };
 }
 
-function renderMap() {
+function renderMap(onShowInThread?: (messageId: string) => void) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   );
-  return render(<LivingMap scope="chat" scopeRef="chat-1" />, { wrapper });
+  return render(<LivingMap scope="chat" scopeRef="chat-1" onShowInThread={onShowInThread} />, { wrapper });
 }
 
 const rowTitles = () =>
@@ -143,7 +144,7 @@ describe("LivingMap", () => {
     const row = await screen.findByRole("button", { name: /Cut the branch/ });
     fireEvent.click(row);
     const detail = screen.getByRole("region", { name: "Details: Cut the branch" });
-    expect(detail.style.top).toBe("96px");
+    expect(detail.style.top).toBe("168px");
     expect(row).toHaveAttribute("aria-controls", detail.id);
 
     fireEvent.keyDown(detail, { key: "Escape" });
@@ -248,6 +249,59 @@ describe("the detail pane's keyboard path", () => {
     expect(pane).toHaveFocus();
     await userEvent.tab();
     expect(screen.getByRole("button", { name: "Close" })).toHaveFocus();
+  });
+
+  it("spells out the whole title in the details, which a row clamps to two lines", async () => {
+    const long =
+      "R3 needs a smoke run's running window observed live, and the window recorded so far closed before the run started";
+    mockGet.mockResolvedValue(map([item({ id: "q1", seq: 1, title: long })]));
+    renderMap();
+
+    fireEvent.click(await screen.findByRole("button", { name: /R3 needs a smoke run/ }));
+    const detail = screen.getByRole("region", { name: `Details: ${long}` });
+    expect(within(detail).getByText(long)).toHaveClass("living-map-detail-title");
+  });
+
+  it("takes a waiting question to the thread to answer it, and any other item to its card", async () => {
+    const onShowInThread = jest.fn();
+    mockGet.mockResolvedValue(
+      map([
+        item({ id: "q1", seq: 1, state: "waiting", title: "Ship on Friday?", message_id: "m-ask" }),
+        item({ id: "k1", seq: 2, kind: "task", state: "settled", title: "Cut the branch", message_id: "m-plan" }),
+      ]),
+    );
+    renderMap(onShowInThread);
+
+    fireEvent.click(await screen.findByRole("button", { name: /Ship on Friday\?/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Answer in thread" }));
+    expect(onShowInThread).toHaveBeenLastCalledWith("m-ask");
+
+    fireEvent.click(screen.getByRole("button", { name: /Cut the branch/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Show in thread" }));
+    expect(onShowInThread).toHaveBeenLastCalledWith("m-plan");
+  });
+
+  it("unmounts cleanly with details open where scrollIntoView returns a promise, as Chrome's does", async () => {
+    const scroll = jest.fn(() => Promise.resolve());
+    Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { value: scroll, configurable: true });
+    try {
+      mockGet.mockResolvedValue(map([item({ id: "q1", seq: 1, title: "Ship on Friday?", message_id: "m-ask" })]));
+      const { unmount } = renderMap(jest.fn());
+
+      fireEvent.click(await screen.findByRole("button", { name: /Ship on Friday\?/ }));
+      expect(scroll).toHaveBeenCalledWith({ block: "nearest" });
+      expect(() => unmount()).not.toThrow();
+    } finally {
+      delete (HTMLElement.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+    }
+  });
+
+  it("offers no way to the thread for an item with no message, or a map with no thread", async () => {
+    mockGet.mockResolvedValue(map([item({ id: "r1", seq: 1, kind: "change", title: "spec ran spec" })]));
+    renderMap(jest.fn());
+
+    fireEvent.click(await screen.findByRole("button", { name: /spec ran spec/ }));
+    expect(screen.queryByRole("button", { name: /in thread/ })).toBeNull();
   });
 
   it("renders no labelled pane when the item carries no detail — AC8", async () => {

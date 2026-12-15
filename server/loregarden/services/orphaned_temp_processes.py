@@ -144,9 +144,13 @@ def _running_paths(command: str) -> list[str]:
 def deleted_holder(command: str, roots: frozenset[str]) -> str:
     """The deleted ``loregarden-*`` temp directory ``command`` runs from, or ""."""
     for path in _running_paths(command):
-        # Every occurrence, not the first: a path can pass through another
-        # `loregarden-*` directory that is not under a temp root on its way to
-        # the holder (the pre-push hook's own `loregarden-pytest-*` run root).
+        # Every occurrence, not the first, and a live one does not end the scan:
+        # a path can pass through another `loregarden-*` directory on its way to
+        # the holder, and that outer one is often still there. The pre-push
+        # hook's run root is `$TMPDIR/loregarden-pytest-*`, so on macOS, where
+        # `$TMPDIR` is itself a temp root, every holder a test makes beneath it
+        # sits under a live `loregarden-*` directory. Stopping at the first one
+        # would leave exactly the leak this sweep exists for unjudged.
         for marker in re.finditer(re.escape(f"/{HOLDER_PREFIX}"), path):
             head = path[: marker.start()]
             if not _is_temp_root(head, roots):
@@ -155,7 +159,6 @@ def deleted_holder(command: str, roots: frozenset[str]) -> str:
             holder = f"{head}/{name}"
             if name != HOLDER_PREFIX and Path(head).is_dir() and not Path(holder).exists():
                 return holder
-            break
     return ""
 
 

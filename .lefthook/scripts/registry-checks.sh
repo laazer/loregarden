@@ -61,7 +61,7 @@ run_server() {
   # An orchestration stage runs with the server's own value in its environment
   # (mcp_context exports the primary checkout), so without this the gate reads
   # main's tree while standing in the ticket's worktree and fails on work the
-  # worktree carries — this ticket blocked three times on exactly that.
+  # worktree carries — lg-carry-product-831 blocked three times on exactly that.
   env -u GIT_DIR -u GIT_WORK_TREE LOREGARDEN_REPO_ROOT="$ROOT" \
     bash "$SCRIPT_DIR/server_python.sh" -m pytest \
     -q -p no:cacheprovider -m registry --no-header "${tests[@]}"

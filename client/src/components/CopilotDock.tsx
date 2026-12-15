@@ -23,6 +23,7 @@ import { showChatMessage } from "../lib/chatJump";
 import { quickPrompts as promptsFor } from "../lib/dockChatPrompts";
 import { useTerminalTarget } from "../hooks/useTerminalTarget";
 import { useLayoutDockEdge, useUiStore } from "../state/uiStore";
+import { ChatWaitLogButton } from "./chat/ChatWaitLogDialog";
 import { ChatWaitStatus } from "./chat/ChatWaitStatus";
 import { StudioChatMessages } from "./studio/StudioChat";
 import { TerminalWorkspace } from "./TerminalWorkspace";
@@ -302,11 +303,6 @@ export function CopilotDock() {
                   showsChatWalker(session.isBusy, session.runStatus) &&
                   !(approvalsInThread && approvals)
                 }
-                trailingStatus={
-                  session.runStatus === "waiting" && session.wait ? (
-                    <ChatWaitStatus wait={session.wait} />
-                  ) : null
-                }
                 thinkingMessage="Baxter is looking…"
                 activeTurnId={session.activeTurnId}
                 assistantLabel={assistantLabel}
@@ -326,6 +322,17 @@ export function CopilotDock() {
                 trailingAsk={approvalsInThread ? approvals : null}
               />
               )}
+              {session.runStatus === "waiting" && session.wait ? (
+                // Pinned under the turns, not inside them: its Open log button
+                // would make the thread hold something focusable, and the
+                // thread is a tab stop only while it holds nothing.
+                <div className="copilot-dock-wait">
+                  <ChatWaitStatus
+                    wait={session.wait}
+                    logAction={<ChatWaitLogButton wait={session.wait} />}
+                  />
+                </div>
+              ) : null}
             </div>
             {showHistory && archive && (
               // Beside the turns rather than over them: switching threads is a

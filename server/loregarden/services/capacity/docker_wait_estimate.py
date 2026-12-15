@@ -54,6 +54,7 @@ from loregarden.services.capacity.capacity_passing import (
     is_standing,
     may_pass_head,
     passing_leaves_head_alone,
+    room_of,
 )
 from loregarden.services.capacity.capacity_progress import format_seconds
 from loregarden.services.capacity.docker_ledger import (
@@ -215,7 +216,7 @@ def estimate_waits(
     ``None`` for any waiter whose answer depends on a holder nothing can predict.
     Head-of-line, matching `drain_waiters`: a waiter is never projected to start
     before the one ahead of it, even when it would fit sooner, because the drain
-    will not grant it sooner. The exception is the drain's too: a small standing
+    will not grant it sooner. The exception is the drain's too: a small host
     claim is projected past a blocked head when it may pass (`capacity_passing`).
     """
     stamp = now or datetime.now(timezone.utc)
@@ -244,7 +245,7 @@ def estimate_waits(
                 )
                 for name, row in rows.items()
             },
-            host_ceiling=Room(host.ceiling_cpus, host.ceiling_memory_mb),
+            host_ceiling=Room(host.ceiling_cpus, host.ceiling_memory_mb, host.ceiling_leases),
             external_cpus=host.external_cpus,
             load_per_cpu=host.host_load_per_cpu,
             started_at=stamp,
@@ -444,14 +445,14 @@ class _Projection:
         free = self.free[CapacityPool.HOST]
         return free.fits(waiter) and passing_leaves_head_alone(
             ceiling=self.host_ceiling,
-            held=self.host_ceiling - Room(free.cpus, free.memory_mb),
+            held=self.host_ceiling - Room(free.cpus, free.memory_mb, free.leases),
             work=[
-                Room(holder.cpus, holder.memory_mb)
+                Room(holder.cpus, holder.memory_mb, holder.count)
                 for holder in self.holders
                 if not holder.standing and CapacityPool.HOST in holder.pools
             ],
-            head=Room(head.cpus, head.memory_mb),
-            claim=Room(waiter.cpus, waiter.memory_mb),
+            head=room_of(head),
+            claim=room_of(waiter),
         )
 
 

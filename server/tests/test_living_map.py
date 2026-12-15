@@ -137,6 +137,37 @@ def test_a_plans_steps_are_filed_in_card_order_not_by_step_id(db_session):
     ]
 
 
+def test_a_ticket_list_caption_is_not_a_topic_and_takes_no_questions(db_session, chat):
+    thread, say = chat
+    say(
+        "assistant",
+        3,
+        {"primitive": "ticket_list", "ticket_ids": ["lg-x-1"], "title": "Filed this turn"},
+        {"primitive": "qa", "items": [{"id": "q3", "question": "Land it today?"}]},
+    )
+
+    view = living_map(db_session, MapScope.CHAT, thread.id)
+
+    assert all(item.title != "Filed this turn" for item in view.items)
+    ticket_topic = next(item for item in view.items if item.title == "Release checklist")
+    assert view.items[-1].title == "Land it today?"
+    assert view.items[-1].topic_id == ticket_topic.id
+
+
+def test_every_chat_item_names_the_message_that_shows_it(db_session, chat):
+    thread, say = chat
+    later = say(
+        "assistant",
+        3,
+        {"primitive": "qa", "items": [{"id": "q3", "question": "Land it today?"}]},
+    )
+
+    view = living_map(db_session, MapScope.CHAT, thread.id)
+
+    assert all(item.message_id for item in view.items)
+    assert view.items[-1].message_id == later.id
+
+
 def test_a_question_is_answered_by_the_reply_after_it(db_session, chat):
     thread, say = chat
     first = living_map(db_session, MapScope.CHAT, thread.id)
@@ -298,6 +329,8 @@ def test_a_ticket_map_files_stage_topics_runs_approvals_and_checkpoints(db_sessi
             assert next(t for t in view.items if t.id == i.topic_id).seq < i.seq
     assert [s.name for s in view.sources] == ["approvals", "agent runs", "checkpoints"]
     assert view.scope_id == item.id
+    # A ticket has no thread to show an item in.
+    assert all(i.message_id is None for i in view.items)
 
 
 def test_a_ticket_map_says_when_checkpoints_cannot_be_read(db_session, ticket):
