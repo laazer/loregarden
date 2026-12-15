@@ -343,6 +343,11 @@ export const StudioChatMessages = memo(function StudioChatMessages({
                     <MarkdownContent content={body} />
                   </div>
                 )}
+                {message.queued ? (
+                  <p className="lg-chat-queued-note" role="status">
+                    Queued: sends when {assistantLabel} finishes this turn
+                  </p>
+                ) : null}
                 {/* Copy only: forking or filing what the operator typed is not
                     something any surface offers. */}
                 <ChatMessageActions message={message} body={body} handlers={NO_MESSAGE_HANDLERS} />

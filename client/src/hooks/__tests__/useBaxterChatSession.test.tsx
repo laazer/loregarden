@@ -167,6 +167,7 @@ test("every send path targets the session it names", async () => {
     "",
     [],
     undefined,
+    false,
   );
   expect(mockedApi.createBaxterChatSession).not.toHaveBeenCalled();
 
@@ -242,6 +243,7 @@ test("send on an unbound thread creates one session and sends into it", async ()
     "",
     [],
     undefined,
+    false,
   );
 });
 
@@ -267,6 +269,7 @@ describe("sendInNewChat carries attachments (AC6)", () => {
       "",
       ["att-first.log", "att-second.log"],
       undefined,
+      false,
     );
   });
 
@@ -389,6 +392,7 @@ describe("sendInNewChat carries attachments (AC6)", () => {
       "",
       [],
       undefined,
+      false,
     );
   });
 });

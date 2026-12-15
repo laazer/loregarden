@@ -40,6 +40,7 @@ const KIND_LABEL: Record<MapItem["kind"], string> = {
   wait: "Waiting on you",
   assumption: "Assumption",
   change: "Run",
+  card: "Card",
 };
 
 const STATE_LABEL: Record<MapItem["state"], string> = {

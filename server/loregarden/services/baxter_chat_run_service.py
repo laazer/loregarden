@@ -52,6 +52,12 @@ from loregarden.services.chat_primitives import (
 )
 from loregarden.services.chat_publish import publish_chat_turn
 from loregarden.services.chat_question_answer import ensure_home_question_open
+from loregarden.services.chat_queue import (
+    ChatThreadGoneError,
+    QueueSurface,
+    register_surface,
+    start_next_queued,
+)
 from loregarden.services.chat_run_cancel import request_chat_run_cancel
 from loregarden.services.chat_thinking import finish_chat_turn_thinking, with_thinking_part
 from loregarden.services.chat_turn_survival import turn_agent_is_gone
@@ -59,7 +65,6 @@ from loregarden.services.chat_wait import (
     attach_continuation_run,
     cancel_wait,
     continuation_blocks,
-    outstanding_for,
     take_continuation,
 )
 from loregarden.services.cli_auth_errors import format_agent_unavailable
@@ -112,12 +117,11 @@ def start_baxter_chat_turn(
     if skill and skill not in list_skills():
         raise ValueError(f"Skill '{skill}' is not registered")
 
+    # An outstanding wait does not refuse the operator: their turn starts now,
+    # and the wait holds until it ends (`chat_wait_watch.held_by_a_turn_in_flight`).
+    # A running turn refuses here; a question card's answer is kept instead
+    # (`chat_queue`).
     if latest_pending_turn(session, chat_session.id):
-        raise BaxterChatConflictError(
-            f"{TRIAGE_AGENT_NAME} is still working on this conversation — wait for the "
-            "current turn to finish."
-        )
-    if outstanding_for(session, ChatSurface.HOME, chat_session.id) is not None:
         raise BaxterChatConflictError(
             f"{TRIAGE_AGENT_NAME} is still working on this conversation — wait for the "
             "current turn to finish."
@@ -251,6 +255,7 @@ def _settle(
                 run.finished_at = datetime.now(timezone.utc)
             session.add(run)
     session.commit()
+    start_next_queued(session, ChatSurface.HOME, assistant.session_id)
     settle_wake_for_reply(
         session, assistant, failed=status != "complete", transcript=thinking.transcript
     )
@@ -453,6 +458,8 @@ def fail_interrupted_baxter_chat_turns(
         settled.append(assistant)
     if settled:
         session.commit()
+    for chat_session_id in {assistant.session_id for assistant in settled}:
+        start_next_queued(session, ChatSurface.HOME, chat_session_id)
     return settled
 
 
@@ -571,3 +578,26 @@ def schedule_chat_publish(chat_session_id: str, run_id: str) -> None:
         (chat_session_id, run_id),
         name=f"loregarden-chat-publish-{chat_session_id[:8]}",
     )
+
+
+def _home_busy(session: Session, chat_session_id: str) -> bool:
+    if session.get(BaxterChatSession, chat_session_id) is None:
+        raise ChatThreadGoneError(f"Home chat {chat_session_id} is gone")
+    return latest_pending_turn(session, chat_session_id) is not None
+
+
+def _start_queued_home_turn(session: Session, chat_session_id: str, content: str):
+    chat_session = session.get(BaxterChatSession, chat_session_id)
+    if chat_session is None:
+        raise ChatThreadGoneError(f"Home chat {chat_session_id} is gone")
+    _user, assistant = start_baxter_chat_turn(session, chat_session, content)
+    return lambda: schedule_baxter_chat_turn(assistant.id)
+
+
+register_surface(
+    ChatSurface.HOME,
+    QueueSurface(
+        busy=_home_busy,
+        start=_start_queued_home_turn,
+    ),
+)

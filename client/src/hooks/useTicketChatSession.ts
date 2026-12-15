@@ -38,6 +38,7 @@ export function useTicketChatSession(ticketId: string | undefined): ChatSession 
       api.sendTriageMessage(ticketId!, content, {
         auto_approve: options?.autoApprove ?? false,
         answers_question: options?.answersQuestion,
+        queue_if_busy: options?.queueIfBusy ?? false,
       }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["triage", ticketId] });
@@ -65,6 +66,7 @@ export function useTicketChatSession(ticketId: string | undefined): ChatSession 
       ? (sendMessage.error as Error)?.message || "Failed to send message"
       : null,
     send: (content, options) => sendMessage.mutateAsync({ content, options }),
+    queuesWhileBusy: true,
     stop: () => stopTurn.mutateAsync(),
     isStopping: stopTurn.isPending,
   };

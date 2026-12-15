@@ -13,6 +13,7 @@ from fastapi.responses import FileResponse
 from loregarden.db.session import get_session
 from loregarden.models.domain import (
     BaxterChatSession,
+    ChatSurface,
     ChatThreadMode,
     CliAdapter,
     Workspace,
@@ -57,7 +58,11 @@ from loregarden.services.chat_feature_loop import (
     decide_criteria,
     start_feature_loop,
 )
-from loregarden.services.chat_question_answer import QuestionAlreadyAnsweredError
+from loregarden.services.chat_question_answer import (
+    QuestionAlreadyAnsweredError,
+    ensure_home_question_open,
+)
+from loregarden.services.chat_queue import is_busy, queue_message
 from loregarden.services.initiative_service import load_initiative
 from pydantic import BaseModel, Field
 from sqlmodel import Session, select
@@ -122,6 +127,10 @@ class BaxterChatMessageCreate(BaseModel):
     #: The assistant message holding the question card this turn answers.
     #: Refused when that card is not a question here or is already answered.
     answers_question: str | None = None
+    #: While a turn is running, keep the message and start it when that turn
+    #: ends instead of refusing it (`chat_queue`). A question card's answer
+    #: sends this; the composer does not, and still waits for the reply.
+    queue_if_busy: bool = False
 
 
 def _chat_owner(
@@ -463,6 +472,28 @@ def get_baxter_chat_attachment(
     )
 
 
+def _queue_for_running_turn(
+    session: Session,
+    chat_session: BaxterChatSession,
+    body: BaxterChatMessageCreate,
+    *,
+    has_files: bool,
+) -> dict:
+    """Keep the message for when the running turn ends (`chat_queue`)."""
+    if has_files or body.skill:
+        raise HTTPException(400, "Only a plain message can wait for the running turn.")
+    try:
+        if body.answers_question:
+            ensure_home_question_open(session, chat_session.id, body.answers_question)
+        queue_message(session, ChatSurface.HOME, chat_session.id, body.content)
+    except QuestionAlreadyAnsweredError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    session.refresh(chat_session)
+    return chat_session_snapshot(session, chat_session)
+
+
 @router.post("/sessions/{session_id}/messages", status_code=202)
 @global_router.post("/sessions/{session_id}/messages", status_code=202)
 def send_baxter_chat_message(
@@ -488,6 +519,8 @@ def send_baxter_chat_message(
         adapter = home_chat_adapter(_host(session, chat_session), chat_session)
         if adapter != CliAdapter.CLAUDE:
             raise HTTPException(400, image_adapter_refusal(adapter))
+    if body.queue_if_busy and is_busy(session, ChatSurface.HOME, chat_session.id):
+        return _queue_for_running_turn(session, chat_session, body, has_files=bool(attachments))
     try:
         _user_message, assistant_message = start_baxter_chat_turn(
             session,

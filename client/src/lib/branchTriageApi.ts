@@ -184,6 +184,8 @@ export interface BranchTriageChatMessage {
   /** Resolved at write time and stored, so cards survive a reload. */
   parts?: ChatPart[];
   created_at: string;
+  /** Kept for the running turn; starts when it ends (`chat_queue`). */
+  queued?: boolean;
 }
 
 export interface BranchTriageChatSnapshot {
@@ -389,14 +391,16 @@ export async function sendBranchChatMessage(
   slug: string,
   branch: string,
   content: string,
+  queueIfBusy = false,
 ): Promise<{
   user_message: BranchTriageChatMessage;
-  active_turn_id: string;
+  /** Null when the message was kept for the running turn (`status: "kept"`). */
+  active_turn_id: string | null;
   status: string;
 }> {
   return branchTriageRequest(branchQueryPath(slug, branch, "/chat/messages"), {
     method: "POST",
-    body: JSON.stringify({ content }),
+    body: JSON.stringify({ content, queue_if_busy: queueIfBusy }),
   });
 }
 

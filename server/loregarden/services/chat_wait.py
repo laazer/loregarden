@@ -107,6 +107,14 @@ def thread_key(
     raise ValueError(f"chat wait is not offered on {surface.value}")
 
 
+def branch_thread_parts(key: str) -> tuple[str, str]:
+    """``(workspace_slug, branch)`` of a BRANCH_TRIAGE ``thread_key``."""
+    slug, sep, branch = key.partition(_UNIT_SEP)
+    if not sep:
+        raise ValueError(f"{key!r} is not a branch thread key")
+    return slug, branch
+
+
 def outstanding_all(session: Session, surface: ChatSurface, key: str) -> list[ChatWait]:
     """Every child this thread is watching, oldest first.
 
