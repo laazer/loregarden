@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from loregarden.agents.prompt_blocks import PromptTruncation
 from loregarden.models.domain import AgentRun, ArtifactKind, Ticket
+from loregarden.services.canary_prompt_losses import TRUNCATED_TITLE, UNRESOLVED_TITLE
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.thresholds.interpolate import UnresolvedThreshold
 from sqlmodel import Session
@@ -53,7 +54,7 @@ def report_prompt_truncations(
         session,
         ticket,
         run,
-        title=f"Prompt truncated — {run.stage_key or run.agent_id}",
+        title=f"{TRUNCATED_TITLE} — {run.stage_key or run.agent_id}",
         message=(
             "This run's prompt exceeded its size caps and was cut before the "
             f"agent saw it:\n{detail}\n\n"
@@ -80,7 +81,7 @@ def report_unresolved_thresholds(
         session,
         ticket,
         run,
-        title=f"Unresolved threshold — {run.stage_key or run.agent_id}",
+        title=f"{UNRESOLVED_TITLE} — {run.stage_key or run.agent_id}",
         message=(
             "This run's prompt carried a threshold placeholder that resolved to "
             f"nothing:\n{detail}\n\n"
