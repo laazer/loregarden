@@ -78,6 +78,7 @@ from loregarden.models.domain import (
 )
 from loregarden.services.autopilot_sign_off import signer_for_gate
 from loregarden.services.canary_findings import close_failure_card, file_failure_card
+from loregarden.services.canary_prompt_losses import prompt_losses_note
 from loregarden.services.canary_purge import canary_tickets, purge_canary
 from loregarden.services.exit_action_ledger import gate_is_operator_judgment_only
 from loregarden.services.orchestration_profile import (
@@ -389,7 +390,11 @@ def fail(
 def _pass(session: Session, run: WorkspaceCanaryRun, now: datetime, *, note: str = "") -> None:
     _record_cost(session, run, now)
     run.status = CanaryStatus.PASSED
-    run.cause = note
+    # Read before the purge below deletes the artifacts it is read from.
+    losses = prompt_losses_note(session, canary_tickets(session, run))
+    if losses:
+        logger.warning("Nightly canary %s passed with prompt losses: %s", run.id, losses)
+    run.cause = " ".join(part for part in (note, losses) if part)
     session.add(run)
     session.commit()
     workspace = session.get(Workspace, run.workspace_id)

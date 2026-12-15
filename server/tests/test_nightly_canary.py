@@ -25,6 +25,8 @@ from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
 import pytest
+from loregarden.agents.executors.prompt_reports import report_prompt_truncations
+from loregarden.agents.prompt_blocks import PromptTruncation
 from loregarden.config import settings
 from loregarden.models.domain import (
     AgentRun,
@@ -32,6 +34,7 @@ from loregarden.models.domain import (
     Approval,
     ApprovalKind,
     ApprovalStatus,
+    Artifact,
     BaxterChatScope,
     BaxterChatSession,
     CanaryFailurePoint,
@@ -996,3 +999,72 @@ def test_the_tool_narrows_to_one_workspace_and_never_repurges(
     first_row = db_session.get(WorkspaceCanaryRun, first_id)
     assert first_row is not None and first_row.purged_at == purged_at
     assert _purge_tool(db_session) == {"purged": 0, "failed": 0, "nights": []}
+
+
+# ---- a pass keeps what its prompts lost ------------------------------------
+
+
+def _cut(session: Session, ticket: Ticket, agent_id: str, stage: str, length: int) -> None:
+    """One run whose prompt lost its role's tail, reported the way the executor reports it."""
+    run = _run_with_tokens(session, ticket, 100)
+    run.agent_id, run.stage_key = agent_id, stage
+    session.add(run)
+    session.commit()
+    report_prompt_truncations(
+        session,
+        ticket,
+        run,
+        [PromptTruncation("## Agent Role", 12000, length, 11328)],
+    )
+
+
+def _done(session: Session, ticket: Ticket) -> None:
+    ticket.state = TicketState.DONE
+    session.add(ticket)
+    session.commit()
+
+
+def test_a_passing_canary_keeps_its_prompt_cuts_after_the_purge(
+    db_session: Session, canary: Ticket
+):
+    """On 2026-12-15 seven canaries passed in workspaces where `visual_qa`'s role
+    rendered past its cap; the purge deleted every "Prompt truncated" artifact
+    with the tickets, and only an untimestamped log line was left."""
+    _cut(db_session, canary, "visual_qa", "visual-qa", 12078)
+    _cut(db_session, canary, "visual_qa", "visual-qa", 12078)
+    _cut(db_session, canary, "spec", "spec", 12036)
+    _done(db_session, canary)
+    canary_id = canary.id
+
+    nightly_canary.settle_canaries(db_session, IN_WINDOW)
+
+    run = db_session.exec(select(WorkspaceCanaryRun)).all()[-1]
+    assert run.status is CanaryStatus.PASSED and run.purged_at is not None, run.purge_error
+    assert not db_session.exec(select(Artifact).where(Artifact.ticket_id == canary_id)).all()
+    assert "3 run(s)" in run.cause, run.cause
+    assert "visual-qa ×2: ## Agent Role: 12078 chars exceeds its 12000 cap" in run.cause
+    assert "spec ×1: ## Agent Role: 12036 chars exceeds its 12000 cap" in run.cause
+    assert "\n" not in run.cause, "the Canary section renders the cause as one paragraph"
+
+
+def test_a_canary_whose_prompts_lost_nothing_passes_with_no_note(
+    db_session: Session, canary: Ticket
+):
+    _done(db_session, canary)
+
+    nightly_canary.settle_canaries(db_session, IN_WINDOW)
+
+    run = db_session.exec(select(WorkspaceCanaryRun)).all()[-1]
+    assert run.status is CanaryStatus.PASSED and run.cause == ""
+
+
+def test_the_gate_note_and_the_prompt_cuts_are_both_kept(
+    db_session: Session, workspace: Workspace, canary: Ticket
+):
+    _cut(db_session, canary, "visual_qa", "visual-qa", 12078)
+    with patch.object(nightly_canary, "waits_on_a_persons_judgment", return_value=True):
+        nightly_canary.settle_canaries(db_session, IN_WINDOW)
+
+    run = db_session.exec(select(WorkspaceCanaryRun)).all()[-1]
+    assert "whose gate waits on a person's judgment" in run.cause
+    assert "## Agent Role: 12078 chars" in run.cause
