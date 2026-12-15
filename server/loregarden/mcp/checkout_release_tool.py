@@ -27,8 +27,14 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "holding the tree. `discard_uncommitted=true` drops the two about the tree's "
             "contents — it destroys work that exists nowhere else, so it is a person's call "
             "and is refused to an orchestrated run; it never drops the claimant premise and "
-            "never reaches an open ticket. No `rm -rf`, no `git worktree remove`, no "
-            "`git branch -D`, and no wait for the nightly canary."
+            "never reaches an open ticket. It also never drops the ignored-file refusal: a "
+            "tree holding something git was told to ignore that nothing regenerates — an "
+            "`.env`, a key, a database, a nested repository — is refused on both arms, "
+            "because such a file is not the tree's work; remove it yourself, or through "
+            "Machine -> Disk, which names what it found. The same question answers for the "
+            "repository's main checkout, which this tool cannot reach in any case: ask it "
+            "about a ticket's own worktree, never the primary checkout. No `rm -rf`, no "
+            "`git worktree remove`, no `git branch -D`, and no wait for the nightly canary."
         ),
     },
 ]

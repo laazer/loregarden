@@ -82,7 +82,7 @@ class WorktreeRemoval:
         }
 
 
-def _unregenerable_refusal(path: str) -> str | None:
+def unregenerable_refusal(path: str) -> WorktreeRemoval | None:
     """What removing the checkout at `path` would lose that no receipt speaks for.
 
     `checkout_guard` asks the one question the receipt gate cannot. A receipt
@@ -92,12 +92,43 @@ def _unregenerable_refusal(path: str) -> str | None:
     names the repository's main checkout, and fails closed when git cannot say
     which checkout that is.
 
-    Read-only, and a refusal only: an absence here licenses nothing, because
-    the removal is still gated on the receipt (AC9). Machine -> Disk asks the
-    same module, so the two surfaces cannot hold different bars for one
-    directory.
+    Read-only, and a REFUSAL ONLY: `None` where the tree holds nothing of the
+    kind, because an absence here licenses nothing — every caller's removal is
+    still gated on its own premise set. Never an empty `WorktreeRemoval`, which
+    a caller reading `if refusal:` would take for a refusal of every checkout.
+
+    Public, and the ONE producer of this sentence: branch triage's
+    `checkout_refusal` and `loregarden_release_ticket_checkout` both ask it, so
+    a second spelling of the detail is the drift this exists to prevent. The
+    answer is a `WorktreeRemoval` rather than a sentence or a `TicketRelease`
+    because the ticket release's payload path prefixes a refusal member's own
+    words, which would push `Nothing was deleted:` off the front of the detail
+    on one surface and not the other.
+
+    Asks the WHOLE guard, `checkout_loss` included, because branch triage reads
+    it as a PRE-FLIGHT: `delete_branch` checks every checkout of a branch before
+    it removes any of them, and a narrower question here lets a dirty second
+    tree pass the pre-check and the first tree be removed before the refusal
+    lands. A caller whose own gate also asks `checkout_loss` decides whether to
+    ask at all with `checkout_guard.unregenerable_loss`, rather than narrowing
+    this.
+
+    `path` is never empty: `Path("")` is `.`, the caller's own directory, and
+    judging that answers about the wrong tree. A caller holding a possibly
+    empty recorded path asks only when it has one.
     """
-    return checkout_removal_refusal(Path(path))
+    lost = checkout_removal_refusal(Path(path))
+    if lost is None:
+        return None
+    return WorktreeRemoval(
+        outcome=RemovalOutcome.REFUSED,
+        path=path,
+        # The tree holds content that exists nowhere else, which is what this
+        # member says; a second spelling of it would be a vocabulary with
+        # nothing behind it.
+        reason=KeepReason.UNCOMMITTED.name.lower(),
+        detail=f"Nothing was deleted: {lost}",
+    )
 
 
 def _reason_key(refusal: RetirementRefusal | None) -> str:
@@ -179,7 +210,7 @@ def checkout_refusal(session: Session, path: str) -> tuple[Worktree | None, Work
     bug this gate closes, and it is the half the three operator surfaces
     actually reach.
 
-    `_unregenerable_refusal` is the second one, and the reason it is read here
+    `unregenerable_refusal` is the second one, and the reason it is read here
     rather than at the removal: both are answers about one tree that a caller
     holding several of them can read before it destroys any of them.
     """
@@ -190,17 +221,9 @@ def checkout_refusal(session: Session, path: str) -> tuple[Worktree | None, Work
     ).first()
     if row is None:
         return None, no_receipt(path)
-    lost = _unregenerable_refusal(path)
+    lost = unregenerable_refusal(path)
     if lost is not None:
-        return row, WorktreeRemoval(
-            outcome=RemovalOutcome.REFUSED,
-            path=path,
-            # The tree holds content that exists nowhere else, which is what
-            # this member says; a second spelling of it would be a vocabulary
-            # with nothing behind it.
-            reason=KeepReason.UNCOMMITTED.name.lower(),
-            detail=f"Nothing was deleted: {lost}",
-        )
+        return row, lost
     return row, None
 
 

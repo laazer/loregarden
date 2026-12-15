@@ -14,6 +14,15 @@ hold different bars for the same directory. A removal is refused when:
   person keeps in a worktree and has nowhere else.
 
 The answer is a sentence for the person, or None when nothing would be lost.
+
+Two entry points, because the callers differ in what they have already asked.
+`checkout_removal_refusal` is all three questions, for a caller with no premise
+gate behind it (Machine -> Disk Trashes a directory on this answer alone).
+`unregenerable_loss` is the main-checkout and ignored-file halves only — the
+questions no premise about the tree can see — for a caller whose own gate asks
+`checkout_loss` and reports the member that fired with its own key
+(`loregarden_release_ticket_checkout`, Branch Triage's per-path removal). Both
+end in the same walk, so neither can hold a different bar for one directory.
 """
 
 from __future__ import annotations
@@ -129,8 +138,20 @@ def _ignored_entries(path: Path) -> list[str] | None:
     return [entry[3:].rstrip("/") for entry in proc.stdout.split("\0") if entry.startswith("!! ")]
 
 
-def checkout_removal_refusal(path: Path) -> str | None:
-    """Why removing the checkout at `path` would lose something, or None if nothing would.
+def unregenerable_loss(path: Path) -> str | None:
+    """What removing `path` would lose that NO premise about the tree can see.
+
+    The half of this module's question that `checkout_loss` cannot answer: the
+    repository's own main checkout, and the files git was told to ignore. Named
+    on its own because a premise gate asks `checkout_loss` itself and reports
+    the member that fired with its own key, while this half has no premise
+    behind it at all — nothing but a walk of the directory says the `.env` is
+    there. A caller that has already asked its own premises asks THIS, so one
+    tree's answer is not reported twice under two different keys.
+
+    Fails closed on every uncertainty: git unable to say which checkout is
+    main, git unable to list what it ignores, a folder that cannot be read, a
+    walk too large to finish. What cannot be read cannot be cleared.
 
     A directory that is already gone loses nothing; git only needs to forget it.
     """
@@ -138,11 +159,6 @@ def checkout_removal_refusal(path: Path) -> str | None:
         return None
     if is_main_working_tree(path, main_tree=main_working_tree(path)):
         return "It is the repository's main checkout, or git could not say which checkout is main."
-    loss = checkout_loss(path)
-    if loss is KeepReason.UNCOMMITTED:
-        return "It has uncommitted or untracked changes that exist nowhere else."
-    if loss is not None:
-        return f"HEAD holds {loss.value}. Put a branch or tag on it before removing the checkout."
     ignored = _ignored_entries(path)
     if ignored is None:
         return "git could not list what this worktree ignores."
@@ -155,3 +171,25 @@ def checkout_removal_refusal(path: Path) -> str | None:
     if precious:
         return f"It holds ignored files nothing regenerates: {named(precious)}. Move or delete them first."
     return None
+
+
+def checkout_removal_refusal(path: Path) -> str | None:
+    """Why removing the checkout at `path` would lose something, or None if nothing would.
+
+    Both halves, for a caller that asks no premises of its own: Machine -> Disk
+    moves a directory to the Trash without a gate behind it, so the tree's own
+    shape has to be judged here too.
+
+    The main-checkout question is asked first and `checkout_loss` second, so a
+    dirty main checkout is reported as the main checkout it is.
+    """
+    if not path.exists():
+        return None
+    if is_main_working_tree(path, main_tree=main_working_tree(path)):
+        return "It is the repository's main checkout, or git could not say which checkout is main."
+    loss = checkout_loss(path)
+    if loss is KeepReason.UNCOMMITTED:
+        return "It has uncommitted or untracked changes that exist nowhere else."
+    if loss is not None:
+        return f"HEAD holds {loss.value}. Put a branch or tag on it before removing the checkout."
+    return unregenerable_loss(path)

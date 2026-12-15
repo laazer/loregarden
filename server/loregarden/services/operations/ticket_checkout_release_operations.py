@@ -32,6 +32,7 @@ purge.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from loregarden.models.domain import AgentRun, Worktree, WorktreeState
@@ -39,7 +40,12 @@ from loregarden.models.domain.status_groups import (
     CLOSED_TICKET_STATES,
     UNFINISHED_RUN_STATUSES,
 )
-from loregarden.services.checkout_release import release_removal
+from loregarden.services.checkout_guard import unregenerable_loss
+from loregarden.services.checkout_release import (
+    WorktreeRemoval,
+    release_removal,
+    unregenerable_refusal,
+)
 from loregarden.services.operations.spec import (
     Caller,
     Effect,
@@ -132,7 +138,18 @@ def _payload(release: TicketRelease, path: str, live_runs: int) -> dict[str, Any
             "not_attempted": "" if attempted is None else attempted.value,
             "live_runs": live_runs,
         }
-    removal = release_removal(path, release)
+    return _removal_payload(release_removal(path, release), live_runs)
+
+
+def _removal_payload(removal: WorktreeRemoval, live_runs: int) -> dict[str, Any]:
+    """One looked-at answer, in branch triage's own vocabulary.
+
+    Two answers reach it: the release's, and the ignored-file refusal, which is
+    a `WorktreeRemoval` already and must NOT be routed through
+    `release_removal` — that path prefixes the refusal member's own words, so
+    the detail's opening clause would stop being its opening clause here while
+    staying the opening clause on branch triage's surface for one directory.
+    """
     return {
         "outcome": removal.outcome.value,
         "path": removal.path,
@@ -144,6 +161,32 @@ def _payload(release: TicketRelease, path: str, live_runs: int) -> dict[str, Any
     }
 
 
+def _unregenerable(path: str) -> WorktreeRemoval | None:
+    """The ignored-file refusal for the recorded path, or None to carry on.
+
+    Asked of `checkout_release.unregenerable_refusal`, the one producer branch
+    triage's removal asks, so the two surfaces cannot hold different bars for
+    one directory (C4).
+
+    `unregenerable_loss` decides WHETHER to ask. It is the half of the guard no
+    premise can see — the repository's main checkout, and the files git was
+    told to ignore — and asking only on it is what keeps the gate below the
+    author of every answer about the tree's own work: that gate reports the
+    member that fired with its own key (`stranded_head` rather than
+    `uncommitted`), and `discard_uncommitted` is the caller speaking for
+    exactly those premises and no others. Narrowing the producer instead would
+    narrow branch triage's pre-flight with it, and `delete_branch` checks every
+    checkout of a branch before it removes any.
+
+    The path must be NON-EMPTY: `_checkout_path` returns "" with no ACTIVE row
+    and `Path("")` is `.`, which exists and under a server IS a real checkout,
+    so the no-row case would come back as a refusal about the wrong tree.
+    """
+    if not path or unregenerable_loss(Path(path)) is None:
+        return None
+    return unregenerable_refusal(path)
+
+
 def _release(session: Session, args: ReleaseTicketCheckout, _caller: Caller) -> dict[str, Any]:
     """Remove one closed ticket's checkout, or say which answer happened instead.
 
@@ -152,6 +195,17 @@ def _release(session: Session, args: ReleaseTicketCheckout, _caller: Caller) -> 
     ticket would be a tool that destroys a RUNNING agent's uncommitted work.
     The live-run count is asked second, so an open ticket is reported as the
     open ticket it is rather than as whichever run is still on it.
+
+    The ignored-file question is asked THIRD, and on BOTH arms (C4). It asks
+    `checkout_release.unregenerable_refusal`, the one producer branch triage's
+    removal asks, so the two surfaces cannot hold different bars for one
+    directory. `discard_uncommitted` does not pass it: an `.env`, a key or an
+    unexported database is not the tree's WORK, the argument's own denial
+    reason speaks only of uncommitted work, and one flag must not come to mean
+    two kinds of loss. It is asked HERE and never inside
+    `discarded_work_keep_reason`, whose body `release_chat_worktree` shares,
+    and only for a NON-EMPTY path — `Path("")` is `.`, which exists, so a no-row
+    ticket would otherwise be answered about the server's own directory.
     """
     ticket = OrchestrationCallbackService(session).resolve_ticket(
         ticket_id=args.ticket_id, workspace_slug=args.workspace_slug or None
@@ -162,6 +216,9 @@ def _release(session: Session, args: ReleaseTicketCheckout, _caller: Caller) -> 
     live = _live_runs(session, ticket.id)
     if live:
         return _payload(_not_attempted(NotAttempted.LIVE_RUN), path, live)
+    unregenerable = _unregenerable(path)
+    if unregenerable is not None:
+        return _removal_payload(unregenerable, 0)
     gate = canary_keep_reason if args.discard_uncommitted else discarded_work_keep_reason
     return _payload(release_closed_ticket_checkout(session, ticket, keep_reason=gate), path, 0)
 
