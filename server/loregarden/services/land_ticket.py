@@ -35,10 +35,13 @@ from loregarden.services.git.git_automation_config import (
     resolve_git_automation,
 )
 from loregarden.services.git.git_merge_noco import (
+    MergeOutcome,
+    MoveRef,
     describe_signing,
     first_containing,
     is_ancestor,
     merge_preview,
+    merge_tips,
     merge_without_checkout,
     read_branch_tips,
     rev,
@@ -52,6 +55,12 @@ from loregarden.services.land_verification import (
     record_land_verification,
 )
 from loregarden.services.landing_carried_work import empty_landing
+from loregarden.services.landing_race import (
+    LANDING_SWAP_ATTEMPTS,
+    kept_losing,
+    lost_to_a_sibling,
+    remerge_conflicted,
+)
 from loregarden.services.landing_refused import Refusal, refusal_at_tips
 from loregarden.services.landing_uncommitted import describe_uncommitted, uncommitted_at_landing
 from loregarden.services.target_branch import (
@@ -197,6 +206,63 @@ def _recording_the_verification(
     file_receipt(landing.recorded_sha, None)
 
 
+def _merge_onto_the_tip_that_wins(
+    repo_root: Path,
+    *,
+    target: str,
+    source: str,
+    subject: str,
+    verify: Callable[[str], VerifyOutcome] | None,
+    verification: LandVerifier | None,
+    move: MoveRef,
+) -> tuple[MergeOutcome, str]:
+    """Merge ``source`` into ``target``, re-running when a sibling wins the ref.
+
+    The lease is explicit: every attempt reads the target's tip itself and hands
+    that exact sha to the compare-and-swap, so a ref advanced between the read
+    and the swap is refused by git rather than overwritten. When that refusal is
+    a lost race (`landing_race.lost_to_a_sibling`), the attempt is abandoned and
+    the next one re-reads the tip from the repository, re-merges onto the commit
+    that won, re-verifies that candidate, and swaps again — the recovery path
+    and the ordinary path are the same code, holding no state across attempts.
+
+    The loop finds its own end: it stops on a landing, on a source the target
+    already contains (a sibling landed this very work), on a conflict, on a
+    refused verification, on a refusal that is not a race, and at
+    `LANDING_SWAP_ATTEMPTS`. Nothing outside it has to turn it off.
+
+    Returns the final outcome and the words to block with.
+    """
+    attempts = 0
+    while True:
+        attempts += 1
+        tips = read_branch_tips(repo_root, target, source)
+        compared_against = tips.of(target)
+        outcome = merge_tips(
+            repo_root,
+            tips,
+            target=target,
+            source=source,
+            subject=subject,
+            verify=verify,
+            move=move,
+        )
+        verdict = verification.verdict if verification is not None else None
+        refused = verdict is not None and not verdict[1].ok
+        if not lost_to_a_sibling(
+            repo_root,
+            target,
+            compared_against=compared_against,
+            outcome=outcome,
+            verification_refused=refused,
+        ):
+            if outcome.conflicted and attempts > 1:
+                return outcome, remerge_conflicted(target, attempts=attempts, detail=outcome.detail)
+            return outcome, outcome.detail
+        if attempts >= LANDING_SWAP_ATTEMPTS:
+            return outcome, kept_losing(target, attempts=attempts, detail=outcome.detail)
+
+
 def land_ticket(session: Session, ticket: Ticket, workspace: Workspace) -> LandResult:
     """Merge the ticket's branch into its target and record where it landed.
 
@@ -282,12 +348,13 @@ def _land(session: Session, ticket: Ticket, workspace: Workspace) -> LandResult:
         # No verifier, no verify: `test_land_verification`'s mutation control
         # removes the wiring by making this None, and must still measure it.
         landing.verifier = verification
-        outcome = merge_without_checkout(
+        outcome, detail = _merge_onto_the_tip_that_wins(
             repo_root,
             target=target,
             source=branch,
             subject=subject,
             verify=landing.verify if verification is not None else None,
+            verification=verification,
             move=mover(
                 session,
                 workspace,
@@ -302,7 +369,7 @@ def _land(session: Session, ticket: Ticket, workspace: Workspace) -> LandResult:
                 ok=False,
                 branch=branch,
                 target=target,
-                detail=outcome.detail,
+                detail=detail,
                 conflicted_files=outcome.conflicted_files,
                 verification_refusal=(
                     verdict[1] if verdict is not None and not verdict[1].ok else None
