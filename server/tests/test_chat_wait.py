@@ -641,6 +641,102 @@ def test_a_wait_whose_child_exited_does_not_refuse_the_next_registration(
         assert result["ok"] is True, result
 
 
+def test_a_second_watch_on_a_live_command_is_refused_and_names_the_existing_wait(
+    db_session, ticket, tmp_path
+):
+    """lg-carry-product-3369 AC1. One child, one wait: a merge-queue entry watched
+    twice wakes the thread twice for one merge."""
+    _running_triage(db_session, ticket)
+    log_path = _log(tmp_path)
+    with _child(new_session=True) as first, _child(new_session=True) as second:
+        opened = register(
+            db_session,
+            pid=first.pid,
+            command=COMMAND,
+            log_path=str(log_path),
+            ticket_id=ticket.id,
+        )
+        assert opened["ok"] is True
+        result = register(
+            db_session,
+            pid=second.pid,
+            command=COMMAND,
+            log_path=str(log_path),
+            ticket_id=ticket.id,
+        )
+        assert result["ok"] is False
+        assert result["error_kind"] == ChatWaitRefuseReason.ALREADY_WAITING.value
+        assert result["already_watching"] == {
+            "wait_id": opened["wait_id"],
+            "pid": first.pid,
+            "command": COMMAND,
+            "log_path": str(log_path),
+        }
+        rows = db_session.exec(
+            select(ChatWait).where(
+                ChatWait.thread_key == ticket.id,
+                ChatWait.status == ChatWaitStatus.OUTSTANDING,
+            )
+        ).all()
+        assert len(rows) == 1
+
+
+def test_the_same_command_whose_child_is_gone_is_watched_again(db_session, ticket, tmp_path):
+    """lg-carry-product-3369 AC2. A retry of work that ended is a new child."""
+    _running_triage(db_session, ticket)
+    log_path = _log(tmp_path)
+    with _child(new_session=True) as first:
+        assert (
+            register(
+                db_session,
+                pid=first.pid,
+                command=COMMAND,
+                log_path=str(log_path),
+                ticket_id=ticket.id,
+            )["ok"]
+            is True
+        )
+        first.kill()
+        first.wait()
+    with _child(new_session=True) as second:
+        result = register(
+            db_session,
+            pid=second.pid,
+            command=COMMAND,
+            log_path=str(log_path),
+            ticket_id=ticket.id,
+        )
+        assert result["ok"] is True, result
+
+
+def test_register_reports_what_the_thread_is_already_watching(db_session, ticket, tmp_path):
+    """lg-carry-product-3369 AC3. A turn can see the thread's children without
+    registering a second watch to find out."""
+    _running_triage(db_session, ticket)
+    log_path = _log(tmp_path)
+    with _child(new_session=True) as push, _child(new_session=True) as queue_wait:
+        first = register(
+            db_session,
+            pid=push.pid,
+            command=COMMAND,
+            log_path=str(log_path),
+            ticket_id=ticket.id,
+        )
+        assert [entry["command"] for entry in first["watching"]] == [COMMAND]
+        second = register(
+            db_session,
+            pid=queue_wait.pid,
+            command="merge-queue wait abc",
+            log_path=str(log_path),
+            ticket_id=ticket.id,
+        )
+        assert [entry["command"] for entry in second["watching"]] == [
+            COMMAND,
+            "merge-queue wait abc",
+        ]
+        assert all(entry["alive"] is True for entry in second["watching"])
+
+
 def test_queued_or_awaiting_permission_is_not_an_in_flight_turn(db_session, ticket, tmp_path):
     for status in (RunStatus.QUEUED, RunStatus.AWAITING_PERMISSION, RunStatus.SUCCEEDED):
         run = AgentRun(
@@ -1028,6 +1124,68 @@ def test_triage_register_then_child_exit_starts_second_agent_run(db_session, tic
         )
     ).all()
     assert users == []
+
+
+def test_one_command_watched_twice_wakes_the_thread_once(db_session, ticket, tmp_path):
+    """lg-carry-product-3369. Rows written before the duplicate guard existed:
+    two dead watches of one command take one turn, not two."""
+    origin = _running_triage(db_session, ticket)
+    log_path = _log(tmp_path, body="merged | merged as abc1234\n", rc=0)
+    with _child(new_session=True) as first, _child(new_session=True) as second:
+        assert (
+            register(
+                db_session,
+                pid=first.pid,
+                command=COMMAND,
+                log_path=str(log_path),
+                ticket_id=ticket.id,
+            )["ok"]
+            is True
+        )
+        assert (
+            register(
+                db_session,
+                pid=second.pid,
+                command="merge-queue wait abc",
+                log_path=str(log_path),
+                ticket_id=ticket.id,
+            )["ok"]
+            is True
+        )
+        # The pre-fix state: one thread, one command, two outstanding rows.
+        rows = db_session.exec(
+            select(ChatWait).where(
+                ChatWait.thread_key == ticket.id,
+                ChatWait.status == ChatWaitStatus.OUTSTANDING,
+            )
+        ).all()
+        for row in rows:
+            row.command = COMMAND
+            db_session.add(row)
+        db_session.commit()
+        origin.status = RunStatus.SUCCEEDED
+        db_session.add(origin)
+        db_session.commit()
+        first.kill()
+        first.wait()
+        second.kill()
+        second.wait()
+        poll_chat_waits(db_session, on_unknown=ChatWaitUnknownPolicy.SKIP)
+
+    settled = db_session.exec(select(ChatWait).where(ChatWait.thread_key == ticket.id)).all()
+    statuses = sorted(row.status.value for row in settled)
+    assert statuses == [ChatWaitStatus.CANCELLED.value, ChatWaitStatus.CONTINUED.value]
+    assert len(_runs_for_ticket(db_session, ticket.id)) == 2
+    cancelled = next(row for row in settled if row.status is ChatWaitStatus.CANCELLED)
+    continued = next(row for row in settled if row.status is ChatWaitStatus.CONTINUED)
+    message = db_session.exec(
+        select(TriageMessage)
+        .where(TriageMessage.ticket_id == ticket.id)
+        .order_by(col(TriageMessage.created_at).desc())
+    ).first()
+    assert message is not None
+    assert continued.id in message.content
+    assert cancelled.continuation_run_id is None
 
 
 def test_each_of_two_children_wakes_the_thread_once(db_session, ticket, tmp_path):

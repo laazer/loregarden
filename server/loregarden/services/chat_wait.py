@@ -31,7 +31,7 @@ from loregarden.models.domain import (
 from loregarden.models.domain.chat_wait_enums import ChatWaitRefuseReason, ChatWaitStatus
 from loregarden.models.domain.chat_wait_tables import ChatWait
 from loregarden.models.domain.enums import utcnow
-from loregarden.services.process_identity import identify, session_of
+from loregarden.services.process_identity import identify, liveness, session_of
 from loregarden.services.runs.run_concurrency import TRIAGE_STAGE_KEY
 from pydantic import BaseModel
 from sqlmodel import Session, col, select
@@ -134,9 +134,43 @@ def outstanding_for(session: Session, surface: ChatSurface, key: str) -> ChatWai
     return waits[0] if waits else None
 
 
-def _already_registered(session: Session, surface: ChatSurface, key: str, pid: int) -> bool:
-    """This exact child is already watched — a repeated call, not a second child."""
-    return any(wait.pid == pid for wait in outstanding_all(session, surface, key))
+def watching(session: Session, surface: ChatSurface, key: str) -> list[dict[str, Any]]:
+    """What this thread is already watching, for a turn that is about to register.
+
+    A turn cannot read `chat_waits`, so without this the only safe-looking move
+    is to register again — which is how one merge-queue entry came to be watched
+    three times and to wake the thread three times (lg-carry-product-3369).
+    """
+    return [
+        {
+            "wait_id": wait.id,
+            "pid": wait.pid,
+            "command": wait.command,
+            "log_path": wait.log_path,
+            "alive": liveness(wait.pid, wait.pid_identity) is ProcessState.ALIVE,
+        }
+        for wait in outstanding_all(session, surface, key)
+    ]
+
+
+def _duplicate_watch(
+    session: Session, surface: ChatSurface, key: str, pid: int, command: str
+) -> ChatWait | None:
+    """The outstanding wait this registration would duplicate, or None.
+
+    The same pid is the same child — a repeated call. The same *command* with a
+    live child is the same work watched twice: a second row would wake the
+    thread a second time for one event. A same-command wait whose child is gone
+    blocks nothing: that is a retry of work that ended, and the new child is
+    the one to watch.
+    """
+    for wait in outstanding_all(session, surface, key):
+        if wait.pid == pid:
+            return wait
+        same_command = wait.command == command
+        if same_command and liveness(wait.pid, wait.pid_identity) is ProcessState.ALIVE:
+            return wait
+    return None
 
 
 #: A ref `git push` updated ("   1a2b3c4..5d6e7f8  HEAD -> branch", "* [new branch]
@@ -382,6 +416,17 @@ def stop_copy(command: str, log_path: str) -> str:
     )
 
 
+def superseded_copy(command: str, log_path: str, *, by_wait_id: str) -> str:
+    """One child, one wake. A thread that watched one command more than once
+    (lg-carry-product-3369) settles the extra rows against the one that woke it,
+    rather than starting a turn apiece for a single event."""
+    return (
+        f"Stopped waiting for {command}: this thread already watched the same "
+        f"command, and wait {by_wait_id} reported it. "
+        f"Nothing was killed — the log is still at {log_path}."
+    )
+
+
 def timeout_copy(command: str, log_path: str) -> str:
     return (
         f"Gave up waiting for {command} after 2 hours. "
@@ -469,8 +514,23 @@ def cancel_wait(session: Session, surface: ChatSurface, key: str) -> ChatWait | 
     return wait
 
 
-def _refuse(reason: ChatWaitRefuseReason) -> dict[str, Any]:
-    return {"ok": False, "error_kind": reason.value}
+def _refuse(
+    reason: ChatWaitRefuseReason,
+    *,
+    existing: ChatWait | None = None,
+    watched: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {"ok": False, "error_kind": reason.value}
+    if existing is not None:
+        payload["already_watching"] = {
+            "wait_id": existing.id,
+            "pid": existing.pid,
+            "command": existing.command,
+            "log_path": existing.log_path,
+        }
+    if watched is not None:
+        payload["watching"] = watched
+    return payload
 
 
 def _locator_family(
@@ -633,8 +693,13 @@ def register(
     if origin is None:
         return _refuse(ChatWaitRefuseReason.NO_IN_FLIGHT_TURN)
 
-    if _already_registered(session, surface, key, pid):
-        return _refuse(ChatWaitRefuseReason.ALREADY_WAITING)
+    duplicate = _duplicate_watch(session, surface, key, pid, command)
+    if duplicate is not None:
+        return _refuse(
+            ChatWaitRefuseReason.ALREADY_WAITING,
+            existing=duplicate,
+            watched=watching(session, surface, key),
+        )
 
     reading = identify(pid)
     if reading.state is not ProcessState.ALIVE or not reading.stamp:
@@ -659,4 +724,9 @@ def register(
     session.add(wait)
     session.commit()
     session.refresh(wait)
-    return {"ok": True, "wait_id": wait.id, "deadline": as_utc(wait.deadline).isoformat()}
+    return {
+        "ok": True,
+        "wait_id": wait.id,
+        "deadline": as_utc(wait.deadline).isoformat(),
+        "watching": watching(session, surface, key),
+    }
