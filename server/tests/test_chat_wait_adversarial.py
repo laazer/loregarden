@@ -34,6 +34,10 @@ from loregarden.models.domain.chat_wait_enums import (
 from loregarden.models.domain.chat_wait_tables import ChatWait
 from loregarden.models.domain.enums import utcnow
 from loregarden.services.chat_wait import continuation_blocks, outstanding_for, register
+from loregarden.services.chat_wait_invariant import (
+    outstanding_waits_whose_child_exited,
+    settle_waits_whose_child_exited,
+)
 from loregarden.services.chat_wait_watch import poll_chat_waits, resume_chat_waits
 from loregarden.services.process_identity import IdentityReading, identify, session_of
 from loregarden.services.runs.run_concurrency import TRIAGE_STAGE_KEY
@@ -754,3 +758,89 @@ def test_snapshot_omits_wait_once_the_wait_is_settled(db_session, ticket, tmp_pa
     snap = triage_snapshot(db_session, ticket)
     assert snap["run_status"] != "waiting"
     assert snap.get("wait") in (None, {})
+
+
+# ---- a dead child held by a later turn (lg-carry-product-3357) ------------
+
+
+def test_a_wait_held_by_a_sibling_turn_is_settled_once_that_turn_finishes(
+    db_session, ticket, tmp_path
+):
+    """Passed over is not stranded: the next poll after the turn ends settles it.
+
+    The hold itself is decided behaviour (lg-carry-product-3302) — a thread may
+    not run two turns at once. What this pins is the other end.
+    """
+    sibling_origin = _ended_triage(db_session, ticket, "run_held_0")
+    busy = _running_triage(db_session, ticket)
+    _continued(db_session, ticket, sibling_origin, busy)
+    with _child(new_session=True) as child:
+        origin, _log_path = _register_live(db_session, ticket, tmp_path, child, rc=0)
+        _settle(db_session, origin)
+        child.kill()
+        child.wait()
+
+        poll_chat_waits(db_session, on_unknown=ChatWaitUnknownPolicy.SKIP)
+        held = db_session.exec(
+            select(ChatWait).where(ChatWait.status == ChatWaitStatus.OUTSTANDING)
+        ).one()
+        assert held.pid == child.pid
+
+        _settle(db_session, busy)
+        poll_chat_waits(db_session, on_unknown=ChatWaitUnknownPolicy.SKIP)
+
+    db_session.refresh(held)
+    assert held.status is not ChatWaitStatus.OUTSTANDING
+
+
+def test_a_dead_childs_wait_past_its_deadline_times_out_even_while_a_turn_runs(
+    db_session, ticket, tmp_path
+):
+    """A thread the drive loop keeps waking always has a turn in flight; without
+    this the row reads `in flight` for a process that exited hours ago."""
+    sibling_origin = _ended_triage(db_session, ticket, "run_stale_0")
+    busy = _running_triage(db_session, ticket)
+    _continued(db_session, ticket, sibling_origin, busy)
+    with _child(new_session=True) as child:
+        origin, _log_path = _register_live(db_session, ticket, tmp_path, child, rc=0)
+        _settle(db_session, origin)
+        child.kill()
+        child.wait()
+        stale = db_session.exec(
+            select(ChatWait).where(ChatWait.status == ChatWaitStatus.OUTSTANDING)
+        ).one()
+        stale.deadline = utcnow() - timedelta(seconds=1)
+        db_session.add(stale)
+        db_session.commit()
+
+        poll_chat_waits(db_session, on_unknown=ChatWaitUnknownPolicy.SKIP)
+
+    db_session.refresh(stale)
+    assert stale.status is ChatWaitStatus.TIMED_OUT
+    assert busy.status is RunStatus.RUNNING
+
+
+def test_the_invariant_reports_only_the_waits_its_repair_can_settle(db_session, ticket, tmp_path):
+    """A count the repair cannot reduce reads as a stuck invariant, not a busy
+    thread: a held wait inside its deadline is the system working."""
+    sibling_origin = _ended_triage(db_session, ticket, "run_report_0")
+    busy = _running_triage(db_session, ticket)
+    _continued(db_session, ticket, sibling_origin, busy)
+    with _child(new_session=True) as child:
+        origin, _log_path = _register_live(db_session, ticket, tmp_path, child, rc=0)
+        _settle(db_session, origin)
+        child.kill()
+        child.wait()
+        held = db_session.exec(
+            select(ChatWait).where(ChatWait.status == ChatWaitStatus.OUTSTANDING)
+        ).one()
+
+        assert outstanding_waits_whose_child_exited(db_session) == []
+
+        held.deadline = utcnow() - timedelta(seconds=1)
+        db_session.add(held)
+        db_session.commit()
+        violations = outstanding_waits_whose_child_exited(db_session)
+
+    assert [violation.subject_id for violation in violations] == [held.id]
+    assert settle_waits_whose_child_exited(db_session, violations) == 1
