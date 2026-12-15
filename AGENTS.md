@@ -126,7 +126,7 @@ task workspace:hooks:pr [-- --gh-user <account>]                 # refresh every
 sqlite3 -readonly data/loregarden.db
 
 # The `loregarden` CLI — works against the DB with no server running
-# Reads work from any checkout; a write from the primary checkout is refused, naming three commands.
+# Reads work from any checkout; a write from the primary checkout is refused, naming three commands. A read from a worktree whose branch adds a migration main has not landed fails on the schema the live database lacks, and says so, naming the migrations and the remedy.
 task cli -- mcp list                                        # every MCP tool + description
 task cli -- mcp describe loregarden_get_ticket              # its JSON Schema
 task cli -- mcp call loregarden_get_ticket ticket_id=lg-verdict-outcome-137  # external id: a bare 137 is per-workspace and refused
