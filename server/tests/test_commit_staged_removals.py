@@ -491,14 +491,23 @@ def _argv_forwarding_wrappers(trees: dict[Path, ast.Module], runners: set[str]) 
     }
 
 
-def _imported_names(tree: ast.Module) -> set[str]:
-    """Every name ``tree`` pulls in with `from … import …`, under its local alias."""
-    return {
+def _imported_names(tree: ast.Module) -> frozenset[str]:
+    """Every name ``tree`` pulls in with `from … import …`, under its local alias.
+
+    Read once per tree: every add pass asks it of every module, and the census
+    makes that pass once per wrapper level.
+    """
+    cached = _IMPORTED.get(id(tree))
+    if cached is not None and cached[0] is tree:
+        return cached[1]
+    names = frozenset(
         alias.asname or alias.name
         for node in ast.walk(tree)
         if isinstance(node, ast.ImportFrom)
         for alias in node.names
-    }
+    )
+    _IMPORTED[id(tree)] = (tree, names)
+    return names
 
 
 def _runners_visible_in(tree: ast.Module, package_wrappers: set[str]) -> set[str]:
@@ -511,8 +520,25 @@ def _runners_visible_in(tree: ast.Module, package_wrappers: set[str]) -> set[str
     those are the two ways in — which is also how a cross-module `_git` wrapper
     (lg-carry-product-3363) is found, rather than missed by a per-module scan.
     """
-    local = _argv_forwarding_wrappers({Path("."): tree}, {"run_git"})
-    return {"run_git"} | local | (package_wrappers & _imported_names(tree))
+    return {"run_git"} | _tree_local_runners(tree) | (package_wrappers & _imported_names(tree))
+
+
+#: The tree-local half of `_runners_visible_in`, by `id`, with the tree held so
+#: the id stays its own — the same identity guard `_INDEX` uses. It does not
+#: depend on `package_wrappers`, and the census asks it of all 1,400 modules
+#: once per wrapper level, so without this the second level pays for it again.
+_LOCAL_RUNNERS: dict[int, tuple[ast.Module, frozenset[str]]] = {}
+_IMPORTED: dict[int, tuple[ast.Module, frozenset[str]]] = {}
+
+
+def _tree_local_runners(tree: ast.Module) -> frozenset[str]:
+    """The argv-forwarding wrappers ``tree`` defines itself, read once."""
+    cached = _LOCAL_RUNNERS.get(id(tree))
+    if cached is not None and cached[0] is tree:
+        return cached[1]
+    local = frozenset(_argv_forwarding_wrappers({Path("."): tree}, {"run_git"}))
+    _LOCAL_RUNNERS[id(tree)] = (tree, local)
+    return local
 
 
 def _git_runner_names(trees: dict[Path, ast.Module]) -> set[str]:
@@ -552,6 +578,10 @@ class _TreeIndex(NamedTuple):
     #: Every call in a function's subtree, by that function's `id`, listed
     #: under each function above it as `ast.walk(function)` lists it.
     calls: dict[int, list[ast.Call]]
+    #: Every call in the module, module-level ones included, in descent order.
+    #: `_add_sites` reads this instead of walking all 1,400 modules again per
+    #: pass, and the census makes that pass twice per wrapper level.
+    all_calls: list[ast.Call]
 
 
 #: One index per tree, by `id`, with the tree held so the id stays its own.
@@ -571,7 +601,7 @@ def _index(tree: ast.Module) -> _TreeIndex:
     cached = _INDEX.get(id(tree))
     if cached is not None and cached[0] is tree:
         return cached[1]
-    index = _TreeIndex(functions=[], enclosing={}, calls={})
+    index = _TreeIndex(functions=[], enclosing={}, calls={}, all_calls=[])
     stack: list[tuple[ast.AST, tuple[_Function, ...]]] = [(tree, ())]
     while stack:
         node, chain = stack.pop()
@@ -584,6 +614,7 @@ def _index(tree: ast.Module) -> _TreeIndex:
             if inner and not isinstance(child, _SHARED_SINGLETONS):
                 index.enclosing[id(child)] = inner[0]
             if isinstance(child, ast.Call):
+                index.all_calls.append(child)
                 for function in chain:
                     index.calls[id(function)].append(child)
             stack.append((child, inner))
@@ -623,9 +654,7 @@ def _add_sites(
     known = _runners_visible_in(tree, package_wrappers or set())
     enclosing = _enclosing_functions(tree)
     sites = []
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
-            continue
+    for node in _index(tree).all_calls:
         if _callee_name(node.func) not in known:
             continue
         function = enclosing.get(id(node))

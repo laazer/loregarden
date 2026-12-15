@@ -89,6 +89,10 @@ class MapRecord(BaseModel):
     message_id: str | None = None
     #: The card's `primitive` (``qa``, ``todo_list``, ``kanban``…); none on a ticket.
     card_kind: str | None = None
+    #: The cards a turn sent that this item is the row for, one key per card:
+    #: a ticket card relayed three times is one topic carrying three keys, and
+    #: a re-emitted plan keeps one key, as the thread shows only its latest copy.
+    card_keys: list[str] = []
 
 
 class SourceReport(BaseModel):
@@ -154,6 +158,11 @@ def chat_records(session: Session, session_id: str) -> RecordRead:
             reader = readers.get(type(part))
             if reader is not None:
                 read, topic = reader(part, message, topic_ref, index < last_user)
+                # The card is the first row it files: a plan's topic, a
+                # question card's first question. One that files nothing (a
+                # question card that asks nothing) made nothing to list.
+                if read:
+                    read[0].card_keys = [_card_key(part, message, position)]
                 records.extend(read)
                 topic_ref = topic or topic_ref
             elif message.role != ChatMessageRole.USER and part.primitive not in _NOT_A_CARD:
@@ -269,6 +278,23 @@ def _card_label(part: ChatPart) -> str:
     )
 
 
+def _card_key(part: ChatPart, message: BaxterChatMessage, position: int) -> str:
+    """Which card a part is. An agent's plan is one card however often it is
+    re-emitted, keyed as the thread's `agentPlanIdentity` keys it (its id, else
+    its title); every other card is its own message and place."""
+    match part:
+        case TodoListPart(owner="agent", plan_id=plan_id, title=title):
+            if plan_id and plan_id.strip():
+                return f"plan:id:{plan_id.strip().lower()}"
+            return f"plan:title:{(title or '').strip().lower() or _AGENT_PLAN_TITLE}"
+        case _:
+            return f"{message.id}:{position}"
+
+
+#: The title the thread gives an agent's plan that has none (`DEFAULT_AGENT_PLAN_TITLE`).
+_AGENT_PLAN_TITLE = "agent execution plan"
+
+
 def _card(part: ChatPart, message: BaxterChatMessage, position: int) -> MapRecord:
     """A card with no state of its own: listed under what the thread sent."""
     return MapRecord(
@@ -279,6 +305,7 @@ def _card(part: ChatPart, message: BaxterChatMessage, position: int) -> MapRecor
         happened_at=message.created_at,
         message_id=message.id,
         card_kind=part.primitive,
+        card_keys=[_card_key(part, message, position)],
     )
 
 
@@ -512,12 +539,17 @@ def _checkpoint_records(session: Session, ticket: Ticket, run_stage: dict[str, s
 
 def _dedupe(records: list[MapRecord]) -> list[MapRecord]:
     """One record per `source_ref`, the last one read winning: a ticket card
-    shown twice is one topic, and a re-emitted plan's latest copy is its state."""
+    shown twice is one topic, and a re-emitted plan's latest copy is its state.
+    The merged row carries every card it stands for."""
     latest: dict[str, MapRecord] = {}
     for record in records:
         if record.source_ref in latest:
+            earlier = latest[record.source_ref]
             record = record.model_copy(
-                update={"happened_at": latest[record.source_ref].happened_at}
+                update={
+                    "happened_at": earlier.happened_at,
+                    "card_keys": list(dict.fromkeys(earlier.card_keys + record.card_keys)),
+                }
             )
         latest[record.source_ref] = record
     return list(latest.values())

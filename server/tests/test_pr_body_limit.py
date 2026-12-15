@@ -54,3 +54,41 @@ def test_a_body_whose_overflow_is_all_markers_and_notice_still_fits() -> None:
     body = "z" * (PR_BODY_LIMIT - 10) + generated_body("w" * 500)
     fitted = fit_pr_body(body)
     assert len(fitted) <= PR_BODY_LIMIT
+
+
+def _tree_body(blocks: int, filler: int) -> str:
+    """A tree's generated body: a preamble and one `####` block per ticket."""
+    sections = "".join(
+        f"#### lg-example-{index}: A thing that went wrong\n\n"
+        f"- **Existing:** {'e' * filler}\n"
+        f"- **Re-entry:** `an_invariant`\n"
+        f"- **Prevention:** server/tests/test_a.py::test_a\n"
+        f"- **Learning:** a rule\n\n"
+        for index in range(blocks)
+    )
+    return generated_body("## Fix coverage\n\n" + sections)
+
+
+def test_a_block_is_dropped_whole_rather_than_cut_in_half() -> None:
+    """The fix-coverage check reads each block whole, so a half block fails a landing."""
+    fitted = fit_pr_body(_tree_body(blocks=3, filler=30_000))
+    assert len(fitted) <= PR_BODY_LIMIT
+    kept = [index for index in range(3) if f"#### lg-example-{index}:" in fitted]
+    assert kept
+    for index in kept:
+        section = fitted.split(f"#### lg-example-{index}:", 1)[1].split("#### ")[0]
+        assert "**Prevention:**" in section
+        assert "**Learning:**" in section
+
+
+def test_the_notice_names_the_blocks_that_went() -> None:
+    fitted = fit_pr_body(_tree_body(blocks=3, filler=30_000))
+    assert "dropping the block for" in fitted
+    assert "lg-example-2" in fitted.split("dropping the block for", 1)[1]
+
+
+def test_the_preamble_survives_when_every_block_is_dropped() -> None:
+    fitted = fit_pr_body(_tree_body(blocks=2, filler=PR_BODY_LIMIT))
+    assert len(fitted) <= PR_BODY_LIMIT
+    assert "## Fix coverage" in fitted
+    assert "#### lg-example-0:" not in fitted

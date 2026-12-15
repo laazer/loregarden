@@ -24,6 +24,7 @@ function item(overrides: Partial<MapItem>): MapItem {
     happened_at: "2026-10-27T10:00:00Z",
     message_id: null,
     card_kind: null,
+    card_keys: [],
     ...overrides,
   };
 }
@@ -314,5 +315,81 @@ describe("the detail pane's keyboard path", () => {
     // nothing behind it. The `dl` above it still says what the item is.
     expect(screen.queryByRole("group", { name: "Detail for Ship on Friday?" })).toBeNull();
     expect(screen.getByRole("region", { name: "Details: Ship on Friday?" })).toBeInTheDocument();
+  });
+  describe("the cards a chat sent", () => {
+    // A thread whose turns sent a ticket card twice, a board, a question card
+    // and a plan: each card belongs to the row the map already has for it.
+    const SENT: MapItem[] = [
+      item({ id: "t1", seq: 1, kind: "topic", title: "Print engine", card_kind: "ticket", card_keys: ["m1:0", "m4:0"], message_id: "m4" }),
+      item({ id: "b1", seq: 2, kind: "card", state: "settled", title: "Release board", card_kind: "kanban", card_keys: ["m1:1"], message_id: "m1" }),
+      item({ id: "q1", seq: 3, kind: "question", state: "waiting", title: "Land it today?", card_kind: "qa", card_keys: ["m2:0"], message_id: "m2" }),
+      item({ id: "p1", seq: 4, kind: "topic", title: "Ship it", card_kind: "todo_list", card_keys: ["plan:id:ship"], message_id: "m3" }),
+      item({ id: "s1", seq: 5, kind: "task", state: "settled", title: "Cut the branch", topic_id: "p1", card_kind: "todo_list", message_id: "m3" }),
+    ];
+
+    it("renders a question card as its one row, marked with the card it came in", async () => {
+      mockGet.mockResolvedValue(map(SENT));
+      renderMap(jest.fn());
+
+      await screen.findByRole("list", { name: /5 of 5 items/ });
+      const rows = screen.getAllByRole("button", { name: /Land it today\?/ });
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toHaveAccessibleName("Question, Waits on you, sent as Question: Land it today?");
+      expect(rows[0].querySelector("[data-card-mark]")).toHaveAttribute("data-card-mark", "card");
+      expect(rowTitles().filter((title) => title === "Land it today?")).toHaveLength(1);
+    });
+
+    it("marks each card's kind beside its state mark, and only on rows that carry one", async () => {
+      mockGet.mockResolvedValue(map(SENT));
+      renderMap();
+
+      await screen.findByRole("list", { name: /5 of 5 items/ });
+      const marks = [...document.querySelectorAll(".living-map-row")].map(
+        (row) => row.querySelector("[data-card-mark]")?.getAttribute("data-card-mark") ?? null,
+      );
+      // A plan's steps are the plan's rows, not cards of their own.
+      expect(marks).toEqual(["ticket", "board", "card", "plan", null]);
+    });
+
+    it("filters to the rows that carry a card under Sent, which counts the cards sent", async () => {
+      mockGet.mockResolvedValue(map(SENT));
+      renderMap();
+
+      const sent = await screen.findByRole("button", { name: /^Sent/ });
+      // Five cards: the ticket card was sent twice, on one row.
+      expect(sent).toHaveTextContent("5");
+      fireEvent.click(sent);
+
+      expect(sent).toHaveAttribute("aria-pressed", "true");
+      expect(rowTitles()).toEqual(["Print engine", "Release board", "Land it today?", "Ship it"]);
+      fireEvent.click(screen.getByRole("button", { name: /^Topic.*Print engine/ }));
+      expect(screen.getByRole("region", { name: "Details: Print engine" })).toHaveTextContent("sent as Ticket, 2 times");
+    });
+
+    it("offers no Sent lens on a ticket's map, which sends no cards", async () => {
+      mockGet.mockResolvedValue({ ...map(), scope: "ticket" });
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      render(
+        <QueryClientProvider client={client}>
+          <LivingMap scope="ticket" scopeRef="t-1" />
+        </QueryClientProvider>,
+      );
+
+      await screen.findByRole("button", { name: /^Changed/ });
+      expect(screen.queryByRole("button", { name: /^Sent/ })).toBeNull();
+    });
+
+    it("still draws a settled item as a leaf, carrying a card or not", async () => {
+      mockGet.mockResolvedValue(map(SENT));
+      renderMap();
+
+      await screen.findByRole("list", { name: /5 of 5 items/ });
+      const mark = (title: string) =>
+        screen.getByRole("button", { name: new RegExp(title) }).closest("li")?.querySelector(".vine-node")?.getAttribute("data-mark");
+      expect(mark("Release board")).toBe("leaf");
+      expect(mark("Cut the branch")).toBe("leaf");
+      expect(mark("Land it today")).toBe("bud-held");
+      expect(mark("Ship it")).toBe("fork");
+    });
   });
 });

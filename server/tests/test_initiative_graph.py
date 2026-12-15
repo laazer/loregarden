@@ -33,10 +33,12 @@ from loregarden.services.dependency_readiness import UnmetPrerequisite, UnmetRea
 from loregarden.services.initiative_autopilot import (
     BREAKER_LIMIT,
     AutopilotRefusedError,
+    _pause,
     mark_needs_person,
     run_autopilot,
     set_autopilot,
     start_ready_work,
+    stop_autopilot,
 )
 from loregarden.services.initiative_graph import (
     NEEDS_PERSON_TAG,
@@ -719,6 +721,91 @@ def test_an_agent_turning_it_on_runs_one_at_a_time(db_session, workspaces, queue
 
     assert result == {"enabled": True, "max_parallel": 1, "queued_now": 1}
     assert len(_queued(lanes)) == 1
+
+
+def _agent_turns_it_on(session: Session, initiative: Ticket) -> Any:
+    return _call(
+        session,
+        "loregarden_set_initiative_autopilot",
+        {"initiative_id": initiative.external_id, "enabled": True},
+    )
+
+
+def _on_with_ready_work(session: Session, here: Workspace) -> Ticket:
+    initiative = _initiative(session)
+    m = _milestone(session, here, "M", initiative)
+    _item(session, here, m, "build", lane="a")
+    set_autopilot(session, initiative.id, AutopilotUpdate(enabled=True), actor="human")
+    return initiative
+
+
+def test_an_agent_may_not_turn_back_on_what_the_operator_turned_off(
+    client, db_session, workspaces, queue
+):
+    """init-tinkercg-build-1, 2026-12-15: Drive turned it back on 15 minutes after the
+    operator turned it off. The refusal tells the agent why, and leaves it off."""
+    lanes, _ = queue
+    initiative = _on_with_ready_work(db_session, workspaces[0])
+    lanes.add_to_lane.reset_mock()
+    off = client.patch(f"/api/initiatives/{initiative.id}/autopilot", json={"enabled": False})
+    assert off.status_code == 200, off.text
+    db_session.expire_all()
+
+    with pytest.raises(AutopilotRefusedError, match="the operator turned it off"):
+        _agent_turns_it_on(db_session, initiative)
+
+    db_session.expire_all()
+    assert db_session.get(InitiativePlan, initiative.id).autopilot is False
+    assert _queued(lanes) == []
+    on = client.patch(f"/api/initiatives/{initiative.id}/autopilot", json={"enabled": True})
+    assert on.status_code == 200 and on.json()["autopilot"]["enabled"] is True
+
+
+def test_an_agent_may_not_turn_back_on_what_its_timer_stopped(db_session, workspaces, queue):
+    """The same thread restarted it minutes after it 'ran for its 12h', twice in a day."""
+    lanes, _ = queue
+    initiative = _on_with_ready_work(db_session, workspaces[0])
+    plan = db_session.get(InitiativePlan, initiative.id)
+    stop_autopilot(db_session, plan, "ran for its 12h", datetime.now(timezone.utc))
+    lanes.add_to_lane.reset_mock()
+
+    with pytest.raises(
+        AutopilotRefusedError, match=r"its own timer or schedule \(ran for its 12h\)"
+    ):
+        _agent_turns_it_on(db_session, initiative)
+
+    assert db_session.get(InitiativePlan, initiative.id).autopilot is False
+    assert _queued(lanes) == []
+
+
+def test_an_agent_still_clears_a_breaker_pause(db_session, workspaces, queue):
+    """The breaker stopping it is a stall for the thread to clear, not the operator's off."""
+    initiative = _on_with_ready_work(db_session, workspaces[0])
+    _pause(db_session, db_session.get(InitiativePlan, initiative.id), "3 started tickets blocked")
+
+    assert _agent_turns_it_on(db_session, initiative)["enabled"] is True
+
+
+def test_an_agent_turns_back_on_what_an_agent_turned_off(db_session, workspaces, queue):
+    initiative = _on_with_ready_work(db_session, workspaces[0])
+    _call(
+        db_session,
+        "loregarden_set_initiative_autopilot",
+        {"initiative_id": initiative.external_id, "enabled": False},
+    )
+
+    assert _agent_turns_it_on(db_session, initiative)["enabled"] is True
+
+
+def test_the_operators_on_releases_the_agents_again(db_session, workspaces, queue):
+    """Only the newest turn-off counts: once the operator turns it back on and an
+    agent turns it off, the agent's own off is the reason, and the agent may undo it."""
+    initiative = _on_with_ready_work(db_session, workspaces[0])
+    set_autopilot(db_session, initiative.id, AutopilotUpdate(enabled=False), actor="human")
+    set_autopilot(db_session, initiative.id, AutopilotUpdate(enabled=True), actor="human")
+    set_autopilot(db_session, initiative.id, AutopilotUpdate(enabled=False), actor="planner")
+
+    assert _agent_turns_it_on(db_session, initiative)["enabled"] is True
 
 
 def test_the_operator_still_turns_it_on_at_any_cap(client, db_session, workspaces):
