@@ -79,7 +79,22 @@ def mark_aggregator_done(session: Session, orch: OrchestrationService, ticket: T
     every still-open stage as WONT_DO and set the ticket DONE. Used when
     finalize_workflow can't run because the instance lacks a done stage (an older
     instance or template drift) — the parent's children carry the work, so its own
-    stage shape must not block it."""
+    stage shape must not block it.
+
+    The state is set BEFORE the stages are pruned, and the order is load-bearing
+    (lg-carry-product-3275). `set_stage_status` reconciles on every pass, so on
+    the last pass every required stage is resolved with none DONE — the shape a
+    waived ticket is in — and `_derive_ticket_state` answers WONT_DO. On a
+    ticket that is not yet DONE, `reconcile_workflow_state`'s `sticky_done`
+    does not cover that write, so `derive` wrote WONT_DO and the `choose(DONE)`
+    that used to follow raised `InvalidTicketTransition`
+    (`_CHOSEN_TRANSITIONS[WONT_DO]` is `{BACKLOG, IN_PROGRESS}`) and the parent
+    never closed. Closing first puts the ticket under `sticky_done` for every
+    reconcile the pruning triggers.
+    """
+    choose(session, ticket, TicketState.DONE, actor="orchestrator", emit=False)
+    ticket.state_locked = True
+    ticket.blocking_issues = ""
     instance, stages = orch._resolve_stages(ticket)
     if instance and stages:
         stage_map = parse_stage_map(instance, stages)
@@ -87,9 +102,6 @@ def mark_aggregator_done(session: Session, orch: OrchestrationService, ticket: T
             if stage_map.get(stage.key) not in (StageStatus.DONE, StageStatus.WONT_DO):
                 set_stage_status(ticket, instance, stages, stage.key, StageStatus.WONT_DO)
         session.add(instance)
-    choose(session, ticket, TicketState.DONE, actor="orchestrator", emit=False)
-    ticket.state_locked = True
-    ticket.blocking_issues = ""
     session.add(ticket)
     session.commit()
     # This parent is itself a child: finishing a feature can finish the

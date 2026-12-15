@@ -194,6 +194,18 @@ def _derive_ticket_state(
         # refusal in `skip_stage` is where the decision belongs.
         and not emptied_groups(stages, stage_map)
     ):
+        # `_stage_resolved` answers "is this stage still owed work", where
+        # WONT_DO genuinely is settled — but this branch turns that set into the
+        # ticket's *outcome*, and a ticket every one of whose required stages
+        # was waived delivered nothing. `closed_workflow_guard.close_stage_rows`
+        # rewrites every open stage of a ticket closed WONT_DO, so a waived
+        # ticket's map is exactly this shape, and it used to derive DONE — which
+        # is why an initiative holding a waived leaf could never read FINISHED
+        # (lg-carry-product-3275). `required`, not every stage: an optional
+        # stage is prunable by design, and a DONE optional stage is not
+        # delivery of the work the required ones name.
+        if not any(stage_map.get(s.key) == StageStatus.DONE for s in required):
+            return TicketState.WONT_DO
         return TicketState.DONE
 
     # A stage re-armed with the note of what went wrong on it (a retry after a

@@ -5,19 +5,28 @@
 
 from __future__ import annotations
 
+import json
+import logging
 from collections.abc import Sequence
 from datetime import date
 
+from loregarden.db.closed_workflow_guard import CLOSED_WITH_TICKET
 from loregarden.models.domain import (
     InvariantReentry,
+    Ticket,
+    TicketState,
+    WorkflowInstance,
 )
 from loregarden.services.closed_workflow_sweep import close_workflows, open_workflows
 from loregarden.services.invariants import Invariant, Violation
 from loregarden.services.parked_stage_resume import rerun_unasked_awaits, resume_stranded_stages
 from loregarden.services.runs.run_service import settle_stranded_stages
 from loregarden.services.stages.stage_liveness import stranded_running_tickets
+from loregarden.services.tickets.ticket_state_service import derive
 from loregarden.services.unasked_awaits import unasked_awaits
-from sqlmodel import Session
+from sqlmodel import Session, col, select
+
+logger = logging.getLogger(__name__)
 
 
 def _stranded_running(session: Session) -> list[Violation]:
@@ -139,5 +148,105 @@ AWAITING_STAGES_ARE_ASKED = Invariant(
     prevented_by=(
         "server/tests/test_unasked_awaits.py"
         "::test_no_manual_writer_sets_awaiting_without_an_approval"
+    ),
+)
+
+
+#: How the guard's note on a stage it closed with a WONT_DO ticket begins. The
+#: state is in the note, so this tells a waived ticket's stages from the ones
+#: the same guard closed with a ticket somebody finished.
+_WAIVED_WITH_TICKET = f"{CLOSED_WITH_TICKET} ({TicketState.WONT_DO.value})"
+
+
+def _carries_the_waived_note(stages_json: str) -> bool:
+    return any(
+        str(row.get("note", "")).startswith(_WAIVED_WITH_TICKET)
+        for row in json.loads(stages_json or "[]")
+    )
+
+
+def _waived_tickets_reading_otherwise(session: Session) -> list[Ticket]:
+    """Tickets the guard closed WONT_DO whose state says something else.
+
+    Keyed on the guard's own record of WHY the stages closed, never on the shape
+    the waiving leaves behind. `all required resolved and none DONE` matched 584
+    rows on the live database — 139 with work on main and 46 aggregator parents
+    correctly DONE — and that shape is reached by at least two histories without
+    the row saying which, so a repair over it waives delivered work, which is
+    worse than the state it repairs (finding 12ee00f2, 2026-12-12).
+    """
+    rows = session.exec(
+        select(Ticket, WorkflowInstance)
+        .join(WorkflowInstance, onclause=col(WorkflowInstance.ticket_id) == col(Ticket.id))
+        .where(col(Ticket.state) != TicketState.WONT_DO)
+        .where(col(WorkflowInstance.stages_json).contains(_WAIVED_WITH_TICKET))
+    ).all()
+    found: dict[str, Ticket] = {}
+    for ticket, instance in rows:
+        if (
+            # An operator's decision, or a person's: `derive` refuses both, so a
+            # detector reporting them would never converge.
+            ticket.state_locked
+            or ticket.state is TicketState.PARKED
+            # Delivered work. Truthiness, as `initiative_done_ledger` buckets on:
+            # both columns are '' and never NULL over the live database, so a
+            # filter on NULL reports zero over a database holding hundreds.
+            or ticket.landed_sha
+            or ticket.on_base_sha
+            or not _carries_the_waived_note(instance.stages_json)
+        ):
+            continue
+        found[ticket.id] = ticket
+    return list(found.values())
+
+
+def _waived_read_otherwise(session: Session) -> list[Violation]:
+    """`entered_at` is the ticket's close: the state under repair is a closed one."""
+    return [
+        Violation(
+            subject_id=ticket.id,
+            ticket_id=ticket.id,
+            entered_at=ticket.resolved_at or ticket.updated_at,
+            detail=f"{ticket.external_id} reads {ticket.state.value} with its stages closed "
+            "as waived with the ticket, and no landing behind it",
+        )
+        for ticket in _waived_tickets_reading_otherwise(session)
+    ]
+
+
+def _waive_them(session: Session, violations: Sequence[Violation]) -> int:
+    """Through `derive`, so the refusals it owns (locked, parked) still hold."""
+    wanted = {v.subject_id for v in violations}
+    repaired = [
+        ticket
+        for ticket in _waived_tickets_reading_otherwise(session)
+        if ticket.id in wanted and derive(ticket, TicketState.WONT_DO, actor="reconciler")
+    ]
+    for ticket in repaired:
+        session.add(ticket)
+    if repaired:
+        session.commit()
+        logger.warning(
+            "Put %d waived ticket(s) back to wont_do: %s",
+            len(repaired),
+            ", ".join(ticket.external_id for ticket in repaired[:20]),
+        )
+    return len(repaired)
+
+
+WAIVED_TICKETS_READ_WONT_DO = Invariant(
+    name="waived_tickets_read_wont_do",
+    ticket="lg-carry-product-3275",
+    statement=(
+        "no ticket whose stages were closed as waived with it reads a state other than "
+        "wont_do, unless an operator decided that state or its work was delivered"
+    ),
+    detect=_waived_read_otherwise,
+    repair=_waive_them,
+    reentry=InvariantReentry.DEFECT,
+    since=date(2026, 12, 15),
+    prevented_by=(
+        "server/tests/test_closed_workflow_guard.py"
+        "::test_every_writer_that_closes_a_ticket_wont_do_leaves_it_deriving_wont_do"
     ),
 )

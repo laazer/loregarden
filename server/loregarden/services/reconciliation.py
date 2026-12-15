@@ -180,6 +180,7 @@ from loregarden.services.invariant_registry import (
     UNSTARTED_RUNS_HOLD_NO_START_KEY,
     USAGE_LIMIT_BLOCKS_ARE_PARKED,
     WAITING_ENTRIES_HAVE_NO_LIVE_WORK,
+    WAIVED_TICKETS_READ_WONT_DO,
     WONT_DO_TICKETS_CARRY_NO_BLOCK,
     WORKSPACE_HOLDS_NAME_A_LIVE_GAP,
     WORKSPACE_SLUGS_ARE_BARE_PATH_SEGMENTS,
@@ -506,6 +507,11 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # flush guard closes them now; this repairs the backlog and reports a writer
     # that gets past it.
     _invariant(CLOSED_TICKETS_HAVE_CLOSED_WORKFLOWS),
+    # After the stages are closed, so the note this one keys on is written: a
+    # ticket closed wont_do had its stage map derive back to done, and an
+    # initiative holding such a leaf could never read FINISHED
+    # (lg-carry-product-3275).
+    _invariant(WAIVED_TICKETS_READ_WONT_DO),
     # A done ticket closed by hand over its block kept the block's words on
     # its card (lg-carry-product-2918). The same flush guard clears them now.
     _invariant(DONE_TICKETS_CARRY_NO_BLOCK),
