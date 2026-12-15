@@ -60,6 +60,7 @@ from loregarden.services.done_ticket_ship import (
 from loregarden.services.ghost_waiter_invariant import (
     WAITING_LEASES_NAME_A_LIVE_LAUNCHER,
 )
+from loregarden.services.in_server_lease_invariant import IN_SERVER_HOLDS_RENEW_OR_END
 from loregarden.services.integration_branch_health import check_integration_branches
 from loregarden.services.intervention_review import run_weekly_reviews
 from loregarden.services.invariant_registry import (
@@ -698,6 +699,10 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # too: a restart is exactly when the board carries ghosts from the session
     # that ended, and the check is two reads and a `kill(pid, 0)`.
     _invariant(WAITING_LEASES_NAME_A_LIVE_LAUNCHER),
+    # Capacity held by work inside this process that stopped renewing, or that
+    # promised no renew at all (lg-carry-product-3343). At startup too: a
+    # restart leaves exactly those behind, and the check is one read.
+    _invariant(IN_SERVER_HOLDS_RENEW_OR_END),
     # Landed work that reaches no remote ref (lg-carry-product-3294). Not at
     # startup: the repair pushes, and boot is not where a network call belongs.
     _invariant(LANDINGS_REACH_A_REMOTE, at_startup=False),

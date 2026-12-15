@@ -140,6 +140,9 @@ _ENGINE_BINDINGS = (
     # The CI poll loop and the webhook's poll-now open their own sessions.
     "loregarden.services.ci_poll_scheduler.engine",
     "loregarden.api.ci.engine",
+    # A gate lease's heartbeat renews from a thread of its own, which cannot
+    # share the caller's Session.
+    "loregarden.services.gates.gate_capacity.engine",
 )
 
 

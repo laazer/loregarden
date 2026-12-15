@@ -139,6 +139,11 @@ class DockerLeaseEndReason(StrEnum):
     #: its hold time measures nothing either; the lease records the exit status
     #: and the host reading that put it here.
     CAPACITY_KILLED = "capacity_killed"
+    #: Work running INSIDE the serving process stopped renewing its lease. Its
+    #: `holder_pid` is the server's own, so PID_GONE can never be reached for
+    #: it: the only liveness signal is the renew the work itself performs
+    #: (`services/capacity/capacity_heartbeat.py`).
+    HEARTBEAT_STALE = "heartbeat_stale"
 
 
 class DockerProbeOutcome(StrEnum):

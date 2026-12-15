@@ -66,6 +66,7 @@ from loregarden.services.capacity.docker_ledger import (
     OCCUPYING,
     as_utc,
     booked,
+    heartbeat_stale,
     load_gate_cpus,
     load_pool,
     pool_ceiling,
@@ -1077,7 +1078,17 @@ def _return_cover(session: Session, child: DockerLease) -> None:
 
 
 def holder_gone(lease: DockerLease) -> bool:
-    """Whether the lease names a holder process that no longer exists. Decisive, and free."""
+    """Whether the work this lease covers is gone. Decisive, and free.
+
+    For an ordinary lease that is its holder's pid. For one held by work inside
+    the serving process it cannot be: `holder_pid` is the server's own and is
+    alive for as long as loregarden is up, so a lease whose work ended without
+    releasing would sit `held` until the TTL (lg-carry-product-3343). Such a
+    lease promises a renew instead, and the promise — never the server's
+    liveness — is what answers here.
+    """
+    if lease.heartbeat_bound_seconds is not None:
+        return heartbeat_stale(lease)
     return lease.holder_pid is not None and not pid_alive(lease.holder_pid)
 
 
@@ -1106,9 +1117,18 @@ def reclaim_dead_holders(session: Session) -> list[str]:
             col(DockerLease.status).in_(OCCUPYING), col(DockerLease.holder_pid).is_not(None)
         )
     ).all()
-    dead = [lease.id for lease in occupying if holder_gone(lease)]
-    for lease_id in dead:
-        release_lease(session, lease_id, reason=DockerLeaseEndReason.PID_GONE, drain=False)
-    if dead:
-        logger.warning("Reclaimed %d lease(s) whose holder process is gone: %s", len(dead), dead)
-    return dead
+    dead = [lease for lease in occupying if holder_gone(lease)]
+    for lease in dead:
+        # Two facts, kept apart on the row: a holder that exited, and in-server
+        # work that stopped renewing. They mean different things to whoever
+        # reads the board, and only the second one has no process to look for.
+        reason = (
+            DockerLeaseEndReason.HEARTBEAT_STALE
+            if lease.heartbeat_bound_seconds is not None
+            else DockerLeaseEndReason.PID_GONE
+        )
+        release_lease(session, lease.id, reason=reason, drain=False)
+    ids = [lease.id for lease in dead]
+    if ids:
+        logger.warning("Reclaimed %d lease(s) whose held work is gone: %s", len(ids), ids)
+    return ids
