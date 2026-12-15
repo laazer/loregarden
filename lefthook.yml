@@ -271,6 +271,13 @@ pre-push:
     # every repo on this machine queue instead of piling on; the grant sets the
     # worker count. `interactive` hands the terminal to the wrapper's
     # proceed/retry/stop prompt when the ledger cannot be reached.
+    #
+    # Each is wrapped in push_once.py first, which holds one lock per
+    # (repository, pushed ref) for the whole suite. Two pushes of one branch —
+    # a turn's own `git push` and the control plane's chat publish — each booked
+    # a heavy lease and ran the same selection; the second now waits for the
+    # first and, finding the remote already at its tip, exits 0 saying so
+    # (lg-carry-product-3353). A tip the remote does not have still runs.
     - name: server-tests
       # Server tests (ruff full + pytest on reached tests)
       # The script directories too: their ruff runs here, and their tests live
@@ -281,6 +288,7 @@ pre-push:
         - run: bash .lefthook/scripts/staged-push.sh server-tests
       interactive: true
       run: >-
+        python3 .lefthook/scripts/push_once.py server-tests --
         bash .lefthook/scripts/push-server-tests.sh
         bash .lefthook/scripts/capacity-run.sh "pre-push server-tests"
         --footprint heavy --workspace loregarden
@@ -299,6 +307,7 @@ pre-push:
         - run: bash .lefthook/scripts/staged-push.sh client-tests
       interactive: true
       run: >-
+        python3 .lefthook/scripts/push_once.py client-tests --
         bash .lefthook/scripts/capacity-run.sh "pre-push client-tests"
         --footprint stack --workspace loregarden
         -- bash .lefthook/scripts/client-tests.sh

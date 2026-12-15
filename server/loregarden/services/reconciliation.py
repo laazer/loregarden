@@ -128,6 +128,7 @@ from loregarden.services.invariant_registry import (
     NO_TICKET_IS_BLOCKED_BY_A_LIVE_RUN,
     NO_TICKET_IS_BLOCKED_BY_A_REFUSED_LAUNCH,
     NO_TICKET_IS_STRANDED_BY_A_REFUSED_OVERLAP_WAIT,
+    NO_TWO_PUSHES_OF_ONE_REF_RUN_TWO_SUITES,
     NO_WAIT_LOOP_THROUGH_A_PARENT,
     NO_WORKSPACE_RUNS_ON_AN_UNPINNED_STUB,
     ONE_WAITING_ENTRY_PER_TICKET,
@@ -560,6 +561,9 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # only remaining wait was the illegal one (release requires an edge).
     _invariant(NO_TICKET_DEPENDS_ON_AN_ANCESTOR),
     _invariant(NO_WAIT_LOOP_THROUGH_A_PARENT, at_startup=False),
+    # Report-only, and not at startup: a pair is live only while both suites
+    # run, so a boot-time reading says nothing about a race that has ended.
+    _invariant(NO_TWO_PUSHES_OF_ONE_REF_RUN_TWO_SUITES, at_startup=False),
     _invariant(FOLLOW_UPS_LEAVE_THEIR_SOURCE, at_startup=False),
     _invariant(RUN_FILINGS_ARE_FINDINGS, at_startup=False),
     _invariant(LANDINGS_SURVIVE_THEIR_BRANCH, at_startup=False),
