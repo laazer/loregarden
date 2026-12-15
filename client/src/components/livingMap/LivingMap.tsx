@@ -3,22 +3,25 @@ import { useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent }
 
 import { livingMapApi, type MapItem, type MapScope } from "../../api/livingMapApi";
 import {
-  LENSES,
   MAP_ROW_PX,
+  cardMark,
   chipTopicId,
   foldRuns,
   inLens,
   itemMark,
   lensCounts,
+  lensesFor,
   tendrilPath,
   type MapLens,
 } from "../../lib/livingMap";
 import { formatRelativeAge } from "../../lib/timestamps";
+import { primitiveKindLabel } from "../chat/primitiveHistory";
 import { describeError } from "../../state/toastStore";
 import { Button } from "../ui/Button";
 import { Input } from "../ui/Input";
 import { PaneSkeleton } from "../ui/PaneSkeleton";
 import { VineNode } from "../vine/VineNode";
+import { CardMarkIcon } from "./CardMarkIcon";
 
 import "./LivingMap.css";
 
@@ -28,7 +31,7 @@ const FILTER_THRESHOLD = 50;
 const GUTTER_PX = 14;
 
 const EMPTY_TEXT: Record<MapScope, string> = {
-  chat: "Nothing on this map yet. Plans, questions and the tickets this chat talks about appear here as they happen.",
+  chat: "Nothing on this map yet. Plans, questions and topics, and the tickets, boards and diffs Baxter sends, appear here as they happen. Open the gallery to see every kind of card.",
   ticket:
     "Nothing on this map yet. Questions, sign-offs, agent runs and the assumptions they record appear here as the ticket runs.",
 };
@@ -86,6 +89,7 @@ export function LivingMap({
 
   const items = useMemo(() => map.data?.items ?? [], [map.data]);
   const counts = useMemo(() => lensCounts(items), [items]);
+  const lenses = lensesFor(scope);
   const topics = useMemo(() => new Map(items.filter((i) => i.kind === "topic").map((i) => [i.id, i])), [items]);
   const needle = filter.trim().toLowerCase();
   const shown = items.filter((item) => inLens(item, lens) && (!needle || item.title.toLowerCase().includes(needle)));
@@ -115,8 +119,8 @@ export function LivingMap({
     return (
       <div className="living-map-failed" role="alert">
         <p>{describeError(map.error, "Couldn't load this map")}</p>
-        <Button variant="secondary" compact onClick={() => void map.refetch()}>
-          Try again
+        <Button variant="secondary" compact disabled={map.isFetching} onClick={() => void map.refetch()}>
+          {map.isFetching ? "Trying…" : "Try again"}
         </Button>
       </div>
     );
@@ -147,8 +151,8 @@ export function LivingMap({
               <span id={lensGroupId} className="living-map-sr">
                 Show
               </span>
-              {/* ux-ok: LENSES is a fixed list of five, never fetched. */}
-              {LENSES.map((option) => (
+              {/* ux-ok: the lenses are a fixed list of at most six, never fetched. */}
+              {lenses.map((option) => (
                 <Button
                   key={option.key}
                   variant="plain"
@@ -175,7 +179,7 @@ export function LivingMap({
 
           {rows.length === 0 ? (
             <p className="living-map-empty">
-              {needle ? `Nothing here matches “${filter}”.` : `Nothing here: ${LENSES.find((l) => l.key === lens)?.question.toLowerCase()}.`}
+              {needle ? `Nothing here matches “${filter}”.` : `Nothing here: ${lenses.find((l) => l.key === lens)?.question.toLowerCase()}.`}
             </p>
           ) : (
             <div className="living-map-vine" style={{ height: vineHeight }}>
@@ -188,6 +192,8 @@ export function LivingMap({
                   const topic = chip ? topics.get(chip) : undefined;
                   const dim = topicId !== null && item.id !== topicId && item.topic_id !== topicId;
                   const open = item.id === selectedId;
+                  const card = cardMark(item);
+                  const sent = item.card_keys.length;
                   return (
                     <li
                       key={item.id}
@@ -211,8 +217,9 @@ export function LivingMap({
                         }}
                       >
                         <span className="living-map-sr">
-                          {`${KIND_LABEL[item.kind]}, ${STATE_LABEL[item.state]}${members.length > 1 ? `, ${members.length} times` : ""}: `}
+                          {`${KIND_LABEL[item.kind]}, ${STATE_LABEL[item.state]}${members.length > 1 ? `, ${members.length} times` : ""}${card ? `, sent as ${cardLabel(item, sent)}` : ""}: `}
                         </span>
+                        {card ? <CardMarkIcon mark={card} /> : null}
                         {item.title}
                       </Button>
                       <div className="living-map-meta">
@@ -266,6 +273,7 @@ export function LivingMap({
                     <dd>
                       {KIND_LABEL[selected.item.kind]} · {STATE_LABEL[selected.item.state]}
                       {selected.members.length > 1 ? ` · ${selected.members.length} times` : ""}
+                      {cardMark(selected.item) ? ` · sent as ${cardLabel(selected.item, selected.item.card_keys.length)}` : ""}
                     </dd>
                     <dt>When</dt>
                     <dd>
@@ -324,4 +332,10 @@ export function LivingMap({
       ) : null}
     </section>
   );
+}
+
+/** "a Board", or "a Ticket, 3 times": the card a row carries, as a reader hears it. */
+function cardLabel(item: MapItem, sent: number): string {
+  const kind = primitiveKindLabel(item.card_kind ?? "card");
+  return sent > 1 ? `${kind}, ${sent} times` : kind;
 }

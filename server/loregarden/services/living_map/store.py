@@ -59,6 +59,9 @@ class MapItemView(BaseModel):
     #: The card's `primitive` (``qa``, ``todo_list``, ``kanban``…), so the chat
     #: workbench names the card a row stands for; none on a ticket's map.
     card_kind: str | None = None
+    #: The cards a turn sent that this row stands for, one key per card; the
+    #: chat's Sent lens counts them, so it counts what the thread sent.
+    card_keys: list[str] = []
 
 
 class LivingMapView(BaseModel):
@@ -98,7 +101,13 @@ def _view(item: LivingMapItem, record: MapRecord | None) -> MapItemView:
     view = MapItemView.model_validate(item, from_attributes=True)
     if record is None:
         return view
-    return view.model_copy(update={"message_id": record.message_id, "card_kind": record.card_kind})
+    return view.model_copy(
+        update={
+            "message_id": record.message_id,
+            "card_kind": record.card_kind,
+            "card_keys": record.card_keys,
+        }
+    )
 
 
 def _read(session: Session, scope: MapScope, ref: str) -> tuple[str, str, RecordRead]:
