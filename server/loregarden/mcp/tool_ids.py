@@ -100,7 +100,6 @@ class McpTool(StrEnum):
     WORKTREE_SETUP = "loregarden_worktree_setup"
     SET_WORKTREE_SETUP = "loregarden_set_worktree_setup"
     PURGE_FAILED_CANARIES = "loregarden_purge_failed_canaries"
-    RELEASE_TICKET_CHECKOUT = "loregarden_release_ticket_checkout"
     LIST_INSTANCES = "loregarden_list_instances"
     LIST_UI_ACTIONS = "loregarden_list_ui_actions"
     INVOKE_UI_ACTION = "loregarden_invoke_ui_action"
@@ -121,6 +120,7 @@ class McpTool(StrEnum):
     REGISTER_CHAT_WAIT = "loregarden_register_chat_wait"
     ASK_EARLIER_STAGE = "loregarden_ask_earlier_stage"
     LIST_BLOCKS = "loregarden_list_blocks"
+    RELEASE_TICKET_CHECKOUT = "loregarden_release_ticket_checkout"
 
     @classmethod
     def try_parse(cls, name: str) -> McpTool | None:
