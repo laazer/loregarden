@@ -38,9 +38,7 @@ MIN_WAIVER = 20
 _COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
 _SECTION = re.compile(r"^#{2,3}\s*User-facing surfaces\s*$", re.IGNORECASE | re.MULTILINE)
 _NEXT_HEADING = re.compile(r"^#{1,3}\s", re.MULTILINE)
-_FIELD = re.compile(
-    r"^\s*[-*]?\s*\*\*(?P<name>[^*]+?)\s*[.:]?\*\*\s*[.:]?\s*(?P<value>.*)$", re.MULTILINE
-)
+_FIELD = re.compile(r"^\s*[-*]?\s*\*\*(?P<name>[^*]+?)\s*[.:]?\*\*\s*[.:]?[ \t]*", re.MULTILINE)
 
 
 def is_surface(path: str) -> bool:
@@ -59,6 +57,20 @@ def _section(body: str) -> str | None:
     return rest[: end.start()] if end else rest
 
 
+def _fields(section: str) -> dict[str, str]:
+    """Each **Name:** answer, whole — a wrapped answer runs to the next field.
+
+    An answer that wraps over several lines is one answer: reading only its
+    first line refused a PR whose numbers sat on the second line.
+    """
+    found = list(_FIELD.finditer(section))
+    fields: dict[str, str] = {}
+    for index, match in enumerate(found):
+        end = found[index + 1].start() if index + 1 < len(found) else len(section)
+        fields[match["name"].strip().lower()] = section[match.end() : end].strip()
+    return fields
+
+
 def _answered(value: str, minimum: int) -> bool:
     value = value.strip()
     return len(value) >= minimum and not value.startswith("<")
@@ -74,7 +86,7 @@ def problems(body: str, changed: list[str]) -> list[str]:
     if section is None:
         return [f"{named}, and its description has no '## User-facing surfaces' section."]
 
-    fields = {m["name"].strip().lower(): m["value"] for m in _FIELD.finditer(section)}
+    fields = _fields(section)
     waiver = fields.get("no user-visible change")
     if waiver is not None:
         if _answered(waiver, MIN_WAIVER):

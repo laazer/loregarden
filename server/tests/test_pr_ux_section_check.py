@@ -103,3 +103,36 @@ def test_the_cli_exits_non_zero_and_names_the_problem(tmp_path, capsys):
 def test_a_label_written_with_a_period_is_the_same_field():
     """`**Question.**` is the same answer as `**Question:**`, not a missing one."""
     assert check.problems(FILLED.replace(":**", ".**"), PAGE) == []
+
+
+WRAPPED = """## User-facing surfaces
+
+**Question:** across the panes this tree touches, what is waiting on a person, and on what work.
+
+**Action:** it leads to the one press that moves the item: resolving the attention item,
+taking the approval, or launching the instance.
+
+**Real data:** read against the live control-plane database (read-only) while writing this:
+13 workspaces, 4,041 tickets, 9,300 agent runs and 13 pending approvals. The largest case is
+the approval inbox at 13 pending items across 3 workspaces.
+
+## Verification
+"""
+
+
+def test_an_answer_that_wraps_is_read_whole():
+    """The 817 landing was refused for a count that sat on the answer's second line."""
+    assert check.problems(WRAPPED, PAGE) == []
+
+
+def test_a_wrapped_answer_with_no_number_anywhere_still_fails():
+    body = WRAPPED.replace(
+        "13 workspaces, 4,041 tickets, 9,300 agent runs and 13 pending approvals. "
+        "The largest case is\nthe approval inbox at 13 pending items across 3 workspaces.",
+        "it looked fine on the sandbox, every pane rendered\nand nothing was blank.",
+    )
+
+    found = check.problems(body, PAGE)
+
+    assert len(found) == 1
+    assert "'Real data' has no number in it" in found[0]
