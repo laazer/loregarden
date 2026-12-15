@@ -359,7 +359,13 @@ def test_the_check_names_no_test_module_of_its_own():
 # delegates to it.
 # --------------------------------------------------------------------------- #
 
+#: The real selector, and the two sibling modules it imports from its own
+#: directory (`sys.path` is set to it at import time). Copying the selector
+#: alone leaves it exiting on `ModuleNotFoundError`, which the hook reads as
+#: "could not narrow", i.e. the full suite — so every assertion below would
+#: have been about the import failure rather than about the predicate.
 SELECTOR = "select_pytest_targets.py"
+SELECTOR_IMPORTS = (SELECTOR, "gate_python_guard.py", "precommit_git_diff.py")
 #: A test that reaches the `.cjs` gates, shaped like test_gate_scope_visibility.py:
 #: it executes the import *and* names the gate script, which is how a diff that
 #: reaches the gate still selects it (C5b).
@@ -389,7 +395,8 @@ def real_selector_fixture(checkout: Checkout) -> Checkout:
     make either answer look right.
     """
     root = checkout.root
-    shutil.copy(SCRIPTS / SELECTOR, root / ".lefthook" / "scripts" / SELECTOR)
+    for name in SELECTOR_IMPORTS:
+        shutil.copy(SCRIPTS / name, root / ".lefthook" / "scripts" / name)
     pkg = root / "server" / "loregarden" / "services"
     pkg.mkdir(parents=True)
     (root / "server" / "loregarden" / "__init__.py").write_text("", encoding="utf-8")

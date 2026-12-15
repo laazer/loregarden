@@ -170,18 +170,61 @@ def is_test_fixture(path: str) -> bool:
     return path.startswith("server/tests/") and not path.endswith(".py")
 
 
-#: How a test module says it cannot run without `client/node_modules`: it reaches
-#: for one of these two names in `server/tests/toolchain.py`. The same two names
-#: are what `push-prerequisites.sh` greps the selection for before a push queues,
-#: so the hook's answer ("does this push need `npm ci`") and this selection
-#: cannot drift — there is no list of filenames in either place.
-CLIENT_TOOLCHAIN_NAMES = ("require_client_modules", "NPM_CI")
+#: How a test module says it cannot run without `client/node_modules`: it depends
+#: on `server/tests/toolchain.py`, which is where `require_client_modules` and
+#: `NPM_CI =` live. A *dependency*, not a mention — this read the file's whole
+#: text for those two names until lg-carry-product-3301, and so answered yes for
+#: the two modules that only write them into fixture strings (this selector's own
+#: tests, and `test_push_prerequisites.py`), which meant a push that changed
+#: either half of the "does this push need `npm ci`" pair never ran that half's
+#: own tests. `push-prerequisites.sh` greps the selection for the same
+#: dependency, anchored the same way, so the hook's answer ("does this push need
+#: `npm ci`") and this selection cannot drift — there is no list of filenames in
+#: either place.
+CLIENT_TOOLCHAIN_MODULE = ("tests", "toolchain")
 
 
 def needs_client_modules(test_file: Path) -> bool:
     """Whether this test module cannot run without `client/node_modules`."""
+    # `errors="replace"`: a fixture holding non-UTF-8 bytes still declares its
+    # imports, and the replacement characters land inside the string literal.
     text = test_file.read_text(encoding="utf-8", errors="replace")
-    return any(name in text for name in CLIENT_TOOLCHAIN_NAMES)
+    try:
+        tree = parse_python_source(text, test_file)
+    # silent-ok: pytest names the parse failure when it collects the file
+    except (SyntaxError, UnexaminableError):
+        # Half-written on disk during a pre-push. Keeping it in the selection is
+        # the selector's bias everywhere else, and pytest reports the parse
+        # failure itself; raising here refuses the push with a traceback.
+        return False
+    return any(_imports_client_toolchain(node) for node in ast.walk(tree))
+
+
+def _imports_client_toolchain(node: ast.AST) -> bool:
+    """Whether `node` is an import of the client toolchain module, however spelled.
+
+    `import tests.toolchain`, `from tests.toolchain import X`, `from tests import
+    toolchain`, aliased, or written inside a test body (hence `ast.walk`). Not
+    `tests.toolchain_helpers`, whose name merely starts with it.
+    """
+    package, module = CLIENT_TOOLCHAIN_MODULE
+    dotted = f"{package}.{module}"
+    # `type(...) is`, as this module's other AST walks do: an `ast` node's class
+    # is its kind, and a grammar nobody here defines has nothing to dispatch on.
+    kind = type(node)
+    if kind is ast.Import:
+        return any(_is_or_is_inside(name.name, dotted) for name in node.names)
+    if kind is ast.ImportFrom:
+        if _is_or_is_inside(node.module or "", dotted):
+            return True
+        return node.module == package and any(name.name == module for name in node.names)
+    return False
+
+
+def _is_or_is_inside(name: str, dotted: str) -> bool:
+    """`dotted` itself or a module inside it — never one whose name merely starts
+    with it, which is why the dot is part of the comparison."""
+    return name == dotted or name.startswith(f"{dotted}.")
 
 
 def diff_needs_client_toolchain(paths: list[str]) -> bool:
