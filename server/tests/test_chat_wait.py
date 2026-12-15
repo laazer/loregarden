@@ -63,7 +63,9 @@ from loregarden.services.branch_triage_run_service import (
     start_branch_triage_run,
 )
 from loregarden.services.chat_wait import (
+    MAX_CHAT_WAIT_CHAIN,
     continuation_blocks,
+    moved_work,
     outstanding_for,
     register,
     take_continuation,
@@ -1475,9 +1477,11 @@ def _continued(db_session: Session, ticket: Ticket, origin: AgentRun, run: Agent
     db_session.commit()
 
 
-def _wait_from(db_session: Session, ticket: Ticket, origin: AgentRun, tmp_path: Path) -> ChatWait:
+def _wait_from(
+    db_session: Session, ticket: Ticket, origin: AgentRun, tmp_path: Path, *, body: str = "ok\n"
+) -> ChatWait:
     """``origin`` registers a wait, ends, and the waited child exits; poll once."""
-    log_path = _log(tmp_path, rc=0)
+    log_path = _log(tmp_path, body=body, rc=0)
     with _child(new_session=True) as child:
         assert (
             register(
@@ -1515,6 +1519,115 @@ def test_fourth_continuation_in_a_row_writes_cap_copy_and_starts_no_turn(
     assert capped.status is ChatWaitStatus.CAPPED
     assert _system_triage(db_session, ticket.id)[0].content == CAP_COPY.format(
         command=COMMAND, log_path=capped.log_path
+    )
+    assert len(_runs_for_ticket(db_session, ticket.id)) == runs_before
+
+
+PUSHED_LOG = (
+    "To github.com:owner/repo.git\n   0442e6aa4..7095f0d1a  HEAD -> claude/push-rows-collapse\n"
+)
+
+
+def _continued_with(
+    db_session: Session, ticket: Ticket, origin: AgentRun, run: AgentRun, log_tail: str
+) -> None:
+    """A wait from ``origin`` whose child wrote ``log_tail`` and exited 0, continued into ``run``."""
+    _continued(db_session, ticket, origin, run)
+    wait = db_session.exec(select(ChatWait).where(ChatWait.continuation_run_id == run.id)).one()
+    wait.exit_code = 0
+    wait.log_tail = log_tail
+    db_session.add(wait)
+    db_session.commit()
+
+
+@pytest.mark.parametrize(
+    ("exit_code", "tail", "moved"),
+    [
+        (0, PUSHED_LOG, True),
+        (None, PUSHED_LOG, True),
+        (0, " * [new branch]      HEAD -> fix/x\n", True),
+        (0, " + 1a2b3c4...5d6e7f8 HEAD -> fix/x (forced update)\n", True),
+        (
+            0,
+            "[22:40:42Z] merged | merged as 0f15e1a87b24; landed tree equals the tested tree\n"
+            "merged | merged as 0f15e1a87b24; landed tree equals the tested tree\n",
+            True,
+        ),
+        (0, "Everything up-to-date\n", False),
+        (1, " ! [rejected]        HEAD -> main (fetch first)\n", False),
+        (1, PUSHED_LOG, False),
+        (0, "", False),
+        (0, None, False),
+    ],
+)
+def test_moved_work_reads_a_push_or_a_merge_from_the_childs_output(exit_code, tail, moved):
+    assert moved_work(exit_code, tail) is moved
+
+
+def test_three_continuations_that_each_pushed_do_not_cap_the_fourth(db_session, ticket, tmp_path):
+    """A CI-fix loop (push, wait, read the red run, push again) is progress, not a loop."""
+    first = _ended_triage(db_session, ticket, "run_push_0")
+    second = _ended_triage(db_session, ticket, "run_push_1")
+    third = _ended_triage(db_session, ticket, "run_push_2")
+    origin = _running_triage(db_session, ticket)
+    _continued_with(db_session, ticket, first, second, PUSHED_LOG)
+    _continued_with(db_session, ticket, second, third, PUSHED_LOG)
+    _continued_with(db_session, ticket, third, origin, PUSHED_LOG)
+
+    waited = _wait_from(db_session, ticket, origin, tmp_path)
+
+    assert waited.status is ChatWaitStatus.CONTINUED
+    assert waited.continued_index == 4
+    assert _system_triage(db_session, ticket.id) == []
+
+
+def test_a_push_by_the_wait_that_just_ended_lets_an_idle_chain_continue(
+    db_session, ticket, tmp_path
+):
+    first = _ended_triage(db_session, ticket, "run_idle_0")
+    second = _ended_triage(db_session, ticket, "run_idle_1")
+    third = _ended_triage(db_session, ticket, "run_idle_2")
+    origin = _running_triage(db_session, ticket)
+    _continued(db_session, ticket, first, second)
+    _continued(db_session, ticket, second, third)
+    _continued(db_session, ticket, third, origin)
+
+    waited = _wait_from(db_session, ticket, origin, tmp_path, body=PUSHED_LOG)
+
+    assert waited.status is ChatWaitStatus.CONTINUED
+
+
+def test_idle_links_after_the_last_push_still_cap(db_session, ticket, tmp_path):
+    """Only the links since the newest push count; an older push does not buy more."""
+    chain = [_ended_triage(db_session, ticket, f"run_mixed_{i}") for i in range(4)]
+    origin = _running_triage(db_session, ticket)
+    _continued_with(db_session, ticket, chain[0], chain[1], PUSHED_LOG)
+    _continued(db_session, ticket, chain[1], chain[2])
+    _continued(db_session, ticket, chain[2], chain[3])
+    _continued(db_session, ticket, chain[3], origin)
+
+    capped = _wait_from(db_session, ticket, origin, tmp_path)
+
+    assert capped.status is ChatWaitStatus.CAPPED
+    assert _system_triage(db_session, ticket.id)[0].content == CAP_COPY.format(
+        command=COMMAND, log_path=capped.log_path
+    )
+
+
+def test_a_chain_that_pushes_forever_still_ends_at_the_ceiling(db_session, ticket, tmp_path):
+    chain = [
+        _ended_triage(db_session, ticket, f"run_ceiling_{i}") for i in range(MAX_CHAT_WAIT_CHAIN)
+    ]
+    origin = _running_triage(db_session, ticket)
+    for earlier, later in zip(chain, [*chain[1:], origin]):
+        _continued_with(db_session, ticket, earlier, later, PUSHED_LOG)
+    runs_before = len(_runs_for_ticket(db_session, ticket.id))
+
+    capped = _wait_from(db_session, ticket, origin, tmp_path, body=PUSHED_LOG)
+
+    assert capped.status is ChatWaitStatus.CAPPED
+    assert _system_triage(db_session, ticket.id)[0].content.startswith(
+        f"This thread has continued {MAX_CHAT_WAIT_CHAIN} times in a row"
     )
     assert len(_runs_for_ticket(db_session, ticket.id)) == runs_before
 

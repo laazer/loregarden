@@ -28,10 +28,11 @@ from loregarden.models.domain.status_groups import (
 from loregarden.services.baxter_chat_run_service import start_baxter_chat_continuation
 from loregarden.services.branch_triage_run_service import start_branch_triage_continuation
 from loregarden.services.chat_wait import (
-    MAX_CHAT_WAIT_CONTINUATIONS,
+    MAX_CHAT_WAIT_CHAIN,
     boot_unknown_copy,
     cap_copy,
-    continuation_depth,
+    continuation_chain,
+    moved_work,
     settle_wait,
     timeout_copy,
 )
@@ -97,19 +98,26 @@ def _exit_code(log_path: str) -> int | None:
 def _continue_or_cap(session: Session, wait: ChatWait) -> None:
     if _origin_in_flight(session, wait) or _sibling_continuation_in_flight(session, wait):
         return
-    depth = continuation_depth(session, wait.origin_run_id)
-    if depth >= MAX_CHAT_WAIT_CONTINUATIONS:
-        settle_wait(
-            session,
-            wait,
-            ChatWaitStatus.CAPPED,
-            message=cap_copy(wait.command, wait.log_path),
-        )
-        return
     wait.exit_code = _exit_code(wait.log_path)
     wait.log_tail = _log_tail(wait.log_path)
     session.add(wait)
     session.commit()
+    chain = continuation_chain(session, wait.origin_run_id)
+    # This wait's own child is the newest evidence: when it pushed or merged, the
+    # turn that started it moved work, whatever the turns before it did.
+    moved_now = moved_work(wait.exit_code, wait.log_tail)
+    if chain.length >= MAX_CHAT_WAIT_CHAIN or (not moved_now and chain.capped()):
+        settle_wait(
+            session,
+            wait,
+            ChatWaitStatus.CAPPED,
+            message=cap_copy(
+                wait.command,
+                wait.log_path,
+                turns=chain.length if chain.length >= MAX_CHAT_WAIT_CHAIN else chain.idle,
+            ),
+        )
+        return
     origin = session.get(AgentRun, wait.origin_run_id)
     if origin is None:
         logger.warning("Chat wait %s origin run %s is gone", wait.id, wait.origin_run_id)
@@ -120,7 +128,7 @@ def _continue_or_cap(session: Session, wait: ChatWait) -> None:
             message=boot_unknown_copy(wait.command, wait.log_path),
         )
         return
-    index = depth + 1
+    index = chain.length + 1
     run = _start_continuation(session, wait, origin)
     if run is None:
         logger.warning("Chat wait %s could not start a continuation", wait.id)

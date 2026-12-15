@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
@@ -38,7 +39,11 @@ from sqlmodel import Session, col, select
 logger = logging.getLogger(__name__)
 
 WAIT_CEILING_SECONDS = 7200
+#: Continuations in a row that moved no work before the thread stops continuing.
 MAX_CHAT_WAIT_CONTINUATIONS = 3
+#: Continuations in a row before the thread stops, however much each one moved:
+#: a loop that pushes a new commit every turn and never goes green still ends.
+MAX_CHAT_WAIT_CHAIN = 12
 
 _UNIT_SEP = "\x1f"
 #: How much of a wait's log is read to find its last line, and how much of that
@@ -134,16 +139,59 @@ def _already_registered(session: Session, surface: ChatSurface, key: str, pid: i
     return any(wait.pid == pid for wait in outstanding_all(session, surface, key))
 
 
-def continuation_depth(session: Session, run_id: str) -> int:
-    """How many continuations in a row led to ``run_id``, up to the cap.
+#: A ref `git push` updated ("   1a2b3c4..5d6e7f8  HEAD -> branch", "* [new branch]
+#: HEAD -> branch", a forced "+ a...b"). A rejected ref ("! [rejected]") and
+#: "Everything up-to-date" move nothing and do not match.
+_PUSHED_REF = re.compile(
+    r"^\s*[+*]?\s*(?:[0-9a-f]{7,}\.\.\.?[0-9a-f]{7,}|\[new branch\])\s+\S+\s+->\s+\S+",
+    re.MULTILINE,
+)
+#: `merge-queue wait`'s last line when the entry merged.
+_QUEUE_MERGED = re.compile(r"^merged \| merged as [0-9a-f]+", re.MULTILINE)
+
+
+def moved_work(exit_code: int | None, log_tail: str | None) -> bool:
+    """Whether a finished wait's child moved work outward: a push that updated a
+    ref, or a merge-queue entry that merged.
+
+    The evidence is the child's own output; an exit code alone cannot say it,
+    since a wait on a log watcher exits 0 having moved nothing. A non-zero exit
+    is never progress, even after a ref line: the command as a whole failed.
+    """
+    if exit_code not in (0, None) or not log_tail:
+        return False
+    return bool(_PUSHED_REF.search(log_tail) or _QUEUE_MERGED.search(log_tail))
+
+
+@dataclass(frozen=True)
+class ContinuationChain:
+    """The continuations in a row that led to a run."""
+
+    #: Links since the last one whose child moved work, up to the cap.
+    idle: int
+    #: Every link, up to `MAX_CHAT_WAIT_CHAIN`.
+    length: int
+
+    def capped(self) -> bool:
+        return self.idle >= MAX_CHAT_WAIT_CONTINUATIONS or self.length >= MAX_CHAT_WAIT_CHAIN
+
+
+def continuation_chain(session: Session, run_id: str) -> ContinuationChain:
+    """The continuations in a row that led to ``run_id``.
 
     A turn a person or a Drive wake started is no wait's continuation, so its
-    depth is 0 and a chain it begins gets the full allowance. The cap bounds a
-    run of turns nobody asked for; counting every continuation a thread ever had
+    chain is empty and a chain it begins gets the full allowance. The cap bounds
+    a run of turns nobody asked for; counting every continuation a thread ever had
     would end continuation for good on a long-lived thread.
+
+    A link whose child pushed or merged resets ``idle``: a thread fixing CI pushes,
+    waits, reads the red run and pushes again, and three such turns in a row are
+    progress, not a loop (PR #1393, 2026-12-15, capped five waits while each push
+    carried a fix). ``length`` still ends a chain that moves work forever.
     """
-    depth = 0
-    while depth < MAX_CHAT_WAIT_CONTINUATIONS:
+    idle = length = 0
+    counting_idle = True
+    while length < MAX_CHAT_WAIT_CHAIN:
         parent = session.exec(
             select(ChatWait).where(
                 ChatWait.continuation_run_id == run_id,
@@ -152,9 +200,13 @@ def continuation_depth(session: Session, run_id: str) -> int:
         ).first()
         if parent is None:
             break
-        depth += 1
+        length += 1
+        if counting_idle and moved_work(parent.exit_code, parent.log_tail):
+            counting_idle = False
+        elif counting_idle:
+            idle += 1
         run_id = parent.origin_run_id
-    return depth
+    return ContinuationChain(idle=idle, length=length)
 
 
 class WaitLanding(BaseModel):
@@ -308,9 +360,9 @@ def timeout_copy(command: str, log_path: str) -> str:
     )
 
 
-def cap_copy(command: str, log_path: str) -> str:
+def cap_copy(command: str, log_path: str, *, turns: int = MAX_CHAT_WAIT_CONTINUATIONS) -> str:
     return (
-        f"This thread has continued {MAX_CHAT_WAIT_CONTINUATIONS} times in a row "
+        f"This thread has continued {turns} times in a row "
         f"from background work. {command} finished but another turn was not started "
         f"— ask again, or watch {log_path}."
     )

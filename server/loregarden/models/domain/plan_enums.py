@@ -193,6 +193,8 @@ class DriveTrigger(StrEnum):
     MEMBER_BLOCKED = "member_blocked"
     #: A done item's work has sat off main past `DRIVE_LANDING_STALL_SECONDS`.
     LANDING_STALLED = "landing_stalled"
+    #: An initiative item's carrying PR fails a required check on its current head.
+    CI_FAILING = "ci_failing"
     #: The autopilot is on, nothing is in flight, and every ready item it tried was refused.
     AUTOPILOT_IDLE = "autopilot_idle"
     #: The thread's own commits sit on its branch where no remote has them,
