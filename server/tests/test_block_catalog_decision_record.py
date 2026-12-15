@@ -439,3 +439,65 @@ def test_the_ux_answers_hold_calls_the_shared_resolver_rather_than_its_own_membe
         "services/ux_answers.py calls `build_catalog` directly, so it reads the library past "
         "the adapter that owns the no-match-versus-could-not-look contract"
     )
+
+
+# ---- C11.4: the stored rows survive the change, the HOLD included ---------------------
+
+#: The platform components this repository publishes itself, read off
+#: `client/src/components/ui`. `client/package.json` declares no
+#: `@lore-eden/ui` dependency, so the shared library publishes no counterpart
+#: for any of these and never will until someone writes one there — naming them
+#: on an operate surface is the honest answer, not an unresolvable name.
+#: Measured on the live control-plane database 2026-12-15 (read-only): 55 of the
+#: 59 stored `operate` rows name at least one of this kind, 310 of 354 names in
+#: total.
+THIS_REPOSITORYS_OWN_PLATFORM_COMPONENTS = (
+    "ModalShell",
+    "Input",
+    "Textarea",
+    "StatusChip",
+    "StaleReadNotice",
+)
+
+CLIENT_UI = Path(__file__).resolve().parents[2] / "client" / "src" / "components" / "ui"
+
+
+@pytest.mark.parametrize("component", THIS_REPOSITORYS_OWN_PLATFORM_COMPONENTS)
+def test_a_platform_component_this_repository_publishes_is_not_held_as_unresolvable(
+    db_session, ticket, component
+):
+    """C11, fourth clause: a stored row still passes the stage it passed before.
+
+    The spec guards the RAISE — `latest_ux_answers` on a row that no longer
+    validates — and this is the same outage through the other door. The hold
+    resolves `standard_components` against `@lore-eden/ui` alone, while the
+    field records "the platform components it is built from" and this
+    repository's platform is its own `client/src/components/ui`, which
+    `client/package.json` does not source from that library at all. So every
+    operate surface naming `ModalShell` is sent back and told to "name the entry
+    `loregarden_list_blocks` returns" — an instruction no agent can satisfy
+    truthfully, because the entry does not exist and writing
+    "none applied: …" beside a component that plainly did apply is a lie the
+    record then carries.
+
+    KILLS: resolving a consuming repository's own component set against a
+    library that repository does not consume. Any resolution universe that
+    admits this platform passes — scoping the hold to workspaces that depend on
+    the kit, resolving against the consuming workspace's components beside the
+    kit's, or reporting rather than holding.
+
+    Parametrized over five names rather than one: the defect is the resolution
+    universe, so a fix that special-cases `ModalShell` leaves the other four.
+    """
+    assert (CLIENT_UI / f"{component}.tsx").is_file(), (
+        f"{component} is no longer a component this repository publishes; re-measure the "
+        "names this test is grounded in before changing it"
+    )
+
+    _record(db_session, ticket, **_operate_output([component]))
+
+    assert _held(db_session, ticket) == "", (
+        f"{component} is this repository's own platform component and the shared library "
+        f"publishes no counterpart, yet the operate surface naming it is sent back: "
+        f"{_held(db_session, ticket)!r}"
+    )

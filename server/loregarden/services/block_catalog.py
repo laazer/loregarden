@@ -410,7 +410,20 @@ def _entry_for(
     package_name: str,
     read: tuple[str, dict[str, tuple[str, ...]]],
 ) -> BlockEntry:
-    relative = module.resolve().relative_to(root.resolve()).as_posix()
+    try:
+        relative = module.resolve().relative_to(root.resolve()).as_posix()
+    except ValueError as exc:
+        # The export chain can leave the kit: a `../../outside/secret` specifier,
+        # or a symlink out of the kit subdirectory. That is a kit this generator
+        # cannot describe, and it is reported as one — `CatalogUnreadable` is the
+        # single exception this module's docstring promises, so a bare
+        # `ValueError` would escape every adapter's catch. The module is NAMED and
+        # nothing of its contents is quoted: a path outside the kit is still the
+        # library's business, not this reply's.
+        raise CatalogUnreadable(
+            f"{module} is outside the kit root {root}, so the export chain leaves the "
+            f"library this catalog describes: {exc}"
+        ) from exc
     prose, tags = read
     paragraphs = [block for block in prose.split("\n\n") if block.strip()]
     what_it_is = paragraphs[0].strip() if paragraphs else ""

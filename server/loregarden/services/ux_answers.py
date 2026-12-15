@@ -50,7 +50,11 @@ from loregarden.services.block_catalog import (
     none_applied_reason,
     resolve_components,
 )
-from loregarden.services.block_catalog_lookup import catalog_was_read, look_up_blocks
+from loregarden.services.block_catalog_lookup import (
+    blocks_covering_name,
+    catalog_was_read,
+    look_up_blocks,
+)
 from loregarden.services.path_claims import is_repo_relative
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from sqlmodel import Session, select
@@ -559,6 +563,16 @@ def _catalog_undecided(session: Session, answers: UxAnswers) -> list[str]:
     seven of them. The name is what makes the hold fixable: "names a component
     the catalog does not provide" is true, and actionable by nobody.
 
+    **The hold is on a name the library already covers, not on every name the
+    library lacks.** `standard_components` records a surface's own platform, and
+    a consuming repository's platform is its own component set — this one's is
+    `client/src/components/ui`, which `client/package.json` sources from no
+    shared library. Resolving every name against the kit alone held 55 of the 59
+    stored operate rows (measured read-only 2026-12-15) and told each to name an
+    entry that will never exist. `blocks_covering_name` is the universe instead:
+    a name the kit covers is a block that was written twice, and a name it covers
+    nothing of is the honest answer.
+
     Scoped to `operate`, like the existing `standard_components` refusal: the
     restraint is Operate's alone, and a refusal keyed on "the record has a mode"
     asks a persuade surface for a component list nobody owes.
@@ -585,16 +599,47 @@ def _catalog_undecided(session: Session, answers: UxAnswers) -> list[str]:
     reply = look_up_blocks(session)
     if not catalog_was_read(reply):
         return owed
+    entries = reply["entries"]
+    # The providers THIS surface has are the ones its own record declares. An
+    # empty set here would skip every entry declaring `@requires` at this call
+    # site unconditionally, so C12's behaviour would be right in the resolver and
+    # wrong everywhere it is used; an operate record naming both `SplitPane` and
+    # the `ThemeProvider` it needs has satisfied the prerequisite and must not be
+    # told otherwise.
     resolution = resolve_components(
-        answers.standard_components, reply["entries"], provided=frozenset()
+        answers.standard_components, entries, provided=_declared_providers(answers)
     )
-    owed.extend(
-        f"standard_components: {name!r} resolves to no block in the shared library — name the "
-        "entry `loregarden_list_blocks` returns, or record the explicit finding "
-        f"'{NONE_APPLIED_PREFIX} <why nothing applied>'"
-        for name in resolution.unresolved
-    )
+    for name in resolution.unresolved:
+        covered = blocks_covering_name(entries, name)
+        if not covered:
+            # The library publishes nothing over this ground, so the name is the
+            # honest answer and not an unresolvable one. See
+            # `blocks_covering_name` for why this is the resolution universe:
+            # holding here instead sends every operate surface in a repository
+            # that does not consume the kit back to name an entry nobody will
+            # ever publish.
+            continue
+        owed.append(
+            f"standard_components: {name!r} resolves to no block in the shared library, which "
+            f"already publishes {', '.join(sorted(covered))} over the same ground — name the "
+            "entry `loregarden_list_blocks` returns, or record the explicit finding "
+            f"'{NONE_APPLIED_PREFIX} <why nothing applied>'"
+        )
     return owed
+
+
+def _declared_providers(answers: UxAnswers) -> frozenset[str]:
+    """The providers the record itself declares, for `resolve_components`.
+
+    A surface's component list is also its provider list: a record that names
+    `ThemeProvider` is a context that has one. Blank entries and explicit
+    none-applied findings name no provider.
+    """
+    return frozenset(
+        name.strip()
+        for name in answers.standard_components
+        if name.strip() and none_applied_reason(name) is None
+    )
 
 
 def _authority_undecided(answers: UxAnswers) -> list[str]:

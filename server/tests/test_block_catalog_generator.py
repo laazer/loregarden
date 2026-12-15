@@ -483,3 +483,30 @@ def test_the_refusal_is_one_exception_type_and_not_a_bare_oserror(tmp_path):
         _build(root)
 
     assert issubclass(unreadable, Exception), "CatalogUnreadable must be an exception type"
+
+
+def test_an_export_chain_that_leaves_the_kit_raises_the_one_promised_type(tmp_path):
+    """C6 — a module the chain reaches outside the kit root is reported, not a bare raise.
+
+    KILLS: `module.resolve().relative_to(root.resolve())` with no catch. A
+    relative `../..` specifier, or a symlink out of the kit subdirectory, is a
+    real shape in a monorepo, and it made `_entry_for` raise a bare `ValueError`
+    — a type this module's docstring does not promise, so R2's total catch is the
+    only thing between it and a transport error out of the MCP tool, and C6's
+    "naming the reason" is unmet because nothing names the module.
+    """
+    unreadable = _unreadable()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.ts").write_text("export const Secret = 1;\n", encoding="utf-8")
+    root = write_kit(
+        tmp_path / "kit",
+        modules={"src/index.ts": "export * from '../../outside/secret';\n"},
+    )
+
+    with pytest.raises(unreadable) as raised:
+        _build(root)
+
+    assert "secret.ts" in str(raised.value), (
+        f"the refusal must name the module that left the kit; got {str(raised.value)!r}"
+    )
