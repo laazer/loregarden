@@ -51,6 +51,9 @@ from loregarden.services.operations.spec import (
 )
 from loregarden.services.operations.stage_asks import STAGE_ASKS
 from loregarden.services.operations.survey_queue import SURVEY_QUEUE
+from loregarden.services.operations.ticket_checkout_release_operations import (
+    TICKET_CHECKOUT_RELEASE_OPERATIONS,
+)
 from loregarden.services.operations.ticket_links import TICKET_LINKS
 from loregarden.services.operations.ticket_lists import TICKET_LISTS
 from loregarden.services.operations.ticket_reads import TICKET_READS
@@ -89,6 +92,7 @@ OPERATIONS: Mapping[OperationId, Operation] = {
         *FALLBACK_CHAIN_OPERATIONS,
         *WORKTREE_SETUP_OPERATIONS,
         *CANARY_PURGE_OPERATIONS,
+        *TICKET_CHECKOUT_RELEASE_OPERATIONS,
         *DISK_OPERATIONS,
         *BLOCK_CATALOG_OPERATIONS,
         *INTERVENTION_OPERATIONS,

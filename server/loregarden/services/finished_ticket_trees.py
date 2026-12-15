@@ -43,6 +43,7 @@ from loregarden.services.invariants import Violation
 from loregarden.services.runs.run_concurrency import ACTIVE_ORCHESTRATION_STATUSES
 from loregarden.services.worktree_lifecycle import (
     KeepReason,
+    ReleaseAnswer,
     finished_tree_keep_reason,
     release_ticket_worktree,
 )
@@ -139,7 +140,11 @@ def release_finished_trees(session: Session, violations: Sequence[Violation]) ->
     for tree in _finished_trees(session):
         if tree.worktree.id not in wanted or tree.reason is not None:
             continue
-        if release_ticket_worktree(session, tree.ticket):
+        # The NAMED member, never the answer's truth value: a refusal and a
+        # parked removal both leave the checkout on disk, and counting either
+        # as a release is what "Released N" used to report.
+        release = release_ticket_worktree(session, tree.ticket)
+        if release.answer is ReleaseAnswer.REMOVED:
             released.append(tree.ticket.external_id)
     if released:
         logger.warning(

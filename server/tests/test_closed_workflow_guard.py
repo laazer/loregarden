@@ -51,7 +51,7 @@ from loregarden.services.invariants import run_invariant
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.tickets.ticket_state_service import choose, derive
 from loregarden.services.workflow_service import WorkflowService, resolve_ticket_stages
-from loregarden.services.workflow_state import set_stage_status
+from loregarden.services.workflow_state import derive_workflow, parse_stage_map, set_stage_status
 from sqlalchemy import text
 from sqlmodel import Session, select
 from tests.factories import make_task_in_tree
@@ -415,6 +415,45 @@ def test_the_wont_do_invariant_repairs_a_row_written_past_the_guard(
     assert second.found == 0
     db_session.refresh(stuck)
     assert (stuck.blocking_issues, stuck.block_kind) == (kept, None)
+
+
+# ---- a waived ticket derives waived (lg-carry-product-3275) ------------------
+
+
+@pytest.fixture(name="unstarted")
+def unstarted_fixture(db_session: Session) -> Ticket:
+    """A real ticket with no stage ever finished.
+
+    Not `stuck`: `_block_a_stage` marks its first stage DONE, and a ticket that
+    finished a stage derives DONE however its tail was waived — which is the
+    behaviour lg-carry-product-3275 AC3 keeps, not the one under test here.
+    """
+    ticket = make_task_in_tree(db_session, "waived ticket census")
+    _, stages = resolve_ticket_stages(db_session, ticket)
+    instance = _instance(db_session, ticket)
+    assert StageStatus.DONE not in parse_stage_map(instance, stages).values()
+    return ticket
+
+
+@pytest.mark.parametrize("writer", WONT_DO_WRITERS.values(), ids=WONT_DO_WRITERS.keys())
+def test_every_writer_that_closes_a_ticket_wont_do_leaves_it_deriving_wont_do(
+    db_session: Session, unstarted: Ticket, writer: Callable[[Session, Ticket], None]
+):
+    """lg-carry-product-3275: a ticket closed wont_do had every open stage
+    rewritten to wont_do by this guard, and `_derive_ticket_state` then read
+    that map as DONE — so the ticket's state and its own derivation disagreed,
+    and any writer that reconciled it without the `wont_do` refusal in `derive`
+    would have flipped it. A census per writer, not one path: this is the test
+    `waived_tickets_read_wont_do` names as `prevented_by`.
+    """
+    writer(db_session, unstarted)
+    db_session.refresh(unstarted)
+
+    _, stages = resolve_ticket_stages(db_session, unstarted)
+    derived = derive_workflow(unstarted, _instance(db_session, unstarted), stages)
+
+    assert unstarted.state == TicketState.WONT_DO
+    assert derived.ticket_state == TicketState.WONT_DO
 
 
 def test_a_superseded_tickets_reason_is_not_a_violation(db_session: Session, stuck: Ticket):

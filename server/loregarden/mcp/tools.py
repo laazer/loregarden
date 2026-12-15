@@ -21,6 +21,9 @@ from loregarden.mcp.block_catalog_tools import (
 from loregarden.mcp.block_ticket_args import normalize_block_ticket
 from loregarden.mcp.branch_moves_tool import TOOL_DEFINITION as BRANCH_MOVES_TOOL_DEFINITION
 from loregarden.mcp.canary_purge_tool import TOOL_DEFINITIONS as CANARY_PURGE_TOOL_DEFINITIONS
+from loregarden.mcp.checkout_release_tool import (
+    TOOL_DEFINITIONS as CHECKOUT_RELEASE_TOOL_DEFINITIONS,
+)
 from loregarden.mcp.criterion_tools import CRITERION_TOOL_DEFINITIONS, settle_criterion_tool
 from loregarden.mcp.deferral_tool import TOOL_DEFINITION as DEFER_TICKET_TOOL_DEFINITION
 from loregarden.mcp.devdocs_tool import TOOL_DEFINITION as DEVDOCS_TOOL_DEFINITION
@@ -912,6 +915,7 @@ TOOL_DEFINITIONS.extend(PUSH_FOOTPRINT_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(FALLBACK_CHAIN_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(WORKTREE_SETUP_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(CANARY_PURGE_TOOL_DEFINITIONS)
+TOOL_DEFINITIONS.extend(CHECKOUT_RELEASE_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(INITIATIVE_PLAN_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(INITIATIVE_MEMBERSHIP_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(FEATURE_LOOP_TOOL_DEFINITIONS + CHAT_WAIT_TOOL_DEFINITIONS)

@@ -49,9 +49,17 @@ function restoredSentence(path: string) {
   );
 }
 
+type WorktreeOverride = Partial<BranchTriageEntry["worktrees"][number]>;
+
+/**
+ * lg-carry-product-3031: every checkout row now carries the two stored fields
+ * from the `worktrees` table. They are "" on 939 of the 958 live rows (98%),
+ * which is why that is the default here rather than something to opt out of.
+ */
 function branchWith(
   paths: string[] = [PATH_ONE],
   linked: BranchTriageEntry["linked_tickets"] = [],
+  overrides: Record<string, WorktreeOverride> = {},
 ): BranchTriageEntry {
   return {
     name: "feature/x",
@@ -64,7 +72,15 @@ function branchWith(
     dirty: false,
     upstream: null,
     diff_options: [],
-    worktrees: paths.map((path) => ({ path, label: path, dirty: false, is_primary: false })),
+    worktrees: paths.map((path) => ({
+      path,
+      label: path,
+      dirty: false,
+      is_primary: false,
+      unresolved_reason: "",
+      parked_at: "",
+      ...(overrides[path] ?? {}),
+    })),
     linked_tickets: linked,
     last_commit: { date: new Date().toISOString(), message: "work" },
     issues: [],
@@ -403,7 +419,9 @@ test("a restored cleanup_failed 200 with no linked ticket does not end in WRITE_
  * nothing in it could take the focus the arrow keys scroll sideways from.
  */
 describe("the worktree path's keyboard path", () => {
-  const regionName = (path: string) => `Path and state of the worktree at ${path}`;
+  // UI-8: one stop reads path, dirty/clean AND the reason, so the label says so.
+  const regionName = (path: string) =>
+    `Path, state and why the worktree at ${path} is still on disk`;
 
   it("is a tab stop that steps on to that row's Delete — AC3", async () => {
     renderModal(branchWith([RESTORED_PATH]));
@@ -435,5 +453,285 @@ describe("the worktree path's keyboard path", () => {
     info.focus();
     fireEvent.keyDown(info, { key: "Escape" });
     expect(onClose).toHaveBeenCalled();
+  });
+});
+
+// ===========================================================================
+// lg-carry-product-3031 — UI-1 … UI-9: why a checkout is still on disk.
+//
+// The question (UI-1, mode = operate): *why is this directory still on disk,
+// and what would make it go?* — answered on the row BEFORE Delete is pressed,
+// from `unresolved_reason` and `parked_at` on the branch-triage snapshot the
+// modal is already handed as its `branch` prop.
+// ===========================================================================
+
+/**
+ * The writer's own sentences, built from `_INTACT_REFUSAL` and `_REASON_CLAUSE`
+ * (server/loregarden/services/worktree_lifecycle.py:478,521) against this
+ * file's live-max checkout path — not invented copy.
+ *
+ * Live, read-only 2026-12-15: 19 of 958 `worktrees` rows carry a reason and
+ * they run 170–338 characters (9 at 170–173, 10 at 310–338). The short one
+ * here lands one character under that band only because its clause is
+ * interpolated against this file's own path rather than the live row's.
+ */
+const STORED_NOTHING_COMMITTED =
+  `Nothing was deleted: ${RESTORED_PATH} is still owned — ` +
+  `its branch holds nothing its base does not.`;
+const STORED_NO_RECEIPT =
+  `Nothing was deleted: ${RESTORED_PATH} is still owned — ` +
+  `nothing on record says its work finished — land the branch, or publish the tree, ` +
+  `and the next sweep will take it.`;
+/** 0 of 958 live rows carry `parked_at`, so every row below using it is HAND-BUILT. */
+const STORED_PARKED_AT = "/repo/.worktrees-releasing/3f1c8a92";
+
+const linked9: BranchTriageEntry["linked_tickets"] = [
+  { id: "uuid-lg-demo-9", external_id: "lg-demo-9", title: "t", state: "done" },
+];
+
+function withReason(path: string, unresolved_reason: string, parked_at = "") {
+  return { [path]: { unresolved_reason, parked_at } };
+}
+
+function rowGroup(path: string): HTMLElement {
+  return screen.getByRole("group", {
+    name: `Path, state and why the worktree at ${path} is still on disk`,
+  });
+}
+
+function reasonLine(path: string): HTMLElement | null {
+  return rowGroup(path).querySelector(".branch-cleanup-refusal-detail");
+}
+
+describe("the standing keep-reason on a checkout row", () => {
+  it("renders the stored sentence with no Delete pressed — UI-1 / UI-9", () => {
+    renderModal(branchWith([RESTORED_PATH], [], withReason(RESTORED_PATH, STORED_NO_RECEIPT)));
+
+    // Nothing was clicked and nothing was fetched: the reason paints with the row.
+    expect(mockRemove).not.toHaveBeenCalled();
+    expect(screen.getByText(STORED_NO_RECEIPT)).toBeInTheDocument();
+    expect(STORED_NO_RECEIPT.length).toBeGreaterThanOrEqual(169);
+    expect(STORED_NO_RECEIPT.length).toBeLessThanOrEqual(338);
+  });
+
+  it("renders it VERBATIM, prefix and all, and does not clamp it — UI-5", () => {
+    renderModal(branchWith([RESTORED_PATH], [], withReason(RESTORED_PATH, STORED_NO_RECEIPT)));
+
+    const line = reasonLine(RESTORED_PATH);
+    expect(line).not.toBeNull();
+    // The sentence repeats the path the row already shows. Stripping that
+    // prefix would be a second parser for the writer's vocabulary (UI-5), so
+    // the whole string is asserted, prefix included.
+    expect(line!.textContent).toBe(STORED_NO_RECEIPT);
+    expect(line!.textContent).toContain(`Nothing was deleted: ${RESTORED_PATH} is still owned`);
+    expect(line!.style.webkitLineClamp).toBe("");
+    expect(line!.style.textOverflow).toBe("");
+    expect(line!.textContent).not.toMatch(/…|\.\.\.$/);
+  });
+
+  it("derives no premise key from the sentence — UI-5", () => {
+    renderModal(
+      branchWith([RESTORED_PATH], [], withReason(RESTORED_PATH, STORED_NOTHING_COMMITTED)),
+    );
+
+    // The enum-backed key stays on the LIVE refusal payload
+    // (`checkout_release._reason_key`), rendered by BranchRefusalBlock's
+    // heading. No key is stored on the `worktrees` row, so a key on screen
+    // here could only have been parsed out of the sentence.
+    const group = rowGroup(RESTORED_PATH);
+    expect(group.textContent).not.toMatch(/nothing_committed|no_receipt|claimant_live/);
+    expect(refusalBlock()).not.toBeInTheDocument();
+  });
+
+  it("sits inside the row's own focusable group, below the path and the chip — UI-4", () => {
+    renderModal(branchWith([RESTORED_PATH], [], withReason(RESTORED_PATH, STORED_NO_RECEIPT)));
+
+    const group = rowGroup(RESTORED_PATH);
+    expect(group).toHaveClass("branch-worktrees-info");
+    const line = reasonLine(RESTORED_PATH);
+    expect(line).not.toBeNull();
+    // Order within the group: <code>path</code>, the dirty/clean chip, then the
+    // reason on its own line. `compareDocumentPosition` reads the real order
+    // rather than trusting the source.
+    const chip = group.querySelector(".branch-worktrees-status")!;
+    expect(chip.compareDocumentPosition(line!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const code = group.querySelector("code")!;
+    expect(code.compareDocumentPosition(line!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("is never louder than the row's Delete — UI-4", () => {
+    renderModal(branchWith([RESTORED_PATH], [], withReason(RESTORED_PATH, STORED_NO_RECEIPT)));
+
+    // `.branch-cleanup-refusal-detail` is --fs-small and muted, which is the
+    // class the bulk modal already uses for the same sentence; a reason styled
+    // by hand on the row is how the two drift apart.
+    expect(reasonLine(RESTORED_PATH)).toHaveClass("branch-cleanup-refusal-detail");
+  });
+
+  /**
+   * HAND-BUILT ROW. 0 of the 958 live `worktrees` rows carry `parked_at`
+   * (read-only, 2026-12-15), so nothing in the live table exercises this and
+   * the fixture is constructed. It is still the row that matters most: a
+   * parked checkout's `parked_at` is the only record of where the bytes went.
+   */
+  it("renders a parked path above the reason, in the error tone — UI-4 / UI-9", () => {
+    renderModal(
+      branchWith(
+        [RESTORED_PATH],
+        [],
+        withReason(RESTORED_PATH, STORED_NO_RECEIPT, STORED_PARKED_AT),
+      ),
+    );
+
+    const group = rowGroup(RESTORED_PATH);
+    const label = group.querySelector(".branch-cleanup-refusal-parked-label");
+    expect(label).not.toBeNull();
+    expect(label!.textContent).toBe("parked at");
+    expect([...group.querySelectorAll("code")].map((n) => n.textContent)).toContain(
+      STORED_PARKED_AT,
+    );
+    // ABOVE the reason: the path the bytes went to is read before why.
+    const line = reasonLine(RESTORED_PATH)!;
+    expect(label!.compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("renders nothing at all where the reason is empty — UI-6", () => {
+    renderModal(branchWith([PATH_ONE, PATH_TWO]));
+
+    // 939 of 958 live rows (98%) carry no reason, so a "no reason recorded"
+    // placeholder would be the normal state and would read as a defect. A path
+    // git knows that the `worktrees` table does not lands here too.
+    expect(reasonLine(PATH_ONE)).toBeNull();
+    expect(reasonLine(PATH_TWO)).toBeNull();
+    expect(document.body.textContent).not.toMatch(/no reason recorded|unknown reason|—\s*$/i);
+    expect(document.querySelectorAll(".branch-cleanup-refusal-detail")).toHaveLength(0);
+  });
+
+  it("adds no loading state and keeps every control live — UI-6", () => {
+    renderModal(branchWith([RESTORED_PATH], [], withReason(RESTORED_PATH, STORED_NO_RECEIPT)));
+
+    expect(document.querySelector(".skeleton, [aria-busy='true']")).toBeNull();
+    expect(screen.getByRole("button", { name: /^Delete$/ })).toBeEnabled();
+    expect(screen.getByText(STORED_NO_RECEIPT)).toBeInTheDocument();
+  });
+
+  it("keeps the branch-with-no-checkouts copy verbatim — UI-6", () => {
+    renderModal(branchWith([]));
+
+    expect(screen.getByText("No worktrees are checked out for this branch.")).toBeInTheDocument();
+    expect(document.querySelectorAll(".branch-cleanup-refusal-detail")).toHaveLength(0);
+  });
+
+  it("reads path, state and reason in one tab stop — UI-8", () => {
+    renderModal(
+      branchWith([RESTORED_PATH], [], withReason(RESTORED_PATH, STORED_NO_RECEIPT, STORED_PARKED_AT)),
+    );
+
+    const group = rowGroup(RESTORED_PATH);
+    expect(group).toHaveAttribute("tabindex", "0");
+    expect(group.textContent).toContain(RESTORED_PATH);
+    expect(group.textContent).toContain("clean");
+    expect(group.textContent).toContain(STORED_NO_RECEIPT);
+    expect(group.textContent).toContain(STORED_PARKED_AT);
+  });
+
+  it("gives the reason line no entrance — UI-8", () => {
+    renderModal(branchWith([RESTORED_PATH], [], withReason(RESTORED_PATH, STORED_NO_RECEIPT)));
+
+    // The line is present when the row paints; it is not a state change, and
+    // BranchRefusalBlock already deliberately has no entrance for that reason.
+    const line = reasonLine(RESTORED_PATH)!;
+    expect(line.style.animation).toBe("");
+    expect(line.style.transition).toBe("");
+  });
+
+  it("shows exactly one Open <external_id> under the list — UI-2", async () => {
+    renderModal(
+      branchWith(
+        [RESTORED_PATH, PATH_TWO],
+        linked9,
+        withReason(RESTORED_PATH, STORED_NO_RECEIPT),
+      ),
+    );
+
+    const opens = screen.getAllByRole("button", { name: "Open lg-demo-9" });
+    expect(opens).toHaveLength(1);
+    // Under the list, never inside a row: UI-2 says no second button on any row.
+    for (const row of document.querySelectorAll(".branch-worktrees-row")) {
+      expect(row.contains(opens[0])).toBe(false);
+    }
+    fireEvent.click(opens[0]);
+    expect(mockNavigate).toHaveBeenCalledWith(expect.stringContaining("uuid-lg-demo-9"));
+  });
+
+  it("shows the receipt sentence once where the branch has no ticket — UI-2", () => {
+    renderModal(
+      branchWith([RESTORED_PATH, PATH_TWO], [], withReason(RESTORED_PATH, STORED_NO_RECEIPT)),
+    );
+
+    const copies = screen.getAllByText(WRITE_A_RECEIPT);
+    expect(copies).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: /^Open / })).not.toBeInTheDocument();
+  });
+
+  it("renders the one exported copy of that sentence, not a second literal — UI-2", () => {
+    // `client/src/components/__tests__/BranchCleanupModal.test.tsx:245` already
+    // keeps its own copy for assertions; a third literal in the component is
+    // what this pins out.
+    // Read off the module rather than imported at the top: a static import of
+    // a name that is still module-private would stop this file compiling, and
+    // the gate at this stage boundary is the typecheck.
+    const notices = jest.requireActual("../BranchRemovalNotices") as Record<string, unknown>;
+    expect(notices.WRITE_A_RECEIPT).toBe(WRITE_A_RECEIPT);
+  });
+
+  it("offers neither ending where no row carries a reason — UI-2", () => {
+    renderModal(branchWith([PATH_ONE, PATH_TWO], linked9));
+
+    expect(screen.queryByRole("button", { name: /^Open / })).not.toBeInTheDocument();
+    expect(document.body.textContent).not.toContain(WRITE_A_RECEIPT);
+  });
+
+  it("keeps the standing reason on screen through a refused removal — UI-7", async () => {
+    mockRemove.mockResolvedValue(refused(RESTORED_PATH, "nothing_committed"));
+    renderModal(branchWith([RESTORED_PATH], [], withReason(RESTORED_PATH, STORED_NO_RECEIPT)));
+
+    deleteRow();
+
+    await waitFor(() => expect(refusalBlock()).toBeInTheDocument());
+    // Never cleared optimistically: the row's reason is the snapshot's, and a
+    // refusal does not change the snapshot.
+    expect(reasonLine(RESTORED_PATH)!.textContent).toBe(STORED_NO_RECEIPT);
+  });
+
+  it("does not hide, grey or replace the reason while a removal is in flight — UI-7", async () => {
+    const pending: { settle?: (value: unknown) => void } = {};
+    mockRemove.mockImplementation(
+      () => new Promise((resolve) => { pending.settle = resolve; }) as never,
+    );
+    renderModal(branchWith([RESTORED_PATH], [], withReason(RESTORED_PATH, STORED_NO_RECEIPT)));
+
+    deleteRow();
+
+    await waitFor(() => expect(screen.getByRole("button", { name: /Deleting/ })).toBeDisabled());
+    expect(reasonLine(RESTORED_PATH)!.textContent).toBe(STORED_NO_RECEIPT);
+    expect(reasonLine(RESTORED_PATH)!.style.opacity).toBe("");
+    pending.settle?.(removed(RESTORED_PATH));
+  });
+
+  it("takes the widest real branch with no filter, grouping, disclosure or cap — UI-3", () => {
+    // The widest branch in the live table has 3 checkout rows (919 have 1, 15
+    // have 2, 3 have 3), and each of the 19 rows carrying a reason sits on a
+    // DISTINCT branch — so at most one reason shows at a time and the modal
+    // stays the existing <ul> in git's own order.
+    const paths = [RESTORED_PATH, PATH_ONE, PATH_TWO];
+    renderModal(branchWith(paths, [], withReason(PATH_ONE, STORED_NOTHING_COMMITTED)));
+
+    const rows = [...document.querySelectorAll(".branch-worktrees-row code")];
+    expect(rows.map((n) => n.textContent)).toEqual(paths);
+    expect(document.querySelectorAll(".branch-cleanup-refusal-detail")).toHaveLength(1);
+    expect(screen.queryByRole("searchbox")).not.toBeInTheDocument();
+    expect(document.querySelector("details")).toBeNull();
+    expect(document.body.textContent).not.toMatch(/show (all|more)|\+\d+ more/i);
   });
 });

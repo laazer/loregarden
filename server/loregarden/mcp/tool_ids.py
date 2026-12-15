@@ -120,6 +120,7 @@ class McpTool(StrEnum):
     REGISTER_CHAT_WAIT = "loregarden_register_chat_wait"
     ASK_EARLIER_STAGE = "loregarden_ask_earlier_stage"
     LIST_BLOCKS = "loregarden_list_blocks"
+    RELEASE_TICKET_CHECKOUT = "loregarden_release_ticket_checkout"
 
     @classmethod
     def try_parse(cls, name: str) -> McpTool | None:
@@ -641,6 +642,11 @@ ORCHESTRATED_DENIED_MCP_ARGUMENTS: dict[McpTool, frozenset[str]] = {
     # the CLI or a chat turn. The local bootstrap stays available to a stage
     # run, so a ticket can still make its own repository.
     McpTool.BOOTSTRAP_WORKSPACE: frozenset({"create_github"}),
+    # `discard_uncommitted` destroys work that exists in one checkout and
+    # nowhere else. The tool itself stays available — an agent clearing its own
+    # closed ticket's clean checkout is what it is for — and only the argument
+    # that drops the work-losing premises is a person's call.
+    McpTool.RELEASE_TICKET_CHECKOUT: frozenset({"discard_uncommitted"}),
 }
 
 #: Why each tool's arguments above are denied, in the words the refused caller
@@ -653,6 +659,11 @@ ORCHESTRATED_DENIAL_REASONS: dict[McpTool, str] = {
     "person authorizes, not an orchestrated run. Bootstrap the local repository without it, "
     "and end `blocked` with a `decision` whose option is the "
     "`loregarden-cli.sh mcp call loregarden_bootstrap_workspace … create_github=true` command.",
+    McpTool.RELEASE_TICKET_CHECKOUT: "it destroys work that exists in this checkout and "
+    "nowhere else, which is a person's call and not an orchestrated run's. Call the tool "
+    "without the argument to clear a checkout that holds nothing, and end `blocked` with a "
+    "`decision` whose option is the `loregarden-cli.sh mcp call "
+    "loregarden_release_ticket_checkout ticket_id=<id> discard_uncommitted=true` command.",
 }
 
 
