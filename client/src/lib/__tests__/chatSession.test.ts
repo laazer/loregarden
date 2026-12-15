@@ -21,6 +21,7 @@ function waitingSession(): ChatSession {
     isStopping: false,
     runStatus: "waiting",
     wait: {
+      id: "wait-1",
       command: "git push origin HEAD",
       log_path: "/tmp/lg-wait/push.log",
       registered_at: "2026-10-27T21:00:00Z",

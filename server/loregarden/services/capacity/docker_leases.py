@@ -22,9 +22,10 @@ difference between a TTL that guesses and one that checks.
 
 **Head-of-line, with one exception.** The drain stops at the first waiter that
 does not fit. A stream of small claims would otherwise starve a large one
-indefinitely. The exception is an agent run's or orchestration's small standing
-claim, which may pass a blocked head when doing so cannot delay it
-(`capacity_passing`). General backfill (lg-machine-resource-1925) is not here.
+indefinitely. The exception is a small host claim (an agent run's standing
+lease, or light work such as a push), which may pass a blocked head when doing
+so cannot delay it (`capacity_passing`). General backfill
+(lg-machine-resource-1925) is not here.
 """
 
 from __future__ import annotations
@@ -469,7 +470,7 @@ def drain_waiters(session: Session) -> list[str]:
     Head-of-line: the walk stops at the first waiter that does not fit rather
     than looking past it for something smaller. Skipping is how a stream of
     light claims starves a heavy one forever. The one claim it does look past
-    the head for is a small standing one that cannot delay it
+    the head for is a small host claim that cannot delay it
     (`_book_next_grant`).
 
     Returns the ids promoted, so a caller can tell an operator what its release

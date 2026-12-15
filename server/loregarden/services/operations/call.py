@@ -13,6 +13,7 @@ from loregarden.services.operations.archetype import ARCHETYPE_OPERATIONS
 from loregarden.services.operations.asserted_claims import ASSERTED_CLAIMS
 from loregarden.services.operations.canary_operations import CANARY_OPERATIONS
 from loregarden.services.operations.canary_purge_operations import CANARY_PURGE_OPERATIONS
+from loregarden.services.operations.chat_wait_operations import CHAT_WAIT_OPERATIONS
 from loregarden.services.operations.claude_login_operations import CLAUDE_LOGIN_OPERATIONS
 from loregarden.services.operations.conceptual import CONCEPTUAL_OPERATIONS
 from loregarden.services.operations.delivery_operations import DELIVERY_OPERATIONS
@@ -88,6 +89,7 @@ OPERATIONS: Mapping[OperationId, Operation] = {
         *DISK_OPERATIONS,
         *INTERVENTION_OPERATIONS,
         *VERSION_OPERATIONS,
+        *CHAT_WAIT_OPERATIONS,
         *CLAUDE_LOGIN_OPERATIONS,
         *CANARY_OPERATIONS,
         *REVIEW_OPERATIONS,

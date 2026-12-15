@@ -140,6 +140,8 @@ class OperationId(StrEnum):
     DISK_TREE = "disk_tree"
     #: Operator interventions per finished ticket, by cause (`intervention_operations.py`).
     INTERVENTION_METRIC = "intervention_metric"
+    #: A chat wait's log, for its card's log modal (`chat_wait_operations.py`).
+    CHAT_WAIT_LOG = "chat_wait_log"
     #: Which commit the server booted on and the page loaded (`version_operations.py`).
     RUNNING_VERSION = "running_version"
     #: Claude Code's interactive login, from Settings (`claude_login_operations.py`).

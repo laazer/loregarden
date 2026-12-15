@@ -6,6 +6,7 @@ import { mergeQueueApi, type MergeQueueEntry, type PrCycleView } from "../../../
 import type { PullRequestCheck, PullRequestStatus } from "../../../../api/ticketPullRequestApi";
 import { PrCyclePrimitive } from "../PrCyclePrimitive";
 import { planPrCycle } from "../prCycle";
+import { SupersededPrCycles, supersededPrCycleParts } from "../prCycleThread";
 import type { PrCyclePart } from "../types";
 
 jest.mock("../../../../api/mergeQueueApi", () => {
@@ -108,12 +109,18 @@ describe("planPrCycle", () => {
   });
 });
 
-function renderCard(part: PrCyclePart, onSubmit?: (content: string) => void) {
+function renderCard(
+  part: PrCyclePart,
+  onSubmit?: (content: string) => void,
+  superseded: ReadonlySet<object> = new Set(),
+) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
   render(
     <QueryClientProvider client={client}>
       <MemoryRouter>
-        <PrCyclePrimitive part={part} onSubmit={onSubmit} />
+        <SupersededPrCycles.Provider value={superseded as ReadonlySet<PrCyclePart>}>
+          <PrCyclePrimitive part={part} onSubmit={onSubmit} />
+        </SupersededPrCycles.Provider>
       </MemoryRouter>
     </QueryClientProvider>,
   );
@@ -180,5 +187,77 @@ describe("PrCyclePrimitive", () => {
 
     await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("HTTP 502: bad gateway"));
     expect(screen.getByRole("button", { name: "Can't read PR" })).toBeDisabled();
+  });
+});
+
+describe("supersededPrCycleParts", () => {
+  it("marks every card for a branch but the newest, and leaves other branches alone", () => {
+    const first = { ...PART, pre_push: "failed" as const };
+    const second = { ...PART };
+    const other = { ...PART, branch: "chat/other" };
+    const otherWorkspace = { ...PART, workspace_slug: "loremaker" };
+    const text = { primitive: "text" as const, content: "pushed again" };
+    const messages = [
+      { id: "m1", role: "assistant", content: "", parts: [first, other] },
+      { id: "m2", role: "assistant", content: "", parts: [text, second, otherWorkspace] },
+    ] as unknown as Parameters<typeof supersededPrCycleParts>[0];
+
+    const superseded = supersededPrCycleParts(messages);
+
+    expect([...superseded]).toEqual([first]);
+  });
+});
+
+describe("PrCyclePrimitive, abandoned", () => {
+  beforeEach(() => jest.resetAllMocks());
+
+  it("collapses a card a later push replaced, without asking GitHub or offering Repair", () => {
+    const part = { ...PART, pre_push: "failed" as const };
+    renderCard(part, jest.fn(), new Set([part]));
+
+    expect(screen.getByText("Superseded")).toBeInTheDocument();
+    expect(screen.getByText("A later push of this branch replaced this card")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Repair" })).toBeNull();
+    expect(screen.queryByRole("list", { name: "Way to the base" })).toBeNull();
+  });
+
+  it("asks GitHub nothing for a replaced card nobody opened", () => {
+    const part = { ...PART };
+    renderCard(part, undefined, new Set([part]));
+
+    expect(screen.getByRole("button", { name: "Show" })).toBeInTheDocument();
+    expect(mockApi.prCycle).not.toHaveBeenCalled();
+  });
+
+  it("opens a replaced card on Show, and reads GitHub only then", async () => {
+    mockApi.prCycle.mockResolvedValue(view(pr()));
+    const part = { ...PART };
+    renderCard(part, undefined, new Set([part]));
+
+    fireEvent.click(screen.getByRole("button", { name: "Show" }));
+
+    expect(await screen.findByRole("button", { name: "Enqueue PR" })).toBeInTheDocument();
+    expect(mockApi.prCycle).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("list", { name: "Way to the base" })).toBeInTheDocument();
+  });
+
+  it("collapses a card whose PR was closed without merging", async () => {
+    mockApi.prCycle.mockResolvedValue(view(pr({ state: "closed" })));
+    renderCard(PART);
+
+    expect(await screen.findByText("PR #42 was closed without merging")).toBeInTheDocument();
+    expect(screen.queryByRole("list", { name: "Way to the base" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Show" }));
+
+    expect(screen.getByRole("list", { name: "Way to the base" })).toBeInTheDocument();
+  });
+
+  it("keeps the newest card for a branch open", async () => {
+    mockApi.prCycle.mockResolvedValue(view(pr()));
+    renderCard(PART, undefined, new Set([{ ...PART }]));
+
+    expect(await screen.findByRole("button", { name: "Enqueue PR" })).toBeInTheDocument();
+    expect(screen.queryByText("Superseded")).toBeNull();
   });
 });
