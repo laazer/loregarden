@@ -98,7 +98,7 @@ class InstallerError(RuntimeError):
     """An install the script refused or could not run; the message says why."""
 
 
-def _git_common_dir(path: Path) -> subprocess.CompletedProcess[str]:
+def git_common_dir(path: Path) -> subprocess.CompletedProcess[str]:
     """Ask git for the repository's shared ``.git`` directory, from any checkout of it."""
     return run_git(
         ["rev-parse", "--path-format=absolute", "--git-common-dir"],
@@ -111,7 +111,7 @@ def _git_common_dir(path: Path) -> subprocess.CompletedProcess[str]:
 
 def primary_checkout() -> Path | None:
     """The checkout the installed blocks should point at, or None outside git."""
-    result = _git_common_dir(settings.repo_root)
+    result = git_common_dir(settings.repo_root)
     if result.returncode != 0:
         logger.warning(
             "cannot find loregarden's primary checkout from %s: %s",
@@ -135,7 +135,7 @@ def is_loregarden(workspace: Workspace, checkout: Path) -> bool:
         return False
     # A workspace that is not a git repository is not loregarden; the installer
     # that runs next reports it as unavailable, with git's reason.
-    result = _git_common_dir(root)
+    result = git_common_dir(root)
     return result.returncode == 0 and Path(result.stdout.strip()).resolve().parent == checkout
 
 
