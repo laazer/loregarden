@@ -14,6 +14,8 @@ from loregarden.models.domain import (
     AgentRun,
     BaxterChatSession,
     ChatSurface,
+    InitiativeDriveWake,
+    InitiativePlan,
     ProcessState,
     Ticket,
     Workspace,
@@ -31,7 +33,9 @@ from loregarden.services.chat_wait import (
     MAX_CHAT_WAIT_CHAIN,
     boot_unknown_copy,
     cap_copy,
+    chain_root,
     continuation_chain,
+    drive_off_copy,
     moved_work,
     settle_wait,
     timeout_copy,
@@ -95,13 +99,61 @@ def _exit_code(log_path: str) -> int | None:
     return recorded_exit_status(Path(f"{log_path}.rc"))
 
 
-def _continue_or_cap(session: Session, wait: ChatWait) -> None:
-    if _origin_in_flight(session, wait) or _sibling_continuation_in_flight(session, wait):
+def held_by_a_turn_in_flight(session: Session, wait: ChatWait) -> bool:
+    """Whether continuing this wait now would run two turns of its thread at once.
+
+    Read by the invariant as well, so what it reports is what the repair can act
+    on: a wait held here is waiting for a turn, not stranded.
+    """
+    return _origin_in_flight(session, wait) or _sibling_continuation_in_flight(session, wait)
+
+
+def driven_while_off(session: Session, wait: ChatWait) -> bool:
+    """Whether the turns this wait would continue began with a Drive wake, and Drive is off.
+
+    Off has to mean the thread stops working by itself. Before this, the waits a
+    Drive turn registered went on starting turns after the operator turned Drive
+    off, and on 2026-12-15 one of those turns read Drive off and turned it back
+    on. A chain a person started is theirs, and continues whatever Drive is.
+    """
+    root = chain_root(session, wait.origin_run_id)
+    wake = session.exec(
+        select(InitiativeDriveWake).where(InitiativeDriveWake.run_id == root)
+    ).first()
+    if wake is None:
+        return False
+    plan = session.get(InitiativePlan, wake.initiative_id)
+    return plan is None or not plan.drive
+
+
+def _continue_or_cap(session: Session, wait: ChatWait, now: datetime) -> None:
+    if held_by_a_turn_in_flight(session, wait):
+        # Held, but not forever. A thread the drive loop keeps waking always has
+        # a turn in flight, so a dead child's wait would otherwise be passed over
+        # on every poll for the life of the session, reading "in flight" to the
+        # operator for a process that exited hours ago. Past its own deadline the
+        # wake is moot anyway — later turns have read the world since — so it
+        # times out exactly as an alive child past the deadline does.
+        if _past_deadline(wait, now):
+            settle_wait(
+                session,
+                wait,
+                ChatWaitStatus.TIMED_OUT,
+                message=timeout_copy(wait.command, wait.log_path),
+            )
         return
     wait.exit_code = _exit_code(wait.log_path)
     wait.log_tail = _log_tail(wait.log_path)
     session.add(wait)
     session.commit()
+    if driven_while_off(session, wait):
+        settle_wait(
+            session,
+            wait,
+            ChatWaitStatus.CANCELLED,
+            message=drive_off_copy(wait.command, wait.log_path),
+        )
+        return
     chain = continuation_chain(session, wait.origin_run_id)
     # This wait's own child is the newest evidence: when it pushed or merged, the
     # turn that started it moved work, whatever the turns before it did.
@@ -202,7 +254,7 @@ def _handle_wait(
             )
         return
     if state is ProcessState.GONE:
-        _continue_or_cap(session, wait)
+        _continue_or_cap(session, wait, now)
         return
     # UNKNOWN
     if on_unknown is ChatWaitUnknownPolicy.INTERRUPT:

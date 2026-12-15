@@ -37,6 +37,7 @@ from loregarden.services.base_delivery import base_shas
 from loregarden.services.git.git_automation_config import base_branch
 from loregarden.services.git.git_merge_noco import is_ancestor, rev
 from loregarden.services.git.git_subprocess import run_git
+from loregarden.services.settled_refs import SETTLED_PREFIX
 from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.workspace_paths import resolve_workspace_root
 from sqlmodel import Session
@@ -106,15 +107,31 @@ def _refuse_an_unrecordable_ticket(ticket: Ticket, reason: str) -> None:
         )
 
 
-def _reached_by_a_ref(repo_root: Path, sha: str) -> bool:
-    """Whether any ref in ``repo_root`` reaches ``sha``.
+#: The namespaces `record_base_holdings` reads a landing from: the tree's local
+#: branch and the tips `settled_refs` keeps. Nothing it reads is a
+#: remote-tracking ref, a tag or a pull head.
+_RECORDER_REFS = ("refs/heads/", SETTLED_PREFIX)
 
-    Asked of a landing, this is whether `record_base_holdings` still has
-    anything to read: it answers by ancestry, against the tree's tip, the
-    publishes' cuts and `settled_refs`, every one of them a ref.
+
+def _reached_by_a_ref(repo_root: Path, sha: str) -> bool:
+    """Whether a ref `record_base_holdings` reads reaches ``sha``.
+
+    Asked of a landing, this is whether the recorder still has anything to
+    read: it answers by ancestry, against the tree's tip, the publishes' cuts
+    and `settled_refs`. Only those namespaces count. A stale
+    `refs/remotes/origin/integration/*` left after the local branch moved on
+    reaches lg-improved-memory-804's and lg-bug-hole-574's landings, and the
+    recorder never reads it, so counting it refused both forever.
     """
     listed = run_git(
-        ["for-each-ref", "--contains", sha, "--count=1", "--format=%(refname)"],
+        [
+            "for-each-ref",
+            "--contains",
+            sha,
+            "--count=1",
+            "--format=%(refname)",
+            *_RECORDER_REFS,
+        ],
         cwd=str(repo_root),
         check=False,
         capture_output=True,
@@ -157,8 +174,8 @@ def _refuse_a_landing_the_recorder_can_answer(ticket: Ticket, repo_root: Path) -
     if _reached_by_a_ref(repo_root, ticket.landed_sha):
         raise ValueError(
             f"{ticket.external_id} landed through the pipeline at {ticket.landed_sha[:12]}, "
-            "which a ref still reaches; `record_base_holdings` records when the base takes "
-            "that landing"
+            "which a branch or settled ref still reaches; `record_base_holdings` records "
+            "when the base takes that landing"
         )
 
 

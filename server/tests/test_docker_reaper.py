@@ -37,6 +37,7 @@ from loregarden.services.capacity import docker_leases, docker_reaper
 from loregarden.services.capacity.capacity_line import wait_while_line_moves
 from loregarden.services.capacity.docker_probe import DockerLiveness
 from sqlmodel import Session
+from tests.capacity_ceiling import pin_docker_ceiling
 from tests.factories import make_agent_run, make_workspace
 
 NOW = datetime(2026, 9, 9, 12, 0, tzinfo=timezone.utc)
@@ -54,14 +55,7 @@ def session_fixture(isolated_db):
 
 @pytest.fixture(name="ceiling", autouse=True)
 def ceiling_fixture(session):
-    pool = docker_leases.load_pool(session)
-    pool.ceiling_cpus = 8.0
-    pool.ceiling_memory_mb = 8192
-    pool.ceiling_leases = 8
-    pool.ceiling_source = DockerCeilingSource.CONFIG_OVERRIDE
-    session.add(pool)
-    session.commit()
-    return pool
+    return pin_docker_ceiling(session)
 
 
 class NoLivenessProbe:

@@ -29,12 +29,19 @@ from pathlib import Path
 from loregarden.models.domain import Ticket, Workspace
 from loregarden.services.branch_names import resolve_ticket_branch
 from loregarden.services.canary_guard import canary_refusal
-from loregarden.services.git.git_automation_config import base_branch
+from loregarden.services.git.git_automation_config import (
+    base_branch,
+    enabled_steps,
+    resolve_git_automation,
+)
 from loregarden.services.git.git_merge_noco import (
+    MergeOutcome,
+    MoveRef,
     describe_signing,
     first_containing,
     is_ancestor,
     merge_preview,
+    merge_tips,
     merge_without_checkout,
     read_branch_tips,
     rev,
@@ -48,6 +55,12 @@ from loregarden.services.land_verification import (
     record_land_verification,
 )
 from loregarden.services.landing_carried_work import empty_landing
+from loregarden.services.landing_race import (
+    LANDING_SWAP_ATTEMPTS,
+    kept_losing,
+    lost_to_a_sibling,
+    remerge_conflicted,
+)
 from loregarden.services.landing_refused import Refusal, refusal_at_tips
 from loregarden.services.landing_uncommitted import describe_uncommitted, uncommitted_at_landing
 from loregarden.services.target_branch import (
@@ -193,6 +206,63 @@ def _recording_the_verification(
     file_receipt(landing.recorded_sha, None)
 
 
+def _merge_onto_the_tip_that_wins(
+    repo_root: Path,
+    *,
+    target: str,
+    source: str,
+    subject: str,
+    verify: Callable[[str], VerifyOutcome] | None,
+    verification: LandVerifier | None,
+    move: MoveRef,
+) -> tuple[MergeOutcome, str]:
+    """Merge ``source`` into ``target``, re-running when a sibling wins the ref.
+
+    The lease is explicit: every attempt reads the target's tip itself and hands
+    that exact sha to the compare-and-swap, so a ref advanced between the read
+    and the swap is refused by git rather than overwritten. When that refusal is
+    a lost race (`landing_race.lost_to_a_sibling`), the attempt is abandoned and
+    the next one re-reads the tip from the repository, re-merges onto the commit
+    that won, re-verifies that candidate, and swaps again — the recovery path
+    and the ordinary path are the same code, holding no state across attempts.
+
+    The loop finds its own end: it stops on a landing, on a source the target
+    already contains (a sibling landed this very work), on a conflict, on a
+    refused verification, on a refusal that is not a race, and at
+    `LANDING_SWAP_ATTEMPTS`. Nothing outside it has to turn it off.
+
+    Returns the final outcome and the words to block with.
+    """
+    attempts = 0
+    while True:
+        attempts += 1
+        tips = read_branch_tips(repo_root, target, source)
+        compared_against = tips.of(target)
+        outcome = merge_tips(
+            repo_root,
+            tips,
+            target=target,
+            source=source,
+            subject=subject,
+            verify=verify,
+            move=move,
+        )
+        verdict = verification.verdict if verification is not None else None
+        refused = verdict is not None and not verdict[1].ok
+        if not lost_to_a_sibling(
+            repo_root,
+            target,
+            compared_against=compared_against,
+            outcome=outcome,
+            verification_refused=refused,
+        ):
+            if outcome.conflicted and attempts > 1:
+                return outcome, remerge_conflicted(target, attempts=attempts, detail=outcome.detail)
+            return outcome, outcome.detail
+        if attempts >= LANDING_SWAP_ATTEMPTS:
+            return outcome, kept_losing(target, attempts=attempts, detail=outcome.detail)
+
+
 def land_ticket(session: Session, ticket: Ticket, workspace: Workspace) -> LandResult:
     """Merge the ticket's branch into its target and record where it landed.
 
@@ -278,12 +348,13 @@ def _land(session: Session, ticket: Ticket, workspace: Workspace) -> LandResult:
         # No verifier, no verify: `test_land_verification`'s mutation control
         # removes the wiring by making this None, and must still measure it.
         landing.verifier = verification
-        outcome = merge_without_checkout(
+        outcome, detail = _merge_onto_the_tip_that_wins(
             repo_root,
             target=target,
             source=branch,
             subject=subject,
             verify=landing.verify if verification is not None else None,
+            verification=verification,
             move=mover(
                 session,
                 workspace,
@@ -298,7 +369,7 @@ def _land(session: Session, ticket: Ticket, workspace: Workspace) -> LandResult:
                 ok=False,
                 branch=branch,
                 target=target,
-                detail=outcome.detail,
+                detail=detail,
                 conflicted_files=outcome.conflicted_files,
                 verification_refusal=(
                     verdict[1] if verdict is not None and not verdict[1].ok else None
@@ -309,14 +380,17 @@ def _land(session: Session, ticket: Ticket, workspace: Workspace) -> LandResult:
             landed = _already_landed_at(repo_root, ticket, target, outcome.sha)
             if (ticket.landed_sha, ticket.landed_branch) != (landed, target):
                 _record(session, ticket, landed, target, landing)
+            backup = _back_up_target(repo_root, ticket, workspace, target)
             return LandResult(
                 ok=True,
                 branch=branch,
                 target=target,
                 landed_sha=landed,
+                detail=backup,
                 skipped=LandSkip.ALREADY_LANDED,
             )
         _record(session, ticket, outcome.sha, target, landing)
+        backup = _back_up_target(repo_root, ticket, workspace, target)
         logger.info(
             "Landed %s (%s) on %s as %s (%s)",
             ticket.external_id,
@@ -333,8 +407,41 @@ def _land(session: Session, ticket: Ticket, workspace: Workspace) -> LandResult:
             # A workspace that configured no commands lands as it always did, and
             # the result says nobody checked it rather than letting that read as a
             # pass (AC20).
-            detail=verification.note if verification else "",
+            detail=" ".join(filter(None, (verification.note if verification else "", backup))),
         )
+
+
+def _back_up_target(
+    repo_root: Path,
+    ticket: Ticket,
+    workspace: Workspace,
+    target: str,
+) -> str:
+    """Push the integration branch this landing is now on; say so when it failed.
+
+    Landed work that lives only on a local branch is lost by a gc, a `branch -D`
+    or a reclone, and nothing reads a local-only branch back
+    (lg-carry-product-3294). The push is not allowed to fail the landing — the
+    work is committed and refusing it would be worse — so a failure comes back as
+    text on the result and is logged; `landings_reach_a_remote` carries the
+    branch on a later pass.
+
+    Only in a workspace whose git automation pushes: a chain that stops before
+    the push publishes nothing by design, and its branches are expected to stay
+    put.
+    """
+    # Imported here: landing_backup reaches `invariants`, which reaches
+    # `landing` through the ticket service, which imports this module.
+    from loregarden.services.landing_backup import push_branch
+
+    if "push" not in enabled_steps(resolve_git_automation(workspace, ticket)):
+        return ""
+    if push_branch(repo_root, target):
+        return ""
+    return (
+        f"landed, but {target} could not be pushed: the work is on a local branch only, "
+        f"and landings_reach_a_remote will carry it."
+    )
 
 
 def _ready_to_merge(

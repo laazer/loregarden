@@ -46,6 +46,7 @@ from loregarden.services.base_delivery import record_base_holdings
 from loregarden.services.capacity.agent_overuse import sample_agent_overuse
 from loregarden.services.capacity.docker_reaper import reap_docker_leases
 from loregarden.services.chat_feature_loop import advance_feature_loops
+from loregarden.services.chat_turn_liveness_invariant import PENDING_CHAT_TURNS_NAME_A_LIVE_AGENT
 from loregarden.services.chat_wait_invariant import OUTSTANDING_CHAT_WAITS_NAME_A_LIVE_CHILD
 from loregarden.services.chat_wait_watch import poll_chat_waits
 from loregarden.services.closed_ticket_orchestrations import (
@@ -56,6 +57,10 @@ from loregarden.services.done_ticket_ship import (
     probe_all_workspaces,
     retract_resolved_ships,
 )
+from loregarden.services.ghost_waiter_invariant import (
+    WAITING_LEASES_NAME_A_LIVE_LAUNCHER,
+)
+from loregarden.services.in_server_lease_invariant import IN_SERVER_HOLDS_RENEW_OR_END
 from loregarden.services.integration_branch_health import check_integration_branches
 from loregarden.services.intervention_review import run_weekly_reviews
 from loregarden.services.invariant_registry import (
@@ -128,6 +133,7 @@ from loregarden.services.invariant_registry import (
     NO_TICKET_IS_BLOCKED_BY_A_LIVE_RUN,
     NO_TICKET_IS_BLOCKED_BY_A_REFUSED_LAUNCH,
     NO_TICKET_IS_STRANDED_BY_A_REFUSED_OVERLAP_WAIT,
+    NO_TWO_PUSHES_OF_ONE_REF_RUN_TWO_SUITES,
     NO_WAIT_LOOP_THROUGH_A_PARENT,
     NO_WORKSPACE_RUNS_ON_AN_UNPINNED_STUB,
     ONE_WAITING_ENTRY_PER_TICKET,
@@ -187,6 +193,7 @@ from loregarden.services.invariant_registry import (
     WORKTREE_PARKED_AT_NAMES_A_LIVE_PATH,
 )
 from loregarden.services.invariants import Invariant, run_invariant
+from loregarden.services.landing_backup import LANDINGS_REACH_A_REMOTE
 from loregarden.services.network_wait_resume import resume_network_waits
 from loregarden.services.nightly_canary import settle_canaries, start_due_canaries
 from loregarden.services.orphaned_orchestrations import ORCHESTRATIONS_OUTLIVE_NO_DRIVER
@@ -203,6 +210,7 @@ from loregarden.services.runs.run_service import (
     settle_orphaned_agent_runs,
     settle_stranded_stages,
 )
+from loregarden.services.scratch_space_invariant import SCRATCH_VOLUMES_HOLD_A_SUITE
 from loregarden.services.stranded_drives import FAILED_DRIVES_CONTINUE_PAST_FINISHED_STAGES
 from loregarden.services.temp_holders import sweep_orphaned_holders
 from loregarden.services.terminal_stage_sweep import finish_parked_terminal_tickets
@@ -566,6 +574,9 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # only remaining wait was the illegal one (release requires an edge).
     _invariant(NO_TICKET_DEPENDS_ON_AN_ANCESTOR),
     _invariant(NO_WAIT_LOOP_THROUGH_A_PARENT, at_startup=False),
+    # Report-only, and not at startup: a pair is live only while both suites
+    # run, so a boot-time reading says nothing about a race that has ended.
+    _invariant(NO_TWO_PUSHES_OF_ONE_REF_RUN_TWO_SUITES, at_startup=False),
     _invariant(FOLLOW_UPS_LEAVE_THEIR_SOURCE, at_startup=False),
     _invariant(RUN_FILINGS_ARE_FINDINGS, at_startup=False),
     _invariant(LANDINGS_SURVIVE_THEIR_BRANCH, at_startup=False),
@@ -680,6 +691,27 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # A chat thread still waiting on a child that has exited: the watcher's own
     # pass continues it (lg-carry-product-3302).
     _invariant(OUTSTANDING_CHAT_WAITS_NAME_A_LIVE_CHILD),
+    # A chat turn spared at boot because its agent was still alive, or unknown:
+    # settled once that pid is provably gone (lg-carry-product-3340). Not at
+    # startup — the boot reaper has just run, and a turn spared there is spared
+    # on purpose; this pass is what settles it later.
+    _invariant(PENDING_CHAT_TURNS_NAME_A_LIVE_AGENT, at_startup=False),
+    # The scratch volume every test suite writes its basetemp to, against the
+    # largest suite the hooks have measured on it (lg-carry-product-3354). Not at
+    # startup: it shells out to the reaper, and boot is not where that belongs.
+    _invariant(SCRATCH_VOLUMES_HOLD_A_SUITE, at_startup=False),
+    # Waiters holding a place in line for a command that is gone — a pre-push
+    # hook orphaned by a killed `git push` (lg-carry-product-3338). At startup
+    # too: a restart is exactly when the board carries ghosts from the session
+    # that ended, and the check is two reads and a `kill(pid, 0)`.
+    _invariant(WAITING_LEASES_NAME_A_LIVE_LAUNCHER),
+    # Capacity held by work inside this process that stopped renewing, or that
+    # promised no renew at all (lg-carry-product-3343). At startup too: a
+    # restart leaves exactly those behind, and the check is one read.
+    _invariant(IN_SERVER_HOLDS_RENEW_OR_END),
+    # Landed work that reaches no remote ref (lg-carry-product-3294). Not at
+    # startup: the repair pushes, and boot is not where a network call belongs.
+    _invariant(LANDINGS_REACH_A_REMOTE, at_startup=False),
     # A finished run's CLI card can never be answered; close it (3115).
     _invariant(FINISHED_RUNS_LEAVE_NO_WAITING_APPROVAL),
     _invariant(IDLE_TICKETS_ARE_HELD),

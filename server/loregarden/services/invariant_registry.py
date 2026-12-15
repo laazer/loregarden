@@ -31,6 +31,9 @@ from loregarden.services.chat_cancel_invariant import (
     CHAT_TURNS_CANCELLED_WHILE_QUEUED_STAY_UNSTARTED,
 )
 from loregarden.services.chat_stop_invariant import STOPPED_TRIAGE_TURNS_KEEP_THE_STOP
+from loregarden.services.chat_turn_liveness_invariant import (
+    PENDING_CHAT_TURNS_NAME_A_LIVE_AGENT,
+)
 from loregarden.services.chat_wait_invariant import OUTSTANDING_CHAT_WAITS_NAME_A_LIVE_CHILD
 from loregarden.services.cleared_piece_evidence import CLEARED_PIECES_NAME_ADMITTED_EVIDENCE
 from loregarden.services.closed_ticket_answers import CLOSED_TICKETS_TAKE_NO_ANSWERS
@@ -53,16 +56,23 @@ from loregarden.services.done_ticket_blocks import (
     DONE_TICKETS_CARRY_NO_BLOCK,
     WONT_DO_TICKETS_CARRY_NO_BLOCK,
 )
+from loregarden.services.duplicate_push_invariant import (
+    NO_TWO_PUSHES_OF_ONE_REF_RUN_TWO_SUITES,
+)
 from loregarden.services.external_run_boundary import EXTERNAL_RUNS_RECORD_THEIR_START
 from loregarden.services.fanout_attempt_invariant import (
     FANOUT_ATTEMPTS_END_WITH_THEIR_RUN,
     SETTLED_ATTEMPTS_LEAVE_NO_SPARE_TREE,
+)
+from loregarden.services.ghost_waiter_invariant import (
+    WAITING_LEASES_NAME_A_LIVE_LAUNCHER,
 )
 from loregarden.services.handoff_deferral_invariant import (
     HANDOFFS_DEFER_NO_REQUIRED_ITEM,
     HANDOFFS_LEAVE_NO_REQUIRED_ITEM_UNFINISHED,
 )
 from loregarden.services.idle_run_invariant import IDLE_TICKETS_ARE_HELD
+from loregarden.services.in_server_lease_invariant import IN_SERVER_HOLDS_RENEW_OR_END
 from loregarden.services.invariants import Invariant
 from loregarden.services.land_verification_invariant import (
     LAND_VERIFICATION_RAN,
@@ -73,6 +83,7 @@ from loregarden.services.land_verification_receipt_writer import (
 from loregarden.services.land_verify_checkout_invariant import (
     ABANDONED_LAND_VERIFY_CHECKOUTS_ARE_RECLAIMED,
 )
+from loregarden.services.landing_backup import LANDINGS_REACH_A_REMOTE
 from loregarden.services.landing_invariants import (
     DELIVERIES_OUTSIDE_THE_PIPELINE_ARE_RECORDED,
     DONE_TICKET_SHIP_IS_OBSERVABLE,
@@ -147,6 +158,7 @@ from loregarden.services.scope_invariants import (
     UNDECIDED_FINDINGS_DO_NOT_RUN,
     UNRESOLVED_OPEN_SHRINK_IS_AUDITED,
 )
+from loregarden.services.scratch_space_invariant import SCRATCH_VOLUMES_HOLD_A_SUITE
 from loregarden.services.staged_removal_blocks import (
     NO_COMMIT_IS_REFUSED_FOR_A_PATH_GIT_CANNOT_MATCH,
 )
@@ -271,6 +283,7 @@ INVARIANTS: tuple[Invariant, ...] = (
     NO_TICKET_IS_BLOCKED_BY_A_LIVE_RUN,
     NO_TICKET_IS_STRANDED_BY_A_REFUSED_OVERLAP_WAIT,
     NO_TICKET_DEPENDS_ON_AN_ANCESTOR,
+    NO_TWO_PUSHES_OF_ONE_REF_RUN_TWO_SUITES,
     LANDED_WORK_IS_COMMITTED,
     LANDINGS_CARRY_THE_WORK,
     LAND_VERIFICATION_RAN,
@@ -305,6 +318,11 @@ INVARIANTS: tuple[Invariant, ...] = (
     STOPPED_TRIAGE_TURNS_KEEP_THE_STOP,
     OUTSTANDING_CHAT_WAITS_NAME_A_LIVE_CHILD,
     CHAT_TURNS_CANCELLED_WHILE_QUEUED_STAY_UNSTARTED,
+    PENDING_CHAT_TURNS_NAME_A_LIVE_AGENT,
+    SCRATCH_VOLUMES_HOLD_A_SUITE,
+    WAITING_LEASES_NAME_A_LIVE_LAUNCHER,
+    IN_SERVER_HOLDS_RENEW_OR_END,
+    LANDINGS_REACH_A_REMOTE,
     FINISHED_RUNS_LEAVE_NO_WAITING_APPROVAL,
     IDLE_TICKETS_ARE_HELD,
     STALE_STAGE_CARDS_ARE_CLOSED,
