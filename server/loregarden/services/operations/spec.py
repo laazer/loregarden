@@ -212,6 +212,8 @@ class OperationId(StrEnum):
     VISUAL_QA_RESULT_RECORD = "visual_qa_result_record"
     UX_ANSWERS_RECORD = "ux_answers_record"
     FIX_COVERAGE_RECORD = "fix_coverage_record"
+    FRICTION_RECORD = "friction_record"
+    FRICTION_EVIDENCE_READ = "friction_evidence_read"
 
     #: What the shared UI library already provides, read at decision time rather
     #: than rendered into every prompt (`block_catalog_operations.py`).

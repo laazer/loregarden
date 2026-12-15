@@ -24,6 +24,7 @@ from loregarden.services.operations.disk_operations import DISK_OPERATIONS
 from loregarden.services.operations.docker_capacity_operations import DOCKER_CAPACITY_OPERATIONS
 from loregarden.services.operations.fallback_chain_operations import FALLBACK_CHAIN_OPERATIONS
 from loregarden.services.operations.fix_coverage_operations import FIX_COVERAGE_OPERATIONS
+from loregarden.services.operations.friction_operations import FRICTION_OPERATIONS
 from loregarden.services.operations.github_issue_operations import GITHUB_ISSUE_OPERATIONS
 from loregarden.services.operations.handoff_operations import HANDOFF_OPERATIONS
 from loregarden.services.operations.initiatives import INITIATIVES
@@ -117,6 +118,7 @@ OPERATIONS: Mapping[OperationId, Operation] = {
         *VISUAL_QA_OPERATIONS,
         *UX_ANSWERS_OPERATIONS,
         *FIX_COVERAGE_OPERATIONS,
+        *FRICTION_OPERATIONS,
     )
 }
 

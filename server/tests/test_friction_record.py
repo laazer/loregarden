@@ -59,7 +59,12 @@ from tests.friction_helpers import (  # noqa: F401 - fixtures by name
 
 def file_friction(session: Session, ticket: Ticket, **overrides: Any) -> dict[str, Any]:
     """File through the surface an agent actually calls, and return the result."""
-    arguments = record_values(ticket_id=ticket.external_id, **overrides)
+    # The ticket is a DEFAULT an override replaces, not a second value for one
+    # argument: `file_friction(..., ticket_id="lg-no-such-ticket-9999")` is how
+    # R8 is exercised, and passing both raised TypeError before anything was
+    # filed — which `pytest.raises(ValueError)` then reported as the refusal
+    # never happening (implement, run_773202).
+    arguments = record_values(**{"ticket_id": ticket.external_id, **overrides})
     return json.loads(execute_tool(session, RECORD_TOOL, arguments))
 
 

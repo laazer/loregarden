@@ -434,7 +434,22 @@ def test_only_the_two_writers_and_the_evidence_endpoint_read_the_friction_packag
     assert importers == {
         "services/operations/friction_operations.py",
         "services/initiative_plan_service.py",
-        "api/initiatives.py",
+        # F7.8's own two, restored. Test-design corrected them to three on the
+        # reading that `api/initiatives.py` reads the rows itself, but this
+        # repository holds every REST route to running an Operation
+        # (`test_operations.py::test_every_rest_route_runs_an_operation_or_is_in_the_ledger`,
+        # whose ledger is debt, not a home for a new route). So the evidence
+        # read is a REST-ONLY operation — MCP and CLI unavailable with reasons,
+        # which is what AC12's "no MCP read tool" asks for anyway — and it lives
+        # in the writer's module. The spec was right and the correction was not.
+        #
+        # The third is ui-design's requirement that friction have "a place in
+        # loregarden.testing.prod_shape", which cannot write a `friction_loops`
+        # row without `loop_key_for`; copying the key derivation instead is the
+        # fork AC6 forbids outright. A fixture builder is not a second answer to
+        # either question, which is what this census exists to refuse.
+        # (implement, run_773202)
+        "testing/prod_shape_friction.py",
     }, f"unexpected readers of the friction package: {sorted(importers)}"
 
 
