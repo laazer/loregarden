@@ -2237,6 +2237,17 @@ label:is(
   padding: 20px 18px 40px;
 }
 
+/*
+ * The plan review table is the surface the operator reads hundreds of rows in,
+ * not a summary beside the chat, so the pane carrying it takes the room its six
+ * columns need (~770px plus the pane's padding). Without this the pane stays at
+ * its 400px basis whatever the monitor, and `Relates to` is never on screen.
+ */
+.ticket-studio-drafts--plan {
+  flex: 1 1 820px;
+}
+
+
 /* Too narrow for three columns at their floors (200 + 320 + 280): one column
    that scrolls, in the same order. */
 @container studio (max-width: 799px) {

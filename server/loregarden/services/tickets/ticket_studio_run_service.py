@@ -146,7 +146,9 @@ def execute_studio_turn_background(assistant_id: str) -> None:
                 status="complete",
                 parts_json=settled.parts_json,
             )
-            apply_settled_turn(session, row, settled.content, mode=mode)
+            apply_settled_turn(
+                session, row, settled.content, mode=mode, expand_ref=assistant.expand_ref
+            )
             row.updated_at = utcnow()
             session.add(row)
             session.commit()

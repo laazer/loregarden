@@ -397,6 +397,16 @@ export const BASELINE: readonly BaselineEntry[] = [
     note: "tab stop in the subtree: <Link> components/TopbarPageSlot.tsx:78",
   },
   {
+    selector: ".plan-review-created",
+    reason: "focusable-descendant",
+    note: "tab stop in the subtree: <a> components/studio/TicketStudioPlanReview.tsx:401",
+  },
+  {
+    selector: ".plan-review-table-wrap",
+    reason: "focusable-descendant",
+    note: "tab stops in the subtree: row checkboxes and title buttons, components/studio/TicketStudioPlanReview.tsx",
+  },
+  {
     selector: ".plan-gantt-scroll",
     reason: "focusable-descendant",
     note: "tab stop in the subtree: <Button> components/initiatives/plan/InitiativeGantt.tsx:460",
