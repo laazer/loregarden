@@ -106,8 +106,35 @@ from loregarden.services.tickets.ticket_workspace_binding import workspace_for_t
 from loregarden.services.unresolved_ledger import LedgerActor, settle_unresolved
 from loregarden.services.workflow_routing import apply_stage_route
 from loregarden.services.workflow_state import parse_stage_map, set_stage_status
-from loregarden.services.worktree_lifecycle import release_ticket_worktree
+from loregarden.services.worktree_lifecycle import (
+    ReleaseAnswer,
+    TicketRelease,
+    release_ticket_worktree,
+)
 from sqlmodel import Session, select
+
+#: The two answers that leave a directory behind. NOT_ATTEMPTED is not one of
+#: them: a ticket with no active checkout row has nothing on disk to report.
+_CHECKOUT_STAYED = (ReleaseAnswer.REFUSED, ReleaseAnswer.PARKED)
+
+
+def _report_a_checkout_that_stayed(ticket: Ticket, release: TicketRelease) -> None:
+    """Say that a finished ticket's directory is still there, and why.
+
+    Read by its NAMED member, never the answer's truth value: a refusal and a
+    parked removal both leave the checkout on disk, and `if
+    release_ticket_worktree(...)` counted either as a removal.
+    `retire_worktree` already logs the WORKTREE's id; this names the TICKET,
+    which is what a person asking "why is this directory still here" has in
+    hand, and `loregarden_release_ticket_checkout` is how an agent clears it
+    once the work is known to be discarded.
+    """
+    if release.answer in _CHECKOUT_STAYED:
+        logger.warning(
+            "%s finished and its checkout stays on disk: %s",
+            ticket.external_id,
+            release.detail or release.answer.value,
+        )
 
 
 def _orch_code() -> str:
@@ -1182,7 +1209,9 @@ class OrchestrationCallbackService:
         self._finish_orchestration_run(orch_run, status=status, message=message)
         # A finished ticket's tree has nothing left to run in it, and leaving
         # it costs a directory and a branch checkout that blocks the next one.
-        release_ticket_worktree(self.session, ticket)
+        # The answer is read by its NAMED member: a refusal records its reason
+        # on the row, and a tree still on disk must not be logged as gone.
+        _report_a_checkout_that_stayed(ticket, release_ticket_worktree(self.session, ticket))
         event_bus.publish(
             self.session,
             EventType.ORCHESTRATION_RUN_COMPLETED,

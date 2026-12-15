@@ -35,6 +35,19 @@ export interface BranchTriageWorktree {
   label: string;
   dirty: boolean;
   is_primary: boolean;
+  /**
+   * Why this checkout is still on disk, as the writer's own sentence
+   * (`worktrees.unresolved_reason`), or `""` where no row owns the path — a
+   * path git knows and the table does not must not read as "kept for no
+   * reason". Rendered VERBATIM, prefix included: the machine-readable premise
+   * key is not stored on the row and must not be parsed back out of this.
+   */
+  unresolved_reason: string;
+  /**
+   * Where a failed removal left the checkout (`worktrees.parked_at`), or `""`.
+   * The only record of where the bytes went.
+   */
+  parked_at: string;
 }
 
 export interface BranchTriagePrStatus {
