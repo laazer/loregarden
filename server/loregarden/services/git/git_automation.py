@@ -135,11 +135,64 @@ def generated_text(body: str) -> str | None:
 PR_BODY_LIMIT = 65536
 
 
-def _trim_notice(dropped: int) -> str:
+#: A tree's generated text holds one ``#### <ticket>: <title>`` block per ticket, and
+#: a required landing check reads each block whole: `.github/scripts/pr_fix_coverage_check.py`
+#: enumerates the blocks in the body and fails the one whose Prevention or Learning is
+#: missing. A cut that lands inside a block removes those fields and the check then fails
+#: the landing on text the trim took away, which no rewrite of the ticket can clear
+#: (lg-carry-product-817's tree hit this). So blocks are dropped whole, from the end,
+#: heading included, and the notice names the ones that went.
+_BLOCK_HEADING = re.compile(r"^#### (.+)$", re.MULTILINE)
+
+
+def _trim_notice(dropped: int, names: tuple[str, ...] = ()) -> str:
+    whose = f", dropping the block for {', '.join(names)}" if names else ""
     return (
         f"\n\n_Trimmed to fit GitHub's {PR_BODY_LIMIT}-character body limit: "
-        f"{dropped} characters cut. The whole text is on the ticket._"
+        f"{dropped} characters cut{whose}. The whole text is on the ticket._"
     )
+
+
+def _blocks(inner: str) -> tuple[str, tuple[tuple[str, str], ...]]:
+    """``inner`` split into the text before its first block and the blocks themselves.
+
+    Each block is ``(name, text)``, where the name is what the heading says before
+    its first colon — the ticket the fix-coverage check reports against.
+    """
+    starts = [match.start() for match in _BLOCK_HEADING.finditer(inner)]
+    if not starts:
+        return inner, ()
+    bounds = [*starts, len(inner)]
+    blocks = []
+    for index, start in enumerate(starts):
+        text = inner[start : bounds[index + 1]]
+        heading = _BLOCK_HEADING.match(text)
+        name = heading.group(1).split(":")[0].strip() if heading else ""
+        blocks.append((name, text))
+    return inner[: starts[0]], tuple(blocks)
+
+
+def _fit_by_blocks(body: str, inner: str) -> str | None:
+    """``body`` fitted by dropping whole blocks off the end of its generated part.
+
+    None when the generated part has no blocks, or when dropping every one of them
+    still does not fit — then the caller falls back to cutting characters, which is
+    the best available answer for text that is one long run rather than blocks.
+    """
+    prefix, blocks = _blocks(inner)
+    if not blocks:
+        return None
+    for keep in range(len(blocks) - 1, -1, -1):
+        names = tuple(name for name, _ in blocks[keep:])
+        text = prefix + "".join(text for _, text in blocks[:keep])
+        candidate = splice_generated(
+            body, text.rstrip() + _trim_notice(len(inner) - len(text), names)
+        )
+        if candidate is None:
+            return None
+        if len(candidate) <= PR_BODY_LIMIT:
+            return candidate
+    return None
 
 
 def fit_pr_body(body: str) -> str:
@@ -166,6 +219,9 @@ def _fit_inside_markers(body: str, inner: str) -> str | None:
     """``body`` with its generated part trimmed to fit, or None when that is not enough."""
     if splice_generated(body, inner) is None:
         return None
+    by_blocks = _fit_by_blocks(body, inner)
+    if by_blocks is not None:
+        return by_blocks
     fitted = _trim_to_fit(inner, lambda text: splice_generated(body, text) or text)
     return fitted if len(fitted) <= PR_BODY_LIMIT else None
 
