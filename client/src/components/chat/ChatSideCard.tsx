@@ -149,7 +149,7 @@ export function ChatSideCard({
 
         <WorkbenchCard title="Map">
           {sessionId ? (
-            <LivingMap scope="chat" scopeRef={sessionId} />
+            <LivingMap scope="chat" scopeRef={sessionId} onShowInThread={jumpTo} />
           ) : (
             <p className="chat-side-card-empty">
               Start the conversation, and its plans, questions and topics are mapped here as they happen.

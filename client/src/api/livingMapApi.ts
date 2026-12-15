@@ -21,6 +21,8 @@ export interface MapItem {
   /** The topic item this one hangs off. */
   topic_id: string | null;
   happened_at: string;
+  /** The chat message holding the card this came from; null on a ticket's map. */
+  message_id: string | null;
 }
 
 /** One source the map was filed from: how many it gave, or why it gave none. */

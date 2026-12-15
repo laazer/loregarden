@@ -34,6 +34,7 @@ import { useState } from "react";
 import { useBaxterChatSessionAt } from "../../../hooks/useBaxterChatSession";
 import { sendCardAnswer, showsChatWalker } from "../../../lib/chatSession";
 import { ChatWaitStatus } from "../../chat/ChatWaitStatus";
+import { ChatWaitLogButton } from "../../chat/ChatWaitLogDialog";
 import { useComposerAttachments } from "../../../hooks/useComposerAttachments";
 import { ComposerAttachmentTray } from "../../chat/ComposerAttachments";
 import { StudioChatComposer, StudioChatMessages } from "../../studio/StudioChat";
@@ -83,7 +84,7 @@ function ChatSessionPane({ workspaceSlug, sessionId }: ChatSessionSettings) {
           isThinking={showsChatWalker(chat.isBusy, chat.runStatus)}
           trailingStatus={
             chat.runStatus === "waiting" && chat.wait ? (
-              <ChatWaitStatus wait={chat.wait} />
+              <ChatWaitStatus wait={chat.wait} logAction={<ChatWaitLogButton wait={chat.wait} />} />
             ) : null
           }
           activeTurnId={chat.activeTurnId}

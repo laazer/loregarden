@@ -22,6 +22,7 @@ from loregarden.services.operations import (
     Transport,
     run_operation,
 )
+from loregarden.services.operations.chat_wait_operations import WaitLogUnreadable, WaitNotFound
 from loregarden.services.operations.disk_operations import (
     DiskNodeNotFound,
     DiskScanUnreadable,
@@ -94,6 +95,8 @@ _STATUSES: Mapping[type[Exception], _Status] = {
     # what the Workspaces table renders inline in its open confirm dialog.
     RepositoryInitError: _Status(409),
     DiskScanUnreadable: _Status(500),
+    WaitNotFound: _Status(404),
+    WaitLogUnreadable: _Status(500),
     # A merge: nothing was attempted; GitHub was asked to merge and did not.
     MergeRefused: _Status(409),
     MergeFailed: _Status(502),

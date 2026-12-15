@@ -56,7 +56,8 @@ from loregarden.models.domain import (
     Workspace,
     Worktree,
 )
-from loregarden.models.domain.enums import utcnow
+from loregarden.models.domain.chat_wait_tables import ChatWait
+from loregarden.models.domain.enums import ChatSurface, utcnow
 from loregarden.services.operations import OPERATIONS, Effect, OperationId
 from loregarden.services.review_kit import captures_root
 from loregarden.services.slot_pool import fit_slot_pool, fitted_slot_numbers
@@ -233,12 +234,24 @@ def _made_as_rows(
             workspace_id=ticket.workspace_id, thread_id=chat_id, question="why?", run_count=1
         )
         flow = StudioWorkflow(slug="reads-flow", name="r", published_template_id=template.id)
-        writer.add_all([attempt, question, flow])
+        # A wait whose command has not written yet: the log route still reads the row.
+        wait = ChatWait(
+            surface=ChatSurface.HOME,
+            thread_key=chat_id,
+            origin_run_id=run.id,
+            pid=1,
+            pid_identity="",
+            command="git push",
+            log_path=str(Path(repo) / ".no-such-wait.log"),
+            deadline=utcnow() + timedelta(hours=2),
+        )
+        writer.add_all([attempt, question, flow, wait])
         writer.commit()
         return {
             "group_id": group.id,
             "attempt_id": attempt.id,
             "question_id": question.id,
+            "wait_id": wait.id,
             "template_slug": template.slug,
             "flow_slug": flow.slug,
         }

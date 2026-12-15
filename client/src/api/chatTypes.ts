@@ -252,6 +252,8 @@ export type TriageRunStatus = "idle" | "running" | "awaiting_input" | "waiting";
  * A registered chat wait, as snapshots publish it. Not an AgentRun status.
  */
 export interface ChatWait {
+  /** The wait's id: what its log is read by. */
+  id: string;
   command: string;
   log_path: string;
   registered_at: string;

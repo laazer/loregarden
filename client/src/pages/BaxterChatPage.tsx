@@ -19,6 +19,7 @@ import { primitiveHistory } from "../components/chat/primitiveHistory";
 import { PendingApprovalsSection } from "../components/PendingApprovalsSection";
 import { Button } from "../components/ui/Button";
 import { ChatWaitStatus } from "../components/chat/ChatWaitStatus";
+import { ChatWaitLogButton } from "../components/chat/ChatWaitLogDialog";
 import { StudioChatComposer, StudioChatMessages } from "../components/studio/StudioChat";
 import { useApprovalResolution } from "../hooks/useApprovalResolution";
 import type { ChatArchive } from "../hooks/useActiveChatSession";
@@ -765,7 +766,7 @@ export function BaxterChatView({
                 isThinking={
                   showsChatWalker(busy, chat.snapshot?.run_status) && turnApprovals.length === 0
                 }
-                trailingStatus={wait ? <ChatWaitStatus wait={wait} /> : null}
+                trailingStatus={wait ? <ChatWaitStatus wait={wait} logAction={<ChatWaitLogButton wait={wait} />} /> : null}
                 activeTurnId={inGallery ? null : chat.activeTurnId}
                 thinkingMessage="Baxter is looking…"
                 thinkingSub="Fetching a reply from your workspace model"
