@@ -100,6 +100,7 @@ class McpTool(StrEnum):
     WORKTREE_SETUP = "loregarden_worktree_setup"
     SET_WORKTREE_SETUP = "loregarden_set_worktree_setup"
     PURGE_FAILED_CANARIES = "loregarden_purge_failed_canaries"
+    RELEASE_TICKET_CHECKOUT = "loregarden_release_ticket_checkout"
     LIST_INSTANCES = "loregarden_list_instances"
     LIST_UI_ACTIONS = "loregarden_list_ui_actions"
     INVOKE_UI_ACTION = "loregarden_invoke_ui_action"
@@ -641,6 +642,11 @@ ORCHESTRATED_DENIED_MCP_ARGUMENTS: dict[McpTool, frozenset[str]] = {
     # the CLI or a chat turn. The local bootstrap stays available to a stage
     # run, so a ticket can still make its own repository.
     McpTool.BOOTSTRAP_WORKSPACE: frozenset({"create_github"}),
+    # `discard_uncommitted` destroys work that exists in one checkout and
+    # nowhere else. The tool itself stays available — an agent clearing its own
+    # closed ticket's clean checkout is what it is for — and only the argument
+    # that drops the work-losing premises is a person's call.
+    McpTool.RELEASE_TICKET_CHECKOUT: frozenset({"discard_uncommitted"}),
 }
 
 #: Why each tool's arguments above are denied, in the words the refused caller
@@ -653,6 +659,11 @@ ORCHESTRATED_DENIAL_REASONS: dict[McpTool, str] = {
     "person authorizes, not an orchestrated run. Bootstrap the local repository without it, "
     "and end `blocked` with a `decision` whose option is the "
     "`loregarden-cli.sh mcp call loregarden_bootstrap_workspace … create_github=true` command.",
+    McpTool.RELEASE_TICKET_CHECKOUT: "it destroys work that exists in this checkout and "
+    "nowhere else, which is a person's call and not an orchestrated run's. Call the tool "
+    "without the argument to clear a checkout that holds nothing, and end `blocked` with a "
+    "`decision` whose option is the `loregarden-cli.sh mcp call "
+    "loregarden_release_ticket_checkout ticket_id=<id> discard_uncommitted=true` command.",
 }
 
 

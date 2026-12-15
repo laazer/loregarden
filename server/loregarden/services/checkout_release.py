@@ -21,7 +21,13 @@ from pathlib import Path
 from loregarden.models.domain import RemovalOutcome, Worktree, WorktreeState
 from loregarden.services import worktree_lifecycle
 from loregarden.services.checkout_guard import checkout_removal_refusal
-from loregarden.services.worktree_lifecycle import KeepReason, Retirement, retire_worktree
+from loregarden.services.worktree_lifecycle import (
+    KeepReason,
+    Retirement,
+    RetirementRefusal,
+    TicketRelease,
+    retire_worktree,
+)
 from sqlmodel import Session, select
 
 # Bound, not imported: py-organization rejects `from ... import _name`, and AC1
@@ -94,31 +100,60 @@ def _unregenerable_refusal(path: str) -> str | None:
     return checkout_removal_refusal(Path(path))
 
 
-def _reason_key(outcome: Retirement) -> str:
+def _reason_key(refusal: RetirementRefusal | None) -> str:
     """The gate's refusal as the key a client groups on, or "" for a deletion.
 
     The member's NAME, lowercased: `no_receipt`, `cleanup_failed`. Not the
     value, which is operator copy and changes when the copy is tightened, and
     not the rendered sentence, which is what grouping on prose would mean.
+
+    Takes the refusal MEMBER rather than a carrier of one, because two carriers
+    now reach it: `Retirement`, from branch triage's per-path removal, and
+    `TicketRelease`, from the ticket's own. A key derived twice is two keys.
     """
-    return "" if outcome.refusal is None else outcome.refusal.name.lower()
+    return "" if refusal is None else refusal.name.lower()
 
 
-def _as_removal(path: str, outcome: Retirement) -> WorktreeRemoval:
-    """One gate answer, in the shape the API and the three surfaces read."""
-    if outcome.refusal is None:
+def _removal(
+    path: str, refusal: RetirementRefusal | None, detail: str, parked_path: str
+) -> WorktreeRemoval:
+    """One gate answer, in the shape the API and the three surfaces read.
+
+    The single home for the pairing, so the ticket's removal and branch
+    triage's cannot report a different `outcome` for the same answer. PARKED is
+    decided by `parked_path` alone.
+    """
+    if refusal is None:
         return WorktreeRemoval(outcome=RemovalOutcome.DELETED, path=path)
     return WorktreeRemoval(
-        outcome=RemovalOutcome.PARKED if outcome.parked_path else RemovalOutcome.REFUSED,
+        outcome=RemovalOutcome.PARKED if parked_path else RemovalOutcome.REFUSED,
         path=path,
-        reason=_reason_key(outcome),
+        reason=_reason_key(refusal),
         # The member's own words in front of the gate's sentence. The `reason`
         # key beside it is what a client GROUPS on; this is what it renders,
         # and a reader of one line needs to know which premise fired before
         # they read what it did about it.
-        detail=f"{outcome.refusal.value} — {outcome.detail}",
-        parked_path=outcome.parked_path,
+        detail=f"{refusal.value} — {detail}",
+        parked_path=parked_path,
     )
+
+
+def _as_removal(path: str, outcome: Retirement) -> WorktreeRemoval:
+    """Branch triage's per-path answer, from `retire_worktree`'s `Retirement`."""
+    return _removal(path, outcome.refusal, outcome.detail, outcome.parked_path)
+
+
+def release_removal(path: str, release: TicketRelease) -> WorktreeRemoval:
+    """A ticket's own release answer, in branch triage's vocabulary.
+
+    `loregarden_release_ticket_checkout` reports in the same three outcomes and
+    the same `reason` key the branch-triage surfaces already render, rather
+    than a second vocabulary for one question. NOT_ATTEMPTED has no
+    `RemovalOutcome` and is never passed here — it is a separate field on the
+    tool's payload, because `RemovalOutcome` is not widened (three client
+    surfaces branch on its three members).
+    """
+    return _removal(path, release.keep_reason, release.detail, release.parked_path)
 
 
 def no_receipt(path: str) -> WorktreeRemoval:

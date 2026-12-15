@@ -1510,6 +1510,22 @@ def test_startup_still_settles_a_row_it_can_settle_beside_one_it_never_will(
     assert outside_row.id in records[0].getMessage()
 
 
+def _branches_on(line: str) -> bool:
+    """True when `line` decides something from a raw reason field.
+
+    The collapse AC21 fences off is "is the checkout gone?" answered from a
+    reason rather than from `refusal` / `answer`: a failed removal has no keep
+    reason either, so `keep_reason is None` reads a parked checkout as removed.
+    Any truth test on the field is that question, however it is spelled.
+    """
+    read = next((field for field in (".keep_reason", ".failure") if field in line), None)
+    if read is None:
+        return False
+    tail = line.split(read, 1)[1]
+    tested = tail.lstrip().startswith(("is None", "is not None", "==", "!=", ")", ":"))
+    return tested or line.lstrip().startswith(("if ", "elif ", "assert ", "while ", "return not "))
+
+
 @pytest.mark.usefixtures("package_trees")
 def test_no_caller_outside_the_module_reads_the_retirement_reason_fields():
     """AC21 — the scope fence, as a test rather than a grep nobody re-runs.
@@ -1519,6 +1535,15 @@ def test_no_caller_outside_the_module_reads_the_retirement_reason_fields():
     gone, and nothing may reintroduce a reader for them: a caller branching on
     `keep_reason is None` re-creates the exact collapse these tickets close,
     because a failed removal has no keep reason either.
+
+    lg-carry-product-3031 narrowed WHAT is forbidden from the field's name to
+    the TRUTH TEST on it. `TicketRelease` carries a `keep_reason` of its own,
+    and that is not the hazard: it has a dedicated four-member `answer` to
+    discriminate on, and `checkout_release.release_removal` passes the field
+    through to the one place the vocabulary is paired rather than asking
+    whether it is None. Banning the name outright would have forced the field
+    to be spelled differently on each carrier, which is how one value gets two
+    names and the collapse comes back under the second.
     """
     services = Path(worktree_lifecycle.__file__).parent
     lifecycle = Path(worktree_lifecycle.__file__).name
@@ -1530,11 +1555,7 @@ def test_no_caller_outside_the_module_reads_the_retirement_reason_fields():
     assert readers, "expected to find the callers; the search is wrong, not the code"
 
     offenders = {
-        path.name: [
-            line.strip()
-            for line in path.read_text().splitlines()
-            if ".keep_reason" in line or ".failure" in line
-        ]
+        path.name: [line.strip() for line in path.read_text().splitlines() if _branches_on(line)]
         for path in readers
     }
     assert {name: lines for name, lines in offenders.items() if lines} == {}

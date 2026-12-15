@@ -103,8 +103,14 @@ def workspace_fixture(session, repo):
 
 
 def _commit_in(path: Path, name: str = "work.txt") -> None:
-    """One commit on the checkout's own branch: work a removal would not lose."""
-    (path / name).write_text("real work\n")
+    """One commit on the checkout's own branch: work a removal would not lose.
+
+    The body names the checkout, so two trees committing the same filename
+    still differ: a test that lands one branch onto `main` and then cuts the
+    next tree from it would otherwise write bytes `main` already has, and `git
+    commit` refuses an empty commit.
+    """
+    (path / name).write_text(f"real work in {path.name}\n")
     git(path, "add", "-A")
     git(path, "commit", "-q", "-m", "work")
 

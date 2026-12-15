@@ -1,0 +1,182 @@
+"""`loregarden_release_ticket_checkout`: remove a closed ticket's unlanded checkout.
+
+A closed ticket whose branch never landed keeps its checkout forever: the
+ordinary path (`ticket_manual_edit` -> `release_ticket_worktree`) asks
+`_keep_reason`, whose receipt premise refuses a tree with no landing on record,
+and the only agent-reachable relaxation — `loregarden_purge_failed_canaries` —
+reaches a tree only through a `WorkspaceCanaryRun` row. A ticket somebody made
+disposable by hand has no such row, so nothing reached it.
+
+**The premise set here is NOT `canary_keep_reason`'s.** That gate returns the
+claim refusal alone, dropping `UNCOMMITTED`, `STRANDED_HEAD`,
+`NOTHING_COMMITTED` and `NO_RECEIPT`, and its own safety argument is
+`canary_guard`, which holds every landing writer to refusing a canary row. A
+hand-made disposable ticket has no canary row and no such guard, so none of
+that argument transfers: an observed external-harness case had 1164 uncommitted
+lines across seven files. The default gate is therefore
+`discarded_work_keep_reason` — the receipt and `NOTHING_COMMITTED` dropped (a
+discarded tree has no landing to prove), every premise that can LOSE something
+kept.
+
+`discard_uncommitted=True` is the caller saying the CONTENTS are disposable
+too, and only then does the bar fall to `canary_keep_reason`'s: the claimant
+premise alone. It is denied to an orchestrated pipeline agent
+(`ORCHESTRATED_DENIED_MCP_ARGUMENTS`), because destroying a person's
+uncommitted work is a person's call.
+
+Modelled on `canary_purge_operations.py`, the reviewed template for an MCP-only
+operation, and that is the whole of the relationship: this operation starts no
+canary, creates no `WorkspaceCanaryRun` and reaches none of that module's
+purge.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from loregarden.models.domain import AgentRun, Worktree, WorktreeState
+from loregarden.models.domain.status_groups import (
+    CLOSED_TICKET_STATES,
+    UNFINISHED_RUN_STATUSES,
+)
+from loregarden.services.checkout_release import release_removal
+from loregarden.services.operations.spec import (
+    Caller,
+    Effect,
+    Operation,
+    OperationId,
+    TicketNamedRefusal,
+    Transport,
+)
+from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
+from loregarden.services.worktree_lifecycle import (
+    NotAttempted,
+    ReleaseAnswer,
+    TicketRelease,
+    canary_keep_reason,
+    discarded_work_keep_reason,
+    release_closed_ticket_checkout,
+)
+from pydantic import BaseModel, ConfigDict
+from sqlmodel import Session, col, select
+
+
+class ReleaseTicketCheckout(BaseModel):
+    model_config = ConfigDict(extra="forbid", use_attribute_docstrings=True)
+
+    ticket_id: str
+    """The ticket whose checkout to remove: its external id or UUID."""
+    workspace_slug: str = ""
+    """The workspace the external id belongs to; omit for a globally unique id."""
+    discard_uncommitted: bool = False
+    """Destroy work this tree holds and nothing else does. A person's call only."""
+
+
+def _live_runs(session: Session, ticket_id: str) -> int:
+    """Runs on this ticket that have not settled, mirroring `canary_purge._live_runs`.
+
+    The second of two guards no premise set here drops. The claim gate answers
+    for the process holding the DIRECTORY; this answers for the ticket still
+    having a run at all, which is the case where a tree is pulled from under an
+    agent that has not written its claim yet.
+    """
+    return len(
+        session.exec(
+            select(AgentRun.id).where(
+                col(AgentRun.ticket_id) == ticket_id,
+                col(AgentRun.status).in_(UNFINISHED_RUN_STATUSES),
+            )
+        ).all()
+    )
+
+
+def _not_attempted(reason: NotAttempted) -> TicketRelease:
+    """This module's own fourth answer, in the shape the lifecycle's three use."""
+    return TicketRelease(answer=ReleaseAnswer.NOT_ATTEMPTED, not_attempted=reason)
+
+
+def _checkout_path(session: Session, ticket_id: str) -> str:
+    """The recorded checkout this answer is about, or "" when no row names one.
+
+    Read BEFORE the release, because releasing settles the row and the answer
+    still has to say which directory it was about. The same query
+    `WorktreeService.active_worktree_for_ticket` makes, asked without building
+    a service: a workspace whose `repo_path` is gone must still reach the
+    workspace-gone answer rather than raise on construction.
+    """
+    row = session.exec(
+        select(Worktree)
+        .where(col(Worktree.ticket_id) == ticket_id)
+        .where(col(Worktree.state) == WorktreeState.ACTIVE)
+        .order_by(col(Worktree.created_at).desc())
+    ).first()
+    return "" if row is None else row.worktree_path
+
+
+def _payload(release: TicketRelease, path: str, live_runs: int) -> dict[str, Any]:
+    """The tool's answer: branch triage's three outcomes, plus the fourth answer.
+
+    `RemovalOutcome` is NOT widened — three client surfaces branch on its three
+    members — so "nothing was attempted" is its own field, empty on every
+    answer that did look at a tree. Every field is always present: a caller
+    that has to test for a key's absence is a caller that will forget to.
+    """
+    if release.answer is ReleaseAnswer.NOT_ATTEMPTED:
+        attempted = release.not_attempted
+        return {
+            "outcome": "",
+            "path": path,
+            "reason": "",
+            "detail": "",
+            "parked_path": "",
+            "not_attempted": "" if attempted is None else attempted.value,
+            "live_runs": live_runs,
+        }
+    removal = release_removal(path, release)
+    return {
+        "outcome": removal.outcome.value,
+        "path": removal.path,
+        "reason": removal.reason,
+        "detail": removal.detail,
+        "parked_path": removal.parked_path,
+        "not_attempted": "",
+        "live_runs": live_runs,
+    }
+
+
+def _release(session: Session, args: ReleaseTicketCheckout, _caller: Caller) -> dict[str, Any]:
+    """Remove one closed ticket's checkout, or say which answer happened instead.
+
+    The two guards no premise set drops are both here and the CLOSED one is the
+    OUTER of the two: a `discard_uncommitted=True` call that reached an open
+    ticket would be a tool that destroys a RUNNING agent's uncommitted work.
+    The live-run count is asked second, so an open ticket is reported as the
+    open ticket it is rather than as whichever run is still on it.
+    """
+    ticket = OrchestrationCallbackService(session).resolve_ticket(
+        ticket_id=args.ticket_id, workspace_slug=args.workspace_slug or None
+    )
+    path = _checkout_path(session, ticket.id)
+    if ticket.state not in CLOSED_TICKET_STATES:
+        return _payload(_not_attempted(NotAttempted.TICKET_NOT_CLOSED), path, 0)
+    live = _live_runs(session, ticket.id)
+    if live:
+        return _payload(_not_attempted(NotAttempted.LIVE_RUN), path, live)
+    gate = canary_keep_reason if args.discard_uncommitted else discarded_work_keep_reason
+    return _payload(release_closed_ticket_checkout(session, ticket, keep_reason=gate), path, 0)
+
+
+TICKET_CHECKOUT_RELEASE_OPERATIONS = (
+    Operation(
+        id=OperationId.TICKET_CHECKOUT_RELEASE,
+        effect=Effect.WRITE,
+        args=ReleaseTicketCheckout,
+        handler=_release,
+        ticket_named_refusal=TicketNamedRefusal(ticket_arg="ticket_id", subject="Checkout release"),
+        unavailable_on={
+            Transport.REST: "branch triage's per-path removal endpoint "
+            "(DELETE /api/workspaces/{id}/branch-triage/worktrees) is REST's answer for "
+            "removing one checkout; this tool is the ticket-shaped one, for an agent",
+        },
+    ),
+)

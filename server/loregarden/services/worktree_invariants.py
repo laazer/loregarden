@@ -239,8 +239,11 @@ FINISHED_TICKETS_HOLD_NO_UNLANDED_WORK = Invariant(
     ),
     unrepaired_action=(
         "If the work is wanted, land the branch the finding names; once its base holds the "
-        "work, the next pass releases the tree. If it is not, remove the worktree and delete "
-        "the branch from Branch Triage."
+        "work, the next pass releases the tree. If it is not, call "
+        "`loregarden_release_ticket_checkout` with the ticket's id: it removes the checkout "
+        "under the premise set for discarded work, keeping any tree that still holds "
+        "uncommitted changes, a commit no ref reaches, or a live claimant. Branch Triage's "
+        "Worktrees modal is the same act for one path, and is where the kept reason is read."
     ),
 )
 

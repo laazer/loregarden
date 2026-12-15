@@ -20,8 +20,15 @@ import { Button } from "./ui/Button";
  */
 const EXPANDED_ROW_LIMIT = 10;
 
-/** The copy for a refusal with no ticket to open: the two verbs, named. */
-const WRITE_A_RECEIPT =
+/**
+ * The copy for a refusal with no ticket to open: the two verbs, named.
+ *
+ * Exported because `BranchWorktreesModal` renders the same sentence under its
+ * list for a checkout carrying a STANDING keep-reason on a branch with no
+ * linked ticket (UI-2). One copy, rendered twice — a second literal is how the
+ * two drift apart.
+ */
+export const WRITE_A_RECEIPT =
   "Land the branch or publish the tree — those are the two things that write the " +
   "receipt this delete needs.";
 
