@@ -14,6 +14,8 @@ from loregarden.models.domain import (
     AgentRun,
     BaxterChatSession,
     ChatSurface,
+    InitiativeDriveWake,
+    InitiativePlan,
     ProcessState,
     Ticket,
     Workspace,
@@ -31,7 +33,9 @@ from loregarden.services.chat_wait import (
     MAX_CHAT_WAIT_CHAIN,
     boot_unknown_copy,
     cap_copy,
+    chain_root,
     continuation_chain,
+    drive_off_copy,
     moved_work,
     settle_wait,
     timeout_copy,
@@ -104,6 +108,24 @@ def held_by_a_turn_in_flight(session: Session, wait: ChatWait) -> bool:
     return _origin_in_flight(session, wait) or _sibling_continuation_in_flight(session, wait)
 
 
+def driven_while_off(session: Session, wait: ChatWait) -> bool:
+    """Whether the turns this wait would continue began with a Drive wake, and Drive is off.
+
+    Off has to mean the thread stops working by itself. Before this, the waits a
+    Drive turn registered went on starting turns after the operator turned Drive
+    off, and on 2026-12-15 one of those turns read Drive off and turned it back
+    on. A chain a person started is theirs, and continues whatever Drive is.
+    """
+    root = chain_root(session, wait.origin_run_id)
+    wake = session.exec(
+        select(InitiativeDriveWake).where(InitiativeDriveWake.run_id == root)
+    ).first()
+    if wake is None:
+        return False
+    plan = session.get(InitiativePlan, wake.initiative_id)
+    return plan is None or not plan.drive
+
+
 def _continue_or_cap(session: Session, wait: ChatWait, now: datetime) -> None:
     if held_by_a_turn_in_flight(session, wait):
         # Held, but not forever. A thread the drive loop keeps waking always has
@@ -124,6 +146,14 @@ def _continue_or_cap(session: Session, wait: ChatWait, now: datetime) -> None:
     wait.log_tail = _log_tail(wait.log_path)
     session.add(wait)
     session.commit()
+    if driven_while_off(session, wait):
+        settle_wait(
+            session,
+            wait,
+            ChatWaitStatus.CANCELLED,
+            message=drive_off_copy(wait.command, wait.log_path),
+        )
+        return
     chain = continuation_chain(session, wait.origin_run_id)
     # This wait's own child is the newest evidence: when it pushed or merged, the
     # turn that started it moved work, whatever the turns before it did.

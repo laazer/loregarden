@@ -209,6 +209,35 @@ def continuation_chain(session: Session, run_id: str) -> ContinuationChain:
     return ContinuationChain(idle=idle, length=length)
 
 
+def chain_root(session: Session, run_id: str) -> str:
+    """The turn a person or a Drive wake started, that ``run_id`` continues.
+
+    Unbounded by ``MAX_CHAT_WAIT_CHAIN``, which bounds how many turns may follow
+    it, not how far back its start is. Each link names an older run, so the walk
+    ends; ``seen`` only guards a row written by hand.
+    """
+    seen: set[str] = set()
+    while run_id not in seen:
+        seen.add(run_id)
+        parent = session.exec(
+            select(ChatWait).where(
+                ChatWait.continuation_run_id == run_id,
+                ChatWait.status == ChatWaitStatus.CONTINUED,
+            )
+        ).first()
+        if parent is None:
+            break
+        run_id = parent.origin_run_id
+    return run_id
+
+
+def drive_off_copy(command: str, log_path: str) -> str:
+    return (
+        f"Drive is off, so {command} finishing did not start another turn here "
+        f"— turn Drive on, or ask here. Its log is {log_path}."
+    )
+
+
 class WaitLanding(BaseModel):
     """A landing in flight on a wait's ticket, as its card shows it."""
 
