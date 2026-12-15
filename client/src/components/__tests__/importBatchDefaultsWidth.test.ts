@@ -131,6 +131,16 @@ describe("the import row width constraint exists and is scoped to those two rows
     );
     expect(rowRules).toHaveLength(2);
     for (const rowRule of rowRules) expect(rule.at).toBeGreaterThan(rowRule.at);
+
+    // test-break — "after the two row rules" alone is satisfied by a rule
+    // appended to the end of a 5,000-line stylesheet, which reads nowhere near
+    // the rows it narrows. R4 places it after :3367, so it must also come
+    // BEFORE `.import-quick-create`'s own floor at :3374 — the idiom it borrows
+    // and the rule immediately following.
+    const quickCreate = rules(stylesheet()).find(
+      (candidate) => candidate.selector.trim() === ".import-quick-create",
+    ) as Rule;
+    expect(rule.at).toBeLessThan(quickCreate.at);
   });
 
   it("names both rows, so the per-card selects are constrained too", () => {
@@ -156,16 +166,24 @@ describe("the import row width constraint exists and is scoped to those two rows
 
 describe("what the shipped selector actually reaches, asked of the selector engine", () => {
   /**
-   * The NINE `.filter-select` controls this modal renders, built to the real
+   * Every `.filter-select` control this modal renders, built to the real
    * nesting (`grep -rn "btn-secondary filter-select" client/src/components/Import*.tsx`
-   * this run). R4 states the element-qualified selector "matches the four
-   * selects and nothing else"; it does not, and the two extra it reaches are
-   * recorded in their own case below rather than asserted away.
+   * this run: nine call sites, instantiated here as the twelve controls one
+   * card's worth of the confirm step actually contains).
    *
-   * Four must be constrained, three (every control the operator TYPES into)
-   * must never be, and those three are the reason the selector is
-   * element-qualified rather than scoped alone: the quick-create title input IS
-   * a descendant of both constrained rows.
+   * SIX must be constrained and SIX must never be. R4 settles the count at six
+   * rather than the four the ticket measured: `CapabilityQuickCreate` and
+   * `FeatureQuickCreate` each render a second `<Select>` into
+   * `ImportQuickCreate`'s `extra` slot (ImportParentQuickCreates.tsx:47, :98),
+   * and they are in scope deliberately.
+   *
+   * The six negatives are every control the operator TYPES into, and they are
+   * the reason the selector is element-qualified rather than scoped alone: the
+   * quick-create title input IS a descendant of both constrained rows. Note
+   * `.import-quick-create` sits in the per-card MILESTONE row too
+   * (ImportTicketPreviewCard.tsx:238 `+ Milestone`), not only the parent row —
+   * a fixture that modelled it in one row alone would vouch for the qualifier
+   * with half the trap.
    */
   function modalSubtree(): HTMLElement {
     const root = document.createElement("div");
@@ -204,6 +222,11 @@ describe("what the shipped selector actually reaches, asked of the selector engi
             <div class="import-preview-field-span">
               <div class="import-preview-control-row">
                 <select id="card-milestone" class="btn-secondary filter-select"></select>
+                <div class="import-quick-create">
+                  <div class="import-quick-create-row">
+                    <input id="card-quick-milestone-title" class="btn-secondary filter-select" />
+                  </div>
+                </div>
               </div>
             </div>
             <div class="import-preview-field-span">
@@ -262,7 +285,7 @@ describe("what the shipped selector actually reaches, asked of the selector engi
     }
   });
 
-  it("also reaches the two quick-create 'Under …' selects, which R4 says it cannot", () => {
+  it("also reaches the two quick-create 'Under …' selects, which R4 puts in scope deliberately", () => {
     // MEASURED, not designed. `CapabilityQuickCreate` and `FeatureQuickCreate`
     // each render a second `<Select className="btn-secondary filter-select">`
     // into `ImportQuickCreate`'s `extra` slot (ImportParentQuickCreates.tsx:47
@@ -278,9 +301,15 @@ describe("what the shipped selector actually reaches, asked of the selector engi
     // not a regression. They are in the DOM only after `+ Capability` /
     // `+ Feature` is clicked, the same blind spot that hid the text input.
     //
-    // This case asserts what the selector does rather than what R4 claims. If
-    // spec decides the two must be excluded, that needs a different selector
-    // and this expectation changes with it — it is not a silent allowance.
+    // Spec settled this rather than leaving it to the selector: the two stay in
+    // scope and the selector is NOT narrowed to exclude them. They are
+    // `<select>`s over the same long `external_id · title` labels, they are
+    // descendants of `.import-confirm-modal` and so covered by R1 regardless,
+    // and excluding them would need a `:not(.import-quick-create *)` contortion
+    // for no gain. Whether the `min-width` floor is also load-bearing on them
+    // (their inline `width: 100%` makes the cap inert, but `min-width: auto` is
+    // what lets a `width: 100%` select exceed its container at all) is settled
+    // by the probe's quick-create-open measurement, not by this file.
     const matched = reached();
     for (const id of ["quick-under-milestone", "card-under-feature"]) {
       expect({ id, constrained: matched.includes(id) }).toEqual({ id, constrained: true });
@@ -312,6 +341,49 @@ describe("what the shipped selector actually reaches, asked of the selector engi
       .map((element) => element.id);
     expect(matched).toContain("quick-milestone-title");
     expect(matched).toContain("card-quick-capability-title");
+  });
+
+  it("reaches exactly those six selects and no seventh", () => {
+    // test-break — the NARROWING mutation, which spec considered and rejected
+    // ("the selector is not narrowed to exclude them") and which every case
+    // above survives. Write the child combinator —
+    // `.import-bulk-milestone-row > select.filter-select, …` — and the four
+    // selects the ticket measured are still reached (they are direct children
+    // of their rows), every typed control is still untouched, every compound is
+    // still element-qualified and still row-scoped, and only `<select>` is still
+    // matched. What it drops is the two `extra` selects, which are
+    // GRANDCHILDREN via `.import-quick-create`. R4 pins the count at six, and a
+    // per-id membership loop over the four cannot see two that went missing.
+    //
+    // Asserted as the whole matched set in DOM order for that reason: this is
+    // the only case in the file that fails on a count rather than on a member,
+    // in either direction.
+    expect(reached()).toEqual([
+      "batch-milestone",
+      "batch-parent",
+      "quick-under-milestone",
+      "card-milestone",
+      "card-parent",
+      "card-under-feature",
+    ]);
+  });
+
+  it("scopes every compound to one of the two rows and to no other container", () => {
+    // test-break — the same mutation read off the selector's text, so a failure
+    // names the compound that escaped rather than the id that appeared. The
+    // behavioural case above can only catch an over-reach the fixture happens
+    // to contain; this one catches a compound naming a container the fixture
+    // does not model at all.
+    const selector = (constraintRule() as Rule).selector;
+    for (const compound of selector.split(",")) {
+      const prefix = compound.replace(/select\.filter-select\s*$/, "").trim();
+      expect({ compound: compound.trim(), scope: prefix }).toEqual({
+        compound: compound.trim(),
+        scope: expect.stringMatching(
+          /^\.(?:import-bulk-milestone-row|import-preview-control-row)$/,
+        ),
+      });
+    }
   });
 });
 
@@ -384,6 +456,12 @@ describe("the rules this change must not touch", () => {
     const body = (precedent[0] as Rule).body;
     expect(declared(body, "flex")).toBe("1");
     expect(declared(body, "min-width")).toBe("120px");
+    // test-break — "unchanged" is not "still has these two declarations". A diff
+    // that spreads the ellipsis trio onto this third row to make some other
+    // measurement go green has changed a surface this ticket never measured.
+    for (const property of ["max-width", "overflow", "text-overflow", "white-space"]) {
+      expect({ property, declared: declared(body, property) }).toEqual({ property, declared: null });
+    }
   });
 
   it("leaves .import-quick-create's own floor, which the qualifier protects", () => {

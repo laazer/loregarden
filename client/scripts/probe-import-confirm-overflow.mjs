@@ -81,8 +81,10 @@ const VIEWPORTS = [
  * Measured in chromium this run, and corroborated by the ticket's own field
  * report: a 366.594px panel centred in 390px has its right edge at 378.297,
  * which is the `panel right 378` visual_qa recorded. A 358px panel would put it
- * at 374. R1(d) states 358 and 720; both are the index.css:3351 arithmetic, and
- * a probe asserting them exits non-zero against a correct fix.
+ * at 374. R1(d) now states these two figures; the 358 and 720 an earlier
+ * revision named were the index.css:3351 arithmetic, and a probe asserting
+ * those would exit non-zero against a correct fix while R4 forbids touching the
+ * panel width — the two criteria could not both be satisfied.
  */
 const PANEL_WIDTH = { 390: 366.594, 1440: 640 };
 
