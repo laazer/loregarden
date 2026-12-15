@@ -15,6 +15,9 @@ from loregarden.agents.executors.tool_auto_approve import (
 from loregarden.core.json_payload import as_text
 from loregarden.mcp.artifact_tools import attach_evidence
 from loregarden.mcp.asserted_not_proven_tools import ASSERTED_NOT_PROVEN_TOOL_DEFINITIONS
+from loregarden.mcp.block_catalog_tools import (
+    TOOL_DEFINITIONS as BLOCK_CATALOG_TOOL_DEFINITIONS,
+)
 from loregarden.mcp.block_ticket_args import normalize_block_ticket
 from loregarden.mcp.branch_moves_tool import TOOL_DEFINITION as BRANCH_MOVES_TOOL_DEFINITION
 from loregarden.mcp.canary_purge_tool import TOOL_DEFINITIONS as CANARY_PURGE_TOOL_DEFINITIONS
@@ -914,6 +917,7 @@ TOOL_DEFINITIONS.extend(INITIATIVE_MEMBERSHIP_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(FEATURE_LOOP_TOOL_DEFINITIONS + CHAT_WAIT_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(DOCUMENT_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(SURVEY_TOOL_DEFINITIONS)
+TOOL_DEFINITIONS.extend(BLOCK_CATALOG_TOOL_DEFINITIONS)
 
 # An operation's tool declares no schema of its own: it is generated from the
 # operation's args model, which validates the call (`mcp/operation_schemas.py`).
