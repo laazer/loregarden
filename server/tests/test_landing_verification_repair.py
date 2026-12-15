@@ -10,6 +10,7 @@ goes to a person: no agent can install a toolchain.
 from __future__ import annotations
 
 import json
+from datetime import timedelta
 from pathlib import Path
 from uuid import uuid4
 
@@ -37,7 +38,7 @@ from loregarden.services.landing_repair_invariant import (
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.target_branch import resolve_target_branch
 from loregarden.services.workflow_state import parse_stage_map
-from sqlmodel import Session, select
+from sqlmodel import Session, col, select
 from tests.factories import make_orchestration_run
 from tests.history_helpers import decision_kinds
 from tests.worktree_helpers import at_terminal_stage, blocking_text, commit_on, git, make_repo
@@ -369,4 +370,49 @@ def test_the_marker_is_the_sentence_the_refusal_itself_writes():
     assert UNCOMMITTED_REFUSAL_MARKER.strip(), "an empty marker matches every block there is"
     assert UNCOMMITTED_REFUSAL_MARKER in describe_uncommitted(("one.py",), "/trees/lg-2"), (
         "the marker must not depend on the paths or the count"
+    )
+
+
+def test_a_rewritten_fix_coverage_record_clears_the_standing_refusal(
+    session, workspace, repo, milestone
+):
+    """A refusal keyed on tips alone outlived the record that caused it.
+
+    "PR fix coverage" is built from the ticket's fix-coverage record, not from
+    the candidate tree, so correcting a prevention test name is the whole fix
+    and moves no tip. Before the guard the refusal stood anyway, and the only
+    advice `land_ticket` could give was to commit to a branch already right.
+    """
+    ticket = _ticket(
+        session, workspace, repo, milestone, command=LINT_FAILURE, auto_resolve_conflicts=False
+    )
+    _land(session, ticket)
+    assert ticket.state is TicketState.BLOCKED
+    ran = _receipt_count(session, ticket)
+
+    receipt_at = session.exec(
+        select(Artifact)
+        .where(Artifact.ticket_id == ticket.id, Artifact.kind == ArtifactKind.LAND_VERIFICATION)
+        .order_by(col(Artifact.created_at).desc())
+        .limit(1)
+    ).first()
+    assert receipt_at is not None, "the refusal filed a receipt to stand on"
+
+    session.add(
+        Artifact(
+            ticket_id=ticket.id,
+            kind=ArtifactKind.FIX_COVERAGE,
+            title="Fix coverage",
+            content_json=json.dumps({"prevention": "server/tests/test_x.py::test_real"}),
+            created_at=receipt_at.created_at + timedelta(seconds=1),
+        )
+    )
+    ticket.state = TicketState.IN_PROGRESS
+    session.add(ticket)
+    session.commit()
+    at_terminal_stage(session, ticket)
+    _land(session, ticket)
+
+    assert _receipt_count(session, ticket) == ran + 1, (
+        "the rewritten record earns another attempt, as a new commit would"
     )
