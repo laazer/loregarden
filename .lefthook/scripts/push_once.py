@@ -27,8 +27,10 @@ up-to-date" — cheap, where the suite is minutes under a heavy lease.
 Never silent: the skip prints to the push's own output and logs at warning.
 The wait prints who is ahead.
 
-`flock(1)` is not on macOS, so the lock is `fcntl.flock` on a file under
-`$TMPDIR`, held through `os.execvp` by an inheritable descriptor.
+`flock(1)` is not on macOS, so the lock is `fcntl.flock` on a file in the git
+*common* directory, held through `os.execvp` by an inheritable descriptor. Not
+`$TMPDIR`: it differs between a shell's push and the control plane's own, which
+gave two pushes of one branch two locks and two heavy suites.
 """
 
 from __future__ import annotations
@@ -80,6 +82,12 @@ def _git(*args: str) -> str:
     return done.stdout.strip() if done.returncode == 0 else ""
 
 
+def common_dir() -> Path | None:
+    """The git common directory, absolute, or None when git would not answer."""
+    common = _git("rev-parse", "--git-common-dir") or _git("rev-parse", "--git-dir")
+    return Path(common).resolve() if common else None
+
+
 def ref_key() -> tuple[str, str]:
     """(repository, branch) this push is for, as the lock is keyed and labelled.
 
@@ -87,17 +95,42 @@ def ref_key() -> tuple[str, str]:
     key — the race this exists for is two pushers of one branch, and a worktree
     pushes its parent's refs.
     """
-    common = _git("rev-parse", "--git-common-dir") or _git("rev-parse", "--git-dir")
-    repo = str(Path(common).resolve().parent) if common else os.getcwd()
+    common = common_dir()
+    repo = str(common.parent) if common else os.getcwd()
     branch = os.environ.get("LOREGARDEN_PUSH_REF", "") or _git("branch", "--show-current")
     return repo, branch
 
 
 def lock_path(repo: str, branch: str) -> Path:
+    """Where the lock for this (repository, ref) lives.
+
+    Inside the git common directory, beside the pass receipts and the scratch
+    log, because that is the one directory every pusher of this repository
+    shares by construction. `$TMPDIR` is not: this machine points a shell's
+    TMPDIR at a scratch volume (/Volumes/lg-scratch/tmp) while the control
+    plane's own pushes inherit launchd's (/var/folders/…/T). Two pushes of one
+    branch then took two different locks and each ran its own heavy suite —
+    the exact race this guard exists for, passing straight through it.
+    """
     digest = hashlib.sha256(f"{repo}\n{branch}".encode()).hexdigest()[:16]
-    directory = Path(tempfile.gettempdir()) / "loregarden-push-locks"
-    directory.mkdir(parents=True, exist_ok=True)
-    return directory / f"{digest}.lock"
+    common = common_dir()
+    roots = [common] if common else []
+    roots.append(Path(tempfile.gettempdir()))
+    for root in roots:
+        directory = root / "loregarden-push-locks"
+        try:
+            directory.mkdir(parents=True, exist_ok=True)
+        except OSError as error:
+            print(
+                f"pre-push: cannot hold the push lock under {directory} ({error}); "
+                "falling back, so a concurrent push of this ref may run a second suite.",
+                file=sys.stderr,
+                flush=True,
+            )
+            logger.warning("push_once: lock directory %s unusable: %s", directory, error)
+            continue
+        return directory / f"{digest}.lock"
+    return Path(tempfile.gettempdir()) / f"loregarden-push-{digest}.lock"
 
 
 def remote_has_tip(branch: str, *, remote: str = "origin") -> bool:
