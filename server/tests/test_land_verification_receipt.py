@@ -71,6 +71,7 @@ from loregarden.services.git.git_merge_noco import merge_tips, read_branch_tips
 from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.land_ticket import LandSkip, land_ticket
 from loregarden.services.land_verification import (
+    AMBIENT_SELECTION_OVERRIDES,
     LAND_BASE_ENV,
     LAND_VERIFY_TIMEOUT_SECONDS,
     VerifyOutcome,
@@ -756,6 +757,56 @@ def test_the_armed_command_parses_and_launches_where_it_will_actually_run(detach
         "GIT_DIR beats cwd for every git process beneath it; a test selector would "
         "then read the shared checkout and exit 0 over a tree nobody read"
     )
+
+
+@pytest.mark.parametrize("name", AMBIENT_SELECTION_OVERRIDES)
+def test_the_verify_command_does_not_inherit_an_ambient_override(detached, monkeypatch, name):
+    """The landing says what its suite runs; the shell it was started from does not.
+
+    `LOREGARDEN_FULL_TESTS` beats `LAND_BASE_ENV` inside `server-tests.sh`, so a
+    landing under a pre-push hook that set it ran all 24,896 tests inside the
+    901s land deadline instead of the one file its diff reached.
+    `LOREGARDEN_CLI_ADAPTER` is the autouse pytest stub, in `os.environ` for every
+    subprocess a test spawns: the nested run read it before import and came up
+    `local` where the shipped default is `claude`, failing
+    `test_agent_does_not_declare_a_cli.py::test_r2_last_tier_is_settings_cli_adapter`
+    inside a landing that had nothing to do with it. lg-carry-product-3384.
+    """
+    monkeypatch.setenv(name, "1")
+    launched: dict[str, object] = {}
+    real = subprocess.Popen
+
+    def capture(argv, **kwargs):
+        launched["env"] = kwargs.get("env") or {}
+        return real([sys.executable, "-c", "print('captured')"], **kwargs)
+
+    with mock.patch("loregarden.services.land_verification.subprocess.Popen", side_effect=capture):
+        outcome = run_verify_command(PYTEST_COMMAND, detached, footprint=DockerFootprint.NONE)
+
+    assert outcome.outcome is GateOutcome.PASSED, outcome
+    assert name not in launched["env"], launched["env"].get(name)
+
+
+def test_an_override_the_landing_passes_itself_still_reaches_the_command(detached, monkeypatch):
+    """The scrub drops the ambient value, not the landing's own: `extra_env` is
+    layered over the base, so a caller that means it is still obeyed."""
+    monkeypatch.setenv(AMBIENT_SELECTION_OVERRIDES[0], "1")
+    launched: dict[str, object] = {}
+    real = subprocess.Popen
+
+    def capture(argv, **kwargs):
+        launched["env"] = kwargs.get("env") or {}
+        return real([sys.executable, "-c", "print('captured')"], **kwargs)
+
+    with mock.patch("loregarden.services.land_verification.subprocess.Popen", side_effect=capture):
+        run_verify_command(
+            PYTEST_COMMAND,
+            detached,
+            footprint=DockerFootprint.NONE,
+            extra_env={AMBIENT_SELECTION_OVERRIDES[0]: "yes"},
+        )
+
+    assert launched["env"][AMBIENT_SELECTION_OVERRIDES[0]] == "yes"
 
 
 NESTED_PYTEST_TIMEOUT_SECONDS = 600
