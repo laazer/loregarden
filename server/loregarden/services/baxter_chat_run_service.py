@@ -64,8 +64,7 @@ from loregarden.services.chat_turn_survival import turn_agent_is_gone
 from loregarden.services.chat_wait import (
     attach_continuation_run,
     cancel_wait,
-    continuation_blocks,
-    take_continuation,
+    continuation_prompt,
 )
 from loregarden.services.cli_auth_errors import format_agent_unavailable
 from loregarden.services.cli_settings import apply_runtime_overrides
@@ -193,7 +192,12 @@ def mint_unprompted_turn(
 
 
 def start_baxter_chat_continuation(
-    session: Session, chat_session: BaxterChatSession, *, origin: AgentRun, wait: ChatWait
+    session: Session,
+    chat_session: BaxterChatSession,
+    *,
+    origin: AgentRun,
+    wait: ChatWait,
+    riders: Sequence[ChatWait] = (),
 ) -> AgentRun:
     """Mint a Home continuation run and pending assistant. No user row."""
     run, assistant = mint_unprompted_turn(
@@ -202,7 +206,7 @@ def start_baxter_chat_continuation(
     session.commit()
     session.refresh(run)
     session.refresh(assistant)
-    attach_continuation_run(session, wait, run.id)
+    attach_continuation_run(session, wait, run.id, riders)
     if not runs_inline(InlineSwitch.RUNS):
         schedule_baxter_chat_turn(assistant.id)
     return run
@@ -332,18 +336,7 @@ def execute_baxter_chat_turn_background(assistant_id: str) -> None:
             try:
                 if not _start_turn(session, assistant):
                     return
-                payload = take_continuation(session, assistant.run_id) if assistant.run_id else None
-                extra = (
-                    continuation_blocks(
-                        payload.exit_code,
-                        payload.log_tail,
-                        payload.command,
-                        payload.log_path,
-                        registered_at=payload.registered_at,
-                    )
-                    if payload is not None
-                    else ()
-                )
+                extra = continuation_prompt(session, assistant.run_id) or ()
                 wake = wake_for_run(session, assistant.run_id) if assistant.run_id else None
                 # A Drive wake speaks for itself: the operator's last message
                 # is history, not this turn's question.

@@ -65,6 +65,7 @@ from loregarden.services.branch_triage_run_service import (
 from loregarden.services.chat_wait import (
     MAX_CHAT_WAIT_CHAIN,
     continuation_blocks,
+    continuation_prompt,
     exit_recorded_at,
     held_for_text,
     moved_work,
@@ -1377,8 +1378,12 @@ def test_one_command_watched_twice_wakes_the_thread_once(db_session, ticket, tmp
     assert cancelled.continuation_run_id is None
 
 
-def test_each_of_two_children_wakes_the_thread_once(db_session, ticket, tmp_path):
-    """lg-carry-product-3302 AC1. Two exits, two turns, never two at a time."""
+def test_two_children_that_exited_together_wake_the_thread_once(db_session, ticket, tmp_path):
+    """Two exits, one turn that reports both, never two turns at a time.
+
+    Each exit once started a turn of its own; each of those registered more, and
+    on 2026-12-16 one thread branched into 42 turns from a single answer.
+    """
     origin = _running_triage(db_session, ticket)
     push_log = _log(tmp_path, body="push ok\n", rc=0)
     queue_log = tmp_path / "queue.log"
@@ -1412,26 +1417,21 @@ def test_each_of_two_children_wakes_the_thread_once(db_session, ticket, tmp_path
             child.kill()
             child.wait()
         poll_chat_waits(db_session, on_unknown=ChatWaitUnknownPolicy.SKIP)
-
-        # The first exit continues the thread; the second holds for that turn.
-        runs = _runs_for_ticket(db_session, ticket.id)
-        assert len(runs) == 2, [run.run_code for run in runs]
-        waits = db_session.exec(select(ChatWait).where(ChatWait.thread_key == ticket.id)).all()
-        assert sorted(wait.status.value for wait in waits) == ["continued", "outstanding"]
-
-        # That turn ends: the held child's own continuation follows.
-        _succeed_run(db_session, runs[1])
+        # A later poll finds nothing left to wake the thread for.
+        _succeed_run(db_session, _runs_for_ticket(db_session, ticket.id)[1])
         poll_chat_waits(db_session, on_unknown=ChatWaitUnknownPolicy.SKIP)
 
     runs = _runs_for_ticket(db_session, ticket.id)
-    assert len(runs) == 3, [run.run_code for run in runs]
+    assert len(runs) == 2, [run.run_code for run in runs]
     waits = db_session.exec(select(ChatWait).where(ChatWait.thread_key == ticket.id)).all()
     assert all(wait.status is ChatWaitStatus.CONTINUED for wait in waits)
-    assert {wait.command for wait in waits} == {COMMAND, "merge-queue wait abc"}
-    payload = take_continuation(db_session, runs[2].id)
-    assert payload is not None
-    assert payload.command == "merge-queue wait abc"
-    assert "merged" in payload.log_tail
+    assert {wait.continuation_run_id for wait in waits} == {runs[1].id}
+    prompt = "\n".join(continuation_prompt(db_session, runs[1].id) or [])
+    assert f"Command: {COMMAND}" in prompt
+    assert "Command: merge-queue wait abc" in prompt
+    assert "push ok" in prompt and "merged" in prompt
+    assert prompt.count("## Background operation finished") == 1
+    assert prompt.count("## Another background operation finished") == 1
 
 
 @pytest.mark.parametrize("rc", [1, None])
@@ -1979,6 +1979,80 @@ def test_a_chain_that_pushes_forever_still_ends_at_the_ceiling(db_session, ticke
         f"This thread has continued {MAX_CHAT_WAIT_CHAIN} times in a row"
     )
     assert len(_runs_for_ticket(db_session, ticket.id)) == runs_before
+
+
+def test_a_tree_of_turns_past_the_ceiling_ends_though_no_path_reaches_it(
+    db_session, ticket, tmp_path
+):
+    """One turn that registered many waits branches; the ceiling counts every turn.
+
+    Each path here is one link long and every link pushed, so neither the idle
+    cap nor a path's length would ever stop it.
+    """
+    root = _ended_triage(db_session, ticket, "run_tree_root")
+    for index in range(MAX_CHAT_WAIT_CHAIN - 1):
+        branch = _ended_triage(db_session, ticket, f"run_tree_{index}")
+        _continued_with(db_session, ticket, root, branch, PUSHED_LOG)
+    origin = _running_triage(db_session, ticket)
+    _continued_with(db_session, ticket, root, origin, PUSHED_LOG)
+    runs_before = len(_runs_for_ticket(db_session, ticket.id))
+
+    capped = _wait_from(db_session, ticket, origin, tmp_path, body=PUSHED_LOG)
+
+    assert capped.status is ChatWaitStatus.CAPPED
+    assert _system_triage(db_session, ticket.id)[0].content.startswith(
+        f"This thread has continued {MAX_CHAT_WAIT_CHAIN} times in a row"
+    )
+    assert len(_runs_for_ticket(db_session, ticket.id)) == runs_before
+
+
+def test_a_tree_under_the_ceiling_still_continues(db_session, ticket, tmp_path):
+    root = _ended_triage(db_session, ticket, "run_small_root")
+    for index in range(MAX_CHAT_WAIT_CHAIN - 3):
+        branch = _ended_triage(db_session, ticket, f"run_small_{index}")
+        _continued_with(db_session, ticket, root, branch, PUSHED_LOG)
+    origin = _running_triage(db_session, ticket)
+    _continued_with(db_session, ticket, root, origin, PUSHED_LOG)
+
+    waited = _wait_from(db_session, ticket, origin, tmp_path, body=PUSHED_LOG)
+
+    assert waited.status is ChatWaitStatus.CONTINUED
+
+
+def test_a_child_held_past_its_deadline_is_reported_finished_not_running(
+    db_session, ticket, tmp_path
+):
+    """A child that exited while its thread stayed busy is gone: the note says it
+    finished and where its output is, never that the process was not killed."""
+    origin = _running_triage(db_session, ticket)
+    log_path = _log(tmp_path, body="pushed\n", rc=0)
+    with _child(new_session=True) as child:
+        assert (
+            register(
+                db_session,
+                pid=child.pid,
+                command=COMMAND,
+                log_path=str(log_path),
+                ticket_id=ticket.id,
+            )["ok"]
+            is True
+        )
+        child.kill()
+        child.wait()
+        wait = db_session.exec(select(ChatWait).where(ChatWait.origin_run_id == origin.id)).one()
+        wait.deadline = utcnow() - timedelta(seconds=1)
+        db_session.add(wait)
+        db_session.commit()
+
+        poll_chat_waits(db_session, on_unknown=ChatWaitUnknownPolicy.SKIP)
+
+    db_session.refresh(wait)
+    assert wait.status is ChatWaitStatus.TIMED_OUT
+    text = _system_triage(db_session, ticket.id)[0].content
+    assert text.startswith(f"{COMMAND} finished at ")
+    assert "while this thread was busy" in text
+    assert str(log_path) in text
+    assert "not killed" not in text
 
 
 def test_a_turn_nobody_continued_into_gets_the_full_allowance(db_session, ticket, tmp_path):
