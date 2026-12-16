@@ -301,6 +301,19 @@ def _args_for(
             "ticket_id": ticket_id,
             "not_a_state_bug": "smoke: the fix leaves nothing persisted behind",
         },
+        "loregarden_record_friction": {
+            "ticket_id": ticket_id,
+            "loop": "smoke: the friction tool is called over JSON-RPC by this suite",
+            "role": "retry",
+            "what_was_manual": "smoke: nothing — this filing exists to prove the tool is reachable",
+            "should_the_system_have_handled_it": True,
+            # The cheapest exit allowed for `retry`, so no `why_not_earlier` is
+            # owed: the call under test is the transport, not the ladder.
+            "proposed_exit": "mechanical_check",
+            "proposed_owner_workspace": ws,
+            "outside_judge": "this test, which fails when the tool stops answering",
+            "improvement_metric": "advertised tools this suite leaves uncalled",
+        },
         "loregarden_record_asserted_not_proven": {
             "ticket_id": ticket_id,
             "operation": "record",
@@ -669,6 +682,7 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
         "loregarden_record_ux_answers",
         "loregarden_record_visual_qa_result",
         "loregarden_record_fix_coverage",
+        "loregarden_record_friction",
         "loregarden_record_asserted_not_proven",
         "loregarden_open_claims",
         "loregarden_write_document",

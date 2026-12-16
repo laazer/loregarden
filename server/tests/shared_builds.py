@@ -37,6 +37,7 @@ SHARED_BUILDS: Mapping[str, frozenset[str]] = {
     "prod-shape": frozenset(
         {
             "tests/test_cycle_accounting.py",
+            "tests/test_friction_evidence_api.py",
             "tests/test_initiative_appetite.py",
             "tests/test_invariants.py",
             "tests/test_land_verification_invariant.py",

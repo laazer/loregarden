@@ -29,6 +29,8 @@ from loregarden.models.domain.enums_capacity import *  # noqa: F401,F403
 from loregarden.models.domain.enums_exit_actions import *  # noqa: F401,F403
 from loregarden.models.domain.estimate_sizes import *  # noqa: F401,F403
 from loregarden.models.domain.evidence_enums import *  # noqa: F401,F403
+from loregarden.models.domain.friction_enums import *  # noqa: F401,F403
+from loregarden.models.domain.friction_tables import *  # noqa: F401,F403
 from loregarden.models.domain.gate_eval_kinds import *  # noqa: F401,F403
 from loregarden.models.domain.git_tables import *  # noqa: F401,F403
 from loregarden.models.domain.github_issue_tables import *  # noqa: F401,F403
