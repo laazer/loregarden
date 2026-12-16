@@ -298,6 +298,7 @@ export function CopilotDock() {
               ) : (
               <StudioChatMessages
                 messages={session.messages}
+                earlierHistory={session.earlierHistory}
                 emptyMessage={session.isLoading ? "" : (composerBlocked ?? undefined)}
                 isThinking={
                   showsChatWalker(session.isBusy, session.runStatus) &&

@@ -65,15 +65,21 @@ from loregarden.services.branch_triage_run_service import (
 from loregarden.services.chat_wait import (
     MAX_CHAT_WAIT_CHAIN,
     continuation_blocks,
+    continuation_prompt,
     exit_recorded_at,
     held_for_text,
     moved_work,
     outstanding_for,
+    read_exit,
     register,
     take_continuation,
     thread_key,
 )
-from loregarden.services.chat_wait_watch import poll_chat_waits, resume_chat_waits
+from loregarden.services.chat_wait_watch import (
+    poll_chat_waits,
+    resume_chat_waits,
+    wait_exit_code,
+)
 from loregarden.services.process_identity import identify, session_of
 from loregarden.services.runs.run_concurrency import TRIAGE_STAGE_KEY, new_run_code
 from loregarden.services.triage_run_service import (
@@ -139,11 +145,23 @@ def _child(*, new_session: bool):
 
 
 def _log(tmp_path: Path, *, body: str = "ok\n", rc: int | None = 0, name: str = "job.log") -> Path:
+    """A log and, by default, an `.rc` beside it.
+
+    The `.rc` is written now, so it predates any wait registered after this call
+    and `read_exit` reads it as an earlier child's (lg-carry-product-3370). A
+    test that asserts a real exit code must record it with `_record_exit` after
+    registering, which is the order the production wrapper writes it in.
+    """
     path = tmp_path / name
     path.write_text(body, encoding="utf-8")
     if rc is not None:
         path.with_name(path.name + ".rc").write_text(str(rc), encoding="utf-8")
     return path
+
+
+def _record_exit(log_path: Path, rc: int) -> None:
+    """What the detach wrapper does when the child exits: write `{log}.rc`."""
+    log_path.with_name(log_path.name + ".rc").write_text(str(rc), encoding="utf-8")
 
 
 def _succeed_run(db_session: Session, run: AgentRun) -> None:
@@ -1062,13 +1080,17 @@ def test_the_documented_detach_recipe_runs_and_registers(db_session, workspace, 
 
 
 def test_continuation_blocks_state_exit_code_command_and_no_operator_message():
-    zero = "\n".join(continuation_blocks(0, "passed\n", COMMAND, "/tmp/job.log"))
+    zero = "\n".join(
+        continuation_blocks(0, "passed\n", COMMAND, "/tmp/job.log", registered_at=utcnow())
+    )
     assert "0" in zero
     assert COMMAND in zero
     assert "/tmp/job.log" in zero
     assert "passed" in zero
     assert "operator did not send a message" in zero.lower()
-    missing = "\n".join(continuation_blocks(None, "", COMMAND, "/tmp/job.log"))
+    missing = "\n".join(
+        continuation_blocks(None, "", COMMAND, "/tmp/job.log", registered_at=utcnow())
+    )
     assert "unknown — no .rc file" in missing
 
 
@@ -1086,7 +1108,11 @@ def test_a_wake_names_when_the_child_exited_and_how_long_it_was_held(tmp_path):
     exited = utcnow() - timedelta(hours=1, minutes=41)
     os.utime(rc, (exited.timestamp(), exited.timestamp()))
 
-    blocks = "\n".join(continuation_blocks(1, "boom\n", COMMAND, str(log_path)))
+    blocks = "\n".join(
+        continuation_blocks(
+            1, "boom\n", COMMAND, str(log_path), registered_at=exited - timedelta(minutes=1)
+        )
+    )
 
     assert "Exited:" in blocks
     assert "1h41m before this turn started" in blocks
@@ -1101,7 +1127,9 @@ def test_a_wake_with_no_rc_claims_no_exit_time_rather_than_guessing_one(tmp_path
     log_path = tmp_path / "push.log"
     log_path.write_text("still going\n", encoding="utf-8")
 
-    blocks = "\n".join(continuation_blocks(None, "still going\n", COMMAND, str(log_path)))
+    blocks = "\n".join(
+        continuation_blocks(None, "still going\n", COMMAND, str(log_path), registered_at=utcnow())
+    )
 
     assert "Exited:" not in blocks
     assert "unknown — no .rc file" in blocks
@@ -1127,6 +1155,91 @@ def test_held_for_text_reads_as_a_duration_at_every_scale(delta, expected):
     assert held_for_text(delta) == expected
 
 
+def test_a_wait_registered_after_an_existing_rc_reports_no_exit_code(tmp_path):
+    """lg-carry-product-3370, the red case. `/tmp/mqwait-1424.log.rc` held a 1
+    written four minutes before the live wait that reused the same log path. Read
+    as that wait's status it tells a turn its still-running work failed, so an
+    `.rc` older than the registration yields no code at all — and the prompt says
+    which file it ignored and why.
+    """
+    log_path = tmp_path / "mqwait-1424.log"
+    log_path.write_text("waiting for its checks\n", encoding="utf-8")
+    rc = tmp_path / "mqwait-1424.log.rc"
+    rc.write_text("1\n", encoding="utf-8")
+    stale = utcnow() - timedelta(minutes=4)
+    os.utime(rc, (stale.timestamp(), stale.timestamp()))
+    registered_at = utcnow()
+
+    reading = read_exit(str(log_path), registered_at)
+    assert reading.code is None
+    assert reading.recorded_at is None
+    assert reading.stale_rc_at is not None
+
+    blocks = "\n".join(
+        continuation_blocks(
+            reading.code,
+            "waiting for its checks\n",
+            COMMAND,
+            str(log_path),
+            registered_at=registered_at,
+        )
+    )
+    assert "Exit code: 1" not in blocks
+    assert "before this wait was registered" in blocks
+    assert "records an earlier child and not this one" in blocks
+    # The stale file's mtime is not passed off as this child's exit time.
+    assert "Exited:" not in blocks
+
+
+def test_a_child_that_really_exited_still_reports_its_code(tmp_path):
+    """The other half: an `.rc` written after the registration is this child's,
+    so refusing the stale one must not refuse the real one."""
+    log_path = tmp_path / "push.log"
+    log_path.write_text("push ok\n", encoding="utf-8")
+    registered_at = utcnow() - timedelta(minutes=2)
+    rc = tmp_path / "push.log.rc"
+    rc.write_text("0\n", encoding="utf-8")
+    exited = utcnow() - timedelta(seconds=30)
+    os.utime(rc, (exited.timestamp(), exited.timestamp()))
+
+    reading = read_exit(str(log_path), registered_at)
+    assert reading.code == 0
+    assert reading.stale_rc_at is None
+    assert reading.recorded_at is not None
+
+    blocks = "\n".join(
+        continuation_blocks(
+            reading.code, "push ok\n", COMMAND, str(log_path), registered_at=registered_at
+        )
+    )
+    assert "Exit code: 0" in blocks
+    assert "Exited:" in blocks
+
+
+def test_the_watcher_records_no_exit_code_for_a_stale_rc(tmp_path):
+    """The reader the watcher actually calls, against a ChatWait row: the column
+    the continuation prompt is built from holds None, not the earlier child's 1."""
+    log_path = tmp_path / "mqwait-1424.log"
+    log_path.write_text("waiting\n", encoding="utf-8")
+    rc = tmp_path / "mqwait-1424.log.rc"
+    rc.write_text("1\n", encoding="utf-8")
+    stale = utcnow() - timedelta(minutes=4)
+    os.utime(rc, (stale.timestamp(), stale.timestamp()))
+    wait = ChatWait(
+        surface=ChatSurface.HOME,
+        thread_key="thread",
+        origin_run_id="run",
+        pid=1,
+        pid_identity="identity",
+        command=COMMAND,
+        log_path=str(log_path),
+        registered_at=utcnow(),
+        deadline=utcnow() + timedelta(hours=2),
+    )
+
+    assert wait_exit_code(wait) is None
+
+
 def test_exit_recorded_at_is_none_when_the_rc_cannot_be_read(tmp_path):
     """An OSError that is not FileNotFoundError — here a regular file standing
     where the log's parent directory should be, so the stat raises
@@ -1144,7 +1257,7 @@ def test_exit_recorded_at_is_none_when_the_rc_cannot_be_read(tmp_path):
 def test_triage_register_then_child_exit_starts_second_agent_run(db_session, ticket, tmp_path):
     """AC6 / R3.4. Exit 0 on the same ticket; prompt carries that code."""
     origin = _running_triage(db_session, ticket)
-    log_path = _log(tmp_path, body="push ok\n", rc=0)
+    log_path = _log(tmp_path, body="push ok\n", rc=None)
     with _child(new_session=True) as child:
         assert (
             register(
@@ -1161,6 +1274,8 @@ def test_triage_register_then_child_exit_starts_second_agent_run(db_session, tic
         db_session.commit()
         child.kill()
         child.wait()
+        # After registering, as the wrapper writes it: this `.rc` is this child's.
+        _record_exit(log_path, 0)
         poll_chat_waits(db_session, on_unknown=ChatWaitUnknownPolicy.SKIP)
 
     runs = _runs_for_ticket(db_session, ticket.id)
@@ -1177,7 +1292,11 @@ def test_triage_register_then_child_exit_starts_second_agent_run(db_session, tic
     assert payload.exit_code == 0
     assert "push ok" in payload.log_tail
     extra = continuation_blocks(
-        payload.exit_code, payload.log_tail, payload.command, payload.log_path
+        payload.exit_code,
+        payload.log_tail,
+        payload.command,
+        payload.log_path,
+        registered_at=payload.registered_at,
     )
     prompt = build_triage_prompt(
         ticket,
@@ -1259,8 +1378,12 @@ def test_one_command_watched_twice_wakes_the_thread_once(db_session, ticket, tmp
     assert cancelled.continuation_run_id is None
 
 
-def test_each_of_two_children_wakes_the_thread_once(db_session, ticket, tmp_path):
-    """lg-carry-product-3302 AC1. Two exits, two turns, never two at a time."""
+def test_two_children_that_exited_together_wake_the_thread_once(db_session, ticket, tmp_path):
+    """Two exits, one turn that reports both, never two turns at a time.
+
+    Each exit once started a turn of its own; each of those registered more, and
+    on 2026-12-16 one thread branched into 42 turns from a single answer.
+    """
     origin = _running_triage(db_session, ticket)
     push_log = _log(tmp_path, body="push ok\n", rc=0)
     queue_log = tmp_path / "queue.log"
@@ -1294,26 +1417,21 @@ def test_each_of_two_children_wakes_the_thread_once(db_session, ticket, tmp_path
             child.kill()
             child.wait()
         poll_chat_waits(db_session, on_unknown=ChatWaitUnknownPolicy.SKIP)
-
-        # The first exit continues the thread; the second holds for that turn.
-        runs = _runs_for_ticket(db_session, ticket.id)
-        assert len(runs) == 2, [run.run_code for run in runs]
-        waits = db_session.exec(select(ChatWait).where(ChatWait.thread_key == ticket.id)).all()
-        assert sorted(wait.status.value for wait in waits) == ["continued", "outstanding"]
-
-        # That turn ends: the held child's own continuation follows.
-        _succeed_run(db_session, runs[1])
+        # A later poll finds nothing left to wake the thread for.
+        _succeed_run(db_session, _runs_for_ticket(db_session, ticket.id)[1])
         poll_chat_waits(db_session, on_unknown=ChatWaitUnknownPolicy.SKIP)
 
     runs = _runs_for_ticket(db_session, ticket.id)
-    assert len(runs) == 3, [run.run_code for run in runs]
+    assert len(runs) == 2, [run.run_code for run in runs]
     waits = db_session.exec(select(ChatWait).where(ChatWait.thread_key == ticket.id)).all()
     assert all(wait.status is ChatWaitStatus.CONTINUED for wait in waits)
-    assert {wait.command for wait in waits} == {COMMAND, "merge-queue wait abc"}
-    payload = take_continuation(db_session, runs[2].id)
-    assert payload is not None
-    assert payload.command == "merge-queue wait abc"
-    assert "merged" in payload.log_tail
+    assert {wait.continuation_run_id for wait in waits} == {runs[1].id}
+    prompt = "\n".join(continuation_prompt(db_session, runs[1].id) or [])
+    assert f"Command: {COMMAND}" in prompt
+    assert "Command: merge-queue wait abc" in prompt
+    assert "push ok" in prompt and "merged" in prompt
+    assert prompt.count("## Background operation finished") == 1
+    assert prompt.count("## Another background operation finished") == 1
 
 
 @pytest.mark.parametrize("rc", [1, None])
@@ -1861,6 +1979,80 @@ def test_a_chain_that_pushes_forever_still_ends_at_the_ceiling(db_session, ticke
         f"This thread has continued {MAX_CHAT_WAIT_CHAIN} times in a row"
     )
     assert len(_runs_for_ticket(db_session, ticket.id)) == runs_before
+
+
+def test_a_tree_of_turns_past_the_ceiling_ends_though_no_path_reaches_it(
+    db_session, ticket, tmp_path
+):
+    """One turn that registered many waits branches; the ceiling counts every turn.
+
+    Each path here is one link long and every link pushed, so neither the idle
+    cap nor a path's length would ever stop it.
+    """
+    root = _ended_triage(db_session, ticket, "run_tree_root")
+    for index in range(MAX_CHAT_WAIT_CHAIN - 1):
+        branch = _ended_triage(db_session, ticket, f"run_tree_{index}")
+        _continued_with(db_session, ticket, root, branch, PUSHED_LOG)
+    origin = _running_triage(db_session, ticket)
+    _continued_with(db_session, ticket, root, origin, PUSHED_LOG)
+    runs_before = len(_runs_for_ticket(db_session, ticket.id))
+
+    capped = _wait_from(db_session, ticket, origin, tmp_path, body=PUSHED_LOG)
+
+    assert capped.status is ChatWaitStatus.CAPPED
+    assert _system_triage(db_session, ticket.id)[0].content.startswith(
+        f"This thread has continued {MAX_CHAT_WAIT_CHAIN} times in a row"
+    )
+    assert len(_runs_for_ticket(db_session, ticket.id)) == runs_before
+
+
+def test_a_tree_under_the_ceiling_still_continues(db_session, ticket, tmp_path):
+    root = _ended_triage(db_session, ticket, "run_small_root")
+    for index in range(MAX_CHAT_WAIT_CHAIN - 3):
+        branch = _ended_triage(db_session, ticket, f"run_small_{index}")
+        _continued_with(db_session, ticket, root, branch, PUSHED_LOG)
+    origin = _running_triage(db_session, ticket)
+    _continued_with(db_session, ticket, root, origin, PUSHED_LOG)
+
+    waited = _wait_from(db_session, ticket, origin, tmp_path, body=PUSHED_LOG)
+
+    assert waited.status is ChatWaitStatus.CONTINUED
+
+
+def test_a_child_held_past_its_deadline_is_reported_finished_not_running(
+    db_session, ticket, tmp_path
+):
+    """A child that exited while its thread stayed busy is gone: the note says it
+    finished and where its output is, never that the process was not killed."""
+    origin = _running_triage(db_session, ticket)
+    log_path = _log(tmp_path, body="pushed\n", rc=0)
+    with _child(new_session=True) as child:
+        assert (
+            register(
+                db_session,
+                pid=child.pid,
+                command=COMMAND,
+                log_path=str(log_path),
+                ticket_id=ticket.id,
+            )["ok"]
+            is True
+        )
+        child.kill()
+        child.wait()
+        wait = db_session.exec(select(ChatWait).where(ChatWait.origin_run_id == origin.id)).one()
+        wait.deadline = utcnow() - timedelta(seconds=1)
+        db_session.add(wait)
+        db_session.commit()
+
+        poll_chat_waits(db_session, on_unknown=ChatWaitUnknownPolicy.SKIP)
+
+    db_session.refresh(wait)
+    assert wait.status is ChatWaitStatus.TIMED_OUT
+    text = _system_triage(db_session, ticket.id)[0].content
+    assert text.startswith(f"{COMMAND} finished at ")
+    assert "while this thread was busy" in text
+    assert str(log_path) in text
+    assert "not killed" not in text
 
 
 def test_a_turn_nobody_continued_into_gets_the_full_allowance(db_session, ticket, tmp_path):

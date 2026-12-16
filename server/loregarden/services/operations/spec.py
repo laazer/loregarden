@@ -145,6 +145,8 @@ class OperationId(StrEnum):
     INTERVENTION_METRIC = "intervention_metric"
     #: A chat wait's log, for its card's log modal (`chat_wait_operations.py`).
     CHAT_WAIT_LOG = "chat_wait_log"
+    #: A Home chat thread's older messages, for "Load earlier" (`chat_history_operations.py`).
+    CHAT_MESSAGES_BEFORE = "chat_messages_before"
     #: Which commit the server booted on and the page loaded (`version_operations.py`).
     RUNNING_VERSION = "running_version"
     #: Claude Code's interactive login, from Settings (`claude_login_operations.py`).
@@ -213,6 +215,9 @@ class OperationId(StrEnum):
     UX_ANSWERS_RECORD = "ux_answers_record"
     FIX_COVERAGE_RECORD = "fix_coverage_record"
     FRICTION_RECORD = "friction_record"
+    #: Which ticket a chat turn's work belongs to, so the commit the rail
+    #: publishes carries that ticket's trailer (`chat_ticket_operations.py`).
+    CHAT_TURN_TICKET_DECLARE = "chat_turn_ticket_declare"
     FRICTION_EVIDENCE_READ = "friction_evidence_read"
 
     #: What the shared UI library already provides, read at decision time rather

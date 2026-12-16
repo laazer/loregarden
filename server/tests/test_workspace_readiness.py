@@ -466,6 +466,33 @@ def test_the_doctor_passes_a_ready_workspace(db_session: Session, tmp_path: Path
     assert finding.status is DoctorStatus.PASS, finding.finding
 
 
+@pytest.mark.parametrize(
+    ("rules", "ignored"),
+    [
+        (".loregarden/\n", True),
+        (".loregarden/*\n!.loregarden/review.yaml\n!.loregarden/instances.yaml\n", False),
+    ],
+    ids=["blobert-whole-directory", "loregarden-local-state-only"],
+)
+def test_the_doctor_warns_when_git_ignores_the_declaration_files(
+    db_session: Session, tmp_path: Path, gates, rules: str, ignored: bool
+):
+    """blobert excluded `.loregarden/` whole, so a new instances.yaml could never be
+    committed; loregarden ignores only its local state there and passes."""
+    repo = _git_init(tmp_path / "repo")
+    _declare_both(repo)
+    (repo / ".git" / "info" / "exclude").write_text(rules, encoding="utf-8")
+
+    finding = _finding(db_session, _workspace(db_session, str(repo)), repo)
+
+    if ignored:
+        assert finding.status is DoctorStatus.WARN
+        assert ".loregarden/instances.yaml by .git/info/exclude:1:.loregarden/" in finding.finding
+        assert "`.loregarden/*`" in finding.remediation
+    else:
+        assert finding.status is DoctorStatus.PASS, finding.finding
+
+
 # ---- lg-carry-product-822 criteria 8 and 9: the doctor on a workspace whose
 # ---- repository is missing, and on the empty string that is not a path ------------
 

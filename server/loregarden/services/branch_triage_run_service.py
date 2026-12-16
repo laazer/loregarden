@@ -10,6 +10,7 @@ the UI on a promise that never settles.
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 from datetime import datetime, timezone
 
 from loregarden.agents.executors.permission_bridge import BRANCH_TRIAGE_STAGE_KEY
@@ -43,8 +44,7 @@ from loregarden.services.chat_wait import (
     attach_continuation_run,
     branch_thread_parts,
     cancel_wait,
-    continuation_blocks,
-    take_continuation,
+    continuation_prompt,
     thread_key,
 )
 from loregarden.services.cli_auth_errors import format_agent_unavailable
@@ -120,7 +120,13 @@ def start_branch_triage_run(
 
 
 def start_branch_triage_continuation(
-    session: Session, workspace: Workspace, branch: str, *, origin: AgentRun, wait: ChatWait
+    session: Session,
+    workspace: Workspace,
+    branch: str,
+    *,
+    origin: AgentRun,
+    wait: ChatWait,
+    riders: Sequence[ChatWait] = (),
 ) -> AgentRun:
     """Mint a branch continuation run and pending assistant. No user row."""
     run = AgentRun(
@@ -146,7 +152,7 @@ def start_branch_triage_continuation(
     session.commit()
     session.refresh(run)
     session.refresh(assistant)
-    attach_continuation_run(session, wait, run.id)
+    attach_continuation_run(session, wait, run.id, riders)
     if not runs_inline(InlineSwitch.RUNS):
         schedule_branch_triage_turn(assistant.id)
     return run
@@ -271,17 +277,7 @@ def execute_branch_triage_turn_background(assistant_id: str) -> None:
                 # parent; mark it running as the turn actually starts.
                 if not _start_turn(session, assistant):
                     return
-                payload = take_continuation(session, assistant.run_id) if assistant.run_id else None
-                extra = (
-                    continuation_blocks(
-                        payload.exit_code,
-                        payload.log_tail,
-                        payload.command,
-                        payload.log_path,
-                    )
-                    if payload is not None
-                    else None
-                )
+                extra = continuation_prompt(session, assistant.run_id)
                 reply = invoke_branch_triage_model(
                     session,
                     workspace,

@@ -74,6 +74,7 @@ from loregarden.services.invariant_registry import (
     BRIEFINGS_COUNT_WHAT_THEY_DELIVERED,
     CAPACITY_BLOCKS_RESUME,
     CAPACITY_WAITS_ARE_NOT_WORK,
+    CHAT_CHECKOUTS_KEEP_UP_WITH_THEIR_BASE,
     CHAT_TURNS_CANCELLED_WHILE_QUEUED_STAY_UNSTARTED,
     CHECKOUTS_FOLLOW_THEIR_BRANCH,
     CHECKOUTS_KEEP_THEIR_BRANCH,
@@ -633,6 +634,12 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # not land (lg-milestone-that-3250). Repaired with the same two-tree
     # `read-tree` the guard uses, which refuses rather than overwriting.
     _invariant(CHECKOUTS_FOLLOW_THEIR_BRANCH),
+    # A chat thread's tree the base moved past, holding nothing of its own: the
+    # guard only reaches a thread that acts again, and a tree nobody returns to
+    # drifts until its build is older than the live database
+    # (lg-carry-product-3368). Not at startup: it is a per-tree git read of a
+    # world a reboot did not change, and the timer runs it a minute later.
+    _invariant(CHAT_CHECKOUTS_KEEP_UP_WITH_THEIR_BASE, at_startup=False),
     # A finished ticket's tree whose work is on base, kept until the next boot
     # because the startup sweep is the only pass that retires one
     # (lg-worktrees-branches-3058). Not at startup: `reconcile_worktrees` already

@@ -187,8 +187,14 @@ MIN_FILES_SCANNED = 500
 #: live entry's checkout root. Main `9c9d31a56e` measures 45 and the diff
 #: against it adds this one lookup and no other, so this is package growth, not
 #: reach.
+#: 47 adds `services/stale_chat_checkouts.find_stale_chat_checkouts`'s
+#: `session.get(Workspace, row.workspace_id)` on a `Worktree` receiver
+#: (`workspace_id: str`, not nullable), the chat-checkout drift detector reading
+#: each live chat tree's base branch. Main `3c8f17212b` measures 46 and the diff
+#: against it adds this one lookup and no other, so this is package growth, not
+#: reach.
 #: Move this number only with that distinction measured and written down.
-NON_NULLABLE_RECEIVER_LOOKUPS = 46
+NON_NULLABLE_RECEIVER_LOOKUPS = 47
 
 #: Receiver prefixes the walk must see through, because real sites use them.
 #: Spelled as a comment rather than a list: `self.ticket`, `orch.ticket` and

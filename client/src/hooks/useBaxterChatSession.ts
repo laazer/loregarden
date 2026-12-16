@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { replaceEqualDeep, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo } from "react";
 
 import { ApiError, api, type Approval, type BaxterChatSnapshot, type WorkspaceRuntimeSettings } from "../api/client";
@@ -9,6 +9,7 @@ import { isRunStatusBusy } from "../lib/chatSession";
 import { DEFAULT_RUNTIME } from "../lib/runtimeSettings";
 import { useUiStore } from "../state/uiStore";
 import { unpublishedCommitsRefusal, type ChatDeleteOutcome } from "../lib/chatDeleteRefusal";
+import { mergeChatSnapshot, prependEarlierPage } from "../lib/chatHistoryWindow";
 
 export interface BaxterChatSessionBinding extends ChatSession {
   /** The open thread's server id, or "" before the first message creates one. */
@@ -53,6 +54,18 @@ export interface BaxterChatSessionBinding extends ChatSession {
   mode: BaxterChatThreadMode;
   setMode: (mode: BaxterChatThreadMode) => Promise<unknown>;
   isSettingMode: boolean;
+}
+
+/**
+ * Every write of a thread's snapshot goes through this, polls and mutation
+ * responses alike, so the older pages only the cache holds survive it. Then the
+ * usual structural sharing, so unchanged messages keep their identity.
+ */
+function keepEarlierPages(prev: unknown, next: unknown): unknown {
+  return replaceEqualDeep(
+    prev,
+    mergeChatSnapshot(prev as BaxterChatSnapshot | undefined, next as BaxterChatSnapshot),
+  );
 }
 
 /** What one turn carries: its text, an optional skill, its files, and what it answers. */
@@ -163,6 +176,7 @@ export function useBaxterChatSessionAt(
       return 10_000;
     },
     retry: false,
+    structuralSharing: keepEarlierPages,
   });
 
   // A thread deleted elsewhere (or a stale id from a previous database) must not
@@ -274,6 +288,20 @@ export function useBaxterChatSessionAt(
       if (!result.deleted) return;
       if (id === sessionId) setSessionId("");
       invalidateArchive();
+    },
+  });
+
+  const loadEarlier = useMutation({
+    meta: { errorTitle: "Load earlier messages" },
+    mutationFn: async () => {
+      const before = qc.getQueryData<BaxterChatSnapshot>(queryKey)?.messages[0]?.id;
+      if (!before) throw new Error("No loaded messages to page back from");
+      return { before, page: await api.baxterChatMessagesBefore(scope, sessionId, before) };
+    },
+    onSuccess: ({ before, page }) => {
+      qc.setQueryData<BaxterChatSnapshot>(queryKey, (current) =>
+        prependEarlierPage(current, before, page),
+      );
     },
   });
 
@@ -408,5 +436,12 @@ export function useBaxterChatSessionAt(
     mode: snapshot.data?.mode ?? "general",
     setMode: (mode) => saveMode.mutateAsync(mode),
     isSettingMode: saveMode.isPending,
+    earlierHistory: snapshot.data?.earlier_count
+      ? {
+          count: snapshot.data.earlier_count,
+          loading: loadEarlier.isPending,
+          load: () => loadEarlier.mutate(),
+        }
+      : undefined,
   };
 }

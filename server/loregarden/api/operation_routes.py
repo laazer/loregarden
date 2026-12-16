@@ -22,6 +22,10 @@ from loregarden.services.operations import (
     Transport,
     run_operation,
 )
+from loregarden.services.operations.chat_history_operations import (
+    ChatSessionNotFound,
+    UnknownCursorError,
+)
 from loregarden.services.operations.chat_wait_operations import WaitLogUnreadable, WaitNotFound
 from loregarden.services.operations.disk_operations import (
     DiskNodeNotFound,
@@ -96,6 +100,9 @@ _STATUSES: Mapping[type[Exception], _Status] = {
     RepositoryInitError: _Status(409),
     DiskScanUnreadable: _Status(500),
     WaitNotFound: _Status(404),
+    # A Home chat page: a thread, or a cursor message in it, that is not there.
+    ChatSessionNotFound: _Status(404),
+    UnknownCursorError: _Status(404),
     WaitLogUnreadable: _Status(500),
     # A merge: nothing was attempted; GitHub was asked to merge and did not.
     MergeRefused: _Status(409),

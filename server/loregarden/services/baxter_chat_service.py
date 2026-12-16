@@ -74,6 +74,11 @@ from loregarden.services.baxter_chat_focus import (
     scope_workspace_ids,
     spans_workspaces,
 )
+from loregarden.services.baxter_chat_history import (
+    chat_message_view,
+    chat_messages_before,
+    latest_chat_messages,
+)
 from loregarden.services.baxter_chat_research import (
     is_research,
     research_mode,
@@ -92,7 +97,6 @@ from loregarden.services.chat_attachments import (
     delete_session_attachments,
     has_image,
     image_adapter_refusal,
-    load_attachments_json,
     render_attachments_for_prompt,
     session_attachments_dir,
 )
@@ -104,7 +108,6 @@ from loregarden.services.chat_feature_loop import (
 )
 from loregarden.services.chat_mode import resolve_chat_mode
 from loregarden.services.chat_primitives import (
-    load_parts_json,
     parse_primitive_parts,
     reply_preview,
 )
@@ -642,23 +645,6 @@ def baxter_chat_run_status(
     return "idle", None
 
 
-def _message_view(message: BaxterChatMessage, wake: dict | None = None) -> dict:
-    return {
-        "id": message.id,
-        "role": message.role,
-        "content": message.content,
-        "parts": load_parts_json(message.parts_json),
-        # "" on every turn sent without a `/skill`, which is most of them.
-        "skill_name": message.skill_name,
-        "attachments": [
-            a.model_dump(mode="json") for a in load_attachments_json(message.attachments_json)
-        ],
-        "created_at": message.created_at.isoformat(),
-        # The Drive wake this reply answers; the thread draws it as an activity row.
-        "wake": wake,
-    }
-
-
 def chat_session_summary(session: Session, chat_session: BaxterChatSession) -> dict:
     """One archive row: enough to recognise a thread without loading it."""
     messages = list_chat_messages(session, chat_session.id)
@@ -674,7 +660,9 @@ def chat_session_summary(session: Session, chat_session: BaxterChatSession) -> d
 
 
 def chat_session_snapshot(session: Session, chat_session: BaxterChatSession) -> dict:
-    messages = list_chat_messages(session, chat_session.id)
+    """The thread as the client polls it: its newest page of messages, not all of them."""
+    page = latest_chat_messages(session, chat_session.id)
+    messages = page.messages
     wakes = (
         wake_views_by_message(session, (m.id for m in messages if m.role == "assistant"))
         if chat_session.initiative_id
@@ -702,9 +690,11 @@ def chat_session_snapshot(session: Session, chat_session: BaxterChatSession) -> 
         "host_workspace_slug": workspace.slug if workspace else None,
         "title": chat_session.title or UNTITLED_SESSION_TITLE,
         "messages": [
-            *(_message_view(message, wakes.get(message.id)) for message in messages),
+            *(chat_message_view(message, wakes.get(message.id)) for message in messages),
             *(queued_view(row) for row in queued_for(session, ChatSurface.HOME, chat_session.id)),
         ],
+        # Settled messages older than `messages`; `chat_message_page` serves them.
+        "earlier_count": page.earlier_count,
         "pending_approvals": list_home_chat_pending_approvals(session, chat_session),
         "runtime": parse_runtime_settings(chat_session.runtime_json).model_dump(),
         "adapter_capabilities": caps,
@@ -718,6 +708,22 @@ def chat_session_snapshot(session: Session, chat_session: BaxterChatSession) -> 
         "chat_branch": chat_branch_view(session, chat_session),
         "created_at": chat_session.created_at.isoformat(),
         "updated_at": chat_session.updated_at.isoformat(),
+    }
+
+
+def chat_message_page(
+    session: Session, chat_session: BaxterChatSession, before_id: str, *, limit: int
+) -> dict:
+    """The page of settled messages just older than ``before_id``, as the snapshot draws them."""
+    page = chat_messages_before(session, chat_session.id, before_id, limit=limit)
+    wakes = (
+        wake_views_by_message(session, (m.id for m in page.messages if m.role == "assistant"))
+        if chat_session.initiative_id
+        else {}
+    )
+    return {
+        "messages": [chat_message_view(m, wakes.get(m.id)) for m in page.messages],
+        "earlier_count": page.earlier_count,
     }
 
 
