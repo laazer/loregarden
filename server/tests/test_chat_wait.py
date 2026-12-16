@@ -69,11 +69,16 @@ from loregarden.services.chat_wait import (
     held_for_text,
     moved_work,
     outstanding_for,
+    read_exit,
     register,
     take_continuation,
     thread_key,
 )
-from loregarden.services.chat_wait_watch import poll_chat_waits, resume_chat_waits
+from loregarden.services.chat_wait_watch import (
+    poll_chat_waits,
+    resume_chat_waits,
+    wait_exit_code,
+)
 from loregarden.services.process_identity import identify, session_of
 from loregarden.services.runs.run_concurrency import TRIAGE_STAGE_KEY, new_run_code
 from loregarden.services.triage_run_service import (
@@ -139,11 +144,23 @@ def _child(*, new_session: bool):
 
 
 def _log(tmp_path: Path, *, body: str = "ok\n", rc: int | None = 0, name: str = "job.log") -> Path:
+    """A log and, by default, an `.rc` beside it.
+
+    The `.rc` is written now, so it predates any wait registered after this call
+    and `read_exit` reads it as an earlier child's (lg-carry-product-3370). A
+    test that asserts a real exit code must record it with `_record_exit` after
+    registering, which is the order the production wrapper writes it in.
+    """
     path = tmp_path / name
     path.write_text(body, encoding="utf-8")
     if rc is not None:
         path.with_name(path.name + ".rc").write_text(str(rc), encoding="utf-8")
     return path
+
+
+def _record_exit(log_path: Path, rc: int) -> None:
+    """What the detach wrapper does when the child exits: write `{log}.rc`."""
+    log_path.with_name(log_path.name + ".rc").write_text(str(rc), encoding="utf-8")
 
 
 def _succeed_run(db_session: Session, run: AgentRun) -> None:
@@ -1062,13 +1079,17 @@ def test_the_documented_detach_recipe_runs_and_registers(db_session, workspace, 
 
 
 def test_continuation_blocks_state_exit_code_command_and_no_operator_message():
-    zero = "\n".join(continuation_blocks(0, "passed\n", COMMAND, "/tmp/job.log"))
+    zero = "\n".join(
+        continuation_blocks(0, "passed\n", COMMAND, "/tmp/job.log", registered_at=utcnow())
+    )
     assert "0" in zero
     assert COMMAND in zero
     assert "/tmp/job.log" in zero
     assert "passed" in zero
     assert "operator did not send a message" in zero.lower()
-    missing = "\n".join(continuation_blocks(None, "", COMMAND, "/tmp/job.log"))
+    missing = "\n".join(
+        continuation_blocks(None, "", COMMAND, "/tmp/job.log", registered_at=utcnow())
+    )
     assert "unknown — no .rc file" in missing
 
 
@@ -1086,7 +1107,11 @@ def test_a_wake_names_when_the_child_exited_and_how_long_it_was_held(tmp_path):
     exited = utcnow() - timedelta(hours=1, minutes=41)
     os.utime(rc, (exited.timestamp(), exited.timestamp()))
 
-    blocks = "\n".join(continuation_blocks(1, "boom\n", COMMAND, str(log_path)))
+    blocks = "\n".join(
+        continuation_blocks(
+            1, "boom\n", COMMAND, str(log_path), registered_at=exited - timedelta(minutes=1)
+        )
+    )
 
     assert "Exited:" in blocks
     assert "1h41m before this turn started" in blocks
@@ -1101,7 +1126,9 @@ def test_a_wake_with_no_rc_claims_no_exit_time_rather_than_guessing_one(tmp_path
     log_path = tmp_path / "push.log"
     log_path.write_text("still going\n", encoding="utf-8")
 
-    blocks = "\n".join(continuation_blocks(None, "still going\n", COMMAND, str(log_path)))
+    blocks = "\n".join(
+        continuation_blocks(None, "still going\n", COMMAND, str(log_path), registered_at=utcnow())
+    )
 
     assert "Exited:" not in blocks
     assert "unknown — no .rc file" in blocks
@@ -1127,6 +1154,91 @@ def test_held_for_text_reads_as_a_duration_at_every_scale(delta, expected):
     assert held_for_text(delta) == expected
 
 
+def test_a_wait_registered_after_an_existing_rc_reports_no_exit_code(tmp_path):
+    """lg-carry-product-3370, the red case. `/tmp/mqwait-1424.log.rc` held a 1
+    written four minutes before the live wait that reused the same log path. Read
+    as that wait's status it tells a turn its still-running work failed, so an
+    `.rc` older than the registration yields no code at all — and the prompt says
+    which file it ignored and why.
+    """
+    log_path = tmp_path / "mqwait-1424.log"
+    log_path.write_text("waiting for its checks\n", encoding="utf-8")
+    rc = tmp_path / "mqwait-1424.log.rc"
+    rc.write_text("1\n", encoding="utf-8")
+    stale = utcnow() - timedelta(minutes=4)
+    os.utime(rc, (stale.timestamp(), stale.timestamp()))
+    registered_at = utcnow()
+
+    reading = read_exit(str(log_path), registered_at)
+    assert reading.code is None
+    assert reading.recorded_at is None
+    assert reading.stale_rc_at is not None
+
+    blocks = "\n".join(
+        continuation_blocks(
+            reading.code,
+            "waiting for its checks\n",
+            COMMAND,
+            str(log_path),
+            registered_at=registered_at,
+        )
+    )
+    assert "Exit code: 1" not in blocks
+    assert "before this wait was registered" in blocks
+    assert "records an earlier child and not this one" in blocks
+    # The stale file's mtime is not passed off as this child's exit time.
+    assert "Exited:" not in blocks
+
+
+def test_a_child_that_really_exited_still_reports_its_code(tmp_path):
+    """The other half: an `.rc` written after the registration is this child's,
+    so refusing the stale one must not refuse the real one."""
+    log_path = tmp_path / "push.log"
+    log_path.write_text("push ok\n", encoding="utf-8")
+    registered_at = utcnow() - timedelta(minutes=2)
+    rc = tmp_path / "push.log.rc"
+    rc.write_text("0\n", encoding="utf-8")
+    exited = utcnow() - timedelta(seconds=30)
+    os.utime(rc, (exited.timestamp(), exited.timestamp()))
+
+    reading = read_exit(str(log_path), registered_at)
+    assert reading.code == 0
+    assert reading.stale_rc_at is None
+    assert reading.recorded_at is not None
+
+    blocks = "\n".join(
+        continuation_blocks(
+            reading.code, "push ok\n", COMMAND, str(log_path), registered_at=registered_at
+        )
+    )
+    assert "Exit code: 0" in blocks
+    assert "Exited:" in blocks
+
+
+def test_the_watcher_records_no_exit_code_for_a_stale_rc(tmp_path):
+    """The reader the watcher actually calls, against a ChatWait row: the column
+    the continuation prompt is built from holds None, not the earlier child's 1."""
+    log_path = tmp_path / "mqwait-1424.log"
+    log_path.write_text("waiting\n", encoding="utf-8")
+    rc = tmp_path / "mqwait-1424.log.rc"
+    rc.write_text("1\n", encoding="utf-8")
+    stale = utcnow() - timedelta(minutes=4)
+    os.utime(rc, (stale.timestamp(), stale.timestamp()))
+    wait = ChatWait(
+        surface=ChatSurface.HOME,
+        thread_key="thread",
+        origin_run_id="run",
+        pid=1,
+        pid_identity="identity",
+        command=COMMAND,
+        log_path=str(log_path),
+        registered_at=utcnow(),
+        deadline=utcnow() + timedelta(hours=2),
+    )
+
+    assert wait_exit_code(wait) is None
+
+
 def test_exit_recorded_at_is_none_when_the_rc_cannot_be_read(tmp_path):
     """An OSError that is not FileNotFoundError — here a regular file standing
     where the log's parent directory should be, so the stat raises
@@ -1144,7 +1256,7 @@ def test_exit_recorded_at_is_none_when_the_rc_cannot_be_read(tmp_path):
 def test_triage_register_then_child_exit_starts_second_agent_run(db_session, ticket, tmp_path):
     """AC6 / R3.4. Exit 0 on the same ticket; prompt carries that code."""
     origin = _running_triage(db_session, ticket)
-    log_path = _log(tmp_path, body="push ok\n", rc=0)
+    log_path = _log(tmp_path, body="push ok\n", rc=None)
     with _child(new_session=True) as child:
         assert (
             register(
@@ -1161,6 +1273,8 @@ def test_triage_register_then_child_exit_starts_second_agent_run(db_session, tic
         db_session.commit()
         child.kill()
         child.wait()
+        # After registering, as the wrapper writes it: this `.rc` is this child's.
+        _record_exit(log_path, 0)
         poll_chat_waits(db_session, on_unknown=ChatWaitUnknownPolicy.SKIP)
 
     runs = _runs_for_ticket(db_session, ticket.id)
@@ -1177,7 +1291,11 @@ def test_triage_register_then_child_exit_starts_second_agent_run(db_session, tic
     assert payload.exit_code == 0
     assert "push ok" in payload.log_tail
     extra = continuation_blocks(
-        payload.exit_code, payload.log_tail, payload.command, payload.log_path
+        payload.exit_code,
+        payload.log_tail,
+        payload.command,
+        payload.log_path,
+        registered_at=payload.registered_at,
     )
     prompt = build_triage_prompt(
         ticket,
