@@ -376,3 +376,32 @@ test("the row's ticket id links to that ticket, which is the panel's one action"
     }),
   ).toHaveAttribute("href", expect.stringContaining("lg-carry-product-1375"));
 });
+
+// ======================================================================== //
+// AC11 — KEYBOARD: the tab is reached with ← / → from the Friction tab
+// ======================================================================== //
+
+test("the Outcome tab is reached with the arrow keys from the Friction tab", async () => {
+  // AC11's KEYBOARD clause, first sentence: "reached with ← / → from the
+  // Friction tab in the existing tablist". The tablist on this page is a plain
+  // row of buttons with no key handler, so the tab is reachable by Tab and by
+  // click only. Covers both directions, so a fix cannot land on one arrow.
+  const user = userEvent.setup();
+  renderPage();
+
+  const friction = await screen.findByRole("tab", { name: "Friction" });
+  friction.focus();
+  await user.keyboard("{ArrowRight}");
+  expect(screen.getByRole("tab", { name: "Outcome" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+
+  const outcome = screen.getByRole("tab", { name: "Outcome" });
+  outcome.focus();
+  await user.keyboard("{ArrowLeft}");
+  expect(screen.getByRole("tab", { name: "Friction" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+});
