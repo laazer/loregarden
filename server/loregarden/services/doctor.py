@@ -153,6 +153,102 @@ def check_git_core_bare(session: Session, workspace: Workspace, repo_root: Path)
     )
 
 
+#: What `ssh` needs to survive a pre-push hook. GitHub closes an idle session
+#: while the hook runs; git then writes the pack into a dead socket, takes
+#: SIGPIPE and exits 141 having printed only "Connection to github.com closed by
+#: remote host". Measured 2026-12-14/15 (lg-carry-product-3346): eleven
+#: consecutive pushes died that way behind hooks of 10-20 minutes, and
+#: `ssh -T git@github.com` answered in under a second throughout — only a
+#: long-held session fails. The count is deliberately generous: at 30s apart it
+#: covers an hour of hook, past this machine's 1800s wall limit plus its time in
+#: the capacity line.
+SSH_KEEPALIVE_INTERVAL = 30
+SSH_KEEPALIVE_COUNT_MAX = 120
+SSH_KEEPALIVE_COMMAND = (
+    f"ssh -o ServerAliveInterval={SSH_KEEPALIVE_INTERVAL} "
+    f"-o ServerAliveCountMax={SSH_KEEPALIVE_COUNT_MAX}"
+)
+
+
+def _keepalive_interval(ssh_command: str) -> int:
+    """`ServerAliveInterval` in an ssh command line, or 0 when it sets none.
+
+    Reads the value rather than the whole string so a checkout that already
+    keeps its session alive some other way — a longer interval, a different ssh
+    binary, options in another order — passes instead of being told to overwrite
+    a working config with ours.
+    """
+    tokens = ssh_command.split()
+    for index, token in enumerate(tokens):
+        option = ""
+        if token.startswith("ServerAliveInterval="):
+            option = token
+        elif token == "-o" and index + 1 < len(tokens):
+            option = tokens[index + 1]
+        if option.startswith("ServerAliveInterval="):
+            _, _, value = option.partition("=")
+            # A value ssh itself would reject reads as no keepalive, and the
+            # caller's FAIL quotes the whole command, so the malformed option is
+            # in front of whoever has to fix it.
+            return int(value) if value.isdigit() else 0
+    return 0
+
+
+def check_git_ssh_keepalive(
+    session: Session, workspace: Workspace, repo_root: Path
+) -> DoctorFinding:
+    """An SSH `origin` with no keepalive, which a long pre-push hook turns into rc 141.
+
+    Only SSH is affected: an HTTPS push does ref discovery in one request and
+    sends the pack in another, so nothing idles. The symptom names neither the
+    hook nor the timeout, and because the ref never moves the push looks like it
+    was never attempted — eleven of them in two days.
+
+    Checked here rather than prevented in the hook because by the time any hook
+    runs the connection is already open; the only fix is configuration git reads
+    before it dials.
+    """
+    url = run_git(
+        ["remote", "get-url", "origin"],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+    )
+    remote = url.stdout.strip() if url.returncode == 0 else ""
+    if not remote:
+        return _ok(DoctorCheck.GIT_SSH_KEEPALIVE, "No origin remote to push over.")
+    if not (remote.startswith("ssh://") or ("@" in remote and ":" in remote.split("@", 1)[1])):
+        return _ok(
+            DoctorCheck.GIT_SSH_KEEPALIVE,
+            f"origin is {remote}, which does not hold a session across the hook.",
+        )
+
+    configured = run_git(
+        ["config", "--get", "core.sshCommand"],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+    )
+    ssh_command = configured.stdout.strip() if configured.returncode == 0 else ""
+    interval = _keepalive_interval(ssh_command)
+    if 0 < interval <= SSH_KEEPALIVE_INTERVAL:
+        return _ok(
+            DoctorCheck.GIT_SSH_KEEPALIVE,
+            f"core.sshCommand keeps the session alive every {interval}s.",
+        )
+    held = f"core.sshCommand is `{ssh_command}`" if ssh_command else "core.sshCommand is unset"
+    return DoctorFinding(
+        check=DoctorCheck.GIT_SSH_KEEPALIVE,
+        status=DoctorStatus.FAIL,
+        finding=(
+            f"origin is {remote} over SSH and {held}, so no keepalive is sent while the "
+            "pre-push hook runs. A hook longer than GitHub's idle timeout ends in rc 141 "
+            "with the ref unmoved, after paying for the whole suite."
+        ),
+        remediation=f'git config --local core.sshCommand "{SSH_KEEPALIVE_COMMAND}"',
+    )
+
+
 def check_git_env_leak(session: Session, workspace: Workspace, repo_root: Path) -> DoctorFinding:
     """GIT_DIR / GIT_WORK_TREE in the ambient environment.
 
@@ -809,6 +905,7 @@ def check_threshold_audit(session: Session, workspace: Workspace, repo_root: Pat
 CHECKS: dict[DoctorCheck, Callable[[Session, Workspace, Path], DoctorFinding]] = {
     DoctorCheck.GIT_CORE_BARE: check_git_core_bare,
     DoctorCheck.GIT_ENV_LEAK: check_git_env_leak,
+    DoctorCheck.GIT_SSH_KEEPALIVE: check_git_ssh_keepalive,
     DoctorCheck.REPO_HAS_COMMIT: check_repo_has_commit,
     DoctorCheck.DB_RESOLUTION: check_db_resolution,
     DoctorCheck.BACKEND_RELOAD_SENTINEL: check_backend_reload_sentinel,
