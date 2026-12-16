@@ -121,6 +121,7 @@ class McpTool(StrEnum):
     ASK_EARLIER_STAGE = "loregarden_ask_earlier_stage"
     LIST_BLOCKS = "loregarden_list_blocks"
     RELEASE_TICKET_CHECKOUT = "loregarden_release_ticket_checkout"
+    RECORD_FRICTION = "loregarden_record_friction"
 
     @classmethod
     def try_parse(cls, name: str) -> McpTool | None:
@@ -224,6 +225,10 @@ STAGE_DEFAULT_MCP_TOOLS: tuple[McpTool, ...] = (
     McpTool.CLAIM_PATHS,
     # A bug ticket's spec stage cannot pass without its fix coverage record.
     McpTool.RECORD_FIX_COVERAGE,
+    # Friction is filed DURING a run, by whichever stage met it, without
+    # creating a ticket — so every stage is offered it or "during any run" is
+    # not what the tool does.
+    McpTool.RECORD_FRICTION,
     # A question the stage would otherwise have buried in a checkpoint: filed
     # in the inbox with the default it carries on with (`operator_questions`).
     McpTool.ASK_OPERATOR,
@@ -379,6 +384,10 @@ CONTROL_PLANE_WRITE_MCP_TOOLS: frozenset[McpTool] = frozenset(
         McpTool.RECORD_UX_ANSWERS,
         McpTool.RECORD_VISUAL_QA_RESULT,
         McpTool.RECORD_FIX_COVERAGE,
+        # Observes a loop and writes no workflow state; an unattended run
+        # that had to wait on a click to file one would spend its timeout
+        # on the record of why it was stuck.
+        McpTool.RECORD_FRICTION,
         # A warning to siblings about the run's own ticket; it moves nothing.
         McpTool.CLAIM_PATHS,
         # Files an inbox card, or the decision block a stage would raise anyway;
@@ -677,6 +686,7 @@ TICKET_SCOPED_MCP_TOOLS: frozenset[McpTool] = frozenset(
         McpTool.RECORD_UX_ANSWERS,
         McpTool.RECORD_VISUAL_QA_RESULT,
         McpTool.RECORD_FIX_COVERAGE,
+        McpTool.RECORD_FRICTION,
         McpTool.ASK_OPERATOR,
         McpTool.LIST_OPERATOR_QUESTIONS,
         McpTool.RECORD_ASSERTED_NOT_PROVEN,

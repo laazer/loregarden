@@ -8,6 +8,7 @@ import type { AutopilotChange, InitiativePlan, MilestoneSchedule, ScheduleTarget
 import { InitiativeViewSwitch } from "../components/initiatives/InitiativeViewSwitch";
 import { InitiativeAutopilot } from "../components/initiatives/plan/InitiativeAutopilot";
 import { InitiativeBoard } from "../components/initiatives/plan/InitiativeBoard";
+import { InitiativeFriction } from "../components/initiatives/plan/InitiativeFriction";
 import { InitiativeGantt } from "../components/initiatives/plan/InitiativeGantt";
 import { ProposalReview } from "../components/initiatives/plan/ProposalReview";
 import { RedraftConfirmModal } from "../components/initiatives/plan/RedraftConfirmModal";
@@ -30,7 +31,7 @@ import { describeError } from "../state/toastStore";
 import { useUiStore } from "../state/uiStore";
 import "../components/initiatives/plan/InitiativePlan.css";
 
-type PlanTab = "schedule" | "gantt" | "board";
+type PlanTab = "schedule" | "gantt" | "board" | "friction";
 
 /** Past roughly three lines the brief is clamped, with a toggle to read it all. */
 const BRIEF_PREVIEW_CHARS = 240;
@@ -42,9 +43,10 @@ const TAB_LABEL: Record<PlanTab, string> = {
   schedule: "Schedule",
   gantt: "Gantt",
   board: "Board",
+  friction: "Friction",
 };
 
-const TABS: PlanTab[] = ["schedule", "gantt", "board"];
+const TABS: PlanTab[] = ["schedule", "gantt", "board", "friction"];
 
 /**
  * `/initiatives/:initiativeId`, addressed by the initiative's shareable id
@@ -377,6 +379,8 @@ export function InitiativePlanPage({ initiativeId }: { initiativeId: string }) {
                 </div>
               ) : tab === "gantt" ? (
                 <InitiativeGantt plan={data} />
+              ) : tab === "friction" ? (
+                <InitiativeFriction initiativeId={data.id} friction={data.friction} />
               ) : (
                 <InitiativeBoard
                   initiativeId={data.id}

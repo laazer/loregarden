@@ -14,6 +14,7 @@ from loregarden.models.domain.appetite_enums import AppetiteSource
 from loregarden.models.domain.autopilot_timing import AutopilotSchedule, AutopilotStop
 from loregarden.models.domain.drive_schemas import DriveView
 from loregarden.models.domain.enums import TicketState
+from loregarden.models.domain.friction_enums import FrictionExit, FrictionRole
 from loregarden.models.domain.plan_enums import (
     AutopilotAction,
     ForecastBasis,
@@ -281,6 +282,120 @@ class DoneLedgerView(BaseModel):
     finished: bool = False
 
 
+class FrictionLoopRow(BaseModel):
+    """One loop under the initiative, as the Friction tab's table renders it.
+
+    Counts only — a loop's individual evidence records are fetched per loop on
+    expand (`GET /api/initiatives/{id}/friction/loops/{loop_key}/evidence`) and
+    are NEVER embedded here: the plan is polled every 30 seconds and the largest
+    initiative's subtree already holds 14,511 artifacts.
+    """
+
+    #: What the evidence endpoint is addressed by. A row carrying only the
+    #: readable name cannot be expanded at all.
+    loop_key: str
+    loop: str
+    role: FrictionRole
+    #: `ALLOWED_EXITS[role][0]` unless the filing proposed a later one and said
+    #: why: the cheapest exit in the ladder that could still close this loop.
+    cheapest_exit: FrictionExit
+    #: The REST of that role's ladder behind it, cheapest first — a slice of
+    #: `ALLOWED_EXITS[role]`, never the whole enum. Rendered muted.
+    later_exits: list[FrictionExit] = []
+    #: Filings on tickets inside this initiative's own plan graph, and only those.
+    evidence_count: int = 0
+    last_seen_at: datetime
+
+
+class FrictionGroup(BaseModel):
+    """The loops one workspace owns the fix for.
+
+    Groups are the distinct `proposed_owner_workspace` values among the
+    initiative's loops: a workspace the initiative reaches but which owns no
+    loop produces no group at all, and a loop owned by a workspace outside the
+    initiative still gets its own.
+    """
+
+    workspace_slug: str
+    #: The heading's count, and always `len(loops)`.
+    loop_count: int = 0
+    #: Evidence count descending, then `last_seen_at` descending, then `loop_key`.
+    loops: list[FrictionLoopRow] = []
+
+
+class FrictionIncompleteRow(BaseModel):
+    """A record that named no outside judge, no improvement metric, or neither.
+
+    Never a loop row: it appears as one line above the groups instead, so the
+    operator can go and repair it. `ticket_external_id` is the EARLIEST filing's
+    ticket when the loop has more than one — the spec orders `incomplete` by
+    that field, and the first filing is the one that reads as where the loop
+    came from.
+    """
+
+    loop: str
+    #: Which of `outside_judge` / `improvement_metric` is unanswered.
+    missing: list[str] = []
+    ticket_external_id: str
+
+
+class FrictionRollUp(BaseModel):
+    """Which loops under this initiative keep forcing a person to step in, how
+    often, and which workspace owns the fix — the one sentence the tab answers.
+
+    Computed in `initiative_plan_service.plan_view`, the seam `done_ledger` and
+    `drive` ride, so `GET /api/initiatives/{id}/plan` and
+    `loregarden_get_initiative_plan` return the same answer and there is no
+    second read tool.
+    """
+
+    #: Loop count descending, then slug ascending.
+    groups: list[FrictionGroup] = []
+    #: Ordered by `ticket_external_id`, then loop name.
+    incomplete: list[FrictionIncompleteRow] = []
+    #: The loop ROWS the panel renders, incomplete records excluded — AC8's
+    #: filter announces "<n> of <total> loops", and a denominator the rows can
+    #: never reach never reads 1:1.
+    total_loops: int = 0
+
+
+class FrictionEvidenceRecord(BaseModel):
+    """One filing of one loop, as the expanded disclosure renders it.
+
+    Carries the filing ticket's external id and title, not only its UUID: AC9
+    says each evidence record links its filing ticket, and a row rendered from
+    the UUID alone shows the operator a hex string where the ticket's own name
+    belongs.
+    """
+
+    ticket_id: str
+    ticket_external_id: str
+    ticket_title: str
+    #: As the caller spelled it; a run the control plane does not know is stored.
+    run_id: str = ""
+    what_was_manual: str = ""
+    should_the_system_have_handled_it: bool = False
+    #: A LATER filing whose role, exit or owner workspace differed from the
+    #: loop's, naming each differing field and this filing's value. Never shown
+    #: above the groups: it is not incompleteness and moves no loop out of the
+    #: roll-up.
+    disagreement: str = ""
+    created_at: datetime
+
+
+class FrictionEvidenceList(BaseModel):
+    """`GET /api/initiatives/{initiative_id}/friction/loops/{loop_key}/evidence`.
+
+    Scoped exactly as `FrictionLoopRow.evidence_count` is, so `len(evidence)`
+    equals that loop's count in the same plan payload.
+    """
+
+    loop_key: str
+    loop: str
+    #: `created_at` descending, then `ticket_external_id` ascending.
+    evidence: list[FrictionEvidenceRecord] = []
+
+
 class InitiativePlanView(BaseModel):
     id: str
     external_id: str
@@ -322,6 +437,10 @@ class InitiativePlanView(BaseModel):
     done_ledger: DoneLedgerView = DoneLedgerView()
     #: Whether the triage thread wakes itself on a stall, and how its last wake went.
     drive: DriveView = DriveView()
+    #: Which loops keep forcing a person to step in, and who owns the fix.
+    #: Always present — empty groups and a zero total when nothing is filed —
+    #: because the client treats it as a required field.
+    friction: FrictionRollUp = FrictionRollUp()
     generated_at: datetime
 
 
@@ -440,6 +559,12 @@ __all__ = [
     "BaselinePiece",
     "BaselinePreview",
     "BaselineView",
+    "FrictionEvidenceList",
+    "FrictionEvidenceRecord",
+    "FrictionGroup",
+    "FrictionIncompleteRow",
+    "FrictionLoopRow",
+    "FrictionRollUp",
     "InitiativeCyclesView",
     "InitiativeMilestoneView",
     "InitiativeProgress",
