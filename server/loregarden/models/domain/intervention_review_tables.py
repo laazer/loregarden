@@ -36,6 +36,12 @@ class InterventionReviewRun(SQLModel, table=True):
     cause_count: int = 0
     #: Distinct tickets that cause hit.
     cause_tickets: int = 0
+    #: Interventions in the window the ATTRIBUTABLE rows only — the
+    #: approval-sourced person count `cause_count` is a part of, never the mixed
+    #: population (lg-carry-product-896). Block-sourced rows cannot tell a
+    #: person's action from the harness's, so counting them here would put this
+    #: number and `cause_count` over two different populations, which is what
+    #: `_counts_block`'s share divides.
     interventions: int = 0
     finished_tickets: int = 0
     #: The ticket filed or updated; None when nothing was.

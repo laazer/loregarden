@@ -157,19 +157,25 @@ def run_weekly_reviews(session: Session) -> list[InterventionReviewRun]:
 def review_workspace(session: Session, workspace: Workspace) -> InterventionReviewRun:
     """Review one workspace's week now, and record what was done."""
     window = interventions_in_window(session, workspace_slug=workspace.slug, days=REVIEW_DAYS)
-    # The ATTRIBUTABLE rows only. A block episode names the writing process and
-    # not whoever ended the block, so a guard filed off those rows would name a
-    # cause no person ever acted on. `MIN_INTERVENTIONS` is unchanged and is
-    # therefore a higher bar than it was — see its comment.
-    tallies = tally_causes(
-        [i for i in window.interventions if i.attribution is InterventionAttribution.PERSON]
-    )
+    # The ATTRIBUTABLE rows only, filtered ONCE here and passed to everything
+    # downstream. A block episode names the writing process and not whoever
+    # ended the block, so a guard filed off those rows would name a cause no
+    # person ever acted on. `MIN_INTERVENTIONS` is unchanged and is therefore a
+    # higher bar than it was — see its comment.
+    #
+    # One filter, one population: the tally, the persisted weekly count and the
+    # counts block all read `attributable`. Filtering again at each site is how
+    # a person numerator came to sit over a mixed denominator.
+    attributable = [
+        i for i in window.interventions if i.attribution is InterventionAttribution.PERSON
+    ]
+    tallies = tally_causes(attributable)
     run = InterventionReviewRun(
         workspace_id=workspace.id,
         since=window.since,
         until=window.until,
         outcome=ReviewOutcome.NOTHING_RECURRING,
-        interventions=len(window.interventions),
+        interventions=len(attributable),
         finished_tickets=len(window.finished),
     )
     top = next((t for t in tallies if t.recurring), None)
@@ -187,7 +193,7 @@ def review_workspace(session: Session, workspace: Workspace) -> InterventionRevi
         return run
 
     run.cause, run.cause_count, run.cause_tickets = top.cause, top.count, top.tickets
-    block = _counts_block(workspace, window, top)
+    block = _counts_block(workspace, window, attributable, top)
     covering = covering_ticket(session, workspace, top.cause)
     try:
         if covering is not None:
@@ -347,10 +353,22 @@ def _quiet_week(largest: CauseTally | None) -> str:
     )
 
 
-def _counts_block(workspace: Workspace, window: InterventionWindow, top: CauseTally) -> str:
-    """The weekly counts, between markers so the next review replaces them in place."""
-    rows = [i for i in window.interventions if i.cause is top.cause]
-    total = len(window.interventions)
+def _counts_block(
+    workspace: Workspace,
+    window: InterventionWindow,
+    attributable: list[Intervention],
+    top: CauseTally,
+) -> str:
+    """The weekly counts, between markers so the next review replaces them in place.
+
+    `attributable` is the population the tally was taken over, not
+    `window.interventions`: the share, the shapes and the per-ticket breakdown
+    all have to cite the same rows the headline count came from, or the ticket
+    prints a person numerator over a mixed denominator and evidence drawn from
+    episodes the count excluded.
+    """
+    rows = [i for i in attributable if i.cause is top.cause]
+    total = len(attributable)
     share = round(100 * top.count / total) if total else 0
     finished = len(window.finished)
     shapes = Counter(text_shape(i.detail) for i in rows).most_common(_SHAPES_LISTED)

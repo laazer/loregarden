@@ -1612,7 +1612,15 @@
   overflow-wrap: anywhere;
 }
 
-@media (max-width: 900px) {
+/* Phone width: the row is a stack again, at the SAME breakpoint as
+   `.friction-table` one tab away. It stacked at 900px until this was measured:
+   between 641 and 900 CSS px `thead { display: none }` rendered the five sort
+   buttons as zero boxes, so a Tab walk went filter input -> uncovered checkbox
+   -> ticket links, skipping the five sort stops AC11 pins, while aria-sort went
+   on announcing an order on headers nobody at that width could see or reach.
+   A stack above 640px is also a boundary the ui-design record (84c2bd07)
+   rejected. */
+@media (max-width: 640px) {
   .outcome-table,
   .outcome-table tbody,
   .outcome-table tr {

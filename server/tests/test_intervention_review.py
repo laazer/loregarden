@@ -14,6 +14,7 @@ the metric's own classification (`interventions_in_window`).
 
 from __future__ import annotations
 
+import json
 import logging
 from datetime import timedelta
 from unittest import mock
@@ -24,6 +25,9 @@ from loregarden.models.domain import (
     Approval,
     ApprovalKind,
     ApprovalStatus,
+    BlockKind,
+    DomainEvent,
+    EventType,
     InterventionCause,
     InterventionReviewRun,
     InterventionSource,
@@ -156,6 +160,75 @@ def test_a_later_week_updates_the_ticket_it_filed_in_place(
     assert ticket.description.count("## Weekly intervention review") == 1
     assert "8 decision interventions on 2 tickets" in ticket.description
     assert "5 decision interventions" not in ticket.description
+
+
+def _block_episode(
+    session: Session,
+    ticket: Ticket,
+    *,
+    ago: timedelta = timedelta(days=3),
+    lasted: timedelta = timedelta(hours=1),
+) -> None:
+    """A block that outlived REPAIR_GRACE: an intervention row nothing can attribute.
+
+    Far enough from the approvals above that `CARD_PAIRING` does not treat it as
+    their card, so it reaches the window as its own row.
+    """
+    start = utcnow() - ago
+    for payload, at in (
+        ({"state": "blocked", "actor": "workflow", "block_kind": BlockKind.HARNESS.value}, start),
+        ({"state": "in_progress", "actor": "workflow"}, start + lasted),
+    ):
+        session.add(
+            DomainEvent(
+                type=EventType.TICKET_STATE_CHANGED,
+                workspace_id=ticket.workspace_id,
+                ticket_id=ticket.id,
+                payload_json=json.dumps(payload),
+                created_at=at,
+            )
+        )
+    session.commit()
+
+
+def test_the_weekly_count_and_its_share_are_attributable_rows_only(
+    db_session: Session, workspace: Workspace
+):
+    """AC7: every caller of the count that changed is migrated in the same change.
+
+    `review_workspace` now tallies attributable rows only, but it still records
+    `interventions` and computes the share in the guard ticket's own counts
+    block from `window.interventions`, which carries the block-sourced rows the
+    headline refuses. So the numerator is the person count and the denominator
+    is the mixed count: the review persists a human-intervention count built
+    from records that cannot distinguish a person from the harness, and the
+    percentage it writes into an operator-facing ticket is understated.
+
+    The window here is 10 rows and splits 7 attributable / 3 unattributable, NOT
+    6/4: besides the 6 decision cards below, the seeded loregarden workspace
+    carries one pending `WORKFLOW_GATE` approval (`services/seed.py`), and a
+    pending card is a person intervention by decision —
+    `test_intervention_metric.py::test_pending_cards_count_because_a_person_was_asked`.
+    Of the 4 block episodes only 3 reach the window; the duplicate on
+    `tickets[0]` is ended by its twin inside `REPAIR_GRACE`. So the migrated
+    answer is 7 and 86%, against the unmigrated 10 and 60% — the assertions
+    below still fail on code that reads the mixed population.
+    """
+    tickets = _tickets(db_session, 3)
+    _spread(db_session, tickets, ApprovalKind.BLOCK_DECISION, 6)
+    for ticket in (*tickets, tickets[0]):
+        _block_episode(db_session, ticket)
+
+    run = review_workspace(db_session, workspace)
+
+    assert run.outcome is ReviewOutcome.FILED
+    assert (run.cause, run.cause_count) == (InterventionCause.DECISION, 6)
+    assert run.interventions == 7, "the recorded weekly count is the attributable rows only"
+    filed = db_session.get(Ticket, run.ticket_id)
+    assert filed is not None
+    assert "86% of all 7" in filed.description, (
+        "the share is taken over the same population as its numerator"
+    )
 
 
 def test_interventions_older_than_a_week_are_not_counted(db_session: Session, workspace: Workspace):
