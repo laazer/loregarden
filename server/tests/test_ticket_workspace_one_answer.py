@@ -181,8 +181,14 @@ MIN_FILES_SCANNED = 500
 #: thread's key to start the operator's kept message. Main `cdaf2e3bf5` measures
 #: 44 and the diff against it adds this one lookup and no other, so this is
 #: package growth, not reach.
+#: 46 adds `services/empty_staging_invariant._workspace_root`'s
+#: `session.get(Workspace, entry.workspace_id)` on a `MergeQueueEntry` receiver
+#: (`workspace_id: str`, not nullable), the empty-staging detector reading each
+#: live entry's checkout root. Main `9c9d31a56e` measures 45 and the diff
+#: against it adds this one lookup and no other, so this is package growth, not
+#: reach.
 #: Move this number only with that distinction measured and written down.
-NON_NULLABLE_RECEIVER_LOOKUPS = 45
+NON_NULLABLE_RECEIVER_LOOKUPS = 46
 
 #: Receiver prefixes the walk must see through, because real sites use them.
 #: Spelled as a comment rather than a list: `self.ticket`, `orch.ticket` and
