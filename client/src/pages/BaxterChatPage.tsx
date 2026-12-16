@@ -760,6 +760,7 @@ export function BaxterChatView({
             <div ref={threadRef} className="baxter-chat-thread baxter-chat-thread--faded" aria-live="polite">
               <StudioChatMessages
                 messages={threadMessages}
+                earlierHistory={inGallery ? undefined : chat.earlierHistory}
                 isThinking={
                   showsChatWalker(busy, chat.snapshot?.run_status) && turnApprovals.length === 0
                 }

@@ -1,0 +1,35 @@
+/* "Load earlier messages", at the top of a paged thread. */
+.lg-chat-history-edge {
+  display: flex;
+  justify-content: center;
+}
+
+/*
+ * Zero-height and sticky at the scroller's bottom edge, so the button inside it
+ * floats over the thread without taking any of its height. The negative margin
+ * gives back the list's gap, which a flex item gets even at zero height.
+ */
+.lg-chat-jump-dock {
+  position: sticky;
+  bottom: 12px;
+  z-index: 2;
+  height: 0;
+  margin-top: calc(-1 * var(--lg-chat-turn-gap, 0px));
+  display: flex;
+  justify-content: center;
+  /* Bottom-aligned, not stretched: stretched to the dock's zero height the
+     button collapsed to a 10px sliver. It grows up from the dock's edge. */
+  align-items: flex-end;
+  pointer-events: none;
+}
+
+/* Raised above the turns it floats over: a card's own surface is --bg2, so the
+   button sits a step lighter, with the accent edge, to read as a control. */
+.lg-chat-jump.btn-secondary {
+  pointer-events: auto;
+  border-radius: 999px;
+  border-color: var(--ac);
+  background: var(--bg4);
+  color: var(--tx);
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--shadow) 50%, transparent);
+}

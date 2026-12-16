@@ -77,6 +77,7 @@ import type {
   GitAutomationView,
   WorkspaceWorkflow,
   Approval,
+  BaxterChatMessagePage,
   BaxterChatSessionSummary,
   BaxterChatSnapshot,
   ChatAttachment,
@@ -712,6 +713,11 @@ export const api = {
     ),
   baxterChatSession: (scope: string, sessionId: string) =>
     request<BaxterChatSnapshot>(`${baxterChatSessionsPath(scope)}/${sessionId}`),
+  /** The page of settled messages just older than `before`, a thread's message id. */
+  baxterChatMessagesBefore: (scope: string, sessionId: string, before: string) =>
+    request<BaxterChatMessagePage>(
+      `${baxterChatSessionsPath(scope)}/${sessionId}/messages?${new URLSearchParams({ before })}`,
+    ),
   createBaxterChatSession: (scope: string, title = "") =>
     request<BaxterChatSnapshot>(
       `${baxterChatSessionsPath(scope)}${baxterChatArchiveQuery(scope)}`,

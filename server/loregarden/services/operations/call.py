@@ -16,6 +16,7 @@ from loregarden.services.operations.block_catalog_operations import (
 )
 from loregarden.services.operations.canary_operations import CANARY_OPERATIONS
 from loregarden.services.operations.canary_purge_operations import CANARY_PURGE_OPERATIONS
+from loregarden.services.operations.chat_history_operations import CHAT_HISTORY_OPERATIONS
 from loregarden.services.operations.chat_ticket_operations import CHAT_TICKET_OPERATIONS
 from loregarden.services.operations.chat_wait_operations import CHAT_WAIT_OPERATIONS
 from loregarden.services.operations.claude_login_operations import CLAUDE_LOGIN_OPERATIONS
@@ -100,6 +101,7 @@ OPERATIONS: Mapping[OperationId, Operation] = {
         *INTERVENTION_OPERATIONS,
         *VERSION_OPERATIONS,
         *CHAT_WAIT_OPERATIONS,
+        *CHAT_HISTORY_OPERATIONS,
         *CLAUDE_LOGIN_OPERATIONS,
         *CANARY_OPERATIONS,
         *REVIEW_OPERATIONS,

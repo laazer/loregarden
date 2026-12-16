@@ -823,6 +823,7 @@ export type {
   Approval,
   BaxterChatSessionSummary,
   IgnoreEffect,
+  BaxterChatMessagePage,
   BaxterChatSnapshot,
   ChatAdvisoryCause,
   ChatAttachment,

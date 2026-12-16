@@ -39,6 +39,9 @@ import {
   type ChatMessageView,
 } from "../chat/chatUtils";
 import { useStickToBottom } from "../chat/useStickToBottom";
+import { EarlierHistoryRow, JumpToLatest } from "../chat/ThreadHistoryControls";
+import type { ChatEarlierHistory } from "../../lib/chatSession";
+import { scrollScrollerToBottom } from "../../lib/scrollWithin";
 import { Textarea } from "../ui/Textarea";
 import "../chat/ChatLook.css";
 
@@ -110,6 +113,7 @@ export const StudioChatMessages = memo(function StudioChatMessages({
   trailingStatus,
   showAssistantAvatar = true,
   onPrimitiveSubmit,
+  earlierHistory,
   tabIndex,
   role,
   "aria-label": ariaLabel,
@@ -171,6 +175,11 @@ export const StudioChatMessages = memo(function StudioChatMessages({
    */
   onPrimitiveSubmit?: ThreadPrimitiveSubmit;
   /**
+   * Older history still on the server, for a thread loaded a page at a time
+   * (`ChatSession.earlierHistory`). Offered above the oldest loaded turn.
+   */
+  earlierHistory?: ChatEarlierHistory;
+  /**
    * Makes the scroller itself a tab stop, for a host whose thread can hold
    * nothing focusable (plain-text replies): without one, arrow keys and Page
    * Up/Down cannot scroll it. Pair it with `scroll-focus-ring` in `className`.
@@ -224,13 +233,19 @@ export const StudioChatMessages = memo(function StudioChatMessages({
   // thinking card unfolds, a primitive finishes loading and grows — the thread
   // gets taller with no new message, and the bottom slides out of view. The
   // list's own height is what has to be watched.
-  useStickToBottom(listRef, bottomRef, autoScroll, [
-    messages.length,
-    isThinking,
-    hasTrailingAsk,
-    hasTrailingStatus,
-    hasActivity,
-  ]);
+  //
+  // The newest message's id, not the count: loading older history raises the
+  // count too, and that must leave the operator where they are reading.
+  const { awayFromBottom } = useStickToBottom(
+    listRef,
+    bottomRef,
+    autoScroll,
+    [messages[messages.length - 1]?.id ?? null, isThinking, hasTrailingAsk, hasTrailingStatus, hasActivity],
+    messages[0]?.id ?? null,
+  );
+  const jumpToLatest = () => {
+    if (bottomRef.current) scrollScrollerToBottom(bottomRef.current, "smooth");
+  };
 
   const busyState: BaxterAvatarState = thinkingActivity === "typing" ? "typing" : "thinking";
   const activeState: BaxterAvatarState = isThinking ? busyState : responding ? "responding" : "idle";
@@ -461,6 +476,7 @@ export const StudioChatMessages = memo(function StudioChatMessages({
       aria-label={ariaLabel}
     >
       {leadingContent}
+      <EarlierHistoryRow history={earlierHistory} />
       <SupersededPrCycles.Provider value={supersededPrCycles}>
         {threadItems.map((item) =>
           item.kind === "message" ? (
@@ -559,6 +575,7 @@ export const StudioChatMessages = memo(function StudioChatMessages({
           </div>
         </div>
       ) : null}
+      {autoScroll ? <JumpToLatest visible={awayFromBottom} onJump={jumpToLatest} /> : null}
       <div ref={bottomRef} className="lg-chat-messages-tail ticket-studio-messages-tail" aria-hidden />
     </div>
   );

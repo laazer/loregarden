@@ -22,6 +22,16 @@ export type ChatSessionKind =
  * current implementation is a guess, and guesses in an interface are paid for
  * by every implementer.
  */
+/** Older history a paged conversation has not loaded yet, and the way to load it. */
+export interface ChatEarlierHistory {
+  /** Settled messages older than the oldest loaded one. */
+  count: number;
+  /** A page is on its way. */
+  loading: boolean;
+  /** Fetch the page before the oldest loaded message; a failure toasts. */
+  load: () => void;
+}
+
 export interface ChatSession {
   kind: ChatSessionKind;
   /** Stable identity of the bound conversation: ticket id, or slug+branch. */
@@ -59,6 +69,11 @@ export interface ChatSession {
    * boolean the UI branches on; this carries what to *say* about it.
    */
   chatMode?: ChatMode;
+  /**
+   * Set by a surface that loads its thread a page at a time, while older pages
+   * remain on the server. Absent where the whole thread always arrives.
+   */
+  earlierHistory?: ChatEarlierHistory;
   /** First load only — distinct from `isBusy`, which means the agent is working. */
   isLoading: boolean;
   /** Last send failure, already formatted for display, or null. */
