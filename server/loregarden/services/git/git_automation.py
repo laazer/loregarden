@@ -41,6 +41,7 @@ from loregarden.services.branch_names import (
 from loregarden.services.chat_turn_tickets import declared_ticket_ids, trailer_lines
 from loregarden.services.git.git_automation_config import enabled_steps
 from loregarden.services.git.git_subprocess import run_gh, run_git
+from loregarden.services.git.remote_copy import RemoteCopy, remote_copy_of
 from loregarden.services.orchestration_profile import GitAutomationConfig
 from loregarden.services.own_tree_files import excluding_own_files
 from loregarden.services.push_checkout import PushCheckoutError, push_checkout
@@ -421,7 +422,33 @@ def _push(repo_root: Path, branch: str, head: str = "", *, base: str = "main") -
     carried = _git(["rev-parse", branch], repo_root)
     tip = carried.stdout.strip() if carried.returncode == 0 else ""
     push = _git(["push", "-u", "origin", branch], repo_root)
-    return _push_outcome(push, repo_root, branch, tip)
+    outcome = _push_outcome(push, repo_root, branch, tip)
+    if outcome.ok or not tip:
+        return outcome
+    copy = remote_copy_of(repo_root, branch, tip, base)
+    if copy is None:
+        return outcome
+    return _replace_copy(repo_root, branch, tip, copy)
+
+
+def _replace_copy(repo_root: Path, branch: str, tip: str, copy: RemoteCopy) -> StepResult:
+    """Push ``tip`` over a remote tip that only copies its work, leased on that tip.
+
+    The lease names the exact commit judged a copy, so a push anyone makes in
+    between is refused, never overwritten.
+    """
+    push = _git(  # py-org: allow-ref-write - a chat thread's own PR branch, leased on the exact remote commit just judged a copy of its work
+        ["push", "-u", f"--force-with-lease=refs/heads/{branch}:{copy.sha}", "origin", branch],
+        repo_root,
+    )
+    if push.returncode != 0:
+        return StepResult("push", False, _push_failure(push))
+    return StepResult(
+        "push",
+        True,
+        f"pushed {tip[:12]} over origin/{branch} at {copy.sha[:12]}, which held only a "
+        f"rewritten copy of this work: {copy.why}",
+    )
 
 
 #: Names the commit a staging push carries, for the pre-push hook's `skip`
@@ -661,7 +688,7 @@ def publish_run(
         if step == "commit":
             result.steps.append(_commit(repo_root, subject))
         elif step == "push":
-            result.steps.append(_push(repo_root, subject.branch))
+            result.steps.append(_push(repo_root, subject.branch, base=config.base_branch))
         elif step == "open_pr":
             pr_step, pr_url = _open_pr(repo_root, subject, config.base_branch)
             result.steps.append(pr_step)
