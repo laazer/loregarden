@@ -227,7 +227,13 @@ export interface BaxterChatSnapshot {
   title: string;
   /** `research` threads search and read other projects and record what they find; they never edit code. */
   mode: BaxterChatThreadMode;
+  /** The newest page of the thread, oldest of it first; older pages load on request. */
   messages: TriageMessage[];
+  /**
+   * Settled messages older than `messages`. Absent from a server that predates
+   * paging, which sends the whole thread.
+   */
+  earlier_count?: number;
   /** Home-chat permission/question cards for the in-flight turn (also on the board). */
   pending_approvals?: Approval[];
   runtime: WorkspaceRuntimeSettings;
@@ -246,6 +252,13 @@ export interface BaxterChatSnapshot {
   chat_branch: ChatBranch | null;
   created_at: string;
   updated_at: string;
+}
+
+/** One older page of a Baxter thread (`GET …/sessions/{id}/messages?before=`). */
+export interface BaxterChatMessagePage {
+  messages: TriageMessage[];
+  /** Settled messages still older than this page. */
+  earlier_count: number;
 }
 
 export type TriageRunStatus = "idle" | "running" | "awaiting_input" | "waiting";

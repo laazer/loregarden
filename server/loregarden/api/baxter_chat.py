@@ -8,8 +8,12 @@ is the only difference between them, so a thread from one archive is a 404
 through the other.
 """
 
+from typing import Annotated
+
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse
+from loregarden.api.operation_inputs import OperationQuery
+from loregarden.api.operation_routes import run_rest_operation
 from loregarden.db.session import get_session
 from loregarden.models.domain import (
     BaxterChatSession,
@@ -64,6 +68,7 @@ from loregarden.services.chat_question_answer import (
 )
 from loregarden.services.chat_queue import is_busy, queue_message
 from loregarden.services.initiative_service import load_initiative
+from loregarden.services.operations import OperationId
 from pydantic import BaseModel, Field
 from sqlmodel import Session, select
 
@@ -176,6 +181,12 @@ def _host(session: Session, chat_session: BaxterChatSession) -> Workspace:
     return workspace
 
 
+class EarlierMessagesQuery(
+    OperationQuery, operation=OperationId.CHAT_MESSAGES_BEFORE, supplied={"session_id"}
+):
+    """Which older page of a thread to read."""
+
+
 # Every endpoint is registered on both mounts; `_chat_owner` tells them apart.
 _OWNED = Depends(_chat_owner)
 _DB = Depends(get_session)
@@ -208,6 +219,24 @@ def get_baxter_chat_session(
     session_id: str, owner: ChatOwner = _OWNED, session: Session = _DB
 ) -> dict:
     return chat_session_snapshot(session, _chat_session(session, owner, session_id))
+
+
+@router.get("/sessions/{session_id}/messages")
+@global_router.get("/sessions/{session_id}/messages")
+def get_baxter_chat_messages(
+    session_id: str,
+    query: Annotated[EarlierMessagesQuery, Query()],
+    owner: ChatOwner = _OWNED,
+    session: Session = _DB,
+) -> dict:
+    """Older history: the page of settled messages just before ``query.before``."""
+    # Through this archive's owner first, so another archive's thread is a 404.
+    chat_session = _chat_session(session, owner, session_id)
+    return run_rest_operation(
+        session,
+        OperationId.CHAT_MESSAGES_BEFORE,
+        {**query.model_dump(), "session_id": chat_session.id},
+    )
 
 
 @router.patch("/sessions/{session_id}")

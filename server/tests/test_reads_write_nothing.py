@@ -43,6 +43,7 @@ from loregarden.models.domain import (
     AgentRun,
     AgentSlot,
     Artifact,
+    BaxterChatMessage,
     InitiativeMember,
     MergeQueueEntry,
     Skill,
@@ -215,7 +216,14 @@ def _made_through_the_api(reader: TestClient, workspace: Workspace, run: AgentRu
 
 
 def _made_as_rows(
-    engine: Engine, run: AgentRun, ticket: Ticket, *, repo: str, branch: str, chat_id: str
+    engine: Engine,
+    run: AgentRun,
+    ticket: Ticket,
+    *,
+    repo: str,
+    branch: str,
+    chat_id: str,
+    global_chat_id: str,
 ) -> dict[str, str]:
     """The entities only an agent run makes, written as the rows that run would leave."""
     with Session(engine) as writer:
@@ -249,9 +257,14 @@ def _made_as_rows(
             log_path=str(Path(repo) / ".no-such-wait.log"),
             deadline=utcnow() + timedelta(hours=2),
         )
-        writer.add_all([attempt, question, flow, wait])
+        # One settled turn per thread: "Load earlier" pages back from a message it holds.
+        said = BaxterChatMessage(session_id=chat_id, role="user", content="hello")
+        said_globally = BaxterChatMessage(session_id=global_chat_id, role="user", content="hi")
+        writer.add_all([attempt, question, flow, wait, said, said_globally])
         writer.commit()
         return {
+            "chat_message_id": said.id,
+            "global_chat_message_id": said_globally.id,
             "group_id": group.id,
             "attempt_id": attempt.id,
             "question_id": question.id,
@@ -317,9 +330,17 @@ def world_fixture(prod_shape_session, isolated_db, reader, monkeypatch) -> World
     (captures_root() / ticket.id).mkdir(parents=True, exist_ok=True)
     (captures_root() / ticket.id / capture_id).write_bytes(b"png")
     made = _made_as_rows(
-        isolated_db, run, ticket, repo=repo, branch=branch, chat_id=api["chat"]["id"]
+        isolated_db,
+        run,
+        ticket,
+        repo=repo,
+        branch=branch,
+        chat_id=api["chat"]["id"],
+        global_chat_id=api["global_chat"]["id"],
     )
     template_slug, flow_slug = made.pop("template_slug"), made.pop("flow_slug")
+    chat_message_id = made.pop("chat_message_id")
+    global_chat_message_id = made.pop("global_chat_message_id")
     with Session(isolated_db) as reading:
         initiative_id = reading.exec(select(InitiativeMember.initiative_id)).first()
         entry_id = reading.exec(select(MergeQueueEntry.id)).first()
@@ -395,6 +416,12 @@ def world_fixture(prod_shape_session, isolated_db, reader, monkeypatch) -> World
             "/api/review/preview/{workspace_slug}": {"ref": branch},
             "/api/memory/nodes/{node_id}": {"workspace_slug": workspace.slug},
             "/api/memory/nodes/{node_id}/lineage": {"workspace_slug": workspace.slug},
+            "/api/workspaces/{slug}/baxter-chat/sessions/{session_id}/messages": {
+                "before": chat_message_id
+            },
+            "/api/baxter-chat/global/sessions/{session_id}/messages": {
+                "before": global_chat_message_id
+            },
         },
     )
 
