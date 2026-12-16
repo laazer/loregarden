@@ -547,7 +547,6 @@ def test_empty_or_missing_log_still_continues(db_session, ticket, tmp_path):
 def test_corrupt_rc_file_continues_with_unknown_exit(db_session, ticket, tmp_path):
     origin = _running_triage(db_session, ticket)
     log_path = _log(tmp_path, rc=None)
-    Path(str(log_path) + ".rc").write_text("not-an-int\n", encoding="utf-8")
     with _child(new_session=True) as child:
         assert register(
             db_session,
@@ -559,11 +558,17 @@ def test_corrupt_rc_file_continues_with_unknown_exit(db_session, ticket, tmp_pat
         _settle(db_session, origin)
         child.kill()
         child.wait()
+        # Written after registering, so it is this child's `.rc` and the reader
+        # reaches the parse — the corrupt text, not a stale-file refusal, is
+        # what makes the exit unknown here.
+        Path(str(log_path) + ".rc").write_text("not-an-int\n", encoding="utf-8")
         poll_chat_waits(db_session, on_unknown=ChatWaitUnknownPolicy.SKIP)
     assert len(_runs_for_ticket(db_session, ticket.id)) == 2
     wait = db_session.exec(select(ChatWait)).one()
     assert wait.exit_code is None
-    joined = "\n".join(continuation_blocks(None, "", COMMAND, str(log_path)))
+    joined = "\n".join(
+        continuation_blocks(None, "", COMMAND, str(log_path), registered_at=wait.registered_at)
+    )
     assert "unknown — no .rc file" in joined
 
 

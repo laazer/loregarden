@@ -253,7 +253,11 @@ class TriageTurnExecutor:
         payload = take_continuation(self.session, run.id)
         extra = (
             continuation_blocks(
-                payload.exit_code, payload.log_tail, payload.command, payload.log_path
+                payload.exit_code,
+                payload.log_tail,
+                payload.command,
+                payload.log_path,
+                registered_at=payload.registered_at,
             )
             if payload is not None
             else None

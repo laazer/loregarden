@@ -38,12 +38,13 @@ from loregarden.services.chat_wait import (
     continuation_chain,
     drive_off_copy,
     moved_work,
+    read_exit,
     settle_wait,
     superseded_copy,
     timeout_copy,
 )
 from loregarden.services.process_identity import liveness
-from loregarden.services.runs.run_output_files import read_output_text, recorded_exit_status
+from loregarden.services.runs.run_output_files import read_output_text
 from loregarden.services.triage_run_service import start_triage_continuation
 from sqlmodel import Session, select
 
@@ -97,8 +98,10 @@ def _log_tail(log_path: str) -> str:
     return read_output_text(Path(log_path))[-_LOG_TAIL_CHARS:]
 
 
-def _exit_code(log_path: str) -> int | None:
-    return recorded_exit_status(Path(f"{log_path}.rc"))
+def wait_exit_code(wait: ChatWait) -> int | None:
+    """This wait's own exit code: an `.rc` older than the registration is an
+    earlier child's at the same log path, and yields None (lg-carry-product-3370)."""
+    return read_exit(wait.log_path, wait.registered_at).code
 
 
 def held_by_a_turn_in_flight(session: Session, wait: ChatWait) -> bool:
@@ -201,7 +204,7 @@ def _continue_or_cap(session: Session, wait: ChatWait, now: datetime) -> None:
                 message=timeout_copy(wait.command, wait.log_path),
             )
         return
-    wait.exit_code = _exit_code(wait.log_path)
+    wait.exit_code = wait_exit_code(wait)
     wait.log_tail = _log_tail(wait.log_path)
     session.add(wait)
     session.commit()

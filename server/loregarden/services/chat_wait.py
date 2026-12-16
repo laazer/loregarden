@@ -33,6 +33,7 @@ from loregarden.models.domain.chat_wait_tables import ChatWait
 from loregarden.models.domain.enums import utcnow
 from loregarden.services.process_identity import identify, liveness, session_of
 from loregarden.services.runs.run_concurrency import TRIAGE_STAGE_KEY
+from loregarden.services.runs.run_output_files import recorded_exit_status
 from pydantic import BaseModel
 from sqlmodel import Session, col, select
 
@@ -61,6 +62,9 @@ class ContinuationPayload:
     log_tail: str
     command: str
     log_path: str
+    #: When the wait was registered, so the prompt can tell this child's `.rc`
+    #: from one an earlier child left at the same log path.
+    registered_at: datetime
 
 
 def take_continuation(session: Session, run_id: str) -> ContinuationPayload | None:
@@ -73,6 +77,7 @@ def take_continuation(session: Session, run_id: str) -> ContinuationPayload | No
         log_tail=wait.log_tail,
         command=wait.command,
         log_path=wait.log_path,
+        registered_at=wait.registered_at,
     )
 
 
@@ -408,6 +413,48 @@ def read_wait_log(wait: ChatWait, *, max_bytes: int = WAIT_LOG_TAIL_BYTES) -> Wa
     )
 
 
+@dataclass(frozen=True)
+class ExitReading:
+    """What a wait's own ``.rc`` says, and why there is no code when there is none.
+
+    A log path is reused — ``/tmp/mqwait-1424.log`` is written by every wait on
+    that PR — so the file alone does not say whose exit it records. Only a
+    ``.rc`` written after the wait was registered can be this child's.
+    """
+
+    #: The exit code of this wait's child, or None for "never found out".
+    code: int | None
+    #: When this wait's own ``.rc`` was written, for the prompt's "Exited:" line.
+    recorded_at: datetime | None = None
+    #: Set when an ``.rc`` was present but predates the wait, and was ignored.
+    stale_rc_at: datetime | None = None
+
+
+def read_exit(log_path: str, registered_at: datetime) -> ExitReading:
+    """This wait's exit code, never an earlier child's at the same log path.
+
+    `lg-carry-product-3370`: on 2026-12-15 `/tmp/mqwait-1424.log.rc` held a 1
+    written four minutes before the live wait that shared its log path. Reported
+    as that wait's status it would have told a turn to redo work still running.
+    An `.rc` older than the registration is evidence about a different command,
+    so it yields no code at all.
+    """
+    written = exit_recorded_at(log_path)
+    if written is None:
+        return ExitReading(code=None)
+    registered = as_utc(registered_at)
+    if written < registered:
+        logger.warning(
+            "Ignoring %s.rc: written %s, before this wait was registered at %s. "
+            "It records an earlier child that reused the log path.",
+            log_path,
+            written.isoformat(),
+            registered.isoformat(),
+        )
+        return ExitReading(code=None, stale_rc_at=written)
+    return ExitReading(code=recorded_exit_status(Path(f"{log_path}.rc")), recorded_at=written)
+
+
 def exit_recorded_at(log_path: str) -> datetime | None:
     """When the wrapper wrote ``{log_path}.rc``, which is when the child exited.
 
@@ -441,10 +488,25 @@ def held_for_text(delta: timedelta) -> str:
 
 
 def continuation_blocks(
-    exit_code: int | None, log_tail: str, command: str, log_path: str
+    exit_code: int | None,
+    log_tail: str,
+    command: str,
+    log_path: str,
+    *,
+    registered_at: datetime,
 ) -> list[str]:
     """Prompt sections for a turn the control plane started because a wait exited."""
-    exit_text = "unknown — no .rc file" if exit_code is None else str(exit_code)
+    reading = read_exit(log_path, registered_at)
+    if exit_code is not None:
+        exit_text = str(exit_code)
+    elif reading.stale_rc_at is not None:
+        exit_text = (
+            "unknown — the only .rc file at this log path was written "
+            f"{as_utc(reading.stale_rc_at).isoformat()}, before this wait was "
+            "registered, so it records an earlier child and not this one"
+        )
+    else:
+        exit_text = "unknown — no .rc file"
     blocks = [
         "## Background operation finished",
         "This is a new turn started by the control plane because a registered "
@@ -456,7 +518,7 @@ def continuation_blocks(
     # (`chat_wait_watch.held_by_a_turn_in_flight`), so on a busy thread it can
     # arrive hours after the child exited, worded exactly like a fresh one. Say
     # when, or the turn re-pushes a commit the branch has already moved past.
-    exited = exit_recorded_at(log_path)
+    exited = reading.recorded_at
     if exited is not None:
         blocks.append(
             f"Exited: {as_utc(exited).isoformat()}, "

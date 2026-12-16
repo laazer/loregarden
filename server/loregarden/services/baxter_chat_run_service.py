@@ -339,6 +339,7 @@ def execute_baxter_chat_turn_background(assistant_id: str) -> None:
                         payload.log_tail,
                         payload.command,
                         payload.log_path,
+                        registered_at=payload.registered_at,
                     )
                     if payload is not None
                     else ()
