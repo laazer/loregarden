@@ -136,8 +136,8 @@ def _child(*, new_session: bool):
         proc.wait()
 
 
-def _log(tmp_path: Path, *, body: str = "ok\n", rc: int | None = 0) -> Path:
-    path = tmp_path / "job.log"
+def _log(tmp_path: Path, *, body: str = "ok\n", rc: int | None = 0, name: str = "job.log") -> Path:
+    path = tmp_path / name
     path.write_text(body, encoding="utf-8")
     if rc is not None:
         path.with_name(path.name + ".rc").write_text(str(rc), encoding="utf-8")
@@ -545,9 +545,11 @@ def test_empty_stamp_from_identify_is_not_a_row(db_session, ticket, tmp_path):
 
 
 def test_a_turn_registers_both_children_it_started(db_session, ticket, tmp_path):
-    """lg-carry-product-3302 AC1. The usual pair: a push, and a merge-queue wait."""
+    """lg-carry-product-3302 AC1. The usual pair: a push, and a merge-queue wait.
+    Two children, so two logs — one file could only hold one of their outputs."""
     _running_triage(db_session, ticket)
     log_path = _log(tmp_path)
+    queue_log = _log(tmp_path, name="queue.log")
     with _child(new_session=True) as push, _child(new_session=True) as queue_wait:
         first = register(
             db_session,
@@ -560,7 +562,7 @@ def test_a_turn_registers_both_children_it_started(db_session, ticket, tmp_path)
             db_session,
             pid=queue_wait.pid,
             command="merge-queue wait abc",
-            log_path=str(log_path),
+            log_path=str(queue_log),
             ticket_id=ticket.id,
         )
         assert first["ok"] is True
@@ -678,6 +680,71 @@ def test_a_second_watch_on_a_live_command_is_refused_and_names_the_existing_wait
         assert len(rows) == 1
 
 
+def test_a_second_watch_on_a_live_log_file_is_refused_however_the_command_is_worded(
+    db_session, ticket, tmp_path
+):
+    """lg-carry-product-3376. The command is free text a later turn annotates; the
+    log file is the identity of one child's output. Two live children writing one
+    log cannot both be the thing being watched."""
+    _running_triage(db_session, ticket)
+    log_path = _log(tmp_path)
+    with _child(new_session=True) as first, _child(new_session=True) as second:
+        opened = register(
+            db_session,
+            pid=first.pid,
+            command=f"{COMMAND} (census ceiling fix for PR #1425)",
+            log_path=str(log_path),
+            ticket_id=ticket.id,
+        )
+        assert opened["ok"] is True
+        result = register(
+            db_session,
+            pid=second.pid,
+            command=COMMAND,
+            log_path=str(log_path),
+            ticket_id=ticket.id,
+        )
+        assert result["ok"] is False, result
+        assert result["error_kind"] == ChatWaitRefuseReason.ALREADY_WAITING.value
+        assert result["already_watching"]["wait_id"] == opened["wait_id"]
+        rows = db_session.exec(
+            select(ChatWait).where(
+                ChatWait.thread_key == ticket.id,
+                ChatWait.status == ChatWaitStatus.OUTSTANDING,
+            )
+        ).all()
+        assert len(rows) == 1
+
+
+def test_the_same_log_file_whose_child_is_gone_is_watched_again(db_session, ticket, tmp_path):
+    """lg-carry-product-3376. A retry writing the same log is a new child, not a
+    duplicate: nothing is listening for the one that ended."""
+    _running_triage(db_session, ticket)
+    log_path = _log(tmp_path)
+    with _child(new_session=True) as first:
+        assert (
+            register(
+                db_session,
+                pid=first.pid,
+                command="git push origin HEAD:refs/heads/one",
+                log_path=str(log_path),
+                ticket_id=ticket.id,
+            )["ok"]
+            is True
+        )
+        first.kill()
+        first.wait()
+    with _child(new_session=True) as second:
+        result = register(
+            db_session,
+            pid=second.pid,
+            command="git push origin HEAD:refs/heads/one (retry)",
+            log_path=str(log_path),
+            ticket_id=ticket.id,
+        )
+        assert result["ok"] is True, result
+
+
 def test_the_same_command_whose_child_is_gone_is_watched_again(db_session, ticket, tmp_path):
     """lg-carry-product-3369 AC2. A retry of work that ended is a new child."""
     _running_triage(db_session, ticket)
@@ -711,6 +778,7 @@ def test_register_reports_what_the_thread_is_already_watching(db_session, ticket
     registering a second watch to find out."""
     _running_triage(db_session, ticket)
     log_path = _log(tmp_path)
+    queue_log = _log(tmp_path, name="queue.log")
     with _child(new_session=True) as push, _child(new_session=True) as queue_wait:
         first = register(
             db_session,
@@ -724,7 +792,7 @@ def test_register_reports_what_the_thread_is_already_watching(db_session, ticket
             db_session,
             pid=queue_wait.pid,
             command="merge-queue wait abc",
-            log_path=str(log_path),
+            log_path=str(queue_log),
             ticket_id=ticket.id,
         )
         assert [entry["command"] for entry in second["watching"]] == [
@@ -1082,7 +1150,7 @@ def test_one_command_watched_twice_wakes_the_thread_once(db_session, ticket, tmp
                 db_session,
                 pid=second.pid,
                 command="merge-queue wait abc",
-                log_path=str(log_path),
+                log_path=str(_log(tmp_path, name="queue.log", body="merged | merged as abc1234\n")),
                 ticket_id=ticket.id,
             )["ok"]
             is True
