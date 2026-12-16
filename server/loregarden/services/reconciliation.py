@@ -93,6 +93,7 @@ from loregarden.services.invariant_registry import (
     ESCALATED_BLOCKS_HOLD_NO_LANE,
     EVERY_BLOCK_IS_SETTLED,
     EVERY_BUSY_LANE_HAS_AN_OCCUPANT,
+    EVERY_PUSHED_BRANCH_REACHES_A_PULL_REQUEST,
     EXHAUSTED_GATES_BLOCK,
     EXTERNAL_RUNS_RECORD_THEIR_START,
     FAILED_RUNS_HAVE_A_FAILURE_KIND,
@@ -578,6 +579,10 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # Report-only, and not at startup: a pair is live only while both suites
     # run, so a boot-time reading says nothing about a race that has ended.
     _invariant(NO_TWO_PUSHES_OF_ONE_REF_RUN_TWO_SUITES, at_startup=False),
+    # Report-only, and not at startup: a branch pushed with no pull request has
+    # not changed since the last tick, and each reading costs a git process per
+    # workspace (3387).
+    _invariant(EVERY_PUSHED_BRANCH_REACHES_A_PULL_REQUEST, at_startup=False),
     _invariant(FOLLOW_UPS_LEAVE_THEIR_SOURCE, at_startup=False),
     _invariant(RUN_FILINGS_ARE_FINDINGS, at_startup=False),
     _invariant(LANDINGS_SURVIVE_THEIR_BRANCH, at_startup=False),

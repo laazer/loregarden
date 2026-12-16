@@ -184,6 +184,9 @@ from loregarden.services.symbol_map.partitions import (
 from loregarden.services.transcript_invariant import STORED_TRANSCRIPTS_ARE_BOUNDED
 from loregarden.services.ungated_stage_invariant import NO_STAGE_RUNS_PAST_AN_UNRUN_GATE
 from loregarden.services.unjudged_gate_invariant import UNJUDGED_GATES_CLOSE
+from loregarden.services.unpublished_push_invariant import (
+    EVERY_PUSHED_BRANCH_REACHES_A_PULL_REQUEST,
+)
 from loregarden.services.unrun_gate_resume import UNRUN_GATES_RETRY
 from loregarden.services.usage_limit_invariant import USAGE_LIMIT_BLOCKS_ARE_PARKED
 from loregarden.services.ux_answers_readability import LATEST_UX_ANSWERS_IS_READABLE
@@ -357,4 +360,5 @@ INVARIANTS: tuple[Invariant, ...] = (
     LATEST_UX_ANSWERS_IS_READABLE,
     FANOUT_ATTEMPTS_END_WITH_THEIR_RUN,
     SETTLED_ATTEMPTS_LEAVE_NO_SPARE_TREE,
+    EVERY_PUSHED_BRANCH_REACHES_A_PULL_REQUEST,
 )
