@@ -33,6 +33,10 @@ from loregarden.services.orphaned_worktree_rows import (
     rows_without_their_checkout,
     settle_rows_without_their_checkout,
 )
+from loregarden.services.stale_chat_checkouts import (
+    advance_stale_chat_checkouts,
+    stale_chat_checkouts,
+)
 from loregarden.services.stale_parked_at_rows import (
     clear_vanished_parked_at,
     rows_whose_parked_at_is_gone,
@@ -390,5 +394,55 @@ CLEANED_WORKTREE_ROWS_LEAVE_NO_REGISTRATION = Invariant(
     prevented_by=(
         "server/tests/test_interrupted_releases.py"
         "::test_every_cleanup_writer_leaves_no_registration"
+    ),
+)
+
+
+def _chat_checkouts_behind_their_base(session: Session) -> list[Violation]:
+    """`entered_at` is the row's `created_at`: nothing stamps the moment the base moved past.
+
+    The finding names the checkout path, which is the whole point — the refusal
+    this state produces ("check out the matching revision") names no checkout, so
+    a reader cannot tell the server's build from the CLI's from the tree the turn
+    is running in.
+    """
+    return [
+        Violation(
+            subject_id=stale.row.id,
+            ticket_id=None,
+            entered_at=stale.row.created_at,
+            detail=(
+                f"the chat checkout at '{stale.row.worktree_path}' sits at {stale.head[:12]}, "
+                f"{stale.behind} commit(s) behind origin/{stale.base} at {stale.base_tip[:12]}, "
+                "with nothing of its own: nothing advances a thread's tree once it is cut"
+            ),
+        )
+        for stale in stale_chat_checkouts(session)
+    ]
+
+
+def _advance_chat_checkouts(session: Session, violations: Sequence[Violation]) -> int:
+    return advance_stale_chat_checkouts(session, {v.subject_id for v in violations})
+
+
+CHAT_CHECKOUTS_KEEP_UP_WITH_THEIR_BASE = Invariant(
+    name="chat_checkouts_keep_up_with_their_base",
+    ticket="lg-carry-product-3368",
+    statement=(
+        "no live chat worktree holding nothing of its own sits behind the base it was cut from"
+    ),
+    detect=_chat_checkouts_behind_their_base,
+    repair=_advance_chat_checkouts,
+    reentry=InvariantReentry.DEFECT,
+    # The guard runs when a thread's tree is handed back, so a tree whose thread
+    # never acts again is never advanced by it and stays in the state honestly.
+    # Every chat worktree alive when this lands was cut before the guard, so a
+    # date measured today turns the whole backlog into bug tickets naming this
+    # fix's own prevention test; pinned past any plausible review round, the same
+    # reasoning as `checkouts_follow_their_branch` above.
+    since=date(2026, 12, 29),
+    prevented_by=(
+        "server/tests/test_stale_chat_checkouts.py"
+        "::test_a_reused_chat_tree_is_fast_forwarded_before_the_turn_runs"
     ),
 )
