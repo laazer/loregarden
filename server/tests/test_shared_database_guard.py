@@ -477,13 +477,26 @@ def test_open_db_from_the_primary_still_migrates(checkouts, live_from_worktree):
     assert reports == []
 
 
-def test_open_db_still_refuses_a_database_it_cannot_read(live_from_worktree):
+def test_open_db_reports_a_refused_database_it_cannot_read_rather_than_raising(
+    live_from_worktree,
+):
+    """R6: a refused-and-unreadable database is reported, not raised.
+
+    This asserted a propagating `DatabaseNotReadable` when #1004 shipped, which
+    was safe while only `capacity run` and in-process `mcp serve` reached here.
+    R6 routes server boot through `open_db` too, and an uncaught raise at
+    `main.py` takes down every agent run on the machine — so both facts now go
+    through `report` and the caller continues against a schema it cannot query,
+    whose statements fail loudly on their own.
+    """
     with live_from_worktree.begin() as conn:
         conn.exec_driver_sql("DROP TABLE schema_migrations")
+    reports: list[str] = []
 
-    with pytest.raises(db_session.DatabaseNotReadable):
-        db_session.open_db(lambda line: None)
+    db_session.open_db(reports.append)
 
+    assert len(reports) == 1 and "cannot read it either" in reports[0]
+    assert UNSHIPPED in reports[0] or "is on branch" in reports[0]
     assert "schema_migrations" not in _tables(live_from_worktree)
 
 
@@ -1179,3 +1192,58 @@ def test_db_init_asks_with_every_registered_id_not_with_what_the_file_still_need
 
     assert db_init_against_live.is_file()
     assert _ledger_rows(db_init_against_live) == before
+
+
+@pytest.fixture
+def unmigrated_live_from_a_parked_primary(parked_primary) -> Iterator[Engine]:
+    """The same hazard as `live_from_a_parked_primary`, but live was never migrated.
+
+    The `checkouts` fixture leaves `data/loregarden.db` as an empty file, which
+    is what the live path looks like on a first boot, after a `rm`, or after a
+    restore of a file that never carried `schema_migrations`. Built in a fixture
+    so a setup failure cannot read as the behaviour under test.
+    """
+    primary, _ = parked_primary
+    database = primary / "data/loregarden.db"
+    engine = create_engine(f"sqlite:///{database}")
+    assert not inspect(engine).has_table("schema_migrations")
+    branch = [*migrations.MIGRATIONS, (UNSHIPPED, lambda conn: None)]
+    with ExitStack() as stack:
+        stack.enter_context(mock.patch.object(migrations, "MIGRATIONS", branch))
+        stack.enter_context(mock.patch.object(db_session, "MIGRATIONS", branch))
+        stack.enter_context(mock.patch.object(migrations, "CODE_ROOT", primary))
+        stack.enter_context(mock.patch.object(db_session, "engine", engine))
+        yield engine
+    engine.dispose()
+
+
+def test_server_boot_from_a_parked_primary_survives_an_unmigrated_live_database(
+    unmigrated_live_from_a_parked_primary, caplog
+):
+    """R6 / UX-3: a refusal at boot is logged, never an uncaught raise.
+
+    `open_db` catches `UnshippedMigrationError` and then calls
+    `open_db_for_read`, which raises `DatabaseNotReadable` when the database it
+    was handed has no `schema_migrations` table. Nothing at `main.py` catches
+    that, so on a parked primary whose live database was never migrated boot
+    dies instead of refusing — taking down every agent run on the machine,
+    which is the exact failure R6 exists to prevent.
+    """
+    from loregarden import main as server_main
+
+    with (
+        mock.patch.object(server_main, "engine", unmigrated_live_from_a_parked_primary),
+        mock.patch.object(server_main, "drop_retired_tables"),
+        mock.patch.object(server_main, "seed_database"),
+        mock.patch.object(server_main, "mark_booted"),
+        mock.patch.object(server_main, "_recover_previous_boot"),
+        mock.patch.object(server_main, "remember_running_build"),
+        caplog.at_level(logging.WARNING),
+    ):
+        server_main._prepare_database_and_recover()
+
+    assert [
+        record
+        for record in caplog.records
+        if record.levelno >= logging.WARNING and PARKED in record.getMessage()
+    ], caplog.text

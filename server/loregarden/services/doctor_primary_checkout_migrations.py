@@ -29,6 +29,7 @@ from pathlib import Path
 from loregarden.db.migrations import MIGRATIONS
 from loregarden.db.shared_database_guard import (
     MAIN_BRANCH,
+    SHIPPED_REF,
     UnshippedMigrationError,
     name_unshipped_ids,
     primary_checkout,
@@ -82,7 +83,7 @@ def check_primary_checkout_migrations(
             status=DoctorStatus.PASS,
             finding=(
                 f"The primary checkout {primary} is on {MAIN_BRANCH}, so a migration applied "
-                f"there is one origin/{MAIN_BRANCH} ships."
+                f"there is one {SHIPPED_REF} ships."
             ),
         )
 
@@ -94,7 +95,7 @@ def check_primary_checkout_migrations(
         # operator to type themselves; this call runs no git subprocess and moves no ref.
         return _fail(
             f"The primary checkout {primary} is on {where}, and which migrations "
-            f"origin/{MAIN_BRANCH} ships could not be read, so the next migration from here "
+            f"{SHIPPED_REF} ships could not be read, so the next migration from here "
             f"will be refused: {unreadable}",
             f"`git -C {primary} fetch origin`, then put the primary checkout back on "
             f"{MAIN_BRANCH} (`git -C {primary} checkout {MAIN_BRANCH}`).",
@@ -105,13 +106,13 @@ def check_primary_checkout_migrations(
             status=DoctorStatus.PASS,
             finding=(
                 f"The primary checkout {primary} is on {where}, but every migration this "
-                f"build registers is one origin/{MAIN_BRANCH} already ships, so none of them "
+                f"build registers is one {SHIPPED_REF} already ships, so none of them "
                 "would be refused against the live database."
             ),
         )
     return _fail(
         f"The primary checkout {primary} is on {where}, which carries "
-        f"{name_unshipped_ids(unshipped)} — migration(s) origin/{MAIN_BRANCH} does not ship. "
+        f"{name_unshipped_ids(unshipped)} — migration(s) {SHIPPED_REF} does not ship. "
         "Server boot and every CLI call from here will refuse to apply them to the live "
         "database.",
         f"Put the primary checkout back on {MAIN_BRANCH} "
