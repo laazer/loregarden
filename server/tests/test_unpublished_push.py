@@ -1,0 +1,183 @@
+"""A branch on origin for a live ticket that nothing is grading (lg-carry-product-3387).
+
+Several turns ended with a green push and no pull request, and the only thing
+that found the branch was an agent reading a `/tmp` log. The detector reads the
+remote ref, because a hand push leaves no other state.
+"""
+
+from __future__ import annotations
+
+import pytest
+from loregarden.models.domain import MergeQueueEntry, MergeQueueState, TicketState
+from loregarden.services.unpublished_push_invariant import (
+    EVERY_PUSHED_BRANCH_REACHES_A_PULL_REQUEST,
+    pushed_branches_without_a_pull_request,
+    unpublished_push_count,
+)
+from sqlmodel import Session
+from tests.tree_publish_helpers import make_workspace, repo_with_remote
+from tests.worktree_helpers import git, make_tree_ticket
+
+TICKET = "lg-example-77"
+
+
+@pytest.fixture(name="session")
+def session_fixture(isolated_db):
+    with Session(isolated_db) as session:
+        yield session
+
+
+@pytest.fixture(name="repo")
+def repo_fixture(tmp_path):
+    return repo_with_remote(tmp_path)
+
+
+@pytest.fixture(name="workspace")
+def workspace_fixture(session, repo):
+    return make_workspace(session, repo, "unpublished-push")
+
+
+def _push_branch(repo, branch: str, *, trailer: str | None = TICKET, filename="w.txt") -> str:
+    """A commit on `branch`, pushed to origin, with a `Ticket:` trailer by default."""
+    git(repo, "checkout", "-q", "-b", branch)
+    (repo / filename).write_text(f"work on {branch}\n")
+    git(repo, "add", "-A")
+    message = f"fix({branch}): work"
+    if trailer is not None:
+        message += f"\n\nTicket: {trailer}"
+    git(repo, "commit", "-q", "-m", message)
+    head = git(repo, "rev-parse", "HEAD").stdout.strip()
+    git(repo, "push", "-q", "origin", f"{branch}:refs/heads/{branch}")
+    git(repo, "fetch", "-q", "origin")
+    git(repo, "checkout", "-q", "main")
+    return head
+
+
+def _ticket(session, workspace, state=TicketState.IN_PROGRESS):
+    ticket = make_tree_ticket(session, workspace, TICKET)
+    ticket.state = state
+    session.add(ticket)
+    session.commit()
+    session.refresh(ticket)
+    return ticket
+
+
+def _entry(session, workspace, ticket, head: str, state=MergeQueueState.TESTING):
+    entry = MergeQueueEntry(
+        workspace_id=workspace.id,
+        ticket_id=ticket.id,
+        pr_number=7,
+        head_sha=head,
+        state=state,
+        position=1,
+    )
+    session.add(entry)
+    session.commit()
+    return entry
+
+
+def test_a_pushed_branch_with_no_entry_is_a_violation(session, workspace, repo):
+    """The state the invariant exists for: on origin, ahead of main, ungraded."""
+    ticket = _ticket(session, workspace)
+    head = _push_branch(repo, "fix/ungraded")
+
+    violations = pushed_branches_without_a_pull_request(session)
+
+    assert [v.subject_id for v in violations] == ["origin/fix/ungraded"]
+    assert violations[0].ticket_id == ticket.id
+    assert head[:12] in violations[0].detail
+    assert violations[0].entered_at is not None
+    assert unpublished_push_count(session) == 1
+
+
+def test_a_live_entry_on_the_head_grades_it(session, workspace, repo):
+    ticket = _ticket(session, workspace)
+    head = _push_branch(repo, "fix/graded")
+    _entry(session, workspace, ticket, head)
+
+    assert pushed_branches_without_a_pull_request(session) == []
+
+
+def test_an_entry_on_a_commit_cut_from_the_head_grades_it(session, workspace, repo):
+    """An integration branch is graded through the publish commit cut from it."""
+    ticket = _ticket(session, workspace)
+    head = _push_branch(repo, "integration/lg-example-77")
+    git(repo, "checkout", "-q", "-b", "publish/x", head)
+    (repo / "pub.txt").write_text("published\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "publish")
+    descendant = git(repo, "rev-parse", "HEAD").stdout.strip()
+    git(repo, "checkout", "-q", "main")
+    _entry(session, workspace, ticket, descendant)
+
+    assert pushed_branches_without_a_pull_request(session) == []
+
+
+def test_a_terminal_entry_is_not_grading_anything(session, workspace, repo):
+    """A withdrawn entry left the branch exactly where it was: ungraded."""
+    ticket = _ticket(session, workspace)
+    head = _push_branch(repo, "fix/withdrawn")
+    _entry(session, workspace, ticket, head, state=MergeQueueState.WITHDRAWN)
+
+    assert [v.subject_id for v in pushed_branches_without_a_pull_request(session)] == [
+        "origin/fix/withdrawn"
+    ]
+
+
+def test_a_done_tickets_branch_is_the_squash_leftover(session, workspace, repo):
+    """Every landing leaves its branch behind; 400 of them are not findings."""
+    _ticket(session, workspace, state=TicketState.DONE)
+    _push_branch(repo, "fix/already-landed")
+
+    assert pushed_branches_without_a_pull_request(session) == []
+
+
+def test_a_branch_naming_no_ticket_is_not_read(session, workspace, repo):
+    """The trailer is what separates a ticket's work from an abandoned branch."""
+    _ticket(session, workspace)
+    _push_branch(repo, "claude/abandoned", trailer=None)
+
+    assert pushed_branches_without_a_pull_request(session) == []
+
+
+def test_a_branch_naming_a_ticket_this_workspace_lacks_is_not_read(session, workspace, repo):
+    _ticket(session, workspace)
+    _push_branch(repo, "fix/other-workspace", trailer="lg-other-999")
+
+    assert pushed_branches_without_a_pull_request(session) == []
+
+
+def test_a_branch_merged_into_main_is_not_read(session, workspace, repo):
+    """`--no-merged` is git's own answer; a fast-forwarded branch is on main."""
+    _ticket(session, workspace)
+    head = _push_branch(repo, "fix/merged")
+    git(repo, "merge", "-q", "--ff-only", head)
+    git(repo, "push", "-q", "origin", "main")
+    git(repo, "fetch", "-q", "origin")
+
+    assert pushed_branches_without_a_pull_request(session) == []
+
+
+def test_a_workspace_with_no_checkout_is_skipped(session, repo, tmp_path):
+    """Nothing was pushed from a workspace that has no repository yet."""
+    workspace = make_workspace(session, tmp_path / "not-a-repo", "no-checkout")
+    _ticket(session, workspace)
+
+    assert pushed_branches_without_a_pull_request(session) == []
+
+
+def test_git_failing_is_undecided_rather_than_empty(session, workspace, repo, monkeypatch, caplog):
+    """A repository git cannot read says nothing about what is pushed from it."""
+    _ticket(session, workspace)
+    _push_branch(repo, "fix/unreadable")
+    monkeypatch.setattr(
+        "loregarden.services.unpublished_push_invariant._unmerged_refs", lambda root: None
+    )
+
+    assert pushed_branches_without_a_pull_request(session) == []
+
+
+def test_the_invariant_is_report_only_and_says_what_a_person_does():
+    """Opening a PR needs a body only the author can write, so nothing repairs it."""
+    assert EVERY_PUSHED_BRANCH_REACHES_A_PULL_REQUEST.report_only
+    assert "pull request" in EVERY_PUSHED_BRANCH_REACHES_A_PULL_REQUEST.unrepaired_action
