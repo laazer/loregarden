@@ -183,6 +183,7 @@ def test_the_decision_kind_is_closed(db_session: Session):
         "criteria_sent_to_verify",
         "criteria_checked",
         "deferred_undecided_findings",
+        "deferred_after_gate",
         "signed_off_on_criteria",
         "signed_off_nothing_to_judge",
         "stage_inputs_missing",
