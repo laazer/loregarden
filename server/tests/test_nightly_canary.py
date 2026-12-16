@@ -63,7 +63,9 @@ from loregarden.services import (
     nightly_canary,
     workspace_readiness,
 )
+from loregarden.services.canary_marker import CANARY_FILE
 from loregarden.services.canary_purge import PurgeOutcome, purge_ticket_rows
+from loregarden.services.git.git_ignore_rules import ignoring_rule
 from loregarden.services.github_pr_service import create_ticket_pull_request
 from loregarden.services.invariant_registry import LANDED_WORK_IS_COMMITTED
 from loregarden.services.land_ticket import land_ticket
@@ -356,6 +358,55 @@ def test_a_profile_without_worktrees_is_refused_at_setup(
     assert dispatch.queued == [] and not run.canary_ticket_id
 
 
+def test_a_marker_git_ignores_is_refused_at_setup_naming_its_rule(
+    db_session: Session, workspace: Workspace, git_repo: Path, profile
+):
+    """blobert, 2026-12-16: its exclude ignored the marker, and the run failed at
+    `verify` as work not produced, 13 minutes and seven runs in."""
+    (git_repo / ".gitignore").write_text("*.txt\n", encoding="utf-8")
+    dispatch = _Dispatch()
+    run = _start(db_session, workspace, dispatch)
+
+    assert run.status is CanaryStatus.FAILED and run.failed_at is CanaryFailurePoint.SETUP
+    assert f"`{CANARY_FILE}` is ignored by .gitignore:1:*.txt" in run.cause
+    assert f"!{CANARY_FILE}" in run.cause, "it says how to re-include it"
+    assert dispatch.queued == [] and not run.canary_ticket_id
+
+
+def test_a_marker_re_included_after_its_rule_is_queued(
+    db_session: Session, workspace: Workspace, git_repo: Path, profile
+):
+    (git_repo / ".gitignore").write_text(f"*.txt\n!{CANARY_FILE}\n", encoding="utf-8")
+    dispatch = _Dispatch()
+    run = _start(db_session, workspace, dispatch)
+
+    assert run.status is CanaryStatus.RUNNING, run.cause
+    assert dispatch.queued == [run.canary_ticket_id]
+
+
+def test_the_marker_is_outside_the_directory_loregarden_keeps_local(git_repo: Path):
+    """The old marker, `.loregarden/canary.txt`, sat under loregarden's own
+    `.loregarden/*` rule; its canary passed only when the agent force-added it."""
+    (git_repo / ".gitignore").write_text(
+        ".loregarden/*\n!.loregarden/review.yaml\n!.loregarden/instances.yaml\n",
+        encoding="utf-8",
+    )
+    assert ignoring_rule(git_repo, ".loregarden/canary.txt") is not None, "the control"
+    assert ignoring_rule(git_repo, CANARY_FILE) is None
+
+
+def test_the_doctor_warns_before_the_night_a_marker_would_be_refused(
+    db_session: Session, workspace: Workspace, git_repo: Path, profile
+):
+    assert _doctor(db_session, workspace).status is DoctorStatus.PASS, "the control"
+    (git_repo / ".gitignore").write_text(f"{CANARY_FILE}\n", encoding="utf-8")
+
+    finding = _doctor(db_session, workspace)
+
+    assert finding.status is DoctorStatus.WARN
+    assert "will stop at setup" in finding.finding and ".gitignore:1:" in finding.finding
+
+
 # ---- AC1: no writer lands, publishes, or opens a PR for a canary ------------
 
 
@@ -506,7 +557,7 @@ def test_a_done_canary_is_not_reported_as_a_ticket_that_landed_nothing(
                 workspace_id=workspace.id,
                 agent_id="backend_implementer",
                 status=RunStatus.SUCCEEDED,
-                changed_paths_json='[".loregarden/canary.txt"]',
+                changed_paths_json=json.dumps([CANARY_FILE]),
             )
         )
     db_session.commit()
