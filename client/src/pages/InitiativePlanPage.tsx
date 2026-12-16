@@ -10,6 +10,7 @@ import { InitiativeAutopilot } from "../components/initiatives/plan/InitiativeAu
 import { InitiativeBoard } from "../components/initiatives/plan/InitiativeBoard";
 import { InitiativeFriction } from "../components/initiatives/plan/InitiativeFriction";
 import { InitiativeGantt } from "../components/initiatives/plan/InitiativeGantt";
+import { InitiativeOutcome } from "../components/initiatives/plan/InitiativeOutcome";
 import { ProposalReview } from "../components/initiatives/plan/ProposalReview";
 import { RedraftConfirmModal } from "../components/initiatives/plan/RedraftConfirmModal";
 import { ScheduleSummary } from "../components/initiatives/plan/ScheduleSummary";
@@ -31,7 +32,7 @@ import { describeError } from "../state/toastStore";
 import { useUiStore } from "../state/uiStore";
 import "../components/initiatives/plan/InitiativePlan.css";
 
-type PlanTab = "schedule" | "gantt" | "board" | "friction";
+type PlanTab = "schedule" | "gantt" | "board" | "friction" | "outcome";
 
 /** Past roughly three lines the brief is clamped, with a toggle to read it all. */
 const BRIEF_PREVIEW_CHARS = 240;
@@ -44,9 +45,10 @@ const TAB_LABEL: Record<PlanTab, string> = {
   gantt: "Gantt",
   board: "Board",
   friction: "Friction",
+  outcome: "Outcome",
 };
 
-const TABS: PlanTab[] = ["schedule", "gantt", "board", "friction"];
+const TABS: PlanTab[] = ["schedule", "gantt", "board", "friction", "outcome"];
 
 /**
  * `/initiatives/:initiativeId`, addressed by the initiative's shareable id
@@ -381,6 +383,8 @@ export function InitiativePlanPage({ initiativeId }: { initiativeId: string }) {
                 <InitiativeGantt plan={data} />
               ) : tab === "friction" ? (
                 <InitiativeFriction initiativeId={data.id} friction={data.friction} />
+              ) : tab === "outcome" ? (
+                <InitiativeOutcome outcome={data.outcome} />
               ) : (
                 <InitiativeBoard
                   initiativeId={data.id}

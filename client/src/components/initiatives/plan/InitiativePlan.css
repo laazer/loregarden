@@ -1491,3 +1491,141 @@
     max-width: none;
   }
 }
+
+/* Outcome — what this initiative completed that turned out to be wrong, and
+   whether its falling friction count is progress or abandonment. Type, palette
+   and density are the Friction tab's one arrow key away, unchanged; the one new
+   move is the paired reading band above the groups. */
+
+.outcome-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 8px;
+}
+
+.outcome-band {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--bd);
+  border-radius: 8px;
+  background: var(--bg2);
+  font-size: var(--fs-small);
+  color: var(--txm);
+  line-height: 1.5;
+}
+
+.outcome-band-figures {
+  font-variant-numeric: tabular-nums;
+}
+
+/* The verdict word carries itself: no colour, no dot, no icon. */
+.outcome-verdict {
+  color: var(--tx);
+}
+
+.outcome-band-why {
+  color: var(--txl);
+}
+
+.outcome-filter {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.outcome-filter input[type="text"] {
+  width: min(320px, 100%);
+}
+
+.outcome-uncovered-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-small);
+  color: var(--txm);
+}
+
+.outcome-filter-count {
+  font-size: var(--fs-micro);
+  font-variant-numeric: tabular-nums;
+}
+
+.outcome-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.outcome-group-head {
+  margin: 0;
+  font-size: var(--fs-small);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.outcome-sort {
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+.outcome-sort:hover {
+  color: var(--tx);
+}
+
+.outcome-ticket,
+.outcome-criterion,
+.outcome-completed,
+.outcome-discovered,
+.outcome-seen {
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+
+.outcome-criterion {
+  max-width: 320px;
+}
+
+.outcome-uncovered {
+  color: var(--tx);
+  font-style: italic;
+}
+
+.outcome-detail-row > td {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.outcome-what {
+  margin: 0;
+  font-size: var(--fs-small);
+  color: var(--tx);
+  overflow-wrap: anywhere;
+}
+
+.outcome-how,
+.outcome-check {
+  margin: 2px 0 0;
+  font-size: var(--fs-micro);
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 900px) {
+  .outcome-table,
+  .outcome-table tbody,
+  .outcome-table tr {
+    display: block;
+  }
+
+  .outcome-table thead {
+    display: none;
+  }
+
+  .outcome-table tbody th,
+  .outcome-table tbody td {
+    display: block;
+    width: auto;
+  }
+}

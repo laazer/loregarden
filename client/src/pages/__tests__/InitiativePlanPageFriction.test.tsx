@@ -316,11 +316,17 @@ beforeEach(() => {
 // AC9 — where it lives, and its authority
 // ======================================================================== //
 
-test("Friction is a fourth tab in the plan page's own tablist, with its own tabpanel", async () => {
+test("Friction is a tab in the plan page's own tablist, with its own tabpanel", async () => {
   // AC9. Not another panel stacked on Schedule, which already carries the
   // proposal, the schedule table, the ticket search and the notes. A build that
   // appends it to the Schedule panel passes every content assertion below and
   // makes the busiest tab on the page busier.
+  //
+  // lg-carry-product-896 added Outcome beside it, so the list is five rather
+  // than four. The assertion is still the full list in order rather than a
+  // `toContain`: Friction's POSITION — after Board, before Outcome, the
+  // effort count next to the outcome count it must be read with — is the part
+  // of this that a later change could silently take away.
   const user = await openFriction();
 
   const tablist = screen.getByRole("tablist");
@@ -329,6 +335,7 @@ test("Friction is a fourth tab in the plan page's own tablist, with its own tabp
     "Gantt",
     "Board",
     "Friction",
+    "Outcome",
   ]);
   const panel = screen.getByRole("tabpanel");
   expect(within(panel).getByRole("table", { name: /tinkercg/i })).toBeInTheDocument();
