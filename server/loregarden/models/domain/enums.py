@@ -496,6 +496,11 @@ class EventType(str, Enum):
     #: is why a no-op is refused: the record carries who chose it and when, and
     #: re-writing the same value would overwrite that for no change.
     INITIATIVE_ARCHETYPE_CHANGED = "InitiativeArchetypeChanged"
+    #: A chat turn declared that its work belongs to a ticket, so the commit it
+    #: publishes carries that ticket's `Ticket:` trailer and the done ledger can
+    #: settle it (`services.chat_turn_tickets`). Declared by the turn, never
+    #: inferred from the diff: nothing else in a chat run's state knows.
+    CHAT_TURN_TICKET_DECLARED = "ChatTurnTicketDeclared"
 
 
 class WorktreeState(str, Enum):

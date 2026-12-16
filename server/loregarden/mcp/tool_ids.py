@@ -122,6 +122,7 @@ class McpTool(StrEnum):
     LIST_BLOCKS = "loregarden_list_blocks"
     RELEASE_TICKET_CHECKOUT = "loregarden_release_ticket_checkout"
     RECORD_FRICTION = "loregarden_record_friction"
+    DECLARE_TURN_TICKET = "loregarden_declare_turn_ticket"
 
     @classmethod
     def try_parse(cls, name: str) -> McpTool | None:
@@ -488,6 +489,11 @@ NETWORK_EGRESS_MCP_TOOLS: frozenset[McpTool] = frozenset(
 #: pipeline agents the same way triage ops are.
 CHAT_WAIT_MCP_TOOLS: frozenset[McpTool] = frozenset({McpTool.REGISTER_CHAT_WAIT})
 
+#: What a chat turn says its work belongs to, so the commit it publishes names
+#: the ticket. Auto-approved for the same reason the wait is: the declaration is
+#: made mid-turn, and an inbox click would expire the turn that has to publish it.
+CHAT_DECLARATION_MCP_TOOLS: frozenset[McpTool] = frozenset({McpTool.DECLARE_TURN_TICKET})
+
 #: Asking an earlier stage one question. Auto-approved, in a set of its own
 #: because it spends money: it runs a model turn, which no set above does. What
 #: that turn can do is fixed by the handler, not the caller: Read/Glob/Grep in
@@ -516,6 +522,7 @@ AUTO_APPROVED_MCP_TOOLS: frozenset[McpTool] = (
     | CAPACITY_LEASE_MCP_TOOLS
     | LOCAL_INSTANCE_WRITE_MCP_TOOLS
     | CHAT_WAIT_MCP_TOOLS
+    | CHAT_DECLARATION_MCP_TOOLS
     | STAGE_ASK_MCP_TOOLS
     | INTEGRATION_REPAIR_MCP_TOOLS
 )
@@ -623,6 +630,9 @@ ORCHESTRATED_DENIED_MCP_TOOLS: frozenset[McpTool] = frozenset(
         # Chat-only: a pipeline stage has no wait table to write, and granting
         # it here would be the TRIAGE_OPS pattern inverted.
         McpTool.REGISTER_CHAT_WAIT,
+        # Chat-only for the same reason: a stage publishes under its ticket's
+        # own subject, which already carries the trailer.
+        McpTool.DECLARE_TURN_TICKET,
         # The stored steps run in the server's own process, with its network and
         # none of a stage's sandbox, in every later tree of the workspace. An agent
         # setting them would run what it liked outside the sandbox it is in.

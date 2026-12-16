@@ -481,6 +481,13 @@ def _args_for(
             "chat_session_id": chat_session_id,
             "criteria": ["Smoke criterion"],
         },
+        # Named refuse payload (ok: false) for the same reason the wait below
+        # answers one: this smoke thread has no RUNNING turn, so there is no
+        # commit for the trailer and nothing is stored.
+        "loregarden_declare_turn_ticket": {
+            "chat_session_id": chat_session_id,
+            "ticket_id": ticket_id,
+        },
         # Named refuse payload (ok: false), not a spawn. pid 1 is not ALIVE as
         # this wait's child, so the tool answers without starting a process.
         "loregarden_register_chat_wait": {
@@ -701,6 +708,7 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
         "loregarden_propose_initiative_schedule",
         "loregarden_propose_feature_criteria",
         "loregarden_register_chat_wait",
+        "loregarden_declare_turn_ticket",
         "loregarden_set_initiative_autopilot",
         "loregarden_start_initiative_work",
         "loregarden_mark_needs_person",
