@@ -1039,8 +1039,9 @@ def test_no_verdict_word_is_filtered_out_of_the_outputs_tab(status):
 LANDED_SHA_WRITERS = frozenset(
     {
         ("loregarden/services/land_ticket.py", "_record"),
-        # `publish_tree`'s body, behind its canary guard.
-        ("loregarden/services/publish_tree.py", "_publish"),
+        # `publish_tree`'s cut step, behind its canary guard: `_publish`
+        # decides *whether* to publish, `_cut_and_publish` does the writing.
+        ("loregarden/services/publish_tree.py", "_cut_and_publish"),
         ("loregarden/testing/prod_shape.py", "_add_landings"),
     }
 )
