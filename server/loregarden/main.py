@@ -84,7 +84,7 @@ from loregarden.core.auth import TokenAuthMiddleware
 from loregarden.core.open_file_limit import raise_open_file_limit
 from loregarden.core.process_boot import mark_booted
 from loregarden.db.retired_tables import drop_retired_tables
-from loregarden.db.session import engine, init_db
+from loregarden.db.session import engine, open_db
 from loregarden.services import reload_hold
 from loregarden.services.autopilot_schedule import start_autopilot_loop
 from loregarden.services.baxter_chat_run_service import fail_interrupted_baxter_chat_turns
@@ -249,7 +249,14 @@ def _prepare_database_and_recover() -> None:
     """Migrate, seed, settle what the last process left, and note the build now running."""
     timer = BootTimer()
     with timer.step("init_db"):
-        init_db()
+        # Through `open_db`, never `init_db` directly: this call has no handler,
+        # and the guard now refuses a migration from a primary checkout parked
+        # off main — which is where the live server boots from. An uncaught
+        # raise here would take down every agent run on the machine, so a
+        # refusal opens the database unmigrated and says so at warning
+        # (lg-carry-product-824, R6). The steps below still run against it, and
+        # a failure from one of them is a real failure that must surface.
+        open_db(logger.warning)
     with timer.step("drop_retired_tables"):
         drop_retired_tables(engine)
     with Session(engine) as session:

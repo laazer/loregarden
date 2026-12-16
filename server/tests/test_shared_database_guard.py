@@ -971,14 +971,28 @@ def test_db_init_from_a_parked_primary_keeps_the_database_it_may_not_recreate(
 
     before = _ledger_rows(db_init_against_live)
     assert before, "the fixture must start with a migrated live database"
+    # Whatever sidecars the live engine already has, so the assertion below is
+    # "removed nothing" rather than "the fixture happened to have none": a -wal
+    # the guard found is a -wal it must leave, and `remove_sqlite_files` takes
+    # all three.
+    sidecars = {
+        suffix: Path(f"{db_init_against_live}{suffix}").is_file()
+        for suffix in ("-wal", "-shm", "-journal")
+    }
+    assert sidecars["-wal"], "the fixture's live engine must leave a -wal to be kept"
 
-    with pytest.raises(UnshippedMigrationError, match=UNSHIPPED):
+    # Not `match=UNSHIPPED`: the pre-removal call asks with the FULL registered id
+    # list (R5.1), and in this fixture origin/main ships only `0001_shipped`, so every
+    # registered id is unshipped and UX-1's three-id cap names the first three. The
+    # arm and the branch are what this asserts; which ids are named is pinned by
+    # `test_the_refusal_names_at_most_three_ids_and_counts_the_unshipped_rest`.
+    with pytest.raises(UnshippedMigrationError, match=f"is on branch {PARKED}"):
         init_db_cli._initialize(empty=True)
 
     assert db_init_against_live.is_file()
     assert _ledger_rows(db_init_against_live) == before
-    for suffix in ("-wal", "-shm", "-journal"):
-        assert not Path(f"{db_init_against_live}{suffix}").is_file()
+    for suffix, existed in sidecars.items():
+        assert Path(f"{db_init_against_live}{suffix}").is_file() == existed
 
 
 def test_nothing_lets_db_init_apply_it_anyway(db_init_against_live, monkeypatch):
@@ -1000,7 +1014,12 @@ def test_nothing_lets_db_init_apply_it_anyway(db_init_against_live, monkeypatch)
         monkeypatch.setenv(name, value)
     before = _ledger_rows(db_init_against_live)
 
-    with pytest.raises(UnshippedMigrationError, match=UNSHIPPED):
+    # Not `match=UNSHIPPED`: the pre-removal call asks with the FULL registered id
+    # list (R5.1), and in this fixture origin/main ships only `0001_shipped`, so every
+    # registered id is unshipped and UX-1's three-id cap names the first three. The
+    # arm and the branch are what this asserts; which ids are named is pinned by
+    # `test_the_refusal_names_at_most_three_ids_and_counts_the_unshipped_rest`.
+    with pytest.raises(UnshippedMigrationError, match=f"is on branch {PARKED}"):
         init_db_cli._initialize(empty=True)
 
     assert _ledger_rows(db_init_against_live) == before
@@ -1150,7 +1169,12 @@ def test_db_init_asks_with_every_registered_id_not_with_what_the_file_still_need
         conn.exec_driver_sql("INSERT INTO schema_migrations (id) VALUES (?)", (UNSHIPPED,))
     before = _ledger_rows(db_init_against_live)
 
-    with pytest.raises(UnshippedMigrationError, match=UNSHIPPED):
+    # Not `match=UNSHIPPED`: the pre-removal call asks with the FULL registered id
+    # list (R5.1), and in this fixture origin/main ships only `0001_shipped`, so every
+    # registered id is unshipped and UX-1's three-id cap names the first three. The
+    # arm and the branch are what this asserts; which ids are named is pinned by
+    # `test_the_refusal_names_at_most_three_ids_and_counts_the_unshipped_rest`.
+    with pytest.raises(UnshippedMigrationError, match=f"is on branch {PARKED}"):
         init_db_cli._initialize(empty=True)
 
     assert db_init_against_live.is_file()

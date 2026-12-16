@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import logging
 import subprocess
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -39,9 +40,19 @@ _DETACHED_HEAD = "(detached)"
 
 
 def git_reading(
-    args: list[str], *, repo_root: Path, describing: str
+    args: list[str],
+    *,
+    repo_root: Path,
+    describing: str,
+    note: Callable[[str], None] | None = None,
 ) -> subprocess.CompletedProcess | None:
     """Run a read-only git command, or None if git could not answer.
+
+    ``note`` is handed git's own words when it could not answer — the same text
+    this logs, never empty. A caller that has to *report* the failure rather
+    than merely degrade needs those words: `shared_database_guard` refuses a
+    migration naming why the branch could not be read, and a paraphrase it
+    wrote itself would drift from what git actually said.
 
     The single place the "None means I could not look" contract of
     `read_tree`, `working_tree_paths` and `paths_committed_since` is honoured,
@@ -65,15 +76,20 @@ def git_reading(
         proc = run_git(args, cwd=repo_root, capture_output=True, text=True)
     except OSError as exc:
         logger.warning("could not run git %s in %s: %s", describing, repo_root, exc)
+        if note is not None:
+            note(f"could not run git {describing}: {exc}")
         return None
     if proc.returncode != 0:
+        said = (proc.stderr or "").strip()[:400]
         logger.warning(
             "git %s failed in %s (exit %s): %s",
             describing,
             repo_root,
             proc.returncode,
-            (proc.stderr or "").strip()[:400],
+            said,
         )
+        if note is not None:
+            note(said or f"git {describing} exited {proc.returncode} and said nothing")
         return None
     return proc
 
@@ -92,6 +108,10 @@ class TreeSnapshot:
     head_sha: str
     branch: str
     dirty_paths: frozenset[str] | None
+    #: Git's own words for why it could not answer, "" when it did answer. A
+    #: caller that reports the failure to a person quotes these rather than
+    #: writing its own; see `git_reading`.
+    unreadable_reason: str = ""
 
     @property
     def readable(self) -> bool:
@@ -107,6 +127,7 @@ def read_tree(repo_root: Path) -> TreeSnapshot:
     `--no-ahead-behind` because the branch header would otherwise walk history
     to count commits against the upstream, which nothing here reads.
     """
+    said: list[str] = []
     proc = git_reading(
         [
             "status",
@@ -118,9 +139,16 @@ def read_tree(repo_root: Path) -> TreeSnapshot:
         ],
         repo_root=repo_root,
         describing="status",
+        note=said.append,
     )
     if proc is None:
-        return TreeSnapshot(repo_root=repo_root, head_sha="", branch="", dirty_paths=None)
+        return TreeSnapshot(
+            repo_root=repo_root,
+            head_sha="",
+            branch="",
+            dirty_paths=None,
+            unreadable_reason="; ".join(said),
+        )
     return _parse_status_v2(repo_root, proc.stdout)
 
 
