@@ -688,3 +688,98 @@ def test_the_table_s_uncovered_count_is_lifetime_while_the_window_s_is_windowed(
     assert view.uncovered_by_any_criterion == 2
     assert view.current.uncovered_by_any_criterion == 1
     assert view.previous.uncovered_by_any_criterion == 0
+
+
+def test_an_unchanged_abandoned_count_is_not_a_signal_that_failed_to_improve():
+    """R7's rule says abandoned **up**, and this is the mutation that reads it as "not down".
+
+    **The mutation this kills.** `current.abandoned > previous.abandoned` is one
+    character away from `>=`, and nothing killed it: the nine-cell grid moves all
+    three signals together, so its "better" cell has abandonment falling, and the
+    disjunction test above moves abandonment up in the only case it holds the
+    other two still. A flat abandonment count with both wrong-result signals
+    genuinely improving is the one shape that separates the two operators.
+
+    It is also the shape the instrument will actually meet. Abandonment is rare
+    and lumpy — the ui-design stage measured 27 this window against 3 before —
+    so "unchanged" is the normal reading, and under `>=` every genuinely
+    improving window with a steady abandonment count would be reported to the
+    operator as possible abandonment. A verdict that cries wolf on the good case
+    is not a weaker instrument; it is one nobody reads.
+    """
+    previous = counts(friction=10, wrong=5, uncovered=3, abandoned=4)
+    current = counts(friction=6, wrong=3, uncovered=1, abandoned=4)
+
+    assert read_outcome(current, previous) is OutcomeReading.PROGRESS
+
+
+def test_a_record_at_the_window_boundary_is_counted_in_exactly_one_window(
+    db_session, initiative, ticket
+):
+    """R7. The two windows PARTITION the 42 days: no row counted twice, none dropped.
+
+    **The two mutations this kills**, both one character wide and both invisible
+    to every other test in this file, which dates its rows two days inside a
+    window:
+
+    * `since <= at` weakened to `since < at` — the row at the instant the current
+      window opens falls out of current, and out of previous too, because
+      previous ends exclusively at the same instant. The record vanishes from the
+      arithmetic while still appearing in the table, so the band's numbers stop
+      adding up to the rows beneath them.
+    * `at < until` widened to `at <= until` — the same row is counted in BOTH
+      windows. That is worse than dropping it: a record on the boundary makes
+      `previous` larger, so the wrong-result signal reads as "not down" and a
+      genuinely improving window is reported as possible abandonment.
+
+    Asserted as a partition rather than as a side, because which end is closed is
+    the implementation's choice and the criterion does not name one. What the
+    criterion does require is that a window and "the window before it" are two
+    windows, which is false if a row can be in two or in neither.
+    """
+    now = utcnow()
+    at_the_edge = now - timedelta(days=WINDOW_DAYS)
+    plant(db_session, ticket, A_DEFECT, at=at_the_edge)
+    plant(db_session, ticket, B_DEFECT, at=at_the_edge - timedelta(days=WINDOW_DAYS))
+
+    view = plan_view(db_session, initiative.id, now=now).outcome
+
+    assert view.total_results == 2
+    assert view.current.wrong_results + view.previous.wrong_results == 2, (
+        "a row on a window boundary was counted twice or dropped from both windows"
+    )
+
+
+def test_a_defect_first_seen_before_both_windows_is_not_pulled_in_by_a_recurrence(
+    db_session, initiative, ticket
+):
+    """R6/R7. The windows are dated by `first_seen_at` — the column the table prints.
+
+    **The mutation this kills.** `last_seen_at` sits one line away and is the
+    field a recurrence advances, so windowing on it is the natural slip. Every
+    other windowed test here plants a row whose two timestamps are equal, so the
+    slip changes nothing anywhere else in the file.
+
+    Under it, an old defect re-filed today enters the current window, and the
+    count stops meaning "wrong results this initiative discovered in this window"
+    — the quantity AC6 pairs the friction count against. Worse, it inflates
+    `current` relative to `previous` on exactly the evidence that the pipeline is
+    now FINDING its old defects, so improving visibility would read as a falling
+    outcome signal.
+
+    Reported as a spec gap: R7 does not say which timestamp dates the window, and
+    `first_seen_at` is the answer taken here because it is the one the panel's
+    "First seen" column prints, so the band's arithmetic and the table's dates
+    are read off one field.
+    """
+    long_ago = utcnow() - LONG_AGO
+    row = plant(db_session, ticket, A_DEFECT, at=long_ago)
+    row.last_seen_at = utcnow()
+    db_session.add(row)
+    db_session.commit()
+
+    view = outcome(db_session, initiative)
+
+    assert view.total_results == 1, "the table lists it whatever its age"
+    assert view.current.wrong_results == 0, "a recurrence pulled an old defect into the window"
+    assert view.previous.wrong_results == 0

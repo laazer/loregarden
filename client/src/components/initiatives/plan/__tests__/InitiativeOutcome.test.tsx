@@ -483,3 +483,180 @@ test("the panel carries no ux-ok waiver, because its five states are decided", (
 
   expect(source).not.toMatch(/ux-ok:/);
 });
+
+// ========================================================================== //
+// The break pass: the three controls nothing exercised, and the order they
+// claim to impose. Each test names the mutation it kills.
+// ========================================================================== //
+
+test("clicking a sort header reorders the rows and not only the aria-sort", async () => {
+  const user = userEvent.setup();
+
+  // THE MUTATION THIS KILLS. The default-sort test above asserts `aria-sort` on
+  // the active header and nothing else, so a panel whose header buttons set the
+  // sort state and whose rows ignore it passes every other test in this file —
+  // and it is the natural shape, because the sort state and the comparator are
+  // written in different functions. The operator then gets a header that says
+  // "sorted by Ticket, ascending" over rows in the server's order, which is
+  // worse than an unsortable table: it makes a claim about the order that is
+  // false, and nothing on screen contradicts it.
+  show(
+    rollup(
+      grouped([
+        row({ result_key: "k-b", ticket_external_id: "lg-outcome-b" }),
+        row({ result_key: "k-a", ticket_external_id: "lg-outcome-a" }),
+      ]),
+    ),
+  );
+
+  const ticketIds = () =>
+    screen
+      .getAllByRole("link", { name: /^lg-outcome-/ })
+      .map((link) => link.textContent);
+
+  await user.click(screen.getByRole("button", { name: "Ticket" }));
+  expect(ticketIds()).toEqual(["lg-outcome-a", "lg-outcome-b"]);
+  expect(screen.getByRole("columnheader", { name: /ticket/i })).toHaveAttribute(
+    "aria-sort",
+    "ascending",
+  );
+
+  // A second click on the same header reverses it, rather than re-applying the
+  // same direction: a toggle that only ever sorts one way leaves four of the
+  // five columns with no way back to the order the operator arrived with.
+  await user.click(screen.getByRole("button", { name: "Ticket" }));
+  expect(ticketIds()).toEqual(["lg-outcome-b", "lg-outcome-a"]);
+  expect(screen.getByRole("columnheader", { name: /ticket/i })).toHaveAttribute(
+    "aria-sort",
+    "descending",
+  );
+});
+
+test("the client's own order is total, so a poll cannot swap two rows of one age", async () => {
+  const user = userEvent.setup();
+
+  // THE MUTATION THIS KILLS. `compare` tie-breaks on `result_key`, and dropping
+  // that tie-break leaves a comparator returning 0 for two rows of equal value —
+  // after which the order is whatever `Array.prototype.sort` does with them.
+  // The server's order is total for exactly this reason (R6.3 asserts it there),
+  // and the client re-sorts, so a partial comparator here reintroduces the
+  // defect the server-side total order was written to prevent: rows that move
+  // under the operator between 30-second polls.
+  //
+  // Three rows sharing a `completed_by`, sorted by that column: every pair ties
+  // on the sort key, so the result is the tie-break alone.
+  show(
+    rollup(
+      grouped([
+        row({ result_key: "k-3", ticket_external_id: "lg-outcome-3" }),
+        row({ result_key: "k-1", ticket_external_id: "lg-outcome-1" }),
+        row({ result_key: "k-2", ticket_external_id: "lg-outcome-2" }),
+      ]),
+    ),
+  );
+
+  await user.click(screen.getByRole("button", { name: "Completed by" }));
+
+  expect(
+    screen
+      .getAllByRole("link", { name: /^lg-outcome-/ })
+      .map((link) => link.textContent),
+  ).toEqual(["lg-outcome-1", "lg-outcome-2", "lg-outcome-3"]);
+});
+
+test("typing in the filter narrows the rows and drops a group it emptied", async () => {
+  const user = userEvent.setup();
+
+  // THE MUTATION THIS KILLS. The filter input is rendered and tabbed to by two
+  // tests above; neither types into it. An `onChange` that stores the text and a
+  // `matchesFilter` that returns `true` unconditionally would pass both — and
+  // this control is not decoration. AC8's measured ceiling is ~145 rows in four
+  // groups, which is past `usabilityCheck`'s long-list threshold: the filter is
+  // what makes the panel usable at its real size, and a filter that silently
+  // matches everything tells the operator their term found every record.
+  show(
+    rollup({
+      groups: [
+        {
+          workspace_slug: "loregarden",
+          result_count: 1,
+          results: [row({ result_key: "k-lg", ticket_external_id: "lg-kept-1" })],
+        },
+        {
+          workspace_slug: "tinkercg",
+          result_count: 1,
+          results: [row({ result_key: "k-tin", ticket_external_id: "tin-dropped-1" })],
+        },
+      ],
+      total_results: 2,
+    }),
+  );
+
+  await user.type(screen.getByRole("textbox"), "lg-kept");
+
+  expect(screen.getByRole("link", { name: "lg-kept-1" })).toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: "tin-dropped-1" })).toBeNull();
+  // A group the filter emptied is not rendered as a heading with a nought
+  // beside it: the operator asked to see what matches, not what does not.
+  expect(screen.queryByText("tinkercg")).toBeNull();
+  // And the count line says how much of the whole it is showing, so a filter
+  // that found one of two records cannot be read as an initiative with one.
+  expect(screen.getByText(/1 of 2 records/)).toBeInTheDocument();
+});
+
+test("'Show all' reveals the rest of the group rather than only naming them", async () => {
+  const user = userEvent.setup();
+  const many = Array.from({ length: ROWS_PER_GROUP + 3 }, (_unused, n) =>
+    row({ result_key: `k${n}`, ticket_external_id: `lg-outcome-${n}` }),
+  );
+
+  // THE MUTATION THIS KILLS. The cap test above asserts twelve rows and a button
+  // with the right label; it never clicks it. A button whose `onClick` is
+  // missing, or whose state the table does not read, passes that test and
+  // leaves the remaining records unreachable — with a control on screen
+  // promising otherwise. AC8 requires the cap and its escape from the first
+  // render precisely so this path is never introduced at a threshold crossing,
+  // and an escape that does not escape is the same dead end with a button on it.
+  show(rollup(grouped(many)));
+
+  await user.click(
+    screen.getByRole("button", {
+      name: `Show all ${many.length} records in loregarden`,
+    }),
+  );
+
+  expect(screen.getAllByRole("link", { name: /^lg-outcome-/ })).toHaveLength(
+    many.length,
+  );
+  // The escape is spent: a control that stays on screen after doing its one job
+  // reads as having failed.
+  expect(screen.queryByRole("button", { name: /^Show all/ })).toBeNull();
+});
+
+test("a reading the panel has not been taught is printed, never mapped or defaulted", () => {
+  // THE MUTATION THIS KILLS, and the one silent failure available on this
+  // surface. `READING_WORD[reading] ?? reading` is one character from
+  // `?? "Not enough data"` or `?? "Progress"`, and no test distinguishes them:
+  // every other case here feeds one of the three real members.
+  //
+  // `OutcomeReading` has exactly three members and no default, so a fourth
+  // reaching the client is a server change this panel has not been taught.
+  // Printing the raw token says so. Falling back to "Not enough data" would
+  // read as a measured answer, and falling back to "Progress" is the exact
+  // failure — an unearned verdict of success — that this whole ticket exists to
+  // remove. Pinned here because the ui-design stage's decision and the no-silent-
+  // failures rule agree, and the enum's own docstring names the alternative as
+  // "a default nobody chose".
+  show(
+    rollup({
+      ...grouped([row()]),
+      reading: "measuring_something_else_entirely",
+    }),
+  );
+
+  expect(
+    screen.getByText("measuring_something_else_entirely"),
+  ).toBeInTheDocument();
+  expect(screen.queryByText("Progress")).toBeNull();
+  expect(screen.queryByText("Not enough data")).toBeNull();
+});

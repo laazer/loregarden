@@ -641,3 +641,72 @@ def test_a_criterion_copied_with_surrounding_whitespace_still_resolves(db_sessio
     (row,) = results(db_session)
     assert row.criterion == THE_CRITERION
     assert row.criterion_settlement_id is not None
+
+
+def test_a_later_filing_never_rewrites_an_answer_the_row_already_carries(db_session, ticket):
+    """R3's third constraint, in full: "it never changes a value already set".
+
+    **The mutation this kills.** The amendment branch guards `criterion`, and
+    the four tests above assert that guard. Nothing asserted the other four
+    answers, so an implementation that wrote every field through on a recurrence
+    — the natural edit, and the one a reader of the docstring's three bullets
+    would make — passed the whole suite. It is last-writer-wins on exactly the
+    columns AC2 collects: `completed_by` (which the settlement join reads
+    through), `discovered_by`, `how_discovered` and
+    `could_a_check_have_caught_it`.
+
+    It matters most where it is least visible. A recurrence is normally filed by
+    a LATER run than the one that first saw the defect, so under last-writer-wins
+    the row's `completed_by` drifts to whatever ran most recently and the panel's
+    "Completed by" column stops naming what completed the wrong work at all.
+    """
+    file_wrong_result(db_session, ticket)
+    (first,) = results(db_session)
+    as_filed = (
+        first.completed_by,
+        first.discovered_by,
+        first.how_discovered,
+        first.could_a_check_have_caught_it,
+    )
+
+    # The same defect, re-filed by a different run that answered every question
+    # differently. Only `last_seen_at` and a blank criterion may move.
+    file_wrong_result(
+        db_session,
+        ticket,
+        completed_by="operator",
+        discovered_by="person_used_it",
+        how_discovered="a person ran it by hand and it did not do what the ticket claimed",
+        could_a_check_have_caught_it=False,
+    )
+
+    (row,) = results(db_session)
+    db_session.refresh(row)
+    assert (
+        row.completed_by,
+        row.discovered_by,
+        row.how_discovered,
+        row.could_a_check_have_caught_it,
+    ) == as_filed
+    assert row.last_seen_at >= first.first_seen_at
+
+
+def test_a_recurrence_naming_a_criterion_the_ticket_lacks_is_refused_too(db_session, ticket):
+    """R2.2 on the SECOND filing: the refusal is not insert-only.
+
+    **The mutation this kills.** Resolution is cheap to move inside the
+    `row is None` branch — it is only needed there on the happy path — and the
+    whole suite stays green, because every existing resolution test files once.
+    A filing that names a criterion the ticket does not have would then be
+    ACCEPTED whenever that defect had been filed before, which is the common
+    case: the second filing of a defect is the one that proves it recurs, so the
+    refusal would hold for the rare path and lapse on the normal one.
+    """
+    file_wrong_result(db_session, ticket)
+
+    with pytest.raises(ValueError) as excinfo:
+        file_wrong_result(db_session, ticket, criterion="A criterion this ticket never carried")
+
+    assert "A criterion this ticket never carried" in str(excinfo.value)
+    (row,) = results(db_session)
+    assert row.criterion == THE_CRITERION, "the refused filing changed the stored criterion"

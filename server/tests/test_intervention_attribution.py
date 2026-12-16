@@ -332,3 +332,44 @@ def test_the_cause_breakdown_sums_to_the_headline_it_sits_under(world: World):
     report = world.report()
 
     assert sum(row.count for row in report.by_cause) == report.interventions
+
+
+def test_the_daily_and_per_ticket_breakdowns_sum_to_the_headline_too(world: World):
+    """R8.1's unstated half again, on the two derivations the test above left out.
+
+    **The mutation this kills.** `by_cause`, `daily` and `top_tickets` are three
+    `_counts`/`len` derivations over one list. The test above pins `by_cause`, so
+    the narrowing can be applied to that one alone — the smallest edit that makes
+    the suite green — and `daily` and `top_tickets` keep counting the
+    unattributable block rows. Verified: with those two reading the unnarrowed
+    window the whole suite still passed.
+
+    It fails in the worst possible place. `daily` and `top_tickets` are the rows
+    an operator reads to decide WHERE the interventions are, directly beneath a
+    headline derived from a different population, so the day totals exceed the
+    headline they sit under and nothing on the page says which is the count. That
+    is "two answers to one number", which is precisely what AC7 narrows the
+    headline to avoid — and it is also no-silent-failures: a tally that does not
+    add up to its own total is a failure the page reports as data.
+
+    The world here holds one attributable approval and one block episode that
+    outlived repair grace, so a derivation that includes the unattributable
+    source returns 2 where the headline says 1 — the same arithmetic the
+    by-cause test uses, read through the other two fields.
+    """
+    ticket = world.ticket()
+    world.approval(ticket, ApprovalKind.WORKFLOW_GATE)
+    world.block(ticket, ago=timedelta(days=2), lasted=OUTLIVED_REPAIR, block_kind=BlockKind.WORK)
+
+    report = world.report()
+
+    assert sum(row.interventions for row in report.daily) == report.interventions, (
+        "the daily totals do not add up to the headline they sit under"
+    )
+    assert sum(row.interventions for row in report.top_tickets) <= report.interventions, (
+        "a per-ticket tally larger than the headline counts rows the headline refuses"
+    )
+    # Every per-day cause breakdown is narrowed with the day it belongs to: the
+    # same defect one level down, where a reader who opens a day sees it.
+    for day in report.daily:
+        assert sum(cause.count for cause in day.by_cause) == day.interventions
