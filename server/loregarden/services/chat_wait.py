@@ -10,7 +10,7 @@ import logging
 import os
 import re
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -408,21 +408,68 @@ def read_wait_log(wait: ChatWait, *, max_bytes: int = WAIT_LOG_TAIL_BYTES) -> Wa
     )
 
 
+def exit_recorded_at(log_path: str) -> datetime | None:
+    """When the wrapper wrote ``{log_path}.rc``, which is when the child exited.
+
+    The mtime, not a column: the wrapper writes the file and nothing else
+    records the moment. None means no ``.rc``, the same "never found out" that
+    `recorded_exit_status` reports for the code itself.
+    """
+    try:
+        written = Path(f"{log_path}.rc").stat().st_mtime
+    except FileNotFoundError:
+        # silent-ok: no `.rc` is the expected state of a child still in flight,
+        # and of one whose wrapper died before writing it. The caller omits the
+        # line rather than guessing an exit time.
+        return None
+    except OSError:
+        logger.warning("Could not stat the exit-code file %s.rc", log_path, exc_info=True)
+        return None
+    return datetime.fromtimestamp(written, tz=timezone.utc)
+
+
+def held_for_text(delta: timedelta) -> str:
+    """``1h41m`` / ``7m`` / ``12s`` — how long a wake sat between exit and delivery."""
+    seconds = max(0, int(delta.total_seconds()))
+    hours, rest = divmod(seconds, 3600)
+    minutes, secs = divmod(rest, 60)
+    if hours:
+        return f"{hours}h{minutes:02d}m"
+    if minutes:
+        return f"{minutes}m"
+    return f"{secs}s"
+
+
 def continuation_blocks(
     exit_code: int | None, log_tail: str, command: str, log_path: str
 ) -> list[str]:
     """Prompt sections for a turn the control plane started because a wait exited."""
     exit_text = "unknown — no .rc file" if exit_code is None else str(exit_code)
-    return [
+    blocks = [
         "## Background operation finished",
         "This is a new turn started by the control plane because a registered "
         "background operation exited. The operator did not send a message.",
         f"Command: {command}",
         f"Exit code: {exit_text}",
+    ]
+    # A wake is held on every poll while the thread has a turn in flight
+    # (`chat_wait_watch.held_by_a_turn_in_flight`), so on a busy thread it can
+    # arrive hours after the child exited, worded exactly like a fresh one. Say
+    # when, or the turn re-pushes a commit the branch has already moved past.
+    exited = exit_recorded_at(log_path)
+    if exited is not None:
+        blocks.append(
+            f"Exited: {as_utc(exited).isoformat()}, "
+            f"{held_for_text(utcnow() - exited)} before this turn started — "
+            "re-read the repository and the ledger before acting on it, since "
+            "both may have moved in that time."
+        )
+    blocks += [
         f"Log path: {log_path}",
         "Log tail:",
         log_tail or "",
     ]
+    return blocks
 
 
 def stop_copy(command: str, log_path: str) -> str:
