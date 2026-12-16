@@ -357,6 +357,53 @@ def _merge_tree(
     return "", (), (result.stderr or result.stdout or "git merge-tree failed").strip()
 
 
+@dataclass(frozen=True)
+class EmptyAgainstBase:
+    """Whether merging a tip into a base tip would change nothing at all.
+
+    ``empty`` is an answer only when ``decided``: git failing, or a conflicting
+    merge, leaves both false and names why in ``detail``, because "could not
+    tell" is not "it differs" (the publish then cuts as before and reports the
+    conflict in its own words).
+    """
+
+    decided: bool = False
+    empty: bool = False
+    tree: str = ""
+    base_tree: str = ""
+    detail: str = ""
+
+
+def tree_of(repo_root: Path, commit: str) -> str:
+    """The tree object ``commit`` names, or "" when git could not say."""
+    result = _git(repo_root, "rev-parse", "--verify", "--quiet", f"{commit}^{{tree}}")
+    return result.stdout.strip() if result.returncode == 0 else ""
+
+
+def adds_nothing_to(repo_root: Path, base_sha: str, tip_sha: str) -> EmptyAgainstBase:
+    """Whether `squash_onto` would cut a commit with the base tip's own tree.
+
+    The read-only half of the publish's decision (lg-carry-product-3358): the
+    candidate is the merge of the two tips, so a tip whose every change the base
+    already holds — by a hand merge, or by this branch's own squash-merged PR,
+    neither of which ancestry can see — merges to the base's tree exactly. The
+    commit ids differ (a fresh commit, a new parent), so only the *tree* ids
+    answer: #1406 and #1437 each cut such a commit, opened a PR with an empty
+    diff and held the queue's head slot through a full CI run.
+    """
+    tree, conflicts, words = _merge_tree(repo_root, base_sha, tip_sha)
+    if conflicts:
+        return EmptyAgainstBase(detail=f"{tip_sha[:12]} conflicts with {base_sha[:12]}: {words}")
+    if not tree:
+        return EmptyAgainstBase(detail=words or "git merge-tree wrote no tree")
+    base_tree = tree_of(repo_root, base_sha)
+    if not base_tree:
+        return EmptyAgainstBase(
+            tree=tree, detail=f"could not read the tree of {base_sha[:12]} to compare against"
+        )
+    return EmptyAgainstBase(decided=True, empty=tree == base_tree, tree=tree, base_tree=base_tree)
+
+
 def squash_onto(
     repo_root: Path, base_sha: str, tip_sha: str, *, message: str, replay_from: str = ""
 ) -> MergeOutcome:

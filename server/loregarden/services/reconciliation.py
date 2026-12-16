@@ -126,6 +126,7 @@ from loregarden.services.invariant_registry import (
     NEWEST_DESIGN_OUTPUT_IS_READ,
     NO_COMMIT_IS_REFUSED_FOR_A_PATH_GIT_CANNOT_MATCH,
     NO_DIFF_TICKETS_WAIT_ON_NO_PLANNED_OVERLAP,
+    NO_LIVE_ENTRY_STAGES_AN_EMPTY_DIFF,
     NO_PIN_NAMES_AN_UNAVAILABLE_CODEX_MODEL,
     NO_STAGE_IS_REDISPATCHED_INTO_A_MISSING_REPO,
     NO_STAGE_RUNS_PAST_AN_UNRUN_GATE,
@@ -802,6 +803,10 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # A queued entry still naming a head that left the line (lg-milestone-that-2808).
     # DB only; at startup too, so labels a dead process left behind are right at boot.
     _invariant(QUEUED_ENTRIES_NAME_THE_CURRENT_HEAD),
+    # A live entry staging the tree its base tip already has (lg-carry-product-3358).
+    # Local git only, one `rev-parse` per live entry, so at startup too: such an entry
+    # holds the head slot through a full CI run over a diff of nothing.
+    _invariant(NO_LIVE_ENTRY_STAGES_AN_EMPTY_DIFF),
     # A map partition whose checkout is gone. Inert when it ships: nothing
     # builds the map in production yet (lg-code-knowledge-281), so the table
     # is empty and the detector reports nothing to judge rather than nothing

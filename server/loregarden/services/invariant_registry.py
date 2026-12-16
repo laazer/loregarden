@@ -59,6 +59,9 @@ from loregarden.services.done_ticket_blocks import (
 from loregarden.services.duplicate_push_invariant import (
     NO_TWO_PUSHES_OF_ONE_REF_RUN_TWO_SUITES,
 )
+from loregarden.services.empty_staging_invariant import (
+    NO_LIVE_ENTRY_STAGES_AN_EMPTY_DIFF,
+)
 from loregarden.services.external_run_boundary import EXTERNAL_RUNS_RECORD_THEIR_START
 from loregarden.services.fanout_attempt_invariant import (
     FANOUT_ATTEMPTS_END_WITH_THEIR_RUN,
@@ -338,6 +341,7 @@ INVARIANTS: tuple[Invariant, ...] = (
     STOPPED_ENTRIES_OUTLIVE_NO_CLOSED_PR,
     STOPPED_CARDS_CLOSE_WHEN_QUEUED_AGAIN,
     QUEUED_ENTRIES_NAME_THE_CURRENT_HEAD,
+    NO_LIVE_ENTRY_STAGES_AN_EMPTY_DIFF,
     ORPHANED_SYMBOL_MAP_PARTITION,
     CONCLUDED_RUNS_GRADE_THEIR_LEARNINGS,
     BRIEFINGS_COUNT_WHAT_THEY_DELIVERED,
