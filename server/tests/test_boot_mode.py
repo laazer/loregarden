@@ -34,7 +34,10 @@ RECOVERY_STEPS = (
 )
 #: What the full boot does around recovery, in order.
 BOOT_STEPS = (
-    "init_db",
+    # `open_db`, not `init_db`: boot routes through the guard's catching path so a
+    # refused migration from a parked primary checkout is logged rather than raised
+    # (lg-carry-product-824, R6).
+    "open_db",
     "drop_retired_tables",
     "seed_database",
     *RECOVERY_STEPS,

@@ -127,6 +127,12 @@ class DoctorCheck(str, Enum):
     #: How the workspace's last nightly canary ended: the stage and cause when
     #: it failed, and what it cost. See `services.canary_findings`.
     NIGHTLY_CANARY = "nightly_canary"
+    #: The primary checkout — the one that boots the live server — parked on a
+    #: branch carrying a migration origin/main does not ship, so the next boot
+    #: or CLI call from there refuses to migrate the live database. Answered
+    #: before anything is spent; see
+    #: `services.doctor_primary_checkout_migrations`.
+    PRIMARY_CHECKOUT_MIGRATIONS = "primary_checkout_migrations"
     #: A stage parked on a transition gate the environment would not let run:
     #: retrying by itself, or out of retries and waiting for a person
     #: (`services.doctor_unrun_gates`).

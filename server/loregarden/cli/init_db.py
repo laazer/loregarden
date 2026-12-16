@@ -6,6 +6,7 @@ import argparse
 from pathlib import Path
 
 from loregarden.config import settings
+from loregarden.db.shared_database_guard import assert_may_migrate
 from loregarden.services.path_resolve import resolve_sqlite_path
 
 
@@ -33,6 +34,7 @@ def remove_sqlite_files(db_path: Path) -> list[Path]:
 def _initialize(*, empty: bool) -> str:
     """Recreate the database from scratch and report what happened."""
     db_path = sqlite_db_path()
+    _refuse_before_removing_anything(db_path)
     removed = remove_sqlite_files(db_path)
     db_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -54,6 +56,32 @@ def _initialize(*, empty: bool) -> str:
     lines.append(f"initialized {display}")
     lines.append("schema only (--empty)" if empty else "seeded bootstrap data")
     return "\n".join(lines)
+
+
+def _refuse_before_removing_anything(db_path: Path) -> None:
+    """Ask the migration guard BEFORE `remove_sqlite_files`, not after.
+
+    The guard also sits in `init_db`, which this calls at :43 — but the removal
+    happens first, so a guard reached only there deletes the live control-plane
+    database and *then* refuses to recreate it: strictly worse than the hole it
+    closes (lg-carry-product-824, R5).
+
+    Every registered id is passed as `pending` because a file about to be
+    deleted has everything pending by definition. Asking with what the existing
+    file has not yet applied would pass whenever the unshipped migration happens
+    to be unapplied, and silently delete live the moment it is already applied —
+    which is exactly the state a parked primary's own earlier run leaves behind.
+
+    Read off the `migrations` module rather than bound at import, so the ids and
+    the code root are the ones in force when `db init` runs.
+    """
+    from loregarden.db import migrations
+
+    assert_may_migrate(
+        db_path,
+        [mid for mid, _ in migrations.MIGRATIONS],
+        code_root=migrations.CODE_ROOT,
+    )
 
 
 def _run(args: argparse.Namespace) -> str:

@@ -232,7 +232,7 @@ def test_lifespan_scans_for_resumes_after_reconciliation(isolated_db):
             pass
 
     with (
-        patch("loregarden.main.init_db"),
+        patch("loregarden.main.open_db"),
         patch("loregarden.main.seed_database"),
         patch(
             "loregarden.main.fail_interrupted_runs",

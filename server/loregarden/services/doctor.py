@@ -64,6 +64,9 @@ from loregarden.services.doctor_gate_commands import (
 )
 from loregarden.services.doctor_landings import check_landed_files_reach_base
 from loregarden.services.doctor_memory_graphs import check_memory_graphs_readable
+from loregarden.services.doctor_primary_checkout_migrations import (
+    check_primary_checkout_migrations,
+)
 from loregarden.services.doctor_unrun_gates import check_unrun_gates
 from loregarden.services.git.git_subprocess import (
     GH_USER_ENV,
@@ -930,6 +933,7 @@ CHECKS: dict[DoctorCheck, Callable[[Session, Workspace, Path], DoctorFinding]] =
     DoctorCheck.KEPT_CODE_TICKETS: check_kept_code_tickets,
     DoctorCheck.THRESHOLD_AUDIT: check_threshold_audit,
     DoctorCheck.MEMORY_GRAPHS_READABLE: check_memory_graphs_readable,
+    DoctorCheck.PRIMARY_CHECKOUT_MIGRATIONS: check_primary_checkout_migrations,
     DoctorCheck.WORKSPACE_READINESS: check_workspace_readiness,
     DoctorCheck.UNRUN_GATES: check_unrun_gates,
     DoctorCheck.NIGHTLY_CANARY: check_nightly_canary,
