@@ -67,6 +67,9 @@ from loregarden.services.operations.version_operations import VERSION_OPERATIONS
 from loregarden.services.operations.visual_qa_operations import VISUAL_QA_OPERATIONS
 from loregarden.services.operations.workspace_operations import WORKSPACE_OPERATIONS
 from loregarden.services.operations.worktree_setup_operations import WORKTREE_SETUP_OPERATIONS
+from loregarden.services.operations.wrong_result_operations import (
+    WRONG_RESULT_OPERATIONS,
+)
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from pydantic import BaseModel, ValidationError
 from sqlalchemy import event
@@ -122,6 +125,7 @@ OPERATIONS: Mapping[OperationId, Operation] = {
         *UX_ANSWERS_OPERATIONS,
         *FIX_COVERAGE_OPERATIONS,
         *FRICTION_OPERATIONS,
+        *WRONG_RESULT_OPERATIONS,
         *CHAT_TICKET_OPERATIONS,
     )
 }

@@ -39,7 +39,7 @@ from loregarden.services.intervention_guard import (
     MILESTONE_LEGACY_ID,
     guard_resolved_approval,
 )
-from loregarden.services.intervention_metric import Intervention
+from loregarden.services.intervention_metric import Intervention, InterventionAttribution
 from loregarden.services.intervention_review import (
     MIN_INTERVENTIONS,
     review_due,
@@ -290,6 +290,12 @@ def test_unrecorded_blocks_are_never_the_cause():
             at=utcnow(),
             cause=cause,
             source=InterventionSource.BLOCK,
+            # A constructor migration, not a behaviour change: `Intervention`
+            # now carries its attribution, and a block-sourced row's is always
+            # UNATTRIBUTABLE. The assertion below is unchanged — `tally_causes`
+            # still refuses UNRECORDED_BLOCK as a candidate on its own merits,
+            # which is what this test is about.
+            attribution=InterventionAttribution.UNATTRIBUTABLE,
             record_id=uuid4().hex,
             detail="",
         )

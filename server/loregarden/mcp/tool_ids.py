@@ -122,6 +122,7 @@ class McpTool(StrEnum):
     LIST_BLOCKS = "loregarden_list_blocks"
     RELEASE_TICKET_CHECKOUT = "loregarden_release_ticket_checkout"
     RECORD_FRICTION = "loregarden_record_friction"
+    RECORD_WRONG_RESULT = "loregarden_record_wrong_result"
     DECLARE_TURN_TICKET = "loregarden_declare_turn_ticket"
 
     @classmethod
@@ -230,6 +231,10 @@ STAGE_DEFAULT_MCP_TOOLS: tuple[McpTool, ...] = (
     # creating a ticket — so every stage is offered it or "during any run" is
     # not what the tool does.
     McpTool.RECORD_FRICTION,
+    # Its correctness twin, for the same reason: a defect in work the pipeline
+    # already completed is found by whichever stage trips over it, which is
+    # rarely the stage that completed it.
+    McpTool.RECORD_WRONG_RESULT,
     # A question the stage would otherwise have buried in a checkpoint: filed
     # in the inbox with the default it carries on with (`operator_questions`).
     McpTool.ASK_OPERATOR,
@@ -389,6 +394,10 @@ CONTROL_PLANE_WRITE_MCP_TOOLS: frozenset[McpTool] = frozenset(
         # that had to wait on a click to file one would spend its timeout
         # on the record of why it was stuck.
         McpTool.RECORD_FRICTION,
+        # The same: evidence about finished work, and it moves no ticket by
+        # construction. Every filing waiting on a human click would spend an
+        # unattended run's timeout on the record of what went wrong.
+        McpTool.RECORD_WRONG_RESULT,
         # A warning to siblings about the run's own ticket; it moves nothing.
         McpTool.CLAIM_PATHS,
         # Files an inbox card, or the decision block a stage would raise anyway;
@@ -697,6 +706,7 @@ TICKET_SCOPED_MCP_TOOLS: frozenset[McpTool] = frozenset(
         McpTool.RECORD_VISUAL_QA_RESULT,
         McpTool.RECORD_FIX_COVERAGE,
         McpTool.RECORD_FRICTION,
+        McpTool.RECORD_WRONG_RESULT,
         McpTool.ASK_OPERATOR,
         McpTool.LIST_OPERATOR_QUESTIONS,
         McpTool.RECORD_ASSERTED_NOT_PROVEN,

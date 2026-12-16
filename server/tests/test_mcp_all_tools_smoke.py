@@ -314,6 +314,19 @@ def _args_for(
             "outside_judge": "this test, which fails when the tool stops answering",
             "improvement_metric": "advertised tools this suite leaves uncalled",
         },
+        "loregarden_record_wrong_result": {
+            "ticket_id": ticket_id,
+            "what_was_wrong": "smoke: nothing was wrong — this filing proves the tool is reachable",
+            "completed_by": "control_plane",
+            # BLANK on purpose, and the whole point of the field: the smoke
+            # ticket carries no acceptance criteria, and naming one it does not
+            # have is refused. A blank criterion is accepted and counted as
+            # uncovered, which is the case the instrument exists for.
+            "criterion": "",
+            "discovered_by": "later_test",
+            "how_discovered": "this suite called the tool over JSON-RPC and read the answer back",
+            "could_a_check_have_caught_it": True,
+        },
         "loregarden_record_asserted_not_proven": {
             "ticket_id": ticket_id,
             "operation": "record",
@@ -690,6 +703,7 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
         "loregarden_record_visual_qa_result",
         "loregarden_record_fix_coverage",
         "loregarden_record_friction",
+        "loregarden_record_wrong_result",
         "loregarden_record_asserted_not_proven",
         "loregarden_open_claims",
         "loregarden_write_document",

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections import Counter
 from datetime import datetime, timedelta
 from uuid import uuid4
 
@@ -28,6 +29,7 @@ from loregarden.services.intervention_metric import (
     InterventionCause,
     classify_approval,
     intervention_report,
+    interventions_in_window,
 )
 from loregarden.services.merge_queue_cards import QUEUE_CARD_PREFIX
 from loregarden.services.operator_relay_record import RESOLVED_BY_RELAY
@@ -145,6 +147,27 @@ def _causes(report) -> dict[InterventionCause, int]:
     return {row.cause: row.count for row in report.by_cause}
 
 
+def _window_causes(world: World, **kwargs) -> dict[InterventionCause, int]:
+    """The causes the WINDOW read, counted off its own rows.
+
+    `report.by_cause` is the headline's breakdown and the headline is the
+    attributable (approval-sourced) count, so a block-sourced row is not in it
+    — by design (lg-carry-product-896): a tally that did not sum to the headline
+    it sits under would be two answers to one number, one line apart.
+
+    The cause MAPPING a block stands for (`block_kind_cause`) is unchanged, and
+    the four tests below still assert exactly that mapping. What moved is the
+    reader they assert it through: the window's rows rather than the report's
+    breakdown. These rows are reported to the operator as `unattributable`,
+    naming the record type and why it cannot tell a person from the harness, so
+    none of them is dropped.
+    """
+    window = interventions_in_window(
+        world.session, workspace_slug=world.workspace.slug, **{"days": 30, **kwargs}
+    )
+    return dict(Counter(i.cause for i in window.interventions))
+
+
 def test_a_gate_a_person_signed_counts_and_one_the_control_plane_signed_does_not(world):
     ticket = world.ticket()
     world.approval(ticket, ApprovalKind.WORKFLOW_GATE, stage_key="test-break")
@@ -250,12 +273,20 @@ def test_a_block_the_control_plane_repaired_quickly_is_not_counted(world):
 
 
 def test_a_block_that_outlived_repair_counts_under_its_recorded_kind(world):
+    """Its RECORDED kind decides its cause — the assertion is unchanged.
+
+    Read off the window rather than the report's breakdown: the headline is the
+    attributable count and a block cannot be attributed, so the row is reported
+    as `unattributable` instead of summed in. It is still classified, and
+    classified by exactly this mapping.
+    """
     ticket = world.ticket()
     world.block(
         ticket, ago=timedelta(hours=3), lasted=timedelta(hours=1), block_kind=BlockKind.HARNESS
     )
 
-    assert _causes(world.report()) == {InterventionCause.HARNESS: 1}
+    assert _window_causes(world) == {InterventionCause.HARNESS: 1}
+    assert world.report().interventions == 0, "not a person's, so not in the headline"
 
 
 def test_a_parent_blocked_by_the_rollup_is_not_a_separate_intervention(world):
@@ -266,25 +297,41 @@ def test_a_parent_blocked_by_the_rollup_is_not_a_separate_intervention(world):
 
 
 def test_a_block_with_its_own_card_is_counted_once(world):
+    """The card is the person's record and the block is not counted a second time.
+
+    This one reads the same through both: the approval IS attributable, so the
+    pairing leaves exactly one row and it is in the headline. Asserted through
+    the window as well, so a build that stopped pairing and merely stopped
+    counting blocks would still be told apart.
+    """
     ticket = world.ticket()
     world.block(ticket, ago=timedelta(hours=3), lasted=timedelta(hours=1))
     world.approval(ticket, ApprovalKind.BLOCK_DECISION, ago=timedelta(hours=3, seconds=-30))
 
     assert _causes(world.report()) == {InterventionCause.DECISION: 1}
+    assert _window_causes(world) == {InterventionCause.DECISION: 1}
 
 
 def test_an_open_block_without_a_recorded_kind_reads_the_ticket(world):
+    """A still-open block with no kind in its payload reads the ticket's own kind.
+
+    Unchanged mapping, read off the window — see `_window_causes`.
+    """
     ticket = world.ticket(state=TicketState.BLOCKED, block_kind=BlockKind.WORK)
     world.block(ticket, ago=timedelta(hours=3), lasted=None)
 
-    assert _causes(world.report()) == {InterventionCause.WORK: 1}
+    assert _window_causes(world) == {InterventionCause.WORK: 1}
 
 
 def test_a_cleared_block_without_a_recorded_kind_says_so(world):
+    """A cleared block with no kind says so rather than borrowing the ticket's.
+
+    Unchanged mapping, read off the window — see `_window_causes`.
+    """
     ticket = world.ticket(block_kind=BlockKind.WORK)
     world.block(ticket, ago=timedelta(hours=3), lasted=timedelta(hours=1))
 
-    assert _causes(world.report()) == {InterventionCause.UNRECORDED_BLOCK: 1}
+    assert _window_causes(world) == {InterventionCause.UNRECORDED_BLOCK: 1}
 
 
 def test_a_blocked_on_another_ticket_kind_is_not_a_persons(world):

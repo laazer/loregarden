@@ -14,11 +14,16 @@ TOOL_DEFINITION: dict[str, Any] = {
     "description": (
         "Measure how much hand-holding tickets needed: operator interventions per "
         "finished ticket over the last `days` (default 30), for one workspace or all. "
-        "An intervention is an approval a person was asked to resolve (gates, decisions, "
-        "questions, landing cards, overlap parks; ones the control plane settled itself "
-        "are excluded and counted) or a block that stood longer than the control plane's "
-        "own repair window. Returns the total, the count by cause, a per-day series, the "
-        "tickets that needed the most, and every intervention no rule could classify. "
-        "Read-only."
+        "The count is built ONLY from records that can tell a person's own action from one "
+        "the harness performed on their behalf: an approval a person was asked to resolve "
+        "(gates, decisions, questions, landing cards, overlap parks; ones the control plane "
+        "settled itself are excluded and counted separately as `automatic_excluded`). A block "
+        "that outlived the control plane's repair window is NOT counted and is reported as "
+        "its own number in `unattributable`, naming why — a block event names the writing "
+        "process, not whoever ended the block, so nothing in it can attribute the action. "
+        "Returns the total, the count by cause (which sums to that total), a per-day series, "
+        "the tickets that needed the most, every intervention no rule could classify, and "
+        "the unattributable sources. `source` narrows the count to one record type and is "
+        "REFUSED for a type that cannot attribute its rows. Read-only."
     ),
 }

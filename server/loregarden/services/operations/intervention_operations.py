@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from loregarden.models.domain import InterventionSource
 from loregarden.services.intervention_metric import intervention_report
 from loregarden.services.operations.spec import (
     Caller,
@@ -28,11 +29,21 @@ class InterventionQuery(BaseModel):
     """How many days back from now."""
     top: int = Field(default=10, ge=0, le=100)
     """How many tickets to list, most interventions first."""
+    source: InterventionSource | None = None
+    """Narrow the count to one record type, or omit for every attributable one.
+    REFUSED for a type whose records cannot tell a person's own action from one
+    the harness performed on their behalf (`block`): such a count is not
+    returned with a caveat, because the headline carried exactly that caveat
+    and still read a third high."""
 
 
 def _report(session: Session, query: InterventionQuery, _caller: Caller) -> dict[str, Any]:
     return intervention_report(
-        session, workspace_slug=query.workspace_slug, days=query.days, top=query.top
+        session,
+        workspace_slug=query.workspace_slug,
+        days=query.days,
+        top=query.top,
+        source=query.source,
     ).model_dump(mode="json")
 
 

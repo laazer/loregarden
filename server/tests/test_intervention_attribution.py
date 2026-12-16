@@ -210,6 +210,12 @@ def test_every_reader_of_the_count_is_named_and_reads_the_attributable_one():
     must be migrated with the rest, or a second answer to "how much hand-holding
     did this need" — and the only way to tell is to list them and look.
     """
+    # Matched on the SERVICE's own module path, not on a substring of it:
+    # `loregarden.mcp.intervention_metric_tool` contains the service's name and
+    # imports nothing from it (it holds the tool's description text, and its
+    # schema and handler are the operation), so a substring census names
+    # `mcp/tools.py` as a reader of a module it has never read.
+    metric_module = "loregarden.services.intervention_metric"
     readers: set[str] = set()
     for source in sorted(PACKAGE.rglob("*.py")):
         relative = source.relative_to(PACKAGE).as_posix()
@@ -219,7 +225,7 @@ def test_every_reader_of_the_count_is_named_and_reads_the_attributable_one():
         if "intervention_metric" not in text:
             continue
         for node in ast.walk(parse_source(text)):
-            if isinstance(node, ast.ImportFrom) and "intervention_metric" in (node.module or ""):
+            if isinstance(node, ast.ImportFrom) and (node.module or "") == metric_module:
                 readers.add(relative)
 
     assert readers == {

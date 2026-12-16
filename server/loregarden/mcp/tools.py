@@ -97,6 +97,7 @@ from loregarden.mcp.ui_action_tools import TOOL_DEFINITIONS as UI_ACTION_TOOL_DE
 from loregarden.mcp.ux_answers_tools import UX_ANSWERS_TOOL_DEFINITIONS
 from loregarden.mcp.visual_qa_tools import VISUAL_QA_TOOL_DEFINITIONS
 from loregarden.mcp.worktree_setup_tools import TOOL_DEFINITIONS as WORKTREE_SETUP_TOOL_DEFINITIONS
+from loregarden.mcp.wrong_result_tools import WRONG_RESULT_TOOL_DEFINITIONS
 from loregarden.services.evidence import EVIDENCE_KINDS
 from loregarden.services.operations import Caller, Transport
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
@@ -904,6 +905,7 @@ TOOL_DEFINITIONS.extend(VISUAL_QA_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(RESEARCH_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(FIX_COVERAGE_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(FRICTION_TOOL_DEFINITIONS)
+TOOL_DEFINITIONS.extend(WRONG_RESULT_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(OPERATOR_QUESTION_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(ASSERTED_NOT_PROVEN_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(STAGE_ASK_TOOL_DEFINITIONS)

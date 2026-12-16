@@ -101,6 +101,7 @@ OPERATION_TOOLS: Mapping[str, OperationId] = {
     McpTool.RECORD_UX_ANSWERS.value: OperationId.UX_ANSWERS_RECORD,
     McpTool.RECORD_FIX_COVERAGE.value: OperationId.FIX_COVERAGE_RECORD,
     McpTool.RECORD_FRICTION.value: OperationId.FRICTION_RECORD,
+    McpTool.RECORD_WRONG_RESULT.value: OperationId.WRONG_RESULT_RECORD,
     # Which ticket this chat turn worked on, for the trailer its commit carries.
     McpTool.DECLARE_TURN_TICKET.value: OperationId.CHAT_TURN_TICKET_DECLARE,
 }
