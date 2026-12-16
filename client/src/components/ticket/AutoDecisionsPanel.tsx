@@ -14,6 +14,9 @@ const SHOWN = 12;
 const KIND_LABEL: Record<AutoDecision["decision"], string> = {
   split_criteria: "Criteria split off",
   deferred_undecided_findings: "Findings deferred",
+  deferred_after_gate: "Filed after the gate",
+  signed_off_on_criteria: "Gate signed on criteria",
+  signed_off_nothing_to_judge: "Gate closed, nothing to judge",
 };
 
 /**

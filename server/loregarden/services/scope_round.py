@@ -16,6 +16,15 @@ finding (`decide_finding`), and its pass is the round's end:
 - An ``AMEND`` adds a criterion, and a new criterion invalidates the tests
   and the code downstream of the spec. So every stage after spec reopens.
 
+No round opens once the gate has passed. A ticket whose gate stage is done
+has answered for every criterion it is held to, and a finding filed at or
+after the gate is a defect no criterion covers: a new ticket (CLAUDE.md,
+*Knowing when a ticket is done*). So the control plane defers it, the
+history says so, and the ticket finishes. A spec run may not amend such a
+ticket either; an operator still may. On lg-carry-product-896 the round
+before `done` amended the gatekeeper's own non-blocking finding in as a
+criterion and sent a signed ticket round the whole pipeline again.
+
 Rounds converge for two reasons. `MAX_AMEND_ROUNDS` bounds how many times a
 ticket may widen itself. And a round whose brief repeats the last one's word
 for word is what a spec agent that decides nothing looks like, so its findings
@@ -79,16 +88,52 @@ def spec_stage(stages: list[WorkflowStageDef]) -> WorkflowStageDef | None:
     return next((s for s in stages if s.agent_id == SPEC_AGENT_ID), None)
 
 
+def gate_passed_before(
+    stage_map: dict[str, StageStatus], stages: list[WorkflowStageDef], target: WorkflowStageDef
+) -> bool:
+    """Whether the last gate-type stage before ``target`` is done: the ticket was signed."""
+    gates = [s for s in stages if s.stage_type == StageType.GATE and s.order < target.order]
+    if not gates:
+        return False
+    last = max(gates, key=lambda s: s.order)
+    return stage_map.get(last.key) is StageStatus.DONE
+
+
+def _gate_passed(session: Session, ticket: Ticket, target: WorkflowStageDef) -> bool:
+    instance = workflow_instance_for(session, ticket.id)
+    if instance is None:
+        return False
+    _, stages = resolve_ticket_stages(session, ticket)
+    return gate_passed_before(parse_stage_map(instance, stages), stages, target)
+
+
+def _finishing_after_gate(
+    session: Session, ticket: Ticket, stages: list[WorkflowStageDef], target: WorkflowStageDef
+) -> bool:
+    """Whether ``target`` is the terminal stage of a ticket whose gate has passed."""
+    return (
+        target.stage_type != StageType.GATE
+        and is_terminal_stage(target)
+        and _gate_passed(session, ticket, target)
+    )
+
+
 def round_due(
     session: Session, ticket: Ticket, stages: list[WorkflowStageDef], target: WorkflowStageDef
 ) -> bool:
-    """Whether ``ticket`` must decide its findings before it enters ``target``."""
+    """Whether ``ticket`` must decide its findings before it enters ``target``.
+
+    Never after the gate passed: those findings are deferred instead
+    (`defer_after_gate`), because a signed ticket's scope is settled.
+    """
     if target.stage_type != StageType.GATE and not is_terminal_stage(target):
         return False
     spec = spec_stage(stages)
     if spec is None or spec.order >= target.order:
         return False
-    return bool(undecided_findings_of(session, ticket))
+    if not undecided_findings_of(session, ticket):
+        return False
+    return not _finishing_after_gate(session, ticket, stages, target)
 
 
 def _brief(session: Session, ticket: Ticket, target: WorkflowStageDef) -> str:
@@ -211,6 +256,7 @@ def decide_finding(
     if decision is FindingDecision.AMEND:
         if not criterion.strip():
             raise ValueError("amend needs the criterion the source ticket will be held to")
+        _refuse_amend_after_gate(session, source, decided_by)
         rounds = _amend_rounds(session, discovery.source_ticket_id)
         if (
             decided_by.startswith("run:")
@@ -249,6 +295,20 @@ def decide_finding(
             previous,
         )
     return discovery
+
+
+def _refuse_amend_after_gate(session: Session, source: Ticket | None, decided_by: str) -> None:
+    """A spec run may not widen a ticket whose gate has passed; an operator may."""
+    if source is None or not decided_by.startswith("run:"):
+        return
+    _, stages = resolve_ticket_stages(session, source)
+    terminal = max((s for s in stages if is_terminal_stage(s)), key=lambda s: s.order, default=None)
+    if terminal is not None and _gate_passed(session, source, terminal):
+        raise ValueError(
+            f"{source.external_id}'s gate has passed: every criterion it is held to was "
+            "answered for and signed, so a finding filed now is a defect no criterion covers, "
+            "and its own ticket. Decide it follow_up, defer or drop; an operator may still amend."
+        )
 
 
 #: Decisions under which a finding is work that stays open.
@@ -401,6 +461,40 @@ def _defer_undecided(session: Session, ticket: Ticket, target: WorkflowStageDef)
     session.commit()
 
 
+def defer_after_gate(session: Session, ticket: Ticket, target: WorkflowStageDef) -> None:
+    """Defer every undecided finding of a ticket whose gate passed, and say so. Commits.
+
+    Each finding stays filed as its own ticket that nothing waits on; a person
+    can still promote one (`decide_finding` with ``revise``).
+    """
+    findings = undecided_findings_of(session, ticket)
+    for _, filed in findings:
+        decide_finding(
+            session,
+            filed,
+            FindingDecision.DEFER,
+            reason=(
+                f"Deferred by the control plane: filed after {ticket.external_id}'s gate passed, "
+                "so it is a defect no criterion covers and stays its own ticket. A person can "
+                "still promote it."
+            ),
+            decided_by=DEFERRED_BY,
+        )
+    record_orchestrator_decision(
+        session,
+        ticket,
+        decision=OrchestratorDecision.DEFERRED_AFTER_GATE,
+        stage_key=target.key,
+        reason=(
+            f"{len(findings)} finding(s) filed after {ticket.external_id}'s gate passed were "
+            f"deferred as their own tickets, and it went on to '{target.key}' without reopening "
+            "spec."
+        ),
+        evidence={"findings": [filed.external_id for _, filed in findings]},
+    )
+    session.commit()
+
+
 def open_round_or_defer(
     session: Session,
     ticket: Ticket,
@@ -442,7 +536,14 @@ def open_round_if_due(session: Session, orch_run: OrchestrationRun, ticket: Tick
         return False
     target_key = next_executable_stage(stages, parse_stage_map(instance, stages))
     target = next((s for s in stages if s.key == target_key), None)
-    if target is None or not round_due(session, ticket, stages, target):
+    if target is None:
+        return False
+    if undecided_findings_of(session, ticket) and _finishing_after_gate(
+        session, ticket, stages, target
+    ):
+        defer_after_gate(session, ticket, target)
+        return False
+    if not round_due(session, ticket, stages, target):
         return False
     open_round_or_defer(session, ticket, target)
     return False
