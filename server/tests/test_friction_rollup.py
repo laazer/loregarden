@@ -450,6 +450,16 @@ def test_only_the_two_writers_and_the_evidence_endpoint_read_the_friction_packag
         # either question, which is what this census exists to refuse.
         # (implement, run_773202)
         "testing/prod_shape_friction.py",
+        # The fourth, added by `lg-carry-product-896`: the OUTCOME roll-up reads
+        # `ticket_ids_in_plan_graph` so a wrong result and a friction loop are
+        # scoped to one definition of "under this initiative". This census goes
+        # red by design when that happens, and the reader is LISTED rather than
+        # hidden — a reader this census cannot see is the drift it exists to
+        # catch. It reads the scope only: it files nothing into friction's
+        # tables and asks neither of friction's two questions, which
+        # `test_wrong_result_record.py` holds from the other side by refusing any
+        # mention of wrong results inside `services/friction/`.
+        "services/wrong_result/rollup.py",
     }, f"unexpected readers of the friction package: {sorted(importers)}"
 
 

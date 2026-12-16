@@ -405,6 +405,74 @@ export interface FrictionEvidenceList {
   evidence: FrictionEvidenceRecord[];
 }
 
+/**
+ * One wrong result under an initiative: a correctness defect in work the
+ * pipeline already COMPLETED (`services/wrong_result`). The twin of a friction
+ * record and never the same row — friction counts effort, this counts outcome,
+ * and the whole ticket exists because the first could not see the second.
+ *
+ * `criterion` is `""` when NO criterion covered the defect. That blank is the
+ * point, not missing data: it is the case the instrument was written for, and
+ * the panel renders it as "No criterion covered it" rather than as an empty cell.
+ */
+export interface WrongResultRow {
+  /** The defect's identity: the normalized statement, scoped to its ticket. */
+  result_key: string;
+  ticket_id: string;
+  ticket_external_id: string;
+  what_was_wrong: string;
+  /** The ticket's own criterion text, or `""` when none covered the defect. */
+  criterion: string;
+  /** `run:<run_code>` | `operator` | `control_plane` — `settled_by`'s spelling. */
+  completed_by: string;
+  /** How the defect was actually found (`DiscoveredBy`). */
+  discovered_by: string;
+  how_discovered: string;
+  /** Carried as its own answer, never encoded in `discovered_by`. */
+  could_a_check_have_caught_it: boolean;
+  first_seen_at: string;
+}
+
+/** The wrong results one workspace owns the fix for. */
+export interface WrongResultGroup {
+  workspace_slug: string;
+  result_count: number;
+  results: WrongResultRow[];
+}
+
+/** One window's counts. Both windows carry all four, and no zero is suppressed. */
+export interface OutcomeWindowCounts {
+  /** The EFFORT count, which AC6 forbids reporting on its own. */
+  friction_records: number;
+  wrong_results: number;
+  uncovered_by_any_criterion: number;
+  /** Tickets in the plan graph that entered `wont_do` or `parked` in the window. */
+  abandoned: number;
+}
+
+/**
+ * What this initiative completed that turned out to be wrong, and whether its
+ * falling friction count is progress or abandonment — the one sentence the
+ * Outcome tab answers.
+ *
+ * Rides `InitiativePlan` the way `friction` and `done_ledger` do, so the plan
+ * read already on screen is the only read the panel needs. `reading` is the
+ * SERVER's word and the client derives none of its own: a second derivation is
+ * a second answer to one number, and the two disagree the day the rule changes.
+ */
+export interface OutcomeRollUp {
+  /** By result count descending, then slug ascending. */
+  groups: WrongResultGroup[];
+  total_results: number;
+  uncovered_by_any_criterion: number;
+  /** 21, the same window the plan page already prints for pace. */
+  window_days: number;
+  current: OutcomeWindowCounts;
+  previous: OutcomeWindowCounts;
+  /** `progress` | `may_be_measuring_abandonment` | `not_enough_data`. No default. */
+  reading: string;
+}
+
 export interface InitiativePlan {
   id: string;
   external_id: string;
@@ -436,6 +504,9 @@ export interface InitiativePlan {
   drive: DriveView;
   /** Which loops keep forcing a person to step in, and who owns the fix. */
   friction: FrictionRollUp;
+  /** What this initiative completed that turned out to be wrong, and how to read
+   * its falling friction count. Always present, the empty state included. */
+  outcome: OutcomeRollUp;
   generated_at: string;
 }
 
