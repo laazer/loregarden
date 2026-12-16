@@ -690,7 +690,13 @@ def _bound_running_run(session: Session, run_id: str | None, stage_key: str) -> 
     return run
 
 
-def _running_home_origin(session: Session, chat_session_id: str) -> AgentRun | None:
+def running_home_origin(session: Session, chat_session_id: str) -> AgentRun | None:
+    """The RUNNING origin turn of this Home thread, or None.
+
+    Public because a chat turn's own declarations are bound to the same run a
+    wait is (`services.chat_turn_tickets`): the thread id is what the agent
+    knows, and the run behind it is what the record hangs on.
+    """
     pending = session.exec(
         select(BaxterChatMessage)
         .where(
@@ -738,7 +744,7 @@ def _running_origin(
             )
         ).first()
     if surface is ChatSurface.HOME and chat_session_id:
-        return _running_home_origin(session, chat_session_id)
+        return running_home_origin(session, chat_session_id)
     if surface is ChatSurface.BRANCH_TRIAGE and workspace_slug and branch:
         return _running_branch_origin(session, workspace_slug, branch)
     return None
