@@ -213,6 +213,9 @@ class OperationId(StrEnum):
     UX_ANSWERS_RECORD = "ux_answers_record"
     FIX_COVERAGE_RECORD = "fix_coverage_record"
     FRICTION_RECORD = "friction_record"
+    #: Which ticket a chat turn's work belongs to, so the commit the rail
+    #: publishes carries that ticket's trailer (`chat_ticket_operations.py`).
+    CHAT_TURN_TICKET_DECLARE = "chat_turn_ticket_declare"
     FRICTION_EVIDENCE_READ = "friction_evidence_read"
 
     #: What the shared UI library already provides, read at decision time rather

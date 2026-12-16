@@ -38,6 +38,7 @@ from loregarden.services.branch_names import (
     chat_session_branch,
     validate_branch_name,
 )
+from loregarden.services.chat_turn_tickets import declared_ticket_ids, trailer_lines
 from loregarden.services.git.git_automation_config import enabled_steps
 from loregarden.services.git.git_subprocess import run_gh, run_git
 from loregarden.services.orchestration_profile import GitAutomationConfig
@@ -258,11 +259,23 @@ def subject_for_chat_session(
     The commit message names the conversation rather than the turn: a thread
     commits once per acting turn onto one branch, and a message that repeated
     the turn's text would make `git log` a transcript.
+
+    Plus a `Ticket:` line for each ticket the turn DECLARED its work belongs to
+    (`services.chat_turn_tickets`), which is what lets `delivered_by_trailer`
+    settle a fix a chat turn landed. A turn that declared none publishes exactly
+    the message above, unchanged: the rail never reads a ticket out of the diff,
+    the branch name or the thread title.
     """
     title = chat_session.title.strip() or "Home chat"
+    trailer = trailer_lines(declared_ticket_ids(session, run.id))
+    # Both, not one: the branch commit's trailer is what `git log` on the base
+    # reads when the branch is merged, and the PR body's is what survives a
+    # squash, which discards the branch commits' messages (lg-carry-product-3303).
+    message_trailer = ["\n".join(trailer)] if trailer else []
+    body_trailer = ["", *trailer] if trailer else []
     return PublishSubject(
         branch=_branch_for_chat_run(session, run, chat_session),
-        commit_message=f"chat: {title}",
+        commit_message="\n\n".join([f"chat: {title}", *message_trailer]),
         pr_title=f"chat: {title}",
         pr_body="\n".join(
             [
@@ -270,6 +283,7 @@ def subject_for_chat_session(
                 "",
                 f"- Chat session: `{chat_session.id}`",
                 f"- Run: `{run.run_code}`",
+                *body_trailer,
                 "",
                 "_Opened automatically by the Loregarden chat rail._",
             ]
