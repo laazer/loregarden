@@ -100,6 +100,7 @@ OPERATION_TOOLS: Mapping[str, OperationId] = {
     McpTool.RECORD_VISUAL_QA_RESULT.value: OperationId.VISUAL_QA_RESULT_RECORD,
     McpTool.RECORD_UX_ANSWERS.value: OperationId.UX_ANSWERS_RECORD,
     McpTool.RECORD_FIX_COVERAGE.value: OperationId.FIX_COVERAGE_RECORD,
+    McpTool.RECORD_FRICTION.value: OperationId.FRICTION_RECORD,
 }
 
 

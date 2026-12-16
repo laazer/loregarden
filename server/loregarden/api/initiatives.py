@@ -20,6 +20,7 @@ from loregarden.models.domain import (
     MIN_SPRINT_DAYS,
     AutopilotUpdate,
     DriveUpdate,
+    FrictionEvidenceList,
     InitiativeCyclesView,
     InitiativeMilestoneView,
     InitiativePlanUpdate,
@@ -213,6 +214,33 @@ def get_plan_endpoint(
 ) -> InitiativePlanView:
     return run_rest_operation(
         session, OperationId.INITIATIVE_PLAN, {"initiative_id": initiative_id}
+    )
+
+
+@router.get(
+    "/{initiative_id}/friction/loops/{loop_key}/evidence", response_model=FrictionEvidenceList
+)
+def friction_evidence_endpoint(
+    initiative_id: str, loop_key: str, session: Session = Depends(get_session)
+) -> FrictionEvidenceList:
+    """One friction loop's individual filings, fetched when its row is expanded.
+
+    Not part of `GET /plan`: that payload is polled every 30 seconds and the
+    largest initiative's subtree already holds 14,511 artifacts, so the roll-up
+    carries counts and this carries rows. Scoped exactly as `evidence_count` is,
+    through the same function, so `len(evidence)` equals that loop's count in
+    the same plan payload.
+
+    REST only, and the operation says why: there is no MCP read tool for it
+    (AC12), because the roll-up already rides the plan view both transports
+    return. 404s for an unknown loop key, an unknown initiative, a milestone in
+    the initiative slot, and a loop filed only outside this initiative's plan
+    graph.
+    """
+    return run_rest_operation(
+        session,
+        OperationId.FRICTION_EVIDENCE_READ,
+        {"initiative_id": initiative_id, "loop_key": loop_key},
     )
 
 

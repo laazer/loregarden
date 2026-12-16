@@ -334,6 +334,77 @@ export interface DoneLedger {
   finished: boolean;
 }
 
+/**
+ * One friction loop under an initiative: a thing that keeps forcing a person to
+ * step in, however many runs filed it (`services/friction`). Identity is the
+ * loop, not the ticket and not the run, so `evidence_count` is how often it has
+ * been filed — scoped to the tickets in this initiative's own plan graph.
+ */
+export interface FrictionLoopRow {
+  loop_key: string;
+  loop: string;
+  /** The role a person was forced into (`FrictionRole`). */
+  role: string;
+  /** The cheapest exit in the ladder that could still close this loop. */
+  cheapest_exit: string;
+  /** The rest of the ladder behind it, cheapest first; shown muted. */
+  later_exits: string[];
+  evidence_count: number;
+  last_seen_at: string;
+}
+
+/** The loops one workspace owns the fix for. A workspace owning none has no group. */
+export interface FrictionGroup {
+  workspace_slug: string;
+  loop_count: number;
+  loops: FrictionLoopRow[];
+}
+
+/** A record that named neither an outside judge nor an improvement metric, or only one. */
+export interface FrictionIncompleteRow {
+  loop: string;
+  /** Which of `outside_judge` / `improvement_metric` the record did not name. */
+  missing: string[];
+  ticket_external_id: string;
+}
+
+/**
+ * Which loops under this initiative keep forcing a person to step in, how often,
+ * and which workspace owns the fix — the one sentence the Friction tab answers.
+ *
+ * Rides `InitiativePlanView` the way `done_ledger` and `drive` do, so the plan
+ * read already on screen is the only read this panel needs. Individual evidence
+ * records are NOT here: the plan is polled every 30 seconds and the largest
+ * initiative's subtree already holds 14,511 artifacts, so they are fetched per
+ * loop on expand (`frictionEvidence`).
+ */
+export interface FrictionRollUp {
+  /** By loop count descending, then slug ascending. */
+  groups: FrictionGroup[];
+  incomplete: FrictionIncompleteRow[];
+  /** The loop rows the panel renders, incomplete records excluded. */
+  total_loops: number;
+}
+
+/** One filing of a loop: the run and ticket it was filed on, and what was manual. */
+export interface FrictionEvidenceRecord {
+  ticket_id: string;
+  ticket_external_id: string;
+  ticket_title: string;
+  run_id: string;
+  what_was_manual: string;
+  should_the_system_have_handled_it: boolean;
+  /** A later filing whose role, exit or owner workspace differed from the loop's. */
+  disagreement: string;
+  created_at: string;
+}
+
+export interface FrictionEvidenceList {
+  loop_key: string;
+  loop: string;
+  evidence: FrictionEvidenceRecord[];
+}
+
 export interface InitiativePlan {
   id: string;
   external_id: string;
@@ -363,6 +434,8 @@ export interface InitiativePlan {
   done_ledger: DoneLedger;
   /** Whether the triage thread wakes itself on a stall, and how its last wake went. */
   drive: DriveView;
+  /** Which loops keep forcing a person to step in, and who owns the fix. */
+  friction: FrictionRollUp;
   generated_at: string;
 }
 
@@ -427,6 +500,15 @@ export const initiativeApi = {
   initiativeAddableWork: (id: string, search: string) =>
     request<SuggestedItem[]>(`/api/initiatives/${id}/addable-work?search=${encodeURIComponent(search)}`),
   initiativePlan: (id: string) => request<InitiativePlan>(`/api/initiatives/${id}/plan`),
+  /**
+   * One friction loop's evidence records, scoped exactly as its `evidence_count`
+   * on the plan payload is — so `evidence.length` equals that count. A loop with
+   * no evidence under this initiative is a 404, not an empty list.
+   */
+  frictionEvidence: (id: string, loopKey: string) =>
+    request<FrictionEvidenceList>(
+      `/api/initiatives/${id}/friction/loops/${encodeURIComponent(loopKey)}/evidence`,
+    ),
   updateInitiativePlan: (
     id: string,
     body: { mode?: ScheduleMode; notes?: string; targets?: ScheduleTargetInput[] },
