@@ -275,3 +275,40 @@ def test_the_queue_status_read_no_longer_repairs():
 
     assert "reconcile_lanes()" not in source
     assert "settle_expired_orchestration_leases(" not in source
+
+
+# ---- the pass under test never walks the real checkout ----------------
+
+
+def test_no_test_drives_the_pass_against_the_real_repository():
+    """A workspace left pointing at the repo root points the sweeps at this clone.
+
+    Several steps of the pass shell out to git against each workspace's resolved
+    root — `for-each-ref`, `rev-list`, `log` — and a relative "." resolves
+    against `settings.repo_root`, the real loregarden clone with its thousand
+    branches. `test_the_reconciliation_pass_settles_expired_leases` grew to 7s
+    that way and timed out at 120s under xdist, failing two unrelated pushes
+    (lg-carry-product-3384, lg-carry-product-3387) on a test neither touched.
+
+    The seeded workspace is repointed for exactly this reason
+    (`_isolate_seeded_workspace_repo`); a test that builds its own `Workspace`
+    has to do the same, with the `git_repo` fixture.
+
+    The needle is assembled rather than written out so this file does not match
+    its own documentation — and so a workspace added here is caught too.
+    """
+    from pathlib import Path
+
+    needle = "repo_path=" + chr(34) + "." + chr(34)
+    tests_dir = Path(__file__).parent
+    offenders = sorted(
+        path.name
+        for path in tests_dir.glob("test_*.py")
+        if needle in (source := path.read_text()) and "reconcile_once" in source
+    )
+
+    assert not offenders, (
+        "these tests run the reconciliation pass against the real checkout: "
+        f"{offenders}. Point the workspace at the `git_repo` fixture instead of "
+        "a relative repo path."
+    )
