@@ -65,6 +65,8 @@ from loregarden.services.branch_triage_run_service import (
 from loregarden.services.chat_wait import (
     MAX_CHAT_WAIT_CHAIN,
     continuation_blocks,
+    exit_recorded_at,
+    held_for_text,
     moved_work,
     outstanding_for,
     register,
@@ -1068,6 +1070,72 @@ def test_continuation_blocks_state_exit_code_command_and_no_operator_message():
     assert "operator did not send a message" in zero.lower()
     missing = "\n".join(continuation_blocks(None, "", COMMAND, "/tmp/job.log"))
     assert "unknown — no .rc file" in missing
+
+
+def test_a_wake_names_when_the_child_exited_and_how_long_it_was_held(tmp_path):
+    """lg-carry-product-3385. A wake is held on every poll while the thread has a
+    turn in flight, so on a busy thread it arrives hours after the child exited
+    worded exactly like a fresh one. Observed 2026-12-16: a push that exited at
+    00:19Z woke the thread at 02:00Z reporting a 120s timeout the branch had
+    already moved three commits and one merged fix past.
+    """
+    log_path = tmp_path / "push.log"
+    log_path.write_text("boom\n", encoding="utf-8")
+    rc = tmp_path / "push.log.rc"
+    rc.write_text("1\n", encoding="utf-8")
+    exited = utcnow() - timedelta(hours=1, minutes=41)
+    os.utime(rc, (exited.timestamp(), exited.timestamp()))
+
+    blocks = "\n".join(continuation_blocks(1, "boom\n", COMMAND, str(log_path)))
+
+    assert "Exited:" in blocks
+    assert "1h41m before this turn started" in blocks
+    assert "may have moved" in blocks
+    # The age sits above the log tail, where a turn reads the exit code.
+    assert blocks.index("Exited:") < blocks.index("Log tail:")
+
+
+def test_a_wake_with_no_rc_claims_no_exit_time_rather_than_guessing_one(tmp_path):
+    """The .rc is the only record of when the child exited; absent it, the prompt
+    says nothing rather than passing the log's mtime off as the exit."""
+    log_path = tmp_path / "push.log"
+    log_path.write_text("still going\n", encoding="utf-8")
+
+    blocks = "\n".join(continuation_blocks(None, "still going\n", COMMAND, str(log_path)))
+
+    assert "Exited:" not in blocks
+    assert "unknown — no .rc file" in blocks
+
+
+@pytest.mark.parametrize(
+    ("delta", "expected"),
+    [
+        (timedelta(seconds=-5), "0s"),
+        (timedelta(seconds=12), "12s"),
+        (timedelta(seconds=59), "59s"),
+        (timedelta(seconds=60), "1m"),
+        (timedelta(minutes=7, seconds=30), "7m"),
+        (timedelta(minutes=59, seconds=59), "59m"),
+        (timedelta(hours=1), "1h00m"),
+        (timedelta(hours=1, minutes=41), "1h41m"),
+        (timedelta(hours=26, minutes=3), "26h03m"),
+    ],
+)
+def test_held_for_text_reads_as_a_duration_at_every_scale(delta, expected):
+    """Including a negative delta: a clock skew must not print '-1h59m', which
+    reads as the future."""
+    assert held_for_text(delta) == expected
+
+
+def test_exit_recorded_at_is_none_when_the_rc_cannot_be_read(tmp_path):
+    """An OSError that is not FileNotFoundError — here a regular file standing
+    where the log's parent directory should be, so the stat raises
+    NotADirectoryError. It is logged and reported as "never found out", not
+    raised out of a prompt builder and not passed off as an exit time.
+    """
+    not_a_dir = tmp_path / "wedged"
+    not_a_dir.write_text("", encoding="utf-8")
+    assert exit_recorded_at(str(not_a_dir / "push.log")) is None
 
 
 # ---- R3 named regression ------------------------------------------------
