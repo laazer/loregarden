@@ -32,6 +32,9 @@ class DoctorCheck(str, Enum):
     #: GIT_DIR / GIT_WORK_TREE in the ambient environment, where they beat `cwd`
     #: and point work at the wrong repository.
     GIT_ENV_LEAK = "git_env_leak"
+    #: An SSH remote with no keepalive, so a push whose pre-push hook outruns
+    #: GitHub's idle timeout dies with rc 141 after paying the whole suite.
+    GIT_SSH_KEEPALIVE = "git_ssh_keepalive"
     #: The database resolved relative to a worktree, which answers every ticket
     #: query with a silent zero instead of an error.
     DB_RESOLUTION = "db_resolution"
