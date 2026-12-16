@@ -175,11 +175,20 @@ def _publish(session: Session, ticket: Ticket, workspace: Workspace) -> PublishO
         _emit(session, ticket, base, failed)
         return failed
     if already_there:
-        # A ticket that committed nothing, or work that reached the base by
-        # another route: merged by hand, or squash-merged from this branch's
-        # own PR, which ancestry cannot see. A push would publish a branch with
-        # nothing on it, and its PR would be empty.
-        return PublishOutcome(ok=True, branch=branch, tip=tip, skipped=True)
+        # A ticket that committed nothing, or work the base took by a route
+        # ancestry CAN see. A push would publish a branch with nothing on it,
+        # and its PR would be empty. The tree's work is on the base, so its
+        # landings are recorded there, the same conclusion the equal-tree arm
+        # below reaches by comparing trees (lg-carry-product-3394).
+        return _settled_on_base(
+            session,
+            ticket,
+            workspace,
+            branch=branch,
+            tip=tip,
+            base=base,
+            why=f"{base} already holds every commit of {branch}",
+        )
     nothing_new = _nothing_to_publish(
         session, repo_root, ticket, workspace, branch=branch, tip=tip, base=base, base_sha=base_sha
     )
@@ -284,12 +293,42 @@ def _nothing_to_publish(
         return None
     if not verdict.empty:
         return None
-    recorded = record_workspace(session, workspace)
-    detail = (
-        f"{branch} adds nothing to {base}: its merge onto {base_sha[:12]} has that commit's own "
-        f"tree {verdict.tree[:12]}, so no commit was cut, no PR opened and nothing enqueued"
-        f"; {recorded} landing(s) recorded on the base"
+    return _settled_on_base(
+        session,
+        ticket,
+        workspace,
+        branch=branch,
+        tip=tip,
+        base=base,
+        why=(
+            f"{branch} adds nothing to {base}: its merge onto {base_sha[:12]} has that "
+            f"commit's own tree {verdict.tree[:12]}"
+        ),
     )
+
+
+def _settled_on_base(
+    session: Session,
+    ticket: Ticket,
+    workspace: Workspace,
+    *,
+    branch: str,
+    tip: str,
+    base: str,
+    why: str,
+) -> PublishOutcome:
+    """Publish nothing, and record where the tree's work already is.
+
+    Both arms that conclude "the base has this work" end here, because both owe
+    the same two things: the holdings written, and a sentence saying so. The
+    `already_there` arm used to return a bare ``skipped=True`` with no detail
+    and no record, which reads exactly like "nothing happened" and left every
+    ticket in the tree unsettleable on the done ledger — `record_delivery`
+    refuses them while the pipeline landing is still reachable, and nothing
+    else ever wrote the holding (lg-carry-product-3394).
+    """
+    recorded = record_workspace(session, workspace)
+    detail = f"{why}, so no commit was cut, no PR opened and nothing enqueued; {recorded} landing(s) recorded on the base"
     outcome = PublishOutcome(ok=True, branch=branch, tip=tip, skipped=True, detail=detail)
     logger.info("Published nothing for %s: %s", ticket.external_id, detail)
     _emit(session, ticket, base, outcome)
