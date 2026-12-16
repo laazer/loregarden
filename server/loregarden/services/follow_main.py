@@ -21,7 +21,9 @@ On each CI poll tick, for the server's own checkout only, `follow_main`:
 A pull that changes `server/` and every reload wait until no agent run, stage
 or orchestration is in flight, so neither the venv nor the process changes under
 running work. One that has waited a while holds new work back, for a limited time,
-so that moment comes (`reload_hold`). Each outcome is written beside the supervisor's status and read
+so that moment comes (`reload_hold`); one that has waited past
+`follow_main_drain_after_seconds` drains and then reloads anyway, so the server
+reaches main within a bound however busy the machine is. Each outcome is written beside the supervisor's status and read
 by the doctor's `server_follows_main` check; a stuck one is also a tick error,
 which the CI poll logs when it starts and when it clears.
 
@@ -262,12 +264,45 @@ def _waiting(session: Session, workspace: Workspace, what: str, head: str) -> Fo
             )
         return None
     hold = reload_hold.note_waiting(in_flight["cannot_yield"])
-    detail = f"{what}; waiting for in-flight work to finish ({', '.join(in_flight['blockers'])})"
+    holders = _holders(in_flight)
+    if hold.reload_now:
+        logger.warning(
+            "follow-main: %s; %s; cutting short %s, which the next boot's interruption "
+            "sweep settles",
+            what,
+            hold.detail,
+            holders,
+        )
+        return None
+    detail = f"{what}; waiting for in-flight work to finish ({holders})"
     return FollowStatus(
         FollowMainState.HOLDING if hold.holding else FollowMainState.WAITING_FOR_IDLE,
         f"{detail}; {hold.detail}" if hold.detail else detail,
         head,
     )
+
+
+#: How many of each kind of in-flight work a status names before it counts the rest.
+_NAMED_PER_KIND = 3
+
+
+def _holders(in_flight: dict) -> str:
+    """What is holding the reload, by kind and by name, for the status and the doctor."""
+    named = {
+        "active_agent_runs": [run["run_code"] for run in in_flight["active_agent_runs"]],
+        "active_orchestrations": [run["run_code"] for run in in_flight["active_orchestrations"]],
+        "running_workflow_stages": [
+            f"{ticket['external_id']} at {ticket['workflow_stage_key']}"
+            for ticket in in_flight["running_workflow_tickets"]
+        ],
+    }
+    parts = []
+    for kind in in_flight["blockers"]:
+        names = named.get(kind, [])
+        shown = ", ".join(names[:_NAMED_PER_KIND])
+        more = f" and {len(names) - _NAMED_PER_KIND} more" if len(names) > _NAMED_PER_KIND else ""
+        parts.append(f"{kind}: {shown}{more}" if shown else kind)
+    return "; ".join(parts)
 
 
 def _settle_hold(status: FollowStatus, *, reload_requested: bool) -> None:

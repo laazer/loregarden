@@ -13,6 +13,8 @@ function item(overrides: Partial<MapItem>): MapItem {
     topic_id: null,
     happened_at: "2026-10-27T10:00:00Z",
     message_id: null,
+    card_kind: null,
+    card_keys: [],
     ...overrides,
   };
 }
@@ -38,7 +40,7 @@ describe("lenses", () => {
   });
 
   it("counts every lens at once", () => {
-    expect(lensCounts(items)).toEqual({ all: 6, waiting: 1, open: 1, decided: 1, changed: 1 });
+    expect(lensCounts(items)).toEqual({ all: 6, waiting: 1, open: 1, decided: 1, changed: 1, sent: 0 });
   });
 });
 

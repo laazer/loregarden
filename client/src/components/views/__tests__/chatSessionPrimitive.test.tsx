@@ -112,6 +112,7 @@ describe("a configured pane", () => {
         "",
         ["att-1"],
         undefined,
+        false,
       ),
     );
     expect(mockApi.uploadBaxterChatAttachment).toHaveBeenCalledWith("loregarden", "s-1", file);
@@ -141,6 +142,7 @@ describe("a configured pane", () => {
         "",
         [],
         undefined,
+        false,
       ),
     );
     expect(box).toHaveValue("");

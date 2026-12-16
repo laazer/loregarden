@@ -313,6 +313,8 @@ class MergeQueueLoop:
             lease = self._authors_head(entry)
             if lease is None:
                 return False
+        elif not self._trees_branch_head(entry):
+            return False
         staged = self.cut(entry, message)
         if staged.verdict is MergeVerdict.CONFLICTED:
             return self._conflicted(entry, staged)
@@ -364,6 +366,49 @@ class MergeQueueLoop:
         ):
             return self._gone(entry, "after its staged commit was pushed")
         self.report.actions.append(f"PR #{entry.pr_number}: staged {staged.sha[:12]}")
+        return False
+
+    def _trees_branch_head(self, entry: MergeQueueEntry) -> bool:
+        """True when ``entry.head_sha`` is still its branch's tip; False when it is not (held).
+
+        A tree entry's candidate is its integration branch, and `head_sha` was
+        read when it was admitted. The branch keeps moving while the entry
+        waits: a CI repair commits a fix onto it, and a republish folds more of
+        the tree in. Staging the admitted sha would cut that work away and test
+        a tip the branch no longer has, so the fix lands red however many times
+        it is pushed (lg-carry-product-3349). The tip is re-read here and
+        adopted, the way an author's push is for a PR admitted by number.
+        """
+        tip = branch_tip(self.repo_root, entry.source_branch)
+        if not tip:
+            self._hold(
+                entry,
+                MergeQueueState.STAGING,
+                when="while its branch could not be read",
+                state=MergeQueueState.QUEUED,
+                attempts=entry.attempts + 1,
+                detail=f"{entry.source_branch} has no tip in {self.repo_root}, "
+                "so what to stage could not be read",
+            )
+            return False
+        if tip == entry.head_sha:
+            return True
+        if transition(
+            self.session,
+            entry,
+            MergeQueueState.STAGING,
+            state=MergeQueueState.QUEUED,
+            wait=MergeQueueWait.NONE,
+            head_sha=tip,
+            detail=f"{entry.source_branch} moved to {tip[:12]} while it waited; "
+            "staging that instead",
+        ):
+            logger.info(
+                "Merge queue: PR #%s adopted %s's tip %s", entry.pr_number, entry.source_branch, tip
+            )
+            self.report.actions.append(f"PR #{entry.pr_number}: adopted {tip[:12]}")
+        else:
+            self._gone(entry, "while adopting its branch's tip")
         return False
 
     def _authors_head(self, entry: MergeQueueEntry) -> str | None:
@@ -1039,6 +1084,20 @@ def fetch_base(repo_root: Path, base_branch: str) -> tuple[str, str]:
     if tip.returncode != 0:
         return "", f"origin has no {base_branch}: {tip.stderr.strip()}"
     return tip.stdout.strip(), ""
+
+
+def branch_tip(repo_root: Path, branch: str) -> str:
+    """``branch``'s local tip in ``repo_root``; "" when it has none."""
+    tip = run_git(
+        ["rev-parse", "--verify", f"refs/heads/{branch}^{{commit}}"],
+        cwd=str(repo_root),
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if tip.returncode != 0:
+        return ""
+    return tip.stdout.strip()
 
 
 def tree_of(repo_root: Path, commit: str) -> str:

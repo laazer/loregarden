@@ -1,0 +1,264 @@
+"""lg-carry-product-3353: one pre-push suite per (repository, pushed ref).
+
+Two pushes of one branch each booked a heavy lease and ran the same ~300-file
+selection. `push_once.py` holds one lock per ref for the whole suite; the second
+holder re-reads the remote and exits 0 only when the first already pushed its
+tip. These exercise the script as the hook runs it — a real git repository, a
+real remote, two concurrent processes — because the race is the behaviour.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+from tests.repo_paths import REPO_ROOT
+
+_SCRIPT = REPO_ROOT / ".lefthook" / "scripts" / "push_once.py"
+
+
+def _git(cwd: Path, *args: str) -> str:
+    done = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=True)
+    return done.stdout.strip()
+
+
+@pytest.fixture(name="clone")
+def clone_fixture(tmp_path: Path) -> Path:
+    """A checkout with an `origin` whose branch is at the same tip."""
+    remote = tmp_path / "remote.git"
+    subprocess.run(["git", "init", "--bare", "-b", "main", str(remote)], check=True)
+    work = tmp_path / "work"
+    subprocess.run(["git", "clone", str(remote), str(work)], check=True)
+    _git(work, "config", "user.email", "t@example.com")
+    _git(work, "config", "user.name", "t")
+    (work / "a.txt").write_text("one\n")
+    _git(work, "add", "a.txt")
+    _git(work, "commit", "-m", "one")
+    _git(work, "push", "-u", "origin", "main")
+    return work
+
+
+def _run(cwd: Path, *args: str, env: dict | None = None, timeout: float = 120.0):
+    environment = {**os.environ, **(env or {})}
+    return subprocess.run(
+        [sys.executable, str(_SCRIPT), *args],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        check=False,
+        env=environment,
+        timeout=timeout,
+    )
+
+
+def test_a_tip_the_remote_already_has_runs_nothing_and_says_so(clone: Path):
+    done = _run(clone, "server-tests", "--", "sh", "-c", "echo RAN_THE_SUITE")
+
+    assert done.returncode == 0
+    assert "RAN_THE_SUITE" not in done.stdout
+    assert "skipped" in done.stdout
+    assert "origin/main already contains this tip" in done.stdout
+
+
+def test_a_tip_the_remote_does_not_have_still_runs_its_own_suite(clone: Path):
+    (clone / "b.txt").write_text("two\n")
+    _git(clone, "add", "b.txt")
+    _git(clone, "commit", "-m", "two")
+
+    done = _run(clone, "server-tests", "--", "sh", "-c", "echo RAN_THE_SUITE")
+
+    assert done.returncode == 0
+    assert "RAN_THE_SUITE" in done.stdout
+
+
+def test_the_second_push_of_one_ref_waits_and_then_skips(clone: Path, tmp_path: Path):
+    """The guard, end to end: the second waits on the first, then runs nothing.
+
+    The first holds the lock while its 'suite' pushes the new commit. The second
+    starts while that runs, so it must wait — and when it gets the lock the
+    remote carries the tip, so it exits 0 without a second suite.
+    """
+    (clone / "b.txt").write_text("two\n")
+    _git(clone, "add", "b.txt")
+    _git(clone, "commit", "-m", "two")
+    marker = tmp_path / "suite-runs"
+
+    first = subprocess.Popen(
+        [
+            sys.executable,
+            str(_SCRIPT),
+            "server-tests",
+            "--",
+            "sh",
+            "-c",
+            f'echo ran >>"{marker}"; sleep 1; git push origin main',
+        ],
+        cwd=clone,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    # Let the first take the lock before the second asks for it.
+    deadline = time.monotonic() + 10
+    while not marker.exists() and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert marker.exists(), "the first push never started its suite"
+
+    second = _run(
+        clone,
+        "server-tests",
+        "--",
+        "sh",
+        "-c",
+        f'echo ran >>"{marker}"; echo RAN_THE_SUITE',
+        env={
+            "LOREGARDEN_PUSH_LOCK_WAIT_SECONDS": "60",
+            "LOREGARDEN_PUSH_LOCK_POLL_SECONDS": "0.05",
+        },
+    )
+    first_out = first.communicate(timeout=120)[0]
+
+    assert first.returncode == 0, first_out
+    assert second.returncode == 0
+    assert "waiting for it" in second.stdout
+    assert "RAN_THE_SUITE" not in second.stdout
+    assert marker.read_text().count("ran") == 1, "the suite ran twice"
+
+
+def test_a_lock_that_never_comes_free_runs_the_suite_rather_than_dropping_it(
+    clone: Path, tmp_path: Path
+):
+    """Waiting out the holder is not a reason to leave a commit untested."""
+    (clone / "b.txt").write_text("two\n")
+    _git(clone, "add", "b.txt")
+    _git(clone, "commit", "-m", "two")
+    holding = tmp_path / "holding"
+    holder = subprocess.Popen(
+        [
+            sys.executable,
+            str(_SCRIPT),
+            "server-tests",
+            "--",
+            "sh",
+            "-c",
+            f"touch {holding}; sleep 30",
+        ],
+        cwd=clone,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        deadline = time.monotonic() + 10
+        while not holding.exists():
+            assert time.monotonic() < deadline, "the holder never took the lock"
+            time.sleep(0.02)
+        done = _run(
+            clone,
+            "server-tests",
+            "--",
+            "sh",
+            "-c",
+            "echo RAN_THE_SUITE",
+            env={"LOREGARDEN_PUSH_LOCK_WAIT_SECONDS": "1"},
+        )
+    finally:
+        holder.kill()
+        holder.wait(timeout=30)
+
+    assert done.returncode == 0
+    assert "RAN_THE_SUITE" in done.stdout
+    assert "never finished" in done.stderr
+
+
+def test_usage_without_a_command_is_refused(clone: Path):
+    assert _run(clone, "server-tests").returncode == 2
+    assert _run(clone, "server-tests", "--").returncode == 2
+
+
+def test_two_pushers_with_different_tmpdirs_still_share_one_lock(clone: Path, tmp_path: Path):
+    """The lock lives in the repository, not in whichever TMPDIR each push inherited.
+
+    This machine points an interactive shell's TMPDIR at a scratch volume while
+    the control plane's own pushes inherit launchd's. Keyed under `$TMPDIR` the
+    two pushes of one branch took two different lock files, and both ran a heavy
+    suite — the race the guard exists for, straight through it.
+    """
+    (clone / "b.txt").write_text("two\n")
+    _git(clone, "add", "b.txt")
+    _git(clone, "commit", "-m", "two")
+    marker = tmp_path / "suite-runs"
+    first_tmp = tmp_path / "tmp-one"
+    second_tmp = tmp_path / "tmp-two"
+    first_tmp.mkdir()
+    second_tmp.mkdir()
+
+    first = subprocess.Popen(
+        [
+            sys.executable,
+            str(_SCRIPT),
+            "server-tests",
+            "--",
+            "sh",
+            "-c",
+            f'echo ran >>"{marker}"; sleep 1; git push origin main',
+        ],
+        cwd=clone,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        env={**os.environ, "TMPDIR": str(first_tmp)},
+    )
+    deadline = time.monotonic() + 10
+    while not marker.exists() and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert marker.exists(), "the first push never started its suite"
+
+    second = _run(
+        clone,
+        "server-tests",
+        "--",
+        "sh",
+        "-c",
+        f'echo ran >>"{marker}"; echo RAN_THE_SUITE',
+        env={
+            "TMPDIR": str(second_tmp),
+            "LOREGARDEN_PUSH_LOCK_WAIT_SECONDS": "60",
+            "LOREGARDEN_PUSH_LOCK_POLL_SECONDS": "0.05",
+        },
+    )
+    first_out = first.communicate(timeout=120)[0]
+
+    assert first.returncode == 0, first_out
+    assert second.returncode == 0
+    assert "waiting for it" in second.stdout
+    assert marker.read_text().count("ran") == 1, "the suite ran twice"
+
+
+def test_the_lock_is_in_the_git_common_directory_and_a_worktree_shares_it(clone: Path):
+    """Every worktree of one repository locks the same file, whatever its TMPDIR."""
+    sys.path.insert(0, str(_SCRIPT.parent))
+    try:
+        import push_once
+    finally:
+        sys.path.pop(0)
+
+    here = Path.cwd()
+    os.chdir(clone)
+    try:
+        repo, branch = push_once.ref_key()
+        from_checkout = push_once.lock_path(repo, branch)
+        assert from_checkout.parent.parent == (clone / ".git").resolve()
+
+        linked = clone.parent / "linked"
+        _git(clone, "worktree", "add", "-b", "side", str(linked), "main")
+        os.chdir(linked)
+        linked_repo, linked_branch = push_once.ref_key()
+        linked_lock = push_once.lock_path(linked_repo, linked_branch)
+        assert linked_lock.parent == from_checkout.parent
+        assert linked_repo == repo
+    finally:
+        os.chdir(here)

@@ -9,8 +9,9 @@ from __future__ import annotations
 import logging
 import os
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -31,8 +32,9 @@ from loregarden.models.domain import (
 from loregarden.models.domain.chat_wait_enums import ChatWaitRefuseReason, ChatWaitStatus
 from loregarden.models.domain.chat_wait_tables import ChatWait
 from loregarden.models.domain.enums import utcnow
-from loregarden.services.process_identity import identify, session_of
+from loregarden.services.process_identity import identify, liveness, session_of
 from loregarden.services.runs.run_concurrency import TRIAGE_STAGE_KEY
+from loregarden.services.runs.run_output_files import recorded_exit_status
 from pydantic import BaseModel
 from sqlmodel import Session, col, select
 
@@ -41,8 +43,12 @@ logger = logging.getLogger(__name__)
 WAIT_CEILING_SECONDS = 7200
 #: Continuations in a row that moved no work before the thread stops continuing.
 MAX_CHAT_WAIT_CONTINUATIONS = 3
-#: Continuations in a row before the thread stops, however much each one moved:
-#: a loop that pushes a new commit every turn and never goes green still ends.
+#: Continuations before the thread stops, however much each one moved: a loop
+#: that pushes a new commit every turn and never goes green still ends. Counted
+#: over every turn descended from the one a person or a Drive wake started, not
+#: one path through them: a turn that registers several waits branches, and on
+#: 2026-12-16 a Drive thread ran 42 turns from one answer while no single path
+#: reached 12 (`continuations_since`).
 MAX_CHAT_WAIT_CHAIN = 12
 
 _UNIT_SEP = "\x1f"
@@ -61,25 +67,73 @@ class ContinuationPayload:
     log_tail: str
     command: str
     log_path: str
+    #: When the wait was registered, so the prompt can tell this child's `.rc`
+    #: from one an earlier child left at the same log path.
+    registered_at: datetime
+
+
+def take_continuations(session: Session, run_id: str) -> list[ContinuationPayload]:
+    """Every payload persisted on the waits this continuation reports, oldest first.
+
+    One turn reports every child of its thread that had exited when it started
+    (`chat_wait_watch._finished_riders`), so a run can carry several.
+    """
+    waits = session.exec(
+        select(ChatWait)
+        .where(ChatWait.continuation_run_id == run_id)
+        .order_by(col(ChatWait.registered_at))
+    ).all()
+    return [
+        ContinuationPayload(
+            exit_code=wait.exit_code,
+            log_tail=wait.log_tail,
+            command=wait.command,
+            log_path=wait.log_path,
+            registered_at=wait.registered_at,
+        )
+        for wait in waits
+        if wait.log_tail is not None
+    ]
 
 
 def take_continuation(session: Session, run_id: str) -> ContinuationPayload | None:
-    """Read the payload persisted on the wait before this continuation was scheduled."""
-    wait = session.exec(select(ChatWait).where(ChatWait.continuation_run_id == run_id)).first()
-    if wait is None or wait.log_tail is None:
+    """The newest payload this continuation reports, or None for a turn no wait started."""
+    payloads = take_continuations(session, run_id)
+    return payloads[-1] if payloads else None
+
+
+def continuation_prompt(session: Session, run_id: str | None) -> list[str] | None:
+    """The prompt sections for every child this continuation reports, or None.
+
+    None for a turn no wait started: the operator's or a Drive wake's.
+    """
+    payloads = take_continuations(session, run_id) if run_id else []
+    if not payloads:
         return None
-    return ContinuationPayload(
-        exit_code=wait.exit_code,
-        log_tail=wait.log_tail,
-        command=wait.command,
-        log_path=wait.log_path,
-    )
+    blocks: list[str] = []
+    for index, payload in enumerate(payloads):
+        blocks += continuation_blocks(
+            payload.exit_code,
+            payload.log_tail,
+            payload.command,
+            payload.log_path,
+            registered_at=payload.registered_at,
+            first=index == 0,
+        )
+    return blocks
 
 
-def attach_continuation_run(session: Session, wait: ChatWait, run_id: str) -> None:
-    """Bind the minted run before schedule_* so execute can find the payload."""
-    wait.continuation_run_id = run_id
-    session.add(wait)
+def attach_continuation_run(
+    session: Session, wait: ChatWait, run_id: str, riders: Sequence[ChatWait] = ()
+) -> None:
+    """Bind the minted run before schedule_* so execute can find every payload.
+
+    ``riders`` are the thread's other children that had already exited: bound
+    in the same commit, so the turn's prompt can never be built without them.
+    """
+    for bound in (wait, *riders):
+        bound.continuation_run_id = run_id
+        session.add(bound)
     session.commit()
 
 
@@ -105,6 +159,14 @@ def thread_key(
             raise ValueError("workspace_slug and branch are required for BRANCH_TRIAGE")
         return f"{workspace_slug}{_UNIT_SEP}{branch}"
     raise ValueError(f"chat wait is not offered on {surface.value}")
+
+
+def branch_thread_parts(key: str) -> tuple[str, str]:
+    """``(workspace_slug, branch)`` of a BRANCH_TRIAGE ``thread_key``."""
+    slug, sep, branch = key.partition(_UNIT_SEP)
+    if not sep:
+        raise ValueError(f"{key!r} is not a branch thread key")
+    return slug, branch
 
 
 def outstanding_all(session: Session, surface: ChatSurface, key: str) -> list[ChatWait]:
@@ -134,9 +196,51 @@ def outstanding_for(session: Session, surface: ChatSurface, key: str) -> ChatWai
     return waits[0] if waits else None
 
 
-def _already_registered(session: Session, surface: ChatSurface, key: str, pid: int) -> bool:
-    """This exact child is already watched — a repeated call, not a second child."""
-    return any(wait.pid == pid for wait in outstanding_all(session, surface, key))
+def watching(session: Session, surface: ChatSurface, key: str) -> list[dict[str, Any]]:
+    """What this thread is already watching, for a turn that is about to register.
+
+    A turn cannot read `chat_waits`, so without this the only safe-looking move
+    is to register again — which is how one merge-queue entry came to be watched
+    three times and to wake the thread three times (lg-carry-product-3369).
+    """
+    return [
+        {
+            "wait_id": wait.id,
+            "pid": wait.pid,
+            "command": wait.command,
+            "log_path": wait.log_path,
+            "alive": liveness(wait.pid, wait.pid_identity) is ProcessState.ALIVE,
+        }
+        for wait in outstanding_all(session, surface, key)
+    ]
+
+
+def _duplicate_watch(
+    session: Session,
+    surface: ChatSurface,
+    key: str,
+    pid: int,
+    command: str,
+    log_path: str,
+) -> ChatWait | None:
+    """The outstanding wait this registration would duplicate, or None.
+
+    The same pid is the same child — a repeated call. The same *command* or the
+    same *log file* with a live child is the same work watched twice: a second
+    row would wake the thread a second time for one event. The log file is the
+    broader identity of the two, because the command is free text a later turn
+    can annotate ("… (census fix for #1425)") while still naming one child's
+    output; two live children writing one log cannot both be the thing watched.
+    A matching wait whose child is gone blocks nothing: that is a retry of work
+    that ended, and the new child is the one to watch.
+    """
+    for wait in outstanding_all(session, surface, key):
+        if wait.pid == pid:
+            return wait
+        same_work = wait.command == command or wait.log_path == log_path
+        if same_work and liveness(wait.pid, wait.pid_identity) is ProcessState.ALIVE:
+            return wait
+    return None
 
 
 #: A ref `git push` updated ("   1a2b3c4..5d6e7f8  HEAD -> branch", "* [new branch]
@@ -192,21 +296,78 @@ def continuation_chain(session: Session, run_id: str) -> ContinuationChain:
     idle = length = 0
     counting_idle = True
     while length < MAX_CHAT_WAIT_CHAIN:
-        parent = session.exec(
-            select(ChatWait).where(
-                ChatWait.continuation_run_id == run_id,
-                ChatWait.status == ChatWaitStatus.CONTINUED,
-            )
-        ).first()
-        if parent is None:
+        parents = _parents(session, run_id)
+        if not parents:
             break
         length += 1
-        if counting_idle and moved_work(parent.exit_code, parent.log_tail):
+        moved = any(moved_work(parent.exit_code, parent.log_tail) for parent in parents)
+        if counting_idle and moved:
             counting_idle = False
         elif counting_idle:
             idle += 1
-        run_id = parent.origin_run_id
+        run_id = parents[0].origin_run_id
     return ContinuationChain(idle=idle, length=length)
+
+
+def _parents(session: Session, run_id: str) -> list[ChatWait]:
+    """The waits ``run_id`` continued, newest first: several when it reported
+    several children. The newest one's origin is the link the walk follows."""
+    return list(
+        session.exec(
+            select(ChatWait)
+            .where(
+                ChatWait.continuation_run_id == run_id,
+                ChatWait.status == ChatWaitStatus.CONTINUED,
+            )
+            .order_by(col(ChatWait.registered_at).desc())
+        ).all()
+    )
+
+
+def continuations_since(session: Session, root_run_id: str) -> int:
+    """How many continuation turns descend from ``root_run_id``, on every branch.
+
+    A turn that registers two waits gets two children, each of which may do the
+    same, so a path's length says nothing of the total. This counts the tree,
+    which is what the operator pays for. ``seen`` only guards a row written by hand.
+    """
+    seen = {root_run_id}
+    frontier = [root_run_id]
+    while frontier:
+        children = session.exec(
+            select(ChatWait.continuation_run_id).where(
+                col(ChatWait.origin_run_id).in_(frontier),
+                ChatWait.status == ChatWaitStatus.CONTINUED,
+                col(ChatWait.continuation_run_id).is_not(None),
+            )
+        ).all()
+        frontier = [run for run in set(children) if run and run not in seen]
+        seen.update(frontier)
+    return len(seen) - 1
+
+
+def chain_root(session: Session, run_id: str) -> str:
+    """The turn a person or a Drive wake started, that ``run_id`` continues.
+
+    Unbounded by ``MAX_CHAT_WAIT_CHAIN``, which bounds how many turns may follow
+    it, not how far back its start is. Each link names an older run, so the walk
+    ends; ``seen`` only guards a row written by hand.
+    """
+    seen: set[str] = set()
+    while run_id not in seen:
+        seen.add(run_id)
+        parents = _parents(session, run_id)
+        if not parents:
+            break
+        run_id = parents[0].origin_run_id
+    return run_id
+
+
+def drive_off_copy(command: str, log_path: str) -> str:
+    return (
+        f"Drive is off, so {command} finishing did not start another turn here "
+        f"— turn Drive on, or ask here. Its log is {log_path}."
+    )
 
 
 class WaitLanding(BaseModel):
@@ -329,21 +490,141 @@ def read_wait_log(wait: ChatWait, *, max_bytes: int = WAIT_LOG_TAIL_BYTES) -> Wa
     )
 
 
+@dataclass(frozen=True)
+class ExitReading:
+    """What a wait's own ``.rc`` says, and why there is no code when there is none.
+
+    A log path is reused — ``/tmp/mqwait-1424.log`` is written by every wait on
+    that PR — so the file alone does not say whose exit it records. Only a
+    ``.rc`` written after the wait was registered can be this child's.
+    """
+
+    #: The exit code of this wait's child, or None for "never found out".
+    code: int | None
+    #: When this wait's own ``.rc`` was written, for the prompt's "Exited:" line.
+    recorded_at: datetime | None = None
+    #: Set when an ``.rc`` was present but predates the wait, and was ignored.
+    stale_rc_at: datetime | None = None
+
+
+def read_exit(log_path: str, registered_at: datetime) -> ExitReading:
+    """This wait's exit code, never an earlier child's at the same log path.
+
+    `lg-carry-product-3370`: on 2026-12-15 `/tmp/mqwait-1424.log.rc` held a 1
+    written four minutes before the live wait that shared its log path. Reported
+    as that wait's status it would have told a turn to redo work still running.
+    An `.rc` older than the registration is evidence about a different command,
+    so it yields no code at all.
+    """
+    written = exit_recorded_at(log_path)
+    if written is None:
+        return ExitReading(code=None)
+    registered = as_utc(registered_at)
+    if written < registered:
+        logger.warning(
+            "Ignoring %s.rc: written %s, before this wait was registered at %s. "
+            "It records an earlier child that reused the log path.",
+            log_path,
+            written.isoformat(),
+            registered.isoformat(),
+        )
+        return ExitReading(code=None, stale_rc_at=written)
+    return ExitReading(code=recorded_exit_status(Path(f"{log_path}.rc")), recorded_at=written)
+
+
+def exit_recorded_at(log_path: str) -> datetime | None:
+    """When the wrapper wrote ``{log_path}.rc``, which is when the child exited.
+
+    The mtime, not a column: the wrapper writes the file and nothing else
+    records the moment. None means no ``.rc``, the same "never found out" that
+    `recorded_exit_status` reports for the code itself.
+    """
+    try:
+        written = Path(f"{log_path}.rc").stat().st_mtime
+    except FileNotFoundError:
+        # silent-ok: no `.rc` is the expected state of a child still in flight,
+        # and of one whose wrapper died before writing it. The caller omits the
+        # line rather than guessing an exit time.
+        return None
+    except OSError:
+        logger.warning("Could not stat the exit-code file %s.rc", log_path, exc_info=True)
+        return None
+    return datetime.fromtimestamp(written, tz=timezone.utc)
+
+
+def held_for_text(delta: timedelta) -> str:
+    """``1h41m`` / ``7m`` / ``12s`` — how long a wake sat between exit and delivery."""
+    seconds = max(0, int(delta.total_seconds()))
+    hours, rest = divmod(seconds, 3600)
+    minutes, secs = divmod(rest, 60)
+    if hours:
+        return f"{hours}h{minutes:02d}m"
+    if minutes:
+        return f"{minutes}m"
+    return f"{secs}s"
+
+
 def continuation_blocks(
-    exit_code: int | None, log_tail: str, command: str, log_path: str
+    exit_code: int | None,
+    log_tail: str,
+    command: str,
+    log_path: str,
+    *,
+    registered_at: datetime,
+    first: bool = True,
 ) -> list[str]:
-    """Prompt sections for a turn the control plane started because a wait exited."""
-    exit_text = "unknown — no .rc file" if exit_code is None else str(exit_code)
-    return [
-        "## Background operation finished",
-        "This is a new turn started by the control plane because a registered "
-        "background operation exited. The operator did not send a message.",
+    """Prompt sections for a turn the control plane started because a wait exited.
+
+    ``first`` is False for each further child the same turn reports: it gets its
+    own heading, without repeating why the turn started.
+    """
+    reading = read_exit(log_path, registered_at)
+    if exit_code is not None:
+        exit_text = str(exit_code)
+    elif reading.stale_rc_at is not None:
+        exit_text = (
+            "unknown — the only .rc file at this log path was written "
+            f"{as_utc(reading.stale_rc_at).isoformat()}, before this wait was "
+            "registered, so it records an earlier child and not this one"
+        )
+    else:
+        exit_text = "unknown — no .rc file"
+    heading = (
+        [
+            "## Background operation finished",
+            "This is a new turn started by the control plane because a registered "
+            "background operation exited. The operator did not send a message.",
+        ]
+        if first
+        else [
+            "## Another background operation finished",
+            "This one had also exited when the turn started. Read every result "
+            "below before acting: one turn answers them all.",
+        ]
+    )
+    blocks = [
+        *heading,
         f"Command: {command}",
         f"Exit code: {exit_text}",
+    ]
+    # A wake is held on every poll while the thread has a turn in flight
+    # (`chat_wait_watch.held_by_a_turn_in_flight`), so on a busy thread it can
+    # arrive hours after the child exited, worded exactly like a fresh one. Say
+    # when, or the turn re-pushes a commit the branch has already moved past.
+    exited = reading.recorded_at
+    if exited is not None:
+        blocks.append(
+            f"Exited: {as_utc(exited).isoformat()}, "
+            f"{held_for_text(utcnow() - exited)} before this turn started — "
+            "re-read the repository and the ledger before acting on it, since "
+            "both may have moved in that time."
+        )
+    blocks += [
         f"Log path: {log_path}",
         "Log tail:",
         log_tail or "",
     ]
+    return blocks
 
 
 def stop_copy(command: str, log_path: str) -> str:
@@ -353,10 +634,35 @@ def stop_copy(command: str, log_path: str) -> str:
     )
 
 
+def superseded_copy(command: str, log_path: str, *, by_wait_id: str) -> str:
+    """One child, one wake. A thread that watched one command more than once
+    (lg-carry-product-3369) settles the extra rows against the one that woke it,
+    rather than starting a turn apiece for a single event."""
+    return (
+        f"Stopped waiting for {command}: this thread already watched the same "
+        f"command, and wait {by_wait_id} reported it. "
+        f"Nothing was killed — the log is still at {log_path}."
+    )
+
+
 def timeout_copy(command: str, log_path: str) -> str:
     return (
         f"Gave up waiting for {command} after 2 hours. "
         f"The process was not killed — ask again, or watch {log_path}."
+    )
+
+
+def held_out_copy(command: str, log_path: str, exited_at: datetime | None) -> str:
+    """A child that exited while its thread was busy, and no turn read it in time.
+
+    Never "the process was not killed": it had already exited. Saying it was
+    still running (the timeout copy) sent operators looking for a live process.
+    """
+    when = f" at {as_utc(exited_at).isoformat()}" if exited_at is not None else ""
+    return (
+        f"{command} finished{when} while this thread was busy with another turn, "
+        f"and no turn read its result within 2 hours, so none will. "
+        f"Its output is in {log_path}."
     )
 
 
@@ -440,8 +746,23 @@ def cancel_wait(session: Session, surface: ChatSurface, key: str) -> ChatWait | 
     return wait
 
 
-def _refuse(reason: ChatWaitRefuseReason) -> dict[str, Any]:
-    return {"ok": False, "error_kind": reason.value}
+def _refuse(
+    reason: ChatWaitRefuseReason,
+    *,
+    existing: ChatWait | None = None,
+    watched: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {"ok": False, "error_kind": reason.value}
+    if existing is not None:
+        payload["already_watching"] = {
+            "wait_id": existing.id,
+            "pid": existing.pid,
+            "command": existing.command,
+            "log_path": existing.log_path,
+        }
+    if watched is not None:
+        payload["watching"] = watched
+    return payload
 
 
 def _locator_family(
@@ -476,7 +797,13 @@ def _bound_running_run(session: Session, run_id: str | None, stage_key: str) -> 
     return run
 
 
-def _running_home_origin(session: Session, chat_session_id: str) -> AgentRun | None:
+def running_home_origin(session: Session, chat_session_id: str) -> AgentRun | None:
+    """The RUNNING origin turn of this Home thread, or None.
+
+    Public because a chat turn's own declarations are bound to the same run a
+    wait is (`services.chat_turn_tickets`): the thread id is what the agent
+    knows, and the run behind it is what the record hangs on.
+    """
     pending = session.exec(
         select(BaxterChatMessage)
         .where(
@@ -524,7 +851,7 @@ def _running_origin(
             )
         ).first()
     if surface is ChatSurface.HOME and chat_session_id:
-        return _running_home_origin(session, chat_session_id)
+        return running_home_origin(session, chat_session_id)
     if surface is ChatSurface.BRANCH_TRIAGE and workspace_slug and branch:
         return _running_branch_origin(session, workspace_slug, branch)
     return None
@@ -604,8 +931,13 @@ def register(
     if origin is None:
         return _refuse(ChatWaitRefuseReason.NO_IN_FLIGHT_TURN)
 
-    if _already_registered(session, surface, key, pid):
-        return _refuse(ChatWaitRefuseReason.ALREADY_WAITING)
+    duplicate = _duplicate_watch(session, surface, key, pid, command, log_path)
+    if duplicate is not None:
+        return _refuse(
+            ChatWaitRefuseReason.ALREADY_WAITING,
+            existing=duplicate,
+            watched=watching(session, surface, key),
+        )
 
     reading = identify(pid)
     if reading.state is not ProcessState.ALIVE or not reading.stamp:
@@ -630,4 +962,9 @@ def register(
     session.add(wait)
     session.commit()
     session.refresh(wait)
-    return {"ok": True, "wait_id": wait.id, "deadline": as_utc(wait.deadline).isoformat()}
+    return {
+        "ok": True,
+        "wait_id": wait.id,
+        "deadline": as_utc(wait.deadline).isoformat(),
+        "watching": watching(session, surface, key),
+    }

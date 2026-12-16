@@ -12,6 +12,7 @@ from datetime import datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
+from loregarden.api.initiatives import DRIVE_ON_REFUSED
 from loregarden.models.domain import (
     AutopilotAction,
     AutopilotEvent,
@@ -521,7 +522,11 @@ def test_turning_drive_on_clears_its_last_stop(db_session, initiative, thread):
 
 
 def test_the_drive_switch_on_the_initiatives_api(client: TestClient, initiative, thread):
-    response = client.patch(f"/api/initiatives/{initiative.id}/drive", json={"enabled": True})
+    response = client.patch(
+        f"/api/initiatives/{initiative.id}/drive",
+        json={"enabled": True},
+        headers={"Origin": "http://localhost:5173"},
+    )
 
     assert response.status_code == 200, response.text
     drive = response.json()["drive"]
@@ -530,6 +535,29 @@ def test_the_drive_switch_on_the_initiatives_api(client: TestClient, initiative,
     assert drive["last_wake"] is None
     refused = client.patch(f"/api/initiatives/{initiative.id}/drive", json={})
     assert refused.status_code == 422
+
+
+def test_only_a_browser_turns_drive_on(client: TestClient, db_session, initiative, thread):
+    """2026-12-15: the Drive thread's agent read Drive off and curled it back on.
+
+    A browser sends ``Origin`` on every PATCH; an agent's ``curl`` sends none."""
+    url = f"/api/initiatives/{initiative.id}/drive"
+
+    refused = client.patch(url, json={"enabled": True})
+
+    assert refused.status_code == 403
+    assert refused.json()["detail"] == DRIVE_ON_REFUSED
+    plan = db_session.get(InitiativePlan, initiative.id)
+    assert plan is None or plan.drive is False
+    assert (
+        client.patch(url, json={"enabled": True}, headers={"Origin": "tauri://localhost"}).json()[
+            "drive"
+        ]["enabled"]
+        is True
+    )
+    turned_off = client.patch(url, json={"enabled": False})
+    assert turned_off.status_code == 200, turned_off.text
+    assert turned_off.json()["drive"]["enabled"] is False
 
 
 def test_a_wake_names_a_few_conditions_per_trigger_and_counts_the_rest():

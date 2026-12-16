@@ -4,6 +4,7 @@ import os
 import shutil
 import subprocess
 import time
+import warnings
 from collections.abc import Callable
 from contextlib import ExitStack
 from pathlib import Path
@@ -139,6 +140,9 @@ _ENGINE_BINDINGS = (
     # The CI poll loop and the webhook's poll-now open their own sessions.
     "loregarden.services.ci_poll_scheduler.engine",
     "loregarden.api.ci.engine",
+    # A gate lease's heartbeat renews from a thread of its own, which cannot
+    # share the caller's Session.
+    "loregarden.services.gates.gate_capacity.engine",
 )
 
 
@@ -654,7 +658,45 @@ def isolated_db_fixture(tmp_path_factory, monkeypatch, request, schema_template)
     # Chat attachments are files beside the database; keep them beside this one.
     monkeypatch.setattr(settings, "chat_attachments_dir", database.parent / "chat-attachments")
     monkeypatch.setattr(settings, "review_captures_dir", database.parent / "review-captures")
-    return engine
+    yield engine
+    # Removed here, not left to pytest: `tmp_path_factory` prunes only *between*
+    # runs (its last three numbered roots), never inside one. Every test in this
+    # suite is handed a ~3 MB copy of the schema template, so a full 5877-test run
+    # accumulated about 17 GB on a 14 GB scratch volume and died of ENOSPC inside
+    # whichever test happened to be writing (lg-carry-product-3354, four times).
+    # The run temp reaper cannot reach this: the space is held by the *live* run.
+    #
+    # The *contents* go, and the numbered directory itself stays. `mktemp`
+    # numbers a new root by scanning for the highest existing `pytest-db<N>`, so
+    # removing the directory makes the next test reuse the same number, the same
+    # database path, and therefore the same `sqlite:///…` URL. Anything keyed by
+    # that URL then reads the previous test's answer out of a live cache:
+    # `cached_duration_stats` keeps a per-URL entry for 300s, and four
+    # `test_queue_estimates` tests read one test's medians (540s) in another, or
+    # read `None` where their own history was. An empty directory costs an inode
+    # and keeps the numbering monotonic.
+    engine.dispose()
+    failures: list[str] = []
+    for child in database.parent.iterdir():
+        if child.is_dir() and not child.is_symlink():
+            # `onerror`, not `onexc`: this suite runs on 3.11, where `onexc` does not exist.
+            shutil.rmtree(
+                child,
+                onerror=lambda _func, path, exc_info: failures.append(f"{path}: {exc_info[1]}"),
+            )
+        else:
+            try:
+                child.unlink()
+            except OSError as exc:
+                failures.append(f"{child}: {exc}")
+    if failures:
+        # Loud, not ignored: a teardown that silently keeps the tree is how the
+        # volume filled in the first place, and a suite that leaks 3 MB a test
+        # dies thousands of tests later inside something unrelated.
+        warnings.warn(
+            f"isolated_db could not remove {database.parent}: {'; '.join(failures)}",
+            stacklevel=1,
+        )
 
 
 def _bind_engine(monkeypatch, engine) -> None:

@@ -79,3 +79,7 @@ mutation-out/
 # run (mutmut's also_copy resolves against server/ and only copies
 # top-level files). Its trap removes it; a SIGKILL would not.
 server/mutmut_killers.py
+
+# A chat wait writes its child exit code beside its log ("$2.rc"); a run whose log
+# path was empty drops a bare .rc here, and the orchestrator sweep commits it.
+.rc

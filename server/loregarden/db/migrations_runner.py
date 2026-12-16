@@ -9,6 +9,7 @@ a separate job with no knowledge of any individual migration.
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 
 from loregarden.db.migration_ledger import prune_renumbered
 from sqlalchemy import Connection, Engine, inspect, text
@@ -34,6 +35,23 @@ def _applied_ids(conn: Connection) -> set[str]:
     return {row[0] for row in rows}
 
 
+def _build_checkout() -> Path:
+    """The checkout this build's code was imported from.
+
+    Named in the refusal because "check out the matching revision" named no
+    checkout, and a reader could not tell the dev server's build from the CLI's
+    from the worktree the turn was running in (lg-carry-product-3368). Read off
+    `__file__`, not `settings.repo_root`, which the CLI points at the primary
+    checkout to reach the shared database — the stale code is wherever this
+    module came from.
+    """
+    here = Path(__file__).resolve()
+    for parent in here.parents:
+        if (parent / "agent_context").is_dir() and (parent / "server").is_dir():
+            return parent
+    return here.parent
+
+
 def _warn_if_database_is_ahead(applied_ids: set[str], known_ids: set[str]) -> list[str]:
     """Flag migrations this build has never heard of.
 
@@ -52,9 +70,12 @@ def _warn_if_database_is_ahead(applied_ids: set[str], known_ids: set[str]) -> li
         logger.error(
             "Database has migrations this build does not know about: %s. It was "
             "migrated by newer code, and data those migrations rewrote may not be "
-            "readable here. Check out the matching revision rather than running "
-            "against it.",
+            "readable here. This build is the code in '%s' — bring that tree up to "
+            "the base (`git -C '%s' merge --ff-only origin/<base>`) rather than "
+            "running against it.",
             ", ".join(unknown),
+            _build_checkout(),
+            _build_checkout(),
         )
     return unknown
 

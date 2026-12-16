@@ -16,6 +16,8 @@ from loregarden.services.operations.block_catalog_operations import (
 )
 from loregarden.services.operations.canary_operations import CANARY_OPERATIONS
 from loregarden.services.operations.canary_purge_operations import CANARY_PURGE_OPERATIONS
+from loregarden.services.operations.chat_history_operations import CHAT_HISTORY_OPERATIONS
+from loregarden.services.operations.chat_ticket_operations import CHAT_TICKET_OPERATIONS
 from loregarden.services.operations.chat_wait_operations import CHAT_WAIT_OPERATIONS
 from loregarden.services.operations.claude_login_operations import CLAUDE_LOGIN_OPERATIONS
 from loregarden.services.operations.conceptual import CONCEPTUAL_OPERATIONS
@@ -24,6 +26,7 @@ from loregarden.services.operations.disk_operations import DISK_OPERATIONS
 from loregarden.services.operations.docker_capacity_operations import DOCKER_CAPACITY_OPERATIONS
 from loregarden.services.operations.fallback_chain_operations import FALLBACK_CHAIN_OPERATIONS
 from loregarden.services.operations.fix_coverage_operations import FIX_COVERAGE_OPERATIONS
+from loregarden.services.operations.friction_operations import FRICTION_OPERATIONS
 from loregarden.services.operations.github_issue_operations import GITHUB_ISSUE_OPERATIONS
 from loregarden.services.operations.handoff_operations import HANDOFF_OPERATIONS
 from loregarden.services.operations.initiatives import INITIATIVES
@@ -51,6 +54,9 @@ from loregarden.services.operations.spec import (
 )
 from loregarden.services.operations.stage_asks import STAGE_ASKS
 from loregarden.services.operations.survey_queue import SURVEY_QUEUE
+from loregarden.services.operations.ticket_checkout_release_operations import (
+    TICKET_CHECKOUT_RELEASE_OPERATIONS,
+)
 from loregarden.services.operations.ticket_links import TICKET_LINKS
 from loregarden.services.operations.ticket_lists import TICKET_LISTS
 from loregarden.services.operations.ticket_reads import TICKET_READS
@@ -89,11 +95,13 @@ OPERATIONS: Mapping[OperationId, Operation] = {
         *FALLBACK_CHAIN_OPERATIONS,
         *WORKTREE_SETUP_OPERATIONS,
         *CANARY_PURGE_OPERATIONS,
+        *TICKET_CHECKOUT_RELEASE_OPERATIONS,
         *DISK_OPERATIONS,
         *BLOCK_CATALOG_OPERATIONS,
         *INTERVENTION_OPERATIONS,
         *VERSION_OPERATIONS,
         *CHAT_WAIT_OPERATIONS,
+        *CHAT_HISTORY_OPERATIONS,
         *CLAUDE_LOGIN_OPERATIONS,
         *CANARY_OPERATIONS,
         *REVIEW_OPERATIONS,
@@ -113,6 +121,8 @@ OPERATIONS: Mapping[OperationId, Operation] = {
         *VISUAL_QA_OPERATIONS,
         *UX_ANSWERS_OPERATIONS,
         *FIX_COVERAGE_OPERATIONS,
+        *FRICTION_OPERATIONS,
+        *CHAT_TICKET_OPERATIONS,
     )
 }
 

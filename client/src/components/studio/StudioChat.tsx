@@ -15,6 +15,8 @@ import { DriveActivityRow } from "../chat/DriveActivityRow";
 import { GardenBed } from "../chat/GardenBed";
 import { LiveThinkingStream } from "../chat/LiveThinkingStream";
 import { MarkdownContent } from "../chat/MarkdownContent";
+import { NoticeRun } from "../chat/NoticeRun";
+import { groupNoticeRuns } from "../chat/noticeRuns";
 import { StreamingReply } from "../chat/StreamingReply";
 import { PrimitiveParts } from "../chat/primitives/PrimitiveParts";
 import { Button } from "../ui/Button";
@@ -37,6 +39,9 @@ import {
   type ChatMessageView,
 } from "../chat/chatUtils";
 import { useStickToBottom } from "../chat/useStickToBottom";
+import { EarlierHistoryRow, JumpToLatest } from "../chat/ThreadHistoryControls";
+import type { ChatEarlierHistory } from "../../lib/chatSession";
+import { scrollScrollerToBottom } from "../../lib/scrollWithin";
 import { Textarea } from "../ui/Textarea";
 import "../chat/ChatLook.css";
 
@@ -108,6 +113,7 @@ export const StudioChatMessages = memo(function StudioChatMessages({
   trailingStatus,
   showAssistantAvatar = true,
   onPrimitiveSubmit,
+  earlierHistory,
   tabIndex,
   role,
   "aria-label": ariaLabel,
@@ -169,6 +175,11 @@ export const StudioChatMessages = memo(function StudioChatMessages({
    */
   onPrimitiveSubmit?: ThreadPrimitiveSubmit;
   /**
+   * Older history still on the server, for a thread loaded a page at a time
+   * (`ChatSession.earlierHistory`). Offered above the oldest loaded turn.
+   */
+  earlierHistory?: ChatEarlierHistory;
+  /**
    * Makes the scroller itself a tab stop, for a host whose thread can hold
    * nothing focusable (plain-text replies): without one, arrow keys and Page
    * Up/Down cannot scroll it. Pair it with `scroll-focus-ring` in `className`.
@@ -204,6 +215,8 @@ export const StudioChatMessages = memo(function StudioChatMessages({
   // `primitiveHistory` runs for the dock's artifacts panel, so the two surfaces
   // cannot disagree about a card they both render.
   const laterReplies = useMemo(() => laterUserReplies(shownMessages), [shownMessages]);
+  // Many notices in a row from the control plane read as one row (`NoticeRun`).
+  const threadItems = useMemo(() => groupNoticeRuns(shownMessages), [shownMessages]);
   // A push a later push of the same branch replaced collapses its card.
   const supersededPrCycles = useMemo(() => supersededPrCycleParts(shownMessages), [shownMessages]);
   const threadPlanIdentities = useMemo(
@@ -220,13 +233,19 @@ export const StudioChatMessages = memo(function StudioChatMessages({
   // thinking card unfolds, a primitive finishes loading and grows — the thread
   // gets taller with no new message, and the bottom slides out of view. The
   // list's own height is what has to be watched.
-  useStickToBottom(listRef, bottomRef, autoScroll, [
-    messages.length,
-    isThinking,
-    hasTrailingAsk,
-    hasTrailingStatus,
-    hasActivity,
-  ]);
+  //
+  // The newest message's id, not the count: loading older history raises the
+  // count too, and that must leave the operator where they are reading.
+  const { awayFromBottom } = useStickToBottom(
+    listRef,
+    bottomRef,
+    autoScroll,
+    [messages[messages.length - 1]?.id ?? null, isThinking, hasTrailingAsk, hasTrailingStatus, hasActivity],
+    messages[0]?.id ?? null,
+  );
+  const jumpToLatest = () => {
+    if (bottomRef.current) scrollScrollerToBottom(bottomRef.current, "smooth");
+  };
 
   const busyState: BaxterAvatarState = thinkingActivity === "typing" ? "typing" : "thinking";
   const activeState: BaxterAvatarState = isThinking ? busyState : responding ? "responding" : "idle";
@@ -343,6 +362,11 @@ export const StudioChatMessages = memo(function StudioChatMessages({
                     <MarkdownContent content={body} />
                   </div>
                 )}
+                {message.queued ? (
+                  <p className="lg-chat-queued-note" role="status">
+                    Queued: sends when {assistantLabel} finishes this turn
+                  </p>
+                ) : null}
                 {/* Copy only: forking or filing what the operator typed is not
                     something any surface offers. */}
                 <ChatMessageActions message={message} body={body} handlers={NO_MESSAGE_HANDLERS} />
@@ -452,13 +476,25 @@ export const StudioChatMessages = memo(function StudioChatMessages({
       aria-label={ariaLabel}
     >
       {leadingContent}
+      <EarlierHistoryRow history={earlierHistory} />
       <SupersededPrCycles.Provider value={supersededPrCycles}>
-        {shownMessages.map((message) => (
-          <Fragment key={message.id}>
-            {renderTurn(message)}
-            {afterTurn?.(message)}
-          </Fragment>
-        ))}
+        {threadItems.map((item) =>
+          item.kind === "message" ? (
+            <Fragment key={item.message.id}>
+              {renderTurn(item.message)}
+              {afterTurn?.(item.message)}
+            </Fragment>
+          ) : (
+            // Keyed by the run's first notice, so a notice joining the run
+            // keeps it open or closed as the operator left it.
+            <Fragment key={item.messages[0].id}>
+              <NoticeRun messages={item.messages} renderTurn={renderTurn} />
+              {item.messages.map((message) => (
+                <Fragment key={message.id}>{afterTurn?.(message)}</Fragment>
+              ))}
+            </Fragment>
+          ),
+        )}
       </SupersededPrCycles.Provider>
       {trailingActivity}
       {hasTrailingAsk ? (
@@ -539,6 +575,7 @@ export const StudioChatMessages = memo(function StudioChatMessages({
           </div>
         </div>
       ) : null}
+      {autoScroll ? <JumpToLatest visible={awayFromBottom} onJump={jumpToLatest} /> : null}
       <div ref={bottomRef} className="lg-chat-messages-tail ticket-studio-messages-tail" aria-hidden />
     </div>
   );

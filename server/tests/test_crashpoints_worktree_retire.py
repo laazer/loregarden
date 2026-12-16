@@ -40,7 +40,7 @@ from loregarden.models.domain import (
 )
 from loregarden.services.land_verification import VerifyOutcome, record_land_verification
 from loregarden.services.tickets.ticket_worktree import resolve_execution_root
-from loregarden.services.worktree_lifecycle import release_ticket_worktree
+from loregarden.services.worktree_lifecycle import ReleaseAnswer, release_ticket_worktree
 from sqlmodel import Session, select
 from tests import crashpoints
 from tests.crashpoints import Tracer
@@ -134,7 +134,10 @@ class RetireWorld:
         session = Session(self.engine)
 
         def flow(tracer: Tracer) -> None:
-            assert release_ticket_worktree(session, session.get(Ticket, self.ticket_id))
+            # lg-carry-product-3031: the answer is a typed result with no truth
+            # value, so the flow names the member it expects.
+            released = release_ticket_worktree(session, session.get(Ticket, self.ticket_id))
+            assert released.answer is ReleaseAnswer.REMOVED, released
 
         return crashpoints.run_crashing(flow, session, crash_at)
 

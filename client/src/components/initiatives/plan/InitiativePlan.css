@@ -1291,3 +1291,203 @@
     --gantt-label: 160px;
   }
 }
+
+/* Friction — which loops keep forcing a person to step in, and who owns the fix.
+   Borrowed from the schedule table above it unchanged; the one new move is the
+   ranked exit chip on each loop row. */
+
+.friction-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 8px;
+}
+
+.friction-incomplete {
+  font-size: var(--fs-small);
+}
+
+.friction-incomplete-toggle {
+  color: var(--txm);
+}
+
+.friction-incomplete-list {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: var(--fs-small);
+}
+
+.friction-filter {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.friction-filter input {
+  width: min(320px, 100%);
+}
+
+.friction-filter-count {
+  font-size: var(--fs-micro);
+  font-variant-numeric: tabular-nums;
+}
+
+.friction-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.friction-group-head {
+  margin: 0 0 4px;
+  font-family: var(--ui);
+  font-size: var(--fs-small);
+  font-weight: 500;
+  color: var(--tx);
+}
+
+.friction-sort {
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+
+.friction-sort:hover {
+  color: var(--ac2);
+}
+
+.friction-num,
+.friction-count {
+  text-align: right;
+}
+
+.friction-loop-name {
+  max-width: 34ch;
+}
+
+.friction-toggle {
+  overflow-wrap: anywhere;
+}
+
+/* Role is a closed set of short tokens, so it wraps rather than being clipped:
+   an elided role name is unreadable where a two-line one is merely tall. */
+.friction-role {
+  overflow-wrap: anywhere;
+  color: var(--txm);
+}
+
+.friction-seen {
+  white-space: nowrap;
+  color: var(--txm);
+}
+
+.friction-exits {
+  display: table-cell;
+  max-width: 26ch;
+}
+
+/* The signature move: the cheapest exit that could still close the loop, with
+   the rest of the ladder behind it. */
+.friction-chip {
+  display: inline-block;
+  margin: 0 4px 2px 0;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-family: var(--mono);
+  font-size: var(--fs-micro);
+  color: var(--tx);
+  background: color-mix(in srgb, var(--ac2) 18%, var(--bg1));
+  border: 1px solid color-mix(in srgb, var(--ac2) 45%, var(--bd));
+}
+
+.friction-chip-muted {
+  color: var(--txm);
+  background: transparent;
+  border-color: var(--bd);
+}
+
+.friction-ev-row > td {
+  padding-top: 0;
+}
+
+.friction-ev-list {
+  margin: 0;
+  padding: 0 0 0 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: var(--fs-small);
+}
+
+.friction-ev {
+  list-style: disc;
+}
+
+.friction-ev-ticket {
+  display: inline-block;
+}
+
+.friction-ev-what,
+.friction-ev-meta {
+  margin: 2px 0 0;
+}
+
+.friction-ev-meta {
+  font-size: var(--fs-micro);
+}
+
+.friction-ev-disagreement {
+  font-family: var(--mono);
+  color: var(--txm);
+}
+
+.friction-ev-loading {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 4px 0;
+}
+
+.friction-ev-skeleton {
+  height: 28px;
+}
+
+/* Phone width: the row is a stack again, as the schedule table's is. */
+@media (max-width: 640px) {
+  .friction-table,
+  .friction-table tbody,
+  .friction-table tr {
+    display: block;
+  }
+
+  .friction-table thead {
+    display: none;
+  }
+
+  .friction-table tbody th,
+  .friction-table tbody td {
+    display: block;
+    border-bottom: none;
+    padding: 2px 0;
+  }
+
+  .friction-table tbody tr {
+    border-bottom: 1px solid var(--bd);
+    padding: 8px 0;
+  }
+
+  .friction-count,
+  .friction-num {
+    text-align: left;
+  }
+
+  .friction-loop-name,
+  .friction-exits {
+    max-width: none;
+  }
+}

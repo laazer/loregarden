@@ -15,7 +15,6 @@ import {
   MessageAttachments,
 } from "../components/chat/ComposerAttachments";
 import { primitiveGallerySections } from "../components/chat/primitiveGallery";
-import { primitiveHistory } from "../components/chat/primitiveHistory";
 import { PendingApprovalsSection } from "../components/PendingApprovalsSection";
 import { Button } from "../components/ui/Button";
 import { ChatWaitStatus } from "../components/chat/ChatWaitStatus";
@@ -631,8 +630,6 @@ export function BaxterChatView({
     <ChatPromptRow prompts={prompts} disabled={promptsDisabled} onPick={(text) => respond(text)} />
   );
 
-  const primitives = useMemo(() => primitiveHistory(threadMessages), [threadMessages]);
-
   // The server's attachments per user turn; the thread view does not carry them.
   const attachmentsByMessage = useMemo(
     () =>
@@ -763,6 +760,7 @@ export function BaxterChatView({
             <div ref={threadRef} className="baxter-chat-thread baxter-chat-thread--faded" aria-live="polite">
               <StudioChatMessages
                 messages={threadMessages}
+                earlierHistory={inGallery ? undefined : chat.earlierHistory}
                 isThinking={
                   showsChatWalker(busy, chat.snapshot?.run_status) && turnApprovals.length === 0
                 }
@@ -861,7 +859,6 @@ export function BaxterChatView({
           prompts={prompts}
           promptsDisabled={promptsDisabled}
           onPrompt={(text) => respond(text)}
-          primitives={primitives}
           onJumpTo={jumpToMessage}
           onOpenGallery={openPrimitiveGallery}
           onCollapse={() => setWorkbenchOpen(false)}

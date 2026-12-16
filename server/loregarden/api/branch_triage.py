@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from loregarden.db.session import get_session
-from loregarden.models.domain import BranchDiffComment, Ticket, Workspace
+from loregarden.models.domain import BranchDiffComment, ChatSurface, Ticket, Workspace
 from loregarden.services.branch_triage_chat_service import branch_chat_snapshot
 from loregarden.services.branch_triage_run_service import (
     BranchTriageConflictError,
@@ -21,6 +21,8 @@ from loregarden.services.branch_triage_service import (
     delete_branch,
     remove_branch_worktree,
 )
+from loregarden.services.chat_queue import is_busy, queue_message, queued_view
+from loregarden.services.chat_wait import thread_key
 from loregarden.services.file_editor import checkout_editor_branch
 from loregarden.services.triage_service import send_triage_message
 from pydantic import BaseModel, Field
@@ -60,6 +62,10 @@ class BranchWorktreeRemoveRequest(BaseModel):
 
 class BranchChatMessageCreate(BaseModel):
     content: str = Field(min_length=1)
+    #: While a turn is running, keep the message and start it when that turn
+    #: ends instead of refusing it (`chat_queue`). A question card's answer
+    #: sends this; the composer does not.
+    queue_if_busy: bool = False
 
 
 def _workspace_or_404(session: Session, slug: str) -> Workspace:
@@ -234,6 +240,13 @@ def post_branch_chat_message(
     session: Session = Depends(get_session),
 ) -> dict:
     ws = _workspace_or_404(session, slug)
+    key = thread_key(ChatSurface.BRANCH_TRIAGE, workspace_slug=ws.slug, branch=branch)
+    if body.queue_if_busy and is_busy(session, ChatSurface.BRANCH_TRIAGE, key):
+        try:
+            row = queue_message(session, ChatSurface.BRANCH_TRIAGE, key, body.content)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return {"user_message": queued_view(row), "active_turn_id": None, "status": "kept"}
     try:
         user_message, assistant_message = start_branch_triage_run(session, ws, branch, body.content)
     except BranchTriageConflictError as exc:

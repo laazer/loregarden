@@ -35,7 +35,9 @@ uses, so it runs exactly what a real ticket runs:
   landing it, and every other writer on that path refuses it.
 
 **Before any ticket.** The workspace readiness preflight (`workspace_readiness`)
-runs first; a gap there is the canary's failure, found at zero tokens.
+runs first; a gap there is the canary's failure, found at zero tokens. So is
+a marker file git ignores (`canary_marker`): its change could never reach the
+branch, and found at `verify` it read as work not produced.
 
 **Settling.** A canary that reaches done passed: its cost is recorded, the
 workspace's failure card closes, and its tickets are purged. So did one parked
@@ -58,6 +60,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from datetime import date, datetime, time, timedelta
+from pathlib import Path
 
 from loregarden.config import settings
 from loregarden.models.domain import (
@@ -78,6 +81,8 @@ from loregarden.models.domain import (
 )
 from loregarden.services.autopilot_sign_off import signer_for_gate
 from loregarden.services.canary_findings import close_failure_card, file_failure_card
+from loregarden.services.canary_marker import CANARY_FILE, MARKER_FIX, marker_ignored
+from loregarden.services.canary_prompt_losses import prompt_losses_note
 from loregarden.services.canary_purge import canary_tickets, purge_canary
 from loregarden.services.exit_action_ledger import gate_is_operator_judgment_only
 from loregarden.services.orchestration_profile import (
@@ -96,9 +101,6 @@ logger = logging.getLogger(__name__)
 
 #: `Ticket.last_updated_by` on the tickets a canary creates.
 CANARY_CREATED_BY = "nightly-canary"
-#: Where the canary's one criterion asks for a change, relative to the repo root.
-CANARY_FILE = ".loregarden/canary.txt"
-
 #: Ticket states a canary cannot reach done from without a person.
 _STOPPED = frozenset({TicketState.BLOCKED, TicketState.PARKED, TicketState.WONT_DO})
 
@@ -271,9 +273,14 @@ def start_canary(
     if run is None:
         return None
 
-    gaps = workspace_gaps(workspace, resolve_workspace_root(workspace))
+    root = resolve_workspace_root(workspace)
+    gaps = workspace_gaps(workspace, root)
     if gaps:
         fail(session, run, CanaryFailurePoint.READINESS, " ".join(gap.line() for gap in gaps))
+        return run
+    unseen = _marker_unseen(root)
+    if unseen:
+        fail(session, run, CanaryFailurePoint.SETUP, unseen)
         return run
     if not profile.git.worktree:
         fail(
@@ -299,6 +306,19 @@ def start_canary(
         return run
     logger.info("Nightly canary %s started for %s (%s)", feature.external_id, workspace.slug, night)
     return run
+
+
+def _marker_unseen(root: Path) -> str:
+    """Why the canary's change could not reach its branch, or "" when it could.
+
+    Asked before any ticket: an ignored marker otherwise costs the whole
+    workflow up to `verify` and then reads as work not produced.
+    """
+    try:
+        cause = marker_ignored(root)
+    except ValueError as exc:
+        return f"whether git ignores `{CANARY_FILE}` could not be asked: {exc}"
+    return f"{cause} Fix: {MARKER_FIX}" if cause else ""
 
 
 def _create_tickets(session: Session, workspace: Workspace, run: WorkspaceCanaryRun) -> Ticket:
@@ -389,7 +409,11 @@ def fail(
 def _pass(session: Session, run: WorkspaceCanaryRun, now: datetime, *, note: str = "") -> None:
     _record_cost(session, run, now)
     run.status = CanaryStatus.PASSED
-    run.cause = note
+    # Read before the purge below deletes the artifacts it is read from.
+    losses = prompt_losses_note(session, canary_tickets(session, run))
+    if losses:
+        logger.warning("Nightly canary %s passed with prompt losses: %s", run.id, losses)
+    run.cause = " ".join(part for part in (note, losses) if part)
     session.add(run)
     session.commit()
     workspace = session.get(Workspace, run.workspace_id)

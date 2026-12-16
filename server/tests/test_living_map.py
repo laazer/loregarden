@@ -148,7 +148,10 @@ def test_a_ticket_list_caption_is_not_a_topic_and_takes_no_questions(db_session,
 
     view = living_map(db_session, MapScope.CHAT, thread.id)
 
-    assert all(item.title != "Filed this turn" for item in view.items)
+    # Filed as a card the turn sent, never as a heading for what follows it.
+    (caption,) = [item for item in view.items if item.title == "Filed this turn"]
+    assert caption.kind == MapItemKind.CARD
+    assert caption.card_kind == "ticket_list"
     ticket_topic = next(item for item in view.items if item.title == "Release checklist")
     assert view.items[-1].title == "Land it today?"
     assert view.items[-1].topic_id == ticket_topic.id
@@ -166,6 +169,141 @@ def test_every_chat_item_names_the_message_that_shows_it(db_session, chat):
 
     assert all(item.message_id for item in view.items)
     assert view.items[-1].message_id == later.id
+
+
+def test_every_card_a_turn_sent_is_filed_once_with_its_kind_and_message(db_session, chat):
+    # The workbench lists the map alone, so a card missing here is missing
+    # from the workbench, and a card filed twice is listed twice.
+    thread, say = chat
+    sent = say(
+        "assistant",
+        3,
+        {"primitive": "text", "content": "Here is the board."},
+        {"primitive": "thinking", "content": "…"},
+        {"primitive": "kanban", "title": "Release board", "ticket_ids": ["lg-x-1"]},
+        {"primitive": "edit", "content": "new text"},
+        {"primitive": "qa", "items": [{"id": "q3", "question": "Land it today?"}]},
+    )
+    # What the operator typed is not a card Baxter sent.
+    say("user", 4, {"primitive": "kanban", "title": "Pasted board"})
+
+    view = living_map(db_session, MapScope.CHAT, thread.id)
+
+    cards = [(i.card_kind, i.title, i.message_id) for i in view.items if i.kind == MapItemKind.CARD]
+    assert cards == [
+        ("kanban", "Release board", sent.id),
+        # A card that names nothing is named by its kind.
+        ("edit", "edit", sent.id),
+    ]
+    # A question card is its questions, in their state, and never also a card.
+    question = next(i for i in view.items if i.title == "Land it today?")
+    assert (question.kind, question.card_kind) == (MapItemKind.QUESTION, "qa")
+    assert all(i.card_kind for i in view.items)
+    assert len({i.id for i in view.items}) == len(view.items)
+
+
+def test_each_card_sent_is_carried_by_one_row_and_counted_as_the_thread_counts_it(db_session, chat):
+    # The Sent lens counts these keys, and it must count what the old Cards
+    # list counted: one per card the thread shows, a re-emitted plan once.
+    thread, say = chat
+    ticket = {"primitive": "ticket", "ticket_id": "lg-x-9", "title": "Kiln"}
+    plan = {
+        "primitive": "todo_list",
+        "plan_id": "Ship",
+        "title": "Ship it",
+        "items": [{"id": "a", "text": "Build"}, {"id": "b", "text": "Land"}],
+    }
+    first = say(
+        "assistant",
+        3,
+        ticket,
+        {"primitive": "kanban", "title": "Release board"},
+        {
+            "primitive": "qa",
+            "items": [{"id": "q1", "question": "Today?"}, {"id": "q2", "question": "Who?"}],
+        },
+        plan,
+    )
+    later = say(
+        "assistant",
+        4,
+        ticket,
+        {
+            **plan,
+            "items": [{"id": "a", "text": "Build", "checked": True}, {"id": "b", "text": "Land"}],
+        },
+        {"primitive": "todo_list", "owner": "user", "items": [{"id": "c", "text": "Mine"}]},
+    )
+
+    view = living_map(db_session, MapScope.CHAT, thread.id)
+
+    mine = {first.id, later.id}
+    carried = {i.title: i.card_keys for i in view.items if i.card_keys and i.message_id in mine}
+    assert carried == {
+        # Relayed twice: one row, two cards.
+        "Kiln": [f"{first.id}:0", f"{later.id}:0"],
+        "Release board": [f"{first.id}:1"],
+        # A question card is its first question's row, not a row of its own.
+        "Today?": [f"{first.id}:2"],
+        # Re-emitted under its id: one card, as the thread shows only the latest.
+        "Ship it": ["plan:id:ship"],
+        "Your checklist": [f"{later.id}:2"],
+    }
+    assert len({key for keys in carried.values() for key in keys}) == 6
+
+
+def test_an_agents_question_takes_its_state_from_the_inbox_and_is_one_item(db_session, chat):
+    thread, say = chat
+    ticket = make_ticket(db_session, workspace_id=make_workspace(db_session, slug="lm-q").id)
+    row = Approval(
+        ticket_id=ticket.id,
+        workspace_id=ticket.workspace_id,
+        kind=ApprovalKind.OPERATOR_QUESTION,
+        status=ApprovalStatus.PENDING,
+        title="Which print engine?",
+    )
+    db_session.add(row)
+    db_session.commit()
+    card = {"primitive": "operator_question", "approval_id": row.id, "ticket_id": ticket.id}
+    say("assistant", 3, card)
+    say("assistant", 4, card)
+    say("assistant", 5, {"primitive": "operator_question", "approval_id": "gone", "ticket_id": "t"})
+
+    waiting = living_map(db_session, MapScope.CHAT, thread.id)
+    row.status = ApprovalStatus.APPROVED
+    db_session.add(row)
+    db_session.commit()
+    answered = living_map(db_session, MapScope.CHAT, thread.id)
+
+    asked = [i for i in waiting.items if i.title == "Which print engine?"]
+    assert [(i.kind, i.state, i.card_kind) for i in asked] == [
+        (MapItemKind.QUESTION, MapItemState.WAITING, "operator_question")
+    ]
+    assert next(i for i in answered.items if i.id == asked[0].id).state == MapItemState.SETTLED
+    # A question whose inbox row is gone can no longer be answered.
+    assert waiting.items[-1].state == MapItemState.DROPPED
+
+
+def test_a_plan_with_every_step_done_is_settled(db_session, chat):
+    thread, say = chat
+    say(
+        "assistant",
+        5,
+        {
+            "primitive": "todo_list",
+            "plan_id": "plan-1",
+            "items": [
+                {"id": "a", "text": "Cut the branch", "checked": True},
+                {"id": "b", "text": "Tag it", "checked": True},
+            ],
+        },
+    )
+
+    view = living_map(db_session, MapScope.CHAT, thread.id)
+
+    plan = next(i for i in view.items if i.title == "Agent todo list")
+    assert plan.state == MapItemState.SETTLED
+    assert next(i for i in view.items if i.title == "Release checklist").state == MapItemState.OPEN
 
 
 def test_a_question_is_answered_by_the_reply_after_it(db_session, chat):
@@ -362,3 +500,27 @@ def test_the_api_serves_a_map_and_names_what_is_missing(client, db_session, chat
     assert missing.status_code == 404
     assert "no-such-chat" in missing.json()["detail"]
     assert bad_scope.status_code == 422
+
+
+@pytest.mark.parametrize(
+    ("raw", "label"),
+    [
+        ({"primitive": "kanban", "title": "  Board  ", "ticket_ids": []}, "Board"),
+        (
+            {
+                "primitive": "review_shots",
+                "ticket_id": "0123abcd-0000-4000-8000-000000000000",
+                "shots": [{"capture_id": f"{'a' * 32}.png", "caption": "The pane"}],
+            },
+            "The pane",
+        ),
+        ({"primitive": "ticket_workflow", "ticket_id": "lg-x-1"}, "lg-x-1"),
+        ({"primitive": "pr_cycle", "workspace_slug": "lg", "branch": "b"}, "pr cycle"),
+    ],
+)
+def test_a_card_is_named_as_the_thread_names_it(raw, label):
+    # Mirrors the browser's `primitiveLabel`: a screenshot card by its caption,
+    # never the ticket id it is filed under; a nameless card by its kind.
+    from loregarden.services.living_map.records import _PART, _card_label
+
+    assert _card_label(_PART.validate_python(raw)) == label

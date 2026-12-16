@@ -81,6 +81,7 @@ function ChatSessionPane({ workspaceSlug, sessionId }: ChatSessionSettings) {
       <div className="chat-session-thread">
         <StudioChatMessages
           messages={chat.messages}
+          earlierHistory={chat.earlierHistory}
           isThinking={showsChatWalker(chat.isBusy, chat.runStatus)}
           trailingStatus={
             chat.runStatus === "waiting" && chat.wait ? (

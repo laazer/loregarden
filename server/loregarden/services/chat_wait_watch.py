@@ -14,6 +14,8 @@ from loregarden.models.domain import (
     AgentRun,
     BaxterChatSession,
     ChatSurface,
+    InitiativeDriveWake,
+    InitiativePlan,
     ProcessState,
     Ticket,
     Workspace,
@@ -27,17 +29,25 @@ from loregarden.models.domain.status_groups import (
 )
 from loregarden.services.baxter_chat_run_service import start_baxter_chat_continuation
 from loregarden.services.branch_triage_run_service import start_branch_triage_continuation
+from loregarden.services.chat_queue import has_queued, is_busy, start_idle_queued
 from loregarden.services.chat_wait import (
     MAX_CHAT_WAIT_CHAIN,
     boot_unknown_copy,
     cap_copy,
+    chain_root,
     continuation_chain,
+    continuations_since,
+    drive_off_copy,
+    exit_recorded_at,
+    held_out_copy,
     moved_work,
+    read_exit,
     settle_wait,
+    superseded_copy,
     timeout_copy,
 )
 from loregarden.services.process_identity import liveness
-from loregarden.services.runs.run_output_files import read_output_text, recorded_exit_status
+from loregarden.services.runs.run_output_files import read_output_text
 from loregarden.services.triage_run_service import start_triage_continuation
 from sqlmodel import Session, select
 
@@ -91,22 +101,161 @@ def _log_tail(log_path: str) -> str:
     return read_output_text(Path(log_path))[-_LOG_TAIL_CHARS:]
 
 
-def _exit_code(log_path: str) -> int | None:
-    return recorded_exit_status(Path(f"{log_path}.rc"))
+def wait_exit_code(wait: ChatWait) -> int | None:
+    """This wait's own exit code: an `.rc` older than the registration is an
+    earlier child's at the same log path, and yields None (lg-carry-product-3370)."""
+    return read_exit(wait.log_path, wait.registered_at).code
 
 
-def _continue_or_cap(session: Session, wait: ChatWait) -> None:
-    if _origin_in_flight(session, wait) or _sibling_continuation_in_flight(session, wait):
+def held_by_a_turn_in_flight(session: Session, wait: ChatWait) -> bool:
+    """Whether continuing this wait now would run two turns of its thread at once.
+
+    Read by the invariant as well, so what it reports is what the repair can act
+    on: a wait held here is waiting for a turn, not stranded.
+    """
+    return (
+        _origin_in_flight(session, wait)
+        or _sibling_continuation_in_flight(session, wait)
+        or _thread_turn_in_flight(session, wait)
+    )
+
+
+def _thread_turn_in_flight(session: Session, wait: ChatWait) -> bool:
+    """Any turn on the thread holds its waits, the operator's own included, and so
+    does a message of theirs still queued for one.
+
+    An outstanding wait no longer refuses the operator's message, so their turn
+    can be running when a child exits; neither its origin nor a sibling
+    continuation, it is caught only here. A queued message goes first
+    (`chat_queue`): the operator asked before the child finished.
+    """
+    return is_busy(session, wait.surface, wait.thread_key) or has_queued(
+        session, wait.surface, wait.thread_key
+    )
+
+
+def driven_while_off(session: Session, wait: ChatWait) -> bool:
+    """Whether the turns this wait would continue began with a Drive wake, and Drive is off.
+
+    Off has to mean the thread stops working by itself. Before this, the waits a
+    Drive turn registered went on starting turns after the operator turned Drive
+    off, and on 2026-12-15 one of those turns read Drive off and turned it back
+    on. A chain a person started is theirs, and continues whatever Drive is.
+    """
+    root = chain_root(session, wait.origin_run_id)
+    wake = session.exec(
+        select(InitiativeDriveWake).where(InitiativeDriveWake.run_id == root)
+    ).first()
+    if wake is None:
+        return False
+    plan = session.get(InitiativePlan, wake.initiative_id)
+    return plan is None or not plan.drive
+
+
+def _fold_duplicate_siblings(session: Session, wait: ChatWait) -> int:
+    """Settle this thread's other outstanding watches of the same command.
+
+    Before lg-carry-product-3369 register deduped on the pid alone, so a thread
+    could watch one merge-queue entry three times and take three turns to learn
+    it merged once. A sibling whose child is still alive is left alone: it is a
+    genuine retry, and its own exit is still news.
+    """
+    siblings = session.exec(
+        select(ChatWait).where(
+            ChatWait.status == ChatWaitStatus.OUTSTANDING,
+            ChatWait.surface == wait.surface,
+            ChatWait.thread_key == wait.thread_key,
+            ChatWait.command == wait.command,
+            ChatWait.id != wait.id,
+        )
+    ).all()
+    folded = 0
+    for sibling in siblings:
+        if liveness(sibling.pid, sibling.pid_identity) is ProcessState.ALIVE:
+            continue
+        settle_wait(
+            session,
+            sibling,
+            ChatWaitStatus.CANCELLED,
+            message=superseded_copy(sibling.command, sibling.log_path, by_wait_id=wait.id),
+        )
+        folded += 1
+    if folded:
+        logger.warning(
+            "Chat wait %s folded %d duplicate watch(es) of %r on thread %s",
+            wait.id,
+            folded,
+            wait.command,
+            wait.thread_key,
+        )
+    return folded
+
+
+def _finished_riders(session: Session, wait: ChatWait) -> list[ChatWait]:
+    """The thread's other waits whose child has exited too, with their results read.
+
+    They ride in the turn ``wait`` starts. Before this each exited child started
+    a turn of its own, one after another, and each of those registered more:
+    on 2026-12-16 one Drive thread's turns branched into 42 from a single answer,
+    while the children held behind a busy thread sat until their 2-hour deadline
+    and reported "not killed" for processes long gone.
+    """
+    riders = []
+    for sibling in session.exec(
+        select(ChatWait).where(
+            ChatWait.status == ChatWaitStatus.OUTSTANDING,
+            ChatWait.surface == wait.surface,
+            ChatWait.thread_key == wait.thread_key,
+            ChatWait.id != wait.id,
+        )
+    ).all():
+        if not sibling.pid_identity:
+            continue
+        if liveness(sibling.pid, sibling.pid_identity) is not ProcessState.GONE:
+            continue
+        sibling.exit_code = wait_exit_code(sibling)
+        sibling.log_tail = _log_tail(sibling.log_path)
+        session.add(sibling)
+        riders.append(sibling)
+    session.commit()
+    return riders
+
+
+def _continue_or_cap(session: Session, wait: ChatWait, now: datetime) -> None:
+    if held_by_a_turn_in_flight(session, wait):
+        # Held, but not forever. A thread whose operator keeps it busy always
+        # has a turn in flight, so a dead child's wait would otherwise be passed
+        # over on every poll for the life of the session. Past its own deadline
+        # the wake is moot — later turns have read the world since — so it ends
+        # here, saying the child finished: it is gone, never "not killed".
+        if _past_deadline(wait, now):
+            settle_wait(
+                session,
+                wait,
+                ChatWaitStatus.TIMED_OUT,
+                message=held_out_copy(wait.command, wait.log_path, exit_recorded_at(wait.log_path)),
+            )
         return
-    wait.exit_code = _exit_code(wait.log_path)
+    wait.exit_code = wait_exit_code(wait)
     wait.log_tail = _log_tail(wait.log_path)
     session.add(wait)
     session.commit()
+    _fold_duplicate_siblings(session, wait)
+    if driven_while_off(session, wait):
+        settle_wait(
+            session,
+            wait,
+            ChatWaitStatus.CANCELLED,
+            message=drive_off_copy(wait.command, wait.log_path),
+        )
+        return
     chain = continuation_chain(session, wait.origin_run_id)
-    # This wait's own child is the newest evidence: when it pushed or merged, the
-    # turn that started it moved work, whatever the turns before it did.
-    moved_now = moved_work(wait.exit_code, wait.log_tail)
-    if chain.length >= MAX_CHAT_WAIT_CHAIN or (not moved_now and chain.capped()):
+    turns = continuations_since(session, chain_root(session, wait.origin_run_id))
+    riders = _finished_riders(session, wait)
+    # The children this turn would report are the newest evidence: when one
+    # pushed or merged, the turns that started them moved work.
+    moved_now = any(moved_work(each.exit_code, each.log_tail) for each in (wait, *riders))
+    if turns >= MAX_CHAT_WAIT_CHAIN or (not moved_now and chain.capped()):
         settle_wait(
             session,
             wait,
@@ -114,7 +263,7 @@ def _continue_or_cap(session: Session, wait: ChatWait) -> None:
             message=cap_copy(
                 wait.command,
                 wait.log_path,
-                turns=chain.length if chain.length >= MAX_CHAT_WAIT_CHAIN else chain.idle,
+                turns=turns if turns >= MAX_CHAT_WAIT_CHAIN else chain.idle,
             ),
         )
         return
@@ -129,7 +278,7 @@ def _continue_or_cap(session: Session, wait: ChatWait) -> None:
         )
         return
     index = chain.length + 1
-    run = _start_continuation(session, wait, origin)
+    run = _start_continuation(session, wait, origin, riders)
     if run is None:
         logger.warning("Chat wait %s could not start a continuation", wait.id)
         settle_wait(
@@ -139,32 +288,34 @@ def _continue_or_cap(session: Session, wait: ChatWait) -> None:
             message=boot_unknown_copy(wait.command, wait.log_path),
         )
         return
-    settle_wait(
-        session,
-        wait,
-        ChatWaitStatus.CONTINUED,
-        continued_index=index,
-    )
+    for reported in (wait, *riders):
+        settle_wait(session, reported, ChatWaitStatus.CONTINUED, continued_index=index)
 
 
-def _start_continuation(session: Session, wait: ChatWait, origin: AgentRun) -> AgentRun | None:
+def _start_continuation(
+    session: Session, wait: ChatWait, origin: AgentRun, riders: list[ChatWait]
+) -> AgentRun | None:
     if wait.surface is ChatSurface.TICKET_TRIAGE:
         ticket = session.get(Ticket, wait.thread_key)
         if ticket is None:
             return None
-        return start_triage_continuation(session, ticket, origin=origin, wait=wait)
+        return start_triage_continuation(session, ticket, origin=origin, wait=wait, riders=riders)
     if wait.surface is ChatSurface.HOME:
         chat = session.get(BaxterChatSession, wait.thread_key)
         if chat is None:
             return None
-        return start_baxter_chat_continuation(session, chat, origin=origin, wait=wait)
+        return start_baxter_chat_continuation(
+            session, chat, origin=origin, wait=wait, riders=riders
+        )
     slug, sep, branch = wait.thread_key.partition(_UNIT_SEP)
     if not sep:
         return None
     workspace = session.exec(select(Workspace).where(Workspace.slug == slug)).first()
     if workspace is None:
         return None
-    return start_branch_triage_continuation(session, workspace, branch, origin=origin, wait=wait)
+    return start_branch_triage_continuation(
+        session, workspace, branch, origin=origin, wait=wait, riders=riders
+    )
 
 
 def _handle_wait(
@@ -202,7 +353,7 @@ def _handle_wait(
             )
         return
     if state is ProcessState.GONE:
-        _continue_or_cap(session, wait)
+        _continue_or_cap(session, wait, now)
         return
     # UNKNOWN
     if on_unknown is ChatWaitUnknownPolicy.INTERRUPT:
@@ -232,6 +383,10 @@ def poll_chat_waits(
     )
     for wait in waits:
         _handle_wait(session, wait, on_unknown=on_unknown, now=now)
+    # The net under every turn-ending path: a queued message whose thread went
+    # idle without starting it (a path that missed the call, or a process that
+    # died between a turn's settle and the start) starts here.
+    start_idle_queued(session)
     return len(waits)
 
 

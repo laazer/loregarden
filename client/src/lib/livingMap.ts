@@ -8,10 +8,10 @@
  * living-map's layout is: `harshit-pi/living-map` at 81df5a7).
  */
 
-import type { MapItem } from "../api/livingMapApi";
+import type { MapItem, MapScope } from "../api/livingMapApi";
 import type { VineMark } from "./vine";
 
-export type MapLens = "all" | "waiting" | "open" | "decided" | "changed";
+export type MapLens = "all" | "waiting" | "open" | "decided" | "changed" | "sent";
 
 export const LENSES: { key: MapLens; label: string; question: string }[] = [
   { key: "all", label: "All", question: "Everything on this map, in the order it happened" },
@@ -19,7 +19,16 @@ export const LENSES: { key: MapLens; label: string; question: string }[] = [
   { key: "open", label: "Open", question: "What is still open" },
   { key: "decided", label: "Decided", question: "What was answered, decided or done" },
   { key: "changed", label: "Changed", question: "What the runs did" },
+  { key: "sent", label: "Sent", question: "The cards this chat sent: tickets, plans, boards and diffs" },
 ];
+
+/**
+ * The lenses a map offers. Only a chat sends cards, so a ticket's map has no
+ * Sent lens: it could only ever say nothing.
+ */
+export function lensesFor(scope: MapScope): typeof LENSES {
+  return scope === "chat" ? LENSES : LENSES.filter((lens) => lens.key !== "sent");
+}
 
 export function inLens(item: MapItem, lens: MapLens): boolean {
   switch (lens) {
@@ -33,15 +42,51 @@ export function inLens(item: MapItem, lens: MapLens): boolean {
       return item.state === "settled" && item.kind !== "topic" && item.kind !== "change";
     case "changed":
       return item.kind === "change";
+    case "sent":
+      return item.card_keys.length > 0;
   }
 }
 
+/**
+ * How many each lens holds. Sent counts the cards, not the rows: a ticket card
+ * relayed three times is one row and three cards, as the thread shows three.
+ */
 export function lensCounts(items: readonly MapItem[]): Record<MapLens, number> {
-  const counts = { all: items.length, waiting: 0, open: 0, decided: 0, changed: 0 };
+  const counts = { all: items.length, waiting: 0, open: 0, decided: 0, changed: 0, sent: 0 };
+  const sent = new Set<string>();
   for (const item of items) {
-    for (const { key } of LENSES) if (key !== "all" && inLens(item, key)) counts[key] += 1;
+    for (const { key } of LENSES) {
+      if (key !== "all" && key !== "sent" && inLens(item, key)) counts[key] += 1;
+    }
+    for (const key of item.card_keys) sent.add(key);
   }
+  counts.sent = sent.size;
   return counts;
+}
+
+/** The small mark beside a row's state mark naming the kind of card it carries. */
+export type CardMark = "ticket" | "plan" | "board" | "diff" | "card";
+
+const CARD_MARKS: Record<string, CardMark> = {
+  ticket: "ticket",
+  ticket_workflow: "ticket",
+  ticket_criteria: "ticket",
+  ticket_done: "ticket",
+  parent_ticket: "ticket",
+  ticket_list: "ticket",
+  todo_list: "plan",
+  kanban: "board",
+  filterable_kanban: "board",
+  status_column: "board",
+  edit: "diff",
+  commit: "diff",
+  research_diff: "diff",
+};
+
+/** A row carrying a card gets its kind's mark; a row carrying none gets none. */
+export function cardMark(item: MapItem): CardMark | null {
+  if (!item.card_keys.length || !item.card_kind) return null;
+  return CARD_MARKS[item.card_kind] ?? "card";
 }
 
 /** A topic is a fork in the vine; every other item grows the mark its state says. */

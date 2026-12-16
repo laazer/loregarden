@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { replaceEqualDeep, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo } from "react";
 
 import { ApiError, api, type Approval, type BaxterChatSnapshot, type WorkspaceRuntimeSettings } from "../api/client";
@@ -9,6 +9,7 @@ import { isRunStatusBusy } from "../lib/chatSession";
 import { DEFAULT_RUNTIME } from "../lib/runtimeSettings";
 import { useUiStore } from "../state/uiStore";
 import { unpublishedCommitsRefusal, type ChatDeleteOutcome } from "../lib/chatDeleteRefusal";
+import { mergeChatSnapshot, prependEarlierPage } from "../lib/chatHistoryWindow";
 
 export interface BaxterChatSessionBinding extends ChatSession {
   /** The open thread's server id, or "" before the first message creates one. */
@@ -55,12 +56,25 @@ export interface BaxterChatSessionBinding extends ChatSession {
   isSettingMode: boolean;
 }
 
+/**
+ * Every write of a thread's snapshot goes through this, polls and mutation
+ * responses alike, so the older pages only the cache holds survive it. Then the
+ * usual structural sharing, so unchanged messages keep their identity.
+ */
+function keepEarlierPages(prev: unknown, next: unknown): unknown {
+  return replaceEqualDeep(
+    prev,
+    mergeChatSnapshot(prev as BaxterChatSnapshot | undefined, next as BaxterChatSnapshot),
+  );
+}
+
 /** What one turn carries: its text, an optional skill, its files, and what it answers. */
 interface TurnRequest {
   content: string;
   skill?: string;
   files?: File[];
   answersQuestion?: string;
+  queueIfBusy?: boolean;
 }
 
 /**
@@ -74,14 +88,14 @@ interface TurnRequest {
 async function postTurn(
   scope: string,
   sessionId: string,
-  { content, skill = "", files = [], answersQuestion }: TurnRequest,
+  { content, skill = "", files = [], answersQuestion, queueIfBusy = false }: TurnRequest,
 ) {
   const attachmentIds: string[] = [];
   for (const file of files) {
     const stored = await api.uploadBaxterChatAttachment(scope, sessionId, file);
     attachmentIds.push(stored.id);
   }
-  return api.sendBaxterChatMessage(scope, sessionId, content, skill, attachmentIds, answersQuestion);
+  return api.sendBaxterChatMessage(scope, sessionId, content, skill, attachmentIds, answersQuestion, queueIfBusy);
 }
 
 /** What one fork asks for: where to cut, and an optional first turn on the branch. */
@@ -162,6 +176,7 @@ export function useBaxterChatSessionAt(
       return 10_000;
     },
     retry: false,
+    structuralSharing: keepEarlierPages,
   });
 
   // A thread deleted elsewhere (or a stale id from a previous database) must not
@@ -276,6 +291,20 @@ export function useBaxterChatSessionAt(
     },
   });
 
+  const loadEarlier = useMutation({
+    meta: { errorTitle: "Load earlier messages" },
+    mutationFn: async () => {
+      const before = qc.getQueryData<BaxterChatSnapshot>(queryKey)?.messages[0]?.id;
+      if (!before) throw new Error("No loaded messages to page back from");
+      return { before, page: await api.baxterChatMessagesBefore(scope, sessionId, before) };
+    },
+    onSuccess: ({ before, page }) => {
+      qc.setQueryData<BaxterChatSnapshot>(queryKey, (current) =>
+        prependEarlierPage(current, before, page),
+      );
+    },
+  });
+
   const stopTurn = useMutation({
     meta: { errorTitle: "Stop turn" },
     mutationFn: async () => {
@@ -383,7 +412,9 @@ export function useBaxterChatSessionAt(
         skill: options?.skill,
         files: options?.files,
         answersQuestion: options?.answersQuestion,
+        queueIfBusy: options?.queueIfBusy,
       }),
+    queuesWhileBusy: true,
     sendInNewChat: (content: string, options) =>
       sendInNewChat.mutateAsync({ content, files: options?.files }),
     forkSession: (body = "") => forkSession.mutateAsync({ body }),
@@ -405,5 +436,12 @@ export function useBaxterChatSessionAt(
     mode: snapshot.data?.mode ?? "general",
     setMode: (mode) => saveMode.mutateAsync(mode),
     isSettingMode: saveMode.isPending,
+    earlierHistory: snapshot.data?.earlier_count
+      ? {
+          count: snapshot.data.earlier_count,
+          loading: loadEarlier.isPending,
+          load: () => loadEarlier.mutate(),
+        }
+      : undefined,
   };
 }

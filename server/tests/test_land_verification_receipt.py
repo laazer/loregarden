@@ -56,6 +56,7 @@ from pathlib import Path
 from unittest import mock
 
 import pytest
+import tomllib
 from loregarden.models.domain import (
     Artifact,
     ArtifactKind,
@@ -70,6 +71,7 @@ from loregarden.services.git.git_merge_noco import merge_tips, read_branch_tips
 from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.land_ticket import LandSkip, land_ticket
 from loregarden.services.land_verification import (
+    AMBIENT_SELECTION_OVERRIDES,
     LAND_BASE_ENV,
     LAND_VERIFY_TIMEOUT_SECONDS,
     VerifyOutcome,
@@ -684,6 +686,23 @@ def test_the_armed_commands_are_in_the_only_form_that_can_execute():
     )
 
 
+def test_the_nested_pytest_bound_sits_between_the_suites_and_the_inner_deadline():
+    """The two deadlines around the nested run cannot invert.
+
+    Below the suite's own timeout the test dies on load rather than on a fault
+    (lg-carry-product-3383); at or above `LAND_VERIFY_TIMEOUT_SECONDS` the outer
+    bound would fire first and a real hang in the landing command would be
+    reported as this test timing out instead of as the refusal it is."""
+    config = tomllib.loads((Path(__file__).resolve().parents[1] / "pyproject.toml").read_text())
+    suite_timeout = config["tool"]["pytest"]["ini_options"]["timeout"]
+
+    assert suite_timeout < NESTED_PYTEST_TIMEOUT_SECONDS < LAND_VERIFY_TIMEOUT_SECONDS, (
+        f"the suite's timeout is {suite_timeout}s, this test's is "
+        f"{NESTED_PYTEST_TIMEOUT_SECONDS}s and the landing command's is "
+        f"{LAND_VERIFY_TIMEOUT_SECONDS}s; they must stay in that order"
+    )
+
+
 @pytest.fixture(name="detached")
 def detached_fixture():
     """A detached worktree of this repository at HEAD — the tree the configured
@@ -740,6 +759,71 @@ def test_the_armed_command_parses_and_launches_where_it_will_actually_run(detach
     )
 
 
+@pytest.mark.parametrize("name", AMBIENT_SELECTION_OVERRIDES)
+def test_the_verify_command_does_not_inherit_an_ambient_override(detached, monkeypatch, name):
+    """The landing says what its suite runs; the shell it was started from does not.
+
+    `LOREGARDEN_FULL_TESTS` beats `LAND_BASE_ENV` inside `server-tests.sh`, so a
+    landing under a pre-push hook that set it ran all 24,896 tests inside the
+    901s land deadline instead of the one file its diff reached.
+    `LOREGARDEN_CLI_ADAPTER` is the autouse pytest stub, in `os.environ` for every
+    subprocess a test spawns: the nested run read it before import and came up
+    `local` where the shipped default is `claude`, failing
+    `test_agent_does_not_declare_a_cli.py::test_r2_last_tier_is_settings_cli_adapter`
+    inside a landing that had nothing to do with it. lg-carry-product-3384.
+    """
+    monkeypatch.setenv(name, "1")
+    launched: dict[str, object] = {}
+    real = subprocess.Popen
+
+    def capture(argv, **kwargs):
+        launched["env"] = kwargs.get("env") or {}
+        return real([sys.executable, "-c", "print('captured')"], **kwargs)
+
+    with mock.patch("loregarden.services.land_verification.subprocess.Popen", side_effect=capture):
+        outcome = run_verify_command(PYTEST_COMMAND, detached, footprint=DockerFootprint.NONE)
+
+    assert outcome.outcome is GateOutcome.PASSED, outcome
+    assert name not in launched["env"], launched["env"].get(name)
+
+
+def test_an_override_the_landing_passes_itself_still_reaches_the_command(detached, monkeypatch):
+    """The scrub drops the ambient value, not the landing's own: `extra_env` is
+    layered over the base, so a caller that means it is still obeyed."""
+    monkeypatch.setenv(AMBIENT_SELECTION_OVERRIDES[0], "1")
+    launched: dict[str, object] = {}
+    real = subprocess.Popen
+
+    def capture(argv, **kwargs):
+        launched["env"] = kwargs.get("env") or {}
+        return real([sys.executable, "-c", "print('captured')"], **kwargs)
+
+    with mock.patch("loregarden.services.land_verification.subprocess.Popen", side_effect=capture):
+        run_verify_command(
+            PYTEST_COMMAND,
+            detached,
+            footprint=DockerFootprint.NONE,
+            extra_env={AMBIENT_SELECTION_OVERRIDES[0]: "yes"},
+        )
+
+    assert launched["env"][AMBIENT_SELECTION_OVERRIDES[0]] == "yes"
+
+
+NESTED_PYTEST_TIMEOUT_SECONDS = 600
+"""The bound on the one test here that runs a real nested pytest.
+
+Its warm cost is 41s in the slow-test ratchet, and 20.09s standalone in a clean
+worktree at main 9f7fbb90cd under capacity on 2026-12-16. The suite's global
+timeout is 120s, barely 3x that, and under `LOREGARDEN_FULL_TESTS=1` with xdist
+and other heavy leases on the machine it is not enough: the test died on
+`Timeout (>120.0s)` on two consecutive full-suite pushes, with its sampled stack
+in `subprocess.communicate` — the nested run working, not hung. The inner
+command carries `LAND_VERIFY_TIMEOUT_SECONDS`, so that is the deadline that
+catches a real hang; this one only has to outlast load. lg-carry-product-3383.
+"""
+
+
+@pytest.mark.timeout(NESTED_PYTEST_TIMEOUT_SECONDS)
 def test_the_server_command_runs_what_the_landing_reaches_from_the_detached_root(detached):
     """The armed server command, run for real where it will run: a fresh
     `worktree add --detach` tree with no `server/.venv`, cwd at the repository
@@ -955,8 +1039,9 @@ def test_no_verdict_word_is_filtered_out_of_the_outputs_tab(status):
 LANDED_SHA_WRITERS = frozenset(
     {
         ("loregarden/services/land_ticket.py", "_record"),
-        # `publish_tree`'s body, behind its canary guard.
-        ("loregarden/services/publish_tree.py", "_publish"),
+        # `publish_tree`'s cut step, behind its canary guard: `_publish`
+        # decides *whether* to publish, `_cut_and_publish` does the writing.
+        ("loregarden/services/publish_tree.py", "_cut_and_publish"),
         ("loregarden/testing/prod_shape.py", "_add_landings"),
     }
 )

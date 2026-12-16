@@ -210,6 +210,16 @@ describe("the thread", () => {
 
     expect(onPrimitiveSubmit).toHaveBeenCalledWith(ANSWER_RESTART, { answersQuestion: "a1" });
   });
+
+  it("says an answer sent mid-turn is queued until the turn ends", () => {
+    const messages: ChatMessageView[] = [
+      { id: "a1", role: "assistant", content: "", parts: [card([STUCK])] },
+      { id: "u1", role: "user", content: ANSWER_RESTART, queued: true },
+    ];
+    render(<StudioChatMessages messages={messages} assistantLabel="Baxter" />);
+
+    expect(screen.getByText("Queued: sends when Baxter finishes this turn")).toHaveAttribute("role", "status");
+  });
 });
 
 describe("sendCardAnswer", () => {
@@ -232,5 +242,12 @@ describe("sendCardAnswer", () => {
     ).rejects.toThrow("Pick a workspace first.");
     await expect(sendCardAnswer(null, "Restart", "a1", agent)).rejects.toThrow("could not be loaded");
     expect(send).not.toHaveBeenCalled();
+  });
+
+  it("queues the answer on a thread whose server keeps a message for the running turn", async () => {
+    const send = jest.fn().mockResolvedValue({});
+    await sendCardAnswer({ isBusy: true, loadError: false, send, queuesWhileBusy: true }, "Restart", "a1", agent);
+
+    expect(send).toHaveBeenCalledWith("Restart", { autoApprove: false, answersQuestion: "a1", queueIfBusy: true });
   });
 });

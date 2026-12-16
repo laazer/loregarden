@@ -34,6 +34,8 @@ from loregarden.models.domain import (
     BaxterChatSession,
     BranchTriageMessage,
     ChatSurface,
+    InitiativeDriveWake,
+    InitiativePlan,
     ProcessState,
     RunStatus,
     Ticket,
@@ -53,29 +55,34 @@ from loregarden.services.baxter_chat_run_service import (
     start_baxter_chat_turn,
 )
 from loregarden.services.baxter_chat_service import (
-    BaxterChatConflictError,
     baxter_chat_run_status,
 )
 from loregarden.services.branch_triage_chat_service import branch_triage_run_status
 from loregarden.services.branch_triage_run_service import (
-    BranchTriageConflictError,
     cancel_branch_triage_turn,
     start_branch_triage_run,
 )
 from loregarden.services.chat_wait import (
     MAX_CHAT_WAIT_CHAIN,
     continuation_blocks,
+    continuation_prompt,
+    exit_recorded_at,
+    held_for_text,
     moved_work,
     outstanding_for,
+    read_exit,
     register,
     take_continuation,
     thread_key,
 )
-from loregarden.services.chat_wait_watch import poll_chat_waits, resume_chat_waits
+from loregarden.services.chat_wait_watch import (
+    poll_chat_waits,
+    resume_chat_waits,
+    wait_exit_code,
+)
 from loregarden.services.process_identity import identify, session_of
 from loregarden.services.runs.run_concurrency import TRIAGE_STAGE_KEY, new_run_code
 from loregarden.services.triage_run_service import (
-    TriageConflictError,
     cancel_triage_turn,
     start_triage_run,
 )
@@ -137,12 +144,24 @@ def _child(*, new_session: bool):
         proc.wait()
 
 
-def _log(tmp_path: Path, *, body: str = "ok\n", rc: int | None = 0) -> Path:
-    path = tmp_path / "job.log"
+def _log(tmp_path: Path, *, body: str = "ok\n", rc: int | None = 0, name: str = "job.log") -> Path:
+    """A log and, by default, an `.rc` beside it.
+
+    The `.rc` is written now, so it predates any wait registered after this call
+    and `read_exit` reads it as an earlier child's (lg-carry-product-3370). A
+    test that asserts a real exit code must record it with `_record_exit` after
+    registering, which is the order the production wrapper writes it in.
+    """
+    path = tmp_path / name
     path.write_text(body, encoding="utf-8")
     if rc is not None:
         path.with_name(path.name + ".rc").write_text(str(rc), encoding="utf-8")
     return path
+
+
+def _record_exit(log_path: Path, rc: int) -> None:
+    """What the detach wrapper does when the child exits: write `{log}.rc`."""
+    log_path.with_name(log_path.name + ".rc").write_text(str(rc), encoding="utf-8")
 
 
 def _succeed_run(db_session: Session, run: AgentRun) -> None:
@@ -546,9 +565,11 @@ def test_empty_stamp_from_identify_is_not_a_row(db_session, ticket, tmp_path):
 
 
 def test_a_turn_registers_both_children_it_started(db_session, ticket, tmp_path):
-    """lg-carry-product-3302 AC1. The usual pair: a push, and a merge-queue wait."""
+    """lg-carry-product-3302 AC1. The usual pair: a push, and a merge-queue wait.
+    Two children, so two logs — one file could only hold one of their outputs."""
     _running_triage(db_session, ticket)
     log_path = _log(tmp_path)
+    queue_log = _log(tmp_path, name="queue.log")
     with _child(new_session=True) as push, _child(new_session=True) as queue_wait:
         first = register(
             db_session,
@@ -561,7 +582,7 @@ def test_a_turn_registers_both_children_it_started(db_session, ticket, tmp_path)
             db_session,
             pid=queue_wait.pid,
             command="merge-queue wait abc",
-            log_path=str(log_path),
+            log_path=str(queue_log),
             ticket_id=ticket.id,
         )
         assert first["ok"] is True
@@ -637,6 +658,168 @@ def test_a_wait_whose_child_exited_does_not_refuse_the_next_registration(
             ticket_id=ticket.id,
         )
         assert result["ok"] is True, result
+
+
+def test_a_second_watch_on_a_live_command_is_refused_and_names_the_existing_wait(
+    db_session, ticket, tmp_path
+):
+    """lg-carry-product-3369 AC1. One child, one wait: a merge-queue entry watched
+    twice wakes the thread twice for one merge."""
+    _running_triage(db_session, ticket)
+    log_path = _log(tmp_path)
+    with _child(new_session=True) as first, _child(new_session=True) as second:
+        opened = register(
+            db_session,
+            pid=first.pid,
+            command=COMMAND,
+            log_path=str(log_path),
+            ticket_id=ticket.id,
+        )
+        assert opened["ok"] is True
+        result = register(
+            db_session,
+            pid=second.pid,
+            command=COMMAND,
+            log_path=str(log_path),
+            ticket_id=ticket.id,
+        )
+        assert result["ok"] is False
+        assert result["error_kind"] == ChatWaitRefuseReason.ALREADY_WAITING.value
+        assert result["already_watching"] == {
+            "wait_id": opened["wait_id"],
+            "pid": first.pid,
+            "command": COMMAND,
+            "log_path": str(log_path),
+        }
+        rows = db_session.exec(
+            select(ChatWait).where(
+                ChatWait.thread_key == ticket.id,
+                ChatWait.status == ChatWaitStatus.OUTSTANDING,
+            )
+        ).all()
+        assert len(rows) == 1
+
+
+def test_a_second_watch_on_a_live_log_file_is_refused_however_the_command_is_worded(
+    db_session, ticket, tmp_path
+):
+    """lg-carry-product-3376. The command is free text a later turn annotates; the
+    log file is the identity of one child's output. Two live children writing one
+    log cannot both be the thing being watched."""
+    _running_triage(db_session, ticket)
+    log_path = _log(tmp_path)
+    with _child(new_session=True) as first, _child(new_session=True) as second:
+        opened = register(
+            db_session,
+            pid=first.pid,
+            command=f"{COMMAND} (census ceiling fix for PR #1425)",
+            log_path=str(log_path),
+            ticket_id=ticket.id,
+        )
+        assert opened["ok"] is True
+        result = register(
+            db_session,
+            pid=second.pid,
+            command=COMMAND,
+            log_path=str(log_path),
+            ticket_id=ticket.id,
+        )
+        assert result["ok"] is False, result
+        assert result["error_kind"] == ChatWaitRefuseReason.ALREADY_WAITING.value
+        assert result["already_watching"]["wait_id"] == opened["wait_id"]
+        rows = db_session.exec(
+            select(ChatWait).where(
+                ChatWait.thread_key == ticket.id,
+                ChatWait.status == ChatWaitStatus.OUTSTANDING,
+            )
+        ).all()
+        assert len(rows) == 1
+
+
+def test_the_same_log_file_whose_child_is_gone_is_watched_again(db_session, ticket, tmp_path):
+    """lg-carry-product-3376. A retry writing the same log is a new child, not a
+    duplicate: nothing is listening for the one that ended."""
+    _running_triage(db_session, ticket)
+    log_path = _log(tmp_path)
+    with _child(new_session=True) as first:
+        assert (
+            register(
+                db_session,
+                pid=first.pid,
+                command="git push origin HEAD:refs/heads/one",
+                log_path=str(log_path),
+                ticket_id=ticket.id,
+            )["ok"]
+            is True
+        )
+        first.kill()
+        first.wait()
+    with _child(new_session=True) as second:
+        result = register(
+            db_session,
+            pid=second.pid,
+            command="git push origin HEAD:refs/heads/one (retry)",
+            log_path=str(log_path),
+            ticket_id=ticket.id,
+        )
+        assert result["ok"] is True, result
+
+
+def test_the_same_command_whose_child_is_gone_is_watched_again(db_session, ticket, tmp_path):
+    """lg-carry-product-3369 AC2. A retry of work that ended is a new child."""
+    _running_triage(db_session, ticket)
+    log_path = _log(tmp_path)
+    with _child(new_session=True) as first:
+        assert (
+            register(
+                db_session,
+                pid=first.pid,
+                command=COMMAND,
+                log_path=str(log_path),
+                ticket_id=ticket.id,
+            )["ok"]
+            is True
+        )
+        first.kill()
+        first.wait()
+    with _child(new_session=True) as second:
+        result = register(
+            db_session,
+            pid=second.pid,
+            command=COMMAND,
+            log_path=str(log_path),
+            ticket_id=ticket.id,
+        )
+        assert result["ok"] is True, result
+
+
+def test_register_reports_what_the_thread_is_already_watching(db_session, ticket, tmp_path):
+    """lg-carry-product-3369 AC3. A turn can see the thread's children without
+    registering a second watch to find out."""
+    _running_triage(db_session, ticket)
+    log_path = _log(tmp_path)
+    queue_log = _log(tmp_path, name="queue.log")
+    with _child(new_session=True) as push, _child(new_session=True) as queue_wait:
+        first = register(
+            db_session,
+            pid=push.pid,
+            command=COMMAND,
+            log_path=str(log_path),
+            ticket_id=ticket.id,
+        )
+        assert [entry["command"] for entry in first["watching"]] == [COMMAND]
+        second = register(
+            db_session,
+            pid=queue_wait.pid,
+            command="merge-queue wait abc",
+            log_path=str(queue_log),
+            ticket_id=ticket.id,
+        )
+        assert [entry["command"] for entry in second["watching"]] == [
+            COMMAND,
+            "merge-queue wait abc",
+        ]
+        assert all(entry["alive"] is True for entry in second["watching"])
 
 
 def test_queued_or_awaiting_permission_is_not_an_in_flight_turn(db_session, ticket, tmp_path):
@@ -781,70 +964,8 @@ def test_branch_register_on_a_branch_without_this_branchs_running_turn_is_refuse
     assert result["error_kind"] == ChatWaitRefuseReason.NO_IN_FLIGHT_TURN.value
 
 
-def test_start_triage_raises_in_flight_conflict_while_a_wait_is_outstanding(
-    db_session, ticket, tmp_path
-):
-    origin = _running_triage(db_session, ticket)
-    origin.status = RunStatus.SUCCEEDED
-    db_session.add(origin)
-    db_session.commit()
-    log_path = _log(tmp_path)
-    with _child(new_session=True) as child:
-        origin.status = RunStatus.RUNNING
-        db_session.add(origin)
-        db_session.commit()
-        assert (
-            register(
-                db_session,
-                pid=child.pid,
-                command=COMMAND,
-                log_path=str(log_path),
-                ticket_id=ticket.id,
-            )["ok"]
-            is True
-        )
-        origin.status = RunStatus.SUCCEEDED
-        db_session.add(origin)
-        db_session.commit()
-        with pytest.raises(TriageConflictError):
-            start_triage_run(db_session, ticket, "next question")
-
-
-def test_start_home_and_branch_raise_in_flight_conflict_while_waiting(
-    db_session, workspace, tmp_path
-):
-    chat = _home_session(db_session, workspace)
-    home_run = _running_home(db_session, workspace, chat)
-    branch_run = _running_branch(db_session, workspace)
-    log_path = _log(tmp_path)
-    with _child(new_session=True) as home_child, _child(new_session=True) as branch_child:
-        assert (
-            register(
-                db_session,
-                pid=home_child.pid,
-                command=COMMAND,
-                log_path=str(log_path),
-                chat_session_id=chat.id,
-            )["ok"]
-            is True
-        )
-        assert (
-            register(
-                db_session,
-                pid=branch_child.pid,
-                command=COMMAND,
-                log_path=str(log_path),
-                workspace_slug=workspace.slug,
-                branch=BRANCH,
-            )["ok"]
-            is True
-        )
-        _succeed_run(db_session, home_run)
-        _succeed_run(db_session, branch_run)
-        with pytest.raises(BaxterChatConflictError):
-            start_baxter_chat_turn(db_session, chat, "next")
-        with pytest.raises(BranchTriageConflictError):
-            start_branch_triage_run(db_session, workspace, BRANCH, "next")
+# An outstanding wait refusing the operator's message, and its hold for their
+# turn, are checked on every surface in `test_chat_busy_send_conformance.py`.
 
 
 def test_start_star_empty_content_is_still_refused_for_operator_turns(
@@ -959,14 +1080,175 @@ def test_the_documented_detach_recipe_runs_and_registers(db_session, workspace, 
 
 
 def test_continuation_blocks_state_exit_code_command_and_no_operator_message():
-    zero = "\n".join(continuation_blocks(0, "passed\n", COMMAND, "/tmp/job.log"))
+    zero = "\n".join(
+        continuation_blocks(0, "passed\n", COMMAND, "/tmp/job.log", registered_at=utcnow())
+    )
     assert "0" in zero
     assert COMMAND in zero
     assert "/tmp/job.log" in zero
     assert "passed" in zero
     assert "operator did not send a message" in zero.lower()
-    missing = "\n".join(continuation_blocks(None, "", COMMAND, "/tmp/job.log"))
+    missing = "\n".join(
+        continuation_blocks(None, "", COMMAND, "/tmp/job.log", registered_at=utcnow())
+    )
     assert "unknown — no .rc file" in missing
+
+
+def test_a_wake_names_when_the_child_exited_and_how_long_it_was_held(tmp_path):
+    """lg-carry-product-3385. A wake is held on every poll while the thread has a
+    turn in flight, so on a busy thread it arrives hours after the child exited
+    worded exactly like a fresh one. Observed 2026-12-16: a push that exited at
+    00:19Z woke the thread at 02:00Z reporting a 120s timeout the branch had
+    already moved three commits and one merged fix past.
+    """
+    log_path = tmp_path / "push.log"
+    log_path.write_text("boom\n", encoding="utf-8")
+    rc = tmp_path / "push.log.rc"
+    rc.write_text("1\n", encoding="utf-8")
+    exited = utcnow() - timedelta(hours=1, minutes=41)
+    os.utime(rc, (exited.timestamp(), exited.timestamp()))
+
+    blocks = "\n".join(
+        continuation_blocks(
+            1, "boom\n", COMMAND, str(log_path), registered_at=exited - timedelta(minutes=1)
+        )
+    )
+
+    assert "Exited:" in blocks
+    assert "1h41m before this turn started" in blocks
+    assert "may have moved" in blocks
+    # The age sits above the log tail, where a turn reads the exit code.
+    assert blocks.index("Exited:") < blocks.index("Log tail:")
+
+
+def test_a_wake_with_no_rc_claims_no_exit_time_rather_than_guessing_one(tmp_path):
+    """The .rc is the only record of when the child exited; absent it, the prompt
+    says nothing rather than passing the log's mtime off as the exit."""
+    log_path = tmp_path / "push.log"
+    log_path.write_text("still going\n", encoding="utf-8")
+
+    blocks = "\n".join(
+        continuation_blocks(None, "still going\n", COMMAND, str(log_path), registered_at=utcnow())
+    )
+
+    assert "Exited:" not in blocks
+    assert "unknown — no .rc file" in blocks
+
+
+@pytest.mark.parametrize(
+    ("delta", "expected"),
+    [
+        (timedelta(seconds=-5), "0s"),
+        (timedelta(seconds=12), "12s"),
+        (timedelta(seconds=59), "59s"),
+        (timedelta(seconds=60), "1m"),
+        (timedelta(minutes=7, seconds=30), "7m"),
+        (timedelta(minutes=59, seconds=59), "59m"),
+        (timedelta(hours=1), "1h00m"),
+        (timedelta(hours=1, minutes=41), "1h41m"),
+        (timedelta(hours=26, minutes=3), "26h03m"),
+    ],
+)
+def test_held_for_text_reads_as_a_duration_at_every_scale(delta, expected):
+    """Including a negative delta: a clock skew must not print '-1h59m', which
+    reads as the future."""
+    assert held_for_text(delta) == expected
+
+
+def test_a_wait_registered_after_an_existing_rc_reports_no_exit_code(tmp_path):
+    """lg-carry-product-3370, the red case. `/tmp/mqwait-1424.log.rc` held a 1
+    written four minutes before the live wait that reused the same log path. Read
+    as that wait's status it tells a turn its still-running work failed, so an
+    `.rc` older than the registration yields no code at all — and the prompt says
+    which file it ignored and why.
+    """
+    log_path = tmp_path / "mqwait-1424.log"
+    log_path.write_text("waiting for its checks\n", encoding="utf-8")
+    rc = tmp_path / "mqwait-1424.log.rc"
+    rc.write_text("1\n", encoding="utf-8")
+    stale = utcnow() - timedelta(minutes=4)
+    os.utime(rc, (stale.timestamp(), stale.timestamp()))
+    registered_at = utcnow()
+
+    reading = read_exit(str(log_path), registered_at)
+    assert reading.code is None
+    assert reading.recorded_at is None
+    assert reading.stale_rc_at is not None
+
+    blocks = "\n".join(
+        continuation_blocks(
+            reading.code,
+            "waiting for its checks\n",
+            COMMAND,
+            str(log_path),
+            registered_at=registered_at,
+        )
+    )
+    assert "Exit code: 1" not in blocks
+    assert "before this wait was registered" in blocks
+    assert "records an earlier child and not this one" in blocks
+    # The stale file's mtime is not passed off as this child's exit time.
+    assert "Exited:" not in blocks
+
+
+def test_a_child_that_really_exited_still_reports_its_code(tmp_path):
+    """The other half: an `.rc` written after the registration is this child's,
+    so refusing the stale one must not refuse the real one."""
+    log_path = tmp_path / "push.log"
+    log_path.write_text("push ok\n", encoding="utf-8")
+    registered_at = utcnow() - timedelta(minutes=2)
+    rc = tmp_path / "push.log.rc"
+    rc.write_text("0\n", encoding="utf-8")
+    exited = utcnow() - timedelta(seconds=30)
+    os.utime(rc, (exited.timestamp(), exited.timestamp()))
+
+    reading = read_exit(str(log_path), registered_at)
+    assert reading.code == 0
+    assert reading.stale_rc_at is None
+    assert reading.recorded_at is not None
+
+    blocks = "\n".join(
+        continuation_blocks(
+            reading.code, "push ok\n", COMMAND, str(log_path), registered_at=registered_at
+        )
+    )
+    assert "Exit code: 0" in blocks
+    assert "Exited:" in blocks
+
+
+def test_the_watcher_records_no_exit_code_for_a_stale_rc(tmp_path):
+    """The reader the watcher actually calls, against a ChatWait row: the column
+    the continuation prompt is built from holds None, not the earlier child's 1."""
+    log_path = tmp_path / "mqwait-1424.log"
+    log_path.write_text("waiting\n", encoding="utf-8")
+    rc = tmp_path / "mqwait-1424.log.rc"
+    rc.write_text("1\n", encoding="utf-8")
+    stale = utcnow() - timedelta(minutes=4)
+    os.utime(rc, (stale.timestamp(), stale.timestamp()))
+    wait = ChatWait(
+        surface=ChatSurface.HOME,
+        thread_key="thread",
+        origin_run_id="run",
+        pid=1,
+        pid_identity="identity",
+        command=COMMAND,
+        log_path=str(log_path),
+        registered_at=utcnow(),
+        deadline=utcnow() + timedelta(hours=2),
+    )
+
+    assert wait_exit_code(wait) is None
+
+
+def test_exit_recorded_at_is_none_when_the_rc_cannot_be_read(tmp_path):
+    """An OSError that is not FileNotFoundError — here a regular file standing
+    where the log's parent directory should be, so the stat raises
+    NotADirectoryError. It is logged and reported as "never found out", not
+    raised out of a prompt builder and not passed off as an exit time.
+    """
+    not_a_dir = tmp_path / "wedged"
+    not_a_dir.write_text("", encoding="utf-8")
+    assert exit_recorded_at(str(not_a_dir / "push.log")) is None
 
 
 # ---- R3 named regression ------------------------------------------------
@@ -975,7 +1257,7 @@ def test_continuation_blocks_state_exit_code_command_and_no_operator_message():
 def test_triage_register_then_child_exit_starts_second_agent_run(db_session, ticket, tmp_path):
     """AC6 / R3.4. Exit 0 on the same ticket; prompt carries that code."""
     origin = _running_triage(db_session, ticket)
-    log_path = _log(tmp_path, body="push ok\n", rc=0)
+    log_path = _log(tmp_path, body="push ok\n", rc=None)
     with _child(new_session=True) as child:
         assert (
             register(
@@ -992,6 +1274,8 @@ def test_triage_register_then_child_exit_starts_second_agent_run(db_session, tic
         db_session.commit()
         child.kill()
         child.wait()
+        # After registering, as the wrapper writes it: this `.rc` is this child's.
+        _record_exit(log_path, 0)
         poll_chat_waits(db_session, on_unknown=ChatWaitUnknownPolicy.SKIP)
 
     runs = _runs_for_ticket(db_session, ticket.id)
@@ -1008,7 +1292,11 @@ def test_triage_register_then_child_exit_starts_second_agent_run(db_session, tic
     assert payload.exit_code == 0
     assert "push ok" in payload.log_tail
     extra = continuation_blocks(
-        payload.exit_code, payload.log_tail, payload.command, payload.log_path
+        payload.exit_code,
+        payload.log_tail,
+        payload.command,
+        payload.log_path,
+        registered_at=payload.registered_at,
     )
     prompt = build_triage_prompt(
         ticket,
@@ -1028,8 +1316,74 @@ def test_triage_register_then_child_exit_starts_second_agent_run(db_session, tic
     assert users == []
 
 
-def test_each_of_two_children_wakes_the_thread_once(db_session, ticket, tmp_path):
-    """lg-carry-product-3302 AC1. Two exits, two turns, never two at a time."""
+def test_one_command_watched_twice_wakes_the_thread_once(db_session, ticket, tmp_path):
+    """lg-carry-product-3369. Rows written before the duplicate guard existed:
+    two dead watches of one command take one turn, not two."""
+    origin = _running_triage(db_session, ticket)
+    log_path = _log(tmp_path, body="merged | merged as abc1234\n", rc=0)
+    with _child(new_session=True) as first, _child(new_session=True) as second:
+        assert (
+            register(
+                db_session,
+                pid=first.pid,
+                command=COMMAND,
+                log_path=str(log_path),
+                ticket_id=ticket.id,
+            )["ok"]
+            is True
+        )
+        assert (
+            register(
+                db_session,
+                pid=second.pid,
+                command="merge-queue wait abc",
+                log_path=str(_log(tmp_path, name="queue.log", body="merged | merged as abc1234\n")),
+                ticket_id=ticket.id,
+            )["ok"]
+            is True
+        )
+        # The pre-fix state: one thread, one command, two outstanding rows.
+        rows = db_session.exec(
+            select(ChatWait).where(
+                ChatWait.thread_key == ticket.id,
+                ChatWait.status == ChatWaitStatus.OUTSTANDING,
+            )
+        ).all()
+        for row in rows:
+            row.command = COMMAND
+            db_session.add(row)
+        db_session.commit()
+        origin.status = RunStatus.SUCCEEDED
+        db_session.add(origin)
+        db_session.commit()
+        first.kill()
+        first.wait()
+        second.kill()
+        second.wait()
+        poll_chat_waits(db_session, on_unknown=ChatWaitUnknownPolicy.SKIP)
+
+    settled = db_session.exec(select(ChatWait).where(ChatWait.thread_key == ticket.id)).all()
+    statuses = sorted(row.status.value for row in settled)
+    assert statuses == [ChatWaitStatus.CANCELLED.value, ChatWaitStatus.CONTINUED.value]
+    assert len(_runs_for_ticket(db_session, ticket.id)) == 2
+    cancelled = next(row for row in settled if row.status is ChatWaitStatus.CANCELLED)
+    continued = next(row for row in settled if row.status is ChatWaitStatus.CONTINUED)
+    message = db_session.exec(
+        select(TriageMessage)
+        .where(TriageMessage.ticket_id == ticket.id)
+        .order_by(col(TriageMessage.created_at).desc())
+    ).first()
+    assert message is not None
+    assert continued.id in message.content
+    assert cancelled.continuation_run_id is None
+
+
+def test_two_children_that_exited_together_wake_the_thread_once(db_session, ticket, tmp_path):
+    """Two exits, one turn that reports both, never two turns at a time.
+
+    Each exit once started a turn of its own; each of those registered more, and
+    on 2026-12-16 one thread branched into 42 turns from a single answer.
+    """
     origin = _running_triage(db_session, ticket)
     push_log = _log(tmp_path, body="push ok\n", rc=0)
     queue_log = tmp_path / "queue.log"
@@ -1063,26 +1417,21 @@ def test_each_of_two_children_wakes_the_thread_once(db_session, ticket, tmp_path
             child.kill()
             child.wait()
         poll_chat_waits(db_session, on_unknown=ChatWaitUnknownPolicy.SKIP)
-
-        # The first exit continues the thread; the second holds for that turn.
-        runs = _runs_for_ticket(db_session, ticket.id)
-        assert len(runs) == 2, [run.run_code for run in runs]
-        waits = db_session.exec(select(ChatWait).where(ChatWait.thread_key == ticket.id)).all()
-        assert sorted(wait.status.value for wait in waits) == ["continued", "outstanding"]
-
-        # That turn ends: the held child's own continuation follows.
-        _succeed_run(db_session, runs[1])
+        # A later poll finds nothing left to wake the thread for.
+        _succeed_run(db_session, _runs_for_ticket(db_session, ticket.id)[1])
         poll_chat_waits(db_session, on_unknown=ChatWaitUnknownPolicy.SKIP)
 
     runs = _runs_for_ticket(db_session, ticket.id)
-    assert len(runs) == 3, [run.run_code for run in runs]
+    assert len(runs) == 2, [run.run_code for run in runs]
     waits = db_session.exec(select(ChatWait).where(ChatWait.thread_key == ticket.id)).all()
     assert all(wait.status is ChatWaitStatus.CONTINUED for wait in waits)
-    assert {wait.command for wait in waits} == {COMMAND, "merge-queue wait abc"}
-    payload = take_continuation(db_session, runs[2].id)
-    assert payload is not None
-    assert payload.command == "merge-queue wait abc"
-    assert "merged" in payload.log_tail
+    assert {wait.continuation_run_id for wait in waits} == {runs[1].id}
+    prompt = "\n".join(continuation_prompt(db_session, runs[1].id) or [])
+    assert f"Command: {COMMAND}" in prompt
+    assert "Command: merge-queue wait abc" in prompt
+    assert "push ok" in prompt and "merged" in prompt
+    assert prompt.count("## Background operation finished") == 1
+    assert prompt.count("## Another background operation finished") == 1
 
 
 @pytest.mark.parametrize("rc", [1, None])
@@ -1632,6 +1981,80 @@ def test_a_chain_that_pushes_forever_still_ends_at_the_ceiling(db_session, ticke
     assert len(_runs_for_ticket(db_session, ticket.id)) == runs_before
 
 
+def test_a_tree_of_turns_past_the_ceiling_ends_though_no_path_reaches_it(
+    db_session, ticket, tmp_path
+):
+    """One turn that registered many waits branches; the ceiling counts every turn.
+
+    Each path here is one link long and every link pushed, so neither the idle
+    cap nor a path's length would ever stop it.
+    """
+    root = _ended_triage(db_session, ticket, "run_tree_root")
+    for index in range(MAX_CHAT_WAIT_CHAIN - 1):
+        branch = _ended_triage(db_session, ticket, f"run_tree_{index}")
+        _continued_with(db_session, ticket, root, branch, PUSHED_LOG)
+    origin = _running_triage(db_session, ticket)
+    _continued_with(db_session, ticket, root, origin, PUSHED_LOG)
+    runs_before = len(_runs_for_ticket(db_session, ticket.id))
+
+    capped = _wait_from(db_session, ticket, origin, tmp_path, body=PUSHED_LOG)
+
+    assert capped.status is ChatWaitStatus.CAPPED
+    assert _system_triage(db_session, ticket.id)[0].content.startswith(
+        f"This thread has continued {MAX_CHAT_WAIT_CHAIN} times in a row"
+    )
+    assert len(_runs_for_ticket(db_session, ticket.id)) == runs_before
+
+
+def test_a_tree_under_the_ceiling_still_continues(db_session, ticket, tmp_path):
+    root = _ended_triage(db_session, ticket, "run_small_root")
+    for index in range(MAX_CHAT_WAIT_CHAIN - 3):
+        branch = _ended_triage(db_session, ticket, f"run_small_{index}")
+        _continued_with(db_session, ticket, root, branch, PUSHED_LOG)
+    origin = _running_triage(db_session, ticket)
+    _continued_with(db_session, ticket, root, origin, PUSHED_LOG)
+
+    waited = _wait_from(db_session, ticket, origin, tmp_path, body=PUSHED_LOG)
+
+    assert waited.status is ChatWaitStatus.CONTINUED
+
+
+def test_a_child_held_past_its_deadline_is_reported_finished_not_running(
+    db_session, ticket, tmp_path
+):
+    """A child that exited while its thread stayed busy is gone: the note says it
+    finished and where its output is, never that the process was not killed."""
+    origin = _running_triage(db_session, ticket)
+    log_path = _log(tmp_path, body="pushed\n", rc=0)
+    with _child(new_session=True) as child:
+        assert (
+            register(
+                db_session,
+                pid=child.pid,
+                command=COMMAND,
+                log_path=str(log_path),
+                ticket_id=ticket.id,
+            )["ok"]
+            is True
+        )
+        child.kill()
+        child.wait()
+        wait = db_session.exec(select(ChatWait).where(ChatWait.origin_run_id == origin.id)).one()
+        wait.deadline = utcnow() - timedelta(seconds=1)
+        db_session.add(wait)
+        db_session.commit()
+
+        poll_chat_waits(db_session, on_unknown=ChatWaitUnknownPolicy.SKIP)
+
+    db_session.refresh(wait)
+    assert wait.status is ChatWaitStatus.TIMED_OUT
+    text = _system_triage(db_session, ticket.id)[0].content
+    assert text.startswith(f"{COMMAND} finished at ")
+    assert "while this thread was busy" in text
+    assert str(log_path) in text
+    assert "not killed" not in text
+
+
 def test_a_turn_nobody_continued_into_gets_the_full_allowance(db_session, ticket, tmp_path):
     """A long-lived thread (a Drive thread) that continued 3 times before is not capped for good.
 
@@ -1823,3 +2246,75 @@ def test_switching_home_archive_sessions_does_not_cancel_the_wait_left_behind(
 
 
 # ---- R7 leave-alone -----------------------------------------------------
+
+
+# ---- Drive off: a Drive wake's chain stops waking its thread ----------------
+
+DRIVE_OFF_COPY = (
+    "Drive is off, so {command} finishing did not start another turn here "
+    "— turn Drive on, or ask here. Its log is {log_path}."
+)
+
+
+def _woke(db_session: Session, ticket: Ticket, run: AgentRun, *, drive: bool) -> None:
+    """``run`` is a Drive wake's turn on an initiative whose Drive reads ``drive``."""
+    db_session.add(InitiativePlan(initiative_id=ticket.id, drive=drive))
+    db_session.add(InitiativeDriveWake(initiative_id=ticket.id, run_id=run.id))
+    db_session.commit()
+
+
+def test_with_drive_off_a_wait_from_a_drive_wakes_chain_starts_no_turn(
+    db_session, ticket, tmp_path
+):
+    """2026-12-15: off at night, a Drive chain's waits kept waking the thread, and one turn
+    turned Drive back on. The wake is two links back, so the chain's start is what counts."""
+    wake = _ended_triage(db_session, ticket, "run_drive_wake")
+    middle = _ended_triage(db_session, ticket, "run_drive_1")
+    origin = _running_triage(db_session, ticket)
+    _continued_with(db_session, ticket, wake, middle, PUSHED_LOG)
+    _continued_with(db_session, ticket, middle, origin, PUSHED_LOG)
+    _woke(db_session, ticket, wake, drive=False)
+    runs_before = len(_runs_for_ticket(db_session, ticket.id))
+
+    stopped = _wait_from(db_session, ticket, origin, tmp_path, body=PUSHED_LOG)
+
+    assert stopped.status is ChatWaitStatus.CANCELLED
+    assert [m.content for m in _system_triage(db_session, ticket.id)] == [
+        DRIVE_OFF_COPY.format(command=COMMAND, log_path=stopped.log_path)
+    ]
+    assert len(_runs_for_ticket(db_session, ticket.id)) == runs_before
+
+
+def test_a_drive_chain_past_the_ceiling_is_still_traced_to_its_wake(db_session, ticket, tmp_path):
+    """The ceiling bounds how many turns follow a start, not how far back the start is."""
+    chain = [
+        _ended_triage(db_session, ticket, f"run_drive_long_{i}")
+        for i in range(MAX_CHAT_WAIT_CHAIN + 1)
+    ]
+    origin = _running_triage(db_session, ticket)
+    for earlier, later in zip(chain, [*chain[1:], origin]):
+        _continued_with(db_session, ticket, earlier, later, PUSHED_LOG)
+    _woke(db_session, ticket, chain[0], drive=False)
+
+    assert _wait_from(db_session, ticket, origin, tmp_path).status is ChatWaitStatus.CANCELLED
+
+
+def test_with_drive_on_a_drive_wakes_chain_continues(db_session, ticket, tmp_path):
+    origin = _running_triage(db_session, ticket)
+    _woke(db_session, ticket, origin, drive=True)
+
+    waited = _wait_from(db_session, ticket, origin, tmp_path)
+
+    assert waited.status is ChatWaitStatus.CONTINUED
+    assert _system_triage(db_session, ticket.id) == []
+
+
+def test_a_chain_a_person_started_continues_with_drive_off(db_session, ticket, tmp_path):
+    """Off stops what Drive started; a turn the operator asked for still gets its wait."""
+    origin = _running_triage(db_session, ticket)
+    other = _ended_triage(db_session, ticket, "run_some_drive_wake")
+    _woke(db_session, ticket, other, drive=False)
+
+    waited = _wait_from(db_session, ticket, origin, tmp_path)
+
+    assert waited.status is ChatWaitStatus.CONTINUED

@@ -30,6 +30,7 @@ from pathlib import Path
 from loregarden.models.domain import (
     AgentRun,
     BaxterChatSession,
+    Ticket,
     Workspace,
     Worktree,
 )
@@ -37,8 +38,10 @@ from loregarden.services.branch_names import (
     chat_session_branch,
     validate_branch_name,
 )
+from loregarden.services.chat_turn_tickets import declared_ticket_ids, trailer_lines
 from loregarden.services.git.git_automation_config import enabled_steps
 from loregarden.services.git.git_subprocess import run_gh, run_git
+from loregarden.services.git.remote_copy import RemoteCopy, remote_copy_of
 from loregarden.services.orchestration_profile import GitAutomationConfig
 from loregarden.services.own_tree_files import excluding_own_files
 from loregarden.services.push_checkout import PushCheckoutError, push_checkout
@@ -134,11 +137,64 @@ def generated_text(body: str) -> str | None:
 PR_BODY_LIMIT = 65536
 
 
-def _trim_notice(dropped: int) -> str:
+#: A tree's generated text holds one ``#### <ticket>: <title>`` block per ticket, and
+#: a required landing check reads each block whole: `.github/scripts/pr_fix_coverage_check.py`
+#: enumerates the blocks in the body and fails the one whose Prevention or Learning is
+#: missing. A cut that lands inside a block removes those fields and the check then fails
+#: the landing on text the trim took away, which no rewrite of the ticket can clear
+#: (lg-carry-product-817's tree hit this). So blocks are dropped whole, from the end,
+#: heading included, and the notice names the ones that went.
+_BLOCK_HEADING = re.compile(r"^#### (.+)$", re.MULTILINE)
+
+
+def _trim_notice(dropped: int, names: tuple[str, ...] = ()) -> str:
+    whose = f", dropping the block for {', '.join(names)}" if names else ""
     return (
         f"\n\n_Trimmed to fit GitHub's {PR_BODY_LIMIT}-character body limit: "
-        f"{dropped} characters cut. The whole text is on the ticket._"
+        f"{dropped} characters cut{whose}. The whole text is on the ticket._"
     )
+
+
+def _blocks(inner: str) -> tuple[str, tuple[tuple[str, str], ...]]:
+    """``inner`` split into the text before its first block and the blocks themselves.
+
+    Each block is ``(name, text)``, where the name is what the heading says before
+    its first colon — the ticket the fix-coverage check reports against.
+    """
+    starts = [match.start() for match in _BLOCK_HEADING.finditer(inner)]
+    if not starts:
+        return inner, ()
+    bounds = [*starts, len(inner)]
+    blocks = []
+    for index, start in enumerate(starts):
+        text = inner[start : bounds[index + 1]]
+        heading = _BLOCK_HEADING.match(text)
+        name = heading.group(1).split(":")[0].strip() if heading else ""
+        blocks.append((name, text))
+    return inner[: starts[0]], tuple(blocks)
+
+
+def _fit_by_blocks(body: str, inner: str) -> str | None:
+    """``body`` fitted by dropping whole blocks off the end of its generated part.
+
+    None when the generated part has no blocks, or when dropping every one of them
+    still does not fit — then the caller falls back to cutting characters, which is
+    the best available answer for text that is one long run rather than blocks.
+    """
+    prefix, blocks = _blocks(inner)
+    if not blocks:
+        return None
+    for keep in range(len(blocks) - 1, -1, -1):
+        names = tuple(name for name, _ in blocks[keep:])
+        text = prefix + "".join(text for _, text in blocks[:keep])
+        candidate = splice_generated(
+            body, text.rstrip() + _trim_notice(len(inner) - len(text), names)
+        )
+        if candidate is None:
+            return None
+        if len(candidate) <= PR_BODY_LIMIT:
+            return candidate
+    return None
 
 
 def fit_pr_body(body: str) -> str:
@@ -165,6 +221,9 @@ def _fit_inside_markers(body: str, inner: str) -> str | None:
     """``body`` with its generated part trimmed to fit, or None when that is not enough."""
     if splice_generated(body, inner) is None:
         return None
+    by_blocks = _fit_by_blocks(body, inner)
+    if by_blocks is not None:
+        return by_blocks
     fitted = _trim_to_fit(inner, lambda text: splice_generated(body, text) or text)
     return fitted if len(fitted) <= PR_BODY_LIMIT else None
 
@@ -201,11 +260,23 @@ def subject_for_chat_session(
     The commit message names the conversation rather than the turn: a thread
     commits once per acting turn onto one branch, and a message that repeated
     the turn's text would make `git log` a transcript.
+
+    Plus a `Ticket:` line for each ticket the turn DECLARED its work belongs to
+    (`services.chat_turn_tickets`), which is what lets `delivered_by_trailer`
+    settle a fix a chat turn landed. A turn that declared none publishes exactly
+    the message above, unchanged: the rail never reads a ticket out of the diff,
+    the branch name or the thread title.
     """
     title = chat_session.title.strip() or "Home chat"
+    trailer = trailer_lines(declared_ticket_ids(session, run.id))
+    # Both, not one: the branch commit's trailer is what `git log` on the base
+    # reads when the branch is merged, and the PR body's is what survives a
+    # squash, which discards the branch commits' messages (lg-carry-product-3303).
+    message_trailer = ["\n".join(trailer)] if trailer else []
+    body_trailer = ["", *trailer] if trailer else []
     return PublishSubject(
         branch=_branch_for_chat_run(session, run, chat_session),
-        commit_message=f"chat: {title}",
+        commit_message="\n\n".join([f"chat: {title}", *message_trailer]),
         pr_title=f"chat: {title}",
         pr_body="\n".join(
             [
@@ -213,6 +284,7 @@ def subject_for_chat_session(
                 "",
                 f"- Chat session: `{chat_session.id}`",
                 f"- Run: `{run.run_code}`",
+                *body_trailer,
                 "",
                 "_Opened automatically by the Loregarden chat rail._",
             ]
@@ -300,13 +372,83 @@ def _commit(repo_root: Path, subject: PublishSubject) -> StepResult:
     return StepResult("commit", True, message)
 
 
+def _remote_holds(repo_root: Path, branch: str, carried: str) -> str:
+    """The sha the *remote* holds for ``branch`` when it is exactly ``carried``, else "".
+
+    Asked of `git ls-remote`, never of `origin/<branch>`: a remote-tracking ref
+    is whatever the last fetch left behind, so a stale one would let a genuine
+    refusal read as a win (lg-carry-product-3362 C3). An ls-remote that itself
+    fails answers "" — unknown is not already-there.
+    """
+    if not carried:
+        return ""
+    listed = _git(["ls-remote", "origin", f"refs/heads/{branch}"], repo_root)
+    if listed.returncode != 0:
+        return ""
+    fields = listed.stdout.split()
+    held = fields[0] if fields else ""
+    return held if held == carried else ""
+
+
+def _push_outcome(
+    push: subprocess.CompletedProcess[str], repo_root: Path, branch: str, carried: str
+) -> StepResult:
+    """Read a refused push against what the remote actually holds.
+
+    Two pushes of one ref race: `push_once.py` dedupes the suite, but once the
+    winner has moved the ref, git still sends its update with the old-value it
+    planned against and the server refuses it. The desired state is reached, so
+    a refusal whose ref now holds exactly the sha we pushed is success — said in
+    those words, because "pushed <branch>" alone reads as "this push moved it".
+    A refusal where the remote holds something else, or nothing, keeps git's own
+    text and the pre-push tail (C2).
+    """
+    if push.returncode == 0:
+        return StepResult("push", True, f"pushed {branch}")
+    held = _remote_holds(repo_root, branch, carried)
+    if held:
+        return StepResult(
+            "push",
+            True,
+            f"git refused the ref update, and origin/{branch} already holds {held[:12]}, "
+            "exactly the commit this push carried: another push of the same tip won the race",
+        )
+    return StepResult("push", False, _push_failure(push))
+
+
 def _push(repo_root: Path, branch: str, head: str = "", *, base: str = "main") -> StepResult:
     if head:
         return push_commit_as(repo_root, branch, head, base=base)
+    carried = _git(["rev-parse", branch], repo_root)
+    tip = carried.stdout.strip() if carried.returncode == 0 else ""
     push = _git(["push", "-u", "origin", branch], repo_root)
+    outcome = _push_outcome(push, repo_root, branch, tip)
+    if outcome.ok or not tip:
+        return outcome
+    copy = remote_copy_of(repo_root, branch, tip, base)
+    if copy is None:
+        return outcome
+    return _replace_copy(repo_root, branch, tip, copy)
+
+
+def _replace_copy(repo_root: Path, branch: str, tip: str, copy: RemoteCopy) -> StepResult:
+    """Push ``tip`` over a remote tip that only copies its work, leased on that tip.
+
+    The lease names the exact commit judged a copy, so a push anyone makes in
+    between is refused, never overwritten.
+    """
+    push = _git(  # py-org: allow-ref-write - a chat thread's own PR branch, leased on the exact remote commit just judged a copy of its work
+        ["push", "-u", f"--force-with-lease=refs/heads/{branch}:{copy.sha}", "origin", branch],
+        repo_root,
+    )
     if push.returncode != 0:
         return StepResult("push", False, _push_failure(push))
-    return StepResult("push", True, f"pushed {branch}")
+    return StepResult(
+        "push",
+        True,
+        f"pushed {tip[:12]} over origin/{branch} at {copy.sha[:12]}, which held only a "
+        f"rewritten copy of this work: {copy.why}",
+    )
 
 
 #: Names the commit a staging push carries, for the pre-push hook's `skip`
@@ -355,6 +497,15 @@ def push_commit_as(
     except PushCheckoutError as exc:
         return StepResult("push", False, f"could not check out {head[:12]} to push from: {exc}")
     if push.returncode != 0:
+        settled = _remote_holds(repo_root, branch, head)
+        if settled:
+            return StepResult(
+                "push",
+                True,
+                f"git refused the ref update, and origin/{branch} already holds "
+                f"{settled[:12]}, exactly the commit this push carried: another push of the "
+                "same tip won the race",
+            )
         return StepResult("push", False, _push_failure(push))
     return StepResult("push", True, f"pushed {head[:12]} as {branch}")
 
@@ -537,7 +688,7 @@ def publish_run(
         if step == "commit":
             result.steps.append(_commit(repo_root, subject))
         elif step == "push":
-            result.steps.append(_push(repo_root, subject.branch))
+            result.steps.append(_push(repo_root, subject.branch, base=config.base_branch))
         elif step == "open_pr":
             pr_step, pr_url = _open_pr(repo_root, subject, config.base_branch)
             result.steps.append(pr_step)
@@ -613,7 +764,10 @@ def _branch_for_chat_run(session: Session, run: AgentRun, chat_session: BaxterCh
             return checked_out
     if worktree and worktree.branch:
         return worktree.branch
-    return chat_session_branch(chat_session)
+    initiative = (
+        session.get(Ticket, chat_session.initiative_id) if chat_session.initiative_id else None
+    )
+    return chat_session_branch(chat_session, initiative)
 
 
 def _current_branch(repo_root: Path) -> str:

@@ -15,6 +15,7 @@ import logging
 from unittest import mock
 
 import pytest
+from loregarden.agents.control_plane_docs import StagedDocs, point_at_staged_docs
 from loregarden.agents.executors.cli import CliAgentExecutor
 from loregarden.agents.prompt_blocks import (
     AGENT_ROLE_HEADING,
@@ -31,6 +32,7 @@ from loregarden.models.domain import (
     Ticket,
     Workspace,
 )
+from loregarden.services.thresholds.interpolate import resolve_placeholders
 from loregarden.services.workspace_paths import resolve_agent_context_dir
 from sqlmodel import Session, select
 from tests.agent_group_harness import (
@@ -145,19 +147,42 @@ def test_an_oversized_role_in_an_agent_group_is_reported_too(db_session, prompt_
     assert TAIL not in prompt
 
 
-def test_every_built_in_role_seed_fits_the_cap():
+def _as_rendered(raw: str) -> str:
+    """A role body as the cap measures it in another workspace's prompt.
+
+    `point_at_staged_docs` lengthens each `agent_context/` path by
+    `.loregarden/`, and the threshold placeholders resolve; the raw seed is
+    neither. `visual_qa` passed a raw-length check at 11,995 chars and rendered
+    at 12,078, cut on every run.
+    """
+    context = REPO_ROOT / "agent_context"
+    staged = point_at_staged_docs(raw, StagedDocs(context))
+    rendered, unresolved = resolve_placeholders(staged, repo_root=REPO_ROOT)
+    assert not unresolved, unresolved
+    return rendered
+
+
+def test_every_built_in_role_seed_fits_the_cap_as_rendered():
     """The seeds the roles are refreshed from, so a fresh install's bodies fit too."""
     seeds = sorted((REPO_ROOT / "agent_context" / "agents").rglob("*_v1.md"))
     seeds = [p for p in seeds if "common_assets" not in p.parts]
     assert len(seeds) > 20, "found too few role seeds; the glob no longer matches the tree"
 
-    over = {
-        str(p.relative_to(REPO_ROOT)): len(p.read_text(encoding="utf-8"))
+    lengths = {
+        str(p.relative_to(REPO_ROOT)): len(_as_rendered(p.read_text(encoding="utf-8")))
         for p in seeds
-        if len(p.read_text(encoding="utf-8")) > ROLE_BODY_CAP
     }
+    over = {path: length for path, length in lengths.items() if length > ROLE_BODY_CAP}
 
     assert over == {}
+
+
+def test_rendering_measures_the_staged_paths_the_raw_seed_does_not_carry():
+    """The control for the test above: rendering is what the prompt does to the
+    body, so a reference-heavy body grows by `.loregarden/` per path."""
+    raw = "Read `agent_context/agents/common_assets/ux_surfaces_v1.md` first."
+
+    assert len(_as_rendered(raw)) == len(raw) + len(".loregarden/")
 
 
 def test_the_refreshed_roles_each_carry_their_marker_and_fit(db_session: Session):

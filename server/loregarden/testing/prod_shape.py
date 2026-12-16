@@ -60,6 +60,7 @@ from loregarden.testing.prod_shape_canaries import MEASURED_NIGHTS, add_canary_s
 from loregarden.testing.prod_shape_cycles import CycleSummary, add_cycle_history
 from loregarden.testing.prod_shape_fallback import add_fallback_shape
 from loregarden.testing.prod_shape_findings import add_invariant_findings
+from loregarden.testing.prod_shape_friction import FrictionSummary, add_friction_shape
 from loregarden.testing.prod_shape_handoffs import handoff_doc
 from loregarden.testing.prod_shape_initiatives import InitiativesSummary, add_initiatives
 from loregarden.testing.prod_shape_merge_queue import (
@@ -269,6 +270,8 @@ class ProdShapeSummary(BaseModel):
     #: Attempt history for the finished pieces, which is what makes the cycle
     #: unit measurable over the scenario (`prod_shape_cycles`).
     cycles: CycleSummary
+    #: The Friction tab's loops, groups and evidence (`prod_shape_friction`).
+    friction: FrictionSummary
 
 
 #: The workspace the surfaces under test are read over: loregarden carries the
@@ -565,6 +568,9 @@ def build_prod_shape(
         kept,
         prod_shape_id,
     )
+    # After the initiatives, which is what decides which tickets are in a plan
+    # graph at all: the roll-up counts a loop only through filings on them.
+    friction = add_friction_shape(session, all_tickets, prod_shape_id)
     # Last: other shapes look for a ticket that holds nothing yet.
     findings += add_invariant_findings(session, all_tickets, prod_shape_id)
     return ProdShapeSummary(
@@ -586,6 +592,7 @@ def build_prod_shape(
         merge_queue_entries=merge_queue_entries,
         canary_nights=canary_nights,
         cycles=cycles,
+        friction=friction,
     )
 
 

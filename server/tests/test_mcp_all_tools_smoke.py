@@ -301,6 +301,19 @@ def _args_for(
             "ticket_id": ticket_id,
             "not_a_state_bug": "smoke: the fix leaves nothing persisted behind",
         },
+        "loregarden_record_friction": {
+            "ticket_id": ticket_id,
+            "loop": "smoke: the friction tool is called over JSON-RPC by this suite",
+            "role": "retry",
+            "what_was_manual": "smoke: nothing — this filing exists to prove the tool is reachable",
+            "should_the_system_have_handled_it": True,
+            # The cheapest exit allowed for `retry`, so no `why_not_earlier` is
+            # owed: the call under test is the transport, not the ladder.
+            "proposed_exit": "mechanical_check",
+            "proposed_owner_workspace": ws,
+            "outside_judge": "this test, which fails when the tool stops answering",
+            "improvement_metric": "advertised tools this suite leaves uncalled",
+        },
         "loregarden_record_asserted_not_proven": {
             "ticket_id": ticket_id,
             "operation": "record",
@@ -442,6 +455,15 @@ def _args_for(
         "loregarden_set_fallback_chain": {"workspace_slug": ws, "entries": []},
         "loregarden_worktree_setup": {"workspace_slug": ws},
         "loregarden_set_worktree_setup": {"workspace_slug": ws, "steps": []},
+        # lg-carry-product-3031: the smoke ticket is open and has no checkout,
+        # so this answers "nothing was attempted" — the call is wired up and
+        # removes nothing. `discard_uncommitted` is deliberately not sent: it
+        # is denied to an orchestrated caller and tested in
+        # tests/test_ticket_checkout_release.py.
+        "loregarden_release_ticket_checkout": {
+            "ticket_id": external_id,
+            "workspace_slug": ws,
+        },
         "loregarden_clear_provider_unavailable": {"workspace_slug": ws, "adapter": "codex"},
         "loregarden_purge_failed_canaries": {"workspace_slug": ws},
         # hooks_status only reads: the smoke test must not rewrite a real repo's
@@ -458,6 +480,13 @@ def _args_for(
         "loregarden_propose_feature_criteria": {
             "chat_session_id": chat_session_id,
             "criteria": ["Smoke criterion"],
+        },
+        # Named refuse payload (ok: false) for the same reason the wait below
+        # answers one: this smoke thread has no RUNNING turn, so there is no
+        # commit for the trailer and nothing is stored.
+        "loregarden_declare_turn_ticket": {
+            "chat_session_id": chat_session_id,
+            "ticket_id": ticket_id,
         },
         # Named refuse payload (ok: false), not a spawn. pid 1 is not ALIVE as
         # this wait's child, so the tool answers without starting a process.
@@ -660,6 +689,7 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
         "loregarden_record_ux_answers",
         "loregarden_record_visual_qa_result",
         "loregarden_record_fix_coverage",
+        "loregarden_record_friction",
         "loregarden_record_asserted_not_proven",
         "loregarden_open_claims",
         "loregarden_write_document",
@@ -678,6 +708,7 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
         "loregarden_propose_initiative_schedule",
         "loregarden_propose_feature_criteria",
         "loregarden_register_chat_wait",
+        "loregarden_declare_turn_ticket",
         "loregarden_set_initiative_autopilot",
         "loregarden_start_initiative_work",
         "loregarden_mark_needs_person",
@@ -715,6 +746,7 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
         "loregarden_set_fallback_chain",
         "loregarden_worktree_setup",
         "loregarden_set_worktree_setup",
+        "loregarden_release_ticket_checkout",
         "loregarden_clear_provider_unavailable",
         "loregarden_purge_failed_canaries",
         "loregarden_intervention_metric",

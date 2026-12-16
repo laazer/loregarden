@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import secrets
+from collections.abc import Sequence
 from contextlib import nullcontext
 from datetime import datetime, timezone
 
@@ -39,6 +40,12 @@ from loregarden.services.chat_primitives import cli_card_corrector, settle_reply
 from loregarden.services.chat_primitives.repair import CardCorrector
 from loregarden.services.chat_publish import report_ticket_turn
 from loregarden.services.chat_question_answer import ensure_triage_question_open
+from loregarden.services.chat_queue import (
+    ChatThreadGoneError,
+    QueueSurface,
+    register_surface,
+    start_next_queued,
+)
 from loregarden.services.chat_thinking import (
     finish_chat_turn_thinking,
     with_thinking_part,
@@ -46,9 +53,7 @@ from loregarden.services.chat_thinking import (
 from loregarden.services.chat_wait import (
     attach_continuation_run,
     cancel_wait,
-    continuation_blocks,
-    outstanding_for,
-    take_continuation,
+    continuation_prompt,
 )
 from loregarden.services.cli_agent_runner import stub_response
 from loregarden.services.cli_auth_errors import format_agent_unavailable
@@ -127,10 +132,9 @@ def start_triage_run(
         raise TriageConflictError(
             f"{TRIAGE_AGENT_NAME} is still answering on this ticket — wait for that reply."
         )
-    if outstanding_for(session, ChatSurface.TICKET_TRIAGE, ticket.id) is not None:
-        raise TriageConflictError(
-            "Another run is already active for this ticket — wait for it to finish."
-        )
+    # An outstanding wait does not refuse the operator: the wait holds while
+    # their turn runs (`chat_wait_watch.held_by_a_turn_in_flight`). A card's
+    # answer sent while a turn runs is kept instead of refused (`chat_queue`).
     if answers_question:
         ensure_triage_question_open(session, ticket.id, answers_question)
 
@@ -163,7 +167,12 @@ def start_triage_run(
 
 
 def start_triage_continuation(
-    session: Session, ticket: Ticket, *, origin: AgentRun, wait: ChatWait
+    session: Session,
+    ticket: Ticket,
+    *,
+    origin: AgentRun,
+    wait: ChatWait,
+    riders: Sequence[ChatWait] = (),
 ) -> AgentRun:
     """Mint a new triage AgentRun for a finished wait. No user row."""
     run = AgentRun(
@@ -179,7 +188,7 @@ def start_triage_continuation(
     session.add(run)
     session.commit()
     session.refresh(run)
-    attach_continuation_run(session, wait, run.id)
+    attach_continuation_run(session, wait, run.id, riders)
     if not runs_inline(InlineSwitch.RUNS):
         schedule_triage_turn(run.id)
     return run
@@ -246,14 +255,7 @@ class TriageTurnExecutor:
         # enough for the string-vocabulary gate to call it an untyped vocabulary
         # — which it is, until `TurnIntent` stops being a Literal alias.
         acting = intent == "execute"
-        payload = take_continuation(self.session, run.id)
-        extra = (
-            continuation_blocks(
-                payload.exit_code, payload.log_tail, payload.command, payload.log_path
-            )
-            if payload is not None
-            else None
-        )
+        extra = continuation_prompt(self.session, run.id)
         prompt = build_triage_prompt(
             ticket,
             history,
@@ -378,6 +380,7 @@ class TriageTurnExecutor:
         )
         self.session.add(assistant_message)
         self.session.commit()
+        start_next_queued(self.session, ChatSurface.TICKET_TRIAGE, ticket.id)
 
 
 def _skip_ended_turn(session: Session, run: AgentRun, ticket: Ticket) -> None:
@@ -400,6 +403,7 @@ def _skip_ended_turn(session: Session, run: AgentRun, ticket: Ticket) -> None:
         )
     )
     session.commit()
+    start_next_queued(session, ChatSurface.TICKET_TRIAGE, ticket.id)
 
 
 def execute_triage_turn_background(run_id: str) -> None:
@@ -464,6 +468,8 @@ def execute_triage_turn_background(run_id: str) -> None:
                             )
                         )
                     session.commit()
+                    if ticket:
+                        start_next_queued(session, ChatSurface.TICKET_TRIAGE, ticket.id)
         except Exception:
             logger.exception(
                 "Failed to mark triage run %s as failed after background error", run_id
@@ -507,6 +513,8 @@ def fail_interrupted_triage_turns(
         settled.append(run)
     if settled:
         session.commit()
+    for ticket_id in {run.ticket_id for run in settled if run.ticket_id}:
+        start_next_queued(session, ChatSurface.TICKET_TRIAGE, ticket_id)
     return settled
 
 
@@ -563,4 +571,37 @@ def cancel_triage_turn(
         )
     )
     session.commit()
+    start_next_queued(session, ChatSurface.TICKET_TRIAGE, ticket_id)
     return run
+
+
+def _triage_busy(session: Session, ticket_id: str) -> bool:
+    if session.get(Ticket, ticket_id) is None:
+        raise ChatThreadGoneError(f"Ticket {ticket_id} is gone")
+    # Unfinished, not `find_active_run`'s in-progress: a turn scheduled but not
+    # yet claimed is QUEUED, and starting a queued message beside it is two turns.
+    turn = session.exec(
+        select(AgentRun.id).where(
+            AgentRun.ticket_id == ticket_id,
+            AgentRun.agent_id == TRIAGE_AGENT_ID,
+            col(AgentRun.status).in_(UNFINISHED_RUN_STATUSES),
+        )
+    ).first()
+    return turn is not None
+
+
+def _start_queued_triage_turn(session: Session, ticket_id: str, content: str):
+    ticket = session.get(Ticket, ticket_id)
+    if ticket is None:
+        raise ChatThreadGoneError(f"Ticket {ticket_id} is gone")
+    _user, run = start_triage_run(session, ticket, content)
+    return lambda: schedule_triage_turn(run.id)
+
+
+register_surface(
+    ChatSurface.TICKET_TRIAGE,
+    QueueSurface(
+        busy=_triage_busy,
+        start=_start_queued_triage_turn,
+    ),
+)

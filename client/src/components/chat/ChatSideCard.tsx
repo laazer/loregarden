@@ -10,7 +10,6 @@ import { useDialogDismiss } from "../../hooks/useDialogDismiss";
 import { LivingMap } from "../livingMap/LivingMap";
 import { Button } from "../ui/Button";
 import { ChatPromptRow } from "./ChatPromptRow";
-import { primitiveKindLabel, type PrimitiveHistoryEntry } from "./primitiveHistory";
 import { ChangesCard } from "./workbench/ChangesCard";
 import { FeatureCard } from "./workbench/FeatureCard";
 import { FinishCard } from "./workbench/FinishCard";
@@ -51,10 +50,11 @@ export interface ChatWorkbenchState {
  * main and starts a drive to finish it; Scope says what the chat is about and
  * where it runs; Feature holds the
  * feature loop's criteria and what waits on the operator; Changes & runs is
- * the branch and the loop's agent runs; Map is the conversation's living map
- * (what waits on you, what is open, what was settled); Suggestions is what to
- * ask next; and Cards indexes what the thread has produced, which was
- * otherwise only findable by scrolling back.
+ * the branch and the loop's agent runs; Map is the conversation's living map,
+ * everything the thread holds drawn once on its vine (what waits on you, what
+ * is open, what was settled), each card Baxter sent marked on the row it
+ * belongs to and gathered under the Sent lens; and Suggestions is what to ask
+ * next.
  *
  * The prompts live here only while the workbench is open; the page draws them
  * under the composer when it is closed.
@@ -64,7 +64,6 @@ export function ChatSideCard({
   prompts,
   promptsDisabled,
   onPrompt,
-  primitives,
   onJumpTo,
   onOpenGallery,
   onCollapse,
@@ -78,7 +77,6 @@ export function ChatSideCard({
   /** A turn is in flight, or no workspace answers yet. */
   promptsDisabled: boolean;
   onPrompt: (text: string) => void;
-  primitives: PrimitiveHistoryEntry[];
   onJumpTo: (messageId: string) => void;
   onOpenGallery: () => void;
   onCollapse: () => void;
@@ -147,12 +145,21 @@ export function ChatSideCard({
           hasLoop={workbench.feature !== null}
         />
 
-        <WorkbenchCard title="Map">
+        <WorkbenchCard
+          title="Map"
+          action={
+            <Button variant="plain" className="chat-side-card-link" onClick={onOpenGallery}>
+              Gallery
+            </Button>
+          }
+        >
           {sessionId ? (
             <LivingMap scope="chat" scopeRef={sessionId} onShowInThread={jumpTo} />
           ) : (
             <p className="chat-side-card-empty">
-              Start the conversation, and its plans, questions and topics are mapped here as they happen.
+              Start the conversation, and its plans, questions and topics, and the tickets, boards
+              and diffs Baxter sends, are mapped here as they happen. Open the gallery to see every
+              kind of card.
             </p>
           )}
         </WorkbenchCard>
@@ -167,40 +174,6 @@ export function ChatSideCard({
             />
           </WorkbenchCard>
         ) : null}
-
-        <WorkbenchCard
-          title="Cards"
-          meta={primitives.length ? String(primitives.length) : undefined}
-          action={
-            <Button variant="plain" className="chat-side-card-link" onClick={onOpenGallery}>
-              Gallery
-            </Button>
-          }
-        >
-          {primitives.length ? (
-            // Newest first; each entry takes you to its card in the thread.
-            <ol className="chat-side-history" aria-label={`${primitives.length} cards in this chat`}>
-              {primitives.map((entry) => (
-                <li key={entry.key}>
-                  <Button
-                    variant="plain"
-                    className="chat-side-history-entry"
-                    title="Show in thread"
-                    onClick={() => jumpTo(entry.messageId)}
-                  >
-                    <span className="chat-side-history-kind">{primitiveKindLabel(entry.kind)}</span>
-                    <span className="chat-side-history-label">{entry.label}</span>
-                  </Button>
-                </li>
-              ))}
-            </ol>
-          ) : (
-            <p className="chat-side-card-empty">
-              Tickets, plans, boards and diffs Baxter sends collect here, newest first. Open the
-              gallery to see every kind.
-            </p>
-          )}
-        </WorkbenchCard>
       </aside>
     </>
   );

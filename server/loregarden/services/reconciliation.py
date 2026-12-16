@@ -46,6 +46,7 @@ from loregarden.services.base_delivery import record_base_holdings
 from loregarden.services.capacity.agent_overuse import sample_agent_overuse
 from loregarden.services.capacity.docker_reaper import reap_docker_leases
 from loregarden.services.chat_feature_loop import advance_feature_loops
+from loregarden.services.chat_turn_liveness_invariant import PENDING_CHAT_TURNS_NAME_A_LIVE_AGENT
 from loregarden.services.chat_wait_invariant import OUTSTANDING_CHAT_WAITS_NAME_A_LIVE_CHILD
 from loregarden.services.chat_wait_watch import poll_chat_waits
 from loregarden.services.closed_ticket_orchestrations import (
@@ -56,6 +57,10 @@ from loregarden.services.done_ticket_ship import (
     probe_all_workspaces,
     retract_resolved_ships,
 )
+from loregarden.services.ghost_waiter_invariant import (
+    WAITING_LEASES_NAME_A_LIVE_LAUNCHER,
+)
+from loregarden.services.in_server_lease_invariant import IN_SERVER_HOLDS_RENEW_OR_END
 from loregarden.services.integration_branch_health import check_integration_branches
 from loregarden.services.intervention_review import run_weekly_reviews
 from loregarden.services.invariant_registry import (
@@ -69,6 +74,7 @@ from loregarden.services.invariant_registry import (
     BRIEFINGS_COUNT_WHAT_THEY_DELIVERED,
     CAPACITY_BLOCKS_RESUME,
     CAPACITY_WAITS_ARE_NOT_WORK,
+    CHAT_CHECKOUTS_KEEP_UP_WITH_THEIR_BASE,
     CHAT_TURNS_CANCELLED_WHILE_QUEUED_STAY_UNSTARTED,
     CHECKOUTS_FOLLOW_THEIR_BRANCH,
     CHECKOUTS_KEEP_THEIR_BRANCH,
@@ -88,6 +94,7 @@ from loregarden.services.invariant_registry import (
     ESCALATED_BLOCKS_HOLD_NO_LANE,
     EVERY_BLOCK_IS_SETTLED,
     EVERY_BUSY_LANE_HAS_AN_OCCUPANT,
+    EVERY_PUSHED_BRANCH_REACHES_A_PULL_REQUEST,
     EXHAUSTED_GATES_BLOCK,
     EXTERNAL_RUNS_RECORD_THEIR_START,
     FAILED_RUNS_HAVE_A_FAILURE_KIND,
@@ -121,6 +128,7 @@ from loregarden.services.invariant_registry import (
     NEWEST_DESIGN_OUTPUT_IS_READ,
     NO_COMMIT_IS_REFUSED_FOR_A_PATH_GIT_CANNOT_MATCH,
     NO_DIFF_TICKETS_WAIT_ON_NO_PLANNED_OVERLAP,
+    NO_LIVE_ENTRY_STAGES_AN_EMPTY_DIFF,
     NO_PIN_NAMES_AN_UNAVAILABLE_CODEX_MODEL,
     NO_STAGE_IS_REDISPATCHED_INTO_A_MISSING_REPO,
     NO_STAGE_RUNS_PAST_AN_UNRUN_GATE,
@@ -128,6 +136,7 @@ from loregarden.services.invariant_registry import (
     NO_TICKET_IS_BLOCKED_BY_A_LIVE_RUN,
     NO_TICKET_IS_BLOCKED_BY_A_REFUSED_LAUNCH,
     NO_TICKET_IS_STRANDED_BY_A_REFUSED_OVERLAP_WAIT,
+    NO_TWO_PUSHES_OF_ONE_REF_RUN_TWO_SUITES,
     NO_WAIT_LOOP_THROUGH_A_PARENT,
     NO_WORKSPACE_RUNS_ON_AN_UNPINNED_STUB,
     ONE_WAITING_ENTRY_PER_TICKET,
@@ -180,12 +189,14 @@ from loregarden.services.invariant_registry import (
     UNSTARTED_RUNS_HOLD_NO_START_KEY,
     USAGE_LIMIT_BLOCKS_ARE_PARKED,
     WAITING_ENTRIES_HAVE_NO_LIVE_WORK,
+    WAIVED_TICKETS_READ_WONT_DO,
     WONT_DO_TICKETS_CARRY_NO_BLOCK,
     WORKSPACE_HOLDS_NAME_A_LIVE_GAP,
     WORKSPACE_SLUGS_ARE_BARE_PATH_SEGMENTS,
     WORKTREE_PARKED_AT_NAMES_A_LIVE_PATH,
 )
 from loregarden.services.invariants import Invariant, run_invariant
+from loregarden.services.landing_backup import LANDINGS_REACH_A_REMOTE
 from loregarden.services.network_wait_resume import resume_network_waits
 from loregarden.services.nightly_canary import settle_canaries, start_due_canaries
 from loregarden.services.orphaned_orchestrations import ORCHESTRATIONS_OUTLIVE_NO_DRIVER
@@ -202,6 +213,7 @@ from loregarden.services.runs.run_service import (
     settle_orphaned_agent_runs,
     settle_stranded_stages,
 )
+from loregarden.services.scratch_space_invariant import SCRATCH_VOLUMES_HOLD_A_SUITE
 from loregarden.services.stranded_drives import FAILED_DRIVES_CONTINUE_PAST_FINISHED_STAGES
 from loregarden.services.temp_holders import sweep_orphaned_holders
 from loregarden.services.terminal_stage_sweep import finish_parked_terminal_tickets
@@ -506,6 +518,11 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # flush guard closes them now; this repairs the backlog and reports a writer
     # that gets past it.
     _invariant(CLOSED_TICKETS_HAVE_CLOSED_WORKFLOWS),
+    # After the stages are closed, so the note this one keys on is written: a
+    # ticket closed wont_do had its stage map derive back to done, and an
+    # initiative holding such a leaf could never read FINISHED
+    # (lg-carry-product-3275).
+    _invariant(WAIVED_TICKETS_READ_WONT_DO),
     # A done ticket closed by hand over its block kept the block's words on
     # its card (lg-carry-product-2918). The same flush guard clears them now.
     _invariant(DONE_TICKETS_CARRY_NO_BLOCK),
@@ -560,6 +577,13 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # only remaining wait was the illegal one (release requires an edge).
     _invariant(NO_TICKET_DEPENDS_ON_AN_ANCESTOR),
     _invariant(NO_WAIT_LOOP_THROUGH_A_PARENT, at_startup=False),
+    # Report-only, and not at startup: a pair is live only while both suites
+    # run, so a boot-time reading says nothing about a race that has ended.
+    _invariant(NO_TWO_PUSHES_OF_ONE_REF_RUN_TWO_SUITES, at_startup=False),
+    # Report-only, and not at startup: a branch pushed with no pull request has
+    # not changed since the last tick, and each reading costs a git process per
+    # workspace (3387).
+    _invariant(EVERY_PUSHED_BRANCH_REACHES_A_PULL_REQUEST, at_startup=False),
     _invariant(FOLLOW_UPS_LEAVE_THEIR_SOURCE, at_startup=False),
     _invariant(RUN_FILINGS_ARE_FINDINGS, at_startup=False),
     _invariant(LANDINGS_SURVIVE_THEIR_BRANCH, at_startup=False),
@@ -610,6 +634,12 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # not land (lg-milestone-that-3250). Repaired with the same two-tree
     # `read-tree` the guard uses, which refuses rather than overwriting.
     _invariant(CHECKOUTS_FOLLOW_THEIR_BRANCH),
+    # A chat thread's tree the base moved past, holding nothing of its own: the
+    # guard only reaches a thread that acts again, and a tree nobody returns to
+    # drifts until its build is older than the live database
+    # (lg-carry-product-3368). Not at startup: it is a per-tree git read of a
+    # world a reboot did not change, and the timer runs it a minute later.
+    _invariant(CHAT_CHECKOUTS_KEEP_UP_WITH_THEIR_BASE, at_startup=False),
     # A finished ticket's tree whose work is on base, kept until the next boot
     # because the startup sweep is the only pass that retires one
     # (lg-worktrees-branches-3058). Not at startup: `reconcile_worktrees` already
@@ -674,6 +704,27 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # A chat thread still waiting on a child that has exited: the watcher's own
     # pass continues it (lg-carry-product-3302).
     _invariant(OUTSTANDING_CHAT_WAITS_NAME_A_LIVE_CHILD),
+    # A chat turn spared at boot because its agent was still alive, or unknown:
+    # settled once that pid is provably gone (lg-carry-product-3340). Not at
+    # startup — the boot reaper has just run, and a turn spared there is spared
+    # on purpose; this pass is what settles it later.
+    _invariant(PENDING_CHAT_TURNS_NAME_A_LIVE_AGENT, at_startup=False),
+    # The scratch volume every test suite writes its basetemp to, against the
+    # largest suite the hooks have measured on it (lg-carry-product-3354). Not at
+    # startup: it shells out to the reaper, and boot is not where that belongs.
+    _invariant(SCRATCH_VOLUMES_HOLD_A_SUITE, at_startup=False),
+    # Waiters holding a place in line for a command that is gone — a pre-push
+    # hook orphaned by a killed `git push` (lg-carry-product-3338). At startup
+    # too: a restart is exactly when the board carries ghosts from the session
+    # that ended, and the check is two reads and a `kill(pid, 0)`.
+    _invariant(WAITING_LEASES_NAME_A_LIVE_LAUNCHER),
+    # Capacity held by work inside this process that stopped renewing, or that
+    # promised no renew at all (lg-carry-product-3343). At startup too: a
+    # restart leaves exactly those behind, and the check is one read.
+    _invariant(IN_SERVER_HOLDS_RENEW_OR_END),
+    # Landed work that reaches no remote ref (lg-carry-product-3294). Not at
+    # startup: the repair pushes, and boot is not where a network call belongs.
+    _invariant(LANDINGS_REACH_A_REMOTE, at_startup=False),
     # A finished run's CLI card can never be answered; close it (3115).
     _invariant(FINISHED_RUNS_LEAVE_NO_WAITING_APPROVAL),
     _invariant(IDLE_TICKETS_ARE_HELD),
@@ -764,6 +815,10 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # A queued entry still naming a head that left the line (lg-milestone-that-2808).
     # DB only; at startup too, so labels a dead process left behind are right at boot.
     _invariant(QUEUED_ENTRIES_NAME_THE_CURRENT_HEAD),
+    # A live entry staging the tree its base tip already has (lg-carry-product-3358).
+    # Local git only, one `rev-parse` per live entry, so at startup too: such an entry
+    # holds the head slot through a full CI run over a diff of nothing.
+    _invariant(NO_LIVE_ENTRY_STAGES_AN_EMPTY_DIFF),
     # A map partition whose checkout is gone. Inert when it ships: nothing
     # builds the map in production yet (lg-code-knowledge-281), so the table
     # is empty and the detector reports nothing to judge rather than nothing

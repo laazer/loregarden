@@ -63,6 +63,7 @@ from loregarden.models.domain import (
 )
 from loregarden.services import merge_queue
 from loregarden.services.asserted_not_proven.tree_section import asserted_not_proven_section
+from loregarden.services.base_delivery import record_workspace
 from loregarden.services.branch_names import resolve_ticket_branch
 from loregarden.services.canary_guard import canary_refusal
 from loregarden.services.git.git_automation import (
@@ -79,7 +80,12 @@ from loregarden.services.git.git_automation_config import (
     enabled_steps,
     resolve_git_automation,
 )
-from loregarden.services.git.git_merge_noco import MergeOutcome, rev, squash_onto
+from loregarden.services.git.git_merge_noco import (
+    MergeOutcome,
+    adds_nothing_to,
+    rev,
+    squash_onto,
+)
 from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.integration_branch_moves import mover
 from loregarden.services.land_verification import VerifyOutcome, land_verifier
@@ -169,11 +175,55 @@ def _publish(session: Session, ticket: Ticket, workspace: Workspace) -> PublishO
         _emit(session, ticket, base, failed)
         return failed
     if already_there:
-        # A ticket that committed nothing, or work that reached the base by
-        # another route: merged by hand, or squash-merged from this branch's
-        # own PR, which ancestry cannot see. A push would publish a branch with
-        # nothing on it, and its PR would be empty.
-        return PublishOutcome(ok=True, branch=branch, tip=tip, skipped=True)
+        # A ticket that committed nothing, or work the base took by a route
+        # ancestry CAN see. A push would publish a branch with nothing on it,
+        # and its PR would be empty. The tree's work is on the base, so its
+        # landings are recorded there, the same conclusion the equal-tree arm
+        # below reaches by comparing trees (lg-carry-product-3394).
+        return _settled_on_base(
+            session,
+            ticket,
+            workspace,
+            branch=branch,
+            tip=tip,
+            base=base,
+            why=f"{base} already holds every commit of {branch}",
+        )
+    nothing_new = _nothing_to_publish(
+        session, repo_root, ticket, workspace, branch=branch, tip=tip, base=base, base_sha=base_sha
+    )
+    if nothing_new is not None:
+        return nothing_new
+    return _cut_and_publish(
+        session,
+        repo_root,
+        ticket,
+        workspace,
+        branch=branch,
+        tip=tip,
+        base=base,
+        base_sha=base_sha,
+        chain=chain,
+    )
+
+
+def _cut_and_publish(
+    session: Session,
+    repo_root: Path,
+    ticket: Ticket,
+    workspace: Workspace,
+    *,
+    branch: str,
+    tip: str,
+    base: str,
+    base_sha: str,
+    chain: GitAutomationConfig,
+) -> PublishOutcome:
+    """Cut the commit, verify it, and run the chain over it: the publish itself.
+
+    Everything above this in `_publish` decides *whether* to publish; this is
+    what publishing is.
+    """
     prepared = _prepare(
         session, repo_root, ticket, branch=branch, base_sha=base_sha, tip=tip, config=chain
     )
@@ -203,6 +253,84 @@ def _publish(session: Session, ticket: Ticket, workspace: Workspace) -> PublishO
         session.add(ticket)
         session.commit()
         logger.info("Published %s at %s for %s", branch, tip[:12], ticket.external_id)
+    _emit(session, ticket, base, outcome)
+    return outcome
+
+
+def _nothing_to_publish(
+    session: Session,
+    repo_root: Path,
+    ticket: Ticket,
+    workspace: Workspace,
+    *,
+    branch: str,
+    tip: str,
+    base: str,
+    base_sha: str,
+) -> PublishOutcome | None:
+    """The outcome for a candidate whose tree is already the base tip's, or None to publish.
+
+    Ancestry cannot see work the base took by another route — a hand merge, or
+    this branch's own squash-merged PR — so `_base_holding` says "not there"
+    while every change is in fact there. The cut would then be a commit whose
+    tree equals the base tip's: an empty PR that burns a full CI run and holds
+    the queue's head slot (#1406, #1437). Nothing is cut, pushed or enqueued;
+    the tree's landings are recorded against the base tip instead, which is
+    where their work is.
+
+    Undecided (git failed, or the merge conflicts) is not "empty": the publish
+    goes on and reports the conflict in its own words.
+    """
+    verdict = adds_nothing_to(repo_root, base_sha, tip)
+    if not verdict.decided:
+        if verdict.detail:
+            logger.warning(
+                "Could not tell whether %s adds anything to %s: %s",
+                branch,
+                base[:12],
+                verdict.detail,
+            )
+        return None
+    if not verdict.empty:
+        return None
+    return _settled_on_base(
+        session,
+        ticket,
+        workspace,
+        branch=branch,
+        tip=tip,
+        base=base,
+        why=(
+            f"{branch} adds nothing to {base}: its merge onto {base_sha[:12]} has that "
+            f"commit's own tree {verdict.tree[:12]}"
+        ),
+    )
+
+
+def _settled_on_base(
+    session: Session,
+    ticket: Ticket,
+    workspace: Workspace,
+    *,
+    branch: str,
+    tip: str,
+    base: str,
+    why: str,
+) -> PublishOutcome:
+    """Publish nothing, and record where the tree's work already is.
+
+    Both arms that conclude "the base has this work" end here, because both owe
+    the same two things: the holdings written, and a sentence saying so. The
+    `already_there` arm used to return a bare ``skipped=True`` with no detail
+    and no record, which reads exactly like "nothing happened" and left every
+    ticket in the tree unsettleable on the done ledger — `record_delivery`
+    refuses them while the pipeline landing is still reachable, and nothing
+    else ever wrote the holding (lg-carry-product-3394).
+    """
+    recorded = record_workspace(session, workspace)
+    detail = f"{why}, so no commit was cut, no PR opened and nothing enqueued; {recorded} landing(s) recorded on the base"
+    outcome = PublishOutcome(ok=True, branch=branch, tip=tip, skipped=True, detail=detail)
+    logger.info("Published nothing for %s: %s", ticket.external_id, detail)
     _emit(session, ticket, base, outcome)
     return outcome
 

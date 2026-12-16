@@ -21,24 +21,50 @@ reading outstanding.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from datetime import date
+from datetime import date, datetime, timezone
 
 from loregarden.models.domain import InvariantReentry, ProcessState
 from loregarden.models.domain.chat_wait_enums import ChatWaitStatus
 from loregarden.models.domain.chat_wait_tables import ChatWait
+from loregarden.models.domain.enums import utcnow
 from loregarden.services.invariants import Invariant, Violation
 from loregarden.services.process_identity import liveness
 from sqlmodel import Session, select
 
 
+def _past_deadline(wait: ChatWait, now: datetime) -> bool:
+    """The row's deadline against now, either of which may be naive on SQLite."""
+    deadline = wait.deadline
+    if deadline.tzinfo is None:
+        deadline = deadline.replace(tzinfo=timezone.utc)
+    return now >= deadline
+
+
 def _exited(session: Session) -> list[ChatWait]:
+    """Outstanding waits whose child is gone and whose thread the repair can move.
+
+    A wait whose thread has a turn in flight is held on purpose — a thread may
+    not run two turns at once (lg-carry-product-3302) — and inside its deadline
+    that hold is the system working. Reporting it would be a count the repair
+    cannot reduce, which reads as a stuck invariant rather than a busy thread.
+    Past the deadline it is reported again, because there the repair does settle
+    it: the wake is moot once later turns have read the world.
+    """
+    from loregarden.services.chat_wait_watch import held_by_a_turn_in_flight
+
     waits = session.exec(
         select(ChatWait).where(ChatWait.status == ChatWaitStatus.OUTSTANDING)
     ).all()
-    return [
+    now = utcnow()
+    gone = [
         wait
         for wait in waits
         if wait.pid_identity and liveness(wait.pid, wait.pid_identity) is ProcessState.GONE
+    ]
+    return [
+        wait
+        for wait in gone
+        if _past_deadline(wait, now) or not held_by_a_turn_in_flight(session, wait)
     ]
 
 

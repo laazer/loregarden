@@ -278,10 +278,26 @@ def land_verifier(
     return LandVerifier(note="", verify=verify)
 
 
+AMBIENT_SELECTION_OVERRIDES = ("LOREGARDEN_FULL_TESTS", "LOREGARDEN_CLI_ADAPTER")
+"""Ambient names that make a verify command do something the landing did not ask for.
+
+A landing names its own selection through `LAND_BASE_ENV`, which `server-tests.sh`
+narrows on — but `LOREGARDEN_FULL_TESTS` beats it in the same script, so a landing
+started from a shell (or a pre-push hook) that set it runs all 24,000 tests inside
+the 901s land deadline instead of the handful its diff reaches.
+`LOREGARDEN_CLI_ADAPTER` is pytest's own stub (`conftest.force_local_cli_adapter`),
+set with `monkeypatch.setenv` and therefore in `os.environ` for every subprocess a
+test spawns; the nested run reads it before import, so `settings.cli_adapter` comes
+up `local` where the real one ships `claude`. lg-carry-product-3384.
+"""
+
+
 def _verify_base_env() -> dict[str, str]:
-    """The ambient environment minus what names a checkout other than `cwd`."""
+    """The ambient environment minus what names a checkout, or a run, other than this one."""
     env = scrubbed_git_env()
     env.pop(REPO_ROOT_ENV, None)
+    for name in AMBIENT_SELECTION_OVERRIDES:
+        env.pop(name, None)
     return env
 
 

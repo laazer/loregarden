@@ -23,6 +23,7 @@ from typing import Any
 
 from loregarden.models.domain import (
     AppetiteSet,
+    AutopilotAction,
     AutopilotUpdate,
     DriveUpdate,
     InitiativeCyclesView,
@@ -36,8 +37,10 @@ from loregarden.models.domain import (
 from loregarden.services.cycle_accounting import initiative_cycles
 from loregarden.services.initiative_appetite import accept_blueprint, set_appetite
 from loregarden.services.initiative_autopilot import (
+    OPERATOR_ACTOR,
     AutopilotRefusedError,
     mark_needs_person,
+    off_by_operator_or_clock,
     run_autopilot,
     set_autopilot,
     start_ready_work,
@@ -62,7 +65,7 @@ from sqlmodel import Session
 _STRICT = ConfigDict(extra="forbid", use_attribute_docstrings=True)
 
 #: Who an edit made on the Initiatives page is attributed to.
-_OPERATOR = "human"
+_OPERATOR = OPERATOR_ACTOR
 
 
 class PlanNotFound(ValueError):
@@ -258,9 +261,37 @@ def _agents_cap(
             "Leave max_parallel out, or ask the operator."
         )
     plan = session.get(InitiativePlan, root.id) or InitiativePlan(initiative_id=root.id)
+    if update.enabled and not plan.autopilot:
+        _refuse_agent_turning_back_on(session, root)
     if update.enabled and plan.max_parallel > AGENT_MAX_PARALLEL:
         return update.model_copy(update={"max_parallel": AGENT_MAX_PARALLEL})
     return update
+
+
+def _refuse_agent_turning_back_on(session: Session, root: Ticket) -> None:
+    """An agent may not undo the operator's "off", or its timer's.
+
+    The Drive thread on init-tinkercg-build-1 turned the autopilot back on
+    three times on 2026-12-15: twice minutes after it stopped at the end of its
+    12h, and once 15 minutes after the operator turned it off. Its prompt said
+    to turn on an autopilot that was off while items were ready, and nothing
+    told it why it was off. So the tool tells it, and only the operator turns
+    those back on. A breaker pause stays the agent's to clear.
+    """
+    off = off_by_operator_or_clock(session, root.id)
+    if off is None:
+        return
+    when = off.created_at.strftime("%Y-%m-%d %H:%M UTC")
+    why = (
+        "the operator turned it off"
+        if off.action == AutopilotAction.DISABLED
+        else f"it stopped on its own timer or schedule ({off.detail})"
+    )
+    raise AutopilotRefusedError(
+        f"the autopilot for {root.external_id} is off because {why} at {when}; only the "
+        "operator turns it back on. Leave it off, and say so to the operator if ready work "
+        "is waiting on it."
+    )
 
 
 def _switch(
