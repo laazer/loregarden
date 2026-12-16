@@ -21,7 +21,6 @@ from __future__ import annotations
 from loregarden.models.domain.enums import utcnow
 from loregarden.services.friction.record import loop_key_for
 from loregarden.services.initiative_plan_service import plan_view
-from loregarden.testing.prod_shape import build_prod_shape
 from tests.friction_helpers import (  # noqa: F401 - fixtures by name
     initiative_fixture,
     leaf,
@@ -237,7 +236,9 @@ def test_a_milestone_id_in_the_initiative_slot_is_a_404(
 # =========================================================================== #
 
 
-def test_the_prod_shape_scenario_reaches_the_volume_the_panel_was_designed_for(db_session):
+def test_the_prod_shape_scenario_reaches_the_volume_the_panel_was_designed_for(
+    prod_shape_template,
+):
     """U1.1 / AC8. The design's measured proportions, built rather than asserted.
 
     AC8's numbers came from the live database: ~50 loops over 4 workspace
@@ -249,10 +250,16 @@ def test_the_prod_shape_scenario_reaches_the_volume_the_panel_was_designed_for(d
     The two single records matter as much as the fifty: without one
     not-actionable record and one `unclassified` loop in the scenario, the
     incomplete line and the seventh role are states no prod-shape read reaches.
+
+    Read off the session-scoped template rather than built in the test body:
+    the build is ~15 s, over the 5 s per-test ceiling (merge-queue run on
+    e987fdd374e6 failed on exactly that), and it is the same scenario every
+    prod-shape test already pays for once per process. Session-scoped setup is
+    not charged to a test, and the summary it carries is the build's own.
     """
     from loregarden.testing.prod_shape_friction import FRICTION_CALIBRATION
 
-    summary = build_prod_shape(db_session)
+    summary = prod_shape_template.summary
 
     assert summary.friction.loops >= 50
     assert summary.friction.workspace_groups == 4
