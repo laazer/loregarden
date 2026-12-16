@@ -36,7 +36,10 @@ from loregarden.services.chat_wait import (
     cap_copy,
     chain_root,
     continuation_chain,
+    continuations_since,
     drive_off_copy,
+    exit_recorded_at,
+    held_out_copy,
     moved_work,
     read_exit,
     settle_wait,
@@ -188,20 +191,49 @@ def _fold_duplicate_siblings(session: Session, wait: ChatWait) -> int:
     return folded
 
 
+def _finished_riders(session: Session, wait: ChatWait) -> list[ChatWait]:
+    """The thread's other waits whose child has exited too, with their results read.
+
+    They ride in the turn ``wait`` starts. Before this each exited child started
+    a turn of its own, one after another, and each of those registered more:
+    on 2026-12-16 one Drive thread's turns branched into 42 from a single answer,
+    while the children held behind a busy thread sat until their 2-hour deadline
+    and reported "not killed" for processes long gone.
+    """
+    riders = []
+    for sibling in session.exec(
+        select(ChatWait).where(
+            ChatWait.status == ChatWaitStatus.OUTSTANDING,
+            ChatWait.surface == wait.surface,
+            ChatWait.thread_key == wait.thread_key,
+            ChatWait.id != wait.id,
+        )
+    ).all():
+        if not sibling.pid_identity:
+            continue
+        if liveness(sibling.pid, sibling.pid_identity) is not ProcessState.GONE:
+            continue
+        sibling.exit_code = wait_exit_code(sibling)
+        sibling.log_tail = _log_tail(sibling.log_path)
+        session.add(sibling)
+        riders.append(sibling)
+    session.commit()
+    return riders
+
+
 def _continue_or_cap(session: Session, wait: ChatWait, now: datetime) -> None:
     if held_by_a_turn_in_flight(session, wait):
-        # Held, but not forever. A thread the drive loop keeps waking always has
-        # a turn in flight, so a dead child's wait would otherwise be passed over
-        # on every poll for the life of the session, reading "in flight" to the
-        # operator for a process that exited hours ago. Past its own deadline the
-        # wake is moot anyway — later turns have read the world since — so it
-        # times out exactly as an alive child past the deadline does.
+        # Held, but not forever. A thread whose operator keeps it busy always
+        # has a turn in flight, so a dead child's wait would otherwise be passed
+        # over on every poll for the life of the session. Past its own deadline
+        # the wake is moot — later turns have read the world since — so it ends
+        # here, saying the child finished: it is gone, never "not killed".
         if _past_deadline(wait, now):
             settle_wait(
                 session,
                 wait,
                 ChatWaitStatus.TIMED_OUT,
-                message=timeout_copy(wait.command, wait.log_path),
+                message=held_out_copy(wait.command, wait.log_path, exit_recorded_at(wait.log_path)),
             )
         return
     wait.exit_code = wait_exit_code(wait)
@@ -218,10 +250,12 @@ def _continue_or_cap(session: Session, wait: ChatWait, now: datetime) -> None:
         )
         return
     chain = continuation_chain(session, wait.origin_run_id)
-    # This wait's own child is the newest evidence: when it pushed or merged, the
-    # turn that started it moved work, whatever the turns before it did.
-    moved_now = moved_work(wait.exit_code, wait.log_tail)
-    if chain.length >= MAX_CHAT_WAIT_CHAIN or (not moved_now and chain.capped()):
+    turns = continuations_since(session, chain_root(session, wait.origin_run_id))
+    riders = _finished_riders(session, wait)
+    # The children this turn would report are the newest evidence: when one
+    # pushed or merged, the turns that started them moved work.
+    moved_now = any(moved_work(each.exit_code, each.log_tail) for each in (wait, *riders))
+    if turns >= MAX_CHAT_WAIT_CHAIN or (not moved_now and chain.capped()):
         settle_wait(
             session,
             wait,
@@ -229,7 +263,7 @@ def _continue_or_cap(session: Session, wait: ChatWait, now: datetime) -> None:
             message=cap_copy(
                 wait.command,
                 wait.log_path,
-                turns=chain.length if chain.length >= MAX_CHAT_WAIT_CHAIN else chain.idle,
+                turns=turns if turns >= MAX_CHAT_WAIT_CHAIN else chain.idle,
             ),
         )
         return
@@ -244,7 +278,7 @@ def _continue_or_cap(session: Session, wait: ChatWait, now: datetime) -> None:
         )
         return
     index = chain.length + 1
-    run = _start_continuation(session, wait, origin)
+    run = _start_continuation(session, wait, origin, riders)
     if run is None:
         logger.warning("Chat wait %s could not start a continuation", wait.id)
         settle_wait(
@@ -254,32 +288,34 @@ def _continue_or_cap(session: Session, wait: ChatWait, now: datetime) -> None:
             message=boot_unknown_copy(wait.command, wait.log_path),
         )
         return
-    settle_wait(
-        session,
-        wait,
-        ChatWaitStatus.CONTINUED,
-        continued_index=index,
-    )
+    for reported in (wait, *riders):
+        settle_wait(session, reported, ChatWaitStatus.CONTINUED, continued_index=index)
 
 
-def _start_continuation(session: Session, wait: ChatWait, origin: AgentRun) -> AgentRun | None:
+def _start_continuation(
+    session: Session, wait: ChatWait, origin: AgentRun, riders: list[ChatWait]
+) -> AgentRun | None:
     if wait.surface is ChatSurface.TICKET_TRIAGE:
         ticket = session.get(Ticket, wait.thread_key)
         if ticket is None:
             return None
-        return start_triage_continuation(session, ticket, origin=origin, wait=wait)
+        return start_triage_continuation(session, ticket, origin=origin, wait=wait, riders=riders)
     if wait.surface is ChatSurface.HOME:
         chat = session.get(BaxterChatSession, wait.thread_key)
         if chat is None:
             return None
-        return start_baxter_chat_continuation(session, chat, origin=origin, wait=wait)
+        return start_baxter_chat_continuation(
+            session, chat, origin=origin, wait=wait, riders=riders
+        )
     slug, sep, branch = wait.thread_key.partition(_UNIT_SEP)
     if not sep:
         return None
     workspace = session.exec(select(Workspace).where(Workspace.slug == slug)).first()
     if workspace is None:
         return None
-    return start_branch_triage_continuation(session, workspace, branch, origin=origin, wait=wait)
+    return start_branch_triage_continuation(
+        session, workspace, branch, origin=origin, wait=wait, riders=riders
+    )
 
 
 def _handle_wait(

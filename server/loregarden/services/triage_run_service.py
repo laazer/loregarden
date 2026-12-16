@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import secrets
+from collections.abc import Sequence
 from contextlib import nullcontext
 from datetime import datetime, timezone
 
@@ -52,8 +53,7 @@ from loregarden.services.chat_thinking import (
 from loregarden.services.chat_wait import (
     attach_continuation_run,
     cancel_wait,
-    continuation_blocks,
-    take_continuation,
+    continuation_prompt,
 )
 from loregarden.services.cli_agent_runner import stub_response
 from loregarden.services.cli_auth_errors import format_agent_unavailable
@@ -167,7 +167,12 @@ def start_triage_run(
 
 
 def start_triage_continuation(
-    session: Session, ticket: Ticket, *, origin: AgentRun, wait: ChatWait
+    session: Session,
+    ticket: Ticket,
+    *,
+    origin: AgentRun,
+    wait: ChatWait,
+    riders: Sequence[ChatWait] = (),
 ) -> AgentRun:
     """Mint a new triage AgentRun for a finished wait. No user row."""
     run = AgentRun(
@@ -183,7 +188,7 @@ def start_triage_continuation(
     session.add(run)
     session.commit()
     session.refresh(run)
-    attach_continuation_run(session, wait, run.id)
+    attach_continuation_run(session, wait, run.id, riders)
     if not runs_inline(InlineSwitch.RUNS):
         schedule_triage_turn(run.id)
     return run
@@ -250,18 +255,7 @@ class TriageTurnExecutor:
         # enough for the string-vocabulary gate to call it an untyped vocabulary
         # — which it is, until `TurnIntent` stops being a Literal alias.
         acting = intent == "execute"
-        payload = take_continuation(self.session, run.id)
-        extra = (
-            continuation_blocks(
-                payload.exit_code,
-                payload.log_tail,
-                payload.command,
-                payload.log_path,
-                registered_at=payload.registered_at,
-            )
-            if payload is not None
-            else None
-        )
+        extra = continuation_prompt(self.session, run.id)
         prompt = build_triage_prompt(
             ticket,
             history,
