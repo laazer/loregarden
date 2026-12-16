@@ -162,21 +162,29 @@ def watching(session: Session, surface: ChatSurface, key: str) -> list[dict[str,
 
 
 def _duplicate_watch(
-    session: Session, surface: ChatSurface, key: str, pid: int, command: str
+    session: Session,
+    surface: ChatSurface,
+    key: str,
+    pid: int,
+    command: str,
+    log_path: str,
 ) -> ChatWait | None:
     """The outstanding wait this registration would duplicate, or None.
 
-    The same pid is the same child — a repeated call. The same *command* with a
-    live child is the same work watched twice: a second row would wake the
-    thread a second time for one event. A same-command wait whose child is gone
-    blocks nothing: that is a retry of work that ended, and the new child is
-    the one to watch.
+    The same pid is the same child — a repeated call. The same *command* or the
+    same *log file* with a live child is the same work watched twice: a second
+    row would wake the thread a second time for one event. The log file is the
+    broader identity of the two, because the command is free text a later turn
+    can annotate ("… (census fix for #1425)") while still naming one child's
+    output; two live children writing one log cannot both be the thing watched.
+    A matching wait whose child is gone blocks nothing: that is a retry of work
+    that ended, and the new child is the one to watch.
     """
     for wait in outstanding_all(session, surface, key):
         if wait.pid == pid:
             return wait
-        same_command = wait.command == command
-        if same_command and liveness(wait.pid, wait.pid_identity) is ProcessState.ALIVE:
+        same_work = wait.command == command or wait.log_path == log_path
+        if same_work and liveness(wait.pid, wait.pid_identity) is ProcessState.ALIVE:
             return wait
     return None
 
@@ -701,7 +709,7 @@ def register(
     if origin is None:
         return _refuse(ChatWaitRefuseReason.NO_IN_FLIGHT_TURN)
 
-    duplicate = _duplicate_watch(session, surface, key, pid, command)
+    duplicate = _duplicate_watch(session, surface, key, pid, command, log_path)
     if duplicate is not None:
         return _refuse(
             ChatWaitRefuseReason.ALREADY_WAITING,
