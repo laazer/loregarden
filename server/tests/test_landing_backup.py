@@ -7,9 +7,12 @@ a mock's idea of them.
 
 from __future__ import annotations
 
+import fcntl
+import json
 import logging
 import subprocess
 import sys
+import threading
 import time
 from contextlib import contextmanager
 from datetime import timedelta
@@ -36,6 +39,7 @@ from loregarden.services.landing_backup import (
     push_branch,
     remote_refs_containing,
 )
+from loregarden.services.push_checkout import PUSH_CHECKOUT_DIR
 from sqlmodel import Session
 
 
@@ -455,3 +459,54 @@ def test_a_diverged_branch_is_logged_once_and_named_every_pass(
             (violation,) = _pass(db_session)
             assert "needs a person" in violation.detail
     assert sum("has diverged" in r.getMessage() for r in caplog.records) == 1
+
+
+# ---- the hook tests the pushed tree, not the primary checkout ---------------------
+
+
+def test_the_hook_runs_on_the_pushed_tip_not_the_primary_checkouts_files(clone: Path) -> None:
+    """2026-12-17: every refusal tested blobert's primary checkout (ten commits
+    behind, uncommitted work, a local scratch/.env), not the branch."""
+    _git(clone, "checkout", "-q", "-b", BRANCH)
+    _commit(clone, "landed.txt", "landed")
+    _git(clone, "checkout", "-q", "main")
+    (clone / "local-only.env").write_text("PROVIDER=triposr\n", encoding="utf-8")
+    runs = _hook(
+        clone,
+        "test -f landed.txt || { echo 'not the pushed tree'; exit 1; }\n"
+        "test ! -f local-only.env || { echo 'saw the primary checkout'; exit 1; }",
+    )
+
+    assert push_branch(clone, BRANCH) is True
+    assert _runs(runs) == 1
+
+
+def test_a_backup_push_does_not_wait_on_the_merge_queues_push_checkout(clone: Path) -> None:
+    """Its pushes may run for most of half an hour; sharing one lock would hold the
+    merge queue's push of the same repository that long, and the other way round."""
+    _git(clone, "checkout", "-q", "-b", BRANCH)
+    _commit(clone, "landed.txt", "landed")
+    lock = clone / ".git" / f"{PUSH_CHECKOUT_DIR}.lock"
+    done: list[bool] = []
+    with lock.open("a") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        pusher = threading.Thread(target=lambda: done.append(push_branch(clone, BRANCH)))
+        pusher.start()
+        pusher.join(timeout=30)
+        pushed_while_held = list(done)
+        fcntl.flock(held, fcntl.LOCK_UN)
+    pusher.join(timeout=60)
+    assert pushed_while_held == [True], "the backup waited on the merge queue's push checkout"
+
+
+def test_refusals_recorded_from_the_primary_checkout_are_dropped(clone: Path) -> None:
+    _git(clone, "checkout", "-q", "-b", BRANCH)
+    tip = _commit(clone, "landed.txt", "landed")
+    retired = clone / ".git" / "loregarden-backup-refused.json"
+    retired.write_text(
+        json.dumps({BRANCH: {"tip": tip, "at": "2026-12-17T19:25:19+00:00", "reason": "x"}}),
+        encoding="utf-8",
+    )
+
+    assert refusal_at(clone, BRANCH, tip) is None
+    assert not retired.exists()
