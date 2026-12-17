@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from loregarden.agents.registry import REPAIR_AGENT_ID
 from loregarden.models.domain import AgentRun, StageReportStatus, Ticket, WorkflowStageDef
+from loregarden.services.amend_brief import amend_brief
 from loregarden.services.chat_beside_stage import chat_during_previous_run_lines
 from loregarden.services.compatibility_posture import ResolvedPosture
 from loregarden.services.gates.gate_prep import gate_prep_target
@@ -243,6 +244,13 @@ def _why_youre_here_lines(
     brief = _repair_brief(session, ticket, run, stage_key)
     if brief:
         lines += ["", "## Why you're here — your repair brief", brief]
+    amended = (
+        amend_brief(session, ticket, stage_key, before=run.created_at)
+        if session and run.created_at
+        else ""
+    )
+    if amended:
+        lines += ["", "## Why you're here — the scope was amended", amended]
     gate_brief = gate_fix_brief_for(session, ticket, run=run) if session else ""
     if gate_brief:
         lines += ["", "## Why you're here — the transition gate refused this stage", gate_brief]
