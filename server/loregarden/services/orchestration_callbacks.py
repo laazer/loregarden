@@ -56,7 +56,10 @@ from loregarden.services.gates.gate_approvals import (
 from loregarden.services.gates.gate_dispatch_check import refuse_unchecked_gate
 from loregarden.services.hold_line import truncate_for_storage
 from loregarden.services.orchestration import OrchestrationService
-from loregarden.services.orchestration_children import fail_in_flight_children
+from loregarden.services.orchestration_children import (
+    fail_in_flight_children,
+    stop_children_of_cancelled,
+)
 from loregarden.services.orchestration_finality import driver_outlived
 from loregarden.services.path_claims import validate_plan_files
 from loregarden.services.person_gate import refuse_skipping_a_persons_gate
@@ -375,6 +378,7 @@ class OrchestrationCallbackService:
         run.finished_at = datetime.now(timezone.utc)
         self.session.add(run)
         self.session.commit()
+        stop_children_of_cancelled(self.session, run)
         fail_in_flight_children(self.session, self.orch, run)
         self._release_execution_lane(run)
 
