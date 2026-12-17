@@ -8,17 +8,29 @@ a mock's idea of them.
 from __future__ import annotations
 
 import subprocess
+import sys
+import time
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
+from loregarden.core.process_liveness import pid_alive
+from loregarden.core.process_tree import descendants
+from loregarden.models.domain import Workspace
+from loregarden.services import landing_backup
+from loregarden.services.backup_push_record import refusal_at
 from loregarden.services.invariant_registry import INVARIANTS
+from loregarden.services.invariants import Violation
 from loregarden.services.landing_backup import (
     LANDINGS_REACH_A_REMOTE,
+    back_up_landings,
     diverged_remote_tip,
     integration_tips,
+    landings_reach_a_remote,
     push_branch,
     remote_refs_containing,
 )
+from sqlmodel import Session
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -161,3 +173,119 @@ def test_the_landing_pushes_its_target_only_where_the_chain_pushes() -> None:
     assert "_back_up_target" in text
     assert 'if "push" not in enabled_steps(resolve_git_automation(workspace, ticket)):' in text
     assert text.count("_back_up_target(repo_root, ticket, workspace, target)") == 2
+
+
+# ---- a refused push is asked once per tip; a timed-out one leaves nothing running ----
+
+
+BRANCH = "integration/lg-milestone-1"
+
+
+def _hook(clone: Path, body: str) -> Path:
+    """Install a pre-push hook; returns the file it appends one line to per run."""
+    runs = clone.parent / "hook-runs.txt"
+    hook = clone / ".git" / "hooks" / "pre-push"
+    hook.write_text(f"#!/bin/sh\necho run >> '{runs}'\n{body}\n", encoding="utf-8")
+    hook.chmod(0o755)
+    return runs
+
+
+def _runs(runs: Path) -> int:
+    return len(runs.read_text(encoding="utf-8").splitlines()) if runs.exists() else 0
+
+
+@pytest.fixture
+def workspace(db_session: Session, clone: Path) -> Workspace:
+    found = Workspace(slug=f"ws-{uuid4().hex[:8]}", name="ws", repo_path=str(clone))
+    db_session.add(found)
+    db_session.commit()
+    return found
+
+
+def _pass(session: Session) -> list[Violation]:
+    """One reconciliation pass of the invariant: detect, then repair."""
+    found = landings_reach_a_remote(session)
+    back_up_landings(session, found)
+    return found
+
+
+def test_a_refused_push_is_not_asked_again_until_the_branch_moves(
+    db_session: Session, clone: Path, workspace: Workspace
+) -> None:
+    """2026-12-15..17: every pass re-ran each workspace's pre-push suite on the same
+    tips, 975 runs and 32.5 hours of capacity, and pushed nothing."""
+    runs = _hook(clone, "echo 'py-tests: 3 failed (test_terrain_seam)' >&2\nexit 1")
+    _git(clone, "checkout", "-q", "-b", BRANCH)
+    tip = _commit(clone, "landed.txt", "landed")
+
+    _pass(db_session)
+    assert _runs(runs) == 1
+    refused = refusal_at(clone, BRANCH, tip)
+    assert refused is not None and "py-tests: 3 failed (test_terrain_seam)" in refused.reason
+
+    (violation,) = _pass(db_session)
+    assert _runs(runs) == 1, "the same tip is not pushed again"
+    assert "not retried until the branch moves" in violation.detail
+    assert "test_terrain_seam" in violation.detail, "the hook's own words reach the report"
+
+    _commit(clone, "second.txt", "a later landing")
+    _pass(db_session)
+    assert _runs(runs) == 2, "a moved tip is pushed again"
+
+
+def test_a_push_that_succeeds_forgets_its_refusal(clone: Path) -> None:
+    runs = _hook(clone, "exit 1")
+    _git(clone, "checkout", "-q", "-b", BRANCH)
+    tip = _commit(clone, "landed.txt", "landed")
+    assert push_branch(clone, BRANCH) is False
+    assert refusal_at(clone, BRANCH, tip) is not None
+
+    _hook(clone, "exit 0")
+    assert push_branch(clone, BRANCH) is True
+    assert refusal_at(clone, BRANCH, tip) is None
+    assert _runs(runs) == 2
+
+
+def test_a_remote_that_cannot_be_reached_is_retried_and_not_recorded(tmp_path: Path) -> None:
+    """Exit 128 comes before any hook runs: cheap, and usually transient."""
+    work = tmp_path / "work"
+    work.mkdir()
+    _git(work, "init", "--initial-branch=main", ".")
+    _git(work, "config", "user.email", "t@example.com")
+    _git(work, "config", "user.name", "t")
+    _git(work, "remote", "add", "origin", str(tmp_path / "nowhere.git"))
+    tip = _commit(work, "base.txt", "base")
+
+    assert push_branch(work, "main") is False
+    assert refusal_at(work, "main", tip) is None
+
+
+def test_a_timed_out_push_stops_its_hook_and_what_left_the_hooks_group(
+    clone: Path, monkeypatch
+) -> None:
+    """lefthook starts capacity-run.sh in a process group of its own, so killing git,
+    or git's group, left the hook waiting in the capacity line for nobody."""
+    monkeypatch.setattr(landing_backup, "PUSH_TIMEOUT_SECONDS", 2)
+    pid_file = clone.parent / "waiter.pid"
+    waiter = (
+        f"{sys.executable} -c 'import os,time; os.setpgid(0,0); "
+        f'open("{pid_file}","w").write(str(os.getpid())); time.sleep(120)\''
+    )
+    _hook(clone, waiter)
+    _git(clone, "checkout", "-q", "-b", BRANCH)
+    tip = _commit(clone, "landed.txt", "landed")
+
+    assert push_branch(clone, BRANCH) is False
+    waiter_pid = int(pid_file.read_text(encoding="utf-8"))
+    deadline = time.monotonic() + 5
+    while pid_alive(waiter_pid) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert not pid_alive(waiter_pid), "the hook's own process group was killed too"
+    refused = refusal_at(clone, BRANCH, tip)
+    assert refused is not None and "timed out after 2s" in refused.reason
+
+
+def test_descendants_follow_parent_pids_across_process_groups() -> None:
+    parents = {10: 1, 11: 10, 12: 11, 13: 12, 20: 1, 21: 20}
+    assert descendants(10, parents) == {11, 12, 13}
+    assert descendants(13, parents) == set()
