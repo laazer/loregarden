@@ -337,6 +337,16 @@ class TicketTreeNode(SQLModel):
     home_parent_external_id: str = ""
 
 
+class FindingOccurrenceView(SQLModel):
+    """One more sighting of this ticket's defect (`services.finding_occurrences`)."""
+
+    evidence: str
+    #: The ticket the run that saw it was working on; "" when an operator recorded it.
+    seen_on: str = ""
+    recorded_by: str
+    recorded_at: datetime
+
+
 class TicketDependencyRef(SQLModel):
     """A ticket at one end of an edge (dependency or relation), enough for the UI
     to render it."""
@@ -453,6 +463,8 @@ class TicketDetail(TicketSummary):
     ships_with: str = ""  # Its tree's integration branch; "" when it lands on the base itself.
     #: Whether its landed work is on the base yet (`services.base_delivery`).
     delivery: DeliveryView = Field(default_factory=lambda: DeliveryView(state=Delivery.NOT_LANDED))
+    #: Each time a run saw this defect again instead of filing it twice, oldest first.
+    occurrences: list[FindingOccurrenceView] = Field(default_factory=list)
 
 
 class WorkspaceSummary(SQLModel):

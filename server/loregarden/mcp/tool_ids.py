@@ -123,6 +123,7 @@ class McpTool(StrEnum):
     RELEASE_TICKET_CHECKOUT = "loregarden_release_ticket_checkout"
     RECORD_FRICTION = "loregarden_record_friction"
     DECLARE_TURN_TICKET = "loregarden_declare_turn_ticket"
+    RECORD_OCCURRENCE = "loregarden_record_occurrence"
 
     @classmethod
     def try_parse(cls, name: str) -> McpTool | None:
@@ -242,6 +243,9 @@ STAGE_DEFAULT_MCP_TOOLS: tuple[McpTool, ...] = (
     # ticket. Offered to every stage like the fix coverage record; the handler
     # refuses any run but the source ticket's own spec (`mcp.discovery_tools`).
     McpTool.DECIDE_FINDING,
+    # Any stage that may file a finding may find it already filed: the filing
+    # check refuses a repeat and names this as the way to record it.
+    McpTool.RECORD_OCCURRENCE,
     # The verify stage settles each criterion met; the spec delegates. Offered
     # to every stage; the handler admits only that stage on its own ticket
     # (`mcp.criterion_tools`), so no implementer grades its own work.
@@ -407,6 +411,9 @@ CONTROL_PLANE_WRITE_MCP_TOOLS: frozenset[McpTool] = frozenset(
         # stall it. The handler admits only the finding's own spec run, and
         # every decision carries a reason on the record.
         McpTool.DECIDE_FINDING,
+        # A sighting of a defect already filed adds evidence and priority to an
+        # open ticket; it is the unattended path the filing refusal names.
+        McpTool.RECORD_OCCURRENCE,
         # Verify settles criteria unattended; the handler admits only the
         # disposition's own stage on its own ticket, and each carries a reason.
         McpTool.SETTLE_CRITERION,
