@@ -28,8 +28,10 @@ declare global {
   }
 }
 
+// An error is "!" in a red chip, never "✕": the toast's own close button is a
+// ✕, and the two side by side read as two ways to dismiss it.
 const TONE_GLYPH: Record<Toast["tone"], string> = {
-  error: "✕",
+  error: "!",
   warning: "⚠",
   success: "✓",
   info: "ℹ",

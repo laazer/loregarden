@@ -15,6 +15,14 @@
      only a mask's alpha counts. */
   --leaf-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 28 14'%3E%3Cpath d='M0 6.55 H4.6 V7.45 H0 Z M4 7 C 4 2.8, 7.6 1.1, 11.6 1.3 C 17.6 1.6, 23 4.4, 28 5.9 C 23 8.6, 17.6 12.2, 11.6 12.6 C 7.6 12.9, 4 11.2, 4 7 Z M5.2 7.35 Q 15 6.75, 25.2 5.95 Q 15 6.1, 5.2 6.75 Z'/%3E%3C/svg%3E");
   --leaf-mask-mirrored: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 28 14'%3E%3Cpath transform='matrix(-1 0 0 1 28 0)' d='M0 6.55 H4.6 V7.45 H0 Z M4 7 C 4 2.8, 7.6 1.1, 11.6 1.3 C 17.6 1.6, 23 4.4, 28 5.9 C 23 8.6, 17.6 12.2, 11.6 12.6 C 7.6 12.9, 4 11.2, 4 7 Z M5.2 7.35 Q 15 6.75, 25.2 5.95 Q 15 6.1, 5.2 6.75 Z'/%3E%3C/svg%3E");
+  /* The same leaf with its midrib broken where text sits on the blade (the
+     priority leaf): rib from the base to x 7.9, a gap to x 15.3 for the digit,
+     rib on to the tip. A whole midrib runs through the text and strikes it out.
+     Tilted -16deg inside the SVG, like the vine's leaves; tilted, it still fits
+     the 28x14 box (x 0.4-27.2, y 1.5-13.7), so nothing is clipped.
+     Even-odd fill, so the rib is a cut; the stem stops at the base so it does
+     not cut one too. */
+  --leaf-mask-labelled: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 28 14'%3E%3Cpath transform='rotate(-16 14 7)' fill-rule='evenodd' d='M0 6.55 H4.05 V7.45 H0 Z M4 7 C 4 2.8, 7.6 1.1, 11.6 1.3 C 17.6 1.6, 23 4.4, 28 5.9 C 23 8.6, 17.6 12.2, 11.6 12.6 C 7.6 12.9, 4 11.2, 4 7 Z M5.2 7.35 Q 6.6 7.2, 7.9 7.1 L 7.9 6.75 Q 6.6 6.8, 5.2 6.75 Z M15.3 6.8 Q 20.3 6.45, 25.2 5.95 Q 20.3 6.1, 15.3 6.35 Z'/%3E%3C/svg%3E");
   /* The night ground first drawn behind Baxter's garden on /chat: a little of
      the accent at the top, fading into the page. The app's backdrop
      (.app-ambient) and any pane that must paint its own (the sidebar chat)
@@ -967,54 +975,6 @@ textarea::placeholder {
    draft that has diverged from its template gets said so before the button. */
 /* The workflow monitor is report-only and usually silent; when it does speak it
    sits under the ticket title, above the tags. */
-/* A ticket's transition history, collapsed by default — worth finding, not worth
-   occupying the pane on every open. */
-.ticket-history {
-  margin: 0 0 8px;
-  font-size: var(--fs-small);
-}
-
-.ticket-history-list {
-  margin: 6px 0 0;
-  padding-left: 20px;
-  line-height: 1.6;
-}
-
-.ticket-history-when {
-  color: var(--txl);
-}
-
-/* A gate that FAILED is about the work; a gate that COULD NOT RUN is about the
-   machine, and sending an agent after the second is how a hung `npx` cost a full
-   re-run of a stage that had already passed (lg-workflow-integrity-450). They
-   must not look the same in the history either. */
-.ticket-history-failed {
-  color: var(--bad, #f0603f);
-}
-
-.ticket-history-unavailable {
-  color: var(--warn, #f0b429);
-}
-
-/* The block a repair was sent to, what it changed, why a stage was requeued.
-   Plain text color even under a failed line: the detail is the explanation,
-   not more of the alarm. */
-.ticket-history-detail {
-  margin: 2px 0 4px;
-}
-
-.ticket-history-detail > summary {
-  cursor: pointer;
-  color: var(--txl);
-}
-
-.ticket-history-detail-body {
-  margin: 4px 0 0;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  color: var(--tx);
-}
-
 .studio-drift-notice {
   border: 1px solid rgba(240, 180, 41, 0.45);
   background: rgba(240, 180, 41, 0.08);
@@ -1232,22 +1192,6 @@ textarea::placeholder {
   border-radius: 12px;
   background: var(--bg2);
   padding: 14px 15px;
-}
-
-.studio-stage-card.agent {
-  border-left: 3px solid var(--ac2);
-}
-
-.studio-stage-card.classify {
-  border-left: 3px solid var(--vil);
-}
-
-.studio-stage-card.gate {
-  border-left: 3px solid var(--rdl);
-}
-
-.studio-stage-card.parallel {
-  border-left: 3px solid var(--bll);
 }
 
 .studio-stage-header {
@@ -5087,9 +5031,9 @@ button.send-leaf:hover:not(:disabled) {
   color: var(--txm);
 }
 
+/* The tone is the bud on the title (`--bud`, set per notification). */
 .inbox-notification-card {
   border: 1px solid var(--bd);
-  border-left-width: 3px;
   border-radius: 10px;
   padding: 12px 12px 10px;
   margin-bottom: 10px;
@@ -5496,25 +5440,80 @@ button.send-leaf:hover:not(:disabled) {
   color: var(--aml);
 }
 
-.prio-bars {
-  display: flex;
-  gap: 2px;
-  align-items: flex-end;
-  height: 13px;
+/* A status mark before a title: the timeline's bud (`.tl-dot`, the ticket-part
+   buds), in the card's tone. A card sets `--bud`; its title carries `.bud`.
+   This replaced coloured side-stripes, which say the same thing louder and
+   read as generated UI (`lib/__tests__/noSideStripes.test.ts` keeps them out). */
+.bud::before {
+  content: "";
+  display: inline-block;
   flex: none;
+  width: 7px;
+  height: 7px;
+  margin-right: 7px;
+  border-radius: 50%;
+  background: var(--bud, var(--txl));
+  vertical-align: 0.08em;
 }
 
-.prio-bars--md {
-  height: 17px;
+/* A ticket's priority: the app's drawn leaf (`--leaf-mask-labelled`: stem, round
+   base, pointed tip, midrib) in its priority's colour (red, amber, leaf green), with the number on the
+   widest part of the blade (PriorityTag.tsx). The leaf is the element's OWN
+   background, masked, rather than a ::before behind the digit: visual QA reads
+   the backdrop of text from the element and its ancestors, and on a ::before
+   layer it measured the dark digit against the page at 1.0:1. The mask clips
+   the digit as well, and the digit sits wholly inside the blade, in the rib's
+   gap. Sizes keep the mask's 2:1. */
+.prio {
+  --prio-fill: var(--bg4);
+  --prio-w: 32px;
+  position: relative;
+  flex: none;
+  display: inline-block;
+  width: var(--prio-w);
+  height: calc(var(--prio-w) / 2);
+  background: var(--prio-fill);
+  mask: var(--leaf-mask-labelled) center / 100% 100% no-repeat;
+  font-family: var(--mono);
+  font-size: var(--fs-micro);
+  font-weight: 800;
+  line-height: 1;
+  color: var(--txm);
 }
 
-.prio-bars--md span {
-  width: 3.5px;
+/* The digit's centre on the blade's widest point AFTER the tilt: (11.6, 7) of
+   the mask's 28x14, rotated -16deg about the centre, is 41.8% across and 54.7%
+   down. Centred in the box instead, it rode high against the blade's top edge.
+   Change the mask's tilt and these two numbers move with it. */
+.prio-num {
+  position: absolute;
+  left: 41.8%;
+  top: 54.7%;
+  transform: translate(-50%, -50%);
 }
 
-.prio-bars span {
-  width: 3px;
-  border-radius: 1px;
+.prio--p1 {
+  --prio-fill: var(--red);
+  color: var(--bg0);
+}
+
+.prio--p2 {
+  --prio-fill: var(--amb);
+  color: var(--bg0);
+}
+
+/* Low is the garden's own leaf green (the leaf buttons' --ac), so the scale
+   reads red, amber, green: a plain leaf, nothing urgent. Not --grn, which
+   means done or merged elsewhere. */
+.prio--p3 {
+  --prio-fill: var(--ac);
+  color: var(--onac);
+}
+
+/* Beside the ticket page's title. */
+.prio--md {
+  --prio-w: 42px;
+  font-size: var(--fs-small);
 }
 
 .markdown-preview {

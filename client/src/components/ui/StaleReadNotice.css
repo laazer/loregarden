@@ -14,6 +14,5 @@
   margin: 0;
   font-size: var(--fs-small);
   color: var(--txm);
-  padding-left: 10px;
-  border-left: 3px solid color-mix(in srgb, var(--rdl) 45%, transparent);
+  --bud: color-mix(in srgb, var(--rdl) 70%, transparent);
 }

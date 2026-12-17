@@ -373,7 +373,7 @@
 
 .inline-code-diff-thread {
   margin: 0 10px 8px 70px;
-  border-left: 2px solid var(--ac);
+  border-left: 2px solid var(--bd2);
   padding-left: 10px;
   display: flex;
   flex-direction: column;

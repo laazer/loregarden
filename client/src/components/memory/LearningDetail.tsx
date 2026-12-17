@@ -100,7 +100,7 @@ export function LearningDetail({
         <p className="memory-muted">Also known as {current.aliases.join(", ")}</p>
       )}
       {detail.data && detail.data.superseded_by.length > 0 && (
-        <p className="memory-superseded" role="note">
+        <p className="memory-superseded bud" role="note">
           Superseded by {detail.data.superseded_by.map((s) => s.title).join("; ")}. Agents still see
           it, labelled and ranked after its replacement.
         </p>

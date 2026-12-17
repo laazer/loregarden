@@ -23,6 +23,10 @@ export interface HistoryLine {
   at: string;
   text: string;
   tone: "normal" | "failed" | "unavailable";
+  /** The event type it came from (`GateEvaluated`, `OrchestratorDecision`, …). */
+  type: string;
+  /** The stage it is about, when it names one: how the timeline files it under a visit. */
+  stageKey?: string;
   /** What the line is about, when it is longer than a line: the block a repair
    *  was sent to, what the repair agent says it changed, why a stage was
    *  requeued. Absent when the event recorded nothing more. */
@@ -241,19 +245,25 @@ export function historyLines(events: TicketHistoryEvent[]): HistoryLine[] {
       const stage = str(event.payload.stage_key);
       lines.push({
         id: event.id,
-        at: event.created_at,
+        // The pass is when the stage cleared; the failure is folded into it.
+        at: next.created_at,
+        type: event.type,
         text: `Gate ${stage} failed, then passed${afterFix(str(next.payload.fix_tier))}`,
         tone: "normal",
+        ...(stage ? { stageKey: stage } : {}),
       });
       i += 1;
       continue;
     }
     const detail = event.type === "OrchestratorDecision" ? decisionDetail(event) : undefined;
+    const stageKey = str(event.payload.stage_key ?? event.payload.stage);
     lines.push({
       id: event.id,
       at: event.created_at,
+      type: event.type,
       text: describe(event),
       tone: tone(event),
+      ...(stageKey ? { stageKey } : {}),
       ...(detail ? { detail } : {}),
     });
   }
