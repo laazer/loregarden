@@ -8,6 +8,7 @@ import signal
 import subprocess
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 import pytest
@@ -313,6 +314,57 @@ def test_stop_kills_a_running_prepare(repo: Path):
     assert time.monotonic() - started < prepare_seconds
     assert state.phase is LaunchPhase.STOPPED
     assert "started" not in state.log_tail
+
+
+def _stop_lands_right_after_the_spawn(launcher: ReviewLauncher, slug: str, spawned: list[int]):
+    """`subprocess.Popen` for the launcher, with a stop landing in the spawn's window.
+
+    The process is real and started; the stop runs before `Popen` returns, so
+    before the launcher can record the process. That is the order a stop from
+    another request can take, forced here instead of hoped for.
+    """
+    real_popen = subprocess.Popen
+
+    def spawn(*args, **kwargs):
+        process = real_popen(*args, **kwargs)
+        spawned.append(process.pid)
+        launcher.stop(slug)
+        return process
+
+    faked = SimpleNamespace(**{**vars(subprocess), "Popen": spawn})
+    return mock.patch.object(review_launcher_module, "subprocess", faked)
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        pytest.param(
+            'launch:\n  prepare: ["sleep", "60"]\n  command: ["sh", "-c", "echo started"]\n',
+            id="prepare",
+        ),
+        pytest.param('launch:\n  command: ["sleep", "60"]\n', id="build"),
+    ],
+)
+def test_a_stop_in_the_spawns_window_still_ends_the_process(repo: Path, config: str):
+    """lg-build-verification-3409: a stop that found no process yet only set a flag.
+
+    The prepare then ran to its end, and a build ran until someone killed it by
+    hand, its launch reporting nothing of the stop that had already returned.
+    """
+    launcher = ReviewLauncher()
+    spawned: list[int] = []
+    try:
+        with _stop_lands_right_after_the_spawn(launcher, "game", spawned):
+            launcher.launch(_workspace(repo, config), ref="main")
+            state = _settle(launcher, "game", timeout=10)
+    finally:
+        for pid in spawned:
+            _kill_group(pid)
+
+    assert state.phase is LaunchPhase.STOPPED
+    assert "started" not in state.log_tail, "a stopped prepare starts no build"
+    assert len(spawned) == 1
+    assert _exited_now(spawned[0]), "the process the stop missed is gone"
 
 
 TWO_TARGETS = """
