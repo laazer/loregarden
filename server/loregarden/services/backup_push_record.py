@@ -12,6 +12,10 @@ Kept in the repository's common git dir, beside the refs it is about: it
 travels with the clone, needs no migration, and a reclone (which loses the
 branches too) loses it with them. A record that cannot be read is logged and
 read as absent, which costs one push that writes it again.
+
+A push that only ran out of time, before any check failed, is not a refusal:
+the same tip may pass on a quieter machine. It is recorded with `retry_after`,
+and asked again once that has passed.
 """
 
 from __future__ import annotations
@@ -20,6 +24,7 @@ import json
 import logging
 import os
 from dataclasses import asdict, dataclass
+from datetime import timedelta
 from pathlib import Path
 
 from loregarden.models.domain import utcnow
@@ -37,6 +42,11 @@ class Refusal:
     tip: str
     at: str
     reason: str
+    #: ISO time after which the tip is asked again; "" holds it until the branch moves.
+    retry_after: str = ""
+
+    def holds(self, now: str) -> bool:
+        return not self.retry_after or now < self.retry_after
 
 
 def _record_path(repo_root: Path) -> Path | None:
@@ -79,17 +89,29 @@ def refusal_at(repo_root: Path, branch: str, tip: str) -> Refusal | None:
     if path is None:
         return None
     found = _read(path).get(branch)
-    return found if found is not None and found.tip == tip else None
+    if found is None or found.tip != tip:
+        return None
+    return found if found.holds(utcnow().isoformat(timespec="seconds")) else None
 
 
-def record_refusal(repo_root: Path, branch: str, tip: str, reason: str) -> None:
-    """Keep that the push of ``branch`` at ``tip`` was refused, and why."""
+def record_refusal(
+    repo_root: Path, branch: str, tip: str, reason: str, *, retry_in: timedelta | None = None
+) -> None:
+    """Keep that the push of ``branch`` at ``tip`` was refused, and why.
+
+    ``retry_in`` makes it hold only that long (a push that ran out of time);
+    without it the tip is held until the branch moves.
+    """
     path = _record_path(repo_root)
     if path is None:
         logger.warning("landing backup: %s has no git dir to record a refusal in", repo_root)
         return
     refusals = _read(path)
-    refusals[branch] = Refusal(tip=tip, at=utcnow().isoformat(timespec="seconds"), reason=reason)
+    now = utcnow()
+    retry_after = (now + retry_in).isoformat(timespec="seconds") if retry_in else ""
+    refusals[branch] = Refusal(
+        tip=tip, at=now.isoformat(timespec="seconds"), reason=reason, retry_after=retry_after
+    )
     _write(path, refusals)
 
 

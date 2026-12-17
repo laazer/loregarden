@@ -161,32 +161,16 @@ const STAGE_STATUS_LABELS: Record<StageStatus, string> = {
   wont_do: "Won't do",
 };
 
+/** A priority's tag text and its spoken label. Its leaf and colour are CSS (`.prio--p1..3`). */
 export type PriorityStyle = {
   code: string;
-  color: string;
-  background: string;
-  border: string;
+  label: string;
 };
 
 const PRIORITY_STYLES: Record<number, PriorityStyle> = {
-  1: {
-    code: "P1",
-    color: "var(--rdl)",
-    background: "rgba(255,106,84,.12)",
-    border: "rgba(255,106,84,.3)",
-  },
-  2: {
-    code: "P2",
-    color: "var(--aml)",
-    background: "rgba(229,167,44,.12)",
-    border: "rgba(229,167,44,.3)",
-  },
-  3: {
-    code: "P3",
-    color: "var(--txm)",
-    background: "var(--bg3)",
-    border: "var(--bd2)",
-  },
+  1: { code: "P1", label: "P1 — High" },
+  2: { code: "P2", label: "P2 — Medium" },
+  3: { code: "P3", label: "P3 — Low" },
 };
 
 function fromMap(map: Record<string, string>, key: string | undefined, fallback: string): string {

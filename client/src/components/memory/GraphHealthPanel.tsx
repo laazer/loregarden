@@ -95,7 +95,7 @@ export function GraphHealthPanel({ workspaceSlug }: { workspaceSlug: string }) {
         {/* ux-ok: notes are optional remarks under the figures; zero is the normal case, and
             load failure and an empty graph each render their own state above */}
         {notes.map((note) => (
-          <p key={note} className="memory-note" role="status">
+          <p key={note} className="memory-note bud" role="status">
             {note}
           </p>
         ))}

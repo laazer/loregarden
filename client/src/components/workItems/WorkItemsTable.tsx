@@ -17,7 +17,7 @@ import {
   type WorkItemsSortKey,
 } from "../../lib/workItemsTable";
 import { hasParts, partsTag } from "../../lib/ticketParts";
-import { PrioBars } from "../PrioBars";
+import { PriorityTag } from "../PriorityTag";
 import { Button } from "../ui/Button";
 import { TicketLink } from "../TicketLink";
 
@@ -136,9 +136,8 @@ export function WorkItemsTable({
           const live = run ? LIVE_RUN_STATUSES.has(run.status) : false;
           return (
           <tr key={node.id}>
-            <td className="wi-col-priority" title={`Priority ${node.priority}`}>
-              <PrioBars priority={node.priority} />
-              <span className="wi-sr">P{node.priority}</span>
+            <td className="wi-col-priority">
+              <PriorityTag priority={node.priority} />
             </td>
             <td className="wi-col-id">{node.external_id}</td>
             <td className="wi-col-title">

@@ -426,18 +426,16 @@ a.wsd-id:focus-visible {
 }
 
 .wsd-card {
-  --wsd-card-edge: var(--bd2);
   display: flex;
   flex: 1;
   flex-direction: column;
   justify-content: space-between;
   gap: 8px;
   min-width: 0;
-  padding: 9px 11px 9px 13px;
+  padding: 9px 11px;
   border: 1px solid var(--bd);
   border-radius: 10px;
   background: var(--bg2);
-  box-shadow: inset 3px 0 0 var(--wsd-card-edge);
   color: var(--tx);
   text-decoration: none;
 }
@@ -446,22 +444,6 @@ a.wsd-id:focus-visible {
 .wsd-card:focus-visible {
   border-color: var(--bd2);
   background: var(--bg3);
-}
-
-.wsd-card[data-state="in_progress"] {
-  --wsd-card-edge: var(--blue);
-}
-
-.wsd-card[data-state="blocked"] {
-  --wsd-card-edge: var(--red);
-}
-
-.wsd-card[data-state="parked"] {
-  --wsd-card-edge: var(--amb);
-}
-
-.wsd-card[data-state="done"] {
-  --wsd-card-edge: var(--grn);
 }
 
 .wsd-card-title {
