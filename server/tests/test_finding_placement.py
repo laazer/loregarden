@@ -11,6 +11,7 @@ wrote its finding row, so lg-milestone-that-2596 was an ordinary child of
 
 from __future__ import annotations
 
+import itertools
 import json
 from datetime import timedelta
 from unittest.mock import patch
@@ -40,6 +41,8 @@ from tests.test_discovered_work import (  # noqa: F401 - fixture used by name
     family_fixture,
 )
 
+_DISTINCT = itertools.count()
+
 
 def _create(session: Session, run: AgentRun, *, parent: Ticket, kind: str, **extra) -> dict:
     return json.loads(
@@ -50,7 +53,8 @@ def _create(session: Session, run: AgentRun, *, parent: Ticket, kind: str, **ext
                 "loregarden_create_ticket",
                 {
                     "workspace_slug": "loregarden",
-                    "title": "A finding",
+                    # Each filing its own defect, so the duplicate check leaves it be.
+                    "title": f"A finding in module{next(_DISTINCT)}",
                     "work_item_type": kind,
                     "parent": parent.id,
                     **extra,

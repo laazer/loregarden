@@ -103,6 +103,7 @@ OPERATION_TOOLS: Mapping[str, OperationId] = {
     McpTool.RECORD_FRICTION.value: OperationId.FRICTION_RECORD,
     # Which ticket this chat turn worked on, for the trailer its commit carries.
     McpTool.DECLARE_TURN_TICKET.value: OperationId.CHAT_TURN_TICKET_DECLARE,
+    McpTool.RECORD_OCCURRENCE.value: OperationId.FINDING_OCCURRENCE_RECORD,
 }
 
 

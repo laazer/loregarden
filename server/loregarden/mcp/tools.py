@@ -261,6 +261,12 @@ def _normalize_create_ticket(args: dict[str, Any]) -> dict[str, Any]:
         "external_id": _coerce_optional_string(args.get("external_id")),
         "parent": _coerce_optional_string(args.get("parent")),
         "depends_on": _coerce_string_list(args.get("depends_on") or [], field="depends_on"),
+        # A finding refused as a likely duplicate is re-filed naming what it differs from.
+        "distinct_from": _coerce_string_list(
+            args.get("distinct_from") or [], field="distinct_from"
+        ),
+        "distinct_reason": _coerce_optional_string(args.get("distinct_reason")),
+        "split_from_scope": _coerce_optional_string(args.get("split_from_scope")),
     }
     if payload["priority"] is None:
         payload["priority"] = 3

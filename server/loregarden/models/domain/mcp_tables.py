@@ -104,4 +104,12 @@ class McpToolCall(SQLModel, table=True):
     #: How the call was resolved — see services.tool_telemetry.DECISIONS.
     decision: str = ""
     decision_ms: int = 0
+    #: Who made a call recorded at dispatch: `run`, `chat`, `cli`, `stdio`, or
+    #: `http:<User-Agent>` (`tool_call_ledger.caller_of`). "" for a bridge
+    #: decision and for rows recorded before the column.
+    caller: str = Field(default="", sa_column_kwargs={"server_default": ""})
+    #: The id that traces the call back to its maker: `run:<agent run id>`,
+    #: `chat-run:<turn id>`, `claude:<Claude Code session id>` (its transcript),
+    #: `mcp-session:<id>`, `process:<id>` or `pid:<parent pid>`. "" when none.
+    caller_ref: str = Field(default="", index=True, sa_column_kwargs={"server_default": ""})
     created_at: datetime = Field(default_factory=utcnow, index=True)

@@ -7,6 +7,7 @@ changes report outcomes, which a run can only observe from outside itself.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
@@ -379,6 +380,20 @@ def test_ci_refuses_to_enforce_without_the_rerun(tmp_path):
     assert "pytest-rerunfailures is not installed" in output
 
 
+def _spent_on_test_over(output: str) -> float:
+    """The setup seconds the report gives `test_over.py`, read off its own line.
+
+    Its four 0.2s sleeps sum to 0.8s, and a sleep never returns early, so the
+    sum is at least that; under load each one overshoots, and the two-decimal
+    report read 0.91 on 2026-12-17 under a full suite. A bound, not a prefix:
+    `"spent 0.8"` matched 0.80-0.84 and nothing else, so it measured the
+    machine's load. Under 1.6 rules out a sum that counted the module twice.
+    """
+    match = re.search(r"test_over\.py: its tests spent (\d+\.\d+)s", output)
+    assert match, output
+    return float(match.group(1))
+
+
 @pytest.fixture(scope="module")
 def budget_in_ci(tmp_path_factory) -> subprocess.CompletedProcess:
     return _run_budget(tmp_path_factory.mktemp("budget-ci"), {"CI": "true"}, ("-n", "2"))
@@ -392,7 +407,7 @@ def test_a_module_over_the_setup_budget_fails_the_run_in_ci(budget_in_ci):
     assert "9 passed" in output and "failed" not in output
     assert budget_in_ci.returncode == 1, output
     assert "modules over the per-module setup budget (these fail the run)" in output
-    assert "test_over.py: its tests spent 0.8" in output
+    assert 0.8 <= _spent_on_test_over(output) < 1.6
     assert "per-module budget of 0.50s" in output
 
 
@@ -408,4 +423,4 @@ def test_off_ci_a_module_over_the_budget_is_reported_and_fails_nothing(tmp_path)
 
     assert run.returncode == 0, run.stdout
     assert "modules over the per-module setup budget (reported; CI fails these)" in run.stdout
-    assert "test_over.py: its tests spent 0.8" in run.stdout
+    assert 0.8 <= _spent_on_test_over(run.stdout) < 1.6

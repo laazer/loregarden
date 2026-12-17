@@ -11,12 +11,10 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from loregarden.core.event_bus import event_bus
 from loregarden.core.state_machine import StateMachine
 from loregarden.models.domain import (
     AgentRun,
     DispatchSurface,
-    EventType,
     OrchestrationDriver,
     OrchestrationRunStatus,
     RunStatus,
@@ -37,6 +35,7 @@ from loregarden.services.gates.gate_dispatch_check import refuse_unchecked_gate
 from loregarden.services.orchestration_workflow import WorkflowInstanceMixin
 from loregarden.services.provider_fallback import clear_tried
 from loregarden.services.runs.run_log_stream import bootstrap_run_log
+from loregarden.services.stages.branch_owner import announce_run_started, branch_owner
 from loregarden.services.stages.stage_dispatch_prep import (
     consume_dispatch_waiver,
     consume_next_agent_pin,
@@ -280,9 +279,14 @@ class RunStartMixin(WorkflowInstanceMixin):
         # must happen before the stage is charged a dispatch it never spent.
         # Nothing below touches `next_agent` before the pins are consumed, so
         # this is the agent that runs.
-        chosen_agent, chosen_skill = resolve_run_agent(
-            ticket, target.stage_def, agent_id=agent_id, skill_name=skill_name
+        routed = resolve_run_agent(
+            ticket,
+            target.stage_def,
+            agent_id=agent_id,
+            skill_name=skill_name,
+            branch=None if agent_id else branch_owner(self.session, ticket, target.stage_def),
         )
+        chosen_agent, chosen_skill = routed.agent_id, routed.skill_name
         shadow_after_resolve(ticket, target.stage_def, chosen_agent)
         key = dispatch_key(
             self.session,
@@ -420,13 +424,6 @@ class RunStartMixin(WorkflowInstanceMixin):
             self.session, ticket, target_key, why="Closed when the stage was dispatched again"
         )
 
-        event_bus.publish(
-            self.session,
-            EventType.AGENT_RUN_STARTED,
-            workspace_id=ticket.workspace_id,
-            ticket_id=ticket.id,
-            run_id=run.id,
-            payload={"agent_id": chosen_agent, "stage_key": target_key},
-        )
+        announce_run_started(self.session, ticket, run, routed.by_branch)
         bootstrap_run_log(run)
         return run
