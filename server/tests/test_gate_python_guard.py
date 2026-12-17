@@ -381,10 +381,16 @@ def test_the_case_carries_an_explicit_per_case_budget() -> None:
 
 
 def test_the_budget_is_written_once_and_says_where_it_came_from() -> None:
-    """C2b. 300 in ci.yml and 300 here, with nothing tying them, is the smell.
+    """C2b. One number in two places with nothing tying them is the smell.
 
-    The comment on the constant is the tie: it names ci.yml's `--timeout 300`
-    and the stall that is the reason that override exists.
+    lg-carry-product-831 landed this test against ci.yml's `--timeout 300`,
+    which was the second copy of the ceiling at the time. lg-carry-product-3289
+    deleted that override and made `server/pyproject.toml`'s ini the one place
+    the ceiling is set, so this assertion is MIGRATED to the new authority rather
+    than deleted: the guarantee it carries — that this budget's comment says
+    where its number came from — is unchanged, and the authority it must name is
+    not. Weakening it to a pattern any comment passes would retire the guarantee
+    while leaving a green test in its place.
     """
     name = _case_timeout_name()
     source = _THIS_MODULE.read_text(encoding="utf-8")
@@ -402,7 +408,12 @@ def test_the_budget_is_written_once_and_says_where_it_came_from() -> None:
         comment.append(line)
     provenance = "\n".join(comment)
 
-    assert "ci.yml" in provenance, provenance
-    assert "--timeout 300" in provenance, provenance
+    assert "server/pyproject.toml" in provenance, provenance
+    assert "[tool.pytest.ini_options]" in provenance, provenance
     assert "2026-11-23" in provenance, provenance
     assert "182-187" in provenance, provenance
+    # The sentence lg-carry-product-831 wrote - "the global ceiling ... is not
+    # this ticket's to re-decide" - is false now that 3289 re-decided it, and a
+    # comment that kept it would pass every assertion above while telling the
+    # next reader the opposite of what happened.
+    assert "not this ticket's to re-decide" not in provenance, provenance
