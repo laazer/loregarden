@@ -11,17 +11,23 @@ import functools
 import json
 import os
 import sys
+import uuid
 
 import httpx
 from loregarden.core.json_payload import as_list, as_object
 from loregarden.db import session as db_session
 from loregarden.mcp.caller import (
     CHAT_RUN_HEADER,
+    CLAUDE_SESSION_ENV,
+    MCP_SESSION_HEADER,
     ORCHESTRATED_ENV,
     ORCHESTRATED_HEADER,
     RUN_ID_ENV,
     RUN_ID_HEADER,
+    SESSION_HEADER,
+    STDIO_CLIENT,
     chat_run_id_from_env,
+    claude_session_ref,
 )
 from loregarden.mcp.protocol import handle_message
 from sqlmodel import Session
@@ -33,6 +39,11 @@ USE_INPROCESS = os.environ.get("LOREGARDEN_MCP_INPROCESS", "").lower() in ("1", 
 ORCHESTRATED = os.environ.get(ORCHESTRATED_ENV, "").lower() in ("1", "true", "yes")
 RUN_ID = os.environ.get(RUN_ID_ENV, "") if ORCHESTRATED else ""
 CHAT_RUN_ID = chat_run_id_from_env(os.environ)
+#: This stdio server's session: the Claude Code session that launched it when it
+#: says so, else one id for the life of this process.
+CLAUDE_SESSION_ID = os.environ.get(CLAUDE_SESSION_ENV, "").strip()
+PROCESS_SESSION_ID = str(uuid.uuid4())
+CLIENT_REF = claude_session_ref(CLAUDE_SESSION_ID) or f"process:{PROCESS_SESSION_ID}"
 
 
 def _post_http(body: dict | list) -> dict | list:
@@ -41,6 +52,11 @@ def _post_http(body: dict | list) -> dict | list:
         headers[RUN_ID_HEADER] = RUN_ID
     if CHAT_RUN_ID:
         headers[CHAT_RUN_HEADER] = CHAT_RUN_ID
+    headers["User-Agent"] = STDIO_CLIENT
+    if CLAUDE_SESSION_ID:
+        headers[SESSION_HEADER] = CLAUDE_SESSION_ID
+    else:
+        headers[MCP_SESSION_HEADER] = f"process-{PROCESS_SESSION_ID}"
     with httpx.Client(base_url=API_BASE, timeout=120.0) as client:
         res = client.post("/mcp", json=body, headers=headers)
         res.raise_for_status()
@@ -64,7 +80,13 @@ def _handle_stdio_line(line: str) -> dict | list | None:
         _open_db_once()
         with Session(db_session.engine) as session:
             return handle_message(
-                session, req, orchestrated=ORCHESTRATED, run_id=RUN_ID, chat_run_id=CHAT_RUN_ID
+                session,
+                req,
+                orchestrated=ORCHESTRATED,
+                run_id=RUN_ID,
+                chat_run_id=CHAT_RUN_ID,
+                client=STDIO_CLIENT,
+                client_ref=CLIENT_REF,
             )
 
     if (message := as_object(req)) is not None:

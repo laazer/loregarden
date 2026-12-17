@@ -2,7 +2,10 @@
   "mcpServers": {
     "loregarden": {
       "type": "http",
-      "url": "${LOREGARDEN_MCP_URL:-http://127.0.0.1:8000/mcp}"
+      "url": "${LOREGARDEN_MCP_URL:-http://127.0.0.1:8000/mcp}",
+      "headers": {
+        "X-Loregarden-Session": "${CLAUDE_CODE_SESSION_ID:-}"
+      }
     }
   }
 }

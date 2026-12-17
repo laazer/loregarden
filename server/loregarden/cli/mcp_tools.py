@@ -20,6 +20,9 @@ import json
 import os
 import sqlite3
 import sys
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Protocol, cast
 
@@ -37,8 +40,12 @@ from loregarden.db.shared_database_guard import (
     primary_checkout,
 )
 from loregarden.mcp.caller import (
+    CLAUDE_SESSION_ENV,
+    CLI_CLIENT,
     chat_run_id_from_env,
     chat_turn_caller,
+    claude_session_ref,
+    mcp_client,
     orchestrated_from_env,
     run_id_from_env,
 )
@@ -47,6 +54,8 @@ from loregarden.mcp.tools import TOOL_DEFINITIONS, execute_tool
 from loregarden.services.operations import Transport
 from loregarden.services.path_resolve import collides, resolve_sqlite_path
 from loregarden.services.scheduling import orchestration_scheduler
+from loregarden.services.tool_call_ledger import record_dispatch
+from loregarden.services.tool_telemetry import DECISION_EXECUTED, DECISION_FAILED
 from sqlalchemy.exc import OperationalError
 from sqlmodel import Session
 
@@ -448,6 +457,52 @@ def _build_ahead_error(
     )
 
 
+@contextmanager
+def _recorded_call(
+    session: Session, name: str, arguments: dict[str, Any], *, run_id: str, record: bool
+) -> Iterator[None]:
+    """Name the CLI as the caller, and record a write in `mcp_tool_calls` as dispatch does.
+
+    A CLI write reached no ledger at all: dispatch records in `protocol`, and the
+    CLI calls `execute_tool` directly. Reads are not recorded, because a read
+    from a worktree opens the database for reading only.
+    """
+    started = time.monotonic()
+    with mcp_client(CLI_CLIENT, _cli_ref()):
+        try:
+            yield
+        except Exception:
+            session.rollback()
+            if record:
+                _record(session, name, arguments, DECISION_FAILED, started, run_id)
+            raise
+        if record:
+            _record(session, name, arguments, DECISION_EXECUTED, started, run_id)
+
+
+def _cli_ref() -> str:
+    """The session behind this CLI call: the Claude Code session that ran it, else its parent."""
+    return claude_session_ref(os.environ.get(CLAUDE_SESSION_ENV, "")) or f"pid:{os.getppid()}"
+
+
+def _record(
+    session: Session,
+    name: str,
+    arguments: dict[str, Any],
+    decision: str,
+    started: float,
+    run_id: str,
+) -> None:
+    record_dispatch(
+        session,
+        name=name,
+        arguments=arguments,
+        decision=decision,
+        decision_ms=int((time.monotonic() - started) * 1000),
+        transport_run_id=run_id,
+    )
+
+
 def _run_tool(
     name: str,
     arguments: dict[str, Any],
@@ -479,7 +534,11 @@ def _run_tool(
     # The pipeline a write resumes runs in the server, never on a daemon thread
     # in this process, which exits as soon as the tool returns (`server_scheduler`).
     try:
-        with orchestration_scheduler(start_on_server), Session(db_session.engine) as session:
+        with (
+            orchestration_scheduler(start_on_server),
+            Session(db_session.engine) as session,
+            _recorded_call(session, name, arguments, run_id=run_id, record=not _is_read_only(name)),
+        ):
             return execute_tool(
                 session,
                 name,

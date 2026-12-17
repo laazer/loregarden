@@ -545,16 +545,16 @@ ROLE_TABLE_NAMES = ("ROLES",)
 RETIRED_ROLE_TABLE_NAMES = ("REFRESHES", "_ROLES")
 
 #: Floors, so a walk that silently matches nothing cannot pass. Measured at
-#: cdaf2e3bf plus `visual_qa_role_under_cap` and `verifier_settles_amended_only`:
-#: 30 seed-reading modules, 24 of them exporting a role table, and 24 modules
+#: cdaf2e3bf plus `visual_qa_role_under_cap`, `verifier_settles_amended_only` and
+#: `criteria_one_per_class`: 31 seed-reading modules, 25 of them exporting a role table, and 25 modules
 #: calling `refresh_role_from_seed`.
-SEED_READING_MIGRATION_FLOOR = 30
-ROLE_TABLE_MIGRATION_FLOOR = 24
+SEED_READING_MIGRATION_FLOOR = 31
+ROLE_TABLE_MIGRATION_FLOOR = 25
 
 #: How many modules call `refresh_role_from_seed`, measured as above. The
 #: caller set itself is derived by AST below; this is the floor-and-ceiling that
 #: makes a walk matching nothing, or matching a mention, fail.
-REFRESH_CALLER_COUNT = 24
+REFRESH_CALLER_COUNT = 25
 
 #: The module that DEFINES `refresh_role_from_seed`. It names the function on
 #: every line of its own body and must not count itself as a caller.
