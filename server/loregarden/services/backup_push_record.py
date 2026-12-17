@@ -32,7 +32,11 @@ from loregarden.services.git.git_subprocess import git_common_dir
 
 logger = logging.getLogger(__name__)
 
-RECORD_FILE = "loregarden-backup-refused.json"
+RECORD_FILE = "loregarden-backup-refusals.json"
+#: Records kept before the backup pushed from a clean checkout of the tip. Every
+#: refusal in them tested the primary checkout, not the branch, so none is kept:
+#: the file is removed when found and each branch is pushed again once.
+_RETIRED_FILES = ("loregarden-backup-refused.json",)
 
 
 @dataclass(frozen=True)
@@ -51,7 +55,20 @@ class Refusal:
 
 def _record_path(repo_root: Path) -> Path | None:
     common = git_common_dir(repo_root)
-    return common / RECORD_FILE if common is not None else None
+    if common is None:
+        return None
+    for retired in _RETIRED_FILES:
+        try:
+            (common / retired).unlink()
+        except FileNotFoundError:  # silent-ok: the usual case; nothing to retire
+            continue
+        logger.warning(
+            "landing backup: dropped %s; its refusals tested %s's primary checkout, not the "
+            "branches, so each is pushed again",
+            retired,
+            repo_root,
+        )
+    return common / RECORD_FILE
 
 
 def _read(path: Path) -> dict[str, Refusal]:
