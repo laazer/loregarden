@@ -77,6 +77,9 @@ class TicketDiscovery(SQLModel, table=True):
     #: and how (`finding_intake.refuse_likely_duplicate`). JSON list of external ids.
     distinct_from_json: str = Field(default="[]", sa_column_kwargs={"server_default": "[]"})
     distinct_reason: str = Field(default="", sa_column_kwargs={"server_default": ""})
+    #: Set when a scope-writing role split this off its source's own scope
+    #: (`finding_split`): which of that scope it carries. "" for a finding.
+    split_scope: str = Field(default="", sa_column_kwargs={"server_default": ""})
 
 
 class FindingOccurrence(SQLModel, table=True):

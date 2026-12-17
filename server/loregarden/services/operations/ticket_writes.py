@@ -39,7 +39,7 @@ from loregarden.services.agent_ticket_filing import (
     record_filing,
 )
 from loregarden.services.discovered_work import record_discovery
-from loregarden.services.finding_intake import intake_filing
+from loregarden.services.finding_intake import Filing, intake_filing
 from loregarden.services.initiative_appetite import (
     appetite_for_new_initiative,
     refuse_appetite_on_non_initiative,
@@ -148,6 +148,13 @@ class TicketCreateArgs(BaseModel):
     """
     distinct_reason: str = ""
     """With distinct_from: how this defect differs from the tickets it names."""
+    split_from_scope: str = ""
+    """For the role writing the scope of the ticket you are on (scoper, planner, spec,
+    ui-design), when that ticket cannot hold all of it (its criteria are at the cap, or it
+    is too broad for one pass): which of its scope this ticket carries. It is filed beside
+    that ticket and decided follow_up at once, so their parent waits for it. Leave empty
+    for a finding.
+    """
 
 
 @dataclass(frozen=True)
@@ -212,11 +219,14 @@ def _create(session: Session, args: TicketCreateArgs, caller: Caller) -> FiledTi
         intake = intake_filing(
             session,
             run,
-            workspace_slug=args.workspace_slug,
-            title=args.title,
-            description=args.description,
-            distinct_from=args.distinct_from,
-            distinct_reason=args.distinct_reason,
+            Filing(
+                workspace_slug=args.workspace_slug,
+                title=args.title,
+                description=args.description,
+                distinct_from=args.distinct_from,
+                distinct_reason=args.distinct_reason,
+                split_from_scope=args.split_from_scope,
+            ),
         )
         on_insert = partial(record_discovery, session, run, intake=intake)
         placement = place_finding(session, run, parent_ticket_id, work_item_type)

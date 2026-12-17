@@ -72,7 +72,9 @@ def agent_refusal(
         f"A ticket's {what} holds at most {cap_text}; this write would take it from "
         f"{before_text} to {after_text}. File the overflow as a sibling ticket under the same "
         "parent with loregarden_create_ticket and depends_on set to this ticket, rather than "
-        f"{instead}."
+        f"{instead}. If you write this ticket's scope (scoper, planner, spec, ui-design), set "
+        "split_from_scope to what the sibling carries, so the parent waits for it instead of "
+        "the spec deferring it."
     )
 
 
