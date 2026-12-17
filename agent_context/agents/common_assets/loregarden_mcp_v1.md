@@ -32,7 +32,7 @@ names no destination, the destination is **a control-plane tool** — never a ne
 | A question you would have asked the operator (with the default you proceed on) | `loregarden_ask_operator` | a checkpoint entry nobody reads |
 | An assumption that needs nobody's answer | `loregarden_append_checkpoint` | a checkpoint `.md` |
 | Ticket learnings, anti-patterns | `loregarden_append_learning` | `LEARNINGS.md` / `learning-output.md` |
-| Spec, description, acceptance criteria | `loregarden_update_ticket` | a spec `.md` |
+| Spec, description, acceptance criteria (each one behaviour a test pins, ≤600 chars; a class gets one, its detail an artifact) | `loregarden_update_ticket` | a spec `.md` |
 | Handoff to the next stage | `loregarden_write_handoff` | a hand-written YAML |
 
 Short findings belong **in your response text**. Long ones belong in

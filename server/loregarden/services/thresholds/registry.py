@@ -276,6 +276,19 @@ THRESHOLDS: tuple[ThresholdSpec, ...] = (
         cannot_see="whether what holds the reload is worth waiting for",
     ),
     _row(
+        "MAX_CRITERION_CHARS",
+        "python:server/loregarden/services/acceptance_criteria.py:MAX_CRITERION_CHARS",
+        unit="characters",
+        value_display="600",
+        provenance_kind=ProvenanceKind.MEASURED,
+        reason="measured 2026-12-17: just under the ninetieth percentile of the criteria"
+        " written before the count cap landed; after it the average length doubled",
+        change_condition="raise it only with a measured class of single-behaviour criteria"
+        " that cannot be said shorter; the detail belongs in an artifact",
+        rerun_after="server/tests/test_criterion_length_cap.py::test_a_new_criterion_past_the_cap_is_refused_and_nothing_is_written",
+        cannot_see="whether a short criterion is one behaviour or two",
+    ),
+    _row(
         "MAX_REWORK_REROUTES",
         "python:server/loregarden/services/rework_feedback.py:MAX_REWORK_REROUTES",
         unit="reroutes",
