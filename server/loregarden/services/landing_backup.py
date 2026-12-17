@@ -38,12 +38,25 @@ only once its tip moves. A push past `PUSH_TIMEOUT_SECONDS` is killed with
 everything its hook started (`run_git_to_deadline`), and counts as refused. A
 push that could not reach the remote at all (git's exit 128) fails before any
 hook runs, costs nothing, and is retried next pass.
+
+**A pass spends at most `PASS_PUSH_BUDGET_SECONDS` pushing.** The pushes run in
+the reconciliation pass, one after another, and each may take up to
+`PUSH_TIMEOUT_SECONDS`: before the budget, one pass held every other repair up
+for an hour or more behind a suite waiting in the capacity line. A push is not
+started past the budget; the branches left are pushed by the next pass, and the
+refusal record keeps the same ones from coming first every time.
+
+**A repository with no `origin` is reported, not pushed.** Its branches can
+reach no remote until a person adds one, so each push failed the same way every
+pass (lg898-canvas and lg898-canvas-2, four branches). The violation says so,
+and stays until a remote exists.
 """
 
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
+import time
+from collections.abc import Callable, Sequence
 from datetime import date
 from pathlib import Path
 
@@ -61,6 +74,8 @@ logger = logging.getLogger(__name__)
 REMOTE = "origin"
 #: A push of a branch carrying a milestone's whole history can be large.
 PUSH_TIMEOUT_SECONDS = 600
+#: Pushes are not started past this much time in one pass; see the module.
+PASS_PUSH_BUDGET_SECONDS = 900
 #: git's exit status for "fatal": here, the remote could not be reached or read,
 #: which happens before any hook runs.
 GIT_FATAL_EXIT = 128
@@ -92,6 +107,23 @@ def integration_tips(repo_root: Path) -> dict[str, str]:
         if name:
             tips[name] = sha
     return tips
+
+
+def has_origin(repo_root: Path) -> bool:
+    """Whether the repository has a remote named `REMOTE`. Raises RuntimeError when git cannot say."""
+    listed = run_git(["remote"], cwd=str(repo_root), check=False, capture_output=True, text=True)
+    if listed.returncode != 0:
+        raise RuntimeError(
+            f"git remote failed in {repo_root}: {(listed.stderr or listed.stdout).strip()}"
+        )
+    return REMOTE in listed.stdout.split()
+
+
+def _no_origin_detail(slug: str) -> str:
+    return (
+        f" {slug}'s repository has no `{REMOTE}` remote, so nothing can back this branch up "
+        f"until one is added; it is not pushed until then."
+    )
 
 
 def remote_refs_containing(repo_root: Path, sha: str) -> list[str]:
@@ -174,6 +206,7 @@ def _workspace_violations(session: Session, workspace: Workspace) -> list[Violat
     if not (repo_root / ".git").exists():
         return []
     violations: list[Violation] = []
+    remote = has_origin(repo_root)
     for branch, tip in sorted(integration_tips(repo_root).items()):
         if remote_refs_containing(repo_root, tip):
             continue
@@ -184,6 +217,8 @@ def _workspace_violations(session: Session, workspace: Workspace) -> list[Violat
             f"remote ref contains. A gc, a branch -D or a reclone loses every landed child of "
             f"this milestone."
         )
+        if not remote:
+            detail += _no_origin_detail(workspace.slug)
         if diverged is not None:
             detail += (
                 f" {REMOTE}/{branch} is at {diverged[:12]}, which the local tip does not contain: "
@@ -218,40 +253,64 @@ def landings_reach_a_remote(session: Session) -> list[Violation]:
     return violations
 
 
-def back_up_landings(session: Session, violations: Sequence[Violation]) -> int:
-    """Push each unbacked integration branch. A diverged remote is left alone."""
+def back_up_landings(
+    session: Session,
+    violations: Sequence[Violation],
+    clock: Callable[[], float] = time.monotonic,
+) -> int:
+    """Push each unbacked integration branch, within the pass's budget.
+
+    A diverged remote, a tip already refused and a repository with no `origin`
+    are left alone; each is named in its violation.
+    """
     if not violations:
         return 0
     roots = {
         workspace.slug: resolve_workspace_root(workspace)
         for workspace in active_workspaces(session)
     }
+    started = clock()
     pushed = 0
-    for violation in violations:
+    for index, violation in enumerate(violations):
         slug, _, branch = violation.subject_id.partition(":")
         repo_root = roots.get(slug)
         if repo_root is None:
             logger.warning("landing backup: %s is no longer an active workspace", slug)
             continue
-        try:
-            if diverged_remote_tip(repo_root, branch) is not None:
-                logger.warning(
-                    "landing backup: %s/%s has diverged from %s; not force-pushing, a person decides",
-                    slug,
-                    branch,
-                    REMOTE,
-                )
-                continue
-        except RuntimeError as exc:
-            logger.warning(
-                "landing backup: cannot compare %s/%s with its remote: %s", slug, branch, exc
-            )
+        if not _pushable(repo_root, slug, branch):
             continue
-        if _refused_at_its_tip(repo_root, branch):
-            continue  # silent-ok: the violation names the refusal and its reason on every pass
+        if clock() - started >= PASS_PUSH_BUDGET_SECONDS:
+            logger.warning(
+                "landing backup: %ss spent pushing this pass; %d branch(es) left for the next one",
+                PASS_PUSH_BUDGET_SECONDS,
+                len(violations) - index,
+            )
+            break
         if push_branch(repo_root, branch):
             pushed += 1
     return pushed
+
+
+def _pushable(repo_root: Path, slug: str, branch: str) -> bool:
+    """Whether a push of ``branch`` could do any good now; the violation says why not."""
+    try:
+        if not has_origin(repo_root):
+            return False
+        if diverged_remote_tip(repo_root, branch) is not None:
+            logger.warning(
+                "landing backup: %s/%s has diverged from %s; not force-pushing, a person decides",
+                slug,
+                branch,
+                REMOTE,
+            )
+            return False
+    except RuntimeError as exc:
+        logger.warning(
+            "landing backup: cannot compare %s/%s with its remote: %s", slug, branch, exc
+        )
+        return False
+    # silent-ok: a tip already refused is named, with its reason, in its violation every pass
+    return not _refused_at_its_tip(repo_root, branch)
 
 
 def _refused_at_its_tip(repo_root: Path, branch: str) -> bool:

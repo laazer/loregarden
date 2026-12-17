@@ -289,3 +289,50 @@ def test_descendants_follow_parent_pids_across_process_groups() -> None:
     parents = {10: 1, 11: 10, 12: 11, 13: 12, 20: 1, 21: 20}
     assert descendants(10, parents) == {11, 12, 13}
     assert descendants(13, parents) == set()
+
+
+# ---- a pass's push budget; a repository with no remote ---------------------------
+
+
+def test_a_pass_starts_no_push_past_its_budget_and_leaves_the_rest_for_the_next(
+    db_session: Session, clone: Path, workspace: Workspace
+) -> None:
+    """Pushes run inside the reconciliation pass; at up to 600s each, eleven of them
+    held every other repair up for an hour or more."""
+    for name in ("a", "b", "c"):
+        _git(clone, "checkout", "-q", "-b", f"integration/lg-milestone-{name}", "main")
+        _commit(clone, f"{name}.txt", name)
+    found = landings_reach_a_remote(db_session)
+    assert len(found) == 3, "the control: three unbacked branches"
+    over = landing_backup.PASS_PUSH_BUDGET_SECONDS
+    readings = iter([0.0, 0.0, float(over)])
+
+    assert back_up_landings(db_session, found, clock=lambda: next(readings, float(over))) == 1
+    assert len(landings_reach_a_remote(db_session)) == 2, "two are left for the next pass"
+
+    assert back_up_landings(db_session, landings_reach_a_remote(db_session)) == 2
+    assert landings_reach_a_remote(db_session) == []
+
+
+def test_a_repository_with_no_remote_is_reported_and_not_pushed(
+    db_session: Session, tmp_path: Path, monkeypatch
+) -> None:
+    """lg898-canvas and lg898-canvas-2: four branches failed the same push every pass."""
+    work = tmp_path / "remoteless"
+    work.mkdir()
+    _git(work, "init", "--initial-branch=main", ".")
+    _git(work, "config", "user.email", "t@example.com")
+    _git(work, "config", "user.name", "t")
+    _commit(work, "base.txt", "base")
+    _git(work, "checkout", "-q", "-b", BRANCH)
+    _commit(work, "landed.txt", "landed")
+    db_session.add(Workspace(slug=f"ws-{uuid4().hex[:8]}", name="ws", repo_path=str(work)))
+    db_session.commit()
+    pushes: list[str] = []
+    monkeypatch.setattr(landing_backup, "push_branch", lambda _root, branch: pushes.append(branch))
+
+    (violation,) = landings_reach_a_remote(db_session)
+    assert "has no `origin` remote" in violation.detail
+
+    assert back_up_landings(db_session, [violation]) == 0
+    assert pushes == []
