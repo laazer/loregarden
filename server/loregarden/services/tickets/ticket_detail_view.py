@@ -44,6 +44,7 @@ from loregarden.services.dependency_hold import (
     still_holding,
     unmet_prerequisites,
 )
+from loregarden.services.finding_occurrences import occurrence_views
 from loregarden.services.hierarchy_service import child_count
 from loregarden.services.log_storage import read_log_lines
 from loregarden.services.orchestration import OrchestrationService
@@ -536,4 +537,5 @@ def ticket_detail(session: Session, ticket: Ticket) -> TicketDetail:
         active_orchestration=_active_orchestration_view(session, ticket),
         ships_with=ships_with_branch(session, ticket),
         delivery=delivery_of(session, ticket),
+        occurrences=occurrence_views(session, ticket),
     )

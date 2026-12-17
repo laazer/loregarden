@@ -98,9 +98,18 @@ filed against a ticket by its own reviewers are an instance the spec stopped sho
 spec said "the no-layout arm is untouched", and review then found the same defect in that
 arm. Others are gaps in the tests the ticket itself built.
 
-- **Name the class.** When the ticket fixes a defect, list every place the same defect
-  lives (each arm, each caller, each copy of the predicate) and write a criterion per
-  place. Search for them; do not stop at the reported one.
+- **Name the class, in one criterion.** When the ticket fixes a defect, list every place
+  the same defect lives (each arm, each caller, each copy of the predicate): search for
+  them; do not stop at the reported one. Then write ONE criterion for the class, not one
+  per place: the invariant every place must hold, proven by a test that generates or
+  enumerates the places (a property-based or conformance test, or one that walks the
+  census), so a place nobody listed fails it too. Put the census itself in the spec
+  artifact. A criterion per place filled tickets to the 12-criterion cap and pushed their
+  own scope out as findings.
+- **Keep each criterion to one behaviour, at most 600 characters.** The write is refused
+  past that. Detail (cases, wording, numbers, the census) goes in the spec artifact, and
+  the criterion names it. A ticket at the cap does not take new scope by lengthening the
+  criteria it has: sharpening in place is the same growth in a place no count sees.
 - **Rule out explicitly.** Anything you leave out goes in the ticket's `out_of_scope` list
   (`loregarden_update_ticket`), one entry each, as `<what> — <why>`. Reviewers check
   findings against that list, so a stated exclusion is not filed as new scope unless its
@@ -115,7 +124,7 @@ Read each finding (`loregarden_get_ticket`), then decide it with
 
 | Decision | When | Effect |
 |---|---|---|
-| `amend` | It is this ticket's work: an instance of the class it fixes, or a gap in the tests, guards or fixtures it built. **The latter is always amend.** | Becomes a criterion (pass it as `criterion`); every stage after spec reruns |
+| `amend` | It is this ticket's work: an instance of the class it fixes, or a gap in the tests, guards or fixtures it built. **The latter is always amend.** | Becomes a criterion (pass it as `criterion`); every stage after spec reruns. For an instance of a class the ticket already holds a criterion for, word it as what the class test must also catch, not as the instance |
 | `follow_up` | Real work beyond these criteria that one of the **parent's** criteria needs. Pass that criterion as `criterion` (its label or heading is enough). A parent that states no criteria waits on no finding | The parent's work: it stays open until this is done |
 | `defer` | Real, but not this tree's work | Stays in the backlog; nothing waits on it |
 | `drop` | Not worth doing, or already covered | Closed `wont_do` |

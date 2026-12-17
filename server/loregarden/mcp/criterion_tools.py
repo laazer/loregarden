@@ -36,6 +36,7 @@ from loregarden.models.domain import (
 from loregarden.services.acceptance_criteria import load_criteria
 from loregarden.services.criterion_gate_stages import settler_of
 from loregarden.services.criterion_ledger import record_delegation, settle_met, settle_person
+from loregarden.services.criterion_test_ids import refuse_unresolved_tests
 from loregarden.services.evidence import resolve_head_sha
 from loregarden.services.named_tests import TEST_ID_SHAPE
 from loregarden.services.orchestration import OrchestrationService
@@ -186,6 +187,7 @@ def settle_criterion_tool(
     criterion = (arguments.get("criterion") or "").strip()
     reason = arguments.get("reason") or ""
     if disposition is CriterionDisposition.MET:
+        refuse_unresolved_tests(session, ticket, list(arguments.get("tests") or []))
         row = settle_met(
             session,
             ticket,

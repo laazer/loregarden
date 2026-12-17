@@ -166,6 +166,7 @@ function tone(event: TicketHistoryEvent): HistoryLine["tone"] {
     decision === "criteria_sent_to_verify" ||
     decision === "criteria_checked" ||
     decision === "deferred_undecided_findings" ||
+    decision === "deferred_after_gate" ||
     decision === "signed_off_on_criteria" ||
     decision === "signed_off_nothing_to_judge" ||
     // A lens not re-run on a tree nothing changed is the pipeline saving a
@@ -190,7 +191,10 @@ function tone(event: TicketHistoryEvent): HistoryLine["tone"] {
     decision === "ticket_undeferred" ||
     // A repeated dispatch that got its in-flight run back instead of starting
     // a second agent: the retry absorbed, as designed.
-    decision === "dispatch_replayed"
+    decision === "dispatch_replayed" ||
+    // An implementer chosen by the files on the branch rather than the
+    // ticket's text: routing working as designed.
+    decision === "routed_by_branch_paths"
     ? "normal"
     : "failed";
   }

@@ -16,8 +16,12 @@ The decision itself, and the round that asks for it, are `scope_round`'s.
 
 from __future__ import annotations
 
+import json
+
 from loregarden.models.domain import AgentRun, FindingDecision, Ticket, TicketDiscovery
 from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
+from loregarden.services.finding_intake import Intake
+from loregarden.services.finding_split import decide_split
 from sqlalchemy import or_
 from sqlmodel import Session, col, select
 
@@ -97,13 +101,27 @@ def refuse_undecided(session: Session, ticket: Ticket) -> None:
         raise UndecidedFinding(ticket, discovery)
 
 
-def record_discovery(session: Session, run: AgentRun, filed: Ticket) -> TicketDiscovery:
-    """Record that ``run`` filed ``filed`` while working on its own ticket. Undecided."""
+def record_discovery(
+    session: Session, run: AgentRun, filed: Ticket, *, intake: Intake | None = None
+) -> TicketDiscovery:
+    """Record that ``run`` filed ``filed`` while working on its own ticket. Undecided.
+
+    ``intake`` is what the filing check found (`finding_intake`): the files of
+    the source ticket's own work it names, and the open tickets it was said to
+    differ from.
+    """
     row = TicketDiscovery(
         filed_ticket_id=filed.id,
         source_ticket_id=run.ticket_id,
         agent_run_id=run.id,
         orchestration_run_id=run.orchestration_run_id,
     )
+    if intake is not None:
+        row.own_work_paths_json = json.dumps(intake.own_work_paths)
+        row.distinct_from_json = json.dumps(intake.distinct_from)
+        row.distinct_reason = intake.distinct_reason
+        if intake.split_scope:
+            source = session.get(Ticket, run.ticket_id)
+            decide_split(row, run, intake.split_scope, source.external_id if source else "")
     session.add(row)
     return row

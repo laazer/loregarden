@@ -183,6 +183,7 @@ def test_the_decision_kind_is_closed(db_session: Session):
         "criteria_sent_to_verify",
         "criteria_checked",
         "deferred_undecided_findings",
+        "deferred_after_gate",
         "signed_off_on_criteria",
         "signed_off_nothing_to_judge",
         "stage_inputs_missing",
@@ -205,6 +206,8 @@ def test_the_decision_kind_is_closed(db_session: Session):
         "ticket_undeferred",
         # Normal (client tone()): a repeated dispatch got its in-flight run back.
         "dispatch_replayed",
+        # Normal (client tone()): the branch's files chose the implementer.
+        "routed_by_branch_paths",
         # Failed tone, the default: a run finished on a spec that moved under it.
         "spec_changed_under_run",
     }, "a decision kind changed — update client/src/utils/ticketHistory.ts to match"

@@ -17,6 +17,7 @@ from loregarden.services.acceptance_criteria import load_criteria
 from loregarden.services.cycle_payload import cycles_payload
 from loregarden.services.dependency_readiness import unmet_prerequisites_for_start
 from loregarden.services.evidence_reuse import ticket_evidence_reuse
+from loregarden.services.finding_occurrences import occurrence_views
 from loregarden.services.intervention_guard import guard_summary
 from loregarden.services.kept_code import ticket_kept_code
 from loregarden.services.orchestration import OrchestrationService
@@ -204,4 +205,10 @@ def ticket_brief(session: Session, ticket: Ticket) -> dict[str, Any]:
         | guard_summary(session, ticket)
         # Each evidence kind: may a later stage rely on it here, and why or why not.
         | ticket_evidence_reuse(session, ticket)
+        # Each time a run saw this defect again instead of filing it twice.
+        | {
+            "occurrences": [
+                view.model_dump(mode="json") for view in occurrence_views(session, ticket)
+            ]
+        }
     )

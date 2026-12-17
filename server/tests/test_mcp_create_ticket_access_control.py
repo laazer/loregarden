@@ -83,7 +83,7 @@ def test_a_run_files_at_most_its_budget(db_session, run):
         execute_tool(
             db_session,
             "loregarden_create_ticket",
-            _file(f"Finding {index}"),
+            _file(f"Finding in module{index}"),
             orchestrated=True,
             run_id=run.id,
         )

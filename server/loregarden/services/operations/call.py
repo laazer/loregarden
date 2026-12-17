@@ -25,6 +25,9 @@ from loregarden.services.operations.delivery_operations import DELIVERY_OPERATIO
 from loregarden.services.operations.disk_operations import DISK_OPERATIONS
 from loregarden.services.operations.docker_capacity_operations import DOCKER_CAPACITY_OPERATIONS
 from loregarden.services.operations.fallback_chain_operations import FALLBACK_CHAIN_OPERATIONS
+from loregarden.services.operations.finding_occurrence_operations import (
+    FINDING_OCCURRENCE_OPERATIONS,
+)
 from loregarden.services.operations.fix_coverage_operations import FIX_COVERAGE_OPERATIONS
 from loregarden.services.operations.friction_operations import FRICTION_OPERATIONS
 from loregarden.services.operations.github_issue_operations import GITHUB_ISSUE_OPERATIONS
@@ -125,6 +128,7 @@ OPERATIONS: Mapping[OperationId, Operation] = {
         *UX_ANSWERS_OPERATIONS,
         *FIX_COVERAGE_OPERATIONS,
         *FRICTION_OPERATIONS,
+        *FINDING_OCCURRENCE_OPERATIONS,
         *WRONG_RESULT_OPERATIONS,
         *CHAT_TICKET_OPERATIONS,
     )

@@ -129,6 +129,14 @@ class OrchestratorDecision(StrEnum):
     #: A scope round's spec decided none of the findings it was asked to, twice,
     #: so the remaining findings were deferred rather than blocking for a person.
     DEFERRED_UNDECIDED_FINDINGS = "deferred_undecided_findings"
+    #: A classify stage ran the implementer that owns every file the ticket's
+    #: branch has changed, not the one its text scored highest for
+    #: (`stages.branch_owner`).
+    ROUTED_BY_BRANCH_PATHS = "routed_by_branch_paths"
+    #: Findings filed after the ticket's gate passed were deferred as their own
+    #: tickets instead of reopening its spec (`scope_round.defer_after_gate`).
+    #: Reviewable, but it does not hold a gate: the gate it follows was signed.
+    DEFERRED_AFTER_GATE = "deferred_after_gate"
     #: The gate was signed on the criteria check, not by a person: every
     #: criterion answered for at the ticket's HEAD and nothing under it
     #: decided in a person's place (`criteria_sign_off`).

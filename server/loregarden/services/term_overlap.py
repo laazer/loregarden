@@ -101,6 +101,16 @@ STOPWORDS = frozenset(
 )
 
 
+def term_sequence(text: str) -> list[str]:
+    """The distinctive words of `text`, lowercased, in order and with repeats.
+
+    For a scorer that weighs how often a term occurs (`finding_intake`); `terms`
+    is the same words as a set.
+    """
+    words = _WORD.findall((text or "").lower())
+    return [w for w in words if len(w) >= _MIN_TERM_LEN and w not in STOPWORDS]
+
+
 def terms(text: str) -> set[str]:
     """The distinctive words of `text`, lowercased.
 
@@ -109,8 +119,7 @@ def terms(text: str) -> set[str]:
     ranker mirrors a design that is already settled, and narrowing the minimum
     here would make the two call sites disagree about what a term is.
     """
-    words = _WORD.findall((text or "").lower())
-    return {w for w in words if len(w) >= _MIN_TERM_LEN and w not in STOPWORDS}
+    return set(term_sequence(text))
 
 
 #: A term matching more than this share of the counted corpus separates

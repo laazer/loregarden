@@ -93,10 +93,17 @@ decide **all five states** (section 4); a ticket that names none of them ships a
 **Never write a markdown file.** Nothing reads it, and the orchestrator sweeps it into an
 unrelated ticket's commit.
 
-- **The decisions themselves** go on the ticket as acceptance criteria, via
-  `loregarden_update_ticket`. That is what makes them binding: the implementer builds against
-  them and the gatekeeper checks them. A design decision recorded anywhere else is a suggestion.
-- **Long rationale, mockups, token tables** go to `loregarden_attach_artifact`.
+- **The decisions themselves** go in ONE design artifact (`loregarden_attach_artifact`), one
+  numbered decision each, beside the rationale, mockups and token tables. The copy, states and
+  numbers also go to `loregarden_record_ux_answers` (below), which already holds the implementer
+  to each one.
+- **The ticket gains at most ONE criterion** for them, via `loregarden_update_ticket`, naming
+  the artifact: "The surface is built to design decisions D1–Dn in artifact `<id>`; each is
+  demonstrated by a test or a screenshot the visual lane checks." That makes every decision
+  binding, because the implementer builds against the criterion and the gatekeeper reads the
+  artifact it names. One criterion per decision filled tickets to the 12-criterion cap: of the
+  tickets this stage wrote to by 2026-12-17, 73% were at the cap, against 10% of the tickets
+  neither design nor spec wrote to, and the decisions crowded out the ticket's own scope.
 - **Assumptions you had to pick** go to `loregarden_append_checkpoint`.
 
 ## Record the answers the PR will carry

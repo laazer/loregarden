@@ -223,6 +223,9 @@ class OperationId(StrEnum):
     #: publishes carries that ticket's trailer (`chat_ticket_operations.py`).
     CHAT_TURN_TICKET_DECLARE = "chat_turn_ticket_declare"
     FRICTION_EVIDENCE_READ = "friction_evidence_read"
+    #: A defect seen again, recorded on the open ticket it was filed as
+    #: (`finding_occurrence_operations.py`).
+    FINDING_OCCURRENCE_RECORD = "finding_occurrence_record"
 
     #: What the shared UI library already provides, read at decision time rather
     #: than rendered into every prompt (`block_catalog_operations.py`).

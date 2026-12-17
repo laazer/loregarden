@@ -42,6 +42,7 @@ from sqlalchemy import Engine, inspect
 from sqlmodel import Session, SQLModel, create_engine
 from tests.db_templates import copy_database
 from tests.factories import make_workspace
+from tests.repo_paths import REPO_ROOT
 
 SHIPPED = "0001_shipped"
 UNSHIPPED = "0002_branch_only"
@@ -1071,10 +1072,6 @@ DEPLOYMENT_LINE = "exec uv run python -m loregarden.dev_supervisor"
 _MIGRATOR_CALL = re.compile(r"\b(init_db|open_db|apply_migrations|apply_pending)\(")
 
 
-def _repo_root() -> Path:
-    return Path(__file__).resolve().parents[2]
-
-
 def test_every_surface_that_migrates_goes_through_the_guarded_path():
     """AC 5, named by `loregarden_record_fix_coverage`.
 
@@ -1082,7 +1079,7 @@ def test_every_surface_that_migrates_goes_through_the_guarded_path():
     the census of callers, the single caller of `apply_pending`, the literal
     deployment command, and the absence of a second migrate entry point.
     """
-    root = _repo_root()
+    root = REPO_ROOT
     server = root / "server"
     callers = {
         str(path.relative_to(server))

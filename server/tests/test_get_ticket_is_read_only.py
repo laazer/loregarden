@@ -131,6 +131,8 @@ def test_rest_and_mcp_return_one_payload(client, db_session):
         # (lg-cycles-one-2852): the state payload answers "where am I now",
         # and a subtree aggregate is not part of that answer.
         "cycles",
+        # A defect's further sightings are evidence for the agent reading the brief.
+        "occurrences",
     }
 
 
