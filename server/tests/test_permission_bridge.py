@@ -1,4 +1,5 @@
 import io
+import itertools
 import json
 import os
 from types import SimpleNamespace
@@ -770,6 +771,8 @@ def test_permission_bridge_finishes_on_result_when_process_stays_alive(tmp_path)
             {"type": "result", "session_id": "sess_done", "subtype": "success"}
         )
 
+        procs: list = []
+
         class HungAfterResultProc:
             #: Every `Popen` has one, and the bridge records it so the restart reapers
             #: can test whether this turn's agent is still alive (lg-carry-product-3340).
@@ -801,18 +804,32 @@ def test_permission_bridge_finishes_on_result_when_process_stays_alive(tmp_path)
                 self.killed = True
                 self.returncode = 0
 
+        # The process never exits, so the bridge drains it for its post-result
+        # window and then kills it. That window is 5s of `_now`; a clock that
+        # moves one second per reading passes it in five looks instead of five
+        # real seconds.
+        readings = itertools.count()
+
+        def spawn(*_args, **_kwargs) -> HungAfterResultProc:
+            procs.append(HungAfterResultProc())
+            return procs[-1]
+
         bridge = PermissionBridgeRunner(session)
-        result = bridge.run(
-            run_id=run.id,
-            ticket=ticket,
-            invocation=invocation,
-            prompt="review code",
-            timeout_seconds=30,
-            spawn_process=lambda *a, **k: HungAfterResultProc(),
-        )
+        with mock.patch.object(permission_bridge, "_now", lambda: float(next(readings))):
+            result = bridge.run(
+                run_id=run.id,
+                ticket=ticket,
+                invocation=invocation,
+                prompt="review code",
+                timeout_seconds=30,
+                spawn_process=spawn,
+            )
 
         assert result.status == RunStatus.SUCCEEDED
         assert "result" in result.stdout
+        assert procs[0].killed, (
+            "a CLI still alive after its result must be killed, not left running"
+        )
 
 
 def test_permission_bridge_question_returns_answers(tmp_path):
@@ -990,18 +1007,23 @@ def test_permission_bridge_agent_timeout(tmp_path):
             def kill(self):
                 self.returncode = -9
 
+        # The clock is driven, a whole budget per reading, so the deadline passes
+        # at the loop's first look instead of after two seconds of real spinning.
+        budget = 2
+        readings = itertools.count()
         bridge = PermissionBridgeRunner(session)
-        result = bridge.run(
-            run_id=run.id,
-            ticket=ticket,
-            invocation=invocation,
-            prompt="do work",
-            timeout_seconds=2,
-            spawn_process=lambda *a, **k: HungProc(),
-        )
+        with mock.patch.object(permission_bridge, "_now", lambda: next(readings) * budget):
+            result = bridge.run(
+                run_id=run.id,
+                ticket=ticket,
+                invocation=invocation,
+                prompt="do work",
+                timeout_seconds=budget,
+                spawn_process=lambda *a, **k: HungProc(),
+            )
 
         assert result.status == RunStatus.FAILED
-        assert result.stderr == "Agent timed out after 2s"
+        assert result.stderr == f"Agent timed out after {budget}s"
 
 
 def proc_factory(proc):

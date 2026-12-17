@@ -179,7 +179,9 @@ def test_a_failure_on_a_calm_host_is_an_ordinary_red(isolated_db, host) -> None:
 
 def test_the_run_timeout_counts_from_the_grant_and_is_not_the_hosts_kill(isolated_db, host) -> None:
     del host
-    code, lines = _run(isolated_db, ["sleep", "30"], OUT_OF_MEMORY, run_timeout=0.5)
+    # A zero timeout has passed the moment the command starts, and `sleep 30` cannot
+    # have ended by then: the stop is certain without the test waiting for it.
+    code, lines = _run(isolated_db, ["sleep", "30"], OUT_OF_MEMORY, run_timeout=0)
 
     assert code == EXIT_TIMED_OUT
     assert _lease(isolated_db).end_reason is RELEASED

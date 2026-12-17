@@ -39,6 +39,7 @@ TIMEOUT = 60.0
 
 _APP = """
 import asyncio
+import os
 print("fakeapp {version} imported", flush=True)
 {breakage}
 
@@ -47,7 +48,8 @@ async def app(scope, receive, send):
         while True:
             message = await receive()
             if message["type"] == "lifespan.startup":
-                await asyncio.sleep({startup_seconds})
+                while {gate!r} and not os.path.exists({gate!r}):
+                    await asyncio.sleep(0.02)
                 await send({{"type": "lifespan.startup.complete"}})
             elif message["type"] == "lifespan.shutdown":
                 await send({{"type": "lifespan.shutdown.complete"}})
@@ -74,10 +76,12 @@ class Server:
     state_dir: Path
     process: subprocess.Popen
 
-    def write_app(self, version: str, *, broken: bool = False, startup_seconds: float = 0) -> None:
+    def write_app(self, version: str, *, broken: bool = False, gate: Path | None = None) -> None:
+        """`gate`: a file whose absence holds the app's startup, so a test decides
+        when it finishes instead of guessing how long it takes."""
         breakage = 'raise RuntimeError("fakeapp cannot import")' if broken else ""
         (self.root / "fakeapp.py").write_text(
-            _APP.format(version=version, breakage=breakage, startup_seconds=startup_seconds),
+            _APP.format(version=version, breakage=breakage, gate=str(gate or "")),
             encoding="utf-8",
         )
 
@@ -157,8 +161,9 @@ def server(tmp_path: Path) -> Iterator[Server]:
 
 @pytest.fixture
 def impatient_server(tmp_path: Path) -> Iterator[Server]:
-    """A ready deadline shorter than the slow build below takes to start up."""
-    yield from _serve(tmp_path, ready_timeout=0.5)
+    """A ready deadline every startup misses: zero. Its first build is then
+    recorded serving by the late-worker path, which the fixture waits for."""
+    yield from _serve(tmp_path, ready_timeout=0)
 
 
 def test_a_build_that_does_not_import_is_refused_and_the_old_one_keeps_serving(server: Server):
@@ -242,14 +247,16 @@ def test_a_worker_that_starts_after_the_deadline_is_recorded_serving_once_it_ans
 ):
     """Startup under load took 182s against a 180s deadline; the worker then served
     for hours under a status saying nothing might be serving."""
-    impatient_server.write_app("v2", startup_seconds=1.5)
+    gate = impatient_server.root / "v2-may-start"
+    impatient_server.write_app("v2", gate=gate)
     trigger = impatient_server.touch()
     failed = impatient_server.settled(after=trigger, state=ReloadState.FAILED)
     assert "did not answer /health" in failed.detail
     assert failed.worker_pid is not None  # left running, not killed
+    gate.touch()  # the slow startup finishes only now, after the deadline was missed
     served = impatient_server.settled(after=trigger, state=ReloadState.OK)
     assert served.trigger == trigger
-    assert "past the 0.5s ready deadline" in served.detail
+    assert "past the 0s ready deadline" in served.detail
     assert impatient_server.get() == "v2"
 
 
@@ -275,6 +282,27 @@ def _second_start(
     )  # fmt: skip
 
 
+def _after_two_ticks(server: Server) -> bytes:
+    """What the supervisor logged over at least one whole tick from now.
+
+    Each tick begins by reopening a log that was moved away, so moving it and
+    waiting for the path to come back marks a tick's start. The second mark is
+    the first tick's end: its sentinel check, and any reload that started, are
+    done by then. Its own clock is out of reach in another process; this is not.
+    """
+    log = server.state_dir / LOG_FILE
+    aside = []
+    for tick in range(2):
+        aside.append(log.with_name(f"tick-{tick}.log"))
+        log.rename(aside[-1])
+        deadline = time.monotonic() + TIMEOUT
+        while not log.exists():
+            assert time.monotonic() < deadline, "the supervisor never reopened its log"
+            assert server.process.poll() is None, "the supervisor exited"
+            time.sleep(0.05)
+    return b"".join(path.read_bytes() for path in [*aside, log])
+
+
 def test_a_second_start_leaves_the_serving_supervisor_alone_and_exits_zero(server: Server):
     log = server.state_dir / LOG_FILE
     # Past the rotation size without writing 20 MB: st_size counts a sparse file's length.
@@ -291,7 +319,8 @@ def test_a_second_start_leaves_the_serving_supervisor_alone_and_exits_zero(serve
     assert log.stat().st_ino == log_inode
     assert not log.with_suffix(".log.1").exists()
     assert server.sentinel.stat().st_mtime_ns == sentinel_mtime
-    time.sleep(1.5)  # three supervisor ticks: a touch would have started a reload by now
+    logged = _after_two_ticks(server)
+    assert b"reload requested" not in logged
     assert read_status(server.state_dir) == before
     assert server.get() == "v1"
 

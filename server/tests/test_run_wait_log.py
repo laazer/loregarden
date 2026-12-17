@@ -169,7 +169,9 @@ def test_a_run_that_gives_up_is_not_told_it_was_granted(session, run) -> None:
     _full(session, CapacityPool.HOST)
 
     with pytest.raises(HostCapacityUnavailable):
-        with host_capacity_for_run(session, run, wait_seconds=0.3):
+        # A zero stall budget gives up after one poll, which still counts as a poll and
+        # still renews: nothing ahead ever ends here, so a longer budget only spends wall time.
+        with host_capacity_for_run(session, run, wait_seconds=0):
             pytest.fail("the run started without its lease")
 
     text, _ = _log(session, run)

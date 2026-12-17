@@ -6,14 +6,14 @@
  */
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 import { api } from "../../../../api/client";
 import type { RunLog, TicketDetail, TicketLedger } from "../../../../api/types";
 import { buildToolActs } from "../../../../lib/hive/toolActs";
 import { BUSIEST, BUSY, FAILED_CALL, FAILING, NO_CALLS, asActRun, asRunLog } from "../../../../test/hiveRunFixtures";
 import type { HiveRunFixture } from "../../../../test/hiveRunFixtures";
-import { HiveAgentMap } from "../HiveAgentMap";
+import { HiveAgentMap, POLL_MS } from "../HiveAgentMap";
 
 jest.mock("../../../../api/client");
 
@@ -93,6 +93,10 @@ const agentsSection = () => screen.getByText(/At work|Last run/).closest("sectio
 const agentRows = () => within(agentsSection()).getAllByRole("button");
 const agentRow = () => agentRows()[0];
 const svgLabel = () => screen.getByRole("img").getAttribute("aria-label") ?? "";
+
+afterEach(() => {
+  jest.useRealTimers();
+});
 
 beforeEach(() => {
   jest.clearAllMocks();
@@ -403,6 +407,9 @@ it("reads a desk act's station column as `Desk`, and draws it no spoke", async (
 });
 
 it("flies one pulse per act, not one per call", async () => {
+  // The faked clock is moved one POLL_MS by hand below; waiting a real poll
+  // cost this test 2s of wall time and failed outright once that ran past 8s.
+  jest.useFakeTimers();
   // A 40-call burst must not draw 40 journeys in 10 s, or the picture claims journeys the agent
   // never made. The first render pulses nothing — the history already on screen is not news — so
   // the burst has to arrive on a later poll, which is why this test waits one POLL_MS.
@@ -417,14 +424,14 @@ it("flies one pulse per act, not one per call", async () => {
   renderMap();
   await screen.findByText("no calls yet");
 
-  const pulses = await waitFor(
-    () => {
-      const found = screen.getByRole("img").querySelectorAll(".hive-map__pulse");
-      expect(found.length).toBeGreaterThan(0);
-      return found;
-    },
-    { timeout: 8000 },
-  );
+  await act(async () => {
+    await jest.advanceTimersByTimeAsync(POLL_MS);
+  });
+  const pulses = await waitFor(() => {
+    const found = screen.getByRole("img").querySelectorAll(".hive-map__pulse");
+    expect(found.length).toBeGreaterThan(0);
+    return found;
+  });
   // All 40 calls are consecutive Reads: one act, so one flight across the Files spoke.
   expect(pulses).toHaveLength(1);
   expect(feedRows()).toHaveLength(1);

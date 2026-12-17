@@ -126,7 +126,9 @@ def test_a_full_machine_makes_the_run_wait_then_fail_naming_the_wait(session, po
     _reserve(session, CapacityPool.HOST, label="pre-push", cpus=4)
 
     with pytest.raises(HostCapacityUnavailable, match="host capacity: the line stopped moving"):
-        with host_capacity_for_run(session, run, wait_seconds=0.3):
+        # A zero stall budget gives up after one poll, which still counts as a poll and
+        # still renews: nothing ahead ever ends here, so a longer budget only spends wall time.
+        with host_capacity_for_run(session, run, wait_seconds=0):
             pytest.fail("the run started without its lease")
 
     (lease,) = _run_leases(session, run)
@@ -140,7 +142,7 @@ def test_a_waiting_run_keeps_its_place_in_line(session, pools, run) -> None:
     _reserve(session, CapacityPool.HOST, label="pre-push", cpus=4)
 
     with pytest.raises(HostCapacityUnavailable):
-        with host_capacity_for_run(session, run, wait_seconds=0.3):
+        with host_capacity_for_run(session, run, wait_seconds=0):
             pass
 
     (lease,) = _run_leases(session, run)
@@ -260,7 +262,7 @@ def test_a_run_draws_on_its_orchestrations_lease_instead_of_queueing_behind_it(
     parent = _orchestration_parent(session, run, cpus=0.5, memory_mb=1024)
     assert _reserve(session, CapacityPool.HOST, label="pre-push", cpus=3.5).granted
 
-    with host_capacity_for_run(session, run, wait_seconds=0.3) as reservation:
+    with host_capacity_for_run(session, run, wait_seconds=0) as reservation:
         assert reservation is not None and reservation.granted
         (lease,) = _run_leases(session, run)
         assert lease.parent_lease_id == parent.id
@@ -278,7 +280,7 @@ def test_a_run_its_orchestration_cannot_cover_still_waits_in_line(session, run, 
         caplog.at_level(logging.WARNING, logger=run_capacity.__name__),
         pytest.raises(HostCapacityUnavailable, match="the line stopped moving"),
     ):
-        with host_capacity_for_run(session, run, wait_seconds=0.3):
+        with host_capacity_for_run(session, run, wait_seconds=0):
             pytest.fail("the run started without its lease")
     # Two warnings: the denied draw on the orchestration's lease, then the stalled line.
     assert [r.levelno for r in caplog.records if r.name == run_capacity.__name__] == [

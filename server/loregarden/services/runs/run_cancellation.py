@@ -23,10 +23,11 @@ from loregarden.models.domain import (
     QueuedRun,
     RunStatus,
 )
-from loregarden.models.domain.process_enums import DetachedStopOutcome
+from loregarden.models.domain.process_enums import DetachedStopOutcome, ProcessState
 from loregarden.models.domain.status_groups import UNFINISHED_RUN_STATUSES
 from loregarden.services import approval_state
 from loregarden.services.orchestration import OrchestrationService
+from loregarden.services.process_identity import liveness
 from loregarden.services.runs import run_state
 from loregarden.services.runs.run_detached_stop import stop_detached_process
 from sqlmodel import Session, select
@@ -177,6 +178,65 @@ def request_orchestration_cancel(session: Session, orch_run: OrchestrationRun) -
     session.commit()
     session.refresh(orch_run)
     return orch_run
+
+
+#: Outcomes under which the agent's process is known not to be running any more.
+STOPPED_OUTCOMES = frozenset({DetachedStopOutcome.SIGNALLED, DetachedStopOutcome.ALREADY_GONE})
+
+
+def stop_with_orchestration(
+    session: Session, run: AgentRun, *, orch_run_code: str
+) -> DetachedStopOutcome:
+    """Stop an agent run because its orchestration was cancelled, then settle it.
+
+    `complete_orchestration` with ``cancelled`` ended the orchestration row and
+    nothing else: the run's own flag was never set, so neither its cancel poll
+    nor the stop signal ever reached the agent, and `fail_in_flight_children`
+    spares a live process by design (757). orch_491039's planner ran on for
+    minutes after its orchestration read cancelled.
+
+    The flag is set first, so a supervisor that wins the race to settle it
+    settles it CANCELLED too, and `stopped_runs_do_not_stay_in_flight` owns
+    a run this cannot stop. Settled here only when its process is known gone
+    (signalled, exited, or its pid now a stranger's): an agent that could not
+    be stopped, or one `ps` could not answer about, stays in flight under that
+    invariant, and the returned outcome says so.
+    """
+    if run.cancel_requested_at is None:
+        run.cancel_requested_at = datetime.now(timezone.utc)
+        session.add(run)
+    if run.status == RunStatus.QUEUED:
+        _drop_queued_run(session, run.id)
+    elif run.status == RunStatus.AWAITING_PERMISSION:
+        _reject_pending_approvals(session, run.id)
+    session.commit()
+    session.refresh(run)
+
+    outcome = stop_detached_process(run)
+    if outcome is DetachedStopOutcome.NOT_OURS and (
+        liveness(run.agent_pid, run.agent_pid_identity) is ProcessState.GONE
+    ):
+        # A stranger holds the pid now: nothing was signalled, rightly, and the
+        # run's own process is gone, which is the same fact `fail_in_flight_children`
+        # settles on. A `ps` that could not answer is UNKNOWN, and stays in flight.
+        outcome = DetachedStopOutcome.ALREADY_GONE
+    if outcome not in STOPPED_OUTCOMES:
+        logger.warning(
+            "Orchestration %s was cancelled but its agent run %s (pid %s) was not stopped: %s",
+            orch_run_code,
+            run.run_code,
+            run.agent_pid,
+            outcome.value,
+        )
+        return outcome
+    session.refresh(run)
+    if run.status in UNFINISHED_RUN_STATUSES:
+        OrchestrationService(session).complete_run(
+            run,
+            status=RunStatus.CANCELLED,
+            stderr=f"Cancelled with its orchestration {orch_run_code}",
+        )
+    return outcome
 
 
 def settle_stopped_before_start(session: Session, run: AgentRun) -> AgentRun:
