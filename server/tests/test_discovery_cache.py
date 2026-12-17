@@ -34,6 +34,7 @@ from unittest import mock
 
 import pytest
 from loregarden.models.domain.enums import DiscoveryStatus
+from loregarden.services import discovery_cache
 from loregarden.services.discovery_cache import (
     ProbeAnswer,
     ProbeCache,
@@ -105,6 +106,37 @@ def _no_probe_thread_outlives_this_test():
 
 def _live_probe_threads() -> list[threading.Thread]:
     return [t for t in threading.enumerate() if t.name.startswith("discovery-probe-")]
+
+
+class _Clock:
+    """The cache's monotonic clock, moved by the test rather than by waiting.
+
+    A TTL that expires because the test slept for it expires late on a loaded
+    machine, and a TTL short enough to sleep past is not one production uses.
+    """
+
+    def __init__(self) -> None:
+        self.now = 1_000.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def advance(self, seconds: float) -> None:
+        self.now += seconds
+
+
+@pytest.fixture
+def clock():
+    """Replace the module's own ``time`` name, not the process-wide one: the
+    probe threads and ``Event.wait`` keep the real clock."""
+    fake = _Clock()
+    with mock.patch.object(discovery_cache, "time", fake):
+        yield fake
+
+
+#: The failure TTL every test below builds its cache with, so the step past it
+#: is named once.
+FAILURE_TTL = 60.0
 
 
 # --------------------------------------------------------------------------
@@ -207,10 +239,10 @@ def test_reset_drops_the_memoized_answer():
 # --------------------------------------------------------------------------
 
 
-def test_an_empty_answer_is_retried_sooner_than_a_full_one():
-    # The invariant forbids a zero failure TTL against a real budget, so shrink
-    # both: what is under test is which TTL an empty answer is filed under.
-    cache = _cache(probe_budget_seconds=0.0, success_ttl_seconds=300.0, failure_ttl_seconds=0.01)
+def test_an_empty_answer_is_retried_sooner_than_a_full_one(clock):
+    # What is under test is which TTL an empty answer is filed under, so the
+    # clock steps past the failure TTL and stays inside the success one.
+    cache = _cache(success_ttl_seconds=300.0, failure_ttl_seconds=FAILURE_TTL)
     empty_calls = []
     full_calls = []
 
@@ -223,19 +255,19 @@ def test_an_empty_answer_is_retried_sooner_than_a_full_one():
         return _ok("a")
 
     assert cache.get("empty", empty_probe).found == []
-    time.sleep(0.05)
+    clock.advance(FAILURE_TTL + 1)
     assert cache.get("empty", empty_probe).found == []
     # An empty-but-ok answer is still retried sooner than a real catalog is
     # refreshed, because the operator is about to fix what made it empty.
     assert len(empty_calls) == 2
 
     assert cache.get("full", full_probe).found == ["a"]
-    time.sleep(0.05)
+    clock.advance(FAILURE_TTL + 1)
     assert cache.get("full", full_probe).found == ["a"]
     assert len(full_calls) == 1
 
 
-def test_a_failed_answer_is_held_on_the_failure_ttl_too():
+def test_a_failed_answer_is_held_on_the_failure_ttl_too(clock):
     calls = []
 
     def failing_probe() -> ProbeOutcome[str]:
@@ -248,9 +280,9 @@ def test_a_failed_answer_is_held_on_the_failure_ttl_too():
     assert len(calls) == 1, "a held failure must not be re-probed within its TTL"
 
     calls.clear()
-    expiring = _cache(probe_budget_seconds=0.0, success_ttl_seconds=300.0, failure_ttl_seconds=0.01)
+    expiring = _cache(success_ttl_seconds=300.0, failure_ttl_seconds=FAILURE_TTL)
     assert expiring.get("k", failing_probe).status == DiscoveryStatus.UNAVAILABLE
-    time.sleep(0.05)
+    clock.advance(FAILURE_TTL + 1)
     assert expiring.get("k", failing_probe).status in {
         DiscoveryStatus.UNAVAILABLE,
         DiscoveryStatus.PROBING,
@@ -409,14 +441,10 @@ def test_a_raising_probe_is_recorded_unavailable_and_logged_at_warning(caplog):
     ), "a probe that raised must be visible in the log, not only in the answer"
 
 
-def test_a_raising_probe_does_not_wedge_its_key():
+def test_a_raising_probe_does_not_wedge_its_key(clock):
     # If the lock is not released, or the event never set, the key is dead for
     # the lifetime of the process and the picker is permanently empty.
-    cache = _cache(
-        probe_budget_seconds=0.0,
-        failure_ttl_seconds=0.01,
-        join_timeout_seconds=PATIENT_JOIN,
-    )
+    cache = _cache(failure_ttl_seconds=FAILURE_TTL, join_timeout_seconds=PATIENT_JOIN)
     calls: list[str] = []
 
     def exploding_probe() -> ProbeOutcome[str]:
@@ -428,12 +456,12 @@ def test_a_raising_probe_does_not_wedge_its_key():
         return _ok("a")
 
     assert cache.get("k", exploding_probe).status == DiscoveryStatus.UNAVAILABLE
-    time.sleep(0.05)
+    clock.advance(FAILURE_TTL + 1)
     assert cache.get("k", healthy_probe).found == ["a"]
     assert calls == ["boom", "ok"]
 
 
-def test_a_probe_that_cannot_be_dispatched_does_not_wedge_its_key():
+def test_a_probe_that_cannot_be_dispatched_does_not_wedge_its_key(clock):
     # The sibling above drives the failure through the *probe*; this one drives
     # it through the *dispatch*. `Thread.start` raises RuntimeError on a process
     # that has run out of threads, and the first fix marked the lock handed off
@@ -441,11 +469,7 @@ def test_a_probe_that_cannot_be_dispatched_does_not_wedge_its_key():
     # the RuntimeError escaped `get()` as a 500 on /api/workspaces/runtime-options,
     # and every later call for the key answered `probing` forever, past the
     # failure TTL, while the client polled it every 1500ms.
-    cache = _cache(
-        probe_budget_seconds=0.0,
-        failure_ttl_seconds=0.01,
-        join_timeout_seconds=PATIENT_JOIN,
-    )
+    cache = _cache(failure_ttl_seconds=FAILURE_TTL, join_timeout_seconds=PATIENT_JOIN)
     calls: list[str] = []
 
     def probe() -> ProbeOutcome[str]:
@@ -465,7 +489,7 @@ def test_a_probe_that_cannot_be_dispatched_does_not_wedge_its_key():
 
     # The lock is back, so once the failure TTL expires the key is probed again
     # rather than answering `probing` forever with nobody probing it.
-    time.sleep(0.05)
+    clock.advance(FAILURE_TTL + 1)
     assert cache.get("k", probe).found == ["a"]
     assert calls == ["probed"]
 
@@ -505,7 +529,7 @@ def test_a_probe_that_cannot_be_dispatched_leaves_no_unstarted_thread_to_join():
     ):
         cache.get("k", lambda: _ok("a"))
 
-    join_probes(timeout=1.0)
+    join_probes(timeout=5.0)
     assert _live_probe_threads() == []
 
 
@@ -579,14 +603,10 @@ def test_an_expired_ok_entry_with_models_is_stale_while_it_refreshes():
     assert answer.detail == ""
 
 
-def test_an_expired_ok_entry_with_nothing_in_it_is_probing():
-    cache = _cache(
-        probe_budget_seconds=0.0,
-        failure_ttl_seconds=0.01,
-        join_timeout_seconds=QUICK_JOIN,
-    )
+def test_an_expired_ok_entry_with_nothing_in_it_is_probing(clock):
+    cache = _cache(failure_ttl_seconds=FAILURE_TTL, join_timeout_seconds=QUICK_JOIN)
     _fill(cache, "k", _ok())
-    time.sleep(0.05)
+    clock.advance(FAILURE_TTL + 1)
 
     refresh = _HangingProbe()
     try:
@@ -600,14 +620,10 @@ def test_an_expired_ok_entry_with_nothing_in_it_is_probing():
     assert answer.found == []
 
 
-def test_an_expired_failed_entry_is_probing_not_unavailable():
-    cache = _cache(
-        probe_budget_seconds=0.0,
-        failure_ttl_seconds=0.01,
-        join_timeout_seconds=QUICK_JOIN,
-    )
+def test_an_expired_failed_entry_is_probing_not_unavailable(clock):
+    cache = _cache(failure_ttl_seconds=FAILURE_TTL, join_timeout_seconds=QUICK_JOIN)
     _fill(cache, "k", _failed("LM Studio refused the connection."))
-    time.sleep(0.05)
+    clock.advance(FAILURE_TTL + 1)
 
     refresh = _HangingProbe()
     try:
@@ -718,10 +734,15 @@ def test_join_probes_is_bounded_and_does_not_raise_on_a_probe_still_in_flight():
         assert probe.started.wait(timeout=5)
 
         started = time.monotonic()
-        join_probes(timeout=0.1)
+        join_probes(timeout=0.0)
         waited = time.monotonic() - started
+        # Returned with the probe still parked: a join that waited it out would
+        # find no live thread here, however long it took.
+        still_in_flight = _live_probe_threads()
     finally:
         probe.finish()
+
+    assert len(still_in_flight) == 1, "join_probes waited for a probe past its timeout"
 
     # A test fixture must not hang the suite on a genuinely stuck CLI.
     assert waited < HANG_SECONDS
@@ -1077,31 +1098,41 @@ def test_two_caches_do_not_share_entries_and_join_probes_covers_both():
     single-slot "current probe" — leaves the other thread running past the
     autouse fixture, which is how one test's subprocess reached the next (R1-r1).
 
-    The probes keep working for a measurable moment *after* they are released, so
-    a `join_probes` that skipped one is visible rather than merely lucky.
+    Each probe cannot return until ``join`` is called on its own thread, so a
+    ``join_probes`` that skipped one leaves it parked: visible rather than merely
+    lucky, and without a head start that a loaded machine can eat.
     """
 
-    class _SlowFinishProbe:
-        """Released, then still busy: the window a dropped registry entry hides in."""
+    class _FinishOnJoinProbe:
+        """Released, then still busy until somebody joins its thread."""
 
-        def __init__(self, outcome: ProbeOutcome[str], *, finish_seconds: float) -> None:
+        def __init__(self, outcome: ProbeOutcome[str]) -> None:
             self.started = threading.Event()
             self.release = threading.Event()
+            self.joined = threading.Event()
             self.returned = threading.Event()
+            self.thread: threading.Thread | None = None
             self._outcome = outcome
-            self._finish_seconds = finish_seconds
 
         def __call__(self) -> ProbeOutcome[str]:
+            self.thread = threading.current_thread()
             self.started.set()
             assert self.release.wait(timeout=HANG_SECONDS), "the probe was never released"
-            time.sleep(self._finish_seconds)
+            self.joined.wait(timeout=HANG_SECONDS)
             self.returned.set()
             return self._outcome
 
     first = _cache(label="one", join_timeout_seconds=QUICK_JOIN)
     second = _cache(label="two", join_timeout_seconds=QUICK_JOIN)
-    probe_one = _SlowFinishProbe(_ok("from-one"), finish_seconds=1.2)
-    probe_two = _SlowFinishProbe(_ok("from-two"), finish_seconds=0.0)
+    probe_one = _FinishOnJoinProbe(_ok("from-one"))
+    probe_two = _FinishOnJoinProbe(_ok("from-two"))
+    real_join = threading.Thread.join
+
+    def join_that_lets_the_probe_finish(thread: threading.Thread, timeout=None) -> None:
+        for probe in (probe_one, probe_two):
+            if thread is probe.thread:
+                probe.joined.set()
+        real_join(thread, timeout)
 
     try:
         assert first.get("same-key", probe_one).status == DiscoveryStatus.PROBING
@@ -1113,10 +1144,18 @@ def test_two_caches_do_not_share_entries_and_join_probes_covers_both():
         probe_one.release.set()
         probe_two.release.set()
 
-    join_probes(timeout=5.0)
+    try:
+        with mock.patch.object(threading.Thread, "join", join_that_lets_the_probe_finish):
+            join_probes(timeout=5.0)
+        returned = (probe_one.returned.is_set(), probe_two.returned.is_set())
+        live = _live_probe_threads()
+    finally:
+        # A skipped probe is still parked; let it go so it cannot outlive the test.
+        probe_one.joined.set()
+        probe_two.joined.set()
 
-    assert _live_probe_threads() == [], "a probe thread survived join_probes"
-    assert probe_one.returned.is_set() and probe_two.returned.is_set(), (
+    assert live == [], "a probe thread survived join_probes"
+    assert returned == (True, True), (
         "join_probes returned while a probe was still working — the registry is "
         "not holding every live thread, so the autouse fixture cannot drain them"
     )

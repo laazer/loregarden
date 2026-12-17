@@ -11,7 +11,6 @@ imports no DB module and must stay that way.
 """
 
 import re
-import time
 from functools import partial
 from unittest.mock import patch
 
@@ -599,19 +598,27 @@ def test_the_briefing_still_never_raises_when_every_lookup_explodes(tmp_path):
 
 def test_elapsed_ms_covers_the_assembly_it_measures(tmp_path):
     """AC1 names elapsed ms as one of the six figures. A slow store must move it,
-    so a hardcoded zero cannot pass."""
+    so a hardcoded zero cannot pass.
+
+    The store is slow on the clock the measurement reads, not on the wall: the
+    figure is then exactly the store's cost, where a real sleep gave only a lower
+    bound that a loaded machine stretched."""
     memory = _both(tmp_path)
     memory.upsert_memory(title="Retry budget", body=_MATCHING_BODY, workspace_slug="lg")
     real_list_nodes = MemoryGraphStore.list_nodes
+    now = [1_000.0]
 
     def slow(self, **kwargs):
-        time.sleep(0.25)
+        now[0] += 0.25
         return real_list_nodes(self, **kwargs)
 
-    with patch.object(MemoryGraphStore, "list_nodes", slow):
+    with (
+        patch.object(inherited_wisdom, "perf_counter", lambda: now[0]),
+        patch.object(MemoryGraphStore, "list_nodes", slow),
+    ):
         result = build_inherited_wisdom(_ticket(), "lg", memory=memory)
 
-    assert result.elapsed_ms >= 200
+    assert result.elapsed_ms == 250
 
 
 # ---------------------------------------------------------------------------

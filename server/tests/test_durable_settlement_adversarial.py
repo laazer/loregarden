@@ -633,6 +633,10 @@ def test_the_orphaned_output_files_are_gone_but_the_log_rows_are_not(db_session:
     assert not paths.out.exists() and not paths.rc.exists()
 
 
+#: Beats the file stays quiet while its writer is alive, before it speaks again.
+_QUIET_BEATS = 10
+
+
 def test_a_subprocess_that_is_still_writing_is_not_settled_as_gone(db_session: Session, adopted):
     """The liveness reading is about the RECORDED pid, not about the file.
 
@@ -643,13 +647,18 @@ def test_a_subprocess_that_is_still_writing_is_not_settled_as_gone(db_session: S
     """
     paths = paths_for(adopted.run_code, adopted.id)
     paths.out.write_text("quiet for a while\n", encoding="utf-8")
+    # The writer speaks when its stdin closes, which the beats below decide:
+    # quiet is counted in beats, so no wall-clock pause has to outlast a loop.
     writer = subprocess.Popen(
-        ["/bin/sh", "-c", f'sleep 1; printf "spoke again\\n" >> {str(paths.out)!r}']
+        ["/bin/sh", "-c", f'read _; printf "spoke again\\n" >> {str(paths.out)!r}'],
+        stdin=subprocess.PIPE,
     )
     beats = {"n": 0}
 
     def readings(*_args, **_kwargs) -> ProcessState:
         beats["n"] += 1
+        if beats["n"] == _QUIET_BEATS:
+            writer.stdin.close()
         if writer.poll() is None:
             return ProcessState.ALIVE
         paths.out.write_text(
@@ -660,8 +669,10 @@ def test_a_subprocess_that_is_still_writing_is_not_settled_as_gone(db_session: S
 
     try:
         with mock.patch.object(run_resupervise, "liveness", readings):
-            run_resupervise.resupervise(adopted.id, interval_seconds=0.05)
+            run_resupervise.resupervise(adopted.id, interval_seconds=0)
     finally:
+        if not writer.stdin.closed:
+            writer.stdin.close()
         writer.wait(timeout=30)
 
     db_session.expire_all()

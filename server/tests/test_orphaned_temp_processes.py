@@ -173,11 +173,16 @@ def test_a_process_whose_holder_still_exists_is_left_running(
 def test_a_process_that_ignores_sigterm_is_killed(
     leaked: tuple[int, Path], temp_root: Path
 ) -> None:
+    """A zero grace still escalates: the window's length is not what is under test.
+
+    The sleeper writes its ready file only after ignoring SIGTERM, so the
+    SIGTERM cannot land early and end it before the SIGKILL path is reached.
+    """
     pid, holder = leaked
     shutil.rmtree(holder)
 
     sweep = reap_orphaned_temp_processes(
-        mock.Mock(), processes=_only(pid), roots=frozenset({str(temp_root)}), grace_seconds=0.5
+        mock.Mock(), processes=_only(pid), roots=frozenset({str(temp_root)}), grace_seconds=0
     )
 
     assert _wait_gone(pid)
@@ -325,6 +330,19 @@ def test_the_sweep_runs_on_the_reconcile_timer() -> None:
     assert "reap_orphaned_temp_processes" in {step.name for step in PERIODIC_STEPS}
 
 
+class _SteppedClock:
+    """`time.monotonic` and `time.sleep`, where sleeping is what advances it."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+
 def test_the_wait_for_a_pid_to_die_is_scaled_by_the_machine_load(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -334,8 +352,11 @@ def test_the_wait_for_a_pid_to_die_is_scaled_by_the_machine_load(
     # ``tests.test_orphaned_temp_processes``, and the dotted-name form then patches
     # a second copy while _wait_gone keeps reading the real load factor.
     monkeypatch.setattr(sys.modules[__name__], "load_factor", lambda: 4.0)
-    started = time.monotonic()
+    # A clock that moves only when the helper sleeps: the budget is read off it,
+    # and the test spends no wall time waiting a budget out.
+    clock = _SteppedClock()
+    monkeypatch.setattr(sys.modules[__name__], "time", clock)
 
     assert not _wait_gone(os.getpid(), timeout=0.1)
 
-    assert time.monotonic() - started >= 0.4
+    assert clock.now >= 0.4

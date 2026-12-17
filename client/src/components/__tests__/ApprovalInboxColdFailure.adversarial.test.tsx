@@ -93,9 +93,17 @@ function pills(container: HTMLElement): string[] {
   return Array.from(container.querySelectorAll(".count-pill")).map((n) => n.textContent ?? "");
 }
 
+/**
+ * Let `ms` pass on the faked clock the calling test installed.
+ *
+ * Real time here made the test assume the machine stays fast: "far short of
+ * the 5s poll" held only while two real 300ms windows and the render between
+ * them finished inside 5s. On the faked clock the poll can only fire if `ms`
+ * reaches it.
+ */
 async function settle(ms: number): Promise<void> {
   await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, ms));
+    await jest.advanceTimersByTimeAsync(ms);
   });
 }
 
@@ -107,11 +115,13 @@ describe("ApprovalInboxPanel cold failure, adversarially", () => {
   });
 
   afterEach(() => {
+    jest.useRealTimers();
     act(() => useUiStore.getState().setInboxOpen(false));
     act(() => useNotificationStore.getState().clear());
   });
 
   it("reaches a resting state instead of refetching forever", async () => {
+    jest.useFakeTimers();
     mockApi.approvals.mockRejectedValue({ status: 500 });
 
     const client = newClient();

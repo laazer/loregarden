@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 import { api } from "../../../api/client";
 import type { RunLog } from "../../../api/types";
@@ -45,6 +45,24 @@ function renderLane(runId = "r1") {
     </QueryClientProvider>,
   );
 }
+
+/**
+ * Step the faked clock past one 2s run-log poll.
+ *
+ * Tests that call this fake timers before they render, so react-query's
+ * refetch timer is on the faked clock. They waited for a real poll before
+ * (`waitFor(..., { timeout: 4000 })`): 2s of wall time each, and an exact
+ * call count that a slow machine could overshoot by a third poll.
+ */
+async function nextPoll(): Promise<void> {
+  await act(async () => {
+    await jest.advanceTimersByTimeAsync(2000);
+  });
+}
+
+afterEach(() => {
+  jest.useRealTimers();
+});
 
 beforeEach(() => {
   jest.clearAllMocks();
@@ -146,6 +164,7 @@ it("toggling the auto-follow checkbox persists the choice to the ui store, keyed
 // both panes import it — fixing one and not the other is the defect.
 
 it("keeps the last-known feed when a refetch fails", async () => {
+  jest.useFakeTimers();
   // AC30. react-query keeps `data` across a failed refetch; blanking the pane
   // reports the run as gone during the 10-30s its server is restarting.
   mockApi.runLog.mockResolvedValueOnce(
@@ -155,7 +174,8 @@ it("keeps the last-known feed when a refetch fails", async () => {
   await screen.findByText("mid-stage output");
 
   mockApi.runLog.mockRejectedValue(new Error("Failed to fetch"));
-  await waitFor(() => expect(mockApi.runLog).toHaveBeenCalledTimes(2), { timeout: 4000 });
+  await nextPoll();
+  await waitFor(() => expect(mockApi.runLog).toHaveBeenCalledTimes(2));
 
   expect(screen.getByText("mid-stage output")).toBeInTheDocument();
   expect(await screen.findByText(/reconnecting to the control plane/i)).toBeInTheDocument();

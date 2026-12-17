@@ -16,6 +16,7 @@ The properties a pre-push hook depends on:
 from __future__ import annotations
 
 import argparse
+import itertools
 import os
 import signal
 import subprocess
@@ -23,6 +24,7 @@ import sys
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 import pytest
@@ -596,22 +598,39 @@ def _exit_line(isolated_db, command: list[str]) -> str:
     return lines[-1]
 
 
-def test_a_run_says_how_little_of_its_grant_it_used(isolated_db, host) -> None:
-    line = _exit_line(isolated_db, ["sleep", "1.2"])
+def _ran_two_seconds(monkeypatch) -> None:
+    """`capacity_run`'s clock, stepping a second per reading.
+
+    The run is read four times before its use is judged, so it reads as having
+    run two seconds, past the one-second floor below which nothing is said. A
+    command that sleeps past that floor instead spent real seconds per test.
+    """
+    monkeypatch.setattr(
+        capacity_run, "time", SimpleNamespace(monotonic=itertools.count(0.0, 1.0).__next__)
+    )
+
+
+def test_a_run_says_how_little_of_its_grant_it_used(isolated_db, host, monkeypatch) -> None:
+    _ran_two_seconds(monkeypatch)
+    line = _exit_line(isolated_db, ["true"])
     assert line.endswith(", on 0.0 of 2 cpus (ask for fewer next time: --cpus)")
 
 
-def test_a_run_that_used_its_grant_is_not_told_to_ask_for_less(isolated_db, host) -> None:
+def test_a_run_that_used_its_grant_is_not_told_to_ask_for_less(
+    isolated_db, host, monkeypatch
+) -> None:
     spin = "import time\nend = time.time() + 1.5\nwhile time.time() < end: pass"
     line = _exit_line(isolated_db, [sys.executable, "-c", spin])
     assert " of 2 cpus" in line
+    _ran_two_seconds(monkeypatch)
     with mock.patch.object(capacity_run, "_child_cpu_seconds", side_effect=[0.0, 1e6]):
-        assert "ask for fewer" not in _exit_line(isolated_db, ["sleep", "1.1"])
+        assert "ask for fewer" not in _exit_line(isolated_db, ["true"])
 
 
-def test_what_an_earlier_child_used_is_not_this_runs(isolated_db, host) -> None:
+def test_what_an_earlier_child_used_is_not_this_runs(isolated_db, host, monkeypatch) -> None:
+    _ran_two_seconds(monkeypatch)
     with mock.patch.object(capacity_run, "_child_cpu_seconds", side_effect=[1e6, 1e6]):
-        assert "on 0.0 of 2 cpus" in _exit_line(isolated_db, ["sleep", "1.1"])
+        assert "on 0.0 of 2 cpus" in _exit_line(isolated_db, ["true"])
 
 
 def test_a_run_too_short_to_measure_says_nothing() -> None:
