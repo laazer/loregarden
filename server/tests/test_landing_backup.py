@@ -7,9 +7,11 @@ a mock's idea of them.
 
 from __future__ import annotations
 
+import logging
 import subprocess
 import sys
 import time
+from datetime import timedelta
 from pathlib import Path
 from uuid import uuid4
 
@@ -18,7 +20,7 @@ from loregarden.core.process_liveness import pid_alive
 from loregarden.core.process_tree import descendants
 from loregarden.models.domain import Workspace
 from loregarden.services import landing_backup
-from loregarden.services.backup_push_record import refusal_at
+from loregarden.services.backup_push_record import record_refusal, refusal_at
 from loregarden.services.invariant_registry import INVARIANTS
 from loregarden.services.invariants import Violation
 from loregarden.services.landing_backup import (
@@ -260,12 +262,9 @@ def test_a_remote_that_cannot_be_reached_is_retried_and_not_recorded(tmp_path: P
     assert refusal_at(work, "main", tip) is None
 
 
-def test_a_timed_out_push_stops_its_hook_and_what_left_the_hooks_group(
-    clone: Path, monkeypatch
-) -> None:
+def test_a_timed_out_push_stops_its_hook_and_what_left_the_hooks_group(clone: Path) -> None:
     """lefthook starts capacity-run.sh in a process group of its own, so killing git,
     or git's group, left the hook waiting in the capacity line for nobody."""
-    monkeypatch.setattr(landing_backup, "PUSH_TIMEOUT_SECONDS", 2)
     pid_file = clone.parent / "waiter.pid"
     waiter = (
         f"{sys.executable} -c 'import os,time; os.setpgid(0,0); "
@@ -275,14 +274,15 @@ def test_a_timed_out_push_stops_its_hook_and_what_left_the_hooks_group(
     _git(clone, "checkout", "-q", "-b", BRANCH)
     tip = _commit(clone, "landed.txt", "landed")
 
-    assert push_branch(clone, BRANCH) is False
+    assert push_branch(clone, BRANCH, timeout=2) is False
     waiter_pid = int(pid_file.read_text(encoding="utf-8"))
     deadline = time.monotonic() + 5
     while pid_alive(waiter_pid) and time.monotonic() < deadline:
         time.sleep(0.1)
     assert not pid_alive(waiter_pid), "the hook's own process group was killed too"
-    refused = refusal_at(clone, BRANCH, tip)
-    assert refused is not None and "timed out after 2s" in refused.reason
+    held = refusal_at(clone, BRANCH, tip)
+    assert held is not None and held.reason.startswith("unfinished: stopped at 2s")
+    assert held.retry_after, "nothing had failed, so it is asked again later"
 
 
 def test_descendants_follow_parent_pids_across_process_groups() -> None:
@@ -336,3 +336,71 @@ def test_a_repository_with_no_remote_is_reported_and_not_pushed(
 
     assert back_up_landings(db_session, [violation]) == 0
     assert pushes == []
+
+
+# ---- what a refusal says; a push that only ran out of time ------------------------
+
+
+def test_a_check_that_failed_before_the_deadline_is_a_refusal_named_by_the_check(
+    clone: Path,
+) -> None:
+    """2026-12-17: all six live refusals read "timed out" though a check had failed."""
+    _hook(
+        clone,
+        "printf \"\\033[31mcapacity: 'pre-push web-backend-tests · blobert@main' exited 1 "
+        'after waiting 0s\\033[0m\\n"\nsleep 30',
+    )
+    _git(clone, "checkout", "-q", "-b", BRANCH)
+    tip = _commit(clone, "landed.txt", "landed")
+
+    assert push_branch(clone, BRANCH, timeout=2) is False
+    refused = refusal_at(clone, BRANCH, tip)
+    assert refused is not None and not refused.retry_after, "held until the branch moves"
+    assert refused.reason.startswith("failed pre-push web-backend-tests (exit 1)")
+    assert "\x1b[" not in refused.reason, "no terminal colour codes in the record"
+
+
+def test_an_unfinished_push_is_asked_again_once_its_retry_time_passes(clone: Path) -> None:
+    _git(clone, "checkout", "-q", "-b", BRANCH)
+    tip = _commit(clone, "landed.txt", "landed")
+
+    record_refusal(clone, BRANCH, tip, "unfinished", retry_in=timedelta(hours=1))
+    assert refusal_at(clone, BRANCH, tip) is not None
+    record_refusal(clone, BRANCH, tip, "unfinished", retry_in=timedelta(seconds=-1))
+    assert refusal_at(clone, BRANCH, tip) is None
+
+
+def test_the_repair_gives_its_pushes_the_longer_deadline(
+    db_session: Session, clone: Path, workspace: Workspace, monkeypatch
+) -> None:
+    _git(clone, "checkout", "-q", "-b", BRANCH)
+    _commit(clone, "landed.txt", "landed")
+    deadlines: list[float] = []
+    monkeypatch.setattr(
+        landing_backup, "push_branch", lambda _root, _branch, timeout: deadlines.append(timeout)
+    )
+
+    _pass(db_session)
+
+    assert deadlines == [landing_backup.BACKUP_PUSH_TIMEOUT_SECONDS]
+    assert landing_backup.BACKUP_PUSH_TIMEOUT_SECONDS > landing_backup.PUSH_TIMEOUT_SECONDS
+
+
+def test_a_diverged_branch_is_logged_once_and_named_every_pass(
+    db_session: Session, clone: Path, workspace: Workspace, caplog
+) -> None:
+    """lor-shared-groundwork-52 logged the same warning 25 times in two hours."""
+    _git(clone, "checkout", "-q", "-b", BRANCH)
+    _commit(clone, "landed.txt", "landed")
+    _git(clone, "push", "-q", "origin", BRANCH)
+    _commit(clone, "fix.txt", "remote only")
+    _git(clone, "push", "-q", "origin", BRANCH)
+    _git(clone, "reset", "-q", "--hard", "HEAD~1")
+    _commit(clone, "local.txt", "local only")
+    _git(clone, "fetch", "-q", "origin")
+
+    with caplog.at_level(logging.WARNING, logger=landing_backup.__name__):
+        for _ in range(3):
+            (violation,) = _pass(db_session)
+            assert "needs a person" in violation.detail
+    assert sum("has diverged" in r.getMessage() for r in caplog.records) == 1
