@@ -31,6 +31,21 @@ What a later filing may do, and may not:
 * never changes a criterion the row already has. Overwriting would make the row
   last-writer-wins, which is the quiet way a count starts lying.
 
+**The write refuses a ticket the pipeline did not complete.** `done` alone is
+accepted; every other `TicketState` raises, naming the ticket, the state it is
+actually in and the state the write accepts, in the same shape as the criterion
+refusal above. `models.domain.status_groups.CLOSED_TICKET_STATES` ({DONE,
+WONT_DO}) is deliberately NOT reused: it answers "is this part still owed work",
+which is not "what did this thing deliver". `wont_do` is therefore excluded —
+abandoned work delivered nothing a wrong result can be about, and counting
+abandonment as a wrong outcome is the confusion the Outcome panel's own
+`abandoned` number exists to prevent. The guard is a bare `{done}` test over
+`Ticket.state` and nothing else: a `done` ticket that never landed is still one
+the pipeline reported complete, which is exactly the case this instrument
+records. It runs BEFORE the criterion resolution, so a blank-criterion filing is
+refused too, and BEFORE insert-or-get, so a refused recurrence advances no row
+(spec artifact R11, b4dab292).
+
 **Nothing here moves a ticket.** No state, no revision, no stage key, no
 settlement, no event. The prohibition is enforced by what this module does not
 import, which `test_wrong_result_not_a_transition.py` asserts on the imports
@@ -42,7 +57,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from loregarden.models.domain import CriterionSettlement, Ticket
+from loregarden.models.domain import CriterionSettlement, Ticket, TicketState
 from loregarden.models.domain.enums import utcnow
 from loregarden.models.domain.wrong_result_tables import WrongResult
 from loregarden.services.acceptance_criteria import load_criteria
@@ -59,6 +74,29 @@ def result_key_for(ticket_id: str, statement: str) -> str:
     and punctuation significant.
     """
     return f"{ticket_id}:{claim_slug(normalize_statement(statement))}"
+
+
+#: The one state that means "the pipeline completed this work". Spelled here
+#: as a bare set rather than taken from a resolved-set constant — the module
+#: docstring says which one, and why it answers a different question.
+_COMPLETED_STATES = frozenset({TicketState.DONE})
+
+
+def _require_completed(ticket: Ticket) -> None:
+    """Raise unless ``ticket`` is in a state the pipeline reports as completed.
+
+    Three facts in the message — which ticket, the state it is in, and the state
+    the write accepts — because an agent told only "invalid ticket" re-files
+    against the same one.
+    """
+    if ticket.state in _COMPLETED_STATES:
+        return
+    accepted = ", ".join(sorted(state.value for state in _COMPLETED_STATES))
+    raise ValueError(
+        f"Ticket {ticket.external_id or ticket.id} is {ticket.state.value}, so the pipeline "
+        f"has no completed work a wrong result can be about; a wrong result is only accepted "
+        f"against a ticket in state {accepted}"
+    )
 
 
 def _resolve_criterion(session: Session, ticket: Ticket, criterion: str) -> str | None:
@@ -104,6 +142,7 @@ def record_wrong_result(
     that fills a blank criterion reports the repair it made rather than the gap
     it arrived with.
     """
+    _require_completed(ticket)
     settlement_id = _resolve_criterion(session, ticket, record.criterion)
     now = utcnow()
     key = result_key_for(ticket.id, record.what_was_wrong)
