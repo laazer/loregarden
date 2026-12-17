@@ -14,12 +14,22 @@ stands, rather than being silently spent on the wrong stage or the wrong agent.
 
 from __future__ import annotations
 
+from typing import NamedTuple
+
 from loregarden.models.domain import Ticket, WorkflowStageDef
+from loregarden.services.stages.branch_owner import BranchOwner, unpinned
 from loregarden.services.studio_routing import (
     is_agentless_stage,
     resolve_stage_execution,
     unrouteable_classify_detail,
 )
+
+
+class RunAgent(NamedTuple):
+    agent_id: str
+    skill_name: str | None
+    #: Set when the branch's files chose the agent over keyword scoring.
+    by_branch: BranchOwner | None = None
 
 
 def resolve_run_agent(
@@ -28,13 +38,25 @@ def resolve_run_agent(
     *,
     agent_id: str | None,
     skill_name: str | None,
-) -> tuple[str, str | None]:
+    branch: BranchOwner | None = None,
+) -> RunAgent:
     """Which agent (and skill) runs this stage, or why nothing can.
 
     Explicit ``agent_id``/``skill_name`` win over what the stage resolves to —
-    that is how a driver fans a parallel stage out one member at a time.
+    that is how a driver fans a parallel stage out one member at a time. With
+    nothing explicit and nothing pinned, a classify stage runs the implementer
+    that owns every file the ticket's branch has changed (``branch``,
+    `branch_owner`) rather than the one its text scores highest for.
     """
     resolved_agent_id, resolved_skill = resolve_stage_execution(ticket, stage_def)
+    by_branch = None
+    if (
+        not agent_id
+        and branch is not None
+        and branch.agent_id != resolved_agent_id
+        and unpinned(ticket)
+    ):
+        resolved_agent_id, resolved_skill, by_branch = branch.agent_id, branch.skill_name, branch
     chosen_agent = agent_id or resolved_agent_id
     chosen_skill = skill_name or resolved_skill or stage_def.skill_name
     if is_agentless_stage(stage_def) and not chosen_agent:
@@ -68,7 +90,7 @@ def resolve_run_agent(
             f"'{stage_def.stage_type}' stage must either name an agent or be "
             "started per member with an explicit agent_id."
         )
-    return chosen_agent, chosen_skill
+    return RunAgent(chosen_agent, chosen_skill, by_branch)
 
 
 def consume_scope_reroute_pin(ticket: Ticket, chosen_agent: str) -> None:
