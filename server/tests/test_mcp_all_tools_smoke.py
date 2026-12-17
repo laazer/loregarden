@@ -27,6 +27,7 @@ from loregarden.models.domain import (
     ProviderUnavailableCause,
     RunStatus,
     Ticket,
+    TicketState,
 )
 from loregarden.services.workflow_service import resolve_ticket_stages
 from sqlmodel import Session
@@ -236,6 +237,22 @@ def _seed_ticket(client: TestClient) -> tuple[str, str]:
     return tickets[0]["id"], tickets[0]["external_id"]
 
 
+def _other_tickets(client: TestClient, ticket_id: str) -> tuple[str, str]:
+    """The two seeded tickets the tool table needs beside the shared one.
+
+    A distinct ticket to depend on, because a self-link is rejected; and one in
+    `done`, because `loregarden_record_wrong_result` records a defect in work the
+    pipeline COMPLETED and the write refuses every other state. The shared smoke
+    ticket is mid-orchestration by the time the tool list runs, which is exactly
+    the filing that guard exists to refuse.
+    """
+    tickets = client.get("/api/tickets").json()
+    prereq_id = next((t["id"] for t in tickets if t["id"] != ticket_id), ticket_id)
+    completed_id = next((t["id"] for t in tickets if t["state"] == TicketState.DONE.value), "")
+    assert completed_id, "seed produced no done ticket for the wrong-result tool to file on"
+    return prereq_id, completed_id
+
+
 def _args_for(
     tool: str,
     ticket_id: str,
@@ -249,6 +266,7 @@ def _args_for(
     gate_stage_key: str,
     initiative_id: str,
     chat_session_id: str = "",
+    completed_ticket_id: str = "",
 ) -> dict | None:
     """Minimal well-formed arguments per tool, mirroring each schema's `required`."""
     ws = "loregarden"
@@ -313,6 +331,23 @@ def _args_for(
             "proposed_owner_workspace": ws,
             "outside_judge": "this test, which fails when the tool stops answering",
             "improvement_metric": "advertised tools this suite leaves uncalled",
+        },
+        # A DONE ticket, not the shared one: the record is "a correctness defect
+        # in work the pipeline COMPLETED", so the write refuses every other
+        # state. The shared smoke ticket is mid-orchestration by the time this
+        # runs, which is exactly the filing that guard exists to refuse.
+        "loregarden_record_wrong_result": {
+            "ticket_id": completed_ticket_id,
+            "what_was_wrong": "smoke: nothing was wrong — this filing proves the tool is reachable",
+            "completed_by": "control_plane",
+            # BLANK on purpose, and the whole point of the field: the smoke
+            # ticket carries no acceptance criteria, and naming one it does not
+            # have is refused. A blank criterion is accepted and counted as
+            # uncovered, which is the case the instrument exists for.
+            "criterion": "",
+            "discovered_by": "later_test",
+            "how_discovered": "this suite called the tool over JSON-RPC and read the answer back",
+            "could_a_check_have_caught_it": True,
         },
         "loregarden_record_asserted_not_proven": {
             "ticket_id": ticket_id,
@@ -658,9 +693,7 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
     memory_id = _memory_node_id(client, "smoke-anchor")
     other_memory_id = _memory_node_id(client, "smoke-anchor-2")
 
-    # A distinct ticket to depend on (self-links are rejected).
-    all_tickets = client.get("/api/tickets").json()
-    prereq_id = next((t["id"] for t in all_tickets if t["id"] != ticket_id), ticket_id)
+    prereq_id, completed_ticket_id = _other_tickets(client, ticket_id)
 
     initiative = client.post(
         "/api/tickets", json={"title": "Smoke initiative", "work_item_type": "initiative"}
@@ -691,6 +724,7 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
         "loregarden_record_visual_qa_result",
         "loregarden_record_fix_coverage",
         "loregarden_record_friction",
+        "loregarden_record_wrong_result",
         "loregarden_record_asserted_not_proven",
         "loregarden_record_occurrence",
         "loregarden_open_claims",
@@ -801,6 +835,7 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
             gate_stage_key,
             initiative_id,
             chat_session_id,
+            completed_ticket_id,
         )
         if args is None:
             failures.append(f"{tool}: no args defined in the smoke table")
