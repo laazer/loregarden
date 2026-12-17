@@ -23,6 +23,8 @@ from loregarden.models.domain import (
 from loregarden.services.acceptance_criteria import load_criteria, serialize_criteria
 from loregarden.services.criterion_ledger import settlements_of, unsettled
 from loregarden.services.seed import seed_database
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_worktree import resolve_ticket_root
 from sqlmodel import Session, select
 from tests.factories import make_workspace_ticket
 
@@ -37,6 +39,11 @@ def ticket_fixture(db_session: Session) -> Ticket:
     ticket.acceptance_criteria_json = serialize_criteria([CRITERION])
     db_session.add(ticket)
     db_session.commit()
+    # A met settlement must name a test the gate can find in the checkout.
+    root = resolve_ticket_root(db_session, ticket, workspace_for_ticket(db_session, ticket))
+    test_file = root / TEST_ID.split("::")[0]
+    test_file.parent.mkdir(parents=True, exist_ok=True)
+    test_file.write_text("def test_names_the_arm():\n    assert True\n", encoding="utf-8")
     return ticket
 
 
