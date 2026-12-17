@@ -63,6 +63,11 @@ class DetachedStopOutcome(StrEnum):
     #: not a session leader as every agent this control plane spawns is. Nothing
     #: is signalled: killing a stranger is worse than failing to stop.
     NOT_OURS = "not_ours"
+    #: The process was ours and a signal was sent, but it could not be stopped:
+    #: the signal itself was refused (EPERM), or the group leader still held
+    #: the pid after SIGKILL. The run is still alive and must not be reported
+    #: as stopped.
+    FAILED = "failed"
 
 
 __all__ = ["AgentTransport", "DetachedStopOutcome", "ProcessState"]
