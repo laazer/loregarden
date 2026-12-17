@@ -191,7 +191,10 @@ function tone(event: TicketHistoryEvent): HistoryLine["tone"] {
     decision === "ticket_undeferred" ||
     // A repeated dispatch that got its in-flight run back instead of starting
     // a second agent: the retry absorbed, as designed.
-    decision === "dispatch_replayed"
+    decision === "dispatch_replayed" ||
+    // An implementer chosen by the files on the branch rather than the
+    // ticket's text: routing working as designed.
+    decision === "routed_by_branch_paths"
     ? "normal"
     : "failed";
   }
