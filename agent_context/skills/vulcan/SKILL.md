@@ -13,6 +13,11 @@ Two rules this rests on: **read the DB bodies, not the `agent_context/` files �
 the DB is what runs** (§1); and **each accepted extraction becomes a
 `loregarden_create_ticket`, never a findings `.md`** (§5).
 
+**Where candidates come from:** `absorb-adapt` (friction that repeats) and
+`fix-churn` (its audit's cut, or a defect family whose lever is code) hand you
+steps. Measure a landed
+extraction the way `fix-churn` does: the same query before and after.
+
 ## 1. Where the mechanical work hides here
 
 Read what agents are actually instructed to do, not the workflow diagram:

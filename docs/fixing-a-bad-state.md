@@ -46,6 +46,7 @@ What checks it:
 | `PR fix coverage` check + `PreToolUse` precheck | a `fix:` PR, or any PR carrying the section, states the four answers; the invariant must be registered and the test must exist in the checkout | script |
 | Architecture review | class or instance, every writer guarded, backlog repaired on live, policy honest, learning a rule | LLM |
 | `absorb-adapt` | recurring `invariant_reentered` findings and learnings, clustered into new invariants or gates | LLM |
+| `fix-churn` | an honest audit (size against use, fixes against features, invariant growth) that deletes unused machinery first, then replaces a family of bad states still fixed one at a time with one lever: a transition table, a property or crash-point test, a dispatch refusal | LLM |
 
 A fix that leaves nothing persisted (a crash, a wrong label, a typo) says
 `**Not a state bug:** <reason>` instead; a state the code cannot read back says
