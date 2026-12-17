@@ -52,6 +52,10 @@ GRACE_SECONDS = 5.0
 
 _POLL_SECONDS = 0.1
 
+#: How long a SIGKILLed group leader gets to leave its pid before the stop is
+#: reported failed. SIGKILL cannot be caught; this only covers the kernel reaping it.
+_KILL_SETTLE_SECONDS = 2.0
+
 
 def _is_ours(run: AgentRun) -> bool:
     """Whether this pid is still this run's process, and still one we spawned."""
@@ -102,31 +106,50 @@ def stop_detached_process(
         return DetachedStopOutcome.NOT_OURS
 
     pgid = run.agent_pid
-    _signal_group(run, pgid, signal.SIGTERM)
-
-    deadline = time.monotonic() + grace_seconds
-    while time.monotonic() < deadline:
-        if liveness(run.agent_pid, run.agent_pid_identity) is ProcessState.GONE:
-            return DetachedStopOutcome.SIGNALLED
-        time.sleep(_POLL_SECONDS)
+    if not _signal_group(run, pgid, signal.SIGTERM):
+        return DetachedStopOutcome.FAILED
+    if _gone_within(run, grace_seconds):
+        return DetachedStopOutcome.SIGNALLED
 
     # Still there after the grace period. Re-check ownership rather than
     # assuming it held: the process may have exited and its pid been reused
     # while we waited, which is exactly the case SIGKILL must not hit.
-    if _is_ours(run):
-        _signal_group(run, pgid, signal.SIGKILL)
+    if not _is_ours(run):
+        return DetachedStopOutcome.SIGNALLED
+    if not _signal_group(run, pgid, signal.SIGKILL) or not _gone_within(run, _KILL_SETTLE_SECONDS):
+        logger.warning(
+            "Process group %s for run %s survived SIGKILL; the run is still alive",
+            pgid,
+            run.run_code,
+        )
+        return DetachedStopOutcome.FAILED
     return DetachedStopOutcome.SIGNALLED
 
 
-def _signal_group(run: AgentRun, pgid: int, sig: signal.Signals) -> None:
-    """Signal the group, tolerating a process that exited in the meantime."""
+def _gone_within(run: AgentRun, seconds: float) -> bool:
+    """Whether the run's process leaves its pid within ``seconds``."""
+    deadline = time.monotonic() + seconds
+    while True:
+        if liveness(run.agent_pid, run.agent_pid_identity) is ProcessState.GONE:
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(_POLL_SECONDS)
+
+
+def _signal_group(run: AgentRun, pgid: int, sig: signal.Signals) -> bool:
+    """Signal the group; False when the signal could not be delivered.
+
+    A process that exited between the check and the signal is the outcome the
+    caller wanted, so that is True.
+    """
     try:
         os.killpg(pgid, sig)
     except ProcessLookupError:
-        # It exited between the check and the signal, which is the outcome the
-        # caller wanted anyway.
-        pass
+        return True
     except OSError as exc:
         logger.warning(
             "Could not %s process group %s for run %s: %s", sig.name, pgid, run.run_code, exc
         )
+        return False
+    return True

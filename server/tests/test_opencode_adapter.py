@@ -12,6 +12,7 @@ import subprocess
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 from unittest.mock import MagicMock, patch
 
@@ -26,6 +27,7 @@ from loregarden.agents.cli_invocation import STATE_BINDING_ENV_VARS, CliInvocati
 from loregarden.mcp.caller import ORCHESTRATED_ENV
 from loregarden.models.domain import Workspace
 from loregarden.models.domain.enums import DiscoveryStatus
+from loregarden.services import discovery_cache
 from loregarden.services.cli_settings import (
     OPENCODE_EFFORT_OPTIONS,
     adapter_available,
@@ -466,20 +468,13 @@ def test_cached_catalog_cannot_be_mutated_by_a_caller():
         assert list_opencode_models().found == ["opencode/a"]
 
 
-def test_a_failed_probe_is_retried_sooner_than_a_successful_one(monkeypatch):
-    # The TTLs are read when the cache is built, so shorten them by building one
-    # — the module constant is no longer consulted per call.
-    monkeypatch.setattr(
-        "loregarden.services.opencode_discovery._CACHE",
-        ProbeCache(
-            label="opencode",
-            probe_budget_seconds=0.0,
-            success_ttl_seconds=300.0,
-            failure_ttl_seconds=0.01,
-            join_timeout_seconds=2.0,
-        ),
-    )
+def test_a_failed_probe_is_retried_sooner_than_a_successful_one():
+    # The module's own TTLs, against the cache's clock stepped past the failure
+    # TTL rather than slept past a shortened one: a sleep is late on a loaded
+    # machine, and a 10ms TTL is not one production holds an answer for.
+    now = [1_000.0]
     with (
+        patch.object(discovery_cache, "time", SimpleNamespace(monotonic=lambda: now[0])),
         patch(
             "loregarden.services.opencode_discovery.resolve_opencode_binary",
             return_value="/bin/opencode",
@@ -494,7 +489,10 @@ def test_a_failed_probe_is_retried_sooner_than_a_successful_one(monkeypatch):
     ):
         # Authenticating a provider must not take five minutes to show up.
         assert list_opencode_models().found == []
-        time.sleep(0.05)
+        now[0] += FAILURE_CACHE_TTL_SECONDS + 1
+        assert list_opencode_models().found == ["opencode/a"]
+        # The success is held: a third probe would find no answer left to give.
+        now[0] += FAILURE_CACHE_TTL_SECONDS + 1
         assert list_opencode_models().found == ["opencode/a"]
 
 

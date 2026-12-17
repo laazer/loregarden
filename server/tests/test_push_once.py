@@ -9,6 +9,7 @@ real remote, two concurrent processes — because the race is the behaviour.
 
 from __future__ import annotations
 
+import errno
 import os
 import subprocess
 import sys
@@ -55,6 +56,56 @@ def _run(cwd: Path, *args: str, env: dict | None = None, timeout: float = 120.0)
     )
 
 
+def _gate(tmp_path: Path) -> Path:
+    """A fifo the first push's suite reads from: it holds the lock until the test
+    writes, so the second is known to start while it is held, not guessed to."""
+    gate = tmp_path / "gate"
+    os.mkfifo(gate)
+    return gate
+
+
+def _open_gate(gate: Path) -> None:
+    # Non-blocking, so a first push that never reached its `read` fails the test
+    # here rather than hanging it.
+    deadline = time.monotonic() + 30
+    while True:
+        try:
+            fd = os.open(gate, os.O_WRONLY | os.O_NONBLOCK)
+            break
+        except OSError as error:
+            if error.errno != errno.ENXIO or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.02)
+    os.write(fd, b"go\n")
+    os.close(fd)
+
+
+def _second_while_first_holds(
+    clone: Path, gate: Path, suite: str, *, env: dict
+) -> subprocess.CompletedProcess:
+    """Start the second push, and let the first finish only once it is waiting.
+
+    Read up to the wait announcement, or to EOF when the second never waits:
+    that is the failure the callers assert on, and it must not hang here.
+    """
+    second = subprocess.Popen(
+        [sys.executable, str(_SCRIPT), "server-tests", "--", "sh", "-c", suite],
+        cwd=clone,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env={**os.environ, **env},
+    )
+    seen = []
+    for line in second.stdout:
+        seen.append(line)
+        if "waiting for it" in line:
+            break
+    _open_gate(gate)
+    out, err = second.communicate(timeout=120)
+    return subprocess.CompletedProcess(second.args, second.returncode, "".join(seen) + out, err)
+
+
 def test_a_tip_the_remote_already_has_runs_nothing_and_says_so(clone: Path):
     done = _run(clone, "server-tests", "--", "sh", "-c", "echo RAN_THE_SUITE")
 
@@ -79,13 +130,14 @@ def test_the_second_push_of_one_ref_waits_and_then_skips(clone: Path, tmp_path: 
     """The guard, end to end: the second waits on the first, then runs nothing.
 
     The first holds the lock while its 'suite' pushes the new commit. The second
-    starts while that runs, so it must wait — and when it gets the lock the
+    starts while that runs (its suite is held on a fifo until then), so it must wait — and when it gets the lock the
     remote carries the tip, so it exits 0 without a second suite.
     """
     (clone / "b.txt").write_text("two\n")
     _git(clone, "add", "b.txt")
     _git(clone, "commit", "-m", "two")
     marker = tmp_path / "suite-runs"
+    gate = _gate(tmp_path)
 
     first = subprocess.Popen(
         [
@@ -95,7 +147,7 @@ def test_the_second_push_of_one_ref_waits_and_then_skips(clone: Path, tmp_path: 
             "--",
             "sh",
             "-c",
-            f'echo ran >>"{marker}"; sleep 1; git push origin main',
+            f'echo ran >>"{marker}"; read _ <"{gate}"; git push origin main',
         ],
         cwd=clone,
         stdout=subprocess.PIPE,
@@ -108,12 +160,9 @@ def test_the_second_push_of_one_ref_waits_and_then_skips(clone: Path, tmp_path: 
         time.sleep(0.1)
     assert marker.exists(), "the first push never started its suite"
 
-    second = _run(
+    second = _second_while_first_holds(
         clone,
-        "server-tests",
-        "--",
-        "sh",
-        "-c",
+        gate,
         f'echo ran >>"{marker}"; echo RAN_THE_SUITE',
         env={
             "LOREGARDEN_PUSH_LOCK_WAIT_SECONDS": "60",
@@ -163,7 +212,9 @@ def test_a_lock_that_never_comes_free_runs_the_suite_rather_than_dropping_it(
             "sh",
             "-c",
             "echo RAN_THE_SUITE",
-            env={"LOREGARDEN_PUSH_LOCK_WAIT_SECONDS": "1"},
+            # A zero budget: one refused try reaches the deadline, which is the
+            # path under test. A real 1s budget only spent the second.
+            env={"LOREGARDEN_PUSH_LOCK_WAIT_SECONDS": "0"},
         )
     finally:
         holder.kill()
@@ -191,6 +242,7 @@ def test_two_pushers_with_different_tmpdirs_still_share_one_lock(clone: Path, tm
     _git(clone, "add", "b.txt")
     _git(clone, "commit", "-m", "two")
     marker = tmp_path / "suite-runs"
+    gate = _gate(tmp_path)
     first_tmp = tmp_path / "tmp-one"
     second_tmp = tmp_path / "tmp-two"
     first_tmp.mkdir()
@@ -204,7 +256,7 @@ def test_two_pushers_with_different_tmpdirs_still_share_one_lock(clone: Path, tm
             "--",
             "sh",
             "-c",
-            f'echo ran >>"{marker}"; sleep 1; git push origin main',
+            f'echo ran >>"{marker}"; read _ <"{gate}"; git push origin main',
         ],
         cwd=clone,
         stdout=subprocess.PIPE,
@@ -217,12 +269,9 @@ def test_two_pushers_with_different_tmpdirs_still_share_one_lock(clone: Path, tm
         time.sleep(0.1)
     assert marker.exists(), "the first push never started its suite"
 
-    second = _run(
+    second = _second_while_first_holds(
         clone,
-        "server-tests",
-        "--",
-        "sh",
-        "-c",
+        gate,
         f'echo ran >>"{marker}"; echo RAN_THE_SUITE',
         env={
             "TMPDIR": str(second_tmp),

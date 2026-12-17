@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
@@ -634,6 +634,10 @@ describe("Ticket primitive chrome", () => {
   });
 
   it("does not keep refetching a missing ticket id", async () => {
+    // Faked before render, so react-query's retry and refetch timers run on a
+    // clock the test can move: a real 1.2s wait caught a 1s poll but never
+    // the 5s one, nor a retry backing off past it.
+    jest.useFakeTimers({ advanceTimers: true });
     mockedApi.ticket.mockRejectedValue(new ApiError(404, "Ticket not found"));
 
     wrap(
@@ -646,8 +650,15 @@ describe("Ticket primitive chrome", () => {
       expect(screen.getByText("Ticket not found")).toBeInTheDocument();
     });
     const calls = mockedApi.ticket.mock.calls.length;
-    await new Promise((resolve) => setTimeout(resolve, 1200));
-    expect(mockedApi.ticket).toHaveBeenCalledTimes(calls);
+    try {
+      // Two of the slow 5s polls, and every retry backoff react-query uses.
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(30_000);
+      });
+      expect(mockedApi.ticket).toHaveBeenCalledTimes(calls);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it("swaps the play button for stop while the stage runs", async () => {

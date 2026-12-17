@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
 import { claudeLoginApi, type ClaudeLoginResponse } from '../../api/claudeLoginApi';
@@ -44,6 +44,10 @@ function renderPanel() {
   );
 }
 
+afterEach(() => {
+  jest.useRealTimers();
+});
+
 beforeEach(() => {
   jest.resetAllMocks();
   useToastStore.setState({ toasts: [] } as never);
@@ -81,13 +85,19 @@ test('a pasted code is submitted with Enter', async () => {
 });
 
 test('a login that finishes while open announces itself', async () => {
+  // The finish arrives on the panel's 2s poll, stepped on a faked clock rather
+  // than waited for (it was a real 2s inside a 4s findBy budget).
+  jest.useFakeTimers();
   api.read.mockResolvedValueOnce(waiting).mockResolvedValue(
     response({ status: { logged_in: true, auth_method: 'claude.ai', error: null }, session: { phase: 'succeeded' } }),
   );
   renderPanel();
   await screen.findByText(/Waiting for you to sign in/);
 
-  expect(await screen.findByText(/Claude Code is logged in \(claude.ai\)/, {}, { timeout: 4000 })).toBeInTheDocument();
+  await act(async () => {
+    await jest.advanceTimersByTimeAsync(2000);
+  });
+  expect(await screen.findByText(/Claude Code is logged in \(claude.ai\)/)).toBeInTheDocument();
   await waitFor(() =>
     expect(useToastStore.getState().toasts.some((t) => t.message === 'Claude Code is logged in.')).toBe(true),
   );

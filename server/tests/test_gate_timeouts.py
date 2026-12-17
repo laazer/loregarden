@@ -9,6 +9,11 @@ command's last output, and is retried once before it blocks.
 from __future__ import annotations
 
 import json
+import subprocess
+import time
+from contextlib import contextmanager
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -79,8 +84,57 @@ def gate(session, tmp_path):
     return run
 
 
+#: The budget each timing-out test hands the runner. Nothing waits on it: the
+#: deadline passes when the command says it hangs (`_deadline_passes_once_hanging`).
+BUDGET_SECONDS = 1
+
+#: Write `hanging`, the cue that the deadline has passed, and stay alive until killed.
+HANG = ": > hanging; exec sleep 60"
+
+#: Hangs from the start.
+HANGS = f"sh -c '{HANG}'"
+
 #: First run: leave a marker and hang. Any later run: pass at once.
-SLOW_ONCE = "sh -c 'if [ -e marker ]; then exit 0; fi; touch marker; sleep 5'"
+SLOW_ONCE = f"sh -c 'if [ -e marker ]; then exit 0; fi; touch marker; {HANG}'"
+
+
+@contextmanager
+def _deadline_passes_once_hanging():
+    """The gate runner's `subprocess.run`, with a deadline that passes on cue.
+
+    The command is a real process; only the clock is not. On lg-milestone-that-2487's
+    load a real 1s deadline measured the host, not the runner: `sh` had written
+    nothing before the kill. Here a command that writes `hanging` in its working
+    directory has passed its deadline: it is killed, and `TimeoutExpired` carries
+    everything it wrote, as bytes, which is how `subprocess.run` hands partial
+    output back. A command that exits first completes as `subprocess.run` would.
+    """
+
+    def run(argv, *, cwd, env, timeout, **_):
+        hanging = Path(cwd) / "hanging"
+        hanging.unlink(missing_ok=True)
+        with subprocess.Popen(
+            argv, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+        ) as proc:
+            _wait_for_exit_or(proc, hanging)
+            if proc.poll() is None:
+                proc.kill()
+                out, err = proc.communicate()
+                raise subprocess.TimeoutExpired(argv, timeout, output=out, stderr=err)
+            out, err = proc.communicate()
+        return subprocess.CompletedProcess(argv, proc.returncode, out.decode(), err.decode())
+
+    fake = SimpleNamespace(run=run, TimeoutExpired=subprocess.TimeoutExpired)
+    with patch.object(gate_runner, "subprocess", fake):
+        yield
+
+
+def _wait_for_exit_or(proc: subprocess.Popen, marker: Path) -> None:
+    """Poll until `proc` exits or writes `marker`; a minute bounds a broken fake."""
+    give_up = time.monotonic() + 60
+    while proc.poll() is None and not marker.exists():
+        assert time.monotonic() < give_up, "the gate command neither exited nor hung"
+        time.sleep(0.01)
 
 
 # ---- a timeout of its own -------------------------------------------------
@@ -145,11 +199,12 @@ def test_the_lease_outlives_every_command_and_its_retry():
 
 
 def test_a_timeout_is_timeout_naming_the_budget_and_the_host_load(gate):
-    result = gate("sleep 5", timeout=1)
+    with _deadline_passes_once_hanging():
+        result = gate(HANGS, timeout=BUDGET_SECONDS)
 
     assert result.ok is False
     assert result.outcome is GateOutcome.TIMEOUT
-    assert "timed out after 1s" in result.message
+    assert f"timed out after {BUDGET_SECONDS}s" in result.message
     assert "load average" in result.message
     assert result.outcome.reached_no_verdict
 
@@ -170,13 +225,14 @@ def test_a_failure_and_a_missing_tool_are_not_timeouts(gate):
 
 
 def test_a_timed_out_commands_last_output_is_kept(gate):
-    result = gate(
-        'sh -c \'head -c 5000 /dev/zero | tr "\\0" x; echo; echo LAST-WORDS; '
-        "echo on-stderr >&2; sleep 30'",
-        # Room for sh, head and tr to write before the kill: at load 74 under
-        # xdist they wrote nothing inside 1s and stdout came back empty.
-        timeout=3,
-    )
+    # At load 74 under xdist a real deadline passed before sh, head and tr had
+    # written anything; here the deadline passes only once they have.
+    with _deadline_passes_once_hanging():
+        result = gate(
+            'sh -c \'head -c 5000 /dev/zero | tr "\\0" x; echo; echo LAST-WORDS; '
+            f"echo on-stderr >&2; {HANG}'",
+            timeout=BUDGET_SECONDS,
+        )
 
     assert result.outcome is GateOutcome.TIMEOUT
     assert result.stdout.endswith("LAST-WORDS")
@@ -193,7 +249,8 @@ def test_a_tail_cut_inside_a_utf8_sequence_still_reads():
 
 
 def test_a_timeout_is_retried_once_and_the_retry_recorded(gate):
-    result = gate(SLOW_ONCE, timeout=1)
+    with _deadline_passes_once_hanging():
+        result = gate(SLOW_ONCE, timeout=BUDGET_SECONDS)
 
     assert result.ok is True and result.outcome is GateOutcome.PASSED
     assert result.timeout_retries == (SLOW_ONCE,)
@@ -201,13 +258,16 @@ def test_a_timeout_is_retried_once_and_the_retry_recorded(gate):
 
 
 def test_a_timeout_on_the_retry_too_blocks_saying_so(gate):
-    with patch.object(gate_runner, "_run_command", wraps=gate_runner._run_command) as run:
-        result = gate("sleep 5", timeout=1)
+    with (
+        _deadline_passes_once_hanging(),
+        patch.object(gate_runner, "_run_command", wraps=gate_runner._run_command) as run,
+    ):
+        result = gate(HANGS, timeout=BUDGET_SECONDS)
 
     assert run.call_count == 2
     assert result.outcome is GateOutcome.TIMEOUT
     assert result.message.endswith("on its retry too")
-    assert result.timeout_retries == ("sleep 5",)
+    assert result.timeout_retries == (HANGS,)
 
 
 @pytest.mark.parametrize("command", ["no-such-gate-binary-2487", "sh -c 'exit 1'"])
@@ -222,10 +282,11 @@ def test_an_unavailable_or_failed_gate_is_not_retried(gate, command):
 def test_the_retry_is_on_the_gate_evaluation_event(db_session, monkeypatch, tmp_path):
     ticket, profile = _setup_ticket_at_test_break(db_session, tmp_path, "gate-timeout-retry")
     profile.gates.commands = [SLOW_ONCE]
-    profile.gates.command_timeouts = {SLOW_ONCE: 1}
+    profile.gates.command_timeouts = {SLOW_ONCE: BUDGET_SECONDS}
     monkeypatch.chdir(tmp_path)
 
-    _run_stage(db_session, monkeypatch, ticket, profile)
+    with _deadline_passes_once_hanging():
+        _run_stage(db_session, monkeypatch, ticket, profile)
 
     payload = json.loads(_gate_events(db_session, ticket)[0].payload_json)
     assert payload["outcome"] == "passed"

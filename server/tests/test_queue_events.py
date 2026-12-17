@@ -314,25 +314,29 @@ class _ClosingSocket:
     """A socket whose viewer left as the server wrote to it.
 
     uvloop refuses the write with a bare RuntimeError; the receive side then
-    reports the close (or, with `left=False`, never does: a real fault).
+    reports the close (or, with `left=False`, never does: a real fault). It
+    reports it only once the send has failed, so the handler always meets the
+    refused write before the close, the order the live log showed.
     """
 
     def __init__(self, *, left: bool):
         self.left = left
         self.headers: dict = {}
         self.query_params: dict = {}
+        self._send_refused = asyncio.Event()
 
     async def accept(self) -> None:
         return None
 
     async def send_json(self, payload: dict) -> None:
+        self._send_refused.set()
         raise RuntimeError(
             "unable to perform operation on <TCPTransport closed=True>; the handler is closed"
         )
 
     async def receive_text(self) -> str:
         if self.left:
-            await asyncio.sleep(0.05)
+            await self._send_refused.wait()
             raise WebSocketDisconnect(code=1001)
         await asyncio.Event().wait()
         return ""

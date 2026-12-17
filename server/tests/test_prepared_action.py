@@ -11,9 +11,15 @@ from __future__ import annotations
 
 import os
 import stat
+import subprocess
+import time
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 import pytest
 from loregarden.models.domain import HumanActionTier
+from loregarden.services import prepared_action
 from loregarden.services.block_settlement import AGENT_ASKED_FOR_A_PERSON
 from loregarden.services.prepared_action import (
     PreparedAction,
@@ -180,12 +186,43 @@ def test_a_script_without_its_execute_bit_reports_rather_than_raising(tmp_path):
     assert result.error
 
 
+def _run_expiring_once_started(started: Path, budgets: list[int]):
+    """`prepared_action`'s `subprocess.run`, whose deadline passes once the script has started.
+
+    The script runs for real and writes `started`; then it is killed and the
+    run raises as a passed deadline does. Nothing waits on the wall clock, so a
+    loaded host cannot make the deadline pass early or late. Each deadline the
+    runner asked for is appended to `budgets`.
+    """
+
+    def run(argv, *, cwd, env, timeout, **_):
+        budgets.append(timeout)
+        with subprocess.Popen(
+            argv, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+        ) as proc:
+            give_up = time.monotonic() + 60
+            while not started.exists():
+                assert time.monotonic() < give_up, "the slow script never started"
+                time.sleep(0.01)
+            proc.kill()
+            proc.communicate()
+        raise subprocess.TimeoutExpired(argv, timeout)
+
+    return SimpleNamespace(run=run, TimeoutExpired=subprocess.TimeoutExpired)
+
+
 def test_a_slow_action_times_out_instead_of_holding_the_request(tmp_path):
-    _script(tmp_path, "sleep 30")
+    _script(tmp_path, ": > started; exec sleep 60")
     action = PreparedAction(tier=HumanActionTier.ONE_CLICK, attempted="x", script_path="capture.sh")
-    result = run_prepared_action(repo_path=str(tmp_path), action=action, timeout_seconds=1)
+    budget = 1
+    asked: list[int] = []
+    with mock.patch.object(
+        prepared_action, "subprocess", _run_expiring_once_started(tmp_path / "started", asked)
+    ):
+        result = run_prepared_action(repo_path=str(tmp_path), action=action, timeout_seconds=budget)
+    assert asked == [budget], "the script is held to the budget the caller gave"
     assert result.ok is False
-    assert "timed out" in result.error
+    assert f"timed out after {budget}s" in result.error
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX shell scripts")

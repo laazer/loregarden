@@ -11,8 +11,11 @@ import logging
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 from datetime import timedelta
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 from uuid import uuid4
 
 import pytest
@@ -21,6 +24,7 @@ from loregarden.core.process_tree import descendants
 from loregarden.models.domain import Workspace
 from loregarden.services import landing_backup
 from loregarden.services.backup_push_record import record_refusal, refusal_at
+from loregarden.services.git import git_subprocess
 from loregarden.services.invariant_registry import INVARIANTS
 from loregarden.services.invariants import Violation
 from loregarden.services.landing_backup import (
@@ -262,6 +266,50 @@ def test_a_remote_that_cannot_be_reached_is_retried_and_not_recorded(tmp_path: P
     assert refusal_at(work, "main", tip) is None
 
 
+# ---- a push that runs out of time ---------------------------------------------------
+
+#: The push budget the deadline tests pass. It reaches only the refusal's words:
+#: the deadline itself passes when the hook has written, not after 2 real seconds.
+BUDGET_SECONDS = 2
+
+
+@contextmanager
+def _deadline_passes_once_written(marker: Path):
+    """`git push` whose deadline passes the moment its hook has written `marker`.
+
+    `run_git_to_deadline` gets the real git and the real hook, and its kill of the
+    process tree and its drain of the pipe afterwards are real. Only the wait is
+    not: Popen returns once the hook has done its part, and the first
+    `communicate(timeout=...)` raises as a passed deadline does. With a real 2s
+    deadline, a loaded host let it pass before the hook had printed, the shape
+    that blocked lg-carry-product-896's landing (#1473).
+    """
+    real_popen = subprocess.Popen
+
+    def spawn(argv, *args, **kwargs):
+        process = real_popen(argv, *args, **kwargs)
+        if list(argv[:2]) != ["git", "push"]:
+            return process
+        give_up = time.monotonic() + 60
+        while not marker.exists():
+            assert time.monotonic() < give_up, "the pre-push hook never wrote its marker"
+            time.sleep(0.01)
+        communicate = process.communicate
+
+        def expire_first(input=None, timeout=None):  # noqa: A002 - Popen's own name
+            if timeout is not None and not getattr(process, "_expired_once", False):
+                process._expired_once = True
+                raise subprocess.TimeoutExpired(process.args, timeout)
+            return communicate(input=input, timeout=timeout)
+
+        process.communicate = expire_first
+        return process
+
+    faked = SimpleNamespace(**{**vars(subprocess), "Popen": spawn})
+    with mock.patch.object(git_subprocess, "subprocess", faked):
+        yield
+
+
 def test_a_timed_out_push_stops_its_hook_and_what_left_the_hooks_group(clone: Path) -> None:
     """lefthook starts capacity-run.sh in a process group of its own, so killing git,
     or git's group, left the hook waiting in the capacity line for nobody."""
@@ -274,14 +322,15 @@ def test_a_timed_out_push_stops_its_hook_and_what_left_the_hooks_group(clone: Pa
     _git(clone, "checkout", "-q", "-b", BRANCH)
     tip = _commit(clone, "landed.txt", "landed")
 
-    assert push_branch(clone, BRANCH, timeout=2) is False
+    with _deadline_passes_once_written(pid_file):
+        assert push_branch(clone, BRANCH, timeout=BUDGET_SECONDS) is False
     waiter_pid = int(pid_file.read_text(encoding="utf-8"))
     deadline = time.monotonic() + 5
     while pid_alive(waiter_pid) and time.monotonic() < deadline:
         time.sleep(0.1)
     assert not pid_alive(waiter_pid), "the hook's own process group was killed too"
     held = refusal_at(clone, BRANCH, tip)
-    assert held is not None and held.reason.startswith("unfinished: stopped at 2s")
+    assert held is not None and held.reason.startswith(f"unfinished: stopped at {BUDGET_SECONDS}s")
     assert held.retry_after, "nothing had failed, so it is asked again later"
 
 
@@ -345,15 +394,17 @@ def test_a_check_that_failed_before_the_deadline_is_a_refusal_named_by_the_check
     clone: Path,
 ) -> None:
     """2026-12-17: all six live refusals read "timed out" though a check had failed."""
+    written = clone.parent / "written"
     _hook(
         clone,
         "printf \"\\033[31mcapacity: 'pre-push web-backend-tests · blobert@main' exited 1 "
-        'after waiting 0s\\033[0m\\n"\nsleep 30',
+        f'after waiting 0s\\033[0m\\n"\n: > {written}\nsleep 30',
     )
     _git(clone, "checkout", "-q", "-b", BRANCH)
     tip = _commit(clone, "landed.txt", "landed")
 
-    assert push_branch(clone, BRANCH, timeout=2) is False
+    with _deadline_passes_once_written(written):
+        assert push_branch(clone, BRANCH, timeout=BUDGET_SECONDS) is False
     refused = refusal_at(clone, BRANCH, tip)
     assert refused is not None and not refused.retry_after, "held until the branch moves"
     assert refused.reason.startswith("failed pre-push web-backend-tests (exit 1)")

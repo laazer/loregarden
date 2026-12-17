@@ -1,5 +1,10 @@
 """An absolute bound on a measured duration is a flake waiting for a slow machine.
 
+The second half of this module refuses the sibling shape: a test that *waits*
+on real time — a real sleep, a short real deadline it waits out or races, a
+subprocess that sleeps a few seconds before doing the thing under test. See
+`test_no_unreviewed_real_time_wait` below.
+
 `lg-workflow-integrity-668` was filed after a suite that had passed for months
 failed wholesale on an unrelated branch. Its clock dimension was first attacked
 by swapping `datetime.datetime` for a drifting subclass; that produced 48
@@ -23,8 +28,11 @@ the scan reports exactly that line.
 from __future__ import annotations
 
 import ast
+import re
+from dataclasses import dataclass
 from pathlib import Path
 
+import pytest
 from tests.source_ast import parse_source
 
 TESTS_DIR = Path(__file__).parent
@@ -247,4 +255,337 @@ def test_the_allowlist_has_no_stale_entries():
     assert not stale, (
         "These ALLOWED entries match no assertion any more — delete them:\n  "
         + "\n  ".join(f"{name}: {expression}" for name, expression in stale)
+    )
+
+
+# ---------------------------------------------------------------------------
+# Real-time waits.
+#
+# `test_cli_agent_turn_timeout.py` gave a fake CLI a real 1s deadline. At load
+# 17.78 per cpu the fake had not printed by then, and the red blocked
+# lg-carry-product-896's landing. A test that sleeps, or hands the code under
+# test a deadline short enough to wait out, measures the host as much as the
+# code. lg-build-verification-3408 is the census this rule was built from.
+#
+# Shapes the rule refuses (class (a) of the census):
+#   * `time.sleep(x)` / `asyncio.sleep(x)` with x not a literal 0, outside a
+#     polling loop. A `while` loop, or a `for` loop that can `break` or
+#     `return`, is waiting *for a condition* (class (c)) and is not refused.
+#   * A deadline keyword (`timeout`, `*_timeout`, `deadline`, `grace*`, `*ttl*`,
+#     `wait_seconds`) given a literal under DEADLINE_CEILING_SECONDS, on any
+#     call but a standard bounded wait (`join`, `Event.wait`, `wait_for`, ...),
+#     where it bounds a wait for something that should happen and only costs
+#     time when the test is already failing.
+#   * A subprocess argv or shell string that runs `sleep N` for N under
+#     KEEPALIVE_FLOOR_SECONDS: a delay the test waits through. Longer sleeps keep
+#     a process alive until it is killed (class (b)) and are not refused.
+# ---------------------------------------------------------------------------
+
+#: A literal deadline below this is one a test waits out or races; above it, a
+#: deadline is a safety net that expires only when the test already failed.
+DEADLINE_CEILING_SECONDS = 5.0
+
+#: A subprocess `sleep` this long or longer is a keep-alive killed by the test.
+KEEPALIVE_FLOOR_SECONDS = 10.0
+
+#: The keyword names a duration: it ends in the deadline word, or in that word and
+#: a unit. `timeout_extra` (a count of timed-out rows) is not one.
+_DEADLINE_KEYWORD = re.compile(
+    r"(?:^|_)(?:timeout|deadline|grace|ttl)(?:_(?:seconds|secs|ms))?$|^wait_seconds$"
+)
+_SHELL_SLEEP = re.compile(r"(?:^|[;&|(\s])sleep\s+(\d*\.?\d+)")
+_NUMBER = re.compile(r"\d*\.?\d+")
+
+#: Waits that return as soon as their condition holds; the bound is a safety net.
+#: `TimeoutExpired` is the exception a fake raises, not a wait.
+BOUNDED_WAITS = frozenset(
+    {"join", "wait", "wait_for", "result", "get", "acquire", "communicate", "TimeoutExpired"}
+)
+
+#: Real-time waits that must stay real, with the reason each does: a keep-alive
+#: nothing waits on (b), a bounded poll the rule cannot see is one (c), or a
+#: property that is genuinely about wall-clock time (d).
+#:
+#: Keyed by (file name, enclosing function's dotted name, the call as
+#: `ast.unparse` renders it), so edits elsewhere in the file need no change here.
+ALLOWED_WAITS: dict[tuple[str, str, str], str] = {
+    (
+        "test_capacity_run.py",
+        "test_the_cli_runs_the_command_in_the_callers_directory",
+        "argparse.Namespace(held_command=['--', 'true'], footprint='light', cpus=0.0, memory_mb=0, label='pytest', pool=CapacityPool.HOST.value, stall_timeout=1.0, ttl=None, workspace=None, parent_lease='', priority=None, started_file='started', capacity_class='ordinary', repo=None, push_command=None, run_timeout=None)",
+    ): "Not a wait: `run_holding` is mocked, so stall_timeout is only a field of the "
+    "parsed-args stand-in and nothing ever waits on it.",
+    (
+        "test_capacity_run.py",
+        "test_the_cli_exits_75_when_the_line_stopped_moving",
+        "argparse.Namespace(held_command=['--', 'true'], footprint='heavy', cpus=0.0, memory_mb=0, label='pytest', pool=CapacityPool.HOST.value, stall_timeout=1.0, ttl=None, workspace=None, parent_lease='', priority=None, started_file=None, capacity_class='ordinary', repo=None, push_command=None, run_timeout=None)",
+    ): "Not a wait: `run_holding` is mocked to raise CapacityQueueStalled; stall_timeout is "
+    "only a field of the parsed-args stand-in.",
+    (
+        "test_docker_subprocess.py",
+        "test_run_docker_builds_expected_argv_and_never_raises_on_exit_code",
+        "run_docker(['ps', '-q'], timeout=3.0)",
+    ): "Not a wait: subprocess.run is mocked, and the test asserts the timeout is passed "
+    "through unchanged.",
+    (
+        "test_gate_capacity.py",
+        "test_a_gate_child_gives_up_only_when_nothing_holding_capacity_finishes",
+        "acquire_gate_capacity(session, DockerFootprint.SERVICE, ticket=ticket, workspace=workspace, transition='implement_to_verify', ttl_seconds=600, wait_seconds=2.0, parent_lease_id=parent.lease_id)",
+    ): "Not real time: `_drive_retry` patches retry_while_pool_moves' clock and sleep, so "
+    "2.0 is seconds on the test's own clock.",
+    (
+        "test_agent_transport.py",
+        "test_the_agent_keeps_writing_after_its_spawner_lets_go",
+        "first.readline(timeout=0.1)",
+    ): "The beat of a `while` poll with a 10s monotonic give-up, waiting for the agent's "
+    "first line: a pass leaves at that line, and no assertion depends on the beat's length.",
+    (
+        "test_review_launcher.py",
+        "test_a_build_that_ignores_sigterm_is_killed",
+        '_workspace(repo, f"""launch:\\n  command: ["sh", "-c", "trap \'\' TERM; touch {trapped}; while :; do sleep 0.1; done"]\\n""")',
+    ): "A keep-alive: the build ignores SIGTERM and loops until `stop` SIGKILLs it. The test "
+    "syncs on the marker the shell touches once its trap is set, and nothing waits on the sleep.",
+    (
+        "test_sandbox_snapshot_lock.py",
+        "_hold_in_a_real_process",
+        "time.sleep(30)",
+    ): "A keep-alive in a child process: the lock holder sleeps until the parent SIGKILLs it, "
+    "and nothing waits on the sleep. An Event wait would deadlock the killed child (docstring).",
+    (
+        "test_orphaned_temp_processes.py",
+        "test_the_wait_for_a_pid_to_die_is_scaled_by_the_machine_load",
+        "_wait_gone(os.getpid(), timeout=0.1)",
+    ): "Not real time: the module's `time` is a _SteppedClock in this test, so 0.1 is fake "
+    "seconds advanced by the helper's own sleeps.",
+}
+
+
+@dataclass(frozen=True)
+class RealTimeWait:
+    """One call that waits on real time, and which shape it is."""
+
+    scope: str
+    call: str
+    shape: str
+
+
+def _literal_seconds(node: ast.expr) -> float | None:
+    """The value of a numeric literal, or None for anything computed."""
+    if not _is_literal_number(node):
+        return None
+    return float(eval(compile(ast.Expression(node), "<literal>", "eval")))  # noqa: S307 - a literal
+
+
+def _dotted(func: ast.expr) -> str:
+    match func:
+        case ast.Name(id=name):
+            return name
+        case ast.Attribute(value=inner, attr=attr):
+            return f"{_dotted(inner)}.{attr}"
+        case _:
+            return "?"
+
+
+def _polls(loop: ast.stmt) -> bool:
+    """A loop that waits for a condition rather than for time to pass."""
+    match loop:
+        case ast.While():
+            return True
+        case _:
+            return any(
+                isinstance(node, ast.Break | ast.Return)  # py-org: allow-isinstance
+                for node in ast.walk(loop)
+            )
+
+
+def _short_subprocess_sleep(argument: ast.expr) -> bool:
+    """An argv list or shell string, in `argument`, that sleeps a short while."""
+    for node in ast.walk(argument):
+        match node:
+            case ast.Constant(value=str(text)):
+                found = _SHELL_SLEEP.search(text)
+                if found and 0 < float(found.group(1)) < KEEPALIVE_FLOOR_SECONDS:
+                    return True
+            case ast.List(elts=items) | ast.Tuple(elts=items):
+                words = [
+                    item.value if isinstance(item, ast.Constant) else None for item in items
+                ]  # py-org: allow-isinstance
+                for word, following in zip(words, words[1:], strict=False):
+                    if (
+                        word == "sleep"
+                        and isinstance(following, str)  # py-org: allow-isinstance
+                        and _NUMBER.fullmatch(following)
+                        and float(following) < KEEPALIVE_FLOOR_SECONDS
+                    ):
+                        return True
+    return False
+
+
+def _short_deadline(call: ast.Call) -> bool:
+    if _dotted(call.func).rsplit(".", 1)[-1] in BOUNDED_WAITS:
+        return False
+    for keyword in call.keywords:
+        if keyword.arg is None or not _DEADLINE_KEYWORD.search(keyword.arg):
+            continue
+        seconds = _literal_seconds(keyword.value)
+        if seconds is not None and 0 < seconds < DEADLINE_CEILING_SECONDS:
+            return True
+    return False
+
+
+def _real_sleep(call: ast.Call) -> bool:
+    if _dotted(call.func) not in {"time.sleep", "sleep", "asyncio.sleep"} or not call.args:
+        return False
+    return _literal_seconds(call.args[0]) != 0
+
+
+class _WaitFinder(ast.NodeVisitor):
+    """Walks a test module keeping the enclosing function and loops in view."""
+
+    def __init__(self) -> None:
+        self.scope: list[str] = []
+        self.loops: list[ast.stmt] = []
+        self.found: list[RealTimeWait] = []
+
+    def visit_FunctionDef(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        self.scope.append(node.name)
+        outer, self.loops = self.loops, []
+        self.generic_visit(node)
+        self.loops = outer
+        self.scope.pop()
+
+    visit_AsyncFunctionDef = visit_FunctionDef
+
+    def visit_While(self, node: ast.While | ast.For | ast.AsyncFor) -> None:
+        self.loops.append(node)
+        self.generic_visit(node)
+        self.loops.pop()
+
+    visit_For = visit_AsyncFor = visit_While
+
+    def visit_Call(self, node: ast.Call) -> None:
+        shape = ""
+        if _real_sleep(node):
+            if not any(_polls(loop) for loop in self.loops):
+                shape = "sleep"
+        elif _short_deadline(node):
+            shape = "deadline"
+        if not shape and any(_short_subprocess_sleep(argument) for argument in node.args):
+            shape = "subprocess sleep"
+        if shape:
+            wait = RealTimeWait(".".join(self.scope) or "<module>", ast.unparse(node), shape)
+            if wait not in self.found:
+                self.found.append(wait)
+        self.generic_visit(node)
+
+
+def _waits_in(source: str) -> list[RealTimeWait]:
+    finder = _WaitFinder()
+    finder.visit(parse_source(source))
+    return finder.found
+
+
+_WAIT_HINTS = ("sleep", "timeout", "deadline", "grace", "ttl", "wait_seconds")
+
+
+def _flagged_waits() -> list[tuple[str, RealTimeWait]]:
+    """(file name, wait) for every real-time wait in the suite but this file.
+
+    Files whose text names none of the shapes are not parsed, for the same
+    reason `_flagged` skips them; the stale-entry test reads this list too.
+    """
+    found: list[tuple[str, RealTimeWait]] = []
+    for path in sorted(TESTS_DIR.rglob("*.py")):
+        if path.name == Path(__file__).name:
+            continue
+        source = path.read_text()
+        if not any(hint in source for hint in _WAIT_HINTS):
+            continue
+        found.extend((path.name, wait) for wait in _waits_in(source))
+    return found
+
+
+@pytest.mark.registry
+def test_no_unreviewed_real_time_wait():
+    """Every real sleep or short real deadline is gone or named in ALLOWED_WAITS."""
+    unreviewed = [
+        f"{name}::{wait.scope}: {wait.call}  [{wait.shape}]"
+        for name, wait in _flagged_waits()
+        if (name, wait.scope, wait.call) not in ALLOWED_WAITS
+    ]
+
+    assert not unreviewed, (
+        "These tests wait on real time, so they pass on an idle machine and fail "
+        "under load (or just cost the suite their wait):\n  "
+        + "\n  ".join(unreviewed)
+        + "\n\nDo not wait for time to pass. Instead:\n"
+        "  * patch the module's own clock: mock.patch.object(module.time, 'monotonic' "
+        "| 'time', ...) or an injected clock, and step it past the deadline;\n"
+        "  * pass a zero deadline and sync on an event or a file marker instead of a "
+        "head start (see `_popen_once_written` in test_cli_agent_turn_timeout.py);\n"
+        "  * wait *for a condition* in a bounded `while` loop, never for a duration.\n"
+        "If this wait must stay real — a keep-alive nothing waits on, a poll this "
+        "scan cannot see, or a property that is about wall-clock time — add it to "
+        f"ALLOWED_WAITS in {Path(__file__).name} with the reason."
+    )
+
+
+def test_the_wait_scan_finds_the_defect_it_was_built_from():
+    """A control: the shape of lg-carry-product-896's red, and its siblings."""
+    source = (
+        "def test_x():\n"
+        "    time.sleep(0.25)\n"
+        "    run(argv, timeout=1)\n"
+        "    subprocess.Popen(['/bin/sh', '-c', 'sleep 1; printf done'])\n"
+        "    subprocess.Popen(['sleep', '2'])\n"
+    )
+    assert [wait.shape for wait in _waits_in(source)] == [
+        "sleep",
+        "deadline",
+        "subprocess sleep",
+        "subprocess sleep",
+    ]
+
+
+def test_waiting_for_a_condition_is_not_a_real_time_wait():
+    """A bounded poll, a safety-net join, a zero deadline and a keep-alive all pass:
+    none of them waits for time when the code under test is right."""
+    source = (
+        "def test_x():\n"
+        "    while not marker.exists():\n"
+        "        time.sleep(0.01)\n"
+        "    for _ in range(50):\n"
+        "        if done():\n"
+        "            break\n"
+        "        time.sleep(0.01)\n"
+        "    thread.join(timeout=1)\n"
+        "    ready.wait(timeout=0.5)\n"
+        "    run(argv, timeout=0)\n"
+        "    run(argv, timeout=30)\n"
+        "    subprocess.Popen(['sleep', '60'])\n"
+        "    time.sleep(0)\n"
+    )
+    assert _waits_in(source) == []
+
+
+def test_a_keyword_that_only_mentions_a_timeout_is_not_a_deadline():
+    """`timeout_extra=3` seeds three timed-out rows; `failure_ttl_seconds=0.01` is a TTL."""
+    source = "def test_x():\n    seed(timeout_extra=3)\n    cache(failure_ttl_seconds=0.01)\n"
+    assert [wait.call for wait in _waits_in(source)] == ["cache(failure_ttl_seconds=0.01)"]
+
+
+def test_a_wait_is_named_by_its_enclosing_function():
+    """Fakes defined inside a test are named under it, so ALLOWED keys are unambiguous."""
+    source = "def test_x():\n    def slow():\n        time.sleep(1.0)\n"
+    assert _waits_in(source) == [RealTimeWait("test_x.slow", "time.sleep(1.0)", "sleep")]
+
+
+@pytest.mark.registry
+def test_the_wait_allowlist_has_no_stale_entries():
+    """Same rule as ALLOWED: a waiver that matches nothing is deleted with its wait."""
+    flagged = {(name, wait.scope, wait.call) for name, wait in _flagged_waits()}
+
+    stale = sorted(set(ALLOWED_WAITS) - flagged)
+    assert not stale, "These ALLOWED_WAITS entries match nothing any more — delete them:\n  " + (
+        "\n  ".join(" :: ".join(entry) for entry in stale)
     )
