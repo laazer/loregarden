@@ -189,7 +189,15 @@ _EXITS = [
     pytest.param(NO_USAGE_EVENT, 0, False, (None, None), REPAIR_PIN, id="no-usage-event"),
     pytest.param(MEASURED, 2, False, (INPUT_TOKENS, OUTPUT_TOKENS), CAPTURED_MODEL, id="exit-2"),
     pytest.param("", 0, False, (None, None), REPAIR_PIN, id="empty-response"),
-    pytest.param(MEASURED, 0, True, (None, None), REPAIR_PIN, id="timed-out"),
+    pytest.param(
+        MEASURED,
+        0,
+        True,
+        (INPUT_TOKENS, OUTPUT_TOKENS),
+        CAPTURED_MODEL,
+        id="timed-out-after-writing",
+    ),
+    pytest.param("", 0, True, (None, None), REPAIR_PIN, id="timed-out-before-writing"),
 ]
 
 
@@ -199,12 +207,14 @@ def test_a_merge_turn_records_its_model_and_tokens_on_every_exit(
 ):
     """AC3, and the test `integration_merge_runs_record_their_usage` names.
 
-    Five exits, one claim: whatever ends the turn, the run row says which model
+    Six exits, one claim: whatever ends the turn, the run row says which model
     it ran on, and carries token counts exactly when the CLI reported them.
 
-    The `timed-out` case drives the real drain loop with a zero budget, so the
-    turn is killed before a line is read — the honest shape of a timeout, and
-    why the invocation's model is the only answer that run will ever have.
+    The `timed-out` cases drive the real drain loop with a zero budget, so the
+    turn is killed before the loop reads a line. What the CLI had already
+    written is still taken from the pipe: a turn that wrote its usage before
+    the kill spent those tokens, and one that wrote nothing has only the
+    invocation's model to report.
     """
     if timed_out:
         monkeypatch.setattr(cli_agent_runner, "resolve_agent_timeout", lambda *_a, **_k: 0)

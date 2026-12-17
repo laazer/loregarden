@@ -217,6 +217,11 @@ def _drain_to_sink(
     while True:
         if time.time() >= deadline:
             proc.kill()
+            # What the CLI wrote before the kill is still in the pipe: a loaded
+            # host lets the deadline pass before this loop reads it, and raising
+            # with only the lines read so far lost the turn's last words. The
+            # drain stops at end of file, which the kill brings, or when quiet.
+            _drain(reader, lines, sink)
             raise CliTurnTimeout(f"{assistant_label} timed out after {timeout}s", "".join(lines))
         line = reader.readline(timeout=STREAM_READ_TIMEOUT_SECONDS)
         if line is None:
@@ -232,15 +237,16 @@ def _drain_to_sink(
         sink.append_stream_line(line)
         last_touch = time.time()
 
-    # The process is gone but its pipe may still hold buffered output.
-    while True:
-        line = reader.readline(timeout=0.1)
-        if line is None:
-            break
+    # The process is gone (poll() said so) but its pipe may still hold output.
+    _drain(reader, lines, sink)
+    return "".join(lines)
+
+
+def _drain(reader: SubprocessLineReader, lines: list[str], sink: RunStreamSink) -> None:
+    """Take every line left from a process that has exited or been killed."""
+    for line in reader.drain():
         lines.append(line)
         sink.append_stream_line(line)
-
-    return "".join(lines)
 
 
 def _collect_cli_stdout(
