@@ -497,7 +497,7 @@ describe("Ticket primitive chrome", () => {
       expect(screen.getByText("Ship gate polish")).toBeInTheDocument();
     });
     // The head names the ticket, its state and where it lives; the body is progress.
-    expect(screen.getByText("P1")).toBeInTheDocument();
+    expect(screen.getByRole("img", { name: "Priority P1 — High" })).toBeInTheDocument();
     expect(container.querySelector(".lg-primitive-card-header-actions")?.textContent).toContain(
       "In Progress",
     );
@@ -586,7 +586,7 @@ describe("Ticket primitive chrome", () => {
       expect(screen.getByText("Hive Workplace Upgrade")).toBeInTheDocument();
     });
     const row = screen.getByRole("treeitem");
-    expect(row.textContent).toContain("P1");
+    expect(within(row).getByRole("img", { name: "Priority P1 — High" })).toBeInTheDocument();
     expect(row.textContent).toContain("43-hive-upgrade");
     expect(row.textContent).toContain("In Progress");
     expect(row.textContent).toContain("Quality Gate");
@@ -676,7 +676,7 @@ describe("Ticket primitive chrome", () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByText("P1")).toBeInTheDocument();
+      expect(screen.getByRole("img", { name: "Priority P1 — High" })).toBeInTheDocument();
     });
     expect(container.querySelector(".lg-primitive-card-header-actions")?.textContent).toContain(
       "In Progress",
@@ -708,7 +708,7 @@ describe("Board tiles", () => {
     const tile = container.querySelector(".lg-primitive-ticket-tile");
     expect(tile).not.toBeNull();
     expect(tile?.querySelector(".lg-primitive-ticket-v6--compact")).not.toBeNull();
-    expect(screen.getByText("P1")).toBeInTheDocument();
+    expect(screen.getByRole("img", { name: "Priority P1 — High" })).toBeInTheDocument();
     expect(tile?.textContent).toContain("In Progress");
     expect(tile?.textContent).toContain("Quality Gate");
     expect(

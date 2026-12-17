@@ -847,8 +847,8 @@
   color: var(--amb);
 }
 
-/* Rows in the lane, split by rules, not cards inside the lane's card. The amber
-   left rule stays: it is the mark, not a box. */
+/* Rows in the lane, split by rules, not cards inside the lane's card. The lane's
+   amber label marks them; a coloured edge per row said it again. */
 .queue-lane-attention-item {
   display: grid;
   /* What stopped and what you can do about it on one line, the ticket on its own
@@ -860,7 +860,6 @@
   align-items: center;
   gap: 4px 8px;
   padding: 6px 8px;
-  border-left: 2px solid var(--amb);
 }
 
 .queue-lane-attention-item + .queue-lane-attention-item {

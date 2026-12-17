@@ -1,4 +1,5 @@
-/* One line per thing that needs a person; a coloured edge, not a coloured card. */
+/* One line per thing that needs a person. The tone is a tinted tag on the label,
+   the same treatment as the timeline's "2nd pass" / "N failed" tags: no coloured edge. */
 
 .attn {
   display: flex;
@@ -16,7 +17,6 @@
   width: 100%;
   min-width: 0;
   padding: 6px 10px;
-  border-left: 3px solid var(--attn-tone);
   font-size: var(--fs-small);
   text-align: left;
 }
@@ -25,20 +25,6 @@
 .attn-row + .attn-findings,
 .attn-findings + .attn-row {
   border-top: 1px solid var(--bd);
-}
-
-.attn-row--bad {
-  --attn-tone: var(--red);
-  background: color-mix(in srgb, var(--red) 5%, transparent);
-}
-
-.attn-row--warn {
-  --attn-tone: var(--amb);
-}
-
-/* Waiting on another ticket: nothing to fix here, so the quiet tone. */
-.attn-row--wait {
-  --attn-tone: var(--txl);
 }
 
 .attn-links {
@@ -50,19 +36,33 @@
   min-width: 0;
 }
 
+/* Leaf-shaped, like the primary buttons (`--leaf`): the label is the app's own
+   mark, not a generic pill. */
 .attn-label {
   flex: none;
+  padding: 4px 12px;
+  border-radius: var(--leaf);
+  font-size: var(--fs-micro);
   font-weight: 600;
+  line-height: 1;
   white-space: nowrap;
-  color: var(--tx);
+  color: var(--txm);
+  background: var(--bg3);
 }
 
 .attn-row--bad .attn-label {
   color: var(--rdl);
+  background: color-mix(in srgb, var(--red) 14%, transparent);
 }
 
 .attn-row--warn .attn-label {
   color: var(--aml);
+  background: color-mix(in srgb, var(--amb) 14%, transparent);
+}
+
+/* Waiting on another ticket: nothing to fix here, so the neutral tag. */
+.attn-row--wait .attn-label {
+  color: var(--txm);
 }
 
 .attn-text {
@@ -103,7 +103,6 @@
 .attn-findings {
   margin: 0;
   padding: 6px 12px 8px 30px;
-  border-left: 3px solid var(--amb);
   font-size: var(--fs-small);
   line-height: 1.5;
   color: var(--tx);

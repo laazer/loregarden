@@ -183,6 +183,7 @@ describe("A worked ticket's history at the live p90 (33 runs, 172 rows)", () => 
   beforeEach(() => {
     mockApi.ticketArtifacts.mockResolvedValue(feed);
     mockApi.ticketLedger.mockResolvedValue(ledger);
+    mockApi.ticketHistory.mockResolvedValue([]);
     (stageFanoutApi.list as jest.Mock).mockResolvedValue({ groups: [], open_group_id: null });
   });
 

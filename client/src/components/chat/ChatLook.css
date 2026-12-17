@@ -462,10 +462,14 @@
   color: var(--rdl);
 }
 
-/* A turn that is asking the user something, rather than reporting. The accent
-   rail is the only cue that the thread is waiting on a person. */
-.lg-chat-turn--ask {
-  box-shadow: inset 2px 0 0 var(--ac);
+/* A turn that is asking the user something, rather than reporting: said in
+   words with the accent bud, where an accent rail used to be the only cue. */
+.lg-chat-turn--ask .lg-chat-ask-cue {
+  --bud: var(--ac);
+  margin: 0 0 6px;
+  font-size: var(--fs-micro);
+  font-weight: 600;
+  color: var(--ac2);
 }
 
 /* Outstanding background wait: a trailing status, not a thinking card. No motion. */

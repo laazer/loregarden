@@ -47,7 +47,7 @@ export function StaleReadNotice({
   testId?: string;
 }) {
   return (
-    <p role="status" className="stale-read-notice" data-testid={testId}>
+    <p role="status" className="stale-read-notice bud" data-testid={testId}>
       {lead} {endSentence(describeError(error, fallback))}
     </p>
   );

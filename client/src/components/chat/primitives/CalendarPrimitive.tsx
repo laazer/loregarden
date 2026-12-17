@@ -153,7 +153,7 @@ function DayAgenda({ day, events }: { day: Date; events: CalendarEventItem[] }) 
                 <div className="lg-primitive-calendar-agenda-body">
                   <div className="lg-primitive-calendar-agenda-title-row">
                     <span className="lg-primitive-calendar-agenda-kind">{kind}</span>
-                    <span className="lg-primitive-calendar-agenda-title">{event.title}</span>
+                    <span className="lg-primitive-calendar-agenda-title bud">{event.title}</span>
                     {event.ticket_id ? (
                       <OpenTicketButton
                         ticketId={event.ticket_id}

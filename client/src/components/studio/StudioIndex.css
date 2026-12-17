@@ -53,7 +53,7 @@
   gap: 12px;
   margin-bottom: 12px;
   padding: 8px 12px;
-  border-left: 3px solid var(--amb);
+  border: 1px solid color-mix(in srgb, var(--amb) 35%, var(--bd));
   border-radius: 6px;
   background: var(--bg2);
   font-size: var(--fs-small);

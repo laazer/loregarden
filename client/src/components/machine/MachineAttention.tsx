@@ -108,7 +108,7 @@ function ItemBody({ item, ...props }: { item: AttentionItem } & Omit<Props, "ite
       return (
         <>
           <div className="machine-attention-copy">
-            <div className="machine-attention-title">The disk is {percent}% full</div>
+            <div className="machine-attention-title bud">The disk is {percent}% full</div>
             <div className="machine-attention-detail">
               {formatDiskBytes(volume.free_bytes)} free of {formatDiskBytes(volume.total_bytes)}.{" "}
               {props.disk.scanned
@@ -139,7 +139,7 @@ function ItemBody({ item, ...props }: { item: AttentionItem } & Omit<Props, "ite
       return (
         <>
           <div className="machine-attention-copy">
-            <div className="machine-attention-title">
+            <div className="machine-attention-title bud">
               {item.lease.holder.what || item.lease.holder_label || "A command"} may be hung
             </div>
             <div className="machine-attention-detail">
@@ -162,7 +162,7 @@ function ItemBody({ item, ...props }: { item: AttentionItem } & Omit<Props, "ite
       return (
         <>
           <div className="machine-attention-copy">
-            <div className="machine-attention-title">
+            <div className="machine-attention-title bud">
               A lease has been held for {formatHours(item.lease.held_seconds ?? 0)}
             </div>
             <div className="machine-attention-detail">{describeLease(item.lease)}</div>
@@ -180,7 +180,7 @@ function ItemBody({ item, ...props }: { item: AttentionItem } & Omit<Props, "ite
       return (
         <>
           <div className="machine-attention-copy">
-            <div className="machine-attention-title">
+            <div className="machine-attention-title bud">
               {item.lease.holder.what || item.lease.holder_label || "A lease"} expired with its
               containers still up
             </div>
@@ -207,7 +207,7 @@ function ItemBody({ item, ...props }: { item: AttentionItem } & Omit<Props, "ite
     case "unverified":
       return (
         <div className="machine-attention-copy">
-          <div className="machine-attention-title">
+          <div className="machine-attention-title bud">
             Lease {item.entry.lease_id.slice(0, 8)} could not be verified
           </div>
           <div className="machine-attention-detail">
@@ -220,7 +220,7 @@ function ItemBody({ item, ...props }: { item: AttentionItem } & Omit<Props, "ite
     case "ceiling":
       return (
         <div className="machine-attention-copy">
-          <div className="machine-attention-title">{item.text}</div>
+          <div className="machine-attention-title bud">{item.text}</div>
         </div>
       );
   }
@@ -236,7 +236,7 @@ export function MachineAttention({ items, diskError, onRetryDisk, checking, ...p
       {diskError ? (
         <div className="machine-attention-item machine-attention-item--warn" role="alert">
           <div className="machine-attention-copy">
-            <div className="machine-attention-title">Could not read the disk</div>
+            <div className="machine-attention-title bud">Could not read the disk</div>
             <div className="machine-attention-detail">{diskError}</div>
           </div>
           <div className="machine-attention-actions">

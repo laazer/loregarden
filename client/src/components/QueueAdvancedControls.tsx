@@ -142,7 +142,7 @@ export function QueueAdvancedControls({
             {activeRuns.map((run) => (
               <div key={run.run_id} className="run-control-item active">
                 <div className="run-info">
-                  <div className="run-ticket">{run.ticket_title || run.ticket_id}</div>
+                  <div className="run-ticket bud">{run.ticket_title || run.ticket_id}</div>
                   <div className="run-detail">
                     Slot {run.slot_number} • {run.elapsed_seconds}s elapsed
                   </div>
@@ -173,7 +173,7 @@ export function QueueAdvancedControls({
                 />
 
                 <div className="run-info">
-                  <div className="run-ticket">{run.ticket_title || run.ticket_id}</div>
+                  <div className="run-ticket bud">{run.ticket_title || run.ticket_id}</div>
                   <div className="run-detail">
                     #{run.position} • Waiting {Math.round(run.wait_seconds / 60)}m
                   </div>

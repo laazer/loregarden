@@ -507,6 +507,7 @@ export const StudioChatMessages = memo(function StudioChatMessages({
                 <BaxterAvatar variant="head" state="idle" label={assistantLabel} />
               </div>
             ) : null}
+            <div className="lg-chat-ask-cue bud">Waiting on you</div>
             {trailingAsk}
           </div>
         </div>
