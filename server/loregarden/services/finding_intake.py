@@ -33,9 +33,10 @@ from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from loregarden.models.domain import AgentRun, RunStatus, Ticket, Workspace, utcnow
+from loregarden.models.domain import AgentRun, RunStatus, Ticket, TicketDiscovery, Workspace, utcnow
 from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.finding_similarity import SimilarityIndex
+from loregarden.services.finding_split import check_split
 from pydantic import TypeAdapter, ValidationError
 from sqlmodel import Session, col, select
 
@@ -96,10 +97,28 @@ def _lineage(session: Session, ticket_id: str) -> set[str]:
 
 
 def likely_duplicates(
-    session: Session, run: AgentRun, *, workspace_id: str, title: str, description: str
+    session: Session,
+    run: AgentRun,
+    *,
+    workspace_id: str,
+    title: str,
+    description: str,
+    siblings_too: bool = True,
 ) -> list[Match]:
-    """Open tickets in the workspace this filing reads like, best first."""
+    """Open tickets in the workspace this filing reads like, best first.
+
+    ``siblings_too=False`` leaves out the other findings filed against the same
+    source, for a piece split off its scope.
+    """
     excluded = _lineage(session, run.ticket_id)
+    if not siblings_too:
+        excluded |= set(
+            session.exec(
+                select(TicketDiscovery.filed_ticket_id).where(
+                    TicketDiscovery.source_ticket_id == run.ticket_id
+                )
+            ).all()
+        )
     pool = session.exec(
         select(Ticket).where(
             Ticket.workspace_id == workspace_id,
@@ -190,33 +209,51 @@ class Intake:
     own_work_paths: list[str]
     distinct_from: list[str]
     distinct_reason: str
+    #: Which of the source's own scope this carries, when a scope-writing role
+    #: split it off (`finding_split`); "" for a finding.
+    split_scope: str = ""
 
 
-def intake_filing(
-    session: Session,
-    run: AgentRun,
-    *,
-    workspace_slug: str,
-    title: str,
-    description: str,
-    distinct_from: list[str],
-    distinct_reason: str,
-) -> Intake:
+@dataclass(frozen=True)
+class Filing:
+    """What a run's filing says, as far as the intake check reads it."""
+
+    workspace_slug: str
+    title: str
+    description: str
+    distinct_from: list[str]
+    distinct_reason: str
+    split_from_scope: str = ""
+
+
+def intake_filing(session: Session, run: AgentRun, filing: Filing) -> Intake:
     """Check a run's filing before anything is written. Raises `LikelyDuplicate`.
 
     Compared within the workspace the filing names. A slug that names none is
     refused by `TicketService.create_ticket` right after this; until then the
     run's own ticket's workspace stands in, so the check still runs.
     """
-    named = session.exec(select(Workspace).where(Workspace.slug == workspace_slug.strip())).first()
+    split_scope = check_split(session, run, filing.split_from_scope)
+    named = session.exec(
+        select(Workspace).where(Workspace.slug == filing.workspace_slug.strip())
+    ).first()
     source = session.get(Ticket, run.ticket_id)
     workspace_id = named.id if named else (source.workspace_id if source else "")
     matches = likely_duplicates(
-        session, run, workspace_id=workspace_id, title=title, description=description
+        session,
+        run,
+        workspace_id=workspace_id,
+        title=filing.title,
+        description=filing.description,
+        # Pieces split off one source read alike, and are not each other's repeats.
+        siblings_too=not split_scope,
     )
-    refuse_likely_duplicate(matches, distinct_from, distinct_reason)
+    refuse_likely_duplicate(matches, filing.distinct_from, filing.distinct_reason)
     return Intake(
-        own_work_paths=own_work_paths(session, run, title=title, description=description),
+        own_work_paths=own_work_paths(
+            session, run, title=filing.title, description=filing.description
+        ),
         distinct_from=[m.ticket.external_id for m in matches],
-        distinct_reason=distinct_reason.strip() if matches else "",
+        distinct_reason=filing.distinct_reason.strip() if matches else "",
+        split_scope=split_scope,
     )

@@ -21,6 +21,7 @@ import json
 from loregarden.models.domain import AgentRun, FindingDecision, Ticket, TicketDiscovery
 from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.finding_intake import Intake
+from loregarden.services.finding_split import decide_split
 from sqlalchemy import or_
 from sqlmodel import Session, col, select
 
@@ -119,5 +120,8 @@ def record_discovery(
         row.own_work_paths_json = json.dumps(intake.own_work_paths)
         row.distinct_from_json = json.dumps(intake.distinct_from)
         row.distinct_reason = intake.distinct_reason
+        if intake.split_scope:
+            source = session.get(Ticket, run.ticket_id)
+            decide_split(row, run, intake.split_scope, source.external_id if source else "")
     session.add(row)
     return row

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import pytest
 from loregarden.db.versions.finding_intake import m_finding_intake
+from loregarden.db.versions.finding_split_scope import m_finding_split_scope
 from loregarden.db.versions.ticket_discoveries import m_ticket_discoveries
 from loregarden.models.domain import (
     AgentRun,
@@ -70,6 +71,7 @@ def _backfill(session: Session) -> dict[str, TicketDiscovery]:
     # The rows are read through today's model, so the later migrations to this
     # table run after it, as the runner applies them.
     m_finding_intake(session.connection())
+    m_finding_split_scope(session.connection())
     session.commit()
     names = {t.id: t.external_id for t in session.exec(select(Ticket)).all()}
     return {names[r.filed_ticket_id]: r for r in session.exec(select(TicketDiscovery)).all()}
