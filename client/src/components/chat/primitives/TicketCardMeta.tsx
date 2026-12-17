@@ -3,7 +3,6 @@ import type { ReactNode } from "react";
 import type { AgentRetry, BlockedOn, StageStatus, TicketState, WorkflowStageView } from "../../../api/types";
 import { STATUS_TONE_COLORS } from "../../../lib/statusTone";
 import {
-  priorityStyle,
   stageStatusColor,
   stageStatusChip,
   stageStatusTextColor,
@@ -11,6 +10,7 @@ import {
 } from "../../../lib/ticketStates";
 import { willRerunStageKeys } from "../../../lib/stageDisplay";
 import { blockedOnStateLabel, stuckTicketTone } from "../../../utils/blockKinds";
+import { PriorityTag } from "../../PriorityTag";
 import { StatusChip } from "../../ui/StatusChip";
 
 export type ProgressSegment = {
@@ -114,15 +114,7 @@ export function TicketFacts({
 
 /** A ticket's priority as its P-badge, as a card's head and its rows show it. */
 export function TicketPriorityBadge({ priority }: { priority: number }) {
-  const prio = priorityStyle(priority);
-  return (
-    <span
-      className="lg-primitive-ticket-prio"
-      style={{ color: prio.color, background: prio.background, borderColor: prio.border }}
-    >
-      {prio.code}
-    </span>
-  );
+  return <PriorityTag priority={priority} className="lg-primitive-ticket-prio" />;
 }
 
 /** The v6 console ticket card body: P-badge, state, segmented progress, stage line. */
@@ -164,7 +156,6 @@ export function TicketCardBody({
   /** The card's head already names the ticket and its state: draw the progress and stage only. */
   headless?: boolean;
 }) {
-  const prio = priorityStyle(priority);
   const stateColor = STATUS_TONE_COLORS[stuckTicketTone({ state, blocked_on: blockedOn, agent_retry: agentRetry })];
   const stageColor = stageStatusColor(stageStatus);
 
@@ -182,16 +173,7 @@ export function TicketCardBody({
         <>
       <div className="lg-primitive-ticket-v6-title-row">
         <div className="lg-primitive-ticket-prio-col">
-          <span
-            className="lg-primitive-ticket-prio"
-            style={{
-              color: prio.color,
-              background: prio.background,
-              borderColor: prio.border,
-            }}
-          >
-            {prio.code}
-          </span>
+          <PriorityTag priority={priority} className="lg-primitive-ticket-prio" />
           {underPriority}
         </div>
         <h3 className="lg-primitive-ticket-v6-title">

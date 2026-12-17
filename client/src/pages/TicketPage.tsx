@@ -9,7 +9,7 @@ import { ArtifactTabBar } from "../components/dashboard/ArtifactTabBar";
 import { CreateWorkItemFlow, type CreateWorkItemRequest } from "../components/dashboard/CreateWorkItemFlow";
 import { WorkflowRunControls } from "../components/dashboard/WorkflowRunControls";
 import { DashboardTicketDetailsButton } from "../components/DashboardTicketDetailsButton";
-import { PrioBars } from "../components/PrioBars";
+import { PriorityTag } from "../components/PriorityTag";
 import { TicketGithubSyncButton } from "../components/TicketGithubSyncButton";
 import { TicketFailurePanel } from "../components/ticket/TicketFailurePanel";
 import { TicketPartOf } from "../components/ticket/TicketPartOf";
@@ -190,7 +190,7 @@ export function TicketPage() {
         </div>
 
         <div className="ticket-page-title-row">
-          <PrioBars priority={sel.priority} size="md" />
+          <PriorityTag priority={sel.priority} className="prio--md" />
           <h1 className="ticket-page-title" title={view === "chat" ? sel.title : undefined}>
             {sel.title}
           </h1>
