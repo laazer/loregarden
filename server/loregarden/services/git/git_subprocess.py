@@ -22,8 +22,10 @@ import os
 import subprocess
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
+from dataclasses import dataclass
 from pathlib import Path
 
+from loregarden.core.process_tree import kill_tree
 from loregarden.services.git.native_git import git_binary
 from pydantic import BaseModel, ValidationError
 
@@ -265,6 +267,55 @@ def run_git(
         common_dir = git_common_dir(cwd, _split_global_options(args)[0])
     with worktree_admin_lock(common_dir) if common_dir is not None else nullcontext():
         return _spawn_git(args, cwd, child_env, **kwargs)
+
+
+@dataclass(frozen=True)
+class DeadlineRun:
+    """How a `run_git_to_deadline` ended."""
+
+    #: None when the deadline passed and the whole process tree was killed.
+    returncode: int | None
+    #: stdout and stderr as one stream, in the order written; what a hook printed
+    #: is in here, and it is the only record of why it refused.
+    output: str
+
+
+#: How long a killed tree gets to close its end of the pipe.
+_DRAIN_SECONDS = 10
+
+
+def run_git_to_deadline(args: Sequence[str], *, cwd: str | Path, timeout: float) -> DeadlineRun:
+    """Run `git *args` until ``timeout``, then kill it and everything it started.
+
+    For a command that runs hooks, above all `push`. `run_git(timeout=...)` kills
+    only git itself; its pre-push hook, and the capacity reservation the hook
+    waits in line for, kept running with nobody to report to (`process_tree`).
+    The scrubbed environment and binary are `run_git`'s.
+    """
+    binary = git_binary()
+    with subprocess.Popen(  # noqa: S603 - argv is git's, built by the caller
+        ["git", *args],
+        executable=binary if binary != "git" else None,
+        cwd=str(cwd),
+        env=scrubbed_git_env(),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
+    ) as process:
+        try:
+            output, _ = process.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            kill_tree(process.pid)
+            try:
+                output, _ = process.communicate(timeout=_DRAIN_SECONDS)
+            except subprocess.TimeoutExpired as held:
+                logger.warning(
+                    "a process outside the killed tree still holds the output pipe of git %s",
+                    " ".join(args[:1]),
+                )
+                output = held.output or b""
+            return DeadlineRun(None, (output or b"").decode("utf-8", errors="replace"))
+    return DeadlineRun(process.returncode, (output or b"").decode("utf-8", errors="replace"))
 
 
 #: Which `gh` `run_gh` spawns, overriding PATH lookup — the same convention as
