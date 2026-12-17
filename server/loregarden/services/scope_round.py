@@ -65,9 +65,11 @@ from loregarden.services.workflow_state import (
     reconcile_workflow_state,
     set_stage_status,
 )
+from pydantic import TypeAdapter
 from sqlmodel import Session, col, func, select
 
 logger = logging.getLogger(__name__)
+_PATHS = TypeAdapter(list[str])
 
 #: Rounds in which a ticket may amend its own criteria. One round is the spec
 #: missing an instance of its own class; a second is a reviewer seeing what
@@ -136,9 +138,15 @@ def round_due(
     return not _finishing_after_gate(session, ticket, stages, target)
 
 
+def _brief_line(discovery: TicketDiscovery, filed: Ticket) -> str:
+    paths = own_work_paths(discovery)
+    own = f" — names files this ticket changed: {', '.join(paths[:3])}" if paths else ""
+    return f"- {filed.external_id}: {filed.title}{own}"
+
+
 def _brief(session: Session, ticket: Ticket, target: WorkflowStageDef) -> str:
     findings = undecided_findings_of(session, ticket)
-    listed = "\n".join(f"- {filed.external_id}: {filed.title}" for _, filed in findings)
+    listed = "\n".join(_brief_line(discovery, filed) for discovery, filed in findings)
     return (
         f"Scope round before '{target.key}': runs filed {len(findings)} finding(s) against "
         f"{ticket.external_id}, and its spec decides whether each is this ticket's work.\n\n"
@@ -147,7 +155,8 @@ def _brief(session: Session, ticket: Ticket, target: WorkflowStageDef) -> str:
         "amend (it is this ticket's work; give the criterion), follow_up (its parent's work; "
         "give the parent's criterion it is needed for), "
         "defer (not this tree's work) or drop. Findings about the tests, guards or "
-        "fixtures this ticket built are its own work: amend. Add anything you rule out of "
+        "fixtures this ticket built are its own work: amend. A finding marked as naming "
+        "files this ticket changed cannot be deferred while it can still be amended. Add anything you rule out of "
         "scope to the ticket's out_of_scope list with the reason. Report pass when every "
         "finding is decided."
     )
@@ -253,6 +262,7 @@ def decide_finding(
         )
         finding.blocking_issues = ""
         session.add(finding)
+    _refuse_deferring_own_work(session, finding, discovery, source, decision, decided_by)
     if decision is FindingDecision.AMEND:
         if not criterion.strip():
             raise ValueError("amend needs the criterion the source ticket will be held to")
@@ -297,13 +307,64 @@ def decide_finding(
     return discovery
 
 
+def _source_gate_passed(session: Session, source: Ticket) -> bool:
+    _, stages = resolve_ticket_stages(session, source)
+    terminal = max((s for s in stages if is_terminal_stage(s)), key=lambda s: s.order, default=None)
+    return terminal is not None and _gate_passed(session, source, terminal)
+
+
+def _amend_open(session: Session, source: Ticket, decided_by: str) -> bool:
+    """Whether a spec run deciding now could still amend: before the gate, within the round cap."""
+    if _source_gate_passed(session, source):
+        return False
+    return _amend_rounds(session, source.id) < MAX_AMEND_ROUNDS or _same_round(
+        session, source.id, decided_by
+    )
+
+
+def own_work_paths(discovery: TicketDiscovery) -> list[str]:
+    """The files of its source ticket's own work this finding named when it was filed."""
+    return _PATHS.validate_json(discovery.own_work_paths_json or "[]")
+
+
+def _refuse_deferring_own_work(
+    session: Session,
+    finding: Ticket,
+    discovery: TicketDiscovery,
+    source: Ticket | None,
+    decision: FindingDecision,
+    decided_by: str,
+) -> None:
+    """A spec run may not defer a defect in its own ticket's work while it can still amend it.
+
+    Deferring one shipped the ticket with a defect its spec had been told about:
+    62 of the 160 own-work findings filed by 2026-12-17 were deferred. Past the
+    gate or the amend cap there is no amend to choose, so defer stands; an
+    operator may always defer.
+    """
+    if decision is not FindingDecision.DEFER or source is None:
+        return
+    paths = own_work_paths(discovery)
+    if (
+        not paths
+        or not decided_by.startswith("run:")
+        or not _amend_open(session, source, decided_by)
+    ):
+        return
+    shown = ", ".join(paths[:5]) + (f" and {len(paths) - 5} more" if len(paths) > 5 else "")
+    raise ValueError(
+        f"{finding.external_id} names files {source.external_id}'s own runs changed ({shown}): "
+        "it is a defect in this ticket's own work. Amend it with the criterion the work fails, "
+        "or follow_up if the parent owns the fix. Defer is for work outside this tree; drop "
+        "if it is not a defect."
+    )
+
+
 def _refuse_amend_after_gate(session: Session, source: Ticket | None, decided_by: str) -> None:
     """A spec run may not widen a ticket whose gate has passed; an operator may."""
     if source is None or not decided_by.startswith("run:"):
         return
-    _, stages = resolve_ticket_stages(session, source)
-    terminal = max((s for s in stages if is_terminal_stage(s)), key=lambda s: s.order, default=None)
-    if terminal is not None and _gate_passed(session, source, terminal):
+    if _source_gate_passed(session, source):
         raise ValueError(
             f"{source.external_id}'s gate has passed: every criterion it is held to was "
             "answered for and signed, so a finding filed now is a defect no criterion covers, "
@@ -468,7 +529,15 @@ def defer_after_gate(session: Session, ticket: Ticket, target: WorkflowStageDef)
     can still promote one (`decide_finding` with ``revise``).
     """
     findings = undecided_findings_of(session, ticket)
-    for _, filed in findings:
+    own_work = []
+    for discovery, filed in findings:
+        paths = own_work_paths(discovery)
+        shipped = (
+            f" It names files {ticket.external_id} changed ({', '.join(paths[:3])}), so the "
+            "ticket shipped with this defect: it is raised to priority 1."
+            if paths
+            else ""
+        )
         decide_finding(
             session,
             filed,
@@ -476,10 +545,16 @@ def defer_after_gate(session: Session, ticket: Ticket, target: WorkflowStageDef)
             reason=(
                 f"Deferred by the control plane: filed after {ticket.external_id}'s gate passed, "
                 "so it is a defect no criterion covers and stays its own ticket. A person can "
-                "still promote it."
+                f"still promote it.{shipped}"
             ),
             decided_by=DEFERRED_BY,
         )
+        if paths:
+            own_work.append(filed.external_id)
+            if filed.priority > 1:
+                OrchestrationService(session).update_ticket_manual(
+                    filed, UpdateTicketRequest(priority=1)
+                )
     record_orchestrator_decision(
         session,
         ticket,
@@ -490,7 +565,10 @@ def defer_after_gate(session: Session, ticket: Ticket, target: WorkflowStageDef)
             f"deferred as their own tickets, and it went on to '{target.key}' without reopening "
             "spec."
         ),
-        evidence={"findings": [filed.external_id for _, filed in findings]},
+        evidence={
+            "findings": [filed.external_id for _, filed in findings],
+            "own_work": own_work,
+        },
     )
     session.commit()
 

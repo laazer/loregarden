@@ -39,6 +39,7 @@ from loregarden.services.agent_ticket_filing import (
     record_filing,
 )
 from loregarden.services.discovered_work import record_discovery
+from loregarden.services.finding_intake import intake_filing
 from loregarden.services.initiative_appetite import (
     appetite_for_new_initiative,
     refuse_appetite_on_non_initiative,
@@ -140,6 +141,13 @@ class TicketCreateArgs(BaseModel):
     blueprint is shaped to it; this is how that is reachable in the same call. Refused
     on any other work_item_type. 1 or more.
     """
+    distinct_from: list[str] = []
+    """For a pipeline agent's finding: the open tickets the filing was refused as reading like,
+    when this is a different defect. Name every one the refusal listed. The same defect is
+    recorded on that ticket with loregarden_record_occurrence instead.
+    """
+    distinct_reason: str = ""
+    """With distinct_from: how this defect differs from the tickets it names."""
 
 
 @dataclass(frozen=True)
@@ -147,6 +155,8 @@ class FiledTicket:
     ticket: Ticket
     #: Where a supervised run's filing was moved to, when it was ("" when not).
     placed: str = ""
+    #: For a run's finding: the files it names that its source ticket's runs changed.
+    own_work_paths: tuple[str, ...] = ()
 
 
 def _work_item_type(raw: str) -> WorkItemType:
@@ -196,9 +206,19 @@ def _create(session: Session, args: TicketCreateArgs, caller: Caller) -> FiledTi
     run = filing_run(session, caller.run_id) if caller.orchestrated else None
     placed = ""
     on_insert = None
+    intake = None
     if run is not None:
         check_filing_budget(session, run)
-        on_insert = partial(record_discovery, session, run)
+        intake = intake_filing(
+            session,
+            run,
+            workspace_slug=args.workspace_slug,
+            title=args.title,
+            description=args.description,
+            distinct_from=args.distinct_from,
+            distinct_reason=args.distinct_reason,
+        )
+        on_insert = partial(record_discovery, session, run, intake=intake)
         placement = place_finding(session, run, parent_ticket_id, work_item_type)
         parent_ticket_id, work_item_type, placed = (
             placement.parent_ticket_id,
@@ -224,7 +244,11 @@ def _create(session: Session, args: TicketCreateArgs, caller: Caller) -> FiledTi
     appetite_for_new_initiative(session, ticket.id, args.appetite_cycles)
     if run is not None:
         record_filing(session, run, ticket)
-    return FiledTicket(ticket=ticket, placed=placed)
+    return FiledTicket(
+        ticket=ticket,
+        placed=placed,
+        own_work_paths=tuple(intake.own_work_paths) if intake else (),
+    )
 
 
 def _filed_reply(_session: Session, filed: FiledTicket) -> dict[str, Any]:
@@ -237,6 +261,17 @@ def _filed_reply(_session: Session, filed: FiledTicket) -> dict[str, Any]:
         "legacy_external_id": ticket.legacy_external_id,
         "title": ticket.title,
         **({"placed": filed.placed} if filed.placed else {}),
+        **(
+            {
+                "own_work_paths": list(filed.own_work_paths),
+                "own_work": (
+                    "This names files the ticket you are working on changed: it is that "
+                    "ticket's own work, and its spec will be asked to amend it."
+                ),
+            }
+            if filed.own_work_paths
+            else {}
+        ),
     }
 
 
