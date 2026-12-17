@@ -80,6 +80,30 @@ def _wait_for_pid(launcher: ReviewLauncher, slug: str) -> None:
     raise AssertionError("the build never started")
 
 
+def _wait_for_file(path: Path) -> None:
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        if path.exists():
+            return
+        time.sleep(0.02)
+    raise AssertionError(f"{path.name} was never written")
+
+
+def _wait_for_prepare(launcher: ReviewLauncher, slug: str) -> None:
+    """Until the prepare process is the one a stop would signal.
+
+    `status` exposes no pid while preparing, and a stop that lands before the
+    process is recorded only flags the launch; the prepare then runs to its end.
+    """
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        launch = launcher._launches.get(slug)
+        if launch is not None and launch.process is not None:
+            return
+        time.sleep(0.02)
+    raise AssertionError("the prepare never started")
+
+
 def test_launch_checks_out_the_ref_runs_prepare_then_the_build(repo: Path):
     workspace = _workspace(
         repo,
@@ -207,9 +231,12 @@ def test_stop_returns_once_its_sigterm_has_ended_the_build(repo: Path, caplog):
     )
 
 
-def test_a_build_that_ignores_sigterm_is_killed(repo: Path, caplog, request):
+def test_a_build_that_ignores_sigterm_is_killed(repo: Path, tmp_path: Path, caplog, request):
+    trapped = tmp_path / "trapped"
     workspace = _workspace(
-        repo, 'launch:\n  command: ["sh", "-c", "trap \'\' TERM; while :; do sleep 0.1; done"]\n'
+        repo,
+        'launch:\n  command: ["sh", "-c", '
+        f"\"trap '' TERM; touch {trapped}; while :; do sleep 0.1; done\"]\n",
     )
     launcher = ReviewLauncher()
     launcher.launch(workspace, ref="main")
@@ -217,7 +244,9 @@ def test_a_build_that_ignores_sigterm_is_killed(repo: Path, caplog, request):
     pid = launcher.status("game").pid
     # A build that ignores SIGTERM outlives a failing run of this test; reap it.
     request.addfinalizer(lambda: _kill_group(pid))
-    time.sleep(0.2)  # let the shell install its trap
+    # The shell touches the marker only once its trap is set: a SIGTERM sent
+    # before that would end it, and the SIGKILL path would go untested.
+    _wait_for_file(trapped)
     real_wait = subprocess.Popen.wait
 
     def wait(self, timeout=None):
@@ -275,7 +304,7 @@ def test_stop_kills_a_running_prepare(repo: Path):
     )
     launcher = ReviewLauncher()
     launcher.launch(workspace, ref="main")
-    time.sleep(0.3)
+    _wait_for_prepare(launcher, "game")
 
     started = time.monotonic()
     launcher.stop("game")

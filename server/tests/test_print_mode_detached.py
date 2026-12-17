@@ -24,6 +24,9 @@ import signal
 import subprocess
 import sys
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from itertools import count
 from pathlib import Path
 from types import SimpleNamespace
 from typing import NamedTuple
@@ -461,7 +464,7 @@ def test_a_pane_its_tmux_server_never_reaped_is_settled_from_rc(
 
 @pytest.mark.parametrize("transport", list(AgentTransport))
 def test_a_silent_run_reports_the_idle_budget_on_every_transport(
-    db_session: Session, run_log_dir, run_key, pinned_transport, transport
+    db_session: Session, run_log_dir, run_key, pinned_transport, transport, tmp_path
 ):
     """AC5 says the two budget clocks are behaviourally unchanged, and the
     transport is what broke that.
@@ -474,11 +477,41 @@ def test_a_silent_run_reports_the_idle_budget_on_every_transport(
     why this is pinned per transport rather than once.
     """
     pinned_transport(transport)
+    silent = tmp_path / "silent"
+    script = f"import pathlib, time\npathlib.Path({str(silent)!r}).touch()\ntime.sleep(30)"
 
-    with pytest.raises(subprocess.TimeoutExpired) as excinfo:
-        _run(db_session, run_key, "import time\ntime.sleep(30)", timeout=1)
+    with (
+        _clock_passing_the_budget_once(silent),
+        pytest.raises(subprocess.TimeoutExpired) as excinfo,
+    ):
+        _run(db_session, run_key, script, timeout=IDLE_BUDGET)
 
     assert excinfo.value.kind is RunTimeoutKind.IDLE
+
+
+#: The idle budget the silent run is given. Only the fake clock is measured against it.
+IDLE_BUDGET = 1
+
+
+@contextmanager
+def _clock_passing_the_budget_once(started: Path) -> Iterator[None]:
+    """`print_mode`'s clock: stopped until the agent writes `started`, then a
+    whole idle budget later at every reading.
+
+    So the deadline passes while the agent is certainly alive and silent, as it
+    did when a real 1s budget was enough head start, and the hard cap three
+    readings after the idle budget, so a run reported as HARD_CAP fails at once
+    rather than at the wall clock's leisure. Only `print_mode`'s `time` is
+    swapped; its beats still sleep for real.
+    """
+    readings = count()
+
+    def clock() -> float:
+        return float(next(readings) * IDLE_BUDGET) if started.exists() else 0.0
+
+    fake = SimpleNamespace(time=clock, sleep=time.sleep, monotonic=time.monotonic)
+    with mock.patch.object(print_mode, "time", fake):
+        yield
 
 
 # --- AC7: output parity ------------------------------------------------------

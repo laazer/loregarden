@@ -51,7 +51,7 @@ export interface ParallelExecutionWSStatus {
 }
 
 /** How often the fallback polls while the socket is down. */
-const FALLBACK_POLL_INTERVAL = 5000;
+export const FALLBACK_POLL_INTERVAL = 5000;
 
 export function useParallelExecutionWS(
   enabled: boolean = true,

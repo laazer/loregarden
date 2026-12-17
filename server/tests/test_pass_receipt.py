@@ -184,8 +184,14 @@ def test_an_edit_put_back_while_the_tests_ran_records_nothing(repo: Path):
     recorder.pytest_runtest_logreport(SimpleNamespace(nodeid="tests/test_a.py::test_a"))
     target = repo / "server" / "tests" / "test_a.py"
     original = target.read_text(encoding="utf-8")
-    time.sleep(0.05)
+    # The edit must land after the recorder started. Rather than sleep for it,
+    # write until the kernel's ctime says so: a filesystem clock coarser than
+    # time.time() can stamp the first write a tick before the start.
+    started = time.time()
     target.write_text("mutant\n", encoding="utf-8")
+    # Bounded: a filesystem clock that never catches up fails the assertion below.
+    while target.lstat().st_ctime < started and time.time() < started + 5:
+        target.write_text("mutant\n", encoding="utf-8")
     target.write_text(original, encoding="utf-8")
     assert receipts.committed_tree(repo) == tree
     recorder.pytest_sessionfinish(0)

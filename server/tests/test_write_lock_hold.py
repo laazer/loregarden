@@ -2,7 +2,9 @@
 
 Each test runs real transactions on a real database file, through the listeners
 `session.py` arms on every engine, and reads what was logged. The threshold is
-lowered rather than the tests made to sleep for ten seconds.
+lowered, and the module's clock is stepped across it rather than slept through:
+a hold is measured as the difference of two `time.monotonic()` readings, so
+moving that clock is the same fact as holding the lock that long.
 """
 
 from __future__ import annotations
@@ -33,10 +35,29 @@ def engine_fixture(tmp_path):
     engine.dispose()
 
 
-@pytest.fixture(autouse=True)
-def _low_threshold():
-    with mock.patch.object(write_lock_hold, "WARN_AFTER_SECONDS", HOLD / 2):
-        yield
+class _Clock:
+    """`write_lock_hold`'s `time`: a monotonic clock that moves only when told to."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+
+@pytest.fixture(name="clock", autouse=True)
+def _low_threshold_and_a_test_clock():
+    clock = _Clock()
+    with (
+        mock.patch.object(write_lock_hold, "WARN_AFTER_SECONDS", HOLD / 2),
+        mock.patch.object(write_lock_hold, "time", clock),
+    ):
+        yield clock
+
+
+def _hold(clock: _Clock) -> None:
+    """Let `HOLD` seconds pass on the module's clock."""
+    clock.now += HOLD
 
 
 def _held(caplog) -> list[str]:
@@ -45,10 +66,10 @@ def _held(caplog) -> list[str]:
     ]
 
 
-def _write_and_hold(engine, end: str) -> None:
+def _write_and_hold(engine, clock: _Clock, end: str) -> None:
     conn = engine.connect()
     conn.execute(text("INSERT INTO t VALUES (1)"))
-    time.sleep(HOLD)
+    _hold(clock)
     if end == "commit":
         conn.commit()
     elif end == "rollback":
@@ -57,16 +78,16 @@ def _write_and_hold(engine, end: str) -> None:
 
 
 @pytest.mark.parametrize("end", ["commit", "rollback", "close"])
-def test_a_long_write_is_reported_naming_who_took_the_lock(engine, caplog, end) -> None:
+def test_a_long_write_is_reported_naming_who_took_the_lock(engine, clock, caplog, end) -> None:
     caplog.set_level(logging.WARNING, logger=LOGGER)
-    _write_and_hold(engine, end)
+    _write_and_hold(engine, clock, end)
 
     (message,) = _held(caplog)
     assert "_write_and_hold" in message.split("; ended by")[0], message
     assert "Held the database write lock for" in message
 
 
-def test_the_lock_really_is_held_for_the_span_reported(engine, tmp_path, caplog) -> None:
+def test_the_lock_really_is_held_for_the_span_reported(engine, clock, tmp_path, caplog) -> None:
     """The recorded start is when the write lock is taken, not some earlier read."""
     caplog.set_level(logging.WARNING, logger=LOGGER)
     conn = engine.connect()
@@ -77,7 +98,7 @@ def test_the_lock_really_is_held_for_the_span_reported(engine, tmp_path, caplog)
     conn.execute(text("INSERT INTO t VALUES (1)"))
     with pytest.raises(sqlite3.OperationalError, match="locked"):
         other.execute("BEGIN IMMEDIATE")
-    time.sleep(HOLD)
+    _hold(clock)
     conn.commit()
     conn.close()
     other.close()
@@ -93,23 +114,23 @@ def test_a_quick_write_is_not_reported(engine, caplog) -> None:
     assert _held(caplog) == []
 
 
-def test_a_long_read_takes_no_write_lock_and_is_not_reported(engine, caplog) -> None:
+def test_a_long_read_takes_no_write_lock_and_is_not_reported(engine, clock, caplog) -> None:
     caplog.set_level(logging.WARNING, logger=LOGGER)
     with engine.connect() as conn:
         conn.execute(text("SELECT * FROM t")).all()
-        time.sleep(HOLD)
+        _hold(clock)
         conn.commit()
 
     assert _held(caplog) == []
 
 
-def test_each_transaction_is_timed_from_its_own_first_write(engine, caplog) -> None:
+def test_each_transaction_is_timed_from_its_own_first_write(engine, clock, caplog) -> None:
     """A connection reused from the pool starts each transaction's clock afresh."""
     caplog.set_level(logging.WARNING, logger=LOGGER)
     with engine.connect() as conn:
         conn.execute(text("INSERT INTO t VALUES (1)"))
         conn.commit()
-        time.sleep(HOLD)  # idle between transactions: no lock held
+        _hold(clock)  # idle between transactions: no lock held
         conn.execute(text("INSERT INTO t VALUES (2)"))
         conn.commit()
 

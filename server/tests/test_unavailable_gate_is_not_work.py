@@ -135,7 +135,9 @@ def test_a_gate_waiting_in_line_keeps_its_orchestration_alive(session, monkeypat
             workspace=workspace,
             transition="survey_to_done",
             ttl_seconds=60,
-            wait_seconds=0.3,
+            # A zero stall budget gives up after one poll, which still counts as a poll and
+            # still renews: nothing ahead ever ends here, so a longer budget only spends wall time.
+            wait_seconds=0,
             orchestration_run_id=orch_run.id,
         )
 

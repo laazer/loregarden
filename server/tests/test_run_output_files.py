@@ -24,12 +24,14 @@ from __future__ import annotations
 
 import os
 import subprocess
-import time
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 import pytest
 from loregarden.config import settings
 from loregarden.models.domain import AgentRun, AgentTransport, RunStatus
+from loregarden.services.runs import run_output_files
 from loregarden.services.runs.run_output_files import (
     RunOutputPaths,
     RunOutputTail,
@@ -476,10 +478,14 @@ def test_the_tail_sleeps_its_timeout_at_eof_rather_than_spinning(run_log_dir):
     path = run_log_dir / "idle.out"
     path.write_text("")
     tail = RunOutputTail(path)
+    beat = 0.2
+    slept: list[float] = []
 
-    started = time.monotonic()
-    assert tail.readline(timeout=0.2) is None
-    assert time.monotonic() - started >= 0.15
+    # The module's own sleep, recorded: the beat it takes is the assertion, and
+    # nothing here has to wait it out.
+    with mock.patch.object(run_output_files, "time", SimpleNamespace(sleep=slept.append)):
+        assert tail.readline(timeout=beat) is None
+    assert slept == [beat]
 
 
 def test_utf8_split_across_two_writes_is_not_mangled(run_log_dir):
