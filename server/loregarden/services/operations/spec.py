@@ -147,6 +147,11 @@ class OperationId(StrEnum):
     CHAT_WAIT_LOG = "chat_wait_log"
     #: A Home chat thread's older messages, for "Load earlier" (`chat_history_operations.py`).
     CHAT_MESSAGES_BEFORE = "chat_messages_before"
+    #: Which archive a Home chat thread lives in, for a `/chat/<id>` link (`chat_history_operations.py`).
+    CHAT_THREAD_SCOPE = "chat_thread_scope"
+    #: An image a Home chat turn stores to show, and the page reading it (`chat_capture_operations.py`).
+    CHAT_CAPTURE_STORE = "chat_capture_store"
+    CHAT_CAPTURE = "chat_capture"
     #: Which commit the server booted on and the page loaded (`version_operations.py`).
     RUNNING_VERSION = "running_version"
     #: Claude Code's interactive login, from Settings (`claude_login_operations.py`).

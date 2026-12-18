@@ -331,6 +331,9 @@ def world_fixture(prod_shape_session, isolated_db, reader, monkeypatch) -> World
     capture_id = "0" * 32 + ".png"
     (captures_root() / ticket.id).mkdir(parents=True, exist_ok=True)
     (captures_root() / ticket.id / capture_id).write_bytes(b"png")
+    # The same capture, shown in the global thread: a chat turn stores it with no ticket.
+    (captures_root() / "chat" / api["global_chat"]["id"]).mkdir(parents=True, exist_ok=True)
+    (captures_root() / "chat" / api["global_chat"]["id"] / capture_id).write_bytes(b"png")
     made = _made_as_rows(
         isolated_db,
         run,
@@ -404,6 +407,7 @@ def world_fixture(prod_shape_session, isolated_db, reader, monkeypatch) -> World
                 "attachment_id": api["global_file"]["id"],
             },
             "/api/ticket-studio/": {"session_id": api["studio"]["id"]},
+            "/api/baxter-chat/threads/": {"session_id": api["global_chat"]["id"]},
         },
         query={
             "template_slug": template_slug,

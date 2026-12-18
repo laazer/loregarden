@@ -78,7 +78,7 @@ beforeEach(() => {
 it("opens a Baxter chat in the workspace that hands it the items to propose as a plan", async () => {
   const { onClose } = start();
 
-  await waitFor(() => expect(mockNavigateToChatSession).toHaveBeenCalledWith("loregarden", "chat-1"));
+  await waitFor(() => expect(mockNavigateToChatSession).toHaveBeenCalledWith("chat-1"));
   expect(onClose).toHaveBeenCalled();
   expect(mockApi.createBaxterChatSession).toHaveBeenCalledWith("loregarden", "Smart import (2 tickets)");
   const [, , file] = mockApi.uploadBaxterChatAttachment.mock.calls[0] as [string, string, File];

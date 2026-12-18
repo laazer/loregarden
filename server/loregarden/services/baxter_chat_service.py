@@ -950,8 +950,8 @@ def build_baxter_chat_prompt(
     if interactive and chat_session_id and not research:
         sections.append(
             f"This thread's chat_session_id is {chat_session_id}. Pass it as "
-            "chat_session_id when calling loregarden_register_chat_wait or "
-            "loregarden_propose_ticket_plan."
+            "chat_session_id when calling loregarden_register_chat_wait, "
+            "loregarden_attach_chat_image or loregarden_propose_ticket_plan."
         )
     if not interactive:
         sections.append(
