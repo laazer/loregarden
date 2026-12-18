@@ -39,6 +39,7 @@ from loregarden.models.domain import (
 from loregarden.models.domain.status_groups import UNFINISHED_RUN_STATUSES
 from loregarden.services.branch_names import resolve_ticket_branch
 from loregarden.services.branch_triage_service import delete_branch
+from loregarden.services.friction.orphans import drop_loops_without_evidence
 from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.target_branch import integration_branch_for
 from loregarden.services.workspace_paths import resolve_workspace_root
@@ -52,6 +53,7 @@ from sqlmodel import Session, SQLModel, col, select
 #: Bound parameters per statement, well under SQLite's variable limit.
 _CHUNK = 500
 _TICKETS = "tickets"
+_EVIDENCE = "friction_evidence"
 #: SQLite's implicit row id: one identity for every table, whatever its key.
 _ROWID: ColumnClause[int] = literal_column("rowid", Integer)
 
@@ -283,10 +285,17 @@ def purge_ticket_rows(session: Session, ticket_ids: list[str]) -> None:
                 if table is tickets:
                     statement = statement.where(_ROWID.not_in(list(doomed_tickets)))
                 session.connection().execute(statement.values({column.name: None}))
+        # A friction loop names no ticket, so the walk never reaches it: drop the
+        # loops whose evidence this purge empties, or they outlive every filing.
+        evidence = SQLModel.metadata.tables[_EVIDENCE]
+        emptied_loops = _values(
+            session, evidence, evidence.c.loop_id, deleted.get(_EVIDENCE, set())
+        )
         for name, rowids in deleted.items():
             table = SQLModel.metadata.tables[name]
             for batch in _chunks(rowids):
                 session.connection().execute(sql_delete(table).where(_ROWID.in_(batch)))
+        drop_loops_without_evidence(session, emptied_loops)
         session.commit()
     except Exception:
         session.rollback()
