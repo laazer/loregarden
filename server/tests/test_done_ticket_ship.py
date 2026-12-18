@@ -706,6 +706,39 @@ def test_child_landed_sha_does_not_skip_a_failing_tree_pr(db_session: Session):
     assert _ids(found) == [child.external_id]
 
 
+def test_a_done_ticket_already_on_the_base_is_not_carried_by_a_red_tree_pr(
+    db_session: Session,
+):
+    """A tree re-publishes many times; a red PR is owed only by work main lacks.
+
+    Live 2026-12-18: 105 of 109 flagged tickets had `on_base_sha` from earlier
+    merged publishes of the same tree, and all were charged to the newest PR.
+    """
+    dts = _dts()
+    workspace = _lore(db_session)
+    root, shipped = _tree(db_session, workspace, child_external_id="lg-ship-onbase-1")
+    shipped.on_base_sha = "e" * 40
+    db_session.add(shipped)
+    unshipped = make_ticket(
+        db_session,
+        workspace_id=workspace.id,
+        external_id="lg-ship-notbase-1",
+        title="Not on main yet",
+        work_item_type=WorkItemType.TASK,
+        state=TicketState.DONE,
+        parent_ticket_id=root.id,
+    )
+    db_session.commit()
+    head = "publish/integration/lg-ship-root-1"
+    found = _detect(
+        db_session,
+        dts,
+        open_prs=[_open_pr(head, SERVER_FAIL)],
+        all_prs=[_listed(733, "OPEN", head)],
+    )
+    assert _ids(found) == [unshipped.external_id]
+
+
 def test_wont_do_and_initiatives_are_skipped(db_session: Session):
     dts = _dts()
     workspace = _lore(db_session)
