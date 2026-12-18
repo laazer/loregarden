@@ -18,6 +18,7 @@ from loregarden.models.domain import (
     OrchestrationRunStatus,
     TicketState,
 )
+from loregarden.services.delivered_by_trailer import TICKET_TRAILER
 from loregarden.services.merge_queue_landed_tickets import named_tickets
 from loregarden.services.merge_queue_reports import RESOLVED_BY_QUEUE
 from sqlmodel import select
@@ -62,6 +63,17 @@ def _state_events(session, ticket) -> list[dict]:
 
 
 def test_the_staged_commit_carries_the_prs_title_and_body(session, workspace, authors, opened):
+    """The author's words are kept whole, and the tickets they name follow them.
+
+    ``Ticket: lg-landed-7.`` is a line both readers match and they disagree on
+    what it says: this module stops the id at the period, while
+    `delivered_by_trailer.TICKET_TRAILER` takes the period into the id and reads
+    `lg-landed-7.`, which resolves to no ticket. So the author's own line
+    settles nothing, and the staged message now carries the id this module read
+    as a line the sweep can read too (lg-carry-product-3303). Nothing the
+    author wrote is rewritten or reordered to do it — the dotted line is still
+    there, above the one that works.
+    """
     authors.title = "fix(queue): land with the author's words"
     authors.body = "## Summary\nWhy it changed.\n\nTicket: lg-landed-7."
     entry = _enqueue(session, workspace, authors)
@@ -71,7 +83,8 @@ def test_the_staged_commit_carries_the_prs_title_and_body(session, workspace, au
 
     assert entry.state is MergeQueueState.TESTING, entry.detail
     message = git(authors.origin, "log", "-1", "--format=%B", entry.staged_sha).strip()
-    assert message == f"{authors.title}\n\n{authors.body}"
+    assert message.startswith(f"{authors.title}\n\n{authors.body}")
+    assert TICKET_TRAILER.findall(message) == ["lg-landed-7.", "lg-landed-7"]
 
 
 def test_a_pr_that_cannot_be_read_before_staging_waits_and_counts_the_attempt(

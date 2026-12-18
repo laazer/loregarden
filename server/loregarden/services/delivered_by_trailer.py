@@ -47,7 +47,12 @@ logger = logging.getLogger(__name__)
 #: ``Ticket: <external id>`` on a line of its own, anywhere in a commit message.
 #: Not git's own trailer parser: the line sits at the top of the body as often as
 #: the bottom, and `%(trailers)` only reads the last paragraph.
-_TRAILER = re.compile(r"^Ticket:\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*$", re.MULTILINE)
+#:
+#: Public, because it is the shape this reader will settle and nothing else: the
+#: queue's squash message is composed to conform to it (`merge_queue_squash_names`)
+#: and an invariant asks whether a landed commit satisfies it. A second spelling
+#: of it elsewhere is the defect those two exist to close.
+TICKET_TRAILER = re.compile(r"^Ticket:\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*$", re.MULTILINE)
 
 #: NUL between sha and body, \x01 between commits: a commit message holds
 #: newlines and blank lines, so no line-oriented separator is safe.
@@ -104,7 +109,7 @@ def _named_on_the_base(repo_root: Path, base: str) -> dict[str, str]:
         if not sep:
             continue
         sha = sha.strip()
-        for match in _TRAILER.finditer(body):
+        for match in TICKET_TRAILER.finditer(body):
             newest.setdefault(match.group(1), sha)
     return newest
 

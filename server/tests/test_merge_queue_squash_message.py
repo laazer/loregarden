@@ -3,7 +3,7 @@
 `MergeQueueLoop._staged_message` composes the message of the single commit the
 queue stages, and `pull_request_merge.squash_merge` passes no --subject/--body,
 so GitHub names the squash after that commit. Nothing it returns today carries
-a bare ``Ticket:`` line, so `delivered_by_trailer._TRAILER` can never read a
+a bare ``Ticket:`` line, so `delivered_by_trailer.TICKET_TRAILER` can never read a
 queue-landed commit and every ticket landed that way sits in the done ledger's
 "done, no landing recorded" bucket forever.
 
@@ -15,7 +15,7 @@ queue-landed commit and every ticket landed that way sits in the done ledger's
    here touches it: the fake below has the one method `_staged_message` calls,
    and the end-to-end assertion reads the staged commit back out of real git.
 2. A name a person can see is not a name a reader can read. Conformance is
-   asserted by running `delivered_by_trailer._TRAILER` over the output rather
+   asserted by running `delivered_by_trailer.TICKET_TRAILER` over the output rather
    than by comparing strings, so the dashed ``- Ticket: `<id>` `` style that
    regex cannot read fails here even though it looks right.
 
@@ -37,7 +37,7 @@ from loregarden.models.domain import (
     WorkItemType,
     Workspace,
 )
-from loregarden.services.delivered_by_trailer import _TRAILER
+from loregarden.services.delivered_by_trailer import TICKET_TRAILER
 from loregarden.services.merge_queue_github import StagedPullRequest
 from loregarden.services.merge_queue_loop import MergeQueueLoop, MergeVerdict
 from sqlmodel import Session
@@ -174,7 +174,7 @@ def _trailers(message: str) -> list[str]:
     runs it rather than comparing strings: a dashed or backticked line a person
     reads as a trailer yields nothing here, which is the truth about it.
     """
-    return _TRAILER.findall(message)
+    return TICKET_TRAILER.findall(message)
 
 
 def _assert_shape(message: str, base_message: str, expected: set[str], *, first: str = "") -> None:
@@ -321,7 +321,7 @@ def test_every_entry_shape_names_its_tickets_in_the_shape_the_reader_matches(
     """AC1 over the spec artifact's nine-case table, asserted through the reader.
 
     One row per shape `_staged_message` can be handed. Each asserts the ids
-    `delivered_by_trailer._TRAILER` reads out of the return value, that they
+    `delivered_by_trailer.TICKET_TRAILER` reads out of the return value, that they
     are de-duplicated, and that they follow the message the function composes
     today rather than replacing or reordering any of it.
     """
@@ -393,9 +393,9 @@ def test_a_dashed_backticked_body_line_lands_as_a_bare_trailer(session, workspac
     """AC4's second half: the body's names come from `named_tickets`, not a third regex.
 
     ``- Ticket: `lg-x-3` `` is read by `merge_queue_landed_tickets._TICKET_LINE`
-    and by nothing in `delivered_by_trailer._TRAILER`, and `Tickets: a, b` is
+    and by nothing in `delivered_by_trailer.TICKET_TRAILER`, and `Tickets: a, b` is
     read only by that reader's leading-id list. An implementation that copied
-    `_TRAILER` to read the body instead of reusing `named_tickets` collects
+    `TICKET_TRAILER` to read the body instead of reusing `named_tickets` collects
     nothing here, and one that copies the dashed style into the output emits a
     line the sweep still cannot read.
     """

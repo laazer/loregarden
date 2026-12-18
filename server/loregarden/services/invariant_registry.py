@@ -110,6 +110,9 @@ from loregarden.services.learning_ledger_invariants import (
 from loregarden.services.merge_queue_behind import QUEUED_ENTRIES_NAME_THE_CURRENT_HEAD
 from loregarden.services.merge_queue_closed_prs import STOPPED_ENTRIES_OUTLIVE_NO_CLOSED_PR
 from loregarden.services.merge_queue_stale_cards import STOPPED_CARDS_CLOSE_WHEN_QUEUED_AGAIN
+from loregarden.services.merge_queue_trailer_invariant import (
+    MERGE_QUEUE_SQUASH_NAMES_ITS_TICKET,
+)
 from loregarden.services.merge_turn_usage_record import (
     INTEGRATION_MERGE_RUNS_RECORD_THEIR_USAGE,
 )
@@ -351,6 +354,7 @@ INVARIANTS: tuple[Invariant, ...] = (
     STOPPED_ENTRIES_OUTLIVE_NO_CLOSED_PR,
     STOPPED_CARDS_CLOSE_WHEN_QUEUED_AGAIN,
     QUEUED_ENTRIES_NAME_THE_CURRENT_HEAD,
+    MERGE_QUEUE_SQUASH_NAMES_ITS_TICKET,
     NO_LIVE_ENTRY_STAGES_AN_EMPTY_DIFF,
     ORPHANED_SYMBOL_MAP_PARTITION,
     CONCLUDED_RUNS_GRADE_THEIR_LEARNINGS,
