@@ -35,6 +35,7 @@ from loregarden.models.domain import (
     Artifact,
     ArtifactKind,
     BlockKind,
+    OrchestratorDecision,
     RunStatus,
     StageStatus,
     Ticket,
@@ -45,6 +46,8 @@ from loregarden.services.block_repair import repair_already_spent
 from loregarden.services.builtin_orchestrator import BuiltinOrchestrator
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_profile import OrchestrationProfile
+from loregarden.services.orchestrator_decisions import record_orchestrator_decision
+from loregarden.services.repair_brief import arm_repair_turn
 from loregarden.services.stages.stage_retry_budget import (
     blocked_on_stage_retry_budget,
     count_stage_dispatches,
@@ -52,7 +55,11 @@ from loregarden.services.stages.stage_retry_budget import (
 )
 from loregarden.services.stale_stage_cards import SUPERSEDED_BY
 from loregarden.services.tickets.ticket_rollup import BLOCKED_UNDER_NOTE, reconcile_parent
-from loregarden.services.workflow_service import resolve_ticket_stages, workflow_instance_for
+from loregarden.services.workflow_service import (
+    resolve_ticket_stages,
+    resolve_ticket_transitions,
+    workflow_instance_for,
+)
 from loregarden.services.workflow_state import parse_stage_map
 from sqlmodel import Session, select
 from tests.history_helpers import decision_kinds
@@ -568,3 +575,200 @@ def test_a_parent_with_a_second_blocked_child_keeps_its_block_and_names_that_chi
     assert state is TicketState.BLOCKED
     assert sibling.external_id in note
     assert ticket.external_id not in note
+
+
+# ------------------------------------------------------------------ C10
+
+
+def _arm_a_repair_turn(session: Session, ticket: Ticket, *, brief: str) -> None:
+    """Arm `implement` for a repair turn the way an armer does, with no block.
+
+    `arm_repair_turn` is the one way to pin the repair agent, and all three
+    armers reach it — `block_repair.offer_repair` behind a classified block,
+    `landing._offer_landing_repair` and `ci_autofix_dispatch.dispatch_ci_fix`
+    behind none. Arming it here with no block classified first is the landing
+    resolver's own shape: the turn is dispatched as an ordinary stage run, so
+    its pass reaches `_advance_clean_exit` and the repair arm at the end of it.
+    """
+    instance = workflow_instance_for(session, ticket.id)
+    assert instance is not None
+    _, stages = resolve_ticket_stages(session, ticket)
+    arm_repair_turn(
+        session,
+        ticket,
+        instance,
+        stages,
+        resolve_ticket_transitions(session, ticket),
+        stage_key=IMPLEMENT,
+        brief=brief,
+    )
+    session.add(ticket)
+    session.add(instance)
+    session.commit()
+
+
+def _spend_the_stages_budget(session: Session, ticket: Ticket) -> None:
+    session.add(ticket)
+    record_stage_retry_block(session, ticket.id, IMPLEMENT)
+    session.commit()
+
+
+def test_a_repair_pass_behind_no_block_settles_nothing(db_session, ticket, monkeypatch):
+    """C10. A repair turn armed where no block was classified is not answering
+    one, so its clean pass settles nothing: no `repaired` decision, no budget
+    refresh, no card closed.
+
+    This is the landing resolver's turn (`landing._offer_landing_repair` arms
+    the same pin through the same `arm_repair_turn`, *instead* of blocking) and
+    the CI-fix dispatch's. Over the live database 31 of 118 `repaired`
+    decisions follow no classified block, which is what the gate reading four
+    properties of the answer and none of the condition produces.
+
+    Kills every mutation of the gate that reads the report alone: the report
+    here is the same clean pass C1 settles on, from the same agent, and the only
+    thing that differs is that no block was ever classified on the stage.
+    """
+    _arm_a_repair_turn(db_session, ticket, brief="the land refused; fix the fix-coverage record")
+    _spend_the_stages_budget(db_session, ticket)
+    card = _card(
+        db_session,
+        ticket,
+        kind=ApprovalKind.BLOCK_DECISION,
+        stage_key=IMPLEMENT,
+        title="Decision needed — implement",
+    )
+    seen: dict = {}
+
+    def after(run: AgentRun) -> None:
+        if run.agent_id == REPAIR_AGENT_ID and not seen:
+            db_session.refresh(ticket)
+            db_session.refresh(card)
+            seen["decisions"] = decision_kinds(db_session, ticket.id)
+            seen["dispatches"] = count_stage_dispatches(db_session, ticket.id, IMPLEMENT)
+            seen["breaker"] = blocked_on_stage_retry_budget(db_session, ticket, IMPLEMENT)
+            seen["card"] = (card.status, card.resolved_by)
+
+    dispatched = _script(monkeypatch, {REPAIR_AGENT_ID: REPAIR_PASSES}, after=after)
+
+    _drive(db_session, ticket)
+
+    assert REPAIR_AGENT_ID in dispatched, "the armed repair turn never ran"
+    assert seen, "the repair turn never settled, so this test checked nothing"
+    assert "classified_block" not in seen["decisions"], "the fixture blocked the stage after all"
+    assert "repaired" not in seen["decisions"], "a pass behind no block recorded a repair"
+    assert seen["dispatches"] >= 1, "the stage's dispatch markers were handed back"
+    assert seen["breaker"] is True, "the breaker's own mark was cleared"
+    assert seen["card"][0] is ApprovalStatus.PENDING
+    assert seen["card"][1] != SUPERSEDED_BY
+
+
+def test_a_block_classified_on_another_stage_does_not_make_this_pass_a_repair(
+    db_session, ticket, monkeypatch
+):
+    """C10. Kills the mutation that drops `stage_key` from the gate's read and
+    accepts any classified block anywhere on the ticket: the block here stands
+    on `review`, and the repair turn passed on `implement`."""
+    record_orchestrator_decision(
+        db_session,
+        ticket,
+        decision=OrchestratorDecision.CLASSIFIED_BLOCK,
+        stage_key=REVIEW,
+        reason="seeded: a block on the stage the repair turn did not run on",
+    )
+    db_session.commit()
+    _arm_a_repair_turn(db_session, ticket, brief="the land refused on the review stage's work")
+    seen: dict = {}
+
+    def after(run: AgentRun) -> None:
+        if run.agent_id == REPAIR_AGENT_ID and not seen:
+            seen["decisions"] = decision_kinds(db_session, ticket.id)
+
+    _script(monkeypatch, {REPAIR_AGENT_ID: REPAIR_PASSES}, after=after)
+
+    _drive(db_session, ticket)
+
+    assert seen, "the repair turn never settled, so this test checked nothing"
+    assert "repaired" not in seen["decisions"]
+
+
+def test_a_second_repair_pass_after_the_block_was_settled_settles_nothing(
+    db_session, ticket, monkeypatch
+):
+    """C10. The gate reads whether the stage has an *outstanding* classified
+    block, not whether it ever carried one.
+
+    The landing resolver spends up to `max_conflict_resolve_attempts` turns, so
+    a stage that was blocked, repaired and re-armed is a real sequence. Kills
+    the mutation that reads 'a classified_block exists on this stage' — which
+    passes C1 and every other case here, and hands a second pass behind nothing
+    the budget refresh and the card closing all over again.
+    """
+    seen: dict = {}
+
+    def after(run: AgentRun) -> None:
+        if run.agent_id == WORKER and "blocked" not in seen:
+            seen["blocked"] = True
+            record_stage_retry_block(db_session, ticket.id, IMPLEMENT)
+        if run.agent_id == REPAIR_AGENT_ID and "first" not in seen:
+            seen["first"] = decision_kinds(db_session, ticket.id).count("repaired")
+            # The resolver's next turn: re-armed with no new block classified.
+            _arm_a_repair_turn(db_session, ticket, brief="the land refused again")
+            _spend_the_stages_budget(db_session, ticket)
+            return
+        if run.agent_id == REPAIR_AGENT_ID and "second" not in seen:
+            db_session.refresh(ticket)
+            seen["second"] = decision_kinds(db_session, ticket.id).count("repaired")
+            seen["dispatches"] = count_stage_dispatches(db_session, ticket.id, IMPLEMENT)
+            seen["breaker"] = blocked_on_stage_retry_budget(db_session, ticket, IMPLEMENT)
+
+    _script(
+        monkeypatch,
+        {WORKER: WORKER_BLOCKS, REPAIR_AGENT_ID: [REPAIR_PASSES, REPAIR_PASSES]},
+        after=after,
+    )
+
+    _drive(db_session, ticket)
+
+    assert seen.get("first") == 1, "the first repair pass settled no block, so nothing was proven"
+    assert "second" in seen, "the second repair turn never ran"
+    assert seen["second"] == 1, "the second pass recorded a repair of a block already settled"
+    assert seen["dispatches"] >= 1, "the second pass handed the dispatch markers back"
+    assert seen["breaker"] is True, "the second pass cleared the breaker's own mark"
+
+
+def test_a_ticket_level_block_the_stage_never_classified_is_not_this_pass_to_settle(
+    db_session, ticket, parent, monkeypatch
+):
+    """Break pass, C10. Kills the nearest wrong gate: capturing `ticket.block_kind`
+    at the top of `_advance_clean_exit` and reading *that* as the condition.
+
+    It passes every other case here, because on a real block repair the kind is
+    set and on a landing repair it is not — but `block_kind` is a ticket-level
+    field and `reconcile_parent` writes it for a reason that is no stage's
+    block: a parent held open by a blocked child carries `BlockKind.TICKETS` and
+    a `Blocked under it:` note with no `classified_block` on its cursor stage at
+    all. A repair turn passing on that ticket has repaired nobody's block.
+    """
+    _hold_the_parent_open(db_session, ticket, parent)
+    db_session.refresh(parent)
+    assert parent.block_kind is BlockKind.TICKETS
+    assert parent.blocking_issues.startswith(BLOCKED_UNDER_NOTE)
+    _arm_a_repair_turn(db_session, ticket, brief="the land refused; retry it")
+    db_session.refresh(ticket)
+    ticket.block_kind = BlockKind.TICKETS
+    ticket.blocking_issues = f"{BLOCKED_UNDER_NOTE} {parent.external_id}"
+    db_session.add(ticket)
+    db_session.commit()
+    seen: dict = {}
+
+    def after(run: AgentRun) -> None:
+        if run.agent_id == REPAIR_AGENT_ID and not seen:
+            seen["decisions"] = decision_kinds(db_session, ticket.id)
+
+    _script(monkeypatch, {REPAIR_AGENT_ID: REPAIR_PASSES}, after=after)
+
+    _drive(db_session, ticket)
+
+    assert seen, "the repair turn never settled, so this test checked nothing"
+    assert "classified_block" not in seen["decisions"], "the fixture classified a block after all"
+    assert "repaired" not in seen["decisions"]

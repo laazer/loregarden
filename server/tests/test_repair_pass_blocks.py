@@ -369,3 +369,71 @@ def test_this_change_adds_no_blocking_issues_writer_and_amends_the_one_it_reache
     assert sum(writers_in(CENSUS_ROOT).values()) == 28
     why = CENSUS["services/runs/run_completion.py::_advance_clean_exit"].why
     assert "repair" in why, why
+
+
+# ---------------------------------------------------------------- C10
+
+
+#: Every place the control plane arms a repair turn, with the behavioural test
+#: that proves a pass from that turn settles a block only when its stage
+#: carried one. An armer added later and not entered here fails
+#: `test_every_armer_of_a_repair_turn_is_proven`: the gate is against the class
+#: of armers, not against the one the defect was first read in.
+#:
+#: Spec gap, flagged at test-design and widened here deliberately: criterion C10
+#: names two armers, `block_repair.offer_repair` and
+#: `landing._offer_landing_repair`. `ci_autofix_dispatch.dispatch_ci_fix` is a
+#: third, arming the same pin through the same `arm_repair_turn` on a reopened
+#: done ticket's terminal stage — behind no classified block, so it is the same
+#: shape as the landing resolver and the same false `repaired` decision.
+ARMERS: dict[str, str] = {
+    "services/block_repair.py::offer_repair": (
+        "server/tests/test_block_repair_clears_the_block.py"
+        "::test_a_passing_repair_leaves_the_ticket_carrying_no_block"
+    ),
+    "services/landing.py::_offer_landing_repair": (
+        "server/tests/test_block_repair_clears_the_block.py"
+        "::test_a_repair_pass_behind_no_block_settles_nothing"
+    ),
+    "services/ci_autofix_dispatch.py::dispatch_ci_fix": (
+        "server/tests/test_block_repair_clears_the_block.py"
+        "::test_a_repair_pass_behind_no_block_settles_nothing"
+    ),
+}
+
+
+def armers_in(root: Path) -> set[str]:
+    """`path::function` for every caller of `arm_repair_turn` under ``root``."""
+    armers: set[str] = set()
+    for path in sorted(root.rglob("*.py")):
+        if path.name == "repair_brief.py":
+            continue  # its definition, not an arming
+        for function in _calls_of(parse_path(path), "arm_repair_turn"):
+            armers.add(f"{path.relative_to(root.parent).relative_to('loregarden')}::{function}")
+    return armers
+
+
+def test_every_armer_of_a_repair_turn_is_proven():
+    """C10. Enumerated from the tree: `arm_repair_turn` is the only way to pin
+    the repair agent, so its callers are the armers, whatever anyone listed."""
+    assert armers_in(SOURCE_ROOT) == set(ARMERS)
+
+
+def test_each_named_armer_points_at_a_test_that_exists():
+    repo = Path(__file__).resolve().parents[2]
+    for armer, proof in ARMERS.items():
+        path, _, name = proof.partition("::")
+        guard = repo / path
+        assert guard.is_file(), f"{armer} names {proof}, which is not a file"
+        assert f"def {name}(" in guard.read_text(), f"{armer} names {proof}, which has no such test"
+
+
+def test_this_armer_census_can_fail(tmp_path):
+    """A census that cannot redden is worse than none."""
+    (tmp_path / "loregarden").mkdir()
+    (tmp_path / "loregarden" / "fourth_armer.py").write_text(
+        "def offer_a_turn(session, ticket):\n"
+        "    arm_repair_turn(session, ticket, stage_key='implement', brief='')\n"
+    )
+
+    assert armers_in(tmp_path / "loregarden") == {"fourth_armer.py::offer_a_turn"}
