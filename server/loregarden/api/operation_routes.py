@@ -42,6 +42,12 @@ from loregarden.services.runs.run_resolution import RunNotFound
 from loregarden.services.tickets.ticket_dependencies import DependencyCycleError
 from loregarden.services.tickets.ticket_growth_guard import SizeCapError
 from loregarden.services.tickets.ticket_ids import TicketNotFound
+from loregarden.services.tickets.ticket_plans import (
+    TicketPlanCommitRunning,
+    TicketPlanInvalid,
+    TicketPlanNotDraft,
+    TicketPlanNotFound,
+)
 from loregarden.services.tickets.ticket_revision_guard import TicketRevisionConflict
 from loregarden.services.work_admission import WorkQueued
 from loregarden.services.workspace_integration import InstallerError
@@ -107,6 +113,12 @@ _STATUSES: Mapping[type[Exception], _Status] = {
     # A merge: nothing was attempted; GitHub was asked to merge and did not.
     MergeRefused: _Status(409),
     MergeFailed: _Status(502),
+    # A chat's ticket plan: not there; created or replaced already, or being
+    # created now (nothing changed); a draft with problems, every one listed.
+    TicketPlanNotFound: _Status(404),
+    TicketPlanNotDraft: _Status(409),
+    TicketPlanCommitRunning: _Status(409),
+    TicketPlanInvalid: _Status(422),
     ValueError: _Status(400),
 }
 

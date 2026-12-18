@@ -120,7 +120,8 @@
    "loregarden_survey_pass",
    "loregarden_survey_record",
    "loregarden_survey_write",
-   "loregarden_list_blocks"
+   "loregarden_list_blocks",
+   "loregarden_propose_ticket_plan"
   ],
   "name": "AC Gatekeeper",
   "read_only": true,
@@ -259,7 +260,8 @@
    "loregarden_survey_pass",
    "loregarden_survey_record",
    "loregarden_survey_write",
-   "loregarden_list_blocks"
+   "loregarden_list_blocks",
+   "loregarden_propose_ticket_plan"
   ],
   "name": "Acceptance Criteria Gatekeeper",
   "read_only": true,
@@ -398,7 +400,8 @@
    "loregarden_survey_pass",
    "loregarden_survey_record",
    "loregarden_survey_write",
-   "loregarden_list_blocks"
+   "loregarden_list_blocks",
+   "loregarden_propose_ticket_plan"
   ],
   "name": "Architecture Reviewer",
   "read_only": true,
@@ -537,7 +540,8 @@
    "loregarden_survey_pass",
    "loregarden_survey_record",
    "loregarden_survey_write",
-   "loregarden_list_blocks"
+   "loregarden_list_blocks",
+   "loregarden_propose_ticket_plan"
   ],
   "name": "Backend Implementer Agent",
   "read_only": true,
@@ -676,7 +680,8 @@
    "loregarden_survey_pass",
    "loregarden_survey_record",
    "loregarden_survey_write",
-   "loregarden_list_blocks"
+   "loregarden_list_blocks",
+   "loregarden_propose_ticket_plan"
   ],
   "name": "Baxter",
   "read_only": true,
@@ -815,7 +820,8 @@
    "loregarden_survey_pass",
    "loregarden_survey_record",
    "loregarden_survey_write",
-   "loregarden_list_blocks"
+   "loregarden_list_blocks",
+   "loregarden_propose_ticket_plan"
   ],
   "name": "Blog Post Agent",
   "read_only": true,
@@ -954,7 +960,8 @@
    "loregarden_survey_pass",
    "loregarden_survey_record",
    "loregarden_survey_write",
-   "loregarden_list_blocks"
+   "loregarden_list_blocks",
+   "loregarden_propose_ticket_plan"
   ],
   "name": "Core Simulation Agent",
   "read_only": true,
@@ -1093,7 +1100,8 @@
    "loregarden_survey_pass",
    "loregarden_survey_record",
    "loregarden_survey_write",
-   "loregarden_list_blocks"
+   "loregarden_list_blocks",
+   "loregarden_propose_ticket_plan"
   ],
   "name": "Debugger",
   "read_only": true,
@@ -1232,7 +1240,8 @@
    "loregarden_survey_pass",
    "loregarden_survey_record",
    "loregarden_survey_write",
-   "loregarden_list_blocks"
+   "loregarden_list_blocks",
+   "loregarden_propose_ticket_plan"
   ],
   "name": "Engine Integration Agent",
   "read_only": true,
@@ -1371,7 +1380,8 @@
    "loregarden_survey_pass",
    "loregarden_survey_record",
    "loregarden_survey_write",
-   "loregarden_list_blocks"
+   "loregarden_list_blocks",
+   "loregarden_propose_ticket_plan"
   ],
   "name": "Frontend Implementer Agent",
   "read_only": true,
@@ -1510,7 +1520,8 @@
    "loregarden_survey_pass",
    "loregarden_survey_record",
    "loregarden_survey_write",
-   "loregarden_list_blocks"
+   "loregarden_list_blocks",
+   "loregarden_propose_ticket_plan"
   ],
   "name": "Gameplay Systems Agent",
   "read_only": true,
@@ -1649,7 +1660,8 @@
    "loregarden_survey_pass",
    "loregarden_survey_record",
    "loregarden_survey_write",
-   "loregarden_list_blocks"
+   "loregarden_list_blocks",
+   "loregarden_propose_ticket_plan"
   ],
   "name": "GDScript Reviewer",
   "read_only": true,
@@ -1788,7 +1800,8 @@
    "loregarden_survey_pass",
    "loregarden_survey_record",
    "loregarden_survey_write",
-   "loregarden_list_blocks"
+   "loregarden_list_blocks",
+   "loregarden_propose_ticket_plan"
   ],
   "name": "Implementation Backend Agent",
   "read_only": true,
@@ -1927,7 +1940,8 @@
    "loregarden_survey_pass",
    "loregarden_survey_record",
    "loregarden_survey_write",
-   "loregarden_list_blocks"
+   "loregarden_list_blocks",
+   "loregarden_propose_ticket_plan"
   ],
   "name": "Implementation Frontend Agent",
   "read_only": true,
@@ -2066,7 +2080,8 @@
    "loregarden_survey_pass",
    "loregarden_survey_record",
    "loregarden_survey_write",
-   "loregarden_list_blocks"
+   "loregarden_list_blocks",
+   "loregarden_propose_ticket_plan"
   ],
   "name": "Initiative Planner",
   "read_only": true,
@@ -2205,7 +2220,8 @@
    "loregarden_survey_pass",
    "loregarden_survey_record",
    "loregarden_survey_write",
-   "loregarden_list_blocks"
+   "loregarden_list_blocks",
+   "loregarden_propose_ticket_plan"
   ],
   "name": "Learning Agent",
   "read_only": true,
@@ -2344,7 +2360,8 @@
    "loregarden_survey_pass",
    "loregarden_survey_record",
    "loregarden_survey_write",
-   "loregarden_list_blocks"
+   "loregarden_list_blocks",
+   "loregarden_propose_ticket_plan"
   ],
   "name": "Planner Agent",
   "read_only": true,
@@ -2483,7 +2500,8 @@
    "loregarden_survey_pass",
    "loregarden_survey_record",
    "loregarden_survey_write",
-   "loregarden_list_blocks"
+   "loregarden_list_blocks",
+   "loregarden_propose_ticket_plan"
   ],
   "name": "Presentation Agent",
   "read_only": true,
@@ -2622,7 +2640,8 @@
    "loregarden_survey_pass",
    "loregarden_survey_record",
    "loregarden_survey_write",
-   "loregarden_list_blocks"
+   "loregarden_list_blocks",
+   "loregarden_propose_ticket_plan"
   ],
   "name": "Python Reviewer",
   "read_only": true,
@@ -2761,7 +2780,8 @@
    "loregarden_survey_pass",
    "loregarden_survey_record",
    "loregarden_survey_write",
-   "loregarden_list_blocks"
+   "loregarden_list_blocks",
+   "loregarden_propose_ticket_plan"
   ],
   "name": "Reference Surveyor",
   "read_only": true,
@@ -2900,7 +2920,8 @@
    "loregarden_survey_pass",
    "loregarden_survey_record",
    "loregarden_survey_write",
-   "loregarden_list_blocks"
+   "loregarden_list_blocks",
+   "loregarden_propose_ticket_plan"
   ],
   "name": "Repair",
   "read_only": true,
@@ -3039,7 +3060,8 @@
    "loregarden_survey_pass",
    "loregarden_survey_record",
    "loregarden_survey_write",
-   "loregarden_list_blocks"
+   "loregarden_list_blocks",
+   "loregarden_propose_ticket_plan"
   ],
   "name": "Research Librarian",
   "read_only": true,
@@ -3178,7 +3200,8 @@
    "loregarden_survey_pass",
    "loregarden_survey_record",
    "loregarden_survey_write",
-   "loregarden_list_blocks"
+   "loregarden_list_blocks",
+   "loregarden_propose_ticket_plan"
   ],
   "name": "Security Reviewer",
   "read_only": true,
@@ -3317,7 +3340,8 @@
    "loregarden_survey_pass",
    "loregarden_survey_record",
    "loregarden_survey_write",
-   "loregarden_list_blocks"
+   "loregarden_list_blocks",
+   "loregarden_propose_ticket_plan"
   ],
   "name": "Spec Agent",
   "read_only": true,
@@ -3456,7 +3480,8 @@
    "loregarden_survey_pass",
    "loregarden_survey_record",
    "loregarden_survey_write",
-   "loregarden_list_blocks"
+   "loregarden_list_blocks",
+   "loregarden_propose_ticket_plan"
   ],
   "name": "Static QA Agent",
   "read_only": true,
@@ -3595,7 +3620,8 @@
    "loregarden_survey_pass",
    "loregarden_survey_record",
    "loregarden_survey_write",
-   "loregarden_list_blocks"
+   "loregarden_list_blocks",
+   "loregarden_propose_ticket_plan"
   ],
   "name": "Test Breaker Agent",
   "read_only": true,
@@ -3734,7 +3760,8 @@
    "loregarden_survey_pass",
    "loregarden_survey_record",
    "loregarden_survey_write",
-   "loregarden_list_blocks"
+   "loregarden_list_blocks",
+   "loregarden_propose_ticket_plan"
   ],
   "name": "Test Designer Agent",
   "read_only": true,
@@ -3873,7 +3900,8 @@
    "loregarden_survey_pass",
    "loregarden_survey_record",
    "loregarden_survey_write",
-   "loregarden_list_blocks"
+   "loregarden_list_blocks",
+   "loregarden_propose_ticket_plan"
   ],
   "name": "Ticket Scoper",
   "read_only": true,
@@ -4012,7 +4040,8 @@
    "loregarden_survey_pass",
    "loregarden_survey_record",
    "loregarden_survey_write",
-   "loregarden_list_blocks"
+   "loregarden_list_blocks",
+   "loregarden_propose_ticket_plan"
   ],
   "name": "UI Design Decision Maker",
   "read_only": true,
@@ -4151,7 +4180,8 @@
    "loregarden_survey_pass",
    "loregarden_survey_record",
    "loregarden_survey_write",
-   "loregarden_list_blocks"
+   "loregarden_list_blocks",
+   "loregarden_propose_ticket_plan"
   ],
   "name": "Verifier",
   "read_only": true,
@@ -4290,7 +4320,8 @@
    "loregarden_survey_pass",
    "loregarden_survey_record",
    "loregarden_survey_write",
-   "loregarden_list_blocks"
+   "loregarden_list_blocks",
+   "loregarden_propose_ticket_plan"
   ],
   "name": "Visual QA",
   "read_only": true,

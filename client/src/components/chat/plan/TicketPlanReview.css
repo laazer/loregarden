@@ -1,5 +1,5 @@
 /*
- * The plan review table (TicketStudioPlanReview.tsx).
+ * The plan review table (TicketPlanReview.tsx).
  *
  * No motion here, deliberately: the restraint pass removed all of it from this
  * table. Hundreds of rows that stagger in are a surface animating rather than

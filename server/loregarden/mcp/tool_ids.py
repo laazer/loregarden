@@ -125,6 +125,7 @@ class McpTool(StrEnum):
     RECORD_WRONG_RESULT = "loregarden_record_wrong_result"
     DECLARE_TURN_TICKET = "loregarden_declare_turn_ticket"
     RECORD_OCCURRENCE = "loregarden_record_occurrence"
+    PROPOSE_TICKET_PLAN = "loregarden_propose_ticket_plan"
 
     @classmethod
     def try_parse(cls, name: str) -> McpTool | None:
@@ -384,6 +385,8 @@ CONTROL_PLANE_WRITE_MCP_TOOLS: frozenset[McpTool] = frozenset(
         McpTool.PROPOSE_INITIATIVE_SCHEDULE,
         # Same: chat feature-loop criteria are drafts until the operator accepts them.
         McpTool.PROPOSE_FEATURE_CRITERIA,
+        # Same: a chat's ticket plan is a draft until the operator presses Create.
+        McpTool.PROPOSE_TICKET_PLAN,
         # A tag that keeps the autopilot away from a ticket; it starts nothing.
         McpTool.MARK_NEEDS_PERSON,
         McpTool.APPEND_LEARNING,
@@ -649,6 +652,9 @@ ORCHESTRATED_DENIED_MCP_TOOLS: frozenset[McpTool] = frozenset(
         # Chat-only for the same reason: a stage publishes under its ticket's
         # own subject, which already carries the trailer.
         McpTool.DECLARE_TURN_TICKET,
+        # Chat-only: a plan is reviewed in the chat it was proposed in, and a
+        # stage has no chat to show it in.
+        McpTool.PROPOSE_TICKET_PLAN,
         # The stored steps run in the server's own process, with its network and
         # none of a stage's sandbox, in every later tree of the workspace. An agent
         # setting them would run what it liked outside the sandbox it is in.

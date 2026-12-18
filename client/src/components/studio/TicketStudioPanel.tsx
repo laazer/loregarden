@@ -41,9 +41,9 @@ import { Textarea } from "../ui/Textarea";
 import { FinalizeImportDialog } from "./FinalizeImportDialog";
 import { ReferenceRepoPicker, ReferenceReposSection } from "./ReferenceRepos";
 import { TicketStudioChatMessages, TicketStudioComposer } from "./TicketStudioChat";
-import { TicketStudioDraftModal } from "./TicketStudioDraftModal";
-import { TicketStudioPlanReview, type PlanCommitState } from "./TicketStudioPlanReview";
-import { overCapCommitTitle } from "../../lib/studioPlanReview";
+import { TicketPlanItemModal } from "../chat/plan/TicketPlanItemModal";
+import { TicketPlanReview, type PlanCommitState } from "../chat/plan/TicketPlanReview";
+import { overCapCommitTitle } from "../../lib/ticketPlanReview";
 import { StudioWorkspacePicker } from "./StudioWorkspacePicker";
 import { DEFAULT_RUNTIME } from "../../lib/runtimeSettings";
 import { errorDetail } from "../../utils/errorDetail";
@@ -569,7 +569,7 @@ export function TicketStudioPanel({
          * whatever the workspace count. Its footer carries the one action, so the
          * panel's own commit button went with the card list.
          */
-        <TicketStudioPlanReview
+        <TicketPlanReview
           items={localDraft}
           documents={selectedSession.documents}
           planWorkspaces={selectedSession.plan_workspaces}
@@ -893,7 +893,7 @@ export function TicketStudioPanel({
         {selectedSession ? renderDraftPanel() : null}
       </div>
 
-      <TicketStudioDraftModal
+      <TicketPlanItemModal
         item={expandedDraftItem}
         allItems={localDraft}
         workflowOptions={studioWorkflows.data ?? []}

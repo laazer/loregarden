@@ -1,7 +1,7 @@
 /**
  * The panel's wiring into the plan review surface (lg-carry-product-820).
  *
- * The surface itself is covered by the three `TicketStudioPlanReview*` suites,
+ * The surface itself is covered by the three `TicketPlanReview*` suites,
  * which render it directly with props. This one covers the seam those cannot
  * see: what the PANEL reads off the session and hands down. A browser render
  * caught the modal's workspace picker arriving empty here while every modal test

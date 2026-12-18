@@ -516,6 +516,12 @@ def _args_for(
             "chat_session_id": chat_session_id,
             "criteria": ["Smoke criterion"],
         },
+        # Holds a draft for review only; nothing is created until the operator's Create.
+        "loregarden_propose_ticket_plan": {
+            "chat_session_id": chat_session_id,
+            "title": "Smoke plan",
+            "items": [{"ref": "m", "work_item_type": "milestone", "title": "Smoke milestone"}],
+        },
         # Named refuse payload (ok: false) for the same reason the wait below
         # answers one: this smoke thread has no RUNNING turn, so there is no
         # commit for the trailer and nothing is stored.
@@ -745,6 +751,7 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
         "loregarden_propose_feature_criteria",
         "loregarden_register_chat_wait",
         "loregarden_declare_turn_ticket",
+        "loregarden_propose_ticket_plan",
         "loregarden_set_initiative_autopilot",
         "loregarden_start_initiative_work",
         "loregarden_mark_needs_person",

@@ -231,7 +231,7 @@ def chat_ui_primitives_blocks() -> list[str]:
         "status_column, kanban, filterable_kanban, agent, workflow, gate, operator_question,",
         "terminal, edit, calendar, calendar_event, workspace, todo_list,",
         "branch_history, commit, qa, giphy, review_shots, research_candidates, research_claim,",
-        "research_project, research_diff, pr_cycle.",
+        "research_project, research_diff, pr_cycle, ticket_plan.",
         "Rules:",
         "- Reading an image with your own tools shows it to you, not the operator.",
         "  To show one, emit `review_shots` with the ticket's UUID `ticket_id` and",
@@ -305,5 +305,10 @@ def chat_ui_primitives_blocks() -> list[str]:
         '"items":[{"id":"scope","question":"Where should I file it?",'
         '"options":[{"label":"loregarden"},{"label":"blobert"}],'
         '"allow_other":true}]}\\n```',
+        "- More than one ticket to file, in a chat whose prompt gives its",
+        "  chat_session_id: propose the tree with `loregarden_propose_ticket_plan`",
+        "  rather than creating them one by one, then emit the `show` fence it",
+        "  returns (`ticket_plan` with its `plan_id`). The operator edits and",
+        "  creates it there; never say it is created before they press Create.",
         "- After creating a ticket via MCP, emit `ticket` with the real returned id.",
     ]

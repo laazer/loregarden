@@ -16,20 +16,20 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
-import { findUsabilityProblems } from "../../../lib/usabilityCheck";
-import { TicketStudioPlanReview } from "../TicketStudioPlanReview";
+import { findUsabilityProblems } from "../../../../lib/usabilityCheck";
+import { TicketPlanReview } from "../TicketPlanReview";
 import {
   MEASURED,
   PLAN_WORKSPACES,
   planReviewDocuments,
   planReviewDraft,
-} from "../../../test/fixtures/planReviewProdShape";
+} from "../../../../test/fixtures/planReviewProdShape";
 
 const DOCUMENTS = planReviewDocuments();
 
 function renderAtVolume(items = planReviewDraft()) {
   return render(
-    <TicketStudioPlanReview
+    <TicketPlanReview
       items={items}
       documents={DOCUMENTS}
       planWorkspaces={[...PLAN_WORKSPACES]}
@@ -194,7 +194,7 @@ describe("editing at volume", () => {
     const items = planReviewDraft();
     const onOpenItem = jest.fn();
     render(
-      <TicketStudioPlanReview
+      <TicketPlanReview
         items={items}
         documents={DOCUMENTS}
         planWorkspaces={[...PLAN_WORKSPACES]}
@@ -217,7 +217,7 @@ describe("editing at volume", () => {
     const items = planReviewDraft();
     const onToggleInclude = jest.fn();
     render(
-      <TicketStudioPlanReview
+      <TicketPlanReview
         items={items}
         documents={DOCUMENTS}
         planWorkspaces={[...PLAN_WORKSPACES]}

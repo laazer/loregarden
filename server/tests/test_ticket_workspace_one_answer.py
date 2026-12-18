@@ -198,8 +198,13 @@ MIN_FILES_SCANNED = 500
 #: (`workspace_id: str`, not nullable), the boot resuming a publish a restart
 #: cut short. Main `0e18522130` measures 47 and the diff against it adds this
 #: one lookup and no other, so this is package growth, not reach.
+#: 52 adds four in `services/tickets/ticket_plans.py`: three on a `TicketPlan`
+#: receiver (`workspace_id: str`, the plan's home) in `view_plan`,
+#: `update_plan_draft` and `commit_ticket_plan`, and one on a `BaxterChatSession`
+#: (`workspace_id: str`, the chat's host) in `_home_workspace`. Main `91464d78ea`
+#: measures 48 and the diff adds these four and no other: package growth, not reach.
 #: Move this number only with that distinction measured and written down.
-NON_NULLABLE_RECEIVER_LOOKUPS = 48
+NON_NULLABLE_RECEIVER_LOOKUPS = 52
 
 #: Receiver prefixes the walk must see through, because real sites use them.
 #: Spelled as a comment rather than a list: `self.ticket`, `orch.ticket` and

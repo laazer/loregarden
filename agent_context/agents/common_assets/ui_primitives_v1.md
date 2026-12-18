@@ -47,6 +47,7 @@ Rules:
 | `qa` | `items` | Ticket-Studio-style questions and answers |
 | `giphy` | `giphy_id` or Giphy media `url` | Safe animated Giphy reaction |
 | `review_shots` | `ticket_id` (UUID), `shots` [{`capture_id`, `caption`}] | Screenshots stored for a ticket's review, shown to the operator |
+| `ticket_plan` | `plan_id` (from `loregarden_propose_ticket_plan`) | A proposed ticket tree the operator reviews, edits and creates |
 
 Optional `title` on most kinds is a display hint only.
 

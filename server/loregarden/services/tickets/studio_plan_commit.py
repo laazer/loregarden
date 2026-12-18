@@ -31,13 +31,12 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timezone
+from typing import Protocol
 
 from loregarden.models.domain import (
     Ticket,
     TicketStudioCommitResult,
     TicketStudioDraftItem,
-    TicketStudioSession,
-    TicketStudioSessionStatus,
     WorkItemType,
     Workspace,
 )
@@ -66,8 +65,25 @@ from sqlmodel import Session, select
 #: like any other created row.
 SYNTHETIC_MILESTONE_KEY = "__synthetic_root_milestone__"
 
-#: Who the plan's edges and documents are recorded as having been written by.
+#: Who the plan's edges and documents are recorded as having been written by,
+#: unless the caller names itself.
 COMMITTED_BY = "ticket-studio"
+
+
+class PlanRow(Protocol):
+    """The row a plan is committed from: a Ticket Studio session or a chat's ticket plan.
+
+    Only what the commit reads and the ledger it writes. Leaving DRAFT is the
+    caller's, because each row says "committed" in its own words.
+    """
+
+    id: str
+    title: str
+    brief: str
+    parent_ticket_id: str | None
+    commit_ledger_json: str
+    updated_at: datetime
+
 
 _DEPENDS_ON = "depends_on"
 _RELATED_TO = "related_to"
@@ -117,7 +133,7 @@ def empty_ledger() -> dict:
     return CommitLedger().model_dump()
 
 
-def load_ledger(session_row: TicketStudioSession) -> dict:
+def load_ledger(session_row: PlanRow) -> dict:
     """The stored ledger, defaulting every key a reader needs.
 
     Tolerant of a blank or corrupt column on purpose: every session row written
@@ -170,7 +186,7 @@ class PlanCommit:
     def __init__(
         self,
         session: Session,
-        session_row: TicketStudioSession,
+        session_row: PlanRow,
         *,
         home_workspace: Workspace,
         parent_ticket: Ticket | None,
@@ -178,6 +194,7 @@ class PlanCommit:
         full_draft: list[TicketStudioDraftItem],
         plan_workspaces: list[str],
         documents: list[TicketStudioPlanDocument],
+        committed_by: str = COMMITTED_BY,
     ) -> None:
         self.session = session
         self.row = session_row
@@ -187,6 +204,7 @@ class PlanCommit:
         self.full_draft = full_draft
         self.plan_workspaces = plan_workspaces
         self.documents = documents
+        self.committed_by = committed_by
         self.tickets = TicketService(session)
         self.ledger = load_ledger(session_row)
         self.ref_to_id: dict[str, str] = {}
@@ -206,16 +224,21 @@ class PlanCommit:
         PLAN-COMMIT-RESUMABLE (a) exists to make impossible, not a lesser
         version of it.
         """
-        violations = find_edge_violations(self.selected, known_workspace_slugs=self.plan_workspaces)
-        violations.extend(self._unselected_edge_targets())
-        violations.extend(self._cross_workspace_parent_links())
-        violations.extend(self._unresolvable_workspaces())
-        violations.extend(self._document_violations())
+        violations = self.violations()
         if violations:
             raise ValueError(
                 "This plan cannot be committed until these are fixed:\n"
                 + "\n".join(f"- {violation}" for violation in violations)
             )
+
+    def violations(self) -> list[str]:
+        """What `refuse_invalid_draft` refuses, as a list, for a caller that reports it."""
+        violations = find_edge_violations(self.selected, known_workspace_slugs=self.plan_workspaces)
+        violations.extend(self._unselected_edge_targets())
+        violations.extend(self._cross_workspace_parent_links())
+        violations.extend(self._unresolvable_workspaces())
+        violations.extend(self._document_violations())
+        return violations
 
     def _unselected_edge_targets(self) -> list[str]:
         """Edges pointing at a draft item the operator did not select.
@@ -430,7 +453,7 @@ class PlanCommit:
             title=self.row.title or "Untitled scope",
             work_item_type=WorkItemType.MILESTONE,
             description=self.row.brief,
-            created_by=COMMITTED_BY,
+            created_by=self.committed_by,
         )
         self._record_item(SYNTHETIC_MILESTONE_KEY, milestone)
         if self.root_ticket_id is None:
@@ -475,7 +498,7 @@ class PlanCommit:
                 description=item.description,
                 acceptance_criteria=item.acceptance_criteria,
                 priority=item.priority,
-                created_by=COMMITTED_BY,
+                created_by=self.committed_by,
             )
             apply_draft_workflow(self.session, created, item.workflow_template_slug)
             self._record_item(item.ref, created)
@@ -509,9 +532,9 @@ class PlanCommit:
             waiter_id = self.ref_to_id[ref]
             target_id = self._target_id(target)
             if field == _DEPENDS_ON:
-                dependencies.add_dependency(waiter_id, target_id, created_by=COMMITTED_BY)
+                dependencies.add_dependency(waiter_id, target_id, created_by=self.committed_by)
             else:
-                relations.add_relation(waiter_id, target_id, created_by=COMMITTED_BY)
+                relations.add_relation(waiter_id, target_id, created_by=self.committed_by)
             self.ledger["edges"].append(key)
             self._persist_ledger()
 
@@ -554,7 +577,11 @@ class PlanCommit:
     # --- finishing ------------------------------------------------------------------
 
     def finish(self) -> TicketStudioCommitResult:
-        """Leave DRAFT, but only once the ledger covers every item and every edge."""
+        """Report the plan created, but only once the ledger covers every item and every edge.
+
+        The caller leaves DRAFT on the strength of this returning: a raise here is
+        a plan that is not fully created, and must still read as one.
+        """
         covered_items = len(self.ledger["items"]) >= self.ledger["total_items"]
         covered_edges = len(self.ledger["edges"]) >= self.ledger["total_edges"]
         if not (covered_items and covered_edges):
@@ -569,12 +596,6 @@ class PlanCommit:
         # commit's own doing, not one of the operator's approved items.
         self._record_created_from_ledger()
         self._add_integration_reviews()
-
-        self.row.status = TicketStudioSessionStatus.COMMITTED
-        self.row.is_preview = False
-        self.row.updated_at = datetime.now(timezone.utc)
-        self.session.add(self.row)
-        self.session.commit()
         return TicketStudioCommitResult(
             session_id=self.row.id,
             created_ticket_ids=self.created_ids,
@@ -609,7 +630,7 @@ class PlanCommit:
     def _add_integration_reviews(self) -> None:
         """Fold the integration-review children into the result's counts."""
         for review_id in ensure_reviews_for_tickets(
-            self.session, list(self.created_ids), created_by=COMMITTED_BY
+            self.session, list(self.created_ids), created_by=self.committed_by
         ):
             self.created_ids.append(review_id)
             review = self.session.get(Ticket, review_id)
@@ -633,7 +654,7 @@ def apply_draft_workflow(session: Session, ticket: Ticket, template_slug: str) -
 
 def commit_plan(
     session: Session,
-    session_row: TicketStudioSession,
+    session_row: PlanRow,
     *,
     home_workspace: Workspace,
     parent_ticket: Ticket | None,
@@ -641,8 +662,12 @@ def commit_plan(
     full_draft: list[TicketStudioDraftItem],
     plan_workspaces: list[str],
     documents: list[TicketStudioPlanDocument],
+    committed_by: str = COMMITTED_BY,
 ) -> TicketStudioCommitResult:
-    """Create the approved plan, resuming whatever an earlier pass already landed."""
+    """Create the approved plan, resuming whatever an earlier pass already landed.
+
+    Returns once every item and edge exists; leaving DRAFT is the caller's.
+    """
     commit = PlanCommit(
         session,
         session_row,
@@ -652,6 +677,7 @@ def commit_plan(
         full_draft=full_draft,
         plan_workspaces=plan_workspaces,
         documents=documents,
+        committed_by=committed_by,
     )
     commit.refuse_invalid_draft()
     commit.pre_resolve_edge_targets()

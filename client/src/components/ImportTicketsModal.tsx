@@ -209,7 +209,7 @@ export function ImportTicketsModal({
               data-mode="smart"
               tabIndex={mode === "smart" ? 0 : -1}
               aria-describedby={descriptionId}
-              title="Smart import enriches your work items with Studio-style preview data and enhanced descriptions"
+              title="Smart import hands the work items to Baxter, who proposes them as a ticket plan you review in chat"
               disabled={isLoading}
               onClick={() => !isLoading && setMode("smart")}
               className="import-mode-option"
@@ -218,7 +218,7 @@ export function ImportTicketsModal({
             </Button>
           </div>
           <p id={descriptionId} style={{ fontSize: "var(--fs-small)", color: "var(--txm)", margin: "6px 0 0 0" }}>
-            Smart import includes Studio-style metadata; Regular import uses standard fields only.
+            Smart import opens a Baxter chat that proposes the items as a plan you review and create; Regular import creates them as they are.
           </p>
         </div>
         )}

@@ -2,7 +2,7 @@
  * The plan review surface: its question, and its one action.
  *
  * Covers UI-QUESTION and UI-ACTION. The component under test is
- * `TicketStudioPlanReview` — new in this ticket — and every assertion here is on
+ * `TicketPlanReview` — new in this ticket — and every assertion here is on
  * rendered DOM, not on props handed down: a table that renders the right
  * `aria-sort` is useless if the rows are not actually in that order.
  *
@@ -21,14 +21,14 @@
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
-import { TicketStudioPlanReview } from "../TicketStudioPlanReview";
+import { TicketPlanReview } from "../TicketPlanReview";
 import {
   PLAN_WORKSPACES,
   planReviewDocuments,
   planReviewDraft,
-} from "../../../test/fixtures/planReviewProdShape";
+} from "../../../../test/fixtures/planReviewProdShape";
 
-import type { TicketStudioDraftItem } from "../../../api/types";
+import type { TicketStudioDraftItem } from "../../../../api/types";
 
 function item(
   ref: string,
@@ -50,12 +50,12 @@ function item(
   };
 }
 
-function renderReview(props: Partial<React.ComponentProps<typeof TicketStudioPlanReview>> = {}) {
+function renderReview(props: Partial<React.ComponentProps<typeof TicketPlanReview>> = {}) {
   const onCommit = jest.fn();
   const onOpenItem = jest.fn();
   const onToggleInclude = jest.fn();
   const view = render(
-    <TicketStudioPlanReview
+    <TicketPlanReview
       items={props.items ?? [item("a")]}
       documents={props.documents ?? []}
       planWorkspaces={props.planWorkspaces ?? [...PLAN_WORKSPACES]}

@@ -21,6 +21,7 @@ import { ReviewShotsPrimitive } from "./ReviewShotsPrimitive";
 import { TerminalPrimitive } from "./TerminalPrimitive";
 import { ThinkingPrimitive } from "./ThinkingPrimitive";
 import { TicketListPrimitive } from "./TicketListPrimitive";
+import { TicketPlanPrimitive } from "./TicketPlanPrimitive";
 import { TicketPrimitive } from "./TicketPrimitive";
 import { TicketWorkflowPrimitive } from "./TicketWorkflowPrimitive";
 import { TicketCriteriaPrimitive, TicketDonePrimitive } from "./TicketSectionPrimitives";
@@ -86,6 +87,7 @@ export const PRIMITIVE_RENDERERS: Record<PrimitiveKind, Renderer> = {
   research_project: ResearchProjectPrimitive as Renderer,
   research_diff: ResearchDiffPrimitive as Renderer,
   pr_cycle: PrCyclePrimitive as Renderer,
+  ticket_plan: TicketPlanPrimitive as Renderer,
 };
 
 /**

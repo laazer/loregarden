@@ -128,6 +128,7 @@ from loregarden.services.initiative_drive_wakes import wake_views_by_message
 from loregarden.services.runs.run_concurrency import find_active_chat_thread_run
 from loregarden.services.studio_agent_prompt import build_studio_prompt_sections
 from loregarden.services.studio_routing import ticket_stage_agent
+from loregarden.services.tickets.ticket_plans import delete_chat_plans
 from loregarden.services.triage_service import (
     TRIAGE_AGENT_ID,
     TRIAGE_CLI_PROFILE,
@@ -575,6 +576,7 @@ def delete_chat_session(
         session.delete(message)
     delete_focus(session, chat_session.id)
     delete_feature_loop(session, chat_session.id)
+    delete_chat_plans(session, chat_session.id)
     session.flush()
     session.delete(chat_session)
     session.commit()
@@ -948,7 +950,8 @@ def build_baxter_chat_prompt(
     if interactive and chat_session_id and not research:
         sections.append(
             f"This thread's chat_session_id is {chat_session_id}. Pass it as "
-            "chat_session_id when calling loregarden_register_chat_wait."
+            "chat_session_id when calling loregarden_register_chat_wait or "
+            "loregarden_propose_ticket_plan."
         )
     if not interactive:
         sections.append(
