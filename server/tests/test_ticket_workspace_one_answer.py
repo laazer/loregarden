@@ -203,8 +203,13 @@ MIN_FILES_SCANNED = 500
 #: `update_plan_draft` and `commit_ticket_plan`, and one on a `BaxterChatSession`
 #: (`workspace_id: str`, the chat's host) in `_home_workspace`. Main `91464d78ea`
 #: measures 48 and the diff adds these four and no other: package growth, not reach.
+#: 53 adds `services/operations/chat_history_operations._thread_scope`'s
+#: `session.get(Workspace, chat_session.workspace_id)` on a `BaxterChatSession`
+#: receiver (`workspace_id: str`, the chat's host), the chat page looking up a
+#: thread's archive from its id. Main `66ca798105` measures 52 and the diff adds
+#: this one lookup and no other: package growth, not reach.
 #: Move this number only with that distinction measured and written down.
-NON_NULLABLE_RECEIVER_LOOKUPS = 52
+NON_NULLABLE_RECEIVER_LOOKUPS = 53
 
 #: Receiver prefixes the walk must see through, because real sites use them.
 #: Spelled as a comment rather than a list: `self.ticket`, `orch.ticket` and

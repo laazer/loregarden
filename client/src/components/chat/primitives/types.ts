@@ -344,14 +344,16 @@ export interface GiphyPart {
 }
 
 /**
- * Screenshots stored for a ticket's review, by capture id. Mirrors
- * `ReviewShotsPart`: never a path or URL, so the card can only show what a
- * stage attached as evidence.
+ * Stored screenshots, by capture id. Mirrors `ReviewShotsPart`: never a path
+ * or URL, so the card can only show what was stored — a stage's evidence on a
+ * ticket, or an image a chat turn stored for its thread. Exactly one owner.
  */
 export interface ReviewShotsPart {
   primitive: "review_shots";
-  /** The ticket's UUID, which is what its captures are filed under. */
-  ticket_id: string;
+  /** The ticket's UUID, when a stage attached the captures as evidence. */
+  ticket_id?: string | null;
+  /** The chat session's id, when a chat turn stored them (`loregarden_attach_chat_image`). */
+  chat_session_id?: string | null;
   shots: { capture_id: string; caption?: string }[];
   title?: string | null;
 }

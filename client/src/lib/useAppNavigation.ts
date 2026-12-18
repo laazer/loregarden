@@ -78,11 +78,11 @@ export function navigateToReferenceSource(sourceId: string, replace = false) {
   navigate(memoryPath("library", sourceId), { replace });
 }
 
-/** One Baxter thread, in the archive of `scope` (a workspace slug or a global scope). */
-export function navigateToChatSession(scope: string, sessionId: string, replace = false) {
+/** One Baxter thread; the chat page looks up which archive it lives in from the id. */
+export function navigateToChatSession(sessionId: string, replace = false) {
   const navigate = getRouterNavigate();
   if (!navigate) return;
-  navigate(chatSessionPath(scope, sessionId), { replace });
+  navigate(chatSessionPath(sessionId), { replace });
 }
 
 export function navigateToInitiative(initiativeId: string, replace = false) {

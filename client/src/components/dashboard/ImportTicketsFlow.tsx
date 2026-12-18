@@ -82,7 +82,7 @@ export function ImportTicketsFlow({ workspaceSlug, browsePath, onClose }: Import
     },
     onSuccess: (chatId) => {
       onClose();
-      navigateToChatSession(workspaceSlug, chatId);
+      navigateToChatSession(chatId);
     },
   });
 
