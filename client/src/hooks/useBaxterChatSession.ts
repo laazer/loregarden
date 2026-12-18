@@ -105,6 +105,8 @@ interface ForkRequest {
 }
 
 /** Keyed by chat scope (`lib/chatScope`): each scope is its own archive. */
+const NO_SLUGS: readonly string[] = [];
+
 export function baxterChatSessionsKey(scope: string) {
   return ["baxter-chat-sessions", scope] as const;
 }
@@ -134,10 +136,22 @@ export function baxterChatSessionKey(scope: string, sessionId: string) {
  * switch the other's. Those callers use `useBaxterChatSessionAt` and hold the
  * id themselves.
  */
-export function useBaxterChatSession(scope: string): BaxterChatSessionBinding {
+export function useBaxterChatSession(
+  scope: string,
+  options: BaxterChatSessionOptions = {},
+): BaxterChatSessionBinding {
   const sessionId = useUiStore((s) => s.baxterChatSessionId);
   const setSessionId = useUiStore((s) => s.setBaxterChatSessionId);
-  return useBaxterChatSessionAt(scope, sessionId, setSessionId);
+  return useBaxterChatSessionAt(scope, sessionId, setSessionId, options);
+}
+
+export interface BaxterChatSessionOptions {
+  /**
+   * Workspaces a thread this hook creates is focused on, sent as
+   * `workspace_slugs` with the create (the composer's workspace picker).
+   * Empty creates the archive's plain thread.
+   */
+  newChatWorkspaceSlugs?: readonly string[];
 }
 
 /**
@@ -154,8 +168,15 @@ export function useBaxterChatSessionAt(
   scope: string,
   sessionId: string,
   setSessionId: (id: string) => void,
+  { newChatWorkspaceSlugs = NO_SLUGS }: BaxterChatSessionOptions = {},
 ): BaxterChatSessionBinding {
   const qc = useQueryClient();
+  // Every create goes through here, so no path can open a thread without the
+  // workspaces the operator picked for it.
+  const createThread = () =>
+    newChatWorkspaceSlugs.length
+      ? api.createBaxterChatSession(scope, "", [...newChatWorkspaceSlugs])
+      : api.createBaxterChatSession(scope);
 
   const enabled = Boolean(scope && sessionId);
   const queryKey = useMemo(
@@ -196,7 +217,7 @@ export function useBaxterChatSessionAt(
     mutationFn: async (turn: TurnRequest) => {
       let id = sessionId;
       if (!id) {
-        const created = await api.createBaxterChatSession(scope);
+        const created = await createThread();
         id = created.id;
         setSessionId(id);
       }
@@ -220,7 +241,7 @@ export function useBaxterChatSessionAt(
   const sendInNewChat = useMutation({
     meta: { errorTitle: "Send message" },
     mutationFn: async ({ content, files }: { content: string; files?: File[] }) => {
-      const created = await api.createBaxterChatSession(scope);
+      const created = await createThread();
       setSessionId(created.id);
       return postTurn(scope, created.id, { content, files });
     },
@@ -325,7 +346,7 @@ export function useBaxterChatSessionAt(
     mutationFn: async (runtime: WorkspaceRuntimeSettings) => {
       let id = sessionId;
       if (!id) {
-        const created = await api.createBaxterChatSession(scope);
+        const created = await createThread();
         id = created.id;
         setSessionId(id);
         qc.setQueryData(baxterChatSessionKey(scope, id), created);
@@ -350,7 +371,7 @@ export function useBaxterChatSessionAt(
     mutationFn: async (mode: BaxterChatThreadMode) => {
       let id = sessionId;
       if (!id) {
-        const created = await api.createBaxterChatSession(scope);
+        const created = await createThread();
         id = created.id;
         setSessionId(id);
         invalidateArchive();

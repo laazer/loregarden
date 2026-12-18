@@ -45,8 +45,19 @@ OVERWRITE_NOTE = "Completed more than once:"
 LATE_COMPLETION_NOTE = "Late completion refused at"
 
 
-def refuse_late_completion(session: Session, run: AgentRun, *, status: RunStatus) -> AgentRun:
-    """Keep the verdict `run` already has, and record the completion that came late."""
+def refuse_late_completion(
+    session: Session, run: AgentRun, *, status: RunStatus, stdout: str = "", stderr: str = ""
+) -> AgentRun:
+    """Keep the verdict `run` already has, and record the completion that came late.
+
+    The verdict is the status; the transcript is not part of it. A settle that
+    did not watch the agent (a cancel that killed it, the lease sweep) writes
+    none, and the supervisor that did watch it arrives second with the whole
+    stream. Dropping that left a cancelled run with no record of what its agent
+    did before the stop (468: the output is the run's durable record). So a
+    late transcript fills an empty one; one that would replace a transcript
+    already written is not kept, and the note says so.
+    """
     # Reloads the verdict, and discards whatever the caller set on the instance
     # expecting this completion to carry it.
     session.refresh(run)
@@ -54,6 +65,13 @@ def refuse_late_completion(session: Session, run: AgentRun, *, status: RunStatus
         f"{LATE_COMPLETION_NOTE} {utcnow().isoformat()}: reported {status.value} "
         f"after this run was already {run.status.value}, which stands."
     )
+    if stdout and not run.stdout:
+        run.stdout = stdout
+        note += " Its transcript was kept."
+    elif stdout and stdout != run.stdout:
+        note += " Its transcript differed from the one recorded and was not kept."
+    if stderr.strip():
+        note += f" Its stderr: {stderr.strip()}"
     logger.warning("Run %s: %s", run.run_code, note)
     run.stderr = f"{run.stderr}\n{note}" if run.stderr else note
     session.add(run)

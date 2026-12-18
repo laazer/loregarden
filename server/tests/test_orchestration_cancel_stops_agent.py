@@ -32,6 +32,7 @@ from loregarden.models.domain import (
 )
 from loregarden.models.domain.process_enums import DetachedStopOutcome
 from loregarden.services import process_identity
+from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.process_identity import identify
 from loregarden.services.runs import run_detached_stop
@@ -154,6 +155,35 @@ def test_cancelling_an_orchestration_kills_the_wrapper_and_its_child_and_settles
     assert orch.status is OrchestrationRunStatus.CANCELLED
     # The driver, if still waiting on the stage, reads the end as a cancel.
     assert orch.cancel_requested_at is not None
+
+
+def test_the_supervisors_transcript_survives_a_cancel_that_settled_the_run_first(
+    db_session, wrapped
+):
+    """The race left by the fix above: the cancel settles the row, then the
+    supervisor that owned the agent's pipe completes it with the whole stream."""
+    ticket = _ticket(db_session)
+    orch = _orch(db_session, ticket)
+    pid = wrapped.wrapper.pid
+    run = _stage_run(db_session, ticket, orch, pid=pid, identity=stamp_of(pid))
+
+    OrchestrationCallbackService(db_session).complete_orchestration(
+        orch, ticket, status=OrchestrationRunStatus.CANCELLED, message="operator cancel"
+    )
+    wrapped.wrapper.wait(timeout=30)
+    # What `CliAgentExecutor` does once its child exits: complete with what it read.
+    OrchestrationService(db_session).complete_run(
+        db_session.get(AgentRun, run.id),
+        status=RunStatus.CANCELLED,
+        stdout='{"type": "assistant", "text": "drafting the plan"}',
+        stderr="Cancelled by operator",
+    )
+
+    db_session.expire_all()
+    row = db_session.get(AgentRun, run.id)
+    assert row.status is RunStatus.CANCELLED
+    assert row.stdout == '{"type": "assistant", "text": "drafting the plan"}'
+    assert row.stderr.startswith(f"Cancelled with its orchestration {orch.run_code}")
 
 
 def test_a_recorded_pid_whose_identity_no_longer_matches_is_not_signalled(db_session, wrapped):

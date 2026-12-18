@@ -16,36 +16,22 @@ deleter that forgot.
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 from datetime import date
 
 from loregarden.models.domain import InvariantReentry
-from loregarden.models.domain.friction_tables import FrictionEvidence, FrictionLoop
+from loregarden.models.domain.friction_tables import FrictionLoop
+from loregarden.services.friction.loop_cleanup import drop_loops_without_evidence, has_no_evidence
 from loregarden.services.invariants import Invariant, Violation
-from sqlalchemy import delete, exists, select
+from sqlalchemy import select
 from sqlmodel import Session, col
 
 logger = logging.getLogger(__name__)
 
 
-def _has_no_evidence():
-    return ~exists().where(col(FrictionEvidence.loop_id) == col(FrictionLoop.id))
-
-
-def drop_loops_without_evidence(session: Session, loop_ids: Iterable[str]) -> int:
-    """Delete those of ``loop_ids`` no evidence row names any more. Does not commit."""
-    ids = list(set(loop_ids))
-    if not ids:
-        return 0
-    result = session.connection().execute(
-        delete(FrictionLoop).where(col(FrictionLoop.id).in_(ids)).where(_has_no_evidence())
-    )
-    return result.rowcount or 0
-
-
 def _detect(session: Session) -> list[Violation]:
     rows = session.connection().execute(
-        select(col(FrictionLoop.id), col(FrictionLoop.loop)).where(_has_no_evidence())
+        select(col(FrictionLoop.id), col(FrictionLoop.loop)).where(has_no_evidence())
     )
     return [
         Violation(
