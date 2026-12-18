@@ -1070,6 +1070,8 @@ export interface AutoFixAttempt {
 export interface CIStatusResponse {
   ci_status: CIRunResult | null;
   auto_fix_history: AutoFixAttempt[];
+  /** Why the loop is not fixing a failing result (`CIService.withheld`); null when it would or nothing fails. */
+  auto_fix_withheld: string | null;
 }
 
 /** Where a ticket's landed work stands against the base (`services/base_delivery.py`). */

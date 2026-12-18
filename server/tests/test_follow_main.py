@@ -34,6 +34,7 @@ from loregarden.services import doctor, follow_main, reload_hold
 from loregarden.services.doctor_dev_server import check_server_follows_main
 from loregarden.services.follow_main_status import FollowStatus, read_follow_status
 from loregarden.services.self_improve_restart import RELOAD_SENTINEL
+from loregarden.services.tree_publish_claims import drop_claim, write_claim
 from loregarden.services.triage_service import TRIAGE_AGENT_ID
 from sqlmodel import Session
 from tests.factories import make_agent_run, make_orchestration_run, make_ticket, make_workspace
@@ -214,6 +215,29 @@ def test_in_flight_work_holds_a_server_pull_until_it_finishes(
     run.status = RunStatus.SUCCEEDED
     db_session.add(run)
     db_session.commit()
+
+    assert _tick(db_session, workspace).state is FollowMainState.RELOADING
+    assert repos.head() == landed
+
+
+def test_a_running_tree_publish_holds_a_server_pull_until_it_finishes(
+    db_session: Session, workspace: Workspace, repos: Repos
+):
+    """2026-12-18 00:08Z: a reload cut lg-carry-product-817's publish mid land-verify;
+    a publish has no run row, so nothing here saw it running."""
+    root = make_ticket(db_session, workspace_id=workspace.id, external_id="lg-tree-1")
+    write_claim(db_session, root.id, workspace.id)
+    before = repos.head()
+    landed = repos.land("server/app.py", "VERSION = 2\n")
+
+    held = _tick(db_session, workspace)
+
+    assert held.state is FollowMainState.WAITING_FOR_IDLE
+    assert "tree_publishes: lg-tree-1" in held.detail
+    assert repos.head() == before
+    assert not repos.sentinel.exists()
+
+    drop_claim(db_session, root.id)
 
     assert _tick(db_session, workspace).state is FollowMainState.RELOADING
     assert repos.head() == landed
