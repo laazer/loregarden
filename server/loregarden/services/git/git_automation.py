@@ -456,6 +456,36 @@ def _replace_copy(repo_root: Path, branch: str, tip: str, copy: RemoteCopy) -> S
 #: commit is one cut on the remote base's tip before skipping anything.
 PUSH_STAGED_ENV = "LOREGARDEN_PUSH_STAGED"
 PUSH_STAGED_BASE_ENV = "LOREGARDEN_PUSH_STAGED_BASE"
+#: Loregarden's own copy of that check: the one `capacity-run.sh` runs for every
+#: workspace's pre-push command, so it answers for any repository it is given.
+STAGED_PUSH_CHECK = Path(__file__).resolve().parents[4] / ".lefthook" / "scripts" / "staged-push.sh"
+
+
+def _skip_refusal(checkout: Path, env: dict[str, str]) -> str:
+    """Why the pre-push hook ran its suites for a staging push, or "" if it skipped them.
+
+    lefthook discards a `skip` condition's output, so a refused skip left only
+    what the suite then printed: lg-carry-product-817's publish on 2026-12-17
+    failed saying "client/node_modules missing or incomplete", a symptom of a
+    suite that should never have run, and nothing said why it had. Asked again
+    of the same check, in the same checkout and environment, after the push.
+    """
+    if not STAGED_PUSH_CHECK.is_file():
+        return (
+            f"{STAGED_PUSH_CHECK} is missing, so whether the pre-push suites skipped "
+            "this staging push is unknown"
+        )
+    check = subprocess.run(
+        ["bash", str(STAGED_PUSH_CHECK), "the pre-push suites", str(checkout)],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if check.returncode == 0:
+        return ""
+    said = (check.stderr or check.stdout).strip()
+    return said or f"{STAGED_PUSH_CHECK.name} refused the skip (exit {check.returncode})"
 
 
 def push_commit_as(
@@ -486,14 +516,16 @@ def push_commit_as(
         # From a checkout on ``head``, not ``repo_root``: the pre-push hook reads
         # the checkout's lefthook.yml, and the primary checkout may be behind or
         # dirty (services/push_checkout.py).
+        env = {**os.environ, PUSH_STAGED_ENV: head, PUSH_STAGED_BASE_ENV: base}
         with push_checkout(repo_root, head) as checkout:
             push = run_git(  # py-org: allow-ref-write - a PR branch on the remote, leased on the head just read; integration_branch_moves governs integration branches, not PR heads
                 ["push", f"--force-with-lease={ref}:{held}", "origin", f"{head}:{ref}"],
                 cwd=checkout,
                 capture_output=True,
                 text=True,
-                env={**os.environ, PUSH_STAGED_ENV: head, PUSH_STAGED_BASE_ENV: base},
+                env=env,
             )
+            refused_skip = _skip_refusal(checkout, env) if push.returncode != 0 else ""
     except PushCheckoutError as exc:
         return StepResult("push", False, f"could not check out {head[:12]} to push from: {exc}")
     if push.returncode != 0:
@@ -506,7 +538,10 @@ def push_commit_as(
                 f"{settled[:12]}, exactly the commit this push carried: another push of the "
                 "same tip won the race",
             )
-        return StepResult("push", False, _push_failure(push))
+        failure = _push_failure(push)
+        if refused_skip:
+            failure = f"the pre-push suites ran, not skipped: {refused_skip}\n{failure}"
+        return StepResult("push", False, failure)
     return StepResult("push", True, f"pushed {head[:12]} as {branch}")
 
 
