@@ -35,7 +35,7 @@ from dataclasses import dataclass
 
 from loregarden.models.domain import Ticket
 from loregarden.services.git.git_automation_config import base_branch
-from loregarden.services.git.git_merge_noco import read_branch_tips
+from loregarden.services.git.landed_base import landed_base_tips
 from loregarden.services.integration_branch_health import preview_refresh
 from loregarden.services.integration_conflict_card import report_integration_conflict
 from loregarden.services.integration_merge_budget import merge_turn_refusal
@@ -98,7 +98,7 @@ def tree_conflict_hold(session: Session, ticket: Ticket) -> TreeConflictHold | N
         # No repository to cut from: the dispatch's own checkout reports that.
         return None
     base = base_branch(workspace)
-    tips = read_branch_tips(repo_root, branch, base)
+    tips = landed_base_tips(repo_root, branch, base)
     branch_sha, base_sha = tips.of(branch), tips.of(base)
     if tips.error:
         logger.warning(

@@ -298,3 +298,28 @@ def test_a_checked_out_base_with_local_commits_the_remote_lacks_is_still_left_al
     assert reason
     assert _tip(repo, "main") == local_tip
     assert "could not take origin's" in caplog.text
+
+
+def test_a_base_too_dirty_to_fast_forward_still_repairs_against_origins_tip(
+    session, repo, tree, tmp_path
+):
+    """blobert, 2026-12-18: its checkout rests on main with uncommitted work.
+
+    git refuses the fast-forward, and the repair then measured the branch
+    against local main, ten commits behind origin, and answered `current` for
+    five trees that lacked blobert#118. The branch takes origin's tip anyway;
+    the checkout, its main ref and its uncommitted work are left as they were.
+    """
+    ms, _ = tree
+    commit_on(repo, BRANCH, "tree.txt", "tree work\n")
+    ahead = _origin_ahead(repo, tmp_path)
+    git(repo, "checkout", "-q", "main")
+    local_tip = _tip(repo, "main")
+    (repo / "from_the_remote.txt").write_text("a person's work in progress\n")
+
+    repair = repair_integration_branch(session, ms)
+
+    assert repair.outcome is RepairOutcome.MERGED
+    git(repo, "merge-base", "--is-ancestor", ahead, BRANCH)  # raises if it did not take it
+    assert _tip(repo, "main") == local_tip
+    assert (repo / "from_the_remote.txt").read_text() == "a person's work in progress\n"
