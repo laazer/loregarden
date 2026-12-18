@@ -9,13 +9,13 @@ export function chatPath(): string {
 }
 
 /**
- * The shareable URL of one Baxter thread. A session id resolves only within its
- * scope's archive (`lib/chatScope`), so the scope is part of the link.
+ * The shareable URL of one Baxter thread. The id alone names it: the chat page
+ * asks the server which archive it lives in (`baxterChatApi.threadScope`).
  * An empty id is the chat page itself.
  */
-export function chatSessionPath(scope: string, sessionId: string): string {
+export function chatSessionPath(sessionId: string): string {
   if (!sessionId) return chatPath();
-  return `/chat/${encodeURIComponent(sessionId)}?scope=${encodeURIComponent(scope)}`;
+  return `/chat/${encodeURIComponent(sessionId)}`;
 }
 
 export function takeHomeBaxterPrompt(): string {
