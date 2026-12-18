@@ -64,6 +64,21 @@ refuses a record whose surface differs from its stage's: a web-page ticket's lan
 cannot write itself out of the browser. blob-sprite-studio-226 (2026-12-04) was
 held three rounds on a sprite review that had already found its one defect,
 because the only record that wrote was `not_captured`.
+
+And the surface that is a terminal. A CLI change's surface is a command, its
+exit code and the bytes it wrote on stdout and stderr: no instance, no viewport,
+and no screenshot either, because the capture store holds images. Its stage
+declares `review_surface: terminal` and the record carries a `TerminalRun`
+block, which IS its evidence — so the browser rules stand aside, the capture_id
+rule stands aside with them, and every other rule still applies. The defect that
+added it was not "the terminal surface is missing" but the class above it: an
+unenumerated member of a closed vocabulary falling into a default branch that
+owed evidence it could not produce. Hence `VisualReviewSurface.drives_an_instance`
+— the launch question asked once, on the vocabulary itself, so a fourth member
+cannot silently inherit the browser path. lg-carry-product-825 sat at `implement`
+for two rounds with its code work complete and measured in detail (exit 2, stdout
+0 bytes, stderr one 923-byte line), because the three records its stage admitted
+were all false.
 """
 
 from __future__ import annotations
@@ -92,7 +107,14 @@ from loregarden.services.workspace_instance_templates import (
     SEPARATOR,
     TEMPLATE_FILE,
 )
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    ValidatorFunctionWrapHandler,
+    model_validator,
+)
 from sqlmodel import Session, col, select
 
 logger = logging.getLogger(__name__)
@@ -304,17 +326,99 @@ class NotCaptured(_Record):
         return self
 
 
+class TerminalRun(_Record):
+    """The evidence a terminal has: the command, its exit code, and each stream's bytes.
+
+    Every field REQUIRED with no default, so pydantic's own "Field required"
+    fires before any after-validator could speak — and that generic error names
+    the field while saying nothing about zero, which is the one thing a lane
+    whose stdout really was empty needs to be told (0 bytes on stdout is
+    lg-carry-product-825's honest answer, and a lane handed "Field required" may
+    "fix" its record by inventing a count). So the decided sentences are carried
+    by a `mode="wrap"` validator that reads pydantic's OWN missing-field errors
+    and restates them: the fields stay required, and the refusal says a zero is
+    an answer.
+    """
+
+    command: str
+    """The command run, verbatim, so the verdict can be re-run."""
+    exit_code: int
+    """The exit code it returned. Required and undefaulted: a defaulted exit
+    code reports an exit nobody examined as a success."""
+    stdout_bytes: int
+    """Bytes written on stdout. Zero is an answer, not an absence."""
+    stderr_bytes: int
+    """Bytes written on stderr. Zero is an answer, not an absence."""
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def _every_field_is_answered(
+        cls, data: object, handler: ValidatorFunctionWrapHandler
+    ) -> TerminalRun:
+        """Restate pydantic's missing-field errors in the sentences the lane needs.
+
+        Asked of pydantic's own report rather than of the raw payload, so there
+        is no second reading of the input shape to drift from the model's. Any
+        error that is not a missing field is re-raised untouched.
+        """
+        try:
+            return handler(data)
+        except ValidationError as exc:
+            absent = {
+                str(error["loc"][0])
+                for error in exc.errors()
+                if error["type"] == "missing" and error["loc"]
+            }
+            if absent & {"stdout_bytes", "stderr_bytes"}:
+                raise ValueError(
+                    "a terminal record states the byte count on stdout and on stderr, zero "
+                    "included: absent and zero are different claims, and zero bytes on a "
+                    "stream is a finding about the stream rather than a missing field"
+                ) from exc
+            if "command" in absent:
+                raise ValueError(
+                    "a terminal record must name the command it ran: a verdict on a terminal "
+                    "nobody can re-run is unreviewable"
+                ) from exc
+            if "exit_code" in absent:
+                raise ValueError(
+                    "a terminal record states the exit_code the command returned, zero "
+                    "included: absent and zero are different claims, and an exit nobody "
+                    "examined must not read as a success"
+                ) from exc
+            raise
+
+    @model_validator(mode="after")
+    def _re_runnable_and_counted(self) -> TerminalRun:
+        if not self.command:
+            raise ValueError(
+                "a terminal record must name the command it ran: a verdict on a terminal "
+                "nobody can re-run is unreviewable"
+            )
+        for name, count in (("stdout", self.stdout_bytes), ("stderr", self.stderr_bytes)):
+            if count < 0:
+                raise ValueError(
+                    f"a terminal record reports {count} bytes on {name}: no stream wrote a "
+                    "negative number of bytes, so that count was invented rather than measured"
+                )
+        return self
+
+
 class VisualQaResult(_Record):
     """One `visual_qa` lane's verdict, in the shape its pass is judged against."""
 
     workspace_slug: str
     """The TICKET'S workspace slug. `instance_template` must be qualified with it."""
     surface: VisualReviewSurface = VisualReviewSurface.WEB_PAGE
-    """web_page or rendered_asset: the surface this stage declares, which the
-    stage brief names. rendered_asset reviews images the change produces (sprite
-    sheets, contact sheets, loops, in-scene previews): send no instance_template
-    and no viewports, and name each compared image and the scale it was viewed at
-    in compared_regions. A record whose surface differs from the stage's is held."""
+    """web_page, rendered_asset or terminal: the surface this stage declares,
+    which the stage brief names. rendered_asset reviews images the change
+    produces (sprite sheets, contact sheets, loops, in-scene previews): send no
+    instance_template and no viewports, and name each compared image and the
+    scale it was viewed at in compared_regions. terminal reviews a command's own
+    output (a refusal message, an exit code, the bytes on each stream): send no
+    instance_template and no viewports, and state the command, its exit code and
+    each stream's byte count in the terminal block. A record whose surface
+    differs from the stage's is held."""
     instance_template: str = ""
     """The instance template driven, as <workspace>/<name>, as
     `workspace_instance_templates` names them. Required for a captured web_page
@@ -362,6 +466,11 @@ class VisualQaResult(_Record):
     not_captured: NotCaptured | None = None
     """Instead of a verdict: the workspace that could not be captured and what
     it is missing."""
+    terminal: TerminalRun | None = None
+    """On a terminal surface, the evidence a terminal has: the command run, its
+    exit code, and the byte count on stdout and on stderr. Required there, where
+    no capture_id is owed because this block is the evidence; refused on every
+    other surface, where no command was run."""
 
     @property
     def captured(self) -> bool:
@@ -370,10 +479,19 @@ class VisualQaResult(_Record):
     @model_validator(mode="after")
     def _as_the_lane_is_judged(self) -> VisualQaResult:
         self._check_non_capture()
+        self._check_stray_terminal()
         self._check_evidence()
         if not self.captured:
             return self
-        if self.surface is VisualReviewSurface.RENDERED_ASSET:
+        # An explicit branch per surface, and deliberately not a lookup keyed on
+        # `drives_an_instance`: WHAT a surface must carry is not derivable from
+        # whether it launches anything, and a member reaching another member's
+        # branch would either refuse its own conforming record or accept a
+        # foreign one. A new member with no branch here falls to the browser
+        # rules and fails AC7's enumeration test rather than shipping quietly.
+        if self.surface is VisualReviewSurface.TERMINAL:
+            self._check_terminal()
+        elif self.surface is VisualReviewSurface.RENDERED_ASSET:
             self._check_rendered_asset()
         else:
             self._check_instance()
@@ -381,6 +499,20 @@ class VisualQaResult(_Record):
         self._check_fidelity()
         self._check_findings()
         return self
+
+    def _check_stray_terminal(self) -> None:
+        """A terminal block on a record of any other surface, refused not ignored.
+
+        The same rule `_check_non_capture` keeps for a stray `not_captured`
+        block: a block belonging to another surface is a claim about a command
+        this lane did not run, and ignoring it would let one record carry two
+        stories.
+        """
+        if self.surface is not VisualReviewSurface.TERMINAL and self.terminal is not None:
+            raise ValueError(
+                f"a {self.surface.value} record carries a terminal block: no command is run to "
+                "review this surface, so send the block only on a terminal record"
+            )
 
     def _check_non_capture(self) -> None:
         if self.captured and self.not_captured is not None:
@@ -402,7 +534,22 @@ class VisualQaResult(_Record):
                     "must reach the control plane's own store (a review kit replaces the path "
                     "with an id) and be referenced by that id"
                 )
-        if self.captured and not self.evidence_capture_ids:
+        # The path refusal above applies to every surface; this one does not.
+        # The capture store holds images (`review_kit`: PNG/JPEG/GIF/WebP under
+        # MAX_CAPTURE_BYTES), so a terminal lane has no id it could honestly
+        # cite, and demanding one would refuse the conforming record for a
+        # screenshot nobody can take — this ticket's own trap, rebuilt one layer
+        # down. Its TerminalRun block is its evidence, which is why
+        # `_check_terminal` refuses that block when it is absent.
+        #
+        # Asked as `is TERMINAL` and NOT as `drives_an_instance`: a rendered
+        # asset launches nothing either, and its evidence is still pixels
+        # somebody else must be able to open.
+        if (
+            self.captured
+            and self.surface is not VisualReviewSurface.TERMINAL
+            and not self.evidence_capture_ids
+        ):
             raise ValueError(
                 "a visual verdict with no evidence at all is unreviewable: reference the "
                 "capture_ids the review kit stored"
@@ -447,6 +594,54 @@ class VisualQaResult(_Record):
             raise ValueError(
                 "a rendered_asset record must name what it compared (each sheet, loop and "
                 "in-scene preview, and the scale it was viewed at) in compared_regions"
+            )
+
+    def _check_terminal(self) -> None:
+        """No instance, no viewport, no device pixels — and the terminal block instead.
+
+        `_check_rendered_asset`'s voice, and its principle: a browser field on a
+        terminal record is a claim about something nobody drove, so it is
+        refused rather than ignored. Each refusal names the field AND why the
+        field cannot exist here, because a lane told only "invalid" fills it in
+        again.
+        """
+        if self.instance_template:
+            raise ValueError(
+                f"a terminal record names instance template {self.instance_template!r}: no "
+                "instance runs for a terminal, so send instance_template empty"
+            )
+        if self.viewports:
+            raise ValueError(
+                "a terminal record carries viewports: a stream of bytes has no viewport, so "
+                "send none and state the command, its exit code and the byte count on each "
+                "stream in the terminal block"
+            )
+        for name, capture in (
+            ("reference", self.reference),
+            ("implementation", self.implementation),
+        ):
+            if capture is not None:
+                raise ValueError(
+                    f"a terminal record carries a measured capture in {name}: no device pixels "
+                    "exist for a stream of bytes, so send neither side and state the byte count "
+                    "on each stream in the terminal block"
+                )
+        if self.fidelity is not FidelityClaim.NOT_CLAIMED:
+            raise ValueError(
+                f"a terminal record claims fidelity {self.fidelity.value}: there is no image to "
+                f"compare at a scale, so send fidelity {FidelityClaim.NOT_CLAIMED.value}"
+            )
+        if self.terminal is None:
+            raise ValueError(
+                "a terminal record must carry a terminal block: the command run, its exit code, "
+                "and the byte count on stdout and on stderr are the evidence a terminal has, "
+                "and a verdict without them is a claim about bytes nobody counted"
+            )
+        if not [copy for copy in self.decided_copy_compared if copy]:
+            raise ValueError(
+                "a terminal record must name the literal copy it compared against the design "
+                "output's decided text in decided_copy_compared: a refusal message is copy, and "
+                "on this surface the copy is the only thing there is to look at"
             )
 
     def _check_viewports(self) -> None:
@@ -635,8 +830,12 @@ def _surface_fault(
 
     The surface first: a record whose surface the stage did not declare is held
     whichever way round, because the template decides what the lane looks at.
-    Then, on a web page only, the instance it names must resolve; a rendered
-    asset launches nothing, so there is no instance to resolve.
+    Then, on a surface that drives an instance, the instance it names must
+    resolve. The surface itself answers whether it does
+    (`VisualReviewSurface.drives_an_instance`) rather than this line comparing
+    against one named member: a surface that launches nothing has no instance to
+    resolve, and a member left out of a comparison here is held for an empty
+    template it is forbidden to carry.
     """
     declared = stage_review_surface(session, ticket)
     if result.surface is not declared:
@@ -648,7 +847,7 @@ def _surface_fault(
             workspace,
             ticket,
         )
-    if declared is VisualReviewSurface.RENDERED_ASSET or workspace is None:
+    if not declared.drives_an_instance or workspace is None:
         return ""
     if resolves_for_workspace(session, workspace, result.instance_template, ticket):
         return ""
@@ -766,10 +965,12 @@ def visual_qa_environment_fault(session: Session, ticket: Ticket, *, agent_id: s
         return ""
     if result is None or result.captured or _owes_no_capture(session, ticket):
         return ""
-    if stage_review_surface(session, ticket) is VisualReviewSurface.RENDERED_ASSET:
-        # Nothing is launched to review a rendered asset, so no missing
-        # declaration can be why nothing was looked at: the non-capture stays
-        # the lane's own hold in `missing_visual_qa_result`.
+    if not stage_review_surface(session, ticket).drives_an_instance:
+        # Nothing is launched to review this surface, so no missing declaration
+        # can be why nothing was looked at: the non-capture stays the lane's own
+        # hold in `missing_visual_qa_result`. Asked on the surface itself, so a
+        # member added later cannot inherit the browser's fall-through — which
+        # is the fall-through lg-carry-product-3292 was filed for.
         return ""
     _declared, missing = workspace_declarations(session, workspace, ticket)
     if not missing:
@@ -867,8 +1068,28 @@ def stage_review_surface(session: Session, ticket: Ticket) -> VisualReviewSurfac
 
 
 def _hold(problem: str, session: Session, workspace: Workspace | None, ticket: Ticket) -> str:
-    """``problem``, plus what the workspace declares for ``ticket`` and the tool that answers it."""
-    if stage_review_surface(session, ticket) is VisualReviewSurface.RENDERED_ASSET:
+    """``problem``, plus what the workspace declares for ``ticket`` and the tool that answers it.
+
+    One branch per surface, each with its own instruction, and deliberately not
+    a widened else: a terminal stage falling through to the browser instruction
+    is lg-carry-product-3292's defect restated as copy — a lane told to send
+    viewports for a surface that has none is held exactly as before.
+    """
+    surface = stage_review_surface(session, ticket)
+    if surface is VisualReviewSurface.TERMINAL:
+        return (
+            f"{problem}, and this lane cannot pass without one: a claimed pass with no "
+            "conforming record is a surface nobody looked at. This stage reviews a terminal, "
+            "so no instance is launched and nothing is opened in a browser. Call "
+            f"`{RECORD_TOOL}` with surface={VisualReviewSurface.TERMINAL.value}, no "
+            "instance_template and no viewports, a terminal block naming the command run, its "
+            "exit code and the byte count on stdout and on stderr, the literal copy compared "
+            "against the design output's decided text in decided_copy_compared, a count or an "
+            "explicit none at each severity, the baseline and console_errors (send []) — no "
+            "capture_ids are owed, because the command, the exit code and the byte counts are "
+            "the evidence a terminal has — then report pass again."
+        )
+    if surface is VisualReviewSurface.RENDERED_ASSET:
         return (
             f"{problem}, and this lane cannot pass without one: a claimed pass with no "
             "conforming record is a surface nobody looked at. This stage reviews a rendered "
