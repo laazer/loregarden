@@ -33,42 +33,17 @@ is reached anyway.
 
 from __future__ import annotations
 
-import json
 from datetime import date, datetime
 
 from loregarden.models.domain import (
-    DomainEvent,
-    EventType,
     InvariantReentry,
     OrchestratorDecision,
     Ticket,
     TicketState,
 )
 from loregarden.services.invariants import Invariant, Violation
+from loregarden.services.stage_block_decisions import decisions_on
 from sqlmodel import Session, col, or_, select
-
-
-def _decisions_on(session: Session, ticket: Ticket, decision: OrchestratorDecision) -> list[tuple]:
-    """``(stage_key, created_at)`` for each ``decision`` recorded on ``ticket``.
-
-    `DomainEvent.type` is stored as ``OrchestratorDecision``; a query spelling
-    it ``orchestrator_decision`` returns zero rows silently, which reads exactly
-    like a clean database. The stage key is read out of the payload rather than
-    matched in SQL, so a stage whose name is a substring of another's cannot
-    answer for it.
-    """
-    events = session.exec(
-        select(DomainEvent)
-        .where(DomainEvent.ticket_id == ticket.id)
-        .where(DomainEvent.type == EventType.ORCHESTRATOR_DECISION)
-        .where(col(DomainEvent.payload_json).contains(decision.value))
-    ).all()
-    found: list[tuple[str, datetime]] = []
-    for event in events:
-        payload = json.loads(event.payload_json or "{}")
-        if payload.get("decision") == decision.value:
-            found.append((payload.get("stage_key") or "", event.created_at))
-    return found
 
 
 def _carries_a_block(ticket: Ticket) -> bool:
@@ -105,7 +80,7 @@ def _outlived_a_passing_repair(session: Session, ticket: Ticket) -> datetime | N
         return None
     repaired = [
         at
-        for stage_key, at in _decisions_on(session, ticket, OrchestratorDecision.REPAIRED)
+        for stage_key, at in decisions_on(session, ticket, OrchestratorDecision.REPAIRED)
         if stage_key == ticket.workflow_stage_key
     ]
     if not repaired:
@@ -113,7 +88,7 @@ def _outlived_a_passing_repair(session: Session, ticket: Ticket) -> datetime | N
     passed_at = max(repaired)
     re_blocked = any(
         stage_key == ticket.workflow_stage_key and at > passed_at
-        for stage_key, at in _decisions_on(session, ticket, OrchestratorDecision.CLASSIFIED_BLOCK)
+        for stage_key, at in decisions_on(session, ticket, OrchestratorDecision.CLASSIFIED_BLOCK)
     )
     return None if re_blocked else passed_at
 
