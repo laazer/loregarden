@@ -156,9 +156,10 @@ class WorkflowStageDef(ExitActionsStage):
     agent_is_default: bool = False
     #: What this stage's `visual_qa` lane reviews. `WEB_PAGE` (the default)
     #: drives an instance of the ticket's workspace; `RENDERED_ASSET` reviews the
-    #: images the change produces, where no instance or viewport applies. The
-    #: template declares it so the lane cannot choose its own exemption from the
-    #: browser; `services.visual_qa_result` holds a record that disagrees.
+    #: images the change produces and `TERMINAL` a command's own output (its exit
+    #: code and the bytes on each stream), where no instance or viewport applies.
+    #: The template declares it so the lane cannot choose its own exemption from
+    #: the browser; `services.visual_qa_result` holds a record that disagrees.
     review_surface: VisualReviewSurface = VisualReviewSurface.WEB_PAGE
 
 
@@ -1185,8 +1186,9 @@ class StudioWorkflowStage(ExitActionsStage):
     docker_footprint: DockerFootprint = DockerFootprint.NONE
     docker_cpus: float = 0.0
     docker_memory_mb: int = 0
-    #: See `WorkflowStageDef.review_surface`. Dropping it on publish would send
-    #: a rendered-asset review back to demanding a browser instance.
+    #: See `WorkflowStageDef.review_surface`: `WEB_PAGE`, `RENDERED_ASSET` or
+    #: `TERMINAL`. Dropping it on publish would send a rendered-asset or terminal
+    #: review back to demanding a browser instance.
     review_surface: VisualReviewSurface = VisualReviewSurface.WEB_PAGE
 
 
