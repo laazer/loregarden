@@ -16,6 +16,7 @@ import bisect
 import os
 import re
 import subprocess
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
@@ -376,20 +377,71 @@ def _toml_findings(relative: str, text: str, live: int) -> list[str]:
     return findings
 
 
-#: `_SECONDS_RE` without its lookbehind, searched once over a whole file. Any
-#: number a sentence matches is matched here at the same characters (a sentence
-#: ends at a non-word character, so the trailing `\b` still holds), so a file
-#: this finds nothing in has no finding, and the walk skips its 300-odd
-#: sentences instead of searching each.
-_ANY_SECONDS_RE = re.compile(r"\d{2,4}(?:\.\d+)?\s?s\b")
+#: `_SECONDS_RE` without its lookbehind, and with the gap between the number and
+#: its `s` allowed to be a prose wrap, searched over a file's RAW text. Any number
+#: a sentence of the unwrapped text matches is matched here at the same digits:
+#: unwrapping only turns a wrap into one space, a number never spans a wrap (a
+#: joined line starts lowercase), and the character after the `s` is a non-word
+#: one in both texts. So a file this finds nothing in has no prose finding, and
+#: the walk neither unwraps it nor splits it into sentences.
+_ANY_SECONDS_RE = re.compile(r"\d{2,4}(?:\.\d+)?(?:\n[ \t]*(?:#:?|\*|//)?[ \t]*|\s)?s\b")
 
 
-def _prose_findings(relative: str, text: str, live: int) -> list[str]:
+@dataclass(frozen=True)
+class _ScannedFile:
+    """One tracked file, prepared once for every ``live`` value it is judged against.
+
+    ``flat`` and ``offsets`` are set only when the file writes some number as
+    seconds; the rest of the tree is read, kept for its ``.toml`` ini line, and
+    never unwrapped.
+    """
+
+    relative: str
+    text: str
+    flat: str = ""
+    offsets: _OffsetMap | None = None
+
+
+def scan_tree(root: Path) -> list[_ScannedFile]:
+    """Every tracked file in ``root`` the walk reads, unwrapped where it could matter."""
+    scanned: list[_ScannedFile] = []
+    for relative in _tracked_files(root):
+        try:
+            text = (root / relative).read_text(encoding="utf-8")
+        except (
+            OSError,
+            UnicodeDecodeError,
+        ):  # silent-ok: an unreadable tracked file states no ceiling, and the walk reports what it read
+            continue
+        if _ANY_SECONDS_RE.search(text):
+            flat, offsets = _unwrapped(text)
+            scanned.append(_ScannedFile(relative, text, flat, offsets))
+        else:
+            scanned.append(_ScannedFile(relative, text))
+    return scanned
+
+
+def _sentence_around(flat: str, position: int) -> tuple[int, str]:
+    """The `_sentences` sentence of ``flat`` holding ``position``, with its start."""
+    start = max(flat.rfind(separator, 0, position) for separator in ".;\n") + 1
+    ends = [flat.find(separator, position) for separator in ".;\n"]
+    end = min((found for found in ends if found != -1), default=len(flat))
+    return start, flat[start:end]
+
+
+def _prose_findings(file: _ScannedFile, live: int) -> list[str]:
+    """Judged only in the sentences holding a number written as seconds — every
+    other sentence has nothing `_SECONDS_RE` can match, so the result is the
+    same as judging all of them."""
     findings: list[str] = []
-    flat, offsets = _unwrapped(text)
-    if not _ANY_SECONDS_RE.search(flat):
+    if file.offsets is None:
         return findings
-    for start, sentence in _sentences(flat):
+    judged: set[int] = set()
+    for candidate in _ANY_SECONDS_RE.finditer(file.flat):
+        start, sentence = _sentence_around(file.flat, candidate.start())
+        if start in judged:
+            continue
+        judged.add(start)
         vocabulary = _CEILING_VOCABULARY_RE.search(sentence)
         for match in _SECONDS_RE.finditer(sentence):
             number = int(match.group(1))
@@ -399,39 +451,40 @@ def _prose_findings(relative: str, text: str, live: int) -> list[str]:
                 continue
             if _exempt(sentence):
                 continue
-            line = text[: offsets[start + match.start()]].count("\n") + 1
+            line = file.text[: file.offsets[start + match.start()]].count("\n") + 1
             findings.append(
-                f"{relative}:{line} states the ceiling as {number}s; the live value in "
+                f"{file.relative}:{line} states the ceiling as {number}s; the live value in "
                 f"server/pyproject.toml [tool.pytest.ini_options] timeout is {live}s "
                 f"— {sentence.strip()[:120]}"
             )
     return findings
 
 
-def stale_ceiling_sites(root: Path, live: int) -> list[str]:
+def stale_ceiling_sites(root: Path | list[_ScannedFile], live: int) -> list[str]:
     """Every tracked file in ``root`` naming a per-test ceiling that is not ``live``.
 
     Walks the tree rather than a listed set of files, so an eleventh site nobody
     wrote down fails this too — which is the whole of AC8. Each finding names the
     file, the line, the number found and the live value, because a scan whose
-    message says only "drift" sends the reader back to the grep.
+    message says only "drift" sends the reader back to the grep. ``root`` may be
+    a `scan_tree` result, so tests judging one tree against two values read it once.
     """
+    files = scan_tree(root) if isinstance(root, Path) else root
     findings: list[str] = []
-    for relative in _tracked_files(root):
-        try:
-            text = (root / relative).read_text(encoding="utf-8")
-        except (
-            OSError,
-            UnicodeDecodeError,
-        ):  # silent-ok: an unreadable tracked file states no ceiling, and the walk reports what it read
-            continue
-        if relative.endswith(".toml"):
-            findings.extend(_toml_findings(relative, text, live))
-        findings.extend(_prose_findings(relative, text, live))
+    for file in files:
+        if file.relative.endswith(".toml"):
+            findings.extend(_toml_findings(file.relative, file.text, live))
+        findings.extend(_prose_findings(file, live))
     return findings
 
 
-def test_every_site_in_this_tree_names_the_live_ceiling():
+@pytest.fixture(scope="module")
+def repo_tree() -> list[_ScannedFile]:
+    """This checkout's tracked files, read once for the two tests that judge it."""
+    return scan_tree(Path(REPO_ROOT))
+
+
+def test_every_site_in_this_tree_names_the_live_ceiling(repo_tree: list[_ScannedFile]):
     """AC8/R8. One criterion over the class, proven by a walk rather than a list.
 
     Ten live sites were censused (spec aa76df36) and the plan had two of them;
@@ -440,17 +493,17 @@ def test_every_site_in_this_tree_names_the_live_ceiling():
     teaches the wrong number to whoever reads it next, which is how four of this
     ticket's own sites survived lg-carry-product-831.
     """
-    assert stale_ceiling_sites(Path(REPO_ROOT), _ceiling()) == []
+    assert stale_ceiling_sites(repo_tree, _ceiling()) == []
 
 
-def test_the_walk_reaches_the_sites_outside_pyproject_and_ci():
+def test_the_walk_reaches_the_sites_outside_pyproject_and_ci(repo_tree: list[_ScannedFile]):
     """The mutation that passes the test above on a tree that HAS drifted: a walk
     that reads only `server/pyproject.toml` and `.github/workflows/ci.yml` — the
     two the plan named. Scan the live tree against a value nothing states and
     assert the known prose sites are among the findings, so the walk is shown to
     reach production code and three test modules, not just the obvious two.
     """
-    findings = stale_ceiling_sites(Path(REPO_ROOT), _ceiling() + 1)
+    findings = stale_ceiling_sites(repo_tree, _ceiling() + 1)
     files = {finding.split(":", 1)[0] for finding in findings}
 
     assert {
