@@ -82,7 +82,7 @@ function ReferenceAutoRereviewDialog({ onClose, search }: { onClose: () => void;
         tone: "success",
         title: saved.enabled ? "Auto re-review is on" : "Auto re-review is off",
         message: saved.enabled
-          ? `${saved.due} repositor${saved.due === 1 ? "y is" : "ies are"} due; they are reviewed one at a time.`
+          ? `${saved.due} repositor${saved.due === 1 ? "y is" : "ies are"} due; ${startsToday(saved)} start in the next 24 hours, one at a time.`
           : "Nothing is queued again on its own.",
       });
       onClose();
@@ -200,7 +200,8 @@ function ReferenceAutoRereviewDialog({ onClose, search }: { onClose: () => void;
             </h2>
             <p className="modal-subtitle">
               For the whole library. A reviewed GitHub repository is queued again once the daily check finds
-              it far enough ahead; one re-review runs at a time, the most-moved first.
+              it far enough ahead; one re-review runs at a time, the most-moved first
+              {settings.data ? `, and at most ${settings.data.max_per_day} start in any 24 hours` : ""}.
             </p>
           </div>
           <IconCloseButton disabled={save.isPending} onClick={onClose} />
@@ -219,8 +220,16 @@ function ReferenceAutoRereviewDialog({ onClose, search }: { onClose: () => void;
   );
 }
 
+/** How many re-reviews the next 24 hours start at the saved threshold: the day's cap less those started. */
+function startsToday(settings: AutoRereviewSettings): number {
+  return Math.min(settings.due, Math.max(0, settings.max_per_day - settings.started_last_day));
+}
+
 function RereviewStatus({ settings, search }: { settings: AutoRereviewSettings; search: string }) {
-  const due = `${settings.due} repositor${settings.due === 1 ? "y is" : "ies are"} due at the saved threshold.`;
+  const due =
+    `${settings.due} repositor${settings.due === 1 ? "y is" : "ies are"} due at the saved threshold. ` +
+    `At most ${settings.max_per_day} start a day (${settings.started_last_day} in the last 24 hours), ` +
+    `so ${startsToday(settings)} would start next.`;
   if (!settings.in_flight) return <p className="rl-muted rl-rereview-note">{due}</p>;
   const { in_flight: run } = settings;
   return (
