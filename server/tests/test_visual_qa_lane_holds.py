@@ -1841,3 +1841,34 @@ def test_the_missing_ids_are_listed_in_the_order_the_record_carries_them(
 
     positions = [held.index(capture_id) for capture_id in ALL_IDS]
     assert positions == sorted(positions), held
+
+
+# =====================================================================================
+# lg-carry-product-3292 AC4: adding a third review surface loosens no existing lane.
+# =====================================================================================
+
+
+def test_a_non_capture_from_a_workspace_that_declares_nothing_is_still_an_environment_fault(
+    db_session: Session, ticket: Ticket
+):
+    """The half of `visual_qa_environment_fault` that must NOT move.
+
+    lg-carry-product-3292 adds `VisualReviewSurface.TERMINAL` and replaces the
+    two `is RENDERED_ASSET` comparisons with a question asked on the enum. The
+    temptation while doing it is to widen the fault so an honest `not_captured`
+    stops being the lane's own hold — which would release a review stage with
+    nobody having looked, the one distinction this module exists to keep.
+
+    So the genuine fault is pinned here, directly on the function rather than
+    through the verdict: a workspace that declares no instance template really
+    did give the lane nothing to drive, and that is the environment's fault,
+    named with the file to commit and not sent back for rework.
+    """
+    _undeclare_instance(db_session, ticket)
+    _record_not_captured(db_session, ticket, [".loregarden/instances.yaml"])
+
+    fault = visual_qa_environment_fault(db_session, ticket, agent_id=VISUAL_QA_AGENT_ID)
+
+    assert "tinkercg" in fault, fault
+    assert ".loregarden/instances.yaml" in fault, fault
+    assert "not sent back for rework" in fault, fault
