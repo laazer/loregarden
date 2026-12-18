@@ -48,7 +48,7 @@ SAMPLE_INTERVAL_SECONDS = 60.0
 WORKING_CPU_SHARE = 0.05
 
 #: No CPU and no progress for this long, and the command looks hung. Well past
-#: the suite's 120s per-test timeout, which ends an ordinary hang by itself.
+#: the suite's 300s per-test timeout, which ends an ordinary hang by itself.
 HUNG_AFTER_SECONDS = 15 * 60
 
 #: How long into a hold its activity keeps the line behind it alive. A command

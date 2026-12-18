@@ -208,14 +208,15 @@ def test_orchestration_profiles_route_python_gates_through_the_wrapper(profile: 
 OLD_INTERPRETER_NAMES = ("python3.8", "python3.9", "python3.10")
 
 #: Seconds, for one case of the host-dependent test below — one interpreter
-#: launching one entry-point script. Provenance: .github/workflows/ci.yml runs
-#: the suite with `--timeout 300` because on 2026-11-23 all four xdist workers
-#: stalled at once and the tests they held failed the 120s ceiling together, at
-#: 182-187s. A stalled worker fails whatever test it is holding, so this budget
-#: outlasts the longest stall anyone has measured here and still stays under
-#: CI's ceiling: a case that trips it is hung, not merely queued behind a
-#: stall. The global ceiling in server/pyproject.toml reaches ~3,000 tests and
-#: is not this ticket's to re-decide (lg-carry-product-831).
+#: launching one entry-point script. Provenance: the suite's per-test ceiling is
+#: set in server/pyproject.toml [tool.pytest.ini_options] timeout, and it is set
+#: there against the longest stall measured here — on 2026-11-23 all four xdist
+#: workers stalled at once and the tests they held failed together at 182-187s.
+#: A stalled worker fails whatever test it is holding, so this budget outlasts
+#: that stall and still stays under the global 300s ceiling: a case that trips
+#: it is hung, not merely queued behind a stall. That ceiling reaches ~3,000
+#: tests, which is why this case names its own (lg-carry-product-831); it was
+#: re-decided once, against the same stall, by lg-carry-product-3289.
 OLD_INTERPRETER_CASE_TIMEOUT_SECONDS = 240
 
 
@@ -226,7 +227,8 @@ def old_interpreters_fixture() -> dict[str, str]:
     Probed once per session, and each probe reports `sys.executable`: a
     `python3.x` on PATH can be a pyenv shim, which re-resolves its version on
     every call — ~6s a call on a loaded host, paid per interpreter per
-    parametrized script until one case passed pytest's 120s timeout.
+    parametrized script until one case passed pytest's timeout — the ceiling
+    then was 120, since raised (lg-carry-product-3289).
     """
     found = {}
     for name in OLD_INTERPRETER_NAMES:
@@ -373,7 +375,7 @@ def _case_timeout_name() -> str:
 
 
 def test_the_case_carries_an_explicit_per_case_budget() -> None:
-    """C2b. The global 120 s reaches ~3,000 tests; this case names its own."""
+    """C2b. The global ceiling reaches ~3,000 tests; this case names its own."""
     name = _case_timeout_name()
     value = globals()[name]
 

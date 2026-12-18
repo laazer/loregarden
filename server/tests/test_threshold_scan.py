@@ -16,7 +16,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from loregarden.models.domain.threshold_enums import ResolutionOutcome
+from loregarden.models.domain.threshold_enums import ProvenanceKind, ResolutionOutcome
 from loregarden.services.skill_service import seed_builtin_skills
 from loregarden.services.studio_service import seed_builtin_agents
 from loregarden.services.thresholds.documents import SOURCE_DOCS, db_bodies
@@ -330,6 +330,91 @@ def test_a_date_in_the_next_paragraph_does_not_date_a_measurement(tmp_path):
     paragraph rule, and it dates every undated measurement in the file."""
     text = "The bridge is 1499 lines.\n\nSeparately, measured 2026-10-12.\n"
     assert [q.outcome for q in _tier2(_scan(tmp_path, text))] == [ResolutionOutcome.NOT_EVALUATED]
+
+
+def _measured_ceiling_row(tmp_path: Path):
+    """A MEASURED row whose recorded provenance quotes figures of its own.
+
+    The live shape (lg-carry-product-3289): a ceiling of 300s chosen against a
+    stall that ran 182-187s, with both in the generated block's one row.
+    """
+    write(tmp_path, "conf.toml", "[tool.pytest.ini_options]\ntimeout = 300\n")
+    return spec(
+        "PYTEST_PER_TEST_TIMEOUT_SECONDS",
+        "toml:conf.toml:tool.pytest.ini_options.timeout",
+        unit="seconds",
+        value_display="300",
+        provenance_kind=ProvenanceKind.MEASURED,
+        reason="measured 2026-11-23 in CI: the four tests the stalled workers held failed "
+        "together at 182-187s",
+    )
+
+
+def test_a_dated_measurement_in_a_rows_own_provenance_is_not_a_quote_of_its_value(tmp_path):
+    """A generated registry row is one sentence, so a MEASURED row's own figures
+    are attributed to it and would be read as quotes of its value — which they
+    are not: the stall ran 182-187s and the ceiling chosen against it is 300s.
+    The module's rule for an incident report applies here at the same price (a
+    date, and a figure the row itself records), or the generated block can carry
+    no measurement at all and the provenance column says "measured" with nothing
+    measured in it.
+    """
+    row = _measured_ceiling_row(tmp_path)
+    line = (
+        "| `conf.toml:timeout` | `PYTEST_PER_TEST_TIMEOUT_SECONDS` | 300 seconds | "
+        f"measured — {row.reason} | raise it against a longer stall | "
+        "`server/tests/test_hang_ceiling_configured.py::test_it` | whether it was a stall |\n"
+    )
+
+    quotes = _scan(tmp_path, line, thresholds=(row,))
+
+    exempted = {q.numeral for q in _tier2(quotes) if q.tier2_class is Tier2Class.MEASUREMENT}
+    assert exempted == {"182", "187"}, quotes
+    assert [q.numeral for q in _tier1(quotes)] == ["300"]
+    assert _tier1(quotes)[0].outcome is ResolutionOutcome.RESOLVED, _tier1(quotes)[0].detail
+
+
+def test_the_rows_displayed_value_is_never_exempted_by_its_own_provenance(tmp_path):
+    """The mutation that would make the rule above a hole: exempting any numeral
+    a MEASURED row's reason happens to contain. The value cell is the quote the
+    drift check exists for, so a row displaying a number the code does not hold
+    must still fail — even when its own provenance names that number.
+    """
+    write(tmp_path, "conf.toml", "[tool.pytest.ini_options]\ntimeout = 300\n")
+    row = spec(
+        "PYTEST_PER_TEST_TIMEOUT_SECONDS",
+        "toml:conf.toml:tool.pytest.ini_options.timeout",
+        unit="seconds",
+        value_display="120",
+        provenance_kind=ProvenanceKind.MEASURED,
+        reason="measured 2026-11-23: the ceiling was 120 seconds then",
+    )
+    line = "The ceiling `PYTEST_PER_TEST_TIMEOUT_SECONDS` is 120 seconds, measured 2026-11-23.\n"
+
+    quotes = _tier1(_scan(tmp_path, line, thresholds=(row,)))
+
+    assert [q.numeral for q in quotes] == ["120"]
+    assert quotes[0].outcome is ResolutionOutcome.MISMATCHED, quotes[0].detail
+
+
+def test_a_judgement_rows_reason_exempts_nothing(tmp_path):
+    """The price is a MEASURED row, not any row: a REASONED row's prose figure
+    is a number somebody chose, and a scanner that exempted it would let a
+    reasoned row quote whatever it liked beside its key."""
+    row = _capped_row(tmp_path)
+    reasoned = spec(
+        "SKILL_PROMPT_CAP",
+        row.locator,
+        unit="chars",
+        value_display="3000",
+        provenance_kind=ProvenanceKind.REASONED,
+        reason="measured nothing; 2999 was tried and rejected",
+    )
+    line = "`SKILL_PROMPT_CAP` is capped at 2999 chars, as of 2026-11-23.\n"
+
+    quotes = _tier1(_scan(tmp_path, line, thresholds=(reasoned,)))
+
+    assert [q.outcome for q in quotes] == [ResolutionOutcome.MISMATCHED], quotes
 
 
 def test_a_bare_number_in_prose_is_not_a_ticket_reference(tmp_path):

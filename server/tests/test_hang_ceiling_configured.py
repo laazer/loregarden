@@ -6,9 +6,10 @@ suite keeps passing, and the next deadlock presents as a run that never returns.
 It cost 25 minutes of diagnosing a healthy run on 2026-09-11, and the only reason
 it was resolvable at all was `ps` showing 55% CPU.
 
-Asserts the invariant, not the number. 120 is a judgement call that should be
-free to move with the suite's slowest test; "there is a ceiling, and SIGALRM
-fails the one test rather than killing the run" is the part that must not.
+Asserts the invariant, not the number. 300 is a judgement call that should be
+free to move with the longest stall measured here; "there is a ceiling, and
+SIGALRM fails the one test rather than killing the run" is the part that must
+not.
 """
 
 import os
@@ -68,7 +69,7 @@ def test_the_plugin_backing_the_ceiling_is_a_declared_dependency():
 # aa76df36-a5c3-4aea-9bad-49e9dc781383 holds the census (R1-R8).
 # ===========================================================================
 
-CI_WORKFLOW = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "ci.yml"
+CI_WORKFLOW = Path(REPO_ROOT) / ".github" / "workflows" / "ci.yml"
 
 #: Every `--timeout <n>` written anywhere in a workflow file. Matched on the
 #: TEXT, not on parsed YAML: the flag lives inside a `run:` block scalar, so a
@@ -217,8 +218,9 @@ _PLAUSIBLE_CEILING = range(60, 3601)
 #: a ceiling anybody set.
 _SECONDS_RE = re.compile(r"(?<![\w.\-])(\d{2,4})(?:\.\d+)?\s?s\b")
 
-#: The number directly qualifying the thing it bounds (`120s ceiling`,
-#: `120s per-test timeout`). Deliberately narrow: a bare `<n>s timeout` matches
+#: The number directly qualifying the thing it bounds (`<n>s ceiling`,
+#: `<n>s per-test timeout`), written with no digits here so this comment is not
+#: itself a site the walk below reports. Deliberately narrow: a bare `<n>s timeout` matches
 #: npm's, uv's and the chat-wait's too, and those are different questions.
 _QUALIFIES_RE = re.compile(
     _SECONDS_RE.pattern + r"\s+(?:per-test\s+|global\s+)?ceiling"
@@ -420,8 +422,12 @@ def test_an_unlisted_site_fails_the_walk_too(tmp_path: Path):
     A new file nobody censused, in a directory nobody named."""
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
     (tmp_path / "docs").mkdir()
+    # Interpolated rather than written out: a literal stale number in this file
+    # is a site the walk reports, and the walk reads this module too.
+    stale = 300 - 180
     (tmp_path / "docs" / "runbook.md").write_text(
-        "A hung test is caught by the suite's per-test timeout of 120s.\n", encoding="utf-8"
+        f"A hung test is caught by the suite's per-test timeout of {stale}s.\n",
+        encoding="utf-8",
     )
     subprocess.run(["git", "add", "-A"], cwd=tmp_path, check=True)
 

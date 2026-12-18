@@ -61,6 +61,7 @@ from tests.shared_builds import register as register_shared_builds
 from tests.slow_test_ceiling import register as register_slow_test_ceiling
 from tests.slow_test_ratchet import INHERITED as INHERITED_SLOW_TESTS
 from tests.source_ast import _package_trees  # noqa: F401 - registers the `package_trees` fixture
+from tests.stall_report import register as register_stall_report
 from tests.tmux_reaper import TEST_SOCKET_PREFIX, reap_orphaned_test_servers
 
 # Every git a test runs, in-process or in a subprocess, sees CI's config, not the
@@ -90,6 +91,9 @@ def pytest_configure(config):
     """
     pytest_profile.register(config, suite="server")
     register_slow_test_ceiling(config, INHERITED_SLOW_TESTS)
+    # Names a cluster of timeout failures as one stalled runner rather than as N
+    # independent slow tests (lg-carry-product-3289); silent on a run with none.
+    register_stall_report(config)
     register_shared_builds(config)
     # The queue board's file for this run. `pytest_push_progress` takes it out of
     # the environment; a run without that plugin (`capacity run -- pytest -n 3`)

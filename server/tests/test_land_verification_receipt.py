@@ -814,10 +814,11 @@ NESTED_PYTEST_TIMEOUT_SECONDS = 600
 
 Its warm cost is 41s in the slow-test ratchet, and 20.09s standalone in a clean
 worktree at main 9f7fbb90cd under capacity on 2026-12-16. The suite's global
-timeout is 120s, barely 3x that, and under `LOREGARDEN_FULL_TESTS=1` with xdist
-and other heavy leases on the machine it is not enough: the test died on
-`Timeout (>120.0s)` on two consecutive full-suite pushes, with its sampled stack
-in `subprocess.communicate` — the nested run working, not hung. The inner
+timeout is 300s, about 7x that, and under `LOREGARDEN_FULL_TESTS=1` with xdist
+and other heavy leases on the machine a global bound is still not what should
+catch this test: it died on `Timeout (>120.0s)` on two consecutive full-suite
+pushes under the tighter ceiling in force then, with its sampled stack in
+`subprocess.communicate` — the nested run working, not hung. The inner
 command carries `LAND_VERIFY_TIMEOUT_SECONDS`, so that is the deadline that
 catches a real hang; this one only has to outlast load. lg-carry-product-3383.
 """
