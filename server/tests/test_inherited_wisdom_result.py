@@ -107,18 +107,66 @@ def test_readiness_is_sampled_before_the_lookup_creates_the_graph_file(tmp_path)
     silently absent store becomes indistinguishable from a real empty one — the
     exact defect this ticket exists to remove.
 
-    The second assertion is what makes the first mean something: it proves the
-    lookup really did create the file, so UNCONFIGURED can only have come from a
-    sample taken before it.
+    **CHANGED by lg-carry-product-3288 (AC6), deliberately.** This test used to
+    assert the file DID exist afterwards, as its proof that the sample preceded
+    the lookup. Per-slug readiness gating removes that: a slug whose graph is
+    not READ is skipped, so no slug in the scope — the caller's own included —
+    has a file created for it. The stronger property replaces the proof, and it
+    is the one AC6 states; the two assertions are mutually exclusive, so the old
+    one is changed rather than worked around.
     """
     graph_path = tmp_path / "nope" / "memory.db"
     memory = AgentMemoryService(obsidian=None, graph_sqlite_base=graph_path)
     assert not (tmp_path / "nope" / "lg" / "memory.db").exists()
 
-    result = build_inherited_wisdom(_ticket(), "lg", memory=memory)
+    result = build_inherited_wisdom(_ticket(), ["lg"], memory=memory)
 
     assert result.store_states[MemoryStoreKind.GRAPH] == MemoryStoreState.UNCONFIGURED
-    assert (tmp_path / "nope" / "lg" / "memory.db").exists()
+    assert not (tmp_path / "nope" / "lg").exists(), "a store that was never there stays absent"
+
+
+def test_a_slug_in_the_scope_with_no_graph_file_has_none_created_for_it(tmp_path):
+    """lg-carry-product-3288 AC6 — the same ordering requirement as the test
+    above, one slug wider, and the single easiest way to fail this ticket
+    while every other criterion passes.
+
+    Sampling readiness ONCE before the loop satisfies the sibling test above
+    and still mkdirs and `_init_schema`s a `memory.db` in every initiative
+    workspace that has none, the moment `graph_for_workspace` is called for
+    it. "Silently absent" is then written down as "read, and empty" in every
+    one of them (cf. lg-carry-product-1375).
+
+    Checked on the filesystem rather than through the service: constructing a
+    store to ask whether one exists is the defect. `lg` is seeded so the
+    briefing really does run its graph leg — a scope that read nothing at all
+    would also create nothing.
+    """
+    base = tmp_path / "Loregarden" / "memory.db"
+    base.parent.mkdir(parents=True)
+    memory = AgentMemoryService(obsidian=None, graph_sqlite_base=base)
+    memory.upsert_memory(title=_REALISTIC_TITLE, body=_MATCHING_BODY, workspace_slug="lg")
+
+    result = build_inherited_wisdom(_ticket(), ["lg", "sibling"], memory=memory)
+
+    assert result.store_states[MemoryStoreKind.GRAPH] == MemoryStoreState.READ
+    assert not (base.parent / "sibling" / "memory.db").exists()
+    assert not (base.parent / "sibling").exists(), "not even the directory"
+
+
+def test_a_scope_whose_own_workspace_is_graphless_still_reads_its_siblings(tmp_path):
+    """BREAKER for AC6: readiness sampled for the FIRST slug only and reused
+    for the rest passes the test above. Here the caller's own workspace has no
+    store and the sibling does, so a shared sample returns nothing and creates
+    nothing — indistinguishable from a healthy empty scope."""
+    base = tmp_path / "Loregarden" / "memory.db"
+    base.parent.mkdir(parents=True)
+    memory = AgentMemoryService(obsidian=None, graph_sqlite_base=base)
+    memory.upsert_memory(title=_REALISTIC_TITLE, body=_MATCHING_BODY, workspace_slug="sibling")
+
+    result = build_inherited_wisdom(_ticket(), ["lg", "sibling"], memory=memory)
+
+    assert _REALISTIC_TITLE in result.text
+    assert not (base.parent / "lg").exists()
 
 
 def test_a_service_with_no_configured_store_reports_every_store_unconfigured(tmp_path):
