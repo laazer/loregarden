@@ -40,6 +40,7 @@ from loregarden.services.agent_ticket_filing import (
 )
 from loregarden.services.discovered_work import record_discovery
 from loregarden.services.finding_intake import Filing, intake_filing
+from loregarden.services.finding_triage import place_in_triage, refuse_agent_reparent
 from loregarden.services.initiative_appetite import (
     appetite_for_new_initiative,
     refuse_appetite_on_non_initiative,
@@ -155,6 +156,13 @@ class TicketCreateArgs(BaseModel):
     that ticket and decided follow_up at once, so their parent waits for it. Leave empty
     for a finding.
     """
+    observation: str = ""
+    """Required for a pipeline agent's finding (not for split_from_scope): what shows the defect
+    is live, such as a run id, a row id, a PR, or a log line, or exactly 'reasoned, not
+    observed' if you reasoned it from code. A reasoned finding is filed in the workspace's
+    'Findings to triage' milestone, not beside your ticket, and only a person moves it into a
+    milestone.
+    """
 
 
 @dataclass(frozen=True)
@@ -226,10 +234,15 @@ def _create(session: Session, args: TicketCreateArgs, caller: Caller) -> FiledTi
                 distinct_from=args.distinct_from,
                 distinct_reason=args.distinct_reason,
                 split_from_scope=args.split_from_scope,
+                observation=args.observation,
             ),
         )
         on_insert = partial(record_discovery, session, run, intake=intake)
-        placement = place_finding(session, run, parent_ticket_id, work_item_type)
+        placement = (
+            place_in_triage(session, args.workspace_slug, work_item_type)
+            if intake.observed is False
+            else place_finding(session, run, parent_ticket_id, work_item_type)
+        )
         parent_ticket_id, work_item_type, placed = (
             placement.parent_ticket_id,
             placement.work_item_type,
@@ -502,6 +515,8 @@ def _update(session: Session, args: TicketUpdateArgs, caller: Caller) -> Ticket:
         # dropped as falsy.
         parent = args.parent.strip()
         fields["parent_ticket_id"] = resolver.resolve_ticket(ticket_id=parent).id if parent else ""
+        if caller.orchestrated:
+            refuse_agent_reparent(session, ticket, fields["parent_ticket_id"])
     if not fields and caller.transport is not Transport.REST:
         # An agent told "done" for a call that changed nothing is the failure
         # this refusal exists for. The page's empty PATCH answers with the

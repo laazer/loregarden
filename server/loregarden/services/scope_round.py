@@ -53,6 +53,12 @@ from loregarden.models.domain.stage_types import StageType
 from loregarden.services.acceptance_criteria import load_criteria
 from loregarden.services.criterion_names import resolve_criterion
 from loregarden.services.discovered_work import undecided, undecided_findings_of
+from loregarden.services.finding_triage import (
+    REASONED,
+    in_triage,
+    is_reasoned,
+    refuse_run_follow_up,
+)
 from loregarden.services.hierarchy_service import reparent_ticket
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestrator_decisions import record_orchestrator_decision
@@ -138,15 +144,19 @@ def round_due(
     return not _finishing_after_gate(session, ticket, stages, target)
 
 
-def _brief_line(discovery: TicketDiscovery, filed: Ticket) -> str:
+def brief_line(discovery: TicketDiscovery, filed: Ticket) -> str:
+    """One finding as the scope round lists it, with what limits its decision."""
     paths = own_work_paths(discovery)
     own = f" — names files this ticket changed: {', '.join(paths[:3])}" if paths else ""
-    return f"- {filed.external_id}: {filed.title}{own}"
+    reasoned = (
+        f" — {REASONED}: only a person may decide it follow_up" if is_reasoned(discovery) else ""
+    )
+    return f"- {filed.external_id}: {filed.title}{own}{reasoned}"
 
 
 def _brief(session: Session, ticket: Ticket, target: WorkflowStageDef) -> str:
     findings = undecided_findings_of(session, ticket)
-    listed = "\n".join(_brief_line(discovery, filed) for discovery, filed in findings)
+    listed = "\n".join(brief_line(discovery, filed) for discovery, filed in findings)
     return (
         f"Scope round before '{target.key}': runs filed {len(findings)} finding(s) against "
         f"{ticket.external_id}, and its spec decides whether each is this ticket's work.\n\n"
@@ -253,6 +263,7 @@ def decide_finding(
     source = session.get(Ticket, discovery.source_ticket_id)
     needed_for = ""
     if decision is FindingDecision.FOLLOW_UP:
+        refuse_run_follow_up(finding, discovery, decided_by)
         needed_for = _parent_criterion_served(session, finding, source, criterion)
         _beside_its_source(session, finding, source)
     if previous and finding.state is TicketState.WONT_DO and decision in _OPEN_DECISIONS:
@@ -460,9 +471,12 @@ def _beside_its_source(session: Session, finding: Ticket, source: Ticket | None)
     Under its source, a follow-up is the source's owned child, and a parent
     never runs its own stages: lg-milestone-that-1420 sat at verify with 1431
     under it. Filings now go beside their source (`place_finding`); this is
-    for one filed before that, or by hand.
+    for one filed before that, or by hand. A reasoned finding waits in triage
+    (`finding_triage`), and a person's follow_up moves it beside its source too.
     """
-    if source is None or finding.parent_ticket_id != source.id:
+    if source is None:
+        return
+    if finding.parent_ticket_id != source.id and not in_triage(session, finding):
         return
     if source.parent_ticket_id is None:
         raise ValueError(

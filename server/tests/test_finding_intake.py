@@ -60,6 +60,8 @@ def _file(session: Session, run: AgentRun, title: str, description: str = "", **
                     "description": description,
                     "work_item_type": "bug",
                     "parent": run.ticket_id,
+                    # Observed: these tests are about placement beside the source.
+                    "observation": "seen live in the fixture's run",
                     **extra,
                 },
             ),
