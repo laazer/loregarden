@@ -66,7 +66,7 @@ export function lookup(overrides: Partial<TicketPullRequest>): TicketPullRequest
 
 export function renderPanel(data: TicketPullRequest, handlers: { onOpenPr?: () => void; onCommitPush?: () => void } = {}) {
   mockApi.ticketPullRequest.mockResolvedValue(data);
-  mockApi.ciStatus.mockResolvedValue({ ci_status: null, auto_fix_history: [] });
+  mockApi.ciStatus.mockResolvedValue({ ci_status: null, auto_fix_history: [], auto_fix_withheld: null });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const { container } = render(
     <QueryClientProvider client={client}>
@@ -84,7 +84,7 @@ export function renderPanel(data: TicketPullRequest, handlers: { onOpenPr?: () =
  */
 export function renderPending() {
   mockApi.ticketPullRequest.mockReturnValue(new Promise<TicketPullRequest>(() => {}));
-  mockApi.ciStatus.mockResolvedValue({ ci_status: null, auto_fix_history: [] });
+  mockApi.ciStatus.mockResolvedValue({ ci_status: null, auto_fix_history: [], auto_fix_withheld: null });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const { container } = render(
     <QueryClientProvider client={client}>

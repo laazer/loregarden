@@ -54,14 +54,14 @@ describe("TicketCIAutoFix", () => {
   beforeEach(() => jest.clearAllMocks());
 
   it("says what will appear when no CI has been recorded for an open PR", async () => {
-    renderSection({ ci_status: null, auto_fix_history: [] });
+    renderSection({ ci_status: null, auto_fix_history: [], auto_fix_withheld: null });
 
     expect(await screen.findByText(/has not recorded CI for this PR yet/)).toBeInTheDocument();
     expect(screen.queryByRole("button")).not.toBeInTheDocument();
   });
 
   it("shows nothing for a closed PR that never had an attempt", async () => {
-    const { container } = renderSection({ ci_status: FAILING, auto_fix_history: [] }, false);
+    const { container } = renderSection({ ci_status: FAILING, auto_fix_history: [], auto_fix_withheld: null }, false);
 
     await waitFor(() => expect(mockApi.ciStatus).toHaveBeenCalled());
     expect(container).toBeEmptyDOMElement();
@@ -74,6 +74,7 @@ describe("TicketCIAutoFix", () => {
         attempt({ id: "a1", attempt_number: 1, status: "failed", result_summary: "CI failing at cccc after the fix" }),
         attempt({ id: "a2", attempt_number: 2, status: "refused", result_summary: "the pull request's head moved" }),
       ],
+      auto_fix_withheld: null,
     });
 
     const rows = within(await screen.findByRole("list", { name: /fix attempts/i })).getAllByRole("listitem");
@@ -82,8 +83,23 @@ describe("TicketCIAutoFix", () => {
     expect(rows[1]).toHaveTextContent("Attempt 1: Failed");
   });
 
+  it("says why the loop is passing over a failing result it recorded no attempt for", async () => {
+    renderSection({
+      ci_status: FAILING,
+      auto_fix_history: [],
+      auto_fix_withheld: "the ticket is in_progress; its own workflow publishes the next commit",
+    });
+
+    expect(await screen.findByText(/Not fixing it automatically: the ticket is in_progress/)).toBeInTheDocument();
+    expect(screen.getByText(/No fix attempts/)).toBeInTheDocument();
+  });
+
   it("does not offer a retry while an attempt is still running", async () => {
-    renderSection({ ci_status: FAILING, auto_fix_history: [attempt({ status: "running", completed_at: null })] });
+    renderSection({
+      ci_status: FAILING,
+      auto_fix_history: [attempt({ status: "running", completed_at: null })],
+      auto_fix_withheld: "a fix attempt is already running",
+    });
 
     expect(await screen.findByRole("button", { name: "Retry auto-fix" })).toBeDisabled();
   });
@@ -92,7 +108,7 @@ describe("TicketCIAutoFix", () => {
     mockApi.triggerAutoFix.mockRejectedValue(
       new ApiError(409, "Auto-fix not started: the ticket is in_progress; its own workflow publishes the next commit"),
     );
-    renderSection({ ci_status: FAILING, auto_fix_history: [] });
+    renderSection({ ci_status: FAILING, auto_fix_history: [], auto_fix_withheld: null });
 
     fireEvent.click(await screen.findByRole("button", { name: "Retry auto-fix" }));
 
@@ -102,7 +118,7 @@ describe("TicketCIAutoFix", () => {
 
   it("refetches the history after a retry starts", async () => {
     mockApi.triggerAutoFix.mockResolvedValue({ status: "ok", attempt_id: "a9", attempt_number: 1 });
-    renderSection({ ci_status: FAILING, auto_fix_history: [] });
+    renderSection({ ci_status: FAILING, auto_fix_history: [], auto_fix_withheld: null });
 
     fireEvent.click(await screen.findByRole("button", { name: "Retry auto-fix" }));
 
@@ -111,7 +127,7 @@ describe("TicketCIAutoFix", () => {
 
   it("asks before skipping the CI gate, and Escape cancels", async () => {
     mockApi.skipCICheck.mockResolvedValue({ status: "ok", message: "" });
-    renderSection({ ci_status: FAILING, auto_fix_history: [] });
+    renderSection({ ci_status: FAILING, auto_fix_history: [], auto_fix_withheld: null });
 
     fireEvent.click(await screen.findByRole("button", { name: "Skip CI gate…" }));
     const confirm = screen.getByRole("button", { name: "Skip CI gate" });
@@ -126,7 +142,7 @@ describe("TicketCIAutoFix", () => {
 
   it("names a failed read and offers to try again, rather than looking empty", async () => {
     mockApi.ciStatus.mockRejectedValueOnce(new ApiError(500, "Internal Server Error"));
-    mockApi.ciStatus.mockResolvedValue({ ci_status: null, auto_fix_history: [] });
+    mockApi.ciStatus.mockResolvedValue({ ci_status: null, auto_fix_history: [], auto_fix_withheld: null });
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
       <QueryClientProvider client={client}>

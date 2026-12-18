@@ -380,6 +380,26 @@ def tree_of(repo_root: Path, commit: str) -> str:
     return result.stdout.strip() if result.returncode == 0 else ""
 
 
+def carries_tip(repo_root: Path, head_sha: str, tip_sha: str) -> str:
+    """Why ``head_sha`` does not hold exactly ``tip_sha``'s work; "" when it does.
+
+    It does when it is the tip, or a `squash_onto` cut of it: a commit whose
+    tree is the tip merged onto its own parent. A tree's pull request is always
+    such a cut (`publish_tree`), so an id comparison refused every one of them.
+    """
+    if head_sha == tip_sha:
+        return ""
+    parent = rev(repo_root, f"{head_sha}^")
+    if not parent:
+        return f"{head_sha[:12]} is not a commit with a parent in {repo_root}"
+    tree, conflicts, words = _merge_tree(repo_root, parent, tip_sha)
+    if not tree or conflicts:
+        return f"{tip_sha[:12]} does not merge cleanly onto {parent[:12]}: {words}"
+    if tree != tree_of(repo_root, head_sha):
+        return f"{head_sha[:12]} is not {tip_sha[:12]} cut onto {parent[:12]}"
+    return ""
+
+
 def adds_nothing_to(repo_root: Path, base_sha: str, tip_sha: str) -> EmptyAgainstBase:
     """Whether `squash_onto` would cut a commit with the base tip's own tree.
 
