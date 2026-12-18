@@ -2,14 +2,14 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useContext, useRef, useState } from "react";
 
 import { mergeQueueApi, mergeQueueKeys } from "../../../api/mergeQueueApi";
-import { describeError } from "../../../state/toastStore";
+import { describeError, toastActionFailed } from "../../../state/toastStore";
 import { Button } from "../../ui/Button";
 import { VineNode } from "../../vine/VineNode";
 import { PrimitiveCard } from "./PrimitiveCard";
 import { OverflowMenuItem } from "../../OverflowMenu";
 import { planPrCycle, prCycleIsMoving, type PrCycleAction } from "./prCycle";
 import { SupersededPrCycles } from "./prCycleThread";
-import type { PrCyclePart } from "./types";
+import type { PrCyclePart, PrimitiveSubmit } from "./types";
 import "./PrCyclePrimitive.css";
 
 /** Each re-read is a `gh` call, so only while a stage is moving on its own. */
@@ -19,6 +19,7 @@ function ActionButton({
   action,
   busy,
   repairSent,
+  repairSending,
   canRepair,
   onRepair,
   onEnqueue,
@@ -26,6 +27,7 @@ function ActionButton({
   action: PrCycleAction;
   busy: boolean;
   repairSent: boolean;
+  repairSending: boolean;
   canRepair: boolean;
   onRepair: (prompt: string) => void;
   onEnqueue: (prNumber: number) => void;
@@ -35,11 +37,11 @@ function ActionButton({
       <Button
         variant="primary"
         compact
-        disabled={repairSent || !canRepair}
+        disabled={repairSent || repairSending || !canRepair}
         title={canRepair ? undefined : "Repair asks this thread's agent; open the card in its chat"}
         onClick={() => onRepair(action.prompt)}
       >
-        {repairSent ? "Repair requested" : "Repair"}
+        {repairSent ? "Repair requested" : repairSending ? "Sending…" : "Repair"}
       </Button>
     );
   }
@@ -70,7 +72,7 @@ export function PrCyclePrimitive({
   onSubmit,
 }: {
   part: PrCyclePart;
-  onSubmit?: (content: string) => void;
+  onSubmit?: PrimitiveSubmit;
 }) {
   const prNumber = part.pr_number ?? null;
   const qc = useQueryClient();
@@ -88,7 +90,31 @@ export function PrCyclePrimitive({
       q.state.data && prCycleIsMoving(planPrCycle(part, q.state.data)) ? MOVING_REFETCH_MS : false,
   });
   // Keyed by the prompt: once the card moves to a different failure, Repair is offered again.
+  // Set only once the thread accepted the message: a refused send left the card
+  // saying "Repair requested" while nothing reached the agent.
   const [repairSentFor, setRepairSentFor] = useState<string | null>(null);
+  const [repairSending, setRepairSending] = useState(false);
+  // Held synchronously, like the enqueue guard below: one click is one message.
+  const repairing = useRef(false);
+  const repair = async (prompt: string) => {
+    if (!onSubmit || repairing.current) return;
+    repairing.current = true;
+    try {
+      const pending = onSubmit(prompt);
+      // A host that returns nothing has sent it already; only a promise is in flight.
+      if (pending !== undefined) {
+        setRepairSending(true);
+        await pending;
+      }
+      setRepairSentFor(prompt);
+    } catch (error) {
+      // Same title as the send mutation's own toast, so one failure is one toast.
+      toastActionFailed("Send message", error);
+    } finally {
+      repairing.current = false;
+      setRepairSending(false);
+    }
+  };
   // Set in the click, before React re-renders: `isPending` alone lets a fast
   // second click through, and a second admission is a second queue entry.
   const enqueueing = useRef(false);
@@ -168,11 +194,9 @@ export function PrCyclePrimitive({
             action={plan.action}
             busy={enqueue.isPending}
             repairSent={repairSent}
+            repairSending={repairSending}
             canRepair={Boolean(onSubmit)}
-            onRepair={(prompt) => {
-              setRepairSentFor(prompt);
-              onSubmit?.(prompt);
-            }}
+            onRepair={(prompt) => void repair(prompt)}
             onEnqueue={(number) => {
               if (enqueueing.current) return;
               enqueueing.current = true;
