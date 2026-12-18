@@ -319,7 +319,7 @@ describe("HomePage", () => {
       expect(mockedPeek).toHaveBeenCalledWith("t-1624", "pr");
     });
 
-    it("adds unique ship-broken tickets to need you even when they group to one row", async () => {
+    it("counts a red PR once in need you, however many done tickets it carries", async () => {
       mockedApi.doneTicketShip.mockResolvedValue({
         probes: [
           {
@@ -357,11 +357,12 @@ describe("HomePage", () => {
       const glance = screen.getByLabelText("At a glance");
       const kpi = (label: string) =>
         within(glance).getByText(label).parentElement?.querySelector("dd") as HTMLElement;
-      await waitFor(() => expect(kpi("need you")).toHaveTextContent("2"));
+      await waitFor(() => expect(kpi("need you")).toHaveTextContent("1"));
       const section = await screen.findByRole("region", { name: "Needs you" });
       const row = await within(section).findByRole("button", { name: /PR #733 failing/ });
-      expect(row).toHaveTextContent("×2");
-      expect(within(section).getByText("2 ships")).toBeInTheDocument();
+      expect(row).not.toHaveTextContent("×2");
+      expect(row).toHaveTextContent("2 tickets");
+      expect(within(section).getByText("1 ship")).toBeInTheDocument();
       fireEvent.click(row);
       expect(mockedPeek).toHaveBeenCalledWith("id-a", "pr");
     });

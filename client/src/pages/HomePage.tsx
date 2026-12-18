@@ -28,7 +28,7 @@ import {
   stashHomeBaxterPrompt,
   stashHomeBaxterWorkspaces,
 } from "../lib/homeBaxter";
-import { failedToday, needsYouRows, pendingApprovals, waitsOnPerson } from "../lib/homeNeedsYou";
+import { failedToday, needYouCount, needsYouRows, pendingApprovals } from "../lib/homeNeedsYou";
 import { runningTickets } from "../lib/runningTickets";
 import { useQueueStatus } from "../state/QueueStatusContext";
 import { peekTicket } from "../state/ticketPeekStore";
@@ -172,8 +172,7 @@ export function HomePage() {
   const running = runningTickets(queue.activeRuns);
   const status = statusQ.data;
 
-  const needYou =
-    pending.length + tickets.filter(waitsOnPerson).length + new Set(shipViolations.map((v) => v.ticket_id)).size;
+  const needYou = needYouCount(rows);
   const needsLoading = approvalsQ.isLoading || ticketsQ.isLoading || runsQ.isLoading || shipsQ.isLoading;
   const needsErrors = [
     loadError(approvalsQ, "approvals"),
