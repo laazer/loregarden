@@ -514,6 +514,27 @@ def test_the_detector_does_not_claim_an_unrelated_failure(longrepr: str):
     assert not is_timeout_failure(longrepr)
 
 
+def test_a_failure_that_merely_QUOTES_a_timeout_is_not_one():
+    """Observed in this module's own outer run (lg-carry-product-3289, review).
+
+    These tests assert over a nested pytest's stdout, so when one of them fails
+    its own longrepr embeds "Failed: Timeout (>3.0s) from pytest-timeout."
+    verbatim - and a detector that searched anywhere inside the text recorded
+    those innocent tests in the outer run's verdict section, at "38.5s master".
+    A failure IS a timeout when that is its last word; one that contains the
+    sentence is reporting on somebody else's timeout.
+    """
+    quoting = (
+        "assert 'timeout failures: one stalled runner' in 'FFFF\n"
+        "FAILED test_stall_sim.py::test_one - Failed: Timeout (>3.0s) from pytest-timeout.\n"
+        "4 failed in 7.44s\n'"
+    )
+
+    assert not is_timeout_failure(quoting)
+    # The same wording, as the failure's own last word, still is one.
+    assert is_timeout_failure(f"E   {REAL_TIMEOUT_LONGREPR}\n")
+
+
 # --------------------------------------------------------------------------
 # R6/AC4 - the synthesised run
 # --------------------------------------------------------------------------
@@ -683,3 +704,88 @@ def test_the_verdict_never_changes_the_runs_exit_code(stall_suite: Path):
     completed = _run_nested(stall_suite, "-n", "2")
 
     assert completed.returncode == pytest.ExitCode.TESTS_FAILED
+
+
+# --------------------------------------------------------------------------
+# AC4 - the phase the runner was frozen in is not the operator's question
+# --------------------------------------------------------------------------
+
+#: The same four-worker stall, except the worker was frozen inside a FIXTURE
+#: rather than inside a test body.
+#:
+#: `timeout_func_only` is unset here and in `server/pyproject.toml`, so
+#: pytest-timeout arms its timer for the whole runtest protocol
+#: (`pytest_timeout.pytest_runtest_protocol`), setup and teardown included: a
+#: SIGALRM during setup produces a report whose `when` is `"setup"`, which is why
+#: a stall held in a fixture is still a timeout failure of the test it held. A
+#: stalled machine freezes the worker wherever it happened to be, and this
+#: suite's realistic hangs - subprocess waits, socket reads and lock
+#: acquisitions, named in pyproject.toml's own comment beside the ceiling - are
+#: fixture work at least as often as test-body work.
+PHASE_STALL_SUITE = """\
+import time
+
+import pytest
+
+
+@pytest.fixture
+def frozen():
+    {setup}
+    yield
+    {teardown}
+
+
+def test_one(frozen):
+    pass
+
+
+def test_two(frozen):
+    pass
+
+
+def test_three(frozen):
+    pass
+
+
+def test_four(frozen):
+    pass
+"""
+
+
+def _phase_stall_suite(root: Path, *, phase: str) -> Path:
+    """The stall suite above, frozen in `setup` or in `teardown`."""
+    module = Path(__file__).with_name("stall_report.py")
+    (root / "conftest.py").write_text(STALL_CONFTEST.format(module=str(module)), encoding="utf-8")
+    (root / "test_stall_sim.py").write_text(
+        PHASE_STALL_SUITE.format(
+            setup="time.sleep(8)" if phase == "setup" else "pass",
+            teardown="time.sleep(8)" if phase == "teardown" else "pass",
+        ),
+        encoding="utf-8",
+    )
+    return root
+
+
+@pytest.mark.slow(
+    reason="a real nested pytest under -n 2 whose four tests each outlast a 3 s ceiling "
+    "inside a fixture: ~8 s measured 2026-12-17. The phase a stall is held in is only "
+    "observable from a real run, which is why this is not a unit test over verdict()"
+)
+@pytest.mark.parametrize("phase", ["setup", "teardown"])
+def test_a_cluster_is_named_whatever_phase_the_worker_was_frozen_in(tmp_path: Path, phase: str):
+    """AC4: a run whose timeout failures cluster is reported as a stalled run.
+
+    The operator's question is "was this runner stalled", and the phase the
+    worker happened to be in when the machine froze is no part of the answer. A
+    verdict that only counts call-phase failures reports nothing at all on a
+    four-worker stall held in fixtures - which is the stream of
+    unrelated-looking timeouts this ticket exists to end, with the one line that
+    would have named them as one event missing.
+    """
+    completed = _run_nested(_phase_stall_suite(tmp_path, phase=phase), "-n", "2")
+
+    # The run really did produce four timeout failures, so this is a cluster the
+    # verdict had the evidence for - not a suite that failed to stall.
+    assert completed.stdout.count("Timeout (>3.0s) from pytest-timeout") >= 4, completed.stdout
+    assert "timeout failures: one stalled runner" in completed.stdout, completed.stdout
+    assert "not 4 independent slow tests" in completed.stdout, completed.stdout

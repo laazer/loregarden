@@ -79,15 +79,25 @@ SECTION_HEADER_PREFIX = "timeout failures:"
 #: The one place the ceiling is set, quoted bare and pasteable in the verdict.
 CEILING_AUTHORITY = "server/pyproject.toml [tool.pytest.ini_options] timeout"
 
-#: pytest-timeout's own words. A timeout failure is identified by the plugin's
+#: pytest-timeout's own words, and they must be how the failure ENDS rather
+#: than something it quotes. A timeout failure is identified by the plugin's
 #: message, never inferred from duration: duration would also catch
 #: `tests/slow_test_ceiling.py`'s 5 s ratchet, which answers a different
 #: question ("is this test too slow for this suite", not "was this runner
 #: stalled"). The first alternative is the wording this venv's pytest-timeout
 #: 2.3 actually produces, captured from a real run; the second is the older
 #: spelling, kept so a version bump does not silently retire the detector.
+#:
+#: The tail anchor is not tidiness. A test in THIS suite runs a nested pytest
+#: and asserts over its stdout, so its own assertion failure embeds
+#: "Failed: Timeout (>3.0s) from pytest-timeout." verbatim — and a detector
+#: searching anywhere inside the text recorded those innocent tests in the outer
+#: run's own verdict section, at "38.5s master". A failure IS a timeout when
+#: that is its last word; a failure that merely contains the sentence is
+#: reporting on someone else's timeout.
 _TIMEOUT_MESSAGE_RE = re.compile(
-    r"Timeout\s*\(>\s*[\d.]+\s*s\)\s*from pytest-timeout|Failed:\s*Timeout\s*>\s*[\d.]+\s*s"
+    r"(?:Timeout\s*\(>\s*[\d.]+\s*s\)\s*from pytest-timeout"
+    r"|Failed:\s*Timeout\s*>\s*[\d.]+\s*s)\.?\s*$"
 )
 
 #: The `user_properties` key a worker's report carries its timeout under, so the
@@ -97,8 +107,21 @@ _FAILURE = "stall_report"
 
 
 def is_timeout_failure(longrepr: object) -> bool:
-    """Whether ``longrepr`` is pytest-timeout saying it fired."""
-    return bool(_TIMEOUT_MESSAGE_RE.search(str(longrepr)))
+    """Whether ``longrepr`` is pytest-timeout saying THIS test's timer fired."""
+    return bool(_TIMEOUT_MESSAGE_RE.search(_crash_message(longrepr)))
+
+
+def _crash_message(longrepr: object) -> str:
+    """The failure's own crash line, or the whole text when it has no structure.
+
+    pytest hands a report's `longrepr` with a `reprcrash` whose `message` is the
+    one line the failure came down to; a plain string (what the unit tests pass)
+    has none. Reading the crash line rather than the traceback is the other half
+    of the tail anchor above: the text a nested run's stdout was asserted over
+    sits in the traceback, never in the crash line.
+    """
+    crash = getattr(longrepr, "reprcrash", None)
+    return str(longrepr) if crash is None else str(crash.message)
 
 
 @dataclass(frozen=True)
@@ -301,6 +324,7 @@ class StallReport:
         self._worker_id = worker_id
         self._worker = worker
         self._failures: list[TimeoutFailure] = []
+        self._seen: set[str] = set()
         self._workers: set[str] = set()
         self._started: float | None = None
         self._stopped_early = False
@@ -319,16 +343,27 @@ class StallReport:
 
     @pytest.hookimpl(hookwrapper=True)
     def pytest_runtest_makereport(self, item: pytest.Item, call: pytest.CallInfo):
+        """Any phase, not just the call.
+
+        `timeout_func_only` is unset in `server/pyproject.toml`, so pytest-timeout
+        arms its timer over the whole runtest protocol and a stalled machine
+        freezes the worker wherever it happened to be — in this suite as often
+        inside a fixture as inside a test body, since the hangs its own comment
+        names (subprocess waits, socket reads, lock acquisitions) are mostly
+        fixture work. The phase a runner froze in is no part of "was this runner
+        stalled", and a verdict that counted only the call phase printed no
+        section at all on a four-worker stall held in setup.
+        """
         outcome = yield
-        if call.when != "call":
-            return
         report = outcome.get_result()
         if not report.failed or not is_timeout_failure(report.longrepr):
             return
         # Carried on the report so the controller sees a failure that fired in
-        # another process, with the worker id only that process knows.
+        # another process, with the worker id only that process knows. One list
+        # backs all three phases of an item, so a setup timeout rides along on
+        # the teardown report too — the controller dedupes by nodeid.
         report.user_properties.append((_FAILURE, (report.nodeid, self._worker_id, report.stop)))
-        del item
+        del item, call
 
     def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
         if self._worker:
@@ -340,6 +375,13 @@ class StallReport:
             if not worker:
                 self._unclassifiable = "a report reached the controller with no worker id"
                 continue
+            # One test is one held test however many phases its timer fired in:
+            # a test that times out in setup and again in teardown would
+            # otherwise count twice towards CLUSTER_MIN_FAILURES and be listed
+            # twice, which inflates the one number the verdict exists to state.
+            if nodeid in self._seen:
+                continue
+            self._seen.add(nodeid)
             started = self._started if self._started is not None else stop
             self._failures.append(
                 TimeoutFailure(nodeid=nodeid, worker=worker, seconds=max(0.0, stop - started))
