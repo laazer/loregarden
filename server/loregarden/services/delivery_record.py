@@ -20,10 +20,8 @@ that, which is why the call carries a `reason` recorded with it. So the refusals
 here are about the commit's place in history, and the judgement stays the
 caller's, written down.
 
-Only `on_base_sha` is written. A `landed_sha` is a landing loregarden ran, and
-every one of those is judged by `land_verification_ran` for its receipt; a
-delivery that never went through `land_ticket` has none to show, so writing it
-would report each of these forever (`delivered_by_trailer` says the same).
+Only `on_base_sha` is written, through `landing_state.deliver`: a `landed_sha`
+is a landing loregarden ran, with its receipt.
 """
 
 from __future__ import annotations
@@ -37,6 +35,7 @@ from loregarden.services.base_delivery import base_shas
 from loregarden.services.git.git_automation_config import base_branch
 from loregarden.services.git.git_merge_noco import is_ancestor, rev
 from loregarden.services.git.git_subprocess import run_git
+from loregarden.services.landing_state import deliver
 from loregarden.services.settled_refs import SETTLED_PREFIX
 from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.workspace_paths import resolve_workspace_root
@@ -219,25 +218,11 @@ def record_delivery(session: Session, ticket: Ticket, commit: str, reason: str) 
     _refuse_a_landing_the_recorder_can_answer(ticket, repo_root)
     base = base_branch(workspace)
     sha = _commit_the_base_holds(repo_root, base, commit)
-    if ticket.on_base_sha and ticket.on_base_sha != sha:
-        raise ValueError(
-            f"{ticket.external_id} is already recorded on its base at "
-            f"{ticket.on_base_sha[:12]}; delivery is a fact about history and is written once"
+    written = deliver(session, ticket, sha)
+    if written:
+        logger.info(
+            "Recorded %s as delivered on %s at %s: %s", ticket.external_id, base, sha[:12], reason
         )
-    if ticket.on_base_sha == sha:
-        return RecordedDelivery(
-            ticket=ticket.external_id,
-            commit=sha,
-            base=base,
-            workspace=workspace.slug,
-            written=False,
-        )
-    ticket.on_base_sha = sha
-    session.add(ticket)
-    session.commit()
-    logger.info(
-        "Recorded %s as delivered on %s at %s: %s", ticket.external_id, base, sha[:12], reason
-    )
     return RecordedDelivery(
-        ticket=ticket.external_id, commit=sha, base=base, workspace=workspace.slug, written=True
+        ticket=ticket.external_id, commit=sha, base=base, workspace=workspace.slug, written=written
     )

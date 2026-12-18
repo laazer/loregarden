@@ -19,7 +19,8 @@ from loregarden.services.artifact_records import (
     run_log_artifact_title,
 )
 from loregarden.services.artifact_service import list_ticket_artifacts
-from loregarden.services.land_verification import VerifyOutcome, record_land_verification
+from loregarden.services.land_verification import VerifyOutcome
+from loregarden.services.landing_state import record_land_verification
 from sqlalchemy import event
 from sqlmodel import Session, select
 from tests.factories import make_agent_run

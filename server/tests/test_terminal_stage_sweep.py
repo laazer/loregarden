@@ -30,8 +30,9 @@ from loregarden.models.domain.enums import GateOutcome
 from loregarden.services.gates.gate_runner import GATE_EX_UNAVAILABLE
 from loregarden.services.invariant_registry import REFUSED_LANDINGS_WAIT_FOR_A_CHANGE
 from loregarden.services.land_ticket import land_ticket
-from loregarden.services.land_verification import VerifyOutcome, record_land_verification
+from loregarden.services.land_verification import VerifyOutcome
 from loregarden.services.landing_refused import UNAVAILABLE_RETRY_AFTER
+from loregarden.services.landing_state import record_land_verification
 from loregarden.services.reconciliation import reconcile_once
 from loregarden.services.target_branch import resolve_target_branch
 from loregarden.services.terminal_stage_sweep import (
