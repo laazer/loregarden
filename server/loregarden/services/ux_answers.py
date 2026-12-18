@@ -40,6 +40,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Sequence
+from dataclasses import dataclass
 from enum import StrEnum
 
 from loregarden.agents.registry import UI_DESIGN_AGENT_ID
@@ -55,6 +56,7 @@ from loregarden.services.block_catalog_lookup import (
     catalog_was_read,
     look_up_blocks,
 )
+from loregarden.services.block_catalog_notice import record_component_set_not_checked
 from loregarden.services.path_claims import is_repo_relative
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from sqlmodel import Session, select
@@ -450,10 +452,16 @@ def missing_ux_answers(session: Session, ticket: Ticket, *, agent_id: str) -> st
     if answers is None:
         return _sent_back(f"No UX answers are recorded for {ticket.external_id}")
     undecided = _undecided(session, answers)
-    if undecided:
+    if undecided.catalog_unread_reason:
+        # The refusal to run the component check does not hold the stage (897's
+        # settled G2: an agent cannot fix a library it cannot see), but it is not
+        # nothing either. This is the one place with both the Ticket and the
+        # reason, so this is where the record is written.
+        record_component_set_not_checked(session, ticket, undecided.catalog_unread_reason)
+    if undecided.owed:
         return _sent_back(
             f"{ticket.external_id}'s design output gives the three answers, so it is a UI "
-            "ticket's output, and it has not decided: " + "; ".join(undecided)
+            "ticket's output, and it has not decided: " + "; ".join(undecided.owed)
         )
     return ""
 
@@ -470,7 +478,24 @@ def _sent_back(problem: str) -> str:
     )
 
 
-def _undecided(session: Session, answers: UxAnswers) -> list[str]:
+@dataclass(frozen=True)
+class _Undecided:
+    """What a design output owes, beside a check that could not run at all.
+
+    Two fields and never one. `owed` holds the stage; `catalog_unread_reason`
+    does not, and conflating them is this ticket's own defect — the reason is
+    carried so the record can say the component check examined nothing, not so
+    the stage can be sent back over a library nobody could open.
+    """
+
+    owed: tuple[str, ...] = ()
+    #: `look_up_blocks`'s written reason when the shared library could not be
+    #: read, else "". Non-empty means the component check DID NOT RUN; it never
+    #: means a component is missing.
+    catalog_unread_reason: str = ""
+
+
+def _undecided(session: Session, answers: UxAnswers) -> _Undecided:
     """What a UI ticket's design output still owes, each named so it can be fixed.
 
     Empty for an output carrying `no_change_reason`: there is no surface, so
@@ -479,18 +504,25 @@ def _undecided(session: Session, answers: UxAnswers) -> list[str]:
     design, and requiring the lists non-empty would turn the record into a form
     everyone fills with placeholders, which is how the three free-text answers
     failed in the first place.
+
+    `catalog_unread_reason` rides along because `_catalog_undecided` has no
+    `Ticket` and so cannot file the notice itself; `missing_ux_answers` has both.
     """
     if answers.no_change_reason:
-        return []
-    return [
-        *_targets_undecided(answers),
-        *_mode_undecided(answers),
-        *_catalog_undecided(session, answers),
-        *_authority_undecided(answers),
-        *_states_undecided(answers.state_copy),
-        *_error_state_undecided(answers.error_state, answers.accepted_limits),
-        *_argument_undecided(answers),
-    ]
+        return _Undecided()
+    catalog = _catalog_undecided(session, answers)
+    return _Undecided(
+        owed=(
+            *_targets_undecided(answers),
+            *_mode_undecided(answers),
+            *catalog.owed,
+            *_authority_undecided(answers),
+            *_states_undecided(answers.state_copy),
+            *_error_state_undecided(answers.error_state, answers.accepted_limits),
+            *_argument_undecided(answers),
+        ),
+        catalog_unread_reason=catalog.catalog_unread_reason,
+    )
 
 
 def _targets_undecided(answers: UxAnswers) -> list[str]:
@@ -554,7 +586,7 @@ def _mode_undecided(answers: UxAnswers) -> list[str]:
     return owed
 
 
-def _catalog_undecided(session: Session, answers: UxAnswers) -> list[str]:
+def _catalog_undecided(session: Session, answers: UxAnswers) -> _Undecided:
     """R5's catalog half: every component an operate surface names is a real block.
 
     `standard_components` was free text resolved against nothing, so a record
@@ -584,11 +616,18 @@ def _catalog_undecided(session: Session, answers: UxAnswers) -> list[str]:
     reproduced inside its own fix, sending ui-design back to rename a component
     that exists. An agent cannot fix a library it cannot see.
 
+    **It is reported, though.** Not holding the stage was right and was left
+    unobservable: the written reason came back here and was discarded, so a pass
+    that examined zero blocks looked exactly like one that examined the library
+    and found nothing over the same ground. It now travels up in
+    `catalog_unread_reason` to `missing_ux_answers`, which files it as a
+    non-blocking notice (`services.block_catalog_notice`).
+
     A prerequisite SKIP is not held either: that the surface lacks a provider one
     candidate block wanted is a real answer, and `resolve_components` reports it.
     """
     if answers.mode is not SurfaceMode.OPERATE:
-        return []
+        return _Undecided()
     owed = [
         f"standard_components: {name!r} carries the none-applied finding with no reason after "
         f"it — say what the catalog has no block for, or name the block you used; a bare "
@@ -598,7 +637,7 @@ def _catalog_undecided(session: Session, answers: UxAnswers) -> list[str]:
     ]
     reply = look_up_blocks(session)
     if not catalog_was_read(reply):
-        return owed
+        return _Undecided(owed=tuple(owed), catalog_unread_reason=reply["reason"])
     entries = reply["entries"]
     # The providers THIS surface has are the ones its own record declares. An
     # empty set here would skip every entry declaring `@requires` at this call
@@ -625,7 +664,7 @@ def _catalog_undecided(session: Session, answers: UxAnswers) -> list[str]:
             "entry `loregarden_list_blocks` returns, or record the explicit finding "
             f"'{NONE_APPLIED_PREFIX} <why nothing applied>'"
         )
-    return owed
+    return _Undecided(owed=tuple(owed))
 
 
 def _declared_providers(answers: UxAnswers) -> frozenset[str]:
