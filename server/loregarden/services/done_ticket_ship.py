@@ -210,6 +210,26 @@ def _root_ci_status(session: Session, root: Ticket) -> CIStatus | None:
     return row.status if row is not None else None
 
 
+def _missing_remote(repo_root: Path, workspace: Workspace) -> str:
+    """Why GitHub cannot be asked about this checkout at all, or "" when it can.
+
+    `gh` refuses a repository with no remote as "error parsing owner value: no
+    git remotes found", which names nothing an operator can act on.
+    """
+    try:
+        proc = run_git(["remote"], cwd=repo_root, capture_output=True, text=True, check=False)
+    except OSError as exc:
+        return f"could not run git remote in {repo_root}: {exc}"
+    if proc.returncode != 0:
+        return (proc.stderr or proc.stdout or "").strip() or f"git remote exited {proc.returncode}"
+    if (proc.stdout or "").strip():
+        return ""
+    return (
+        f"{workspace.slug}'s repository {repo_root} has no git remote, so its done tickets "
+        "cannot be checked against GitHub; add a remote, or archive the workspace"
+    )
+
+
 def _remote_heads(repo_root: Path) -> frozenset[str]:
     """Every branch name the remote holds, from one `git ls-remote --heads origin`.
 
@@ -364,12 +384,15 @@ def _violation_for(
 
 def probe_workspace(session: Session, workspace: Workspace) -> WorkspaceProbe:
     """Ask GitHub about one workspace's done tickets. Never raises."""
+    if not _done_tickets(session, workspace):
+        # Violations are judged per done ticket, so a workspace with none has
+        # nothing that could have shipped: a complete answer, with no GitHub
+        # call. That covers a workspace still being planned (no checkout yet)
+        # and a local-only one (no remote to ask), which otherwise put gh's
+        # "no git remotes found" on Home every pass.
+        return WorkspaceProbe(PrListingState.COMPLETE, "", [])
     repo_root = resolve_workspace_root(workspace)
     if not repo_root.is_dir():
-        if not _done_tickets(session, workspace):
-            # A workspace still being planned (tickets, no checkout yet) has
-            # nothing that could have shipped: that is a complete answer.
-            return WorkspaceProbe(PrListingState.COMPLETE, "", [])
         # Done tickets with no checkout: `gh` would fail on the cwd with a
         # bare ENOENT that reads as "gh is not installed"; say what is wrong.
         error = (
@@ -378,6 +401,10 @@ def probe_workspace(session: Session, workspace: Workspace) -> WorkspaceProbe:
         )
         logger.warning("Ship probe skipped %s: %s", workspace.slug, error)
         return WorkspaceProbe(PrListingState.UNAVAILABLE, error, [])
+    missing_remote = _missing_remote(repo_root, workspace)
+    if missing_remote:
+        logger.warning("Ship probe skipped %s: %s", workspace.slug, missing_remote)
+        return WorkspaceProbe(PrListingState.UNAVAILABLE, missing_remote, [])
     try:
         open_listing = list_open_pull_requests(repo_root)
         all_listing = list_pull_requests(

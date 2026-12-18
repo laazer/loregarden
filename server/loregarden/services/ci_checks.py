@@ -27,7 +27,12 @@ from loregarden.services.github_pr_listing import (
     read_gh,
 )
 from loregarden.services.publish_ref import branch_for_pr_head
-from loregarden.services.tickets.ticket_pull_request import GhCheck, check_outcome
+from loregarden.services.tickets.ticket_pull_request import (
+    ROLLUP_CHECK_FIELDS,
+    CurrentChecks,
+    GhCheck,
+    check_outcome,
+)
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 GH_TIMEOUT_SECONDS = 30
@@ -35,19 +40,22 @@ GH_TIMEOUT_SECONDS = 30
 #: enough to sit in a prompt. The tail is kept, because that is where it fails.
 LOG_TAIL_CHARS = 20_000
 #: The head commit's checks, the `statusCheckRollup` `gh pr list` flattens.
-HEAD_CHECKS_FIELDS = """
+HEAD_CHECKS_FIELDS = (
+    """
 commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes {
-  ... on CheckRun { name status conclusion detailsUrl }
-  ... on StatusContext { context state targetUrl }
+"""
+    + ROLLUP_CHECK_FIELDS
+    + """
 } } } } } }
 """
+)
 _OPEN_FIELDS = "number url headRefName headRefOid " + HEAD_CHECKS_FIELDS
 #: A GitHub Actions check run's details URL names its run and its job.
 _ACTIONS_JOB_URL = re.compile(r"/actions/runs/\d+/job/(\d+)")
 
 
 class _GhCheckNodes(BaseModel):
-    nodes: list[GhCheck]
+    nodes: CurrentChecks
 
 
 class _GhRollup(BaseModel):
