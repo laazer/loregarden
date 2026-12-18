@@ -6,6 +6,7 @@ import { api } from "../api/client";
 import type { ShipProbe } from "../api/types";
 import { AddToTabMenu } from "../components/AddToTabMenu";
 import { BaxterAvatar } from "../components/chat/BaxterAvatar";
+import { ChatWorkspacePicker } from "../components/chat/ChatWorkspacePicker";
 import {
   ComposerAttachmentTray,
 } from "../components/chat/ComposerAttachments";
@@ -16,10 +17,17 @@ import { HomeNeedsYou } from "../components/home/HomeNeedsYou";
 import { HomeRunningNow } from "../components/home/HomeRunningNow";
 import { StudioChatComposer } from "../components/studio/StudioChat";
 import { Button } from "../components/ui/Button";
+import { chatScopeLabel, useChatScopeKey } from "../hooks/useChatScope";
 import { useComposerAttachments } from "../hooks/useComposerAttachments";
+import { useNewChatWorkspaces } from "../hooks/useNewChatWorkspaces";
 import { useTicketStatusSummary } from "../hooks/useTicketStatusSummary";
 import { ticketPath, type ArtifactTab } from "../lib/appNavigation";
-import { chatPath, stashHomeBaxterFiles, stashHomeBaxterPrompt } from "../lib/homeBaxter";
+import {
+  chatPath,
+  stashHomeBaxterFiles,
+  stashHomeBaxterPrompt,
+  stashHomeBaxterWorkspaces,
+} from "../lib/homeBaxter";
 import { failedToday, needsYouRows, pendingApprovals, waitsOnPerson } from "../lib/homeNeedsYou";
 import { runningTickets } from "../lib/runningTickets";
 import { useQueueStatus } from "../state/QueueStatusContext";
@@ -98,6 +106,12 @@ export function HomePage() {
   const [draft, setDraft] = useState("");
   const attachments = useComposerAttachments();
   const now = useMemo(() => new Date(), []);
+  // Home's ask always opens a new chat, so its picker is local until the send:
+  // touching it must not move the chat page off the thread it has open.
+  const chatScope = useChatScopeKey();
+  const newChatWorkspaces = useNewChatWorkspaces();
+  const [pickedWorkspaces, setPickedWorkspaces] = useState<string[] | null>(null);
+  const initiativesQ = useQuery({ queryKey: ["initiatives"], queryFn: api.initiatives });
 
   const workspaceParam = workspace && workspace !== "all" ? workspace : undefined;
 
@@ -180,6 +194,7 @@ export function HomePage() {
     if (!content && !files.length) return;
     stashHomeBaxterPrompt(content);
     stashHomeBaxterFiles(files);
+    stashHomeBaxterWorkspaces(pickedWorkspaces);
     setDraft("");
     attachments.clear();
     navigate(chatPath());
@@ -241,6 +256,13 @@ export function HomePage() {
             onFiles={attachments.add}
             accessory={
               <ComposerAttachmentTray items={attachments.items} onRemove={attachments.remove} />
+            }
+            toolbar={
+              <ChatWorkspacePicker
+                value={pickedWorkspaces ?? newChatWorkspaces.value}
+                fallbackLabel={chatScopeLabel(chatScope, initiativesQ.data ?? []) || "No workspace"}
+                onChange={setPickedWorkspaces}
+              />
             }
             placeholder="What should we ship today?"
             sendLabel="Ask Baxter"

@@ -460,11 +460,12 @@ def test_only_the_two_writers_and_the_evidence_endpoint_read_the_friction_packag
         # `test_wrong_result_record.py` holds from the other side by refusing any
         # mention of wrong results inside `services/friction/`.
         "services/wrong_result/rollup.py",
-        # The canary purge deletes evidence with its ticket, so it drops the
-        # loops it empties (`services/friction/orphans.py`); the registry holds
-        # that module's invariant. A deleter, not a reader: neither asks either
-        # of friction's two questions. (lg-carry-product-828, friction orphans)
-        "services/canary_purge.py",
+        # The ticket-row walk (every ticket delete, the canary purge's too)
+        # deletes evidence with its ticket, so it drops the loops it empties
+        # (`services/friction/loop_cleanup.py`); the registry holds the
+        # orphans invariant. Deleters, not readers: neither asks either of
+        # friction's two questions. (lg-carry-product-828, friction orphans)
+        "services/tickets/ticket_rows.py",
         "services/invariant_registry.py",
     }, f"unexpected readers of the friction package: {sorted(importers)}"
 

@@ -718,10 +718,16 @@ export const api = {
     request<BaxterChatMessagePage>(
       `${baxterChatSessionsPath(scope)}/${sessionId}/messages?${new URLSearchParams({ before })}`,
     ),
-  createBaxterChatSession: (scope: string, title = "") =>
+  /** `workspaceSlugs` focuses the new thread on those workspaces in the same request. */
+  createBaxterChatSession: (scope: string, title = "", workspaceSlugs: string[] = []) =>
     request<BaxterChatSnapshot>(
       `${baxterChatSessionsPath(scope)}${baxterChatArchiveQuery(scope)}`,
-      { method: "POST", body: JSON.stringify({ title }) },
+      {
+        method: "POST",
+        body: JSON.stringify(
+          workspaceSlugs.length ? { title, workspace_slugs: workspaceSlugs } : { title },
+        ),
+      },
     ),
   renameBaxterChatSession: (scope: string, sessionId: string, title: string) =>
     request<BaxterChatSnapshot>(`${baxterChatSessionsPath(scope)}/${sessionId}`, {

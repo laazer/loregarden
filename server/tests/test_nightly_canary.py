@@ -64,7 +64,7 @@ from loregarden.services import (
     workspace_readiness,
 )
 from loregarden.services.canary_marker import CANARY_FILE
-from loregarden.services.canary_purge import PurgeOutcome, purge_ticket_rows
+from loregarden.services.canary_purge import PurgeOutcome
 from loregarden.services.git.git_ignore_rules import ignoring_rule
 from loregarden.services.github_pr_service import create_ticket_pull_request
 from loregarden.services.invariant_registry import LANDED_WORK_IS_COMMITTED
@@ -78,6 +78,7 @@ from loregarden.services.operations.spec import Caller, Transport
 from loregarden.services.orchestration_profile import OrchestrationProfile, load_profile_from_path
 from loregarden.services.publish_tree import publish_tree
 from loregarden.services.reconciliation import PERIODIC_STEPS
+from loregarden.services.tickets.ticket_rows import purge_ticket_rows
 from loregarden.services.worktree_service import WorktreeService
 from loregarden.testing.factories import operator_judgment_gate_payload
 from sqlmodel import Session, select
@@ -1119,3 +1120,63 @@ def test_the_gate_note_and_the_prompt_cuts_are_both_kept(
     run = db_session.exec(select(WorkspaceCanaryRun)).all()[-1]
     assert "whose gate waits on a person's judgment" in run.cause
     assert "## Agent Role: 12078 chars" in run.cause
+
+
+# ---- a pass closes what an earlier failed canary left open ---------------------
+
+
+EARLIER_NIGHT = "2026-12-04"
+
+
+def _decision(session: Session, workspace: Workspace, ticket_id: str) -> Approval:
+    card = Approval(
+        workspace_id=workspace.id,
+        ticket_id=ticket_id,
+        kind=ApprovalKind.BLOCK_DECISION,
+        stage_key="verify",
+        title="Decision needed — Canary: confirm the pipeline runs end to end",
+    )
+    session.add(card)
+    session.commit()
+    return card
+
+
+@pytest.fixture(name="failed_earlier")
+def failed_earlier_fixture(db_session: Session, workspace: Workspace, profile):
+    """blobert's 2026-12-16 canary: failed, kept, with a "Decision needed" card open."""
+    run = nightly_canary.start_canary(
+        db_session, workspace, EARLIER_NIGHT, dispatch=_Dispatch(error="missing diff")
+    )
+    assert run is not None and run.status is CanaryStatus.FAILED and run.canary_ticket_id
+    return run, _decision(db_session, workspace, run.canary_ticket_id)
+
+
+def test_a_pass_closes_the_cards_an_earlier_failed_canary_left_open(
+    db_session: Session, failed_earlier, passed_canary
+):
+    failed_run, card = failed_earlier
+    card_id, ticket_id = card.id, failed_run.canary_ticket_id
+
+    nightly_canary.settle_canaries(db_session, IN_WINDOW)
+
+    closed = db_session.get(Approval, card_id)
+    assert closed.status is ApprovalStatus.IGNORED, "nobody decided it; a later pass made it moot"
+    assert NIGHT in json.loads(closed.response_json)["ignored_reason"]
+    assert db_session.get(Ticket, ticket_id) is not None, "the failed canary is kept to diagnose"
+
+
+def test_a_pass_leaves_another_workspaces_failed_canary_alone(
+    db_session: Session, git_repo: Path, failed_earlier, passed_canary
+):
+    other = _workspace(db_session, str(git_repo))
+    other_run = nightly_canary.start_canary(
+        db_session, other, EARLIER_NIGHT, dispatch=_Dispatch(error="missing diff")
+    )
+    assert other_run is not None and other_run.canary_ticket_id
+    stranger_id = _decision(db_session, other, other_run.canary_ticket_id).id
+    card_id = failed_earlier[1].id
+
+    nightly_canary.settle_canaries(db_session, IN_WINDOW)
+
+    assert db_session.get(Approval, card_id).status is ApprovalStatus.IGNORED
+    assert db_session.get(Approval, stranger_id).status is ApprovalStatus.PENDING

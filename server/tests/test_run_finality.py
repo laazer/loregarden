@@ -93,7 +93,7 @@ def test_a_late_completion_leaves_the_verdict_and_publishes_nothing(
     _complete(db_session, run, RunStatus.FAILED, stderr="Agent run lease expired")
     verdict = _row(isolated_db, run.id)
 
-    late = _complete(db_session, run, RunStatus.SUCCEEDED, stdout="the late transcript")
+    late = _complete(db_session, run, RunStatus.SUCCEEDED)
 
     row = _row(isolated_db, run.id)
     assert late.status is RunStatus.FAILED
@@ -105,6 +105,41 @@ def test_a_late_completion_leaves_the_verdict_and_publishes_nothing(
     assert [e.payload_json for e in _completed_events(db_session, run.id)] == [
         '{"status": "failed"}'
     ]
+
+
+def test_a_late_completion_fills_an_empty_transcript_without_moving_the_verdict(
+    db_session, run, isolated_db
+) -> None:
+    """A cancel settles the run before the supervisor that watched the agent does.
+
+    The cancel had no transcript to write; the supervisor's is the only record
+    of what the agent did before the stop, and dropping it lost that record.
+    """
+    _complete(db_session, run, RunStatus.CANCELLED, stderr="Cancelled with its orchestration o1")
+
+    _complete(
+        db_session, run, RunStatus.CANCELLED, stdout="the supervisor's transcript", stderr="SIGTERM"
+    )
+
+    row = _row(isolated_db, run.id)
+    assert row.status is RunStatus.CANCELLED
+    assert row.stdout == "the supervisor's transcript"
+    assert row.stderr.startswith("Cancelled with its orchestration o1")
+    assert "Its transcript was kept." in row.stderr
+    assert "Its stderr: SIGTERM" in row.stderr
+    assert len(_completed_events(db_session, run.id)) == 1
+
+
+def test_a_late_transcript_never_replaces_one_already_recorded(
+    db_session, run, isolated_db
+) -> None:
+    _complete(db_session, run, RunStatus.SUCCEEDED, stdout="the verdict's transcript")
+
+    _complete(db_session, run, RunStatus.FAILED, stdout="a different transcript")
+
+    row = _row(isolated_db, run.id)
+    assert row.stdout == "the verdict's transcript"
+    assert "differed from the one recorded and was not kept" in row.stderr
 
 
 def test_a_completer_holding_a_stale_copy_still_loses(db_session, run, isolated_db) -> None:

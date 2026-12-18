@@ -106,7 +106,9 @@ class OrchestrationService(StageLifecycleMixin, RunStartMixin):
             self.session.refresh(stored, attribute_names=["stage_key"])
         run = stored
         if not run_state.claim(self.session, run, status, caller="orchestration.complete_run"):
-            return refuse_late_completion(self.session, run, status=status)
+            return refuse_late_completion(
+                self.session, run, status=status, stdout=stdout, stderr=stderr
+            )
         run.stdout = stdout
         # A failure with nothing written against it is indistinguishable from a
         # failure nobody looked at. `failure_reason` never returns "", so the

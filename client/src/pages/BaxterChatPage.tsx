@@ -8,6 +8,7 @@ import { ChatHistorySidebar } from "../components/chat/ChatHistorySidebar";
 import { ChatPanelControls } from "../components/chat/ChatPanelControls";
 import { ChatPromptRow } from "../components/chat/ChatPromptRow";
 import { ChatScopeNote } from "../components/chat/ChatScopeNote";
+import { ChatWorkspacePicker } from "../components/chat/ChatWorkspacePicker";
 import { ChatSideCard } from "../components/chat/ChatSideCard";
 import { useUnpublishedChatDelete } from "../components/chat/UnpublishedChatDeleteDialog";
 import {
@@ -34,7 +35,9 @@ import { useComposerHostActions } from "../hooks/useComposerHostActions";
 import { useChatWorkbench } from "../hooks/useChatWorkbench";
 import { useChatWorkbenchState } from "../hooks/useChatWorkbenchActions";
 import { useChatMessageActions } from "../hooks/useChatMessageActions";
-import { useChatScope, type ChatScopeState } from "../hooks/useChatScope";
+import { chatScopeLabel, useChatScope, type ChatScopeState } from "../hooks/useChatScope";
+import { useNewChatWorkspaces, type NewChatWorkspaces } from "../hooks/useNewChatWorkspaces";
+import { sameSelection } from "../lib/chatWorkspaces";
 import { chatScopeInitiativeId, chatScopeWorkspaceSlug, isGlobalChatScope } from "../lib/chatScope";
 import { sendCardAnswer, showsChatWalker } from "../lib/chatSession";
 import { TRIAGE_AGENT_NAME } from "../lib/triageAgent";
@@ -44,7 +47,11 @@ import {
   TRY_ASKING,
   withReplyPrompts,
 } from "../lib/dockChatPrompts";
-import { takeHomeBaxterFiles, takeHomeBaxterPrompt } from "../lib/homeBaxter";
+import {
+  takeHomeBaxterFiles,
+  takeHomeBaxterPrompt,
+  takeHomeBaxterWorkspaces,
+} from "../lib/homeBaxter";
 import { useUiStore } from "../state/uiStore";
 import { showChatMessage } from "../lib/chatJump";
 import { formatApprovalResolveError } from "../utils/approvalErrors";
@@ -283,9 +290,18 @@ function BaxterReplyDock({
 /** `/chat`: the chat view on the thread the scope picker has chosen. */
 export function BaxterChatPage() {
   const { scope, initiatives } = useChatScope();
-  const chat = useBaxterChatSession(scope);
+  const newChatWorkspaces = useNewChatWorkspaces();
+  const chat = useBaxterChatSession(scope, { newChatWorkspaceSlugs: newChatWorkspaces.createSlugs });
   useChatSessionUrl(scope);
-  return <BaxterChatView scope={scope} initiatives={initiatives} chat={chat} globalThread />;
+  return (
+    <BaxterChatView
+      scope={scope}
+      initiatives={initiatives}
+      chat={chat}
+      globalThread
+      newChatWorkspaces={newChatWorkspaces}
+    />
+  );
 }
 
 /**
@@ -298,10 +314,16 @@ export function BaxterChatView({
   initiatives,
   chat,
   globalThread = false,
+  newChatWorkspaces,
 }: {
   scope: string;
   initiatives: ChatScopeState["initiatives"];
   chat: BaxterChatSessionBinding;
+  /**
+   * The composer's workspace picker for a chat not yet created; `/chat` only.
+   * A binding without one (an initiative's Drive tab) has its scope fixed.
+   */
+  newChatWorkspaces?: NewChatWorkspaces;
   /**
    * The thread `/chat` shows, which the topbar's New chat and Home's hand-off
    * address through the store. Another binding owns neither: it starts its
@@ -337,6 +359,7 @@ export function BaxterChatView({
   const [handOffPending, setHandOffPending] = useState(false);
   const initialPromptRef = useRef(globalThread ? takeHomeBaxterPrompt() : "");
   const initialFilesRef = useRef<File[]>(globalThread ? takeHomeBaxterFiles() : []);
+  const initialWorkspacesRef = useRef(globalThread ? takeHomeBaxterWorkspaces() : null);
   const resetNonce = useUiStore((s) => s.baxterChatResetNonce);
   const requestChatReset = useUiStore((s) => s.requestBaxterChatReset);
   const toggleHistory = useUiStore((s) => s.toggleBaxterHistory);
@@ -578,6 +601,14 @@ export function BaxterChatView({
     // A turn's approval card is snapshotted from the inbox, so bootstrapping
     // before it lands would strip the first reply of its context.
     if (!scope || approvalsQ.isLoading) return;
+    // Home's picked workspaces first: moving the scope re-renders this page on
+    // the archive the new thread belongs in, and this effect runs again there.
+    const wanted = initialWorkspacesRef.current;
+    initialWorkspacesRef.current = null;
+    if (wanted !== null && newChatWorkspaces && !sameSelection(wanted, newChatWorkspaces.value)) {
+      newChatWorkspaces.apply(wanted);
+      return;
+    }
     initialPromptRef.current = "";
     initialFilesRef.current = [];
     runHandOff({
@@ -586,9 +617,10 @@ export function BaxterChatView({
       leftSessionId: chat.sessionId,
       dismissed: false,
     });
-    // Bootstrap once the scope and its inbox are known.
+    // Bootstrap once the scope and its inbox are known, and again once Home's
+    // workspaces have moved the scope or the focus the create will send.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [scope, approvalsQ.isLoading]);
+  }, [scope, approvalsQ.isLoading, newChatWorkspaces?.createSlugs]);
 
   const threadMessages = useMemo(
     () =>
@@ -663,6 +695,17 @@ export function BaxterChatView({
 
   const jumpToMessage = useCallback((messageId: string) => showChatMessage(messageId), []);
 
+  // Only while there is no thread: once there is, its Scope card edits the focus.
+  const workspacePicker =
+    newChatWorkspaces && !chat.sessionId ? (
+      <ChatWorkspacePicker
+        value={newChatWorkspaces.value}
+        fallbackLabel={chatScopeLabel(scope, initiatives) || "No workspace"}
+        onChange={newChatWorkspaces.apply}
+        disabled={busy}
+      />
+    ) : null;
+
   const composerMenu = (
     <ChatComposerMenu
       workspaceSlug={workspaceSlug}
@@ -733,6 +776,7 @@ export function BaxterChatView({
                 <ChatScopeNote
                   scope={scope}
                   initiatives={initiatives}
+                  workspaceSlugs={newChatWorkspaces?.createSlugs}
                   hostSlug={chat.snapshot?.host_workspace_slug ?? null}
                 />
               }
@@ -745,7 +789,12 @@ export function BaxterChatView({
               stopping={chat.isStopping}
               blocked={!scope}
               commandOptions={commandOptions}
-              menu={composerMenu}
+              menu={
+                <>
+                  {workspacePicker}
+                  {composerMenu}
+                </>
+              }
               prompts={workbenchOpen ? null : promptRow}
               placeholder={research ? "Which projects do what you need?" : undefined}
             />
