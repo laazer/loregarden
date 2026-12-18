@@ -32,7 +32,7 @@ SERVICES = pathlib.Path(merge_queue_loop.__file__).parent
 STOP_PATHS: frozenset[tuple[str, str]] = frozenset(
     {
         ("_begin_staging", "MergeQueueStopReason.ATTEMPTS_EXHAUSTED"),
-        ("_stage", "staged.reason"),
+        ("_unpushable", "staged.reason"),
         ("_conflicted", "MergeQueueStopReason.CONFLICT"),
         ("_wait", "MergeQueueStopReason.CHECKS_TIMED_OUT"),
         ("_wait", "MergeQueueStopReason.NO_CHECKS_TO_VERIFY"),
