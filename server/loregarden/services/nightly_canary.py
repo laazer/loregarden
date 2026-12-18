@@ -84,6 +84,7 @@ from loregarden.services.canary_findings import close_failure_card, file_failure
 from loregarden.services.canary_marker import CANARY_FILE, MARKER_FIX, marker_ignored
 from loregarden.services.canary_prompt_losses import prompt_losses_note
 from loregarden.services.canary_purge import canary_tickets, purge_canary
+from loregarden.services.canary_superseded import close_superseded_cards
 from loregarden.services.exit_action_ledger import gate_is_operator_judgment_only
 from loregarden.services.orchestration_profile import (
     ProfileUnreadableError,
@@ -419,6 +420,7 @@ def _pass(session: Session, run: WorkspaceCanaryRun, now: datetime, *, note: str
     workspace = session.get(Workspace, run.workspace_id)
     if workspace is not None:
         close_failure_card(session, workspace)
+    close_superseded_cards(session, run)
     purge(session, run, now)
 
 
