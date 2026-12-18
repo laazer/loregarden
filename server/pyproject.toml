@@ -108,11 +108,27 @@ markers = [
 # enough that "it is still going" was never evidence either way. On 2026-09-11 a
 # healthy run was suspected hung for 25 minutes before `ps` settled it.
 #
-# 120s is ~12x the slowest test measured on that run (9.55s, the top 20 all
-# between 5s and 10s). That margin is deliberate: load moves these numbers, and
-# a ceiling tight enough to flake under contention is worse than no ceiling,
-# since it teaches everyone to re-run. A hang is unbounded, so detecting it in
-# two minutes rather than one costs nothing worth having.
+# The number is set against the longest STALL measured here, not against the
+# slowest test, because a stalled xdist worker fails whatever test it happened
+# to be holding: on 2026-11-23 all four CI workers stalled at once and the four
+# tests they held failed together at 182-187s. The margin over the slowest test
+# measured (9.55s on the 2026-09-11 profile, with the top 20 between 5s and 10s)
+# is deliberate on the same evidence: load moves these numbers, and a ceiling
+# tight enough to flake under contention is worse than no ceiling, since it
+# teaches everyone to re-run. A hang is unbounded, so the longer a run may wait
+# before calling one costs nothing worth having — and what bounds that wait is
+# not this key but the run-level one, LOREGARDEN_TEST_WALL_LIMIT_SECONDS in
+# .lefthook/scripts/server-tests.sh, which stops a hook run that is hung rather
+# than slow. This is the one place the ceiling is set: CI runs pytest from
+# `server/` (.github/workflows/ci.yml, `defaults.run.working-directory`), so it
+# reads this key and passes no `--timeout` of its own.
+#
+# What this ceiling cannot see is a stall that held exactly one test: nothing
+# inside a run distinguishes that from a test that was genuinely slow on its own
+# work, and a CPU-versus-wall-clock check was tried and rejected, because this
+# suite's slow tests are subprocess waits, socket reads and lock acquisitions,
+# all low-CPU. What a run CAN say is when several timeouts were one event, and
+# `server/tests/stall_report.py` says it in the run's own output.
 #
 # `signal` over the default `thread`: SIGALRM fails the one test, dumps its
 # stack, and lets the remaining suite run, where the thread method kills the
@@ -120,7 +136,7 @@ markers = [
 # blocked inside a C call that holds the GIL will not be interrupted — in this
 # suite the realistic hangs are socket reads, subprocess waits and lock
 # acquisitions, all of which SIGALRM does interrupt.
-timeout = 120
+timeout = 300
 timeout_method = "signal"
 
 # Mutation-testing PILOT (lg-build-verification-2639). Scoped to ONE module on
