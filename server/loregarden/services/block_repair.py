@@ -39,6 +39,7 @@ from loregarden.models.domain import (
     BlockKind,
     OrchestrationRun,
     OrchestratorDecision,
+    StageReportStatus,
     StageStatus,
     Ticket,
     WorkflowInstance,
@@ -310,13 +311,46 @@ def offer_repair(
     return RepairOffer(True)
 
 
-def record_repair_outcome(session: Session, ticket: Ticket, run: AgentRun, *, summary: str) -> None:
+def is_clean_repair_pass(run: AgentRun, report) -> bool:
+    """Whether ``report`` is this stage's repair turn saying the block is gone.
+
+    The control plane armed the turn, so its clean pass is the control plane's
+    own evidence — but only a *clean* pass is. Until lg-carry-product-3308 the
+    gate read the agent id and that a report existed at all, so a repair run
+    that reported `pass` while naming unmet criteria, or `pass` carrying a
+    `blocked_kind`, settled a block nobody repaired. Both shapes reach here:
+    `unmet_criteria` is parsed apart from the verdict, and `_block_fields_of`
+    keeps `blocked_kind` whatever the status says.
+
+    `kind_as_written` is read alongside `blocked_kind`: an agent that misspelt
+    its kind named one, and an unreadable kind is an unclassified block rather
+    than no block (`stage_report._BlockPayload`).
+    """
+    if run.agent_id != REPAIR_AGENT_ID or report is None:
+        return False
+    if report.status != StageReportStatus.PASS:
+        return False
+    if report.unmet_criteria:
+        return False
+    return report.blocked_kind is None and not report.kind_as_written
+
+
+def record_repair_outcome(session: Session, ticket: Ticket, run: AgentRun, report) -> bool:
     """The repair turn passed: the block is gone, in every place it was recorded.
 
-    `summary` is the repair agent's own account (cause, evidence, fix) from its
-    report. Without it the history said only that a repair worked, never what
-    it was.
+    Returns whether the pass was accepted, so the caller can finish clearing
+    what the block left behind (`repair_pass_blocks.clear_what_the_block_left`)
+    only when a block was really settled. The gate lives here rather than in the
+    caller so a second acceptor of a repair pass cannot be written without it;
+    `test_repair_pass_blocks.test_every_settlement_site_is_proven` enumerates
+    the callers so a second one must still prove it leaves no block behind.
+
+    The repair agent's own account (cause, evidence, fix) goes on the decision
+    as its summary. Without it the history said only that a repair worked, never
+    what it was.
     """
+    if not is_clean_repair_pass(run, report):
+        return False
     ticket.block_kind = None
     session.add(ticket)
     record_orchestrator_decision(
@@ -326,6 +360,7 @@ def record_repair_outcome(session: Session, ticket: Ticket, run: AgentRun, *, su
         stage_key=run.stage_key,
         reason=f"The repair turn cleared the block on '{run.stage_key}' and the stage passed.",
         run_id=run.id,
-        evidence={"run_code": run.run_code, "repair_summary": summary},
+        evidence={"run_code": run.run_code, "repair_summary": report.reroute_context},
     )
     session.commit()
+    return True

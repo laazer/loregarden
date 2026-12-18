@@ -127,6 +127,7 @@ from loregarden.services.invariant_registry import (
     LATEST_UX_ANSWERS_IS_READABLE,
     LIVE_WORKSPACES_HAVE_REAL_REPOS,
     NEWEST_DESIGN_OUTPUT_IS_READ,
+    NO_BLOCK_OUTLIVES_A_PASSING_REPAIR,
     NO_COMMIT_IS_REFUSED_FOR_A_PATH_GIT_CANNOT_MATCH,
     NO_DIFF_TICKETS_WAIT_ON_NO_PLANNED_OVERLAP,
     NO_LIVE_ENTRY_STAGES_AN_EMPTY_DIFF,
@@ -775,6 +776,11 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # clearing the block it asks about (lg-carry-product-3304). Beside the one
     # above, and before the step that skips a ticket with any open decision.
     _invariant(REQUEUED_BLOCKS_LEAVE_NO_DECISION_CARD),
+    # A block that outlived the repair turn that passed on its own stage
+    # (lg-carry-product-3308). Report-only: a repair would have to write
+    # `blocking_issues`, and it would race the fresh re-block the detector's
+    # `classified_block` discriminator exists to tell apart.
+    _invariant(NO_BLOCK_OUTLIVES_A_PASSING_REPAIR),
     # A ticket re-blocked by the report of the run that asked a question the
     # operator answered while it still ran (blob-sprite-studio-194). Repaired as
     # the answer would have been: the stage is requeued and its drive resumed.

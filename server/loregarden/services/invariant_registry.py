@@ -143,6 +143,9 @@ from loregarden.services.reference_survey.invariants import (
     SURVEY_MAPS_SPLIT_WHAT_NO_PASS_CAN_HOLD,
 )
 from loregarden.services.reload_sentinel_invariant import RELOAD_SENTINEL_STAYS_IN_LOREGARDEN
+from loregarden.services.repair_pass_blocks import (
+    NO_BLOCK_OUTLIVES_A_PASSING_REPAIR,
+)
 from loregarden.services.requeued_block_decisions import REQUEUED_BLOCKS_LEAVE_NO_DECISION_CARD
 from loregarden.services.rework_cap_checks import REWORK_PAUSES_STAND_ON_CHARGED_ROUNDS
 from loregarden.services.runs.run_ending_invariants import (
@@ -365,4 +368,5 @@ INVARIANTS: tuple[Invariant, ...] = (
     FANOUT_ATTEMPTS_END_WITH_THEIR_RUN,
     SETTLED_ATTEMPTS_LEAVE_NO_SPARE_TREE,
     EVERY_PUSHED_BRANCH_REACHES_A_PULL_REQUEST,
+    NO_BLOCK_OUTLIVES_A_PASSING_REPAIR,
 )
