@@ -43,8 +43,8 @@ from loregarden.services.git.git_merge_noco import (
     MoveRef,
     describe_signing,
     merge_tips,
-    read_branch_tips,
 )
+from loregarden.services.git.landed_base import landed_base_tips
 from loregarden.services.integration_branch_moves import mover
 from loregarden.services.integration_conflict_card import (
     clear_integration_conflict,
@@ -154,7 +154,7 @@ def ensure_integration_branch(
     that does not exist is an error rather than an empty branch: an integration
     branch with no history would land every ticket as unrelated histories.
     """
-    tips = read_branch_tips(repo_root, branch, base_branch)
+    tips = landed_base_tips(repo_root, branch, base_branch)
     if tips.of(branch):
         return tips
     if not tips.of(base_branch):
@@ -167,7 +167,7 @@ def ensure_integration_branch(
     if refused:
         raise TargetBranchError(f"Cannot create {branch!r} from {base_branch!r}: {refused}")
     logger.info("Created integration branch %s from %s in %s", branch, base_branch, repo_root)
-    return read_branch_tips(repo_root, branch, base_branch)
+    return landed_base_tips(repo_root, branch, base_branch)
 
 
 def refresh_integration_branch(
@@ -189,7 +189,7 @@ def refresh_integration_branch(
     """
     refreshed = refresh_from_tips(
         repo_root,
-        read_branch_tips(repo_root, branch, base_branch),
+        landed_base_tips(repo_root, branch, base_branch),
         branch,
         base_branch,
         move=move,
@@ -348,4 +348,4 @@ def _refresh_or_merge(
             raise
     # Merged: the refresh is a no-op now, unless the base moved again meanwhile,
     # which raises for the next dispatch rather than looping here.
-    refresh_from_tips(repo_root, read_branch_tips(repo_root, target, base), target, base, move=move)
+    refresh_from_tips(repo_root, landed_base_tips(repo_root, target, base), target, base, move=move)

@@ -105,6 +105,8 @@ OPERATION_TOOLS: Mapping[str, OperationId] = {
     # Which ticket this chat turn worked on, for the trailer its commit carries.
     McpTool.DECLARE_TURN_TICKET.value: OperationId.CHAT_TURN_TICKET_DECLARE,
     McpTool.RECORD_OCCURRENCE.value: OperationId.FINDING_OCCURRENCE_RECORD,
+    # A ticket tree for the operator to review in the chat's card.
+    McpTool.PROPOSE_TICKET_PLAN.value: OperationId.TICKET_PLAN_PROPOSE,
 }
 
 

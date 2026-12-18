@@ -77,6 +77,7 @@ from loregarden.models.domain.symbol_map_enums import *  # noqa: F401,F403
 from loregarden.models.domain.symbol_map_tables import *  # noqa: F401,F403
 from loregarden.models.domain.tables import *  # noqa: F401,F403
 from loregarden.models.domain.ticket_import_schemas import *  # noqa: F401,F403
+from loregarden.models.domain.ticket_plan_tables import *  # noqa: F401,F403
 from loregarden.models.domain.ticket_studio_schemas import *  # noqa: F401,F403
 from loregarden.models.domain.toolchain_enums import *  # noqa: F401,F403
 from loregarden.models.domain.tree_publish_tables import *  # noqa: F401,F403

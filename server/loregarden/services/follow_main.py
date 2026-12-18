@@ -52,7 +52,7 @@ from loregarden.services.follow_main_status import (
 )
 from loregarden.services.git.git_automation_config import base_branch
 from loregarden.services.git.git_subprocess import run_git
-from loregarden.services.merge_queue_loop import fetch_base
+from loregarden.services.git.remote_base import fetch_base
 from loregarden.services.self_improve_restart import (
     SELF_IMPROVE_WORKSPACE,
     evaluate_reload_readiness,

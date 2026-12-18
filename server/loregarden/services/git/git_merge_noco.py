@@ -16,7 +16,7 @@ from __future__ import annotations
 import logging
 import re
 import subprocess
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
@@ -142,14 +142,17 @@ class BranchTips:
         return self.shas.get(branch, "")
 
 
-def read_branch_tips(repo_root: Path, *branches: str) -> BranchTips:
+def read_branch_tips(repo_root: Path, *branches: str, also: Sequence[str] = ()) -> BranchTips:
     """The tips of `branches`, in one git call instead of one per branch.
 
     `for-each-ref` matches a pattern by whole path components, so
     `refs/heads/integration` would also list `refs/heads/integration/x`; only
     exact names are kept. A branch that does not exist is simply absent.
+    ``also`` names other refs in full (`refs/remotes/origin/main`), read in the
+    same call and keyed by that full name.
     """
     wanted = {f"refs/heads/{branch}": branch for branch in branches}
+    wanted.update({ref: ref for ref in also})
     result = _git(repo_root, "for-each-ref", "--format=%(refname) %(objectname)", *wanted)
     if result.returncode != 0:
         return BranchTips(

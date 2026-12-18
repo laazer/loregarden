@@ -243,6 +243,13 @@ export const CHAT_PRIMITIVE_VERDICTS: Record<PrimitiveKind, ChatPrimitiveAudit> 
       "Its Repair button asks the thread's agent to fix the failure, so it needs the thread; " +
       "the merge queue board is where a PR's place in line lives outside a conversation.",
   },
+  ticket_plan: {
+    verdict: "chat-bound",
+    needs: "the `plan_id` loregarden_propose_ticket_plan returned in this chat.",
+    reason:
+      "A plan is proposed, reviewed and created inside the conversation that asked for it; " +
+      "once created, its tickets live on the board like any other.",
+  },
   review_shots: {
     verdict: "chat-bound",
     needs: "a ticket UUID and the capture ids of screenshots already stored for it.",
