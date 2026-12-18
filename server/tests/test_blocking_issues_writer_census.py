@@ -177,7 +177,9 @@ CENSUS: dict[str, Writer] = {
         1,
         StageStatus.DONE,
         "the stage takes the run's outcome status: DONE, or AWAITING when the run created a "
-        "gate approval — the OUTLIVES_ITS_STAGE arm, not a re-entry",
+        "gate approval; on a repair turn's clean pass its own arm "
+        "(_note_repair_if_it_was_one) closes the decision card this clear answers, so the "
+        "OUTLIVES_ITS_STAGE exemption is no longer what carries it",
     ),
     "services/unrun_gate_resume.py::_reopen_at_gate": Writer(
         EXEMPT_STATUS,
