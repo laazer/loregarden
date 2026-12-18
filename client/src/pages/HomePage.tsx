@@ -92,7 +92,9 @@ function shipProbeError(probes: readonly ShipProbe[]): string | null {
 }
 
 /**
- * Home answers, in order: what needs me, what is running, what just happened.
+ * Home answers, in order: what needs me, what just happened, and what is
+ * running. Needs you leads the right column with the activity feed under it;
+ * the left column carries the running work, landings, and machine capacity.
  *
  * It used to lead with a composer and eight equal tiles, the largest of them
  * Backlog (1,386), the least actionable number on the page, while fourteen
@@ -287,18 +289,6 @@ export function HomePage() {
 
       <div className="home-grid">
         <div className="home-grid-main">
-          <HomeNeedsYou
-            rows={rows}
-            loading={needsLoading}
-            error={needsErrors}
-            status={needsStatus}
-            onOpenApproval={(ticketId) => {
-              openInbox();
-              if (ticketId) navigate(ticketPath(ticketId));
-            }}
-            onOpenTicket={openTicket}
-            onOpenInbox={openInbox}
-          />
           <HomeRunningNow
             runs={running}
             ticketsById={ticketsById}
@@ -316,13 +306,27 @@ export function HomePage() {
           <HomeLanding now={now} onOpenTicket={openTicket} />
           <HomeMachineCapacity />
         </div>
-        <HomeActivity
-          runs={runs}
-          now={now}
-          loading={runsQ.isLoading}
-          error={runsQ.isError ? describeError(runsQ.error, "request failed") : null}
-          onOpenTicket={openTicket}
-        />
+        <div className="home-grid-side">
+          <HomeNeedsYou
+            rows={rows}
+            loading={needsLoading}
+            error={needsErrors}
+            status={needsStatus}
+            onOpenApproval={(ticketId) => {
+              openInbox();
+              if (ticketId) navigate(ticketPath(ticketId));
+            }}
+            onOpenTicket={openTicket}
+            onOpenInbox={openInbox}
+          />
+          <HomeActivity
+            runs={runs}
+            now={now}
+            loading={runsQ.isLoading}
+            error={runsQ.isError ? describeError(runsQ.error, "request failed") : null}
+            onOpenTicket={openTicket}
+          />
+        </div>
       </div>
     </div>
   );
