@@ -36,6 +36,7 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.models.domain.enums import MemoryStoreState
+from loregarden.services import memory_claim_scope
 from loregarden.services.artifact_service import block_ticket_for_unresolved_blocker
 from loregarden.services.initiative_coverage import initiative_workspace_slugs
 from loregarden.services.memory_service import AgentMemoryService
@@ -336,22 +337,6 @@ def _grounding_block(
     }
 
 
-def _foreign_claim_reason(slug: str) -> str:
-    """Why a hit from another workspace carries no verdict from this checkout.
-
-    Names the workspace, because a reader told only "unverifiable" cannot go
-    and look. `MISSING` is the answer this replaces and it is the worst
-    verdict there is (`symbol_map_enums`): it asserts the code a claim
-    describes was DELETED, when the truth is that the code is in another
-    repository.
-    """
-    return (
-        f"this claim belongs to workspace {slug}, so its anchors name symbols in that "
-        "workspace's checkout rather than this one; grading them here would assert a "
-        "deletion nobody observed"
-    )
-
-
 def _annotate_search(session: Session, result: dict[str, Any], run_id: str) -> dict[str, Any]:
     """Add `grounding` to every ANCHORED graph hit, and to nothing else.
 
@@ -421,7 +406,9 @@ def _annotate_search(session: Session, result: dict[str, Any], run_id: str) -> d
             graded.get(node_id),
             anchors,
             reason=(
-                _foreign_claim_reason(foreign[node_id]) if node_id in foreign else _NO_RUN_REASON
+                memory_claim_scope.foreign_claim_reason(foreign[node_id])
+                if node_id in foreign
+                else _NO_RUN_REASON
             ),
         )
         for node_id, anchors in anchored
