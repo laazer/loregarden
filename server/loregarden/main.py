@@ -11,6 +11,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session
 
 from loregarden.agents.mcp_context import unverified_api_base_url
@@ -123,6 +124,8 @@ from loregarden.services.sandbox_endpoint import (
 )
 from loregarden.services.seed import seed_database
 from loregarden.services.tickets.ticket_studio_run_service import fail_interrupted_studio_turns
+from loregarden.services.tree_publish_claims import claims_here
+from loregarden.services.tree_publish_scheduler import resume_interrupted_publishes
 from loregarden.services.triage_run_service import fail_interrupted_triage_turns
 from loregarden.services.worktree_lifecycle import reconcile_worktrees
 
@@ -183,6 +186,9 @@ def _recover_previous_boot(session: Session, timer: BootTimer | None = None) -> 
     # reflog for every ref, so a move is recorded twice (the ledger is the other).
     run("enable_ref_logs_in_workspaces", enable_ref_logs_in_workspaces)
     run("sweep_all_chat_branches", sweep_all_chat_branches)
+    # Before the reconcile pass, whose unpublished-trees sweep would otherwise
+    # skip a tree whose interrupted publish an older card still answers for.
+    run("resume_interrupted_publishes", resume_interrupted_publishes)
     # Lanes and parents, from the same pass the timer runs. After the reaps,
     # so the runs they just failed count as finished and the slots they held
     # come back rather than staying claimed by a run this process will never
@@ -354,6 +360,8 @@ async def lifespan(app: FastAPI):
             await asyncio.to_thread(
                 wait_for_quiescence, timeout_seconds=settings.drain_timeout_seconds
             )
+        if boot_mode is BootMode.FULL:
+            _note_publishes_cut_short()
         for task in background_loops:
             task.cancel()
         # The drain is over, so stop advertising it. A real process exits here
@@ -361,6 +369,24 @@ async def lifespan(app: FastAPI):
         # flag left set refuses work in every test that follows — which is
         # exactly what it did.
         end_drain()
+
+
+def _note_publishes_cut_short() -> None:
+    """Say which tree publishes this stop ends; the next boot publishes them again."""
+    try:
+        with Session(engine) as session:
+            cut = [claim.root_id for claim in claims_here(session)]
+    except SQLAlchemyError:
+        # The claim rows stay, so the next boot still finds and resumes them.
+        logger.exception("Could not read which tree publishes this stop cuts short")
+        return
+    if cut:
+        logger.warning(
+            "Stopping with %d tree publish(es) still running (roots %s); the next boot "
+            "publishes them again",
+            len(cut),
+            ", ".join(cut),
+        )
 
 
 app = FastAPI(title="Loregarden Control Plane", version="0.1.0", lifespan=lifespan)

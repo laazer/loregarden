@@ -295,6 +295,7 @@ def _holders(in_flight: dict) -> str:
             f"{ticket['external_id']} at {ticket['workflow_stage_key']}"
             for ticket in in_flight["running_workflow_tickets"]
         ],
+        "tree_publishes": [publish["external_id"] for publish in in_flight["tree_publishes"]],
     }
     parts = []
     for kind in in_flight["blockers"]:
