@@ -12,6 +12,7 @@ SIGALRM fails the one test rather than killing the run" is the part that must
 not.
 """
 
+import bisect
 import os
 import re
 import subprocess
@@ -267,7 +268,28 @@ EXEMPT_SITES = (
 )
 
 
-def _unwrapped(text: str) -> tuple[str, list[int]]:
+class _OffsetMap:
+    """Maps an offset in the unwrapped text back to the original, by segment.
+
+    The unwrapped text is the original's verbatim runs with each joined wrap
+    replaced by one space, so a bisect over where each run starts answers any
+    offset — and no per-character list is built for a 3,000-file walk.
+    """
+
+    def __init__(self) -> None:
+        self.flat_starts: list[int] = []
+        self.original_starts: list[int] = []
+
+    def add(self, flat_start: int, original_start: int) -> None:
+        self.flat_starts.append(flat_start)
+        self.original_starts.append(original_start)
+
+    def __getitem__(self, flat_index: int) -> int:
+        segment = bisect.bisect_right(self.flat_starts, flat_index) - 1
+        return self.original_starts[segment] + flat_index - self.flat_starts[segment]
+
+
+def _unwrapped(text: str) -> tuple[str, _OffsetMap]:
     """``text`` with prose line-wraps joined, plus a map back to its offsets.
 
     A wrapped comment splits the claim across two lines (`The suite's global` /
@@ -276,25 +298,38 @@ def _unwrapped(text: str) -> tuple[str, list[int]]:
     ending in `,`, `{`, `(`, `:` or `=` is code, and joining a dict's entries
     into one 'sentence' is how a scan starts matching numbers from two
     neighbouring rows.
+
+    Jumps newline to newline rather than copying character by character: the
+    walk reads every tracked file, and a per-character loop cost it ~25 s of
+    profile time, past the suite's per-test ceiling.
     """
-    out: list[str] = []
-    offsets: list[int] = []
-    index = 0
-    while index < len(text):
-        character = text[index]
-        if character == "\n":
-            match = _WRAPPED_RE.match(text, index)
-            following = text[match.end() : match.end() + 1] if match else ""
-            previous = next((c for c in reversed(out) if not c.isspace()), "")
-            if match and following.islower() and previous not in ",;{[(:=":
-                out.append(" ")
-                offsets.append(index)
-                index = match.end()
-                continue
-        out.append(character)
-        offsets.append(index)
-        index += 1
-    return "".join(out), offsets
+    pieces: list[str] = []
+    offsets = _OffsetMap()
+    flat_length = 0
+    run_start = 0  # where the verbatim run being copied begins in ``text``
+    scanned = 0  # ``text`` before this has updated ``last_visible``
+    last_visible = ""  # the output's last non-whitespace character so far
+    newline = text.find("\n")
+    while newline != -1:
+        visible = text[scanned:newline].rstrip()
+        if visible:
+            last_visible = visible[-1]
+        scanned = newline + 1
+        match = _WRAPPED_RE.match(text, newline)
+        if match is not None:
+            following = text[match.end() : match.end() + 1]
+            if following.islower() and last_visible and last_visible not in ",;{[(:=":
+                offsets.add(flat_length, run_start)
+                pieces.append(text[run_start:newline])
+                flat_length += newline - run_start
+                offsets.add(flat_length, newline)
+                pieces.append(" ")
+                flat_length += 1
+                run_start = scanned = match.end()
+        newline = text.find("\n", scanned)
+    offsets.add(flat_length, run_start)
+    pieces.append(text[run_start:])
+    return "".join(pieces), offsets
 
 
 def _sentences(text: str):
@@ -341,9 +376,19 @@ def _toml_findings(relative: str, text: str, live: int) -> list[str]:
     return findings
 
 
+#: `_SECONDS_RE` without its lookbehind, searched once over a whole file. Any
+#: number a sentence matches is matched here at the same characters (a sentence
+#: ends at a non-word character, so the trailing `\b` still holds), so a file
+#: this finds nothing in has no finding, and the walk skips its 300-odd
+#: sentences instead of searching each.
+_ANY_SECONDS_RE = re.compile(r"\d{2,4}(?:\.\d+)?\s?s\b")
+
+
 def _prose_findings(relative: str, text: str, live: int) -> list[str]:
     findings: list[str] = []
     flat, offsets = _unwrapped(text)
+    if not _ANY_SECONDS_RE.search(flat):
+        return findings
     for start, sentence in _sentences(flat):
         vocabulary = _CEILING_VOCABULARY_RE.search(sentence)
         for match in _SECONDS_RE.finditer(sentence):
