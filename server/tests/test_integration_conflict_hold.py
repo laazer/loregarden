@@ -262,3 +262,25 @@ def test_a_block_on_the_trees_conflict_is_re_run_with_its_own_branch_never_cut(
     commit_on(tree.repo, "main", "shared.txt", "integration side\n")
 
     assert resolve_repair_route(db_session, blocked) is RepairRoute.MERGE_TURN
+
+
+def test_a_conflict_origins_base_no_longer_has_lifts_the_hold_though_local_main_does(
+    db_session, tree, tmp_path
+):
+    """The hold judges the base the refresh merges: origin's, when local main is only behind.
+
+    Judged against a stale local main, a tree stays held for a conflict the
+    landed base already resolved, which is how blobert's trees read on
+    2026-12-18 with a main ten commits behind origin.
+    """
+    _spend_merge_turns(db_session, tree)
+    origin = tmp_path / "origin.git"
+    git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
+    git(tree.repo, "remote", "add", "origin", str(origin))
+    git(tree.repo, "push", "-q", "origin", "main")
+    git(tree.repo, "branch", "landed", "main")
+    commit_on(tree.repo, "landed", "shared.txt", "integration side\n")
+    git(tree.repo, "push", "-q", "origin", "landed:main")
+    git(tree.repo, "branch", "-q", "-D", "landed")
+
+    assert tree_conflict_hold(db_session, tree.a) is None

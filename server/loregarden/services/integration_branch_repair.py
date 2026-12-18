@@ -28,8 +28,8 @@ from pathlib import Path
 from loregarden.models.domain import Ticket, Workspace
 from loregarden.services.git.git_automation_config import base_branch
 from loregarden.services.git.git_boundary import current_branch
-from loregarden.services.git.git_merge_noco import read_branch_tips
 from loregarden.services.git.git_subprocess import run_git
+from loregarden.services.git.landed_base import landed_base_tips
 from loregarden.services.integration_branch_health import MergeTurn, schedule_merge_turn
 from loregarden.services.integration_branch_moves import mover
 from loregarden.services.integration_conflict_card import (
@@ -106,7 +106,7 @@ def repair_integration_branch(session: Session, ticket: Ticket) -> IntegrationRe
     base = base_branch(workspace)
     branch = integration_branch_for(root)
     take_base_from_origin(repo_root, base)
-    tips = read_branch_tips(repo_root, branch, base)
+    tips = landed_base_tips(repo_root, branch, base)
     if tips.error:
         raise ValueError(f"Cannot read {branch} and {base} in {repo_root}: {tips.error}")
     branch_sha, base_sha = tips.of(branch), tips.of(base)
