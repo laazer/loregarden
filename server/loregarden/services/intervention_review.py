@@ -4,7 +4,10 @@ The absorb-adapt method (`agent_context/skills/absorb-adapt/SKILL.md`) turns
 friction that repeats across tickets into a guard, but it ran only when someone
 asked (lg-tickets-reach-2988). This is its scheduled half. Once a week per
 workspace it reads the intervention metric (`interventions_in_window`, never
-re-derived here) for the past 7 days and finds the cause that recurred most.
+re-derived here) for the past 7 days and finds the cause that recurred most,
+counting only the rows whose source can tell a person's action from the
+harness's. A review that counted block-sourced rows would file a guard against a
+cause no person ever acted on.
 Then it does one of three things:
 
 - **Updates** the open ticket that already covers that cause, bringing its counts
@@ -47,6 +50,7 @@ from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.intervention_guard import ensure_guard_milestone, text_shape
 from loregarden.services.intervention_metric import (
     Intervention,
+    InterventionAttribution,
     InterventionWindow,
     interventions_in_window,
 )
@@ -65,6 +69,22 @@ RETRY_FAILED_AFTER = timedelta(hours=1)
 #: decision with 11 interventions, blobert's decision with 19, lore-eden's
 #: landing with 7. At this threshold all three file; a cause seen four times in
 #: a week does not.
+#:
+#: **KEPT, and therefore effectively RAISED** (lg-carry-product-896). This review
+#: now tallies only the ATTRIBUTABLE rows — the approval-sourced person count —
+#: because a block event cannot tell a person's action from the harness's.
+#: Measured over the 30 days to 2026-12-16: 442 attributable person-resolved
+#: approvals against 231 unattributable block episodes, so the pool these
+#: thresholds are applied to falls about a third and the same numbers are a
+#: higher bar than they were. That is deliberate. Lowering them to restore the
+#: old filing rate would re-admit by a threshold exactly the rows acceptance
+#: criterion 7 refuses, and a fall in filings from here is the attribution
+#: change, NOT the workspace getting better — read it as the latter and this
+#: ticket's own failure shape has been reproduced by its own fix.
+#:
+#: What would justify revisiting them: a measured count of attributable-only
+#: causes over several weeks showing a real recurring cause falling under the
+#: bar. Not a drop in filings on its own, which is predicted.
 MIN_INTERVENTIONS = 5
 MIN_TICKETS = 2
 
@@ -137,13 +157,25 @@ def run_weekly_reviews(session: Session) -> list[InterventionReviewRun]:
 def review_workspace(session: Session, workspace: Workspace) -> InterventionReviewRun:
     """Review one workspace's week now, and record what was done."""
     window = interventions_in_window(session, workspace_slug=workspace.slug, days=REVIEW_DAYS)
-    tallies = tally_causes(window.interventions)
+    # The ATTRIBUTABLE rows only, filtered ONCE here and passed to everything
+    # downstream. A block episode names the writing process and not whoever
+    # ended the block, so a guard filed off those rows would name a cause no
+    # person ever acted on. `MIN_INTERVENTIONS` is unchanged and is therefore a
+    # higher bar than it was — see its comment.
+    #
+    # One filter, one population: the tally, the persisted weekly count and the
+    # counts block all read `attributable`. Filtering again at each site is how
+    # a person numerator came to sit over a mixed denominator.
+    attributable = [
+        i for i in window.interventions if i.attribution is InterventionAttribution.PERSON
+    ]
+    tallies = tally_causes(attributable)
     run = InterventionReviewRun(
         workspace_id=workspace.id,
         since=window.since,
         until=window.until,
         outcome=ReviewOutcome.NOTHING_RECURRING,
-        interventions=len(window.interventions),
+        interventions=len(attributable),
         finished_tickets=len(window.finished),
     )
     top = next((t for t in tallies if t.recurring), None)
@@ -161,7 +193,7 @@ def review_workspace(session: Session, workspace: Workspace) -> InterventionRevi
         return run
 
     run.cause, run.cause_count, run.cause_tickets = top.cause, top.count, top.tickets
-    block = _counts_block(workspace, window, top)
+    block = _counts_block(workspace, window, attributable, top)
     covering = covering_ticket(session, workspace, top.cause)
     try:
         if covering is not None:
@@ -321,10 +353,22 @@ def _quiet_week(largest: CauseTally | None) -> str:
     )
 
 
-def _counts_block(workspace: Workspace, window: InterventionWindow, top: CauseTally) -> str:
-    """The weekly counts, between markers so the next review replaces them in place."""
-    rows = [i for i in window.interventions if i.cause is top.cause]
-    total = len(window.interventions)
+def _counts_block(
+    workspace: Workspace,
+    window: InterventionWindow,
+    attributable: list[Intervention],
+    top: CauseTally,
+) -> str:
+    """The weekly counts, between markers so the next review replaces them in place.
+
+    `attributable` is the population the tally was taken over, not
+    `window.interventions`: the share, the shapes and the per-ticket breakdown
+    all have to cite the same rows the headline count came from, or the ticket
+    prints a person numerator over a mixed denominator and evidence drawn from
+    episodes the count excluded.
+    """
+    rows = [i for i in attributable if i.cause is top.cause]
+    total = len(attributable)
     share = round(100 * top.count / total) if total else 0
     finished = len(window.finished)
     shapes = Counter(text_shape(i.detail) for i in rows).most_common(_SHAPES_LISTED)

@@ -60,6 +60,7 @@ from loregarden.services.initiative_service import (
     load_targets,
     milestones_under,
 )
+from loregarden.services.wrong_result.rollup import outcome_rollup
 from pydantic import TypeAdapter
 from sqlmodel import Session, col, select
 
@@ -256,6 +257,12 @@ def plan_view(
         # groups and a zero total when nothing is filed — because the client
         # treats `friction` as required.
         friction=friction_rollup(session, ctx),
+        # The Outcome tab rides the same read, beside friction rather than
+        # inside it. REQUIRED on the view, so this line is what makes "every
+        # effort count travels with an outcome signal over the same window"
+        # structural: the friction count one argument up cannot be returned
+        # without it, by either transport.
+        outcome=outcome_rollup(session, ctx, now=now),
         generated_at=now,
     )
 

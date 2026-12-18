@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
+import type { KeyboardEvent } from "react";
 import { useParams } from "react-router-dom";
 
 import { api } from "../api/client";
@@ -10,6 +11,7 @@ import { InitiativeAutopilot } from "../components/initiatives/plan/InitiativeAu
 import { InitiativeBoard } from "../components/initiatives/plan/InitiativeBoard";
 import { InitiativeFriction } from "../components/initiatives/plan/InitiativeFriction";
 import { InitiativeGantt } from "../components/initiatives/plan/InitiativeGantt";
+import { InitiativeOutcome } from "../components/initiatives/plan/InitiativeOutcome";
 import { ProposalReview } from "../components/initiatives/plan/ProposalReview";
 import { RedraftConfirmModal } from "../components/initiatives/plan/RedraftConfirmModal";
 import { ScheduleSummary } from "../components/initiatives/plan/ScheduleSummary";
@@ -31,7 +33,7 @@ import { describeError } from "../state/toastStore";
 import { useUiStore } from "../state/uiStore";
 import "../components/initiatives/plan/InitiativePlan.css";
 
-type PlanTab = "schedule" | "gantt" | "board" | "friction";
+type PlanTab = "schedule" | "gantt" | "board" | "friction" | "outcome";
 
 /** Past roughly three lines the brief is clamped, with a toggle to read it all. */
 const BRIEF_PREVIEW_CHARS = 240;
@@ -44,9 +46,10 @@ const TAB_LABEL: Record<PlanTab, string> = {
   gantt: "Gantt",
   board: "Board",
   friction: "Friction",
+  outcome: "Outcome",
 };
 
-const TABS: PlanTab[] = ["schedule", "gantt", "board", "friction"];
+const TABS: PlanTab[] = ["schedule", "gantt", "board", "friction", "outcome"];
 
 /**
  * `/initiatives/:initiativeId`, addressed by the initiative's shareable id
@@ -83,6 +86,30 @@ export function InitiativePlanPage({ initiativeId }: { initiativeId: string }) {
   const qc = useQueryClient();
   const narrow = useMediaQuery(NARROW);
   const [tab, setTab] = useState<PlanTab>("schedule");
+  // Arrow keys move between the plan's views as a tablist's do, wrapping both
+  // ways, so the tabs answer the arrows and not only Tab and click. Same
+  // ArrowRight/ArrowLeft shape as the dock's tablist (CopilotDock's
+  // `DockTabs`), moving selection and focus together.
+  //
+  // Deliberately WITHOUT that tablist's roving `tabIndex`: every tab here is
+  // its own tab stop, which `InitiativePlanPageFriction.test.tsx` asserts
+  // ("reached by Tab ... like its three siblings") and the bounded-scroll
+  // census in `scrollRegionsAreReachable.test.ts` depends on. Arrow keys are
+  // added beside Tab, never in place of it.
+  //
+  // The step is taken from the tab the key was pressed ON, not from the
+  // selected one: focus can sit on an unselected tab, and reading the
+  // selection there would move the operator somewhere they were not.
+  const onTabKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
+    event.preventDefault();
+    const from = (event.target as HTMLElement).closest('[role="tab"]')?.id.replace("plan-tab-", "");
+    const index = TABS.indexOf(from as PlanTab);
+    const step = event.key === "ArrowRight" ? 1 : TABS.length - 1;
+    const next = TABS[((index === -1 ? TABS.indexOf(tab) : index) + step) % TABS.length];
+    setTab(next);
+    document.getElementById(`plan-tab-${next}`)?.focus();
+  };
   const [showBrief, setShowBrief] = useState(false);
   const [confirmingDraft, setConfirmingDraft] = useState(false);
   // Same query key the omnibar binds, so the Draft button costs no request.
@@ -321,7 +348,12 @@ export function InitiativePlanPage({ initiativeId }: { initiativeId: string }) {
             />
 
             <div className="tab-bar">
-              <div className="tab-bar-scroll" role="tablist" aria-label="Plan views">
+              <div
+                className="tab-bar-scroll"
+                role="tablist"
+                aria-label="Plan views"
+                onKeyDown={onTabKeyDown}
+              >
                 {TABS.map((key) => (
                   <Button
                     key={key}
@@ -381,6 +413,8 @@ export function InitiativePlanPage({ initiativeId }: { initiativeId: string }) {
                 <InitiativeGantt plan={data} />
               ) : tab === "friction" ? (
                 <InitiativeFriction initiativeId={data.id} friction={data.friction} />
+              ) : tab === "outcome" ? (
+                <InitiativeOutcome outcome={data.outcome} />
               ) : (
                 <InitiativeBoard
                   initiativeId={data.id}
