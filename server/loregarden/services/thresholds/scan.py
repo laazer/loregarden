@@ -47,7 +47,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 
-from loregarden.models.domain.threshold_enums import ResolutionOutcome
+from loregarden.models.domain.threshold_enums import ProvenanceKind, ResolutionOutcome
 from loregarden.services.thresholds.resolve import resolve_locator, value_in_declared_unit
 
 #: FROZEN by the spec (assumption A2). Widening it needs a new census, attached.
@@ -507,6 +507,27 @@ def _class_of(spans: list[tuple[int, int, Tier2Class]], start: int, end: int) ->
     return None
 
 
+def _is_recorded_measurement(row, numeral: str, sentence: str) -> bool:
+    """Whether `numeral` is the measurement `row` records, not a quote of its value.
+
+    A generated registry row is one sentence — its cells belong together, which
+    is what attributes the value cell to the key cell — so the figures in a
+    MEASURED row's own provenance are attributed to the row too and read as
+    quotes of its value, which they are not: the stall that
+    `PYTEST_PER_TEST_TIMEOUT_SECONDS` was chosen against ran 182-187s, and the
+    ceiling chosen against it is 300s. This module's own rule for an incident
+    report applies here, at the same price and no lower: the sentence must DATE
+    it, the row must record it as a measurement rather than a judgement, and the
+    figure must be one the row's own `reason` states. The row's displayed value
+    is never exempted — that is the quote the drift check is for.
+    """
+    if row.provenance_kind is not ProvenanceKind.MEASURED:
+        return False
+    if numeral in row.value_display:
+        return False
+    return bool(_DATE_RE.search(sentence)) and numeral in row.reason
+
+
 def _classify(
     *,
     numeral: str,
@@ -524,6 +545,20 @@ def _classify(
     tier1_sentence = _is_tier1_sentence(sentence, known)
     if member is None and value is not None and tier1_sentence:
         row = _attribute(sentence, value, by_name, thresholds, repo_root)
+        if row is not None and _is_recorded_measurement(row, numeral, sentence):
+            return Quote(
+                numeral=numeral,
+                tier=QuoteTier.TIER_2,
+                outcome=ResolutionOutcome.NOT_EVALUATED,
+                path=path,
+                line=line_no,
+                key=row.key,
+                tier2_class=Tier2Class.MEASUREMENT,
+                detail=(
+                    f"a dated measurement inside {row.key}'s own recorded provenance, "
+                    "not a quote of its value"
+                ),
+            )
         if row is not None:
             outcome, detail, constant = _resolve_quote(repo_root, row, value)
             return Quote(

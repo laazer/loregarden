@@ -1,6 +1,6 @@
 """Reading a threshold's live value out of the code, textually (AC7).
 
-Four locator kinds, none of which imports anything:
+Five locator kinds, none of which imports anything:
 
 - ``python:<path>:<SYMBOL>`` — a module-level assignment, read with `ast`. The
   right-hand side may be an int literal or a bounded product/sum of int
@@ -25,6 +25,17 @@ Four locator kinds, none of which imports anything:
     naming both units, because the alternative is to read `0.12s` as 0.
 - ``sh:<path>:<NAME>`` — both `${NAME:-N}` and `NAME=N`; both forms are in
   `.lefthook/scripts/`.
+- ``toml:<path>:<dotted.key>`` — a value in a TOML document, reached by walking
+  the tables the dotted key names rather than by matching its leaf: `timeout`
+  appears in several tables of a real `pyproject.toml`, so a leaf search would
+  resolve whichever one it met first and report RESOLVED on the wrong number.
+  Parsed with `tomllib`, which is also what makes a commented-out old value free
+  to ignore — a failure the textual limbs above each need their own guard for.
+  The value must be a TOML integer: a string or a float is `NO_CONSTANT`,
+  because coercing either would report a live value the row's drift check can no
+  longer be trusted about, and a bool is not a threshold. There is no unit to
+  strip and no magnitude to guess, so this kind registers no conversion pair
+  (lg-carry-product-3289).
 - ``none:<why>`` — no constant enforces it, and `<why>` is the recorded reason.
 
 Nothing here raises. A resolver that raises takes the whole audit down on one
@@ -41,6 +52,7 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
+import tomllib
 from loregarden.models.domain.threshold_enums import ResolutionOutcome
 
 #: How many int literals a right-hand side may combine. `10 * 1024 * 1024` is
@@ -292,7 +304,42 @@ def _resolve_sh(root: Path, rel: str, symbol: str, declared_unit: str) -> Resolv
     return _no_constant(f"{rel} sets no {symbol} in either `${{{symbol}:-N}}` or `{symbol}=N` form")
 
 
-_RESOLVERS = {"python": _resolve_python, "ts": _resolve_ts, "sh": _resolve_sh}
+def _resolve_toml(root: Path, rel: str, key: str, declared_unit: str) -> Resolved:
+    # `tomllib` hands back a typed int, so there is nothing to convert.
+    del declared_unit
+    text, reason = _read(root / rel)
+    if reason:
+        return _no_constant(reason)
+    try:
+        document = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as exc:
+        return _no_constant(f"{rel} does not parse as TOML: {exc}")
+    found: object = document
+    for segment in key.split("."):
+        if not isinstance(found, dict):  # py-org: allow-isinstance - a parsed TOML value union
+            return _no_constant(
+                f"{rel} has no table at {segment!r} in {key}: it holds {found!r}, not a table"
+            )
+        if segment not in found:
+            return _no_constant(f"{rel} declares no {segment!r} in {key}")
+        found = found[segment]
+    # A bool is an int in Python and a threshold is not a flag — the same trap
+    # `_arithmetic` guards for the `python:` limb.
+    if type(found) is not int:  # noqa: E721
+        return _no_constant(
+            f"{rel}:{key} is {found!r}, which is not a TOML integer: a threshold read "
+            "through a coerced string or a truncated float is a number this row's drift "
+            "check cannot be trusted about"
+        )
+    return Resolved(outcome=ResolutionOutcome.RESOLVED, value=found, value_in_unit=found)
+
+
+_RESOLVERS = {
+    "python": _resolve_python,
+    "ts": _resolve_ts,
+    "sh": _resolve_sh,
+    "toml": _resolve_toml,
+}
 
 
 def resolve_locator(repo_root: Path, locator: str, declared_unit: str = "") -> Resolved:

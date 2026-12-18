@@ -16,7 +16,11 @@ from pathlib import Path
 
 import pytest
 from loregarden.models.domain.threshold_enums import ResolutionOutcome
-from loregarden.services.thresholds.resolve import resolve_locator, resolve_row
+from loregarden.services.thresholds.resolve import (
+    SOURCE_UNIT_CONVERSIONS,
+    resolve_locator,
+    resolve_row,
+)
 from tests.repo_paths import REPO_ROOT
 from tests.threshold_fixtures import python_const, spec, write
 
@@ -245,3 +249,162 @@ def test_resolution_is_deterministic(tmp_path):
     first = resolve_locator(tmp_path, locator)
     second = resolve_locator(tmp_path, locator)
     assert (first.outcome, first.value) == (second.outcome, second.value)
+
+
+# --------------------------------------------------------------------------
+# A fifth kind: `toml:<path>:<dotted.key>` (lg-carry-product-3289, R7/AC6)
+#
+# The suite's per-test ceiling lives in `server/pyproject.toml`'s
+# `[tool.pytest.ini_options] timeout`, and AC6 asks the registry row to report
+# the LIVE value. The four kinds above cannot: `none:<why>` reports no value at
+# all, and `python:`/`ts:`/`sh:` read source files. Hence a fifth branch, not an
+# extra convention inside an existing one.
+# --------------------------------------------------------------------------
+
+
+def test_the_toml_kind_reads_the_suites_live_ceiling_out_of_pyproject():
+    """R7/AC6. Against the live tree, like the four kinds above: this locator is
+    the one the registry row ships, so a test over a fixture would prove only
+    that the fixture parses."""
+    resolved = resolve_locator(
+        REPO, "toml:server/pyproject.toml:tool.pytest.ini_options.timeout", "seconds"
+    )
+
+    assert resolved.outcome is ResolutionOutcome.RESOLVED, resolved.reason
+    assert resolved.value == _live_ceiling()
+    assert resolved.value_in_unit == _live_ceiling()
+
+
+def _live_ceiling() -> int:
+    """The ini's value, read independently of the resolver under test.
+
+    A test that asserted a literal would pass on a tree where the resolver reads
+    the wrong key and the ini happens to hold the same number — and would then
+    have to be edited the next time the ceiling moves, which is the drift this
+    whole registry exists to stop.
+    """
+    import tomllib
+
+    raw = tomllib.loads((REPO / "server" / "pyproject.toml").read_text(encoding="utf-8"))
+    return raw["tool"]["pytest"]["ini_options"]["timeout"]
+
+
+def test_a_dotted_key_walks_the_tables_rather_than_matching_the_leaf(tmp_path):
+    """The mutation: a resolver that searched for the LAST path segment anywhere
+    in the document. `timeout` appears in several tables in a real pyproject, so
+    a leaf search resolves whichever one it met first and reports RESOLVED."""
+    write(
+        tmp_path,
+        "conf.toml",
+        "timeout = 7\n\n[tool.other]\ntimeout = 11\n\n[tool.pytest.ini_options]\ntimeout = 300\n",
+    )
+
+    resolved = resolve_locator(tmp_path, "toml:conf.toml:tool.pytest.ini_options.timeout")
+
+    assert resolved.outcome is ResolutionOutcome.RESOLVED, resolved.reason
+    assert resolved.value == 300
+
+
+def test_a_toml_comment_naming_the_key_does_not_resolve(tmp_path):
+    """The failure the `python:` and `ts:` limbs each have their own test for:
+    a textual matcher reads the commented-out old value and reports RESOLVED, so
+    prose and code agree on a number the code never had. Parsing with `tomllib`
+    is what makes this free — and that is the reason to parse rather than match.
+    """
+    write(
+        tmp_path,
+        "conf.toml",
+        "[tool.pytest.ini_options]\n# timeout = 120 was the old ceiling\ntimeout = 300\n",
+    )
+
+    assert resolve_locator(tmp_path, "toml:conf.toml:tool.pytest.ini_options.timeout").value == 300
+
+
+@pytest.mark.parametrize(
+    ("document", "locator", "expected_in_reason"),
+    [
+        (
+            "[tool.pytest.ini_options]\ntimeout = 300\n",
+            "toml:conf.toml:tool.pytest.missing",
+            "missing",
+        ),
+        ("[tool.pytest.ini_options]\ntimeout = 300\n", "toml:conf.toml:timeout", "timeout"),
+        (
+            '[tool.pytest.ini_options]\ntimeout = "300"\n',
+            "toml:conf.toml:tool.pytest.ini_options.timeout",
+            "300",
+        ),
+        (
+            "[tool.pytest.ini_options]\ntimeout = 1.5\n",
+            "toml:conf.toml:tool.pytest.ini_options.timeout",
+            "1.5",
+        ),
+        (
+            "[tool.pytest]\nini_options = 3\n",
+            "toml:conf.toml:tool.pytest.ini_options.timeout",
+            "ini_options",
+        ),
+        ("this is not = = toml\n", "toml:conf.toml:tool.pytest.ini_options.timeout", "conf.toml"),
+    ],
+    ids=[
+        "missing-key",
+        "key-at-wrong-depth",
+        "a-string",
+        "a-float",
+        "walks-into-a-scalar",
+        "unparseable",
+    ],
+)
+def test_every_toml_failure_shape_is_no_constant_with_a_reason(
+    tmp_path, document: str, locator: str, expected_in_reason: str
+):
+    """Nothing here raises, which is the module's own rule: a resolver that raises
+    takes the whole audit down on one bad row, and an audit that died reports
+    every count as zero — which reads as a spotless tree.
+
+    `"300"` and `1.5` matter most. A threshold is a typed int in TOML; a resolver
+    that coerced a string or truncated a float would report RESOLVED on a value
+    the row's drift check can no longer be trusted about.
+    """
+    write(tmp_path, "conf.toml", document)
+
+    resolved = resolve_locator(tmp_path, locator, "seconds")
+
+    assert resolved.outcome is ResolutionOutcome.NO_CONSTANT, resolved
+    assert resolved.value is None
+    assert expected_in_reason in resolved.reason, resolved.reason
+    # Without this the whole parametrization passes on a tree with no `toml:`
+    # kind at all: "names locator kind 'toml', which is not one of …" quotes the
+    # locator, so every `expected_in_reason` above is found in the wrong message.
+    assert "is not one of" not in resolved.reason, resolved.reason
+
+
+def test_a_toml_bool_is_not_a_threshold(tmp_path):
+    """A bool is an int in Python and a threshold is not a flag — the same trap
+    `_arithmetic` already guards for the `python:` limb, which a TOML branch
+    written with a bare `isinstance(value, int)` would reintroduce."""
+    write(tmp_path, "conf.toml", "[tool.pytest.ini_options]\ntimeout = true\n")
+
+    resolved = resolve_locator(tmp_path, "toml:conf.toml:tool.pytest.ini_options.timeout")
+
+    assert resolved.outcome is ResolutionOutcome.NO_CONSTANT, resolved
+    assert "is not one of" not in resolved.reason, resolved.reason
+
+
+def test_the_toml_kind_declares_no_unit_conversion():
+    """R7: `tomllib` returns a typed int, so there is no suffix to strip and no
+    magnitude to guess. A `('seconds', 'seconds')` or `('s', 'seconds')` pair
+    added for this row would make the resolver free to rescale a number it has no
+    relationship to, which is the opposite of a drift check."""
+    assert ("seconds", "seconds") not in SOURCE_UNIT_CONVERSIONS
+    assert ("s", "seconds") not in SOURCE_UNIT_CONVERSIONS
+
+
+def test_an_unknown_kind_still_names_toml_among_the_kinds_it_knows():
+    """A fifth kind that resolves but is missing from the "not one of …" message
+    leaves the next author guessing; the message is the only documentation a
+    malformed locator ever gets."""
+    resolved = resolve_locator(Path("/nonexistent"), "yaml:conf.yaml:CAP")
+
+    assert resolved.outcome is ResolutionOutcome.NO_CONSTANT
+    assert "toml" in resolved.reason, resolved.reason

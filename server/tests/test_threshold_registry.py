@@ -18,7 +18,12 @@ from pathlib import Path
 
 import pytest
 from loregarden.models.domain.threshold_enums import ProvenanceKind, ResolutionOutcome
-from loregarden.services.thresholds.registry import THRESHOLDS, ThresholdSpec, threshold_by_key
+from loregarden.services.thresholds.registry import (
+    _LOCATOR_KINDS,
+    THRESHOLDS,
+    ThresholdSpec,
+    threshold_by_key,
+)
 from loregarden.services.thresholds.resolve import resolve_row
 from pydantic import ValidationError
 from tests.repo_paths import REPO_ROOT
@@ -56,7 +61,12 @@ MEASURED_FIRST_PASS_KEYS = (
 #: required clause. AC9 is explicit that a dash is not an answer.
 _EMPTY_SIGNIFIERS = frozenset({"", "-", "--", "—", "–", ".", "n/a", "na", "tbd", "none", "todo"})
 
-_CODE_LOCATOR_PREFIXES = ("python:", "ts:", "sh:")
+#: Every locator kind that names code to read. `toml:` joined them for the
+#: suite's per-test ceiling (lg-carry-product-3289 R7); a kind missing from this
+#: tuple is silently dropped from `test_every_code_locator_resolves_against_the_live_tree`,
+#: so the row that needed the new kind is the one row nothing resolves.
+#: `test_this_tuple_covers_every_kind_the_registry_accepts` holds it to the registry.
+_CODE_LOCATOR_PREFIXES = ("python:", "ts:", "sh:", "toml:")
 
 
 def _is_code_locator(spec: ThresholdSpec) -> bool:
@@ -416,3 +426,68 @@ def test_no_unenforced_row_names_a_constant_that_lives_in_this_checkout():
         if spec.locator.startswith("none:") and _named_in_tree_path(spec)
     ]
     assert offenders == [], offenders
+
+
+# --------------------------------------------------------------------------
+# lg-carry-product-3289 (R7/AC6) — the suite's per-test ceiling has a row
+# --------------------------------------------------------------------------
+
+#: The row key AC6 requires: "the threshold registry row for it
+#: (scripts/generate_threshold_docs.py) reports the live value".
+_CEILING_KEY = "PYTEST_PER_TEST_TIMEOUT_SECONDS"
+
+
+def test_this_tuple_covers_every_kind_the_registry_accepts():
+    """`_LOCATOR_KINDS` grew a fifth member and this list is the thing that
+    decides which rows get resolved against the live tree. A kind in the registry
+    and not here is a row nothing checks — and it would be exactly the row whose
+    author added the kind, so the gap lands where the evidence is thinnest.
+    """
+    accepted = {kind for kind in _LOCATOR_KINDS if kind != "none:"}
+
+    assert accepted == set(_CODE_LOCATOR_PREFIXES), accepted ^ set(_CODE_LOCATOR_PREFIXES)
+
+
+def test_the_suites_per_test_ceiling_has_a_row_that_reports_the_live_value():
+    """AC6. `none:<why>` would satisfy every "every row carries X" assertion in
+    this module and report no value at all, which is the one thing AC6 names."""
+    row = threshold_by_key(_CEILING_KEY)
+
+    assert row is not None, sorted(spec.key for spec in THRESHOLDS)
+    assert row.locator == "toml:server/pyproject.toml:tool.pytest.ini_options.timeout"
+    assert row.unit == "seconds"
+
+    resolved = resolve_row(Path(REPO_ROOT), row)
+    assert resolved.outcome is ResolutionOutcome.RESOLVED, resolved.reason
+    assert resolved.value == _ini_timeout()
+
+
+def test_the_ceilings_row_records_the_measurement_it_was_chosen_against():
+    """AC3/AC6 again, in the registry rather than the comment: `provenance_kind`
+    is MEASURED here and the reason must name the stall, not the slowest test.
+    A REASONED row would pass the registry's own validator while erasing the only
+    measurement anybody has — and the generated block is what agents read."""
+    row = threshold_by_key(_CEILING_KEY)
+    assert row is not None, f"no {_CEILING_KEY} row in the registry"
+
+    assert row.provenance_kind is ProvenanceKind.MEASURED, row.provenance_kind
+    assert "2026-11-23" in row.reason, row.reason
+    assert "182-187" in row.reason, row.reason
+
+
+def test_the_ceilings_row_says_what_it_cannot_see():
+    """The registry's own AC: a passing check must not be read as a passing
+    judgement. What this ceiling cannot see is the stall that held exactly one
+    test — the case AC1's second branch exists for."""
+    row = threshold_by_key(_CEILING_KEY)
+    assert row is not None, f"no {_CEILING_KEY} row in the registry"
+
+    assert "stall" in row.cannot_see.lower(), row.cannot_see
+    assert "test_hang_ceiling_configured" in row.rerun_after, row.rerun_after
+
+
+def _ini_timeout() -> int:
+    import tomllib
+
+    raw = tomllib.loads((Path(REPO_ROOT) / "server" / "pyproject.toml").read_text(encoding="utf-8"))
+    return raw["tool"]["pytest"]["ini_options"]["timeout"]
