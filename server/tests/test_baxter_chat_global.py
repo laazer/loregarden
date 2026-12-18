@@ -382,6 +382,20 @@ def test_a_fork_keeps_the_focus_and_a_focused_thread_deletes(
     assert deleted.status_code == 200, deleted.text
 
 
+def test_a_thread_id_alone_resolves_the_archive_it_lives_in(client: TestClient, initiative: Ticket):
+    scoped = client.post("/api/workspaces/loregarden/baxter-chat/sessions", json={}).json()
+    unfocused = _create(client)["id"]
+    focused = _create(client, initiative.id)["id"]
+
+    def scope_of(thread_id: str):
+        return client.get(f"/api/baxter-chat/threads/{thread_id}/scope")
+
+    assert scope_of(scoped["id"]).json() == {"scope": "loregarden"}
+    assert scope_of(unfocused).json() == {"scope": "@global"}
+    assert scope_of(focused).json() == {"scope": f"@initiative:{initiative.id}"}
+    assert scope_of("no-such-thread").status_code == 404
+
+
 # --- focus chosen when the thread is created (the composer's workspace picker) --
 
 

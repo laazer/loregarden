@@ -69,11 +69,15 @@ from loregarden.services.chat_question_answer import (
 from loregarden.services.chat_queue import is_busy, queue_message
 from loregarden.services.initiative_service import load_initiative
 from loregarden.services.operations import OperationId
+from loregarden.services.review_kit import capture_mime
 from pydantic import BaseModel, Field
 from sqlmodel import Session, select
 
 router = APIRouter(prefix="/workspaces/{slug}/baxter-chat", tags=["baxter-chat"])
 global_router = APIRouter(prefix="/baxter-chat/global", tags=["baxter-chat"])
+#: Mounted once, in no archive: resolves which archive a thread id belongs to,
+#: so a thread's link can be `/chat/<id>` alone.
+lookup_router = APIRouter(prefix="/baxter-chat/threads", tags=["baxter-chat"])
 
 
 class BaxterChatSessionCreate(BaseModel):
@@ -229,6 +233,25 @@ def get_baxter_chat_session(
     session_id: str, owner: ChatOwner = _OWNED, session: Session = _DB
 ) -> dict:
     return chat_session_snapshot(session, _chat_session(session, owner, session_id))
+
+
+@lookup_router.get("/{session_id}/scope")
+def get_baxter_chat_thread_scope(session_id: str, session: Session = _DB) -> dict:
+    """The chat page's key for the archive a thread lives in, from its id alone."""
+    return run_rest_operation(session, OperationId.CHAT_THREAD_SCOPE, {"session_id": session_id})
+
+
+@lookup_router.get("/{session_id}/captures/{capture_id}")
+def get_baxter_chat_capture(
+    session_id: str, capture_id: str, session: Session = _DB
+) -> FileResponse:
+    """An image the thread's agent stored to show the operator; that thread's store only."""
+    path = run_rest_operation(
+        session,
+        OperationId.CHAT_CAPTURE,
+        {"chat_session_id": session_id, "capture_id": capture_id},
+    )
+    return FileResponse(path, media_type=capture_mime(capture_id))
 
 
 @router.get("/sessions/{session_id}/messages")

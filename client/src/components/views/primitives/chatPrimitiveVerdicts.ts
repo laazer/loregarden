@@ -252,7 +252,7 @@ export const CHAT_PRIMITIVE_VERDICTS: Record<PrimitiveKind, ChatPrimitiveAudit> 
   },
   review_shots: {
     verdict: "chat-bound",
-    needs: "a ticket UUID and the capture ids of screenshots already stored for it.",
+    needs: "a ticket UUID or chat session id, and the capture ids of screenshots already stored for it.",
     reason:
       "It points at pictures while a conversation is about them; the review page and the " +
       "approval card already show a ticket's screenshots outside a thread.",

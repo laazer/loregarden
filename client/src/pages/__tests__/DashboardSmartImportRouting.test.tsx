@@ -196,7 +196,7 @@ describe("Dashboard - Smart Import Routing Integration Tests", () => {
       await userEvent.click(screen.getByRole("button", { name: /continue/i }));
 
       await waitFor(() => {
-        expect(navigateToChatSession).toHaveBeenCalledWith("loregarden", "chat-1");
+        expect(navigateToChatSession).toHaveBeenCalledWith("chat-1");
       });
       expect(apiClient.api.createBaxterChatSession).toHaveBeenCalledWith("loregarden", "Imported Feature");
       expect(apiClient.api.createTicketStudioSession).not.toHaveBeenCalled();
@@ -256,7 +256,7 @@ describe("Dashboard - Smart Import Routing Integration Tests", () => {
       await userEvent.click(screen.getByRole("button", { name: /continue/i }));
 
       await waitFor(() => {
-        expect(navigateToChatSession).toHaveBeenCalledWith("other-ws", "chat-3");
+        expect(navigateToChatSession).toHaveBeenCalledWith("chat-3");
       });
       expect(apiClient.api.createBaxterChatSession).toHaveBeenCalledWith("other-ws", expect.any(String));
     });
