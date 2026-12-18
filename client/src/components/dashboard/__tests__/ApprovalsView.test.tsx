@@ -182,6 +182,7 @@ describe("ApprovalsView", () => {
       resolved_at: "2026-10-01T10:00:00Z",
       ticket_id: "ticket_1",
       ticket_external_id: "01-blobert-dash",
+      closed_reason: "",
       ...overrides,
     });
     mockApi.approvalHistory.mockResolvedValue([
@@ -213,6 +214,7 @@ describe("ApprovalsView", () => {
         resolved_at: "2026-12-02T10:00:00Z",
         ticket_id: "ticket_1",
         ticket_external_id: "blob-sprite-studio-190",
+        closed_reason: "",
         relay: {
           operator_words: "the sleeves should be short",
           source: "outside_loregarden" as const,
@@ -240,6 +242,7 @@ describe("ApprovalsView", () => {
       resolved_at: "2026-12-02T10:00:00Z",
       ticket_id: "ticket_1",
       ticket_external_id: "lg-merge-1",
+      closed_reason: "",
       merged_later,
     });
     mockApi.approvalHistory.mockResolvedValue([stopped("h1", 1261, true), stopped("h2", 1326, false)]);

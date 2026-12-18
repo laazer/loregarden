@@ -5298,6 +5298,13 @@ button.send-leaf:hover:not(:disabled) {
   background: color-mix(in srgb, var(--red) 14%, transparent);
 }
 
+/* The requeue took this decision itself: neither the approved green (nobody signed
+   it off) nor the rejected red (nothing was refused). Neutral, and not the base. */
+.approval-history-outcome--superseded {
+  color: var(--txl);
+  background: color-mix(in srgb, var(--txl) 14%, transparent);
+}
+
 /* Takes every spare pixel; below 10em it is the meta that moves down a line,
    not the row's name that shrinks. */
 .approval-history-title {
@@ -5311,6 +5318,16 @@ button.send-leaf:hover:not(:disabled) {
 
 /* Shrinks before the title does: the words are one hover away, the title is the row's name. */
 .approval-history-relay {
+  flex: 0 1 auto;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The requeue's grounds, the same way: the measured longest reason is 473 characters,
+   which wrapped would turn a one-line-per-decision list into paragraphs. */
+.approval-history-reason {
   flex: 0 1 auto;
   max-width: 40%;
   overflow: hidden;
