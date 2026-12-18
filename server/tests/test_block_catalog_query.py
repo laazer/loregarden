@@ -379,3 +379,179 @@ def test_the_generator_and_the_query_read_the_same_entry_type(db_session, tmp_pa
     assert all(isinstance(entry, entry_type) for entry in reply["entries"])
     [dialog] = [e for e in reply["entries"] if e.name == "ConfirmDialog"]
     assert dialog.usage and dialog.covers, "the query dropped the fields C4 and C5 asked for"
+
+
+# ---- lg-carry-product-3361 AC1, AC2: a could-not-look reply is never silent -----------
+#
+# 897 built the distinction (C7 above) and left it unobservable: two of the three
+# could-not-look arms logged nothing, so on any machine without the `lore-eden`
+# row a component check that examined ZERO blocks left no warning anywhere.
+# AC1 is the invariant over the arms, not one criterion per arm, and the first
+# test below enumerates them FROM THE MODULE so a fourth arm added later fails
+# it without anybody listing it.
+
+
+def _lookup_logger_records(caplog):
+    """Every record the lookup module's own logger emitted, any level.
+
+    Collected at every level rather than at WARNING so "it logged, but at
+    `debug`" is a visible failure instead of an absence — `debug` and `info` sit
+    below the default handler level and are the same silence (CLAUDE.md, *No
+    silent failures*).
+    """
+    return [record for record in caplog.records if record.name == lookup_module().__name__]
+
+
+def test_every_could_not_look_return_routes_through_the_one_helper_that_logs():
+    """AC1, enumerated FROM THE MODULE rather than from this ticket.
+
+    The three live arms are driven below, one test each. This one is the part
+    those three cannot assert: that a FOURTH arm, written next year by somebody
+    who never read this file, cannot be silent by construction. Every `return`
+    in `look_up_blocks` either goes through `_could_not_look` — the single helper
+    AC1 puts the warning inside — or carries a literally empty `reason`, which is
+    the honest "nothing failed" and is not a could-not-look reply at all.
+
+    This test pins the ROUTING; the next one pins that routing means logging.
+    Together they are what the three live-arm tests cannot say: a fix that
+    instead adds `logger.warning` beside each of the two silent arms passes all
+    three of those, and leaves the fourth arm silent again — it fails the next
+    test, which calls the helper and nothing else.
+    """
+    import ast
+    import inspect
+
+    module = lookup_module()
+    function = next(
+        node
+        for node in ast.walk(ast.parse(inspect.getsource(module)))
+        if isinstance(node, ast.FunctionDef) and node.name == "look_up_blocks"
+    )
+
+    unrouted = []
+    for statement in ast.walk(function):
+        if not isinstance(statement, ast.Return):
+            continue
+        value = statement.value
+        routed = (
+            isinstance(value, ast.Call)
+            and isinstance(value.func, ast.Name)
+            and value.func.id == "_could_not_look"
+        )
+        if routed:
+            continue
+        reasons = [
+            item
+            for key, item in zip(
+                getattr(value, "keys", []), getattr(value, "values", []), strict=True
+            )
+            if isinstance(key, ast.Constant) and key.value == "reason"
+        ]
+        empty = len(reasons) == 1 and getattr(reasons[0], "value", "unset") == ""
+        if not empty:
+            unrouted.append(ast.unparse(value)[:80])
+
+    assert unrouted == [], (
+        "a return in `look_up_blocks` carries a reason without going through "
+        f"`_could_not_look`, so its failure is logged nowhere: {unrouted}"
+    )
+
+
+def test_the_helper_every_arm_returns_through_logs_the_reason_it_was_given(caplog):
+    """AC1's other half, asserted on the helper itself and behaviourally.
+
+    The structural test above proves every arm routes here; this proves routing
+    here means being logged. Called directly with a reason no arm produces, so
+    it cannot pass on a warning emitted somewhere else.
+
+    KILLS: a `_could_not_look` that builds the reply and logs nothing, which the
+    structural test alone accepts.
+    """
+    module = lookup_module()
+    helper = symbol(module, "_could_not_look", "lg-carry-product-3361 AC1")
+    reason = "a reason no arm of this module writes, planted by this test"
+
+    with caplog.at_level(1, logger=module.__name__):
+        helper(RetrievalEmptiness.UNRESOLVED_SCOPE, MemoryStoreState.UNCONFIGURED, reason)
+
+    records = _lookup_logger_records(caplog)
+    assert len(records) == 1, f"one could-not-look reply produced {len(records)} records"
+    assert records[0].levelno >= 30, (
+        f"logged at {records[0].levelname}, which is below the default handler level and "
+        "is the same silence the ticket is about"
+    )
+    assert reason in records[0].getMessage(), (
+        f"the written reason is not in the logged message: {records[0].getMessage()!r}"
+    )
+
+
+def _drive_arm(session, arm: str, tmp_path, monkeypatch):
+    """Put the library into one of the three could-not-look states, live."""
+    if arm == "absent_row":
+        return
+    if arm == "repo_path_not_a_directory":
+        not_a_directory = tmp_path / "lore-eden-is-a-file"
+        not_a_directory.write_text("", encoding="utf-8")
+        _library_workspace(session, not_a_directory)
+        return
+    _registered_kit(session, tmp_path / "lore-eden")
+
+    def exploding(_root):
+        raise PermissionError("the kit directory is not readable")
+
+    monkeypatch.setattr(lookup_module(), "build_catalog", exploding)
+
+
+@pytest.mark.parametrize(
+    "arm",
+    ["absent_row", "repo_path_not_a_directory", "build_catalog_failed"],
+    ids=["absent-lore-eden-row", "repo-path-is-a-file", "build-catalog-raised"],
+)
+def test_each_live_arm_logs_its_reason_verbatim_exactly_once(
+    db_session, tmp_path, monkeypatch, caplog, arm
+):
+    """AC1 and AC2 at all three arms, driven for real and not through the helper.
+
+    AC2 is COUNTED rather than asserted present: the `build_catalog` arm already
+    logged before this ticket, so a fix that adds the helper's warning and
+    leaves the arm-local one in place emits two lines for one failure — a new
+    lie about how often it happened in place of the old silence.
+
+    The message must carry `reply["reason"]` VERBATIM, so a reworded or
+    truncated log line fails: the reason is what names which of the three fixes
+    the operator owes, and that is the whole distinction 897 built.
+    """
+    _drive_arm(db_session, arm, tmp_path, monkeypatch)
+
+    with caplog.at_level(1, logger=lookup_module().__name__):
+        reply = _look_up(db_session, query="confirm dialog")
+
+    assert reply["reason"], f"{arm} produced no reason, so there is nothing to log"
+    records = _lookup_logger_records(caplog)
+    assert len(records) == 1, (
+        f"{arm} produced {len(records)} log records for ONE could-not-look reply: "
+        f"{[record.getMessage() for record in records]}"
+    )
+    assert records[0].levelno >= 30, f"{arm} logged at {records[0].levelname}"
+    assert reply["reason"] in records[0].getMessage(), (
+        f"{arm} logged {records[0].getMessage()!r}, which does not carry the written "
+        f"reason {reply['reason']!r} verbatim"
+    )
+
+
+def test_a_read_that_matched_nothing_logs_no_warning_at_all(readable_library, caplog):
+    """AC1's boundary, and the mutation the three arm tests invite.
+
+    KILLS: `logger.warning(reason)` moved to the top of `look_up_blocks`, or a
+    helper that logs unconditionally. A library that WAS read and happens to
+    cover none of this ground is the honest empty — warning about it teaches an
+    operator to ignore the warning that means the check did not run.
+    """
+    with caplog.at_level(1, logger=lookup_module().__name__):
+        reply = _look_up(readable_library, query="undo redo log")
+
+    assert reply["reason"] == ""
+    assert _lookup_logger_records(caplog) == [], (
+        "a successful read logged a failure: "
+        f"{[record.getMessage() for record in _lookup_logger_records(caplog)]}"
+    )
