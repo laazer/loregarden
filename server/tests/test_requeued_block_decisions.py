@@ -12,10 +12,12 @@ from __future__ import annotations
 import json
 
 from loregarden.models.domain import (
+    AgentRun,
     Approval,
     ApprovalKind,
     ApprovalStatus,
     BlockKind,
+    RunStatus,
     StageStatus,
     Ticket,
     TicketState,
@@ -29,6 +31,7 @@ from loregarden.services.requeue import requeue_stage
 from loregarden.services.requeued_block_decisions import (
     REQUEUED_BLOCKS_LEAVE_NO_DECISION_CARD as INVARIANT,
 )
+from loregarden.services.stages.stage_retry_budget import record_stage_retry_block
 from loregarden.services.stale_stage_cards import SUPERSEDED_BY, close_decided_block_cards
 from sqlmodel import Session, select
 from tests.test_answer_outruns_asking_run import (  # noqa: F401 — fixtures used by name
@@ -50,6 +53,10 @@ def _blocked_with_a_decision(session: Session, ticket: Ticket, stage_key: str) -
             stage_key=stage_key,
             stage_status=StageStatus.BLOCKED,
             state=TicketState.BLOCKED,
+            # Not pinned: an agent's `blocked` report is not an operator saying "I
+            # decided this", and a pinned state is what `refresh_stage_retry_budget`
+            # (and every other unblock) is required to leave alone.
+            auto_state=True,
         ),
     )
     ticket.blocking_issues = MESSAGE
@@ -317,3 +324,208 @@ def settle_block_cleared_by_hand(session: Session, ticket: Ticket) -> None:
     ticket.state = TicketState.IN_PROGRESS
     session.add(ticket)
     session.commit()
+
+
+# ---- AC11 (lg-carry-product-3304, test-design): a requeue is not the only way a
+# block is cleared. `orchestration_run_start._prepare_stage_start` clears
+# `blocking_issues` unconditionally on EVERY stage start ("Starting a stage is a
+# fresh attempt"), and the retry unblock in `refresh_stage_retry_budget` does the
+# same, neither writing a requeue record. A detector that ends in
+# `requeued_since(...)` cannot see either, so the state this invariant exists to
+# catch is re-entered by a writer it is blind to (lg-carry-product-3418, folded in
+# here as AC11). The census of all 28 `blocking_issues = ""` writers is artifact
+# 1ee3fd1c-8912-4c54-97c7-1877292a33c1, and `test_blocking_issues_writer_census.py`
+# is the test that reddens when a 29th appears.
+
+
+def _restart_the_stage(session: Session, ticket: Ticket, stage_key: str) -> AgentRun:
+    """Re-enter a blocked stage the way a Continue / Re-run does, through real code.
+
+    `OrchestrationService.start_run` is the seam every standalone dispatch path
+    uses, and it reaches `_prepare_stage_start` — the writer AC11 names. Nothing
+    here writes a requeue record, which is exactly the difference under test.
+    """
+    run = OrchestrationService(session).start_run(ticket, stage_key=stage_key, agent_id="planner")
+    session.commit()
+    session.refresh(ticket)
+    return run
+
+
+def _carries_no_block(ticket: Ticket) -> bool:
+    """The reading the inbox gives a person: nothing on the ticket says it is blocked."""
+    return (
+        not ticket.blocking_issues.strip()
+        and ticket.block_kind is None
+        and ticket.state is not TicketState.BLOCKED
+    )
+
+
+def test_a_restart_of_a_blocked_stage_leaves_no_pending_decision_card(
+    db_session, ticket, asking_run
+):
+    """AC11's first half, by the writer it names: a restart, not a requeue.
+
+    `_prepare_stage_start` clears the block and `set_stage_status(RUNNING)` clears
+    `block_kind`, so the ticket reads unblocked everywhere — and the card is still
+    in the inbox asking a person to decide the block that is gone, which is the
+    finding verbatim. Fails today: `_superseded_by_a_requeue` ends in
+    `requeued_since(...)` and this path writes no requeue record.
+    """
+    card = _blocked_with_a_decision(db_session, ticket, BRIEF)
+
+    _restart_the_stage(db_session, ticket, BRIEF)
+
+    assert _carries_no_block(ticket), (
+        "the restart did not clear the block, so this test is not exercising AC11's state: "
+        f"blocking_issues={ticket.blocking_issues!r} block_kind={ticket.block_kind} "
+        f"state={ticket.state}"
+    )
+    assert [v.subject_id for v in INVARIANT.detect(db_session)] == [card.id], (
+        "a restart cleared the block and the decision card asking about it was not reported"
+    )
+    assert _repair(db_session) == 1
+
+    db_session.refresh(card)
+    assert card.status is ApprovalStatus.IGNORED
+    assert card.resolved_by == SUPERSEDED_BY
+    assert INVARIANT.detect(db_session) == []
+
+
+def test_the_retry_budget_unblock_is_the_other_restart_writer_ac11_names(
+    db_session, ticket, asking_run
+):
+    """AC11 names `refresh_stage_retry_budget` (:140) beside `_prepare_stage_start`.
+
+    A stage that blocked with a decision, was re-run to its dispatch budget and
+    then continued by a person: the breaker's own mark is what makes :140 clear
+    the blocking text, and the stage goes back to PENDING with no run in flight
+    and no requeue record. Driven through `update_ticket_manual`, the operator's
+    own path, so nothing here stands in for the writer.
+    """
+    card = _blocked_with_a_decision(db_session, ticket, BRIEF)
+    record_stage_retry_block(db_session, ticket.id, BRIEF)
+
+    OrchestrationService(db_session).update_ticket_manual(
+        ticket,
+        UpdateTicketRequest(stage_key=BRIEF, stage_status=StageStatus.PENDING),
+    )
+    db_session.commit()
+    db_session.refresh(ticket)
+
+    assert _carries_no_block(ticket), (
+        f"the continue did not clear the block: blocking_issues={ticket.blocking_issues!r} "
+        f"block_kind={ticket.block_kind} state={ticket.state}"
+    )
+    assert [v.subject_id for v in INVARIANT.detect(db_session)] == [card.id]
+    assert _repair(db_session) == 1
+    db_session.refresh(card)
+    assert card.resolved_by == SUPERSEDED_BY
+
+
+def test_a_card_on_a_stage_parked_at_its_gate_stays_pending(db_session, ticket, asking_run):
+    """AC11's second half, and the arm the widening is most likely to swallow.
+
+    `_park_ticket_at_gate` (orchestration_stage_lifecycle:318 and :325) clears
+    `blocking_issues` unconditionally too — "opening the gate is a fresh attempt" —
+    so a ticket parked at a gate carries no block while a decision card on that
+    stage is pending. AWAITING is NOT a re-entry (spec decision in artifact
+    1ee3fd1c): it is the `OUTLIVES_ITS_STAGE` case by construction, a real
+    decision holding a later gate (lg-code-knowledge-1342). This must pass both
+    before and after the widening; if it reddens, the widened predicate took a
+    decision nobody answered.
+    """
+    card = _blocked_with_a_decision(db_session, ticket, BRIEF)
+
+    # `_park_ticket_at_gate` clears the field *before* it writes the status
+    # (:318) and again after (:325); the order matters, because the status write
+    # re-derives the ticket's state and reads the blocking text while doing it.
+    ticket.blocking_issues = ""
+    db_session.add(ticket)
+    db_session.commit()
+    OrchestrationService(db_session).update_ticket_manual(
+        ticket,
+        UpdateTicketRequest(stage_key=BRIEF, stage_status=StageStatus.AWAITING),
+    )
+    db_session.commit()
+    db_session.refresh(ticket)
+
+    assert _carries_no_block(ticket)
+    assert INVARIANT.detect(db_session) == [], (
+        "a stage parked at its gate was read as re-entered, which closes the decision the "
+        "gate is waiting on"
+    )
+    assert card.status is ApprovalStatus.PENDING
+
+
+def test_a_card_on_a_stage_that_finished_stays_pending(db_session, ticket, asking_run):
+    """DONE is excluded from re-entry by the same decision, for the same arm.
+
+    lg-code-knowledge-1342: the decision was raised on `ui-design`, that stage
+    finished, and the card held a later stage's gate. Nothing re-entered it, so
+    nothing answered it.
+    """
+    card = _blocked_with_a_decision(db_session, ticket, BRIEF)
+
+    OrchestrationService(db_session).update_ticket_manual(
+        ticket,
+        UpdateTicketRequest(stage_key=BRIEF, stage_status=StageStatus.DONE),
+    )
+    settle_block_cleared_by_hand(db_session, ticket)
+
+    assert _carries_no_block(ticket)
+    assert INVARIANT.detect(db_session) == []
+    assert card.status is ApprovalStatus.PENDING
+
+
+def test_a_restart_does_not_close_a_decision_no_block_ever_raised(db_session, ticket, asking_run):
+    """`_raised_by_a_block` must survive the widening: AC2's second arm.
+
+    Kills the smallest widening that passes every test above it — dropping the
+    `_raised_by_a_block` clause along with `requeued_since`, which leaves "no
+    block now, stage re-entered" and closes every decision card a stage ever
+    asked for, blocked or not. A stage asking for a decision and then being
+    re-run is ordinary.
+    """
+    card = raise_decision(db_session, ticket, stage_key=BRIEF, message=MESSAGE, options=OPTIONS)
+    assert not ticket.blocking_issues and ticket.block_kind is None
+
+    _restart_the_stage(db_session, ticket, BRIEF)
+
+    assert INVARIANT.detect(db_session) == []
+    db_session.refresh(card)
+    assert card.status is ApprovalStatus.PENDING
+
+
+def test_a_blocking_question_asked_by_the_run_now_on_the_stage_is_not_closed(
+    db_session, ticket, asking_run
+):
+    """The mutant a status-only reading of "re-entered" leaves alive, and the one
+    that costs an operator a live question.
+
+    Re-entry read as "the stage is PENDING or RUNNING now", with no comparison
+    against the card, is true of a stage whose current run is the one *asking*.
+    Here: `brief` blocked with a decision once, was restarted, and the new run
+    asked its own blocking question. The ticket carries no block (the question is
+    not a block until the run reports one), the stage is RUNNING, and a
+    CLASSIFIED_BLOCK sits on that stage before the card — so every clause but the
+    ordering holds, and the card is closed as "already decided" while the person
+    it is addressed to is still reading it.
+
+    AC11 says "has since been re-entered": the re-entry must be later than the
+    card, not merely true of the stage now.
+    """
+    _blocked_with_a_decision(db_session, ticket, BRIEF)
+    running = _restart_the_stage(db_session, ticket, BRIEF)
+    _repair(db_session)
+
+    live = raise_decision(db_session, ticket, stage_key=BRIEF, message=MESSAGE, options=OPTIONS)
+
+    assert running.status is RunStatus.RUNNING
+    assert db_session.get(Ticket, ticket.id).workflow_stage_status is StageStatus.RUNNING
+    assert INVARIANT.detect(db_session) == [], (
+        "the question the run on this stage is asking right now was reported as a decision "
+        "an earlier restart already took"
+    )
+    assert _repair(db_session) == 0
+    db_session.refresh(live)
+    assert live.status is ApprovalStatus.PENDING
