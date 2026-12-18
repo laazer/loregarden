@@ -20,8 +20,7 @@ the landing in reverse. That leg is the publish chain's (771).
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
@@ -47,13 +46,7 @@ from loregarden.services.git.git_merge_noco import (
     rev,
 )
 from loregarden.services.integration_branch_moves import mover
-from loregarden.services.land_verification import (
-    LandVerifier,
-    VerifyOutcome,
-    land_verifier,
-    receipt_on_file,
-    record_land_verification,
-)
+from loregarden.services.land_verification import LandVerifier, VerifyOutcome, land_verifier
 from loregarden.services.landing_carried_work import empty_landing
 from loregarden.services.landing_race import (
     LANDING_SWAP_ATTEMPTS,
@@ -62,6 +55,7 @@ from loregarden.services.landing_race import (
     remerge_conflicted,
 )
 from loregarden.services.landing_refused import Refusal, refusal_at_tips
+from loregarden.services.landing_state import land, record_land_verification
 from loregarden.services.landing_uncommitted import describe_uncommitted, uncommitted_at_landing
 from loregarden.services.target_branch import (
     IntegrationConflictError,
@@ -115,95 +109,25 @@ class LandResult:
         return bool(self.conflicted_files)
 
 
-@dataclass
-class _Landing:
-    """What this call did, as the one receipt writer needs to see it.
+def _filing(
+    session: Session, ticket: Ticket, verifier: LandVerifier, *, branch: str, target: str
+) -> Callable[[str], VerifyOutcome]:
+    """The verify `merge_tips` calls, filing each verdict as a receipt as it is given.
 
-    Filled in as `land_ticket` goes, read once on the way out. It exists because
-    the receipt has to be written from a single place (lg-milestone-that-1419)
-    and `land_ticket` has several exits that are landings and several that are
-    not.
+    Filed between the suite and the `update-ref` (lg-workflow-integrity-3253):
+    a process killed after the ref moved lost a passing verdict for good, and
+    the re-land, finding the branch contained, could only file `disabled`. A
+    verdict whose ref then never moves (a refusal, a lost race) keeps its receipt.
     """
 
-    branch: str
-    target: str
-    #: The receipt's one writer, bound by `_recording_the_verification`.
-    file_receipt: Callable[[str, VerifyOutcome | None], None]
-    #: Set by `_record`: a landing was stamped on the ticket this pass. An
-    #: idempotent re-land does not stamp one, and must not add a second row.
-    recorded_sha: str = ""
-    #: The verifier, once one exists. `None` on every exit that never reached
-    #: `merge_without_checkout` — no repository, no branch, uncommitted work, a
-    #: base target, a refresh failure.
-    verifier: LandVerifier | None = None
-
-    @property
-    def verdict(self) -> tuple[str, VerifyOutcome] | None:
-        return self.verifier.verdict if self.verifier is not None else None
-
-    def verify(self, candidate: str) -> VerifyOutcome:
-        """The verifier `merge_tips` calls, with its verdict filed as it is given.
-
-        Filed HERE, between the suite and the `update-ref`, and not on the way
-        out of `land_ticket` (lg-workflow-integrity-3253): the ref move, the
-        move ledger, `landed_sha` and the receipt are four separate durable
-        writes, and a process killed after the first lost a passing verdict for
-        good. The re-land found the branch already contained, so no suite ran
-        and no candidate existed; it could only write `disabled`, or nothing at
-        all when `landed_sha` had already committed. A verdict durable before
-        the ref moves survives any crash after it.
-
-        A verdict whose ref then never moves (a refusal, a lost compare-and-swap)
-        keeps its receipt, which is what the exit writer always did with it.
-        """
-        if self.verifier is None:
-            raise RuntimeError("land_ticket asked for a verdict before it made a verifier")
-        outcome = self.verifier(candidate)
-        self.file_receipt(candidate, outcome)
+    def verify(candidate: str) -> VerifyOutcome:
+        outcome = verifier(candidate)
+        record_land_verification(
+            session, ticket, branch=branch, target=target, candidate_sha=candidate, outcome=outcome
+        )
         return outcome
 
-
-@contextmanager
-def _recording_the_verification(
-    session: Session, ticket: Ticket, branch: str, target: str
-) -> Iterator[_Landing]:
-    """The receipt's ONE call site, around the whole of `land_ticket`.
-
-    A context manager rather than a line per exit: `land_ticket` returns from
-    seven places and only some of them are landings, and a writer per exit is
-    how a path ends up recording a `landed_sha` with no receipt — which makes
-    `invariant_registry.land_verification_ran` fire on a landing that was fine.
-    The census in `test_land_verification_receipt.py` is what holds this to one
-    writer; see the lg-milestone-that-1418 learning.
-
-    Two moments use it. A verdict is filed the moment the suite gives it, before
-    the ref moves (`_Landing.verify`). A landing recorded with no verdict (the
-    target already held the branch) is filed on the way out, as `disabled` —
-    unless a verdict about that very commit is already on file: that is a
-    re-land after a crash past the ref move, and the passing receipt the first
-    pass filed is the answer, not a second row saying nobody checked.
-
-    Nothing is written on the way out when the body raises: an exception is not
-    a landing, and a receipt claiming one would be worse than the traceback.
-    """
-
-    def file_receipt(candidate: str, outcome: VerifyOutcome | None) -> None:
-        record_land_verification(
-            session,
-            ticket,
-            branch=branch,
-            target=target,
-            candidate_sha=candidate,
-            outcome=outcome,
-        )
-
-    landing = _Landing(branch=branch, target=target, file_receipt=file_receipt)
-    yield landing
-    if landing.verdict is not None or not landing.recorded_sha:
-        return
-    if receipt_on_file(session, ticket, landing.recorded_sha):
-        return
-    file_receipt(landing.recorded_sha, None)
+    return verify
 
 
 def _merge_onto_the_tip_that_wins(
@@ -296,119 +220,117 @@ def _land(session: Session, ticket: Ticket, workspace: Workspace) -> LandResult:
     branch = resolve_ticket_branch(ticket)
     base = base_branch(workspace)
     target = target_branch_name(session, ticket, workspace)
-    # The receipt's one writer, around the whole function. Indented rather than
-    # written per exit for the reason `_recording_the_verification` gives.
-    with _recording_the_verification(session, ticket, branch, target) as landing:
-        if not (repo_root / ".git").exists():
-            # A run never starts in a workspace whose root is not a repository
-            # (the executor refuses the dispatch), so a workflow finishing here
-            # has no work in git to land. Skipped, and the event says so.
-            return LandResult(ok=True, branch=branch, target=target, skipped=LandSkip.NO_REPOSITORY)
-        if not rev(repo_root, f"refs/heads/{branch}"):
-            return _refuse_empty(session, ticket, repo_root, landing, base) or LandResult(
-                ok=True, branch=branch, target=target, skipped=LandSkip.NO_BRANCH
-            )
-        # Before either leg (local merge or the base's publish chain): both carry
-        # commits only, so work left in the tree would be left behind (1237).
-        left_behind = _uncommitted(session, ticket, workspace)
-        if left_behind is not None:
-            return LandResult(ok=False, branch=branch, target=target, detail=left_behind)
-        if target == base:
-            return LandResult(ok=True, branch=branch, target=target, skipped=LandSkip.BASE_TARGET)
-
-        ensure_integration_branch(
-            repo_root,
-            target,
-            base,
-            move=mover(
-                session,
-                workspace,
-                writer="land_ticket.create",
-                why=f"create {target} from {base} for the tree's first landing",
-                repo_root=repo_root,
-            ),
+    if not (repo_root / ".git").exists():
+        # A run never starts in a workspace whose root is not a repository
+        # (the executor refuses the dispatch), so a workflow finishing here
+        # has no work in git to land. Skipped, and the event says so.
+        return LandResult(ok=True, branch=branch, target=target, skipped=LandSkip.NO_REPOSITORY)
+    if not rev(repo_root, f"refs/heads/{branch}"):
+        return _refuse_empty(session, ticket, repo_root, branch, target, base) or LandResult(
+            ok=True, branch=branch, target=target, skipped=LandSkip.NO_BRANCH
         )
+    # Before either leg (local merge or the base's publish chain): both carry
+    # commits only, so work left in the tree would be left behind (1237).
+    left_behind = _uncommitted(session, ticket, workspace)
+    if left_behind is not None:
+        return LandResult(ok=False, branch=branch, target=target, detail=left_behind)
+    if target == base:
+        return LandResult(ok=True, branch=branch, target=target, skipped=LandSkip.BASE_TARGET)
 
-        held = _held_without_shared_history(session, ticket, repo_root, landing, base)
-        if held is not None:
-            return held
+    ensure_integration_branch(
+        repo_root,
+        target,
+        base,
+        move=mover(
+            session,
+            workspace,
+            writer="land_ticket.create",
+            why=f"create {target} from {base} for the tree's first landing",
+            repo_root=repo_root,
+        ),
+    )
 
-        not_ready = _ready_to_merge(session, ticket, workspace, repo_root, branch, target)
-        if not_ready is not None:
-            return not_ready
+    held = _held_without_shared_history(session, ticket, repo_root, branch, target, base)
+    if held is not None:
+        return held
 
-        subject = f"Land {ticket.external_id or ticket.id[:8]}: {ticket.title}".strip()
-        # The whole of the guard's wiring. Every line of its logic is in
-        # `land_verification`; `merge_tips` calls it between the `commit-tree` and
-        # the `update-ref`, so a refusal means this function never reaches
-        # `_record` and `landed_sha` has nothing to be stamped from.
-        verification = land_verifier(session, ticket, workspace)
-        # `landing.verify` files each verdict as it is given, before the ref
-        # moves; the verdict also rides back on the verifier for the result.
-        # No verifier, no verify: `test_land_verification`'s mutation control
-        # removes the wiring by making this None, and must still measure it.
-        landing.verifier = verification
-        outcome, detail = _merge_onto_the_tip_that_wins(
-            repo_root,
+    not_ready = _ready_to_merge(session, ticket, workspace, repo_root, branch, target)
+    if not_ready is not None:
+        return not_ready
+
+    subject = f"Land {ticket.external_id or ticket.id[:8]}: {ticket.title}".strip()
+    # The whole of the guard's wiring. Every line of its logic is in
+    # `land_verification`; `merge_tips` calls it between the `commit-tree` and
+    # the `update-ref`, so a refusal means this function never reaches
+    # `land` and `landed_sha` has nothing to be stamped from.
+    verification = land_verifier(session, ticket, workspace)
+    # Each verdict is filed as it is given, before the ref moves, and rides
+    # back on the verifier for the result. No verifier, no verify:
+    # `test_land_verification`'s mutation control makes this None.
+    outcome, detail = _merge_onto_the_tip_that_wins(
+        repo_root,
+        target=target,
+        source=branch,
+        subject=subject,
+        verify=(
+            _filing(session, ticket, verification, branch=branch, target=target)
+            if verification is not None
+            else None
+        ),
+        verification=verification,
+        move=mover(
+            session,
+            workspace,
+            writer="land_ticket.land",
+            why=f"land {ticket.external_id or ticket.id[:8]} from {branch}",
+            repo_root=repo_root,
+        ),
+    )
+    if not outcome.ok:
+        verdict = verification.verdict
+        return LandResult(
+            ok=False,
+            branch=branch,
             target=target,
-            source=branch,
-            subject=subject,
-            verify=landing.verify if verification is not None else None,
-            verification=verification,
-            move=mover(
-                session,
-                workspace,
-                writer="land_ticket.land",
-                why=f"land {ticket.external_id or ticket.id[:8]} from {branch}",
-                repo_root=repo_root,
+            detail=detail,
+            conflicted_files=outcome.conflicted_files,
+            verification_refusal=(
+                verdict[1] if verdict is not None and not verdict[1].ok else None
             ),
         )
-        if not outcome.ok:
-            verdict = verification.verdict
-            return LandResult(
-                ok=False,
-                branch=branch,
-                target=target,
-                detail=detail,
-                conflicted_files=outcome.conflicted_files,
-                verification_refusal=(
-                    verdict[1] if verdict is not None and not verdict[1].ok else None
-                ),
-            )
 
-        if outcome.already_contained:
-            landed = _already_landed_at(repo_root, ticket, target, outcome.sha)
-            if (ticket.landed_sha, ticket.landed_branch) != (landed, target):
-                _record(session, ticket, landed, target, landing)
-            backup = _back_up_target(repo_root, ticket, workspace, target)
-            return LandResult(
-                ok=True,
-                branch=branch,
-                target=target,
-                landed_sha=landed,
-                detail=backup,
-                skipped=LandSkip.ALREADY_LANDED,
-            )
-        _record(session, ticket, outcome.sha, target, landing)
+    if outcome.already_contained:
+        landed = _already_landed_at(repo_root, ticket, target, outcome.sha)
+        land(session, ticket, sha=landed, branch=target, source=branch)
         backup = _back_up_target(repo_root, ticket, workspace, target)
-        logger.info(
-            "Landed %s (%s) on %s as %s (%s)",
-            ticket.external_id,
-            branch,
-            target,
-            outcome.sha[:12],
-            describe_signing(outcome.signed),
-        )
         return LandResult(
             ok=True,
             branch=branch,
             target=target,
-            landed_sha=outcome.sha,
-            # A workspace that configured no commands lands as it always did, and
-            # the result says nobody checked it rather than letting that read as a
-            # pass (AC20).
-            detail=" ".join(filter(None, (verification.note if verification else "", backup))),
+            landed_sha=landed,
+            detail=backup,
+            skipped=LandSkip.ALREADY_LANDED,
         )
+    land(session, ticket, sha=outcome.sha, branch=target, source=branch)
+    backup = _back_up_target(repo_root, ticket, workspace, target)
+    logger.info(
+        "Landed %s (%s) on %s as %s (%s)",
+        ticket.external_id,
+        branch,
+        target,
+        outcome.sha[:12],
+        describe_signing(outcome.signed),
+    )
+    return LandResult(
+        ok=True,
+        branch=branch,
+        target=target,
+        landed_sha=outcome.sha,
+        # A workspace that configured no commands lands as it always did, and
+        # the result says nobody checked it rather than letting that read as a
+        # pass (AC20).
+        detail=" ".join(filter(None, (verification.note if verification else "", backup))),
+    )
 
 
 def _back_up_target(
@@ -614,7 +536,7 @@ def _uncommitted(session: Session, ticket: Ticket, workspace: Workspace) -> str 
 
 
 def _held_without_shared_history(
-    session: Session, ticket: Ticket, repo_root: Path, landing: _Landing, base: str
+    session: Session, ticket: Ticket, repo_root: Path, branch: str, target: str, base: str
 ) -> LandResult | None:
     """An already-landed result when the target holds the branch by a squash.
 
@@ -628,10 +550,9 @@ def _held_without_shared_history(
     No verification runs here: `merge_without_checkout` is never reached, so
     there is no candidate merge for a suite to have been run against. A landing
     recorded on this path therefore gets a `disabled`/`already_contained`
-    receipt from the one writer, which is the honest answer — nobody verified it
+    receipt from `landing_state.land`, which is the honest answer — nobody verified it
     (lg-milestone-that-1419).
     """
-    branch, target = landing.branch, landing.target
     branch_sha, target_sha = _tips(repo_root, branch, target)
     try:
         holder = landing_commit(repo_root, branch_sha, target_sha)
@@ -646,13 +567,12 @@ def _held_without_shared_history(
         # Held either way — by ancestry or by a squash — so a branch carrying
         # none of the ticket's work is refused here, before the ancestry exit
         # below records it as landed.
-        refused = _refuse_empty(session, ticket, repo_root, landing, base)
+        refused = _refuse_empty(session, ticket, repo_root, branch, target, base)
         if refused is not None:
             return refused
     if not holder or holder == branch_sha:
         return None
-    if not (ticket.landed_branch == target and ticket.landed_sha == holder):
-        _record(session, ticket, holder, target, landing)
+    land(session, ticket, sha=holder, branch=target, source=branch)
     return LandResult(
         ok=True,
         branch=branch,
@@ -663,7 +583,7 @@ def _held_without_shared_history(
 
 
 def _refuse_empty(
-    session: Session, ticket: Ticket, repo_root: Path, landing: _Landing, base: str
+    session: Session, ticket: Ticket, repo_root: Path, branch: str, target: str, base: str
 ) -> LandResult | None:
     """A refusal for an exit that would merge nothing the ticket's runs wrote.
 
@@ -672,12 +592,10 @@ def _refuse_empty(
     recorded, so a refused landing stamps no `landed_sha` and owes no receipt.
     `landing_carried_work` holds the rule.
     """
-    reason = empty_landing(
-        session, ticket, repo_root, branch=landing.branch, target=landing.target, base=base
-    )
+    reason = empty_landing(session, ticket, repo_root, branch=branch, target=target, base=base)
     if reason is None:
         return None
-    return LandResult(ok=False, branch=landing.branch, target=landing.target, detail=reason)
+    return LandResult(ok=False, branch=branch, target=target, detail=reason)
 
 
 def _refresh_branch(repo_root: Path, branch: str, target: str) -> LandResult | None:
@@ -734,19 +652,3 @@ def _tips(repo_root: Path, *branches: str) -> list[str]:
     if tips.error:
         logger.warning("Could not read branch tips in %s: %s", repo_root, tips.error)
     return [tips.of(branch) for branch in branches]
-
-
-def _record(session: Session, ticket: Ticket, sha: str, target: str, landing: _Landing) -> None:
-    """Stamp the landing on the ticket, and tell the receipt's writer it happened.
-
-    The only writer of `landed_sha` on this path, and so the gate the receipt
-    hangs off: every caller of this function is a recorded landing the
-    `land_verification_ran` detector will read, and one that reached no receipt
-    would make that detector fire on a landing that was fine. The census in
-    `test_land_verification_receipt.py` enumerates these callers.
-    """
-    ticket.landed_sha = sha
-    ticket.landed_branch = target
-    landing.recorded_sha = sha
-    session.add(ticket)
-    session.commit()

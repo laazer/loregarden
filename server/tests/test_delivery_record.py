@@ -19,6 +19,7 @@ from loregarden.services.base_delivery import delivery_of
 from loregarden.services.delivery_record import DeliveryNotOnTheBase, record_delivery
 from loregarden.services.initiative_done_ledger import done_ledger
 from loregarden.services.initiative_graph import build_plan
+from loregarden.services.landing_state import IllegalLandingTransition
 from sqlmodel import Session
 from tests.tree_publish_helpers import make_workspace, repo_with_remote
 from tests.worktree_helpers import git, make_tree_ticket
@@ -153,7 +154,7 @@ def test_a_second_commit_over_a_recorded_delivery_is_refused(session, workspace,
     second = _pushed(repo, "two.txt", "fix: more (#511)\n\nTicket: lg-other-7\n")
     record_delivery(session, ticket, first, WHY)
 
-    with pytest.raises(ValueError, match="already recorded on its base"):
+    with pytest.raises(IllegalLandingTransition, match="delivered_only -> delivered_only"):
         record_delivery(session, ticket, second, WHY)
 
 

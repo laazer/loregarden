@@ -16,6 +16,11 @@ commit: the hook reads the configuration the commit carries, and anything it
 does run, runs on the tree being pushed. One per repository, in its git common
 directory, reused across pushes so a push pays a checkout of what changed, not
 of the whole tree. A lock serializes the pushes that share it.
+
+The landing backup (`landing_backup`) pushes from a second one,
+`BACKUP_PUSH_CHECKOUT_DIR`: its pushes may run for most of half an hour, and
+sharing this one's lock would hold a merge-queue push of the same repository
+for that long.
 """
 
 from __future__ import annotations
@@ -31,6 +36,8 @@ from loregarden.services.git.git_subprocess import run_git
 #: The checkout's directory, inside the repository's git common directory: out of
 #: the work tree, so no `git status` lists it, and shared by every worktree.
 PUSH_CHECKOUT_DIR = "loregarden-push-checkout"
+#: The landing backup's own push checkout, so it never waits on, or holds, the one above.
+BACKUP_PUSH_CHECKOUT_DIR = "loregarden-backup-push-checkout"
 
 
 class PushCheckoutError(RuntimeError):
@@ -65,14 +72,14 @@ def _place(repo_root: Path, path: Path, commit: str) -> None:
 
 
 @contextmanager
-def push_checkout(repo_root: Path, commit: str) -> Iterator[Path]:
-    """Yield this repository's push checkout, on ``commit``, held for the block.
+def push_checkout(repo_root: Path, commit: str, name: str = PUSH_CHECKOUT_DIR) -> Iterator[Path]:
+    """Yield this repository's push checkout ``name``, on ``commit``, held for the block.
 
     Raises PushCheckoutError, naming git's refusal, when it cannot be placed.
     """
     common = Path(_git(["rev-parse", "--path-format=absolute", "--git-common-dir"], repo_root))
-    path = common / PUSH_CHECKOUT_DIR
-    with (common / f"{PUSH_CHECKOUT_DIR}.lock").open("a") as handle:
+    path = common / name
+    with (common / f"{name}.lock").open("a") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX)
         try:
             _place(repo_root, path, commit)

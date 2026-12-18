@@ -38,7 +38,8 @@ from loregarden.models.domain import (
     WorktreeState,
     utcnow,
 )
-from loregarden.services.land_verification import VerifyOutcome, record_land_verification
+from loregarden.services.land_verification import VerifyOutcome
+from loregarden.services.landing_state import record_land_verification
 from loregarden.services.tickets.ticket_worktree import resolve_execution_root
 from loregarden.services.worktree_lifecycle import ReleaseAnswer, release_ticket_worktree
 from sqlmodel import Session, select

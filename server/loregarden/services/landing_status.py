@@ -40,8 +40,8 @@ from loregarden.services.capacity.docker_ledger import OCCUPYING, as_utc
 from loregarden.services.land_verification import (
     LAND_VERIFY_TIMEOUT_SECONDS,
     LAND_VERIFY_TRANSITION,
-    RECEIPT_FAILED,
 )
+from loregarden.services.landing_state import RECEIPT_FAILED
 from loregarden.services.target_branch import target_branch_name
 from loregarden.services.workflow_service import resolve_ticket_stages
 from pydantic import BaseModel, ConfigDict, ValidationError

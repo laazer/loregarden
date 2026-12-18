@@ -37,11 +37,16 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 
-from loregarden.models.domain import InvariantReentry, MonitorCondition
+from loregarden.models.domain import (
+    Artifact,
+    InvariantReentry,
+    MonitorArtifactKind,
+    MonitorCondition,
+)
 from loregarden.models.domain.workflow_monitor import MonitorFinding
 from loregarden.services.monitor_escalation import escalate_invariant_reentries
 from loregarden.services.workflow_monitor import record_findings
-from sqlmodel import Session
+from sqlmodel import Session, col, select
 
 logger = logging.getLogger(__name__)
 
@@ -93,6 +98,9 @@ class Invariant:
     expected_because: str = ""
     #: Report-only (no `repair`): what a person does to resolve one violation.
     unrepaired_action: str = ""
+    #: Report-only: delete a finding once the detector stops naming it. Only for a
+    #: detector that always answers; `done_ticket_ship`'s returns [] on an outage.
+    clears_resolved: bool = False
 
     def __post_init__(self) -> None:
         if self.reentry is InvariantReentry.DEFECT and not self.prevented_by:
@@ -210,17 +218,53 @@ def _report(
     )
 
 
+def _standing(
+    session: Session,
+    invariant: Invariant,
+    reports: dict[MonitorCondition, list[Violation]],
+) -> dict[MonitorCondition, list[Violation]]:
+    """Mirror a report-only invariant's findings onto the violations standing now.
+
+    Written once, not per pass (6.37M occurrences on 383 `land_verification_ran`
+    findings by 2026-12-17). Returns the violations with no finding yet.
+    """
+    titles = {f"{condition.value}:{invariant.name}": condition for condition in reports}
+    wanted = {(v.ticket_id, t) for t, c in titles.items() for v in reports[c] if v.ticket_id}
+    have: set[tuple[str, str]] = set()
+    for finding in session.exec(
+        select(Artifact).where(
+            col(Artifact.kind) == MonitorArtifactKind.FINDING.value,
+            col(Artifact.title).in_(list(titles)),
+        )
+    ).all():
+        if (finding.ticket_id, finding.title) in wanted:
+            have.add((finding.ticket_id, finding.title))
+        elif invariant.clears_resolved:
+            session.delete(finding)
+    session.commit()
+    return {
+        condition: [v for v in reports[condition] if (v.ticket_id, title) not in have]
+        for title, condition in titles.items()
+    }
+
+
 def run_invariant(session: Session, invariant: Invariant) -> InvariantCheck:
     """Detect, report, repair. The reconcile pass's one call per invariant."""
     violations = list(invariant.detect(session))
-    if not violations:
-        return InvariantCheck(invariant.name, found=0, reentered=0, repaired=0)
     reentered = reentries(invariant, violations)
-    _report(session, invariant, reentered, MonitorCondition.INVARIANT_REENTERED)
     if invariant.repair is None:
         reentered_ids = {v.subject_id for v in reentered}
         backlog = [v for v in violations if v.subject_id not in reentered_ids]
-        _report(session, invariant, backlog, MonitorCondition.INVARIANT_UNREPAIRED)
+        new = _standing(
+            session,
+            invariant,
+            {
+                MonitorCondition.INVARIANT_REENTERED: reentered,
+                MonitorCondition.INVARIANT_UNREPAIRED: backlog,
+            },
+        )
+        for condition, found in new.items():
+            _report(session, invariant, found, condition)
         return InvariantCheck(
             invariant.name,
             found=len(violations),
@@ -228,6 +272,9 @@ def run_invariant(session: Session, invariant: Invariant) -> InvariantCheck:
             repaired=0,
             unrepaired=len(backlog),
         )
+    if not violations:
+        return InvariantCheck(invariant.name, found=0, reentered=0, repaired=0)
+    _report(session, invariant, reentered, MonitorCondition.INVARIANT_REENTERED)
     repaired = invariant.repair(session, violations)
     if repaired < len(violations):
         logger.warning(

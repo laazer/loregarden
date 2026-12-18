@@ -89,6 +89,7 @@ from loregarden.services.git.git_merge_noco import (
 from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.integration_branch_moves import mover
 from loregarden.services.land_verification import VerifyOutcome, land_verifier
+from loregarden.services.landing_state import land
 from loregarden.services.orchestration_profile import GitAutomationConfig
 from loregarden.services.publish_ref import publish_ref_for
 from loregarden.services.root_integration_sync import fold_root_branch
@@ -227,7 +228,8 @@ def _cut_and_publish(
     prepared = _prepare(
         session, repo_root, ticket, branch=branch, base_sha=base_sha, tip=tip, config=chain
     )
-    refused = prepared.failure or _unverified(session, ticket, workspace, prepared, branch=branch)
+    verdict = _verify_cut(session, ticket, workspace, prepared)
+    refused = prepared.failure or _refusal(session, ticket, verdict, branch=branch)
     if refused:
         failed = PublishOutcome(ok=False, branch=branch, tip=tip, detail=refused)
         _emit(session, ticket, base, failed)
@@ -248,10 +250,7 @@ def _cut_and_publish(
         failed_step=result.failure.step if result.failure else "",
     )
     if result.ok and result.steps:
-        ticket.landed_branch = branch
-        ticket.landed_sha = tip
-        session.add(ticket)
-        session.commit()
+        land(session, ticket, sha=tip, branch=branch, source=branch, target=base, verdict=verdict)
         logger.info("Published %s at %s for %s", branch, tip[:12], ticket.external_id)
     _emit(session, ticket, base, outcome)
     return outcome
@@ -434,10 +433,10 @@ def _prepare(
     )
 
 
-def _unverified(
-    session: Session, ticket: Ticket, workspace: Workspace, prepared: _Prepared, *, branch: str
-) -> str:
-    """Why the cut must not be pushed, or "": the land verification, run on the cut itself.
+def _verify_cut(
+    session: Session, ticket: Ticket, workspace: Workspace, prepared: _Prepared
+) -> tuple[str, VerifyOutcome] | None:
+    """The land verification, run on the cut itself, or None when nothing was cut.
 
     Every landing on the branch was verified against the branch as it stood, but
     the cut is the branch merged onto the base's tip, a tree nobody had run:
@@ -446,22 +445,28 @@ def _unverified(
     `services/tickets/`, two clean merges each correct on its own, and every
     server shard of its merge-queue run failed at import. The cut is what the PR
     carries, so it is what is verified, with the PR's own fix-coverage section
-    proved against it too (`fix_coverage_proof`). A refusal files the publish
-    card with the verdict, before a red tree reaches the queue.
-
-    A chain that pushes nothing cut nothing (``head`` is empty), so there is
-    nothing to verify.
+    proved against it too (`fix_coverage_proof`). The verdict is the receipt
+    `landing_state.land` files with the publish.
     """
     head = prepared.subject.head
-    if not head:
+    if prepared.failure or not head:
+        return None
+    return head, land_verifier(session, ticket, workspace, fix_coverage=prepared.subject.pr_body)(
+        head
+    )
+
+
+def _refusal(
+    session: Session, ticket: Ticket, verdict: tuple[str, VerifyOutcome] | None, *, branch: str
+) -> str:
+    """Why the cut must not be pushed, or "". A refusal files the publish card."""
+    if verdict is None or verdict[1].ok:
         return ""
-    verdict = land_verifier(session, ticket, workspace, fix_coverage=prepared.subject.pr_body)(head)
-    if verdict.ok:
-        return ""
-    title = _file_verify_output(session, ticket, verdict, branch=branch, head=head)
-    failures = "".join(f"\n{line}" for line in _failure_lines(verdict.output))
+    head, outcome = verdict
+    title = _file_verify_output(session, ticket, outcome, branch=branch, head=head)
+    failures = "".join(f"\n{line}" for line in _failure_lines(outcome.output))
     return (
-        f"{branch} was not published: its cut {head[:12]} fails verification. {verdict.detail}"
+        f"{branch} was not published: its cut {head[:12]} fails verification. {outcome.detail}"
         f'{failures}\nFull output: the ticket\'s "{title}" artifact.'
     )
 

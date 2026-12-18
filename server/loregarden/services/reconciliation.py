@@ -108,6 +108,7 @@ from loregarden.services.invariant_registry import (
     FINISHED_TICKETS_RELEASE_LANDED_TREES,
     FIXABLE_LAND_FAILURES_GET_A_REPAIR_TURN,
     FOLLOW_UPS_LEAVE_THEIR_SOURCE,
+    FRICTION_LOOPS_KEEP_THEIR_EVIDENCE,
     HANDOFFS_DEFER_NO_REQUIRED_ITEM,
     HANDOFFS_LEAVE_NO_REQUIRED_ITEM_UNFINISHED,
     HELD_REPAIRS_READ_IN_PROGRESS,
@@ -294,6 +295,8 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # Settling before starting means a canary still running is never stacked
     # under the next night's.
     SweepStep("settle_nightly_canaries", settle_canaries, at_startup=False),
+    # After the canary settle, whose purge is the one deleter of friction evidence.
+    _invariant(FRICTION_LOOPS_KEEP_THEIR_EVIDENCE),
     SweepStep("settle_expired_agent_runs", settle_expired_agent_runs),
     SweepStep("settle_orphaned_agent_runs", settle_orphaned_agent_runs),
     # After the run sweeps, so an attempt whose run they just ended is settled

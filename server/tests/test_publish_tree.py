@@ -12,6 +12,8 @@ from loregarden.models.domain import (
     Approval,
     ApprovalKind,
     ApprovalStatus,
+    Artifact,
+    ArtifactKind,
     MergeQueueEntry,
     Ticket,
     TicketState,
@@ -107,6 +109,14 @@ def test_the_root_pushes_its_integration_branch_and_records_the_tip(session, wor
     assert outcome.pr_url == "", "open_pr is off: the PR stays a person's decision"
     session.refresh(ms)
     assert (ms.landed_branch, ms.landed_sha) == (target, tip)
+    # The landing it records carries the receipt for the cut it verified: five
+    # published roots had none, and `land_verification_ran` reported each.
+    [receipt] = session.exec(
+        select(Artifact.content_json).where(
+            Artifact.ticket_id == ms.id, Artifact.kind == ArtifactKind.LAND_VERIFICATION
+        )
+    ).all()
+    assert json.loads(receipt)["candidate_sha"] == _published(repo, target)
 
 
 def test_publishing_runs_once_per_tip(session, workspace, repo):

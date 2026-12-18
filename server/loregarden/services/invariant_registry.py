@@ -67,6 +67,7 @@ from loregarden.services.fanout_attempt_invariant import (
     FANOUT_ATTEMPTS_END_WITH_THEIR_RUN,
     SETTLED_ATTEMPTS_LEAVE_NO_SPARE_TREE,
 )
+from loregarden.services.friction.orphans import FRICTION_LOOPS_KEEP_THEIR_EVIDENCE
 from loregarden.services.ghost_waiter_invariant import (
     WAITING_LEASES_NAME_A_LIVE_LAUNCHER,
 )
@@ -222,6 +223,7 @@ from loregarden.services.worktree_invariants import (
 
 #: Ordered as `reconciliation.PERIODIC_STEPS` schedules them.
 INVARIANTS: tuple[Invariant, ...] = (
+    FRICTION_LOOPS_KEEP_THEIR_EVIDENCE,
     NO_COMMIT_IS_REFUSED_FOR_A_PATH_GIT_CANNOT_MATCH,
     NO_TICKET_IS_BLOCKED_BY_A_REFUSED_LAUNCH,
     CLOSED_TICKETS_TAKE_NO_ANSWERS,

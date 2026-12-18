@@ -76,6 +76,11 @@ from loregarden.services.backup_push_record import clear_refusal, record_refusal
 from loregarden.services.git.git_subprocess import run_git, run_git_to_deadline
 from loregarden.services.invariants import Invariant, Violation
 from loregarden.services.publish_ref import INTEGRATION_PREFIX
+from loregarden.services.push_checkout import (
+    BACKUP_PUSH_CHECKOUT_DIR,
+    PushCheckoutError,
+    push_checkout,
+)
 from loregarden.services.push_refusal_reason import read_failed_push
 from loregarden.services.workspace_paths import resolve_workspace_root
 from sqlmodel import Session
@@ -361,16 +366,29 @@ def _local_tip(repo_root: Path, branch: str) -> str | None:
 def push_branch(repo_root: Path, branch: str, timeout: float = PUSH_TIMEOUT_SECONDS) -> bool:
     """Fast-forward `origin/<branch>` to the local tip. False, loudly, on failure.
 
+    Pushed from a clean checkout of the tip (`push_checkout`), never from the
+    primary checkout: a pre-push hook tests the files on disk where `git push`
+    runs. From blobert's primary checkout, ten commits behind and holding
+    uncommitted work and a local `scratch/.env`, every refusal recorded on
+    2026-12-17 tested that checkout and not the branch being pushed.
+
     A refusal is recorded against the tip it was made at (see the module), with
     the end of what the push printed, which is where a pre-push hook names the
     check that failed.
     """
     tip = _local_tip(repo_root, branch)
-    done = run_git_to_deadline(
-        ["push", REMOTE, f"refs/heads/{branch}:refs/heads/{branch}"],
-        cwd=repo_root,
-        timeout=timeout,
-    )
+    if tip is None:
+        return False
+    try:
+        with push_checkout(repo_root, tip, BACKUP_PUSH_CHECKOUT_DIR) as checkout:
+            done = run_git_to_deadline(
+                ["push", REMOTE, f"{tip}:refs/heads/{branch}"], cwd=checkout, timeout=timeout
+            )
+    except PushCheckoutError as exc:
+        logger.warning(
+            "landing backup: could not check out %s at %s to push from: %s", branch, tip[:12], exc
+        )
+        return False
     if done.returncode == 0:
         clear_refusal(repo_root, branch)
         logger.info("landing backup: %s is backed up on %s", branch, REMOTE)
@@ -379,7 +397,7 @@ def push_branch(repo_root: Path, branch: str, timeout: float = PUSH_TIMEOUT_SECO
     logger.warning(
         "landing backup: could not push %s from %s: %s", branch, repo_root, outcome.reason
     )
-    if done.returncode != GIT_FATAL_EXIT and tip is not None:
+    if done.returncode != GIT_FATAL_EXIT:
         record_refusal(
             repo_root,
             branch,

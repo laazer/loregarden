@@ -946,6 +946,13 @@ def build_mcp_run_context(
             "report `blocked` with its `blocked_kind` in the stage report. Attach detail with "
             f"{tool_reference('loregarden_attach_artifact', form)} when needed.",
             "",
+            "## Friction",
+            "Friction is something that keeps forcing a person to step in: a retry, a "
+            "force-release, a command substituted by hand, a re-queue the system should have "
+            "done. When you meet it, or stand in for that person, file it once with "
+            f"{tool_reference('loregarden_record_friction', form)}, naming the loop in one "
+            "sentence you would write the same way next time.",
+            "",
             *_artifact_section_lines(workspace, form),
             "",
             "## Handoff artifact (workflow gate)",

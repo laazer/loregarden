@@ -13,9 +13,6 @@ from unittest import mock
 
 import pytest
 from loregarden.models.domain import (
-    Approval,
-    ApprovalKind,
-    ApprovalStatus,
     InvariantReentry,
     MergeQueueAdmission,
 )
@@ -25,13 +22,12 @@ from loregarden.services.invariant_registry import INVARIANTS, LANDED_WORK_REACH
 from loregarden.services.landing import land_before_done
 from loregarden.services.orchestration import ApprovalService
 from loregarden.services.reconciliation import PERIODIC_STEPS
-from loregarden.services.tree_publish_scheduler import publish_card_title
 from loregarden.services.unpublished_trees import (
     publish_trees,
     unpublished_trees,
     violations,
 )
-from sqlmodel import Session, select
+from sqlmodel import Session
 from tests.tree_publish_helpers import (
     NO_PUSH_CHAIN,
     clear_process_state,
@@ -41,6 +37,12 @@ from tests.tree_publish_helpers import (
     repo_with_remote,
     squash_onto_remote_main,
     tree_with_child_branch,
+)
+from tests.tree_publish_helpers import (
+    pending_publish_cards as _cards,
+)
+from tests.tree_publish_helpers import (
+    refuse_publish_pushes as _refuse_publish_pushes,
 )
 from tests.worktree_helpers import commit_on, git
 
@@ -66,31 +68,6 @@ def repo_fixture(tmp_path):
 @pytest.fixture(name="workspace")
 def workspace_fixture(session, repo):
     return make_workspace(session, repo, "unpublished-trees")
-
-
-def _cards(session, root) -> list[Approval]:
-    session.expire_all()
-    return list(
-        session.exec(
-            select(Approval).where(
-                Approval.ticket_id == root.id,
-                Approval.kind == ApprovalKind.HUMAN_ACTION,
-                Approval.status == ApprovalStatus.PENDING,
-                Approval.title == publish_card_title(root),
-            )
-        ).all()
-    )
-
-
-def _refuse_publish_pushes(repo) -> None:
-    """The remote takes the base but refuses every publish ref, as a pull-only account does."""
-    hook = repo.parent / "remote.git" / "hooks" / "pre-receive"
-    hook.write_text(
-        "#!/bin/sh\nwhile read old new ref; do\n"
-        '  case "$ref" in refs/heads/publish/*) echo "denied" >&2; exit 1;; esac\n'
-        "done\n"
-    )
-    hook.chmod(0o755)
 
 
 def _conflict_with_base(repo) -> None:

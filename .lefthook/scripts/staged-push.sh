@@ -22,9 +22,20 @@
 # of the merged tree. It runs as a `skip` condition, before `capacity-run.sh`,
 # so a staging push does not wait in line for capacity it will not use.
 #
-# Checked, not a flag anyone can set: the named commit must exist and its only
-# parent must be the fetched remote base's tip — the shape every staging cut has
-# and an ordinary branch push does not. The signed-commits gate still runs.
+# Checked, not a flag anyone can set: the named commit must exist, be new to the
+# remote base, and have one parent, a commit the base's first-parent line stood
+# at — the shape every staging cut has and an ordinary branch push does not. The
+# signed-commits gate still runs.
+#
+# The parent is on the base's line, not necessarily its tip: the push checkout
+# shares refs with the primary checkout, so any fetch between the cut and the
+# push moves origin/<base>. A tree's publish runs ~30 minutes of land
+# verification between the two, and on 2026-12-17 main took #1476 and #1481 in
+# that window; the old tip-equality check refused, the suites ran in the push
+# checkout (which never has client/node_modules) and failed the publish. A cut
+# behind the tip is still safe to skip: the merge queue re-stages any entry
+# whose base moved after its cut (merge_queue_loop.py, staged_base_sha), so
+# nothing lands that CI did not test on the tip it lands on.
 set -uo pipefail
 
 suite="${1:-pre-push suite}"
@@ -39,10 +50,28 @@ if ! parents="$(git -C "$root" rev-list --parents -n 1 "$sha" 2>/dev/null)"; the
 fi
 tip="$(git -C "$root" rev-parse --verify --quiet "refs/remotes/origin/$base" || true)"
 read -r -a ids <<< "$parents"
-if [ "${#ids[@]}" -ne 2 ] || [ -z "$tip" ] || [ "${ids[1]}" != "$tip" ]; then
-  echo "pre-push: $sha is not one commit on origin/$base's tip; running $suite" >&2
+if [ -z "$tip" ]; then
+  echo "pre-push: refs/remotes/origin/$base is not fetched here, so $sha cannot be checked; running $suite" >&2
   exit 1
 fi
-echo "pre-push: $suite skipped: merge-queue staging push of ${sha:0:12} on origin/$base."
+if [ "${#ids[@]}" -ne 2 ]; then
+  echo "pre-push: $sha has $((${#ids[@]} - 1)) parents, not one commit cut on origin/$base; running $suite" >&2
+  exit 1
+fi
+if git -C "$root" merge-base --is-ancestor "$sha" "$tip" 2>/dev/null; then
+  echo "pre-push: $sha is already on origin/$base, not a new cut; running $suite" >&2
+  exit 1
+fi
+cut_on="${ids[1]}"
+# grep reads to the end (no -q): stopping early would SIGPIPE rev-list, and
+# pipefail would read that as "not on the line".
+if ! git -C "$root" rev-list --first-parent "$tip" | grep -Fx "$cut_on" >/dev/null; then
+  echo "pre-push: $sha is cut on ${cut_on:0:12}, which origin/$base's first-parent line never stood at; running $suite" >&2
+  exit 1
+fi
+echo "pre-push: $suite skipped: merge-queue staging push of ${sha:0:12}, cut on origin/$base at ${cut_on:0:12}."
+if [ "$cut_on" != "$tip" ]; then
+  echo "pre-push: origin/$base has moved to ${tip:0:12} since the cut; the merge queue re-stages it on the tip before it lands."
+fi
 echo "pre-push: its pull request's required CI tests exactly this commit before it can land."
 exit 0

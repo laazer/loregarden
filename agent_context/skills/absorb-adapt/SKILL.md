@@ -13,6 +13,12 @@ guess** (§1); **the DB is what runs — files are seed material** (§3); and
 **output goes to `loregarden_create_ticket` / `attach_artifact` /
 `append_learning`, never to a findings `.md`** (§4).
 
+**When it is a family, not friction:** friction that comes back after its fix
+lands, fixes outnumbering features, a climbing invariant count, or a request for
+a blunt "is this good work, what would you delete?" — use `fix-churn`: an honest
+audit with numbers, the cut, one lever per family, then a re-measure. A
+mechanical step goes to `vulcan`.
+
 ## 1. Read the telemetry before forming an opinion
 
 Loregarden observes its own runs, so most friction you would guess at is already
@@ -64,6 +70,7 @@ a proposal reviewable.
 | A mechanical step is still prompted | It should be code | Hand to the `vulcan` skill |
 | An invariant keeps re-entering | Its guard misses a writer | The writer, plus a prevention test that enumerates writers |
 | The same bad state fixed twice | Fixed per instance, no invariant | `invariant_registry.py` (CLAUDE.md "Fixing a bad state") |
+| A family keeps coming back after its fixes | Fixed per instance, no lever | Hand to the `fix-churn` skill |
 
 Prefer extending what exists. A role body that has grown a second job justifies
 a new agent; one that is merely long does not.
