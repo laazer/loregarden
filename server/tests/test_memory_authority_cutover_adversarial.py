@@ -256,7 +256,7 @@ def test_r5_checkpoint_overlap_never_enters_recall(vault_dir, tmp_path):
         workspace_slug="lg",
         node_type="memory",
     )
-    ranked = service.recall_related("trusted server throttle", workspace_slug="lg")
+    ranked = service.recall_related("trusted server throttle", workspace_slugs=["lg"])
     assert ranked
     assert all(row["source"] == "sqlite" for row in ranked)
     assert all("checkpoint" not in (row.get("note_type") or "") for row in ranked)
@@ -285,7 +285,7 @@ def test_r5_learning_vault_hand_edit_cannot_outrank_graph(vault_dir, tmp_path):
         workspace_slug="lg",
         note_type="learning",
     )
-    ranked = service.recall_related("trusted server throttle", workspace_slug="lg")
+    ranked = service.recall_related("trusted server throttle", workspace_slugs=["lg"])
     assert [row["id"] for row in ranked] == [written["graph"]["id"]]
     assert ranked[0]["source"] == "sqlite"
 
@@ -549,7 +549,7 @@ def test_r8_briefing_store_states_do_not_mark_vault_read_for_durable_hits(tmp_pa
         workspace_slug="lg",
     )
     ticket = briefing_ticket(title="Cap how fast a trusted MCP server can be called")
-    result = build_inherited_wisdom(ticket, "lg", memory=service)
+    result = build_inherited_wisdom(ticket, ["lg"], memory=service)
 
     assert result.learnings_injected >= 1
     assert result.store_states[MemoryStoreKind.GRAPH] == MemoryStoreState.READ

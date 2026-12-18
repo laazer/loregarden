@@ -171,7 +171,7 @@ def test_a_scope_whose_own_workspace_is_graphless_still_reads_its_siblings(tmp_p
 
 def test_a_service_with_no_configured_store_reports_every_store_unconfigured(tmp_path):
     """AC2 / S8 case 4 — no vault, no graph, no errors, and no pretence."""
-    result = build_inherited_wisdom(_ticket(), "lg", memory=_nothing_configured())
+    result = build_inherited_wisdom(_ticket(), ["lg"], memory=_nothing_configured())
 
     assert result.store_states == {
         MemoryStoreKind.CHECKPOINTS: MemoryStoreState.UNCONFIGURED,
@@ -194,7 +194,7 @@ def test_recall_related_ignores_a_failing_vault_list_notes(tmp_path):
     memory.upsert_memory(title="Retry budget", body=_MATCHING_BODY, workspace_slug="lg")
 
     with patch.object(ObsidianMemoryStore, "list_notes", side_effect=OSError("vault unavailable")):
-        ranked = memory.recall_related(_MATCHING_BODY, workspace_slug="lg", limit=5)
+        ranked = memory.recall_related(_MATCHING_BODY, workspace_slugs=["lg"], limit=5)
 
     assert ranked
     assert all(row["source"] == "sqlite" for row in ranked)
@@ -206,7 +206,7 @@ def test_recall_related_labels_a_failing_graph_read(tmp_path):
 
     with patch.object(MemoryGraphStore, "list_nodes", side_effect=OSError("graph unavailable")):
         with pytest.raises(MemoryStoreReadError) as caught:
-            memory.recall_related(_MATCHING_BODY, workspace_slug="lg", limit=5)
+            memory.recall_related(_MATCHING_BODY, workspace_slugs=["lg"], limit=5)
 
     assert caught.value.store == MemoryStoreKind.GRAPH
     assert type(caught.value.__cause__) is OSError
@@ -229,7 +229,7 @@ def test_a_briefing_with_content_reports_its_size_and_healthy_stores(tmp_path):
         title="Retry budget for throttled tools", body=_MATCHING_BODY, workspace_slug="lg"
     )
 
-    result = build_inherited_wisdom(_ticket(), "lg", memory=memory)
+    result = build_inherited_wisdom(_ticket(), ["lg"], memory=memory)
 
     assert result.chars_injected > 0
     assert result.chars_injected == len(result.text)
@@ -258,7 +258,7 @@ def test_a_read_store_with_nothing_to_say_reports_read_and_zero(tmp_path):
     memory = _both(tmp_path)
     memory.upsert_memory(title="Atlas packing", body=_UNRELATED_BODY, workspace_slug="lg")
 
-    result = build_inherited_wisdom(_ticket(), "lg", memory=memory)
+    result = build_inherited_wisdom(_ticket(), ["lg"], memory=memory)
 
     assert result.text == ""
     assert result.chars_injected == 0
@@ -282,7 +282,7 @@ def test_an_all_stopword_query_leaves_the_recall_stores_not_queried(tmp_path):
     memory.upsert_memory(title="Retry budget", body=_MATCHING_BODY, workspace_slug="lg")
     ticket = _ticket(title="That which should be used", description="This one could also update")
 
-    result = build_inherited_wisdom(ticket, "lg", memory=memory)
+    result = build_inherited_wisdom(ticket, ["lg"], memory=memory)
 
     assert result.query_had_terms is False
     assert result.store_errors == ()
@@ -297,7 +297,7 @@ def test_an_empty_title_and_description_report_no_query_terms(tmp_path):
     memory = _both(tmp_path)
     memory.upsert_memory(title="Retry budget", body=_MATCHING_BODY, workspace_slug="lg")
 
-    result = build_inherited_wisdom(_ticket(title="", description=""), "lg", memory=memory)
+    result = build_inherited_wisdom(_ticket(title="", description=""), ["lg"], memory=memory)
 
     assert result.text == ""
     assert result.query_had_terms is False
@@ -311,7 +311,7 @@ def test_an_unreadable_vault_list_notes_does_not_take_down_graph_recall(tmp_path
     memory.upsert_memory(title="Retry budget", body=_MATCHING_BODY, workspace_slug="lg")
 
     with patch.object(ObsidianMemoryStore, "list_notes", side_effect=OSError("vault unavailable")):
-        result = build_inherited_wisdom(_ticket(), "lg", memory=memory)
+        result = build_inherited_wisdom(_ticket(), ["lg"], memory=memory)
 
     assert "Retry budget" in result.text
     assert result.store_states[MemoryStoreKind.GRAPH] == MemoryStoreState.READ
@@ -324,7 +324,7 @@ def test_an_unreadable_graph_is_named_as_the_graph(tmp_path):
     memory.upsert_memory(title="Retry budget", body=_MATCHING_BODY, workspace_slug="lg")
 
     with patch.object(MemoryGraphStore, "list_nodes", side_effect=OSError("graph unavailable")):
-        result = build_inherited_wisdom(_ticket(), "lg", memory=memory)
+        result = build_inherited_wisdom(_ticket(), ["lg"], memory=memory)
 
     assert result.store_errors == ("graph:OSError",)
     assert result.store_states[MemoryStoreKind.GRAPH] == MemoryStoreState.ERRORED
@@ -340,9 +340,9 @@ def test_a_failing_checkpoint_vault_and_a_failing_graph_are_distinguishable(tmp_
     memory.upsert_memory(title="Retry budget", body=_MATCHING_BODY, workspace_slug="lg")
 
     with patch.object(ObsidianMemoryStore, "checkpoints_dir", side_effect=OSError("boom")):
-        from_vault = build_inherited_wisdom(_ticket(), "lg", memory=memory)
+        from_vault = build_inherited_wisdom(_ticket(), ["lg"], memory=memory)
     with patch.object(MemoryGraphStore, "list_nodes", side_effect=OSError("boom")):
-        from_graph = build_inherited_wisdom(_ticket(), "lg", memory=memory)
+        from_graph = build_inherited_wisdom(_ticket(), ["lg"], memory=memory)
 
     assert from_vault.store_errors != from_graph.store_errors
     assert from_vault.store_errors == ("checkpoints:OSError",)
@@ -355,7 +355,7 @@ def test_an_unreadable_checkpoint_directory_is_named_as_the_checkpoints_store(tm
     memory = _both(tmp_path)
 
     with patch.object(ObsidianMemoryStore, "checkpoints_dir", side_effect=OSError("vault stalled")):
-        result = build_inherited_wisdom(_ticket(), "lg", memory=memory)
+        result = build_inherited_wisdom(_ticket(), ["lg"], memory=memory)
 
     assert result.store_errors == ("checkpoints:OSError",)
     assert result.store_states[MemoryStoreKind.CHECKPOINTS] == MemoryStoreState.ERRORED
@@ -366,7 +366,7 @@ def test_a_service_that_cannot_be_built_reports_every_store_errored():
     ticket's opening scenario: a box whose vault env var is unset reports zero
     errors forever."""
     with patch.object(AgentMemoryService, "from_settings", side_effect=RuntimeError("no vault")):
-        result = build_inherited_wisdom(_ticket(), "lg")
+        result = build_inherited_wisdom(_ticket(), ["lg"])
 
     assert result.store_errors == ("service:RuntimeError",)
     assert result.store_states == {
@@ -383,7 +383,7 @@ def test_a_working_service_factory_reports_no_store_errors(tmp_path):
     memory = _both(tmp_path)
 
     with patch.object(AgentMemoryService, "from_settings", return_value=memory):
-        result = build_inherited_wisdom(_ticket(), "lg")
+        result = build_inherited_wisdom(_ticket(), ["lg"])
 
     assert result.store_errors == ()
 
@@ -411,11 +411,11 @@ def test_a_briefing_landing_exactly_on_the_bound_is_not_truncated(tmp_path):
     `len(text) == max_chars` reports every briefing that happens to land on the
     bound as truncated, and the flag stops meaning 'context was lost'."""
     memory = _seeded_checkpoint_service(tmp_path, entries=3, entry="x" * 200)
-    full = build_inherited_wisdom(_ticket(), "lg", memory=memory, max_chars=100_000)
+    full = build_inherited_wisdom(_ticket(), ["lg"], memory=memory, max_chars=100_000)
     exact = full.pre_truncation_chars
     assert exact > 0
 
-    result = build_inherited_wisdom(_ticket(), "lg", memory=memory, max_chars=exact)
+    result = build_inherited_wisdom(_ticket(), ["lg"], memory=memory, max_chars=exact)
 
     assert result.truncated is False
     assert result.chars_injected == exact
@@ -424,10 +424,10 @@ def test_a_briefing_landing_exactly_on_the_bound_is_not_truncated(tmp_path):
 
 def test_a_briefing_one_character_over_the_bound_is_truncated(tmp_path):
     memory = _seeded_checkpoint_service(tmp_path, entries=3, entry="x" * 200)
-    full = build_inherited_wisdom(_ticket(), "lg", memory=memory, max_chars=100_000)
+    full = build_inherited_wisdom(_ticket(), ["lg"], memory=memory, max_chars=100_000)
     exact = full.pre_truncation_chars
 
-    result = build_inherited_wisdom(_ticket(), "lg", memory=memory, max_chars=exact - 1)
+    result = build_inherited_wisdom(_ticket(), ["lg"], memory=memory, max_chars=exact - 1)
 
     assert result.truncated is True
     assert result.pre_truncation_chars == exact
@@ -467,7 +467,7 @@ def _in_text(result, stem: str, count: int) -> int:
 def test_long_checkpoints_do_not_push_learnings_out(tmp_path):
     memory = _long_checkpoints_and_lessons(tmp_path, chars=5000)
 
-    result = build_inherited_wisdom(_ticket(), "lg", memory=memory)
+    result = build_inherited_wisdom(_ticket(), ["lg"], memory=memory)
 
     assert result.truncated
     assert _in_text(result, "lesson", _LESSONS) == result.learnings_injected == _LESSONS
@@ -481,7 +481,7 @@ def test_long_checkpoints_do_not_push_learnings_out(tmp_path):
 def test_a_briefing_that_fits_is_not_marked_as_cut(tmp_path):
     memory = _long_checkpoints_and_lessons(tmp_path, chars=50)
 
-    result = build_inherited_wisdom(_ticket(), "lg", memory=memory)
+    result = build_inherited_wisdom(_ticket(), ["lg"], memory=memory)
 
     assert not result.truncated
     assert CUT_MARKER not in result.text
@@ -490,11 +490,11 @@ def test_a_briefing_that_fits_is_not_marked_as_cut(tmp_path):
 def test_learnings_take_the_room_short_checkpoints_leave(tmp_path):
     """The share is a floor, not a ceiling."""
     memory = _long_checkpoints_and_lessons(tmp_path, chars=20)
-    full = build_inherited_wisdom(_ticket(), "lg", memory=memory, max_chars=100_000)
+    full = build_inherited_wisdom(_ticket(), ["lg"], memory=memory, max_chars=100_000)
     cap = full.pre_truncation_chars - 1
     assert len(full.text) - full.text.index("### Related learnings") > cap // LEARNINGS_SHARE
 
-    result = build_inherited_wisdom(_ticket(), "lg", memory=memory, max_chars=cap)
+    result = build_inherited_wisdom(_ticket(), ["lg"], memory=memory, max_chars=cap)
 
     assert (result.learnings_injected, result.checkpoints_injected) == (_LESSONS, 6)
     assert CUT_MARKER not in result.text
@@ -509,7 +509,7 @@ def test_long_learnings_are_shortened_and_short_ones_kept_whole(tmp_path):
             title=f"lesson-long-{i} " + "z" * 5000, body=_MATCHING_BODY, workspace_slug="lg"
         )
 
-    result = build_inherited_wisdom(_ticket(), "lg", memory=memory)
+    result = build_inherited_wisdom(_ticket(), ["lg"], memory=memory)
 
     section = result.text[result.text.index("### Related learnings") :].splitlines()[1:]
     assert len(section) == result.learnings_injected == _LESSONS
@@ -536,10 +536,10 @@ def test_the_section_counts_what_it_shows_at_every_single_cap():
 
 def test_the_counts_are_what_the_text_holds_at_every_cap(tmp_path):
     memory = _long_checkpoints_and_lessons(tmp_path, chars=300)
-    full = build_inherited_wisdom(_ticket(), "lg", memory=memory, max_chars=100_000)
+    full = build_inherited_wisdom(_ticket(), ["lg"], memory=memory, max_chars=100_000)
 
     for cap in range(0, full.pre_truncation_chars + 50, 37):
-        result = build_inherited_wisdom(_ticket(), "lg", memory=memory, max_chars=cap)
+        result = build_inherited_wisdom(_ticket(), ["lg"], memory=memory, max_chars=cap)
         assert len(result.text) == result.chars_injected <= cap
         assert result.learnings_injected == len(result.learning_node_ids)
         assert result.learnings_injected == _in_text(result, "lesson", _LESSONS), cap
@@ -558,7 +558,7 @@ def test_the_counts_are_what_the_text_holds_at_every_cap(tmp_path):
 def test_checkpoints_saturated_is_false_below_the_cap(tmp_path):
     memory = _seeded_checkpoint_service(tmp_path, entries=1, entry="Chose a token bucket.")
 
-    result = build_inherited_wisdom(_ticket(), "lg", memory=memory)
+    result = build_inherited_wisdom(_ticket(), ["lg"], memory=memory)
 
     assert result.checkpoints_injected == 1
     assert result.checkpoints_saturated is False
@@ -567,7 +567,7 @@ def test_checkpoints_saturated_is_false_below_the_cap(tmp_path):
 def test_checkpoints_saturated_is_true_at_the_cap(tmp_path):
     memory = _seeded_checkpoint_service(tmp_path, entries=9, entry="Chose a token bucket.")
 
-    result = build_inherited_wisdom(_ticket(), "lg", memory=memory)
+    result = build_inherited_wisdom(_ticket(), ["lg"], memory=memory)
 
     assert result.checkpoints_injected == 6
     assert result.checkpoints_saturated is True
@@ -578,7 +578,7 @@ def test_learnings_saturated_is_true_at_the_cap(tmp_path):
     for i in range(7):
         memory.upsert_memory(title=f"Retry budget {i}", body=_MATCHING_BODY, workspace_slug="lg")
 
-    result = build_inherited_wisdom(_ticket(), "lg", memory=memory)
+    result = build_inherited_wisdom(_ticket(), ["lg"], memory=memory)
 
     assert result.learnings_injected == 5
     assert result.learnings_saturated is True
@@ -588,7 +588,7 @@ def test_learnings_saturated_is_false_below_the_cap(tmp_path):
     memory = _both(tmp_path)
     memory.upsert_memory(title="Retry budget", body=_MATCHING_BODY, workspace_slug="lg")
 
-    result = build_inherited_wisdom(_ticket(), "lg", memory=memory)
+    result = build_inherited_wisdom(_ticket(), ["lg"], memory=memory)
 
     assert result.learnings_injected == 1
     assert result.learnings_saturated is False
@@ -629,14 +629,22 @@ def test_the_briefing_still_never_raises_when_every_lookup_explodes(tmp_path):
     other stays invisible. Single-store cases cannot see either defect.
 
     Cutover R5/R8 — durable recall is GRAPH; checkpoints remain vault-native.
+
+    The graph is SEEDED first (lg-carry-product-3288): per-slug readiness now
+    gates the graph leg, so a slug whose graph file does not exist is skipped
+    rather than read, and an unseeded fixture would report the graph
+    UNCONFIGURED — correctly — instead of exercising the failure this test is
+    about. `_UNRELATED_BODY` gives the file a reason to exist and the briefing
+    nothing to surface.
     """
     memory = _both(tmp_path)
+    memory.upsert_memory(title="Sprite atlas", body=_UNRELATED_BODY, workspace_slug="lg")
 
     with (
         patch.object(MemoryGraphStore, "list_nodes", side_effect=OSError("boom")),
         patch.object(ObsidianMemoryStore, "checkpoints_dir", side_effect=OSError("boom")),
     ):
-        result = build_inherited_wisdom(_ticket(), "lg", memory=memory)
+        result = build_inherited_wisdom(_ticket(), ["lg"], memory=memory)
 
     assert result.text == ""
     assert result.store_errors == ("checkpoints:OSError", "graph:OSError")
@@ -664,7 +672,7 @@ def test_elapsed_ms_covers_the_assembly_it_measures(tmp_path):
         patch.object(inherited_wisdom, "perf_counter", lambda: now[0]),
         patch.object(MemoryGraphStore, "list_nodes", slow),
     ):
-        result = build_inherited_wisdom(_ticket(), "lg", memory=memory)
+        result = build_inherited_wisdom(_ticket(), ["lg"], memory=memory)
 
     assert result.elapsed_ms == 250
 

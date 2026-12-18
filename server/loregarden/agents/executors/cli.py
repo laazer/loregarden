@@ -93,6 +93,7 @@ from loregarden.services.handoff_tree_status import (
     HandoffTreePreparationError,
     PreparedTree,
 )
+from loregarden.services.initiative_coverage import initiative_workspace_slugs
 from loregarden.services.learning_outcomes import confidence_for
 from loregarden.services.memory_briefing_telemetry import record_briefing
 from loregarden.services.orchestration import OrchestrationService
@@ -229,6 +230,41 @@ def _missing_repo_path_message(ticket: Ticket, workspace: Workspace, workspace_r
     return (
         f"{ticket.external_id}: workspace {workspace.slug}'s repo path does not exist — "
         f"fix it in workspace settings: {workspace_root}."
+    )
+
+
+def _bound_briefing(
+    session: Session, ticket: Ticket, workspace: Workspace, repo_root: Path
+) -> InheritedWisdom:
+    """The briefing, with everything only the control plane can supply bound in.
+
+    `inherited_wisdom` deliberately opens no database, so the confidence and
+    grounding lookups are bound here. `repo_root` is handed in rather than
+    derived again — a second `resolve_ticket_root` is where a correct-looking
+    answer gets reported, because the verdict would then be computed against a
+    tree the prompt does not describe.
+
+    The recall SCOPE (lg-carry-product-3288) is derived here for the same
+    reason: a lesson recorded while building one workspace of an initiative is
+    evidence about the work in every other workspace of it, and a stage agent
+    reading its own prompt never calls a tool, so this binding is the only way
+    those lessons reach it. `workspace` comes from `workspace_for_ticket`, so
+    `workspace.slug` is this ticket's own workspace and leads the derived list
+    — which is what lets ONE fact serve both the recall tie-break and the
+    grounding partition. It is the CHECKOUT's slug, which is the question
+    `claim_verdicts` is actually being asked: is this claim's code in the tree
+    `repo_root` points at.
+
+    Called from `CliAgentExecutor._inherited_context` and nowhere else: that
+    method is the single recording point for the briefing's telemetry, and an
+    assembly that skipped it would reopen the blindness the row exists to
+    close.
+    """
+    return build_inherited_wisdom(
+        ticket,
+        initiative_workspace_slugs(session, ticket),
+        confidence_lookup=partial(confidence_for, session),
+        grounding_lookup=partial(claim_verdicts, session, workspace.id, repo_root),
     )
 
 
@@ -929,12 +965,8 @@ class CliAgentExecutor:
         bound. The `truncated` flag covers the prompt-character cap only, not a
         vault that has outgrown the candidate budget.
 
-        The grounding verdict (368) rides on the same seam, and for the same
-        reason: `inherited_wisdom` opens no database, so the lookup is bound
-        here. `repo_root` is handed in rather than derived again — a second
-        `resolve_ticket_root` is where a correct-looking answer gets reported,
-        because the verdict would then be computed against a tree the prompt
-        does not describe.
+        What the briefing is given to work with — the scope it recalls over
+        and the two session-backed lookups — is `_bound_briefing` below.
 
         Never raises — `record_briefing` swallows its own failures, the
         grounding lookup runs inside the briefing's own never-raising guard,
@@ -950,12 +982,7 @@ class CliAgentExecutor:
                 assembly_source=assembly_source,
             )
             return ""
-        result = build_inherited_wisdom(
-            ticket,
-            workspace.slug,
-            confidence_lookup=partial(confidence_for, self.session),
-            grounding_lookup=partial(claim_verdicts, self.session, workspace.id, repo_root),
-        )
+        result = _bound_briefing(self.session, ticket, workspace, repo_root)
         record_briefing(
             self.session,
             run,
