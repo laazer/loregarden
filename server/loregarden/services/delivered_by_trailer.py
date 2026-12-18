@@ -52,7 +52,26 @@ logger = logging.getLogger(__name__)
 #: queue's squash message is composed to conform to it (`merge_queue_squash_names`)
 #: and an invariant asks whether a landed commit satisfies it. A second spelling
 #: of it elsewhere is the defect those two exist to close.
-TICKET_TRAILER = re.compile(r"^Ticket:\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*$", re.MULTILINE)
+#:
+#: **It returns the id and only the id.** The capture group *is* the external-id
+#: shape, so nothing this reader hands back can resolve to no ticket — the
+#: charset before it (``[A-Za-z0-9][A-Za-z0-9._-]*``) read
+#: ``Ticket: lg-milestone-that-2463.`` as a name with the period still on it,
+#: and ``Ticket: none`` as a ticket called ``none``, both of which the queue
+#: would then have written onto a squash (lg-carry-product-3303, C8).
+#:
+#: What may follow the id, because main's history carries it: a closing
+#: backtick, a trailing period, and a parenthetical. What may not: anything
+#: else, so ``Ticket: lg-foo-12-bar`` reads as nothing rather than as the
+#: truncated ``lg-foo-12``. The id has to sit immediately after ``Ticket:`` —
+#: ``Ticket: none. … lg-milestone-that-2622 …`` is a real line on main that
+#: declares no ticket and names someone else's, and a reader searching the
+#: whole line would settle that one against a commit that did not deliver it.
+#: `[ \t]`, never `\s`, so MULTILINE cannot let a match cross a line.
+TICKET_TRAILER = re.compile(
+    r"^Ticket:[ \t]*`?([a-z][a-z0-9]*(?:-[a-z0-9]+)*-\d+)`?\.?(?:[ \t]+\([^\n]*)?[ \t]*$",
+    re.MULTILINE,
+)
 
 #: NUL between sha and body, \x01 between commits: a commit message holds
 #: newlines and blank lines, so no line-oriented separator is safe.
