@@ -20,7 +20,7 @@ from loregarden.models.domain import (
     WorkflowTemplate,
     Workspace,
 )
-from loregarden.services.approval_ignore import ignore_effect
+from loregarden.services.approval_ignore import ignore_effect, ignored_reason
 from loregarden.services.gates.gate_checklist import (
     expand_gate_checklist_for_ticket,
     gate_checklist_for_ticket,
@@ -372,6 +372,10 @@ class ApprovalHistoryItem(BaseModel):
     ticket_external_id: str
     #: A merge-queue stopped card whose PR later merged through the queue.
     merged_later: bool = False
+    #: Why the card was closed, for a row nobody answered: a requeue that took
+    #: the decision writes its grounds here. "" when the row carries none.
+    #: Carried for every `resolved_by`; which ones show it is the renderer's.
+    closed_reason: str = ""
 
 
 def approval_history(session: Session, scope_ids: list[str]) -> list[ApprovalHistoryItem]:
@@ -412,6 +416,7 @@ def approval_history(session: Session, scope_ids: list[str]) -> list[ApprovalHis
                 ticket_id=ticket_id,
                 ticket_external_id=external_ids[ticket_id],
                 merged_later=row.id in merged_later,
+                closed_reason=ignored_reason(row),
             )
         )
     return items
