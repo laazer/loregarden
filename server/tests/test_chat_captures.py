@@ -7,6 +7,7 @@ store only, and a `review_shots` card naming the session renders it.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -16,12 +17,17 @@ from loregarden.mcp.tool_ids import (
     ORCHESTRATED_DENIED_MCP_TOOLS,
     McpTool,
 )
+from loregarden.models.domain import BaxterChatMessage
 from loregarden.models.domain.chat_primitives import ReviewShotsPart
-from loregarden.services.chat_captures import chat_capture_path, chat_captures_dir
+from loregarden.services.chat_captures import (
+    chat_capture_path,
+    chat_captures_dir,
+    rehome_capture_cards,
+)
 from loregarden.services.operations import Caller, OperationId, Transport, run_operation
 from loregarden.services.review_kit import MAX_CAPTURE_BYTES, ReviewKitError
 from pydantic import ValidationError
-from sqlmodel import Session
+from sqlmodel import Session, select
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
 WORKSPACE_CHAT = "/api/workspaces/loregarden/baxter-chat/sessions"
@@ -77,19 +83,29 @@ def test_the_tool_is_auto_approved_for_chat_and_denied_to_a_stage():
     assert McpTool.ATTACH_CHAT_IMAGE in ORCHESTRATED_DENIED_MCP_TOOLS
 
 
+#: Named, and built in the test: a parameter's value becomes its test id, pytest
+#: exports that id as PYTEST_CURRENT_TEST, and an over-the-cap image there made
+#: the environment too large for the `git` a session fixture starts (E2BIG).
+_REFUSED_CONTENT = {
+    "not-an-image": lambda: b"not an image at all",
+    "empty": lambda: b"",
+    "over-the-cap": lambda: b"\x89PNG\r\n\x1a\n" + b"\x00" * MAX_CAPTURE_BYTES,
+}
+
+
 @pytest.mark.parametrize(
-    ("content", "refusal"),
+    ("kind", "refusal"),
     [
-        (b"not an image at all", "is not a PNG, JPEG, GIF or WebP image"),
-        (b"", "bytes; it must be 1.."),
-        (b"\x89PNG\r\n\x1a\n" + b"\x00" * MAX_CAPTURE_BYTES, "bytes; it must be 1.."),
+        ("not-an-image", "is not a PNG, JPEG, GIF or WebP image"),
+        ("empty", "bytes; it must be 1.."),
+        ("over-the-cap", "bytes; it must be 1.."),
     ],
 )
 def test_review_kits_rules_refuse_what_is_not_a_small_image(
-    db_session: Session, chat_id: str, tmp_path: Path, content: bytes, refusal: str
+    db_session: Session, chat_id: str, tmp_path: Path, kind: str, refusal: str
 ):
     path = tmp_path / "shot.png"
-    path.write_bytes(content)
+    path.write_bytes(_REFUSED_CONTENT[kind]())
     with pytest.raises(ReviewKitError, match=refusal):
         _attach(db_session, chat_id, path)
     assert not chat_captures_dir(chat_id).exists() or not any(chat_captures_dir(chat_id).iterdir())
@@ -176,3 +192,54 @@ def test_a_session_id_that_walks_into_another_sessions_store_is_refused(
     # Resolves inside the other session's directory, so containment alone would serve it.
     assert chat_capture_path(f"{chat_id}/../{other_chat_id}", capture_id) is None
     assert chat_capture_path(other_chat_id, capture_id) is not None
+
+
+def _say_with_card(db_session: Session, chat_session_id: str, card: dict) -> None:
+    db_session.add(
+        BaxterChatMessage(
+            session_id=chat_session_id,
+            role="assistant",
+            content="Here it is.",
+            status="complete",
+            parts_json=json.dumps([card]),
+        )
+    )
+    db_session.commit()
+
+
+def test_deleting_a_thread_removes_its_images(
+    client: TestClient, db_session: Session, chat_id: str, other_chat_id: str, screenshot: Path
+):
+    capture_id = _attach(db_session, chat_id, screenshot)["capture_id"]
+    kept = _attach(db_session, other_chat_id, screenshot)["capture_id"]
+
+    assert client.delete(f"{WORKSPACE_CHAT}/{chat_id}").status_code == 200
+
+    assert not chat_captures_dir(chat_id).exists()
+    assert client.get(_capture_url(chat_id, capture_id)).status_code == 404
+    # Only that thread's: the store beside it is untouched.
+    assert client.get(_capture_url(other_chat_id, kept)).status_code == 200
+
+
+def test_a_fork_keeps_its_images_after_the_original_is_deleted(
+    client: TestClient, db_session: Session, chat_id: str, screenshot: Path
+):
+    answer = _attach(db_session, chat_id, screenshot, caption="before")
+    _say_with_card(db_session, chat_id, answer["card"])
+
+    fork_id = client.post(f"{WORKSPACE_CHAT}/{chat_id}/fork", json={}).json()["id"]
+    assert client.delete(f"{WORKSPACE_CHAT}/{chat_id}").status_code == 200
+
+    copied = db_session.exec(
+        select(BaxterChatMessage).where(BaxterChatMessage.session_id == fork_id)
+    ).all()
+    cards = [part for m in copied for part in json.loads(m.parts_json or "[]")]
+    assert [(c["primitive"], c["chat_session_id"]) for c in cards] == [("review_shots", fork_id)]
+    shot = cards[0]["shots"][0]["capture_id"]
+    assert client.get(_capture_url(fork_id, shot)).status_code == 200
+
+
+def test_a_forked_message_without_an_image_card_is_copied_unchanged():
+    parts = json.dumps([{"primitive": "thinking", "content": "review_shots appears in prose"}])
+    assert rehome_capture_cards(parts, "a" * 32, "b" * 32) is parts
+    assert rehome_capture_cards(None, "a" * 32, "b" * 32) is None
