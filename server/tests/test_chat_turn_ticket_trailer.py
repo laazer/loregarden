@@ -100,7 +100,7 @@ def test_a_turn_that_declares_nothing_publishes_todays_subject_byte_for_byte(
     run = _run(session, workspace)
     # A ticket exists in the same workspace, on the thread's own initiative, and
     # is not named: existing is not declaring.
-    make_tree_ticket(session, workspace, "lg-chat-trailer-undeclared")
+    make_tree_ticket(session, workspace, "lg-chat-trailer-11")
 
     subject = subject_for_chat_session(session, run, chat)
 
@@ -120,8 +120,8 @@ def test_a_turn_that_declares_nothing_publishes_todays_subject_byte_for_byte(
 
 def test_several_declared_tickets_each_get_one_line_in_declaration_order(session, workspace, chat):
     run = _run(session, workspace)
-    first = make_tree_ticket(session, workspace, "lg-chat-trailer-a")
-    second = make_tree_ticket(session, workspace, "lg-chat-trailer-b")
+    first = make_tree_ticket(session, workspace, "lg-chat-trailer-1")
+    second = make_tree_ticket(session, workspace, "lg-chat-trailer-2")
 
     declare_turn_ticket(session, run.id, first)
     declare_turn_ticket(session, run.id, second)
@@ -129,10 +129,10 @@ def test_several_declared_tickets_each_get_one_line_in_declaration_order(session
     repeat = declare_turn_ticket(session, run.id, first)
 
     assert repeat["already_declared"] is True
-    assert declared_ticket_ids(session, run.id) == ["lg-chat-trailer-a", "lg-chat-trailer-b"]
+    assert declared_ticket_ids(session, run.id) == ["lg-chat-trailer-1", "lg-chat-trailer-2"]
     assert subject_for_chat_session(session, run, chat).commit_message == (
         "chat: Drive this initiative to done\n\n"
-        "Ticket: lg-chat-trailer-a\nTicket: lg-chat-trailer-b"
+        "Ticket: lg-chat-trailer-1\nTicket: lg-chat-trailer-2"
     )
 
 
@@ -140,7 +140,7 @@ def test_another_runs_declaration_is_not_this_turns_trailer(session, workspace, 
     """The declaration is bound to the run, so a previous turn's does not leak."""
     earlier = _run(session, workspace, "r1")
     later = _run(session, workspace, "r2")
-    declare_turn_ticket(session, earlier.id, make_tree_ticket(session, workspace, "lg-chat-old"))
+    declare_turn_ticket(session, earlier.id, make_tree_ticket(session, workspace, "lg-chat-old-3"))
 
     assert declared_ticket_ids(session, later.id) == []
     assert "Ticket:" not in subject_for_chat_session(session, later, chat).commit_message
@@ -148,12 +148,12 @@ def test_another_runs_declaration_is_not_this_turns_trailer(session, workspace, 
 
 def test_the_tool_refuses_a_thread_with_no_running_turn(session, workspace, chat):
     """Nothing publishes a declaration made outside a turn, so it is refused by name."""
-    make_tree_ticket(session, workspace, "lg-chat-trailer-noturn")
+    make_tree_ticket(session, workspace, "lg-chat-trailer-12")
 
     answer = run_operation(
         session,
         OperationId.CHAT_TURN_TICKET_DECLARE,
-        {"chat_session_id": chat.id, "ticket_id": "lg-chat-trailer-noturn"},
+        {"chat_session_id": chat.id, "ticket_id": "lg-chat-trailer-12"},
         Caller(transport=Transport.MCP),
     )
 
@@ -167,7 +167,7 @@ def test_a_chat_published_commit_settles_its_ticket_with_no_record_delivery_call
 ):
     """End to end over a throwaway repo: declare, publish the subject's message, settle."""
     run = _run(session, workspace)
-    ticket = _done(session, workspace, "lg-chat-trailer-landed")
+    ticket = _done(session, workspace, "lg-chat-trailer-10")
     declare_turn_ticket(session, run.id, ticket)
 
     message = subject_for_chat_session(session, run, chat).commit_message

@@ -555,3 +555,55 @@ def test_a_bare_trailer_the_body_already_carries_is_not_emitted_twice(
 
     assert message is not None
     assert _trailers(message) == ["lg-body-1"], f"named once, not twice: {message!r}"
+
+
+def test_a_dotted_trailer_on_a_squashed_commit_lands_as_the_readable_id(
+    session, workspace, repo, origin
+):
+    """C8 where it meets C1: the collector may only emit a name the sweep can resolve.
+
+    ``Ticket: lg-dotted-1.`` is the shape 6 of main's last 1200 trailer lines
+    carry. Before C8 the reader took the period into the id, so the collector
+    read `lg-dotted-1.` and wrote that onto the squash — a trailer resolving
+    to no ticket, on the commit that was supposed to be the delivery record.
+    The emitted line is graded by the reader itself, so the only way through is
+    for the reader to return the id and only the id.
+    """
+    head = _branch(repo, "integration/lg-1", ["a change\n\nTicket: lg-dotted-1.\n"])
+    entry = _entry(session, workspace, head_sha=head)
+    github = OnePullRequest(origin, title="Fix the thing", body="Does the thing.\n")
+
+    message = _loop(session, workspace, github)._staged_message(entry)
+
+    assert message is not None
+    assert _trailers(message) == ["lg-dotted-1"], (
+        f"the emitted trailer must resolve to a ticket; got {message!r}"
+    )
+
+
+def test_a_squashed_commit_declaring_no_ticket_contributes_no_name(
+    session, workspace, repo, origin
+):
+    """C8 again: ``Ticket: none`` is a real line on main and names no ticket.
+
+    *The weakness:* a reader widened to swallow the trailing period and the
+    parenthetical swallows `none` with them, and the collector then emits
+    ``Ticket: none`` onto a squash — a name nothing resolves, written by the
+    very change that exists to stop unresolvable trailers. Passes against
+    origin/main — where the parenthetical stops the match by accident rather
+    than by decision — and is here to fail the fix.
+    """
+    head = _branch(
+        repo,
+        "integration/lg-1",
+        ["a change\n\nTicket: none (side session from operator report)\n"],
+    )
+    entry = _entry(session, workspace, head_sha=head)
+    github = OnePullRequest(origin, title="Fix the thing", body="Does the thing.\n")
+    base_message = "Fix the thing\n\nDoes the thing."
+
+    message = _loop(session, workspace, github)._staged_message(entry)
+
+    assert message is not None
+    assert _trailers(message) == []
+    assert message == base_message, f"an entry naming nothing gets today's message: {message!r}"
