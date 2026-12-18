@@ -168,6 +168,8 @@ export interface ApprovalHistoryItem {
   relay?: ApprovalRelay | null;
   /** A merge-queue stopped card whose PR later merged through the queue. */
   merged_later?: boolean;
+  /** `response_json.ignored_reason`: why it was closed, "" when no reason is readable. */
+  closed_reason: string;
 }
 
 /** The operator's words an agent answered an inbox item with (`services/operator_relay_record.py`). */
