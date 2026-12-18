@@ -46,10 +46,16 @@ from loregarden.services.git.git_subprocess import run_gh
 from loregarden.services.github_pr_listing import GitHubReadError, read_gh
 from loregarden.services.merge_queue_failures import ActionsJob, ActionsRun
 from loregarden.services.pull_request_merge import squash_merge
-from loregarden.services.tickets.ticket_pull_request import GhCheck, check_outcome
+from loregarden.services.tickets.ticket_pull_request import (
+    ROLLUP_CHECK_FIELDS,
+    CurrentChecks,
+    GhCheck,
+    check_outcome,
+)
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
-_PR_QUERY = """
+_PR_QUERY = (
+    """
 query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
@@ -57,27 +63,32 @@ query($owner: String!, $name: String!, $number: Int!) {
       mergeCommit { oid tree { oid } }
       commits(last: 1) { nodes { commit { oid tree { oid }
         statusCheckRollup { contexts(first: 100) { nodes {
-          ... on CheckRun { name status conclusion detailsUrl }
-          ... on StatusContext { context state targetUrl }
+"""
+    + ROLLUP_CHECK_FIELDS
+    + """
         } } }
       } } }
     }
   }
 }
 """
+)
 
-_COMMIT_CHECKS_QUERY = """
+_COMMIT_CHECKS_QUERY = (
+    """
 query($owner: String!, $name: String!, $oid: GitObjectID!) {
   repository(owner: $owner, name: $name) {
     object(oid: $oid) { ... on Commit {
       statusCheckRollup { contexts(first: 100) { nodes {
-        ... on CheckRun { name status conclusion detailsUrl }
-        ... on StatusContext { context state targetUrl }
+"""
+    + ROLLUP_CHECK_FIELDS
+    + """
       } } }
     } }
   }
 }
 """
+)
 
 #: How GitHub refuses a rules or branch-protection read on a plan that has
 #: neither (a private repository on the free plan). Its wording, not ours.
@@ -105,7 +116,7 @@ class _Commit(BaseModel):
 
 
 class _Contexts(BaseModel):
-    nodes: list[GhCheck]
+    nodes: CurrentChecks
 
 
 class _Rollup(BaseModel):

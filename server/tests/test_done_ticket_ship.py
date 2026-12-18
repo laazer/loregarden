@@ -136,9 +136,23 @@ def _ls_remote(heads: tuple[str, ...]) -> subprocess.CompletedProcess[str]:
     return subprocess.CompletedProcess(["git", "ls-remote"], 0, stdout=body, stderr="")
 
 
+def _remotes(names: tuple[str, ...]) -> subprocess.CompletedProcess[str]:
+    body = "".join(f"{name}\n" for name in names)
+    return subprocess.CompletedProcess(["git", "remote"], 0, stdout=body, stderr="")
+
+
 def _for_each_ref(heads: tuple[str, ...]) -> subprocess.CompletedProcess[str]:
     body = "".join(f"{name}\n" for name in heads)
     return subprocess.CompletedProcess(["git", "for-each-ref"], 0, stdout=body, stderr="")
+
+
+def _plain_git(heads: tuple[str, ...]):
+    """`run_git` for a checkout with an `origin` whose heads are `heads`."""
+
+    def answer(args, **_kwargs):
+        return _remotes(("origin",)) if args == ["remote"] else _ls_remote(heads)
+
+    return answer
 
 
 @contextmanager
@@ -163,6 +177,8 @@ def _github(
     all_listing = _listing(all_prs or [], all_state)
 
     def ls_remote(args, **_kwargs):
+        if args == ["remote"]:
+            return _remotes(("origin",))
         if args and args[0] == "for-each-ref":
             if local_ref_error is not None:
                 raise local_ref_error
@@ -821,6 +837,44 @@ def test_missing_checkout_with_done_tickets_is_unavailable_naming_it(
     assert workspace.slug in probe.error
 
 
+def _repo_without_remote(path: Path) -> Path:
+    path.mkdir()
+    subprocess.run(["git", "init", "-q", str(path)], check=True)
+    return path
+
+
+def test_a_workspace_with_no_done_tickets_is_complete_without_asking_github(
+    db_session: Session, tmp_path: Path
+):
+    """A local-only scaffold put gh's "no git remotes found" on Home every pass."""
+    dts = _dts()
+    repo = _repo_without_remote(tmp_path / "scaffold")
+    workspace = make_workspace(db_session, slug="ship-local-only", repo_path=str(repo))
+    _tree(
+        db_session, workspace, child_external_id="lg-ship-local-1", child_state=TicketState.BACKLOG
+    )
+    with mock.patch.object(dts, "list_open_pull_requests") as listing:
+        probe = dts.probe_workspace(db_session, workspace)
+    listing.assert_not_called()
+    assert (probe.listing_state, probe.error, probe.violations) == (PrListingState.COMPLETE, "", [])
+
+
+def test_done_tickets_in_a_repository_with_no_remote_are_unavailable_naming_it(
+    db_session: Session, tmp_path: Path
+):
+    dts = _dts()
+    repo = _repo_without_remote(tmp_path / "local")
+    workspace = make_workspace(db_session, slug="ship-no-remote", repo_path=str(repo))
+    _tree(
+        db_session, workspace, child_external_id="lg-ship-noremote-1", root_state=TicketState.DONE
+    )
+    with mock.patch.object(dts, "list_open_pull_requests") as listing:
+        probe = dts.probe_workspace(db_session, workspace)
+    listing.assert_not_called()
+    assert probe.listing_state is PrListingState.UNAVAILABLE
+    assert "has no git remote" in probe.error and workspace.slug in probe.error
+
+
 def test_load_probe_with_no_row_is_unavailable(db_session: Session):
     dts = _dts()
     workspace = _lore(db_session)
@@ -1015,7 +1069,7 @@ def test_github_error_on_one_workspace_does_not_stop_the_other(db_session: Sessi
     with (
         mock.patch.object(dts, "list_open_pull_requests", side_effect=open_for),
         mock.patch.object(dts, "list_pull_requests", side_effect=all_for),
-        mock.patch.object(dts, "run_git", return_value=_ls_remote(())),
+        mock.patch.object(dts, "run_git", side_effect=_plain_git(())),
     ):
         _ship_step().run(db_session)
         found = dts.detect_broken_ships(db_session)
@@ -1361,7 +1415,7 @@ def test_list_open_pull_requests_once_per_workspace(db_session: Session):
             "list_pull_requests",
             return_value=_listing([_listed(1, "OPEN", head_a), _listed(2, "OPEN", head_b)]),
         ),
-        mock.patch.object(dts, "run_git", return_value=_ls_remote(())),
+        mock.patch.object(dts, "run_git", side_effect=_plain_git(())),
     ):
         dts.detect_broken_ships(db_session)
     repos = [
@@ -1588,9 +1642,7 @@ def test_get_done_ticket_ship_filters_by_workspace_slug(
     with (
         mock.patch.object(dts, "list_open_pull_requests", side_effect=open_for),
         mock.patch.object(dts, "list_pull_requests", side_effect=all_for),
-        mock.patch.object(
-            dts, "run_git", return_value=_ls_remote(("integration/lg-ship-fa-root",))
-        ),
+        mock.patch.object(dts, "run_git", side_effect=_plain_git(("integration/lg-ship-fa-root",))),
     ):
         _ship_step().run(db_session)
     with mock.patch("loregarden.services.ci_checks.list_open_pull_requests") as open_gh:
