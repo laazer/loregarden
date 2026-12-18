@@ -17,7 +17,15 @@ the two would drift on the next change to either.
 failed.** The catch around `build_catalog` is total on purpose — a
 `PermissionError`, a decode error on one module, an `OSError` from an evicted
 iCloud file are each outside the three roots the generator names — and every
-caught failure is logged and reported in `reason`, never swallowed.
+failure is reported in `reason`, never swallowed.
+
+**Every could-not-look reply is also logged at `warning`, and the log lives in
+`_could_not_look`** — the single helper all of those arms return through. It was
+at the `build_catalog` arm alone until lg-carry-product-3361, so the two cheaper
+arms (nobody registered the library; the registered `repo_path` is not a
+directory) wrote a reason nobody could read, and a `ui-design` stage on a fresh
+checkout passed a component check that examined zero blocks in silence. Logging
+in the helper is what makes a fourth arm unable to be silent by construction.
 """
 
 from __future__ import annotations
@@ -93,7 +101,9 @@ def look_up_blocks(session: Session, *, query: str = "") -> dict[str, Any]:
     try:
         entries = build_catalog(kit)
     except Exception as exc:  # noqa: BLE001 - every failure is a REPORTED failure (see docstring)
-        logger.warning("the block catalog at %s could not be read: %s", kit, exc)
+        # No `logger.warning` here: `_could_not_look` logs the reason below, and
+        # that reason already interpolates `{exc}`. A second line beside it would
+        # be two warnings for one failure — a new lie about how often it happened.
         return _could_not_look(
             RetrievalEmptiness.STORE_UNAVAILABLE,
             MemoryStoreState.ERRORED,
@@ -208,12 +218,17 @@ def _covered_words(entry: BlockEntry) -> set[str]:
 def _could_not_look(
     emptiness: RetrievalEmptiness, leg: MemoryStoreState, reason: str
 ) -> dict[str, Any]:
-    """A read that did not happen, reported as one.
+    """A read that did not happen, reported as one — and logged as one.
 
     `corpus_total` is 0 because nothing was read, which is what distinguishes
     this from the honest empty: a `NO_OVERLAP` reply says the library was read
     and holds N blocks, none of which answer the ask.
+
+    The warning is HERE rather than at each arm because every arm returns
+    through here. `reason` is logged verbatim: it is what names which of the
+    three fixes the operator owes, and that distinction is the whole of C7.
     """
+    logger.warning("the shared block library was not read: %s", reason)
     return {
         "entries": [],
         "basis": RetrievalBasis(
