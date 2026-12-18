@@ -62,6 +62,7 @@ from loregarden.services.operations.ticket_checkout_release_operations import (
 )
 from loregarden.services.operations.ticket_links import TICKET_LINKS
 from loregarden.services.operations.ticket_lists import TICKET_LISTS
+from loregarden.services.operations.ticket_plan_operations import TICKET_PLAN_OPERATIONS
 from loregarden.services.operations.ticket_reads import TICKET_READS
 from loregarden.services.operations.ticket_requeue import TICKET_REQUEUE
 from loregarden.services.operations.ticket_writes import TICKET_WRITES
@@ -131,6 +132,7 @@ OPERATIONS: Mapping[OperationId, Operation] = {
         *FINDING_OCCURRENCE_OPERATIONS,
         *WRONG_RESULT_OPERATIONS,
         *CHAT_TICKET_OPERATIONS,
+        *TICKET_PLAN_OPERATIONS,
     )
 }
 

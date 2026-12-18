@@ -1,7 +1,7 @@
 /**
  * The draft modal, widened to the plan's vocabulary (UI-ACTION).
  *
- * "Editing opens the existing `TicketStudioDraftModal` (`ModalShell`), never
+ * "Editing opens the existing `TicketPlanItemModal` (`ModalShell`), never
  * inline: title `Draft ticket`, submit `Save draft item`, gaining a workspace
  * `<Select>` over the session's plan workspaces (an unregistered slug still
  * shows, so a stale draft never silently loses its choice) and
@@ -10,15 +10,15 @@
  *
  * The modal already exists; this file pins only what this ticket adds, plus the
  * two labels the criterion fixes (the current submit reads "Save to draft").
- * `TicketStudioDraftModal.test.tsx` next door keeps the rest.
+ * `TicketPlanItemModal.test.tsx` next door keeps the rest.
  */
 
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
-import { TicketStudioDraftModal } from "../TicketStudioDraftModal";
+import { TicketPlanItemModal } from "../TicketPlanItemModal";
 
-import type { TicketStudioDraftItem } from "../../../api/types";
+import type { TicketStudioDraftItem } from "../../../../api/types";
 
 const PLAN_WORKSPACES = ["loregarden", "lore-eden", "loremaker", "tinkercg"];
 
@@ -40,13 +40,13 @@ function item(overrides: Partial<TicketStudioDraftItem> = {}): TicketStudioDraft
 }
 
 function renderModal(
-  overrides: Partial<React.ComponentProps<typeof TicketStudioDraftModal>> = {},
+  overrides: Partial<React.ComponentProps<typeof TicketPlanItemModal>> = {},
 ) {
   const onSave = jest.fn();
   const onClose = jest.fn();
   const subject = overrides.item ?? item();
   const view = render(
-    <TicketStudioDraftModal
+    <TicketPlanItemModal
       item={subject}
       allItems={overrides.allItems ?? [subject, item({ ref: "f-2", title: "Another item" })]}
       workflowOptions={[]}

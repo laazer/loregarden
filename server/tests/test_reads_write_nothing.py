@@ -53,6 +53,7 @@ from loregarden.models.domain import (
     SurveyResearchQuestion,
     SurveySource,
     Ticket,
+    TicketStudioDraftItem,
     WorkflowTemplate,
     Workspace,
     Worktree,
@@ -66,6 +67,7 @@ from loregarden.services.friction.schemas import FrictionRecord
 from loregarden.services.operations import OPERATIONS, Effect, OperationId
 from loregarden.services.review_kit import captures_root
 from loregarden.services.slot_pool import fit_slot_pool, fitted_slot_numbers
+from loregarden.services.tickets.ticket_plans import propose_plan
 from loregarden.testing.prod_shape import prod_shape_id
 from sqlalchemy import event
 from sqlalchemy.engine import Engine
@@ -354,6 +356,16 @@ def world_fixture(prod_shape_session, isolated_db, reader, monkeypatch) -> World
     )
 
     loop_key = _a_filed_friction_loop(isolated_db, initiative_id, run_id=run.id)
+    with Session(isolated_db) as writer:
+        plan_id = propose_plan(
+            writer,
+            chat_session_id=api["chat"]["id"],
+            title="A plan the GET route reads back",
+            brief="",
+            parent_ticket="",
+            items=[TicketStudioDraftItem(ref="m", work_item_type="milestone", title="Plan")],
+            documents=[],
+        ).plan.id
 
     return World(
         ids={
@@ -374,6 +386,7 @@ def world_fixture(prod_shape_session, isolated_db, reader, monkeypatch) -> World
             "source_id": source.id,
             "instance_id": "no-such-instance",
             "loop_key": loop_key,
+            "plan_id": plan_id,
             # A turn's thinking lives only while the turn runs, and answers empty after.
             "turn_id": "no-turn-running",
             **made,

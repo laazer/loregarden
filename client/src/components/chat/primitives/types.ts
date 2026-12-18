@@ -34,7 +34,8 @@ export type PrimitiveKind =
   | "research_claim"
   | "research_project"
   | "research_diff"
-  | "pr_cycle";
+  | "pr_cycle"
+  | "ticket_plan";
 
 export interface TextPart {
   primitive: "text";
@@ -400,6 +401,13 @@ export interface PrCyclePart {
   title?: string | null;
 }
 
+/** A ticket tree Baxter proposed, for the operator to review and create, read by plan id. */
+export interface TicketPlanPart {
+  primitive: "ticket_plan";
+  plan_id: string;
+  title?: string | null;
+}
+
 export type ChatPart =
   | TextPart
   | ThinkingPart
@@ -432,7 +440,8 @@ export type ChatPart =
   | ResearchClaimPart
   | ResearchProjectPart
   | ResearchDiffPart
-  | PrCyclePart;
+  | PrCyclePart
+  | TicketPlanPart;
 
 export type UnknownPart = { primitive: string; [key: string]: unknown };
 

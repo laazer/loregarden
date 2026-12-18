@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 
-import type { TicketStudioDraftItem } from "../../../api/client";
-import { TicketStudioDraftModal } from "../TicketStudioDraftModal";
+import type { TicketStudioDraftItem } from "../../../../api/client";
+import { TicketPlanItemModal } from "../TicketPlanItemModal";
 
 function mockItem(overrides: Partial<TicketStudioDraftItem> = {}): TicketStudioDraftItem {
   return {
@@ -20,10 +20,10 @@ function mockItem(overrides: Partial<TicketStudioDraftItem> = {}): TicketStudioD
   };
 }
 
-describe("TicketStudioDraftModal", () => {
+describe("TicketPlanItemModal", () => {
   it("renders nothing when closed", () => {
     render(
-      <TicketStudioDraftModal
+      <TicketPlanItemModal
         item={mockItem()}
         allItems={[mockItem()]}
         workflowOptions={[]}
@@ -36,7 +36,7 @@ describe("TicketStudioDraftModal", () => {
 
   it("shows draft fields when open", () => {
     render(
-      <TicketStudioDraftModal
+      <TicketPlanItemModal
         item={mockItem()}
         allItems={[mockItem(), mockItem({ ref: "t2", title: "Parent feature" })]}
         workflowOptions={[]}
@@ -58,7 +58,7 @@ describe("TicketStudioDraftModal", () => {
     const onClose = jest.fn();
 
     render(
-      <TicketStudioDraftModal
+      <TicketPlanItemModal
         item={mockItem()}
         allItems={[mockItem()]}
         workflowOptions={[]}
@@ -83,7 +83,7 @@ describe("TicketStudioDraftModal", () => {
 
   it("is read-only without save button", () => {
     render(
-      <TicketStudioDraftModal
+      <TicketPlanItemModal
         item={mockItem()}
         allItems={[mockItem()]}
         workflowOptions={[]}
@@ -99,7 +99,7 @@ describe("TicketStudioDraftModal", () => {
 
 });
 
-describe("TicketStudioDraftModal workflow picker", () => {
+describe("TicketPlanItemModal workflow picker", () => {
   const workflows = [
     { slug: "loregarden-tdd", name: "Loregarden TDD" },
     { slug: "extended-tdd", name: "Extended TDD" },
@@ -107,7 +107,7 @@ describe("TicketStudioDraftModal workflow picker", () => {
 
   function open(onSave = jest.fn(), item = mockItem()) {
     render(
-      <TicketStudioDraftModal
+      <TicketPlanItemModal
         item={item}
         allItems={[item]}
         workflowOptions={workflows}

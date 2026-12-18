@@ -1,5 +1,6 @@
 /**
- * The operator's plan review surface.
+ * The operator's plan review surface: a chat's `ticket_plan` card, and Ticket
+ * Studio until it is removed.
  *
  * It answers one question: across the workspaces in play, is every item in this
  * draft in the right workspace, waiting on the right things, and is anything
@@ -15,7 +16,7 @@
  * marker is on screen the commit is disabled and its `title` names the count.
  *
  * Everything the surface works out — resolvability, grouping, the filter
- * facets, the verbatim copy — is in `lib/studioPlanReview.ts`; this file is
+ * facets, the verbatim copy — is in `lib/ticketPlanReview.ts`; this file is
  * layout, state and the five states.
  *
  * Motion: there is none on the table, deliberately. No row stagger and no
@@ -25,14 +26,14 @@
 
 import { useEffect, useId, useMemo, useState } from "react";
 
-import { PaneSkeleton } from "../ui/PaneSkeleton";
-import { StaleReadNotice } from "../ui/StaleReadNotice";
-import { StatusChip } from "../ui/StatusChip";
-import { Button } from "../ui/Button";
-import { Input } from "../ui/Input";
-import { Select } from "../ui/Select";
-import { describeError, pushToast } from "../../state/toastStore";
-import { workItemTypeLabel } from "../../lib/workItemHierarchy";
+import { PaneSkeleton } from "../../ui/PaneSkeleton";
+import { StaleReadNotice } from "../../ui/StaleReadNotice";
+import { StatusChip } from "../../ui/StatusChip";
+import { Button } from "../../ui/Button";
+import { Input } from "../../ui/Input";
+import { Select } from "../../ui/Select";
+import { describeError, pushToast } from "../../../state/toastStore";
+import { workItemTypeLabel } from "../../../lib/workItemHierarchy";
 import {
   ALL,
   DEFAULT_SORT,
@@ -56,15 +57,15 @@ import {
   type PlanReviewRow,
   type PlanSort,
   type PlanSortKey,
-} from "../../lib/studioPlanReview";
+} from "../../../lib/ticketPlanReview";
 
 import type {
   TicketStudioCommitLedger,
   TicketStudioDraftItem,
   TicketStudioPlanDocument,
-} from "../../api/types";
+} from "../../../api/types";
 
-import "./TicketStudioPlanReview.css";
+import "./TicketPlanReview.css";
 
 /**
  * Where the commit is: nothing started, running, stopped part-way, or finished.
@@ -75,7 +76,7 @@ import "./TicketStudioPlanReview.css";
  */
 export type PlanCommitState = "idle" | "pending" | "error" | "done";
 
-export interface TicketStudioPlanReviewProps {
+export interface TicketPlanReviewProps {
   /** The draft, in the session's own parent-first order. */
   items: TicketStudioDraftItem[];
   /** The approved document index, rendered as the second table. */
@@ -94,8 +95,10 @@ export interface TicketStudioPlanReviewProps {
   onCommit: () => void;
   /** Offered only after a commit stopped part-way. */
   onResume?: () => void;
-  /** The empty state's one live control. */
+  /** The empty state's one live control; without it the empty state is copy alone. */
   onScope?: () => void;
+  /** What the empty state says; Ticket Studio's scoping sentence by default. */
+  emptyCopy?: string;
   /** The filtered-to-nothing state's one live control. */
   onClearFilters?: () => void;
   /**
@@ -160,8 +163,8 @@ function PlanRow({
 }: {
   row: PlanReviewRow;
   readOnly: boolean;
-  onToggleInclude: TicketStudioPlanReviewProps["onToggleInclude"];
-  onOpenItem: TicketStudioPlanReviewProps["onOpenItem"];
+  onToggleInclude: TicketPlanReviewProps["onToggleInclude"];
+  onOpenItem: TicketPlanReviewProps["onOpenItem"];
 }) {
   const { item } = row;
   return (
@@ -223,7 +226,7 @@ function DocumentTable({
 }: {
   documents: TicketStudioPlanDocument[];
   readOnly: boolean;
-  onOpenItem: TicketStudioPlanReviewProps["onOpenItem"];
+  onOpenItem: TicketPlanReviewProps["onOpenItem"];
 }) {
   return (
     <table className="plan-review-table plan-review-doc-table">
@@ -259,7 +262,7 @@ function DocumentTable({
   );
 }
 
-export function TicketStudioPlanReview({
+export function TicketPlanReview({
   items,
   documents,
   planWorkspaces,
@@ -272,11 +275,12 @@ export function TicketStudioPlanReview({
   onCommit,
   onResume,
   onScope,
+  emptyCopy = EMPTY_DRAFT_COPY,
   onClearFilters,
   commitBlockedReason,
   commitActionLabel,
   sessionWorkspace = "",
-}: TicketStudioPlanReviewProps) {
+}: TicketPlanReviewProps) {
   const [filters, setFilters] = useState<PlanReviewFilters>(NO_FILTERS);
   const [sort, setSort] = useState<PlanSort>(DEFAULT_SORT);
   const workspaceId = useId();
@@ -463,10 +467,12 @@ export function TicketStudioPlanReview({
 
       {showEmptyDraft && (
         <div className="plan-review-empty">
-          <p>{EMPTY_DRAFT_COPY}</p>
-          <Button variant="secondary" onClick={onScope}>
-            Scope the brief
-          </Button>
+          <p>{emptyCopy}</p>
+          {onScope && (
+            <Button variant="secondary" onClick={onScope}>
+              Scope the brief
+            </Button>
+          )}
         </div>
       )}
 
