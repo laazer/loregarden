@@ -149,6 +149,13 @@ OPEN_KINDS = (
     ArtifactKind.PR.value,
     ArtifactKind.WORKFLOW_GATE.value,
     ArtifactKind.HANDOFF_NOT_VALIDATED.value,
+    # lg-carry-product-3361 D9: the same reasoning one notice later. The row
+    # records that the component check examined NOTHING, so an agent filing one
+    # claims nothing and the kind is not reserved. Spelled as the literal string
+    # rather than `ArtifactKind.COMPONENT_SET_NOT_CHECKED.value` so this module
+    # still COLLECTS while that member is unwritten — a collection error here
+    # would take the 20 green guards below with it.
+    "component_set_not_checked",
     "source_analysis",
     "test_strategy",
     "spike",
