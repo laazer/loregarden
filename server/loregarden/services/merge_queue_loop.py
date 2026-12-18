@@ -96,6 +96,7 @@ from loregarden.models.domain import (
 from loregarden.services.git.git_automation import push_commit_as
 from loregarden.services.git.git_merge_noco import MergeOutcome, restack_onto
 from loregarden.services.git.git_subprocess import run_gh, run_git
+from loregarden.services.git.remote_base import fetch_base
 from loregarden.services.github_pr_listing import GitHubReadError
 from loregarden.services.merge_preservation import target_preserved
 from loregarden.services.merge_queue import (
@@ -1059,31 +1060,6 @@ class MergeQueueLoop:
 
 
 # -- git and GitHub helpers ---------------------------------------------------
-
-
-def fetch_base(repo_root: Path, base_branch: str) -> tuple[str, str]:
-    """The base's tip on origin, fetched now, and why not ("" when it was read)."""
-    tracking = f"refs/remotes/origin/{base_branch}"
-    fetched = run_git(
-        ["fetch", "--quiet", "origin", f"+refs/heads/{base_branch}:{tracking}"],
-        cwd=str(repo_root),
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    if fetched.returncode != 0:
-        reason = (fetched.stderr or fetched.stdout or "git fetch failed").strip()
-        return "", f"could not fetch {base_branch} from origin: {reason}"
-    tip = run_git(
-        ["rev-parse", "--verify", f"{tracking}^{{commit}}"],
-        cwd=str(repo_root),
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    if tip.returncode != 0:
-        return "", f"origin has no {base_branch}: {tip.stderr.strip()}"
-    return tip.stdout.strip(), ""
 
 
 def branch_tip(repo_root: Path, branch: str) -> str:
