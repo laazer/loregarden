@@ -17,11 +17,9 @@ written. Over the same read: 113 tickets named that way are done and one
 (lg-reference-sources-1613) is still open, which is why only a *done* ticket's
 trailer is read as delivery — an open ticket's names a commit on the way to it.
 
-Only `on_base_sha` is written. `landed_sha` is a landing loregarden ran, and
-every one is judged by `land_verification_ran` for its receipt; these reached
-the base through GitHub's checks, with no receipt to show, so writing it would
-report each of them. `delivery_of` and the done ledger both read `on_base_sha`
-first, so the ticket still reads "on <base> at <sha>".
+Only `on_base_sha` is written, through `landing_state.deliver` (the ticket is
+``delivered_only``): these reached the base through GitHub's checks, not a
+landing loregarden ran.
 
 Read-only against git: one `git log` per workspace per pass (56 ms over main's
 1467 commits, measured 2026-12-12), and only when the workspace has a done
@@ -40,6 +38,7 @@ from loregarden.models.domain import Ticket, TicketState, Workspace
 from loregarden.services.active_workspaces import active_workspaces
 from loregarden.services.git.git_automation_config import base_branch
 from loregarden.services.git.git_subprocess import run_git
+from loregarden.services.landing_state import deliver
 from loregarden.services.workspace_paths import resolve_workspace_root
 from sqlmodel import Session, col, select
 
@@ -151,9 +150,7 @@ def record_deliveries(session: Session, deliveries: Sequence[TrailerDelivery]) -
         ticket = delivery.ticket
         if ticket.landed_sha or ticket.on_base_sha:
             continue
-        ticket.on_base_sha = delivery.commit
-        session.add(ticket)
-        written += 1
+        written += deliver(session, ticket, delivery.commit, commit=False)
     if written:
         session.commit()
         logger.info("Recorded %d delivery(ies) a PR put on the base outside the pipeline", written)

@@ -298,7 +298,7 @@ def test_an_uncommitted_block_is_not_read_as_an_unrouted_land_failure(
 
     `unrouted_land_failures` infers the CAUSE of a block from the ticket's
     NEWEST `land_verification` receipt. The uncommitted refusal is not a
-    landing, so it writes none (`land_ticket._recording_the_verification`), and
+    landing, so it writes none (`landing_state.land`), and
     the newest receipt was a previous attempt's FAILED agent-fixable one — so
     the detector fired on every tick for a block no repair turn could take.
 

@@ -60,5 +60,5 @@ def test_the_armed_crash_fires_in_the_flow_and_not_in_a_background_thread() -> N
     assert _hit_on_another_thread(tracer, "commit@capacity_progress.record_progress") is None
 
     with pytest.raises(Crash) as caught:
-        tracer.hit("commit", "commit@land_verification.record_land_verification", writes=True)
-    assert caught.value.point.name == "commit@land_verification.record_land_verification#1"
+        tracer.hit("commit", "commit@landing_state.record_land_verification", writes=True)
+    assert caught.value.point.name == "commit@landing_state.record_land_verification#1"

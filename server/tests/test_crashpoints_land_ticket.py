@@ -46,7 +46,7 @@ from loregarden.models.domain import (
     utcnow,
 )
 from loregarden.services.land_ticket import land_ticket
-from loregarden.services.land_verification import RECEIPT_PASSED
+from loregarden.services.landing_state import RECEIPT_PASSED
 from loregarden.services.target_branch import target_branch_name
 from sqlmodel import Session, select
 from tests import crashpoints
@@ -74,10 +74,10 @@ WRITE_POINTS: tuple[str, ...] = (
     "commit@docker_leases.release_lease#1",
     "git worktree remove#1",
     "fs rmtree#1",
-    "commit@land_verification.record_land_verification#1",
+    "commit@landing_state.record_land_verification#1",
     "git update-ref#2",
     "commit@integration_branch_moves.move_integration_branch#2",
-    "commit@land_ticket._record#1",
+    "commit@landing_state.land#1",
     "commit@test_crashpoints_land_ticket.finish#1",
 )
 
@@ -245,7 +245,7 @@ def test_a_crash_mid_land_verification_leaves_no_scratch_checkout(world):
 
 def test_a_crash_after_the_integration_ref_moves_keeps_the_passing_receipt(world):
     """lg-workflow-integrity-3253: the verdict is durable before the ref moves."""
-    _crash_then_recover(world, "commit@land_ticket._record#1")
+    _crash_then_recover(world, "commit@landing_state.land#1")
 
     with Session(world.engine) as session:
         statuses = [json.loads(r.content_json)["status"] for r in world.receipts(session)]
