@@ -102,6 +102,11 @@ from loregarden.services.chat_attachments import (
     render_attachments_for_prompt,
     session_attachments_dir,
 )
+from loregarden.services.chat_captures import (
+    copy_chat_captures,
+    delete_chat_captures,
+    rehome_capture_cards,
+)
 from loregarden.services.chat_feature_loop import (
     delete_feature_loop,
     feature_loop_view,
@@ -460,7 +465,7 @@ def fork_chat_session(
                 role=message.role,
                 content=message.content,
                 status=message.status,
-                parts_json=message.parts_json,
+                parts_json=rehome_capture_cards(message.parts_json, source.id, row.id),
                 skill_name=message.skill_name,
                 attachments_json=message.attachments_json,
                 created_at=message.created_at,
@@ -469,6 +474,7 @@ def fork_chat_session(
 
     copy_focus(session, source.id, row.id)
     copy_session_attachments(source.id, row.id)
+    copy_chat_captures(source.id, row.id)
     session.commit()
     session.refresh(row)
     return row
@@ -581,6 +587,7 @@ def delete_chat_session(
     session.delete(chat_session)
     session.commit()
     delete_session_attachments(chat_session.id)
+    delete_chat_captures(chat_session.id)
 
 
 def touch_chat_session(session: Session, chat_session: BaxterChatSession) -> None:
