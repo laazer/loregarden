@@ -25,6 +25,7 @@ from loregarden.models.domain.plan_enums import (
 )
 from loregarden.models.domain.work_item_types import WorkItemType
 from loregarden.models.domain.work_kinds import WorkKind
+from loregarden.models.domain.wrong_result_enums import DiscoveredBy, OutcomeReading
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -396,6 +397,119 @@ class FrictionEvidenceList(BaseModel):
     evidence: list[FrictionEvidenceRecord] = []
 
 
+class WrongResultRow(BaseModel):
+    """One wrong result under the initiative, as the Outcome tab's table renders it.
+
+    A correctness defect in work the pipeline already COMPLETED. The twin of
+    `FrictionLoopRow` and never the same row — that one counts effort, this one
+    counts outcome, and the whole instrument exists because the first could not
+    see the second.
+
+    Every field here is asserted field by field by the roll-up's suite rather
+    than by model shape, because a field present on the schema and never
+    populated renders identically to one that is absent.
+    """
+
+    #: The defect's identity: the normalized statement, scoped to its ticket.
+    #: Also the row order's tie-break, so the order is TOTAL.
+    result_key: str
+    ticket_id: str
+    #: The ticket's own name, not only its UUID: the row links
+    #: `ticketPath(ticket_external_id)`, and a hex string links nowhere a person
+    #: recognises.
+    ticket_external_id: str
+    what_was_wrong: str
+    #: The ticket's own criterion text, or `""` when NO criterion covered the
+    #: defect. That blank is the point rather than missing data: the panel
+    #: renders it "No criterion covered it" and the uncovered-only filter
+    #: selects by it. The server leaves it blank and counts it, and never
+    #: invents a word for it.
+    criterion: str = ""
+    #: `run:<run_code>` | `operator` | `control_plane` — `settled_by`'s spelling
+    #: verbatim, so the join to the settlement that claimed the criterion met is
+    #: not a guess.
+    completed_by: str
+    discovered_by: DiscoveredBy
+    how_discovered: str = ""
+    #: Carried as its own answer, never encoded in `discovered_by`.
+    could_a_check_have_caught_it: bool = False
+    first_seen_at: datetime
+
+
+class WrongResultGroup(BaseModel):
+    """The wrong results one workspace owns the fix for.
+
+    Unlike a friction loop, a wrong result carries no proposed owner: the defect
+    is in work a particular ticket delivered, so the workspace that owns the fix
+    is that ticket's workspace. Measured on the live database 2026-12-16, the
+    largest plan graph (init-tinkercg-build-1) holds 393 descendants over 4
+    workspaces, 145 done — so the table's ceiling is ~145 rows in 4 groups.
+    """
+
+    workspace_slug: str
+    #: The heading's count, and always `len(results)`.
+    result_count: int = 0
+    #: `first_seen_at` descending, then `result_key` ascending. TOTAL, because
+    #: the panel polls this every 30 seconds and the client re-sorts with the
+    #: same tie-break.
+    results: list[WrongResultRow] = []
+
+
+class OutcomeWindowCounts(BaseModel):
+    """One window's counts. Both windows carry all four, and no zero is suppressed.
+
+    An absent count and a zero count render the same way in a template that
+    tests truthiness, and the empty state is the one this surface ships in.
+    """
+
+    #: The EFFORT count, which acceptance criterion 6 forbids reporting alone.
+    #: Friction FILINGS in the window, not `FrictionRollUp.total_loops` — that
+    #: is a lifetime loop count with no time dimension, and these are added
+    #: beside it rather than substituted for it.
+    friction_records: int = 0
+    wrong_results: int = 0
+    uncovered_by_any_criterion: int = 0
+    #: Tickets in the plan graph that ENTERED `wont_do` or `parked` in the
+    #: window, read from the state-change event: a parked ticket has no
+    #: `resolved_at` to date it by, so the ticket row cannot answer it at all.
+    abandoned: int = 0
+
+
+class OutcomeRollUp(BaseModel):
+    """What this initiative completed that turned out to be wrong, and whether its
+    falling friction count is progress or abandonment — the one sentence the tab answers.
+
+    Computed in `initiative_plan_service.plan_view`, the seam `friction`,
+    `done_ledger` and `drive` ride, so `GET /api/initiatives/{id}/plan` and
+    `loregarden_get_initiative_plan` return the same answer and there is no
+    second read tool to drift from it.
+
+    `reading` is the SERVER's word and the client derives none of its own: a
+    second derivation is a second answer to one number, and the two disagree the
+    day the rule changes. It is REQUIRED and undefaulted — a defaulted reading
+    is a word nobody decided, which is the unfalsifiable signal this instrument
+    replaces.
+    """
+
+    #: Result count descending, then slug ascending.
+    groups: list[WrongResultGroup] = []
+    #: Every record in the plan graph, whatever its age — what the filter
+    #: announces "<n> of <total>" against.
+    total_results: int = 0
+    #: LIFETIME, like `total_results`: the uncovered-only filter narrows the
+    #: whole table, so a windowed denominator here would announce "2 of 1".
+    #: The windowed pair below is what `reading` is computed from.
+    uncovered_by_any_criterion: int = 0
+    #: `initiative_forecast.WINDOW_DAYS`, the same window the plan page already
+    #: prints for pace, so both counts on the page are over one span.
+    window_days: int = 0
+    current: OutcomeWindowCounts = OutcomeWindowCounts()
+    previous: OutcomeWindowCounts = OutcomeWindowCounts()
+    #: Required: no transport may return the friction count with the outcome
+    #: signal absent, and no panel may fall through to a word nobody chose.
+    reading: OutcomeReading
+
+
 class InitiativePlanView(BaseModel):
     id: str
     external_id: str
@@ -441,6 +555,13 @@ class InitiativePlanView(BaseModel):
     #: Always present — empty groups and a zero total when nothing is filed —
     #: because the client treats it as a required field.
     friction: FrictionRollUp = FrictionRollUp()
+    #: What this initiative completed that turned out to be WRONG, paired with
+    #: the effort counts above it. REQUIRED and undefaulted, which is what makes
+    #: "every effort count travels with an outcome signal" structural rather
+    #: than a convention: if this were nullable or defaulted, the friction count
+    #: would still be on the payload and a transport could return it with the
+    #: outcome absent — exactly the pairing the criterion forbids.
+    outcome: OutcomeRollUp
     generated_at: datetime
 
 

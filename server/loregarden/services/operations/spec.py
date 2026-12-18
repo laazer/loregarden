@@ -215,6 +215,10 @@ class OperationId(StrEnum):
     UX_ANSWERS_RECORD = "ux_answers_record"
     FIX_COVERAGE_RECORD = "fix_coverage_record"
     FRICTION_RECORD = "friction_record"
+    #: The correctness twin of `FRICTION_RECORD`: a defect in work the pipeline
+    #: completed (`wrong_result_operations.py`). Two records, two tables, two
+    #: queries — neither reading the other's rows.
+    WRONG_RESULT_RECORD = "wrong_result_record"
     #: Which ticket a chat turn's work belongs to, so the commit the rail
     #: publishes carries that ticket's trailer (`chat_ticket_operations.py`).
     CHAT_TURN_TICKET_DECLARE = "chat_turn_ticket_declare"

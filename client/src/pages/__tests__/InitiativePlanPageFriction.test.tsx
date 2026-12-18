@@ -241,6 +241,20 @@ function plan(friction: FrictionRollUp | undefined = rollup()): InitiativePlan {
     drive: { enabled: false, stopped_reason: "", has_thread: false, available: true, last_wake: null },
     generated_at: "2026-12-15T12:00:00Z",
     friction,
+    // `InitiativePlan.outcome` is REQUIRED on the landed contract
+    // (api/initiativeApi.ts), so no transport returns friction without it and
+    // a fixture omitting it is a payload the server cannot send. The cast
+    // below is why TypeScript never said so. Empty here: this suite is about
+    // the Friction tab, and the Outcome tab's own suite covers its contents.
+    outcome: {
+      groups: [],
+      total_results: 0,
+      uncovered_by_any_criterion: 0,
+      window_days: 21,
+      current: { friction_records: 0, wrong_results: 0, uncovered_by_any_criterion: 0, abandoned: 0 },
+      previous: { friction_records: 0, wrong_results: 0, uncovered_by_any_criterion: 0, abandoned: 0 },
+      reading: "not_enough_data",
+    },
   };
   return base as unknown as InitiativePlan;
 }
@@ -316,11 +330,17 @@ beforeEach(() => {
 // AC9 — where it lives, and its authority
 // ======================================================================== //
 
-test("Friction is a fourth tab in the plan page's own tablist, with its own tabpanel", async () => {
+test("Friction is a tab in the plan page's own tablist, with its own tabpanel", async () => {
   // AC9. Not another panel stacked on Schedule, which already carries the
   // proposal, the schedule table, the ticket search and the notes. A build that
   // appends it to the Schedule panel passes every content assertion below and
   // makes the busiest tab on the page busier.
+  //
+  // lg-carry-product-896 added Outcome beside it, so the list is five rather
+  // than four. The assertion is still the full list in order rather than a
+  // `toContain`: Friction's POSITION — after Board, before Outcome, the
+  // effort count next to the outcome count it must be read with — is the part
+  // of this that a later change could silently take away.
   const user = await openFriction();
 
   const tablist = screen.getByRole("tablist");
@@ -329,6 +349,7 @@ test("Friction is a fourth tab in the plan page's own tablist, with its own tabp
     "Gantt",
     "Board",
     "Friction",
+    "Outcome",
   ]);
   const panel = screen.getByRole("tabpanel");
   expect(within(panel).getByRole("table", { name: /tinkercg/i })).toBeInTheDocument();
@@ -338,10 +359,18 @@ test("Friction is a fourth tab in the plan page's own tablist, with its own tabp
   expect(screen.queryByRole("table", { name: /tinkercg/i })).not.toBeInTheDocument();
 });
 
-test("the Friction tab is reached by Tab and selected by Enter or Space, like its three siblings", async () => {
-  // AC11. The platform tablist has no roving arrow-key behaviour, and this tab
-  // must not introduce one: a tab that answers ArrowRight when Schedule, Gantt
-  // and Board do not is the inconsistency the criterion rules out.
+test("the Friction tab is reached by Tab and selected by Enter or Space, like its four siblings", async () => {
+  // AC11. Tab still reaches every tab and Enter/Space still selects: the
+  // arrow keys were added BESIDE that, never in place of it, so this tab is no
+  // more and no less reachable than Schedule, Gantt, Board and Outcome.
+  //
+  // This test used to end by asserting ArrowRight moved nothing, on the
+  // reasoning that "a tab that answers ArrowRight when Schedule, Gantt and
+  // Board do not is the inconsistency the criterion rules out". That concern
+  // was right and is now met the other way round: lg-carry-product-896's
+  // AC11 requires the Outcome tab to be reached with the arrow keys, so the
+  // handler went on the shared tablist and ALL FIVE tabs answer both arrows.
+  // The inconsistency the old assertion guarded against cannot arise.
   const user = userEvent.setup();
   renderPage();
   const tab = await screen.findByRole("tab", { name: "Friction" });
@@ -355,9 +384,19 @@ test("the Friction tab is reached by Tab and selected by Enter or Space, like it
   await user.keyboard(" ");
   expect(within(screen.getByRole("tabpanel")).getByRole("table", { name: /tinkercg/i })).toBeInTheDocument();
 
+  // Both arrows move selection AND focus, consistently for every tab.
   screen.getByRole("tab", { name: "Friction" }).focus();
   await user.keyboard("{ArrowRight}");
+  expect(screen.getByRole("tab", { name: "Outcome" })).toHaveAttribute("aria-selected", "true");
+  expect(screen.getByRole("tab", { name: "Outcome" })).toHaveFocus();
+
+  await user.keyboard("{ArrowLeft}");
+  expect(screen.getByRole("tab", { name: "Friction" })).toHaveAttribute("aria-selected", "true");
   expect(screen.getByRole("tab", { name: "Friction" })).toHaveFocus();
+
+  // Tab remains a tab stop on every tab: the arrows are an addition.
+  expect(screen.getByRole("tab", { name: "Schedule" })).not.toHaveAttribute("tabindex", "-1");
+  expect(screen.getByRole("tab", { name: "Outcome" })).not.toHaveAttribute("tabindex", "-1");
 });
 
 test("each group is a real table of the measured columns, in order, headed by its workspace and loop count", async () => {
