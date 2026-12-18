@@ -25,6 +25,7 @@ import {
   type StudioSection,
 } from "./appNavigation";
 import { recordFocusIntent } from "./focusIntent";
+import { chatSessionPath } from "./homeBaxter";
 
 export type { AppPage, ArtifactTab, StudioSection } from "./appNavigation";
 export {
@@ -75,6 +76,13 @@ export function navigateToReferenceSource(sourceId: string, replace = false) {
   // intent for whatever mounts next.
   recordFocusIntent(sourceId, document.activeElement as HTMLElement | null);
   navigate(memoryPath("library", sourceId), { replace });
+}
+
+/** One Baxter thread, in the archive of `scope` (a workspace slug or a global scope). */
+export function navigateToChatSession(scope: string, sessionId: string, replace = false) {
+  const navigate = getRouterNavigate();
+  if (!navigate) return;
+  navigate(chatSessionPath(scope, sessionId), { replace });
 }
 
 export function navigateToInitiative(initiativeId: string, replace = false) {

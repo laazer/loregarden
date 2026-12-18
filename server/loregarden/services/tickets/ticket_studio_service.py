@@ -1284,7 +1284,7 @@ class TicketStudioService:
         )
         _validate_draft_hierarchy(selected, parent_ticket=parent_ticket)
 
-        return commit_plan(
+        result = commit_plan(
             self.session,
             row,
             home_workspace=workspace,
@@ -1298,3 +1298,11 @@ class TicketStudioService:
             ],
             documents=load_documents(row),
         )
+        # Leaves DRAFT only now: `commit_plan` returns once the ledger covers
+        # every item and every edge, and raises otherwise.
+        row.status = TicketStudioSessionStatus.COMMITTED
+        row.is_preview = False
+        row.updated_at = datetime.now(timezone.utc)
+        self.session.add(row)
+        self.session.commit()
+        return result

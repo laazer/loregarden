@@ -66,6 +66,7 @@ from loregarden.api import (
     ticket_conversation,
     ticket_handoff,
     ticket_landing,
+    ticket_plans,
     ticket_pull_request,
     ticket_studio,
     tickets,
@@ -491,6 +492,7 @@ app.include_router(github_issues.router, prefix="/api")
 app.include_router(parallel.router)
 app.include_router(queue_lanes.router)
 app.include_router(merge_queue.router)
+app.include_router(ticket_plans.router)
 app.include_router(queue_management.router)
 app.include_router(bulk_queue_operations.router)
 app.include_router(analytics.router)

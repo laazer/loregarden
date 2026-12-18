@@ -1,25 +1,25 @@
 import { useEffect, useId, useMemo, useState } from "react";
 
-import { IconCloseButton } from "../IconCloseButton";
-import { Input } from "../ui/Input";
+import { IconCloseButton } from "../../IconCloseButton";
+import { Input } from "../../ui/Input";
 
-import type { StudioWorkflow, TicketStudioDraftItem } from "../../api/client";
+import type { StudioWorkflow, TicketStudioDraftItem } from "../../../api/client";
 import {
   formatAcceptanceCriteriaText,
   parseAcceptanceCriteriaText,
   priorityLabel,
-} from "../../lib/importTicketPreview";
-import { workItemTypeLabel } from "../../lib/workItemHierarchy";
-import { Button } from "../ui/Button";
-import { Select } from "../ui/Select";
-import { Textarea } from "../ui/Textarea";
-import { ModalShell } from "../ui/ModalShell";
-import { TicketStudioDraftEdges } from "./TicketStudioDraftEdges";
+} from "../../../lib/importTicketPreview";
+import { workItemTypeLabel } from "../../../lib/workItemHierarchy";
+import { Button } from "../../ui/Button";
+import { Select } from "../../ui/Select";
+import { Textarea } from "../../ui/Textarea";
+import { ModalShell } from "../../ui/ModalShell";
+import { TicketPlanItemEdges } from "./TicketPlanItemEdges";
 
 const TYPE_OPTIONS = ["feature", "capability", "task", "bug", "milestone", "initiative"] as const;
 const PRIORITY_OPTIONS = [1, 2, 3] as const;
 
-export interface TicketStudioDraftModalProps {
+export interface TicketPlanItemModalProps {
   item: TicketStudioDraftItem | null;
   allItems: TicketStudioDraftItem[];
   workflowOptions: StudioWorkflow[];
@@ -52,7 +52,7 @@ function draftEquals(a: TicketStudioDraftItem, b: TicketStudioDraftItem): boolea
   );
 }
 
-export function TicketStudioDraftModal({
+export function TicketPlanItemModal({
   item,
   allItems,
   workflowOptions,
@@ -61,7 +61,7 @@ export function TicketStudioDraftModal({
   readOnly = false,
   onClose,
   onSave,
-}: TicketStudioDraftModalProps) {
+}: TicketPlanItemModalProps) {
   const [draft, setDraft] = useState<TicketStudioDraftItem | null>(null);
   const [acceptanceText, setAcceptanceText] = useState("");
   const kindLabelId = useId();
@@ -263,7 +263,7 @@ export function TicketStudioDraftModal({
           </Select>
         </div>
 
-        <TicketStudioDraftEdges
+        <TicketPlanItemEdges
           kind="dependency"
           refs={draft.depends_on}
           options={parentOptions}
@@ -271,7 +271,7 @@ export function TicketStudioDraftModal({
           onChange={(depends_on) => patch({ depends_on })}
         />
 
-        <TicketStudioDraftEdges
+        <TicketPlanItemEdges
           kind="relation"
           refs={draft.related_to}
           options={parentOptions}

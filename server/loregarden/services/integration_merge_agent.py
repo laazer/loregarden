@@ -79,11 +79,11 @@ from loregarden.services.git.git_automation_config import resolve_git_automation
 from loregarden.services.git.git_merge_noco import (
     MoveRef,
     is_ancestor,
-    read_branch_tips,
     rev,
     signs_commits,
 )
 from loregarden.services.git.git_subprocess import run_git
+from loregarden.services.git.landed_base import landed_base_tips
 from loregarden.services.integration_branch_moves import mover
 from loregarden.services.integration_merge_budget import (
     INTEGRATION_MERGE_STAGE,
@@ -193,7 +193,7 @@ def merge_base_by_agent(
     if not resolve_git_automation(workspace, root).auto_resolve_conflicts:
         return MergeResolution(False, "auto_resolve_conflicts is off for this tree")
     with _lock_for(repo_root, branch):
-        tips = read_branch_tips(repo_root, branch, base)
+        tips = landed_base_tips(repo_root, branch, base)
         branch_sha, base_sha = tips.of(branch), tips.of(base)
         if not branch_sha or not base_sha:
             return MergeResolution(False, tips.error or f"cannot read {branch} and {base}")

@@ -429,6 +429,18 @@ class PrCyclePart(BaseModel):
     title: str | None = None
 
 
+class TicketPlanPart(BaseModel):
+    """A ticket tree Baxter proposed, read from the plan by id for the operator to review.
+
+    Carries only the id: the card reads the draft as stored, the operator's edits
+    included, and creating it is the card's Create button.
+    """
+
+    primitive: Literal["ticket_plan"] = "ticket_plan"
+    plan_id: str = Field(min_length=1)
+    title: str | None = None
+
+
 ChatPart = Annotated[
     TextPart
     | ThinkingPart
@@ -461,7 +473,8 @@ ChatPart = Annotated[
     | ResearchClaimPart
     | ResearchProjectPart
     | ResearchDiffPart
-    | PrCyclePart,
+    | PrCyclePart
+    | TicketPlanPart,
     Field(discriminator="primitive"),
 ]
 
@@ -499,5 +512,6 @@ KNOWN_PRIMITIVES = frozenset(
         "research_project",
         "research_diff",
         "pr_cycle",
+        "ticket_plan",
     }
 )

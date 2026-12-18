@@ -77,6 +77,7 @@ from loregarden.mcp.ticket_ops_tools import (
     execute_ticket_ops_tool,
     normalize_ticket_ops_args,
 )
+from loregarden.mcp.ticket_plan_tool import TOOL_DEFINITIONS as TICKET_PLAN_TOOL_DEFINITIONS
 from loregarden.mcp.tool_args import TABLE_NORMALIZERS as _TABLE_NORMALIZERS
 from loregarden.mcp.tool_args import coerce_findings
 from loregarden.mcp.tool_args import coerce_mapping as _coerce_mapping
@@ -935,6 +936,7 @@ TOOL_DEFINITIONS.extend(
 TOOL_DEFINITIONS.extend(DOCUMENT_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(SURVEY_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(BLOCK_CATALOG_TOOL_DEFINITIONS)
+TOOL_DEFINITIONS.extend(TICKET_PLAN_TOOL_DEFINITIONS)
 
 # An operation's tool declares no schema of its own: it is generated from the
 # operation's args model, which validates the call (`mcp/operation_schemas.py`).

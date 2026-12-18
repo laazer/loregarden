@@ -160,8 +160,8 @@ describe("the import mode", () => {
 
   it("is described by text that exists", () => {
     renderModal();
-    expect(smart()).toHaveAccessibleDescription(/smart import includes/i);
-    expect(regular()).toHaveAccessibleDescription(/smart import includes/i);
+    expect(smart()).toHaveAccessibleDescription(/smart import opens a baxter chat/i);
+    expect(regular()).toHaveAccessibleDescription(/smart import opens a baxter chat/i);
   });
 
   it("is not offered when the caller locks it, and the locked mode is what is sent", async () => {

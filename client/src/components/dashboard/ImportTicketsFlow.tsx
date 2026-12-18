@@ -2,8 +2,8 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
 import { api, type TicketImportPreviewResponse, type TicketImportResult } from "../../api/client";
-import { navigateToStudioTicketSession, navigateToTicket } from "../../lib/useAppNavigation";
-import { toastWarning } from "../../state/toastStore";
+import { smartImportPrompt, smartImportTitle, SMART_IMPORT_FILE } from "../../lib/smartImport";
+import { navigateToChatSession, navigateToTicket } from "../../lib/useAppNavigation";
 import { errorDetail } from "../../utils/errorDetail";
 import { ImportTicketsConfirmModal, type PartialImport } from "../ImportTicketsConfirmModal";
 import { ImportTicketsModal, type ImportMode } from "../ImportTicketsModal";
@@ -27,7 +27,8 @@ interface ImportTicketsFlowProps {
 
 /**
  * Importing work items from files, from the Console: pick files, then either
- * preview and confirm them, or hand them to a smart-import Studio session.
+ * preview and confirm them, or hand them to Baxter in a new chat, which
+ * proposes them as a ticket plan to review there.
  * Mount it to open it: each opening starts clean.
  */
 export function ImportTicketsFlow({ workspaceSlug, browsePath, onClose }: ImportTicketsFlowProps) {
@@ -54,6 +55,9 @@ export function ImportTicketsFlow({ workspaceSlug, browsePath, onClose }: Import
     onSuccess: showPreview,
   });
 
+  // Smart import is a Baxter chat: the imported items go to Baxter as a file on
+  // the first message, and Baxter proposes them as a ticket plan the operator
+  // reviews, edits and creates in that chat's `ticket_plan` card.
   const startSmartImport = useMutation({
     meta: { errorTitle: "Start smart import" },
     mutationFn: async (filePaths: string[]) => {
@@ -61,26 +65,24 @@ export function ImportTicketsFlow({ workspaceSlug, browsePath, onClose }: Import
       if (found.tickets.length === 0) {
         throw new Error(found.errors[0] || "No importable tickets found in the selected files.");
       }
-      const created = await api.createTicketStudioSession({
-        workspace_slug: workspaceSlug,
-        title: found.tickets.length === 1 ? found.tickets[0].title : `Smart import (${found.tickets.length} tickets)`,
-        brief: `Imported from ${filePaths.length} file${filePaths.length === 1 ? "" : "s"} via smart import.`,
-        is_preview: true,
-        imported_tickets: found.tickets,
-      });
-      try {
-        // auto_scope: the server generates the breakdown itself when the scoper
-        // has nothing to ask, so the chain is not lost if this page goes away.
-        return await api.requestTicketStudioClarifications(created.id, true);
-      } catch (error) {
-        // Keep the session rather than lose the brief; an empty studio otherwise looks intended.
-        toastWarning("Session created without a breakdown", error, "Scoping did not start; retry it from the session");
-        return created;
-      }
+      const chat = await api.createBaxterChatSession(workspaceSlug, smartImportTitle(found.tickets));
+      const attachment = await api.uploadBaxterChatAttachment(
+        workspaceSlug,
+        chat.id,
+        new File([JSON.stringify(found.tickets, null, 2)], SMART_IMPORT_FILE, { type: "application/json" }),
+      );
+      await api.sendBaxterChatMessage(
+        workspaceSlug,
+        chat.id,
+        smartImportPrompt(found.tickets.length, filePaths.length),
+        "",
+        [attachment.id],
+      );
+      return chat.id;
     },
-    onSuccess: (session) => {
+    onSuccess: (chatId) => {
       onClose();
-      navigateToStudioTicketSession(session.id);
+      navigateToChatSession(workspaceSlug, chatId);
     },
   });
 

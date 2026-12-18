@@ -231,6 +231,13 @@ class OperationId(StrEnum):
     #: than rendered into every prompt (`block_catalog_operations.py`).
     BLOCK_CATALOG_READ = "block_catalog_read"
 
+    #: A ticket tree Baxter proposed in a chat, and the operator's review of it
+    #: (`ticket_plan_operations.py`): propose, read, edit, create.
+    TICKET_PLAN_PROPOSE = "ticket_plan_propose"
+    TICKET_PLAN_READ = "ticket_plan_read"
+    TICKET_PLAN_DRAFT_UPDATE = "ticket_plan_draft_update"
+    TICKET_PLAN_COMMIT = "ticket_plan_commit"
+
 
 @dataclass(frozen=True)
 class TicketNamedRefusal:
