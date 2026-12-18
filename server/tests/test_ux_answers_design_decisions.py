@@ -773,16 +773,27 @@ def test_every_one_of_the_four_modes_is_accepted(db_session: Session, ticket: Ti
 
 
 def test_a_no_change_output_owes_no_mode(db_session: Session, ticket: Ticket):
-    """R4: "`_undecided` still returns [] for it". The lane half — that
+    """R4: "`_undecided` owes nothing for it". The lane half — that
     `visual_qa_environment_fault` agrees about the same ticket — is proven in
-    `test_visual_qa_lane_holds.py`, where the workspace exists."""
+    `test_visual_qa_lane_holds.py`, where the workspace exists.
+
+    `_undecided` answers a `_Undecided` rather than a bare list since
+    lg-carry-product-3361, which carries an unreadable library's reason up to the
+    one caller holding the `Ticket` to record it against. The assertion is
+    unchanged in what it checks — this output owes nothing — and now also says
+    the second field is empty: a no-change output has no surface, so the
+    component check was never owed and there is no refusal to report.
+    """
     _record(
         db_session,
         ticket,
         no_change_reason="Adds a server-side validator; nothing on screen moves at all",
     )
 
-    assert ux_answers._undecided(db_session, latest_ux_answers(db_session, ticket)) == []
+    undecided = ux_answers._undecided(db_session, latest_ux_answers(db_session, ticket))
+
+    assert undecided.owed == ()
+    assert undecided.catalog_unread_reason == ""
 
 
 # ---- R5: on an operate surface the mode is a restraint -------------------------------
