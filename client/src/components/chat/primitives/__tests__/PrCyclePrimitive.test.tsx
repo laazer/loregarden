@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 import { mergeQueueApi, type MergeQueueEntry, type PrCycleView } from "../../../../api/mergeQueueApi";
@@ -7,7 +7,8 @@ import type { PullRequestCheck, PullRequestStatus } from "../../../../api/ticket
 import { PrCyclePrimitive } from "../PrCyclePrimitive";
 import { planPrCycle } from "../prCycle";
 import { SupersededPrCycles, supersededPrCycleParts } from "../prCycleThread";
-import type { PrCyclePart } from "../types";
+import { useToastStore } from "../../../../state/toastStore";
+import type { PrCyclePart, PrimitiveSubmit } from "../types";
 
 jest.mock("../../../../api/mergeQueueApi", () => {
   const actual = jest.requireActual("../../../../api/mergeQueueApi");
@@ -111,7 +112,7 @@ describe("planPrCycle", () => {
 
 function renderCard(
   part: PrCyclePart,
-  onSubmit?: (content: string) => void,
+  onSubmit?: PrimitiveSubmit,
   superseded: ReadonlySet<object> = new Set(),
 ) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
@@ -139,6 +140,38 @@ describe("PrCyclePrimitive", () => {
     expect(onSubmit.mock.calls[0][0]).toContain("client-tests: 3 failed");
     expect(screen.getByRole("button", { name: "Repair requested" })).toBeDisabled();
     expect(mockApi.prCycle).not.toHaveBeenCalled();
+  });
+
+  it("says Repair requested only once the thread took the message", async () => {
+    let accept: (value: unknown) => void = () => undefined;
+    const onSubmit = jest.fn(() => new Promise((resolve) => (accept = resolve)));
+    renderCard({ ...PART, pre_push: "failed", pre_push_detail: "client-tests: 3 failed" }, onSubmit);
+
+    fireEvent.click(screen.getByRole("button", { name: "Repair" }));
+
+    expect(await screen.findByRole("button", { name: "Sending…" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Sending…" }));
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    await act(async () => accept(undefined));
+    expect(screen.getByRole("button", { name: "Repair requested" })).toBeDisabled();
+  });
+
+  it("toasts a refused repair and offers Repair again", async () => {
+    useToastStore.setState({ toasts: [] });
+    const onSubmit = jest
+      .fn()
+      .mockRejectedValue(new Error("Message b9e6 is not a question in this conversation, so there is nothing to answer."));
+    renderCard({ ...PART, pre_push: "failed", pre_push_detail: "client-tests: 3 failed" }, onSubmit);
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Repair" }));
+    });
+
+    const [toast] = useToastStore.getState().toasts;
+    expect(toast).toMatchObject({ tone: "error", title: "Send message failed" });
+    expect(toast.message).toContain("not a question");
+    expect(screen.queryByRole("button", { name: "Repair requested" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Repair" })).toBeEnabled();
   });
 
   it("offers no repair outside a thread", () => {
