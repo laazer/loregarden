@@ -2,10 +2,16 @@
 
 Such an entry can only pass or fail a full CI run over a diff of nothing, and
 it holds the head slot while it does: #1406 cost eleven checks including four
-server shards, #1437 the same, and both were withdrawn by hand. The publish
-writer now refuses to cut one (`publish_tree._nothing_to_publish`), so a row
-in this state is a defect — a PR admitted by number, or an entry staged before
-that guard existed — and the repair withdraws it.
+server shards, #1437 the same, and both were withdrawn by hand.
+
+The guard sits where the tree is cut: the queue's own staging
+(`MergeQueueLoop._nothing_to_land`) withdraws such an entry before pushing
+anything, whoever enqueued it (lg-monitor-escalations-3432). The publish asks
+first too (`publish_tree._nothing_to_publish`), and again after verifying its
+cut, but its answer is about the base as it was then: 817's #1508 was admitted
+after its base took the same work by #1505 while the publish waited to verify,
+and staged empty twice on 2026-12-18. So a row in this state is a defect, and
+the repair withdraws it.
 
 The equality is read on tree object ids: the staged commit's own
 ``staged_tree`` against the tree of the base tip it was cut on. A diff of paths
@@ -57,6 +63,14 @@ def _repo_root(session: Session, entry: MergeQueueEntry, roots: dict[str, Path])
     return root
 
 
+def empty_diff_detail(pr_number: int, staged_sha: str, staged_tree: str, base_sha: str) -> str:
+    """The sentence for a cut whose tree is its base tip's: the detector's and the queue's."""
+    return (
+        f"PR #{pr_number} stages {staged_sha[:12]}, whose tree {staged_tree[:12]} is the "
+        f"tree of the base tip {base_sha[:12]} it was cut on: the diff is empty"
+    )
+
+
 def entries_staging_their_base_tree(session: Session) -> list[Violation]:
     """Live entries whose staged tree is the tree of the base tip they were cut on."""
     violations: list[Violation] = []
@@ -81,10 +95,8 @@ def entries_staging_their_base_tree(session: Session) -> list[Violation]:
                 subject_id=entry.id,
                 ticket_id=entry.ticket_id,
                 entered_at=entry.state_changed_at,
-                detail=(
-                    f"PR #{entry.pr_number} stages {entry.staged_sha[:12]}, whose tree "
-                    f"{entry.staged_tree[:12]} is the tree of the base tip "
-                    f"{entry.staged_base_sha[:12]} it was cut on: the diff is empty"
+                detail=empty_diff_detail(
+                    entry.pr_number, entry.staged_sha, entry.staged_tree, entry.staged_base_sha
                 ),
             )
         )
@@ -114,16 +126,16 @@ def withdraw_empty_stagings(session: Session, violations: Sequence[Violation]) -
 
 NO_LIVE_ENTRY_STAGES_AN_EMPTY_DIFF = Invariant(
     name="no_live_entry_stages_an_empty_diff",
-    ticket="lg-carry-product-3358",
+    ticket="lg-monitor-escalations-3432",
     statement=(
         "no live merge-queue entry stages a tree equal to the tree of the base tip it was cut on"
     ),
     detect=entries_staging_their_base_tree,
     repair=withdraw_empty_stagings,
     reentry=InvariantReentry.DEFECT,
-    since=date(2026, 12, 16),
+    since=date(2026, 12, 19),
     prevented_by=(
-        "server/tests/test_publish_empty_tree.py::"
-        "test_a_tree_whose_merge_equals_the_base_tip_cuts_nothing"
+        "server/tests/test_merge_queue_empty_staging.py::"
+        "test_an_entry_whose_cut_is_the_base_tips_own_tree_is_withdrawn_unpushed"
     ),
 )

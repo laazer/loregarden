@@ -95,6 +95,41 @@ def test_a_tree_whose_merge_equals_the_base_tip_cuts_nothing(session, workspace,
     )
 
 
+def test_a_base_that_takes_the_tree_during_verification_is_not_published_to(
+    session, workspace, repo
+):
+    """lg-monitor-escalations-3432: the base moved while the cut waited to be verified.
+
+    817's publish fetched main, found the tree non-empty against it, and then
+    waited over half an hour in line for host capacity to verify its cut. #1505
+    — the same tree's earlier PR — merged in between, and the publish pushed and
+    enqueued #1508 anyway: a PR whose diff against the base it targets was
+    empty. The question is asked again of the base as it stands at the push.
+    """
+    ms, child, _ = landed_tree(session, workspace, repo)
+    verify = publish_tree_module._verify_cut
+
+    def verify_while_the_base_takes_it(*args, **kwargs):
+        squash_onto_remote_main(repo)
+        return verify(*args, **kwargs)
+
+    with (
+        mock.patch.object(publish_tree_module, "_verify_cut", verify_while_the_base_takes_it),
+        mock.patch.object(git_automation, "_gh", side_effect=fake_gh()) as gh,
+    ):
+        before = _remote_refs(repo)
+        outcome = publish_tree(session, ms, workspace)
+
+    assert outcome.ok and outcome.skipped, outcome.detail
+    assert outcome.pr_url == ""
+    assert "adds nothing to main" in outcome.detail
+    gh.assert_not_called()
+    assert _remote_refs(repo) == before, "no publish ref was pushed"
+    assert _entries(session) == [], "nothing was enqueued"
+    session.refresh(child)
+    assert child.on_base_sha == rev(repo, "refs/remotes/origin/main")
+
+
 def test_a_tree_that_really_differs_still_publishes(session, workspace, repo):
     """AC 3: the guard answers only about an empty tree; a real change goes as before."""
     ms, _, target = landed_tree(session, workspace, repo)
