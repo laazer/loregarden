@@ -45,6 +45,14 @@ class ArtifactKind(StrEnum):
     #: A handoff no gate checked. A notice, not a failure: it was filed as
     #: `error` until 2026-10, where it read as a block on tickets that were fine.
     HANDOFF_NOT_VALIDATED = "handoff_not_validated"
+    #: A `ui-design` pass whose component check examined nothing, because the
+    #: shared block library could not be read, carrying the written reason it
+    #: could not (`services.block_catalog_notice`). A notice and not a failure,
+    #: on `HANDOFF_NOT_VALIDATED`'s precedent: the stage passed, and the row
+    #: records an ABSENCE of a check rather than anything violated. Its own kind
+    #: so the Outputs tab's Kind filter — built from the live rows' kinds —
+    #: answers "was the component set actually checked?" with no new control.
+    COMPONENT_SET_NOT_CHECKED = "component_set_not_checked"
     #: A pull request this run opened.
     PR = "pr"
     #: A gate evaluation recorded against a workflow transition.
