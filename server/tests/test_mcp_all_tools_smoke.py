@@ -267,6 +267,7 @@ def _args_for(
     initiative_id: str,
     chat_session_id: str = "",
     completed_ticket_id: str = "",
+    image_path: str = "",
 ) -> dict | None:
     """Minimal well-formed arguments per tool, mirroring each schema's `required`."""
     ws = "loregarden"
@@ -516,12 +517,24 @@ def _args_for(
             "chat_session_id": chat_session_id,
             "criteria": ["Smoke criterion"],
         },
+        # Holds a draft for review only; nothing is created until the operator's Create.
+        "loregarden_propose_ticket_plan": {
+            "chat_session_id": chat_session_id,
+            "title": "Smoke plan",
+            "items": [{"ref": "m", "work_item_type": "milestone", "title": "Smoke milestone"}],
+        },
         # Named refuse payload (ok: false) for the same reason the wait below
         # answers one: this smoke thread has no RUNNING turn, so there is no
         # commit for the trailer and nothing is stored.
         "loregarden_declare_turn_ticket": {
             "chat_session_id": chat_session_id,
             "ticket_id": ticket_id,
+        },
+        # A real PNG on disk: the store sniffs the bytes, so a fake path errors.
+        "loregarden_attach_chat_image": {
+            "chat_session_id": chat_session_id,
+            "path": image_path,
+            "caption": "smoke",
         },
         # Named refuse payload (ok: false), not a spawn. pid 1 is not ALIVE as
         # this wait's child, so the tool answers without starting a process.
@@ -614,6 +627,13 @@ def _memory_node_id(client, title: str) -> str:
     return node_id
 
 
+def _smoke_png(directory: Path) -> Path:
+    """A real PNG for `loregarden_attach_chat_image`, which sniffs the bytes."""
+    path = directory / "smoke.png"
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 32)
+    return path
+
+
 def _feature_loop_chat(client: TestClient) -> str:
     """A chat thread running a feature loop, for the criteria proposal tool."""
     chats = "/api/workspaces/loregarden/baxter-chat/sessions"
@@ -623,7 +643,7 @@ def _feature_loop_chat(client: TestClient) -> str:
     return chat_session_id
 
 
-def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
+def test_every_advertised_tool_is_callable(client: TestClient, isolated_db, tmp_path):
     """Call each tool once with well-formed args; none may return a JSON-RPC error.
 
     Ordering matters: an orchestration run must exist before stage tools, and a run_id must
@@ -702,6 +722,7 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
     initiative_id = initiative.json()["id"]
 
     chat_session_id = _feature_loop_chat(client)
+    smoke_png = _smoke_png(tmp_path)
 
     ordered = [
         "loregarden_get_ticket",
@@ -745,6 +766,8 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
         "loregarden_propose_feature_criteria",
         "loregarden_register_chat_wait",
         "loregarden_declare_turn_ticket",
+        "loregarden_attach_chat_image",
+        "loregarden_propose_ticket_plan",
         "loregarden_set_initiative_autopilot",
         "loregarden_start_initiative_work",
         "loregarden_mark_needs_person",
@@ -836,6 +859,7 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db):
             initiative_id,
             chat_session_id,
             completed_ticket_id,
+            str(smoke_png),
         )
         if args is None:
             failures.append(f"{tool}: no args defined in the smoke table")

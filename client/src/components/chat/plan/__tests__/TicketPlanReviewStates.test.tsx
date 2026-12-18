@@ -7,17 +7,17 @@
  * characters, because that copy is the recovery instruction a half-committed
  * plan leaves behind — a paraphrase of it is a different instruction.
  *
- * Props this file adds to the contract `TicketStudioPlanReview.test.tsx` states:
+ * Props this file adds to the contract `TicketPlanReview.test.tsx` states:
  * `isLoading`, `error`, `onResume`, `onScope`, `onClearFilters`.
  */
 
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
-import { TicketStudioPlanReview } from "../TicketStudioPlanReview";
-import { PLAN_WORKSPACES } from "../../../test/fixtures/planReviewProdShape";
+import { TicketPlanReview } from "../TicketPlanReview";
+import { PLAN_WORKSPACES } from "../../../../test/fixtures/planReviewProdShape";
 
-import type { TicketStudioDraftItem } from "../../../api/types";
+import type { TicketStudioDraftItem } from "../../../../api/types";
 
 function item(ref: string, overrides: Partial<TicketStudioDraftItem> = {}): TicketStudioDraftItem {
   return {
@@ -36,7 +36,7 @@ function item(ref: string, overrides: Partial<TicketStudioDraftItem> = {}): Tick
   };
 }
 
-type Props = React.ComponentProps<typeof TicketStudioPlanReview>;
+type Props = React.ComponentProps<typeof TicketPlanReview>;
 
 function renderReview(props: Partial<Props> = {}) {
   const handlers = {
@@ -47,7 +47,7 @@ function renderReview(props: Partial<Props> = {}) {
     onScope: jest.fn(),
   };
   const view = render(
-    <TicketStudioPlanReview
+    <TicketPlanReview
       items={[item("a")]}
       documents={[]}
       planWorkspaces={[...PLAN_WORKSPACES]}
@@ -105,7 +105,7 @@ describe("loading", () => {
 
     await user.selectOptions(screen.getByLabelText(/Workspace/i), "tinkercg");
     rerender(
-      <TicketStudioPlanReview
+      <TicketPlanReview
         items={[
           item("home", { workspace_slug: "loregarden", title: "Home item" }),
           item("away", { workspace_slug: "tinkercg", title: "Away item" }),
@@ -299,7 +299,7 @@ describe("a failed or interrupted commit", () => {
     await user.selectOptions(screen.getByLabelText(/Workspace/i), "tinkercg");
 
     rerender(
-      <TicketStudioPlanReview
+      <TicketPlanReview
         items={[
           item("home", { workspace_slug: "loregarden", title: "Home item" }),
           item("away", { workspace_slug: "tinkercg", title: "Away item" }),

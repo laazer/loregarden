@@ -23,11 +23,11 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.services.git import git_automation
-from loregarden.services.git.git_merge_noco import merge_tips
+from loregarden.services.git.git_merge_noco import merge_tips, read_branch_tips
 from loregarden.services.land_verification import land_verifier
 from loregarden.services.publish_ref import publish_ref_for
 from loregarden.services.publish_tree import publish_tree
-from loregarden.services.target_branch import read_branch_tips, resolve_target_branch
+from loregarden.services.target_branch import resolve_target_branch
 from sqlmodel import Session, select
 from tests.repo_paths import OWN_CHECKOUT_ROOT
 from tests.test_tree_ux_section import FakeGitHub

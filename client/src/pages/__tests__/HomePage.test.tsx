@@ -4,7 +4,7 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 
 import { api, type Approval, type TicketSummary } from "../../api/client";
 import { dockerApi } from "../../api/dockerApi";
-import { HOME_BAXTER_PROMPT_KEY } from "../../lib/homeBaxter";
+import { HOME_BAXTER_PROMPT_KEY, takeHomeBaxterWorkspaces } from "../../lib/homeBaxter";
 import { peekTicket } from "../../state/ticketPeekStore";
 import { capacityStatus, lease } from "../../test/dockerFixtures";
 import { useUiStore } from "../../state/uiStore";
@@ -25,6 +25,8 @@ jest.mock("../../api/client", () => {
       monitorFindings: jest.fn(),
       createBaxterChatSession: jest.fn(),
       sendBaxterChatMessage: jest.fn(),
+      workspaces: jest.fn(),
+      initiatives: jest.fn(),
     },
   };
 });
@@ -116,6 +118,13 @@ describe("HomePage", () => {
     mockedApi.doneTicketShip.mockResolvedValue(EMPTY_SHIPS);
     mockedCapacity.mockResolvedValue(capacityStatus());
     mockedPeek.mockClear();
+    mockedApi.workspaces.mockResolvedValue([
+      { id: "w1", slug: "loregarden", archived_at: null },
+      { id: "w2", slug: "blobert", archived_at: null },
+    ] as never);
+    mockedApi.initiatives.mockResolvedValue([]);
+    useUiStore.setState({ chatScope: "", newChatWorkspaceSlugs: [], baxterChatSessionId: "" });
+    takeHomeBaxterWorkspaces();
     useUiStore.getState().setWorkspace("all");
   });
 
@@ -629,6 +638,30 @@ describe("HomePage", () => {
       expect(sessionStorage.getItem(HOME_BAXTER_PROMPT_KEY)).toBe("Triage stuck tickets");
       expect(screen.getByText("Baxter chat")).toBeInTheDocument();
     });
+  });
+
+  it("carries the workspaces picked in its composer to the chat, and leaves the chat's scope alone until then", async () => {
+    useUiStore.setState({ chatScope: "loregarden", baxterChatSessionId: "open-thread" });
+    renderHome();
+    const trigger = screen.getByRole("button", { name: /^Workspaces this chat covers/ });
+    expect(trigger).toHaveTextContent("loregarden");
+
+    fireEvent.click(trigger);
+    fireEvent.click(await screen.findByRole("checkbox", { name: "blobert" }));
+    expect(trigger).toHaveTextContent("loregarden + 1");
+    // Picking is a draft: the chat page keeps the thread it has open.
+    expect(useUiStore.getState()).toMatchObject({
+      chatScope: "loregarden",
+      baxterChatSessionId: "open-thread",
+    });
+
+    fireEvent.change(screen.getByPlaceholderText("What should we ship today?"), {
+      target: { value: "Where are we?" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Ask Baxter/i }));
+
+    await waitFor(() => expect(screen.getByText("Baxter chat")).toBeInTheDocument());
+    expect(takeHomeBaxterWorkspaces()).toEqual(["loregarden", "blobert"]);
   });
 
   it("fills the composer from a quick-prompt chip without navigating away", () => {

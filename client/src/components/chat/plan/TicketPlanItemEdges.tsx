@@ -15,13 +15,13 @@
 
 import { useId, useState } from "react";
 
-import { Button } from "../ui/Button";
-import { Input } from "../ui/Input";
-import { Select } from "../ui/Select";
+import { Button } from "../../ui/Button";
+import { Input } from "../../ui/Input";
+import { Select } from "../../ui/Select";
 
-import type { TicketStudioDraftItem } from "../../api/types";
+import type { TicketStudioDraftItem } from "../../../api/types";
 
-import "./TicketStudioDraftEdges.css";
+import "./TicketPlanItemEdges.css";
 
 export type DraftEdgeKind = "dependency" | "relation";
 
@@ -40,7 +40,7 @@ const COPY: Record<DraftEdgeKind, { picker: string; byId: string; add: string; r
   },
 };
 
-export function TicketStudioDraftEdges({
+export function TicketPlanItemEdges({
   kind,
   refs,
   options,

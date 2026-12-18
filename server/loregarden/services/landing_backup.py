@@ -74,6 +74,7 @@ from loregarden.models.domain import InvariantReentry, Workspace
 from loregarden.services.active_workspaces import active_workspaces
 from loregarden.services.backup_push_record import clear_refusal, record_refusal, refusal_at
 from loregarden.services.git.git_subprocess import run_git, run_git_to_deadline
+from loregarden.services.git.remote_base import REMOTE, has_origin
 from loregarden.services.invariants import Invariant, Violation
 from loregarden.services.publish_ref import INTEGRATION_PREFIX
 from loregarden.services.push_checkout import (
@@ -87,7 +88,6 @@ from sqlmodel import Session
 
 logger = logging.getLogger(__name__)
 
-REMOTE = "origin"
 #: A push of a branch carrying a milestone's whole history can be large.
 PUSH_TIMEOUT_SECONDS = 600
 #: The repair's own pushes get longer than a landing's: nobody waits on them, and a
@@ -125,16 +125,6 @@ def integration_tips(repo_root: Path) -> dict[str, str]:
         if name:
             tips[name] = sha
     return tips
-
-
-def has_origin(repo_root: Path) -> bool:
-    """Whether the repository has a remote named `REMOTE`. Raises RuntimeError when git cannot say."""
-    listed = run_git(["remote"], cwd=str(repo_root), check=False, capture_output=True, text=True)
-    if listed.returncode != 0:
-        raise RuntimeError(
-            f"git remote failed in {repo_root}: {(listed.stderr or listed.stdout).strip()}"
-        )
-    return REMOTE in listed.stdout.split()
 
 
 def _no_origin_detail(slug: str) -> str:

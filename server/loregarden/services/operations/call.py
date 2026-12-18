@@ -16,6 +16,7 @@ from loregarden.services.operations.block_catalog_operations import (
 )
 from loregarden.services.operations.canary_operations import CANARY_OPERATIONS
 from loregarden.services.operations.canary_purge_operations import CANARY_PURGE_OPERATIONS
+from loregarden.services.operations.chat_capture_operations import CHAT_CAPTURE_OPERATIONS
 from loregarden.services.operations.chat_history_operations import CHAT_HISTORY_OPERATIONS
 from loregarden.services.operations.chat_ticket_operations import CHAT_TICKET_OPERATIONS
 from loregarden.services.operations.chat_wait_operations import CHAT_WAIT_OPERATIONS
@@ -62,6 +63,7 @@ from loregarden.services.operations.ticket_checkout_release_operations import (
 )
 from loregarden.services.operations.ticket_links import TICKET_LINKS
 from loregarden.services.operations.ticket_lists import TICKET_LISTS
+from loregarden.services.operations.ticket_plan_operations import TICKET_PLAN_OPERATIONS
 from loregarden.services.operations.ticket_reads import TICKET_READS
 from loregarden.services.operations.ticket_requeue import TICKET_REQUEUE
 from loregarden.services.operations.ticket_writes import TICKET_WRITES
@@ -108,6 +110,7 @@ OPERATIONS: Mapping[OperationId, Operation] = {
         *VERSION_OPERATIONS,
         *CHAT_WAIT_OPERATIONS,
         *CHAT_HISTORY_OPERATIONS,
+        *CHAT_CAPTURE_OPERATIONS,
         *CLAUDE_LOGIN_OPERATIONS,
         *CANARY_OPERATIONS,
         *REVIEW_OPERATIONS,
@@ -131,6 +134,7 @@ OPERATIONS: Mapping[OperationId, Operation] = {
         *FINDING_OCCURRENCE_OPERATIONS,
         *WRONG_RESULT_OPERATIONS,
         *CHAT_TICKET_OPERATIONS,
+        *TICKET_PLAN_OPERATIONS,
     )
 }
 

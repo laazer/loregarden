@@ -349,20 +349,28 @@ class ReviewShot(BaseModel):
 
 
 class ReviewShotsPart(BaseModel):
-    """Screenshots a stage captured for a ticket, shown to the operator in chat.
+    """Stored screenshots, shown to the operator in chat.
 
-    Names stored captures, never a path or URL: an agent shows a picture by
-    attaching it as evidence first (``loregarden_attach_evidence``,
-    ``review.screenshots``), which copies the file in. A file the agent only
-    reads with its own tools reaches nobody else.
+    Names stored captures, never a path or URL, filed under exactly one owner:
+    a ticket (a stage attached them as evidence, ``loregarden_attach_evidence``)
+    or a chat session (a chat turn stored them, ``loregarden_attach_chat_image``).
+    Both copy the file in; a file the agent only reads with its own tools
+    reaches nobody else.
     """
 
     model_config = ConfigDict(extra="forbid")
 
     primitive: Literal["review_shots"] = "review_shots"
-    ticket_id: str = Field(pattern=_CAPTURE_TICKET_PATTERN)
+    ticket_id: str | None = Field(default=None, pattern=_CAPTURE_TICKET_PATTERN)
+    chat_session_id: str | None = Field(default=None, pattern=_CAPTURE_TICKET_PATTERN)
     shots: list[ReviewShot] = Field(min_length=1, max_length=12)
     title: str | None = None
+
+    @model_validator(mode="after")
+    def _one_owner(self) -> ReviewShotsPart:
+        if (self.ticket_id is None) == (self.chat_session_id is None):
+            raise ValueError("review_shots names exactly one of ticket_id or chat_session_id")
+        return self
 
 
 class ResearchCandidatesPart(BaseModel):
@@ -429,6 +437,18 @@ class PrCyclePart(BaseModel):
     title: str | None = None
 
 
+class TicketPlanPart(BaseModel):
+    """A ticket tree Baxter proposed, read from the plan by id for the operator to review.
+
+    Carries only the id: the card reads the draft as stored, the operator's edits
+    included, and creating it is the card's Create button.
+    """
+
+    primitive: Literal["ticket_plan"] = "ticket_plan"
+    plan_id: str = Field(min_length=1)
+    title: str | None = None
+
+
 ChatPart = Annotated[
     TextPart
     | ThinkingPart
@@ -461,7 +481,8 @@ ChatPart = Annotated[
     | ResearchClaimPart
     | ResearchProjectPart
     | ResearchDiffPart
-    | PrCyclePart,
+    | PrCyclePart
+    | TicketPlanPart,
     Field(discriminator="primitive"),
 ]
 
@@ -499,5 +520,6 @@ KNOWN_PRIMITIVES = frozenset(
         "research_project",
         "research_diff",
         "pr_cycle",
+        "ticket_plan",
     }
 )

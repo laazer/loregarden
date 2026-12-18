@@ -124,7 +124,9 @@ class McpTool(StrEnum):
     RECORD_FRICTION = "loregarden_record_friction"
     RECORD_WRONG_RESULT = "loregarden_record_wrong_result"
     DECLARE_TURN_TICKET = "loregarden_declare_turn_ticket"
+    ATTACH_CHAT_IMAGE = "loregarden_attach_chat_image"
     RECORD_OCCURRENCE = "loregarden_record_occurrence"
+    PROPOSE_TICKET_PLAN = "loregarden_propose_ticket_plan"
 
     @classmethod
     def try_parse(cls, name: str) -> McpTool | None:
@@ -384,6 +386,8 @@ CONTROL_PLANE_WRITE_MCP_TOOLS: frozenset[McpTool] = frozenset(
         McpTool.PROPOSE_INITIATIVE_SCHEDULE,
         # Same: chat feature-loop criteria are drafts until the operator accepts them.
         McpTool.PROPOSE_FEATURE_CRITERIA,
+        # Same: a chat's ticket plan is a draft until the operator presses Create.
+        McpTool.PROPOSE_TICKET_PLAN,
         # A tag that keeps the autopilot away from a ticket; it starts nothing.
         McpTool.MARK_NEEDS_PERSON,
         McpTool.APPEND_LEARNING,
@@ -510,6 +514,12 @@ CHAT_WAIT_MCP_TOOLS: frozenset[McpTool] = frozenset({McpTool.REGISTER_CHAT_WAIT}
 #: made mid-turn, and an inbox click would expire the turn that has to publish it.
 CHAT_DECLARATION_MCP_TOOLS: frozenset[McpTool] = frozenset({McpTool.DECLARE_TURN_TICKET})
 
+#: An image a chat turn shows the operator, copied into its thread's capture
+#: store. Auto-approved for the same reason as the two above: the picture is
+#: the turn's answer, and an inbox click would expire the turn that shows it.
+#: It writes only inside that store, and only a file that sniffs as an image.
+CHAT_CAPTURE_MCP_TOOLS: frozenset[McpTool] = frozenset({McpTool.ATTACH_CHAT_IMAGE})
+
 #: Asking an earlier stage one question. Auto-approved, in a set of its own
 #: because it spends money: it runs a model turn, which no set above does. What
 #: that turn can do is fixed by the handler, not the caller: Read/Glob/Grep in
@@ -539,6 +549,7 @@ AUTO_APPROVED_MCP_TOOLS: frozenset[McpTool] = (
     | LOCAL_INSTANCE_WRITE_MCP_TOOLS
     | CHAT_WAIT_MCP_TOOLS
     | CHAT_DECLARATION_MCP_TOOLS
+    | CHAT_CAPTURE_MCP_TOOLS
     | STAGE_ASK_MCP_TOOLS
     | INTEGRATION_REPAIR_MCP_TOOLS
 )
@@ -649,6 +660,12 @@ ORCHESTRATED_DENIED_MCP_TOOLS: frozenset[McpTool] = frozenset(
         # Chat-only for the same reason: a stage publishes under its ticket's
         # own subject, which already carries the trailer.
         McpTool.DECLARE_TURN_TICKET,
+        # Chat-only: a stage shows its screenshots as evidence on its ticket
+        # (`loregarden_attach_evidence`), where its review reads them.
+        McpTool.ATTACH_CHAT_IMAGE,
+        # Chat-only: a plan is reviewed in the chat it was proposed in, and a
+        # stage has no chat to show it in.
+        McpTool.PROPOSE_TICKET_PLAN,
         # The stored steps run in the server's own process, with its network and
         # none of a stage's sandbox, in every later tree of the workspace. An agent
         # setting them would run what it liked outside the sandbox it is in.

@@ -231,6 +231,11 @@ export const BASELINE: readonly BaselineEntry[] = [
     note: "tab stop in the subtree: <Button> components/chat/ChatArtifactsList.tsx:42",
   },
   {
+    selector: ".chat-ws-picker-panel",
+    reason: "focusable-descendant",
+    note: "tab stop in the subtree: <Input> checkboxes and <Button> components/chat/ChatWorkspacePicker.tsx",
+  },
+  {
     selector: ".ticket-chat-messages",
     reason: "focusable-descendant",
     note: "tab stop in the subtree: <button> components/chat/MarkdownContent.tsx:114",
@@ -399,12 +404,17 @@ export const BASELINE: readonly BaselineEntry[] = [
   {
     selector: ".plan-review-created",
     reason: "focusable-descendant",
-    note: "tab stop in the subtree: <a> components/studio/TicketStudioPlanReview.tsx:401",
+    note: "tab stop in the subtree: <a> components/chat/plan/TicketPlanReview.tsx:401",
   },
   {
     selector: ".plan-review-table-wrap",
     reason: "focusable-descendant",
-    note: "tab stops in the subtree: row checkboxes and title buttons, components/studio/TicketStudioPlanReview.tsx",
+    note: "tab stops in the subtree: row checkboxes and title buttons, components/chat/plan/TicketPlanReview.tsx",
+  },
+  {
+    selector: ".ticket-plan-table .plan-review-table-wrap",
+    reason: "focusable-descendant",
+    note: "tab stops in the subtree: row checkboxes and title buttons, components/chat/plan/TicketPlanReview.tsx",
   },
   {
     selector: ".plan-gantt-scroll",

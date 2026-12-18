@@ -21,6 +21,7 @@ from loregarden.mcp.block_catalog_tools import (
 from loregarden.mcp.block_ticket_args import normalize_block_ticket
 from loregarden.mcp.branch_moves_tool import TOOL_DEFINITION as BRANCH_MOVES_TOOL_DEFINITION
 from loregarden.mcp.canary_purge_tool import TOOL_DEFINITIONS as CANARY_PURGE_TOOL_DEFINITIONS
+from loregarden.mcp.chat_capture_tool import TOOL_DEFINITIONS as CHAT_CAPTURE_TOOL_DEFINITIONS
 from loregarden.mcp.chat_ticket_tool import TOOL_DEFINITIONS as CHAT_TICKET_TOOL_DEFINITIONS
 from loregarden.mcp.checkout_release_tool import (
     TOOL_DEFINITIONS as CHECKOUT_RELEASE_TOOL_DEFINITIONS,
@@ -77,6 +78,7 @@ from loregarden.mcp.ticket_ops_tools import (
     execute_ticket_ops_tool,
     normalize_ticket_ops_args,
 )
+from loregarden.mcp.ticket_plan_tool import TOOL_DEFINITIONS as TICKET_PLAN_TOOL_DEFINITIONS
 from loregarden.mcp.tool_args import TABLE_NORMALIZERS as _TABLE_NORMALIZERS
 from loregarden.mcp.tool_args import coerce_findings
 from loregarden.mcp.tool_args import coerce_mapping as _coerce_mapping
@@ -932,9 +934,11 @@ TOOL_DEFINITIONS.extend(INITIATIVE_MEMBERSHIP_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(
     FEATURE_LOOP_TOOL_DEFINITIONS + CHAT_WAIT_TOOL_DEFINITIONS + CHAT_TICKET_TOOL_DEFINITIONS
 )
+TOOL_DEFINITIONS.extend(CHAT_CAPTURE_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(DOCUMENT_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(SURVEY_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(BLOCK_CATALOG_TOOL_DEFINITIONS)
+TOOL_DEFINITIONS.extend(TICKET_PLAN_TOOL_DEFINITIONS)
 
 # An operation's tool declares no schema of its own: it is generated from the
 # operation's args model, which validates the call (`mcp/operation_schemas.py`).

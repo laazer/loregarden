@@ -13,8 +13,8 @@ from loregarden.mcp.tools import execute_tool
 from loregarden.models.domain import Ticket
 from loregarden.models.domain.friction_enums import FrictionExit, FrictionRole
 from loregarden.models.domain.friction_tables import FrictionEvidence, FrictionLoop
-from loregarden.services.canary_purge import purge_ticket_rows
 from loregarden.services.friction.orphans import FRICTION_LOOPS_KEEP_THEIR_EVIDENCE
+from loregarden.services.tickets.ticket_rows import purge_ticket_rows
 from sqlmodel import Session, select
 from tests.friction_helpers import (  # noqa: F401 - fixtures by name
     RECORD_TOOL,

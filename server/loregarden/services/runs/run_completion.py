@@ -22,7 +22,6 @@ import json
 import logging
 from typing import TYPE_CHECKING
 
-from loregarden.agents.registry import REPAIR_AGENT_ID
 from loregarden.core.event_bus import event_bus
 from loregarden.core.workflow_loader import stage_display_name
 from loregarden.core.workflow_terminal import is_terminal_stage
@@ -70,6 +69,7 @@ from loregarden.services.provider_fallback import (
 )
 from loregarden.services.read_evidence import record_read_evidence
 from loregarden.services.recheck_round import prior_findings
+from loregarden.services.repair_pass_clearing import clear_what_the_block_left
 from loregarden.services.runs.run_failure import classify_run_failure
 from loregarden.services.runs.run_log_stream import finalize_run_log_artifact
 from loregarden.services.runs.run_provider_recovery import (
@@ -84,6 +84,7 @@ from loregarden.services.runs.run_report_settlement import (
 from loregarden.services.runs.run_stage_block import run_blocking_issue, settle_run_block
 from loregarden.services.runs.run_worktree_commit import commit_succeeded_run_worktree
 from loregarden.services.spec_snapshot import record_spec_drift
+from loregarden.services.stage_block_decisions import stage_has_an_outstanding_block
 from loregarden.services.stages.stage_report import (
     StageReport,
     final_agent_message,
@@ -118,11 +119,34 @@ def _stage_report_artifact(stage_key: str, report: StageReport) -> dict:
 
 
 def _note_repair_if_it_was_one(
-    orch: OrchestrationService, ticket: Ticket, run: AgentRun, report
+    orch: OrchestrationService,
+    ticket: Ticket,
+    run: AgentRun,
+    report,
+    *,
+    answered_a_block: bool,
 ) -> None:
-    """The repair turn passed: the block is gone; say so in the history (750)."""
-    if run.agent_id == REPAIR_AGENT_ID and report is not None:
-        record_repair_outcome(orch.session, ticket, run, summary=report.reroute_context)
+    """The repair turn passed: the block is gone; settle it everywhere (750).
+
+    Called from the end of `_advance_clean_exit`, inside the branch that
+    actually passed — not beside it in `advance_stage_after_run`, where it used
+    to run after that function had already returned early on a *new* failure.
+    lg-carry-product-831 is that: the pass cleared the block, the commit hooks
+    then failed and re-blocked the stage, and this still recorded a repaired
+    decision over the fresh refusal.
+
+    `record_repair_outcome` judges the pass (a `pass` naming unmet criteria or
+    carrying a `blocked_kind` is not one) and says whether it accepted it; only
+    then is there a settled block whose leftovers to clear.
+
+    `answered_a_block` is read at the top of `_advance_clean_exit`, before
+    `set_stage_status` clears `block_kind` and the `blocking_issues` clear below
+    it: a repair turn armed behind no block — the landing resolver's and the
+    CI-fix dispatch's, which pin the same agent through the same
+    `arm_repair_turn` — has repaired nobody's block and settles nothing.
+    """
+    if record_repair_outcome(orch.session, ticket, run, report, answered_a_block=answered_a_block):
+        clear_what_the_block_left(orch.session, ticket, run)
 
 
 def _classify_raw_failure(
@@ -381,6 +405,11 @@ def _advance_clean_exit(
     stages,
 ) -> Approval | None:
     """Settle a run whose CLI exited 0, returning any gate approval it created."""
+    # Read before anything below clears what recorded the block: `set_stage_status`
+    # clears `block_kind` as the cursor stage leaves BLOCKED and the
+    # `blocking_issues` clear follows it, so by the time the repair arm runs the
+    # ticket no longer says whether this turn was answering anything.
+    answered_a_block = stage_has_an_outstanding_block(orch.session, ticket, run.stage_key)
     if report is None:
         # Fail closed: a clean CLI exit without a stage report used to advance
         # as pass (exit-code-only fallback). Gatekeepers that rejected in prose
@@ -451,6 +480,10 @@ def _advance_clean_exit(
             )
     set_stage_status(ticket, instance, stages, run.stage_key, stage_status)
     ticket.blocking_issues = ""
+    # Last, with the stage's new status written and the block's fields clear:
+    # the card closer reads the stage as it is now, and the rollup reads a child
+    # that is no longer blocked.
+    _note_repair_if_it_was_one(orch, ticket, run, report, answered_a_block=answered_a_block)
     return gate_approval
 
 
@@ -516,7 +549,6 @@ def advance_stage_after_run(
         report = held
     elif status == RunStatus.SUCCEEDED:
         gate_approval = _advance_clean_exit(orch, ticket, run, report, instance, stages)
-        _note_repair_if_it_was_one(orch, ticket, run, report)
     elif status == RunStatus.CANCELLED:
         # A stop is not a failure — leave the stage re-runnable with no inbox noise.
         ticket.blocking_issues = ""

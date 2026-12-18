@@ -121,6 +121,7 @@ _READ_ONLY_GIT = frozenset(
     }
 )
 _CONFIG_READS = frozenset({"--get", "--get-all", "--get-regexp", "-l", "--list"})
+_REMOTE_READS = frozenset({"", "show", "get-url"})
 _GH_WRITE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 
 
@@ -231,6 +232,10 @@ def _git_boundary(args: Sequence[str]) -> tuple[str, bool]:
         return "git config", not (_CONFIG_READS & set(rest) or len(_operands(rest)) == 1)
     if head == "symbolic-ref":
         return "git symbolic-ref", len(_operands(rest)) > 1
+    if head == "remote":
+        # Bare, `-v`, `show` and `get-url` list; `add`, `remove`, `set-url` and the rest write.
+        verb = next(iter(_operands(rest)), "")
+        return "git remote", verb not in _REMOTE_READS
     return f"git {head}", head not in _READ_ONLY_GIT
 
 

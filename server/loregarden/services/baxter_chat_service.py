@@ -66,12 +66,14 @@ from loregarden.services.baxter_chat_branch import (
     unpublished_thread_commits,
 )
 from loregarden.services.baxter_chat_focus import (
+    ChatFocusError,
     copy_focus,
     delete_focus,
     focus_view,
     load_focus,
     scope_initiative_ids,
     scope_workspace_ids,
+    set_focus,
     spans_workspaces,
 )
 from loregarden.services.baxter_chat_history import (
@@ -126,6 +128,7 @@ from loregarden.services.initiative_drive_wakes import wake_views_by_message
 from loregarden.services.runs.run_concurrency import find_active_chat_thread_run
 from loregarden.services.studio_agent_prompt import build_studio_prompt_sections
 from loregarden.services.studio_routing import ticket_stage_agent
+from loregarden.services.tickets.ticket_plans import delete_chat_plans
 from loregarden.services.triage_service import (
     TRIAGE_AGENT_ID,
     TRIAGE_CLI_PROFILE,
@@ -372,12 +375,20 @@ def list_chat_sessions(
 
 
 def create_chat_session(
-    session: Session, owner: ChatOwner, *, title: str = ""
+    session: Session,
+    owner: ChatOwner,
+    *,
+    title: str = "",
+    workspace_slugs: Sequence[str] = (),
 ) -> BaxterChatSession:
     """Open a thread in ``owner``'s archive.
 
     A global thread borrows its host workspace here, once, so every later turn
     runs in the same checkout and the thread's worktree stays in one repository.
+
+    ``workspace_slugs`` ticks the thread's focus in the same transaction, with
+    ``set_focus``'s rules: an unknown or archived name raises ``ChatFocusError``
+    and no thread is created.
     """
     if owner.scope == BaxterChatScope.WORKSPACE:
         workspace_id = owner.workspace_id
@@ -390,7 +401,15 @@ def create_chat_session(
         title=(title or "").strip() or UNTITLED_SESSION_TITLE,
     )
     session.add(row)
-    session.commit()
+    if workspace_slugs:
+        session.flush()
+        try:
+            set_focus(session, row, workspace_slugs=workspace_slugs, initiative_ids=())
+        except ChatFocusError:
+            session.rollback()
+            raise
+    else:
+        session.commit()
     session.refresh(row)
     return row
 
@@ -557,6 +576,7 @@ def delete_chat_session(
         session.delete(message)
     delete_focus(session, chat_session.id)
     delete_feature_loop(session, chat_session.id)
+    delete_chat_plans(session, chat_session.id)
     session.flush()
     session.delete(chat_session)
     session.commit()
@@ -930,7 +950,8 @@ def build_baxter_chat_prompt(
     if interactive and chat_session_id and not research:
         sections.append(
             f"This thread's chat_session_id is {chat_session_id}. Pass it as "
-            "chat_session_id when calling loregarden_register_chat_wait."
+            "chat_session_id when calling loregarden_register_chat_wait, "
+            "loregarden_attach_chat_image or loregarden_propose_ticket_plan."
         )
     if not interactive:
         sections.append(

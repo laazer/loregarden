@@ -147,6 +147,11 @@ class OperationId(StrEnum):
     CHAT_WAIT_LOG = "chat_wait_log"
     #: A Home chat thread's older messages, for "Load earlier" (`chat_history_operations.py`).
     CHAT_MESSAGES_BEFORE = "chat_messages_before"
+    #: Which archive a Home chat thread lives in, for a `/chat/<id>` link (`chat_history_operations.py`).
+    CHAT_THREAD_SCOPE = "chat_thread_scope"
+    #: An image a Home chat turn stores to show, and the page reading it (`chat_capture_operations.py`).
+    CHAT_CAPTURE_STORE = "chat_capture_store"
+    CHAT_CAPTURE = "chat_capture"
     #: Which commit the server booted on and the page loaded (`version_operations.py`).
     RUNNING_VERSION = "running_version"
     #: Claude Code's interactive login, from Settings (`claude_login_operations.py`).
@@ -230,6 +235,13 @@ class OperationId(StrEnum):
     #: What the shared UI library already provides, read at decision time rather
     #: than rendered into every prompt (`block_catalog_operations.py`).
     BLOCK_CATALOG_READ = "block_catalog_read"
+
+    #: A ticket tree Baxter proposed in a chat, and the operator's review of it
+    #: (`ticket_plan_operations.py`): propose, read, edit, create.
+    TICKET_PLAN_PROPOSE = "ticket_plan_propose"
+    TICKET_PLAN_READ = "ticket_plan_read"
+    TICKET_PLAN_DRAFT_UPDATE = "ticket_plan_draft_update"
+    TICKET_PLAN_COMMIT = "ticket_plan_commit"
 
 
 @dataclass(frozen=True)

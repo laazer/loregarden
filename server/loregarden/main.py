@@ -66,6 +66,7 @@ from loregarden.api import (
     ticket_conversation,
     ticket_handoff,
     ticket_landing,
+    ticket_plans,
     ticket_pull_request,
     ticket_studio,
     tickets,
@@ -456,6 +457,7 @@ app.include_router(editor.router, prefix="/api")
 app.include_router(branch_triage.router, prefix="/api")
 app.include_router(baxter_chat.router, prefix="/api")
 app.include_router(baxter_chat.global_router, prefix="/api")
+app.include_router(baxter_chat.lookup_router, prefix="/api")
 app.include_router(composer_notes.router, prefix="/api")
 app.include_router(views.router, prefix="/api")
 app.include_router(system.router, prefix="/api")
@@ -491,6 +493,7 @@ app.include_router(github_issues.router, prefix="/api")
 app.include_router(parallel.router)
 app.include_router(queue_lanes.router)
 app.include_router(merge_queue.router)
+app.include_router(ticket_plans.router)
 app.include_router(queue_management.router)
 app.include_router(bulk_queue_operations.router)
 app.include_router(analytics.router)
