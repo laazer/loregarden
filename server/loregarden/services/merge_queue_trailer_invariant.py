@@ -123,6 +123,21 @@ def _message_of(repo_root: Path, sha: str) -> str:
     return read.stdout
 
 
+def _resolved_base_ref(repo_root: Path, entry: MergeQueueEntry, refs: dict[str, str]) -> str:
+    """The entry's own base ref, resolved once per distinct base and cached in `refs`."""
+    base_branch = entry.base_branch
+    if base_branch not in refs:
+        refs[base_branch] = _base_ref(repo_root, base_branch)
+        if not refs[base_branch]:
+            logger.warning(
+                "merge-queue trailer: %s holds neither %s nor origin/%s",
+                repo_root,
+                base_branch,
+                base_branch,
+            )
+    return refs[base_branch]
+
+
 def landed_entries_missing_their_trailer(session: Session) -> list[Violation]:
     """Merged entries whose commit on the base names no `Ticket:` line for their ticket."""
     violations: list[Violation] = []
@@ -138,16 +153,7 @@ def landed_entries_missing_their_trailer(session: Session) -> list[Violation]:
         # `rev-parse` per distinct base rather than one per entry.
         refs: dict[str, str] = {}
         for entry, ticket in landed:
-            if entry.base_branch not in refs:
-                refs[entry.base_branch] = _base_ref(repo_root, entry.base_branch)
-                if not refs[entry.base_branch]:
-                    logger.warning(
-                        "merge-queue trailer: %s holds neither %s nor origin/%s",
-                        repo_root,
-                        entry.base_branch,
-                        entry.base_branch,
-                    )
-            base_ref = refs[entry.base_branch]
+            base_ref = _resolved_base_ref(repo_root, entry, refs)
             if not base_ref:
                 continue
             if not _on_the_base(repo_root, entry.merge_commit, base_ref):
