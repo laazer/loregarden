@@ -352,6 +352,10 @@ export interface AutoRereviewSettings {
   max_commits_ceiling: number;
   /** Reviewed repositories that are due now; queued one at a time while it is on. */
   due: number;
+  /** At most this many re-reviews start in any 24 hours, most-moved first. */
+  max_per_day: number;
+  /** Re-reviews started in the last 24 hours. */
+  started_last_day: number;
   /** The re-review queued or running now. */
   in_flight: { source_id: string; name: string; ordinal: number; status: string } | null;
   /** Sources a person took out. */
