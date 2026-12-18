@@ -18,7 +18,7 @@ from unittest import mock
 import pytest
 from loregarden.services.git import git_merge_noco
 from loregarden.services.land_ticket import LandSkip, land_ticket
-from loregarden.services.land_verification import RECEIPT_PASSED
+from loregarden.services.landing_state import RECEIPT_PASSED
 from sqlmodel import Session
 from tests import land_receipt_helpers as helpers
 from tests.land_receipt_helpers import PASSING_SUITE

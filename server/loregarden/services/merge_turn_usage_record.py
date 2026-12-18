@@ -146,4 +146,5 @@ INTEGRATION_MERGE_RUNS_RECORD_THEIR_USAGE = Invariant(
         "transcript if it is still on disk, then find the one-shot caller that built "
         "an invocation without passing a usage_sink to run_cli_agent_turn"
     ),
+    clears_resolved=True,
 )

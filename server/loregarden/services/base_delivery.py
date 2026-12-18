@@ -11,8 +11,8 @@ Gating `done` on the base would hold dependents, parents and the board on a PR
 merge that takes hours and is a person's call in some workspaces. So `done`
 keeps its meaning and this is reported beside it: `Delivery` on the ticket's
 detail, from `on_base_sha`, which `record_base_holdings` writes the first time
-the base is seen holding the work. It is a fact about history, so it is written
-once and never re-checked (`work_landed` says why a later revert does not undo it).
+the base is seen holding the work. It is a fact about history, written once per
+landing (`landing_state`; `work_landed` says why a later revert does not undo it).
 
 **How the base is seen holding it.** `work_landed.landing_commit`, which sees a
 squash publish as well as ancestry, against the remote's base (fetched at most
@@ -74,6 +74,7 @@ from loregarden.services.active_workspaces import active_workspaces
 from loregarden.services.git.git_automation_config import base_branch
 from loregarden.services.git.git_merge_noco import is_ancestor, rev
 from loregarden.services.git.git_subprocess import run_git
+from loregarden.services.landing_state import deliver
 from loregarden.services.publish_cards import pending_publish_card
 from loregarden.services.publish_ref import INTEGRATION_PREFIX
 from loregarden.services.settled_refs import settled_tips
@@ -216,8 +217,7 @@ def record_workspace(session: Session, workspace: Workspace) -> int:
     held.update(_held_on_their_own(repo_root, [t for t in awaiting if t.id not in held], bases))
     for ticket in awaiting:
         if ticket.id in held:
-            ticket.on_base_sha = held[ticket.id]
-            session.add(ticket)
+            deliver(session, ticket, held[ticket.id], commit=False)
     if held:
         session.commit()
         logger.info("Recorded %d landing(s) on the base in %s", len(held), workspace.slug)

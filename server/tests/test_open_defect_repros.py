@@ -979,3 +979,56 @@ def test_reusing_a_ticket_tree_keeps_a_row_whose_parked_copy_is_live(
     fixture.session.refresh(fixture.worktree)
     assert fixture.parked.is_dir()
     assert fixture.worktree.state is WorktreeState.ACTIVE
+
+
+class _FinishedExternalRun(NamedTuple):
+    session: Session
+    run_id: str
+
+
+@pytest.fixture
+def external_run_that_committed_work(db_session: Session, tmp_path: Path) -> _FinishedExternalRun:
+    """A claude_code run on a cut tree holding one commit of its own, finished
+    without `changed_paths`: the shape of 25 of 25 such runs since 2026-12-15."""
+    from loregarden.models.domain import AgentRun, ExternalHarness, Workspace
+    from loregarden.services.external_harness import (
+        begin_external_stage,
+        finish_external_stage,
+        start_external_orchestration,
+    )
+    from tests.worktree_helpers import cut_ticket_worktree, make_agent_stage_ticket, make_repo
+
+    repo = make_repo(tmp_path / "harness", name="project")
+    workspace = Workspace(slug="harness-paths", name="Harness", repo_path=str(repo))
+    db_session.add(workspace)
+    db_session.commit()
+    ticket = make_agent_stage_ticket(
+        db_session, workspace, external_id="lg-harness-3410", stage_key="work"
+    )
+    cut_ticket_worktree(db_session, workspace, ticket, repo)
+    orch_run = start_external_orchestration(db_session, ticket, harness=ExternalHarness.CLAUDE_CODE)
+    run = begin_external_stage(db_session, orch_run).runs[0]
+    finish_external_stage(
+        db_session,
+        db_session.get(AgentRun, run.agent_run_id),
+        transcript='<<<LOREGARDEN_STAGE_REPORT>>>\n{"status": "pass"}\n<<<END_STAGE_REPORT>>>',
+    )
+    assert db_session.get(AgentRun, run.agent_run_id).status.value == "succeeded"
+    return _FinishedExternalRun(db_session, run.agent_run_id)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="lg-workflow-integrity-3410 — open: an external run records changed paths "
+    "only when the harness sends them",
+)
+def test_an_external_run_that_committed_work_records_what_it_changed(
+    external_run_that_committed_work: _FinishedExternalRun,
+) -> None:
+    from loregarden.models.domain import AgentRun
+
+    fixture = external_run_that_committed_work
+    run = fixture.session.get(AgentRun, fixture.run_id)
+    assert run is not None
+    assert run.changed_paths_recorded_at is not None
+    assert json.loads(run.changed_paths_json or "[]")

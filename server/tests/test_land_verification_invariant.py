@@ -166,14 +166,10 @@ def test_the_invariant_is_registered_as_this_ticket_declares_it():
         "a guard marking its own homework"
     )
     assert LAND_VERIFICATION_RAN.report_only
-    # AC4 names `date(2026, 10, 23)`, the day this change lands. The bound has
-    # to be the day AFTER: six loregarden landings from earlier that same day
-    # (00:29 to 07:28) carry no receipt and fall at or after a 2026-10-23
-    # midnight bound, which is six re-entry findings and an escalation Bug on
-    # the first pass where AC10 requires zero. Reproduced against a copy of
-    # `data/loregarden.db`; `test_the_bound_is_the_day_after_the_writer_landed_not_the_day_of_it`
-    # holds those six rows.
-    assert LAND_VERIFICATION_RAN.since == date(2026, 10, 24)
+    # The first whole day after the writer reached main (#662, 2026-10-30 18:23
+    # UTC; its first receipt 20:53). 2026-10-24 was the day after the change was
+    # written, and reported 71 landings of the week before it merged.
+    assert LAND_VERIFICATION_RAN.since == date(2026, 10, 31)
     assert LAND_VERIFICATION_RAN.prevented_by == (
         "server/tests/test_land_verification_receipt.py"
         "::test_every_landing_that_records_a_landed_sha_writes_a_receipt"
@@ -377,15 +373,15 @@ def test_the_first_pass_over_productions_shape_reports_nothing(prod_shape_sessio
         "exercised by dates, not by nulls"
     )
 
-    recorded = _finding_contents(prod_shape_session)
+    assert _finding_contents(prod_shape_session), "fixture: live's findings are in the scenario"
     check = run_invariant(prod_shape_session, LAND_VERIFICATION_RAN)
 
     assert (check.found, check.reentered, check.unrepaired) == (0, 0, 0), (
-        f"{check} — the backlog is being reported; a report-only invariant "
-        "re-reports it on every 30-second pass"
+        f"{check} — the backlog is being reported"
     )
-    # The scenario holds the findings live already had; the pass adds and bumps none.
-    assert _finding_contents(prod_shape_session) == recorded
+    # Live's findings name violations the detector does not find: a report-only
+    # finding stands only while its violation does, so the pass clears them.
+    assert _finding_contents(prod_shape_session) == {}
     assert _escalations(prod_shape_session) == []
 
 
@@ -852,18 +848,32 @@ def test_an_armed_workspaces_landings_are_judged_beside_the_off_workspaces_one_f
     assert verified.id not in _subjects(session)
 
 
-def test_a_disabled_receipt_in_an_armed_workspace_is_still_an_unverified_landing(
+def _override_off(session: Session, ticket: Ticket) -> None:
+    ticket.git_automation_json = json.dumps({"land_verify_commands": []})
+    session.add(ticket)
+    session.commit()
+
+
+def test_a_disabled_receipt_a_tickets_own_override_wrote_is_an_unverified_landing(
     session, workspace
 ):
-    """The exact row `land_ticket` writes when verification is off, dated after
-    `since`, in a workspace that IS armed. The landing is unverified and a person
-    has to judge it — this is the one state the workspace predicate must not
-    swallow along with the off workspace's.
-    """
+    """The ticket turned verification off for itself in an armed workspace: a
+    person has to judge it, and the workspace's off reading must not swallow it."""
     ticket = _landed(session, workspace, "lg-armed-disabled-1", days_from_since=2)
+    _override_off(session, ticket)
     _receipt(session, ticket, DISABLED, outcome="disabled")
 
     assert _subjects(session) == {ticket.id}
+
+
+def test_a_landing_made_before_its_workspace_was_armed_is_covered(session, workspace):
+    """loremaker and blobert landed with `disabled` receipts until #983 armed
+    them on 2026-11-26; their off state was reported then, once per workspace,
+    and their landings are not each a violation for ever after."""
+    ticket = _landed(session, workspace, "lmkr-before-armed-1", days_from_since=2)
+    _receipt(session, ticket, DISABLED, outcome="disabled")
+
+    assert _subjects(session) == set()
 
 
 # ---------------------------------------------------------------------------
@@ -917,6 +927,7 @@ def test_a_ticket_that_wrote_nothing_still_needs_a_contained_receipt(session, wo
     """Writing nothing is not a verdict: a `disabled` landing that merged a
     candidate nobody ran is unverified whatever the runs recorded."""
     ticket = _landed(session, workspace, "lg-contained-4")
+    _override_off(session, ticket)
     _run(session, ticket, wrote=[])
     _receipt(session, ticket, DISABLED, outcome="disabled")
 

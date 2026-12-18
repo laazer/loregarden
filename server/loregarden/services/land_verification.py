@@ -35,7 +35,6 @@ passing silently.
 
 from __future__ import annotations
 
-import json
 import logging
 import os
 import shlex
@@ -48,8 +47,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from loregarden.models.domain import (
-    Artifact,
-    ArtifactKind,
     DockerFootprint,
     GateOutcome,
     OrchestrationRun,
@@ -80,7 +77,6 @@ from loregarden.services.toolchain_links import link_ignored_toolchains
 from loregarden.services.tree_fix_section import ticket_fix_section
 from loregarden.services.workspace_paths import resolve_workspace_root
 from loregarden.services.worktree_environment import provision_worktree
-from pydantic import BaseModel, ValidationError
 from sqlmodel import Session, col, select
 
 logger = logging.getLogger(__name__)
@@ -909,132 +905,3 @@ def _trailing(output: str, *, room: int) -> list[str]:
         spent += 1 + len(stripped)
     kept.reverse()
     return kept
-
-
-#: The receipt's three verdict words, and the whole of the client contract:
-#: `verdictTone` colours `passed` good (it is in `PASSING`) and `failed` bad (it
-#: is in `FAILING`), and `disabled` falls through to warn — the right tone for a
-#: landing nobody verified. Three, not four, because the client colours three;
-#: `GateOutcome`'s fourth value survives in `content_json.outcome`.
-RECEIPT_PASSED = "passed"
-RECEIPT_FAILED = "failed"
-RECEIPT_DISABLED = "disabled"
-
-#: What `content_json.outcome` says for a landing that produced no verdict at
-#: all: the target already held the branch, so there was no candidate merge for a
-#: suite to run against and no suite ran. `disabled` by status, because nobody
-#: verified it, and distinguishable here from a workspace that configured
-#: nothing.
-RECEIPT_ALREADY_CONTAINED = "already_contained"
-
-#: Every `GateOutcome` value onto three words, and TOTAL on purpose: this is
-#: subscripted, not `.get`, and `record_land_verification` runs AFTER `_record`
-#: has committed `landed_sha`, so a member missing here is a stamped landing
-#: with no receipt — the one state the AC4 detector reads and the receipt census
-#: cannot see. `SKIPPED` is `disabled` for the same reason as the no-verdict
-#: recording: no suite ran, and nobody verified the landing.
-#:
-#: UNAVAILABLE is `failed` and not a word of its own: the land was refused
-#: either way, so bad tone is right for both, and "the tests never ran" — which
-#: routes to a different person than "the tests failed" — keeps its distinction
-#: in `outcome` and `detail` rather than buying a fourth pill word the client
-#: does not colour.
-_RECEIPT_STATUS: dict[GateOutcome, str] = {
-    GateOutcome.PASSED: RECEIPT_PASSED,
-    GateOutcome.FAILED: RECEIPT_FAILED,
-    GateOutcome.UNAVAILABLE: RECEIPT_FAILED,
-    GateOutcome.TIMEOUT: RECEIPT_FAILED,
-    GateOutcome.DISABLED: RECEIPT_DISABLED,
-    GateOutcome.SKIPPED: RECEIPT_DISABLED,
-}
-
-
-def record_land_verification(
-    session: Session,
-    ticket: Ticket,
-    *,
-    branch: str,
-    target: str,
-    candidate_sha: str,
-    outcome: VerifyOutcome | None,
-) -> Artifact:
-    """File the one row that answers "was a suite run against this landing?".
-
-    One per landing, on every verdict, and it REPLACES the `kind=log`
-    `Land verification output — <branch>` row this module used to write under
-    `if not outcome.ok and outcome.output`. That guard is why the answer existed
-    nowhere: `select count(*) from artifacts where title like 'Land verification
-    output%'` was 0 across 19,418 live rows, so three recurrences of a ticket
-    marked done with its implementation missing were invisible until somebody ran
-    the full suite by hand (lg-milestone-that-1419).
-
-    `outcome=None` is a landing that produced no verdict at all. The title and
-    `content_json.status` carry the same three words so the Title column, the
-    Outputs tab's `matches()` search and `reportVerdict`'s pill all read it
-    without a client change; `stage_key` is the other key `reportVerdict`
-    requires, and without both it renders nothing. The body carries the FULL
-    output, never the inline excerpt `_trailing` cuts for the block message —
-    the operator already has those twenty lines there.
-    """
-    status = _RECEIPT_STATUS[outcome.outcome] if outcome is not None else RECEIPT_DISABLED
-    receipt = Artifact(
-        ticket_id=ticket.id,
-        kind=ArtifactKind.LAND_VERIFICATION,
-        title=f"Land verification — {status} — {branch}",
-        content_json=json.dumps(
-            {
-                "status": status,
-                "stage_key": ticket.workflow_stage_key,
-                "outcome": (
-                    outcome.outcome.value if outcome is not None else RECEIPT_ALREADY_CONTAINED
-                ),
-                "branch": branch,
-                "target": target,
-                "candidate_sha": candidate_sha,
-                "command": outcome.command if outcome is not None else "",
-                # None, never 0: nothing exited, and a 0 here would read as a
-                # clean run in the one field an operator checks first.
-                "exit_code": outcome.exit_code if outcome is not None else None,
-                "output": outcome.output if outcome is not None else "",
-            }
-        ),
-    )
-    session.add(receipt)
-    session.commit()
-    return receipt
-
-
-def receipt_on_file(session: Session, ticket: Ticket, candidate_sha: str) -> bool:
-    """Whether a receipt about exactly ``candidate_sha`` is already filed for ``ticket``.
-
-    A landing whose first pass filed its verdict and then died past the ref move
-    is re-landed as already contained, with the very commit that verdict was
-    about (lg-workflow-integrity-3253). `land_ticket` asks this before filing a
-    `disabled` row for it, so the passing verdict stays the landing's answer.
-    """
-    bodies = session.exec(
-        select(Artifact.content_json).where(
-            col(Artifact.ticket_id) == ticket.id,
-            col(Artifact.kind) == ArtifactKind.LAND_VERIFICATION,
-        )
-    ).all()
-    return any(_receipt_candidate(body) == candidate_sha for body in bodies)
-
-
-def _receipt_candidate(body: str | None) -> str:
-    """The commit a receipt body is about; "" for a body that names none.
-
-    An unreadable body is about no commit, and that is an answer rather than a
-    failure: `land_verification_receipt_is_service_written` reports such a row.
-    """
-    try:
-        return _ReceiptSubject.model_validate_json(body or "").candidate_sha
-    # silent-ok: an unreadable body names no commit; the writer invariant reports it
-    except ValidationError:
-        return ""
-
-
-class _ReceiptSubject(BaseModel):
-    """The one receipt key `receipt_on_file` reads."""
-
-    candidate_sha: str = ""

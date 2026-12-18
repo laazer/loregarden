@@ -86,10 +86,11 @@ from loregarden.services.artifact_kind_owners import (
     refuse_if_writer_owned,
 )
 from loregarden.services.invariant_registry import INVARIANTS, LAND_VERIFICATION_RAN
-from loregarden.services.land_verification import VerifyOutcome, record_land_verification
+from loregarden.services.land_verification import VerifyOutcome
 from loregarden.services.land_verification_receipt_writer import (
     LAND_VERIFICATION_RECEIPT_WRITER_SINCE,
 )
+from loregarden.services.landing_state import record_land_verification
 from loregarden.services.operations import Caller, OperationId, Transport, run_operation
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.reconciliation import PERIODIC_STEPS
@@ -1642,7 +1643,7 @@ def test_a_forged_passing_land_verification_receipt_is_refused(
     assert refusal is not None, "the forged receipt was accepted without a refusal"
     message = str(refusal)
     assert ArtifactKind.LAND_VERIFICATION.value in message, message
-    assert "loregarden.services.land_verification.record_land_verification" in message, message
+    assert "loregarden.services.landing_state.record_land_verification" in message, message
 
 
 # --------------------------------------------------------------------------- #
