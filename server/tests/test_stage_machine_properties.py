@@ -346,7 +346,7 @@ class StageMachine(RuleBasedStateMachine):
     reason="20 generated walks of up to 20 real workflow events each: ~60 s measured "
     "2026-12-11; a walk that approves a rework pause runs the builtin driver for real"
 )
-# Over the suite's 120 s ceiling on purpose: the walks are fixed (derandomized),
+# Over the suite's 300 s ceiling on purpose: the walks are fixed (derandomized),
 # but which of them reach the builtin driver moves with the code under test.
 @pytest.mark.timeout(600)
 def test_the_stage_machine_holds_its_invariants(db_session: Session) -> None:

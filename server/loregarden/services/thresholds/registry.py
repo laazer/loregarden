@@ -34,7 +34,7 @@ NOT_EVALUATED_WORDS = "not evaluated"
 #: one of them: a dash is not an answer.
 _READS_AS_EMPTY = frozenset({"", "-", "--", "—", "–", ".", "n/a", "na", "tbd", "none", "todo", "?"})
 
-_LOCATOR_KINDS = ("python:", "ts:", "sh:", "none:")
+_LOCATOR_KINDS = ("python:", "ts:", "sh:", "toml:", "none:")
 
 
 def _blank(value: str) -> bool:
@@ -53,7 +53,8 @@ class ThresholdSpec(BaseModel):
 
     #: The key a placeholder and a generated row name it by.
     key: str
-    #: `python:<path>:<SYMBOL>`, `ts:…`, `sh:…`, or `none:<why>`.
+    #: `python:<path>:<SYMBOL>`, `ts:…`, `sh:…`, `toml:<path>:<dotted.key>`,
+    #: or `none:<why>`.
     locator: str
     #: The unit `value_display` is written in. Declared, never inferred.
     unit: str = ""
@@ -162,6 +163,23 @@ _REGISTRY_TEST = "server/tests/test_threshold_registry.py::test_every_code_locat
 _SCAN_TEST = "server/tests/test_threshold_scan.py::test_scanner_over_the_live_corpus_reports_zero_tier1_failures"
 
 THRESHOLDS: tuple[ThresholdSpec, ...] = (
+    _row(
+        "PYTEST_PER_TEST_TIMEOUT_SECONDS",
+        "toml:server/pyproject.toml:tool.pytest.ini_options.timeout",
+        unit="seconds",
+        value_display="300",
+        provenance_kind=ProvenanceKind.MEASURED,
+        reason="measured 2026-11-23 in CI: all four xdist workers stalled at once and the four"
+        " tests they held failed together at 182-187s, so the ceiling is set against the longest"
+        " stall rather than the slowest test (9.55s)",
+        change_condition="raise it only against a longer measured stall, and lower it only when"
+        " no stall this long is reachable; CI reads this key and must not pass --timeout of its"
+        " own",
+        rerun_after="server/tests/test_hang_ceiling_configured.py::test_every_site_in_this_tree_names_the_live_ceiling",
+        cannot_see="whether a timeout was a stalled runner or the test's own slowness — a stall"
+        " that held exactly one test is indistinguishable from inside a run, which is what"
+        " server/tests/stall_report.py's verdict says in the run's own output",
+    ),
     _row(
         "SKILL_PROMPT_CAP",
         "python:server/loregarden/skills/registry.py:SKILL_PROMPT_CAP",
