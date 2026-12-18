@@ -264,17 +264,17 @@ def test_a_repair_report_that_is_not_a_clean_pass_settles_no_block(
     recorded. Those five readings are the four writes C1/C2/C4 ask for, read
     back as absent.
 
-    It is deliberately NOT asserted that `blocking_issues` is byte-for-byte what
-    the block left. It never is, for any of these five shapes, and no
-    implementation inside this ticket's scope can make it so — see the stage
-    report and the spec gap filed with it. Every finished run settles: a
+    `blocking_issues` itself is deliberately not read, and the criterion no
+    longer asks for it: measured at this commit, the field is not what the block
+    left it for any of the five shapes, because every finished run settles. A
     fail/needs_rework reroutes (and `workflow_routing.apply_stage_route` clears
     the field), a `blocked` report replaces the block text with the repair
     agent's own account of why it could not fix it, and both pass shapes reach
     `_advance_clean_exit`, which clears the field at run_completion.py:452
-    before `_note_repair_if_it_was_one` is ever consulted. Asserting the
-    criterion's literal wording here would be asserting against the settlement
-    contract, not against this ticket's defect.
+    before `_note_repair_if_it_was_one` is ever consulted — `unmet_criteria` is
+    parsed apart from the verdict, and `derive_verdict` drops `blocked_kind` for
+    any status that is not BLOCKED. What settles a block is therefore read where
+    it is recorded, not in the prose field.
 
     `pass_with_unmet_criteria` and `pass_with_a_blocked_kind` are the two shapes
     that reach `_note_repair_if_it_was_one` today: its gate reads only the agent
@@ -390,6 +390,44 @@ def test_the_cards_the_cleared_block_raised_close_in_the_same_turn(db_session, t
     for name in ("decision", "pause"):
         assert seen[name] == (ApprovalStatus.IGNORED, SUPERSEDED_BY), name
     assert seen["elsewhere"][0] is ApprovalStatus.PENDING
+
+
+def test_an_ordinary_pass_that_cleared_no_block_closes_nobody_s_card(
+    db_session, ticket, monkeypatch
+):
+    """Break pass, C4's counterpart to C11. Kills the widest mutation of C4:
+    calling `close_decided_block_cards` from `_advance_clean_exit` itself rather
+    than from the repair arm, which passes C4 and quietly answers a decision
+    card on a stage whose block nobody repaired.
+
+    The ticket here never blocks, so no block's cards exist to be the ones a
+    clear raised; a card standing on another stage must still be standing when
+    the worker's own clean exit settles. Read in the hook at that settlement,
+    not after the drive: a ticket that goes on to reach `done` has its cards
+    closed by the closed-ticket closer, which would redden this for a reason
+    that is not the mutation.
+    """
+    card = _card(
+        db_session,
+        ticket,
+        kind=ApprovalKind.BLOCK_DECISION,
+        stage_key=REVIEW,
+        title="Decision needed — review",
+    )
+    seen: dict = {}
+
+    def after(run: AgentRun) -> None:
+        if run.agent_id == WORKER and not seen:
+            db_session.refresh(card)
+            seen["elsewhere"] = (card.status, card.resolved_by)
+
+    _script(monkeypatch, {WORKER: (RunStatus.SUCCEEDED, _report("pass"), "")}, after=after)
+
+    _drive(db_session, ticket)
+
+    assert seen, "the worker's pass never settled, so the card was never read"
+    assert seen["elsewhere"][0] is ApprovalStatus.PENDING
+    assert seen["elsewhere"][1] != SUPERSEDED_BY
 
 
 # --------------------------------------------------------------- C5, C8, C9

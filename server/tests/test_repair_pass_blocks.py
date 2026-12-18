@@ -184,6 +184,60 @@ def test_a_ticket_carrying_no_block_at_all_is_not_named(db_session, blocked_tick
     assert _hits(db_session) == []
 
 
+def test_both_tickets_in_the_bad_state_are_named_not_just_the_first(db_session, blocked_ticket):
+    """Break pass. Kills the mutation that returns the first violation it finds
+    (an early `return [violation]`, or a `.first()` where the query wants
+    `.all()`): every test above has exactly one candidate in the database, so a
+    detector that stops at one passes all of them and under-reports the backlog
+    it exists to size."""
+    second = Ticket(
+        external_id=f"repair-pass-second-{uuid4()}",
+        workspace_id=blocked_ticket.workspace_id,
+        title="A second ticket in the same bad state",
+        state=TicketState.BLOCKED,
+        work_item_type=WorkItemType.TASK,
+        workflow_stage_key=STAGE,
+        block_kind=BlockKind.WORK,
+        blocking_issues="The 'implement' stage blocked and nothing cleared it either.",
+    )
+    db_session.add(second)
+    db_session.commit()
+    db_session.refresh(second)
+    for subject in (blocked_ticket, second):
+        _decide(db_session, subject, OrchestratorDecision.CLASSIFIED_BLOCK, STAGE)
+        _decide(db_session, subject, OrchestratorDecision.REPAIRED, STAGE)
+
+    assert set(_hits(db_session)) == {blocked_ticket.id, second.id}
+
+
+def test_a_candidate_with_no_cursor_stage_at_all_is_not_named(db_session, blocked_ticket):
+    """Break pass. `Ticket.workflow_stage_key` defaults to `""`, so a candidate
+    parked at no stage is a real shape, and a detector that compares
+    `decision.stage_key == ticket.workflow_stage_key` without asking whether the
+    cursor exists matches any decision stored with an empty stage key. Asserted
+    as "not named" rather than "does not crash": a ticket at no stage has no
+    stage a repair could have passed on, so there is nothing here to settle."""
+    blocked_ticket.workflow_stage_key = ""
+    db_session.add(blocked_ticket)
+    db_session.commit()
+    _decide(db_session, blocked_ticket, OrchestratorDecision.CLASSIFIED_BLOCK, "")
+    _decide(db_session, blocked_ticket, OrchestratorDecision.REPAIRED, "")
+
+    assert _hits(db_session) == []
+
+
+def test_the_detector_reads_the_same_database_the_same_way_twice(db_session, blocked_ticket):
+    """Break pass. The detector runs on the reconcile timer, and a DEFECT
+    re-entry writes a finding each time it fires: a detector whose result
+    depends on row order or on a read it mutates would report a violation that
+    appears and disappears on alternate sweeps, which reads as flapping rather
+    than as a bug. Two reads with no write between them must agree."""
+    _decide(db_session, blocked_ticket, OrchestratorDecision.CLASSIFIED_BLOCK, STAGE)
+    _decide(db_session, blocked_ticket, OrchestratorDecision.REPAIRED, STAGE)
+
+    assert _hits(db_session) == _hits(db_session) == [blocked_ticket.id]
+
+
 def test_a_block_with_no_repair_behind_it_is_not_named(db_session, blocked_ticket):
     """A correctly blocked ticket. Over the live database 114 of 119 candidates
     are this, so a detector that skips the `repaired` half reports them all."""
