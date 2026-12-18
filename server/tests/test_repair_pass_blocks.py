@@ -40,6 +40,7 @@ from loregarden.models.domain import (
 from loregarden.services import invariant_registry
 from loregarden.services.orchestrator_decisions import record_orchestrator_decision
 from sqlmodel import Session, select
+from tests.repo_paths import REPO_ROOT
 from tests.source_ast import parse_path
 
 STAGE = "implement"
@@ -280,7 +281,7 @@ def test_the_invariant_names_a_guard_test_that_exists():
     this family named a test that was never written."""
     prevented_by = _invariant().prevented_by
     path, _, name = prevented_by.partition("::")
-    guard = Path(__file__).resolve().parents[2] / path
+    guard = REPO_ROOT / path
     assert guard.is_file(), prevented_by
     assert f"def {name}(" in guard.read_text(), prevented_by
 
@@ -335,7 +336,7 @@ def test_every_settlement_site_is_proven():
 
 
 def test_each_named_settlement_site_points_at_a_test_that_exists():
-    repo = Path(__file__).resolve().parents[2]
+    repo = REPO_ROOT
     for site, proof in SETTLEMENT_SITES.items():
         path, _, name = proof.partition("::")
         guard = repo / path
@@ -420,7 +421,7 @@ def test_every_armer_of_a_repair_turn_is_proven():
 
 
 def test_each_named_armer_points_at_a_test_that_exists():
-    repo = Path(__file__).resolve().parents[2]
+    repo = REPO_ROOT
     for armer, proof in ARMERS.items():
         path, _, name = proof.partition("::")
         guard = repo / path
