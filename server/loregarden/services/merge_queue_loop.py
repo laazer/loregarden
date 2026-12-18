@@ -126,7 +126,7 @@ from loregarden.services.merge_queue_github import (
     read_gating,
     unreported,
 )
-from loregarden.services.merge_queue_landed_tickets import close_landed_tickets
+from loregarden.services.merge_queue_landed_tickets import close_landed_tickets, named_tickets
 from loregarden.services.merge_queue_pull_heads import (
     author_owns_head,
     drop_pull_pin,
@@ -137,6 +137,11 @@ from loregarden.services.merge_queue_reports import (
     file_conflict_artifact,
     report_still_blocked,
     report_stopped,
+)
+from loregarden.services.merge_queue_squash_names import (
+    names_in,
+    squashed_commits,
+    with_trailers,
 )
 from loregarden.services.merge_queue_stop_reasons import failed_checks_reason, retries_left
 from loregarden.services.pull_request_merge import MergeFailed
@@ -456,10 +461,22 @@ class MergeQueueLoop:
         lands on the base. A tree entry is named after its ticket. A pull
         request admitted by number keeps its author's title and body, whose
         `Ticket:` lines are how the tickets it lands are found again.
+
+        Every ticket the entry names then follows the body as a bare
+        ``Ticket:`` line, so `delivered_by_trailer` can read the commit back off
+        the base. Nothing the queue landed carried one before, and a ticket
+        landed this way sat in the done ledger's "no landing recorded" bucket
+        forever (lg-carry-product-3303).
         """
         ticket = entry_ticket(self.session, entry)
         if ticket is not None:
-            return f"{ticket.external_id}: {ticket.title}"
+            # The root's own claim lives on the entry, not in history:
+            # integration/lg-construction-view-2892's 15 commits name its three
+            # children and never itself, so a commits-only collector loses
+            # exactly the name the done ledger needs.
+            return self._naming(
+                entry, f"{ticket.external_id}: {ticket.title}", [ticket.external_id]
+            )
         try:
             pull = self.github.read_pull_request(entry.pr_number)
         except GitHubReadError as exc:
@@ -475,7 +492,36 @@ class MergeQueueLoop:
             return None
         title = pull.title.strip() or f"PR #{entry.pr_number}"
         body = pull.body.strip()
-        return f"{title}\n\n{body}" if body else title
+        message = f"{title}\n\n{body}" if body else title
+        # The body's own names come from the reader that already reads them,
+        # not a third regex: `named_tickets` reads the dashed and plural styles
+        # `TICKET_TRAILER` cannot, and this is what turns them into lines it can.
+        return self._naming(entry, message, named_tickets(body))
+
+    def _naming(self, entry: MergeQueueEntry, message: str, declared: list[str]) -> str:
+        """`message` with a bare ``Ticket:`` line per distinct ticket `entry` names.
+
+        `declared` are the names the entry itself carries — its ticket, or the
+        ones its body states — and they lead; the commits the squash collapses
+        name the rest. A range git cannot read is reported with git's own words
+        and the entry still stages with the names it did have, because a
+        message short one trailer is better than an entry that never lands.
+        """
+        said: list[str] = []
+        commits = squashed_commits(
+            self.repo_root,
+            head_sha=entry.head_sha,
+            base_branch=entry.base_branch,
+            note=said.append,
+        )
+        if commits is None:
+            self.report.errors.append(
+                f"PR #{entry.pr_number}: the commits it squashes could not be read, so its "
+                f"message names only the {len(declared)} ticket(s) the entry itself carries: "
+                f"{'; '.join(said)}"
+            )
+        names = declared + names_in(commits or [])
+        return with_trailers(message, list(dict.fromkeys(names)))
 
     def cut(self, entry: MergeQueueEntry, message: str) -> Staged:
         """The candidate merged onto the base's fetched tip. The base is always the parent."""

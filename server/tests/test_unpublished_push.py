@@ -181,3 +181,37 @@ def test_the_invariant_is_report_only_and_says_what_a_person_does():
     """Opening a PR needs a body only the author can write, so nothing repairs it."""
     assert EVERY_PUSHED_BRANCH_REACHES_A_PULL_REQUEST.report_only
     assert "pull request" in EVERY_PUSHED_BRANCH_REACHES_A_PULL_REQUEST.unrepaired_action
+
+
+def test_a_dotted_trailer_on_the_tip_names_the_ticket_it_meant(session, workspace, repo):
+    """C9 at the call site, not just in the grep: the shared reader is the one that answers.
+
+    *The weakness the grep test cannot see:* `TICKET_TRAILER` can be imported
+    here and the old local ``^Ticket:\\s*(\\S+)\\s*$`` still be the thing
+    `_candidates` calls. That spelling reads ``Ticket: lg-example-77.`` as
+    `lg-example-77.`, which matches no ticket, so the branch is silently
+    dropped and the invariant reports nothing — a green that looks like "no
+    unpublished pushes" (lg-carry-product-3303).
+    """
+    ticket = _ticket(session, workspace)
+    _push_branch(repo, "fix/dotted", trailer=f"{TICKET}.")
+
+    violations = pushed_branches_without_a_pull_request(session)
+
+    assert [v.subject_id for v in violations] == ["origin/fix/dotted"]
+    assert violations[0].ticket_id == ticket.id
+
+
+def test_a_tip_declaring_no_ticket_is_not_read_as_a_ticket_named_none(session, workspace, repo):
+    """``Ticket: none`` is a real shape on main and declares no ticket.
+
+    This one passes against origin/main too, and says so deliberately: the
+    loose reader returns the literal ``none``, which resolves to no ticket and
+    is dropped, so the end state is the same either way. It is a regression pin
+    on that end state, not evidence of the defect — what kills the loose reader
+    is the one-reader count in `test_ticket_trailer_reader.py`.
+    """
+    _ticket(session, workspace)
+    _push_branch(repo, "claude/side-session", trailer="none")
+
+    assert pushed_branches_without_a_pull_request(session) == []

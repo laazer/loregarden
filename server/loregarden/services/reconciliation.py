@@ -126,6 +126,7 @@ from loregarden.services.invariant_registry import (
     LANDINGS_SURVIVE_THEIR_BRANCH,
     LATEST_UX_ANSWERS_IS_READABLE,
     LIVE_WORKSPACES_HAVE_REAL_REPOS,
+    MERGE_QUEUE_SQUASH_NAMES_ITS_TICKET,
     NEWEST_DESIGN_OUTPUT_IS_READ,
     NO_BLOCK_OUTLIVES_A_PASSING_REPAIR,
     NO_COMMIT_IS_REFUSED_FOR_A_PATH_GIT_CANNOT_MATCH,
@@ -824,6 +825,11 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # A queued entry still naming a head that left the line (lg-milestone-that-2808).
     # DB only; at startup too, so labels a dead process left behind are right at boot.
     _invariant(QUEUED_ENTRIES_NAME_THE_CURRENT_HEAD),
+    # A merged entry whose commit on the base names no `Ticket:` line for the
+    # ticket it landed, so the done ledger cannot settle it (lg-carry-product-3303).
+    # Local git only, two cheap reads per merged entry; report-only, because the
+    # base's history cannot be rewritten. Not at startup: nothing boots wrong.
+    _invariant(MERGE_QUEUE_SQUASH_NAMES_ITS_TICKET, at_startup=False),
     # A live entry staging the tree its base tip already has (lg-carry-product-3358).
     # Local git only, one `rev-parse` per live entry, so at startup too: such an entry
     # holds the head slot through a full CI run over a diff of nothing.

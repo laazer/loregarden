@@ -37,7 +37,6 @@ schedules it.
 from __future__ import annotations
 
 import logging
-import re
 from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
@@ -50,6 +49,7 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.models.domain.merge_queue_enums import MERGE_QUEUE_TERMINAL_STATES
+from loregarden.services.delivered_by_trailer import TICKET_TRAILER
 from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.invariants import Invariant, Violation
 from loregarden.services.workspace_paths import resolve_workspace_root
@@ -65,10 +65,6 @@ _LIVE_TICKET_STATES = (
     TicketState.BLOCKED,
     TicketState.PARKED,
 )
-
-#: The trailer the commit template writes, read off the tip in the same
-#: `for-each-ref` pass that lists the refs.
-_TRAILER = re.compile(r"^Ticket:\s*(\S+)\s*$", re.MULTILINE)
 
 #: Record and field separators for the one `for-each-ref` call. A commit message
 #: can contain anything printable, so the separators are the ASCII unit and
@@ -144,7 +140,12 @@ def _unmerged_refs(root: Path) -> list[_Candidate] | None:
         ref, sha, pushed, message = parts[0], parts[1], parts[2], parts[3]
         if ref in _NOT_WORK or not sha:
             continue
-        trailer = _TRAILER.search(message)
+        # The one reader of a bare `Ticket:` line in the tree. A second
+        # spelling here read `Ticket: lg-example-77.` as a name with the period
+        # still on it, so the branch matched no ticket and was dropped — the
+        # invariant then reported nothing, which reads as "no unpublished
+        # pushes" (lg-carry-product-3303, C9).
+        trailer = TICKET_TRAILER.search(message)
         if trailer is None:
             continue
         candidates.append(_Candidate(ref, sha, _parse_pushed_at(pushed), trailer.group(1)))
