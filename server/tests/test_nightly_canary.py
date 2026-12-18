@@ -64,7 +64,7 @@ from loregarden.services import (
     workspace_readiness,
 )
 from loregarden.services.canary_marker import CANARY_FILE
-from loregarden.services.canary_purge import PurgeOutcome, purge_ticket_rows
+from loregarden.services.canary_purge import PurgeOutcome
 from loregarden.services.git.git_ignore_rules import ignoring_rule
 from loregarden.services.github_pr_service import create_ticket_pull_request
 from loregarden.services.invariant_registry import LANDED_WORK_IS_COMMITTED
@@ -78,6 +78,7 @@ from loregarden.services.operations.spec import Caller, Transport
 from loregarden.services.orchestration_profile import OrchestrationProfile, load_profile_from_path
 from loregarden.services.publish_tree import publish_tree
 from loregarden.services.reconciliation import PERIODIC_STEPS
+from loregarden.services.tickets.ticket_rows import purge_ticket_rows
 from loregarden.services.worktree_service import WorktreeService
 from loregarden.testing.factories import operator_judgment_gate_payload
 from sqlmodel import Session, select
