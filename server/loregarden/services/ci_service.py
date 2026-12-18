@@ -19,12 +19,14 @@ when one can reach this server. Both of them call `observe`:
 Every refusal is an `AutoFixOutcome` carrying the reason. On the automatic
 path a refusal that someone must act on is also written down as a `REFUSED`
 attempt and logged at warning. The expected ones are not: the ticket is still
-in flight, or this commit has already had its attempt.
+in flight, or this commit has already had its attempt. `withheld` says which
+one holds for the latest result, for the CI panel.
 """
 
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from enum import StrEnum
@@ -49,7 +51,7 @@ from loregarden.services.ci_checks import (
     failure_logs,
     rollup,
 )
-from loregarden.services.git.git_merge_noco import rev
+from loregarden.services.git.git_merge_noco import carries_tip, rev
 from loregarden.services.publish_tree import published_branch
 from loregarden.services.root_integration_sync import take_integration_branch
 from loregarden.services.target_branch import (
@@ -329,7 +331,7 @@ class CIService:
         if (
             ticket.state is TicketState.DONE
             and attempt.status is AutoFixStatus.RUNNING
-            and rev(repo_root, f"refs/heads/{branch}") == failing_sha
+            and not carries_tip(repo_root, failing_sha, rev(repo_root, f"refs/heads/{branch}"))
         ):
             return AutoFixStatus.FAILED, "the fix turn finished without a new commit"
         return None
@@ -437,11 +439,12 @@ class CIService:
                 f"({' or '.join(reachable)}). Fix it on the branch by hand.",
             )
         tip = rev(repo_root, f"refs/heads/{branch}")
-        if tip != result.head_sha:
+        moved = carries_tip(repo_root, result.head_sha, tip) if tip else f"{branch} is missing"
+        if moved:
             return (
                 AutoFixRefusal.HEAD_MOVED,
-                f"the pull request's head {result.head_sha[:12]} is not the local {branch} "
-                f"({tip[:12] or 'missing'}); a fix built here would not apply to it",
+                f"the pull request's head is not the local {branch} or a publish of it "
+                f"({moved}); a fix built here would not apply to it",
             )
         return None
 
@@ -491,6 +494,37 @@ class CIService:
 
     def trigger_latest(self, ticket: Ticket) -> AutoFixOutcome:
         """A person asking for a fix turn on the ticket's latest CI result."""
+        return self._on_latest(
+            ticket,
+            lambda result, branch, repo_root: self.trigger_auto_fix(
+                ticket, result, branch=branch, repo_root=repo_root, manual=True
+            ),
+        )
+
+    def withheld(self, ticket: Ticket) -> str | None:
+        """Why the loop is not fixing the latest failing result; None when nothing fails
+        or the next poll would dispatch.
+
+        The automatic path writes no attempt for an expected refusal (`_QUIET`), so
+        without this the CI panel showed a failing PR and no word on why nothing ran.
+        """
+        latest = self.latest_result(ticket.id)
+        if latest is None or latest.status is not CIStatus.FAILING:
+            return None
+
+        def dry_run(result: CIRunResult, branch: str, repo_root: Path) -> AutoFixOutcome:
+            refusal = self._precheck(
+                ticket, result, manual=False, branch=branch, repo_root=repo_root
+            )
+            return AutoFixOutcome(None, *refusal) if refusal else AutoFixOutcome(None)
+
+        outcome = self._on_latest(ticket, dry_run)
+        return None if outcome.dispatched else outcome.detail
+
+    def _on_latest(
+        self, ticket: Ticket, act: Callable[[CIRunResult, str, Path], AutoFixOutcome]
+    ) -> AutoFixOutcome:
+        """``act`` on the latest result, the branch and the repository a fix runs on, or why not."""
         result = self.latest_result(ticket.id)
         if result is None:
             return AutoFixOutcome(None, AutoFixRefusal.NOT_FAILING, "no CI result for this ticket")
@@ -500,13 +534,17 @@ class CIService:
                 None, AutoFixRefusal.DISPATCH_FAILED, "the ticket has no workspace"
             )
         repo_root = resolve_workspace_root(workspace)
+        if not (repo_root / ".git").exists():
+            return AutoFixOutcome(
+                None,
+                AutoFixRefusal.DISPATCH_FAILED,
+                f"the workspace has no repository at {repo_root}",
+            )
         try:
             branch, _ = published_branch(repo_root, ticket)
         except TargetBranchError as exc:
             return AutoFixOutcome(None, AutoFixRefusal.UNREACHABLE_BRANCH, str(exc))
-        return self.trigger_auto_fix(
-            ticket, result, branch=branch, repo_root=repo_root, manual=True
-        )
+        return act(result, branch, repo_root)
 
     def skip_ci_check(self, ticket_id: str) -> CIRunResult | None:
         """Mark the latest result SKIPPED: a person decided this commit's CI does not gate it."""

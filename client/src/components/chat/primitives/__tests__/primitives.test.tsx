@@ -56,7 +56,7 @@ jest.mock("../../../../api/client", () => {
       approvals: jest.fn(),
       advance: jest.fn(),
       resolveApproval: jest.fn(),
-      ciStatus: jest.fn().mockResolvedValue({ ci_status: null, auto_fix_history: [] }),
+      ciStatus: jest.fn().mockResolvedValue({ ci_status: null, auto_fix_history: [], auto_fix_withheld: null }),
     },
   };
 });
@@ -359,7 +359,7 @@ describe("Gate primitive", () => {
     mockedApi.approvals.mockReset();
     mockedApi.advance.mockReset();
     mockedApi.resolveApproval.mockReset();
-    mockedApi.ciStatus.mockResolvedValue({ ci_status: null, auto_fix_history: [] });
+    mockedApi.ciStatus.mockResolvedValue({ ci_status: null, auto_fix_history: [], auto_fix_withheld: null });
   });
 
   it("renders a useful draft preview with checks", () => {

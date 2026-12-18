@@ -193,8 +193,13 @@ MIN_FILES_SCANNED = 500
 #: each live chat tree's base branch. Main `3c8f17212b` measures 46 and the diff
 #: against it adds this one lookup and no other, so this is package growth, not
 #: reach.
+#: 48 adds `services/tree_publish_scheduler.resume_interrupted_publishes`'s
+#: `session.get(Workspace, claim.workspace_id)` on a `TreePublishClaim` receiver
+#: (`workspace_id: str`, not nullable), the boot resuming a publish a restart
+#: cut short. Main `0e18522130` measures 47 and the diff against it adds this
+#: one lookup and no other, so this is package growth, not reach.
 #: Move this number only with that distinction measured and written down.
-NON_NULLABLE_RECEIVER_LOOKUPS = 47
+NON_NULLABLE_RECEIVER_LOOKUPS = 48
 
 #: Receiver prefixes the walk must see through, because real sites use them.
 #: Spelled as a comment rather than a list: `self.ticket`, `orch.ticket` and
