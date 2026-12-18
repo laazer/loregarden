@@ -160,13 +160,21 @@ def carrying_candidates(session: Session, ticket: Ticket) -> list[str]:
 
 
 def _done_tickets(session: Session, workspace: Workspace) -> list[Ticket]:
-    """Every done ticket in ``workspace``. WONT_DO is not done; it never shipped."""
+    """Every done ticket in ``workspace`` whose work the base does not hold yet.
+
+    WONT_DO is not done; it never shipped. A ticket with `on_base_sha` shipped:
+    the base holds its work (`services.base_delivery`), so no later PR on its
+    tree owes it anything. A tree re-publishes once per landing, and without
+    this every ticket the tree ever delivered was charged to the newest red PR:
+    live 2026-12-18, 105 of 109 flagged tickets were already on main.
+    """
     return list(
         session.exec(
             select(Ticket).where(
                 col(Ticket.workspace_id) == workspace.id,
                 col(Ticket.state) == TicketState.DONE,
                 col(Ticket.work_item_type) != WorkItemType.INITIATIVE,
+                col(Ticket.on_base_sha) == "",
             )
         ).all()
     )

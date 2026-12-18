@@ -7,8 +7,9 @@
  *   1. Approvals waiting on a person, grouped by what they ask. Fourteen
  *      "Resolve Playtest exit actions" on one ticket were fourteen identical
  *      rows; they are one row, ×14, and reviewing one shows you all of them.
- *   2. Done tickets whose ship is not green, grouped by PR (or carrying
- *      branch when the published ref never reached the remote).
+ *   2. Ships that are not green, one row per PR (or carrying branch when the
+ *      published ref never reached the remote). The PR is what needs you, not
+ *      the done tickets it carries, so a row counts once however many it holds.
  *   3. Runs that failed today, grouped per ticket and stage, so a stage that
  *      failed four times in a minute is one row saying 4×.
  *   4. Tickets waiting on a person: parked, or blocked on someone.
@@ -122,6 +123,18 @@ export function failedToday(
   const oldest = runs.length ? runs[runs.length - 1] : null;
   const complete = runs.length < limit || oldest === null || !today(oldest);
   return { runs: runs.filter((run) => run.status === "failed" && today(run)), complete };
+}
+
+/**
+ * How many things need the operator: each pending approval, each ship row (a
+ * PR or carrying branch, never the done tickets inside it), and each ticket
+ * waiting on a person. Failed runs have their own number in the header.
+ */
+export function needYouCount(rows: readonly NeedsYouRow[]): number {
+  return rows.reduce(
+    (n, row) => n + (row.kind === "approval" ? row.count : row.kind === "failed" ? 0 : 1),
+    0,
+  );
 }
 
 /** Parked, or blocked with a person as the one who can unblock it. */
