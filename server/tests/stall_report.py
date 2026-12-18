@@ -4,9 +4,9 @@ A stalled xdist worker fails **whatever test it happened to be holding**, so the
 per-test ceiling turns one machine-level event into a stream of unrelated-looking
 timeouts — and each one gets fixed as if it were that test's own slowness. On
 2026-11-23 all four CI workers stalled at once and the four tests they held
-failed together at 182-187 s against a 120 s ceiling; one of those four was then
-fixed structurally, on its own (lg-carry-product-831), because nothing in the
-run said the four were one thing.
+failed together at 182-187 s, past the tighter ceiling in force then; one of
+those four was then fixed structurally, on its own (lg-carry-product-831),
+because nothing in the run said the four were one thing.
 
 This writes a pytest terminal section that says it. The verdict line rewrites the
 count — "one stalled runner, not 4 independent slow tests" — because every other
@@ -47,8 +47,8 @@ import pytest
 #:
 #: The clustering signal is the RESUME instant, not the start instant: a frozen
 #: runner's held tests all report when it comes back, which is why the
-#: 2026-11-23 four fired 62-67 s PAST a 120 s ceiling and within 5 s of each
-#: other. 30 s is six times that observed spread and still a tenth of the
+#: 2026-11-23 four fired 62-67 s PAST the ceiling in force then, and within 5 s
+#: of each other. 30 s is six times that observed spread and still a tenth of the
 #: ceiling, so two genuinely slow tests happening to fail inside the same
 #: half-minute of a ~45-minute run stays rare. A window set at the measurement
 #: (5 s) fits one observation and leaves no room for the next stall to be
