@@ -521,3 +521,45 @@ describe("the new-chat hand-off reports itself like any other send (AC9)", () =>
     });
   });
 });
+
+/**
+ * The composer's workspace picker: every path that creates a thread sends the
+ * picked workspaces with the create, so none can open a thread unfocused.
+ */
+describe("a thread created with picked workspaces", () => {
+  const PICKED = ["loregarden", "blobert"];
+
+  function renderPicked() {
+    return renderHook(
+      () => {
+        const [sessionId, setSessionId] = useState("");
+        return useBaxterChatSessionAt("@global", sessionId, setSessionId, {
+          newChatWorkspaceSlugs: PICKED,
+        });
+      },
+      { wrapper: Wrapper },
+    );
+  }
+
+  test.each([
+    ["send", (chat: ReturnType<typeof useBaxterChatSessionAt>) => chat.send("hi")],
+    ["sendInNewChat", (chat: ReturnType<typeof useBaxterChatSessionAt>) => chat.sendInNewChat("hi")],
+    ["setRuntime", (chat: ReturnType<typeof useBaxterChatSessionAt>) => chat.setRuntime(DEFAULT_RUNTIME)],
+    ["setMode", (chat: ReturnType<typeof useBaxterChatSessionAt>) => chat.setMode("research")],
+  ])("%s sends them as workspace_slugs", async (_path, act_) => {
+    const { result } = renderPicked();
+    await act(async () => {
+      await act_(result.current);
+    });
+    expect(mockedApi.createBaxterChatSession).toHaveBeenCalledTimes(1);
+    expect(mockedApi.createBaxterChatSession).toHaveBeenCalledWith("@global", "", PICKED);
+  });
+
+  test("with none picked the create carries no focus", async () => {
+    const { result } = renderChatAt("");
+    await act(async () => {
+      await result.current.chat.send("hi");
+    });
+    expect(mockedApi.createBaxterChatSession).toHaveBeenCalledWith(SCOPE);
+  });
+});

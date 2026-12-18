@@ -283,5 +283,6 @@ export function resetBaxterChatPage() {
     chatScope: "",
     workspace: "all",
     baxterChatSessionId: "",
+    newChatWorkspaceSlugs: [],
   });
 }

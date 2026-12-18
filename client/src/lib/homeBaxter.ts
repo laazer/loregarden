@@ -40,6 +40,24 @@ export function stashHomeBaxterPrompt(prompt: string): void {
 }
 
 /**
+ * The workspaces picked in Home's composer, carried to the chat page with the
+ * prompt so the hand-off's new thread covers them (`lib/chatWorkspaces`).
+ * Held in memory beside the files, for the same one in-app navigation; `null`
+ * is "nothing picked", which keeps the chat page's own scope.
+ */
+let stashedWorkspaces: string[] | null = null;
+
+export function stashHomeBaxterWorkspaces(slugs: readonly string[] | null): void {
+  stashedWorkspaces = slugs === null ? null : [...slugs];
+}
+
+export function takeHomeBaxterWorkspaces(): string[] | null {
+  const slugs = stashedWorkspaces;
+  stashedWorkspaces = null;
+  return slugs;
+}
+
+/**
  * Files attached on Home, carried to the chat page with the prompt.
  *
  * Held in memory rather than beside the prompt in sessionStorage: a `File`

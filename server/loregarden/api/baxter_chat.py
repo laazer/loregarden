@@ -78,6 +78,9 @@ global_router = APIRouter(prefix="/baxter-chat/global", tags=["baxter-chat"])
 
 class BaxterChatSessionCreate(BaseModel):
     title: str = ""
+    #: Workspaces the new thread is focused on, ticked in the same request; an
+    #: unknown or archived slug is a 400 and no thread is created.
+    workspace_slugs: list[str] = Field(default_factory=list)
 
 
 class BaxterChatSessionUpdate(BaseModel):
@@ -206,10 +209,17 @@ def create_baxter_chat_session(
     session: Session = _DB,
 ) -> dict:
     try:
-        row = create_chat_session(session, owner, title=body.title if body else "")
+        row = create_chat_session(
+            session,
+            owner,
+            title=body.title if body else "",
+            workspace_slugs=body.workspace_slugs if body else (),
+        )
     except NoGlobalChatHostError as exc:
         # 409: nothing is wrong with the request; the machine has no checkout yet.
         raise HTTPException(409, str(exc)) from exc
+    except ChatFocusError as exc:
+        raise HTTPException(400, str(exc)) from exc
     return chat_session_snapshot(session, row)
 
 

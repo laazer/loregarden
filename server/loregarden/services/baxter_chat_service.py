@@ -66,12 +66,14 @@ from loregarden.services.baxter_chat_branch import (
     unpublished_thread_commits,
 )
 from loregarden.services.baxter_chat_focus import (
+    ChatFocusError,
     copy_focus,
     delete_focus,
     focus_view,
     load_focus,
     scope_initiative_ids,
     scope_workspace_ids,
+    set_focus,
     spans_workspaces,
 )
 from loregarden.services.baxter_chat_history import (
@@ -372,12 +374,20 @@ def list_chat_sessions(
 
 
 def create_chat_session(
-    session: Session, owner: ChatOwner, *, title: str = ""
+    session: Session,
+    owner: ChatOwner,
+    *,
+    title: str = "",
+    workspace_slugs: Sequence[str] = (),
 ) -> BaxterChatSession:
     """Open a thread in ``owner``'s archive.
 
     A global thread borrows its host workspace here, once, so every later turn
     runs in the same checkout and the thread's worktree stays in one repository.
+
+    ``workspace_slugs`` ticks the thread's focus in the same transaction, with
+    ``set_focus``'s rules: an unknown or archived name raises ``ChatFocusError``
+    and no thread is created.
     """
     if owner.scope == BaxterChatScope.WORKSPACE:
         workspace_id = owner.workspace_id
@@ -390,7 +400,15 @@ def create_chat_session(
         title=(title or "").strip() or UNTITLED_SESSION_TITLE,
     )
     session.add(row)
-    session.commit()
+    if workspace_slugs:
+        session.flush()
+        try:
+            set_focus(session, row, workspace_slugs=workspace_slugs, initiative_ids=())
+        except ChatFocusError:
+            session.rollback()
+            raise
+    else:
+        session.commit()
     session.refresh(row)
     return row
 
