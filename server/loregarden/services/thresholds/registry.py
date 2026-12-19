@@ -339,6 +339,20 @@ THRESHOLDS: tuple[ThresholdSpec, ...] = (
         cannot_see="what changed outside the fingerprint since the pass a skip rests on",
     ),
     _row(
+        "WORKTREE_SWEEP_IDLE_HOURS",
+        "python:server/loregarden/config.py:WORKTREE_SWEEP_IDLE_HOURS",
+        unit="hours",
+        value_display="72",
+        provenance_kind=ProvenanceKind.REASONED,
+        reason="three days outlasts a weekend away from a tree; the window only spares a tree a"
+        " person may come back to, since the in-use check protects one a session is working in"
+        " and a clean tree whose branch keeps its commits loses nothing when it goes",
+        change_condition="lower it when untracked trees fill the disk faster than the sweep"
+        " reclaims them; raise it if a person finds a tree they meant to come back to gone",
+        rerun_after="server/tests/test_worktree_sweep.py::test_a_tree_touched_inside_the_window_is_not_asked_about",
+        cannot_see="whether a person means to return to a clean tree they have left",
+    ),
+    _row(
         "MAX_CRITERION_CHARS",
         "python:server/loregarden/services/acceptance_criteria.py:MAX_CRITERION_CHARS",
         unit="characters",
