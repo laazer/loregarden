@@ -7,8 +7,10 @@ its tip, no card. `landed_work_reaches_the_base` detects that and publishes.
 
 from __future__ import annotations
 
+import os
+import subprocess
 from contextlib import ExitStack
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from unittest import mock
 
 import pytest
@@ -233,3 +235,87 @@ def test_it_is_registered_as_a_defect_and_scheduled():
     assert LANDED_WORK_REACHES_THE_BASE in INVARIANTS
     assert LANDED_WORK_REACHES_THE_BASE.reentry is InvariantReentry.DEFECT
     assert LANDED_WORK_REACHES_THE_BASE.name in [step.name for step in PERIODIC_STEPS]
+
+
+# --- a move that only brings the base in adds nothing to publish ------------------------
+# About 52 of the 90 December passes: `target_branch.refresh` and the merge turn moved
+# a published tree's tip by taking the base in, and the open publish still carried
+# every landing. A merge that resolved a conflict wrote content of its own.
+
+
+def _merge_base_into(repo, branch: str, *, extra: str = "") -> str:
+    """Merge the base into ``branch`` by plumbing; ``extra`` adds a file of its own
+    to the merge's tree, as a conflict resolution does. Returns the merge."""
+    tree = git(repo, "merge-tree", "--write-tree", branch, "main").stdout.splitlines()[0]
+    if extra:
+        scratch = git(repo, "commit-tree", tree, "-p", branch, "-m", "scratch").stdout.strip()
+        git(repo, "branch", "-f", "resolution", scratch)
+        commit_on(repo, "resolution", extra, "resolved by hand\n")
+        tree = git(repo, "rev-parse", "resolution^{tree}").stdout.strip()
+    merge = git(
+        repo, "commit-tree", tree, "-p", branch, "-p", "main", "-m", "Refresh from main"
+    ).stdout.strip()
+    git(repo, "update-ref", "-m", "refresh", f"refs/heads/{branch}", merge)
+    return merge
+
+
+@pytest.fixture(name="published_tree")
+def published_tree_fixture(session, workspace, repo):
+    """A landed tree whose tip is published, then a base commit nobody conflicts with."""
+    ms, _, branch = landed_tree(session, workspace, repo)
+    with mock.patch.object(git_automation, "_gh", side_effect=fake_gh()):
+        publish_trees(session, violations(session))
+    session.refresh(ms)
+    assert ms.landed_sha == git(repo, "rev-parse", branch).stdout.strip(), "setup: published"
+    commit_on(repo, "main", "base-only.txt", "the base moved\n")
+    git(repo, "push", "-q", "origin", "main")
+    return ms, branch
+
+
+def test_a_clean_refresh_from_the_base_leaves_the_tree_published(session, repo, published_tree):
+    _, branch = published_tree
+    _merge_base_into(repo, branch)
+
+    assert violations(session) == []
+
+
+def test_a_merge_that_resolved_something_is_landed_work_to_publish(session, repo, published_tree):
+    ms, branch = published_tree
+    _merge_base_into(repo, branch, extra="resolution.txt")
+
+    assert [v.subject_id for v in violations(session)] == [ms.id]
+
+
+def test_a_commit_of_its_own_after_a_refresh_is_landed_work_to_publish(
+    session, repo, published_tree
+):
+    ms, branch = published_tree
+    _merge_base_into(repo, branch)
+    commit_on(repo, branch, "more.txt", "new landed work\n")
+
+    assert [v.subject_id for v in violations(session)] == [ms.id]
+
+
+def test_the_entry_time_is_when_the_branch_moved_not_when_its_tip_was_written(
+    session, workspace, repo
+):
+    """817 on 2026-12-19: an `update-ref` to a commit written earlier read as that
+    commit's time, so a move after the guard could read as backlog."""
+    landed_tree(session, workspace, repo)
+    branch = "integration/ms"
+    old = git(repo, "rev-parse", branch).stdout.strip()
+    written = "2026-01-01T00:00:00+00:00"
+    tree = git(repo, "rev-parse", f"{old}^{{tree}}").stdout.strip()
+    aged = subprocess.run(
+        ["git", "commit-tree", tree, "-p", old, "-m", "written long ago"],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+        text=True,
+        env={**os.environ, "GIT_COMMITTER_DATE": written, "GIT_AUTHOR_DATE": written},
+    ).stdout.strip()
+    before = datetime.now(timezone.utc) - timedelta(seconds=5)
+    git(repo, "update-ref", "-m", "by hand", f"refs/heads/{branch}", aged)
+
+    [found] = violations(session)
+    assert found.entered_at is not None and found.entered_at >= before

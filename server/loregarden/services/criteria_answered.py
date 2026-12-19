@@ -10,8 +10,8 @@ from __future__ import annotations
 
 from datetime import date, datetime
 
-from loregarden.models.domain import OrchestrationRun, Ticket
-from loregarden.services.criterion_gate_stages import runs_check
+from loregarden.models.domain import AgentRun, OrchestrationRun, Ticket
+from loregarden.services.criterion_gate_stages import settler_of
 from loregarden.services.criterion_ledger import delegation_gaps, unsettled
 from loregarden.services.workflow_service import resolve_ticket_stages
 from sqlmodel import Session, col, select
@@ -36,10 +36,29 @@ CHECKED_SINCE = datetime(
 )
 
 
-def _checked_by_workflow(session: Session, ticket: Ticket) -> bool:
-    """Whether this ticket's workflow runs the check: it has a stage that settles criteria."""
+def _settling_stage(session: Session, ticket: Ticket) -> str:
+    """The key of the stage that settles this ticket's criteria; "" when its workflow has none."""
     _, stages = resolve_ticket_stages(session, ticket)
-    return runs_check(stages)
+    settler = settler_of(stages)
+    return settler.key if settler is not None else ""
+
+
+def _settled_only_before_the_check(session: Session, ticket: Ticket, stage_key: str) -> bool:
+    """Whether the settling stage ran, and every run of it started before the check.
+
+    Driven since is not checked since: blob-core-absorption-132, -133 and -135
+    passed `ac_gate` on 2026-10-02, resumed at `learning` on 2026-12-05 and
+    finished with no stage left that the check guards, so it never had the
+    chance to ask. A ticket whose settler never ran stays held: that is a
+    writer finishing it around the gate, which the detector exists to see.
+    """
+    latest = session.exec(
+        select(AgentRun.created_at)
+        .where(AgentRun.ticket_id == ticket.id, AgentRun.stage_key == stage_key)
+        .order_by(col(AgentRun.created_at).desc())
+        .limit(1)
+    ).first()
+    return latest is not None and latest < CHECKED_SINCE
 
 
 def _driven_since_the_check(session: Session, ticket: Ticket) -> bool:
@@ -65,6 +84,9 @@ def criteria_left_unanswered(session: Session, ticket: Ticket) -> list[str]:
     """
     if ticket.acceptance_criteria_json == "[]":
         return []
-    if not _driven_since_the_check(session, ticket) or not _checked_by_workflow(session, ticket):
+    if not _driven_since_the_check(session, ticket):
+        return []
+    settling = _settling_stage(session, ticket)
+    if not settling or _settled_only_before_the_check(session, ticket, settling):
         return []
     return unsettled(session, ticket) + [g.criterion for g in delegation_gaps(session, ticket)]

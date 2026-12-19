@@ -21,7 +21,8 @@ publish card standing for that tip, and the merge-queue entry admitted for it.
 ``publishing``  a publish of the tree is running
 ``carded``      a publish card stands for this tip: a person's
 ``published``   the tip is pushed and no queue entry is live for it (a PR
-                waiting on a person, or its entry withdrawn)
+                waiting on a person, or its entry withdrawn), or every
+                commit since the pushed tip only brought the base in
 ``queued``      the queue holds an entry for this tip
 ``stopped``     the queue stopped this tip's entry; its card is a person's
 ``merged``      the queue merged this tip
@@ -162,6 +163,8 @@ class TreeFacts:
     card_stands: bool
     entry: MergeQueueState | None
     base_holds: Callable[[], bool]
+    #: Whether every commit since ``published_tip`` only brought the base in. Reads git.
+    only_base_since_published: Callable[[], bool] = lambda: False
 
 
 _ENTRY_STATE = {
@@ -186,6 +189,8 @@ def classify(facts: TreeFacts) -> TreeDelivery:
     if facts.entry in _ENTRY_STATE:
         return _ENTRY_STATE[facts.entry]
     if facts.published_tip == facts.tip:
+        return _T.PUBLISHED
+    if facts.published_tip and facts.only_base_since_published():
         return _T.PUBLISHED
     return _T.SETTLED if facts.base_holds() else _T.UNPUBLISHED
 

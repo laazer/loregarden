@@ -41,12 +41,15 @@ import pytest
 from loregarden.models.domain import (
     Artifact,
     ArtifactKind,
+    DomainEvent,
+    EventType,
     InvariantReentry,
     MonitorArtifactKind,
     Ticket,
     TicketState,
     Workspace,
 )
+from loregarden.models.domain.enums import utcnow
 from loregarden.services import land_verification_invariant
 from loregarden.services.git import git_subprocess
 from loregarden.services.git.git_automation_config import resolve_git_automation
@@ -932,3 +935,62 @@ def test_a_ticket_that_wrote_nothing_still_needs_a_contained_receipt(session, wo
     _receipt(session, ticket, DISABLED, outcome="disabled")
 
     assert _subjects(session) == {ticket.id}
+
+
+# ---------------------------------------------------------------------------
+# A requeue re-stamps `resolved_at`; it does not make an old landing new.
+# blob-core-absorption-133 landed 2026-10-02 and re-entered on 2026-12-05.
+# ---------------------------------------------------------------------------
+
+
+def _landed_event(session: Session, ticket: Ticket, *, skipped: str, at: datetime) -> None:
+    session.add(
+        DomainEvent(
+            type=EventType.TICKET_LANDED,
+            workspace_id=ticket.workspace_id,
+            ticket_id=ticket.id,
+            payload_json=json.dumps(
+                {"ok": True, "landed_sha": ticket.landed_sha, "skipped": skipped}
+            ),
+            created_at=at,
+        )
+    )
+    session.commit()
+
+
+@pytest.fixture(name="relanded_unchanged")
+def relanded_unchanged_fixture(session, workspace):
+    """A landing whose first event found its sha already on record, and no receipt."""
+    ticket = _landed(session, workspace, "lg-relanded-1", days_from_since=35)
+    assert _subjects(session) == {ticket.id}, "setup: reported before any event"
+    return ticket
+
+
+def test_a_landing_whose_first_event_found_it_already_recorded_predates_the_writer(
+    session, relanded_unchanged
+):
+    _landed_event(session, relanded_unchanged, skipped="already_landed", at=utcnow())
+
+    assert _subjects(session) == set()
+
+
+def test_a_landing_whose_first_event_landed_it_is_still_judged(session, relanded_unchanged):
+    """The landing this event recorded wrote its receipt in the same commit, or
+    should have: a later `already_landed` re-land does not excuse the first."""
+    now = utcnow()
+    _landed_event(session, relanded_unchanged, skipped="", at=now)
+    _landed_event(
+        session, relanded_unchanged, skipped="already_landed", at=now + timedelta(hours=1)
+    )
+
+    assert _subjects(session) == {relanded_unchanged.id}
+
+
+def test_an_already_landed_event_beside_a_receipt_is_judged_by_the_receipt(
+    session, relanded_unchanged
+):
+    """A contained landing files a receipt; it is that receipt, not the skip, that decides."""
+    _landed_event(session, relanded_unchanged, skipped="already_landed", at=utcnow())
+    _receipt(session, relanded_unchanged, DISABLED, outcome="already_contained")
+
+    assert _subjects(session) == {relanded_unchanged.id}
