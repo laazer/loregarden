@@ -80,6 +80,13 @@ class TicketDiscovery(SQLModel, table=True):
     #: Set when a scope-writing role split this off its source's own scope
     #: (`finding_split`): which of that scope it carries. "" for a finding.
     split_scope: str = Field(default="", sa_column_kwargs={"server_default": ""})
+    #: Whether the filer saw the defect live (a run, a row, a PR, a log line):
+    #: False for one reasoned from code, which is filed in the workspace's triage
+    #: milestone (`finding_triage`). None when it was not asked: a split piece, or
+    #: a row filed before the question existed.
+    observed: bool | None = None
+    #: The evidence the filer named, or its words saying it was reasoned.
+    observation: str = Field(default="", sa_column_kwargs={"server_default": ""})
 
 
 class FindingOccurrence(SQLModel, table=True):

@@ -212,6 +212,10 @@ class Intake:
     #: Which of the source's own scope this carries, when a scope-writing role
     #: split it off (`finding_split`); "" for a finding.
     split_scope: str = ""
+    #: Whether the filer saw it live; None for a split piece, which is scope, not a defect.
+    observed: bool | None = None
+    #: The evidence it named, or its words saying it was reasoned.
+    observation: str = ""
 
 
 @dataclass(frozen=True)
@@ -224,6 +228,35 @@ class Filing:
     distinct_from: list[str]
     distinct_reason: str
     split_from_scope: str = ""
+    observation: str = ""
+
+
+#: What a filer writes in `observation` when it reasoned the defect out of code
+#: and saw nothing live. Any observation saying "reasoned" or "not observed" reads the same.
+REASONED = "reasoned, not observed"
+
+
+class ObservationMissing(ValueError):
+    """A run's finding that does not say whether anything live showed it."""
+
+
+def read_observation(raw: str) -> tuple[bool, str]:
+    """``(observed, text)`` from a filing's ``observation``. Raises `ObservationMissing`.
+
+    A filer that names evidence observed the defect; one that says it reasoned
+    did not. Saying nothing is refused: the default would decide where the
+    finding lands, and the filer is the only one who knows.
+    """
+    text = raw.strip()
+    if not text:
+        raise ObservationMissing(
+            "Nothing was filed: a finding must say in `observation` what shows it is live "
+            "(a run id, a row id, a PR, a log line) or say `reasoned, not observed` if you "
+            "reasoned it from code. A reasoned finding is filed in the workspace's "
+            "'Findings to triage' milestone, and enters a milestone only on a person's decision."
+        )
+    low = text.lower()
+    return not ("reasoned" in low or "not observed" in low), text
 
 
 def intake_filing(session: Session, run: AgentRun, filing: Filing) -> Intake:
@@ -234,6 +267,8 @@ def intake_filing(session: Session, run: AgentRun, filing: Filing) -> Intake:
     run's own ticket's workspace stands in, so the check still runs.
     """
     split_scope = check_split(session, run, filing.split_from_scope)
+    # A split piece is its source's own scope, not a claim about a defect.
+    observed, observation = (None, "") if split_scope else read_observation(filing.observation)
     named = session.exec(
         select(Workspace).where(Workspace.slug == filing.workspace_slug.strip())
     ).first()
@@ -256,4 +291,6 @@ def intake_filing(session: Session, run: AgentRun, filing: Filing) -> Intake:
         distinct_from=[m.ticket.external_id for m in matches],
         distinct_reason=filing.distinct_reason.strip() if matches else "",
         split_scope=split_scope,
+        observed=observed,
+        observation=observation,
     )

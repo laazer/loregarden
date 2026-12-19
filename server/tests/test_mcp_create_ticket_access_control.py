@@ -51,6 +51,7 @@ def _file(title: str, *, depends_on: list[str] | None = None) -> dict:
             "title": title,
             "work_item_type": "milestone",
             "depends_on": depends_on or [],
+            "observation": "seen live in the fixture's run",
         },
     )
 
