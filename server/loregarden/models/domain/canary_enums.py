@@ -43,7 +43,7 @@ class CanarySwitch(StrEnum):
     """Whether this server starts a workspace's nightly canary, and if not, which switch says so."""
 
     ON = "on"
-    #: `settings.nightly_canary_enabled` is off: no workspace gets one.
+    #: The server-wide switch is off (`services.canary_settings`): no workspace gets one.
     OFF_EVERYWHERE = "off_everywhere"
     #: The workspace's orchestration profile sets `canary.enabled: false`.
     OFF_FOR_WORKSPACE = "off_for_workspace"
@@ -52,4 +52,13 @@ class CanarySwitch(StrEnum):
     SANDBOX = "sandbox"
 
 
-__all__ = ["CanaryFailurePoint", "CanaryStatus", "CanarySwitch"]
+class CanarySwitchSource(StrEnum):
+    """Where the server-wide canary switch's value came from (`services.canary_settings`)."""
+
+    #: An operator set it in Settings; the `canary_settings` row holds it.
+    STORED = "stored"
+    #: Nobody has; `settings.nightly_canary_enabled` (the environment) decides.
+    SERVER_DEFAULT = "server_default"
+
+
+__all__ = ["CanaryFailurePoint", "CanaryStatus", "CanarySwitch", "CanarySwitchSource"]

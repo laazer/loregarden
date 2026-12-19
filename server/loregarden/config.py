@@ -90,7 +90,9 @@ class Settings(BaseSettings):
     #: profile (`canary.enabled`) turns it off for that workspace alone.
     #: Off by default since 2026-12-19, by the operator's decision: the nightly
     #: runs were spending capacity and filing work faster than it drained. Set
-    #: LOREGARDEN_NIGHTLY_CANARY_ENABLED=true to bring them back.
+    #: LOREGARDEN_NIGHTLY_CANARY_ENABLED=true to bring them back. This is only the
+    #: default: an operator's choice in Settings → Canaries, stored in the
+    #: database, wins over it (`services.canary_settings.canaries_enabled`).
     nightly_canary_enabled: bool = False
     #: The UTC hour a night's canaries start (7 is 02:00 US Eastern). A night
     #: stays due until the next one starts, so a server that was down (or a

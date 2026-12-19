@@ -62,4 +62,19 @@ class WorkspaceCanaryRun(SQLModel, table=True):
     purge_error: str = ""
 
 
-__all__ = ["WorkspaceCanaryRun"]
+class CanarySettings(SQLModel, table=True):
+    """The operator's switch for nightly canaries on every workspace. One row, keyed `default`.
+
+    Absent until someone flips the switch in Settings: `services.canary_settings`
+    reads a missing row as `settings.nightly_canary_enabled`, so a fresh database
+    needs no seed and the environment variable still decides until then.
+    """
+
+    __tablename__ = "canary_settings"
+
+    id: str = Field(default="default", primary_key=True)
+    enabled: bool
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
+__all__ = ["CanarySettings", "WorkspaceCanaryRun"]

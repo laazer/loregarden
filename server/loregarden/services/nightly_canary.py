@@ -50,7 +50,8 @@ running at `nightly_canary_timeout_hours` failed by timeout. A failure is
 recorded on the row and reported as a doctor finding and an inbox card
 (`canary_findings`); its ticket is left for diagnosis.
 
-**Off switches.** `settings.nightly_canary_enabled` for every workspace, the
+**Off switches.** `canary_settings.canaries_enabled` for every workspace (the
+operator's switch in Settings, else `settings.nightly_canary_enabled`), the
 profile's ``canary.enabled`` for one. Never in a sandbox server: it runs on a
 copy of the database, but a queued run works in the real repositories.
 """
@@ -84,6 +85,7 @@ from loregarden.services.canary_findings import close_failure_card, file_failure
 from loregarden.services.canary_marker import CANARY_FILE, MARKER_FIX, marker_ignored
 from loregarden.services.canary_prompt_losses import prompt_losses_note
 from loregarden.services.canary_purge import canary_tickets, purge_canary
+from loregarden.services.canary_settings import canaries_enabled
 from loregarden.services.canary_superseded import close_superseded_cards
 from loregarden.services.exit_action_ledger import gate_is_operator_judgment_only
 from loregarden.services.orchestration_profile import (
@@ -158,7 +160,7 @@ def start_due_canaries(
     Returns the rows started this call, failed ones included: a canary refused
     by the preflight is a canary that ran and found something.
     """
-    if not settings.nightly_canary_enabled or settings.sandbox:
+    if settings.sandbox or not canaries_enabled(session):
         return []
     night = due_night(now or utcnow())
     started = []

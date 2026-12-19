@@ -65,6 +65,7 @@ from loregarden.services import (
 )
 from loregarden.services.canary_marker import CANARY_FILE
 from loregarden.services.canary_purge import PurgeOutcome
+from loregarden.services.canary_settings import store_canaries_enabled
 from loregarden.services.git.git_ignore_rules import ignoring_rule
 from loregarden.services.github_pr_service import create_ticket_pull_request
 from loregarden.services.invariant_registry import LANDED_WORK_IS_COMMITTED
@@ -310,17 +311,35 @@ def test_a_workspace_with_no_canary_yet_owes_no_missed_nights(
     assert [run.night for run in rows] == [NIGHT]
 
 
-@pytest.mark.parametrize("switch", ["global", "sandbox"])
+@pytest.mark.parametrize("switch", ["global", "stored_off", "sandbox", "sandbox_over_stored_on"])
 def test_the_global_switch_and_a_sandbox_start_nothing(
     db_session: Session, workspace: Workspace, profile, canary_on, monkeypatch, switch
 ):
+    """The environment, the operator's stored switch, and a sandbox each stop every canary.
+
+    A stored False wins over an environment that says on; a sandbox wins over a stored True.
+    """
     if switch == "global":
         monkeypatch.setattr(settings, "nightly_canary_enabled", False)
+    elif switch == "stored_off":
+        store_canaries_enabled(db_session, False)
     else:
         monkeypatch.setattr(settings, "sandbox", True)
+        if switch == "sandbox_over_stored_on":
+            store_canaries_enabled(db_session, True)
     dispatch = _Dispatch()
     assert nightly_canary.start_due_canaries(db_session, IN_WINDOW, dispatch=dispatch) == []
     assert dispatch.queued == []
+
+
+def test_a_stored_switch_on_starts_canaries_the_environment_turned_off(
+    db_session: Session, workspace: Workspace, profile, canary_on, monkeypatch
+):
+    monkeypatch.setattr(settings, "nightly_canary_enabled", False)
+    store_canaries_enabled(db_session, True)
+    dispatch = _Dispatch()
+    started = nightly_canary.start_due_canaries(db_session, IN_WINDOW, dispatch=dispatch)
+    assert workspace.id in [run.workspace_id for run in started]
 
 
 def test_the_default_dispatch_queues_the_whole_workflow_unattended_through_a_lane(
