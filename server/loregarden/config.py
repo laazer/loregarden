@@ -88,7 +88,10 @@ class Settings(BaseSettings):
     #: The nightly workspace canary (`services.nightly_canary`), started by the
     #: reconciliation pass. Off here turns it off everywhere; a workspace's
     #: profile (`canary.enabled`) turns it off for that workspace alone.
-    nightly_canary_enabled: bool = True
+    #: Off by default since 2026-12-19, by the operator's decision: the nightly
+    #: runs were spending capacity and filing work faster than it drained. Set
+    #: LOREGARDEN_NIGHTLY_CANARY_ENABLED=true to bring them back.
+    nightly_canary_enabled: bool = False
     #: The UTC hour a night's canaries start (7 is 02:00 US Eastern). A night
     #: stays due until the next one starts, so a server that was down (or a
     #: machine asleep) at the hour starts that night's canary late when it is
