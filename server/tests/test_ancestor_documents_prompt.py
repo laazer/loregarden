@@ -1,6 +1,6 @@
 """The ancestor-document block, and the loss notice for a value that never arrived.
 
-R1-R10 of spec `b74e36a4-491a-4edd-9b9a-40e11fc0fb57`. Two things are being
+R1-R11 of spec `c9506726-f59f-4e42-9165-4adea71b4e7c` (v3). Two things are being
 pinned here and they fail in opposite directions:
 
 1. A block that reaches the string `CliAgentExecutor._build_prompt` RETURNS.
@@ -17,6 +17,13 @@ pinned here and they fail in opposite directions:
 Each test after the first pass names the weakness it kills in its docstring.
 The tests deliberately seed NO initiative: a chain of three plain tickets is
 also R10's "a ticket under no initiative at all".
+
+R11 (section at the end) is the scope round: arrival is decided against the
+producer's OWN region of the final prompt, never the whole string. The
+xfail-strict repro for lg-carry-product-3439 lives there with its marker
+dropped, generalised from the one id this repository's `Prior art — moved to a
+document` convention quoted into a description to the class of collision
+sources a ticket's own fields can carry.
 """
 
 from __future__ import annotations
@@ -515,28 +522,21 @@ def test_the_produced_token_is_the_artifact_id(db_session):
     assert "Keyed on its id" in produced[0].label
 
 
-@pytest.mark.parametrize(
-    ("prompt", "tokens", "expected"),
-    [
-        ("", ["tok-a"], ["tok-a"]),
-        ("tok-a", [], []),
-        ("… tok-a …", ["tok-a"], []),
-        ("only tok-b here", ["tok-a", "tok-b"], ["tok-a"]),
-    ],
-    ids=["empty-prompt", "nothing-produced", "substring-present", "one-of-two"],
-)
-def test_unconsumed_producer_values_returns_only_the_absent_tokens(prompt, tokens, expected):
-    """The check itself, at its boundaries. An implementation that returns
-    everything, or nothing, passes a single-value test in one direction each.
-
-    The tokens are deliberately not bare letters: a substring check collides
-    with ordinary prose (`"a" in "has b only"` is true), which is a second
-    reason R5's token is an artifact id — a uuid cannot be in the prompt by
-    accident, and a title can.
+def test_every_produced_value_is_scoped_to_the_block_that_renders_it(db_session):
+    """I10 at the mechanism. `scope` is what makes the arrival check ask *is my
+    text in my block?* instead of *is this uuid anywhere in the prompt?*; a
+    builder that leaves it empty, or sets it to something other than the heading
+    its text actually lands under, turns the window into the whole prompt again
+    and R11's collisions come straight back.
     """
-    produced = [ProducedValue(producer=PRODUCER, label=token, token=token) for token in tokens]
+    grandparent, _, ticket = _chain(db_session, "ad-r11-scope-field")
+    _document(db_session, grandparent, title="Scoped to its own block")
+    produced: list[ProducedValue] = []
 
-    assert [value.token for value in unconsumed_producer_values(prompt, produced)] == expected
+    adapter.build_ancestor_documents_context(db_session, ticket, produced)
+
+    assert produced, "the builder declared nothing"
+    assert [value.scope for value in produced] == [HEADING]
 
 
 # --------------------------------------------------------------------------
@@ -816,3 +816,184 @@ def test_the_block_lands_between_the_stage_digest_and_the_sibling_claims(db_sess
             assert prompt.index(later) < prompt.index(HEADING) or later == SIBLING_CLAIMS_HEADING
         if later == SIBLING_CLAIMS_HEADING and later in prompt:
             assert prompt.index(HEADING) < prompt.index(later)
+
+
+# --------------------------------------------------------------------------
+# R11 — arrival is decided against the producer's own region, not the prompt
+# --------------------------------------------------------------------------
+#
+# R5 said the membership check must not read a proxy for its condition, and
+# keyed the check on the artifact id for it. That moved the collision from
+# common to rare rather than removing it: `prompt_blocks.py`'s own rationale —
+# "an artifact id appears only where this block puts it" — is false in this
+# repository, because the `Prior art — moved to a document` convention writes
+# `Artifact id <uuid>` into the TICKET DESCRIPTION, which `_build_prompt`
+# renders into the same prompt. lg-carry-product-819's own description does it.
+# I10 is the answer: the token is looked for only inside `scope`'s own region of
+# the final prompt.
+
+
+#: The whole-prompt collision sources a ticket's own fields can carry, each
+#: written the way this repository actually writes it. Parametrised rather than
+#: asserted one at a time so a FOURTH source added to a description convention
+#: later fails this same test instead of needing a new one.
+_COLLISION_SOURCES = {
+    "title-quoted-in-the-description": (
+        lambda title, artifact_id: (
+            f"The prior-art blocks for this ticket are the document "
+            f'"{title}" (kind `finding`). Read it with `loregarden_list_artifacts`.'
+        )
+    ),
+    "artifact-id-quoted-in-the-description": (
+        lambda title, artifact_id: (
+            f"## Prior art — moved to a document, 2026-10-30\n\nArtifact id {artifact_id}."
+        )
+    ),
+    "both-quoted-in-the-description": (
+        lambda title, artifact_id: (
+            f'The document "{title}" (kind `finding`). Artifact id {artifact_id}.'
+        )
+    ),
+}
+
+
+@pytest.mark.parametrize("source", sorted(_COLLISION_SOURCES), ids=sorted(_COLLISION_SOURCES))
+def test_a_dropped_document_is_reported_whatever_the_ticket_quotes_about_it(
+    db_session, monkeypatch, source
+):
+    """R11, and the repro for lg-carry-product-3439 with its xfail dropped.
+
+    The agent received NO document on any of these runs. What differs is only
+    what the ticket's own description happens to quote about the one it lost —
+    its title, its artifact id, or both. A check that reads the whole prompt
+    finds that quote, reads description prose as proof the block arrived, and
+    reports nothing; the operator is told the brief was delivered while the
+    prompt carries none of it.
+
+    The assertions before the row deliberately prove the collision is LIVE: a
+    fixture whose quote stopped reaching the prompt, or whose cap stopped
+    biting, would pass this test against the very defect it exists to force.
+    """
+    title = "Prior art — reference survey"
+    workspace = _workspace(db_session)
+    grandparent = _ticket(db_session, workspace, f"ad-r11-{source}-gp")
+    artifact_id = _document(db_session, grandparent, title=title)
+    ticket = _ticket(
+        db_session,
+        workspace,
+        f"ad-r11-{source}",
+        parent=grandparent,
+        description=_COLLISION_SOURCES[source](title, artifact_id),
+    )
+    monkeypatch.setattr(settings, "ancestor_documents_block_chars", CAP_THAT_DROPS_EVERYTHING)
+
+    prompt = _prompt(db_session, ticket)
+    section = _section(prompt)
+    rows = _loss_rows(db_session, ticket, UNCONSUMED_TITLE)
+
+    quoted = [part for part in (title, artifact_id) if part in prompt]
+    assert quoted, "the fixture's quote no longer reaches the prompt; the defect is unreachable"
+    for part in quoted:
+        assert part not in section, "the cap did not drop the block; nothing was lost"
+    assert len(rows) == 1, (
+        f"the dropped document went unreported: {quoted} was found outside the block and read "
+        "as proof it arrived"
+    )
+    assert title in _message(rows[0])
+
+
+def test_a_block_that_arrived_whole_reports_nothing_however_many_documents_it_holds(db_session):
+    """R11's silent half, and the mutation that scoping invites: a region ended
+    at the first `"## "` SUBSTRING rather than at the next `## ` heading on its
+    own line cuts at the block's first `### <title>` section — `"## "` is a
+    substring of `"### "` — so the window shrinks to the intro sentence and
+    every document the agent did receive is reported as a loss.
+
+    One document cannot see this (the single section is also the first), so the
+    chain carries three.
+    """
+    grandparent, parent, ticket = _chain(db_session, "ad-r11-whole")
+    ids = [
+        _document(db_session, grandparent, title="Architecture — all of it"),
+        _document(db_session, parent, title="Decisions — all of it"),
+        _document(db_session, ticket, title="Scope — all of it"),
+    ]
+
+    section = _section(_prompt(db_session, ticket))
+
+    for artifact_id in ids:
+        assert artifact_id in section
+    assert _loss_rows(db_session, ticket, UNCONSUMED_TITLE) == []
+
+
+def _prompt_with_region(
+    region: str, *, before: str = "", after: str = "", scope: str = HEADING
+) -> str:
+    """A synthetic prompt whose only *scope* region holds *region*.
+
+    `before` stands for the ticket's own description and `after` for the role
+    body — the two places a collision has actually come from.
+    """
+    return "\n\n".join(
+        [f"## Description\n\n{before}", f"{scope}\n\n{region}", f"## Agent Role\n\n{after}"]
+    )
+
+
+_TOKEN = "726f9ccf-e333-4e58-b34e-559d09878440"
+
+
+@pytest.mark.parametrize(
+    ("prompt", "expected"),
+    [
+        (_prompt_with_region(f"### A doc\n\nfinding · artifact_id {_TOKEN}"), []),
+        (_prompt_with_region("the block was cut", before=f"Artifact id {_TOKEN}."), [_TOKEN]),
+        (_prompt_with_region("the block was cut", after=f"quoting {_TOKEN}"), [_TOKEN]),
+        (f"## Description\n\nArtifact id {_TOKEN}.\n\n## Agent Role\n\nrole", [_TOKEN]),
+        ("", [_TOKEN]),
+    ],
+    ids=[
+        "inside-the-region",
+        "only-before-the-region",
+        "only-after-the-region",
+        "scope-heading-absent",
+        "empty-prompt",
+    ],
+)
+def test_unconsumed_producer_values_only_counts_a_token_inside_its_own_scope(prompt, expected):
+    """I10 at its boundaries. Each case fails a different wrong window: the
+    whole prompt (cases 2 and 3 pass wrongly), the region alone with no
+    fallback (case 4 — a scope the prompt does not carry means the producer's
+    text is not there at all, so every one of its values is unconsumed), and an
+    unbounded tail (case 3 again, where the token sits past the region's end).
+    """
+    produced = [ProducedValue(producer=PRODUCER, label="a doc", token=_TOKEN, scope=HEADING)]
+
+    assert [value.token for value in unconsumed_producer_values(prompt, produced)] == expected
+
+
+def test_nothing_produced_is_never_a_loss():
+    """The empty input, kept apart from the cases above because a check that
+    returns its whole input on an empty prompt passes every one of them."""
+    assert unconsumed_producer_values(_prompt_with_region("anything"), []) == []
+
+
+def test_two_producers_in_one_run_are_each_judged_in_their_own_region(db_session):
+    """The mechanism is general in shape (A5), and the window must be per value,
+    not per run: a check that takes the first entry's scope and applies it to
+    all of them reports a second producer's delivered value as a loss the moment
+    a second producer is registered — the migration the spec defers, not
+    forbids.
+    """
+    other = "## Verified locations"
+    prompt = "\n\n".join(
+        [
+            f"{HEADING}\n\n### Kept\n\nartifact_id {_TOKEN}",
+            f"{other}\n\nserver/loregarden/config.py:381",
+        ]
+    )
+    produced = [
+        ProducedValue(producer=PRODUCER, label="kept", token=_TOKEN, scope=HEADING),
+        ProducedValue(producer="verified_locations", label="gone", token="nowhere", scope=other),
+    ]
+
+    assert [value.label for value in unconsumed_producer_values(prompt, produced)] == ["gone"]
