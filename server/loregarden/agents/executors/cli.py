@@ -1180,11 +1180,12 @@ class CliAgentExecutor:
         # acceptance criterion — so no render path can emit a raw `{{lg:`.
         prompt, late = resolve_placeholders(prompt)
         unresolved.extend(late)
-        report_prompt_truncations(self.session, ticket, run, truncations)
+        # Computed before either reporter runs, because each of the two names
+        # the other's row only when that row is going to exist.
+        unconsumed = unconsumed_producer_values(prompt, produced)
+        report_prompt_truncations(self.session, ticket, run, truncations, unconsumed=unconsumed)
         report_unresolved_thresholds(self.session, ticket, run, unresolved)
         # Checked here and nowhere earlier: this is the only point at which the
         # prompt is the string the agent receives.
-        report_unconsumed_context(
-            self.session, ticket, run, unconsumed_producer_values(prompt, produced)
-        )
+        report_unconsumed_context(self.session, ticket, run, unconsumed, truncations=truncations)
         return prompt
