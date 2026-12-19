@@ -1,5 +1,6 @@
 /**
- * Nightly canary history (`api/canaries.py`): each workspace's recent nights.
+ * Nightly canary history (`api/canaries.py`): each workspace's recent nights,
+ * and the operator's switch that runs them (`api/canary_setting.py`).
  *
  * Own module, like `mergeQueueApi`: `client.ts` does not need to grow for it.
  */
@@ -45,13 +46,37 @@ export interface WorkspaceCanaries {
   nights: CanaryNight[];
 }
 
+/** Mirrors `CanarySwitchSource`. */
+export type CanarySwitchSource = "stored" | "server_default";
+
+/** Mirrors `services/canary_settings.NightlyCanarySetting`. */
+export interface NightlyCanarySetting {
+  /** Whether canaries run for every workspace (a profile may still turn one off). */
+  enabled: boolean;
+  source: CanarySwitchSource;
+  /** What the server's environment says; it decides while `source` is `server_default`. */
+  server_default: boolean;
+  /** A sandbox server never starts one, whatever `enabled` says. */
+  sandbox: boolean;
+  utc_hour: number;
+  /** When an operator last set it; null while the server default decides. */
+  updated_at: string | null;
+}
+
 export const canaryKeys = {
   all: ["canaries"] as const,
   workspace: (slug: string) => ["canaries", slug] as const,
+  setting: ["canary-setting"] as const,
 };
 
 export const canaryApi = {
   /** Every workspace's last `nights` canaries (the server's default is 7). */
   list: () => request<WorkspaceCanaries[]>("/api/canaries"),
   workspace: (slug: string) => request<WorkspaceCanaries>(`/api/canaries/${encodeURIComponent(slug)}`),
+  setting: () => request<NightlyCanarySetting>("/api/canary-setting"),
+  saveSetting: (enabled: boolean) =>
+    request<NightlyCanarySetting>("/api/canary-setting", {
+      method: "PUT",
+      body: JSON.stringify({ enabled }),
+    }),
 };

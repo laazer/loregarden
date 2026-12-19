@@ -43,7 +43,7 @@ export function canaryOffReason(value: CanarySwitch): string | null {
     case "on":
       return null;
     case "off_everywhere":
-      return "Off on this server (nightly_canary_enabled is false).";
+      return "Off for every workspace (Settings → Canaries).";
     case "off_for_workspace":
       return "Off for this workspace (its profile sets canary.enabled: false).";
     case "sandbox":
