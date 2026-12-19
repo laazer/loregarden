@@ -26,6 +26,7 @@ from loregarden.models.domain import (
 )
 from loregarden.services import tree_publish_scheduler
 from loregarden.services.git import git_automation
+from loregarden.services.publish_tree import PublishOutcome
 from loregarden.services.self_improve_restart import evaluate_reload_readiness
 from loregarden.services.tree_publish_claims import claims_here, write_claim
 from loregarden.services.tree_publish_scheduler import (
@@ -83,14 +84,22 @@ def _left_by_a_dead_server(session, root, workspace) -> None:
 
 
 def test_a_publish_holds_its_claim_while_it_runs_and_drops_it_after(session, workspace, repo):
+    """The row is taken and dropped by `publish_and_settle`, not by the thread around it.
+
+    It moved there when the row became the landing lock: the two synchronous
+    publishing paths never come through this thread, and a lock only the
+    scheduler takes is not a lock (lg-milestone-that-3350). So the observation
+    is from inside the publish, which is where the row now lives.
+    """
     ms, _, _ = landed_tree(session, workspace, repo)
     seen: list[list[tuple[str, int]]] = []
 
-    def publish_once(root_id, workspace_id):
+    def publishing(session_arg, root, workspace_arg):
         with Session(tree_publish_scheduler.engine) as inner:
             seen.append([(claim.root_id, claim.server_pid) for claim in claims_here(inner)])
+        return PublishOutcome(ok=True, branch="", skipped=True)
 
-    with mock.patch.object(tree_publish_scheduler, "_publish_once", side_effect=publish_once):
+    with mock.patch.object(tree_publish_scheduler, "publish_tree", side_effect=publishing):
         run_tree_publish(ms.id, workspace.id)
 
     assert seen == [[(ms.id, os.getpid())]]
@@ -101,10 +110,10 @@ def test_a_publish_that_raises_still_drops_its_claim(session, workspace, repo):
     ms, _, _ = landed_tree(session, workspace, repo)
 
     with mock.patch.object(
-        tree_publish_scheduler, "_publish_once", side_effect=RuntimeError("thread died")
+        tree_publish_scheduler, "publish_tree", side_effect=RuntimeError("thread died")
     ):
         with pytest.raises(RuntimeError, match="thread died"):
-            run_tree_publish(ms.id, workspace.id)
+            tree_publish_scheduler.publish_and_settle(session, ms, workspace)
 
     assert _claims(session) == []
 

@@ -24,7 +24,13 @@ __all__ = ["TreePublishClaim"]
 
 
 class TreePublishClaim(SQLModel, table=True):
-    """A publish of the tree rooted at ``root_id`` is running in process ``server_pid``."""
+    """A publish of the tree rooted at ``root_id`` is running in process ``server_pid``.
+
+    Also the landing lock: the row is taken conditionally
+    (`tree_publish_claims.write_claim`), so a second landing of one ticket is
+    refused rather than cutting a publish commit of its own
+    (lg-milestone-that-3350).
+    """
 
     __tablename__ = "tree_publish_claims"
 
@@ -35,3 +41,20 @@ class TreePublishClaim(SQLModel, table=True):
     #: left by a process that ended mid-publish.
     server_pid: int
     started_at: datetime = Field(default_factory=utcnow)
+    #: What `publish/<branch>` held when this publish read it, just before it
+    #: cut. The discriminator for "this landing can no longer ship": a healthy
+    #: landing in flight holds a cut that is neither the publish tip nor the PR
+    #: head, because nothing is pushed until the verification passes, so only
+    #: the value the landing itself RECORDED can tell the two apart.
+    #:
+    #: Three states, and all three are needed. A sha: the ref held that commit.
+    #: ``""``: the ref was genuinely absent, which every first publish of a tree
+    #: finds, and which is as comparable as a sha. None: the read FAILED, or has
+    #: not happened yet — nothing can be concluded from it, and a detector that
+    #: read it as ``""`` named every healthy landing on a tree that had
+    #: published before, after one `ls-remote` blip (lg-milestone-that-3350).
+    leased_publish_sha: str | None = Field(default=None, nullable=True)
+    #: The commit this publish cut and is verifying (`squash_onto`), "" until it
+    #: has cut one. Finding it on the publish ref means this landing's own push
+    #: won, not that it lost.
+    cut_sha: str = Field(default="")
