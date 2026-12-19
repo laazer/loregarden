@@ -524,7 +524,7 @@ def test_briefing_orders_by_confidence_and_annotates_it(graph_memory):
 
     result = build_inherited_wisdom(
         briefing_ticket(),
-        "lg",
+        ["lg"],
         memory=memory,
         confidence_lookup=lambda node_ids: {ids["strong"]: _trusted()},
     )
@@ -543,7 +543,7 @@ def test_a_failed_confidence_lookup_degrades_visibly(graph_memory):
         raise RuntimeError("db gone")
 
     result = build_inherited_wisdom(
-        briefing_ticket(), "lg", memory=memory, confidence_lookup=broken
+        briefing_ticket(), ["lg"], memory=memory, confidence_lookup=broken
     )
 
     assert result.confidence_unavailable is True

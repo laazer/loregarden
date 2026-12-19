@@ -50,7 +50,7 @@ def test_recall_related_does_not_delegate_to_search(vault_dir, tmp_path):
         node_type="memory",
     )
     with patch.object(AgentMemoryService, "search", wraps=service.search) as search:
-        ranked = service.recall_related("trusted server", workspace_slug="lg")
+        ranked = service.recall_related("trusted server", workspace_slugs=["lg"])
     assert ranked
     assert search.call_count == 0
 
@@ -78,7 +78,7 @@ def test_limit_zero_returns_empty_without_opening_vault(vault_dir, tmp_path):
     with patch.object(
         service.obsidian, "list_notes", wraps=service.obsidian.list_notes
     ) as list_notes:
-        ranked = service.recall_related("trusted server", workspace_slug="lg", limit=0)
+        ranked = service.recall_related("trusted server", workspace_slugs=["lg"], limit=0)
     assert ranked == []
     assert list_notes.call_count == 0
 
@@ -96,7 +96,7 @@ def test_recall_with_obsidian_none_still_ranks_graph(tmp_path):
         workspace_slug="lg",
         node_type="memory",
     )
-    ranked = service.recall_related("trusted server", workspace_slug="lg")
+    ranked = service.recall_related("trusted server", workspace_slugs=["lg"])
     assert ranked
     assert all(row["source"] == "sqlite" for row in ranked)
 
@@ -125,7 +125,9 @@ def test_high_overlap_vault_memory_cannot_outrank_weaker_graph_hit(vault_dir, tm
     with patch.object(
         service.obsidian, "list_notes", wraps=service.obsidian.list_notes
     ) as list_notes:
-        ranked = service.recall_related("trusted server throttle retry budget", workspace_slug="lg")
+        ranked = service.recall_related(
+            "trusted server throttle retry budget", workspace_slugs=["lg"]
+        )
     assert list_notes.call_count == 0
     assert ranked
     assert all(row["source"] == "sqlite" for row in ranked)
@@ -158,7 +160,7 @@ def test_vault_learning_and_blog_peers_never_appear_in_recall(vault_dir, tmp_pat
     with patch.object(
         service.obsidian, "list_notes", wraps=service.obsidian.list_notes
     ) as list_notes:
-        ranked = service.recall_related(needle, workspace_slug="lg")
+        ranked = service.recall_related(needle, workspace_slugs=["lg"])
     assert list_notes.call_count == 0
     assert ranked
     assert all(row["source"] == "sqlite" for row in ranked)
@@ -178,7 +180,7 @@ def test_graph_failure_still_labels_graph_not_vault(vault_dir, tmp_path):
     with patch.object(MemoryGraphStore, "list_nodes", side_effect=OSError("graph down")):
         with patch.object(ObsidianMemoryStore, "list_notes", side_effect=OSError("vault down")):
             with pytest.raises(MemoryStoreReadError) as caught:
-                service.recall_related("trusted server", workspace_slug="lg")
+                service.recall_related("trusted server", workspace_slugs=["lg"])
     assert caught.value.store == MemoryStoreKind.GRAPH
     assert type(caught.value.__cause__) is OSError
     assert "graph down" in str(caught.value.__cause__)
