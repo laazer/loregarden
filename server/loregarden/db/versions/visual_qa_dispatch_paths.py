@@ -53,12 +53,38 @@ VISUAL_QA_DISPATCH_PATHS = [
 
 @migration("20261219_visual_qa_dispatch_paths", after="20261219_tree_publish_claim_lease")
 def m_visual_qa_dispatch_paths(conn: Connection) -> None:
+    declare_lane_dispatch_paths(
+        conn,
+        template=TEMPLATE,
+        stage_key=REVIEW_STAGE,
+        lanes={VISUAL_QA_AGENT_ID: VISUAL_QA_DISPATCH_PATHS},
+        migration_id=MIGRATION_ID,
+        change_note="visual_qa dispatched only when the diff touches the UI",
+    )
+
+
+def declare_lane_dispatch_paths(
+    conn: Connection,
+    *,
+    template: str,
+    stage_key: str,
+    lanes: dict[str, list[str]],
+    migration_id: str,
+    change_note: str,
+) -> None:
+    """Set `dispatch_when_paths` on the named lanes of ``template``'s parallel ``stage_key``.
+
+    Each lane is keyed by agent id. A lane that already declares paths is left
+    alone, whoever wrote them; a lane the stage lacks is reported and skipped.
+    When anything changed, the template is republished as one new version with
+    a snapshot.
+    """
     if not table_exists(conn, "workflow_templates"):
         return
     row = (
         conn.execute(
             text("SELECT id, version, stages_json FROM workflow_templates WHERE slug=:s"),
-            {"s": TEMPLATE},
+            {"s": template},
         )
         .mappings()
         .fetchone()
@@ -67,30 +93,31 @@ def m_visual_qa_dispatch_paths(conn: Connection) -> None:
         return
 
     stages = json.loads(row["stages_json"] or "[]")
-    review = next((stage for stage in stages if stage.get("key") == REVIEW_STAGE), None)
-    if review is None or review.get("stage_type") != "parallel":
-        logger.warning("%s: %s has no parallel review stage; not changed", MIGRATION_ID, TEMPLATE)
+    stage = next((each for each in stages if each.get("key") == stage_key), None)
+    if stage is None or stage.get("stage_type") != "parallel":
+        logger.warning(
+            "%s: %s has no parallel %s stage; not changed", migration_id, template, stage_key
+        )
         return
-    lane = next(
-        (
-            member
-            for member in review.get("parallel_agents") or []
-            if member.get("agent_id") == VISUAL_QA_AGENT_ID
-        ),
-        None,
-    )
-    if lane is None:
-        logger.warning("%s: %s review has no visual_qa lane; not changed", MIGRATION_ID, TEMPLATE)
+    members = {member.get("agent_id"): member for member in stage.get("parallel_agents") or []}
+    changed = False
+    for agent_id, paths in lanes.items():
+        member = members.get(agent_id)
+        if member is None:
+            logger.warning(
+                "%s: %s %s has no %s lane; not changed", migration_id, template, stage_key, agent_id
+            )
+            continue
+        if member.get("dispatch_when_paths"):
+            continue  # already declared, by this migration's first pass or by an operator
+        member["dispatch_when_paths"] = list(paths)
+        changed = True
+    if not changed:
         return
-    if lane.get("dispatch_when_paths"):
-        return  # already declared, by this migration's first pass or by an operator
 
-    lane["dispatch_when_paths"] = list(VISUAL_QA_DISPATCH_PATHS)
     new_version = int(row["version"] or 1) + 1
     conn.execute(
         text("UPDATE workflow_templates SET stages_json=:st, version=:v WHERE id=:id"),
         {"st": json.dumps(stages), "v": new_version, "id": row["id"]},
     )
-    snapshot_template_version(
-        conn, row["id"], new_version, "visual_qa dispatched only when the diff touches the UI"
-    )
+    snapshot_template_version(conn, row["id"], new_version, change_note)

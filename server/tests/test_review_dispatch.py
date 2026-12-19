@@ -15,11 +15,8 @@ from uuid import uuid4
 
 import pytest
 from loregarden.agents.registry import VISUAL_QA_AGENT_ID
-from loregarden.db.versions.visual_qa_dispatch_paths import (
-    TEMPLATE,
-    VISUAL_QA_DISPATCH_PATHS,
-    m_visual_qa_dispatch_paths,
-)
+from loregarden.db.versions import blobert_language_lane_dispatch_paths as blobert
+from loregarden.db.versions import visual_qa_dispatch_paths as loregarden_tdd
 from loregarden.models.domain import (
     AgentRun,
     ExternalHarness,
@@ -42,7 +39,7 @@ from loregarden.services.external_harness import (
 )
 from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.orchestration import OrchestrationService
-from loregarden.services.review_dispatch import members_called_for
+from loregarden.services.review_dispatch import members_called_for, skip_reason
 from loregarden.services.review_relens import decide_lenses
 from loregarden.services.workflow_state import initial_stages_json, parse_stage_notes
 from sqlmodel import Session, select
@@ -211,6 +208,11 @@ def test_an_unrecorded_diff_dispatches_the_lane(db_session: Session, ticket: Tic
     assert _decisions(db_session, ticket, _review_stage())[VISUAL_QA_AGENT_ID].rerun is True
 
 
+def test_a_ticket_with_no_run_on_record_dispatches_the_lane(db_session: Session, ticket: Ticket):
+    """No run is no evidence of what changed, so it is unknown, not an empty diff."""
+    assert _decisions(db_session, ticket, _review_stage())[VISUAL_QA_AGENT_ID].rerun is True
+
+
 def test_the_stage_s_own_runs_do_not_move_the_answer(db_session: Session, ticket: Ticket):
     """A reviewer's own writes would otherwise flip a lane to outstanding mid-stage."""
     _implemented(db_session, ticket, ["server/x.py"])
@@ -246,14 +248,24 @@ def test_the_trigger_is_read_from_the_stored_template_stage(db_session: Session,
     assert lanes == {ARCH: [], VISUAL_QA_AGENT_ID: [UI_PREFIX]}
 
 
+@pytest.mark.parametrize(
+    ("slug", "migrate", "paths"),
+    [
+        (
+            loregarden_tdd.TEMPLATE,
+            loregarden_tdd.m_visual_qa_dispatch_paths,
+            loregarden_tdd.VISUAL_QA_DISPATCH_PATHS,
+        ),
+    ],
+)
 def test_the_migration_declares_the_trigger_on_visual_qa_alone_and_is_idempotent(
-    db_session: Session,
+    db_session: Session, slug, migrate, paths
 ):
     lanes = [{"agent_id": agent} for agent in (ARCH, "static_qa", VISUAL_QA_AGENT_ID)]
     existing = db_session.exec(
-        select(WorkflowTemplate).where(WorkflowTemplate.slug == TEMPLATE)
+        select(WorkflowTemplate).where(WorkflowTemplate.slug == slug)
     ).first()
-    template = existing or WorkflowTemplate(slug=TEMPLATE, name="v3", transitions_json="[]")
+    template = existing or WorkflowTemplate(slug=slug, name=slug, transitions_json="[]")
     template.stages_json = json.dumps(
         [{"key": STAGE, "name": "Review", "stage_type": "parallel", "parallel_agents": lanes}]
     )
@@ -262,8 +274,8 @@ def test_the_migration_declares_the_trigger_on_visual_qa_alone_and_is_idempotent
     db_session.commit()
 
     connection = db_session.connection()
-    m_visual_qa_dispatch_paths(connection)
-    m_visual_qa_dispatch_paths(connection)
+    migrate(connection)
+    migrate(connection)
     db_session.commit()
     db_session.refresh(template)
 
@@ -271,7 +283,7 @@ def test_the_migration_declares_the_trigger_on_visual_qa_alone_and_is_idempotent
     assert {lane["agent_id"]: lane.get("dispatch_when_paths") for lane in stored} == {
         ARCH: None,
         "static_qa": None,
-        VISUAL_QA_AGENT_ID: VISUAL_QA_DISPATCH_PATHS,
+        VISUAL_QA_AGENT_ID: paths,
     }
     assert template.version == 8
 
@@ -361,3 +373,84 @@ def test_a_builtin_resume_does_not_open_the_lane_the_diff_left_out(
     )
 
     assert [spec.agent_id for spec in pending] == [ARCH]
+
+
+def test_blobert_s_migration_declares_its_two_language_lanes_and_nothing_else(
+    db_session: Session,
+):
+    lanes = [
+        {"agent_id": agent}
+        for agent in (
+            blobert.GDSCRIPT_REVIEWER,
+            "static_qa",
+            ARCH,
+            blobert.PYTHON_REVIEWER,
+            "security_reviewer",
+        )
+    ]
+    existing = db_session.exec(
+        select(WorkflowTemplate).where(WorkflowTemplate.slug == blobert.TEMPLATE)
+    ).first()
+    template = existing or WorkflowTemplate(
+        slug=blobert.TEMPLATE, name="blobert", transitions_json="[]"
+    )
+    template.stages_json = json.dumps(
+        [
+            {
+                "key": blobert.SCRIPT_REVIEW_STAGE,
+                "name": "Script review",
+                "stage_type": "parallel",
+                "parallel_agents": lanes,
+            }
+        ]
+    )
+    template.version = 10
+    db_session.add(template)
+    db_session.commit()
+
+    connection = db_session.connection()
+    blobert.m_blobert_language_lane_dispatch_paths(connection)
+    blobert.m_blobert_language_lane_dispatch_paths(connection)
+    db_session.commit()
+    db_session.refresh(template)
+
+    stored = json.loads(template.stages_json)[0]["parallel_agents"]
+    assert {lane["agent_id"]: lane.get("dispatch_when_paths") for lane in stored} == {
+        blobert.GDSCRIPT_REVIEWER: blobert.GDSCRIPT_DISPATCH_PATHS,
+        "static_qa": None,
+        ARCH: None,
+        blobert.PYTHON_REVIEWER: blobert.PYTHON_DISPATCH_PATHS,
+        "security_reviewer": None,
+    }
+    assert template.version == 11  # one republication for both lanes
+
+
+@pytest.mark.parametrize(
+    ("changed", "gdscript", "python"),
+    [
+        (["scripts/absorption/essence_accumulator.gd"], True, False),
+        (["scenes/levels/sandbox/absorption_prototypes_3d.tscn"], True, False),
+        (["project.godot"], True, False),
+        (["asset_generation/python/src/model_registry/schema.py"], False, True),
+        (["asset_generation/web/backend/app.py"], False, True),
+        (
+            ["asset_generation/web/frontend/src/components/Preview/CreaturePreview.tsx"],
+            False,
+            False,
+        ),
+        (["native/cartoon_terrain/crates/terrain_core/tests/slice_map_fixture.rs"], False, False),
+        (["tests/ci/test_hooks.py"], True, True),
+    ],
+)
+def test_blobert_s_language_lanes_follow_the_files_their_language_lives_in(
+    changed, gdscript, python
+):
+    """Paths from blobert's own recorded rounds, plus the one overlap a prefix cannot split."""
+    gd_lane = ParallelAgentSpec(
+        agent_id=blobert.GDSCRIPT_REVIEWER, dispatch_when_paths=blobert.GDSCRIPT_DISPATCH_PATHS
+    )
+    py_lane = ParallelAgentSpec(
+        agent_id=blobert.PYTHON_REVIEWER, dispatch_when_paths=blobert.PYTHON_DISPATCH_PATHS
+    )
+    assert (skip_reason(gd_lane, set(changed)) == "") is gdscript
+    assert (skip_reason(py_lane, set(changed)) == "") is python

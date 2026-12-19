@@ -36,13 +36,20 @@ _SHOWN_PREFIXES = 4
 def changed_paths_outside_stage(
     session: Session, ticket: Ticket, stage_key: str
 ) -> set[str] | None:
-    """Every path this ticket's runs outside ``stage_key`` changed, or None if unknown."""
+    """Every path this ticket's runs outside ``stage_key`` changed, or None if unknown.
+
+    No run at all is unknown, not empty: a ticket that reaches review with no
+    run on record got its changes some way nothing recorded (a hand-made
+    branch, an unrecorded harness), and those changes may be in any lane's paths.
+    """
     rows = session.exec(
         select(AgentRun.changed_paths_json, AgentRun.changed_paths_recorded_at).where(
             col(AgentRun.ticket_id) == ticket.id,
             col(AgentRun.stage_key) != stage_key,
         )
     ).all()
+    if not rows:
+        return None
     changed: set[str] = set()
     for raw, recorded_at in rows:
         if recorded_at is None:
