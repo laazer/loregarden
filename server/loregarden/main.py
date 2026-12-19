@@ -130,6 +130,7 @@ from loregarden.services.tree_publish_claims import claims_here
 from loregarden.services.tree_publish_scheduler import resume_interrupted_publishes
 from loregarden.services.triage_run_service import fail_interrupted_triage_turns
 from loregarden.services.worktree_lifecycle import reconcile_worktrees
+from loregarden.services.worktree_sweep import start_worktree_sweep_loop
 
 logger = logging.getLogger(__name__)
 
@@ -249,6 +250,9 @@ def _start_background_loops() -> list[asyncio.Task]:
         # A sandbox shares main's instance registry; two sweeps would race, and
         # the sandbox's snapshot cannot say which runs are live.
         start_instance_idle_loop(),
+        # The same reason: a sandbox shares main's repositories, so its sweep
+        # would remove the real worktrees on a picture of a database copy.
+        start_worktree_sweep_loop(),
     ]
     return [task for task in started if task is not None]
 

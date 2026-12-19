@@ -39,13 +39,22 @@ _CANNOT_CLONE = frozenset({errno.ENOTSUP, errno.EXDEV, errno.EOPNOTSUPP})
 def clone_tree(source: Path, target: Path) -> None:
     """Copy the directory ``source`` to ``target``, which must not exist, sharing blocks.
 
-    Raises OSError when no copy was made; a partial copy is removed first.
+    Raises OSError when no copy was made; a partial copy is removed first. A
+    ``target`` that is already there raises ``FileExistsError`` and is left
+    alone: it is not this call's partial copy. Something else made it, such as
+    the background ``npm ci`` of ``.claude/hooks/worktree_bootstrap.sh``, which
+    a clone racing it once half deleted (2026-12-19).
     """
+    if os.path.lexists(target):
+        raise FileExistsError(errno.EEXIST, f"{target} already exists; not cloning over it")
     try:
         if sys.platform == "darwin":
             _clonefile_or_copy(source, target)
         else:
             _cp_reflink(source, target)
+    except FileExistsError:
+        # Made between the check above and the clone, by someone else: theirs, not a partial copy.
+        raise
     except OSError:
         _remove_partial(target)
         raise

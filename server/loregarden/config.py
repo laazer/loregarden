@@ -45,6 +45,9 @@ FOLLOW_MAIN_BEHIND_WARN_SECONDS = 1800
 #: inputs: a night this many days after its last pass runs whatever the
 #: fingerprint says (`nightly_canary.skip_reason`).
 NIGHTLY_CANARY_MAX_SKIP_DAYS = 7
+#: How long a linked worktree nothing tracks must sit untouched before the idle
+#: worktree sweep asks whether it may go (`worktree_sweep`).
+WORKTREE_SWEEP_IDLE_HOURS = 72
 
 
 class Settings(BaseSettings):
@@ -124,6 +127,11 @@ class Settings(BaseSettings):
     #: ticket parked on an unreachable provider can resume. Empty disables
     #: network waits: an unreachable provider then spends its transient retries.
     network_probe_host: str = "api.anthropic.com"
+    #: How often the idle worktree sweep runs (`worktree_sweep`); 0 disables it.
+    worktree_sweep_interval_seconds: float = 6 * 3600.0
+    #: A linked worktree untouched this long is asked about; see
+    #: `WORKTREE_SWEEP_IDLE_HOURS`.
+    worktree_sweep_idle_hours: float = Field(default=WORKTREE_SWEEP_IDLE_HOURS, gt=0)
     # How often the GitHub issue scheduler looks for a workspace whose
     # background sync is due. Each workspace sets its own interval; this is
     # only the resolution. 0 disables the scheduler entirely.

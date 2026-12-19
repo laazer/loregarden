@@ -55,9 +55,13 @@ def test_a_filesystem_that_cannot_clone_gets_a_full_copy_with_a_warning(source, 
 @pytest.mark.skipif(sys.platform != "darwin", reason="clonefile(2) is macOS's")
 def test_a_clone_that_fails_raises_and_leaves_nothing_behind(source, tmp_path):
     target = tmp_path / "copy"
-    target.mkdir()  # what a clone that died partway leaves
+
+    def dies_partway(_src: bytes, dst: bytes, _flags: int) -> int:
+        os.mkdir(dst)  # what a clone that died partway leaves
+        return -1
+
     fake = mock.MagicMock()
-    fake.clonefile.return_value = -1
+    fake.clonefile.side_effect = dies_partway
     with (
         mock.patch.object(copy_on_write.ctypes, "CDLL", return_value=fake),
         mock.patch.object(copy_on_write.ctypes, "get_errno", return_value=errno.ENOSPC),
@@ -65,3 +69,33 @@ def test_a_clone_that_fails_raises_and_leaves_nothing_behind(source, tmp_path):
     ):
         clone_tree(source, target)
     assert not target.exists()
+
+
+def test_a_target_that_is_already_there_is_refused_and_left_intact(source, tmp_path):
+    """Someone else's directory: a background `npm ci` that got there first."""
+    target = tmp_path / "copy"
+    (target / "installing").mkdir(parents=True)
+    (target / "installing" / "package.json").write_text("{}\n")
+    with pytest.raises(FileExistsError):
+        clone_tree(source, target)
+    assert (target / "installing" / "package.json").read_text() == "{}\n"
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="clonefile(2) is macOS's")
+def test_a_target_made_during_the_clone_is_left_to_whoever_made_it(source, tmp_path):
+    target = tmp_path / "copy"
+
+    def beaten_to_it(_src: bytes, dst: bytes, _flags: int) -> int:
+        os.mkdir(dst)
+        (Path(os.fsdecode(dst)) / "theirs").write_text("x")
+        return -1
+
+    fake = mock.MagicMock()
+    fake.clonefile.side_effect = beaten_to_it
+    with (
+        mock.patch.object(copy_on_write.ctypes, "CDLL", return_value=fake),
+        mock.patch.object(copy_on_write.ctypes, "get_errno", return_value=errno.EEXIST),
+        pytest.raises(FileExistsError),
+    ):
+        clone_tree(source, target)
+    assert (target / "theirs").read_text() == "x"
