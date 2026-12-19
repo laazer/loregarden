@@ -213,8 +213,13 @@ MIN_FILES_SCANNED = 500
 #: (`workspace_id: str`, not nullable), the superseded-landing detector reading
 #: each claim's checkout root. Main `1f4a4d4582` measures 53 with the same walk
 #: and the site lists differ by this one lookup and no other: package growth, not reach.
+#: 55 adds `services/nightly_canary._retry_transient`'s
+#: `session.get(Workspace, run.workspace_id)` on a `WorkspaceCanaryRun` receiver
+#: (`workspace_id: str`, not nullable), a transient canary's retry creating its
+#: fresh tickets in the run's workspace. Main `7f9826c092` measures 54 and the
+#: diff adds this one lookup and no other: package growth, not reach.
 #: Move this number only with that distinction measured and written down.
-NON_NULLABLE_RECEIVER_LOOKUPS = 54
+NON_NULLABLE_RECEIVER_LOOKUPS = 55
 
 #: Receiver prefixes the walk must see through, because real sites use them.
 #: Spelled as a comment rather than a list: `self.ticket`, `orch.ticket` and

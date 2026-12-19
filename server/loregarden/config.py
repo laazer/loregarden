@@ -1,4 +1,5 @@
 from pathlib import Path
+from typing import Literal
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -40,6 +41,10 @@ FOLLOW_MAIN_DRAIN_AFTER_SECONDS = 7200
 FOLLOW_MAIN_DRAIN_SECONDS = 2700
 #: How long the server may run behind main before the doctor says so.
 FOLLOW_MAIN_BEHIND_WARN_SECONDS = 1800
+#: The longest a workspace's nightly canary is skipped for unchanged pipeline
+#: inputs: a night this many days after its last pass runs whatever the
+#: fingerprint says (`nightly_canary.skip_reason`).
+NIGHTLY_CANARY_MAX_SKIP_DAYS = 7
 
 
 class Settings(BaseSettings):
@@ -103,6 +108,18 @@ class Settings(BaseSettings):
     #: A canary still unfinished this long after it started is failed, naming
     #: the stage it was on.
     nightly_canary_timeout_hours: float = Field(default=8.0, gt=0)
+    #: A night whose pipeline inputs (`canary_fingerprint`) match the workspace's
+    #: last passing canary is recorded as skipped instead of run, for at most
+    #: this many days after that pass. 1 runs every night.
+    nightly_canary_max_skip_days: int = Field(default=NIGHTLY_CANARY_MAX_SKIP_DAYS, ge=1)
+    #: The model and effort a canary's stages run on (`canary_runtime`), pinned
+    #: on the canary's own ticket so no real ticket is touched. A canary tests
+    #: the plumbing, not judgment. Sonnet, not haiku:
+    #: `cli_settings.WEAK_MCP_CLAUDE_MODELS` names haiku as too weak to drive the
+    #: `loregarden_*` tools every stage must call. "" inherits the workspace's.
+    nightly_canary_claude_model: str = "sonnet"
+    #: Applied to every adapter with an effort ladder; each has these three.
+    nightly_canary_effort: Literal["", "low", "medium", "high"] = "low"
     #: Host the network-wait probe connects to (port 443) to decide whether a
     #: ticket parked on an unreachable provider can resume. Empty disables
     #: network waits: an unreachable provider then spends its transient retries.

@@ -15,8 +15,9 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "description": (
             "Remove failed nightly canaries' tickets with the canary's own purge: their "
             "checkouts, then their branches, then every row naming them, and stamp each "
-            "canary row purged. A failed canary keeps its tickets so its cause can be read; "
-            "purge once it has been. `workspace_slug` narrows it to one workspace and "
+            "canary row purged. A failed canary is purged automatically once its diagnosis is "
+            "on its row, and the reconciliation pass retries a purge that did not finish; this "
+            "clears one now. `workspace_slug` narrows it to one workspace and "
             "`night` (YYYY-MM-DD) to one night; with neither, every failed canary not yet "
             "purged. A night named that did not fail, or is already purged, is refused. "
             "Each night reports `purged` or the `error` that stopped it (a live run, a "
