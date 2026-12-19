@@ -42,8 +42,9 @@ nothing against the real kit until the library declares coverage. That is 897's
 decision, not a defect here: derived coverage was measured producing `Input`
 "covered by" `Button`.
 
-Waiver: `block-ok: <reason>` on the declaration line or a comment line above it,
-with a reason of at least 12 characters. A marker with a thinner reason is itself
+Waiver: `block-ok: <reason>` on the declaration line or in the comment block
+directly above it — `gate_waivers.cjs`'s own scope — with a reason of at least
+12 characters. A marker with a thinner reason is itself
 a finding, and it fails in BOTH arms — writing a reason needs no dependency on
 the kit, so it is actionable in every repository.
 
@@ -257,15 +258,25 @@ def kit_dependency(repo):
     for path in _manifests(repo):
         relative = path.relative_to(repo).as_posix()
         try:
-            manifest = json.loads(path.read_text(encoding="utf-8"))
+            manifest = json.loads(read_source_text(path, repo=repo))
+            # `.keys()`, not bare `in`: a dependency section that is a string
+            # would substring-match and read a dependency the manifest never
+            # declares, where `.keys()` raises and lands it in `unreadable`.
             fields = [
-                field for field in DEPENDENCY_FIELDS if KIT_PACKAGE in (manifest.get(field) or {})
+                field
+                for field in DEPENDENCY_FIELDS
+                if KIT_PACKAGE in (manifest.get(field) or {}).keys()
             ]
-        except (OSError, ValueError, AttributeError, TypeError) as exc:
+        except (OSError, ValueError, AttributeError, TypeError, UnexaminableError) as exc:
             # Treated as "does not declare the kit", and SAID so: swallowing it
             # silently downgrades the failing arm to report-only. A manifest whose
             # top level or dependency section is not an object lands here too — it
             # is a file this gate could not read, not a file that declares nothing.
+            # The read goes through `read_source_text` like every other read here:
+            # `_manifests` rglobs the WORKING TREE, so a FIFO `package.json` would
+            # block it forever with no verdict printed, and one symlinked outside
+            # `--repo` would decide the severity arm from a file the repository
+            # does not contain.
             unreadable.append(f"{relative}: {exc}")
             continue
         if fields:
@@ -303,12 +314,18 @@ def _is_comment(line):
 def suppressed(lines, declaration_line):
     """Whether a substantive reason covers the declaration on ``declaration_line``.
 
-    The declaration's own line, or any comment line above it. Not only the
-    contiguous block: in this tree the reason that is worth writing goes in the
-    module docblock, above the imports, which is where a reader looking for "why
-    is this hand-written" looks first.
+    The declaration's own line, or the comment block DIRECTLY above it — which is
+    `gate_waivers.cjs`'s `startOf(start)`: walk up only while the previous line is
+    still a comment, and stop at the first line that is not. Scoped to the whole
+    file instead, one reason written once suppresses every covered component that
+    file ever declares, including ones a later change adds, and `thin_waivers` is
+    diff-scoped so nothing ever re-examines it.
     """
-    above = [line for line in lines[: declaration_line - 1] if _is_comment(line)]
+    above = []
+    index = declaration_line - 2
+    while index >= 0 and _is_comment(lines[index]):
+        above.append(lines[index])
+        index -= 1
     for text in [lines[declaration_line - 1], *above]:
         reason = waiver_reason(text)
         if reason is not None and len(reason) >= MIN_WAIVER_REASON_CHARS:

@@ -178,16 +178,22 @@ def _write(repo: Path, rel: str, text: str) -> Path:
 
 
 def _declaration(name: str, *, waiver: str = "", above: str = "") -> str:
-    """One component module: a leading comment block, then its declaration line.
+    """One component module whose declaration line `above` sits DIRECTLY above.
 
     The declaration is `export function Name({` — the form all seven censused
     modals use in this tree (`client/src/components/RejectApprovalModal.tsx:…`).
+
+    `above` goes between the imports and the declaration, not at the top of the
+    file: `gate_waivers.cjs` scopes a waiver to the comment block DIRECTLY above
+    the flagged span, so a block placed above the imports is the file-scoped
+    waiver `test_a_waiver_outside_the_comment_block_above_does_not_suppress_the_finding`
+    asserts does NOT suppress.
     """
-    head = f"{above}\n" if above else ""
     tail = f"  // {waiver}" if waiver else ""
     return (
-        f"{head}import React from 'react';\n"
+        "import React from 'react';\n"
         "\n"
+        f"{above}"
         f"export function {name}({{ open }}: {{ open: boolean }}) {{{tail}\n"
         "  return open ? <div /> : null;\n"
         "}\n"
@@ -562,6 +568,75 @@ def test_a_manifest_that_is_not_json_is_reported_rather_than_swallowed(repo: Pat
 
     assert result.returncode == 0, result.stdout
     assert "client/package.json" in result.stdout, "the manifest it could not read is named"
+
+
+@pytest.mark.parametrize("hazard", ["symlink_outside_the_repo", "not_a_regular_file"])
+def test_a_manifest_the_gate_cannot_safely_read_decides_no_arm_and_still_returns(
+    repo: Path, tmp_path: Path, hazard: str
+):
+    """AC4/AC6. The manifest walk reads working-tree files, so it answers to the
+    same guard every other read in this directory does (`read_source_text`):
+    a path inside the repository whose target is outside it is not a file this
+    repository declares anything in, and a non-regular file is not a file at all.
+
+    Both hazards are the ONE root cause — `Path.read_text()` on an rglob hit,
+    with no resolve/boundary/regular-file check — so both arms are asserted here
+    and a fix that guards only one of them still fails.
+
+    `not_a_regular_file` is a FIFO: `read_text` on it blocks forever, so the gate
+    never prints its verdict and never exits, and the commit or the CI job hangs
+    with no output at all. A symlink to `/dev/zero` is the same defect allocating
+    instead of blocking.
+    """
+    outside = tmp_path / "outside" / "package.json"
+    outside.parent.mkdir(parents=True, exist_ok=True)
+    outside.write_text(_declares(), encoding="utf-8")
+
+    manifest = repo / "client" / "package.json"
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    if hazard == "symlink_outside_the_repo":
+        manifest.symlink_to(outside)
+    else:
+        os.mkfifo(manifest)
+
+    _write(
+        repo,
+        "client/src/components/DeleteViewConfirmModal.tsx",
+        _declaration("DeleteViewConfirmModal"),
+    )
+    _stage(repo)
+
+    args = [
+        sys.executable,
+        str(_CHECKER_PATH),
+        "--repo",
+        str(repo),
+        "--scope",
+        "worktree",
+        "--kit",
+        str(_kit(tmp_path)),
+    ]
+    try:
+        result = subprocess.run(
+            args, capture_output=True, text=True, cwd=repo, env=_env(), check=False, timeout=20
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail(
+            f"the gate never returned on a {hazard} `client/package.json`: it read a "
+            "working-tree file without `read_source_text`'s regular-file check, so the "
+            "commit and the CI job block forever with no verdict printed"
+        )
+
+    assert _examined(result) is not None, (
+        f"the scope preamble's count must survive every path: {result.stdout!r}"
+    )
+    assert result.returncode == 0, (
+        "a manifest this gate could not safely read declares nothing, so it must not "
+        f"decide the failing arm: {result.stdout}"
+    )
+    assert "client/package.json" in result.stdout, (
+        f"the manifest it refused to read is named, not swallowed: {result.stdout!r}"
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -996,3 +1071,34 @@ def test_the_same_run_twice_produces_identical_output(repo: Path, tmp_path: Path
     assert _reported(first) == set(CENSUSED_CONFIRM_MODALS), first.stdout
     assert first.stdout == second.stdout
     assert first.returncode == second.returncode
+
+
+def test_a_waiver_outside_the_comment_block_above_does_not_suppress_the_finding(
+    repo: Path, tmp_path: Path
+):
+    """AC7 pins the waiver's scope to `gate_waivers.cjs`'s contract: the flagged
+    span, or the comment block DIRECTLY above it (`startOf` walks up only while
+    the previous line is still comment). A reason written elsewhere in the file —
+    a module docblock, an unrelated comment — waives the span it was written for
+    and nothing else. Scoped to the whole file instead, one reason written once
+    turns the gate off for every component that file ever declares, including
+    ones a later change adds, which is the waived-everywhere gate this ticket
+    exists against.
+    """
+    marker = symbol("WAIVER_MARKER", "R4")
+    _write(
+        repo,
+        "client/src/components/DeleteViewConfirmModal.tsx",
+        f"/**\n * Hive overlay helpers.\n *\n * {marker} SplitPane has no draggable seam here\n */\n"
+        "\n"
+        "import React from 'react';\n"
+        "\n"
+        "export function DeleteViewConfirmModal({ open }: { open: boolean }) {\n"
+        "  return open ? <div /> : null;\n"
+        "}\n",
+    )
+    _stage(repo)
+
+    result = _run(repo, _kit(tmp_path))
+
+    assert "DeleteViewConfirmModal" in _reported(result), result.stdout
