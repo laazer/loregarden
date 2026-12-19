@@ -79,7 +79,7 @@ class UnpublishedTree:
     workspace: Workspace
     branch: str
     tip: str
-    #: The tip's commit time: when the unpublished work was last added.
+    #: When the branch moved to the tip (`_arrived_at`).
     entered_at: datetime | None
 
 
@@ -120,7 +120,7 @@ def _workspace_trees(session: Session, workspace: Workspace) -> list[Unpublished
             continue
         if state is TreeDelivery.UNPUBLISHED:
             found.append(
-                UnpublishedTree(root, workspace, branch, tip, _commit_time(repo_root, tip))
+                UnpublishedTree(root, workspace, branch, tip, _arrived_at(repo_root, branch, tip))
             )
     return found
 
@@ -138,16 +138,18 @@ def _state(session: Session, root: Ticket, branch: str, tip: str, base: _Base) -
     stands = (
         bool(tip)
         and card is not None
-        and _card_stands_for(card, root, tip, _commit_time(base.repo_root, tip))
+        and _card_stands_for(card, root, tip, _arrived_at(base.repo_root, branch, tip))
     )
+    published = root.landed_sha if root.landed_branch == branch else ""
     return classify(
         TreeFacts(
             tip=tip,
-            published_tip=root.landed_sha if root.landed_branch == branch else "",
+            published_tip=published,
             publishing=publish_in_flight(root.id),
             card_stands=stands,
             entry=entry_for(session, branch, tip),
             base_holds=lambda: base.holds(tip),
+            only_base_since_published=lambda: base.only_brought_in(published, tip),
         )
     )
 
@@ -165,6 +167,37 @@ class _Base:
         if self.shas is None:
             self.shas = base_shas(self.repo_root, self.branch)
         return not self.shas or bool(holder(self.repo_root, tip, self.shas))
+
+    def only_brought_in(self, published: str, tip: str) -> bool:
+        """Whether every commit from ``published`` to ``tip`` only brought the base in.
+
+        A refresh from the base, or a merge turn taking it in cleanly, moves the
+        tip without adding landed work: the open publish of ``published`` still
+        carries all of it. Each commit since must be the base's own, or a merge
+        whose other parent the base holds and whose tree is exactly the clean
+        merge git makes of its parents. A merge that resolved a conflict
+        (blob-rust-terrain-108, 2026-11-30) wrote content of its own, so it is
+        landed work nobody has published. Raises `RuntimeError` when git cannot tell.
+        """
+        if not published or published == tip:
+            return False
+        if self.shas is None:
+            self.shas = base_shas(self.repo_root, self.branch)
+        if not self.shas or not _is_ancestor(self.repo_root, published, tip):
+            return False
+        span = f"{published}..{tip}"
+        if _git_lines(self.repo_root, "rev-list", "--no-merges", span, "--not", *self.shas):
+            return False
+        for line in _git_lines(self.repo_root, "rev-list", "--merges", "--parents", span):
+            merge, *parents = line.split()
+            if len(parents) != 2 or not self._holds_commit(parents[1]):
+                return False
+            if not _clean_merge_of(self.repo_root, merge, *parents):
+                return False
+        return True
+
+    def _holds_commit(self, sha: str) -> bool:
+        return any(_is_ancestor(self.repo_root, sha, base) for base in self.shas or ())
 
 
 def _card_stands_for(card: Approval, root: Ticket, tip: str, entered_at: datetime | None) -> bool:
@@ -230,6 +263,72 @@ def _roots(session: Session, workspace: Workspace, branches: list[str]) -> dict[
     }
 
 
+def _git_lines(repo_root: Path, *args: str) -> list[str]:
+    result = run_git(list(args), cwd=str(repo_root), check=False, capture_output=True, text=True)
+    if result.returncode != 0:
+        raise RuntimeError(
+            f"git {args[0]} failed in {repo_root}: {(result.stderr or result.stdout).strip()}"
+        )
+    return [line for line in result.stdout.splitlines() if line.strip()]
+
+
+def _is_ancestor(repo_root: Path, ancestor: str, descendant: str) -> bool:
+    result = run_git(
+        ["merge-base", "--is-ancestor", ancestor, descendant],
+        cwd=str(repo_root),
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode in (0, 1):
+        return result.returncode == 0
+    raise RuntimeError(
+        f"git merge-base --is-ancestor failed in {repo_root}: "
+        f"{(result.stderr or result.stdout).strip()}"
+    )
+
+
+def _clean_merge_of(repo_root: Path, merge: str, first: str, second: str) -> bool:
+    """Whether ``merge``'s tree is the clean merge git makes of its two parents."""
+    result = run_git(
+        ["merge-tree", "--write-tree", first, second],
+        cwd=str(repo_root),
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode == 1:
+        return False  # conflicted: whatever the merge committed, a person or agent resolved it
+    if result.returncode != 0:
+        raise RuntimeError(
+            f"git merge-tree failed in {repo_root}: {(result.stderr or result.stdout).strip()}"
+        )
+    [tree] = _git_lines(repo_root, "rev-parse", f"{merge}^{{tree}}")
+    return result.stdout.splitlines()[0].strip() == tree
+
+
+def _arrived_at(repo_root: Path, branch: str, tip: str) -> datetime | None:
+    """When ``branch`` last moved, from its reflog; the tip's commit time without one.
+
+    The commit time says when the work was written, not when it reached the
+    tree: a merge of an old commit, or an `update-ref` by hand, dated the move
+    days before it happened (817's 2026-12-19 move read as its tip's commit).
+    The reflog records every move, the ones no code path makes included.
+    """
+    result = run_git(
+        ["reflog", "show", "-n1", "--date=unix", "--format=%gd %H", f"refs/heads/{branch}"],
+        cwd=str(repo_root),
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    entry, _, sha = (result.stdout or "").strip().partition(" ")
+    stamp = entry.rpartition("@{")[2].rstrip("}")
+    if result.returncode == 0 and sha == tip and stamp.isdigit():
+        return datetime.fromtimestamp(int(stamp), tz=timezone.utc)
+    return _commit_time(repo_root, tip)
+
+
 def _commit_time(repo_root: Path, sha: str) -> datetime | None:
     result = run_git(
         ["log", "-1", "--format=%ct", sha],
@@ -246,7 +345,7 @@ def _commit_time(repo_root: Path, sha: str) -> datetime | None:
 
 
 def violations(session: Session) -> list[Violation]:
-    """The invariant's detector. `entered_at` is the tip's commit time."""
+    """The invariant's detector. `entered_at` is when the branch moved to its tip."""
     return [
         Violation(
             subject_id=tree.root.id,

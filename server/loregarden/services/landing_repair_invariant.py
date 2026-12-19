@@ -14,7 +14,9 @@ is built from, so the two spellings cannot drift.
 
 So a ticket blocked on its terminal stage whose newest receipt is agent-fixable,
 with auto-resolve on, the repair agent registered and attempts left, is a
-landing that should have armed a turn and did not. Reported, not repaired: the
+landing that should have armed a turn and did not — unless a repair turn started
+after that receipt: then the turn was taken, and the repair agent reported the
+failure was not the ticket's to fix. Reported, not repaired: the
 block has to be cleared for the landing to run again, and clearing a person's
 block is a requeue (`loregarden_requeue_ticket`), after which the landing meets
 the standing refusal and arms the turn without re-running the suite.
@@ -25,7 +27,15 @@ from __future__ import annotations
 from datetime import date
 
 from loregarden.agents.registry import REPAIR_AGENT_ID, get_agent
-from loregarden.models.domain import InvariantReentry, StageStatus, Ticket, TicketState
+from loregarden.models.domain import (
+    AgentRun,
+    Artifact,
+    ArtifactKind,
+    InvariantReentry,
+    StageStatus,
+    Ticket,
+    TicketState,
+)
 from loregarden.services.block_classification import block_message_for
 from loregarden.services.block_repair import repair_turns_spent
 from loregarden.services.git.git_automation_config import resolve_git_automation
@@ -34,7 +44,35 @@ from loregarden.services.landing import parked_on_failed_landing
 from loregarden.services.landing_refused import latest_receipt_verdict
 from loregarden.services.landing_uncommitted import UNCOMMITTED_REFUSAL_MARKER
 from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
-from sqlmodel import Session, select
+from sqlmodel import Session, col, select
+
+
+def _repair_took_the_newest_receipt(session: Session, ticket: Ticket) -> bool:
+    """Whether a repair turn on the terminal stage started after the newest receipt.
+
+    A turn that started after the refusal it would fix has had that refusal;
+    a landing that fails again writes a newer receipt, and then the question
+    is asked afresh.
+    """
+    receipt_at = session.exec(
+        select(Artifact.created_at)
+        .where(Artifact.ticket_id == ticket.id, Artifact.kind == ArtifactKind.LAND_VERIFICATION)
+        .order_by(col(Artifact.created_at).desc())
+        .limit(1)
+    ).first()
+    if receipt_at is None:
+        return False
+    return (
+        session.exec(
+            select(AgentRun.id).where(
+                AgentRun.ticket_id == ticket.id,
+                AgentRun.stage_key == ticket.workflow_stage_key,
+                AgentRun.agent_id == REPAIR_AGENT_ID,
+                AgentRun.created_at >= receipt_at,
+            )
+        ).first()
+        is not None
+    )
 
 
 def unrouted_land_failures(session: Session) -> list[Ticket]:
@@ -69,6 +107,13 @@ def unrouted_land_failures(session: Session) -> list[Ticket]:
             continue
         automation = resolve_git_automation(workspace, ticket)
         if not automation.auto_resolve_conflicts:
+            continue
+        if _repair_took_the_newest_receipt(session, ticket):
+            # The turn was armed and ran on this very refusal; the ticket is
+            # blocked because the repair agent concluded it was not the
+            # ticket's to fix (ENOSPC, a flake, a failure already on the
+            # target), which its brief tells it to report. 12 of the 13
+            # December re-entries were this, not a missing turn.
             continue
         spent = repair_turns_spent(session, ticket, ticket.workflow_stage_key)
         if spent < automation.max_conflict_resolve_attempts:
