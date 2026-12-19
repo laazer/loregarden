@@ -270,6 +270,8 @@ def _normalize_create_ticket(args: dict[str, Any]) -> dict[str, Any]:
         ),
         "distinct_reason": _coerce_optional_string(args.get("distinct_reason")),
         "split_from_scope": _coerce_optional_string(args.get("split_from_scope")),
+        # Where a run's finding lands turns on it (`finding_triage`).
+        "observation": _coerce_optional_string(args.get("observation")),
     }
     if payload["priority"] is None:
         payload["priority"] = 3

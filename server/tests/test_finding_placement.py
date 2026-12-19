@@ -57,6 +57,8 @@ def _create(session: Session, run: AgentRun, *, parent: Ticket, kind: str, **ext
                     "title": f"A finding in module{next(_DISTINCT)}",
                     "work_item_type": kind,
                     "parent": parent.id,
+                    # Observed: these tests are about placement beside the source.
+                    "observation": "seen live in the fixture's run",
                     **extra,
                 },
             ),

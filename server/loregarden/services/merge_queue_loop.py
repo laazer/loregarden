@@ -93,6 +93,7 @@ from loregarden.models.domain import (
     comparable_utc,
     utcnow,
 )
+from loregarden.services.empty_staging_invariant import empty_diff_detail
 from loregarden.services.git.git_automation import push_commit_as
 from loregarden.services.git.git_merge_noco import MergeOutcome, restack_onto
 from loregarden.services.git.git_subprocess import run_gh, run_git
@@ -183,6 +184,8 @@ class Staged:
     sha: str = ""
     tree: str = ""
     base_sha: str = ""
+    #: The base tip's own tree: equal to ``tree`` when the cut changes nothing.
+    base_tree: str = ""
     detail: str = ""
     conflicted_files: tuple[str, ...] = ()
     #: Why an undetermined cut stopped; read only when the verdict is UNDETERMINED.
@@ -322,17 +325,9 @@ class MergeQueueLoop:
         elif not self._trees_branch_head(entry):
             return False
         staged = self.cut(entry, message)
-        if staged.verdict is MergeVerdict.CONFLICTED:
-            return self._conflicted(entry, staged)
-        if staged.verdict is MergeVerdict.UNDETERMINED:
-            return self._stop(
-                entry,
-                MergeQueueState.STAGING,
-                MergeQueueState.FAILED,
-                reason=staged.reason,
-                detail=f"whether it merges onto {entry.base_branch} could not be determined: "
-                f"{staged.detail}",
-            )
+        unpushable = self._unpushable(entry, staged)
+        if unpushable is not None:
+            return unpushable
         pushed = push_commit_as(
             self.repo_root, entry.pr_head_branch, staged.sha, base=entry.base_branch, lease=lease
         )
@@ -373,6 +368,56 @@ class MergeQueueLoop:
             return self._gone(entry, "after its staged commit was pushed")
         self.report.actions.append(f"PR #{entry.pr_number}: staged {staged.sha[:12]}")
         return False
+
+    def _unpushable(self, entry: MergeQueueEntry, staged: Staged) -> bool | None:
+        """The cycle's result for a cut that must not be pushed; None for one that may."""
+        if staged.verdict is MergeVerdict.CONFLICTED:
+            return self._conflicted(entry, staged)
+        if staged.verdict is MergeVerdict.UNDETERMINED:
+            return self._stop(
+                entry,
+                MergeQueueState.STAGING,
+                MergeQueueState.FAILED,
+                reason=staged.reason,
+                detail=f"whether it merges onto {entry.base_branch} could not be determined: "
+                f"{staged.detail}",
+            )
+        if staged.tree == staged.base_tree:
+            return self._nothing_to_land(entry, staged)
+        return None
+
+    def _nothing_to_land(self, entry: MergeQueueEntry, staged: Staged) -> bool:
+        """Withdraw an entry whose cut is the base tip's own tree, before anything is pushed.
+
+        The base already holds every change: a squash-merge of the same work
+        (#1505 for 817's #1508), or a hand merge. Pushing it would run a full CI
+        over a diff of nothing while holding the head slot, which is the state
+        `no_live_entry_stages_an_empty_diff` withdraws. Every entry is cut
+        here, whoever enqueued it, so this is the one place the check covers
+        them all (lg-monitor-escalations-3432). Nothing to land is not a failure
+        a person resolves: the entry is withdrawn and its card closed.
+        """
+        detail = "withdrawn: " + empty_diff_detail(
+            entry.pr_number, staged.sha, staged.tree, staged.base_sha
+        )
+        if not transition(
+            self.session,
+            entry,
+            MergeQueueState.STAGING,
+            state=MergeQueueState.WITHDRAWN,
+            wait=MergeQueueWait.NONE,
+            detail=f"{detail}; nothing was pushed",
+        ):
+            return self._gone(entry, "before it could be withdrawn as empty")
+        self.session.refresh(entry)
+        close_card(
+            self.session,
+            entry,
+            reason=f"PR #{entry.pr_number} adds nothing to {entry.base_branch}; withdrawn",
+        )
+        logger.info("Merge queue: %s", entry.detail)
+        self.report.actions.append(f"PR #{entry.pr_number}: withdrawn, the diff is empty")
+        return True
 
     def _trees_branch_head(self, entry: MergeQueueEntry) -> bool:
         """True when ``entry.head_sha`` is still its branch's tip; False when it is not (held).
@@ -563,11 +608,19 @@ class MergeQueueLoop:
             return Staged(MergeVerdict.UNDETERMINED, base_sha=base_sha, detail=str(exc))
         if not kept.ok:
             return Staged(MergeVerdict.UNDETERMINED, base_sha=base_sha, detail=kept.detail)
+        try:
+            tree, base_tree = (
+                tree_of(self.repo_root, outcome.sha),
+                tree_of(self.repo_root, base_sha),
+            )
+        except RuntimeError as exc:
+            return Staged(MergeVerdict.UNDETERMINED, base_sha=base_sha, detail=str(exc))
         return Staged(
             MergeVerdict.CLEAN,
             sha=outcome.sha,
-            tree=tree_of(self.repo_root, outcome.sha),
+            tree=tree,
             base_sha=base_sha,
+            base_tree=base_tree,
         )
 
     def _conflicted(self, entry: MergeQueueEntry, staged: Staged) -> bool:

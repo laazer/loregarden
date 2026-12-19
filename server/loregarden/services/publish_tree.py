@@ -234,6 +234,19 @@ def _cut_and_publish(
         failed = PublishOutcome(ok=False, branch=branch, tip=tip, detail=refused)
         _emit(session, ticket, base, failed)
         return failed
+    taken = _taken_while_verifying(
+        session,
+        repo_root,
+        ticket,
+        workspace,
+        branch=branch,
+        tip=tip,
+        base=base,
+        base_sha=base_sha,
+        chain=chain,
+    )
+    if taken is not None:
+        return taken
     enqueue = _enqueue_into_queue(
         session, ticket, workspace, branch=branch, subject=prepared.subject, tip=tip, base=base
     )
@@ -303,6 +316,38 @@ def _nothing_to_publish(
             f"{branch} adds nothing to {base}: its merge onto {base_sha[:12]} has that "
             f"commit's own tree {verdict.tree[:12]}"
         ),
+    )
+
+
+def _taken_while_verifying(
+    session: Session,
+    repo_root: Path,
+    ticket: Ticket,
+    workspace: Workspace,
+    *,
+    branch: str,
+    tip: str,
+    base: str,
+    base_sha: str,
+    chain: GitAutomationConfig,
+) -> PublishOutcome | None:
+    """`_nothing_to_publish`, asked again of the base as it stands after verification.
+
+    The first answer is about the base fetched when the publish began, and the
+    cut's verification can wait in line for host capacity for half an hour or
+    more. 817's waited while #1505, its own earlier PR, merged, then pushed and
+    enqueued #1508 with an empty diff against the base it targets
+    (lg-monitor-escalations-3432). A base that has not moved is not asked again.
+    """
+    current, failure = publish_base(repo_root, base, chain)
+    if failure:
+        # the queue's staging asks the same question of the tip it cuts onto
+        logger.warning("Could not re-read %s after verifying %s: %s", base, branch, failure)
+        return None
+    if not current or current == base_sha:
+        return None
+    return _nothing_to_publish(
+        session, repo_root, ticket, workspace, branch=branch, tip=tip, base=base, base_sha=current
     )
 
 

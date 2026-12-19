@@ -120,6 +120,8 @@ def record_discovery(
         row.own_work_paths_json = json.dumps(intake.own_work_paths)
         row.distinct_from_json = json.dumps(intake.distinct_from)
         row.distinct_reason = intake.distinct_reason
+        row.observed = intake.observed
+        row.observation = intake.observation
         if intake.split_scope:
             source = session.get(Ticket, run.ticket_id)
             decide_split(row, run, intake.split_scope, source.external_id if source else "")
