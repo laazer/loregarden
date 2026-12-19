@@ -229,6 +229,20 @@ def repo(tmp_path: Path) -> Path:
     return root
 
 
+def _declare_the_census(repo: Path) -> None:
+    """All seven censused names, each on a declaration line this change ADDS.
+
+    Under `dialogs/` rather than beside the `repo` fixture's pre-existing
+    `DeleteTicketConfirmModal.tsx`: rewriting that file with the same body leaves
+    its declaration line out of the added-line set, which is exactly what AC3
+    requires the gate to ignore, so the seventh name would be missing for the
+    right reason. The subject here is seven declarations in ONE run.
+    """
+    for name in CENSUSED_CONFIRM_MODALS:
+        _write(repo, f"client/src/components/dialogs/{name}.tsx", _declaration(name))
+    _stage(repo)
+
+
 def _run(repo: Path, kit: Path | None, *extra: str, env: dict[str, str] | None = None):
     """The gate, at the scope the orchestration transition gate uses."""
     args = [sys.executable, str(_CHECKER_PATH), "--repo", str(repo), "--scope", "worktree"]
@@ -258,11 +272,27 @@ def _examined(result) -> int | None:
     return int(match.group(1)) if match else None
 
 
+#: ` - client/src/components/X.tsx:3: …` — the `path:line:` AC2 requires, split off
+#: from what the gate actually SAID about that span.
+_FINDING_RE = re.compile(r"^\s*-\s+\S+?:\d+:\s*(?P<said>.*)$")
+
+
 def _reported(result) -> set[str]:
-    """Which component names the run named, read off its output."""
-    return {
-        name for name in (*CENSUSED_CONFIRM_MODALS, UNCOVERED_COMPONENT) if name in result.stdout
-    }
+    """Which component names the run named, read off what it said about each span.
+
+    The `path:line:` prefix is stripped first, because a file's PATH carries a
+    component name too: `DeleteTicketConfirmModal.tsx` whose declaration this
+    change renames is reported for the new name at the old path, and a search
+    over the raw stdout reads the old name back out of the filename and calls it
+    a finding the gate never made.
+    """
+    names = (*CENSUSED_CONFIRM_MODALS, UNCOVERED_COMPONENT)
+    reported: set[str] = set()
+    for line in result.stdout.splitlines():
+        match = _FINDING_RE.match(line)
+        said = match.group("said") if match else line
+        reported |= {name for name in names if name in said}
+    return reported
 
 
 def _stage(repo: Path) -> None:
@@ -282,9 +312,7 @@ def test_every_censused_confirm_modal_name_is_reported_in_one_run(repo: Path, tm
     runs would pass a gate that reports its first finding and stops, which is
     the mutation this criterion exists to refuse ("not only one instance").
     """
-    for name in CENSUSED_CONFIRM_MODALS:
-        _write(repo, f"client/src/components/{name}.tsx", _declaration(name))
-    _stage(repo)
+    _declare_the_census(repo)
 
     result = _run(repo, _kit(tmp_path))
 
@@ -960,9 +988,7 @@ def test_the_same_run_twice_produces_identical_output(repo: Path, tmp_path: Path
     """A gate whose finding ORDER moves between runs cannot be diffed, and its
     output cannot be asserted on by anything downstream."""
     kit = _kit(tmp_path)
-    for name in CENSUSED_CONFIRM_MODALS:
-        _write(repo, f"client/src/components/{name}.tsx", _declaration(name))
-    _stage(repo)
+    _declare_the_census(repo)
 
     first = _run(repo, kit)
     second = _run(repo, kit)

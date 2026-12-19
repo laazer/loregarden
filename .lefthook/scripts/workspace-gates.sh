@@ -44,10 +44,12 @@ set -uo pipefail
 SCRIPTS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 EX_UNAVAILABLE=69
 
-#: "<language> <checker>". Python runs through server_python.sh: the checkers need
-#: >=3.11 and a bare `python3` resolves against the *target* workspace's PATH.
-#: `md` is the language a checker grades, not the one it is written in: the
-#: markdown gate is Python too.
+#: "<language> <checker>". The language is what a checker GRADES, never the one
+#: it is written in — the markdown gate is Python, and so is the `ts`-tagged
+#: duplicate-block gate, which imports loregarden's block-catalog generator. The
+#: interpreter is keyed on the checker's EXTENSION below, which is what makes
+#: that true; keyed on the tag, a `ts`-tagged `.py` is handed to node and dies
+#: with `ReferenceError: print is not defined` on every commit touching a `.tsx`.
 GATES=(
   "py py_organization_check.py"
   "py py_silent_except_check.py"
@@ -56,6 +58,7 @@ GATES=(
   "ts ts_organization_check.cjs"
   "ts ts_no_silent_failures_check.cjs"
   "ts ts_ux_states_check.cjs"
+  "ts ts_duplicate_block_check.py"
 )
 
 usage() {
@@ -113,9 +116,11 @@ for gate in "${GATES[@]}"; do
     continue
   fi
 
-  case "$lang" in
-    py | md) cmd=(bash "$SCRIPTS/server_python.sh" "$SCRIPTS/$checker") ;;
-    ts)
+  # Keyed on the EXTENSION, not on "$lang": the tag says what the checker grades,
+  # and a Python checker grading TypeScript still needs loregarden's interpreter.
+  case "$checker" in
+    *.py) cmd=(bash "$SCRIPTS/server_python.sh" "$SCRIPTS/$checker") ;;
+    *.cjs)
       resolve_ts_node
       if ! command -v "$ts_node" >/dev/null 2>&1; then
         echo "[loregarden gates] $checker — could not run (no node on PATH; install Node 20)"
@@ -123,6 +128,13 @@ for gate in "${GATES[@]}"; do
         continue
       fi
       cmd=("$ts_node" "$SCRIPTS/$checker")
+      ;;
+    *)
+      # An extension with no interpreter is a registration nobody can run, and
+      # exiting 0 over it is the vacuous pass this script exists against.
+      echo "[loregarden gates] $checker — could not run (no interpreter for its extension)"
+      unavailable=1
+      continue
       ;;
   esac
 

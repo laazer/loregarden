@@ -69,7 +69,12 @@ _EXPORT_STAR = re.compile(r"^export\s+\*\s+from\s+['\"]([^'\"]+)['\"]", re.MULTI
 #: `export function X`, `export const X`, `export type X`, … — the declaration
 #: forms. Mirrors the fixtures' independent reader on purpose: C2 compares the
 #: two, and a shape only one of them knows is a disagreement about nothing.
-_EXPORT_NAME = re.compile(
+#:
+#: PUBLIC because `.lefthook/scripts/ts_duplicate_block_check.py` grades a
+#: consuming repository's own declarations with it. That gate must answer from
+#: this reader and no other — a second pattern for one argument is a hole, and
+#: the two diverge on exactly the exports that matter.
+EXPORT_NAME = re.compile(
     r"^export\s+(?:declare\s+)?(?:async\s+)?"
     r"(?:function|const|let|var|class|interface|type|enum)\s+([A-Za-z_$][\w$]*)",
     re.MULTILINE,
@@ -342,7 +347,7 @@ def _walk(module: Path, defined: dict[str, Path], seen: set[Path]) -> None:
     except (OSError, UnicodeDecodeError) as exc:
         raise CatalogUnreadable(f"{module} could not be read: {exc}") from exc
 
-    for name in _EXPORT_NAME.findall(source):
+    for name in EXPORT_NAME.findall(source):
         defined.setdefault(name, module)
 
     _walk_export_lists(module, source, defined, seen)
