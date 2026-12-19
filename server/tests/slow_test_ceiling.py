@@ -76,6 +76,13 @@ and copies it per test (``tests/db_templates.py``, ``tests/prod_shape_templates.
 
 A blank or missing ``reason`` fails everywhere: that is not a timing question.
 
+**The record a stage gate reads.** With ``$LOREGARDEN_TEST_SECONDS_FILE`` set, the
+controller writes each test's timed seconds (the same quantity as above) and
+whether the ceiling exempts it (``slow``-marked or inherited) to that path as
+JSON at session end: ``.lefthook/scripts/stage_test_budget.py`` judges a stage's
+changed tests against its fixed budget from it, so the two cannot time different
+things.
+
 Not enforced under ``--pdb``/``--trace`` (a person is stepping through it) or under
 mutmut (``MUTANT_UNDER_TEST``), where the trampoline slows every call and a timing
 failure would count as a killed mutant: a wrong oracle that reports green.
@@ -83,17 +90,19 @@ failure would count as a killed mutant: a wrong oracle that reports green.
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 import threading
 import time
 import traceback
 from collections.abc import Callable, Generator, Iterable, Mapping
+from pathlib import Path
 
 import pytest
 
 #: Seconds of call + function-scoped fixture setup, idle. See the module docstring.
-CEILING_SECONDS = 5.0
+CEILING_SECONDS = 5
 
 #: Seconds of function-scoped fixture setup summed over one module's tests, idle.
 MODULE_SETUP_BUDGET_SECONDS = 30.0
@@ -114,6 +123,11 @@ _REPORTED = "slow_test_ceiling"
 #: The `user_properties` key a report carries its function-scoped setup seconds
 #: under, so the controller can sum a module's across workers.
 _SETUP = "slow_test_ceiling_setup"
+
+#: The `user_properties` key a report carries ``[seconds, exempt]`` under, when
+#: ``$LOREGARDEN_TEST_SECONDS_FILE`` asks for the record.
+_MEASURED = "slow_test_ceiling_measured"
+_RECORD_ENV = "LOREGARDEN_TEST_SECONDS_FILE"
 
 #: What a breach reruns on, matched by pytest-rerunfailures against
 #: ``f"{type(exc).__name__}: {exc}"``.
@@ -279,6 +293,9 @@ class SlowTestCeiling:
         #: Per fixture setup in progress, the seconds its nested setups took.
         self._nested: list[float] = []
         self._watch = StackWatch()
+        #: Where the timed-seconds record goes, or None when nobody asked for one.
+        self._record_path = os.environ.get(_RECORD_ENV) or None
+        self._record: dict[str, dict[str, object]] = {}
 
     @pytest.hookimpl(hookwrapper=True)
     def pytest_runtest_setup(self, item: pytest.Item) -> Generator[None, None, None]:
@@ -362,6 +379,8 @@ class SlowTestCeiling:
         setup = self._setup_seconds.pop(item.nodeid, None)
         if setup is not None:
             report.user_properties.append((_SETUP, setup))
+        if self._record_path is not None:
+            report.user_properties.append((_MEASURED, [seconds, not self._applies(item)]))
         # In CI the call wrapper already failed it; here only the local report.
         if self._fail or not report.passed or not self._applies(item):
             return
@@ -379,12 +398,16 @@ class SlowTestCeiling:
         if self._worker or report.outcome == "rerun":
             return
         for key, value in report.user_properties:
+            if key == _MEASURED:
+                self._record[report.nodeid] = {"seconds": value[0], "exempt": value[1]}
             if key == _SETUP:
                 module = module_of(report.nodeid)
                 self._module_setup[module] = self._module_setup.get(module, 0.0) + value
 
     def pytest_sessionfinish(self, session: pytest.Session) -> None:
         """Name every module over the setup budget; in CI, fail the run for it."""
+        if self._record_path is not None and not self._worker:
+            Path(self._record_path).write_text(json.dumps(self._record), encoding="utf-8")
         if self._worker or not self._enforce or _MUTMUT_ENV in os.environ:
             return
         factor = load_factor()
