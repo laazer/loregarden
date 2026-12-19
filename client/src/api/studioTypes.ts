@@ -257,6 +257,8 @@ export interface ClassifyRoute {
 export interface ParallelAgentSpec {
   agent_id: string;
   skill_name: string;
+  /** Repo-relative prefixes; when set, the lane runs only if the ticket's diff touches one. */
+  dispatch_when_paths?: string[];
 }
 
 export type StudioExitActionRequirement =

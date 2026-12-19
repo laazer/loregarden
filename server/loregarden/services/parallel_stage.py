@@ -57,6 +57,7 @@ from loregarden.services.primary_checkout import DirtyPrimaryCheckoutError
 from loregarden.services.provider_errors import model_unavailable
 from loregarden.services.recheck_round import prior_findings
 from loregarden.services.recorded_paths import ticket_recorded_paths
+from loregarden.services.review_dispatch import members_called_for
 from loregarden.services.rework_brief import rework_context
 from loregarden.services.rework_feedback import (
     record_reroute_exhausts_budget,
@@ -540,10 +541,13 @@ def member_runs_and_results(
     reattach *will* land on a parallel stage — this ticket's own `plan` stage
     has three members — and a second copy of this is a second answer to
     "is the stage done".
+
+    A member the ticket's diff does not call for (`review_dispatch`) is never
+    dispatched, so it is neither outstanding nor a result.
     """
     outstanding = 0
     results: list[ParallelMemberResult] = []
-    for spec in stage_def.parallel_agents:
+    for spec in members_called_for(session, ticket, stage_def, stage_key):
         latest = latest_member_run(session, ticket, stage_def, stage_key, spec)
         if latest is None or latest.status == RunStatus.RUNNING:
             outstanding += 1
