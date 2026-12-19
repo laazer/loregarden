@@ -3,9 +3,10 @@ import logging
 import subprocess
 import tempfile
 from collections.abc import Callable
-from functools import partial
 from pathlib import Path
 
+from loregarden.agents.ancestor_documents_context import HEADING as ANCESTOR_DOCUMENTS_HEADING
+from loregarden.agents.ancestor_documents_context import build_ancestor_documents_context
 from loregarden.agents.cli_adapters import (
     resolve_cli_invocation,
     resolve_terminal_handoff_invocation,
@@ -19,8 +20,10 @@ from loregarden.agents.executors.dispatch_warnings import (
     warn_before_run,
 )
 from loregarden.agents.executors.pre_dispatch_checks import park_unless_fit_to_run
+from loregarden.agents.executors.prompt_briefing import inherited_context
 from loregarden.agents.executors.prompt_reports import (
     report_prompt_truncations,
+    report_unconsumed_context,
     report_unresolved_thresholds,
 )
 from loregarden.agents.executors.prompt_size import record_prompt_size
@@ -34,7 +37,6 @@ from loregarden.agents.executors.run_evidence import (
 )
 from loregarden.agents.executors.stage_turn import spawn_stage_turn
 from loregarden.agents.group_context import build_group_steps_block
-from loregarden.agents.inherited_wisdom import InheritedWisdom, build_inherited_wisdom
 from loregarden.agents.mcp_context import (
     CONTROL_PLANE_MODULE_CAP,
     MEMORY_PROTOCOL_MODULE_CAP,
@@ -54,10 +56,12 @@ from loregarden.agents.plan_context import (
 from loregarden.agents.prompt_blocks import (
     AGENT_ROLE_HEADING,
     ROLE_BODY_CAP,
+    ProducedValue,
     PromptTruncation,
     no_diff_body,
     raw_block,
     titled_block,
+    unconsumed_producer_values,
 )
 from loregarden.agents.registry import get_agent
 from loregarden.agents.sibling_claims_context import HEADING as SIBLING_CLAIMS_HEADING
@@ -93,9 +97,6 @@ from loregarden.services.handoff_tree_status import (
     HandoffTreePreparationError,
     PreparedTree,
 )
-from loregarden.services.initiative_coverage import initiative_workspace_slugs
-from loregarden.services.learning_outcomes import confidence_for
-from loregarden.services.memory_briefing_telemetry import record_briefing
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_profile import ProfileUnreadableError
 from loregarden.services.preflight_ledger import PreflightLedger
@@ -123,7 +124,7 @@ from loregarden.services.runs.run_log_stream import RunLogStreamer, streams_part
 from loregarden.services.spec_snapshot import stamp_run_spec
 from loregarden.services.studio_agent_prompt import build_studio_prompt_sections
 from loregarden.services.studio_routing import VERIFY_STAGE_TYPE
-from loregarden.services.symbol_map import claim_verdicts, refresh_at_run_entry
+from loregarden.services.symbol_map import refresh_at_run_entry
 from loregarden.services.target_branch import TargetBranchError, resolve_target_branch
 from loregarden.services.thresholds.interpolate import (
     UnresolvedThreshold,
@@ -230,41 +231,6 @@ def _missing_repo_path_message(ticket: Ticket, workspace: Workspace, workspace_r
     return (
         f"{ticket.external_id}: workspace {workspace.slug}'s repo path does not exist — "
         f"fix it in workspace settings: {workspace_root}."
-    )
-
-
-def _bound_briefing(
-    session: Session, ticket: Ticket, workspace: Workspace, repo_root: Path
-) -> InheritedWisdom:
-    """The briefing, with everything only the control plane can supply bound in.
-
-    `inherited_wisdom` deliberately opens no database, so the confidence and
-    grounding lookups are bound here. `repo_root` is handed in rather than
-    derived again — a second `resolve_ticket_root` is where a correct-looking
-    answer gets reported, because the verdict would then be computed against a
-    tree the prompt does not describe.
-
-    The recall SCOPE (lg-carry-product-3288) is derived here for the same
-    reason: a lesson recorded while building one workspace of an initiative is
-    evidence about the work in every other workspace of it, and a stage agent
-    reading its own prompt never calls a tool, so this binding is the only way
-    those lessons reach it. `workspace` comes from `workspace_for_ticket`, so
-    `workspace.slug` is this ticket's own workspace and leads the derived list
-    — which is what lets ONE fact serve both the recall tie-break and the
-    grounding partition. It is the CHECKOUT's slug, which is the question
-    `claim_verdicts` is actually being asked: is this claim's code in the tree
-    `repo_root` points at.
-
-    Called from `CliAgentExecutor._inherited_context` and nowhere else: that
-    method is the single recording point for the briefing's telemetry, and an
-    assembly that skipped it would reopen the blindness the row exists to
-    close.
-    """
-    return build_inherited_wisdom(
-        ticket,
-        initiative_workspace_slugs(session, ticket),
-        confidence_lookup=partial(confidence_for, session),
-        grounding_lookup=partial(claim_verdicts, session, workspace.id, repo_root),
     )
 
 
@@ -934,65 +900,6 @@ class CliAgentExecutor:
             None,
         )
 
-    def _inherited_context(
-        self,
-        ticket: Ticket,
-        run: AgentRun,
-        workspace: Workspace,
-        *,
-        is_verify: bool,
-        assembly_source: MemoryBriefingAssembly,
-        repo_root: Path,
-    ) -> str:
-        """The inherited-wisdom block, and THE single recording point for its telemetry.
-
-        Every briefing assembly is recorded here, including the verify case,
-        which records a SKIPPED row: a verify stage really did assemble a prompt
-        and deliberately carried no briefing, and writing nothing would make it
-        indistinguishable from a run whose telemetry write silently failed.
-
-        Do not assemble a briefing anywhere else in the prompt blocks. The
-        aggregate over `memory_briefings` is denominated over runs precisely so
-        that a seam which stopped recording shows up as a hole; a second,
-        unrecorded assembly reopens the blindness this exists to close.
-
-        The observed-outcome ladder (178) rides on this seam: the briefing is
-        ranked and annotated by `learning_outcomes.confidence_for`, and
-        `record_briefing` links the learnings it injected to this run.
-
-        Note for whoever extends the figures: `RECALL_CANDIDATE_CAP`
-        (`services/memory_store.py`) is a second, still-unreported truncation
-        bound. The `truncated` flag covers the prompt-character cap only, not a
-        vault that has outgrown the candidate budget.
-
-        What the briefing is given to work with — the scope it recalls over
-        and the two session-backed lookups — is `_bound_briefing` below.
-
-        Never raises — `record_briefing` swallows its own failures, the
-        grounding lookup runs inside the briefing's own never-raising guard,
-        and this method adds none of its own.
-        """
-        if is_verify:
-            record_briefing(
-                self.session,
-                run,
-                ticket,
-                InheritedWisdom.not_attempted(),
-                skipped=True,
-                assembly_source=assembly_source,
-            )
-            return ""
-        result = _bound_briefing(self.session, ticket, workspace, repo_root)
-        record_briefing(
-            self.session,
-            run,
-            ticket,
-            result,
-            skipped=False,
-            assembly_source=assembly_source,
-        )
-        return result.text
-
     def _build_prompt(
         self,
         ticket: Ticket,
@@ -1051,11 +958,15 @@ class CliAgentExecutor:
             adapter=adapter,
         )
         template_stages = self._resolve_template_stages(ticket)
-        # Every capped block reports into these two lists, the group's roles included.
+        # Every capped block reports into these lists, the group's roles included.
         truncations: list[PromptTruncation] = []
         unresolved: list[UnresolvedThreshold] = []
+        # The third loss, and the only one that leaves no mark in the text: a
+        # value a producer computed for this prompt that the joined string never
+        # carried. Declared here, checked against the final prompt below.
+        produced: list[ProducedValue] = []
         # A group run's steps replace the one stage's skill and role
-        # (`group_context`), and resolve their thresholds on the same two lists.
+        # (`group_context`), and resolve their thresholds on the same lists.
         group_steps = build_group_steps_block(
             self.session,
             ticket,
@@ -1143,7 +1054,8 @@ class CliAgentExecutor:
             # a verifier that agrees because it was told to proves nothing.
             titled_block(
                 "## Inherited context (already decided — do not re-derive)",
-                self._inherited_context(
+                inherited_context(
+                    self.session,
                     ticket,
                     run,
                     workspace,
@@ -1174,6 +1086,19 @@ class CliAgentExecutor:
             titled_block(
                 "## What earlier stages on this ticket found",
                 stage_digest_for(self.session, ticket, run, stage_def, is_verify=is_verify),
+            ),
+            # The brief this ticket sits inside: the documents on it and on every
+            # ticket above it, as an index of titles and summaries naming the
+            # tool that reads one in full. Gated on nothing — a verifier gets it
+            # too, because an ancestor document index is not a prior stage's
+            # reasoning (which `is_verify` withholds above), it is the brief,
+            # written outside any run. Before the role body, like the rest of
+            # the ticket-tree context.
+            titled_block(
+                ANCESTOR_DOCUMENTS_HEADING,
+                build_ancestor_documents_context(self.session, ticket, produced),
+                cap=settings.ancestor_documents_block_chars,
+                truncations=truncations,
             ),
             # Siblings landing on the same integration branch that claim this
             # ticket's files: the conflict each would otherwise meet at landing.
@@ -1255,6 +1180,12 @@ class CliAgentExecutor:
         # acceptance criterion — so no render path can emit a raw `{{lg:`.
         prompt, late = resolve_placeholders(prompt)
         unresolved.extend(late)
-        report_prompt_truncations(self.session, ticket, run, truncations)
+        # Computed before either reporter runs, because each of the two names
+        # the other's row only when that row is going to exist.
+        unconsumed = unconsumed_producer_values(prompt, produced)
+        report_prompt_truncations(self.session, ticket, run, truncations, unconsumed=unconsumed)
         report_unresolved_thresholds(self.session, ticket, run, unresolved)
+        # Checked here and nowhere earlier: this is the only point at which the
+        # prompt is the string the agent receives.
+        report_unconsumed_context(self.session, ticket, run, unconsumed, truncations=truncations)
         return prompt

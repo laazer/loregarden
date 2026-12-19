@@ -379,6 +379,17 @@ class Settings(BaseSettings):
     verified_locations_excerpt_total_chars: int = 9000
     verified_locations_excerpt_per_file_chars: int = 4000
     verified_locations_block_chars: int = 16000
+    # The ancestor-document index injected into every stage prompt
+    # (agents/ancestor_documents_context.py). Derived rather than guessed: 20
+    # documents × (105-char worst live title + 704-char worst live summary +
+    # ~60 chars of framing) ≈ 17 KB worst case, while at the measured mean
+    # summary of 38 chars a full 20-document block is under 3 KB. 8000 lets
+    # every realistic chain through whole and makes the pathological one cut at
+    # a `### ` document boundary, where the truncation notice and the
+    # unconsumed-context notice both name what it dropped. There is no
+    # per-summary cap: a per-summary cut would be a second truncation with no
+    # reporter.
+    ancestor_documents_block_chars: int = 8000
 
     @field_validator("repo_root")
     @classmethod

@@ -22,6 +22,7 @@ logger = logging.getLogger(__name__)
 #: The title each prompt-loss artifact starts with, before ` — <stage>`.
 TRUNCATED_TITLE = "Prompt truncated"
 UNRESOLVED_TITLE = "Unresolved threshold"
+UNCONSUMED_TITLE = "Unconsumed prompt context"
 _TITLE_SEPARATOR = " — "
 
 #: Each loss is one ` - ` line in the artifact's message, as `describe()` wrote it.
@@ -31,7 +32,7 @@ _DETAIL_PREFIX = " - "
 def _losses(artifact: Artifact) -> list[tuple[str, str]]:
     """``(stage, detail)`` for each loss one artifact reports."""
     prefix, _, stage = artifact.title.partition(_TITLE_SEPARATOR)
-    if prefix not in (TRUNCATED_TITLE, UNRESOLVED_TITLE):
+    if prefix not in (TRUNCATED_TITLE, UNRESOLVED_TITLE, UNCONSUMED_TITLE):
         return []
     try:
         message = str(json.loads(artifact.content_json).get("message", ""))
