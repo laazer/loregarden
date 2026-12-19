@@ -4,6 +4,14 @@ One convention for every prompt this control plane builds. Stage runs and chat
 rails both assemble a prompt from ordered blocks; keeping the block shape here
 is what lets a chat surface render `## Agent Role` the same way a stage does,
 rather than growing a second dialect of the same idea.
+
+Three output lists are threaded through the assembly for the same reason:
+`truncations` for a cap that bit, `unresolved` for a placeholder that resolved
+to nothing, and `produced` (`ProducedValue`) for a value a producer computed
+that the final prompt never carried. The third exists because it is the only
+one of the three that leaves no mark in the text — the agent is handed a prompt
+that reads as complete — so nothing but a declaration made before the join can
+tell afterwards that it was lost.
 """
 
 from __future__ import annotations
@@ -50,6 +58,41 @@ class PromptTruncation:
             f"{self.title}: {self.original_length} chars exceeds its {self.cap} cap; "
             f"kept {self.kept_length}, dropped {self.dropped}"
         )
+
+
+@dataclass(frozen=True)
+class ProducedValue:
+    """A value a producer computed for this prompt, and the token that proves it arrived.
+
+    The third thing that can remove content from a prompt, beside a cap that
+    bites and a placeholder that resolves to nothing — and the only one that
+    leaves no mark. A cut shortens the text; an unresolved placeholder leaves
+    `[unresolved threshold KEY]` where a number belonged; a value a producer
+    computed and the prompt never carried leaves a prompt that reads as
+    complete. So the producer declares what it intended the prompt to carry,
+    and `unconsumed_producer_values` checks the final string for it.
+
+    `token` is what is looked for, and it must be a string that cannot appear in
+    the prompt by accident — an artifact id, not a title. A title keyed check
+    reads the ticket's own description quoting that title as proof the block
+    arrived, and reports nothing when the block was dropped entirely.
+    """
+
+    producer: str
+    label: str
+    token: str
+
+    def describe(self) -> str:
+        return f"{self.producer} — {self.label}"
+
+
+def unconsumed_producer_values(prompt: str, produced: list[ProducedValue]) -> list[ProducedValue]:
+    """The entries of `produced` whose token is not in `prompt`, in order.
+
+    Run on the final prompt, after the last `resolve_placeholders` pass — that
+    is the only point at which the prompt is the string the agent receives.
+    """
+    return [value for value in produced if value.token not in prompt]
 
 
 #: A markdown heading at the start of a line, any depth. Matched at a line

@@ -42,7 +42,7 @@ from unittest.mock import patch
 import loregarden
 import pytest
 from loregarden.agents import inherited_wisdom
-from loregarden.agents.executors.cli import CliAgentExecutor
+from loregarden.agents.executors.prompt_briefing import inherited_context
 from loregarden.agents.inherited_wisdom import build_inherited_wisdom
 from loregarden.models.domain import (
     AgentRun,
@@ -656,9 +656,9 @@ def world_fixture(isolated_db, tmp_path):
 
 
 def _inherited(session, workspace, ticket, run, memory, repo_root: Path) -> str:
-    executor = CliAgentExecutor(session)
     with patch.object(AgentMemoryService, "from_settings", return_value=memory):
-        return executor._inherited_context(
+        return inherited_context(
+            session,
             ticket,
             run,
             workspace,
