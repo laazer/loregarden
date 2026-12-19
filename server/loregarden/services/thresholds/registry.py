@@ -181,6 +181,37 @@ THRESHOLDS: tuple[ThresholdSpec, ...] = (
         " server/tests/stall_report.py's verdict says in the run's own output",
     ),
     _row(
+        "SLOW_TEST_CEILING_SECONDS",
+        "python:server/tests/slow_test_ceiling.py:CEILING_SECONDS",
+        unit="seconds",
+        value_display="5",
+        provenance_kind=ProvenanceKind.MEASURED,
+        reason="measured 2026-11-26 over three CI server-suite profiles (15,484 test ids):"
+        " p90 0.45s, p99 2.27s, p99.9 7.57s, so a typical test has tenfold headroom and the"
+        " tests above it are the tail it stops growing",
+        change_condition="lower it with a new CI profile showing the tail moved; CI scales it by"
+        " the runner's load factor, so never raise it to absorb a loaded runner",
+        rerun_after="server/tests/test_slow_test_ceiling.py::test_an_unmarked_test_over_the_ceiling_fails_with_its_time_and_the_ceiling",
+        cannot_see="whether a test under it is slow for a reason worth fixing, or a breach was"
+        " the test's own cost or first-touch work it happened to meet",
+    ),
+    _row(
+        "STAGE_TEST_BUDGET_SECONDS",
+        "python:.lefthook/scripts/stage_test_budget.py:STAGE_TEST_BUDGET_SECONDS",
+        unit="seconds",
+        value_display="2",
+        provenance_kind=ProvenanceKind.MEASURED,
+        reason="measured 2026-12-19 at load average 72-160 on 10 CPUs: 30 tests from CI's 0.4-5s"
+        " call band took a median 0.79x their CI time here (p90 2.9x, worst 4.7x); none CI timed"
+        " under 0.65s went over it, and at the median it is about half the CI ceiling",
+        change_condition="only with a new measurement of this machine's time against CI's for"
+        " the same tests; it has no load factor, so it must leave the CI ceiling's headroom on"
+        " a loaded machine",
+        rerun_after="server/tests/test_stage_test_budget.py::test_a_slow_changed_test_refuses_the_stage_naming_it_its_time_and_the_rule",
+        cannot_see="whether a test under it will meet first-touch work on a CI runner, or a test"
+        " the stage did not change has grown slow",
+    ),
+    _row(
         "SKILL_PROMPT_CAP",
         "python:server/loregarden/skills/registry.py:SKILL_PROMPT_CAP",
         unit="chars",
