@@ -758,7 +758,13 @@ def test_no_call_site_anywhere_in_the_tree_passes_the_single_slug_spelling():
     """
     offenders: list[str] = []
     for path in _python_sources():
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"), filename=str(path))):
+        text = path.read_text(encoding="utf-8")
+        # A call `_call_name` resolves to a target names it in the text, so a
+        # file naming neither cannot hold one; skipping its parse is what keeps
+        # this walk of ~3,000 files inside the per-test ceiling.
+        if not any(target in text for target in _TARGETS):
+            continue
+        for node in ast.walk(ast.parse(text, filename=str(path))):
             if not isinstance(node, ast.Call) or _call_name(node) not in _TARGETS:
                 continue
             where = f"{path.name}:{node.lineno}"

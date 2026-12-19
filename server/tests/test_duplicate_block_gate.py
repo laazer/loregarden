@@ -41,8 +41,8 @@ from pathlib import Path
 import pytest
 from block_catalog_fixtures import LIBRARY_WORKSPACE_SLUG, kit_subdir, write_kit
 from loregarden.models.domain import Workspace
-from loregarden.services.block_catalog import build_catalog
-from loregarden.services.block_catalog_lookup import blocks_covering_name, look_up_blocks
+from loregarden.services.block_catalog import blocks_covering_name, build_catalog
+from loregarden.services.block_catalog_lookup import look_up_blocks
 from sqlmodel import Session
 from tests.repo_paths import REPO_ROOT
 

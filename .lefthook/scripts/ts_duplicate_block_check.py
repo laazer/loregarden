@@ -82,14 +82,15 @@ from precommit_git_diff import (  # noqa: E402 - sys.path is set up just above
 EX_UNAVAILABLE = 69
 
 try:
+    # `block_catalog` alone, never `block_catalog_lookup`: the lookup is the
+    # database-side reader and imports the whole domain model, which cost this
+    # gate 1.7s of startup on every call, empty diffs included (2026-12-19).
     from loregarden.services.block_catalog import (  # noqa: E402 - after the version guard
         EXPORT_NAME,
-        CatalogUnreadable,
-        build_catalog,
-    )
-    from loregarden.services.block_catalog_lookup import (  # noqa: E402 - same
         KIT_SUBDIR,
+        CatalogUnreadable,
         blocks_covering_name,
+        build_catalog,
     )
 except ImportError as exc:  # pragma: no cover - exercised by a workspace with no server env
     # The generator is this gate's only reader. Without it there is no verdict to
