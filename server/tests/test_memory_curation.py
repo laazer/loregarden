@@ -142,7 +142,7 @@ def test_merge_keeps_every_claim_and_name_and_carries_the_evidence(db_session, m
     ).all()
     assert application.node_id == survivor
     # Withdrawn from recall; the survivor answers for both names.
-    titles = [r["title"] for r in memory.recall_related("retry safety", workspace_slug=WS)]
+    titles = [r["title"] for r in memory.recall_related("retry safety", workspace_slugs=[WS])]
     assert titles == ["Idempotent retries"]
 
 

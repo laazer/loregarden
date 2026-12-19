@@ -22,13 +22,12 @@ was too common".
 
 from __future__ import annotations
 
-from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from loregarden.models.domain.enums import MemoryStoreKind, MemoryStoreState
 from loregarden.models.domain.memory_enums import MemoryNodeType
 from loregarden.services.memory_authority import SEARCH_GRAPH_KINDS, SEARCH_OBSIDIAN_KINDS
-from loregarden.services.memory_scope import search_basis
+from loregarden.services.memory_scope import scope_readiness, search_basis
 from loregarden.services.retrieval_basis import Reduction, reduce_to
 from loregarden.services.retrieval_ordering import make_ordering
 from loregarden.services.sql_like import like_contains
@@ -272,7 +271,7 @@ def agent_search(
     # also where a slug that is not a bare path segment is refused, for each
     # slug rather than for the first.
     readiness_by_slug = {slug: service.store_readiness(workspace_slug=slug) for slug in scope}
-    readiness = _scope_readiness(readiness_by_slug.values())
+    readiness = scope_readiness(readiness_by_slug.values())
     selection = select_terms(query)
     obsidian_hits: list[dict[str, Any]] = []
     graph_hits: list[dict[str, Any]] = []
@@ -351,26 +350,6 @@ def agent_search(
             not_downloaded=vault_evicted,
         ),
     }
-
-
-def _scope_readiness(
-    samples: Iterable[dict[MemoryStoreKind, MemoryStoreState]],
-) -> dict[MemoryStoreKind, MemoryStoreState]:
-    """One readiness per leg for a scope of several workspaces: the UNION.
-
-    A leg is READ when some workspace in the scope was read, because a basis
-    reporting UNCONFIGURED beside hits that came out of a real store tells the
-    agent nothing was read. The other direction matters just as much: a union
-    that collapsed to "READ when the scope is non-empty" would report a store
-    nobody has, and `[]` under READ is the different claim that a healthy
-    store had nothing to say.
-    """
-    legs: dict[MemoryStoreKind, MemoryStoreState] = {}
-    for sample in samples:
-        for kind, state in sample.items():
-            if legs.get(kind) is not MemoryStoreState.READ:
-                legs[kind] = state
-    return legs
 
 
 def _vault_hit(note: MemoryNote) -> dict[str, Any]:

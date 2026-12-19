@@ -44,6 +44,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from loregarden.models.domain.symbol_map_claims import ClaimGrounding, GroundingCheck
 from loregarden.models.domain.symbol_map_enums import (
     ExtractorTier,
     Freshness,
@@ -117,28 +118,6 @@ class SymbolAnchor:
     path: str
     checkout_identity: str
     extractor_tier: ExtractorTier
-
-
-@dataclass(frozen=True)
-class GroundingCheck:
-    """One anchor's verdict. Frozen: a read path must not rewrite it."""
-
-    verdict: GroundingVerdict
-    qualified_name: str
-    #: `path:line` for GROUNDED and MOVED, "" otherwise.
-    location: str
-    #: Non-empty exactly when the verdict is UNVERIFIABLE. A reason on a
-    #: decided verdict would read as a caveat on a fact.
-    reason: str
-
-
-@dataclass(frozen=True)
-class ClaimGrounding:
-    """One claim's verdict, and every anchor's behind it."""
-
-    verdict: GroundingVerdict
-    checks: tuple[GroundingCheck, ...]
-    reason: str
 
 
 def anchor_key(anchor: SymbolAnchor) -> str:

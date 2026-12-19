@@ -29,6 +29,7 @@ from loregarden.models.domain.memory_enums import (
 from loregarden.services import term_overlap
 from loregarden.services.memory_agent_search import (
     agent_search,
+    search_scope,
 )
 from loregarden.services.memory_errors import (
     MemoryGraphNotConfiguredError,
@@ -472,7 +473,7 @@ class AgentMemoryService:
         self,
         query_text: str,
         *,
-        workspace_slug: str = "",
+        workspace_slugs: list[str],
         limit: int = 20,
     ) -> list[dict[str, Any]]:
         """GRAPH-only durable knowledge whose wording overlaps ``query_text``.
@@ -481,45 +482,110 @@ class AgentMemoryService:
         memory/learning exports are never recall inputs; hand-edits cannot
         change ranking. ``search()`` above stays a kind-filtered substring match
         for deliberate agent queries.
+
+        ``workspace_slugs`` is the SCOPE, the caller's own workspace FIRST
+        (lg-carry-product-3288). A lesson recorded while building one workspace
+        of an initiative is evidence about the work in every other workspace of
+        it, and this is the path an agent cannot opt into: the briefing its
+        prompt carries, not a tool it chose to call. `[]` is refused rather
+        than read as "no scope" — an empty slug resolves to the shared
+        multi-tenant base graph file.
+
+        Three things key on `scope[0]` being the caller's own workspace: the
+        tie-break below, the row-level label the briefing renders, and the
+        grounding partition at `inherited_wisdom._groundings`. Every row
+        therefore carries the `workspace_slug` it came out of.
+
+        Readiness is sampled PER SLUG and before that slug's graph is
+        constructed. The ordering is the requirement, not an optimisation:
+        `MemoryGraphStore.__init__` mkdirs and schemas its path, so a fan-out
+        that opened first would create an empty `memory.db` in every
+        initiative workspace that has none (cf. lg-carry-product-1375).
+        Sampling also asks `require_bare_segment` for every slug, which is why
+        no second slug validator belongs here.
         """
+        scope = search_scope(workspace_slugs)
+        own = scope[0]
         wanted = term_overlap.terms(query_text)
         if not wanted:
             # No terms, no hits — and crucially no graph file opened.
             return []
 
+        # Every sample before every construction; see the docstring.
+        readiness = {slug: self.store_readiness(workspace_slug=slug) for slug in scope}
         candidates: list[dict[str, Any]] = []
         try:
-            candidates += self._graph_candidates(workspace_slug)
+            for slug in scope:
+                if readiness[slug][MemoryStoreKind.GRAPH] is not MemoryStoreState.READ:
+                    continue
+                candidates += self._graph_candidates(slug)
         except Exception as exc:
             raise MemoryStoreReadError(MemoryStoreKind.GRAPH) from exc
 
+        ranked = self._own_workspace_first(term_overlap.rank_by_overlap(wanted, candidates), own)
         deduped: list[dict[str, Any]] = []
         seen: set[tuple[str, str]] = set()
-        for row in term_overlap.rank_by_overlap(wanted, candidates):
+        for row in ranked:
             key = self._content_key(row["title"], row["body"])
             if key in seen:
                 continue
             seen.add(key)
             deduped.append(row)
-        return self._superseded_last(deduped, workspace_slug)[:limit]
+        return self._superseded_last(deduped)[:limit]
 
-    def _superseded_last(
-        self, rows: list[dict[str, Any]], workspace_slug: str
+    @staticmethod
+    def _own_workspace_first(
+        rows: list[dict[str, Any]], own_workspace_slug: str
     ) -> list[dict[str, Any]]:
+        """Break a tie on overlap toward the reader's own workspace.
+
+        A TIEBREAK, not a quota: the key leads with the overlap `rank_by_overlap`
+        already scored, so rows of differing overlap are never reordered and the
+        best-matching lesson in the corpus still leads however far away it was
+        recorded. Stable, so `rank_by_overlap`'s recency order survives inside
+        each workspace.
+
+        Runs before the content-key dedupe, which is what makes a lesson
+        present in two graphs under one content key survive as the reader's OWN
+        copy. A `from workspace beta` label on code that is in fact in the
+        reader's own tree is worse than no label, and the row they can open is
+        the one worth keeping.
+        """
+        return sorted(
+            rows,
+            key=lambda row: (
+                -row["overlap"].value,
+                row.get("workspace_slug") != own_workspace_slug,
+            ),
+        )
+
+    def _superseded_last(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Label superseded rows with their successors and move them after the rest.
 
         Stable, so relevance order holds within each group. A superseded
         learning is still recalled — it is history, not an error — but it
         should not take a slot its replacement could have had.
+
+        Read PER SLUG, against each row's own graph. `memory_relations` and
+        the supersede edges live in the same file as the node they describe,
+        so one read over merged ids from a fanned-out scope finds no edge for a
+        foreign row and labels it with nothing — which reads exactly like
+        "nothing supersedes it". Only graphs rows already came out of are
+        opened, so no file is created here either.
         """
-        graph = self.graph_for_workspace(workspace_slug)
-        if not graph or not rows:
+        if not rows:
             return rows
-        try:
-            with graph.connection() as conn:
-                successors = superseded_by(conn, [row["id"] for row in rows])
-        except Exception as exc:
-            raise MemoryStoreReadError(MemoryStoreKind.GRAPH) from exc
+        successors: dict[str, list[dict[str, Any]]] = {}
+        for slug in dict.fromkeys(row.get("workspace_slug") or "" for row in rows):
+            graph = self.graph_for_workspace(slug)
+            if not graph:
+                continue
+            ids = [row["id"] for row in rows if (row.get("workspace_slug") or "") == slug]
+            try:
+                with graph.connection() as conn:
+                    successors.update(superseded_by(conn, ids))
+            except Exception as exc:
+                raise MemoryStoreReadError(MemoryStoreKind.GRAPH) from exc
         labelled = [{**row, "superseded_by": successors.get(row["id"], [])} for row in rows]
         return sorted(labelled, key=lambda row: bool(row["superseded_by"]))
 
@@ -549,6 +615,13 @@ class AgentMemoryService:
             {
                 "id": row["id"],
                 "source": "sqlite",
+                # The graph this row came OUT of. `node_row` carries it and
+                # this map used to drop it; the tie-break above, the
+                # briefing's label, the grounding partition and the per-slug
+                # supersede read all need it, and a row with no provenance is
+                # a claim about another repository presented as one about this
+                # one.
+                "workspace_slug": row["workspace_slug"],
                 "title": row["title"],
                 "body": row["body"],
                 "tags": row["tags"],

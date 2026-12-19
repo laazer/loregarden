@@ -353,7 +353,7 @@ def test_r4_orphans_are_not_search_or_recall_inputs(vault_dir, tmp_path):
     found = service.search("orphan-search-needle-xyz662", workspace_slugs=["lg"])
     assert found["obsidian"] == []
     assert found["graph"] == []
-    assert service.recall_related("orphan-search-needle-xyz662", workspace_slug="lg") == []
+    assert service.recall_related("orphan-search-needle-xyz662", workspace_slugs=["lg"]) == []
 
 
 # ---------------------------------------------------------------------------
@@ -377,7 +377,7 @@ def test_r5_recall_related_returns_only_sqlite_source_candidates(vault_dir, tmp_
         note_type="memory",
     )
 
-    ranked = service.recall_related("trusted server", workspace_slug="lg")
+    ranked = service.recall_related("trusted server", workspace_slugs=["lg"])
     assert ranked, "graph hit must surface"
     assert all(row["source"] == "sqlite" for row in ranked)
     assert {row["title"] for row in ranked} == {"Retry budget"}
@@ -399,7 +399,7 @@ def test_r5_recall_related_never_returns_blog_posts(vault_dir, tmp_path):
         node_type="memory",
     )
 
-    ranked = service.recall_related("trusted server", workspace_slug="lg")
+    ranked = service.recall_related("trusted server", workspace_slugs=["lg"])
     assert [row["title"] for row in ranked] == ["Retry budget"]
     assert all(row.get("note_type") != "blog_post" for row in ranked)
 
@@ -431,7 +431,7 @@ def test_r5_vault_hand_edit_cannot_change_recall_ranking(vault_dir, tmp_path):
         note_type="memory",
     )
 
-    ranked = service.recall_related("trusted server throttle", workspace_slug="lg")
+    ranked = service.recall_related("trusted server throttle", workspace_slugs=["lg"])
     assert [row["title"] for row in ranked] == ["Graph rank anchor"]
     assert ranked[0]["id"] == written["graph"]["id"]
     assert ranked[0]["source"] == "sqlite"
@@ -451,7 +451,7 @@ def test_r5_recall_does_not_open_obsidian_list_notes(vault_dir, tmp_path):
     with patch.object(
         service.obsidian, "list_notes", wraps=service.obsidian.list_notes
     ) as list_notes:
-        service.recall_related("trusted server", workspace_slug="lg")
+        service.recall_related("trusted server", workspace_slugs=["lg"])
     assert list_notes.call_count == 0
 
 
@@ -586,7 +586,7 @@ def test_r8_durable_briefing_credits_graph_not_vault_for_memory_hits(tmp_path):
     )
 
     ticket = briefing_ticket(title="Cap how fast a trusted MCP server can be called")
-    result = build_inherited_wisdom(ticket, "lg", memory=service)
+    result = build_inherited_wisdom(ticket, ["lg"], memory=service)
 
     assert result.learnings_injected >= 1
     assert result.store_states[MemoryStoreKind.GRAPH] == MemoryStoreState.READ

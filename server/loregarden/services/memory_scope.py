@@ -16,6 +16,7 @@ what keeps "silently absent" from being recorded as "read, and empty".
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -117,6 +118,31 @@ def sample_readiness(
             else MemoryStoreState.UNCONFIGURED
         ),
     }
+
+
+def scope_readiness(
+    samples: Iterable[dict[MemoryStoreKind, MemoryStoreState]],
+) -> dict[MemoryStoreKind, MemoryStoreState]:
+    """One readiness per leg for a scope of several workspaces: the UNION.
+
+    A leg is READ when some workspace in the scope was read, because a basis
+    reporting UNCONFIGURED beside hits that came out of a real store tells the
+    agent nothing was read. The other direction matters just as much: a union
+    that collapsed to "READ when the scope is non-empty" would report a store
+    nobody has, and `[]` under READ is the different claim that a healthy
+    store had nothing to say.
+
+    Public, and here rather than in `memory_agent_search`: both recall paths
+    fan out over a scope now, and reaching through another module's
+    underscore was the quieter option and the wrong one (see
+    `AgentMemoryService.graph_for_workspace`).
+    """
+    legs: dict[MemoryStoreKind, MemoryStoreState] = {}
+    for sample in samples:
+        for kind, state in sample.items():
+            if legs.get(kind) is not MemoryStoreState.READ:
+                legs[kind] = state
+    return legs
 
 
 def scope_sentence(workspace_slugs: list[str]) -> str:

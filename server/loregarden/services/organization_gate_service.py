@@ -18,6 +18,7 @@ from __future__ import annotations
 import re
 import subprocess
 from collections.abc import Iterable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
@@ -296,17 +297,22 @@ def check_repo(root: Path, scope: OrganizationScope, *, base: str = "") -> list[
     except (GateListError, OSError, subprocess.TimeoutExpired) as exc:
         # An empty list here would read as "every gate passed".
         return [CheckerResult(GATES_DISPATCHER, ok=False, message=f"could not list gates: {exc}")]
-    results = []
-    for checker in gates:
+
+    def run_gate(checker: str) -> CheckerResult:
         argv = _gate_argv(scripts, checker)
-        results.append(
-            CheckerResult(
+        if argv is None:
+            return CheckerResult(
                 checker, ok=False, message=f"no runner for {checker!r} (unknown file type)"
             )
-            if argv is None
-            else _checker_result(checker, [*argv, *common])
-        )
-    return results
+        return _checker_result(checker, [*argv, *common])
+
+    # The gates are independent read-only subprocesses: run together, a call
+    # takes the slowest gate's time rather than the sum (13.7s -> one gate's
+    # worth on this tree, 2026-12-19). `map` keeps the results in gate order.
+    if not gates:
+        return []
+    with ThreadPoolExecutor(max_workers=len(gates), thread_name_prefix="org-gate") as pool:
+        return list(pool.map(run_gate, gates))
 
 
 #: The file `install-workspace-hooks.sh` writes the hook block into.
