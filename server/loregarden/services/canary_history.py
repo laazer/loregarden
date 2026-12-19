@@ -21,6 +21,7 @@ from loregarden.models.domain import (
     Workspace,
     WorkspaceCanaryRun,
 )
+from loregarden.services.canary_settings import canaries_enabled
 from loregarden.services.orchestration_profile import (
     ProfileUnreadableError,
     resolve_orchestration_profile,
@@ -63,11 +64,11 @@ class WorkspaceCanaries(BaseModel):
     nights: list[CanaryNight]
 
 
-def canary_switch(workspace: Workspace) -> CanarySwitch:
+def canary_switch(session: Session, workspace: Workspace) -> CanarySwitch:
     """Which switch, if any, keeps this server from starting the workspace's canary."""
     if settings.sandbox:
         return CanarySwitch.SANDBOX
-    if not settings.nightly_canary_enabled:
+    if not canaries_enabled(session):
         return CanarySwitch.OFF_EVERYWHERE
     try:
         profile = resolve_orchestration_profile(workspace)
@@ -103,7 +104,7 @@ def workspace_canaries(
     return [
         WorkspaceCanaries(
             workspace_slug=workspace.slug,
-            switch=canary_switch(workspace),
+            switch=canary_switch(session, workspace),
             utc_hour=settings.nightly_canary_utc_hour,
             nights=[_night(row, existing) for row in by_workspace[workspace.id]],
         )
