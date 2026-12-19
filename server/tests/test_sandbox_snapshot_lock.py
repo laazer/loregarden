@@ -140,6 +140,17 @@ def _held(into: Path):
 # ---------------------------------------------------------------------------
 
 
+def _names_pid(message: str, pid: int) -> bool:
+    """Whether ``message`` names ``pid`` as a whole number.
+
+    A substring test is wrong for pids: on CI the run's own pid was 2354 and a
+    reaped child's was five digits starting with it, so `"pid 2354" in message`
+    held for a message naming only the child, and the refusal test failed
+    intermittently on a correct refusal.
+    """
+    return re.search(rf"\bpid {pid}(?!\d)", message) is not None
+
+
 def _dead_pid() -> int:
     """A pid nothing can answer `os.kill(pid, 0)` for.
 
@@ -416,8 +427,8 @@ def test_a_second_claim_on_a_held_lock_is_refused_naming_the_holder(tmp_path, ca
                     sandbox_snapshot._claim_lock(into)
 
     message = str(refused.value)
-    assert f"pid {holder}" in message, f"the refusal must name the holder: {message}"
-    assert f"pid {os.getpid()}" not in message, "never the run being refused"
+    assert _names_pid(message, holder), f"the refusal must name the holder: {message}"
+    assert not _names_pid(message, os.getpid()), "never the run being refused"
     assert "another run is already writing" in message
     assert message.rstrip().endswith(str(lock))
     assert json.loads(lock.read_text())["pid"] == holder, "the holder's lock is untouched"
@@ -476,7 +487,7 @@ def test_three_claims_interleaved_inside_one_flock_call_leave_exactly_one_holder
             "snapshot.lock names the run that holds the lock, not a record written over it"
         )
         for who, exc in refused:
-            assert f"pid {b_pid}" in str(exc), f"{who} must name the holder: {exc}"
+            assert _names_pid(str(exc), b_pid), f"{who} must name the holder: {exc}"
         assert _lock_names(into) == [sandbox_snapshot.LOCK_FILE_NAME]
     finally:
         for _who, got in held:
@@ -573,7 +584,7 @@ def test_a_lock_whose_inode_was_replaced_between_the_open_and_the_flock_is_not_h
         "the orphan inode while another run holds the file at the path"
     )
     message = str(refused.value)
-    assert f"pid {successor}" in message, (
+    assert _names_pid(message, successor), (
         f"the retry must refuse on the run holding the file at the path: {message}"
     )
     assert message.rstrip().endswith(str(lock))
@@ -1620,7 +1631,7 @@ def test_a_sigkilled_holder_releases_the_lock_to_the_next_run(tmp_path, capsys):
         assert json.loads(lock.read_text())["pid"] == child_pid
         with pytest.raises(SandboxSnapshotError) as refused:
             sandbox_snapshot._claim_lock(into)
-        assert f"pid {child_pid}" in str(refused.value), "a live holder is refused"
+        assert _names_pid(str(refused.value), child_pid), "a live holder is refused"
         os.kill(child_pid, signal.SIGKILL)
     finally:
         if holder.is_alive():
@@ -1770,3 +1781,11 @@ def test_only_the_run_whose_publish_won_holds_the_snapshot_lock(tmp_path, racers
         f"more than one run held the lock, or a loser could not name the holder, in "
         f"{len(broken)} of {rounds} {racers}-run races:\n" + "\n".join(broken)
     )
+
+
+def test_a_pid_is_matched_whole_never_as_the_prefix_of_a_longer_one():
+    """The CI flake on 2026-12-19: run pid 2354, holder pid starting 2354."""
+    message = "another run is already writing there: pid 23541 started at 2026-12-19"
+    assert "pid 2354" in message  # the substring test the refusal assertion used
+    assert not _names_pid(message, 2354)
+    assert _names_pid(message, 23541)
