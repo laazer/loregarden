@@ -99,11 +99,13 @@ def build_ancestor_documents_context(
     """The block's body, or "" when this ticket's chain carries no documents.
 
     Appends one `ProducedValue` per RENDERED document to `produced`, keyed on
-    the artifact id — never the title. A title appears in the prompt for reasons
-    this block has nothing to do with (the ticket's own description quotes one
-    verbatim), so a title-keyed check reads that prose as proof the block
-    arrived and reports nothing when the block was dropped entirely. An artifact
-    id appears only where this block puts it.
+    the artifact id — never the title — and scoped to `HEADING`, so arrival is
+    decided inside this block's own region of the prompt. Both halves are the
+    same rule: neither a title nor an id appears in the prompt only where this
+    block puts it. The ticket's own description quotes titles verbatim, and the
+    `Prior art — moved to a document` convention writes `Artifact id <uuid>`
+    into it, so a whole-prompt check of either reads description prose as proof
+    the block arrived and reports nothing when the block was dropped entirely.
     """
     try:
         items = document_index(session, ticket, limit=ANCESTOR_DOCUMENT_LIMIT + 1)
@@ -132,6 +134,7 @@ def build_ancestor_documents_context(
                 producer=PRODUCER,
                 label=f"{item.get('external_id') or '?'} — {item.get('title') or '(untitled)'}",
                 token=str(item.get("artifact_id") or ""),
+                scope=HEADING,
             )
         )
     return "\n\n".join([_INTRO, *sections])

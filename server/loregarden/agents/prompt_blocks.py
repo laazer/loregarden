@@ -70,29 +70,69 @@ class ProducedValue:
     `[unresolved threshold KEY]` where a number belonged; a value a producer
     computed and the prompt never carried leaves a prompt that reads as
     complete. So the producer declares what it intended the prompt to carry,
-    and `unconsumed_producer_values` checks the final string for it.
+    and `unconsumed_producer_values` checks that producer's own region of the
+    final string for it.
 
-    `token` is what is looked for, and it must be a string that cannot appear in
-    the prompt by accident — an artifact id, not a title. A title keyed check
-    reads the ticket's own description quoting that title as proof the block
-    arrived, and reports nothing when the block was dropped entirely.
+    `token` is what is looked for, and `scope` is the heading the producer's
+    text lands under — the token counts as arrived only inside that heading's
+    own region of the prompt. Asking "is this token anywhere in the prompt?"
+    reads a proxy for the condition twice over: a title-keyed check finds the
+    ticket's own description quoting the title, and an id-keyed check finds the
+    same description quoting the id, because this repository's `Prior art —
+    moved to a document` convention writes `Artifact id <uuid>` into it
+    (lg-carry-product-3439). The region asks the condition itself: *is my text
+    in my block?*
     """
 
     producer: str
     label: str
     token: str
+    scope: str
 
     def describe(self) -> str:
         return f"{self.producer} — {self.label}"
 
 
+#: A top-level prompt block heading at the start of a line. Deliberately a
+#: line-anchored regex and not a `"## "` substring search: `"## "` IS a
+#: substring of `"### "`, so a substring scan would end a block's region at its
+#: own first document section and report every document the agent did receive.
+_BLOCK_HEADING_LINE = re.compile(r"^## ", re.MULTILINE)
+
+
+def _scope_region(prompt: str, scope: str) -> str:
+    """The slice of `prompt` running from `scope`'s own line to the next `## `.
+
+    `""` when the prompt does not carry that heading at a line start: a producer
+    whose block is not in the prompt delivered none of its values, so every one
+    of them is unconsumed.
+    """
+    if not scope:
+        return ""
+    heading = re.search(rf"^{re.escape(scope)}$", prompt, re.MULTILINE)
+    if heading is None:
+        return ""
+    following = _BLOCK_HEADING_LINE.search(prompt, heading.end())
+    return prompt[heading.end() : following.start()] if following else prompt[heading.end() :]
+
+
 def unconsumed_producer_values(prompt: str, produced: list[ProducedValue]) -> list[ProducedValue]:
-    """The entries of `produced` whose token is not in `prompt`, in order.
+    """The entries of `produced` whose token is absent from their own region, in order.
 
     Run on the final prompt, after the last `resolve_placeholders` pass — that
-    is the only point at which the prompt is the string the agent receives.
+    is the only point at which the prompt is the string the agent receives. The
+    *window* inside that string is per value, never per run: a check that took
+    the first entry's scope and applied it to the rest would report a second
+    producer's delivered value as a loss the moment a second producer registers.
     """
-    return [value for value in produced if value.token not in prompt]
+    regions: dict[str, str] = {}
+    unconsumed: list[ProducedValue] = []
+    for value in produced:
+        if value.scope not in regions:
+            regions[value.scope] = _scope_region(prompt, value.scope)
+        if value.token not in regions[value.scope]:
+            unconsumed.append(value)
+    return unconsumed
 
 
 #: A markdown heading at the start of a line, any depth. Matched at a line
