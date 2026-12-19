@@ -24,6 +24,8 @@ from loregarden.models.domain import BlockKind
 from loregarden.services.block_classification import classify_block_message, is_checkout_conflict
 from loregarden.services.cli_auth_errors import is_cli_auth_failure, missing_adapter_binary
 from loregarden.services.provider_errors import model_unavailable
+from loregarden.services.runs.run_errors import RECOVERED_FROM_STDOUT_PREFIX
+from loregarden.services.usage_limits import detect_usage_limit
 
 #: How a stage's run reports the checkout that failed before the agent started
 #: (`agents/executors/cli.py`, `services/parallel_stage.py`). The prefix is
@@ -97,6 +99,24 @@ _RUN_HARNESS_SIGNATURES = (
 )
 
 
+def states_a_usage_limit(message: str) -> bool:
+    """Whether a failed run's reason is its provider refusing on a plan or quota window.
+
+    Asked of `usage_limits`, which owns the providers' refusal vocabulary, not of
+    the few phrases `block_classification` lists: Claude's "You've hit your weekly
+    limit · resets Dec 17 at 5pm" matched none of those, so on 2026-12-14 six
+    canary runs read as WORK, `classify_refusal` skipped them as not the
+    provider's, and each ticket blocked instead of moving down the fallback
+    chain. A reason recovered from stdout quotes the CLI's last line, which can
+    be the agent's own prose, so it counts only with a reset window stated, the
+    rule `run_usage_limit` applies to stdout.
+    """
+    limit = detect_usage_limit(message or "")
+    if limit is None:
+        return False
+    return bool(limit.reset_text) or not (message or "").startswith(RECOVERED_FROM_STDOUT_PREFIX)
+
+
 def classify_run_failure(text: str) -> BlockKind:
     """The kind a failed run's own failure text supports."""
     message = text or ""
@@ -112,6 +132,10 @@ def classify_run_failure(text: str) -> BlockKind:
         # plan. Nine of these read as WORK on 2026-12-03 and earned repair turns
         # that the same refusal ended.
         return BlockKind.HUMAN_ACTION
+    if states_a_usage_limit(message):
+        # The window passing is the fix, not a repair turn: the fallback chain
+        # moves the stage on, or the usage-limit wait parks it.
+        return BlockKind.HARNESS
     if missing_adapter_binary(message):
         # The CLI was never spawned, so the work was never tried. This read as
         # WORK and earned a repair turn that could not start either.

@@ -325,6 +325,20 @@ THRESHOLDS: tuple[ThresholdSpec, ...] = (
         cannot_see="whether what holds the reload is worth waiting for",
     ),
     _row(
+        "NIGHTLY_CANARY_MAX_SKIP_DAYS",
+        "python:server/loregarden/config.py:NIGHTLY_CANARY_MAX_SKIP_DAYS",
+        unit="days",
+        value_display="7",
+        provenance_kind=ProvenanceKind.REASONED,
+        reason="a week bounds how long a break the fingerprint cannot see (a provider, the"
+        " workspace's own repository) goes unfound, at one run in seven for an unchanged"
+        " workspace",
+        change_condition="lower it when a canary finds a break no fingerprinted input moved for;"
+        " raising it trades that finding for tokens",
+        rerun_after="server/tests/test_nightly_canary_cost.py::test_an_unchanged_workspace_still_runs_at_the_staleness_bound",
+        cannot_see="what changed outside the fingerprint since the pass a skip rests on",
+    ),
+    _row(
         "MAX_CRITERION_CHARS",
         "python:server/loregarden/services/acceptance_criteria.py:MAX_CRITERION_CHARS",
         unit="characters",

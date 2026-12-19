@@ -60,6 +60,17 @@ class WorkspaceCanaryRun(SQLModel, table=True):
     purged_at: datetime | None = None
     #: Why the last purge attempt did not finish; it is retried every pass.
     purge_error: str = ""
+    #: What the night's canary exercised (`canary_fingerprint`), as a JSON object
+    #: of component digests; "" when it could not be read, or on a row written
+    #: before fingerprints, and such a row is never a reason to skip.
+    input_fingerprint: str = ""
+    #: What a person needs to diagnose a failure once its tickets are purged:
+    #: the ticket's state and block, and its last runs' reasons, bounded
+    #: (`canary_diagnosis.MAX_DIAGNOSIS_CHARS`). Written before the purge.
+    diagnosis: str = ""
+    #: Times the canary was restarted after stopping on infrastructure; at most
+    #: one (`canary_transient`).
+    transient_retries: int = 0
 
 
 class CanarySettings(SQLModel, table=True):
