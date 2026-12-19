@@ -59,11 +59,13 @@ from loregarden.models.domain import (
     AgentRun,
     AgentTransport,
     Artifact,
+    ArtifactKind,
     BlockKind,
     ProcessState,
     RunStatus,
     Ticket,
     TicketState,
+    WorkflowStageDef,
     WorkItemType,
     Workspace,
     Worktree,
@@ -78,7 +80,7 @@ from loregarden.services.runs.run_output_files import paths_for
 from loregarden.services.tickets.ticket_service import TicketService
 from loregarden.services.worktree_service import WorktreeService
 from sqlalchemy.exc import IntegrityError
-from sqlmodel import Session
+from sqlmodel import Session, select
 from tests.repo_paths import REPO_ROOT
 
 _SCRIPTS = REPO_ROOT / ".lefthook" / "scripts"
@@ -1116,3 +1118,115 @@ def test_a_relanding_that_finds_its_work_contained_starts_its_tree_publish(
     fixture = tree_whose_landing_died_before_its_publish
     assert land_before_done(fixture.session, fixture.child, mock.Mock(), [], stage_key="done")
     _tree_is_owned(fixture)
+
+
+class _DroppedBlockWithQuotedId(NamedTuple):
+    """A chain whose child description quotes its ancestor document's artifact id."""
+
+    session: object
+    ticket: Ticket
+    run: AgentRun
+    workspace: Workspace
+    stage: WorkflowStageDef
+    title: str
+
+
+@pytest.fixture
+def chain_whose_description_quotes_the_artifact_id(
+    db_session, monkeypatch
+) -> _DroppedBlockWithQuotedId:
+    """Built here rather than in the test body: `xfail` swallows a call-phase
+    failure, so a broken seed would read as a healthy open defect."""
+    from loregarden.services.tickets import ticket_documents
+
+    workspace = db_session.query(Workspace).filter_by(slug="loregarden").one()
+    parent = Ticket(
+        title="Parent carrying the document",
+        description="A parent.",
+        external_id="repro-3439-parent",
+        workspace_id=workspace.id,
+        acceptance_criteria_json='["It still runs."]',
+    )
+    db_session.add(parent)
+    db_session.commit()
+    title = "Prior art — reference survey"
+    written = ticket_documents.write_document(
+        db_session, parent, title=title, body=f"# {title}\n\nBody.", summary="prior-art blocks"
+    )
+    ticket = Ticket(
+        title="Child quoting the id",
+        # The repo's own "Prior art — moved to a document" convention: the
+        # artifact id goes into the description, which `_build_prompt` renders.
+        description=f"The prior-art blocks are artifact id {written.artifact.id}.",
+        external_id="repro-3439-child",
+        parent_ticket_id=parent.id,
+        workspace_id=workspace.id,
+        acceptance_criteria_json='["It still runs."]',
+    )
+    db_session.add(ticket)
+    db_session.commit()
+    run = AgentRun(
+        run_code="repro_3439",
+        ticket_id=ticket.id,
+        workspace_id=workspace.id,
+        agent_id="backend_implementer",
+        stage_key="implement",
+        skill_name="",
+    )
+    db_session.add(run)
+    db_session.commit()
+    # A cap no section boundary can satisfy, so the block is reduced to its
+    # first character and every document's token leaves the prompt.
+    monkeypatch.setattr(settings, "ancestor_documents_block_chars", 1)
+    return _DroppedBlockWithQuotedId(
+        session=db_session,
+        ticket=ticket,
+        run=run,
+        workspace=workspace,
+        stage=WorkflowStageDef(
+            key="implement",
+            name="Implement",
+            order=1,
+            stage_type="agent",
+            agent_id="backend_implementer",
+            skill_name="",
+        ),
+        title=title,
+    )
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="lg-carry-product-3439 — open: unconsumed_producer_values tests the WHOLE prompt, so "
+    "an artifact id the ticket's own description quotes reads as proof the dropped block arrived",
+)
+def test_a_dropped_document_is_reported_even_when_the_description_quotes_its_id(
+    chain_whose_description_quotes_the_artifact_id: _DroppedBlockWithQuotedId,
+) -> None:
+    from loregarden.agents.ancestor_documents_context import HEADING
+    from loregarden.agents.executors.cli import CliAgentExecutor
+    from loregarden.models.domain import MemoryBriefingAssembly
+    from loregarden.services.canary_prompt_losses import UNCONSUMED_TITLE
+    from loregarden.services.workspace_paths import resolve_agent_context_dir
+
+    fixture = chain_whose_description_quotes_the_artifact_id
+    prompt = CliAgentExecutor(fixture.session)._build_prompt(
+        fixture.ticket,
+        fixture.run,
+        {"role_body": "role"},
+        resolve_agent_context_dir(fixture.workspace),
+        fixture.workspace,
+        fixture.stage,
+        assembly_source=MemoryBriefingAssembly.DISPATCH,
+    )
+    section = prompt.split(HEADING, 1)[1].split("\n## ", 1)[0]
+    assert fixture.title not in section, "the block was not dropped; the cap did not bite"
+
+    rows = fixture.session.exec(
+        select(Artifact).where(
+            Artifact.ticket_id == fixture.ticket.id, Artifact.kind == ArtifactKind.ERROR
+        )
+    ).all()
+    unconsumed = [row for row in rows if row.title.startswith(UNCONSUMED_TITLE)]
+    assert unconsumed, "the dropped document went unreported: its id was found in the description"
+    assert fixture.title in json.loads(unconsumed[0].content_json)["message"]
