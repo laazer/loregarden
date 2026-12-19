@@ -34,7 +34,8 @@ export type PrimitiveKind =
   | "research_claim"
   | "research_project"
   | "research_diff"
-  | "pr_cycle";
+  | "pr_cycle"
+  | "ticket_plan";
 
 export interface TextPart {
   primitive: "text";
@@ -343,14 +344,16 @@ export interface GiphyPart {
 }
 
 /**
- * Screenshots stored for a ticket's review, by capture id. Mirrors
- * `ReviewShotsPart`: never a path or URL, so the card can only show what a
- * stage attached as evidence.
+ * Stored screenshots, by capture id. Mirrors `ReviewShotsPart`: never a path
+ * or URL, so the card can only show what was stored — a stage's evidence on a
+ * ticket, or an image a chat turn stored for its thread. Exactly one owner.
  */
 export interface ReviewShotsPart {
   primitive: "review_shots";
-  /** The ticket's UUID, which is what its captures are filed under. */
-  ticket_id: string;
+  /** The ticket's UUID, when a stage attached the captures as evidence. */
+  ticket_id?: string | null;
+  /** The chat session's id, when a chat turn stored them (`loregarden_attach_chat_image`). */
+  chat_session_id?: string | null;
   shots: { capture_id: string; caption?: string }[];
   title?: string | null;
 }
@@ -400,6 +403,13 @@ export interface PrCyclePart {
   title?: string | null;
 }
 
+/** A ticket tree Baxter proposed, for the operator to review and create, read by plan id. */
+export interface TicketPlanPart {
+  primitive: "ticket_plan";
+  plan_id: string;
+  title?: string | null;
+}
+
 export type ChatPart =
   | TextPart
   | ThinkingPart
@@ -432,7 +442,8 @@ export type ChatPart =
   | ResearchClaimPart
   | ResearchProjectPart
   | ResearchDiffPart
-  | PrCyclePart;
+  | PrCyclePart
+  | TicketPlanPart;
 
 export type UnknownPart = { primitive: string; [key: string]: unknown };
 

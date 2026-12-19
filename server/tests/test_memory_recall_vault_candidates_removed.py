@@ -56,7 +56,7 @@ def test_recall_related_does_not_enumerate_obsidian(vault_dir, tmp_path):
     with patch.object(
         service.obsidian, "list_notes", wraps=service.obsidian.list_notes
     ) as list_notes:
-        service.recall_related("trusted server", workspace_slug="lg")
+        service.recall_related("trusted server", workspace_slugs=["lg"])
     assert list_notes.call_count == 0
 
 
@@ -76,7 +76,7 @@ def test_recall_related_returns_only_sqlite_sources_when_vault_peer_exists(vault
         node_type="memory",
     )
 
-    ranked = service.recall_related("trusted server", workspace_slug="lg")
+    ranked = service.recall_related("trusted server", workspace_slugs=["lg"])
     assert ranked, "graph hit must surface"
     assert all(row["source"] == "sqlite" for row in ranked)
     assert {row["title"] for row in ranked} == {"Retry budget"}
@@ -93,7 +93,7 @@ def test_recall_related_labels_graph_read_failures(vault_dir, tmp_path):
     )
     with patch.object(MemoryGraphStore, "list_nodes", side_effect=OSError("graph unavailable")):
         with pytest.raises(MemoryStoreReadError) as caught:
-            service.recall_related("trusted server", workspace_slug="lg")
+            service.recall_related("trusted server", workspace_slugs=["lg"])
     assert caught.value.store == MemoryStoreKind.GRAPH
     assert type(caught.value.__cause__) is OSError
 
@@ -108,7 +108,7 @@ def test_recall_related_ignores_failing_vault_list_notes(vault_dir, tmp_path):
         node_type="memory",
     )
     with patch.object(ObsidianMemoryStore, "list_notes", side_effect=OSError("vault unavailable")):
-        ranked = service.recall_related("trusted server", workspace_slug="lg")
+        ranked = service.recall_related("trusted server", workspace_slugs=["lg"])
     assert ranked
     assert all(row["source"] == "sqlite" for row in ranked)
 
@@ -120,7 +120,7 @@ def test_empty_query_opens_neither_store(vault_dir, tmp_path):
         patch.object(service.obsidian, "list_notes") as list_notes,
         patch.object(MemoryGraphStore, "list_nodes") as list_nodes,
     ):
-        assert service.recall_related("the and of", workspace_slug="lg") == []
+        assert service.recall_related("the and of", workspace_slugs=["lg"]) == []
     assert list_notes.call_count == 0
     assert list_nodes.call_count == 0
 
@@ -149,7 +149,7 @@ def test_r6_search_obsidian_hits_are_only_blog_or_checkpoint(vault_dir, tmp_path
         entry=f"### Assumption\n{needle}",
     )
 
-    found = service.search(needle, workspace_slug="lg")
+    found = service.search(needle, workspace_slugs=["lg"])
     assert {row.get("note_type") for row in found["obsidian"]} <= {"blog_post", "checkpoint"}
     assert all(row.get("note_type") != "memory" for row in found["obsidian"])
     assert all(row.get("note_type") != "learning" for row in found["obsidian"])

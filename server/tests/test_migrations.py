@@ -1572,7 +1572,7 @@ def test_a_database_migrated_by_newer_code_is_called_out(tmp_path, caplog):
     import logging
 
     from loregarden.db.migrations import MIGRATIONS
-    from loregarden.db.migrations_runner import _warn_if_database_is_ahead
+    from loregarden.db.migrations_runner import _build_checkout, _warn_if_database_is_ahead
 
     engine = create_engine(f"sqlite:///{tmp_path / 'ahead.db'}")
     SQLModel.metadata.create_all(engine)
@@ -1588,6 +1588,12 @@ def test_a_database_migrated_by_newer_code_is_called_out(tmp_path, caplog):
 
     assert unknown == ["9999_from_the_future"]
     assert "9999_from_the_future" in caplog.text
+    # lg-carry-product-3368: a reader could not tell the dev server's build from
+    # the CLI's from the chat worktree the turn ran in, because the refusal named
+    # no checkout. It names the one this build was imported from.
+    build_checkout = str(_build_checkout())
+    assert build_checkout in caplog.text
+    assert "merge --ff-only" in caplog.text
 
 
 def test_a_current_database_is_not_flagged_as_ahead(tmp_path):

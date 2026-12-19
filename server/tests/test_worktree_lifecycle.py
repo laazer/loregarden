@@ -33,6 +33,7 @@ from loregarden.services.process_identity import BootIdentityUnavailable
 from loregarden.services.tickets.ticket_worktree import resolve_execution_root
 from loregarden.services.worktree_lifecycle import (
     KeepReason,
+    ReleaseAnswer,
     RemovalFailure,
     Retirement,
     reconcile_worktrees,
@@ -44,6 +45,18 @@ from loregarden.services.worktree_service import CleanupRefusal, WorktreeService
 from sqlmodel import Session, select
 from tests.source_ast import parse_path
 from tests.worktree_helpers import git, grant_receipt, make_repo
+
+
+def _answer(session, ticket) -> ReleaseAnswer:
+    """`release_ticket_worktree`'s answer, read as a NAMED member.
+
+    lg-carry-product-3031: this used to be `assert release_ticket_worktree(...)
+    is False`, which collapsed three different outcomes — a premise that kept
+    the tree, a removal that failed and parked it, and nothing being attempted
+    at all — into one word. The result now carries which, and has no truth
+    value to read, so every assertion below names the answer it expects.
+    """
+    return release_ticket_worktree(session, ticket).answer
 
 
 def _commit_in(path: Path, name: str = "work.txt") -> None:
@@ -119,7 +132,7 @@ def test_finishing_a_ticket_removes_its_worktree(session, workspace):
     session.add(ticket)
     session.commit()
 
-    assert release_ticket_worktree(session, ticket) is True
+    assert _answer(session, ticket) is ReleaseAnswer.REMOVED
     assert not path.exists()
     assert _row(session, ticket).state == WorktreeState.CLEANUP.value
 
@@ -128,7 +141,7 @@ def test_an_unfinished_ticket_keeps_its_worktree(session, workspace):
     ticket = _ticket(session, workspace)
     path = _tree_for(session, workspace, ticket)
 
-    assert release_ticket_worktree(session, ticket) is False
+    assert _answer(session, ticket) is ReleaseAnswer.NOT_ATTEMPTED
     assert path.is_dir()
 
 
@@ -142,7 +155,7 @@ def test_uncommitted_work_is_never_deleted(session, workspace):
     session.add(ticket)
     session.commit()
 
-    assert release_ticket_worktree(session, ticket) is False
+    assert _answer(session, ticket) is ReleaseAnswer.REFUSED
     assert (path / "unsaved.txt").exists()
 
 
@@ -186,7 +199,7 @@ def test_a_tracked_modification_is_never_deleted(session, workspace):
     session.add(ticket)
     session.commit()
 
-    assert release_ticket_worktree(session, ticket) is False
+    assert _answer(session, ticket) is ReleaseAnswer.REFUSED
     assert (path / "seed.txt").read_text() == "edited, never committed\n"
 
 
@@ -202,7 +215,7 @@ def test_untracked_work_survives_a_repo_that_hides_untracked_files(session, work
     session.add(ticket)
     session.commit()
 
-    assert release_ticket_worktree(session, ticket) is False
+    assert _answer(session, ticket) is ReleaseAnswer.REFUSED
     assert (path / "brand-new.py").exists()
 
 
@@ -216,7 +229,7 @@ def test_a_branch_with_nothing_committed_is_never_retired(session, workspace):
     session.add(ticket)
     session.commit()
 
-    assert release_ticket_worktree(session, ticket) is False
+    assert _answer(session, ticket) is ReleaseAnswer.REFUSED
     assert path.is_dir()
     assert _row(session, ticket).state == WorktreeState.ACTIVE.value
 
@@ -287,7 +300,7 @@ def test_a_commit_on_a_detached_head_counts_for_nothing(session, workspace):
     session.add(ticket)
     session.commit()
 
-    assert release_ticket_worktree(session, ticket) is False
+    assert _answer(session, ticket) is ReleaseAnswer.REFUSED
     assert (path / "detached.txt").exists()
     assert _row(session, ticket).state == WorktreeState.ACTIVE.value
 
@@ -306,7 +319,7 @@ def test_a_branch_whose_base_cannot_be_resolved_is_never_retired(session, worksp
     session.add(ticket)
     session.commit()
 
-    assert release_ticket_worktree(session, ticket) is False
+    assert _answer(session, ticket) is ReleaseAnswer.REFUSED
     assert path.is_dir()
     assert _row(session, ticket).state == WorktreeState.ACTIVE.value
 
@@ -325,7 +338,7 @@ def test_a_checkout_git_cannot_read_is_never_retired(session, workspace):
     session.add(ticket)
     session.commit()
 
-    assert release_ticket_worktree(session, ticket) is False
+    assert _answer(session, ticket) is ReleaseAnswer.REFUSED
     assert (path / "work.txt").exists()
     assert _row(session, ticket).state == WorktreeState.ACTIVE.value
 
@@ -351,7 +364,7 @@ def test_a_tree_that_is_both_dirty_and_empty_names_the_condition_an_operator_can
     session.commit()
 
     with caplog.at_level(logging.WARNING, logger="loregarden.services.worktree_lifecycle"):
-        assert release_ticket_worktree(session, ticket) is False
+        assert _answer(session, ticket) is ReleaseAnswer.REFUSED
 
     assert (path / "unsaved.txt").exists()
     assert _row(session, ticket).state == WorktreeState.ACTIVE.value
@@ -417,7 +430,7 @@ def test_a_refusal_repeated_leaves_the_row_exactly_as_it_found_it(session, works
     session.commit()
 
     for _ in range(3):
-        assert release_ticket_worktree(session, ticket) is False
+        assert _answer(session, ticket) is ReleaseAnswer.REFUSED
         assert (path / "unsaved.txt").read_text() == "not committed\n"
         assert _row(session, ticket).state == WorktreeState.ACTIVE.value
 
@@ -443,7 +456,7 @@ def test_a_row_whose_directory_already_went_is_still_settled(session, workspace)
     session.add(ticket)
     session.commit()
 
-    assert release_ticket_worktree(session, ticket) is True
+    assert _answer(session, ticket) is ReleaseAnswer.REMOVED
     assert _row(session, ticket).state == WorktreeState.CLEANUP.value
 
 
@@ -487,7 +500,7 @@ def test_a_commit_only_the_checkout_can_reach_is_never_deleted(session, workspac
     session.add(ticket)
     session.commit()
 
-    assert release_ticket_worktree(session, ticket) is False
+    assert _answer(session, ticket) is ReleaseAnswer.REFUSED
     assert path.is_dir()
     assert (path / "more.txt").exists()
     assert git(path, "rev-parse", "HEAD").stdout.strip() == stranded
@@ -546,7 +559,7 @@ def test_a_checkout_detached_at_a_branch_tip_is_still_retired(session, workspace
     session.add(ticket)
     session.commit()
 
-    assert release_ticket_worktree(session, ticket) is True
+    assert _answer(session, ticket) is ReleaseAnswer.REMOVED
     assert not path.exists()
     assert _row(session, ticket).state == WorktreeState.CLEANUP.value
 
@@ -568,7 +581,7 @@ def test_a_detached_commit_a_tag_can_reach_is_retired(session, workspace):
     session.add(ticket)
     session.commit()
 
-    assert release_ticket_worktree(session, ticket) is True
+    assert _answer(session, ticket) is ReleaseAnswer.REMOVED
     assert not path.exists()
     repo_path = session.get(Workspace, workspace.id).repo_path
     assert git(repo_path, "cat-file", "-t", stranded).stdout.strip() == "commit"
@@ -593,7 +606,7 @@ def test_a_checkout_whose_refs_git_cannot_list_is_never_retired(session, workspa
     session.add(ticket)
     session.commit()
 
-    assert release_ticket_worktree(session, ticket) is False
+    assert _answer(session, ticket) is ReleaseAnswer.REFUSED
     assert (path / "work.txt").exists()
     assert _row(session, ticket).state == WorktreeState.ACTIVE.value
 
@@ -657,7 +670,7 @@ def test_the_premise_asks_git_which_commits_only_this_checkout_reaches(session, 
     session.commit()
 
     with mock.patch.object(worktree_lifecycle, "run_git", wraps=run_git) as spy:
-        assert release_ticket_worktree(session, ticket) is False
+        assert _answer(session, ticket) is ReleaseAnswer.REFUSED
 
     asked = [call for call in spy.call_args_list if _argv(call) == REF_REACH_ARGV]
     assert len(asked) == 1, [_argv(call) for call in spy.call_args_list]
@@ -700,7 +713,7 @@ def test_a_ref_count_git_answers_with_something_other_than_a_number_keeps_the_tr
         mock.patch.object(worktree_lifecycle, "run_git", side_effect=unreadable_count) as spy,
         caplog.at_level(logging.WARNING, logger="loregarden.services.worktree_lifecycle"),
     ):
-        assert release_ticket_worktree(session, ticket) is False
+        assert _answer(session, ticket) is ReleaseAnswer.REFUSED
 
     # The substitution really was applied — otherwise this test would pass on a
     # tree nothing was ever done to.
@@ -735,7 +748,7 @@ def test_a_tree_that_is_both_dirty_and_stranded_names_the_work_that_has_no_commi
     session.commit()
 
     with caplog.at_level(logging.WARNING, logger="loregarden.services.worktree_lifecycle"):
-        assert release_ticket_worktree(session, ticket) is False
+        assert _answer(session, ticket) is ReleaseAnswer.REFUSED
 
     assert (path / "still_unsaved.txt").exists()
     assert (path / "more.txt").exists()
@@ -765,7 +778,7 @@ def test_a_checkout_detached_at_an_ancestor_is_still_retired(session, workspace)
     session.add(ticket)
     session.commit()
 
-    assert release_ticket_worktree(session, ticket) is True
+    assert _answer(session, ticket) is ReleaseAnswer.REMOVED
     assert not path.exists()
     assert _row(session, ticket).state == WorktreeState.CLEANUP.value
 
@@ -1181,7 +1194,7 @@ def test_a_finished_ticket_whose_checkout_will_not_go_is_not_reported_released(
         ),
         caplog.at_level(logging.WARNING, logger="loregarden.services.worktree_lifecycle"),
     ):
-        assert release_ticket_worktree(session, ticket) is False
+        assert _answer(session, ticket) is ReleaseAnswer.PARKED
 
     assert path.is_dir()
     assert _row(session, ticket).state == WorktreeState.ACTIVE.value
@@ -1497,6 +1510,22 @@ def test_startup_still_settles_a_row_it_can_settle_beside_one_it_never_will(
     assert outside_row.id in records[0].getMessage()
 
 
+def _branches_on(line: str) -> bool:
+    """True when `line` decides something from a raw reason field.
+
+    The collapse AC21 fences off is "is the checkout gone?" answered from a
+    reason rather than from `refusal` / `answer`: a failed removal has no keep
+    reason either, so `keep_reason is None` reads a parked checkout as removed.
+    Any truth test on the field is that question, however it is spelled.
+    """
+    read = next((field for field in (".keep_reason", ".failure") if field in line), None)
+    if read is None:
+        return False
+    tail = line.split(read, 1)[1]
+    tested = tail.lstrip().startswith(("is None", "is not None", "==", "!=", ")", ":"))
+    return tested or line.lstrip().startswith(("if ", "elif ", "assert ", "while ", "return not "))
+
+
 @pytest.mark.usefixtures("package_trees")
 def test_no_caller_outside_the_module_reads_the_retirement_reason_fields():
     """AC21 — the scope fence, as a test rather than a grep nobody re-runs.
@@ -1506,6 +1535,15 @@ def test_no_caller_outside_the_module_reads_the_retirement_reason_fields():
     gone, and nothing may reintroduce a reader for them: a caller branching on
     `keep_reason is None` re-creates the exact collapse these tickets close,
     because a failed removal has no keep reason either.
+
+    lg-carry-product-3031 narrowed WHAT is forbidden from the field's name to
+    the TRUTH TEST on it. `TicketRelease` carries a `keep_reason` of its own,
+    and that is not the hazard: it has a dedicated four-member `answer` to
+    discriminate on, and `checkout_release.release_removal` passes the field
+    through to the one place the vocabulary is paired rather than asking
+    whether it is None. Banning the name outright would have forced the field
+    to be spelled differently on each carrier, which is how one value gets two
+    names and the collapse comes back under the second.
     """
     services = Path(worktree_lifecycle.__file__).parent
     lifecycle = Path(worktree_lifecycle.__file__).name
@@ -1517,11 +1555,7 @@ def test_no_caller_outside_the_module_reads_the_retirement_reason_fields():
     assert readers, "expected to find the callers; the search is wrong, not the code"
 
     offenders = {
-        path.name: [
-            line.strip()
-            for line in path.read_text().splitlines()
-            if ".keep_reason" in line or ".failure" in line
-        ]
+        path.name: [line.strip() for line in path.read_text().splitlines() if _branches_on(line)]
         for path in readers
     }
     assert {name: lines for name, lines in offenders.items() if lines} == {}
@@ -1572,7 +1606,11 @@ def test_a_checkout_the_filesystem_will_not_give_up_is_not_reported_released(ses
     finally:
         base.chmod(0o700)
 
-    assert released is False
+    # Which of REFUSED and PARKED this is depends on whether the rename got
+    # as far as moving the directory, which the read-only parent decides;
+    # the claim under test is that it is not a release.
+    assert released.answer is not ReleaseAnswer.REMOVED
+    assert released.answer is not ReleaseAnswer.NOT_ATTEMPTED
     assert path.is_dir()
     assert _row(session, ticket).state == WorktreeState.ACTIVE.value
 
@@ -1722,8 +1760,8 @@ def test_a_removal_that_failed_once_is_attempted_again_rather_than_remembered(se
             ),
         ) as refused,
     ):
-        assert release_ticket_worktree(session, ticket) is False
-        assert release_ticket_worktree(session, ticket) is False
+        assert _answer(session, ticket) is ReleaseAnswer.PARKED
+        assert _answer(session, ticket) is ReleaseAnswer.PARKED
 
     assert refused.call_count == 2
     assert _row(session, ticket).state == WorktreeState.ACTIVE.value
@@ -1731,7 +1769,7 @@ def test_a_removal_that_failed_once_is_attempted_again_rather_than_remembered(se
     # And once the path is removable the same call succeeds, with nothing left
     # over from the two failures standing in the way.
     with mock.patch.object(worktree_lifecycle, "_keep_reason", return_value=None):
-        assert release_ticket_worktree(session, ticket) is True
+        assert _answer(session, ticket) is ReleaseAnswer.REMOVED
     assert not path.exists()
     assert _row(session, ticket).state == WorktreeState.CLEANUP.value
 

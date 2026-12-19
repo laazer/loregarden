@@ -6,7 +6,9 @@ even after one fails, and the exit code keeps "could not run" (69) apart from
 "failed" (1) so the orchestration runner routes each to the right handler.
 
 The checkers are replaced with stubs that log their argv and exit with a code
-read from the environment, so these pin the dispatcher, not the rules.
+read from the environment, so these pin the dispatcher, not the rules. Each stub
+also prints an `examined N file(s)` line, because a gate that prints none is no
+longer a pass — `test_gate_verdict_lines.py` is where that rule lives.
 """
 
 import os
@@ -29,6 +31,7 @@ from pathlib import Path
 name = Path(__file__).name
 with open(os.environ["GATE_LOG"], "a") as log:
     log.write(name + " " + " ".join(sys.argv[1:]) + "\\n")
+print("gate: examined 3 file(s) — worktree and branch changes since main")
 sys.exit(int(os.environ.get("EXIT_" + name.split(".")[0], "0")))
 """
 
@@ -36,6 +39,7 @@ _TS_STUB = """const fs = require("fs");
 const path = require("path");
 const name = path.basename(__filename);
 fs.appendFileSync(process.env.GATE_LOG, name + " " + process.argv.slice(2).join(" ") + "\\n");
+console.log("gate: examined 3 file(s) — worktree and branch changes since main");
 process.exit(Number(process.env["EXIT_" + name.split(".")[0]] || "0"));
 """
 
@@ -82,16 +86,28 @@ def _run(scripts: Path, *args: str, exits: dict[str, int] | None = None):
     return result, calls
 
 
-def test_lists_the_seven_workspace_gates():
-    assert _gates() == [
-        "py_organization_check.py",
-        "py_silent_except_check.py",
-        "py_ceiling_marker_check.py",
-        "md_report_check.py",
-        "ts_organization_check.cjs",
-        "ts_no_silent_failures_check.cjs",
-        "ts_ux_states_check.cjs",
-    ]
+#: The gates, in the order `GATES=(…)` registers them. The duplicate-block gate
+#: is appended LAST: lg-carry-product-3360 registers it with one line, and the
+#: position is the one choice that line makes — pinned here so a reviewer reads
+#: it as a choice rather than discovering it from a failure.
+EXPECTED_GATES = [
+    "py_organization_check.py",
+    "py_silent_except_check.py",
+    "py_ceiling_marker_check.py",
+    "md_report_check.py",
+    "ts_organization_check.cjs",
+    "ts_no_silent_failures_check.cjs",
+    "ts_ux_states_check.cjs",
+    "ts_duplicate_block_check.py",
+]
+
+
+def test_lists_the_eight_workspace_gates():
+    """AC9. Every workspace gets the new gate from this one list, with no
+    reinstall: the managed block names no gate and delegates here. Its half of
+    that criterion is `test_lefthook_portability.py`'s installed-block test,
+    which must keep passing UNCHANGED."""
+    assert _gates() == EXPECTED_GATES
 
 
 def test_every_listed_gate_exists():
@@ -112,6 +128,9 @@ def test_each_gate_sees_only_its_own_languages_files(stubbed: Path):
         "ts_organization_check.cjs b.ts c.tsx",
         "ts_no_silent_failures_check.cjs b.ts c.tsx",
         "ts_ux_states_check.cjs b.ts c.tsx",
+        # A `ts`-tagged Python checker: the tag is what it GRADES, so it is
+        # handed the TypeScript files and nothing else.
+        "ts_duplicate_block_check.py b.ts c.tsx",
     ]
 
 
@@ -121,6 +140,35 @@ def test_python_gates_run_under_loregardens_interpreter(stubbed: Path):
     _, calls = _run(stubbed, "a.py")
     assert calls[0] == "via-server-python py_organization_check.py"
     assert calls[2] == "via-server-python py_silent_except_check.py"
+
+
+def test_a_ts_tagged_python_checker_runs_under_loregardens_interpreter(stubbed: Path):
+    """AC10. The dispatcher must choose the interpreter by the checker's FILE
+    EXTENSION, not by its language tag.
+
+    Ran before any of this ticket's work depended on it (plan V1): with the tag
+    deciding, `ts` routes to node, node runs the `.py` file, and every commit
+    touching a `.tsx` in every workspace dies with
+    `ReferenceError: print is not defined`, exit 1. The script's own header
+    comment already claims the extension is the model ("`md` is the language a
+    checker *grades*, not the one it is written in"); this makes it true.
+    """
+    _, calls = _run(stubbed, "b.tsx")
+
+    assert "via-server-python ts_duplicate_block_check.py" in calls, calls
+    assert "ts_duplicate_block_check.py b.tsx" in calls, calls
+
+
+def test_the_seven_pre_existing_gates_dispatch_exactly_as_before(stubbed: Path):
+    """AC10 / spec A7. Extension and tag agree for all seven today, so rekeying
+    the dispatch must move none of them: asserted, not assumed away. A `.py`
+    checker goes through `server_python.sh`; a `.cjs` one never does."""
+    result, calls = _run(stubbed, "a.py", "b.ts", "c.tsx", "notes.md")
+
+    assert result.returncode == 0, result.stdout
+    routed = {c.split()[1] for c in calls if c.startswith("via-server-python ")}
+    assert routed == {gate for gate in _gates() if gate.endswith(".py")}, calls
+    assert [gate for gate in _gates() if gate.endswith(".cjs") and gate in routed] == []
 
 
 def test_a_gate_with_no_files_of_its_language_is_skipped(stubbed: Path):
@@ -140,7 +188,7 @@ def test_every_gate_runs_after_one_fails(stubbed: Path):
     result, calls = _run(stubbed, "a.py", "b.ts", exits={"py_organization_check.py": 1})
 
     assert result.returncode == 1
-    assert len([c for c in calls if not c.startswith("via-")]) == 6
+    assert len([c for c in calls if not c.startswith("via-")]) == len(EXPECTED_GATES) - 1
 
 
 def test_unavailable_alone_exits_unavailable(stubbed: Path):
@@ -240,7 +288,9 @@ def test_gate_output_reaches_stdout(stubbed: Path, tmp_path: Path):
     """The orchestration runner reports stderr *instead of* stdout when both
     exist, so one gate's warning on stderr would hide another's findings."""
     (stubbed / "ts_ux_states_check.cjs").write_text(
-        'console.error("x.ts:3: finding"); process.exit(1);\n'
+        'console.log("gate: examined 1 file(s) — staged changes");\n'
+        'console.error("x.ts:3: finding");\n'
+        "process.exit(1);\n"
     )
     result, _ = _run(stubbed, "x.ts")
     assert "x.ts:3: finding" in result.stdout

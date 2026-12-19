@@ -15,9 +15,17 @@ from loregarden.agents.executors.tool_auto_approve import (
 from loregarden.core.json_payload import as_text
 from loregarden.mcp.artifact_tools import attach_evidence
 from loregarden.mcp.asserted_not_proven_tools import ASSERTED_NOT_PROVEN_TOOL_DEFINITIONS
+from loregarden.mcp.block_catalog_tools import (
+    TOOL_DEFINITIONS as BLOCK_CATALOG_TOOL_DEFINITIONS,
+)
 from loregarden.mcp.block_ticket_args import normalize_block_ticket
 from loregarden.mcp.branch_moves_tool import TOOL_DEFINITION as BRANCH_MOVES_TOOL_DEFINITION
 from loregarden.mcp.canary_purge_tool import TOOL_DEFINITIONS as CANARY_PURGE_TOOL_DEFINITIONS
+from loregarden.mcp.chat_capture_tool import TOOL_DEFINITIONS as CHAT_CAPTURE_TOOL_DEFINITIONS
+from loregarden.mcp.chat_ticket_tool import TOOL_DEFINITIONS as CHAT_TICKET_TOOL_DEFINITIONS
+from loregarden.mcp.checkout_release_tool import (
+    TOOL_DEFINITIONS as CHECKOUT_RELEASE_TOOL_DEFINITIONS,
+)
 from loregarden.mcp.criterion_tools import CRITERION_TOOL_DEFINITIONS, settle_criterion_tool
 from loregarden.mcp.deferral_tool import TOOL_DEFINITION as DEFER_TICKET_TOOL_DEFINITION
 from loregarden.mcp.devdocs_tool import TOOL_DEFINITION as DEVDOCS_TOOL_DEFINITION
@@ -35,6 +43,7 @@ from loregarden.mcp.external_harness_tools import (
 from loregarden.mcp.fallback_chain_tools import TOOL_DEFINITIONS as FALLBACK_CHAIN_TOOL_DEFINITIONS
 from loregarden.mcp.feature_loop_tools import TOOL_DEFINITIONS as FEATURE_LOOP_TOOL_DEFINITIONS
 from loregarden.mcp.fix_coverage_tools import FIX_COVERAGE_TOOL_DEFINITIONS
+from loregarden.mcp.friction_tools import FRICTION_TOOL_DEFINITIONS
 from loregarden.mcp.github_issue_tool import TOOL_DEFINITION as GITHUB_ISSUE_TOOL_DEFINITION
 from loregarden.mcp.initiative_membership_tools import (
     TOOL_DEFINITIONS as INITIATIVE_MEMBERSHIP_TOOL_DEFINITIONS,
@@ -69,6 +78,7 @@ from loregarden.mcp.ticket_ops_tools import (
     execute_ticket_ops_tool,
     normalize_ticket_ops_args,
 )
+from loregarden.mcp.ticket_plan_tool import TOOL_DEFINITIONS as TICKET_PLAN_TOOL_DEFINITIONS
 from loregarden.mcp.tool_args import TABLE_NORMALIZERS as _TABLE_NORMALIZERS
 from loregarden.mcp.tool_args import coerce_findings
 from loregarden.mcp.tool_args import coerce_mapping as _coerce_mapping
@@ -89,6 +99,7 @@ from loregarden.mcp.ui_action_tools import TOOL_DEFINITIONS as UI_ACTION_TOOL_DE
 from loregarden.mcp.ux_answers_tools import UX_ANSWERS_TOOL_DEFINITIONS
 from loregarden.mcp.visual_qa_tools import VISUAL_QA_TOOL_DEFINITIONS
 from loregarden.mcp.worktree_setup_tools import TOOL_DEFINITIONS as WORKTREE_SETUP_TOOL_DEFINITIONS
+from loregarden.mcp.wrong_result_tools import WRONG_RESULT_TOOL_DEFINITIONS
 from loregarden.services.evidence import EVIDENCE_KINDS
 from loregarden.services.operations import Caller, Transport
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
@@ -253,6 +264,14 @@ def _normalize_create_ticket(args: dict[str, Any]) -> dict[str, Any]:
         "external_id": _coerce_optional_string(args.get("external_id")),
         "parent": _coerce_optional_string(args.get("parent")),
         "depends_on": _coerce_string_list(args.get("depends_on") or [], field="depends_on"),
+        # A finding refused as a likely duplicate is re-filed naming what it differs from.
+        "distinct_from": _coerce_string_list(
+            args.get("distinct_from") or [], field="distinct_from"
+        ),
+        "distinct_reason": _coerce_optional_string(args.get("distinct_reason")),
+        "split_from_scope": _coerce_optional_string(args.get("split_from_scope")),
+        # Where a run's finding lands turns on it (`finding_triage`).
+        "observation": _coerce_optional_string(args.get("observation")),
     }
     if payload["priority"] is None:
         payload["priority"] = 3
@@ -826,15 +845,25 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": McpTool.SEARCH_MEMORY,
         "description": (
-            "Search Obsidian notes and memory graph nodes, optionally scoped to a "
-            "workspace. Every reply carries a calibrated verdict diagnostic beside "
-            "basis; Ordering (distinct-term overlap) is not a confidence and refuses "
+            "Search Obsidian notes and memory graph nodes. Memory graph recall is "
+            "scoped to the INITIATIVE the ticket belongs to: a learning recorded in "
+            "any workspace of that initiative is returned, each hit labelled with the "
+            "workspace it came from, and workspace_slugs in the reply names the scope "
+            "that was searched. Vault notes stay scoped to workspace_slug alone. "
+            "Every reply carries a calibrated verdict diagnostic beside basis; "
+            "Ordering (distinct-term overlap) is not a confidence and refuses "
             "to be read as one."
         ),
         "inputSchema": _tool_schema(
             properties={
                 "query": _string_prop("Search text."),
                 "workspace_slug": _string_prop("Optional workspace slug to scope results."),
+                "ticket_id": _string_prop(
+                    "Optional ticket whose initiative widens graph recall to every "
+                    "workspace that initiative reaches. Omit it on an orchestrated "
+                    "run and the run's own ticket is used; when neither resolves, "
+                    "the scope is workspace_slug alone."
+                ),
                 "limit": _integer_prop("Max results per backend (default 20)."),
             },
             required=["query"],
@@ -885,6 +914,8 @@ TOOL_DEFINITIONS.extend(UX_ANSWERS_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(VISUAL_QA_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(RESEARCH_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(FIX_COVERAGE_TOOL_DEFINITIONS)
+TOOL_DEFINITIONS.extend(FRICTION_TOOL_DEFINITIONS)
+TOOL_DEFINITIONS.extend(WRONG_RESULT_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(OPERATOR_QUESTION_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(ASSERTED_NOT_PROVEN_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(STAGE_ASK_TOOL_DEFINITIONS)
@@ -899,11 +930,17 @@ TOOL_DEFINITIONS.extend(PUSH_FOOTPRINT_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(FALLBACK_CHAIN_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(WORKTREE_SETUP_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(CANARY_PURGE_TOOL_DEFINITIONS)
+TOOL_DEFINITIONS.extend(CHECKOUT_RELEASE_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(INITIATIVE_PLAN_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(INITIATIVE_MEMBERSHIP_TOOL_DEFINITIONS)
-TOOL_DEFINITIONS.extend(FEATURE_LOOP_TOOL_DEFINITIONS + CHAT_WAIT_TOOL_DEFINITIONS)
+TOOL_DEFINITIONS.extend(
+    FEATURE_LOOP_TOOL_DEFINITIONS + CHAT_WAIT_TOOL_DEFINITIONS + CHAT_TICKET_TOOL_DEFINITIONS
+)
+TOOL_DEFINITIONS.extend(CHAT_CAPTURE_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(DOCUMENT_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(SURVEY_TOOL_DEFINITIONS)
+TOOL_DEFINITIONS.extend(BLOCK_CATALOG_TOOL_DEFINITIONS)
+TOOL_DEFINITIONS.extend(TICKET_PLAN_TOOL_DEFINITIONS)
 
 # An operation's tool declares no schema of its own: it is generated from the
 # operation's args model, which validates the call (`mcp/operation_schemas.py`).

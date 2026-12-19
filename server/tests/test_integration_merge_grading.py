@@ -141,3 +141,27 @@ def test_a_silent_except_the_resolution_wrote_still_refuses_the_turn(both_sides_
     assert not graded.ok
     assert "pkg/shared.py" in graded.detail
     assert "branch_debt.py" not in graded.detail and "base_debt.py" not in graded.detail
+
+
+def test_check_repo_runs_the_gates_together_and_keeps_their_order(monkeypatch, tmp_path):
+    """A merge turn's grade runs every gate, twice: run one after another they
+    summed to 13.7s on this tree. Run together, the call takes the slowest gate's
+    time, and the results still come back in gate order."""
+    import threading
+
+    from loregarden.services import organization_gate_service as service
+    from loregarden.services.organization_gate_service import CheckerResult
+
+    gates = ["a.py", "b.py", "c.py", "d.py"]
+    barrier = threading.Barrier(len(gates), timeout=5)
+
+    def fake_result(checker: str, argv: list[str]) -> CheckerResult:
+        barrier.wait()  # only returns once every gate is running at the same time
+        return CheckerResult(checker, ok=True)
+
+    monkeypatch.setattr(service, "list_gates", lambda: gates)
+    monkeypatch.setattr(service, "_checker_result", fake_result)
+
+    results = check_repo(tmp_path, OrganizationScope.WORKTREE)
+
+    assert [r.checker for r in results] == gates

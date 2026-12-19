@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 from pathlib import Path
 from typing import NamedTuple
 from unittest.mock import patch
@@ -38,6 +39,10 @@ class _BridgeRun(NamedTuple):
 
 class _AskingProc:
     """A CLI that asks for one tool and waits for the answer (stdout closes after)."""
+
+    #: Every `Popen` has one, and the bridge records it so the restart reapers
+    #: can test whether this turn's agent is still alive (lg-carry-product-3340).
+    pid = os.getpid()
 
     returncode = 0
 

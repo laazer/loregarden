@@ -27,6 +27,7 @@ from loregarden.services.runs.run_concurrency import (
 from loregarden.services.runs.run_lease import run_has_renewer
 from loregarden.services.runs.run_service import fail_stale_handoff_runs
 from loregarden.services.studio_routing import is_agentless_stage
+from loregarden.services.tree_publish_claims import claims_here
 from loregarden.services.triage_service import TRIAGE_AGENT_ID
 from sqlmodel import Session, col, select
 
@@ -260,6 +261,10 @@ def _in_flight_state(session: Session) -> dict:
         ticket for ticket in running_workflow_tickets if ticket.id not in silent_tickets
     ]
 
+    # A tree publish is a thread of this process, with no run row: before its
+    # claim was counted, a reload cut 817's land verification short unseen.
+    tree_publishes = _tree_publishes(session)
+
     blockers: list[str] = []
     if active_agent_runs:
         blockers.append("active_agent_runs")
@@ -267,6 +272,8 @@ def _in_flight_state(session: Session) -> dict:
         blockers.append("active_orchestrations")
     if running_workflow_tickets:
         blockers.append("running_workflow_stages")
+    if tree_publishes:
+        blockers.append("tree_publishes")
 
     return {
         "blockers": blockers,
@@ -299,7 +306,23 @@ def _in_flight_state(session: Session) -> dict:
             }
             for ticket in running_workflow_tickets
         ],
+        "tree_publishes": tree_publishes,
     }
+
+
+def _tree_publishes(session: Session) -> list[dict]:
+    """The tree publishes running in this process, named by their root."""
+    publishes = []
+    for claim in claims_here(session):
+        root = session.get(Ticket, claim.root_id)
+        publishes.append(
+            {
+                "root_id": claim.root_id,
+                "external_id": root.external_id if root is not None else claim.root_id,
+                "started_at": claim.started_at.isoformat(),
+            }
+        )
+    return publishes
 
 
 def evaluate_self_improve_restart(
@@ -337,6 +360,7 @@ def evaluate_self_improve_restart(
         "active_agent_runs": state["active_agent_runs"],
         "active_orchestrations": state["active_orchestrations"],
         "running_workflow_tickets": state["running_workflow_tickets"],
+        "tree_publishes": state["tree_publishes"],
     }
 
 

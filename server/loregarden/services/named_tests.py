@@ -6,7 +6,8 @@ met (`criterion_check`, which needs them to pass) and a reviewer's reject
 pytest or `path::"exact name"` for jest; the workspace profile's
 `criterion_test_commands` say which command runs which prefix.
 
-A test exists when its file does and its name is literally in that file. A
+A test exists when its file does and its name is literally in that file, or
+is a name jest gives one of the file's tests (`jest_test_names`). A
 test no configured command runs exists but is not run, and the result says
 so, so a test that was not run is never reported as one that was.
 """
@@ -22,6 +23,7 @@ from pathlib import Path
 from loregarden.models.domain import GateOutcome, OrchestrationRun, Ticket, Workspace
 from loregarden.models.domain.enums_capacity import DockerFootprint
 from loregarden.services.gates.gate_capacity import GateCapacityUnavailable, acquire_gate_capacity
+from loregarden.services.jest_test_names import names_a_jest_test
 from loregarden.services.land_verification import run_verify_command
 from loregarden.services.orchestration_capacity import parent_lease_for
 from loregarden.services.orchestration_profile import (
@@ -119,11 +121,19 @@ def split_test_id(test_id: str) -> tuple[str, str]:
 
 
 def named_test_exists(root: Path, test_id: str) -> bool:
+    """Whether ``test_id``'s file exists under ``root`` and names the test.
+
+    Named means the name is literally in the file, or, for a jest id, is what
+    a name jest gives one of the file's tests: a `.each` expansion, or a full name prefixed by its `describe` titles (`jest_test_names`).
+    """
     path, name = split_test_id(test_id)
     target = root / path
     if not name or not target.is_file():
         return False
-    return name in target.read_text(encoding="utf-8", errors="replace")
+    text = target.read_text(encoding="utf-8", errors="replace")
+    if name in text:
+        return True
+    return is_jest_test_id(test_id) and names_a_jest_test(text, name)
 
 
 def _runner_for(test_id: str, commands: list[CriterionTestCommand]) -> CriterionTestCommand | None:

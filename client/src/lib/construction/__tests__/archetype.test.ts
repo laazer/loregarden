@@ -155,44 +155,40 @@ describe("childFrame is contained, pure and deterministic (AC-1a)", () => {
     }));
   }
 
+  // 7,200 cases checked in plain arithmetic and asserted once: seven
+  // `expect(...).toEqual` per case cost 5.7s on a CI runner, over the per-test
+  // ceiling. The violations list names seed, archetype, case and bound, which is
+  // what the per-case objects were for.
   it("keeps the returned frame inside the parent frame, over generated frames", () => {
+    const EPS = 1e-9;
+    const violations: string[] = [];
     let checked = 0;
     for (const seed of [1, 2, 3, 5, 8, 13]) {
       for (const archetype of ARCHETYPES) {
-        for (const { parent, anchor } of generatedCases(seed)) {
+        generatedCases(seed).forEach(({ parent, anchor }, index) => {
           const child = childFrame(parent, anchor, archetype);
           const span = spanOf(parent.side);
           // The containment the spec states: the origin lies in
           // [x, x+span] x [y, y+span] and `childSide = parent.side - span`.
-          expect({ seed, archetype, inX: child.x >= parent.x - 1e-9 }).toEqual({
-            seed,
-            archetype,
-            inX: true,
-          });
-          expect({ seed, archetype, inXMax: child.x <= parent.x + span + 1e-9 }).toEqual({
-            seed,
-            archetype,
-            inXMax: true,
-          });
-          expect({ seed, archetype, inY: child.y >= parent.y - 1e-9 }).toEqual({
-            seed,
-            archetype,
-            inY: true,
-          });
-          expect({ seed, archetype, inYMax: child.y <= parent.y + span + 1e-9 }).toEqual({
-            seed,
-            archetype,
-            inYMax: true,
-          });
-          expect(child.side).toBeCloseTo(parent.side - span, 12);
-          // Containment of the whole FRAME, which is what the span arithmetic
-          // above is for: the far edge never leaves the parent's far edge.
-          expect(child.x + child.side).toBeLessThanOrEqual(parent.x + parent.side + 1e-9);
-          expect(child.y + child.side).toBeLessThanOrEqual(parent.y + parent.side + 1e-9);
+          // The last two are the whole FRAME, which is what the span arithmetic
+          // is for: the far edge never leaves the parent's far edge.
+          const bounds: [string, boolean][] = [
+            ["inX", child.x >= parent.x - EPS],
+            ["inXMax", child.x <= parent.x + span + EPS],
+            ["inY", child.y >= parent.y - EPS],
+            ["inYMax", child.y <= parent.y + span + EPS],
+            ["side", Math.abs(child.side - (parent.side - span)) < 5e-13],
+            ["farX", child.x + child.side <= parent.x + parent.side + EPS],
+            ["farY", child.y + child.side <= parent.y + parent.side + EPS],
+          ];
+          for (const [bound, held] of bounds) {
+            if (!held) violations.push(`seed ${seed} ${archetype} case ${index}: ${bound}`);
+          }
           checked += 1;
-        }
+        });
       }
     }
+    expect(violations).toEqual([]);
     expect(checked).toBe(400 * 6 * 3);
   });
 

@@ -4,6 +4,7 @@ import os
 import shutil
 import subprocess
 import time
+import warnings
 from collections.abc import Callable
 from contextlib import ExitStack
 from pathlib import Path
@@ -60,6 +61,7 @@ from tests.shared_builds import register as register_shared_builds
 from tests.slow_test_ceiling import register as register_slow_test_ceiling
 from tests.slow_test_ratchet import INHERITED as INHERITED_SLOW_TESTS
 from tests.source_ast import _package_trees  # noqa: F401 - registers the `package_trees` fixture
+from tests.stall_report import register as register_stall_report
 from tests.tmux_reaper import TEST_SOCKET_PREFIX, reap_orphaned_test_servers
 
 # Every git a test runs, in-process or in a subprocess, sees CI's config, not the
@@ -89,6 +91,9 @@ def pytest_configure(config):
     """
     pytest_profile.register(config, suite="server")
     register_slow_test_ceiling(config, INHERITED_SLOW_TESTS)
+    # Names a cluster of timeout failures as one stalled runner rather than as N
+    # independent slow tests (lg-carry-product-3289); silent on a run with none.
+    register_stall_report(config)
     register_shared_builds(config)
     # The queue board's file for this run. `pytest_push_progress` takes it out of
     # the environment; a run without that plugin (`capacity run -- pytest -n 3`)
@@ -139,6 +144,9 @@ _ENGINE_BINDINGS = (
     # The CI poll loop and the webhook's poll-now open their own sessions.
     "loregarden.services.ci_poll_scheduler.engine",
     "loregarden.api.ci.engine",
+    # A gate lease's heartbeat renews from a thread of its own, which cannot
+    # share the caller's Session.
+    "loregarden.services.gates.gate_capacity.engine",
 )
 
 
@@ -572,6 +580,18 @@ def _host_pool_never_binds(monkeypatch):
         monkeypatch.setattr(settings, name, value)
 
 
+@pytest.fixture(autouse=True)
+def _land_verify_host_is_calm(monkeypatch):
+    """A failing verify command is UNAVAILABLE when the host is at its limit, and
+    the suite itself loads the host: a test expecting FAILED would pass or fail on
+    the machine's load. A test about that classification patches its own reading."""
+    from loregarden.services import land_verification
+    from loregarden.services.capacity.host_pressure import HostReading
+
+    calm = HostReading(memory_available_pct=60.0, load_per_cpu=0.5, cpu_busy_fraction=0.3)
+    monkeypatch.setattr(land_verification, "sample_host", lambda: calm)
+
+
 #: Whether `isolated_db` handed this test the seeded template, for `client` to read.
 _SEEDED_FROM_TEMPLATE = pytest.StashKey[bool]()
 
@@ -583,7 +603,7 @@ def schema_template_fixture(tmp_path_factory):
 
 
 @pytest.fixture(name="isolated_db", autouse=True)
-def isolated_db_fixture(tmp_path, monkeypatch, request, schema_template):
+def isolated_db_fixture(tmp_path_factory, monkeypatch, request, schema_template):
     """Give every test an isolated, schema'd SQLite engine and point all
     module-global engine bindings at it.
 
@@ -598,7 +618,15 @@ def isolated_db_fixture(tmp_path, monkeypatch, request, schema_template):
     this database before ``client`` is set up, and a later restore would erase
     them. See `tests/db_templates.py`.
     """
-    database = tmp_path / "pytest.db"
+    # Outside ``tmp_path`` entirely, in a directory of its own.
+    # Of its own, because ``settings.database_url`` is set to it below, and every *path*
+    # answer derived from that treats the file's parent as the control plane's data
+    # directory — which disk_usage refuses to touch. A test that built a fake repository
+    # under a shared parent would have its whole tree protected.
+    # Outside ``tmp_path``, because tests that enumerate ``tmp_path`` answer for what is
+    # in it: ``test_path_browser`` listed the directory it browses and saw this fixture's
+    # ``db/`` among the siblings it asserts on.
+    database = tmp_path_factory.mktemp("pytest-db") / "pytest.db"
     fixtures = set(request.fixturenames)
     seeded = bool({"client", "booted_client"} & fixtures)
     if PROD_SHAPE_SESSION in fixtures:
@@ -622,10 +650,57 @@ def isolated_db_fixture(tmp_path, monkeypatch, request, schema_template):
     without_fsync(engine)
     open_wal(engine, database)
     _bind_engine(monkeypatch, engine)
+    # And say so in the setting every *path* answer is derived from. The engine
+    # bindings above are what queries run on, but `settings.database_url` is what
+    # `resolved_database_path()` reads, and a test that leaves it naming
+    # `data/loregarden.db` tells the primary-checkout write guard that this test's
+    # target IS the live control-plane database. In a worktree that is harmless
+    # (the guard's other half is false); in CI, where the checkout is the primary,
+    # it refuses the write — the same test green on every machine and red on the
+    # only one that gates a landing.
+    monkeypatch.setattr(settings, "database_url", f"sqlite:///{database}")
     # Chat attachments are files beside the database; keep them beside this one.
-    monkeypatch.setattr(settings, "chat_attachments_dir", tmp_path / "chat-attachments")
-    monkeypatch.setattr(settings, "review_captures_dir", tmp_path / "review-captures")
-    return engine
+    monkeypatch.setattr(settings, "chat_attachments_dir", database.parent / "chat-attachments")
+    monkeypatch.setattr(settings, "review_captures_dir", database.parent / "review-captures")
+    yield engine
+    # Removed here, not left to pytest: `tmp_path_factory` prunes only *between*
+    # runs (its last three numbered roots), never inside one. Every test in this
+    # suite is handed a ~3 MB copy of the schema template, so a full 5877-test run
+    # accumulated about 17 GB on a 14 GB scratch volume and died of ENOSPC inside
+    # whichever test happened to be writing (lg-carry-product-3354, four times).
+    # The run temp reaper cannot reach this: the space is held by the *live* run.
+    #
+    # The *contents* go, and the numbered directory itself stays. `mktemp`
+    # numbers a new root by scanning for the highest existing `pytest-db<N>`, so
+    # removing the directory makes the next test reuse the same number, the same
+    # database path, and therefore the same `sqlite:///…` URL. Anything keyed by
+    # that URL then reads the previous test's answer out of a live cache:
+    # `cached_duration_stats` keeps a per-URL entry for 300s, and four
+    # `test_queue_estimates` tests read one test's medians (540s) in another, or
+    # read `None` where their own history was. An empty directory costs an inode
+    # and keeps the numbering monotonic.
+    engine.dispose()
+    failures: list[str] = []
+    for child in database.parent.iterdir():
+        if child.is_dir() and not child.is_symlink():
+            # `onerror`, not `onexc`: this suite runs on 3.11, where `onexc` does not exist.
+            shutil.rmtree(
+                child,
+                onerror=lambda _func, path, exc_info: failures.append(f"{path}: {exc_info[1]}"),
+            )
+        else:
+            try:
+                child.unlink()
+            except OSError as exc:
+                failures.append(f"{child}: {exc}")
+    if failures:
+        # Loud, not ignored: a teardown that silently keeps the tree is how the
+        # volume filled in the first place, and a suite that leaks 3 MB a test
+        # dies thousands of tests later inside something unrelated.
+        warnings.warn(
+            f"isolated_db could not remove {database.parent}: {'; '.join(failures)}",
+            stacklevel=1,
+        )
 
 
 def _bind_engine(monkeypatch, engine) -> None:

@@ -4,6 +4,7 @@ import { PrimitiveSlot } from "./primitives/PrimitiveSlot";
 import { renderChatPart } from "./primitives/registry";
 import { primitiveKindLabel } from "./primitiveHistory";
 import type { AttachedImage, ChatArtifactItem } from "./chatVisuals";
+import { replyFor } from "./primitives/replyBinding";
 import type { ThreadPrimitiveSubmit } from "./primitives/types";
 import { Button } from "../ui/Button";
 
@@ -48,7 +49,7 @@ export function ChatArtifactsList({
             />
             <PrimitiveSlot kind={item.entry.part.primitive}>
               {renderChatPart(item.entry.part, item.key, {
-                onSubmit: (content) => onSubmit(content, { answersQuestion: item.entry.messageId }),
+                onSubmit: replyFor(onSubmit, item.entry.messageId)(item.entry.part),
                 laterUserReply: item.entry.laterUserReply,
               })}
             </PrimitiveSlot>

@@ -397,19 +397,16 @@ from loregarden.db.migrations_runner import (  # noqa: E402
     pending_migration_ids,
 )
 from loregarden.db.shared_database_guard import (  # noqa: E402
+    CODE_ROOT,
     assert_may_change_shared_schema,
     assert_may_migrate,
 )
-
-#: The checkout this registry was loaded from — `server/loregarden/db/` is three
-#: levels below it.
-_CODE_ROOT = Path(__file__).resolve().parents[3]
 
 
 def assert_may_change_schema(engine: Engine, tables: Iterable[str]) -> None:
     """Refuse a worktree build's change to the shared schema before `init_db` writes anything."""
     assert_may_change_shared_schema(
-        engine, tables, [mid for mid, _ in MIGRATIONS], code_root=_CODE_ROOT
+        engine, tables, [mid for mid, _ in MIGRATIONS], code_root=CODE_ROOT
     )
 
 
@@ -421,7 +418,7 @@ def apply_migrations(engine: Engine) -> list[str]:
     """
     database = Path(engine.url.database) if engine.url.database else None
     pending = pending_migration_ids(engine, [mid for mid, _ in MIGRATIONS])
-    assert_may_migrate(database, pending, code_root=_CODE_ROOT)
+    assert_may_migrate(database, pending, code_root=CODE_ROOT)
     return apply_pending(engine, MIGRATIONS)
 
 

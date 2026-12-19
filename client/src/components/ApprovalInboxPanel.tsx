@@ -1,3 +1,5 @@
+import type { CSSProperties } from "react";
+
 import { useDialogDismiss } from "../hooks/useDialogDismiss";
 import { type Approval } from "../api/client";
 import { navigateToReview, navigateToTicket } from "../lib/useAppNavigation";
@@ -155,11 +157,11 @@ export function ApprovalInboxPanel() {
                   <article
                     key={n.id}
                     className="inbox-notification-card"
-                    style={{ borderLeftColor: toneAccent(n.tone) }}
+                    style={{ "--bud": toneAccent(n.tone) } as CSSProperties}
                   >
                     <div className="inbox-notification-top">
                       <div>
-                        <div className="inbox-notification-title">{n.title}</div>
+                        <div className="inbox-notification-title bud">{n.title}</div>
                         {n.message ? (
                           <div className="inbox-notification-message">{n.message}</div>
                         ) : null}

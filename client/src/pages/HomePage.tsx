@@ -6,8 +6,8 @@ import { api } from "../api/client";
 import type { ShipProbe } from "../api/types";
 import { AddToTabMenu } from "../components/AddToTabMenu";
 import { BaxterAvatar } from "../components/chat/BaxterAvatar";
+import { ChatWorkspacePicker } from "../components/chat/ChatWorkspacePicker";
 import {
-  ComposerAttachButton,
   ComposerAttachmentTray,
 } from "../components/chat/ComposerAttachments";
 import { HomeActivity } from "../components/home/HomeActivity";
@@ -17,11 +17,18 @@ import { HomeNeedsYou } from "../components/home/HomeNeedsYou";
 import { HomeRunningNow } from "../components/home/HomeRunningNow";
 import { StudioChatComposer } from "../components/studio/StudioChat";
 import { Button } from "../components/ui/Button";
+import { chatScopeLabel, useChatScopeKey } from "../hooks/useChatScope";
 import { useComposerAttachments } from "../hooks/useComposerAttachments";
+import { useNewChatWorkspaces } from "../hooks/useNewChatWorkspaces";
 import { useTicketStatusSummary } from "../hooks/useTicketStatusSummary";
 import { ticketPath, type ArtifactTab } from "../lib/appNavigation";
-import { chatPath, stashHomeBaxterFiles, stashHomeBaxterPrompt } from "../lib/homeBaxter";
-import { failedToday, needsYouRows, pendingApprovals, waitsOnPerson } from "../lib/homeNeedsYou";
+import {
+  chatPath,
+  stashHomeBaxterFiles,
+  stashHomeBaxterPrompt,
+  stashHomeBaxterWorkspaces,
+} from "../lib/homeBaxter";
+import { failedToday, needYouCount, needsYouRows, pendingApprovals } from "../lib/homeNeedsYou";
 import { runningTickets } from "../lib/runningTickets";
 import { useQueueStatus } from "../state/QueueStatusContext";
 import { peekTicket } from "../state/ticketPeekStore";
@@ -85,7 +92,9 @@ function shipProbeError(probes: readonly ShipProbe[]): string | null {
 }
 
 /**
- * Home answers, in order: what needs me, what is running, what just happened.
+ * Home answers, in order: what needs me, what just happened, and what is
+ * running. Needs you leads the right column with the activity feed under it;
+ * the left column carries the running work, landings, and machine capacity.
  *
  * It used to lead with a composer and eight equal tiles, the largest of them
  * Backlog (1,386), the least actionable number on the page, while fourteen
@@ -99,6 +108,12 @@ export function HomePage() {
   const [draft, setDraft] = useState("");
   const attachments = useComposerAttachments();
   const now = useMemo(() => new Date(), []);
+  // Home's ask always opens a new chat, so its picker is local until the send:
+  // touching it must not move the chat page off the thread it has open.
+  const chatScope = useChatScopeKey();
+  const newChatWorkspaces = useNewChatWorkspaces();
+  const [pickedWorkspaces, setPickedWorkspaces] = useState<string[] | null>(null);
+  const initiativesQ = useQuery({ queryKey: ["initiatives"], queryFn: api.initiatives });
 
   const workspaceParam = workspace && workspace !== "all" ? workspace : undefined;
 
@@ -157,8 +172,7 @@ export function HomePage() {
   const running = runningTickets(queue.activeRuns);
   const status = statusQ.data;
 
-  const needYou =
-    pending.length + tickets.filter(waitsOnPerson).length + new Set(shipViolations.map((v) => v.ticket_id)).size;
+  const needYou = needYouCount(rows);
   const needsLoading = approvalsQ.isLoading || ticketsQ.isLoading || runsQ.isLoading || shipsQ.isLoading;
   const needsErrors = [
     loadError(approvalsQ, "approvals"),
@@ -181,6 +195,7 @@ export function HomePage() {
     if (!content && !files.length) return;
     stashHomeBaxterPrompt(content);
     stashHomeBaxterFiles(files);
+    stashHomeBaxterWorkspaces(pickedWorkspaces);
     setDraft("");
     attachments.clear();
     navigate(chatPath());
@@ -243,7 +258,13 @@ export function HomePage() {
             accessory={
               <ComposerAttachmentTray items={attachments.items} onRemove={attachments.remove} />
             }
-            toolbar={<ComposerAttachButton onFiles={attachments.add} />}
+            toolbar={
+              <ChatWorkspacePicker
+                value={pickedWorkspaces ?? newChatWorkspaces.value}
+                fallbackLabel={chatScopeLabel(chatScope, initiativesQ.data ?? []) || "No workspace"}
+                onChange={setPickedWorkspaces}
+              />
+            }
             placeholder="What should we ship today?"
             sendLabel="Ask Baxter"
             variant="dock"
@@ -267,18 +288,6 @@ export function HomePage() {
 
       <div className="home-grid">
         <div className="home-grid-main">
-          <HomeNeedsYou
-            rows={rows}
-            loading={needsLoading}
-            error={needsErrors}
-            status={needsStatus}
-            onOpenApproval={(ticketId) => {
-              openInbox();
-              if (ticketId) navigate(ticketPath(ticketId));
-            }}
-            onOpenTicket={openTicket}
-            onOpenInbox={openInbox}
-          />
           <HomeRunningNow
             runs={running}
             ticketsById={ticketsById}
@@ -296,13 +305,27 @@ export function HomePage() {
           <HomeLanding now={now} onOpenTicket={openTicket} />
           <HomeMachineCapacity />
         </div>
-        <HomeActivity
-          runs={runs}
-          now={now}
-          loading={runsQ.isLoading}
-          error={runsQ.isError ? describeError(runsQ.error, "request failed") : null}
-          onOpenTicket={openTicket}
-        />
+        <div className="home-grid-side">
+          <HomeNeedsYou
+            rows={rows}
+            loading={needsLoading}
+            error={needsErrors}
+            status={needsStatus}
+            onOpenApproval={(ticketId) => {
+              openInbox();
+              if (ticketId) navigate(ticketPath(ticketId));
+            }}
+            onOpenTicket={openTicket}
+            onOpenInbox={openInbox}
+          />
+          <HomeActivity
+            runs={runs}
+            now={now}
+            loading={runsQ.isLoading}
+            error={runsQ.isError ? describeError(runsQ.error, "request failed") : null}
+            onOpenTicket={openTicket}
+          />
+        </div>
       </div>
     </div>
   );

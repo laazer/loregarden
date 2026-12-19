@@ -294,3 +294,59 @@ describe("a done ticket whose work is not on the base", () => {
     expect(screen.queryByText("Not on main")).toBeNull();
   });
 });
+
+/**
+ * lg-carry-product-826 — the attention section opens for a prerequisite that
+ * is landed but not published.
+ *
+ * `waiting` was a literal comparison against `"not_landed"`, and `waiting_on`
+ * is empty on exactly the live rows this ticket is about, so without the
+ * shared `holdsDespiteState` predicate the whole strip returns null and the
+ * "Not published" row renders nowhere at all.
+ */
+describe("a prerequisite that is landed but not published", () => {
+  function held(unmet_reason: "not_landed" | "not_on_base" | "not_done") {
+    return ticket({
+      waiting_on: [],
+      root_blockers: [],
+      dependencies: [
+        {
+          id: "p1",
+          external_id: "blob-sprite-studio-186",
+          title: "Sprite studio",
+          state: "done",
+          work_item_type: "task",
+          is_integration_review: false,
+          workspace_slug: "blobert",
+          unmet_reason,
+          landing_target: "blobert:main",
+          overridden: false,
+        },
+      ],
+    });
+  }
+
+  it("opens the section with nothing in waiting_on", async () => {
+    renderStrip(held("not_on_base"));
+    expect(await screen.findByRole("region", { name: "Needs attention" })).toBeInTheDocument();
+  });
+
+  it("still opens it for a prerequisite that never landed", async () => {
+    renderStrip(held("not_landed"));
+    expect(await screen.findByRole("region", { name: "Needs attention" })).toBeInTheDocument();
+  });
+
+  it("does not open it for one a person already started past", () => {
+    const detail = held("not_on_base");
+    detail.dependencies![0].overridden = true;
+    renderStrip(detail);
+    expect(screen.queryByRole("region", { name: "Needs attention" })).not.toBeInTheDocument();
+  });
+
+  it("does not open it on not_done alone, which waiting_on already carries", () => {
+    // Widening the predicate to "any unmet reason" passes the first test and
+    // opens the section twice over for every ordinary wait.
+    renderStrip(held("not_done"));
+    expect(screen.queryByRole("region", { name: "Needs attention" })).not.toBeInTheDocument();
+  });
+});

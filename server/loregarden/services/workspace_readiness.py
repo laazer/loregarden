@@ -34,7 +34,12 @@ Gate commands are asked before the first stage only (no stage done yet):
 nothing a stage does changes them, and the per-stage dispatch preflight
 (`doctor.DISPATCH_PREFLIGHT_CHECKS`) already covers the checkout's shape.
 
-Read-only: nothing is executed but `git rev-parse`.
+The doctor also warns when git ignores a declaration file
+(`.loregarden/review.yaml`, `.loregarden/instances.yaml`): a workspace that
+ignores `.loregarden/` whole (blobert's `.git/info/exclude`, until 2026-12-16)
+can never commit a new one, and nothing else says why it never arrives.
+
+Read-only: nothing is executed but `git rev-parse` and `git check-ignore`.
 """
 
 from __future__ import annotations
@@ -59,8 +64,11 @@ from loregarden.services.doctor_gate_commands import (
     configured_gate_commands,
     unresolved_gate_commands,
 )
+from loregarden.services.git.git_ignore_rules import ignoring_rule
 from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.orchestration_profile import resolve_orchestration_profile
+from loregarden.services.review_config import CONFIG_FILE
+from loregarden.services.tickets.ticket_template_file import TEMPLATE_FILE
 from loregarden.services.ux_answers import latest_ux_answers
 from loregarden.services.visual_qa_result import latest_visual_qa_result, workspace_declarations
 from loregarden.services.workflow_service import resolve_workspace_stages
@@ -75,6 +83,7 @@ class ReadinessCheck(StrEnum):
     REPO = "repo"
     GATE_COMMANDS = "gate_commands"
     VISUAL_DECLARATIONS = "visual_declarations"
+    IGNORED_DECLARATIONS = "ignored_declarations"
 
     @property
     def label(self) -> str:
@@ -86,6 +95,7 @@ _LABELS = {
     ReadinessCheck.REPO: "repo path",
     ReadinessCheck.GATE_COMMANDS: "gate commands",
     ReadinessCheck.VISUAL_DECLARATIONS: "visual review files",
+    ReadinessCheck.IGNORED_DECLARATIONS: "ignored declaration files",
 }
 
 
@@ -190,6 +200,34 @@ def _declaration_gap(
     )
 
 
+#: Files loregarden reads from a workspace's repository, so a branch must be able to commit them.
+DECLARATION_FILES = (CONFIG_FILE, TEMPLATE_FILE)
+
+
+def _ignored_declaration_gap(workspace: Workspace, root: Path) -> ReadinessGap | None:
+    """The declaration files git would ignore in ``root``, by the rule that ignores each."""
+    try:
+        rules = {path: ignoring_rule(root, str(path)) for path in DECLARATION_FILES}
+    except ValueError as exc:
+        return ReadinessGap(
+            ReadinessCheck.IGNORED_DECLARATIONS,
+            f"Whether {workspace.slug} ignores its declaration files could not be asked: {exc}",
+            "Check that git runs in the workspace's repository.",
+        )
+    ignored = {path: rule for path, rule in rules.items() if rule is not None}
+    if not ignored:
+        return None
+    named = "; ".join(f"{path} by {rule}" for path, rule in ignored.items())
+    return ReadinessGap(
+        ReadinessCheck.IGNORED_DECLARATIONS,
+        f"Workspace {workspace.slug} ignores files loregarden reads from its repository "
+        f"({named}), so a new or changed one never reaches a commit.",
+        "Re-include them after that rule (`!.loregarden/review.yaml`, "
+        "`!.loregarden/instances.yaml`), or narrow it; a rule on `.loregarden/` itself "
+        "cannot be re-included, so make it `.loregarden/*`.",
+    )
+
+
 def _capture_owed(session: Session, ticket: Ticket) -> bool:
     """Whether the design stage recorded a user-facing surface and nothing captured it yet.
 
@@ -236,6 +274,18 @@ def ticket_gaps(
     return gaps
 
 
+def _warnings(session: Session, workspace: Workspace, repo_root: Path) -> list[ReadinessGap]:
+    """What holds some tickets, not every one: declarations missing or ignored."""
+    _, stages = resolve_workspace_stages(session, workspace)
+    found = [
+        _declaration_gap(session, workspace, None)
+        if any(_has_visual_lane(stage) for stage in stages)
+        else None,
+        _ignored_declaration_gap(workspace, repo_root),
+    ]
+    return [gap for gap in found if gap is not None]
+
+
 def check_workspace_readiness(
     session: Session, workspace: Workspace, repo_root: Path
 ) -> DoctorFinding:
@@ -243,19 +293,14 @@ def check_workspace_readiness(
 
     Repo and gate-command gaps FAIL, as they hold every ticket. Missing visual
     declarations WARN when the workspace's workflow has a visual lane: they
-    hold only a ticket whose design output names a surface.
+    hold only a ticket whose design output names a surface. Ignored
+    declaration files WARN: they stop only a ticket that adds or changes one.
     """
     gaps = workspace_gaps(workspace, repo_root)
     status = DoctorStatus.FAIL if gaps else DoctorStatus.PASS
     if not gaps:
-        _, stages = resolve_workspace_stages(session, workspace)
-        declaration = (
-            _declaration_gap(session, workspace, None)
-            if any(_has_visual_lane(stage) for stage in stages)
-            else None
-        )
-        if declaration is not None:
-            gaps, status = [declaration], DoctorStatus.WARN
+        gaps = _warnings(session, workspace, repo_root)
+        status = DoctorStatus.WARN if gaps else DoctorStatus.PASS
     if not gaps:
         return DoctorFinding(
             check=DoctorCheck.WORKSPACE_READINESS,

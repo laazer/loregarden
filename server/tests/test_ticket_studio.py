@@ -12,6 +12,7 @@ from loregarden.services.tickets.ticket_studio_service import (
     TicketStudioService,
     clarifying_questions_resolved,
     format_studio_reply_for_display,
+    parse_scope_documents,
     parse_scope_payload,
 )
 from loregarden.testing.factories import make_ticket, make_workspace
@@ -143,6 +144,50 @@ def test_parse_scope_payload_tolerates_a_dropped_suggested_agent():
     _, _, items = parse_scope_payload(f"```json\n{payload}\n```")
     assert len(items) == 1
     assert not hasattr(items[0], "suggested_agent")
+
+
+def test_parse_scope_documents_reads_the_index_off_a_reply():
+    """The scope prompt now asks for a `documents` array, so something has to read
+    it: a field a prompt requests and no parser reads is discarded in silence."""
+    payload = json.dumps(
+        {
+            "summary": "s",
+            "clarifying_questions": [],
+            "tickets": [],
+            "documents": [
+                {
+                    "ref": "doc-1",
+                    "ticket_ref": "init",
+                    "kind": "architecture",
+                    "title": "Dependency graph",
+                    "summary": "What waits on what",
+                },
+                {"title": "Phasing plan"},
+                {"summary": "no title, so no entry anyone could approve"},
+            ],
+        }
+    )
+    documents = parse_scope_documents(f"```json\n{payload}\n```")
+
+    assert [doc.title for doc in documents] == ["Dependency graph", "Phasing plan"]
+    assert documents[0].ticket_ref == "init"
+    assert documents[0].kind == "architecture"
+    # Defaulted rather than dropped: an untitled entry is what gets dropped.
+    assert documents[1].ref == "doc-2"
+    assert documents[1].kind == "document"
+
+
+def test_parse_scope_documents_reports_an_unreadable_array_rather_than_guessing(caplog):
+    payload = json.dumps(
+        {"summary": "s", "clarifying_questions": [], "tickets": [], "documents": ["just a string"]}
+    )
+    with caplog.at_level("WARNING"):
+        assert parse_scope_documents(f"```json\n{payload}\n```") == []
+    assert "documents" in caplog.text
+
+
+def test_parse_scope_documents_is_silent_on_a_reply_that_carries_none():
+    assert parse_scope_documents(SCOPE_STUB) == []
 
 
 def test_ticket_studio_session_crud(client: TestClient):

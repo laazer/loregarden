@@ -82,13 +82,18 @@ from loregarden.models.domain import (
 from loregarden.services import land_verification
 from loregarden.services.artifact_records import is_system_record, run_log_artifact_title
 from loregarden.services.artifact_service import BLOCKING_ISSUE_INLINE_LIMIT
+from loregarden.services.capacity.host_pressure import HostReading
 from loregarden.services.gates.gate_runner import GATE_EX_UNAVAILABLE
 from loregarden.services.git.git_merge_noco import (
     merge_tips,
     read_branch_tips,
 )
 from loregarden.services.land_ticket import land_ticket
-from loregarden.services.land_verification import decode_output, run_verify_command
+from loregarden.services.land_verification import (
+    _inline_block,
+    decode_output,
+    run_verify_command,
+)
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_profile import GitAutomationConfig
 from loregarden.services.target_branch import resolve_target_branch
@@ -536,6 +541,34 @@ def test_a_command_that_is_not_on_the_path_reports_unavailable_rather_than_faile
 
     assert outcome.outcome is GateOutcome.UNAVAILABLE and not outcome.ok
     assert outcome.detail, "the OS's own words, or the land is refused for no stated reason"
+
+
+_SATURATED = HostReading(memory_available_pct=60.0, load_per_cpu=16.3, cpu_busy_fraction=1.0)
+_FAILING = "python3 -c 'import sys; print(\"FAILED tests/test_x.py::test_y\"); sys.exit(2)'"
+
+
+def test_a_red_taken_at_the_hosts_limit_refuses_as_unavailable_not_failed(tmp_path):
+    """lg-carry-product-817's cut failed at 16 runnable threads per cpu, on two
+    tests' wall-clock budgets, and came back as "the tests failed" three times.
+    A red at the limit still refuses, but it says the machine, with the reading."""
+    with mock.patch.object(land_verification, "sample_host", return_value=_SATURATED):
+        outcome = run_verify_command(_FAILING, tmp_path, footprint=DockerFootprint.NONE)
+
+    assert not outcome.ok, "nothing unverified lands, whatever the host was doing"
+    assert outcome.outcome is GateOutcome.UNAVAILABLE
+    assert outcome.exit_code == 2
+    assert "load 16.30 per cpu" in outcome.detail
+    assert "FAILED tests/test_x.py::test_y" in outcome.output, "the output is kept"
+
+
+def test_a_red_below_the_hosts_limit_is_still_a_failure_about_the_code(tmp_path):
+    busy_but_not_saturated = HostReading(
+        memory_available_pct=60.0, load_per_cpu=16.3, cpu_busy_fraction=0.6
+    )
+    with mock.patch.object(land_verification, "sample_host", return_value=busy_but_not_saturated):
+        outcome = run_verify_command(_FAILING, tmp_path, footprint=DockerFootprint.NONE)
+
+    assert outcome.outcome is GateOutcome.FAILED, "a high load over idle cores excuses nothing"
 
 
 def test_a_verification_that_times_out_refuses_rather_than_passing(
@@ -1766,3 +1799,42 @@ def test_a_tree_whose_environment_cannot_be_installed_is_refused_unavailable_unr
     assert outcome.outcome is GateOutcome.UNAVAILABLE and not outcome.ok, outcome
     assert "exit 2" in outcome.detail and "no index" in outcome.detail, outcome.detail
     assert not ran.exists(), "the suite ran in a tree without its environment"
+
+
+def test_a_long_last_line_is_cut_into_the_excerpt_rather_than_dropped():
+    """A pytest run's last line is routinely longer than what is left of the
+    inline budget. Breaking on it left the whole refusal with no output at all:
+    five publishes of integration/lg-carry-product-817 were refused reading
+    only "the tests failed / exited 2 · $ bash …" (lg-carry-product-3328).
+    """
+    long_tail = "FAILED tests/test_publish_cut.py::test_the_cut_is_verified - " + "x" * 400
+
+    block = _inline_block(
+        lead=57,
+        verdict="the tests failed",
+        command="bash .lefthook/scripts/server-tests.sh",
+        exit_code=2,
+        reason="",
+        output=f"collecting …\n\n{long_tail}\n",
+    )
+
+    assert len(block) <= BLOCKING_ISSUE_INLINE_LIMIT - 57, block
+    assert "FAILED tests/test_publish_cut.py" in block, (
+        f"the head of the long line, which names the test, is what survives: {block!r}"
+    )
+
+
+def test_a_blank_line_in_the_tail_does_not_end_the_excerpt():
+    """pytest puts a blank line between its last test and its summary; ending
+    the excerpt there spent it on the blank and kept neither side."""
+    block = _inline_block(
+        lead=57,
+        verdict="the tests failed",
+        command="/bin/suite",
+        exit_code=2,
+        reason="",
+        output="FAILED tests/test_a.py::test_one\n\n1 failed, 2 passed\n",
+    )
+
+    assert "1 failed, 2 passed" in block, block
+    assert "FAILED tests/test_a.py::test_one" in block, block

@@ -138,26 +138,90 @@ def test_a_head_the_queue_merged_is_not_unpushed_work(session, workspace, chat, 
     assert unpushed_thread_work(session, chat) is None
 
 
-def test_a_head_the_queue_has_not_merged_is_still_unpushed_work(
-    session, workspace, chat, monkeypatch
-):
-    monkeypatch.setattr(chat_publish, "resolve_git_automation", lambda _ws: PUSHES)
-    run = _turn_that_committed(session, workspace, chat)
-    root = resolve_chat_execution_root(session, run, chat, workspace)
+def _queue_carrying_head(session, workspace, root, state: MergeQueueState) -> None:
     session.add(
         MergeQueueEntry(
             workspace_id=workspace.id,
             pr_number=7,
             head_sha=git(root, "rev-parse", "HEAD").stdout.strip(),
             position=1,
-            state=MergeQueueState.TESTING,
+            state=state,
         )
     )
     session.commit()
 
+
+@pytest.mark.parametrize("state", [MergeQueueState.FAILED, MergeQueueState.WITHDRAWN])
+def test_a_head_the_queue_gave_up_on_is_still_unpushed_work(
+    session, workspace, chat, monkeypatch, state
+):
+    monkeypatch.setattr(chat_publish, "resolve_git_automation", lambda _ws: PUSHES)
+    run = _turn_that_committed(session, workspace, chat)
+    root = resolve_chat_execution_root(session, run, chat, workspace)
+    _queue_carrying_head(session, workspace, root, state)
+
     work = unpushed_thread_work(session, chat)
 
     assert work is not None and work.commits == 1
+
+
+@pytest.mark.parametrize(
+    "state", [MergeQueueState.QUEUED, MergeQueueState.STAGING, MergeQueueState.TESTING]
+)
+def test_a_head_the_queue_is_landing_is_not_unpushed_work(
+    session, workspace, chat, monkeypatch, state
+):
+    """While it stages, the queue pushes its own cut to the PR branch, so the head
+    leaves every remote ref. It was pushed, and the queue is landing it."""
+    monkeypatch.setattr(chat_publish, "resolve_git_automation", lambda _ws: PUSHES)
+    run = _turn_that_committed(session, workspace, chat)
+    root = resolve_chat_execution_root(session, run, chat, workspace)
+    _queue_carrying_head(session, workspace, root, state)
+
+    assert unpushed_thread_work(session, chat) is None
+
+
+def test_a_turn_whose_head_the_queue_is_landing_publishes_nothing(
+    session, workspace, chat, monkeypatch
+):
+    """PR #1455, 2026-12-16: the publisher pushed the thread's tip over the commit
+    the queue was testing, was refused as non-fast-forward, and posted a failure."""
+    monkeypatch.setattr(chat_publish, "resolve_git_automation", lambda _ws: PUSHES)
+
+    def _must_not_publish(*_args, **_kwargs):
+        raise AssertionError("published a head the merge queue is landing")
+
+    monkeypatch.setattr(chat_publish, "publish_run", _must_not_publish)
+    run = _turn_that_committed(session, workspace, chat)
+    root = resolve_chat_execution_root(session, run, chat, workspace)
+    _queue_carrying_head(session, workspace, root, MergeQueueState.TESTING)
+
+    outcome = chat_publish.publish_chat_turn(session, run.id, chat, workspace)
+
+    assert outcome is not None
+    assert outcome.automation is None
+    assert outcome.dirty is False
+
+
+def test_a_dirty_tree_still_publishes_while_its_head_is_queued(
+    session, workspace, chat, monkeypatch
+):
+    """Uncommitted work is not what the queue carries; it still goes through the chain."""
+    monkeypatch.setattr(chat_publish, "resolve_git_automation", lambda _ws: PUSHES)
+    called = []
+    monkeypatch.setattr(
+        chat_publish,
+        "publish_run",
+        lambda *_args, **_kwargs: called.append(True) or chat_publish.AutomationResult(),
+    )
+    run = _turn_that_committed(session, workspace, chat)
+    root = resolve_chat_execution_root(session, run, chat, workspace)
+    _queue_carrying_head(session, workspace, root, MergeQueueState.TESTING)
+    (root / "more.py").write_text("y = 2\n")
+
+    chat_publish.publish_chat_turn(session, run.id, chat, workspace)
+
+    assert called == [True]
 
 
 def test_the_branch_named_is_the_one_the_commits_are_on(session, workspace, chat, monkeypatch):

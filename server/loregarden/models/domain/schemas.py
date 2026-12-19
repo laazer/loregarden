@@ -156,9 +156,10 @@ class WorkflowStageDef(ExitActionsStage):
     agent_is_default: bool = False
     #: What this stage's `visual_qa` lane reviews. `WEB_PAGE` (the default)
     #: drives an instance of the ticket's workspace; `RENDERED_ASSET` reviews the
-    #: images the change produces, where no instance or viewport applies. The
-    #: template declares it so the lane cannot choose its own exemption from the
-    #: browser; `services.visual_qa_result` holds a record that disagrees.
+    #: images the change produces and `TERMINAL` a command's own output (its exit
+    #: code and the bytes on each stream), where no instance or viewport applies.
+    #: The template declares it so the lane cannot choose its own exemption from
+    #: the browser; `services.visual_qa_result` holds a record that disagrees.
     review_surface: VisualReviewSurface = VisualReviewSurface.WEB_PAGE
 
 
@@ -337,6 +338,16 @@ class TicketTreeNode(SQLModel):
     home_parent_external_id: str = ""
 
 
+class FindingOccurrenceView(SQLModel):
+    """One more sighting of this ticket's defect (`services.finding_occurrences`)."""
+
+    evidence: str
+    #: The ticket the run that saw it was working on; "" when an operator recorded it.
+    seen_on: str = ""
+    recorded_by: str
+    recorded_at: datetime
+
+
 class TicketDependencyRef(SQLModel):
     """A ticket at one end of an edge (dependency or relation), enough for the UI
     to render it."""
@@ -453,6 +464,8 @@ class TicketDetail(TicketSummary):
     ships_with: str = ""  # Its tree's integration branch; "" when it lands on the base itself.
     #: Whether its landed work is on the base yet (`services.base_delivery`).
     delivery: DeliveryView = Field(default_factory=lambda: DeliveryView(state=Delivery.NOT_LANDED))
+    #: Each time a run saw this defect again instead of filing it twice, oldest first.
+    occurrences: list[FindingOccurrenceView] = Field(default_factory=list)
 
 
 class WorkspaceSummary(SQLModel):
@@ -915,6 +928,10 @@ class TriageMessageCreate(SQLModel):
     #: The assistant message holding the question card this message answers.
     #: Refused when that card is not a question here or is already answered.
     answers_question: str | None = None
+    #: While a turn is running, keep the message and start it when that turn
+    #: ends instead of refusing it (`chat_queue`). A question card's answer
+    #: sends this; the composer does not.
+    queue_if_busy: bool = False
 
 
 class BtwQuestionCreate(SQLModel):
@@ -1169,8 +1186,9 @@ class StudioWorkflowStage(ExitActionsStage):
     docker_footprint: DockerFootprint = DockerFootprint.NONE
     docker_cpus: float = 0.0
     docker_memory_mb: int = 0
-    #: See `WorkflowStageDef.review_surface`. Dropping it on publish would send
-    #: a rendered-asset review back to demanding a browser instance.
+    #: See `WorkflowStageDef.review_surface`: `WEB_PAGE`, `RENDERED_ASSET` or
+    #: `TERMINAL`. Dropping it on publish would send a rendered-asset or terminal
+    #: review back to demanding a browser instance.
     review_surface: VisualReviewSurface = VisualReviewSurface.WEB_PAGE
 
 

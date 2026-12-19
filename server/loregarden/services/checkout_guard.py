@@ -14,6 +14,20 @@ hold different bars for the same directory. A removal is refused when:
   person keeps in a worktree and has nowhere else.
 
 The answer is a sentence for the person, or None when nothing would be lost.
+
+Two entry points, because the callers differ in what they have already asked.
+`checkout_removal_refusal` is all three questions, for a caller with no premise
+gate behind it: Machine -> Disk Trashes a directory on this answer alone, and
+Branch Triage reads it as a pre-flight over every checkout of a branch.
+`unregenerable_loss` is the main-checkout and ignored-file halves only — the questions no
+premise about the tree can see — for a caller whose own gate asks
+`checkout_loss` and reports the member that fired with its own key.
+
+Each question is spelled ONCE. `_main_checkout_loss` holds the main-checkout
+sentence and the only `main_working_tree` call; `_ignored_loss` holds the only
+`git status --ignored` and the only `find_precious` walk. Both entry points end
+at the same two helpers, so neither can hold a different bar for one directory
+and neither asks git the same question twice about one path.
 """
 
 from __future__ import annotations
@@ -129,20 +143,39 @@ def _ignored_entries(path: Path) -> list[str] | None:
     return [entry[3:].rstrip("/") for entry in proc.stdout.split("\0") if entry.startswith("!! ")]
 
 
-def checkout_removal_refusal(path: Path) -> str | None:
-    """Why removing the checkout at `path` would lose something, or None if nothing would.
+def _main_checkout_loss(path: Path) -> str | None:
+    """The repository's own main checkout, asked in the ONE place that asks it.
 
-    A directory that is already gone loses nothing; git only needs to forget it.
+    Private, and the only caller of `main_working_tree` in this module: the
+    sentence and the subprocess behind it used to be written twice, once per
+    entry point, so a wording change could reach one reader and not the other
+    and git was asked for the topology twice about one path (C5).
+
+    Fails closed — `is_main_working_tree` answers True when git cannot say
+    which tree is main, and a tree that cannot be identified is not one to
+    remove.
     """
-    if not path.exists():
-        return None
     if is_main_working_tree(path, main_tree=main_working_tree(path)):
         return "It is the repository's main checkout, or git could not say which checkout is main."
-    loss = checkout_loss(path)
-    if loss is KeepReason.UNCOMMITTED:
-        return "It has uncommitted or untracked changes that exist nowhere else."
-    if loss is not None:
-        return f"HEAD holds {loss.value}. Put a branch or tag on it before removing the checkout."
+    return None
+
+
+def _ignored_loss(path: Path) -> str | None:
+    """What git was told to ignore here that nothing would put back, or None.
+
+    The ignored-file half on its own, and the only place this module runs
+    `git status --ignored` or walks a directory. Both entry points fall through
+    to it — `unregenerable_loss` after the main check, `checkout_removal_refusal`
+    after the main check and `checkout_loss` — so one directory gets one
+    sentence however it was asked about.
+
+    Knows nothing about the main checkout: that question is
+    `_main_checkout_loss`'s, asked before this and never again.
+
+    Fails closed on every uncertainty: git unable to list what it ignores, a
+    folder that cannot be read, a walk too large to finish. What cannot be read
+    cannot be cleared.
+    """
     ignored = _ignored_entries(path)
     if ignored is None:
         return "git could not list what this worktree ignores."
@@ -155,3 +188,58 @@ def checkout_removal_refusal(path: Path) -> str | None:
     if precious:
         return f"It holds ignored files nothing regenerates: {named(precious)}. Move or delete them first."
     return None
+
+
+def unregenerable_loss(path: Path) -> str | None:
+    """What removing `path` would lose that NO premise about the tree can see.
+
+    The half of this module's question that `checkout_loss` cannot answer: the
+    repository's own main checkout, and the files git was told to ignore. Named
+    on its own because a premise gate asks `checkout_loss` itself and reports
+    the member that fired with its own key, while this half has no premise
+    behind it at all — nothing but a walk of the directory says the `.env` is
+    there. A caller that has already asked its own premises asks THIS, so one
+    tree's answer is not reported twice under two different keys.
+
+    One caller outside this module: `loregarden_release_ticket_checkout`, which
+    asks it to DECIDE whether a refusal is owed and then shapes the payload from
+    the sentence it returns, so the directory is walked once.
+
+    Both halves are the shared helpers, not copies of them, so this and the
+    whole-guard entry point cannot answer one directory two different ways.
+
+    A directory that is already gone loses nothing; git only needs to forget it.
+    """
+    if not path.exists():
+        return None
+    return _main_checkout_loss(path) or _ignored_loss(path)
+
+
+def checkout_removal_refusal(path: Path) -> str | None:
+    """Why removing the checkout at `path` would lose something, or None if nothing would.
+
+    All three questions, for a caller that asks no premises of its own. Two
+    callers: Machine -> Disk moves a directory to the Trash without a gate
+    behind it, so the tree's own shape has to be judged here too; and
+    branch triage's removal reads it as a PRE-FLIGHT — `delete_branch` checks every
+    checkout of a branch before it removes any of them, and a narrower question
+    there lets a dirty second tree pass the pre-check and the first tree be
+    removed before the refusal lands.
+
+    The main-checkout question is asked first and `checkout_loss` second, so a
+    dirty main checkout is reported as the main checkout it is, and a dirty tree
+    is answered before anything is walked. The ignored-file half is the
+    fallthrough — `_ignored_loss` itself, not `unregenerable_loss`, whose main
+    check this has already made.
+    """
+    if not path.exists():
+        return None
+    main = _main_checkout_loss(path)
+    if main is not None:
+        return main
+    loss = checkout_loss(path)
+    if loss is KeepReason.UNCOMMITTED:
+        return "It has uncommitted or untracked changes that exist nowhere else."
+    if loss is not None:
+        return f"HEAD holds {loss.value}. Put a branch or tag on it before removing the checkout."
+    return _ignored_loss(path)

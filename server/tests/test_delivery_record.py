@@ -19,6 +19,7 @@ from loregarden.services.base_delivery import delivery_of
 from loregarden.services.delivery_record import DeliveryNotOnTheBase, record_delivery
 from loregarden.services.initiative_done_ledger import done_ledger
 from loregarden.services.initiative_graph import build_plan
+from loregarden.services.landing_state import IllegalLandingTransition
 from sqlmodel import Session
 from tests.tree_publish_helpers import make_workspace, repo_with_remote
 from tests.worktree_helpers import git, make_tree_ticket
@@ -153,7 +154,7 @@ def test_a_second_commit_over_a_recorded_delivery_is_refused(session, workspace,
     second = _pushed(repo, "two.txt", "fix: more (#511)\n\nTicket: lg-other-7\n")
     record_delivery(session, ticket, first, WHY)
 
-    with pytest.raises(ValueError, match="already recorded on its base"):
+    with pytest.raises(IllegalLandingTransition, match="delivered_only -> delivered_only"):
         record_delivery(session, ticket, second, WHY)
 
 
@@ -217,3 +218,82 @@ def test_the_mcp_tool_records_the_delivery_and_refuses_an_open_ticket(session, w
     make_tree_ticket(session, workspace, "lg-elsewhere-21")
     with pytest.raises(ValueError, match="not done"):
         _over_mcp(session, ticket_id="lg-elsewhere-21", commit=sha, reason=WHY)
+
+
+def _orphaned(repo, filename: str) -> str:
+    """A landing commit no ref reaches: a branch squashed away without a settled ref.
+
+    What `integration/lmkr-deployment-primitives-22` did to
+    lmkr-deployment-primitives-25 and -87 on 2026-12-15.
+    """
+    git(repo, "checkout", "-q", "-b", "integration/lg-squashed-away")
+    (repo / filename).write_text(filename)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", f"Land lg-elsewhere: {filename}")
+    sha = git(repo, "rev-parse", "HEAD").stdout.strip()
+    git(repo, "checkout", "-q", "main")
+    git(repo, "branch", "-q", "-D", "integration/lg-squashed-away")
+    return sha
+
+
+def test_a_landing_no_ref_reaches_is_recorded_because_the_recorder_never_can(
+    session, workspace, repo
+):
+    """`record_base_holdings` answers by ancestry against refs; there are none left here."""
+    ticket = _done(session, workspace, "lg-elsewhere-10")
+    ticket.landed_sha = _orphaned(repo, "orphan.txt")
+    ticket.landed_branch = "integration/lg-squashed-away"
+    session.add(ticket)
+    session.commit()
+    sha = _pushed(repo, "published.txt", "lg-squashed-away: the tree, squashed (#70)\n")
+
+    recorded = record_delivery(session, ticket, sha, WHY)
+
+    assert (recorded.commit, recorded.written) == (sha, True)
+    session.refresh(ticket)
+    assert ticket.on_base_sha == sha
+
+
+def test_a_landing_a_ref_still_reaches_is_refused(session, workspace, repo):
+    """While a ref reaches it, the recorder is the thing that answers."""
+    ticket = _done(session, workspace, "lg-elsewhere-11")
+    ticket.landed_sha = _unpushed(repo, "still-reachable.txt")
+    session.add(ticket)
+    session.commit()
+    sha = _pushed(repo, "other.txt", "fix: it (#513)\n\nTicket: lg-other-9\n")
+
+    with pytest.raises(ValueError, match="which a branch or settled ref still reaches"):
+        record_delivery(session, ticket, sha, WHY)
+
+
+def test_a_landing_only_a_stale_remote_tracking_ref_reaches_is_recorded(session, workspace, repo):
+    """The recorder reads local branches and settled refs, never `refs/remotes/`.
+
+    lg-improved-memory-804 and lg-bug-hole-574: their integration branches moved
+    on locally, a stale `origin/integration/*` still reached each landing, and
+    the guard refused both though nothing would ever settle them.
+    """
+    ticket = _done(session, workspace, "lg-elsewhere-12")
+    ticket.landed_sha = _orphaned(repo, "stale-remote.txt")
+    ticket.landed_branch = "integration/lg-squashed-away"
+    session.add(ticket)
+    session.commit()
+    git(repo, "update-ref", "refs/remotes/origin/integration/lg-squashed-away", ticket.landed_sha)
+    sha = _pushed(repo, "published.txt", "lg-squashed-away: the tree, squashed (#70)\n")
+
+    recorded = record_delivery(session, ticket, sha, WHY)
+
+    assert (recorded.commit, recorded.written) == (sha, True)
+
+
+def test_a_landing_a_settled_ref_reaches_is_refused(session, workspace, repo):
+    """A settled ref is one the recorder reads, so it is still the recorder's to answer."""
+    ticket = _done(session, workspace, "lg-elsewhere-13")
+    ticket.landed_sha = _orphaned(repo, "settled.txt")
+    session.add(ticket)
+    session.commit()
+    git(repo, "update-ref", "refs/loregarden/settled/integration/lg-x/1", ticket.landed_sha)
+    sha = _pushed(repo, "other.txt", "fix: it (#514)\n")
+
+    with pytest.raises(ValueError, match="which a branch or settled ref still reaches"):
+        record_delivery(session, ticket, sha, WHY)

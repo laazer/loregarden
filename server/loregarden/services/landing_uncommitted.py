@@ -41,7 +41,7 @@ from sqlmodel import Session
 #: The words every uncommitted refusal carries, and the ONE spelling of them.
 #: `landing_repair_invariant.unrouted_land_failures` recognises the refusal by
 #: this, because the refusal is not a landing and writes no `land_verification`
-#: receipt (`land_ticket._recording_the_verification`): the detector read the
+#: receipt (`landing_state.land`): the detector read the
 #: newest receipt as the block's cause and fired on lg-code-knowledge-1335 eight
 #: times with no repair armed. `describe_uncommitted` builds its own sentence
 #: from this constant, so the two cannot drift — a second copy of the words in

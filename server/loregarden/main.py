@@ -11,6 +11,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session
 
 from loregarden.agents.mcp_context import unverified_api_base_url
@@ -23,6 +24,7 @@ from loregarden.api import (
     calendar_events,
     canaries,
     chat_turn_events,
+    chat_waits,
     ci,
     claude_login,
     composer_notes,
@@ -64,6 +66,7 @@ from loregarden.api import (
     ticket_conversation,
     ticket_handoff,
     ticket_landing,
+    ticket_plans,
     ticket_pull_request,
     ticket_studio,
     tickets,
@@ -83,7 +86,7 @@ from loregarden.core.auth import TokenAuthMiddleware
 from loregarden.core.open_file_limit import raise_open_file_limit
 from loregarden.core.process_boot import mark_booted
 from loregarden.db.retired_tables import drop_retired_tables
-from loregarden.db.session import engine, init_db
+from loregarden.db.session import engine, open_db
 from loregarden.services import reload_hold
 from loregarden.services.autopilot_schedule import start_autopilot_loop
 from loregarden.services.baxter_chat_run_service import fail_interrupted_baxter_chat_turns
@@ -122,6 +125,8 @@ from loregarden.services.sandbox_endpoint import (
 )
 from loregarden.services.seed import seed_database
 from loregarden.services.tickets.ticket_studio_run_service import fail_interrupted_studio_turns
+from loregarden.services.tree_publish_claims import claims_here
+from loregarden.services.tree_publish_scheduler import resume_interrupted_publishes
 from loregarden.services.triage_run_service import fail_interrupted_triage_turns
 from loregarden.services.worktree_lifecycle import reconcile_worktrees
 
@@ -182,6 +187,9 @@ def _recover_previous_boot(session: Session, timer: BootTimer | None = None) -> 
     # reflog for every ref, so a move is recorded twice (the ledger is the other).
     run("enable_ref_logs_in_workspaces", enable_ref_logs_in_workspaces)
     run("sweep_all_chat_branches", sweep_all_chat_branches)
+    # Before the reconcile pass, whose unpublished-trees sweep would otherwise
+    # skip a tree whose interrupted publish an older card still answers for.
+    run("resume_interrupted_publishes", resume_interrupted_publishes)
     # Lanes and parents, from the same pass the timer runs. After the reaps,
     # so the runs they just failed count as finished and the slots they held
     # come back rather than staying claimed by a run this process will never
@@ -248,7 +256,14 @@ def _prepare_database_and_recover() -> None:
     """Migrate, seed, settle what the last process left, and note the build now running."""
     timer = BootTimer()
     with timer.step("init_db"):
-        init_db()
+        # Through `open_db`, never `init_db` directly: this call has no handler,
+        # and the guard now refuses a migration from a primary checkout parked
+        # off main — which is where the live server boots from. An uncaught
+        # raise here would take down every agent run on the machine, so a
+        # refusal opens the database unmigrated and says so at warning
+        # (lg-carry-product-824, R6). The steps below still run against it, and
+        # a failure from one of them is a real failure that must surface.
+        open_db(logger.warning)
     with timer.step("drop_retired_tables"):
         drop_retired_tables(engine)
     with Session(engine) as session:
@@ -346,6 +361,8 @@ async def lifespan(app: FastAPI):
             await asyncio.to_thread(
                 wait_for_quiescence, timeout_seconds=settings.drain_timeout_seconds
             )
+        if boot_mode is BootMode.FULL:
+            _note_publishes_cut_short()
         for task in background_loops:
             task.cancel()
         # The drain is over, so stop advertising it. A real process exits here
@@ -353,6 +370,24 @@ async def lifespan(app: FastAPI):
         # flag left set refuses work in every test that follows — which is
         # exactly what it did.
         end_drain()
+
+
+def _note_publishes_cut_short() -> None:
+    """Say which tree publishes this stop ends; the next boot publishes them again."""
+    try:
+        with Session(engine) as session:
+            cut = [claim.root_id for claim in claims_here(session)]
+    except SQLAlchemyError:
+        # The claim rows stay, so the next boot still finds and resumes them.
+        logger.exception("Could not read which tree publishes this stop cuts short")
+        return
+    if cut:
+        logger.warning(
+            "Stopping with %d tree publish(es) still running (roots %s); the next boot "
+            "publishes them again",
+            len(cut),
+            ", ".join(cut),
+        )
 
 
 app = FastAPI(title="Loregarden Control Plane", version="0.1.0", lifespan=lifespan)
@@ -422,6 +457,7 @@ app.include_router(editor.router, prefix="/api")
 app.include_router(branch_triage.router, prefix="/api")
 app.include_router(baxter_chat.router, prefix="/api")
 app.include_router(baxter_chat.global_router, prefix="/api")
+app.include_router(baxter_chat.lookup_router, prefix="/api")
 app.include_router(composer_notes.router, prefix="/api")
 app.include_router(views.router, prefix="/api")
 app.include_router(system.router, prefix="/api")
@@ -430,6 +466,7 @@ app.include_router(review.router, prefix="/api")
 app.include_router(events.router, prefix="/api")
 app.include_router(docker_capacity.router, prefix="/api")
 app.include_router(machine_disk.router, prefix="/api")
+app.include_router(chat_waits.router, prefix="/api")
 app.include_router(runs.router, prefix="/api")
 app.include_router(agents.router, prefix="/api")
 app.include_router(mcp_servers.router, prefix="/api")
@@ -456,6 +493,7 @@ app.include_router(github_issues.router, prefix="/api")
 app.include_router(parallel.router)
 app.include_router(queue_lanes.router)
 app.include_router(merge_queue.router)
+app.include_router(ticket_plans.router)
 app.include_router(queue_management.router)
 app.include_router(bulk_queue_operations.router)
 app.include_router(analytics.router)

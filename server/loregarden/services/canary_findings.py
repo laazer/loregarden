@@ -14,6 +14,7 @@ refreshes it rather than stacking a second, and the next one to pass closes it
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 
 from loregarden.core.event_bus import event_bus
 from loregarden.models.domain import (
@@ -30,6 +31,7 @@ from loregarden.models.domain import (
     WorkspaceCanaryRun,
 )
 from loregarden.services import approval_state
+from loregarden.services.canary_marker import MARKER_FIX, marker_ignored
 from loregarden.services.orchestration_profile import resolve_orchestration_profile
 from sqlmodel import Session, col, select
 
@@ -179,12 +181,31 @@ def latest_finished(session: Session, workspace_id: str) -> WorkspaceCanaryRun |
     ).first()
 
 
-def check_nightly_canary(session: Session, workspace: Workspace, _repo_root) -> DoctorFinding:
+def _marker_finding(workspace: Workspace, repo_root: Path) -> DoctorFinding | None:
+    """WARN when tonight's canary would stop at setup on an ignored marker, else None."""
+    try:
+        cause = marker_ignored(repo_root)
+    except ValueError as exc:
+        cause, fix = f"whether git ignores the canary's marker could not be asked: {exc}", ""
+    else:
+        fix = MARKER_FIX
+    if cause is None:
+        return None
+    return DoctorFinding(
+        check=DoctorCheck.NIGHTLY_CANARY,
+        status=DoctorStatus.WARN,
+        finding=f"The next canary for {workspace.slug} will stop at setup: {cause}",
+        remediation=fix or "Check that git runs in the workspace's repository.",
+    )
+
+
+def check_nightly_canary(session: Session, workspace: Workspace, repo_root: Path) -> DoctorFinding:
     """The doctor's half: the last finished canary, named by where it stopped and what it cost.
 
     FAIL when it failed (the same stage and cause the card carries), WARN when
-    its night was missed (no canary started, so the last pass is not current) or
-    it passed but its tickets could not be purged, PASS otherwise.
+    its night was missed (no canary started, so the last pass is not current),
+    when git ignores the marker the next one asks for (`canary_marker`), or
+    when it passed but its tickets could not be purged, PASS otherwise.
     """
     profile = resolve_orchestration_profile(workspace)
     if not profile.canary.enabled:
@@ -194,7 +215,7 @@ def check_nightly_canary(session: Session, workspace: Workspace, _repo_root) -> 
         )
     run = latest_finished(session, workspace.id)
     if run is None:
-        return DoctorFinding(
+        return _marker_finding(workspace, repo_root) or DoctorFinding(
             check=DoctorCheck.NIGHTLY_CANARY,
             finding=f"No nightly canary has finished for {workspace.slug} yet.",
         )
@@ -221,6 +242,9 @@ def check_nightly_canary(session: Session, workspace: Workspace, _repo_root) -> 
                 f"'{card_title(workspace)}' has the detail and closes when a canary passes."
             ),
         )
+    marker = _marker_finding(workspace, repo_root)
+    if marker is not None:
+        return marker
     if run.purge_error:
         return DoctorFinding(
             check=DoctorCheck.NIGHTLY_CANARY,

@@ -1,7 +1,8 @@
-"""A small standing claim may start ahead of a blocked head, and never delays it.
+"""A small host claim may start ahead of a blocked head, and never delays it.
 
 An agent run wants 0.25 cpus. Behind a 4-cpu suite at the head of the line it
-waited up to 111 minutes for capacity that was free the whole time.
+waited up to 111 minutes for capacity that was free the whole time; a 0.5-cpu
+push waited 26 minutes behind a 2-cpu head with 3.5 cpus free.
 
 The risk is the one strict order existed to prevent: a stream of small claims
 that keeps the head from ever fitting. So beside the cases, the rule is checked
@@ -19,6 +20,7 @@ from datetime import timedelta
 import pytest
 from loregarden.config import settings
 from loregarden.models.domain import (
+    CapacityClass,
     CapacityPool,
     DockerFootprint,
     DockerHolderKind,
@@ -106,18 +108,101 @@ def test_so_does_an_orchestrations_standing_lease(session) -> None:
     assert _standing(session, "run orch_1", cpus=0.5, memory_mb=512, kind=PARENT).granted
 
 
+def _light(
+    session: Session,
+    label: str,
+    *,
+    cpus: float = 0.5,
+    memory_mb: int = 512,
+    capacity_class: CapacityClass = CapacityClass.ORDINARY,
+    repo_key: str = "",
+) -> DockerReservation:
+    """Small work: an ad-hoc host claim that takes a slot and finishes."""
+    return docker_leases.reserve(
+        session,
+        holder_label=label,
+        footprint=DockerFootprint.CUSTOM,
+        cpus=cpus,
+        memory_mb=memory_mb,
+        pool=CapacityPool.HOST,
+        capacity_class=capacity_class,
+        repo_key=repo_key,
+    )
+
+
 @pytest.mark.parametrize(
     "claim",
     [
-        pytest.param({"kind": DockerHolderKind.AD_HOC}, id="ad-hoc work"),
-        pytest.param({"takes_slot": True}, id="a claim that takes a slot"),
+        pytest.param({"kind": DockerHolderKind.AD_HOC, "takes_slot": True}, id="ad-hoc work"),
+        pytest.param({"takes_slot": True}, id="an agent claim that takes a slot"),
+    ],
+)
+def test_small_work_passes_too(session, claim) -> None:
+    _, head = _blocked_line(session)
+
+    assert _standing(session, "small", **claim).granted
+    assert _lease(session, head.lease_id).status is DockerLeaseStatus.WAITING
+
+
+def test_a_light_push_passes_a_head_the_load_holds_back(session, monkeypatch) -> None:
+    """The line as it stood on 2026-12-14: a 3-cpu landing and 0.75 standing held,
+    a 2-cpu stack at the head held back by outside load, a 0.5-cpu push behind it
+    for 26 minutes with 3.25 cpus free."""
+    monkeypatch.setattr(settings, "host_load_aware", True)
+    _standing(session, "run orch_1", cpus=0.5, memory_mb=512, kind=PARENT)
+    _standing(session, "agent run")
+    assert _heavy(session, "land-verify", cpus=3.0).granted
+    pool = load_pool(session, CapacityPool.HOST)
+    pool.external_cpus = 6.0
+    session.add(pool)
+    session.commit()
+    head = _heavy(session, "pre-push client-tests", cpus=2.0, memory_mb=4096)
+    assert not head.granted
+
+    assert _light(session, "push").granted
+    assert _lease(session, head.lease_id).status is DockerLeaseStatus.WAITING
+
+
+@pytest.mark.parametrize(
+    "claim",
+    [
         pytest.param({"cpus": 1.0}, id="a claim as big as work"),
+        pytest.param({"capacity_class": CapacityClass.SWEEP, "repo_key": "r"}, id="a sweep"),
     ],
 )
 def test_nothing_else_passes(session, claim) -> None:
     _blocked_line(session)
 
-    assert not _standing(session, "other", **claim).granted
+    assert not _light(session, "other", **claim).granted
+
+
+def test_the_heads_slot_is_kept() -> None:
+    """Two slots: a suite holds one and a gate child's excess (no slot) runs. Once
+    the suite ends the head takes the other, so a claim taking a slot may not pass,
+    though cpus allow it and one slot is free now."""
+    common = {
+        "ceiling": Room(7.0, 48_000, 2),
+        "held": Room(5.0, 9216, 1),
+        "work": [Room(4.0, 8192, 1), Room(1.0, 1024, 0)],
+        "head": Room(1.5, 1024, 1),
+    }
+    assert not passing_leaves_head_alone(claim=Room(0.25, 256, 1), **common)
+    assert passing_leaves_head_alone(claim=Room(0.25, 256, 0), **common)
+
+
+def test_agents_overuse_is_held_as_admission_holds_it(session) -> None:
+    """Two 2-cpu stacks run and agents use 1 cpu past their bookings. When one
+    stack ends the head's 4 fill the rest, so nothing may pass, though 2 cpus are
+    free now. Left out, the overuse would let two pushes take the head's room."""
+    _heavy(session, "stack a", cpus=2.0, memory_mb=1024)
+    _heavy(session, "stack b", cpus=2.0, memory_mb=1024)
+    pool = load_pool(session, CapacityPool.HOST)
+    pool.overuse_cpus = 1.0
+    session.add(pool)
+    session.commit()
+    assert not _heavy(session, "head suite").granted
+
+    assert not _light(session, "push").granted
 
 
 def test_a_docker_claim_never_passes(session) -> None:
@@ -373,7 +458,9 @@ def test_no_pass_ever_moves_the_release_the_head_starts_on(session, seed) -> Non
         head = Room(waiting.cpus, waiting.memory_mb)
 
     agents = [
-        _standing(session, f"late {n}", cpus=rng.choice([0.25, 0.5]))
+        (_standing if rng.random() < 0.5 else _light)(
+            session, f"late {n}", cpus=rng.choice([0.25, 0.5]), memory_mb=768
+        )
         for n in range(rng.randint(1, 16))
     ]
     stood = sum((Room(0.25, 768) for claim in before if claim.granted), Room())
@@ -417,6 +504,16 @@ def test_a_claim_that_passed_is_not_what_the_line_waits_behind(session) -> None:
     ahead = leases_ahead(session, _lease(session, head.lease_id))
 
     assert set(ahead) == {running.lease_id, early.lease_id}
+
+
+def test_small_work_that_passed_is_not_what_the_line_waits_behind(session) -> None:
+    running, head = _blocked_line(session)
+    passed = _light(session, "push that passed")
+    assert passed.granted
+
+    ahead = leases_ahead(session, _lease(session, head.lease_id))
+
+    assert set(ahead) == {running.lease_id}
 
 
 def test_work_booked_past_a_waiter_is_still_ahead_of_it(session) -> None:

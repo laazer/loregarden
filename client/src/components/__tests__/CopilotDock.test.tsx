@@ -866,6 +866,7 @@ describe("resizing the dock", () => {
 
 describe("a chat wait", () => {
   const wait = {
+    id: "wait-1",
     command: "git push origin HEAD",
     log_path: "/tmp/lg-wait/push.log",
     registered_at: "2026-10-27T21:00:00Z",
@@ -884,7 +885,7 @@ describe("a chat wait", () => {
     jest.useRealTimers();
   });
 
-  it("is a trailing status row, not thinking", () => {
+  it("is a status row pinned under the thread, not thinking", () => {
     mockResolver.mockReturnValue(
       bind({
         session: session({
@@ -915,8 +916,12 @@ describe("a chat wait", () => {
     expect(status).toHaveTextContent("/tmp/lg-wait/push.log");
     expect(status).toHaveTextContent("1h 30m left");
     expect(screen.getByTitle("git push origin HEAD")).toBeInTheDocument();
-    const thread = document.querySelector(".copilot-dock-messages, .lg-chat-messages");
-    expect(thread).toContainElement(status);
+    // Pinned under the thread: the thread is a tab stop only while it holds
+    // nothing focusable, and the card carries the Open log button.
+    const thread = document.querySelector(".copilot-dock-messages");
+    expect(thread).not.toBeNull();
+    expect(thread).not.toContainElement(status);
+    expect(within(status).getByRole("button", { name: "Open log" })).toBeInTheDocument();
   });
 
   it("is a polite live region with no skeleton, spinner, or progress bar", () => {

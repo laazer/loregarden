@@ -5,6 +5,7 @@ Real commits throughout: the check reads git, so a fake would test the fake.
 
 from __future__ import annotations
 
+import ast
 import subprocess
 from pathlib import Path
 
@@ -184,3 +185,96 @@ def test_a_binary_file_in_the_result_does_not_raise_out_of_the_check(repo, histo
 
     assert report.ok, report
     assert not report.structural
+
+
+#: A PDF's header and a run of high bytes: not valid UTF-8, and with no NUL in
+#: the first 8000 bytes, so git diffs it as text and its raw bytes reach the
+#: diff output a caller decodes (lg-carry-product-3311).
+_UNDECODABLE_NO_NUL = b"%PDF-1.7\n%" + b"\x81\x81\x81\x81" + b"\nstream\n" + b"\xc3\x28" * 64
+
+
+def _commit_with_undecodable_text(
+    repo: Path, parents: list[str], text_files: dict[str, str], path: str, message: str
+) -> str:
+    """``text_files`` plus a NUL-free blob at ``path`` that is not valid UTF-8."""
+    index = repo / ".git" / f"index-{message}"
+    run = _runner(repo, index)
+    for name, content in text_files.items():
+        blob = run("hash-object", "-w", "--stdin", stdin=content)
+        run("update-index", "--add", "--cacheinfo", f"100644,{blob},{name}")
+    raw = repo / "undecodable.bin"
+    raw.write_bytes(_UNDECODABLE_NO_NUL)
+    blob = run("hash-object", "-w", str(raw))
+    raw.unlink()
+    run("update-index", "--add", "--cacheinfo", f"100644,{blob},{path}")
+    tree = run("write-tree")
+    index.unlink()
+    flags = [arg for parent in parents for arg in ("-p", parent)]
+    return run("commit-tree", tree, *flags, "-m", message)
+
+
+def test_a_diff_carrying_undecodable_bytes_does_not_raise_and_still_reports_losses(repo):
+    """git diffs a NUL-free PDF as text; decoding that strictly killed the cycle.
+
+    The target adds both the PDF and a text line, so the PDF's raw bytes are in
+    `git diff -U0`'s output for the very call that must still find the lost line.
+    """
+    base = _commit(repo, [], {"a.txt": "one\n"}, "base")
+    target = _commit_with_undecodable_text(
+        repo, [base], {"a.txt": "one\nmain-a\n"}, "spikes/results/out.pdf", "target"
+    )
+    source = _commit(repo, [base], {"a.txt": "one\n", "c.txt": "w\n"}, "source")
+    result = _commit_with_undecodable_text(
+        repo, [target], {"a.txt": "one\n", "c.txt": "w\n"}, "spikes/results/out.pdf", "result"
+    )
+
+    report = target_preserved(repo, target_sha=target, source_sha=source, result_sha=result)
+
+    assert not report.ok
+    assert [(lost.file, lost.line) for lost in report.lost] == [("a.txt", "main-a")]
+
+
+def test_a_landing_whose_diff_holds_undecodable_bytes_still_passes(repo):
+    """The same diff, with nothing lost: the queue must advance rather than stop."""
+    base = _commit(repo, [], {"a.txt": "one\n"}, "base")
+    target = _commit_with_undecodable_text(
+        repo, [base], {"a.txt": "one\nmain-a\n"}, "spikes/results/out.pdf", "target"
+    )
+    source = _commit(repo, [base], {"a.txt": "one\n", "c.txt": "w\n"}, "source")
+    result = _commit_with_undecodable_text(
+        repo,
+        [target],
+        {"a.txt": "one\nmain-a\n", "c.txt": "w\n"},
+        "spikes/results/out.pdf",
+        "result",
+    )
+
+    report = target_preserved(repo, target_sha=target, source_sha=source, result_sha=result)
+
+    assert report.ok, report.detail
+
+
+def test_no_git_call_in_the_module_decodes_strictly():
+    """Prevention: a strict decode here is the species that bit twice (#1352, 3311).
+
+    git hands this module whole diffs and whole blobs, either of which may hold
+    bytes that are not UTF-8, so every call reads bytes and decodes through
+    `_text`. A new `text=True` would reintroduce the crash on a file nobody
+    tested with, so the keyword is read off the call itself rather than grepped
+    for -- the prose above says it too.
+    """
+    source = (
+        Path(__file__).resolve().parents[1] / "loregarden" / "services" / "merge_preservation.py"
+    ).read_text()
+
+    decoding_calls = [
+        keyword.arg
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "run_git"
+        for keyword in node.keywords
+        if keyword.arg in {"text", "encoding", "universal_newlines"}
+    ]
+
+    assert not decoding_calls, f"read bytes and decode through _text instead: {decoding_calls}"

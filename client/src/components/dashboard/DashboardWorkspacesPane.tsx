@@ -5,12 +5,19 @@ import { api, type WorkflowTemplateSummary, type WorkspaceSummary } from "../../
 import { useAgentAction } from "../../lib/agentActions/useAgentAction";
 import { workspaceDashboardPath, workspacesPath } from "../../lib/appNavigation";
 import { PaneHideButton } from "./PaneHideButton";
+import { Button } from "../ui/Button";
 import { Select } from "../ui/Select";
 
 interface DashboardWorkspacesPaneProps {
   /** Active workspaces only; archived ones are counted, not listed. */
   workspaces: WorkspaceSummary[];
   archivedCount: number;
+  /**
+   * The ["workspaces"] query's state. Required: `workspaces` is [] throughout
+   * the Console's first cold load and for a failed one too, so without it
+   * either empty sentence below would read as a lie.
+   */
+  loadState: "pending" | "error" | "ready";
   /** A workspace slug, or "all". */
   selected: string;
   allTicketCount: number;
@@ -30,6 +37,7 @@ interface DashboardWorkspacesPaneProps {
 export function DashboardWorkspacesPane({
   workspaces,
   archivedCount,
+  loadState,
   selected,
   allTicketCount,
   workflowTemplates,
@@ -49,6 +57,12 @@ export function DashboardWorkspacesPane({
       qc.invalidateQueries({ queryKey: ["ticket"] });
     },
   });
+
+  // The cold-cache toast already names the action (api/queryClient.ts:40); this
+  // is the in-pane way back, and a failed refetch returns the query to 'error'.
+  const retryWorkspaces = () => {
+    void qc.refetchQueries({ queryKey: ["workspaces"] });
+  };
 
   // Offered only while the selector is: a workspace is selected and the
   // templates have loaded — the same conditions that render the <select>.
@@ -125,6 +139,23 @@ export function DashboardWorkspacesPane({
             <span className="count-pill">{w.ticket_count}</span>
           </button>
         ))}
+        {workspaces.length === 0 ? (
+          loadState === "pending" ? (
+            <div className="empty-tree" aria-busy="true">Loading workspaces…</div>
+          ) : loadState === "error" ? (
+            <>
+              <div className="empty-tree">Could not load workspaces.</div>
+              <Button variant="secondary" compact onClick={retryWorkspaces}>
+                Try again
+              </Button>
+            </>
+          ) : archivedCount > 0 ? (
+            // Not "no workspaces yet": they exist, they are archived, and the link below is the way back.
+            <div className="empty-tree">Every workspace is archived. Restore one on the Workspaces page, or add another.</div>
+          ) : (
+            <div className="empty-tree">No workspaces yet. Add one to point loregarden at a repo.</div>
+          )
+        ) : null}
         {archivedCount > 0 && (
           <Link className="workspace-meta" style={{ display: "block", padding: "8px 10px" }} to={workspacesPath("workspaces")}>
             {archivedCount} archived — manage on the Workspaces page

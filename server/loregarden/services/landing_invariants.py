@@ -258,8 +258,12 @@ LANDINGS_SURVIVE_THEIR_BRANCH = Invariant(
         "::test_no_writer_moves_an_integration_branch_off_a_landing_the_base_lacks"
     ),
     unrepaired_action=(
-        "Recover the work: apply the landing's changes (git show <landed_sha>) onto its "
-        "integration branch or the base, or reopen the ticket if the work is not wanted."
+        "Read the landing's changes (git show <landed_sha>) against the base first. When the "
+        "base already holds them — a tree squashed and published with no settled ref kept, so "
+        "the landing is reachable from nothing while its work is on the base — record the "
+        "publish that carried it with `loregarden_record_delivery`, naming what was read. "
+        "Otherwise recover the work: apply the changes onto its integration branch or the "
+        "base, or reopen the ticket if the work is not wanted."
     ),
 )
 

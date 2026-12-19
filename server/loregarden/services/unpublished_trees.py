@@ -58,6 +58,7 @@ from loregarden.services.publish_cards import card_tip, pending_publish_card
 from loregarden.services.publish_ref import INTEGRATION_PREFIX
 from loregarden.services.publish_tree import tree_chain
 from loregarden.services.target_branch import subtree_root
+from loregarden.services.tree_delivery import TreeDelivery, TreeFacts, classify, entry_for
 from loregarden.services.tree_publish_scheduler import publish_in_flight, schedule_tree_publish
 from loregarden.services.workspace_paths import resolve_workspace_root
 from sqlmodel import Session, col, select
@@ -105,38 +106,65 @@ def _workspace_trees(session: Session, workspace: Workspace) -> list[Unpublished
     if not tips:
         return []
     roots = _roots(session, workspace, list(tips))
-    bases: tuple[str, ...] = ()
+    base = _Base(repo_root, base_branch(workspace))
     found: list[UnpublishedTree] = []
     for branch, tip in sorted(tips.items()):
         root = roots.get(branch)
         if root is None or not _pushes(workspace, root):
             continue
-        if root.landed_branch == branch and root.landed_sha == tip:
-            continue  # this tip is published; its PR carries it
-        if publish_in_flight(root.id):
-            continue
-        card = pending_publish_card(session, root)
-        entered_at = _commit_time(repo_root, tip) if card is not None else None
-        if card is not None and _card_stands_for(card, root, tip, entered_at):
-            continue
-        bases = bases or base_shas(repo_root, base_branch(workspace))
         try:
-            if not bases or holder(repo_root, tip, bases):
-                continue
+            state = _state(session, root, branch, tip, base)
         except RuntimeError as exc:
             # asked again next pass; one unreadable tip must not hide the other trees
             logger.warning("Could not tell whether the base holds %s: %s", branch, exc)
             continue
-        found.append(
-            UnpublishedTree(
-                root,
-                workspace,
-                branch,
-                tip,
-                entered_at if card is not None else _commit_time(repo_root, tip),
+        if state is TreeDelivery.UNPUBLISHED:
+            found.append(
+                UnpublishedTree(root, workspace, branch, tip, _commit_time(repo_root, tip))
             )
-        )
     return found
+
+
+def tree_state(session: Session, workspace: Workspace, root: Ticket) -> TreeDelivery:
+    """Where ``root``'s tree is on its way to the base (`tree_delivery`). Reads git."""
+    repo_root = resolve_workspace_root(workspace)
+    branch = f"{INTEGRATION_PREFIX}{root.external_id}"
+    tip = _integration_tips(repo_root).get(branch, "")
+    return _state(session, root, branch, tip, _Base(repo_root, base_branch(workspace)))
+
+
+def _state(session: Session, root: Ticket, branch: str, tip: str, base: _Base) -> TreeDelivery:
+    card = pending_publish_card(session, root)
+    stands = (
+        bool(tip)
+        and card is not None
+        and _card_stands_for(card, root, tip, _commit_time(base.repo_root, tip))
+    )
+    return classify(
+        TreeFacts(
+            tip=tip,
+            published_tip=root.landed_sha if root.landed_branch == branch else "",
+            publishing=publish_in_flight(root.id),
+            card_stands=stands,
+            entry=entry_for(session, branch, tip),
+            base_holds=lambda: base.holds(tip),
+        )
+    )
+
+
+@dataclass
+class _Base:
+    """The workspace's base, read once and only if a tip nothing owns asks for it."""
+
+    repo_root: Path
+    branch: str
+    shas: tuple[str, ...] | None = None
+
+    def holds(self, tip: str) -> bool:
+        """Whether the base holds ``tip``'s work; no base to ask is read as holding it."""
+        if self.shas is None:
+            self.shas = base_shas(self.repo_root, self.branch)
+        return not self.shas or bool(holder(self.repo_root, tip, self.shas))
 
 
 def _card_stands_for(card: Approval, root: Ticket, tip: str, entered_at: datetime | None) -> bool:

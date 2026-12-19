@@ -595,6 +595,29 @@ def test_the_client_script_judges_every_jest_invocation() -> None:
     assert "--passWithNoTests" in source, "stays on the narrowed branch; the guard judges"
 
 
+def _removes_its_temp_root_on_exit(source: str) -> bool:
+    """True when the EXIT trap removes the script's private temp root.
+
+    The removal may be inline on the trap line, or in a function the trap calls —
+    server-tests.sh moved it into `release_pytest_temp_root` so it can say which
+    path and how many bytes it could not remove. Either shape satisfies A-2; a
+    trap with no reachable `rm -rf` does not.
+    """
+    traps = [ln for ln in source.splitlines() if ln.lstrip().startswith("trap ")]
+    if not traps:
+        return False
+    for trap in traps:
+        if "rm -rf" in trap:
+            return True
+        for name in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", trap):
+            body = re.search(
+                rf"^{re.escape(name)}\(\) \{{(.*?)^\}}", source, re.MULTILINE | re.DOTALL
+            )
+            if body and "rm -rf" in body.group(1):
+                return True
+    return False
+
+
 def test_the_count_file_lives_in_the_scripts_own_temp_root_and_is_not_the_progress_file() -> None:
     """A-2 and C-4: a private path, removed on exit, never the progress file."""
     for script in (SERVER_TESTS, CLIENT_TESTS):
@@ -604,7 +627,7 @@ def test_the_count_file_lives_in_the_scripts_own_temp_root_and_is_not_the_progre
         for line in assignment:
             assert PROGRESS_ENV not in line, "the count file is never the progress file (C-4)"
         assert "mktemp" in source, f"{script.name}: a private temp root for the count file"
-        assert re.search(r"trap .*rm -rf", source), f"{script.name} removes it on exit"
+        assert _removes_its_temp_root_on_exit(source), f"{script.name} removes it on exit"
 
 
 def test_enforcement_lives_in_the_two_scripts_only() -> None:

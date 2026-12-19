@@ -46,6 +46,7 @@ const KIND_LABELS: Record<string, string> = {
   branch_history: "Branch history",
   commit: "Commit",
   qa: "Question",
+  operator_question: "Agent question",
   btw: "Aside",
   giphy: "GIF",
   review_shots: "Screenshots",
@@ -54,6 +55,7 @@ const KIND_LABELS: Record<string, string> = {
   research_project: "Research project",
   research_diff: "Research changes",
   pr_cycle: "PR cycle",
+  ticket_plan: "Ticket plan",
 };
 
 export function primitiveKindLabel(kind: string): string {

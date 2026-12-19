@@ -14,6 +14,7 @@ block look like two blocks to anything that splits a prompt on `\\n## `.
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass, replace
 
 from loregarden.models.domain.symbol_map_enums import Freshness
 from loregarden.services.verified_locations.brief import (
@@ -24,6 +25,7 @@ from loregarden.services.verified_locations.brief import (
     SymbolReport,
 )
 from loregarden.services.verified_locations.candidates import MAX_CANDIDATES
+from loregarden.services.verified_locations.excerpts import Allocation
 
 #: R7, verbatim. A test asserts these as literals, and asserts they come first.
 HINT_FRAMING = (
@@ -153,14 +155,81 @@ def _symbol(report: SymbolReport) -> list[str]:
     return lines
 
 
-def _outline(outline: Outline) -> list[str]:
-    header = (
-        f"{outline.path} — {len(outline.rows) + outline.dropped} symbols, {len(outline.rows)} shown"
-    )
+def _outline(outline: Outline, held_back: int, block_chars: int) -> list[str]:
+    total = len(outline.rows) + outline.dropped + held_back
+    header = f"{outline.path} — {total} symbols, {len(outline.rows)} shown"
     if outline.dropped:
         header += f", {outline.dropped} dropped by the {MAX_OUTLINE_SYMBOLS}-symbol cap"
+    if held_back:
+        header += f", {held_back} held back to fit the {block_chars}-char block"
     rows = [f"{line}  {kind}  {name}" for line, kind, name in outline.rows]
     return [header, *rows, ""]
+
+
+@dataclass(frozen=True)
+class _Fit:
+    """What `_fit` held back so the body fits the block, and nothing else.
+
+    Every count here is printed in the body: a section shrunk to fit says by
+    how much, or the agent reads a short outline as a short file.
+    """
+
+    outline_held_back: tuple[int, ...] = ()
+    excerpts_held_back: tuple[str, ...] = ()
+
+
+def _fitted(brief: Brief, keep_rows: int, keep_excerpts: int) -> tuple[Brief, _Fit]:
+    """*brief* with each outline cut to *keep_rows* and the first *keep_excerpts* excerpts."""
+    outlines = tuple(replace(outline, rows=outline.rows[:keep_rows]) for outline in brief.outlines)
+    held_rows = tuple(
+        len(outline.rows) - len(kept.rows)
+        for outline, kept in zip(brief.outlines, outlines, strict=True)
+    )
+    excerpts = brief.allocation.excerpts
+    held_excerpts = tuple(excerpt.path for excerpt in excerpts[keep_excerpts:])
+    allocation = Allocation(
+        excerpts=excerpts[:keep_excerpts], unreadable=brief.allocation.unreadable
+    )
+    fitted = replace(brief, outlines=outlines, allocation=allocation)
+    return fitted, _Fit(outline_held_back=held_rows, excerpts_held_back=held_excerpts)
+
+
+def _fit(brief: Brief, block_chars: int) -> tuple[Brief, _Fit]:
+    """Shrink the sections nothing else budgets until the body fits *block_chars*.
+
+    The excerpts have their own budget and the pins are the point of the block;
+    the outlines had none, and at twelve pinned files of forty rows each they
+    were most of a 35,000-char body. Because they sit between the pins and the
+    excerpts, the outer cut — which keeps whole sections from the top — dropped
+    the outlines *and* the budgeted excerpts below them, every time.
+
+    So the outlines give way first: every file keeps the same number of rows,
+    the largest number that fits. If no rows fit, whole excerpts go next, from
+    the lowest-ranked file up. Pins are never shrunk here; when they alone
+    exceed the block, `titled_block` makes the cut and `render` says so.
+    """
+    full_rows = max((len(outline.rows) for outline in brief.outlines), default=0)
+    all_excerpts = len(brief.allocation.excerpts)
+
+    def fits(keep_rows: int, keep_excerpts: int) -> bool:
+        fitted, fit = _fitted(brief, keep_rows, keep_excerpts)
+        return len(_compose(fitted, block_chars, fit=fit)) <= block_chars
+
+    if fits(full_rows, all_excerpts):
+        return brief, _Fit()
+    if fits(0, all_excerpts):
+        low, high = 0, full_rows  # fits(low) holds, fits(high) does not
+        while high - low > 1:
+            middle = (low + high) // 2
+            if fits(middle, all_excerpts):
+                low = middle
+            else:
+                high = middle
+        return _fitted(brief, low, all_excerpts)
+    keep = all_excerpts
+    while keep > 0 and not fits(0, keep):
+        keep -= 1
+    return _fitted(brief, 0, keep)
 
 
 def render(brief: Brief, *, block_chars: int) -> str:
@@ -168,15 +237,18 @@ def render(brief: Brief, *, block_chars: int) -> str:
 
     Never empty: a brief that found nothing says that.
 
-    The body is deliberately NOT trimmed to `block_chars` here. `titled_block`
-    owns the cut — it is what records the `PromptTruncation` the operator reads,
+    The body is deliberately NOT sliced to `block_chars` here. `_fit` shrinks
+    the outlines, then drops whole excerpts, and the body says by how much; a
+    body that still does not fit is left whole for `titled_block`, which owns
+    the cut — it is what records the `PromptTruncation` the operator reads,
     and a pre-slice in this module is the defect lg-workflow-integrity-91 was
     filed for. What this function owes is the other half of R6: the agent must
     be told in its own text that a cut happened, which means the notice has to
     sit in the first section, above the cut, rather than at the end where the
     cut would remove it.
     """
-    body = _compose(brief, block_chars)
+    brief, fit = _fit(brief, block_chars)
+    body = _compose(brief, block_chars, fit=fit)
     if len(body) <= block_chars:
         return body
     # The notice's own length moves the cut, so settle it. Two passes is
@@ -184,15 +256,51 @@ def render(brief: Brief, *, block_chars: int) -> str:
     # an expected one.
     notice = _cut_notice(body, block_chars)
     for _ in range(3):
-        body = _compose(brief, block_chars, notice)
+        body = _compose(brief, block_chars, notice, fit=fit)
         settled = _cut_notice(body, block_chars)
         if settled == notice:
             return body
         notice = settled
-    return _compose(brief, block_chars, notice)
+    return _compose(brief, block_chars, notice, fit=fit)
 
 
-def _compose(brief: Brief, block_chars: int, cut_notice: str = "") -> str:
+def _outlines_section(brief: Brief, block_chars: int, fit: _Fit) -> list[str]:
+    if not brief.outlines:
+        return []
+    lines = ["### Symbol outlines of the pinned files", ""]
+    held = fit.outline_held_back or (0,) * len(brief.outlines)
+    for outline, held_back in zip(brief.outlines, held, strict=True):
+        lines += _outline(outline, held_back, block_chars)
+    return lines
+
+
+def _excerpts_section(brief: Brief, block_chars: int, fit: _Fit) -> list[str]:
+    allocation = brief.allocation
+    if not (allocation.excerpts or allocation.unreadable or fit.excerpts_held_back):
+        return []
+    lines = ["### Excerpts of the pinned files, windowed on the pinned line", ""]
+    for excerpt in allocation.excerpts:
+        header = (
+            f"{excerpt.path} — lines {excerpt.first_line}-{excerpt.last_line} of "
+            f"{excerpt.file_lines}, windowed on line {excerpt.pinned_line}"
+        )
+        if excerpt.dropped_lines:
+            header += f"; {excerpt.dropped_lines} lines dropped to stay inside the budget"
+        lines += [header, excerpt.body, ""]
+    for path, problem in allocation.unreadable:
+        lines.append(f"{path} — pinned, but this process could not read it: {problem}")
+    if fit.excerpts_held_back:
+        held = ", ".join(fit.excerpts_held_back)
+        lines.append(
+            f"Not excerpted, held back to fit the {block_chars}-char block: {held}. "
+            "Read those files yourself."
+        )
+    return lines
+
+
+def _compose(
+    brief: Brief, block_chars: int, cut_notice: str = "", *, fit: _Fit | None = None
+) -> str:
     """The body, with *cut_notice* in its preamble when there is one.
 
     The notice sits ABOVE the first heading, not inside the first section: the
@@ -217,23 +325,9 @@ def _compose(brief: Brief, block_chars: int, cut_notice: str = "") -> str:
         lines.append(f"- Dropped by the {MAX_CANDIDATES}-candidate cap, in rank order: {dropped}.")
     lines.append("")
 
-    if brief.outlines:
-        lines += ["### Symbol outlines of the pinned files", ""]
-        for outline in brief.outlines:
-            lines += _outline(outline)
-
-    if brief.allocation.excerpts or brief.allocation.unreadable:
-        lines += ["### Excerpts of the pinned files, windowed on the pinned line", ""]
-        for excerpt in brief.allocation.excerpts:
-            header = (
-                f"{excerpt.path} — lines {excerpt.first_line}-{excerpt.last_line} of "
-                f"{excerpt.file_lines}, windowed on line {excerpt.pinned_line}"
-            )
-            if excerpt.dropped_lines:
-                header += f"; {excerpt.dropped_lines} lines dropped to stay inside the budget"
-            lines += [header, excerpt.body, ""]
-        for path, problem in brief.allocation.unreadable:
-            lines.append(f"{path} — pinned, but this process could not read it: {problem}")
+    fit = fit or _Fit()
+    lines += _outlines_section(brief, block_chars, fit)
+    lines += _excerpts_section(brief, block_chars, fit)
 
     return "\n".join(lines).rstrip() + "\n"
 

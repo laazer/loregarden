@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 import { RunLogModal } from "../RunLogModal";
 import * as apiClient from "../../api/client";
@@ -40,6 +40,24 @@ function renderModal(runId: string | null, onClose = jest.fn()) {
     ),
   };
 }
+
+/**
+ * Step the faked clock past one 2s run-log poll.
+ *
+ * Tests that call this fake timers before they render, so react-query's
+ * refetch timer is on the faked clock. They waited for a real poll before
+ * (`waitFor(..., { timeout: 4000 })`): 2s of wall time each, and an exact
+ * call count that a slow machine could overshoot by a third poll.
+ */
+async function nextPoll(): Promise<void> {
+  await act(async () => {
+    await jest.advanceTimersByTimeAsync(2000);
+  });
+}
+
+afterEach(() => {
+  jest.useRealTimers();
+});
 
 beforeEach(() => {
   jest.clearAllMocks();
@@ -170,6 +188,7 @@ it("copies the server-composed command rather than one built in the client", asy
 });
 
 it("keeps the last-known feed on screen when a refetch fails", async () => {
+  jest.useFakeTimers();
   // AC30, the defect. react-query keeps `data` across a failed refetch, so the
   // pane has lines; blanking them says the run is gone at exactly the moment
   // this ticket's point is that it is not.
@@ -179,7 +198,8 @@ it("keeps the last-known feed on screen when a refetch fails", async () => {
 
   api.runLog.mockRejectedValue(new Error("Failed to fetch"));
   // The 2s poll re-runs the query; the rendered lines must survive it.
-  await waitFor(() => expect(api.runLog).toHaveBeenCalledTimes(2), { timeout: 4000 });
+  await nextPoll();
+  await waitFor(() => expect(api.runLog).toHaveBeenCalledTimes(2));
 
   expect(screen.getByText("3 passed")).toBeInTheDocument();
   expect(await screen.findByText(/reconnecting to the control plane/i)).toBeInTheDocument();
@@ -245,6 +265,7 @@ it("reaches the copy control from the modal title by keyboard alone", async () =
 });
 
 it("renders the largest realistic run without recreating unchanged rows", async () => {
+  jest.useFakeTimers();
   // AC24. 1,667 lines is the largest single run in the live database, polled
   // every 2s. The row memo is on time+tag+text, so an identical poll must not
   // re-parse the history.
@@ -258,6 +279,7 @@ it("renders the largest realistic run without recreating unchanged rows", async 
 
   expect(await screen.findByText("line 1666")).toBeInTheDocument();
   const firstRow = screen.getByText("line 0");
-  await waitFor(() => expect(api.runLog).toHaveBeenCalledTimes(2), { timeout: 4000 });
+  await nextPoll();
+  await waitFor(() => expect(api.runLog).toHaveBeenCalledTimes(2));
   expect(screen.getByText("line 0")).toBe(firstRow);
 });

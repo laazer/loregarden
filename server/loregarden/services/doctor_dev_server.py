@@ -242,12 +242,12 @@ _FOLLOW_REMEDIATION = {
 
 
 def _waited_too_long(status: FollowStatus) -> str | None:
-    """How long a wait has run, once it has outlasted a whole reload hold; else None.
+    """How long a wait has run, once it passes `follow_main_behind_warn_seconds`; else None.
 
-    The hold (`reload_hold`) is how a wait ends: past its start delay, its length
-    and the cooldown after one that did not work, a wait is no longer the machine
-    being busy but something the hold cannot move. That is when it reads as PASS
-    for a day while nothing that lands reaches the server.
+    The wait ends at the latest when `reload_hold`'s drain reloads anyway, but
+    until then every fix that lands is not running here. It once read as PASS
+    for 14 hours while the Drive thread kept hitting a bug main had fixed, so a
+    wait past the threshold says so, with what is holding it.
     """
     if status.state not in WAITING_STATES or not status.waiting_since:
         return None
@@ -256,12 +256,7 @@ def _waited_too_long(status: FollowStatus) -> str | None:
         tzinfo=timezone.utc
     )
     waited = datetime.now(timezone.utc) - since
-    cycle = timedelta(
-        seconds=settings.follow_main_hold_after_seconds
-        + settings.follow_main_hold_seconds
-        + settings.follow_main_hold_cooldown_seconds
-    )
-    if waited <= cycle:
+    if waited <= timedelta(seconds=settings.follow_main_behind_warn_seconds):
         return None
     hours, rest = divmod(int(waited.total_seconds()) // 60, 60)
     return f"{hours}h {rest:02d}m"
@@ -300,7 +295,10 @@ def check_server_follows_main(
             f"({status.state.value} since {status.waiting_since}): {status.detail}. "
             "What the merge queue lands is not running here.",
             remediation="Finish or stop the in-flight work it names; the next CI poll tick "
-            "reloads once nothing holds it.",
+            "reloads once nothing holds it. Past "
+            f"{settings.follow_main_drain_after_seconds / 3600:g}h behind main the server holds "
+            f"new work and reloads within {settings.follow_main_drain_seconds / 60:.0f} min "
+            "whatever is running.",
         )
     remediation = _FOLLOW_REMEDIATION.get(status.state)
     if remediation is None:

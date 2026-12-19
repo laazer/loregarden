@@ -6,6 +6,7 @@ import type { TicketDetail } from "../../api/client";
 import type { TicketDependencyRef, WaitingOnRef } from "../../api/types";
 import { peekTicket } from "../../state/ticketPeekStore";
 import { notifyIfQueued } from "../../lib/notifyIfQueued";
+import { holdsDespiteState } from "../../lib/prerequisiteStatus";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { Button } from "../ui/Button";
 import { WaitingOnLinks } from "./WaitingOnLinks";
@@ -32,7 +33,11 @@ function leading(refs: WaitingOnRef[], first: Set<string>): WaitingOnRef[] {
  *
  * A prerequisite that is done but not landed reads as met everywhere a list is
  * judged by state; the detail view judges it the way a dispatch does, so it is
- * named here with the branch it has to land on.
+ * named here with the branch it has to land on. A cross-workspace one that is
+ * landed on its own tree's branch but not yet published to that tree's base
+ * reads the same way, and gets a row of its own: the two holds have different
+ * remedies — a landing clears with one command, a publish clears itself on the
+ * sweep — so merging them would name one remedy for both.
  *
  * "Start anyway" is the operator's override: dispatch holds the ticket until
  * its prerequisites land, and starting past them is recorded on its history.
@@ -55,11 +60,15 @@ export function TicketWaitingOn({ ticket }: { ticket: TicketDetail }) {
   const direct = ticket.waiting_on ?? [];
   const roots = ticket.root_blockers ?? [];
   const prerequisites = direct.filter((ref) => ref.reason === "prerequisite");
-  const notLanded = (ticket.dependencies ?? []).filter(
-    (dep) => holding(dep) && dep.unmet_reason === "not_landed",
-  );
+  // The reasons a state-judged list calls met, read through the one shared
+  // predicate: on the live rows this exists for `waiting_on` is empty and
+  // nothing is `not_landed`, so a literal here returns before the rows below
+  // are ever composed, and the second of them renders nowhere.
+  const despiteState = (ticket.dependencies ?? []).filter(holdsDespiteState);
+  const notLanded = despiteState.filter((dep) => dep.unmet_reason === "not_landed");
+  const notPublished = despiteState.filter((dep) => dep.unmet_reason === "not_on_base");
   const held = (ticket.dependencies ?? []).filter(holding);
-  if (direct.length === 0 && notLanded.length === 0) return null;
+  if (direct.length === 0 && despiteState.length === 0) return null;
 
   const rootIds = new Set(roots.map((ref) => ref.id));
   const directIds = new Set(prerequisites.map((ref) => ref.id));
@@ -134,6 +143,43 @@ export function TicketWaitingOn({ ticket }: { ticket: TicketDetail }) {
         </div>
       ) : null}
 
+      {notPublished.length > 0 ? (
+        <div className="attn-row attn-row--warn">
+          <span className="attn-label">Not published</span>{" "}
+          <span className="attn-links">
+            {notPublished.map((dep) => (
+              <span key={dep.id}>
+                <Button
+                  variant="plain"
+                  className="wait-link"
+                  title={dep.title}
+                  /* The chat tab, not the default timeline: `TicketDoneCheck`
+                     is the only renderer of the publish state, and it is
+                     mounted only there. */
+                  onClick={() => peekTicket(dep.id, "chat")}
+                >
+                  {dep.external_id}
+                </Button>
+                <span className="attn-age">
+                  {" "}
+                  is landed; its work is not on {dep.landing_target || "its own base"} yet
+                </span>
+              </span>
+            ))}
+          </span>
+          {canStartAnyway && direct.length === 0 && notLanded.length === 0 ? (
+            <Button
+              variant="plain"
+              className="attn-action"
+              disabled={startAnyway.isPending}
+              onClick={() => setConfirming(true)}
+            >
+              Start anyway
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+
       <ConfirmDialog
         open={confirming}
         eyebrow="Prerequisites"
@@ -147,7 +193,8 @@ export function TicketWaitingOn({ ticket }: { ticket: TicketDetail }) {
             <p>A prerequisite linked after this holds it again.</p>
           </>
         }
-        confirmLabel={startAnyway.isPending ? "Starting…" : "Start anyway"}
+        confirmLabel="Start anyway"
+        pendingLabel="Starting…"
         isSaving={startAnyway.isPending}
         onClose={() => setConfirming(false)}
         onConfirm={() => startAnyway.mutate()}

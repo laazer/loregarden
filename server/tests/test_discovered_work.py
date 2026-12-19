@@ -100,6 +100,8 @@ def _file(
                     "title": title,
                     "work_item_type": kind,
                     "parent": parent.id,
+                    # Observed: these tests are about placement beside the source.
+                    "observation": "seen live in the fixture's run",
                 },
             ),
             orchestrated=True,

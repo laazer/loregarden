@@ -36,6 +36,15 @@ CRITERIA_MODES: tuple[str, ...] = ("replace", "append")
 #: guard refuses growth, not size.
 MAX_ACCEPTANCE_CRITERIA = 12
 
+#: The longest a criterion may be written. The count cap alone moved growth into
+#: the criteria: average length went from 217 characters (2026-07) to 476
+#: (2026-10, the month the count cap landed), and a spec stage at the cap
+#: "settled" new scope by sharpening criteria in place. Measured 2026-12-17: the
+#: 90th percentile of the 4,862 criteria written before the count cap was 637
+#: characters. A criterion is one behaviour a test can pin; its detail belongs in
+#: the spec's artifact. Criteria already longer stay as they are, unedited.
+MAX_CRITERION_CHARS = 600
+
 
 #: Only this module writes ``checked_criteria_json``, so anything else is a bug worth raising.
 _CRITERIA_LIST = TypeAdapter(list[str])
@@ -46,6 +55,43 @@ def normalize_criteria(criteria: Iterable[str] | None) -> list[str]:
     return [line.strip() for line in (criteria or []) if line.strip()]
 
 
+class CriterionLengthError(SizeCapError):
+    """A write would store a new or edited criterion past :data:`MAX_CRITERION_CHARS`."""
+
+    error_code = "criterion_length_cap"
+
+
+def guard_criterion_length(before: Iterable[str] | None, after: Iterable[str] | None) -> None:
+    """Refuse a write that stores a criterion longer than the cap, unless it was stored already.
+
+    Only criteria not already stored verbatim are checked, so a ticket holding a
+    long criterion from before the cap keeps it and may edit the others; editing
+    the long one means writing it under the cap.
+    """
+    stored = set(normalize_criteria(before))
+    long = [
+        c for c in normalize_criteria(after) if c not in stored and len(c) > MAX_CRITERION_CHARS
+    ]
+    if not long:
+        return
+    worst = max(len(c) for c in long)
+    raise CriterionLengthError(
+        f"A criterion holds at most {MAX_CRITERION_CHARS} characters; this write has "
+        f"{len(long)} longer (the longest {worst}), beginning {long[0][:80]!r}. Write each "
+        "as one behaviour a test can pin. Put the detail (cases, wording, numbers, the "
+        "census) in the spec or design artifact and point the criterion at it, or split a "
+        "criterion that holds two behaviours into two.",
+        cap=MAX_CRITERION_CHARS,
+        before=0,
+        after=worst,
+        operator_message=(
+            f"A criterion can be at most {MAX_CRITERION_CHARS} characters; one here is "
+            f"{worst}. Shorten it or split it in two. Nothing was saved and your draft is "
+            "still here."
+        ),
+    )
+
+
 class AcceptanceCriteriaCapError(SizeCapError):
     """A write would grow a ticket's criteria past :data:`MAX_ACCEPTANCE_CRITERIA`."""
 
@@ -53,7 +99,7 @@ class AcceptanceCriteriaCapError(SizeCapError):
 
 
 def guard_criteria_growth(before: Iterable[str] | None, after: Iterable[str] | None) -> None:
-    """Refuse a write that grows a criteria list past the cap.
+    """Refuse a write that grows a criteria list past the cap, or writes a criterion too long.
 
     Every writer calls this with the list it found and the list it is about to
     store, so a list already over the cap may be edited or shortened, never grown.
@@ -64,6 +110,7 @@ def guard_criteria_growth(before: Iterable[str] | None, after: Iterable[str] | N
     client counts the same normalized list, so the two cannot disagree at a
     blank row.
     """
+    guard_criterion_length(before, after)
     before_count = len(normalize_criteria(before))
     after_count = len(normalize_criteria(after))
     if not would_grow_past(before_count, after_count, MAX_ACCEPTANCE_CRITERIA):

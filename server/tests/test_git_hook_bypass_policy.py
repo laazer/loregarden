@@ -1,4 +1,5 @@
 import json
+import os
 
 from loregarden.agents.executors.permission_bridge import PermissionBridgeRunner
 from loregarden.agents.executors.tool_auto_approve import denied_cli_tool_message
@@ -32,6 +33,10 @@ class _FakeStdin:
 
 
 class _FakeProc:
+    #: Every `Popen` has one, and the bridge records it so the restart reapers
+    #: can test whether this turn's agent is still alive (lg-carry-product-3340).
+    pid = os.getpid()
+
     returncode = 0
 
     def __init__(self, lines):

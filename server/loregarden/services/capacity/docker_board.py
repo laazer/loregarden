@@ -241,7 +241,7 @@ def capacity_status(
     estimates = estimate_waits(session, now=stamp)
 
     # What the head of the line is short of, from admission's own test. The rest
-    # of the line waits on the head, so only its reason is news (a small standing
+    # of the line waits on the head, so only its reason is news (a small host
     # claim may pass it, and then it is a holder: `capacity_passing`).
     # None with nobody waiting; an empty list means it fits and is about to start.
     head_shortfall = None
@@ -299,12 +299,18 @@ def _pool_summary(pool: DockerCapacityPool, ceiling: Ceiling) -> dict:
         # "available" for those is smaller than ceiling - in_use by this much:
         # `available_after_load`, the figure a shortfall's "free" is judged by.
         "external_cpus": pool.external_cpus,
+        # What held agent runs use past their bookings (`agent_overuse`), counted
+        # as held by every top-level claim, with no patience.
+        "agent_overuse_cpus": pool.overuse_cpus,
         "available": {
             "cpus": max(0.0, round(ceiling.cpus - pool.held_cpus, 2)),
             "memory_mb": max(0, ceiling.memory_mb - pool.held_memory_mb),
             "leases": max(0, ceiling.leases - pool.held_count),
         },
         "available_after_load": {
-            "cpus": max(0.0, round(ceiling.cpus - pool.held_cpus - pool.external_cpus, 2)),
+            "cpus": max(
+                0.0,
+                round(ceiling.cpus - pool.held_cpus - pool.overuse_cpus - pool.external_cpus, 2),
+            ),
         },
     }

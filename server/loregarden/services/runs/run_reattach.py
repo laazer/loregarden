@@ -22,6 +22,7 @@ from __future__ import annotations
 import logging
 import threading
 
+from loregarden.agents.executors.approval_scope import CHAT_SURFACE_STAGE_KEYS
 from loregarden.models.domain import AgentRun, ProcessState
 from loregarden.models.domain.status_groups import IN_PROGRESS_RUN_STATUSES
 from loregarden.services.process_identity import liveness
@@ -38,11 +39,19 @@ def _in_flight_by_state(session: Session) -> dict[ProcessState, list[AgentRun]]:
     and `fail_interrupted_runs` already leaves them alone on the boot path for
     the same reason. Including them would mean answering "did it survive" for a
     process on someone else's machine.
+
+    Chat-surface runs are excluded for the opposite reason: since
+    lg-carry-product-3340 they DO record a pid, and a live one is spared by its
+    own surface's reaper — but adopting one is impossible. The permission bridge
+    holds the agent's stdin/stdout pipes in the process that just died, so a new
+    server has nothing to resupervise; resuming it would report on a conversation
+    it cannot read. Their reapers settle them instead, once the pid goes.
     """
     candidates = session.exec(
         select(AgentRun)
         .where(col(AgentRun.status).in_(list(IN_PROGRESS_RUN_STATUSES)))
         .where(col(AgentRun.external_harness).is_(None))
+        .where(col(AgentRun.stage_key).notin_(list(CHAT_SURFACE_STAGE_KEYS)))
     ).all()
     grouped: dict[ProcessState, list[AgentRun]] = {state: [] for state in ProcessState}
     for run in candidates:

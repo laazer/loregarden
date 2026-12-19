@@ -384,6 +384,7 @@ _MINIMAL_FENCES: dict[str, dict[str, object]] = {
     "research_project": {"url": "https://github.com/acme/rigger"},
     "research_diff": {"question_id": "q1"},
     "pr_cycle": {"workspace_slug": "loregarden", "branch": "claude/x"},
+    "ticket_plan": {"plan_id": "p1"},
 }
 
 

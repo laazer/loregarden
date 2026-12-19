@@ -89,10 +89,10 @@ def test_recall_and_search_find_a_learning_by_its_alias(memory):
         title="Retrieval augmented generation",
         aliases=["RAGPIPE"],
     )
-    assert [r["title"] for r in memory.recall_related("ragpipe tuning", workspace_slug=WS)] == [
+    assert [r["title"] for r in memory.recall_related("ragpipe tuning", workspace_slugs=[WS])] == [
         "Retrieval augmented generation"
     ]
-    assert len(memory.search("RAGPIPE", workspace_slug=WS)["graph"]) == 1
+    assert len(memory.search("RAGPIPE", workspace_slugs=[WS])["graph"]) == 1
 
 
 def test_exported_aliases_do_not_read_back_as_tags(tmp_path):
@@ -151,7 +151,7 @@ def test_a_contradiction_survives_the_digest_cap_and_is_flagged(memory):
             source_id=anchor, target_id=_node(memory, f"Plain {index}", body="x"), workspace_slug=WS
         )
 
-    text = build_inherited_wisdom(briefing_ticket(), WS, memory=memory).text
+    text = build_inherited_wisdom(briefing_ticket(), [WS], memory=memory).text
 
     assert "⚠ ← _contradicts_: Limits belong at the gateway" in text
 
@@ -176,7 +176,7 @@ def _superseded_pair(memory):
 def test_recall_keeps_a_superseded_learning_but_after_its_successor(memory):
     old, new = _superseded_pair(memory)
 
-    rows = memory.recall_related("rate limiting public", workspace_slug=WS)
+    rows = memory.recall_related("rate limiting public", workspace_slugs=[WS])
 
     assert [r["id"] for r in rows] == [new, old]
     assert rows[1]["superseded_by"] == [{"id": new, "title": "Rate limits via gateway"}]
@@ -186,7 +186,7 @@ def test_recall_keeps_a_superseded_learning_but_after_its_successor(memory):
 def test_the_briefing_says_what_replaced_a_superseded_learning(memory):
     _superseded_pair(memory)
 
-    text = build_inherited_wisdom(briefing_ticket(), WS, memory=memory).text
+    text = build_inherited_wisdom(briefing_ticket(), [WS], memory=memory).text
 
     assert "**Rate limits via nginx**" in text
     assert "_(superseded by Rate limits via gateway)_" in text
@@ -197,7 +197,7 @@ def test_a_discredited_successor_does_not_supersede(memory):
     old, new = _superseded_pair(memory)
     memory.set_discredited(node_id=new, workspace_slug=WS, discredited=True, reason="r", writer="t")
 
-    (row,) = memory.recall_related("rate limiting public", workspace_slug=WS)
+    (row,) = memory.recall_related("rate limiting public", workspace_slugs=[WS])
     assert (row["id"], row["superseded_by"]) == (old, [])
 
 

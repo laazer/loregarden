@@ -10,7 +10,7 @@ the planner's proposals, and the planner conversation — and membership: a
 ticket the initiative tracks without parenting it (`initiative_membership`).
 """
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from loregarden.api.operation_inputs import OperationBody
 from loregarden.api.operation_routes import run_rest_operation
 from loregarden.db.session import get_session
@@ -20,6 +20,7 @@ from loregarden.models.domain import (
     MIN_SPRINT_DAYS,
     AutopilotUpdate,
     DriveUpdate,
+    FrictionEvidenceList,
     InitiativeCyclesView,
     InitiativeMilestoneView,
     InitiativePlanUpdate,
@@ -68,6 +69,12 @@ from pydantic import BaseModel
 from sqlmodel import Session
 
 router = APIRouter(prefix="/initiatives", tags=["initiatives"])
+
+#: Why an agent's request to turn Drive on was refused, worded for the agent.
+DRIVE_ON_REFUSED = (
+    "Drive is the operator's switch: only the Loregarden app turns it on. "
+    "If the initiative needs Drive, ask the operator to turn it on."
+)
 
 #: Who an edit made on this page is attributed to.
 _OPERATOR = "human"
@@ -210,6 +217,33 @@ def get_plan_endpoint(
     )
 
 
+@router.get(
+    "/{initiative_id}/friction/loops/{loop_key}/evidence", response_model=FrictionEvidenceList
+)
+def friction_evidence_endpoint(
+    initiative_id: str, loop_key: str, session: Session = Depends(get_session)
+) -> FrictionEvidenceList:
+    """One friction loop's individual filings, fetched when its row is expanded.
+
+    Not part of `GET /plan`: that payload is polled every 30 seconds and the
+    largest initiative's subtree already holds 14,511 artifacts, so the roll-up
+    carries counts and this carries rows. Scoped exactly as `evidence_count` is,
+    through the same function, so `len(evidence)` equals that loop's count in
+    the same plan payload.
+
+    REST only, and the operation says why: there is no MCP read tool for it
+    (AC12), because the roll-up already rides the plan view both transports
+    return. 404s for an unknown loop key, an unknown initiative, a milestone in
+    the initiative slot, and a loop filed only outside this initiative's plan
+    graph.
+    """
+    return run_rest_operation(
+        session,
+        OperationId.FRICTION_EVIDENCE_READ,
+        {"initiative_id": initiative_id, "loop_key": loop_key},
+    )
+
+
 class AppetiteBody(
     OperationBody, operation=OperationId.INITIATIVE_APPETITE_SET, supplied={"initiative_id"}
 ):
@@ -308,9 +342,22 @@ def update_autopilot_endpoint(
 
 @router.patch("/{initiative_id}/drive", response_model=InitiativePlanView)
 def update_drive_endpoint(
-    initiative_id: str, body: DriveUpdate, session: Session = Depends(get_session)
+    initiative_id: str,
+    body: DriveUpdate,
+    request: Request,
+    session: Session = Depends(get_session),
 ) -> InitiativePlanView:
-    """On, the triage thread wakes itself when the initiative stalls (`initiative_drive`)."""
+    """On, the triage thread wakes itself when the initiative stalls (`initiative_drive`).
+
+    Only a browser turns it on. MCP already refuses the switch so a thread cannot
+    keep itself awake, but this route took any localhost caller, and on
+    2026-12-15 the Drive thread's own agent read Drive off and curled it back on
+    overnight. A browser sends ``Origin`` on every PATCH and page script cannot
+    forge or drop it; an agent's ``curl`` or ``httpx`` sends none. Off is
+    accepted from anyone: stopping a thread is never the hazard.
+    """
+    if body.enabled and not request.headers.get("origin"):
+        raise HTTPException(status_code=403, detail=DRIVE_ON_REFUSED)
     return run_rest_operation(
         session,
         OperationId.INITIATIVE_DRIVE_SET,

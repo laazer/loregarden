@@ -38,7 +38,10 @@ from loregarden.models.domain import (
     Worktree,
 )
 from loregarden.models.domain.chat_primitives import PrCyclePart
-from loregarden.models.domain.merge_queue_enums import MergeQueueState
+from loregarden.models.domain.merge_queue_enums import (
+    MERGE_QUEUE_TERMINAL_STATES,
+    MergeQueueState,
+)
 from loregarden.models.domain.merge_queue_tables import MergeQueueEntry
 from loregarden.services.git.git_automation import (
     AutomationResult,
@@ -55,7 +58,7 @@ from loregarden.services.runs.run_worktree_commit import (
     commit_succeeded_run_worktree,
 )
 from loregarden.services.workspace_paths import resolve_run_root, resolve_workspace_root
-from sqlmodel import Session, col, select
+from sqlmodel import Session, col, or_, select
 
 logger = logging.getLogger(__name__)
 
@@ -298,7 +301,10 @@ def publish_chat_turn(
     checkout = _inspect(session, run_id, workspace)
     if checkout is None:
         return None
-    if not checkout.dirty and not checkout.unpublished_commits:
+    if not checkout.dirty and (
+        not checkout.unpublished_commits
+        or _carried_by_the_queue(session, workspace.id, _head_sha(checkout.repo_root))
+    ):
         return TurnPublishOutcome(
             repo_root=checkout.repo_root, branch=checkout.branch, dirty=False, automation=None
         )
@@ -411,8 +417,7 @@ def unpushed_thread_work(
     commits = unpublished_commits(repo_root, base_branch(workspace))
     if not commits:
         return None
-    head = _head_sha(repo_root)
-    if head and _landed_through_the_queue(session, workspace.id, head):
+    if _carried_by_the_queue(session, workspace.id, _head_sha(repo_root)):
         return None
     branch = _checked_out_branch(repo_root) or worktree.branch
     return UnpushedThreadWork(branch=branch, commits=commits)
@@ -443,20 +448,32 @@ def _git_line(repo_root: Path, args: list[str], what: str) -> str:
     return read.stdout.strip()
 
 
-def _landed_through_the_queue(session: Session, workspace_id: str, head_sha: str) -> bool:
-    """Whether the merge queue already merged exactly this commit.
+def _carried_by_the_queue(session: Session, workspace_id: str, head_sha: str) -> bool:
+    """Whether the merge queue merged exactly this commit, or is landing it now.
 
-    The queue lands a squashed commit of its own and the source branch is then
-    deleted, so a landed head is reachable from neither the base nor any remote
-    ref: `unpublished_commits` counts it as never pushed, and Drive wakes the
-    thread to publish work that is already on the base. Four no-op pull
-    requests were opened from that reading before this asked the queue.
+    Merged: the queue lands a squashed commit of its own and the source branch
+    is then deleted, so a landed head is reachable from neither the base nor any
+    remote ref: `unpublished_commits` counts it as never pushed, and Drive woke
+    the thread to publish work already on the base. Four no-op pull requests
+    were opened from that reading before this asked the queue.
+
+    Landing: while it stages, the queue pushes its own cut to the PR's head
+    branch, so the remote ref moves off this commit and it reads as unpushed
+    again. Pushing it then is refused as non-fast-forward, and if it ever went
+    through it would overwrite the commit the queue is testing. On 2026-12-16
+    PR #1455's thread reported a failed publish for exactly that. "" (git could
+    not read HEAD) is never carried.
     """
-    landed = session.exec(
+    if not head_sha:
+        return False
+    carried = session.exec(
         select(MergeQueueEntry.id).where(
             MergeQueueEntry.workspace_id == workspace_id,
             MergeQueueEntry.head_sha == head_sha,
-            MergeQueueEntry.state == MergeQueueState.MERGED,
+            or_(
+                MergeQueueEntry.state == MergeQueueState.MERGED,
+                col(MergeQueueEntry.state).not_in(MERGE_QUEUE_TERMINAL_STATES),
+            ),
         )
     ).first()
-    return landed is not None
+    return carried is not None

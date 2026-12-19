@@ -8,12 +8,15 @@ import {
   ChatMessageActions,
   type ChatMessageActionHandlers,
 } from "../chat/ChatMessageActions";
+import { ComposerAttachButton } from "../chat/ComposerAttachments";
 import { ComposerCommandMenu } from "../chat/ComposerCommandMenu";
 import { ComposerNotes } from "../chat/ComposerNotes";
 import { DriveActivityRow } from "../chat/DriveActivityRow";
 import { GardenBed } from "../chat/GardenBed";
 import { LiveThinkingStream } from "../chat/LiveThinkingStream";
 import { MarkdownContent } from "../chat/MarkdownContent";
+import { NoticeRun } from "../chat/NoticeRun";
+import { groupNoticeRuns } from "../chat/noticeRuns";
 import { StreamingReply } from "../chat/StreamingReply";
 import { PrimitiveParts } from "../chat/primitives/PrimitiveParts";
 import { Button } from "../ui/Button";
@@ -26,7 +29,9 @@ import {
   withLivePlans,
 } from "../chat/primitives/agentPlan";
 import { widestPrimitiveSize } from "../chat/primitives/primitiveFrame";
-import type { ChatPart, PrimitiveSubmit, ThreadPrimitiveSubmit } from "../chat/primitives/types";
+import { SupersededPrCycles, supersededPrCycleParts } from "../chat/primitives/prCycleThread";
+import { replyFor } from "../chat/primitives/replyBinding";
+import type { ChatPart, ThreadPrimitiveSubmit } from "../chat/primitives/types";
 import {
   chatMessageBody,
   chatRoleLabel,
@@ -35,6 +40,9 @@ import {
   type ChatMessageView,
 } from "../chat/chatUtils";
 import { useStickToBottom } from "../chat/useStickToBottom";
+import { EarlierHistoryRow, JumpToLatest } from "../chat/ThreadHistoryControls";
+import type { ChatEarlierHistory } from "../../lib/chatSession";
+import { scrollScrollerToBottom } from "../../lib/scrollWithin";
 import { Textarea } from "../ui/Textarea";
 import "../chat/ChatLook.css";
 
@@ -50,17 +58,6 @@ function latestAssistantMessageId(messages: ChatMessageView[]): string | null {
     if (!isUserChatRole(messages[i].role)) return messages[i].id;
   }
   return null;
-}
-
-/**
- * A card's reply, tagged with the message the card came in, so the server can
- * refuse a second answer to the same question.
- */
-function bindReplyToMessage(
-  send: ThreadPrimitiveSubmit | undefined,
-  messageId: string,
-): PrimitiveSubmit | undefined {
-  return send ? (content) => send(content, { answersQuestion: messageId }) : undefined;
 }
 
 function useRespondingFlash(messages: ChatMessageView[], isBusy: boolean): boolean {
@@ -106,6 +103,7 @@ export const StudioChatMessages = memo(function StudioChatMessages({
   trailingStatus,
   showAssistantAvatar = true,
   onPrimitiveSubmit,
+  earlierHistory,
   tabIndex,
   role,
   "aria-label": ariaLabel,
@@ -167,6 +165,11 @@ export const StudioChatMessages = memo(function StudioChatMessages({
    */
   onPrimitiveSubmit?: ThreadPrimitiveSubmit;
   /**
+   * Older history still on the server, for a thread loaded a page at a time
+   * (`ChatSession.earlierHistory`). Offered above the oldest loaded turn.
+   */
+  earlierHistory?: ChatEarlierHistory;
+  /**
    * Makes the scroller itself a tab stop, for a host whose thread can hold
    * nothing focusable (plain-text replies): without one, arrow keys and Page
    * Up/Down cannot scroll it. Pair it with `scroll-focus-ring` in `className`.
@@ -202,6 +205,10 @@ export const StudioChatMessages = memo(function StudioChatMessages({
   // `primitiveHistory` runs for the dock's artifacts panel, so the two surfaces
   // cannot disagree about a card they both render.
   const laterReplies = useMemo(() => laterUserReplies(shownMessages), [shownMessages]);
+  // Many notices in a row from the control plane read as one row (`NoticeRun`).
+  const threadItems = useMemo(() => groupNoticeRuns(shownMessages), [shownMessages]);
+  // A push a later push of the same branch replaced collapses its card.
+  const supersededPrCycles = useMemo(() => supersededPrCycleParts(shownMessages), [shownMessages]);
   const threadPlanIdentities = useMemo(
     () =>
       new Set(
@@ -216,13 +223,19 @@ export const StudioChatMessages = memo(function StudioChatMessages({
   // thinking card unfolds, a primitive finishes loading and grows — the thread
   // gets taller with no new message, and the bottom slides out of view. The
   // list's own height is what has to be watched.
-  useStickToBottom(listRef, bottomRef, autoScroll, [
-    messages.length,
-    isThinking,
-    hasTrailingAsk,
-    hasTrailingStatus,
-    hasActivity,
-  ]);
+  //
+  // The newest message's id, not the count: loading older history raises the
+  // count too, and that must leave the operator where they are reading.
+  const { awayFromBottom } = useStickToBottom(
+    listRef,
+    bottomRef,
+    autoScroll,
+    [messages[messages.length - 1]?.id ?? null, isThinking, hasTrailingAsk, hasTrailingStatus, hasActivity],
+    messages[0]?.id ?? null,
+  );
+  const jumpToLatest = () => {
+    if (bottomRef.current) scrollScrollerToBottom(bottomRef.current, "smooth");
+  };
 
   const busyState: BaxterAvatarState = thinkingActivity === "typing" ? "typing" : "thinking";
   const activeState: BaxterAvatarState = isThinking ? busyState : responding ? "responding" : "idle";
@@ -272,7 +285,7 @@ export const StudioChatMessages = memo(function StudioChatMessages({
         );
         const hasNonTextParts = nonTextParts.length > 0;
         const laterUserReply = laterReplies.get(message.id) ?? null;
-        const submitReply = bindReplyToMessage(onPrimitiveSubmit, message.id);
+        const submitReply = replyFor(onPrimitiveSubmit, message.id);
         const partsSize = widestPrimitiveSize(nonTextParts);
         const leadingReasoning = leadingParts.length ? (
           <PrimitiveParts parts={leadingParts} onSubmit={onPrimitiveSubmit} laterUserReply={null} />
@@ -339,6 +352,11 @@ export const StudioChatMessages = memo(function StudioChatMessages({
                     <MarkdownContent content={body} />
                   </div>
                 )}
+                {message.queued ? (
+                  <p className="lg-chat-queued-note" role="status">
+                    Queued: sends when {assistantLabel} finishes this turn
+                  </p>
+                ) : null}
                 {/* Copy only: forking or filing what the operator typed is not
                     something any surface offers. */}
                 <ChatMessageActions message={message} body={body} handlers={NO_MESSAGE_HANDLERS} />
@@ -379,7 +397,7 @@ export const StudioChatMessages = memo(function StudioChatMessages({
             {hasNonTextParts ? (
               <PrimitiveParts
                 parts={nonTextParts}
-                onSubmit={submitReply}
+                submitFor={submitReply}
                 laterUserReply={laterUserReply}
               />
             ) : null}
@@ -411,7 +429,7 @@ export const StudioChatMessages = memo(function StudioChatMessages({
                     <div className="lg-chat-assistant-cards">
                       <PrimitiveParts
                         parts={nonTextParts}
-                        onSubmit={submitReply}
+                        submitFor={submitReply}
                         laterUserReply={laterUserReply}
                       />
                     </div>
@@ -422,7 +440,7 @@ export const StudioChatMessages = memo(function StudioChatMessages({
                 {hasNonTextParts && !cardIsTheReply ? (
                   <PrimitiveParts
                     parts={nonTextParts}
-                    onSubmit={submitReply}
+                    submitFor={submitReply}
                     laterUserReply={laterUserReply}
                   />
                 ) : null}
@@ -448,12 +466,26 @@ export const StudioChatMessages = memo(function StudioChatMessages({
       aria-label={ariaLabel}
     >
       {leadingContent}
-      {shownMessages.map((message) => (
-        <Fragment key={message.id}>
-          {renderTurn(message)}
-          {afterTurn?.(message)}
-        </Fragment>
-      ))}
+      <EarlierHistoryRow history={earlierHistory} />
+      <SupersededPrCycles.Provider value={supersededPrCycles}>
+        {threadItems.map((item) =>
+          item.kind === "message" ? (
+            <Fragment key={item.message.id}>
+              {renderTurn(item.message)}
+              {afterTurn?.(item.message)}
+            </Fragment>
+          ) : (
+            // Keyed by the run's first notice, so a notice joining the run
+            // keeps it open or closed as the operator left it.
+            <Fragment key={item.messages[0].id}>
+              <NoticeRun messages={item.messages} renderTurn={renderTurn} />
+              {item.messages.map((message) => (
+                <Fragment key={message.id}>{afterTurn?.(message)}</Fragment>
+              ))}
+            </Fragment>
+          ),
+        )}
+      </SupersededPrCycles.Provider>
       {trailingActivity}
       {hasTrailingAsk ? (
         <div key="lg-chat-trailing-ask" className="lg-chat-turn lg-chat-turn--assistant lg-chat-turn--ask">
@@ -465,6 +497,7 @@ export const StudioChatMessages = memo(function StudioChatMessages({
                 <BaxterAvatar variant="head" state="idle" label={assistantLabel} />
               </div>
             ) : null}
+            <div className="lg-chat-ask-cue bud">Waiting on you</div>
             {trailingAsk}
           </div>
         </div>
@@ -533,6 +566,7 @@ export const StudioChatMessages = memo(function StudioChatMessages({
           </div>
         </div>
       ) : null}
+      {autoScroll ? <JumpToLatest visible={awayFromBottom} onJump={jumpToLatest} /> : null}
       <div ref={bottomRef} className="lg-chat-messages-tail ticket-studio-messages-tail" aria-hidden />
     </div>
   );
@@ -651,6 +685,15 @@ export function StudioChatComposer({
         .join(" ")}
     >
       {commands ? <ComposerNotes commands={commands} /> : null}
+      {/*
+        ux-ok: the drop path below is paired with a keyboard-reachable picker —
+        ComposerAttachButton (client/src/components/chat/ComposerAttachments.tsx),
+        rendered in the toolbar under this same `onFiles` gate, which owns the
+        hidden file input and calls the same onFiles a drop calls. Rule 7
+        cannot see it: ts_ux_states_check.cjs:793 tests /type\s*=\s*["']file["']/
+        against this file's own text, so an imported component is invisible to
+        it. The input is deliberately NOT duplicated here.
+      */}
       <div
         className={["lg-chat-composer", dropActive ? "lg-chat-composer--drop" : ""]
           .filter(Boolean)
@@ -738,6 +781,9 @@ export function StudioChatComposer({
           />
         </div>
         <div className="lg-chat-composer-toolbar">
+          {/* Ahead of the send control in tab order, and gated on the same prop
+              the drop path is, so no caller can wire a drop with no picker. */}
+          {onFiles ? <ComposerAttachButton onFiles={onFiles} disabled={disabled} /> : null}
           {toolbar}
           <div className="lg-chat-composer-spacer" />
           {showShortcut && !showStop ? (

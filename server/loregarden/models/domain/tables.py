@@ -1324,6 +1324,15 @@ class TicketStudioSession(SQLModel, table=True):
     # survey findings the scoper produced from them (see ReferenceRepo).
     reference_repo_ids_json: str = "[]"
     survey_json: str = "[]"
+    # The workspaces this plan spans (validated against `workspaces` on write;
+    # the session's own is always one of them), the approved planning-document
+    # index, and the commit ledger. The ledger is
+    # `{"items": {ref: external_id}, "edges": [...], "total_items", "total_edges"}`
+    # and is written per item and per edge as the commit lands them, so a
+    # concurrent session read sees the progress a half-commit's recovery needs.
+    plan_workspaces_json: str = "[]"
+    documents_json: str = "[]"
+    commit_ledger_json: str = "{}"
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow)
 
@@ -1362,6 +1371,11 @@ class TicketStudioMessage(SQLModel, table=True):
     # selects the prompt AND how the reply is applied to the session, so the
     # background worker can finish a turn it did not start.
     turn_mode: str = ""
+    # The draft ref a scope turn expands, "" for a whole-draft replace. On the
+    # TURN rather than the request, for the same reason `turn_mode` is: the
+    # background worker folds the reply in and has to know which of the two this
+    # was, or a merge turn silently replaces the whole plan.
+    expand_ref: str = ""
     # Ordered ChatPart JSON (see chat_primitives). Empty when the turn is plain text.
     parts_json: str = "[]"
     created_at: datetime = Field(default_factory=utcnow)

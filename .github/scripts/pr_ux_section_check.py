@@ -29,18 +29,31 @@ import re
 import sys
 from pathlib import Path
 
+# The field parser is repo vocabulary owned by neither gate, so both read it from
+# one sibling module (lg-carry-product-3286). Resolved from this file, never from
+# the working directory, and `sys.path` is restored after the import so no other
+# module in this directory becomes importable by bare name for the rest of the
+# process.
+_HERE = str(Path(__file__).resolve().parent)
+_HERE_WAS_ON_PATH = _HERE in sys.path
+if not _HERE_WAS_ON_PATH:
+    sys.path.insert(0, _HERE)
+try:
+    from body_fields import fields as _body_fields  # noqa: E402
+finally:
+    if not _HERE_WAS_ON_PATH:
+        sys.path.remove(_HERE)
+
 SURFACE_DIRS = ("client/src/pages/", "client/src/components/")
 SURFACE_SUFFIXES = (".tsx", ".css")
 FIELDS = ("Question", "Action", "Real data")
+WAIVER = "No user-visible change"
 MIN_ANSWER = 10
 MIN_WAIVER = 20
 
 _COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
 _SECTION = re.compile(r"^#{2,3}\s*User-facing surfaces\s*$", re.IGNORECASE | re.MULTILINE)
 _NEXT_HEADING = re.compile(r"^#{1,3}\s", re.MULTILINE)
-_FIELD = re.compile(
-    r"^\s*[-*]?\s*\*\*(?P<name>[^*]+?)\s*[.:]?\*\*\s*[.:]?\s*(?P<value>.*)$", re.MULTILINE
-)
 
 
 def is_surface(path: str) -> bool:
@@ -74,7 +87,7 @@ def problems(body: str, changed: list[str]) -> list[str]:
     if section is None:
         return [f"{named}, and its description has no '## User-facing surfaces' section."]
 
-    fields = {m["name"].strip().lower(): m["value"] for m in _FIELD.finditer(section)}
+    fields = _body_fields(section, (*FIELDS, WAIVER))
     waiver = fields.get("no user-visible change")
     if waiver is not None:
         if _answered(waiver, MIN_WAIVER):

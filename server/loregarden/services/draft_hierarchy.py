@@ -24,6 +24,25 @@ _TASK_RANK = _CHAIN_RANK[WorkItemType.TASK]
 _ROOT_KEY = "root"
 _ROOT_RANK = -1
 
+#: An initiative sits ABOVE the chain: it parents layers and nothing parents it,
+#: so it has no chain rank of its own. It needs a distinct sentinel all the same,
+#: because `_CHAIN_RANK.get` answers None for an initiative AND for a bug, and
+#: those are opposite answers — a bug takes no children at all, while an
+#: initiative takes milestones, features and bugs directly (VALID_HIERARCHY).
+#: Collapsing the two is R6: `find_hierarchy_violations` accepted an item under
+#: an initiative while `repair_draft_hierarchy` rejected every one of them.
+_INITIATIVE_RANK = -2
+
+#: The deepest chain layer an initiative may parent DIRECTLY, from
+#: VALID_HIERARCHY[INITIATIVE]. Anything deeper gains the layers between.
+_INITIATIVE_DIRECT_RANK = _CHAIN_RANK[WorkItemType.FEATURE]
+
+#: Types that may sit at the root of a draft with no session parent work item.
+#: An initiative belongs here: it is the root a decomposed brief produces.
+ROOT_WORK_ITEM_TYPES = frozenset(
+    {WorkItemType.MILESTONE, WorkItemType.FEATURE, WorkItemType.INITIATIVE}
+)
+
 SYNTHESIZED_NOTE = (
     "Added automatically to keep the milestone → feature → capability → task hierarchy "
     "intact. Rename, split, or re-parent it before committing."
@@ -38,11 +57,31 @@ class DraftHierarchyError(ValueError):
         super().__init__("; ".join(violations))
 
 
+def _rank_of(work_item_type: WorkItemType | None) -> int | None:
+    """This type's place in the chain: the initiative sentinel, a chain rank, or
+    None for a bug, which takes no children of its own."""
+    if work_item_type is None:
+        return _ROOT_RANK
+    if work_item_type == WorkItemType.INITIATIVE:
+        return _INITIATIVE_RANK
+    return _CHAIN_RANK.get(work_item_type)
+
+
 def _missing_ranks(parent_rank: int | None, child_type: WorkItemType) -> list[int] | None:
     """Chain ranks to insert between parent and child; None when no insertion helps."""
     if parent_rank is None:
         # Parent is a bug — a leaf that never takes children.
         return None
+    if child_type == WorkItemType.INITIATIVE:
+        # Nothing parents an initiative, and no insertion can make one legal.
+        return [] if parent_rank == _ROOT_RANK else None
+    if parent_rank == _INITIATIVE_RANK:
+        if child_type == WorkItemType.BUG:
+            return []
+        child_rank = _CHAIN_RANK[child_type]
+        if child_rank <= _INITIATIVE_DIRECT_RANK:
+            return []
+        return list(range(_INITIATIVE_DIRECT_RANK, child_rank))
     if child_type == WorkItemType.BUG:
         if parent_rank == _ROOT_RANK:
             return [_CHAIN_RANK[WorkItemType.MILESTONE]]
@@ -146,13 +185,50 @@ def find_hierarchy_violations(
                     f"session's parent work item ({parent_type.value}); "
                     f"allowed there: {[t.value for t in allowed]}"
                 )
-        elif item.work_item_type not in {WorkItemType.MILESTONE, WorkItemType.FEATURE}:
+        elif item.work_item_type not in ROOT_WORK_ITEM_TYPES:
             violations.append(
-                f"{item.ref} ({item.work_item_type.value}) must be a milestone or feature "
-                "to sit at the root when the session has no parent work item"
+                f"{item.ref} ({item.work_item_type.value}) must be an initiative, milestone "
+                "or feature to sit at the root when the session has no parent work item"
             )
 
     return violations
+
+
+def _initiative_root_ref(items: list[TicketStudioDraftItem]) -> str:
+    """The ref of this draft's single parentless initiative, or "" if it has none.
+
+    A decomposed brief produces one initiative at the root and everything else
+    beneath it, and `VALID_HIERARCHY[INITIATIVE]` takes a milestone, a feature or a
+    bug directly. So a draft that already HAS that root and leaves another item
+    parentless has forgotten a `parent_ref`, not asked for a second root -- and the
+    repair's own answer before this was to synthesize a milestone beside the
+    initiative. Measured on a real scope turn over four plan workspaces: three
+    parentless items grew three such milestones, taking a 10-milestone plan to 13.
+
+    Only when there is EXACTLY one: two initiatives give no answer to "under which",
+    and `find_hierarchy_violations` already lets a lone milestone or feature root
+    stand on its own.
+    """
+    roots = [
+        item
+        for item in items
+        if not item.parent_ref and item.work_item_type == WorkItemType.INITIATIVE
+    ]
+    return roots[0].ref if len(roots) == 1 else ""
+
+
+def _adopt_parentless_items(items: list[TicketStudioDraftItem]) -> None:
+    """Put every parentless item under the draft's lone initiative root, in place.
+
+    A no-op when the draft has no single initiative root, which leaves a lone
+    milestone or feature root standing as `find_hierarchy_violations` allows.
+    """
+    initiative_ref = _initiative_root_ref(items)
+    if not initiative_ref:
+        return
+    for item in items:
+        if not item.parent_ref and item.ref != initiative_ref:
+            item.parent_ref = initiative_ref
 
 
 def repair_draft_hierarchy(
@@ -187,16 +263,18 @@ def repair_draft_hierarchy(
     wrappers: dict[tuple[str, int], TicketStudioDraftItem] = {}
     violations: list[str] = []
 
+    _adopt_parentless_items(items)
+
     for item in items:
         if item.parent_ref:
             parent_item = by_ref[item.parent_ref]
             parent_key = parent_item.ref
-            parent_rank = _CHAIN_RANK.get(parent_item.work_item_type)
+            parent_rank = _rank_of(parent_item.work_item_type)
             parent_label = f"{parent_item.ref} ({parent_item.work_item_type.value})"
             parent_title = parent_item.title
         else:
             parent_key = _ROOT_KEY
-            parent_rank = _CHAIN_RANK.get(parent_type) if parent_type else _ROOT_RANK
+            parent_rank = _rank_of(parent_type)
             parent_label = (
                 f"the session's parent work item ({parent_type.value})"
                 if parent_type
@@ -226,6 +304,14 @@ def repair_draft_hierarchy(
                     title=parent_title,
                     description=root_description if is_root_milestone else SYNTHESIZED_NOTE,
                     priority=item.priority,
+                    # The wrapper exists to hold THIS item, so it belongs in that
+                    # item's workspace. Left empty it landed in the session's own
+                    # instead, and the commit then refused the child it was built
+                    # for — `_validated_parent` allows no cross-workspace parent
+                    # link. Measured on a real plan: one lore-eden task gained a
+                    # loregarden feature and capability above it, and the commit
+                    # died after creating them.
+                    workspace_slug=item.workspace_slug,
                     selected=True,
                 )
                 wrappers[key] = wrapper

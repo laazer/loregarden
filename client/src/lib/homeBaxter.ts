@@ -9,13 +9,13 @@ export function chatPath(): string {
 }
 
 /**
- * The shareable URL of one Baxter thread. A session id resolves only within its
- * scope's archive (`lib/chatScope`), so the scope is part of the link.
+ * The shareable URL of one Baxter thread. The id alone names it: the chat page
+ * asks the server which archive it lives in (`baxterChatApi.threadScope`).
  * An empty id is the chat page itself.
  */
-export function chatSessionPath(scope: string, sessionId: string): string {
+export function chatSessionPath(sessionId: string): string {
   if (!sessionId) return chatPath();
-  return `/chat/${encodeURIComponent(sessionId)}?scope=${encodeURIComponent(scope)}`;
+  return `/chat/${encodeURIComponent(sessionId)}`;
 }
 
 export function takeHomeBaxterPrompt(): string {
@@ -37,6 +37,24 @@ export function stashHomeBaxterPrompt(prompt: string): void {
     /* silent-ok: private mode blocks sessionStorage; the chat still opens, the
        draft simply does not prefill, and the user retypes it. */
   }
+}
+
+/**
+ * The workspaces picked in Home's composer, carried to the chat page with the
+ * prompt so the hand-off's new thread covers them (`lib/chatWorkspaces`).
+ * Held in memory beside the files, for the same one in-app navigation; `null`
+ * is "nothing picked", which keeps the chat page's own scope.
+ */
+let stashedWorkspaces: string[] | null = null;
+
+export function stashHomeBaxterWorkspaces(slugs: readonly string[] | null): void {
+  stashedWorkspaces = slugs === null ? null : [...slugs];
+}
+
+export function takeHomeBaxterWorkspaces(): string[] | null {
+  const slugs = stashedWorkspaces;
+  stashedWorkspaces = null;
+  return slugs;
 }
 
 /**

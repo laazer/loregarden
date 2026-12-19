@@ -28,6 +28,7 @@ from loregarden.services.invariant_registry import LANDINGS_CARRY_THE_WORK
 from loregarden.services.invariants import run_invariant
 from loregarden.services.land_ticket import LandSkip, land_ticket, landing_would_succeed
 from loregarden.services.landing_carried_work import carries_own_work
+from loregarden.services.landing_state import land
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.target_branch import resolve_target_branch
 from sqlmodel import Session
@@ -310,6 +311,21 @@ def test_a_done_ticket_whose_branch_carries_its_work_is_not_a_violation(
     commit_on(repo, ticket.branch, "feature.py", "work\n")
     _wrote(session, ticket, WROTE)
     assert land_ticket(session, ticket, workspace).ok
+    _done(session, ticket, days_from_since=1)
+
+    assert run_invariant(session, LANDINGS_CARRY_THE_WORK).found == 0
+
+
+def test_a_top_level_tickets_publish_on_record_is_its_landing_after_the_branch_is_gone(
+    session, workspace, repo
+):
+    """`publish_tree` records a top-level ticket's landing on its own branch, and
+    its target is the base. Once the merged PR's branch is deleted, reading only
+    the target reported lg-inbox-organized-2738, lg-baxter-chat-2742 and
+    lg-new-chat-2962 as done with nothing landed."""
+    ticket = make_tree_ticket(session, workspace, "lg-solo-3")
+    _wrote(session, ticket, WROTE)
+    land(session, ticket, sha=_sha(repo, "main"), branch=ticket.branch, source=ticket.branch)
     _done(session, ticket, days_from_since=1)
 
     assert run_invariant(session, LANDINGS_CARRY_THE_WORK).found == 0

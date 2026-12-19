@@ -114,6 +114,14 @@ interface UiState {
    * decides what that agent's snapshot and ticket refs cover.
    */
   chatScope: string;
+  /**
+   * The workspaces a new global thread will be focused on, picked in the
+   * composer (`lib/chatWorkspaces`); `[]` is every workspace. Meaningful only
+   * while `chatScope` is the unfocused global scope, and cleared whenever the
+   * scope moves. Not persisted: after a reload a new global chat starts on
+   * every workspace, and the picker says so.
+   */
+  newChatWorkspaceSlugs: string[];
   hiveSkin: HiveSkinId;
   /** Hive's view: the office floor, or the station map of agent tool calls. */
   hiveView: HiveView;
@@ -232,6 +240,8 @@ interface UiState {
   setEditorFilePath: (path: string | null) => void;
   rememberEditorFile: (key: string, path: string) => void;
   setChatScope: (scope: string) => void;
+  /** Point new chats at `scope`, focused on `globalSlugs` when it is the global scope. */
+  setNewChatWorkspaces: (scope: string, globalSlugs: string[]) => void;
   setBranchTriageWorkspaceSlug: (slug: string) => void;
   setBranchTriageBranch: (branch: string) => void;
   requestBaxterChatReset: () => void;
@@ -305,6 +315,7 @@ export const useUiStore = create<UiState>()(
       editorRecentFiles: {},
       branchTriageWorkspaceSlug: "",
       chatScope: "",
+      newChatWorkspaceSlugs: [],
       hiveSkin: DEFAULT_HIVE_SKIN,
       hiveView: "office",
       hiveSpeedIndex: hiveSpeedIndexFor(DEFAULT_HIVE_SPEED_MULTIPLIER),
@@ -405,8 +416,12 @@ export const useUiStore = create<UiState>()(
         set((state) =>
           !state.chatScope || state.chatScope === chatScope
             ? { chatScope }
-            : { chatScope, baxterChatSessionId: "" },
+            : { chatScope, baxterChatSessionId: "", newChatWorkspaceSlugs: [] },
         ),
+      setNewChatWorkspaces: (chatScope, newChatWorkspaceSlugs) => {
+        get().setChatScope(chatScope);
+        set({ newChatWorkspaceSlugs });
+      },
       setBranchTriageWorkspaceSlug: (branchTriageWorkspaceSlug) =>
         set({ branchTriageWorkspaceSlug }),
       setBranchTriageBranch: (branchTriageBranch) => set({ branchTriageBranch }),

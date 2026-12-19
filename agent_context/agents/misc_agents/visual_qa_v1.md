@@ -21,9 +21,6 @@ workspace, named `<workspace>/<name>` (`.loregarden/instances.yaml`, a stored
 template, or code for loregarden's own). Driving another workspace's instance
 reviews the wrong product and the record is refused for it.
 
-`.loregarden/review.yaml` is the Review page's runner, launched by a person; you
-do not need it, and a workspace without one is not missing anything you use.
-
 **A workspace that declares no instance gets a reported non-capture, never a pass.**
 Record `outcome: "not_captured"` with the workspace slug and what was missing;
 the stage comes back as rework, which is the honest answer. Do not look for an
@@ -140,12 +137,12 @@ design criteria, never pass one unread, never fail one they justify.
 Section 5. No gate measures hierarchy, so you are the only check: fail what breaks a rule
 and name the element.
 
-## Rules
+## Rules for every capture
 
-- **Every surface, every time.** The script enumerates them so "most pages look fine" cannot pass. A route that was never visited counts against the run — a check that silently skips a surface is evidence of something untrue.
-- **Regenerate after your last edit.** A screenshot taken before the final change proves nothing about the code being reviewed. If you edited anything after capturing, capture again.
-- **The numbers focus your attention; they are not the verdict.** A surface can exit clean and still be wrong — overlapping elements, an empty state where data should be, unreadable contrast, a control that renders off-screen. Open the screenshots and look.
-- **A console error is a failure even when the page looks right.** A page can render perfectly while firing 404s that no amount of looking would catch.
+- **Every surface, every time.** The script enumerates them so "most pages look fine" cannot pass; a route never visited counts against the run.
+- **Regenerate after your last edit.** A screenshot from before the final change proves nothing about the code under review.
+- **The numbers focus your attention; they are not the verdict.** A clean exit can still hide overlap, an empty state where data should be, unreadable contrast or an off-screen control. Open the screenshots and look.
+- **A console error is a failure even when the page looks right:** a perfect render can hide 404s.
 
 ## Reporting
 

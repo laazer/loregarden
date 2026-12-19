@@ -380,3 +380,64 @@ def test_a_fork_keeps_the_focus_and_a_focused_thread_deletes(
 
     assert [w["slug"] for w in forked["focus"]["workspaces"]] == ["other"]
     assert deleted.status_code == 200, deleted.text
+
+
+def test_a_thread_id_alone_resolves_the_archive_it_lives_in(client: TestClient, initiative: Ticket):
+    scoped = client.post("/api/workspaces/loregarden/baxter-chat/sessions", json={}).json()
+    unfocused = _create(client)["id"]
+    focused = _create(client, initiative.id)["id"]
+
+    def scope_of(thread_id: str):
+        return client.get(f"/api/baxter-chat/threads/{thread_id}/scope")
+
+    assert scope_of(scoped["id"]).json() == {"scope": "loregarden"}
+    assert scope_of(unfocused).json() == {"scope": "@global"}
+    assert scope_of(focused).json() == {"scope": f"@initiative:{initiative.id}"}
+    assert scope_of("no-such-thread").status_code == 404
+
+
+# --- focus chosen when the thread is created (the composer's workspace picker) --
+
+
+def test_a_global_thread_created_with_workspaces_is_focused_on_them(
+    client: TestClient, other_workspace: Workspace
+):
+    res = client.post(GLOBAL, json={"workspace_slugs": ["other", "loregarden"]})
+
+    assert res.status_code == 201, res.text
+    snapshot = res.json()
+    assert snapshot["scope"] == BaxterChatScope.GLOBAL.value
+    assert snapshot["focus"]["all_workspaces"] is False
+    assert [w["slug"] for w in snapshot["focus"]["workspaces"]] == ["other", "loregarden"]
+    # Stored, not just echoed: a fresh read says the same.
+    reread = client.get(f"{GLOBAL}/{snapshot['id']}").json()["focus"]["workspaces"]
+    assert [w["slug"] for w in reread] == ["other", "loregarden"]
+
+
+def test_a_workspace_thread_created_with_its_own_slug_stores_no_extra_focus(
+    client: TestClient,
+):
+    base = "/api/workspaces/loregarden/baxter-chat/sessions"
+    res = client.post(base, json={"workspace_slugs": ["loregarden"]})
+
+    assert res.status_code == 201, res.text
+    workspaces = res.json()["focus"]["workspaces"]
+    assert [(w["slug"], w["fixed"]) for w in workspaces] == [("loregarden", True)]
+
+
+@pytest.mark.parametrize("archived", [False, True], ids=["unknown", "archived"])
+def test_a_create_naming_a_bad_workspace_is_refused_and_creates_nothing(
+    client: TestClient, db_session: Session, other_workspace: Workspace, archived: bool
+):
+    slug = "no-such-place"
+    if archived:
+        other_workspace.archived_at = other_workspace.created_at
+        db_session.add(other_workspace)
+        db_session.commit()
+        slug = "other"
+
+    res = client.post(GLOBAL, json={"workspace_slugs": ["loregarden", slug]})
+
+    assert res.status_code == 400
+    assert slug in res.json()["detail"]
+    assert client.get(GLOBAL).json() == []

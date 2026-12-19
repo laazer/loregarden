@@ -39,6 +39,8 @@ from loregarden.services.agent_ticket_filing import (
     record_filing,
 )
 from loregarden.services.discovered_work import record_discovery
+from loregarden.services.finding_intake import Filing, intake_filing
+from loregarden.services.finding_triage import place_in_triage, refuse_agent_reparent
 from loregarden.services.initiative_appetite import (
     appetite_for_new_initiative,
     refuse_appetite_on_non_initiative,
@@ -140,6 +142,27 @@ class TicketCreateArgs(BaseModel):
     blueprint is shaped to it; this is how that is reachable in the same call. Refused
     on any other work_item_type. 1 or more.
     """
+    distinct_from: list[str] = []
+    """For a pipeline agent's finding: the open tickets the filing was refused as reading like,
+    when this is a different defect. Name every one the refusal listed. The same defect is
+    recorded on that ticket with loregarden_record_occurrence instead.
+    """
+    distinct_reason: str = ""
+    """With distinct_from: how this defect differs from the tickets it names."""
+    split_from_scope: str = ""
+    """For the role writing the scope of the ticket you are on (scoper, planner, spec,
+    ui-design), when that ticket cannot hold all of it (its criteria are at the cap, or it
+    is too broad for one pass): which of its scope this ticket carries. It is filed beside
+    that ticket and decided follow_up at once, so their parent waits for it. Leave empty
+    for a finding.
+    """
+    observation: str = ""
+    """Required for a pipeline agent's finding (not for split_from_scope): what shows the defect
+    is live, such as a run id, a row id, a PR, or a log line, or exactly 'reasoned, not
+    observed' if you reasoned it from code. A reasoned finding is filed in the workspace's
+    'Findings to triage' milestone, not beside your ticket, and only a person moves it into a
+    milestone.
+    """
 
 
 @dataclass(frozen=True)
@@ -147,6 +170,8 @@ class FiledTicket:
     ticket: Ticket
     #: Where a supervised run's filing was moved to, when it was ("" when not).
     placed: str = ""
+    #: For a run's finding: the files it names that its source ticket's runs changed.
+    own_work_paths: tuple[str, ...] = ()
 
 
 def _work_item_type(raw: str) -> WorkItemType:
@@ -196,10 +221,28 @@ def _create(session: Session, args: TicketCreateArgs, caller: Caller) -> FiledTi
     run = filing_run(session, caller.run_id) if caller.orchestrated else None
     placed = ""
     on_insert = None
+    intake = None
     if run is not None:
         check_filing_budget(session, run)
-        on_insert = partial(record_discovery, session, run)
-        placement = place_finding(session, run, parent_ticket_id, work_item_type)
+        intake = intake_filing(
+            session,
+            run,
+            Filing(
+                workspace_slug=args.workspace_slug,
+                title=args.title,
+                description=args.description,
+                distinct_from=args.distinct_from,
+                distinct_reason=args.distinct_reason,
+                split_from_scope=args.split_from_scope,
+                observation=args.observation,
+            ),
+        )
+        on_insert = partial(record_discovery, session, run, intake=intake)
+        placement = (
+            place_in_triage(session, args.workspace_slug, work_item_type)
+            if intake.observed is False
+            else place_finding(session, run, parent_ticket_id, work_item_type)
+        )
         parent_ticket_id, work_item_type, placed = (
             placement.parent_ticket_id,
             placement.work_item_type,
@@ -224,7 +267,11 @@ def _create(session: Session, args: TicketCreateArgs, caller: Caller) -> FiledTi
     appetite_for_new_initiative(session, ticket.id, args.appetite_cycles)
     if run is not None:
         record_filing(session, run, ticket)
-    return FiledTicket(ticket=ticket, placed=placed)
+    return FiledTicket(
+        ticket=ticket,
+        placed=placed,
+        own_work_paths=tuple(intake.own_work_paths) if intake else (),
+    )
 
 
 def _filed_reply(_session: Session, filed: FiledTicket) -> dict[str, Any]:
@@ -237,6 +284,17 @@ def _filed_reply(_session: Session, filed: FiledTicket) -> dict[str, Any]:
         "legacy_external_id": ticket.legacy_external_id,
         "title": ticket.title,
         **({"placed": filed.placed} if filed.placed else {}),
+        **(
+            {
+                "own_work_paths": list(filed.own_work_paths),
+                "own_work": (
+                    "This names files the ticket you are working on changed: it is that "
+                    "ticket's own work, and its spec will be asked to amend it."
+                ),
+            }
+            if filed.own_work_paths
+            else {}
+        ),
     }
 
 
@@ -457,6 +515,8 @@ def _update(session: Session, args: TicketUpdateArgs, caller: Caller) -> Ticket:
         # dropped as falsy.
         parent = args.parent.strip()
         fields["parent_ticket_id"] = resolver.resolve_ticket(ticket_id=parent).id if parent else ""
+        if caller.orchestrated:
+            refuse_agent_reparent(session, ticket, fields["parent_ticket_id"])
     if not fields and caller.transport is not Transport.REST:
         # An agent told "done" for a call that changed nothing is the failure
         # this refusal exists for. The page's empty PATCH answers with the

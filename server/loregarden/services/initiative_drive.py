@@ -11,8 +11,10 @@ autopilot tick checks it for a stall condition it has not woken for yet:
 - the autopilot's circuit breaker paused it;
 - a plan item went blocked;
 - a done item's work has sat off main past `DRIVE_LANDING_STALL_SECONDS`;
+- a done item's carrying PR fails a required check on its current head;
 - the autopilot is on, nothing is in flight, and every ready item it tried was refused;
-- the thread's own commits sit unpushed in a workspace that pushes (a publish failed);
+- the thread's own commits sit unpushed in a workspace that pushes (a publish failed),
+  in its run's worktree or in a checkout it added on a branch a done item ships in;
 - the thread's latest turn failed, and the operator did not stop it.
 
 A new condition starts an unprompted turn on the initiative's triage thread
@@ -53,6 +55,8 @@ from loregarden.models.domain import (
     InitiativeDriveWake,
     InitiativePlan,
     NodeStatus,
+    ShipViolation,
+    Workspace,
 )
 from loregarden.models.domain.enums import utcnow
 from loregarden.models.domain.initiative_schemas import DoneLedgerView
@@ -64,7 +68,10 @@ from loregarden.services.baxter_chat_run_service import (
 from loregarden.services.baxter_chat_service import latest_pending_turn, touch_chat_session
 from loregarden.services.chat_publish import unpushed_thread_work
 from loregarden.services.chat_wait import outstanding_for
+from loregarden.services.done_ticket_ship import carrying_candidates, failing_ships
+from loregarden.services.drive_side_worktrees import unpushed_side_work
 from loregarden.services.drive_thread_work import abandoned_wait, unlanded_thread_work
+from loregarden.services.git.git_automation_config import base_branch, resolve_git_automation
 from loregarden.services.initiative_done_ledger import done_ledger
 from loregarden.services.initiative_drive_wakes import (
     ledger_counts,
@@ -73,6 +80,8 @@ from loregarden.services.initiative_drive_wakes import (
 )
 from loregarden.services.initiative_graph import PlanContext, build_plan
 from loregarden.services.initiative_service import load_initiative
+from loregarden.services.publish_ref import publish_ref_for
+from loregarden.services.workspace_paths import resolve_workspace_root
 from sqlmodel import Session, col, select
 
 logger = logging.getLogger(__name__)
@@ -143,6 +152,80 @@ def _off_main_conditions(
                 )
             )
     return found
+
+
+#: Failing checks a red-CI condition names before "and N more".
+_CHECKS_NAMED = 5
+
+
+def _ci_failing_conditions(session: Session, ledger: DoneLedgerView) -> list[DriveCondition]:
+    """One condition per done item's carrying PR whose required checks fail on its head.
+
+    Keyed on the head commit, so each push that is still red wakes the thread once,
+    with the checks it failed. Before this the thread learned a push was red only
+    if it had registered a wait on CI itself; on PR #1393 (2026-12-15) the run
+    went red with 17 new failures while the thread's waits sat capped.
+    """
+    done_ids = {item.id for item in (*ledger.landed_not_on_base, *ledger.done_not_landed)}
+    by_pr: dict[str, list[ShipViolation]] = {}
+    for violation in failing_ships(session, done_ids):
+        by_pr.setdefault(violation.pr_url or violation.carrying_branch, []).append(violation)
+    found: list[DriveCondition] = []
+    for pr_key, violations in sorted(by_pr.items()):
+        first = violations[0]
+        checks = first.check_names[:_CHECKS_NAMED]
+        more = len(first.check_names) - len(checks)
+        named = ", ".join(checks) + (f" and {more} more" if more > 0 else "")
+        items = "1 done item" if len(violations) == 1 else f"{len(violations)} done items"
+        found.append(
+            DriveCondition(
+                key=f"{DriveTrigger.CI_FAILING}:{pr_key}:{first.head_sha or named}",
+                trigger=DriveTrigger.CI_FAILING,
+                label=(
+                    f"PR #{first.pr_number} (`{first.carrying_branch}`, carrying {items}) "
+                    f"fails CI on its head{f' {first.head_sha[:9]}' if first.head_sha else ''}: "
+                    f"{named or 'a required check'}"
+                ),
+            )
+        )
+    return found
+
+
+def _side_work_condition(
+    session: Session, ctx: PlanContext, ledger: DoneLedgerView
+) -> DriveCondition | None:
+    """Unpushed commits in a checkout outside the thread's run, on a branch a done item ships in.
+
+    See `drive_side_worktrees`: the thread fixed a tree's PR in a worktree it
+    added itself, committed, and never pushed.
+    """
+    by_workspace: dict[str, set[str]] = {}
+    for item in (*ledger.landed_not_on_base, *ledger.done_not_landed):
+        node = ctx.graph.nodes.get(item.id)
+        if node is None:
+            continue
+        branches = by_workspace.setdefault(node.ticket.workspace_id, set())
+        for branch in carrying_candidates(session, node.ticket):
+            branches.update((branch, publish_ref_for(branch)))
+    for workspace_id, branches in sorted(by_workspace.items()):
+        workspace = session.get(Workspace, workspace_id)
+        if workspace is None or not resolve_git_automation(workspace).push:
+            continue
+        side = unpushed_side_work(
+            resolve_workspace_root(workspace), base_branch(workspace), branches
+        )
+        if side is None:
+            continue
+        commits = "1 commit" if side.commits == 1 else f"{side.commits} commits"
+        return DriveCondition(
+            key=f"{DriveTrigger.THREAD_UNPUSHED}:{side.path}:{side.head}",
+            trigger=DriveTrigger.THREAD_UNPUSHED,
+            label=(
+                f"{commits} in `{side.path}` on top of `{side.onto}` were never pushed "
+                f"(HEAD {side.head[:9]})"
+            ),
+        )
+    return None
 
 
 #: How much of a failed turn's reply a condition label quotes.
@@ -245,6 +328,7 @@ def drive_conditions(
             )
         )
     found.extend(_off_main_conditions(ctx, ledger, now))
+    found.extend(_ci_failing_conditions(session, ledger))
     ready = ledger.open_by_status.get(NodeStatus.READY, [])
     latest = _latest_event(session, plan.initiative_id)
     if plan.autopilot and ready and latest is not None and latest.action == AutopilotAction.IDLE:
@@ -265,6 +349,10 @@ def drive_conditions(
                 label=f"This thread's {commits} on `{unpushed.branch}` were never pushed",
             )
         )
+    if unpushed is None:
+        side = _side_work_condition(session, ctx, ledger)
+        if side is not None:
+            found.append(side)
     unlanded = None if unpushed is not None else _unlanded_condition(session, thread, now)
     for condition in (
         _failed_turn_condition(session, thread),

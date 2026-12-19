@@ -17,11 +17,9 @@ written. Over the same read: 113 tickets named that way are done and one
 (lg-reference-sources-1613) is still open, which is why only a *done* ticket's
 trailer is read as delivery — an open ticket's names a commit on the way to it.
 
-Only `on_base_sha` is written. `landed_sha` is a landing loregarden ran, and
-every one is judged by `land_verification_ran` for its receipt; these reached
-the base through GitHub's checks, with no receipt to show, so writing it would
-report each of them. `delivery_of` and the done ledger both read `on_base_sha`
-first, so the ticket still reads "on <base> at <sha>".
+Only `on_base_sha` is written, through `landing_state.deliver` (the ticket is
+``delivered_only``): these reached the base through GitHub's checks, not a
+landing loregarden ran.
 
 Read-only against git: one `git log` per workspace per pass (56 ms over main's
 1467 commits, measured 2026-12-12), and only when the workspace has a done
@@ -40,6 +38,7 @@ from loregarden.models.domain import Ticket, TicketState, Workspace
 from loregarden.services.active_workspaces import active_workspaces
 from loregarden.services.git.git_automation_config import base_branch
 from loregarden.services.git.git_subprocess import run_git
+from loregarden.services.landing_state import deliver
 from loregarden.services.workspace_paths import resolve_workspace_root
 from sqlmodel import Session, col, select
 
@@ -48,7 +47,31 @@ logger = logging.getLogger(__name__)
 #: ``Ticket: <external id>`` on a line of its own, anywhere in a commit message.
 #: Not git's own trailer parser: the line sits at the top of the body as often as
 #: the bottom, and `%(trailers)` only reads the last paragraph.
-_TRAILER = re.compile(r"^Ticket:\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*$", re.MULTILINE)
+#:
+#: Public, because it is the shape this reader will settle and nothing else: the
+#: queue's squash message is composed to conform to it (`merge_queue_squash_names`)
+#: and an invariant asks whether a landed commit satisfies it. A second spelling
+#: of it elsewhere is the defect those two exist to close.
+#:
+#: **It returns the id and only the id.** The capture group *is* the external-id
+#: shape, so nothing this reader hands back can resolve to no ticket — the
+#: charset before it (``[A-Za-z0-9][A-Za-z0-9._-]*``) read
+#: ``Ticket: lg-milestone-that-2463.`` as a name with the period still on it,
+#: and ``Ticket: none`` as a ticket called ``none``, both of which the queue
+#: would then have written onto a squash (lg-carry-product-3303, C8).
+#:
+#: What may follow the id, because main's history carries it: a closing
+#: backtick, a trailing period, and a parenthetical. What may not: anything
+#: else, so ``Ticket: lg-foo-12-bar`` reads as nothing rather than as the
+#: truncated ``lg-foo-12``. The id has to sit immediately after ``Ticket:`` —
+#: ``Ticket: none. … lg-milestone-that-2622 …`` is a real line on main that
+#: declares no ticket and names someone else's, and a reader searching the
+#: whole line would settle that one against a commit that did not deliver it.
+#: `[ \t]`, never `\s`, so MULTILINE cannot let a match cross a line.
+TICKET_TRAILER = re.compile(
+    r"^Ticket:[ \t]*`?([a-z][a-z0-9]*(?:-[a-z0-9]+)*-\d+)`?\.?(?:[ \t]+\([^\n]*)?[ \t]*$",
+    re.MULTILINE,
+)
 
 #: NUL between sha and body, \x01 between commits: a commit message holds
 #: newlines and blank lines, so no line-oriented separator is safe.
@@ -105,7 +128,7 @@ def _named_on_the_base(repo_root: Path, base: str) -> dict[str, str]:
         if not sep:
             continue
         sha = sha.strip()
-        for match in _TRAILER.finditer(body):
+        for match in TICKET_TRAILER.finditer(body):
             newest.setdefault(match.group(1), sha)
     return newest
 
@@ -151,9 +174,7 @@ def record_deliveries(session: Session, deliveries: Sequence[TrailerDelivery]) -
         ticket = delivery.ticket
         if ticket.landed_sha or ticket.on_base_sha:
             continue
-        ticket.on_base_sha = delivery.commit
-        session.add(ticket)
-        written += 1
+        written += deliver(session, ticket, delivery.commit, commit=False)
     if written:
         session.commit()
         logger.info("Recorded %d delivery(ies) a PR put on the base outside the pipeline", written)

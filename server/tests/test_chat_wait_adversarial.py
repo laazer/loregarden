@@ -34,12 +34,15 @@ from loregarden.models.domain.chat_wait_enums import (
 from loregarden.models.domain.chat_wait_tables import ChatWait
 from loregarden.models.domain.enums import utcnow
 from loregarden.services.chat_wait import continuation_blocks, outstanding_for, register
+from loregarden.services.chat_wait_invariant import (
+    outstanding_waits_whose_child_exited,
+    settle_waits_whose_child_exited,
+)
 from loregarden.services.chat_wait_watch import poll_chat_waits, resume_chat_waits
 from loregarden.services.process_identity import IdentityReading, identify, session_of
 from loregarden.services.runs.run_concurrency import TRIAGE_STAGE_KEY
 from loregarden.services.triage_run_service import cancel_triage_turn
 from loregarden.services.triage_service import TRIAGE_AGENT_ID, triage_snapshot
-from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 from tests.factories import make_workspace_ticket
 from tests.test_chat_wait import (
@@ -367,29 +370,41 @@ def test_two_tickets_can_wait_independently(db_session, ticket, tmp_path):
 # ---- R2 unique index / MCP schema ----------------------------------------
 
 
-def test_unique_partial_index_rejects_two_outstanding_rows(db_session, ticket):
+def test_two_outstanding_children_of_one_thread_are_allowed(db_session, ticket):
+    """A turn starts a push and a merge-queue wait; both must be watchable.
+
+    The partial index is a lookup, not a constraint: the refusal of a duplicate
+    lives in `register`, which turns away only a repeat of the same pid.
+    """
     origin = _running_triage(db_session, ticket)
     _settle(db_session, origin)
 
-    def row() -> ChatWait:
+    def row(pid: int) -> ChatWait:
         return ChatWait(
             surface=ChatSurface.TICKET_TRIAGE,
             thread_key=ticket.id,
             origin_run_id=origin.id,
-            pid=1,
+            pid=pid,
             pid_identity="stamp",
             command=COMMAND,
-            log_path="/tmp/a.log",
+            log_path=f"/tmp/{pid}.log",
             registered_at=utcnow(),
             deadline=utcnow() + timedelta(seconds=7200),
             status=ChatWaitStatus.OUTSTANDING,
         )
 
-    db_session.add(row())
+    db_session.add(row(1))
     db_session.commit()
-    db_session.add(row())
-    with pytest.raises(IntegrityError):
-        db_session.commit()
+    db_session.add(row(2))
+    db_session.commit()
+
+    rows = db_session.exec(
+        select(ChatWait).where(
+            ChatWait.thread_key == ticket.id,
+            ChatWait.status == ChatWaitStatus.OUTSTANDING,
+        )
+    ).all()
+    assert sorted(r.pid for r in rows) == [1, 2]
 
 
 def test_two_continued_rows_on_one_thread_are_allowed(db_session, ticket):
@@ -532,7 +547,6 @@ def test_empty_or_missing_log_still_continues(db_session, ticket, tmp_path):
 def test_corrupt_rc_file_continues_with_unknown_exit(db_session, ticket, tmp_path):
     origin = _running_triage(db_session, ticket)
     log_path = _log(tmp_path, rc=None)
-    Path(str(log_path) + ".rc").write_text("not-an-int\n", encoding="utf-8")
     with _child(new_session=True) as child:
         assert register(
             db_session,
@@ -544,11 +558,17 @@ def test_corrupt_rc_file_continues_with_unknown_exit(db_session, ticket, tmp_pat
         _settle(db_session, origin)
         child.kill()
         child.wait()
+        # Written after registering, so it is this child's `.rc` and the reader
+        # reaches the parse — the corrupt text, not a stale-file refusal, is
+        # what makes the exit unknown here.
+        Path(str(log_path) + ".rc").write_text("not-an-int\n", encoding="utf-8")
         poll_chat_waits(db_session, on_unknown=ChatWaitUnknownPolicy.SKIP)
     assert len(_runs_for_ticket(db_session, ticket.id)) == 2
     wait = db_session.exec(select(ChatWait)).one()
     assert wait.exit_code is None
-    joined = "\n".join(continuation_blocks(None, "", COMMAND, str(log_path)))
+    joined = "\n".join(
+        continuation_blocks(None, "", COMMAND, str(log_path), registered_at=wait.registered_at)
+    )
     assert "unknown — no .rc file" in joined
 
 
@@ -743,3 +763,89 @@ def test_snapshot_omits_wait_once_the_wait_is_settled(db_session, ticket, tmp_pa
     snap = triage_snapshot(db_session, ticket)
     assert snap["run_status"] != "waiting"
     assert snap.get("wait") in (None, {})
+
+
+# ---- a dead child held by a later turn (lg-carry-product-3357) ------------
+
+
+def test_a_wait_held_by_a_sibling_turn_is_settled_once_that_turn_finishes(
+    db_session, ticket, tmp_path
+):
+    """Passed over is not stranded: the next poll after the turn ends settles it.
+
+    The hold itself is decided behaviour (lg-carry-product-3302) — a thread may
+    not run two turns at once. What this pins is the other end.
+    """
+    sibling_origin = _ended_triage(db_session, ticket, "run_held_0")
+    busy = _running_triage(db_session, ticket)
+    _continued(db_session, ticket, sibling_origin, busy)
+    with _child(new_session=True) as child:
+        origin, _log_path = _register_live(db_session, ticket, tmp_path, child, rc=0)
+        _settle(db_session, origin)
+        child.kill()
+        child.wait()
+
+        poll_chat_waits(db_session, on_unknown=ChatWaitUnknownPolicy.SKIP)
+        held = db_session.exec(
+            select(ChatWait).where(ChatWait.status == ChatWaitStatus.OUTSTANDING)
+        ).one()
+        assert held.pid == child.pid
+
+        _settle(db_session, busy)
+        poll_chat_waits(db_session, on_unknown=ChatWaitUnknownPolicy.SKIP)
+
+    db_session.refresh(held)
+    assert held.status is not ChatWaitStatus.OUTSTANDING
+
+
+def test_a_dead_childs_wait_past_its_deadline_times_out_even_while_a_turn_runs(
+    db_session, ticket, tmp_path
+):
+    """A thread the drive loop keeps waking always has a turn in flight; without
+    this the row reads `in flight` for a process that exited hours ago."""
+    sibling_origin = _ended_triage(db_session, ticket, "run_stale_0")
+    busy = _running_triage(db_session, ticket)
+    _continued(db_session, ticket, sibling_origin, busy)
+    with _child(new_session=True) as child:
+        origin, _log_path = _register_live(db_session, ticket, tmp_path, child, rc=0)
+        _settle(db_session, origin)
+        child.kill()
+        child.wait()
+        stale = db_session.exec(
+            select(ChatWait).where(ChatWait.status == ChatWaitStatus.OUTSTANDING)
+        ).one()
+        stale.deadline = utcnow() - timedelta(seconds=1)
+        db_session.add(stale)
+        db_session.commit()
+
+        poll_chat_waits(db_session, on_unknown=ChatWaitUnknownPolicy.SKIP)
+
+    db_session.refresh(stale)
+    assert stale.status is ChatWaitStatus.TIMED_OUT
+    assert busy.status is RunStatus.RUNNING
+
+
+def test_the_invariant_reports_only_the_waits_its_repair_can_settle(db_session, ticket, tmp_path):
+    """A count the repair cannot reduce reads as a stuck invariant, not a busy
+    thread: a held wait inside its deadline is the system working."""
+    sibling_origin = _ended_triage(db_session, ticket, "run_report_0")
+    busy = _running_triage(db_session, ticket)
+    _continued(db_session, ticket, sibling_origin, busy)
+    with _child(new_session=True) as child:
+        origin, _log_path = _register_live(db_session, ticket, tmp_path, child, rc=0)
+        _settle(db_session, origin)
+        child.kill()
+        child.wait()
+        held = db_session.exec(
+            select(ChatWait).where(ChatWait.status == ChatWaitStatus.OUTSTANDING)
+        ).one()
+
+        assert outstanding_waits_whose_child_exited(db_session) == []
+
+        held.deadline = utcnow() - timedelta(seconds=1)
+        db_session.add(held)
+        db_session.commit()
+        violations = outstanding_waits_whose_child_exited(db_session)
+
+    assert [violation.subject_id for violation in violations] == [held.id]
+    assert settle_waits_whose_child_exited(db_session, violations) == 1

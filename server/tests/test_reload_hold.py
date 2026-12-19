@@ -40,6 +40,9 @@ from tests.test_auto_mode_subtree import _make_ticket, _make_workspace, _profile
 AFTER = settings.follow_main_hold_after_seconds
 HOLD = settings.follow_main_hold_seconds
 COOLDOWN = settings.follow_main_hold_cooldown_seconds
+DRAIN_AFTER = settings.follow_main_drain_after_seconds
+DRAIN = settings.follow_main_drain_seconds
+CHAT = "run_c is an interactive chat turn"
 
 
 class Clock:
@@ -115,7 +118,9 @@ def test_ticks_during_a_hold_do_not_extend_it(clock: Clock):
     assert not reload_hold.note_waiting([]).holding
 
 
+@mock.patch.object(settings, "follow_main_drain_after_seconds", 0.0)
 def test_a_hold_that_did_not_work_is_not_tried_again_until_the_cooldown_passes(clock: Clock):
+    """The cooldown alone: the drain (below) bounds it once the wait is long enough."""
     _hold(clock)
     clock.now += HOLD
     assert not reload_hold.note_waiting([]).holding
@@ -192,6 +197,74 @@ def test_a_boundary_with_no_hold_holds_no_lane(clock: Clock):
     with reload_hold.yielding() as stops:
         assert not stops
         assert not reload_hold.holds_starts()
+
+
+# ---- the bound: drain, then reload whatever runs ---------------------------
+
+
+def test_work_that_cannot_yield_does_not_restart_the_drains_clock(clock: Clock):
+    """The 2026-12-15 shape: a chat turn ended every hold, and the wait never ended."""
+    reload_hold.note_waiting([])
+    while clock.now < 1_000.0 + DRAIN_AFTER - 120:
+        clock.now += 120
+        assert not reload_hold.note_waiting([CHAT]).holding
+
+    clock.now += 120
+    tick = reload_hold.note_waiting([CHAT])
+
+    assert tick.holding, "a chat turn must not end the drain's hold"
+    assert not tick.reload_now
+    assert "behind main" in tick.detail
+    assert reload_hold.holds_starts()
+
+
+def test_the_drain_reloads_when_its_window_closes_and_holds_through_the_reload(clock: Clock):
+    reload_hold.note_waiting([])
+    clock.now += DRAIN_AFTER
+    assert reload_hold.note_waiting([CHAT]).holding
+    clock.now += DRAIN - 1
+    assert not reload_hold.note_waiting([CHAT]).reload_now
+
+    clock.now += 1
+    tick = reload_hold.note_waiting([CHAT])
+
+    assert tick.reload_now
+    assert "reloading with work still in flight" in tick.detail
+    assert reload_hold.holds_starts(), "work started now would be killed by the reload"
+
+
+def test_a_drain_with_no_tick_to_end_it_frees_the_lanes_one_window_later(clock: Clock):
+    reload_hold.note_waiting([])
+    clock.now += DRAIN_AFTER
+    reload_hold.note_waiting([])
+    clock.now += DRAIN
+    assert reload_hold.note_waiting([]).reload_now
+
+    clock.now += DRAIN
+
+    assert not reload_hold.holds_starts()
+
+
+def test_settling_ends_the_drain_and_its_clock(clock: Clock):
+    reload_hold.note_waiting([])
+    clock.now += DRAIN_AFTER
+    assert reload_hold.note_waiting([]).holding
+
+    reload_hold.note_settled()
+
+    assert not reload_hold.holds_starts()
+    assert not reload_hold.note_waiting([CHAT]).holding
+    clock.now += DRAIN_AFTER - 1
+    assert not reload_hold.note_waiting([CHAT]).holding
+
+
+def test_zero_seconds_never_drains(clock: Clock):
+    with mock.patch.object(settings, "follow_main_drain_after_seconds", 0.0):
+        reload_hold.note_waiting([])
+        clock.now += DRAIN_AFTER + DRAIN
+        tick = reload_hold.note_waiting([CHAT])
+        assert not tick.holding
+        assert not tick.reload_now
 
 
 # ---- what a hold cannot stop --------------------------------------------

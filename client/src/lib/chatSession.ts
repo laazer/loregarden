@@ -22,6 +22,16 @@ export type ChatSessionKind =
  * current implementation is a guess, and guesses in an interface are paid for
  * by every implementer.
  */
+/** Older history a paged conversation has not loaded yet, and the way to load it. */
+export interface ChatEarlierHistory {
+  /** Settled messages older than the oldest loaded one. */
+  count: number;
+  /** A page is on its way. */
+  loading: boolean;
+  /** Fetch the page before the oldest loaded message; a failure toasts. */
+  load: () => void;
+}
+
 export interface ChatSession {
   kind: ChatSessionKind;
   /** Stable identity of the bound conversation: ticket id, or slug+branch. */
@@ -59,6 +69,11 @@ export interface ChatSession {
    * boolean the UI branches on; this carries what to *say* about it.
    */
   chatMode?: ChatMode;
+  /**
+   * Set by a surface that loads its thread a page at a time, while older pages
+   * remain on the server. Absent where the whole thread always arrives.
+   */
+  earlierHistory?: ChatEarlierHistory;
   /** First load only — distinct from `isBusy`, which means the agent is working. */
   isLoading: boolean;
   /** Last send failure, already formatted for display, or null. */
@@ -71,6 +86,13 @@ export interface ChatSession {
   loadError: boolean;
   /** Resolves once the turn is accepted; rejects if the send failed. */
   send: (content: string, options?: ChatSendOptions) => Promise<unknown>;
+  /**
+   * The server keeps a message sent mid-turn and starts it when the turn ends
+   * (`queueIfBusy`). Home, ticket triage and branch triage: every surface a
+   * turn can start on unprompted (`chat_queue.EXEMPT_SURFACES` says why the
+   * studio and the planner do not need it).
+   */
+  queuesWhileBusy?: boolean;
   /**
    * Stop the in-flight turn. Settles the pending row so the composer unlocks.
    *
@@ -116,6 +138,11 @@ export interface ChatSendOptions {
    * a second tab cannot answer the same question twice.
    */
   answersQuestion?: string;
+  /**
+   * While a turn is running, have the server keep this message and start it
+   * when that turn ends, rather than refuse it. Only where `queuesWhileBusy`.
+   */
+  queueIfBusy?: boolean;
 }
 
 /**
@@ -159,9 +186,14 @@ export function showsChatWalker(
  * which is right for a text box (its draft stays put). A card that did the
  * same would flip to "sent" over an answer that never left, so every refusal
  * here is a rejection the card turns into a toast and keeps its options for.
+ *
+ * Where the server can hold a message (`queuesWhileBusy`), a busy thread is no
+ * refusal: the answer is kept and starts when the turn ends, and the thread
+ * shows it as queued. A Drive thread is busy nearly all the time, and refusing
+ * there left the operator no way to answer at all (2026-12-15).
  */
 export function sendCardAnswer(
-  session: Pick<ChatSession, "isBusy" | "loadError" | "send"> | null | undefined,
+  session: Pick<ChatSession, "isBusy" | "loadError" | "send" | "queuesWhileBusy"> | null | undefined,
   content: string,
   answersQuestion: string | undefined,
   { agentName, blocked }: { agentName: string; blocked?: string | null },
@@ -172,6 +204,9 @@ export function sendCardAnswer(
     );
   }
   if (blocked) return Promise.reject(new Error(blocked));
+  if (session.isBusy && session.queuesWhileBusy) {
+    return session.send(content, { autoApprove: false, answersQuestion, queueIfBusy: true });
+  }
   if (session.isBusy) {
     return Promise.reject(
       new Error(`${agentName} is still working on this conversation. Wait for the reply, then answer.`),

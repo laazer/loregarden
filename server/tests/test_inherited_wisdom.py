@@ -34,7 +34,7 @@ def test_checkpoints_from_earlier_stages_are_surfaced(tmp_path):
         entry="Chose a token bucket over a sliding window; simpler to reason about.",
     )
 
-    text = build_inherited_wisdom(ticket, "lg", memory=memory).text
+    text = build_inherited_wisdom(ticket, ["lg"], memory=memory).text
     assert "token bucket" in text
     assert "do not re-derive" in text
 
@@ -50,12 +50,12 @@ def test_checkpoints_are_found_under_either_identifier(tmp_path):
         run_id="run_1",
         entry="Recorded against the UUID form.",
     )
-    assert "UUID form" in build_inherited_wisdom(ticket, "lg", memory=memory).text
+    assert "UUID form" in build_inherited_wisdom(ticket, ["lg"], memory=memory).text
 
 
 def test_returns_empty_when_the_ticket_has_no_history(tmp_path):
     """An empty block drops out of the prompt entirely."""
-    assert build_inherited_wisdom(_ticket(), "lg", memory=_memory(tmp_path)).text == ""
+    assert build_inherited_wisdom(_ticket(), ["lg"], memory=_memory(tmp_path)).text == ""
 
 
 def test_output_is_capped(tmp_path):
@@ -68,7 +68,7 @@ def test_output_is_capped(tmp_path):
             run_id=f"run_{i}",
             entry="x" * 900,
         )
-    assert len(build_inherited_wisdom(ticket, "lg", memory=memory, max_chars=500).text) <= 500
+    assert len(build_inherited_wisdom(ticket, ["lg"], memory=memory, max_chars=500).text) <= 500
 
 
 def test_unreadable_memory_never_breaks_the_prompt():
@@ -98,7 +98,7 @@ def test_unreadable_memory_never_breaks_the_prompt():
         recall_related = Mock(side_effect=OSError("vault unavailable"))
 
     memory = Exploding(obsidian=None, graph_sqlite_base=None)
-    assert build_inherited_wisdom(_ticket(), "lg", memory=memory).text == ""
+    assert build_inherited_wisdom(_ticket(), ["lg"], memory=memory).text == ""
     assert memory.recall_related.called
 
 
@@ -153,7 +153,7 @@ def test_a_learning_sharing_distinctive_terms_is_surfaced(tmp_path, build_servic
         workspace_slug="lg",
     )
 
-    text = build_inherited_wisdom(_ticket(title=_REALISTIC_TITLE), "lg", memory=memory).text
+    text = build_inherited_wisdom(_ticket(title=_REALISTIC_TITLE), ["lg"], memory=memory).text
     assert "Retry budget for throttled tools" in text
 
 
@@ -172,7 +172,7 @@ def test_the_surfaced_learning_does_not_contain_the_title_verbatim(tmp_path, bui
     haystack = f"Retry budget for throttled tools\n{_MATCHING_BODY}".lower()
     assert _REALISTIC_TITLE.lower() not in haystack
 
-    text = build_inherited_wisdom(_ticket(title=_REALISTIC_TITLE), "lg", memory=memory).text
+    text = build_inherited_wisdom(_ticket(title=_REALISTIC_TITLE), ["lg"], memory=memory).text
     assert "Retry budget for throttled tools" in text
 
 
@@ -193,7 +193,7 @@ def test_terms_from_the_description_alone_surface_a_learning(tmp_path):
 
     assert (
         "Retry budget for throttled tools"
-        in build_inherited_wisdom(ticket, "lg", memory=memory).text
+        in build_inherited_wisdom(ticket, ["lg"], memory=memory).text
     )
 
 
@@ -218,7 +218,7 @@ def test_a_short_distinctive_note_outranks_a_long_generic_one(tmp_path):
             workspace_slug="lg",
         )
 
-    text = build_inherited_wisdom(_ticket(title=_REALISTIC_TITLE), "lg", memory=memory).text
+    text = build_inherited_wisdom(_ticket(title=_REALISTIC_TITLE), ["lg"], memory=memory).text
     assert "Weekly notes" in text
     assert text.index("Retry budget for throttled tools") < text.index("Weekly notes")
 
@@ -234,7 +234,7 @@ def test_a_shared_id_learning_appears_once(tmp_path):
         title="Learning — t-01",
     )
 
-    text = build_inherited_wisdom(_ticket(title=_REALISTIC_TITLE), "lg", memory=memory).text
+    text = build_inherited_wisdom(_ticket(title=_REALISTIC_TITLE), ["lg"], memory=memory).text
     assert text.count("- **Learning — t-01**") == 1
 
 
@@ -249,7 +249,7 @@ def test_a_learning_whose_body_opens_with_a_heading_appears_once(tmp_path):
         title="Learning — t-02",
     )
 
-    text = build_inherited_wisdom(_ticket(title=_REALISTIC_TITLE), "lg", memory=memory).text
+    text = build_inherited_wisdom(_ticket(title=_REALISTIC_TITLE), ["lg"], memory=memory).text
     assert text.count("- **Learning — t-02**") == 1
 
 
@@ -260,7 +260,7 @@ def test_graph_record_and_vault_export_bodies_match(tmp_path):
     memory = _both(tmp_path)
     written = memory.append_learning(ticket_id="t-02", workspace_slug="lg", content=_HEADED_BODY)
 
-    found = memory.search("throttled", workspace_slug="lg")
+    found = memory.search("throttled", workspace_slugs=["lg"])
     assert found["obsidian"] == []
     assert [n["body"] for n in found["graph"]] == [_HEADED_BODY]
     assert found["graph"][0]["id"] == written["graph"]["id"]
@@ -279,8 +279,8 @@ def test_the_briefing_reads_the_graph_record_with_or_without_vault(tmp_path):
         )
 
     ticket = _ticket(title=_REALISTIC_TITLE)
-    from_graph = build_inherited_wisdom(ticket, "lg", memory=graph).text
-    from_both = build_inherited_wisdom(ticket, "lg", memory=both).text
+    from_graph = build_inherited_wisdom(ticket, ["lg"], memory=graph).text
+    from_both = build_inherited_wisdom(ticket, ["lg"], memory=both).text
 
     assert from_graph == from_both
     assert from_graph.count("Learning — t-02") == 1
@@ -296,7 +296,7 @@ def test_the_newer_of_two_equally_matching_notes_comes_first(tmp_path):
     with frozen_clock("2026-02-01T00:00:00+00:00"):
         memory.upsert_memory(title="Newer note", body=_MATCHING_BODY, workspace_slug="lg")
 
-    text = build_inherited_wisdom(_ticket(title=_REALISTIC_TITLE), "lg", memory=memory).text
+    text = build_inherited_wisdom(_ticket(title=_REALISTIC_TITLE), ["lg"], memory=memory).text
     assert text.index("Newer note") < text.index("Older note")
 
 
@@ -305,7 +305,9 @@ def test_an_empty_title_and_description_surface_nothing(tmp_path):
     memory = _both(tmp_path)
     memory.upsert_memory(title="Retry budget", body=_MATCHING_BODY, workspace_slug="lg")
 
-    assert build_inherited_wisdom(_ticket(title="", description=""), "lg", memory=memory).text == ""
+    assert (
+        build_inherited_wisdom(_ticket(title="", description=""), ["lg"], memory=memory).text == ""
+    )
 
 
 def test_an_all_stopword_query_surfaces_nothing(tmp_path):
@@ -315,7 +317,7 @@ def test_an_all_stopword_query_surfaces_nothing(tmp_path):
     memory.upsert_memory(title="Retry budget", body=_MATCHING_BODY, workspace_slug="lg")
     ticket = _ticket(title="That which should be used", description="This one could also update")
 
-    assert build_inherited_wisdom(ticket, "lg", memory=memory).text == ""
+    assert build_inherited_wisdom(ticket, ["lg"], memory=memory).text == ""
 
 
 # ---------------------------------------------------------------------------
@@ -331,7 +333,7 @@ def test_an_unreadable_obsidian_vault_does_not_block_graph_recall(tmp_path):
     memory.upsert_memory(title="Retry budget", body=_MATCHING_BODY, workspace_slug="lg")
 
     with patch.object(ObsidianMemoryStore, "list_notes", side_effect=OSError("vault unavailable")):
-        text = build_inherited_wisdom(_ticket(title=_REALISTIC_TITLE), "lg", memory=memory).text
+        text = build_inherited_wisdom(_ticket(title=_REALISTIC_TITLE), ["lg"], memory=memory).text
 
     assert "Retry budget" in text
     assert "### Related learnings" in text
@@ -344,7 +346,7 @@ def test_an_unreadable_memory_graph_costs_only_the_section(tmp_path):
     memory.upsert_memory(title="Retry budget", body=_MATCHING_BODY, workspace_slug="lg")
 
     with patch.object(MemoryGraphStore, "list_nodes", side_effect=OSError("graph unavailable")):
-        text = build_inherited_wisdom(_ticket(title=_REALISTIC_TITLE), "lg", memory=memory).text
+        text = build_inherited_wisdom(_ticket(title=_REALISTIC_TITLE), ["lg"], memory=memory).text
 
     assert "Retry budget" not in text
     assert "### Related learnings" not in text
@@ -368,7 +370,7 @@ def test_a_discredited_learning_is_absent_from_the_briefing(tmp_path, build_serv
         discredited=True,
     )
 
-    text = build_inherited_wisdom(_ticket(title=_REALISTIC_TITLE), "lg", memory=memory).text
+    text = build_inherited_wisdom(_ticket(title=_REALISTIC_TITLE), ["lg"], memory=memory).text
     assert "Retry budget for throttled tools" not in text
 
 
@@ -402,7 +404,7 @@ def test_a_multi_paragraph_checkpoint_is_one_entry(tmp_path):
         entry=_protocol_entry("token bucket"),
     )
 
-    result = build_inherited_wisdom(ticket, "lg", memory=memory)
+    result = build_inherited_wisdom(ticket, ["lg"], memory=memory)
     assert result.checkpoints_injected == 1
     assert "**Confidence:** high" in result.text
 
@@ -425,7 +427,7 @@ def test_the_cap_counts_checkpoints_not_paragraphs(tmp_path):
             entry=_protocol_entry(label),
         )
 
-    result = build_inherited_wisdom(ticket, "lg", memory=memory, max_chars=100_000)
+    result = build_inherited_wisdom(ticket, ["lg"], memory=memory, max_chars=100_000)
     assert result.checkpoints_injected == 6
     for label in labels:
         assert label in result.text
@@ -448,7 +450,7 @@ def test_a_log_written_before_entries_were_delimited_still_reads(tmp_path):
         encoding="utf-8",
     )
 
-    result = build_inherited_wisdom(ticket, "lg", memory=memory)
+    result = build_inherited_wisdom(ticket, ["lg"], memory=memory)
     assert result.checkpoints_injected == 2
     assert "token bucket" in result.text
     assert "60s window" in result.text
@@ -478,7 +480,7 @@ def test_a_log_open_across_the_change_keeps_both_halves(tmp_path):
         entry=_protocol_entry("written after"),
     )
 
-    result = build_inherited_wisdom(ticket, "lg", memory=memory)
+    result = build_inherited_wisdom(ticket, ["lg"], memory=memory)
     assert result.checkpoints_injected == 2
     assert "Written before the delimiter." in result.text
     assert "written after" in result.text
@@ -505,7 +507,7 @@ def test_checkpoints_under_two_slugs_order_by_recency_not_by_directory(tmp_path)
         entry="newest decision",
     )
 
-    result = build_inherited_wisdom(ticket, "lg", memory=memory, max_chars=100_000)
+    result = build_inherited_wisdom(ticket, ["lg"], memory=memory, max_chars=100_000)
     assert result.text.index("newest decision") < result.text.index("older decision")
 
 
@@ -524,7 +526,7 @@ def test_each_checkpoint_renders_as_one_list_item(tmp_path):
         entry=_protocol_entry("token bucket"),
     )
 
-    body = build_inherited_wisdom(ticket, "lg", memory=memory).text
+    body = build_inherited_wisdom(ticket, ["lg"], memory=memory).text
     section = body.split("### Checkpoints from earlier stages\n", 1)[1]
     assert section.startswith("- ### [42-add-rate-limiting]")
     assert "\n  **Confidence:** high" in section
@@ -556,7 +558,7 @@ def test_the_default_char_cap_does_not_bind_on_a_saturated_briefing(tmp_path):
             title=f"Throttled retry lesson {i}",
         )
 
-    result = build_inherited_wisdom(ticket, "lg", memory=memory)
+    result = build_inherited_wisdom(ticket, ["lg"], memory=memory)
     assert result.checkpoints_injected == _MAX_CHECKPOINTS
     assert result.learnings_injected == _MAX_MEMORY_HITS
     assert not result.truncated, (
@@ -600,7 +602,7 @@ def two_claims_fixture(tmp_path):
 
 
 def _briefing(memory, lookup):
-    return build_inherited_wisdom(_ticket(), _GROUNDED_WS, memory=memory, grounding_lookup=lookup)
+    return build_inherited_wisdom(_ticket(), [_GROUNDED_WS], memory=memory, grounding_lookup=lookup)
 
 
 def test_a_changed_claim_is_labelled_and_sorted_after_an_undemoted_one(two_claims):
@@ -638,7 +640,7 @@ def test_a_moved_claim_is_labelled_with_its_new_file_and_line_and_does_not_reord
     memory, ids = two_claims
     order = [
         row["title"]
-        for row in memory.recall_related("rate limiting public", workspace_slug=_GROUNDED_WS)
+        for row in memory.recall_related("rate limiting public", workspace_slugs=[_GROUNDED_WS])
     ]
 
     text = _briefing(
@@ -681,7 +683,7 @@ def test_a_briefing_with_no_anchored_claims_is_byte_identical_to_the_pre_change_
     memory, _ids = two_claims
 
     with_lookup = _briefing(memory, lambda claims: {})
-    without = build_inherited_wisdom(_ticket(), _GROUNDED_WS, memory=memory)
+    without = build_inherited_wisdom(_ticket(), [_GROUNDED_WS], memory=memory)
 
     assert with_lookup.text == without.text
 
@@ -701,7 +703,7 @@ def test_a_briefing_in_a_checkout_with_no_symbol_map_is_byte_identical(two_claim
     }
 
     with_lookup = _briefing(memory, lambda claims: unverifiable)
-    without = build_inherited_wisdom(_ticket(), _GROUNDED_WS, memory=memory)
+    without = build_inherited_wisdom(_ticket(), [_GROUNDED_WS], memory=memory)
 
     assert with_lookup.text == without.text
 
@@ -717,7 +719,7 @@ def test_a_raising_lookup_leaves_every_line_as_it_reads_today_and_logs_once(two_
 
     with caplog.at_level(logging.WARNING, logger="loregarden.agents.inherited_wisdom"):
         result = _briefing(memory, broken)
-    unchanged = build_inherited_wisdom(_ticket(), _GROUNDED_WS, memory=memory)
+    unchanged = build_inherited_wisdom(_ticket(), [_GROUNDED_WS], memory=memory)
 
     assert result.grounding_unavailable is True
     assert result.text == unchanged.text
@@ -854,7 +856,7 @@ def test_no_lookup_at_all_is_not_an_unavailable_lookup(two_claims):
     and a run that reports one teaches an operator to ignore the flag."""
     memory, _ids = two_claims
 
-    result = build_inherited_wisdom(_ticket(), _GROUNDED_WS, memory=memory)
+    result = build_inherited_wisdom(_ticket(), [_GROUNDED_WS], memory=memory)
 
     assert result.grounding_unavailable is False
 
@@ -874,7 +876,7 @@ def test_a_lookup_that_returns_the_wrong_type_is_guarded_like_one_that_raises(
 
     with caplog.at_level(logging.WARNING, logger="loregarden.agents.inherited_wisdom"):
         result = _briefing(memory, lambda claims: answer)
-    unchanged = build_inherited_wisdom(_ticket(), _GROUNDED_WS, memory=memory)
+    unchanged = build_inherited_wisdom(_ticket(), [_GROUNDED_WS], memory=memory)
 
     assert result.text == unchanged.text
     assert result.learnings_injected == unchanged.learnings_injected
@@ -894,7 +896,7 @@ def test_a_verdict_about_a_claim_that_was_not_recalled_changes_nothing(two_claim
             )
         },
     )
-    unchanged = build_inherited_wisdom(_ticket(), _GROUNDED_WS, memory=memory)
+    unchanged = build_inherited_wisdom(_ticket(), [_GROUNDED_WS], memory=memory)
 
     assert result.text == unchanged.text
 
@@ -954,7 +956,7 @@ def test_every_claim_demoted_still_briefs_every_claim(two_claims):
     }
 
     result = _briefing(memory, lambda claims: all_changed)
-    unchanged = build_inherited_wisdom(_ticket(), _GROUNDED_WS, memory=memory)
+    unchanged = build_inherited_wisdom(_ticket(), [_GROUNDED_WS], memory=memory)
 
     assert result.learnings_injected == unchanged.learnings_injected
     assert "Routing lesson one" in result.text

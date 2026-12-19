@@ -55,7 +55,7 @@ from loregarden.services.capacity.docker_leases import (
 )
 from loregarden.services.capacity.docker_ledger import CHARGED_POOLS, OCCUPYING, as_utc, load_pool
 from loregarden.services.capacity.docker_subprocess import run_docker
-from sqlmodel import Session, update
+from sqlmodel import Session, col, select, update
 
 logger = logging.getLogger(__name__)
 
@@ -287,3 +287,24 @@ def _contended(child: DockerLease) -> DockerReservation:
         message=f"Could not grant {child.holder_label} under contention within "
         f"{CLAIM_CONTENTION_BUDGET_SECONDS:.0f}s; it fit, and retrying may succeed.",
     )
+
+
+def agent_run_lease_id(session: Session, agent_run_id: str) -> str | None:
+    """The host lease agent run `agent_run_id` holds now, or None when it holds none.
+
+    What a `capacity run` started from inside that agent nests under. The agent's
+    shell carries its run id (`mcp_context.supervised_run_env`) but never its
+    lease id, so without this a wrapped suite inside a stage queued top-level
+    behind its own run's lease and never moved.
+    """
+    lease = session.exec(
+        select(DockerLease)
+        .where(
+            DockerLease.agent_run_id == agent_run_id,
+            DockerLease.holder_kind == DockerHolderKind.AGENT_RUN,
+            DockerLease.pool == CapacityPool.HOST,
+            DockerLease.status == DockerLeaseStatus.HELD,
+        )
+        .order_by(col(DockerLease.granted_at).desc())
+    ).first()
+    return lease.id if lease is not None else None

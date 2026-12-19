@@ -12,12 +12,15 @@ from loregarden.models.domain import (
     Approval,
     ApprovalKind,
     ApprovalStatus,
+    Artifact,
+    ArtifactKind,
     MergeQueueEntry,
     Ticket,
     TicketState,
     WorkItemType,
     Workspace,
 )
+from loregarden.services import publish_tree as publish_tree_module
 from loregarden.services import tree_publish_scheduler
 from loregarden.services.git import git_automation
 from loregarden.services.git.git_automation_config import enabled_steps, resolve_git_automation
@@ -107,6 +110,14 @@ def test_the_root_pushes_its_integration_branch_and_records_the_tip(session, wor
     assert outcome.pr_url == "", "open_pr is off: the PR stays a person's decision"
     session.refresh(ms)
     assert (ms.landed_branch, ms.landed_sha) == (target, tip)
+    # The landing it records carries the receipt for the cut it verified: five
+    # published roots had none, and `land_verification_ran` reported each.
+    [receipt] = session.exec(
+        select(Artifact.content_json).where(
+            Artifact.ticket_id == ms.id, Artifact.kind == ArtifactKind.LAND_VERIFICATION
+        )
+    ).all()
+    assert json.loads(receipt)["candidate_sha"] == _published(repo, target)
 
 
 def test_publishing_runs_once_per_tip(session, workspace, repo):
@@ -436,21 +447,31 @@ def test_a_new_landing_republishes_over_the_last_cut(session, workspace, repo):
 
 
 def test_a_push_that_races_the_publish_is_not_overwritten(session, workspace, repo):
-    """The publish replaces what the remote held when it looked, and nothing newer."""
+    """The publish keeps what someone pushed after it read the ref, and reports a skip.
+
+    It used to come back `ok=False, "push failed"`, because the lease was read
+    inside `push_commit_as` microseconds before the push and the race had to be
+    injected there. The lease is now the publish ref as it stood BEFORE the cut
+    (`read_publish_lease`), the window is the whole verification, and a landing
+    that finds the ref moved past it ends `ok=True, skipped=True` without pushing
+    — a failure here files a "Publish again" card, sending a person to republish
+    a tree the winner already published (lg-milestone-that-3350). The detail of
+    both halves is `test_superseded_landing.py`'s; this keeps the guarantee the
+    name states.
+    """
     ms, target = _landed_tree(session, workspace, repo, PUSH_ONLY)
-    real = git_automation._git
+    verify = publish_tree_module._verify_cut
 
-    def racing(args, cwd):
-        result = real(args, cwd)
-        if args[:2] == ["ls-remote", "origin"]:
-            # Someone pushes to the PR branch between the lease's read and the push.
-            git(repo, "push", "-q", "origin", f"main:refs/heads/{publish_ref_for(target)}")
-        return result
+    def racing(*args, **kwargs):
+        verdict = verify(*args, **kwargs)
+        # Someone publishes this tree while this landing's cut is verified.
+        git(repo, "push", "-q", "origin", f"main:refs/heads/{publish_ref_for(target)}")
+        return verdict
 
-    with mock.patch.object(git_automation, "_git", side_effect=racing):
+    with mock.patch.object(publish_tree_module, "_verify_cut", racing):
         outcome = publish_tree(session, ms, workspace)
 
-    assert not outcome.ok and "push failed" in outcome.detail
+    assert outcome.ok and outcome.skipped, outcome.detail
     assert _remote_sha(repo, publish_ref_for(target)) == _sha(repo, "main"), (
         "the racing push is kept"
     )

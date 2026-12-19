@@ -18,6 +18,17 @@ that ends without a reload is not tried again for
 lanes idle. It is not `drain`, which drops a dispatch because the process is
 going away; this process may well stay up.
 
+That alone is not a bound. A hold ends early whenever something it cannot stop
+is running, and on 2026-12-15 Drive chat turns ended every hold within minutes
+for 14 hours while main moved past fixes the Drive thread needed. So once a
+landed change has waited `follow_main_drain_after_seconds` in all, whatever is
+running, the server drains: new work is held as above, nothing ends that hold
+early, and after `follow_main_drain_seconds` the reload goes ahead with what is
+still running. It does not refuse a person's chat turn the way `drain` does; the
+reload's own shutdown drain and the next boot's interruption sweep
+(`fail_interrupted_*`, `resume_interrupted_orchestrations`, `resume_chat_waits`)
+settle what it cuts short, as they do for every restart.
+
 Process-wide and in memory: a reload is what ends it, and a new process has
 nothing to hold for. Every reader checks the deadline, so a tick that never comes
 back cannot leave the lanes held.
@@ -47,6 +58,8 @@ class HoldTick:
     holding: bool
     #: What this tick did, for the follow-main status; "" when there is nothing to add.
     detail: str = ""
+    #: The drain's window has closed: reload now, cutting short what still runs.
+    reload_now: bool = False
 
 
 @dataclass
@@ -59,6 +72,11 @@ class _Hold:
     not_before: float = 0.0
     #: Tickets stepping out of their lane right now (see `yielding`).
     yields: int = 0
+    #: When a landed change first had to wait. Unlike `waiting_since`, work that
+    #: cannot yield does not restart it: it is what the drain is measured from.
+    behind_since: float | None = None
+    #: When the drain's window closes, or None when it has not begun.
+    drain_ends: float | None = None
 
 
 _hold = _Hold()
@@ -86,6 +104,10 @@ def note_waiting(cannot_yield: list[str]) -> HoldTick:
     with _lock:
         if _hold.waiting_since is None:
             _hold.waiting_since = now
+        if _hold.behind_since is None:
+            _hold.behind_since = now
+        if (drained := _drain(now)) is not None:
+            return drained
         if _hold.until is not None and now >= _hold.until:
             _hold.until = None
             _hold.not_before = now + settings.follow_main_hold_cooldown_seconds
@@ -119,6 +141,40 @@ def note_waiting(cannot_yield: list[str]) -> HoldTick:
         )
 
 
+def _drain(now: float) -> HoldTick | None:
+    """The bound on the wait: hold whatever runs, then reload. None before it applies."""
+    after = settings.follow_main_drain_after_seconds
+    window = settings.follow_main_drain_seconds
+    if _hold.drain_ends is None:
+        if after <= 0 or _hold.behind_since is None or now - _hold.behind_since < after:
+            return None
+        _hold.drain_ends = now + window
+        _hold.until = _hold.drain_ends
+        logger.warning(
+            "Reload drain: behind main for %.0f min; no lane starts work and driven tickets "
+            "pause at their next stage until in-flight work finishes, or for at most %.0f min, "
+            "then the server reloads anyway",
+            (now - _hold.behind_since) / 60,
+            window / 60,
+        )
+    if now < _hold.drain_ends:
+        return HoldTick(
+            True,
+            f"behind main for {(now - _hold.behind_since) / 60:.0f} min, so new work is held "
+            f"whatever is running; it reloads in at most {(_hold.drain_ends - now) / 60:.0f} "
+            "more min, cutting short what is still running",
+        )
+    # Hold through the reload; if no tick ever comes back, the lanes still free
+    # themselves one window later.
+    _hold.until = now + window
+    return HoldTick(
+        True,
+        f"behind main for {(now - _hold.behind_since) / 60:.0f} min and drained for "
+        f"{window / 60:.0f} min; reloading with work still in flight",
+        reload_now=True,
+    )
+
+
 def note_settled() -> None:
     """Nothing is waiting to reload any more. A cooldown still running keeps running."""
     with _lock:
@@ -126,6 +182,8 @@ def note_settled() -> None:
             logger.warning("Reload hold: ended; nothing is waiting to reload")
         _hold.until = None
         _hold.waiting_since = None
+        _hold.behind_since = None
+        _hold.drain_ends = None
 
 
 def reset() -> None:
@@ -135,6 +193,8 @@ def reset() -> None:
         _hold.until = None
         _hold.not_before = 0.0
         _hold.yields = 0
+        _hold.behind_since = None
+        _hold.drain_ends = None
 
 
 def holds_starts() -> bool:

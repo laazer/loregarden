@@ -92,6 +92,7 @@ from loregarden.services.capacity.capacity_environment import (  # noqa: F401
     child_environment,
 )
 from loregarden.services.capacity.capacity_label import parse_holder_label
+from loregarden.services.capacity.capacity_launcher import resolve_launcher_pid
 from loregarden.services.capacity.capacity_line import leases_ahead
 from loregarden.services.capacity.capacity_progress import (
     PROGRESS_ENV,
@@ -182,6 +183,10 @@ class CapacityRequest:
     workspace_id: str | None = None
     #: Nest under this lease: draw on its grant first, never wait in line.
     parent_lease_id: str | None = None
+    #: The parent was found from the caller's agent run, not named by it. A child
+    #: that parent cannot cover then joins the ordinary line, as it did before it
+    #: was found, rather than failing a command nobody asked to nest.
+    parent_derived: bool = False
     #: A sweep waits for its repository's one sweep slot (`sweep_limit`).
     capacity_class: CapacityClass = CapacityClass.ORDINARY
     #: The repository's git common directory; required for a sweep.
@@ -247,9 +252,14 @@ def acquire(
             workspace_id=request.workspace_id,
             holder_pid=os.getpid(),
         )
-        if not child.granted:
+        if child.granted:
+            return child
+        if not request.parent_derived:
             raise CapacityNotGranted(f"{child.error_kind}: {child.message}")
-        return child
+        report(
+            f"capacity: the agent run's lease could not cover this ({child.error_kind}: "
+            f"{child.message}); joining the ordinary line instead."
+        )
     reservation = reserve(
         session,
         # The pid makes the label unique per process. Without it two pushes from
@@ -263,6 +273,9 @@ def acquire(
         holder_kind=DockerHolderKind.AD_HOC,
         workspace_id=request.workspace_id,
         holder_pid=os.getpid(),
+        # The command this reservation is for, resolved now: an orphaned hook's
+        # chain no longer names the `git push` that died (capacity_launcher).
+        launcher_pid=resolve_launcher_pid(),
         pool=request.pool,
         capacity_class=request.capacity_class,
         repo_key=request.repo_key,

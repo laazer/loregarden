@@ -16,7 +16,7 @@ from __future__ import annotations
 import logging
 import re
 import subprocess
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
@@ -142,14 +142,17 @@ class BranchTips:
         return self.shas.get(branch, "")
 
 
-def read_branch_tips(repo_root: Path, *branches: str) -> BranchTips:
+def read_branch_tips(repo_root: Path, *branches: str, also: Sequence[str] = ()) -> BranchTips:
     """The tips of `branches`, in one git call instead of one per branch.
 
     `for-each-ref` matches a pattern by whole path components, so
     `refs/heads/integration` would also list `refs/heads/integration/x`; only
     exact names are kept. A branch that does not exist is simply absent.
+    ``also`` names other refs in full (`refs/remotes/origin/main`), read in the
+    same call and keyed by that full name.
     """
     wanted = {f"refs/heads/{branch}": branch for branch in branches}
+    wanted.update({ref: ref for ref in also})
     result = _git(repo_root, "for-each-ref", "--format=%(refname) %(objectname)", *wanted)
     if result.returncode != 0:
         return BranchTips(
@@ -355,6 +358,73 @@ def _merge_tree(
             files.append(line.strip())
         return lines[0].strip(), tuple(files), result.stdout.strip()
     return "", (), (result.stderr or result.stdout or "git merge-tree failed").strip()
+
+
+@dataclass(frozen=True)
+class EmptyAgainstBase:
+    """Whether merging a tip into a base tip would change nothing at all.
+
+    ``empty`` is an answer only when ``decided``: git failing, or a conflicting
+    merge, leaves both false and names why in ``detail``, because "could not
+    tell" is not "it differs" (the publish then cuts as before and reports the
+    conflict in its own words).
+    """
+
+    decided: bool = False
+    empty: bool = False
+    tree: str = ""
+    base_tree: str = ""
+    detail: str = ""
+
+
+def tree_of(repo_root: Path, commit: str) -> str:
+    """The tree object ``commit`` names, or "" when git could not say."""
+    result = _git(repo_root, "rev-parse", "--verify", "--quiet", f"{commit}^{{tree}}")
+    return result.stdout.strip() if result.returncode == 0 else ""
+
+
+def carries_tip(repo_root: Path, head_sha: str, tip_sha: str) -> str:
+    """Why ``head_sha`` does not hold exactly ``tip_sha``'s work; "" when it does.
+
+    It does when it is the tip, or a `squash_onto` cut of it: a commit whose
+    tree is the tip merged onto its own parent. A tree's pull request is always
+    such a cut (`publish_tree`), so an id comparison refused every one of them.
+    """
+    if head_sha == tip_sha:
+        return ""
+    parent = rev(repo_root, f"{head_sha}^")
+    if not parent:
+        return f"{head_sha[:12]} is not a commit with a parent in {repo_root}"
+    tree, conflicts, words = _merge_tree(repo_root, parent, tip_sha)
+    if not tree or conflicts:
+        return f"{tip_sha[:12]} does not merge cleanly onto {parent[:12]}: {words}"
+    if tree != tree_of(repo_root, head_sha):
+        return f"{head_sha[:12]} is not {tip_sha[:12]} cut onto {parent[:12]}"
+    return ""
+
+
+def adds_nothing_to(repo_root: Path, base_sha: str, tip_sha: str) -> EmptyAgainstBase:
+    """Whether `squash_onto` would cut a commit with the base tip's own tree.
+
+    The read-only half of the publish's decision (lg-carry-product-3358): the
+    candidate is the merge of the two tips, so a tip whose every change the base
+    already holds — by a hand merge, or by this branch's own squash-merged PR,
+    neither of which ancestry can see — merges to the base's tree exactly. The
+    commit ids differ (a fresh commit, a new parent), so only the *tree* ids
+    answer: #1406 and #1437 each cut such a commit, opened a PR with an empty
+    diff and held the queue's head slot through a full CI run.
+    """
+    tree, conflicts, words = _merge_tree(repo_root, base_sha, tip_sha)
+    if conflicts:
+        return EmptyAgainstBase(detail=f"{tip_sha[:12]} conflicts with {base_sha[:12]}: {words}")
+    if not tree:
+        return EmptyAgainstBase(detail=words or "git merge-tree wrote no tree")
+    base_tree = tree_of(repo_root, base_sha)
+    if not base_tree:
+        return EmptyAgainstBase(
+            tree=tree, detail=f"could not read the tree of {base_sha[:12]} to compare against"
+        )
+    return EmptyAgainstBase(decided=True, empty=tree == base_tree, tree=tree, base_tree=base_tree)
 
 
 def squash_onto(

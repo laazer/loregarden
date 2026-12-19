@@ -625,10 +625,17 @@ describe("bounded scrolling regions are enumerated and reachable", () => {
       .filter((candidate) => candidate.clips.every((clip) => clip.axis === "x"))
       .map((candidate) => candidate.selector)
       .sort();
+    //
+    // `.plan-review-table-wrap` joined them in lg-carry-product-820: the plan
+    // review table's six columns need ~770px, and where the pane is narrower
+    // the box scrolls sideways rather than spilling `Relates to` past the
+    // viewport edge, where nothing reached it. It is reachable through the row
+    // checkboxes and title buttons inside it, which is its baseline reason.
     expect(sideways).toEqual(
       [
         ".branch-worktrees-info",
         ".lg-chat-prompt-row",
+        ".plan-review-table-wrap",
         ".running-lane-tabs",
         ".tab-bar-scroll",
         ".terminal-tabs",

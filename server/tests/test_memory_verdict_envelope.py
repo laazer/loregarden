@@ -82,7 +82,7 @@ def test_recall_related_never_gains_a_verdict_diagnostic(tmp_path):
     Weakness killed: leaking the MCP diagnostic into briefing recall rows.
     """
     service = _service(tmp_path)
-    rows = service.recall_related(TERM, workspace_slug="loregarden")
+    rows = service.recall_related(TERM, workspace_slugs=["loregarden"])
     assert isinstance(rows, list)
     assert rows, "fixture must produce at least one recall hit"
     for row in rows:

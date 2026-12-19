@@ -4,7 +4,7 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 
 import { api, type Approval, type TicketSummary } from "../../api/client";
 import { dockerApi } from "../../api/dockerApi";
-import { HOME_BAXTER_PROMPT_KEY } from "../../lib/homeBaxter";
+import { HOME_BAXTER_PROMPT_KEY, takeHomeBaxterWorkspaces } from "../../lib/homeBaxter";
 import { peekTicket } from "../../state/ticketPeekStore";
 import { capacityStatus, lease } from "../../test/dockerFixtures";
 import { useUiStore } from "../../state/uiStore";
@@ -25,6 +25,8 @@ jest.mock("../../api/client", () => {
       monitorFindings: jest.fn(),
       createBaxterChatSession: jest.fn(),
       sendBaxterChatMessage: jest.fn(),
+      workspaces: jest.fn(),
+      initiatives: jest.fn(),
     },
   };
 });
@@ -116,6 +118,13 @@ describe("HomePage", () => {
     mockedApi.doneTicketShip.mockResolvedValue(EMPTY_SHIPS);
     mockedCapacity.mockResolvedValue(capacityStatus());
     mockedPeek.mockClear();
+    mockedApi.workspaces.mockResolvedValue([
+      { id: "w1", slug: "loregarden", archived_at: null },
+      { id: "w2", slug: "blobert", archived_at: null },
+    ] as never);
+    mockedApi.initiatives.mockResolvedValue([]);
+    useUiStore.setState({ chatScope: "", newChatWorkspaceSlugs: [], baxterChatSessionId: "" });
+    takeHomeBaxterWorkspaces();
     useUiStore.getState().setWorkspace("all");
   });
 
@@ -310,7 +319,7 @@ describe("HomePage", () => {
       expect(mockedPeek).toHaveBeenCalledWith("t-1624", "pr");
     });
 
-    it("adds unique ship-broken tickets to need you even when they group to one row", async () => {
+    it("counts a red PR once in need you, however many done tickets it carries", async () => {
       mockedApi.doneTicketShip.mockResolvedValue({
         probes: [
           {
@@ -348,11 +357,12 @@ describe("HomePage", () => {
       const glance = screen.getByLabelText("At a glance");
       const kpi = (label: string) =>
         within(glance).getByText(label).parentElement?.querySelector("dd") as HTMLElement;
-      await waitFor(() => expect(kpi("need you")).toHaveTextContent("2"));
+      await waitFor(() => expect(kpi("need you")).toHaveTextContent("1"));
       const section = await screen.findByRole("region", { name: "Needs you" });
       const row = await within(section).findByRole("button", { name: /PR #733 failing/ });
-      expect(row).toHaveTextContent("×2");
-      expect(within(section).getByText("2 ships")).toBeInTheDocument();
+      expect(row).not.toHaveTextContent("×2");
+      expect(row).toHaveTextContent("2 tickets");
+      expect(within(section).getByText("1 ship")).toBeInTheDocument();
       fireEvent.click(row);
       expect(mockedPeek).toHaveBeenCalledWith("id-a", "pr");
     });
@@ -629,6 +639,30 @@ describe("HomePage", () => {
       expect(sessionStorage.getItem(HOME_BAXTER_PROMPT_KEY)).toBe("Triage stuck tickets");
       expect(screen.getByText("Baxter chat")).toBeInTheDocument();
     });
+  });
+
+  it("carries the workspaces picked in its composer to the chat, and leaves the chat's scope alone until then", async () => {
+    useUiStore.setState({ chatScope: "loregarden", baxterChatSessionId: "open-thread" });
+    renderHome();
+    const trigger = screen.getByRole("button", { name: /^Workspaces this chat covers/ });
+    expect(trigger).toHaveTextContent("loregarden");
+
+    fireEvent.click(trigger);
+    fireEvent.click(await screen.findByRole("checkbox", { name: "blobert" }));
+    expect(trigger).toHaveTextContent("loregarden + 1");
+    // Picking is a draft: the chat page keeps the thread it has open.
+    expect(useUiStore.getState()).toMatchObject({
+      chatScope: "loregarden",
+      baxterChatSessionId: "open-thread",
+    });
+
+    fireEvent.change(screen.getByPlaceholderText("What should we ship today?"), {
+      target: { value: "Where are we?" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Ask Baxter/i }));
+
+    await waitFor(() => expect(screen.getByText("Baxter chat")).toBeInTheDocument());
+    expect(takeHomeBaxterWorkspaces()).toEqual(["loregarden", "blobert"]);
   });
 
   it("fills the composer from a quick-prompt chip without navigating away", () => {

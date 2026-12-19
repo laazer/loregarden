@@ -133,6 +133,9 @@ class OperationId(StrEnum):
     WORKTREE_SETUP_SET = "worktree_setup_set"
     #: Clear failed nightly canaries' tickets (`canary_purge_operations.py`).
     CANARY_PURGE = "canary_purge"
+    #: Remove a closed ticket's unlanded checkout on demand
+    #: (`ticket_checkout_release_operations.py`).
+    TICKET_CHECKOUT_RELEASE = "ticket_checkout_release"
     #: An agent's one-call answer about disk use; may start a scan.
     DISK_USAGE = "disk_usage"
     DISK_OVERVIEW = "disk_overview"
@@ -140,6 +143,15 @@ class OperationId(StrEnum):
     DISK_TREE = "disk_tree"
     #: Operator interventions per finished ticket, by cause (`intervention_operations.py`).
     INTERVENTION_METRIC = "intervention_metric"
+    #: A chat wait's log, for its card's log modal (`chat_wait_operations.py`).
+    CHAT_WAIT_LOG = "chat_wait_log"
+    #: A Home chat thread's older messages, for "Load earlier" (`chat_history_operations.py`).
+    CHAT_MESSAGES_BEFORE = "chat_messages_before"
+    #: Which archive a Home chat thread lives in, for a `/chat/<id>` link (`chat_history_operations.py`).
+    CHAT_THREAD_SCOPE = "chat_thread_scope"
+    #: An image a Home chat turn stores to show, and the page reading it (`chat_capture_operations.py`).
+    CHAT_CAPTURE_STORE = "chat_capture_store"
+    CHAT_CAPTURE = "chat_capture"
     #: Which commit the server booted on and the page loaded (`version_operations.py`).
     RUNNING_VERSION = "running_version"
     #: Claude Code's interactive login, from Settings (`claude_login_operations.py`).
@@ -207,6 +219,29 @@ class OperationId(StrEnum):
     VISUAL_QA_RESULT_RECORD = "visual_qa_result_record"
     UX_ANSWERS_RECORD = "ux_answers_record"
     FIX_COVERAGE_RECORD = "fix_coverage_record"
+    FRICTION_RECORD = "friction_record"
+    #: The correctness twin of `FRICTION_RECORD`: a defect in work the pipeline
+    #: completed (`wrong_result_operations.py`). Two records, two tables, two
+    #: queries — neither reading the other's rows.
+    WRONG_RESULT_RECORD = "wrong_result_record"
+    #: Which ticket a chat turn's work belongs to, so the commit the rail
+    #: publishes carries that ticket's trailer (`chat_ticket_operations.py`).
+    CHAT_TURN_TICKET_DECLARE = "chat_turn_ticket_declare"
+    FRICTION_EVIDENCE_READ = "friction_evidence_read"
+    #: A defect seen again, recorded on the open ticket it was filed as
+    #: (`finding_occurrence_operations.py`).
+    FINDING_OCCURRENCE_RECORD = "finding_occurrence_record"
+
+    #: What the shared UI library already provides, read at decision time rather
+    #: than rendered into every prompt (`block_catalog_operations.py`).
+    BLOCK_CATALOG_READ = "block_catalog_read"
+
+    #: A ticket tree Baxter proposed in a chat, and the operator's review of it
+    #: (`ticket_plan_operations.py`): propose, read, edit, create.
+    TICKET_PLAN_PROPOSE = "ticket_plan_propose"
+    TICKET_PLAN_READ = "ticket_plan_read"
+    TICKET_PLAN_DRAFT_UPDATE = "ticket_plan_draft_update"
+    TICKET_PLAN_COMMIT = "ticket_plan_commit"
 
 
 @dataclass(frozen=True)

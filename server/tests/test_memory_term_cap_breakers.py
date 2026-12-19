@@ -289,7 +289,7 @@ def test_a_vault_only_install_reports_the_same_reduction(tmp_path):
         ticket_id="t-1", workspace_slug="loregarden", title="wordaa00000 post", body="b"
     )
 
-    answer = service.search(_query(), workspace_slug="loregarden", limit=5)
+    answer = service.search(_query(), workspace_slugs=["loregarden"], limit=5)
 
     assert answer["basis"].legs[MemoryStoreKind.GRAPH.value] is MemoryStoreState.UNCONFIGURED
     assert answer["basis"].dropped_terms, (

@@ -14,6 +14,7 @@ import json
 import logging
 import subprocess
 from pathlib import Path
+from typing import Annotated, Any
 
 from loregarden.models.domain import (
     Artifact,
@@ -36,7 +37,15 @@ from loregarden.services.target_branch import (
 )
 from loregarden.services.workflow_service import workspace_for
 from loregarden.services.workspace_paths import resolve_workspace_root
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 from sqlmodel import Session, col, select
 
 logger = logging.getLogger(__name__)
@@ -84,6 +93,21 @@ class GhCheck(BaseModel):
     #: `isRequired` needs a pull request number, so a repository-wide listing
     #: cannot carry it. `ci_checks.required_rollup` treats all-None as all-required.
     is_required: bool | None = Field(None, alias="isRequired")
+    #: When this run started; "" for a run still queued, and for a StatusContext.
+    started_at: str = Field("", alias="startedAt")
+    #: The workflow that ran it, so two workflows' same-named jobs stay apart.
+    workflow_name: str = Field("", alias="workflowName")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _workflow_from_graphql(cls, data: Any) -> Any:
+        # `gh pr view --json` flattens the workflow's name; GraphQL nests it
+        # under the run's check suite (`ROLLUP_CHECK_FIELDS`).
+        if not isinstance(data, dict) or "checkSuite" not in data:  # py-org: allow-isinstance
+            return data
+        suite = data.get("checkSuite") or {}
+        workflow = ((suite.get("workflowRun") or {}).get("workflow")) or {}
+        return {**data, "workflowName": workflow.get("name") or ""}
 
     @field_validator(
         "name",
@@ -93,6 +117,8 @@ class GhCheck(BaseModel):
         "state",
         "details_url",
         "target_url",
+        "started_at",
+        "workflow_name",
         mode="before",
     )
     @classmethod
@@ -100,6 +126,42 @@ class GhCheck(BaseModel):
         # GitHub's GraphQL API reports an absent value (a running check's
         # conclusion) as null; `gh pr view --json` reports it as "".
         return "" if value is None else value
+
+
+#: What a GraphQL read asks of each `statusCheckRollup` node: every reader of
+#: GitHub's rollup selects these, so `current_runs` can tell runs of one check apart.
+ROLLUP_CHECK_FIELDS = """
+  ... on CheckRun { name status conclusion detailsUrl startedAt
+    checkSuite { workflowRun { workflow { name } } } }
+  ... on StatusContext { context state targetUrl }
+"""
+
+
+def current_runs(checks: list[GhCheck]) -> list[GhCheck]:
+    """Each check's latest run only, in the order GitHub listed them.
+
+    A commit's rollup keeps every run of a check, so a check re-run on the same
+    commit (a PR body edit re-runs `PR UX section`) leaves its superseded
+    failure beside the new verdict, and every reader then counted a green PR as
+    failing. A run that has not started yet is the newest of its check.
+    """
+    latest: dict[tuple[str, str], int] = {}
+    for index, check in enumerate(checks):
+        key = (check.workflow_name, check.name or check.context)
+        kept = latest.get(key)
+        if kept is None or _started(check) >= _started(checks[kept]):
+            latest[key] = index
+    keep = set(latest.values())
+    return [check for index, check in enumerate(checks) if index in keep]
+
+
+def _started(check: GhCheck) -> str:
+    # ISO-8601 UTC sorts as text; a queued run has no start and outranks any.
+    return check.started_at or "\uffff"
+
+
+#: A parsed rollup: every model that reads one holds only current runs.
+CurrentChecks = Annotated[list[GhCheck], AfterValidator(current_runs)]
 
 
 class GhPullRequest(BaseModel):
@@ -119,7 +181,7 @@ class GhPullRequest(BaseModel):
     mergeable: str = ""
     head_sha: str = Field("", alias="headRefOid")
     merge_state: str = Field("", alias="mergeStateStatus")
-    checks: list[GhCheck] = Field(default_factory=list, alias="statusCheckRollup")
+    checks: CurrentChecks = Field(default_factory=list, alias="statusCheckRollup")
     body: str = ""
 
 

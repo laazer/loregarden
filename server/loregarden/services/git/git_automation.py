@@ -30,6 +30,7 @@ from pathlib import Path
 from loregarden.models.domain import (
     AgentRun,
     BaxterChatSession,
+    Ticket,
     Workspace,
     Worktree,
 )
@@ -37,8 +38,10 @@ from loregarden.services.branch_names import (
     chat_session_branch,
     validate_branch_name,
 )
+from loregarden.services.chat_turn_tickets import declared_ticket_ids, trailer_lines
 from loregarden.services.git.git_automation_config import enabled_steps
 from loregarden.services.git.git_subprocess import run_gh, run_git
+from loregarden.services.git.remote_copy import RemoteCopy, remote_copy_of
 from loregarden.services.orchestration_profile import GitAutomationConfig
 from loregarden.services.own_tree_files import excluding_own_files
 from loregarden.services.push_checkout import PushCheckoutError, push_checkout
@@ -103,6 +106,13 @@ class PublishSubject:
     #: that opened it, and a description written once said nothing of the user-
     #: facing changes later landings brought, so the PR UX check failed on them.
     refresh_body: bool = False
+    #: What the remote held on ``branch`` before ``head`` was cut: the value the
+    #: push stands behind, so a second landing that moved the ref in between has
+    #: this push refused by git rather than clobbered over
+    #: (`publish_tree.read_publish_lease`, lg-milestone-that-3350). ``""`` leases
+    #: on the ref being absent. None means nobody decided, and the push reads the
+    #: remote itself, as it did before any caller passed one.
+    lease: str | None = None
 
 
 #: Bracket the part of a PR description loregarden writes; what a person adds
@@ -123,6 +133,117 @@ def generated_text(body: str) -> str | None:
     if start < 0 or end < 0:
         return None
     return body[start + len(GENERATED_START) : end]
+
+
+#: The longest pull request description GitHub accepts; past it `createPullRequest`
+#: refuses with "Body is too long (maximum is 65536 characters)". A milestone tree's
+#: publish hit it — the ticket description plus the user-facing-surface table, the fix
+#: coverage and the asserted-not-proven section of a root with 109 children ran past it —
+#: and the refusal failed the publish at `open_pr` with the branch already pushed.
+#: https://docs.github.com/en/rest/pulls/pulls#create-a-pull-request
+PR_BODY_LIMIT = 65536
+
+
+#: A tree's generated text holds one ``#### <ticket>: <title>`` block per ticket, and
+#: a required landing check reads each block whole: `.github/scripts/pr_fix_coverage_check.py`
+#: enumerates the blocks in the body and fails the one whose Prevention or Learning is
+#: missing. A cut that lands inside a block removes those fields and the check then fails
+#: the landing on text the trim took away, which no rewrite of the ticket can clear
+#: (lg-carry-product-817's tree hit this). So blocks are dropped whole, from the end,
+#: heading included, and the notice names the ones that went.
+_BLOCK_HEADING = re.compile(r"^#### (.+)$", re.MULTILINE)
+
+
+def _trim_notice(dropped: int, names: tuple[str, ...] = ()) -> str:
+    whose = f", dropping the block for {', '.join(names)}" if names else ""
+    return (
+        f"\n\n_Trimmed to fit GitHub's {PR_BODY_LIMIT}-character body limit: "
+        f"{dropped} characters cut{whose}. The whole text is on the ticket._"
+    )
+
+
+def _blocks(inner: str) -> tuple[str, tuple[tuple[str, str], ...]]:
+    """``inner`` split into the text before its first block and the blocks themselves.
+
+    Each block is ``(name, text)``, where the name is what the heading says before
+    its first colon — the ticket the fix-coverage check reports against.
+    """
+    starts = [match.start() for match in _BLOCK_HEADING.finditer(inner)]
+    if not starts:
+        return inner, ()
+    bounds = [*starts, len(inner)]
+    blocks = []
+    for index, start in enumerate(starts):
+        text = inner[start : bounds[index + 1]]
+        heading = _BLOCK_HEADING.match(text)
+        name = heading.group(1).split(":")[0].strip() if heading else ""
+        blocks.append((name, text))
+    return inner[: starts[0]], tuple(blocks)
+
+
+def _fit_by_blocks(body: str, inner: str) -> str | None:
+    """``body`` fitted by dropping whole blocks off the end of its generated part.
+
+    None when the generated part has no blocks, or when dropping every one of them
+    still does not fit — then the caller falls back to cutting characters, which is
+    the best available answer for text that is one long run rather than blocks.
+    """
+    prefix, blocks = _blocks(inner)
+    if not blocks:
+        return None
+    for keep in range(len(blocks) - 1, -1, -1):
+        names = tuple(name for name, _ in blocks[keep:])
+        text = prefix + "".join(text for _, text in blocks[:keep])
+        candidate = splice_generated(
+            body, text.rstrip() + _trim_notice(len(inner) - len(text), names)
+        )
+        if candidate is None:
+            return None
+        if len(candidate) <= PR_BODY_LIMIT:
+            return candidate
+    return None
+
+
+def fit_pr_body(body: str) -> str:
+    """``body`` cut down to what GitHub accepts, saying where it was cut.
+
+    The generated part is what gets trimmed, not the body as a whole: the markers
+    have to survive so a later refresh still splices into them rather than
+    overwriting what a person wrote outside them. When even an empty generated
+    part would not fit — more than the whole limit sits outside the markers — the
+    body is trimmed flat and loses them, which leaves a later refresh treating it
+    as a description a person wrote, unchanged.
+    """
+    if len(body) <= PR_BODY_LIMIT:
+        return body
+    inner = generated_text(body)
+    if inner is not None:
+        within = _fit_inside_markers(body, inner)
+        if within is not None:
+            return within
+    return _trim_to_fit(body, lambda text: text)
+
+
+def _fit_inside_markers(body: str, inner: str) -> str | None:
+    """``body`` with its generated part trimmed to fit, or None when that is not enough."""
+    if splice_generated(body, inner) is None:
+        return None
+    by_blocks = _fit_by_blocks(body, inner)
+    if by_blocks is not None:
+        return by_blocks
+    fitted = _trim_to_fit(inner, lambda text: splice_generated(body, text) or text)
+    return fitted if len(fitted) <= PR_BODY_LIMIT else None
+
+
+def _trim_to_fit(text: str, wrap: Callable[[str], str]) -> str:
+    """``wrap`` of ``text`` shortened until it fits, or of nothing when it cannot."""
+    keep = len(text)
+    while True:
+        candidate = wrap(text[:keep].rstrip() + _trim_notice(len(text) - keep))
+        over = len(candidate) - PR_BODY_LIMIT
+        if over <= 0 or keep == 0:
+            return candidate
+        keep = max(0, keep - over)
 
 
 def splice_generated(existing: str, text: str) -> str | None:
@@ -146,11 +267,23 @@ def subject_for_chat_session(
     The commit message names the conversation rather than the turn: a thread
     commits once per acting turn onto one branch, and a message that repeated
     the turn's text would make `git log` a transcript.
+
+    Plus a `Ticket:` line for each ticket the turn DECLARED its work belongs to
+    (`services.chat_turn_tickets`), which is what lets `delivered_by_trailer`
+    settle a fix a chat turn landed. A turn that declared none publishes exactly
+    the message above, unchanged: the rail never reads a ticket out of the diff,
+    the branch name or the thread title.
     """
     title = chat_session.title.strip() or "Home chat"
+    trailer = trailer_lines(declared_ticket_ids(session, run.id))
+    # Both, not one: the branch commit's trailer is what `git log` on the base
+    # reads when the branch is merged, and the PR body's is what survives a
+    # squash, which discards the branch commits' messages (lg-carry-product-3303).
+    message_trailer = ["\n".join(trailer)] if trailer else []
+    body_trailer = ["", *trailer] if trailer else []
     return PublishSubject(
         branch=_branch_for_chat_run(session, run, chat_session),
-        commit_message=f"chat: {title}",
+        commit_message="\n\n".join([f"chat: {title}", *message_trailer]),
         pr_title=f"chat: {title}",
         pr_body="\n".join(
             [
@@ -158,6 +291,7 @@ def subject_for_chat_session(
                 "",
                 f"- Chat session: `{chat_session.id}`",
                 f"- Run: `{run.run_code}`",
+                *body_trailer,
                 "",
                 "_Opened automatically by the Loregarden chat rail._",
             ]
@@ -245,13 +379,85 @@ def _commit(repo_root: Path, subject: PublishSubject) -> StepResult:
     return StepResult("commit", True, message)
 
 
-def _push(repo_root: Path, branch: str, head: str = "", *, base: str = "main") -> StepResult:
+def _remote_holds(repo_root: Path, branch: str, carried: str) -> str:
+    """The sha the *remote* holds for ``branch`` when it is exactly ``carried``, else "".
+
+    Asked of `git ls-remote`, never of `origin/<branch>`: a remote-tracking ref
+    is whatever the last fetch left behind, so a stale one would let a genuine
+    refusal read as a win (lg-carry-product-3362 C3). An ls-remote that itself
+    fails answers "" — unknown is not already-there.
+    """
+    if not carried:
+        return ""
+    listed = _git(["ls-remote", "origin", f"refs/heads/{branch}"], repo_root)
+    if listed.returncode != 0:
+        return ""
+    fields = listed.stdout.split()
+    held = fields[0] if fields else ""
+    return held if held == carried else ""
+
+
+def _push_outcome(
+    push: subprocess.CompletedProcess[str], repo_root: Path, branch: str, carried: str
+) -> StepResult:
+    """Read a refused push against what the remote actually holds.
+
+    Two pushes of one ref race: `push_once.py` dedupes the suite, but once the
+    winner has moved the ref, git still sends its update with the old-value it
+    planned against and the server refuses it. The desired state is reached, so
+    a refusal whose ref now holds exactly the sha we pushed is success — said in
+    those words, because "pushed <branch>" alone reads as "this push moved it".
+    A refusal where the remote holds something else, or nothing, keeps git's own
+    text and the pre-push tail (C2).
+    """
+    if push.returncode == 0:
+        return StepResult("push", True, f"pushed {branch}")
+    held = _remote_holds(repo_root, branch, carried)
+    if held:
+        return StepResult(
+            "push",
+            True,
+            f"git refused the ref update, and origin/{branch} already holds {held[:12]}, "
+            "exactly the commit this push carried: another push of the same tip won the race",
+        )
+    return StepResult("push", False, _push_failure(push))
+
+
+def _push(
+    repo_root: Path, branch: str, head: str = "", *, base: str = "main", lease: str | None = None
+) -> StepResult:
     if head:
-        return push_commit_as(repo_root, branch, head, base=base)
+        return push_commit_as(repo_root, branch, head, base=base, lease=lease)
+    carried = _git(["rev-parse", branch], repo_root)
+    tip = carried.stdout.strip() if carried.returncode == 0 else ""
     push = _git(["push", "-u", "origin", branch], repo_root)
+    outcome = _push_outcome(push, repo_root, branch, tip)
+    if outcome.ok or not tip:
+        return outcome
+    copy = remote_copy_of(repo_root, branch, tip, base)
+    if copy is None:
+        return outcome
+    return _replace_copy(repo_root, branch, tip, copy)
+
+
+def _replace_copy(repo_root: Path, branch: str, tip: str, copy: RemoteCopy) -> StepResult:
+    """Push ``tip`` over a remote tip that only copies its work, leased on that tip.
+
+    The lease names the exact commit judged a copy, so a push anyone makes in
+    between is refused, never overwritten.
+    """
+    push = _git(  # py-org: allow-ref-write - a chat thread's own PR branch, leased on the exact remote commit just judged a copy of its work
+        ["push", "-u", f"--force-with-lease=refs/heads/{branch}:{copy.sha}", "origin", branch],
+        repo_root,
+    )
     if push.returncode != 0:
         return StepResult("push", False, _push_failure(push))
-    return StepResult("push", True, f"pushed {branch}")
+    return StepResult(
+        "push",
+        True,
+        f"pushed {tip[:12]} over origin/{branch} at {copy.sha[:12]}, which held only a "
+        f"rewritten copy of this work: {copy.why}",
+    )
 
 
 #: Names the commit a staging push carries, for the pre-push hook's `skip`
@@ -259,6 +465,36 @@ def _push(repo_root: Path, branch: str, head: str = "", *, base: str = "main") -
 #: commit is one cut on the remote base's tip before skipping anything.
 PUSH_STAGED_ENV = "LOREGARDEN_PUSH_STAGED"
 PUSH_STAGED_BASE_ENV = "LOREGARDEN_PUSH_STAGED_BASE"
+#: Loregarden's own copy of that check: the one `capacity-run.sh` runs for every
+#: workspace's pre-push command, so it answers for any repository it is given.
+STAGED_PUSH_CHECK = Path(__file__).resolve().parents[4] / ".lefthook" / "scripts" / "staged-push.sh"
+
+
+def _skip_refusal(checkout: Path, env: dict[str, str]) -> str:
+    """Why the pre-push hook ran its suites for a staging push, or "" if it skipped them.
+
+    lefthook discards a `skip` condition's output, so a refused skip left only
+    what the suite then printed: lg-carry-product-817's publish on 2026-12-17
+    failed saying "client/node_modules missing or incomplete", a symptom of a
+    suite that should never have run, and nothing said why it had. Asked again
+    of the same check, in the same checkout and environment, after the push.
+    """
+    if not STAGED_PUSH_CHECK.is_file():
+        return (
+            f"{STAGED_PUSH_CHECK} is missing, so whether the pre-push suites skipped "
+            "this staging push is unknown"
+        )
+    check = subprocess.run(
+        ["bash", str(STAGED_PUSH_CHECK), "the pre-push suites", str(checkout)],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if check.returncode == 0:
+        return ""
+    said = (check.stderr or check.stdout).strip()
+    return said or f"{STAGED_PUSH_CHECK.name} refused the skip (exit {check.returncode})"
 
 
 def push_commit_as(
@@ -289,18 +525,32 @@ def push_commit_as(
         # From a checkout on ``head``, not ``repo_root``: the pre-push hook reads
         # the checkout's lefthook.yml, and the primary checkout may be behind or
         # dirty (services/push_checkout.py).
+        env = {**os.environ, PUSH_STAGED_ENV: head, PUSH_STAGED_BASE_ENV: base}
         with push_checkout(repo_root, head) as checkout:
             push = run_git(  # py-org: allow-ref-write - a PR branch on the remote, leased on the head just read; integration_branch_moves governs integration branches, not PR heads
                 ["push", f"--force-with-lease={ref}:{held}", "origin", f"{head}:{ref}"],
                 cwd=checkout,
                 capture_output=True,
                 text=True,
-                env={**os.environ, PUSH_STAGED_ENV: head, PUSH_STAGED_BASE_ENV: base},
+                env=env,
             )
+            refused_skip = _skip_refusal(checkout, env) if push.returncode != 0 else ""
     except PushCheckoutError as exc:
         return StepResult("push", False, f"could not check out {head[:12]} to push from: {exc}")
     if push.returncode != 0:
-        return StepResult("push", False, _push_failure(push))
+        settled = _remote_holds(repo_root, branch, head)
+        if settled:
+            return StepResult(
+                "push",
+                True,
+                f"git refused the ref update, and origin/{branch} already holds "
+                f"{settled[:12]}, exactly the commit this push carried: another push of the "
+                "same tip won the race",
+            )
+        failure = _push_failure(push)
+        if refused_skip:
+            failure = f"the pre-push suites ran, not skipped: {refused_skip}\n{failure}"
+        return StepResult("push", False, failure)
     return StepResult("push", True, f"pushed {head[:12]} as {branch}")
 
 
@@ -364,7 +614,7 @@ def _open_pr(repo_root: Path, subject: PublishSubject, base: str) -> tuple[StepR
             "--title",
             subject.pr_title,
             "--body",
-            subject.pr_body,
+            fit_pr_body(subject.pr_body),
             "--head",
             subject.branch,
             "--base",
@@ -409,6 +659,7 @@ def _refresh_body(repo_root: Path, pr_url: str, body: str) -> StepResult:
         return StepResult(
             "open_pr", True, f"already open: {pr_url} (description predates markers; unchanged)"
         )
+    spliced = fit_pr_body(spliced)
     if spliced == current:
         return StepResult("open_pr", True, f"already open: {pr_url}")
     edited = _gh(["pr", "edit", pr_url, "--body", spliced], repo_root)
@@ -481,7 +732,7 @@ def publish_run(
         if step == "commit":
             result.steps.append(_commit(repo_root, subject))
         elif step == "push":
-            result.steps.append(_push(repo_root, subject.branch))
+            result.steps.append(_push(repo_root, subject.branch, base=config.base_branch))
         elif step == "open_pr":
             pr_step, pr_url = _open_pr(repo_root, subject, config.base_branch)
             result.steps.append(pr_step)
@@ -523,7 +774,13 @@ def publish_branch(
             continue
         if step == "push":
             result.steps.append(
-                _push(repo_root, subject.branch, subject.head, base=config.base_branch)
+                _push(
+                    repo_root,
+                    subject.branch,
+                    subject.head,
+                    base=config.base_branch,
+                    lease=subject.lease,
+                )
             )
         elif step == "open_pr":
             pr_step, pr_url = _open_pr(repo_root, subject, config.base_branch)
@@ -557,7 +814,10 @@ def _branch_for_chat_run(session: Session, run: AgentRun, chat_session: BaxterCh
             return checked_out
     if worktree and worktree.branch:
         return worktree.branch
-    return chat_session_branch(chat_session)
+    initiative = (
+        session.get(Ticket, chat_session.initiative_id) if chat_session.initiative_id else None
+    )
+    return chat_session_branch(chat_session, initiative)
 
 
 def _current_branch(repo_root: Path) -> str:

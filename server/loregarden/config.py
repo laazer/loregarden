@@ -24,11 +24,29 @@ def _find_repo_root() -> Path:
     return here.parents[2]
 
 
+#: The control-plane database every entry point opens unless `LOREGARDEN_DATABASE_URL`
+#: says otherwise. Named once, because anything asking "is this target the live
+#: database?" has to resolve the same url `Settings.database_url` defaults to. A
+#: second spelling of this path agrees with this one right up until one of them
+#: changes, after which that question silently answers no — a failure with no
+#: symptom, which is why the name rather than the literal is what gets read.
+DEFAULT_DATABASE_URL = "sqlite:///data/loregarden.db"
+
+#: How long a landed server change may wait for in-flight work before follow-main
+#: stops waiting for an idle moment and drains toward a reload (`reload_hold`).
+FOLLOW_MAIN_DRAIN_AFTER_SECONDS = 7200
+#: How long that drain holds new work back before the reload goes ahead with
+#: whatever is still running, which the next boot's interruption sweep settles.
+FOLLOW_MAIN_DRAIN_SECONDS = 2700
+#: How long the server may run behind main before the doctor says so.
+FOLLOW_MAIN_BEHIND_WARN_SECONDS = 1800
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="LOREGARDEN_")
 
     repo_root: Path = _find_repo_root()
-    database_url: str = "sqlite:///data/loregarden.db"
+    database_url: str = DEFAULT_DATABASE_URL
     #: Idle connections the database pool keeps, and how many more it may open
     #: (-1: no limit). A limit deadlocks. FastAPI runs a sync endpoint in AnyIO's
     #: forty threads, and one with a response model then queues for a *second*
@@ -70,7 +88,10 @@ class Settings(BaseSettings):
     #: The nightly workspace canary (`services.nightly_canary`), started by the
     #: reconciliation pass. Off here turns it off everywhere; a workspace's
     #: profile (`canary.enabled`) turns it off for that workspace alone.
-    nightly_canary_enabled: bool = True
+    #: Off by default since 2026-12-19, by the operator's decision: the nightly
+    #: runs were spending capacity and filing work faster than it drained. Set
+    #: LOREGARDEN_NIGHTLY_CANARY_ENABLED=true to bring them back.
+    nightly_canary_enabled: bool = False
     #: The UTC hour a night's canaries start (7 is 02:00 US Eastern). A night
     #: stays due until the next one starts, so a server that was down (or a
     #: machine asleep) at the hour starts that night's canary late when it is
@@ -121,6 +142,12 @@ class Settings(BaseSettings):
     follow_main_hold_after_seconds: float = 600.0
     follow_main_hold_seconds: float = 2700.0
     follow_main_hold_cooldown_seconds: float = 7200.0
+    #: The bound on all of that: past `follow_main_drain_after_seconds` behind main
+    #: new work is held whatever is running, and `follow_main_drain_seconds` later
+    #: the server reloads (0 never drains). See the module constants above.
+    follow_main_drain_after_seconds: float = FOLLOW_MAIN_DRAIN_AFTER_SECONDS
+    follow_main_drain_seconds: float = FOLLOW_MAIN_DRAIN_SECONDS
+    follow_main_behind_warn_seconds: float = FOLLOW_MAIN_BEHIND_WARN_SECONDS
     #: Files attached to Home chat turns, one directory per conversation.
     #: Relative paths resolve against ``repo_root``, beside the database.
     chat_attachments_dir: Path = Path("data/chat-attachments")
@@ -328,6 +355,10 @@ class Settings(BaseSettings):
     host_load_aware: bool = True
     host_load_gate_min_cpus: float = 1.0
     host_load_patience_seconds: float = 600.0
+    # ...scaled by how far past `host_pressure.LOAD_CEILING_PER_CPU` the load
+    # average is, up to this many times: 5 x 600s stays under the capacity
+    # wrapper's one-hour stall timeout.
+    host_load_patience_max_factor: float = 5.0
     host_load_max_age_seconds: float = 15.0
     # Every agent run holds a small host lease for its lifetime (see
     # services/runs/run_capacity.py). A run waits in line while it moves; when nothing
@@ -351,6 +382,17 @@ class Settings(BaseSettings):
     verified_locations_excerpt_total_chars: int = 9000
     verified_locations_excerpt_per_file_chars: int = 4000
     verified_locations_block_chars: int = 16000
+    # The ancestor-document index injected into every stage prompt
+    # (agents/ancestor_documents_context.py). Derived rather than guessed: 20
+    # documents × (105-char worst live title + 704-char worst live summary +
+    # ~60 chars of framing) ≈ 17 KB worst case, while at the measured mean
+    # summary of 38 chars a full 20-document block is under 3 KB. 8000 lets
+    # every realistic chain through whole and makes the pathological one cut at
+    # a `### ` document boundary, where the truncation notice and the
+    # unconsumed-context notice both name what it dropped. There is no
+    # per-summary cap: a per-summary cut would be a second truncation with no
+    # reporter.
+    ancestor_documents_block_chars: int = 8000
 
     @field_validator("repo_root")
     @classmethod

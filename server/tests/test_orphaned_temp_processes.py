@@ -21,6 +21,7 @@ from loregarden.services.orphaned_temp_processes import (
     reap_orphaned_temp_processes,
 )
 from loregarden.services.reconciliation import PERIODIC_STEPS
+from tests.slow_test_ceiling import load_factor
 
 #: Serves nothing, just stays up the way a leaked test server does. It writes
 #: its ready file once its SIGTERM disposition is set, so a test never deletes
@@ -65,13 +66,26 @@ def _alive(pid: int) -> bool:
     return _state(pid) != "Z"
 
 
-def _wait_gone(pid: int, timeout: float = 5) -> bool:
-    deadline = time.monotonic() + timeout
+#: What a SIGKILLed sleeper needs to die and be reaped on an idle machine.
+WAIT_GONE_SECONDS = 5.0
+
+
+def _wait_gone(pid: int, timeout: float = WAIT_GONE_SECONDS) -> bool:
+    """Wait for the pid to exit, scaled by how loaded the machine is.
+
+    A land-verify runs this suite under xdist beside every other suite, and the
+    measured load factor there has reached 16: a flat five seconds is a wall
+    clock budget on a machine that is not giving this process a core. Scale it
+    the way the suite's own per-test ceiling does, so the assertion still means
+    'the sweep did not stop it' rather than 'the machine was busy'.
+    """
+    budget = timeout * load_factor()
+    deadline = time.monotonic() + budget
     while _alive(pid) and time.monotonic() < deadline:
         time.sleep(0.05)
     if _alive(pid):
         # Name what it is still doing: a bare False says nothing a fix can use.
-        print(f"pid {pid} still alive after {timeout}s, ps state {_state(pid)!r}")
+        print(f"pid {pid} still alive after {budget:.1f}s, ps state {_state(pid)!r}")
         return False
     return True
 
@@ -159,11 +173,16 @@ def test_a_process_whose_holder_still_exists_is_left_running(
 def test_a_process_that_ignores_sigterm_is_killed(
     leaked: tuple[int, Path], temp_root: Path
 ) -> None:
+    """A zero grace still escalates: the window's length is not what is under test.
+
+    The sleeper writes its ready file only after ignoring SIGTERM, so the
+    SIGTERM cannot land early and end it before the SIGKILL path is reached.
+    """
     pid, holder = leaked
     shutil.rmtree(holder)
 
     sweep = reap_orphaned_temp_processes(
-        mock.Mock(), processes=_only(pid), roots=frozenset({str(temp_root)}), grace_seconds=0.5
+        mock.Mock(), processes=_only(pid), roots=frozenset({str(temp_root)}), grace_seconds=0
     )
 
     assert _wait_gone(pid)
@@ -244,6 +263,23 @@ def test_a_holder_is_found_past_a_loregarden_directory_that_is_not_a_root(tmp_pa
     assert holder == f"{root}/loregarden-run-xyz"
 
 
+def test_a_holder_is_found_past_a_live_holder_that_is_under_a_root(tmp_path: Path) -> None:
+    """On macOS the hook's `$TMPDIR/loregarden-pytest-*` run root is itself under a root.
+
+    So the outer `loregarden-*` directory matches, exists, and is not the
+    holder: the scan has to keep going to the deleted one underneath it.
+    """
+    outer = tmp_path / "T"
+    root = outer / "loregarden-pytest-abc" / "pytest" / "tmp-root"
+    root.mkdir(parents=True)
+
+    holder = deleted_holder(
+        f"/py {root}/loregarden-run-xyz/t.py", frozenset({str(outer), str(root)})
+    )
+
+    assert holder == f"{root}/loregarden-run-xyz"
+
+
 def test_a_holder_under_a_missing_temp_root_is_not_judged(tmp_path: Path) -> None:
     """An unmounted scratch volume makes every holder under it look deleted."""
     root = tmp_path / "unmounted"
@@ -292,3 +328,35 @@ def test_a_sweep_turned_off_or_in_a_sandbox_lists_nothing(
 
 def test_the_sweep_runs_on_the_reconcile_timer() -> None:
     assert "reap_orphaned_temp_processes" in {step.name for step in PERIODIC_STEPS}
+
+
+class _SteppedClock:
+    """`time.monotonic` and `time.sleep`, where sleeping is what advances it."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+
+def test_the_wait_for_a_pid_to_die_is_scaled_by_the_machine_load(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A loaded land-verify gets the same budget per core, not the same wall clock."""
+    # Patch the module object this test is running inside: under xdist the module
+    # can be imported as ``test_orphaned_temp_processes`` rather than
+    # ``tests.test_orphaned_temp_processes``, and the dotted-name form then patches
+    # a second copy while _wait_gone keeps reading the real load factor.
+    monkeypatch.setattr(sys.modules[__name__], "load_factor", lambda: 4.0)
+    # A clock that moves only when the helper sleeps: the budget is read off it,
+    # and the test spends no wall time waiting a budget out.
+    clock = _SteppedClock()
+    monkeypatch.setattr(sys.modules[__name__], "time", clock)
+
+    assert not _wait_gone(os.getpid(), timeout=0.1)
+
+    assert clock.now >= 0.4

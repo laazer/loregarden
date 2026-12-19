@@ -101,6 +101,11 @@ def _normalize_search_memory_args(args: dict[str, Any]) -> dict[str, Any]:
     }
     if args.get("workspace_slug") is not None:
         payload["workspace_slug"] = _coerce_optional_string(args.get("workspace_slug")) or ""
+    # Absent rather than empty: `ticket_id` decides whether the scope widens at
+    # all, and an empty string resolves no ticket while looking like an answer.
+    ticket_id = _coerce_optional_string(args.get("ticket_id"))
+    if ticket_id:
+        payload["ticket_id"] = ticket_id
     return payload
 
 

@@ -11,15 +11,26 @@ from typing import Any
 from loregarden.models.domain import Ticket
 from loregarden.services.operations.archetype import ARCHETYPE_OPERATIONS
 from loregarden.services.operations.asserted_claims import ASSERTED_CLAIMS
+from loregarden.services.operations.block_catalog_operations import (
+    BLOCK_CATALOG_OPERATIONS,
+)
 from loregarden.services.operations.canary_operations import CANARY_OPERATIONS
 from loregarden.services.operations.canary_purge_operations import CANARY_PURGE_OPERATIONS
+from loregarden.services.operations.chat_capture_operations import CHAT_CAPTURE_OPERATIONS
+from loregarden.services.operations.chat_history_operations import CHAT_HISTORY_OPERATIONS
+from loregarden.services.operations.chat_ticket_operations import CHAT_TICKET_OPERATIONS
+from loregarden.services.operations.chat_wait_operations import CHAT_WAIT_OPERATIONS
 from loregarden.services.operations.claude_login_operations import CLAUDE_LOGIN_OPERATIONS
 from loregarden.services.operations.conceptual import CONCEPTUAL_OPERATIONS
 from loregarden.services.operations.delivery_operations import DELIVERY_OPERATIONS
 from loregarden.services.operations.disk_operations import DISK_OPERATIONS
 from loregarden.services.operations.docker_capacity_operations import DOCKER_CAPACITY_OPERATIONS
 from loregarden.services.operations.fallback_chain_operations import FALLBACK_CHAIN_OPERATIONS
+from loregarden.services.operations.finding_occurrence_operations import (
+    FINDING_OCCURRENCE_OPERATIONS,
+)
 from loregarden.services.operations.fix_coverage_operations import FIX_COVERAGE_OPERATIONS
+from loregarden.services.operations.friction_operations import FRICTION_OPERATIONS
 from loregarden.services.operations.github_issue_operations import GITHUB_ISSUE_OPERATIONS
 from loregarden.services.operations.handoff_operations import HANDOFF_OPERATIONS
 from loregarden.services.operations.initiatives import INITIATIVES
@@ -47,8 +58,12 @@ from loregarden.services.operations.spec import (
 )
 from loregarden.services.operations.stage_asks import STAGE_ASKS
 from loregarden.services.operations.survey_queue import SURVEY_QUEUE
+from loregarden.services.operations.ticket_checkout_release_operations import (
+    TICKET_CHECKOUT_RELEASE_OPERATIONS,
+)
 from loregarden.services.operations.ticket_links import TICKET_LINKS
 from loregarden.services.operations.ticket_lists import TICKET_LISTS
+from loregarden.services.operations.ticket_plan_operations import TICKET_PLAN_OPERATIONS
 from loregarden.services.operations.ticket_reads import TICKET_READS
 from loregarden.services.operations.ticket_requeue import TICKET_REQUEUE
 from loregarden.services.operations.ticket_writes import TICKET_WRITES
@@ -57,6 +72,9 @@ from loregarden.services.operations.version_operations import VERSION_OPERATIONS
 from loregarden.services.operations.visual_qa_operations import VISUAL_QA_OPERATIONS
 from loregarden.services.operations.workspace_operations import WORKSPACE_OPERATIONS
 from loregarden.services.operations.worktree_setup_operations import WORKTREE_SETUP_OPERATIONS
+from loregarden.services.operations.wrong_result_operations import (
+    WRONG_RESULT_OPERATIONS,
+)
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from pydantic import BaseModel, ValidationError
 from sqlalchemy import event
@@ -85,9 +103,14 @@ OPERATIONS: Mapping[OperationId, Operation] = {
         *FALLBACK_CHAIN_OPERATIONS,
         *WORKTREE_SETUP_OPERATIONS,
         *CANARY_PURGE_OPERATIONS,
+        *TICKET_CHECKOUT_RELEASE_OPERATIONS,
         *DISK_OPERATIONS,
+        *BLOCK_CATALOG_OPERATIONS,
         *INTERVENTION_OPERATIONS,
         *VERSION_OPERATIONS,
+        *CHAT_WAIT_OPERATIONS,
+        *CHAT_HISTORY_OPERATIONS,
+        *CHAT_CAPTURE_OPERATIONS,
         *CLAUDE_LOGIN_OPERATIONS,
         *CANARY_OPERATIONS,
         *REVIEW_OPERATIONS,
@@ -107,6 +130,11 @@ OPERATIONS: Mapping[OperationId, Operation] = {
         *VISUAL_QA_OPERATIONS,
         *UX_ANSWERS_OPERATIONS,
         *FIX_COVERAGE_OPERATIONS,
+        *FRICTION_OPERATIONS,
+        *FINDING_OCCURRENCE_OPERATIONS,
+        *WRONG_RESULT_OPERATIONS,
+        *CHAT_TICKET_OPERATIONS,
+        *TICKET_PLAN_OPERATIONS,
     )
 }
 

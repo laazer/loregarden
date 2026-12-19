@@ -277,10 +277,10 @@ def test_agent_memory_service_graph_then_export_shared_id(vault_dir, tmp_path):
     assert "graph" in result
     assert result["obsidian"]["id"] == result["graph"]["id"]
     assert "loregarden" in result["obsidian"]["path"]
-    search = service.search("Graph-then-export", workspace_slug="loregarden")
+    search = service.search("Graph-then-export", workspace_slugs=["loregarden"])
     assert len(search["graph"]) == 1
     assert search["obsidian"] == []
-    other_search = service.search("Graph-then-export", workspace_slug="other")
+    other_search = service.search("Graph-then-export", workspace_slugs=["other"])
     assert len(other_search["obsidian"]) == 0
     assert len(other_search["graph"]) == 0
 
@@ -600,7 +600,7 @@ def test_recall_related_returns_nothing_at_zero_io_for_empty_queries(vault_dir, 
         ) as list_notes,
         patch.object(MemoryGraphStore, "list_nodes") as list_nodes,
     ):
-        assert service.recall_related(query, workspace_slug="lg") == []
+        assert service.recall_related(query, workspace_slugs=["lg"]) == []
     assert list_notes.call_count == 0
     assert list_nodes.call_count == 0
 
@@ -623,7 +623,7 @@ def test_recall_related_reads_graph_and_ignores_vault_memory(vault_dir, tmp_path
         node_type="memory",
     )
 
-    ranked = service.recall_related("trusted server", workspace_slug="lg")
+    ranked = service.recall_related("trusted server", workspace_slugs=["lg"])
     assert [row["title"] for row in ranked] == ["Retry budget"]
     assert all(row["source"] == "sqlite" for row in ranked)
 
@@ -638,7 +638,7 @@ def test_recall_related_works_with_the_graph_alone(tmp_path):
         workspace_slug="lg",
     )
 
-    ranked = service.recall_related("trusted server retry", workspace_slug="lg")
+    ranked = service.recall_related("trusted server retry", workspace_slugs=["lg"])
     assert [row["title"] for row in ranked] == ["Retry budget"]
 
 
@@ -656,7 +656,7 @@ def test_recall_related_ignores_vault_only_memory_notes(vault_dir):
         note_type="memory",
     )
 
-    ranked = service.recall_related("trusted server", workspace_slug="lg")
+    ranked = service.recall_related("trusted server", workspace_slugs=["lg"])
     assert ranked == []
 
 
@@ -672,7 +672,7 @@ def test_recall_related_shared_id_learning_appears_once(vault_dir, tmp_path):
     )
     assert result["obsidian"]["id"] == result["graph"]["id"]
 
-    ranked = service.recall_related("trusted server throttle", workspace_slug="lg")
+    ranked = service.recall_related("trusted server throttle", workspace_slugs=["lg"])
     assert [row["title"] for row in ranked] == ["Learning — t-01"]
     assert ranked[0]["id"] == result["graph"]["id"]
     assert ranked[0]["source"] == "sqlite"
@@ -701,7 +701,7 @@ def test_recall_related_ranks_graph_nodes_only(vault_dir, tmp_path):
         node_type="memory",
     )
 
-    ranked = service.recall_related("trusted server throttled", workspace_slug="lg")
+    ranked = service.recall_related("trusted server throttled", workspace_slugs=["lg"])
     assert [row["title"] for row in ranked] == ["Retry budget", "Weak throttle mention"]
     assert all(row["source"] == "sqlite" for row in ranked)
 
@@ -720,7 +720,7 @@ def test_recall_related_ranks_a_newer_graph_node_above_an_equally_matching_older
             title="Newer throttle node", body="trusted server", workspace_slug="lg"
         )
 
-    ranked = service.recall_related("trusted server", workspace_slug="lg")
+    ranked = service.recall_related("trusted server", workspace_slugs=["lg"])
     assert [row["title"] for row in ranked] == ["Newer throttle node", "Older throttle node"]
 
 
@@ -740,14 +740,14 @@ def test_recall_related_truncates_to_its_limit_keeping_the_top_ranked(vault_dir,
     graph.upsert_node(title="Trusted server", body="Body.", workspace_slug="lg")
     graph.upsert_node(title="Trusted server throttle", body="Body.", workspace_slug="lg")
 
-    unlimited = service.recall_related("trusted server throttle", workspace_slug="lg")
+    unlimited = service.recall_related("trusted server throttle", workspace_slugs=["lg"])
     assert [row["title"] for row in unlimited] == [
         "Trusted server throttle",
         "Trusted server",
         "Weakest throttle note",
     ]
 
-    ranked = service.recall_related("trusted server throttle", workspace_slug="lg", limit=2)
+    ranked = service.recall_related("trusted server throttle", workspace_slugs=["lg"], limit=2)
     assert [row["title"] for row in ranked] == ["Trusted server throttle", "Trusted server"]
 
 
@@ -761,7 +761,7 @@ def test_recall_related_does_not_enumerate_obsidian(vault_dir, tmp_path):
     with patch.object(
         service.obsidian, "list_notes", wraps=service.obsidian.list_notes
     ) as list_notes:
-        service.recall_related("trusted server", workspace_slug="lg")
+        service.recall_related("trusted server", workspace_slugs=["lg"])
 
     assert list_notes.call_count == 0
 
@@ -782,7 +782,7 @@ def test_recall_related_never_pre_filters_through_search(vault_dir, tmp_path):
         patch.object(ObsidianMemoryStore, "search") as obsidian_search,
         patch.object(MemoryGraphStore, "search") as graph_search,
     ):
-        ranked = service.recall_related(query, workspace_slug="lg")
+        ranked = service.recall_related(query, workspace_slugs=["lg"])
 
     assert obsidian_search.call_count == 0
     assert graph_search.call_count == 0
@@ -814,14 +814,21 @@ def test_service_search_matches_on_terms_and_keeps_its_envelope(vault_dir, tmp_p
         body="Cap the call in a retrospective.",
     )
 
-    found = service.search("Cap the call", workspace_slug="lg")
-    assert set(found) == {"query", "workspace_slug", "obsidian", "graph", "basis"}
+    found = service.search("Cap the call", workspace_slugs=["lg"])
+    assert set(found) == {
+        "query",
+        "workspace_slug",
+        "workspace_slugs",
+        "obsidian",
+        "graph",
+        "basis",
+    }
     assert [row["title"] for row in found["graph"]] == ["Trusted server throttle"]
     assert all(row.get("note_type") == "blog_post" for row in found["obsidian"])
 
     # The agent path reduces the question to terms, so words scattered across
     # a node's title and body now match it.
-    scattered = service.search("throttle rate", workspace_slug="lg")["graph"]
+    scattered = service.search("throttle rate", workspace_slugs=["lg"])["graph"]
     assert [row["title"] for row in scattered] == ["Trusted server throttle"]
 
     # The operator path does not, and must not: somebody typing a substring
@@ -944,8 +951,15 @@ def test_agent_memory_service_search_includes_checkpoints(vault_dir, tmp_path):
         entry=f"### Assumption\n{_CHECKPOINT_NEEDLE}",
     )
 
-    found = service.search(_CHECKPOINT_NEEDLE, workspace_slug="loregarden")
-    assert set(found) == {"query", "workspace_slug", "obsidian", "graph", "basis"}
+    found = service.search(_CHECKPOINT_NEEDLE, workspace_slugs=["loregarden"])
+    assert set(found) == {
+        "query",
+        "workspace_slug",
+        "workspace_slugs",
+        "obsidian",
+        "graph",
+        "basis",
+    }
     checkpoint_hits = [
         row
         for row in found["obsidian"]
@@ -974,7 +988,7 @@ def test_recall_related_stays_checkpoint_blind(vault_dir, tmp_path):
     with patch.object(
         service.obsidian, "list_notes", wraps=service.obsidian.list_notes
     ) as list_notes:
-        ranked = service.recall_related(blind_needle, workspace_slug="loregarden")
+        ranked = service.recall_related(blind_needle, workspace_slugs=["loregarden"])
 
     assert list_notes.call_count == 0
     assert ranked == []
@@ -1231,7 +1245,7 @@ def test_agent_memory_service_search_checkpoints_absent_from_graph(vault_dir, tm
         entry=f"### Assumption\n{needle}",
     )
 
-    found = service.search(needle, workspace_slug="loregarden")
+    found = service.search(needle, workspace_slugs=["loregarden"])
     assert found["graph"] == []
     assert any(row["note_type"] == "checkpoint" for row in found["obsidian"])
 
@@ -1299,7 +1313,7 @@ def test_recall_related_candidate_cap_unchanged_with_checkpoints_present(vault_d
     with patch.object(
         service.obsidian, "list_notes", wraps=service.obsidian.list_notes
     ) as list_notes:
-        ranked = service.recall_related("trusted server throttle", workspace_slug="loregarden")
+        ranked = service.recall_related("trusted server throttle", workspace_slugs=["loregarden"])
 
     assert list_notes.call_count == 0
     assert any(row["title"] == "Trusted server throttle" for row in ranked)

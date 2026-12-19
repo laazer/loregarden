@@ -34,7 +34,7 @@ NOT_EVALUATED_WORDS = "not evaluated"
 #: one of them: a dash is not an answer.
 _READS_AS_EMPTY = frozenset({"", "-", "--", "—", "–", ".", "n/a", "na", "tbd", "none", "todo", "?"})
 
-_LOCATOR_KINDS = ("python:", "ts:", "sh:", "none:")
+_LOCATOR_KINDS = ("python:", "ts:", "sh:", "toml:", "none:")
 
 
 def _blank(value: str) -> bool:
@@ -53,7 +53,8 @@ class ThresholdSpec(BaseModel):
 
     #: The key a placeholder and a generated row name it by.
     key: str
-    #: `python:<path>:<SYMBOL>`, `ts:…`, `sh:…`, or `none:<why>`.
+    #: `python:<path>:<SYMBOL>`, `ts:…`, `sh:…`, `toml:<path>:<dotted.key>`,
+    #: or `none:<why>`.
     locator: str
     #: The unit `value_display` is written in. Declared, never inferred.
     unit: str = ""
@@ -163,6 +164,23 @@ _SCAN_TEST = "server/tests/test_threshold_scan.py::test_scanner_over_the_live_co
 
 THRESHOLDS: tuple[ThresholdSpec, ...] = (
     _row(
+        "PYTEST_PER_TEST_TIMEOUT_SECONDS",
+        "toml:server/pyproject.toml:tool.pytest.ini_options.timeout",
+        unit="seconds",
+        value_display="300",
+        provenance_kind=ProvenanceKind.MEASURED,
+        reason="measured 2026-11-23 in CI: all four xdist workers stalled at once and the four"
+        " tests they held failed together at 182-187s, so the ceiling is set against the longest"
+        " stall rather than the slowest test (9.55s)",
+        change_condition="raise it only against a longer measured stall, and lower it only when"
+        " no stall this long is reachable; CI reads this key and must not pass --timeout of its"
+        " own",
+        rerun_after="server/tests/test_hang_ceiling_configured.py::test_every_site_in_this_tree_names_the_live_ceiling",
+        cannot_see="whether a timeout was a stalled runner or the test's own slowness — a stall"
+        " that held exactly one test is indistinguishable from inside a run, which is what"
+        " server/tests/stall_report.py's verdict says in the run's own output",
+    ),
+    _row(
         "SKILL_PROMPT_CAP",
         "python:server/loregarden/skills/registry.py:SKILL_PROMPT_CAP",
         unit="chars",
@@ -234,6 +252,59 @@ THRESHOLDS: tuple[ThresholdSpec, ...] = (
         change_condition="change it with MAX_REWORK_REROUTES, which states the same judgement",
         rerun_after="server/tests/test_initiative_drive.py::test_wakes_that_move_nothing_stop_drive_with_a_reason",
         cannot_see="whether a wake's work is still in flight and will land later",
+    ),
+    _row(
+        "FOLLOW_MAIN_DRAIN_AFTER_SECONDS",
+        "python:server/loregarden/config.py:FOLLOW_MAIN_DRAIN_AFTER_SECONDS",
+        unit="seconds",
+        value_display="7200",
+        provenance_kind=ProvenanceKind.REASONED,
+        reason="the reload hold's start delay and length get a full try first; on"
+        " 2026-12-15 chat turns ended every hold for most of a day, so past two hours waiting"
+        " cannot be what ends the wait",
+        change_condition="lower it when landed fixes must reach the server sooner; raising it"
+        " leaves the server further behind main on a busy machine",
+        rerun_after="server/tests/test_follow_main.py::test_follow_main_reloads_within_the_bound_while_work_is_continuously_in_flight",
+        cannot_see="whether the work the reload cuts short was nearly done",
+    ),
+    _row(
+        "FOLLOW_MAIN_DRAIN_SECONDS",
+        "python:server/loregarden/config.py:FOLLOW_MAIN_DRAIN_SECONDS",
+        unit="seconds",
+        value_display="2700",
+        provenance_kind=ProvenanceKind.REASONED,
+        reason="the same length as the reload hold, which the agent runs in flight at a landing"
+        " nearly always ended inside, measured over the landings to 2026-11-24",
+        change_condition="change it with follow_main_hold_seconds, which states the same"
+        " judgement about how long a stage takes to finish",
+        rerun_after="server/tests/test_reload_hold.py::test_the_drain_reloads_when_its_window_closes_and_holds_through_the_reload",
+        cannot_see="how much work the reload interrupts, which the next boot's reap settles",
+    ),
+    _row(
+        "FOLLOW_MAIN_BEHIND_WARN_SECONDS",
+        "python:server/loregarden/config.py:FOLLOW_MAIN_BEHIND_WARN_SECONDS",
+        unit="seconds",
+        value_display="1800",
+        provenance_kind=ProvenanceKind.REASONED,
+        reason="three times the hold's start delay: by then the machine is not falling idle on"
+        " its own, and a fix that landed is not running",
+        change_condition="keep it under FOLLOW_MAIN_DRAIN_AFTER_SECONDS so the operator hears"
+        " before the drain cuts work short",
+        rerun_after="server/tests/test_follow_main.py::test_a_server_behind_main_past_the_threshold_warns_naming_the_holder",
+        cannot_see="whether what holds the reload is worth waiting for",
+    ),
+    _row(
+        "MAX_CRITERION_CHARS",
+        "python:server/loregarden/services/acceptance_criteria.py:MAX_CRITERION_CHARS",
+        unit="characters",
+        value_display="600",
+        provenance_kind=ProvenanceKind.MEASURED,
+        reason="measured 2026-12-17: just under the ninetieth percentile of the criteria"
+        " written before the count cap landed; after it the average length doubled",
+        change_condition="raise it only with a measured class of single-behaviour criteria"
+        " that cannot be said shorter; the detail belongs in an artifact",
+        rerun_after="server/tests/test_criterion_length_cap.py::test_a_new_criterion_past_the_cap_is_refused_and_nothing_is_written",
+        cannot_see="whether a short criterion is one behaviour or two",
     ),
     _row(
         "MAX_REWORK_REROUTES",

@@ -137,17 +137,17 @@
   padding: 10px 12px;
   border-radius: 8px;
   border: 1px solid var(--bd);
-  border-left-width: 3px;
   background: var(--bg1);
 }
 
+/* The tone is the bud on the title (`.bud`), not a coloured edge. */
 .tl-callout--bad {
-  border-left-color: var(--red);
+  --bud: var(--red);
   background: color-mix(in srgb, var(--red) 6%, var(--bg1));
 }
 
 .tl-callout--warn {
-  border-left-color: var(--amb);
+  --bud: var(--amb);
 }
 
 .tl-callout-head {
@@ -547,6 +547,102 @@
   font-size: var(--fs-micro);
   color: var(--txl);
   padding: 2px 0;
+}
+
+/* The transition history, woven into the visits (lib/ticketTimelineHistory.ts):
+   a time column, then one line each; long lines open. */
+
+/* Between visits: what happened to the ticket rather than a stage. A small bud
+   on the same rail, centred by the rail's own arithmetic, and the lines indented
+   to a visit body's text. */
+.tl-between {
+  position: relative;
+  padding: 4px var(--tl-head-pad-right) 4px 27px;
+}
+
+.tl-between-dot {
+  position: absolute;
+  z-index: 1;
+  top: 9px;
+  left: calc(var(--tl-head-pad) + var(--tl-dot-margin) + (var(--tl-dot-size) - 7px) / 2);
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--bg0);
+  border: 1.5px solid var(--txl);
+}
+
+.tl-between .tl-history-list {
+  margin: 0;
+}
+
+.tl-between .tl-history-row {
+  color: var(--txm);
+}
+
+.tl-between-more {
+  margin-top: 2px;
+}
+
+/* Inside a visit: the decisions on that stage, between its attempts and outputs. */
+.tl-visit-history {
+  margin: 0;
+  padding-top: 2px;
+}
+
+.tl-history-list {
+  margin: 0 0 4px;
+  padding: 0;
+  list-style: none;
+  font-size: var(--fs-small);
+}
+
+.tl-history-row {
+  display: grid;
+  grid-template-columns: 7.5em minmax(0, 1fr);
+  gap: 10px;
+  padding: 3px 0;
+  color: var(--tx);
+}
+
+.tl-history-when {
+  color: var(--txl);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.tl-history-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tl-history-detail > summary {
+  cursor: pointer;
+}
+
+.tl-history-detail[open] > summary {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* A gate that FAILED is about the work; one that COULD NOT RUN is about the
+   machine (lg-workflow-integrity-450). They must not look the same. */
+.tl-history-row--failed .tl-history-text {
+  color: var(--rdl);
+}
+
+.tl-history-row--unavailable .tl-history-text {
+  color: var(--aml);
+}
+
+/* The explanation, in plain text colour even under a failed line. */
+.tl-history-full {
+  margin: 4px 0 2px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--txm);
 }
 
 .tl-fanout {

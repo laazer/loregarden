@@ -47,6 +47,33 @@ class InterventionSource(StrEnum):
     BLOCK = "block"
 
 
+class InterventionAttribution(StrEnum):
+    """Whether the record an intervention came from can tell a person from the harness.
+
+    Exactly three, and they PARTITION every intervention: an absent attribution
+    is the hole the headline count falls through.
+
+    The distinction is a property of the RECORD, not of the event. An approval
+    names its resolver, so it can answer; a block episode names only the writing
+    process, so it cannot, however long it stood. Measured over all 4,946
+    `TicketStateChanged` events on the live database: of the 595 non-rollup
+    block episodes that ended, the ENDING event carries actor `workflow` 455,
+    empty 134, `agent` 3 and `merge_queue` 3 — not one names a person.
+    """
+
+    #: A person acted, and the record says so: an approval with no resolver
+    #: named (the inbox) or the operator answering through the relay.
+    PERSON = "person"
+    #: The control plane settled it — autopilot, automation, the merge queue, a
+    #: sweep. Excluded from the headline and counted as `automatic_excluded`.
+    CONTROL_PLANE = "control_plane"
+    #: The record cannot distinguish the two, so no count built from it can.
+    #: Reported as its own number beside the headline, naming the record type
+    #: and why — never dropped, because a count that silently shrinks reads as
+    #: progress.
+    UNATTRIBUTABLE = "unattributable"
+
+
 #: The causes a resolved intervention files, or attaches to, a guard ticket for:
 #: the control plane's own failures, which a change in code can stop recurring.
 #: A decision or a question is the operator's job, and no guard is filed for it.
@@ -86,6 +113,7 @@ class ReviewOutcome(StrEnum):
 __all__ = [
     "GUARDED_CAUSES",
     "GuardLinkOutcome",
+    "InterventionAttribution",
     "InterventionCause",
     "InterventionSource",
     "ReviewOutcome",

@@ -773,6 +773,43 @@ def test_an_entry_withdrawn_under_the_loop_is_left_alone(session, workspace, git
     assert any("withdrawn" in action for action in report.actions)
 
 
+def test_a_fix_committed_on_the_branch_while_it_waits_is_staged_instead_of_the_admitted_tip(
+    session, workspace, repo, github, entry
+):
+    """lg-carry-product-3349: a tree entry re-reads its branch, as a PR re-reads its author's."""
+    admitted = entry.head_sha
+    repair = commit_file(repo, ENTRY_BRANCH, "ci-repair.txt", "the fix CI asked for\n")
+    assert repair != admitted
+
+    _cycle(session, workspace, github)  # staging sees the branch moved: adopt
+    session.refresh(entry)
+    assert entry.state is MergeQueueState.QUEUED
+    assert entry.head_sha == repair
+
+    _cycle(session, workspace, github)  # stage the adopted tip
+    session.refresh(entry)
+
+    assert entry.state is MergeQueueState.TESTING, entry.detail
+    assert "ci-repair.txt" in _staged_names(repo, entry.staged_sha)
+
+
+def test_a_branch_whose_tip_cannot_be_read_holds_the_entry_instead_of_staging_it(
+    session, workspace, repo, github, entry
+):
+    git(repo, "branch", "-D", ENTRY_BRANCH)
+
+    _cycle(session, workspace, github)
+    session.refresh(entry)
+
+    assert entry.state is MergeQueueState.QUEUED
+    assert not entry.staged_sha
+    assert ENTRY_BRANCH in entry.detail and "no tip" in entry.detail
+
+
+def _staged_names(repo: Path, sha: str) -> set[str]:
+    return set(git(repo, "ls-tree", "-r", "--name-only", sha).splitlines())
+
+
 def test_the_loop_only_merges_the_candidate_onto_the_base(
     session, workspace, repo, origin, github, entry
 ):

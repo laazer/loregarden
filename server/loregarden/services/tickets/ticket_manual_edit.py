@@ -15,6 +15,7 @@ unchanged.
 
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING, Any
 
 from loregarden.core.event_bus import EventType, event_bus
@@ -52,10 +53,12 @@ from loregarden.services.workflow_state import (
     serialize_stage_map,
     set_stage_status,
 )
-from loregarden.services.worktree_lifecycle import release_ticket_worktree
+from loregarden.services.worktree_lifecycle import ReleaseAnswer, release_ticket_worktree
 
 if TYPE_CHECKING:
     from loregarden.services.orchestration import OrchestrationService
+
+logger = logging.getLogger(__name__)
 
 
 def _content_fields(ticket: Ticket) -> tuple[str, str, str, str, str, str]:
@@ -435,8 +438,21 @@ def _move_workflow_cursor(
 def _settle_manual_state_change(orch: OrchestrationService, ticket: Ticket) -> None:
     """What follows a human (or MCP) setting a ticket's state by hand."""
     # Abandoning or finishing a ticket retires its tree too; otherwise the
-    # directory and its branch checkout outlive every reason they existed.
-    release_ticket_worktree(orch.session, ticket)
+    # directory and its branch checkout outlive every reason they existed. A
+    # premise may keep it, and the reason is on the row either way
+    # (`worktrees.unresolved_reason`), which Branch Triage reads back.
+    release = release_ticket_worktree(orch.session, ticket)
+    if release.answer in (ReleaseAnswer.REFUSED, ReleaseAnswer.PARKED):
+        # The NAMED member, never the answer's truth value. The reason is on
+        # the row either way (`worktrees.unresolved_reason`, which Branch
+        # Triage reads back); this names the ticket beside it, and
+        # `loregarden_release_ticket_checkout` is how an agent clears it once
+        # the work is known to be discarded.
+        logger.warning(
+            "%s was closed by hand and its checkout stays on disk: %s",
+            ticket.external_id,
+            release.detail or release.answer.value,
+        )
     # Closing the last open child finishes its parent, and a human closing
     # it by hand is no different from an agent doing so.
     reconcile_ancestors(orch.session, ticket)

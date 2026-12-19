@@ -32,7 +32,11 @@ const path = require("path");
 const { execFileSync } = require("child_process");
 
 const { EX_UNAVAILABLE, requireClientModule } = require("./gate_client_modules.cjs");
-const { isTestFile, parseArgv, tsSourceRoot } = require("./ts_git_diff.cjs");
+// Not diff-scoped: `listSources()` below lists the whole source tree with
+// `git ls-files` and never consults a diff, so this gate had no scope bug to
+// fix and is not migrated onto the resolver. It takes only the three helpers
+// that are not scope policy (lg-carry-product-3279).
+const { isTestFile, parseArgv, tsSourceRoot } = require("./ts_gate_scope.cjs");
 
 const SOURCE = /\.tsx?$/;
 const MIN_REASON_CHARS = 12;
@@ -45,7 +49,7 @@ function escapeRegExp(text) {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-/** Not `ts_git_diff.git`: it answers a failure with "", which here reads as an empty tree. */
+/** Its own git call: a helper answering a failure with "" would read as an empty tree. */
 function lsFiles(args, repoRoot) {
   try {
     return execFileSync("git", ["ls-files", "-z", ...args], {
@@ -207,8 +211,12 @@ function markersIn(content, file, repoRoot, errors) {
   return markers;
 }
 
-function check({ repoRoot, diffScope }) {
+function check({ repoRoot: requestedRoot, diffScope }) {
   const errors = [];
+  // `parseArgv` leaves the root null when `--repo` was not given, so the gates
+  // that do go through the resolver take git's answer rather than this
+  // process's cwd. This one never asks the resolver, so cwd is its answer.
+  const repoRoot = requestedRoot ?? process.cwd();
   const sourceRoot = tsSourceRoot(repoRoot);
   const files = listSources(repoRoot, sourceRoot, diffScope);
   if (files.length === 0) return errors;

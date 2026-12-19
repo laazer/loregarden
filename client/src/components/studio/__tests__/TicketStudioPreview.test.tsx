@@ -53,6 +53,9 @@ function draftItem(n: number, selected = true): TicketStudioDraftItem {
     description: "",
     acceptance_criteria: [],
     priority: 2,
+    workspace_slug: "",
+    depends_on: [],
+    related_to: [],
     selected,
   };
 }
@@ -85,6 +88,9 @@ function buildSession(overrides: Partial<TicketStudioSession> = {}): TicketStudi
     imported_tickets: [imported(1), imported(2)],
     reference_repos: [],
     survey: [],
+    plan_workspaces: [],
+    documents: [],
+    commit_ledger: { items: {}, edges: [], total_items: 0, total_edges: 0 },
     created_at: "2026-07-01T00:00:00Z",
     updated_at: "2026-07-01T00:00:00Z",
     ...overrides,
@@ -147,7 +153,7 @@ describe("what a preview session shows", () => {
   it("shows neither the badge nor the list for an ordinary session", async () => {
     renderPanel(buildSession({ is_preview: false, imported_tickets: [] }));
 
-    expect(await screen.findByRole("button", { name: /create 2 tickets/i })).toBeEnabled();
+    expect(await screen.findByRole("button", { name: /create 2 items across 1 workspaces/i })).toBeEnabled();
     expect(screen.queryByTestId("preview-state-indicator")).not.toBeInTheDocument();
     expect(screen.queryByTestId("imported-ticket-item")).not.toBeInTheDocument();
   });
@@ -157,7 +163,7 @@ describe("what a preview session shows", () => {
     api.commitTicketStudioSession.mockReturnValue(new Promise(() => {}));
     renderPanel(buildSession({ is_preview: false, imported_tickets: [] }));
 
-    await user.click(await screen.findByRole("button", { name: /create 2 tickets/i }));
+    await user.click(await screen.findByRole("button", { name: /create 2 items across 1 workspaces/i }));
 
     expect(api.commitTicketStudioSession).toHaveBeenCalledWith(SESSION_ID);
     noDialog();

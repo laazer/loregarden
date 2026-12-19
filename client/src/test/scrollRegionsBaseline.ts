@@ -231,6 +231,11 @@ export const BASELINE: readonly BaselineEntry[] = [
     note: "tab stop in the subtree: <Button> components/chat/ChatArtifactsList.tsx:42",
   },
   {
+    selector: ".chat-ws-picker-panel",
+    reason: "focusable-descendant",
+    note: "tab stop in the subtree: <Input> checkboxes and <Button> components/chat/ChatWorkspacePicker.tsx",
+  },
+  {
     selector: ".ticket-chat-messages",
     reason: "focusable-descendant",
     note: "tab stop in the subtree: <button> components/chat/MarkdownContent.tsx:114",
@@ -323,6 +328,11 @@ export const BASELINE: readonly BaselineEntry[] = [
     note: "tab stop in the subtree: <Button> components/chat/workbench/WorkbenchCard.tsx:30",
   },
   {
+    selector: ".chat-side-card .living-map-vine",
+    reason: "focusable-descendant",
+    note: "tab stop in the subtree: <Button> components/livingMap/LivingMap.tsx:197",
+  },
+  {
     selector: ".lg-composer-help-list",
     reason: "tabbable",
   },
@@ -392,6 +402,21 @@ export const BASELINE: readonly BaselineEntry[] = [
     note: "tab stop in the subtree: <Link> components/TopbarPageSlot.tsx:78",
   },
   {
+    selector: ".plan-review-created",
+    reason: "focusable-descendant",
+    note: "tab stop in the subtree: <a> components/chat/plan/TicketPlanReview.tsx:401",
+  },
+  {
+    selector: ".plan-review-table-wrap",
+    reason: "focusable-descendant",
+    note: "tab stops in the subtree: row checkboxes and title buttons, components/chat/plan/TicketPlanReview.tsx",
+  },
+  {
+    selector: ".ticket-plan-table .plan-review-table-wrap",
+    reason: "focusable-descendant",
+    note: "tab stops in the subtree: row checkboxes and title buttons, components/chat/plan/TicketPlanReview.tsx",
+  },
+  {
     selector: ".plan-gantt-scroll",
     reason: "focusable-descendant",
     note: "tab stop in the subtree: <Button> components/initiatives/plan/InitiativeGantt.tsx:460",
@@ -399,12 +424,12 @@ export const BASELINE: readonly BaselineEntry[] = [
   {
     selector: ".plan-main",
     reason: "focusable-descendant",
-    note: "tab stop in the subtree: <Button> pages/InitiativePlanPage.tsx:235",
+    note: "tab stop in the subtree: <Button> pages/InitiativePlanPage.tsx:264",
     sites: [
       {
-        where: "pages/InitiativePlanPage.tsx:250",
+        where: "pages/InitiativePlanPage.tsx:279",
         reason: "placeholder-site",
-        note: "placeholder branch, no collection render and no control, at pages/InitiativePlanPage.tsx:250",
+        note: "placeholder branch, no collection render and no control, at pages/InitiativePlanPage.tsx:279",
       },
     ],
   },

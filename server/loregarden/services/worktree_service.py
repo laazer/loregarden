@@ -36,6 +36,10 @@ from loregarden.services.process_identity import (
     ClaimIdentity,
     claim_fields,
 )
+from loregarden.services.stale_chat_checkouts import (
+    advance_chat_checkout,
+    stale_chat_checkouts,
+)
 from loregarden.services.toolchain_links import link_ignored_toolchains
 from loregarden.services.workspace_paths import resolve_workspace_root
 from loregarden.services.worktree_environment import provision_worktree
@@ -217,6 +221,7 @@ class WorktreeService:
         existing = self.active_worktree_for_chat_session(chat_session.id)
         if existing:
             if Path(existing.worktree_path).is_dir():
+                self._advance_to_base(existing)
                 return self._hand_back(existing)
             logger.warning(
                 "Worktree %s for chat session %s is missing at %s; cutting a replacement",
@@ -226,7 +231,12 @@ class WorktreeService:
             )
             self._retire_missing(existing)
 
-        branch = chat_session_branch(chat_session)
+        initiative = (
+            self.session.get(Ticket, chat_session.initiative_id)
+            if chat_session.initiative_id
+            else None
+        )
+        branch = chat_session_branch(chat_session, initiative)
         validate_branch_name(branch)
         slug = branch.replace("/", "-")[:32]
         return self._add_worktree(
@@ -237,6 +247,40 @@ class WorktreeService:
             parent_branch=parent_branch,
             name=f"chat-{slug}-{str(uuid4())[:8]}",
         )
+
+    def _advance_to_base(self, worktree: Worktree) -> None:
+        """Bring a reused chat tree up to its base before the turn runs in it.
+
+        A thread's tree is cut once and reused for every acting turn, so without
+        this it is pinned to whatever the first turn needed: once that branch
+        lands, the tree's build is older than the live database and every
+        control-plane read from it is refused (lg-carry-product-3368). Only a
+        clean tree holding nothing the base lacks is moved, and only by
+        fast-forward, so a thread's own work is never touched.
+        """
+        for stale in stale_chat_checkouts(self.session):
+            if stale.row.id != worktree.id:
+                continue
+            refused = advance_chat_checkout(stale)
+            if refused:
+                logger.warning(
+                    "Chat worktree %s at %s stays %s commit(s) behind origin/%s: %s",
+                    worktree.id,
+                    worktree.worktree_path,
+                    stale.behind,
+                    stale.base,
+                    refused,
+                )
+                return
+            logger.info(
+                "Chat worktree %s at %s fast-forwarded %s commit(s) to origin/%s at %s",
+                worktree.id,
+                worktree.worktree_path,
+                stale.behind,
+                stale.base,
+                stale.base_tip[:12],
+            )
+            return
 
     def active_worktree_for_chat_session(self, chat_session_id: str) -> Worktree | None:
         """The tree this conversation's acting turns are sharing, if it has one."""

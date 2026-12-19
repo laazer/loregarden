@@ -24,6 +24,7 @@ per cpu is at `LOAD_CEILING_PER_CPU` *and* the cores really are busy
 
 from __future__ import annotations
 
+import logging
 import os
 import subprocess
 import sys
@@ -32,6 +33,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from loregarden.services.capacity.host_capacity import read_busy_fraction
+
+logger = logging.getLogger(__name__)
 
 #: Free memory at or below this is the host at its limit: macOS reports the
 #: critical pressure level from about here, and the kernel starts killing.
@@ -106,6 +109,20 @@ def _read_load_per_cpu() -> float:
     if not cpus:
         raise OSError("os.cpu_count() could not determine the cpu count")
     return os.getloadavg()[0] / cpus
+
+
+def load_per_cpu() -> float:
+    """The run queue per core, or 1.0 (an idle machine) when it cannot be read.
+
+    For callers that stretch a timeout by how busy the host is. Fails open: a
+    reading nobody can take must not be the reason a budget collapses to its
+    unscaled value, so it warns and answers 1.0.
+    """
+    try:
+        return _read_load_per_cpu()
+    except OSError as exc:
+        logger.warning("could not read the load average (%s); treating the host as idle", exc)
+        return 1.0
 
 
 def sample_host(

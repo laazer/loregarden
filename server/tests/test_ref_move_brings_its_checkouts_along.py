@@ -599,20 +599,37 @@ def _orphaned_private_helpers(module: str) -> list[str]:
             used.add(node.id)
         elif isinstance(node, ast.Attribute):
             used.add(node.attr)
-    imported: set[str] = set()
-    for source in PACKAGE.rglob("*.py"):
-        for node in ast.walk(ast.parse(source.read_text())):
-            if isinstance(node, ast.ImportFrom):
-                imported.update(alias.name for alias in node.names)
-    return [
+    unreferenced = frozenset(
         node.name
         for node in tree.body
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
         and node.name.startswith("_")
         and not node.name.startswith("__")
         and node.name not in used
-        and node.name not in imported
-    ]
+    )
+    if not unreferenced:
+        return []
+    return sorted(unreferenced - _imported_anywhere(unreferenced))
+
+
+def _imported_anywhere(names: frozenset[str]) -> set[str]:
+    """Which of ``names`` some `from … import` in the package binds.
+
+    A module is parsed only when its text holds one of the names, because a
+    `from … import _x` cannot exist in a file that never spells `_x`. Parsing
+    every module in the package instead put a parametrized case over the
+    per-test slow ceiling on CI (6.00s against 5.61s, PR #1436), six times over
+    for one answer that depends on at most a handful of names.
+    """
+    found: set[str] = set()
+    for source in PACKAGE.rglob("*.py"):
+        text = source.read_text()
+        if not any(name in text for name in names):
+            continue
+        for node in ast.walk(ast.parse(text)):
+            if isinstance(node, ast.ImportFrom):
+                found.update(alias.name for alias in node.names if alias.name in names)
+    return found
 
 
 def test_land_ticket_defines_neither_git_nor_words():

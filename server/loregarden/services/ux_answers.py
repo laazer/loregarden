@@ -40,11 +40,23 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Sequence
+from dataclasses import dataclass
 from enum import StrEnum
 
 from loregarden.agents.registry import UI_DESIGN_AGENT_ID
 from loregarden.models.domain import Artifact, ArtifactKind, Ticket
 from loregarden.services.artifact_write import write_artifact
+from loregarden.services.block_catalog import (
+    NONE_APPLIED_PREFIX,
+    blocks_covering_name,
+    none_applied_reason,
+    resolve_components,
+)
+from loregarden.services.block_catalog_lookup import (
+    catalog_was_read,
+    look_up_blocks,
+)
+from loregarden.services.block_catalog_notice import record_component_set_not_checked
 from loregarden.services.path_claims import is_repo_relative
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from sqlmodel import Session, select
@@ -439,11 +451,17 @@ def missing_ux_answers(session: Session, ticket: Ticket, *, agent_id: str) -> st
         return _sent_back(str(exc))
     if answers is None:
         return _sent_back(f"No UX answers are recorded for {ticket.external_id}")
-    undecided = _undecided(answers)
-    if undecided:
+    undecided = _undecided(session, answers)
+    if undecided.catalog_unread_reason:
+        # The refusal to run the component check does not hold the stage (897's
+        # settled G2: an agent cannot fix a library it cannot see), but it is not
+        # nothing either. This is the one place with both the Ticket and the
+        # reason, so this is where the record is written.
+        record_component_set_not_checked(session, ticket, undecided.catalog_unread_reason)
+    if undecided.owed:
         return _sent_back(
             f"{ticket.external_id}'s design output gives the three answers, so it is a UI "
-            "ticket's output, and it has not decided: " + "; ".join(undecided)
+            "ticket's output, and it has not decided: " + "; ".join(undecided.owed)
         )
     return ""
 
@@ -460,7 +478,24 @@ def _sent_back(problem: str) -> str:
     )
 
 
-def _undecided(answers: UxAnswers) -> list[str]:
+@dataclass(frozen=True)
+class _Undecided:
+    """What a design output owes, beside a check that could not run at all.
+
+    Two fields and never one. `owed` holds the stage; `catalog_unread_reason`
+    does not, and conflating them is this ticket's own defect — the reason is
+    carried so the record can say the component check examined nothing, not so
+    the stage can be sent back over a library nobody could open.
+    """
+
+    owed: tuple[str, ...] = ()
+    #: `look_up_blocks`'s written reason when the shared library could not be
+    #: read, else "". Non-empty means the component check DID NOT RUN; it never
+    #: means a component is missing.
+    catalog_unread_reason: str = ""
+
+
+def _undecided(session: Session, answers: UxAnswers) -> _Undecided:
     """What a UI ticket's design output still owes, each named so it can be fixed.
 
     Empty for an output carrying `no_change_reason`: there is no surface, so
@@ -469,17 +504,25 @@ def _undecided(answers: UxAnswers) -> list[str]:
     design, and requiring the lists non-empty would turn the record into a form
     everyone fills with placeholders, which is how the three free-text answers
     failed in the first place.
+
+    `catalog_unread_reason` rides along because `_catalog_undecided` has no
+    `Ticket` and so cannot file the notice itself; `missing_ux_answers` has both.
     """
     if answers.no_change_reason:
-        return []
-    return [
-        *_targets_undecided(answers),
-        *_mode_undecided(answers),
-        *_authority_undecided(answers),
-        *_states_undecided(answers.state_copy),
-        *_error_state_undecided(answers.error_state, answers.accepted_limits),
-        *_argument_undecided(answers),
-    ]
+        return _Undecided()
+    catalog = _catalog_undecided(session, answers)
+    return _Undecided(
+        owed=(
+            *_targets_undecided(answers),
+            *_mode_undecided(answers),
+            *catalog.owed,
+            *_authority_undecided(answers),
+            *_states_undecided(answers.state_copy),
+            *_error_state_undecided(answers.error_state, answers.accepted_limits),
+            *_argument_undecided(answers),
+        ),
+        catalog_unread_reason=catalog.catalog_unread_reason,
+    )
 
 
 def _targets_undecided(answers: UxAnswers) -> list[str]:
@@ -541,6 +584,101 @@ def _mode_undecided(answers: UxAnswers) -> list[str]:
             "an engineer could not build from them is a picture of the tool, not the tool"
         )
     return owed
+
+
+def _catalog_undecided(session: Session, answers: UxAnswers) -> _Undecided:
+    """R5's catalog half: every component an operate surface names is a real block.
+
+    `standard_components` was free text resolved against nothing, so a record
+    could read as platform-backed while naming a component nobody publishes —
+    which is how 40-odd modals got written beside a `ConfirmDialog` that covers
+    seven of them. The name is what makes the hold fixable: "names a component
+    the catalog does not provide" is true, and actionable by nobody.
+
+    **The hold is on a name the library already covers, not on every name the
+    library lacks.** `standard_components` records a surface's own platform, and
+    a consuming repository's platform is its own component set — this one's is
+    `client/src/components/ui`, which `client/package.json` sources from no
+    shared library. Resolving every name against the kit alone held 55 of the 59
+    stored operate rows (measured read-only 2026-12-15) and told each to name an
+    entry that will never exist. `blocks_covering_name` is the universe instead:
+    a name the kit covers is a block that was written twice, and a name it covers
+    nothing of is the honest answer.
+
+    Scoped to `operate`, like the existing `standard_components` refusal: the
+    restraint is Operate's alone, and a refusal keyed on "the record has a mode"
+    asks a persuade surface for a component list nobody owes.
+
+    **An UNREADABLE catalog does not hold the stage, and the hold never names a
+    component as unresolvable when nothing was read.** `if name not in
+    catalog_names` is the obvious implementation and it reports every component
+    as unresolvable for a library nobody could open — this ticket's own defect
+    reproduced inside its own fix, sending ui-design back to rename a component
+    that exists. An agent cannot fix a library it cannot see.
+
+    **It is reported, though.** Not holding the stage was right and was left
+    unobservable: the written reason came back here and was discarded, so a pass
+    that examined zero blocks looked exactly like one that examined the library
+    and found nothing over the same ground. It now travels up in
+    `catalog_unread_reason` to `missing_ux_answers`, which files it as a
+    non-blocking notice (`services.block_catalog_notice`).
+
+    A prerequisite SKIP is not held either: that the surface lacks a provider one
+    candidate block wanted is a real answer, and `resolve_components` reports it.
+    """
+    if answers.mode is not SurfaceMode.OPERATE:
+        return _Undecided()
+    owed = [
+        f"standard_components: {name!r} carries the none-applied finding with no reason after "
+        f"it — say what the catalog has no block for, or name the block you used; a bare "
+        f"{NONE_APPLIED_PREFIX!r} states nothing"
+        for name in answers.standard_components
+        if (_none := none_applied_reason(name)) is not None and not _answered(_none, MIN_ANSWER)
+    ]
+    reply = look_up_blocks(session)
+    if not catalog_was_read(reply):
+        return _Undecided(owed=tuple(owed), catalog_unread_reason=reply["reason"])
+    entries = reply["entries"]
+    # The providers THIS surface has are the ones its own record declares. An
+    # empty set here would skip every entry declaring `@requires` at this call
+    # site unconditionally, so C12's behaviour would be right in the resolver and
+    # wrong everywhere it is used; an operate record naming both `SplitPane` and
+    # the `ThemeProvider` it needs has satisfied the prerequisite and must not be
+    # told otherwise.
+    resolution = resolve_components(
+        answers.standard_components, entries, provided=_declared_providers(answers)
+    )
+    for name in resolution.unresolved:
+        covered = blocks_covering_name(entries, name)
+        if not covered:
+            # The library publishes nothing over this ground, so the name is the
+            # honest answer and not an unresolvable one. See
+            # `blocks_covering_name` for why this is the resolution universe:
+            # holding here instead sends every operate surface in a repository
+            # that does not consume the kit back to name an entry nobody will
+            # ever publish.
+            continue
+        owed.append(
+            f"standard_components: {name!r} resolves to no block in the shared library, which "
+            f"already publishes {', '.join(sorted(covered))} over the same ground — name the "
+            "entry `loregarden_list_blocks` returns, or record the explicit finding "
+            f"'{NONE_APPLIED_PREFIX} <why nothing applied>'"
+        )
+    return _Undecided(owed=tuple(owed))
+
+
+def _declared_providers(answers: UxAnswers) -> frozenset[str]:
+    """The providers the record itself declares, for `resolve_components`.
+
+    A surface's component list is also its provider list: a record that names
+    `ThemeProvider` is a context that has one. Blank entries and explicit
+    none-applied findings name no provider.
+    """
+    return frozenset(
+        name.strip()
+        for name in answers.standard_components
+        if name.strip() and none_applied_reason(name) is None
+    )
 
 
 def _authority_undecided(answers: UxAnswers) -> list[str]:

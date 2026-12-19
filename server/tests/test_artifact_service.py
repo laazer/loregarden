@@ -1,5 +1,6 @@
 import dataclasses
 import json
+import subprocess
 from pathlib import Path
 from unittest import mock
 
@@ -1441,3 +1442,31 @@ def _test_rows(session, ticket):
     return session.exec(
         select(Artifact).where(Artifact.ticket_id == ticket.id, Artifact.kind == ArtifactKind.TEST)
     ).all()
+
+
+def test_a_diff_git_cannot_answer_in_time_captures_nothing_instead_of_raising(tmp_path):
+    """lg-carry-product-3336: a timed-out diff must not fail the run that finished.
+
+    `git diff` on a ticket worktree timed out at 30 s while the host carried a
+    land verification and two suites; `TimeoutExpired` came out of
+    `complete_run_tail` and the ticket went to blocked with its work done.
+    """
+    repo = make_repo(tmp_path / "repo")
+    workspace = Workspace(name="w", slug="w", root_path=str(repo))
+
+    def _timeout(*args, **kwargs):
+        raise subprocess.TimeoutExpired(cmd=["git", "diff"], timeout=kwargs.get("timeout", 30.0))
+
+    with mock.patch.object(artifact_service, "run_git", side_effect=_timeout):
+        assert capture_git_diff(workspace, repo, against="HEAD") is None
+
+
+def test_the_diff_budget_stretches_with_the_host_load_and_stops_at_the_cap():
+    with mock.patch.object(artifact_service, "load_per_cpu", return_value=0.1):
+        assert artifact_service._diff_timeout() == artifact_service.DIFF_TIMEOUT_SECONDS
+    with mock.patch.object(artifact_service, "load_per_cpu", return_value=2.0):
+        assert artifact_service._diff_timeout() == artifact_service.DIFF_TIMEOUT_SECONDS * 2.0
+    with mock.patch.object(artifact_service, "load_per_cpu", return_value=18.0):
+        assert artifact_service._diff_timeout() == (
+            artifact_service.DIFF_TIMEOUT_SECONDS * artifact_service.MAX_DIFF_TIMEOUT_SCALE
+        )

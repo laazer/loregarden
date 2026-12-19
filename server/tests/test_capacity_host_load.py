@@ -32,7 +32,7 @@ from loregarden.models.domain import (
     DockerLeaseStatus,
 )
 from loregarden.models.domain.enums import utcnow
-from loregarden.services.capacity import docker_board, docker_leases, host_capacity
+from loregarden.services.capacity import docker_board, docker_leases, docker_ledger, host_capacity
 from loregarden.services.capacity.docker_capacity import Ceiling
 from loregarden.services.capacity.docker_ledger import load_pool, shortfalls
 from loregarden.services.capacity.host_capacity import CpuTicks
@@ -260,6 +260,29 @@ def test_a_host_measurement_records_the_outside_load(session, probed) -> None:
     assert row.probe_error == ""
 
 
+def test_a_host_measurement_records_the_load_per_cpu(session, probed, monkeypatch) -> None:
+    monkeypatch.setattr(host_capacity.os, "getloadavg", lambda: (163.0, 120.0, 90.0))
+    with mock.patch.object(host_capacity, "read_busy_fraction", return_value=1.0):
+        docker_leases.refresh_ceiling(session, pool_name=CapacityPool.HOST)
+
+    assert load_pool(session, CapacityPool.HOST).host_load_per_cpu == 16.3
+
+
+def test_an_unreadable_load_average_leaves_the_base_patience_and_says_why(
+    session, probed, monkeypatch
+) -> None:
+    def broken() -> tuple[float, float, float]:
+        raise OSError("getloadavg failed")
+
+    monkeypatch.setattr(host_capacity.os, "getloadavg", broken)
+    with mock.patch.object(host_capacity, "read_busy_fraction", return_value=0.95):
+        docker_leases.refresh_ceiling(session, pool_name=CapacityPool.HOST)
+
+    row = load_pool(session, CapacityPool.HOST)
+    assert (row.external_cpus, row.host_load_per_cpu) == (9.5, 0.0)
+    assert "load average: getloadavg failed" in row.probe_error
+
+
 def test_a_failed_load_read_is_recorded_as_busy_and_says_why(session, probed) -> None:
     with mock.patch.object(host_capacity, "read_busy_fraction", side_effect=OSError(5, "nope")):
         docker_leases.refresh_ceiling(session, pool_name=CapacityPool.HOST)
@@ -402,6 +425,64 @@ def test_load_holds_a_claim_back_only_for_its_patience(session) -> None:
     assert docker_leases.drain_waiters(session) == [waiter.lease_id]
     session.expire_all()
     assert session.get(DockerLease, waiter.lease_id).status is DockerLeaseStatus.HELD
+
+
+def _held_back_since(session, *, load_per_cpu: float, waited: float):
+    """A 4-cpu claim beside a holder, under 6 busy outside cores at `load_per_cpu`,
+    that has waited `waited` seconds."""
+    _host(session, external=6.0)
+    row = load_pool(session, CapacityPool.HOST)
+    row.host_load_per_cpu = load_per_cpu
+    session.add(row)
+    session.commit()
+    assert _reserve(session, label="stack", cpus=1.0).granted
+    waiter = _reserve(session, label="suite", cpus=4.0)
+    lease = session.get(DockerLease, waiter.lease_id)
+    lease.requested_at = utcnow() - timedelta(seconds=waited)
+    session.add(lease)
+    session.commit()
+    return waiter
+
+
+def test_the_patience_grows_with_how_far_past_its_limit_the_host_is(session) -> None:
+    """2026-12-07..14: a quarter of heavy claims waited out a flat ten minutes and
+    were admitted at a host load of 4-7 per cpu. At 6 per cpu (three times the
+    2.0 ceiling) the base patience is not enough to get through."""
+    base = settings.host_load_patience_seconds
+    waiter = _held_back_since(session, load_per_cpu=6.0, waited=base + 1)
+
+    assert docker_leases.drain_waiters(session) == []
+    session.expire_all()
+    assert session.get(DockerLease, waiter.lease_id).status is DockerLeaseStatus.WAITING
+
+
+def test_the_grown_patience_still_ends(session) -> None:
+    base = settings.host_load_patience_seconds
+    waiter = _held_back_since(session, load_per_cpu=6.0, waited=3 * base + 1)
+
+    assert docker_leases.drain_waiters(session) == [waiter.lease_id]
+
+
+def test_the_patience_is_capped_below_the_wrappers_stall_timeout(session) -> None:
+    """At 40 per cpu the factor is capped, so a claim is never held past the
+    capacity wrapper's one-hour stall timeout by load alone."""
+    cap = settings.host_load_patience_max_factor
+    assert cap * settings.host_load_patience_seconds < 3600
+    waiter = _held_back_since(
+        session, load_per_cpu=40.0, waited=cap * settings.host_load_patience_seconds + 1
+    )
+
+    assert docker_leases.drain_waiters(session) == [waiter.lease_id]
+
+
+@pytest.mark.parametrize(
+    ("load_per_cpu", "factor"),
+    [(0.0, 1.0), (1.5, 1.0), (2.0, 1.0), (3.0, 1.5), (8.0, 4.0), (16.3, 5.0)],
+)
+def test_the_patience_factor_is_one_at_or_under_the_ceiling_and_capped_above(
+    load_per_cpu, factor
+) -> None:
+    assert docker_ledger.patience_factor(load_per_cpu) == factor
 
 
 def test_load_never_lets_the_pool_book_past_its_ceiling(session) -> None:

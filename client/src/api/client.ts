@@ -77,6 +77,7 @@ import type {
   GitAutomationView,
   WorkspaceWorkflow,
   Approval,
+  BaxterChatMessagePage,
   BaxterChatSessionSummary,
   BaxterChatSnapshot,
   ChatAttachment,
@@ -685,7 +686,7 @@ export const api = {
   sendTriageMessage: (
     ticketId: string,
     content: string,
-    options?: { auto_approve?: boolean; answers_question?: string },
+    options?: { auto_approve?: boolean; answers_question?: string; queue_if_busy?: boolean },
   ) =>
     request<TriageSendResult>(`/api/tickets/${ticketId}/triage/messages`, {
       method: "POST",
@@ -693,6 +694,7 @@ export const api = {
         content,
         auto_approve: options?.auto_approve ?? false,
         answers_question: options?.answers_question ?? null,
+        queue_if_busy: options?.queue_if_busy ?? false,
       }),
     }),
   /**
@@ -711,10 +713,21 @@ export const api = {
     ),
   baxterChatSession: (scope: string, sessionId: string) =>
     request<BaxterChatSnapshot>(`${baxterChatSessionsPath(scope)}/${sessionId}`),
-  createBaxterChatSession: (scope: string, title = "") =>
+  /** The page of settled messages just older than `before`, a thread's message id. */
+  baxterChatMessagesBefore: (scope: string, sessionId: string, before: string) =>
+    request<BaxterChatMessagePage>(
+      `${baxterChatSessionsPath(scope)}/${sessionId}/messages?${new URLSearchParams({ before })}`,
+    ),
+  /** `workspaceSlugs` focuses the new thread on those workspaces in the same request. */
+  createBaxterChatSession: (scope: string, title = "", workspaceSlugs: string[] = []) =>
     request<BaxterChatSnapshot>(
       `${baxterChatSessionsPath(scope)}${baxterChatArchiveQuery(scope)}`,
-      { method: "POST", body: JSON.stringify({ title }) },
+      {
+        method: "POST",
+        body: JSON.stringify(
+          workspaceSlugs.length ? { title, workspace_slugs: workspaceSlugs } : { title },
+        ),
+      },
     ),
   renameBaxterChatSession: (scope: string, sessionId: string, title: string) =>
     request<BaxterChatSnapshot>(`${baxterChatSessionsPath(scope)}/${sessionId}`, {
@@ -746,6 +759,7 @@ export const api = {
     skill = "",
     attachmentIds: string[] = [],
     answersQuestion?: string,
+    queueIfBusy = false,
   ) =>
     request<BaxterChatSnapshot>(`${baxterChatSessionsPath(scope)}/${sessionId}/messages`, {
       method: "POST",
@@ -754,6 +768,7 @@ export const api = {
         skill,
         attachment_ids: attachmentIds,
         answers_question: answersQuestion ?? null,
+        queue_if_busy: queueIfBusy,
       }),
     }),
   /** Store one file for the next turn in this conversation. */

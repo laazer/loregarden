@@ -93,9 +93,11 @@ from loregarden.models.domain import (
     comparable_utc,
     utcnow,
 )
+from loregarden.services.empty_staging_invariant import empty_diff_detail
 from loregarden.services.git.git_automation import push_commit_as
 from loregarden.services.git.git_merge_noco import MergeOutcome, restack_onto
 from loregarden.services.git.git_subprocess import run_gh, run_git
+from loregarden.services.git.remote_base import fetch_base
 from loregarden.services.github_pr_listing import GitHubReadError
 from loregarden.services.merge_preservation import target_preserved
 from loregarden.services.merge_queue import (
@@ -125,7 +127,7 @@ from loregarden.services.merge_queue_github import (
     read_gating,
     unreported,
 )
-from loregarden.services.merge_queue_landed_tickets import close_landed_tickets
+from loregarden.services.merge_queue_landed_tickets import close_landed_tickets, named_tickets
 from loregarden.services.merge_queue_pull_heads import (
     author_owns_head,
     drop_pull_pin,
@@ -136,6 +138,11 @@ from loregarden.services.merge_queue_reports import (
     file_conflict_artifact,
     report_still_blocked,
     report_stopped,
+)
+from loregarden.services.merge_queue_squash_names import (
+    names_in,
+    squashed_commits,
+    with_trailers,
 )
 from loregarden.services.merge_queue_stop_reasons import failed_checks_reason, retries_left
 from loregarden.services.pull_request_merge import MergeFailed
@@ -177,6 +184,8 @@ class Staged:
     sha: str = ""
     tree: str = ""
     base_sha: str = ""
+    #: The base tip's own tree: equal to ``tree`` when the cut changes nothing.
+    base_tree: str = ""
     detail: str = ""
     conflicted_files: tuple[str, ...] = ()
     #: Why an undetermined cut stopped; read only when the verdict is UNDETERMINED.
@@ -313,18 +322,12 @@ class MergeQueueLoop:
             lease = self._authors_head(entry)
             if lease is None:
                 return False
+        elif not self._trees_branch_head(entry):
+            return False
         staged = self.cut(entry, message)
-        if staged.verdict is MergeVerdict.CONFLICTED:
-            return self._conflicted(entry, staged)
-        if staged.verdict is MergeVerdict.UNDETERMINED:
-            return self._stop(
-                entry,
-                MergeQueueState.STAGING,
-                MergeQueueState.FAILED,
-                reason=staged.reason,
-                detail=f"whether it merges onto {entry.base_branch} could not be determined: "
-                f"{staged.detail}",
-            )
+        unpushable = self._unpushable(entry, staged)
+        if unpushable is not None:
+            return unpushable
         pushed = push_commit_as(
             self.repo_root, entry.pr_head_branch, staged.sha, base=entry.base_branch, lease=lease
         )
@@ -364,6 +367,99 @@ class MergeQueueLoop:
         ):
             return self._gone(entry, "after its staged commit was pushed")
         self.report.actions.append(f"PR #{entry.pr_number}: staged {staged.sha[:12]}")
+        return False
+
+    def _unpushable(self, entry: MergeQueueEntry, staged: Staged) -> bool | None:
+        """The cycle's result for a cut that must not be pushed; None for one that may."""
+        if staged.verdict is MergeVerdict.CONFLICTED:
+            return self._conflicted(entry, staged)
+        if staged.verdict is MergeVerdict.UNDETERMINED:
+            return self._stop(
+                entry,
+                MergeQueueState.STAGING,
+                MergeQueueState.FAILED,
+                reason=staged.reason,
+                detail=f"whether it merges onto {entry.base_branch} could not be determined: "
+                f"{staged.detail}",
+            )
+        if staged.tree == staged.base_tree:
+            return self._nothing_to_land(entry, staged)
+        return None
+
+    def _nothing_to_land(self, entry: MergeQueueEntry, staged: Staged) -> bool:
+        """Withdraw an entry whose cut is the base tip's own tree, before anything is pushed.
+
+        The base already holds every change: a squash-merge of the same work
+        (#1505 for 817's #1508), or a hand merge. Pushing it would run a full CI
+        over a diff of nothing while holding the head slot, which is the state
+        `no_live_entry_stages_an_empty_diff` withdraws. Every entry is cut
+        here, whoever enqueued it, so this is the one place the check covers
+        them all (lg-monitor-escalations-3432). Nothing to land is not a failure
+        a person resolves: the entry is withdrawn and its card closed.
+        """
+        detail = "withdrawn: " + empty_diff_detail(
+            entry.pr_number, staged.sha, staged.tree, staged.base_sha
+        )
+        if not transition(
+            self.session,
+            entry,
+            MergeQueueState.STAGING,
+            state=MergeQueueState.WITHDRAWN,
+            wait=MergeQueueWait.NONE,
+            detail=f"{detail}; nothing was pushed",
+        ):
+            return self._gone(entry, "before it could be withdrawn as empty")
+        self.session.refresh(entry)
+        close_card(
+            self.session,
+            entry,
+            reason=f"PR #{entry.pr_number} adds nothing to {entry.base_branch}; withdrawn",
+        )
+        logger.info("Merge queue: %s", entry.detail)
+        self.report.actions.append(f"PR #{entry.pr_number}: withdrawn, the diff is empty")
+        return True
+
+    def _trees_branch_head(self, entry: MergeQueueEntry) -> bool:
+        """True when ``entry.head_sha`` is still its branch's tip; False when it is not (held).
+
+        A tree entry's candidate is its integration branch, and `head_sha` was
+        read when it was admitted. The branch keeps moving while the entry
+        waits: a CI repair commits a fix onto it, and a republish folds more of
+        the tree in. Staging the admitted sha would cut that work away and test
+        a tip the branch no longer has, so the fix lands red however many times
+        it is pushed (lg-carry-product-3349). The tip is re-read here and
+        adopted, the way an author's push is for a PR admitted by number.
+        """
+        tip = branch_tip(self.repo_root, entry.source_branch)
+        if not tip:
+            self._hold(
+                entry,
+                MergeQueueState.STAGING,
+                when="while its branch could not be read",
+                state=MergeQueueState.QUEUED,
+                attempts=entry.attempts + 1,
+                detail=f"{entry.source_branch} has no tip in {self.repo_root}, "
+                "so what to stage could not be read",
+            )
+            return False
+        if tip == entry.head_sha:
+            return True
+        if transition(
+            self.session,
+            entry,
+            MergeQueueState.STAGING,
+            state=MergeQueueState.QUEUED,
+            wait=MergeQueueWait.NONE,
+            head_sha=tip,
+            detail=f"{entry.source_branch} moved to {tip[:12]} while it waited; "
+            "staging that instead",
+        ):
+            logger.info(
+                "Merge queue: PR #%s adopted %s's tip %s", entry.pr_number, entry.source_branch, tip
+            )
+            self.report.actions.append(f"PR #{entry.pr_number}: adopted {tip[:12]}")
+        else:
+            self._gone(entry, "while adopting its branch's tip")
         return False
 
     def _authors_head(self, entry: MergeQueueEntry) -> str | None:
@@ -410,10 +506,22 @@ class MergeQueueLoop:
         lands on the base. A tree entry is named after its ticket. A pull
         request admitted by number keeps its author's title and body, whose
         `Ticket:` lines are how the tickets it lands are found again.
+
+        Every ticket the entry names then follows the body as a bare
+        ``Ticket:`` line, so `delivered_by_trailer` can read the commit back off
+        the base. Nothing the queue landed carried one before, and a ticket
+        landed this way sat in the done ledger's "no landing recorded" bucket
+        forever (lg-carry-product-3303).
         """
         ticket = entry_ticket(self.session, entry)
         if ticket is not None:
-            return f"{ticket.external_id}: {ticket.title}"
+            # The root's own claim lives on the entry, not in history:
+            # integration/lg-construction-view-2892's 15 commits name its three
+            # children and never itself, so a commits-only collector loses
+            # exactly the name the done ledger needs.
+            return self._naming(
+                entry, f"{ticket.external_id}: {ticket.title}", [ticket.external_id]
+            )
         try:
             pull = self.github.read_pull_request(entry.pr_number)
         except GitHubReadError as exc:
@@ -429,7 +537,36 @@ class MergeQueueLoop:
             return None
         title = pull.title.strip() or f"PR #{entry.pr_number}"
         body = pull.body.strip()
-        return f"{title}\n\n{body}" if body else title
+        message = f"{title}\n\n{body}" if body else title
+        # The body's own names come from the reader that already reads them,
+        # not a third regex: `named_tickets` reads the dashed and plural styles
+        # `TICKET_TRAILER` cannot, and this is what turns them into lines it can.
+        return self._naming(entry, message, named_tickets(body))
+
+    def _naming(self, entry: MergeQueueEntry, message: str, declared: list[str]) -> str:
+        """`message` with a bare ``Ticket:`` line per distinct ticket `entry` names.
+
+        `declared` are the names the entry itself carries — its ticket, or the
+        ones its body states — and they lead; the commits the squash collapses
+        name the rest. A range git cannot read is reported with git's own words
+        and the entry still stages with the names it did have, because a
+        message short one trailer is better than an entry that never lands.
+        """
+        said: list[str] = []
+        commits = squashed_commits(
+            self.repo_root,
+            head_sha=entry.head_sha,
+            base_branch=entry.base_branch,
+            note=said.append,
+        )
+        if commits is None:
+            self.report.errors.append(
+                f"PR #{entry.pr_number}: the commits it squashes could not be read, so its "
+                f"message names only the {len(declared)} ticket(s) the entry itself carries: "
+                f"{'; '.join(said)}"
+            )
+        names = declared + names_in(commits or [])
+        return with_trailers(message, list(dict.fromkeys(names)))
 
     def cut(self, entry: MergeQueueEntry, message: str) -> Staged:
         """The candidate merged onto the base's fetched tip. The base is always the parent."""
@@ -471,11 +608,19 @@ class MergeQueueLoop:
             return Staged(MergeVerdict.UNDETERMINED, base_sha=base_sha, detail=str(exc))
         if not kept.ok:
             return Staged(MergeVerdict.UNDETERMINED, base_sha=base_sha, detail=kept.detail)
+        try:
+            tree, base_tree = (
+                tree_of(self.repo_root, outcome.sha),
+                tree_of(self.repo_root, base_sha),
+            )
+        except RuntimeError as exc:
+            return Staged(MergeVerdict.UNDETERMINED, base_sha=base_sha, detail=str(exc))
         return Staged(
             MergeVerdict.CLEAN,
             sha=outcome.sha,
-            tree=tree_of(self.repo_root, outcome.sha),
+            tree=tree,
             base_sha=base_sha,
+            base_tree=base_tree,
         )
 
     def _conflicted(self, entry: MergeQueueEntry, staged: Staged) -> bool:
@@ -1016,29 +1161,18 @@ class MergeQueueLoop:
 # -- git and GitHub helpers ---------------------------------------------------
 
 
-def fetch_base(repo_root: Path, base_branch: str) -> tuple[str, str]:
-    """The base's tip on origin, fetched now, and why not ("" when it was read)."""
-    tracking = f"refs/remotes/origin/{base_branch}"
-    fetched = run_git(
-        ["fetch", "--quiet", "origin", f"+refs/heads/{base_branch}:{tracking}"],
-        cwd=str(repo_root),
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    if fetched.returncode != 0:
-        reason = (fetched.stderr or fetched.stdout or "git fetch failed").strip()
-        return "", f"could not fetch {base_branch} from origin: {reason}"
+def branch_tip(repo_root: Path, branch: str) -> str:
+    """``branch``'s local tip in ``repo_root``; "" when it has none."""
     tip = run_git(
-        ["rev-parse", "--verify", f"{tracking}^{{commit}}"],
+        ["rev-parse", "--verify", f"refs/heads/{branch}^{{commit}}"],
         cwd=str(repo_root),
         check=False,
         capture_output=True,
         text=True,
     )
     if tip.returncode != 0:
-        return "", f"origin has no {base_branch}: {tip.stderr.strip()}"
-    return tip.stdout.strip(), ""
+        return ""
+    return tip.stdout.strip()
 
 
 def tree_of(repo_root: Path, commit: str) -> str:

@@ -53,6 +53,7 @@ const MINIMAL_PARTS: { [K in PrimitiveKind]: Extract<ChatPart, { primitive: K }>
   research_project: { primitive: "research_project", url: "https://github.com/acme/rigger" },
   research_diff: { primitive: "research_diff", question_id: "q1" },
   pr_cycle: { primitive: "pr_cycle", workspace_slug: "loregarden", branch: "chat/x" },
+  ticket_plan: { primitive: "ticket_plan", plan_id: "p1" },
 };
 
 function renderPart(part: ChatPart) {

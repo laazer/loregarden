@@ -103,6 +103,14 @@ class DockerCapacityPool(SQLModel, table=True):
     #: `server_default` because the pool rows are seeded by raw INSERTs in
     #: migrations that predate this column and name every column they knew of.
     external_cpus: float = Field(default=0.0, sa_column_kwargs={"server_default": "0"})
+    #: The load average per cpu measured with `external_cpus`, which scales how
+    #: long that load holds a claim back (`docker_ledger.load_patience_seconds`).
+    #: 0 is "not measured", which leaves the patience at its base.
+    host_load_per_cpu: float = Field(default=0.0, sa_column_kwargs={"server_default": "0"})
+    #: CPU held agent runs were measured using beyond what they booked, summed
+    #: (`agent_overuse`). Counted as held by every top-level host claim, with no
+    #: patience: it is the ledger's own holders, not the browser.
+    overuse_cpus: float = Field(default=0.0, sa_column_kwargs={"server_default": "0"})
 
     #: Bumped by every successful claim and release, so a racer can tell whether
     #: the pool moved under its read.
@@ -138,6 +146,22 @@ class DockerLease(SQLModel, table=True):
     #: A shell the lease was taken from, when the caller supplied one. A pid that
     #: no longer exists settles liveness outright, with no docker call at all.
     holder_pid: int | None = None
+    #: The process whose death makes this reservation worthless: the `git push`
+    #: behind a pre-push hook, or the topmost ancestor below init. Resolved when
+    #: the lease is created, because an orphaned hook's chain no longer names it
+    #: (`capacity/capacity_launcher.py`). None when it could not be read, which
+    #: leaves the lease judged by `holder_pid` and the poll TTL alone.
+    launcher_pid: int | None = None
+    #: How long this lease may go unrenewed before it is reclaimed, for work
+    #: that runs INSIDE the serving process. Such a lease stamps `holder_pid`
+    #: with the server's own pid, which is alive for as long as loregarden is
+    #: up, so `holder_gone` can never free it and only the TTL ever does
+    #: (`services/capacity/capacity_heartbeat.py`). Null means no heartbeat was
+    #: promised, which leaves the lease judged by `holder_pid` and the TTL as
+    #: before — never "stale". The bound is stamped per lease rather than read
+    #: from the constant so that retuning it cannot retroactively reclaim a
+    #: lease taken under the old one.
+    heartbeat_bound_seconds: int | None = None
 
     #: A child lease draws on its parent's grant before the pools: a gate run
     #: inside an agent run that already holds capacity. `covered_*` is the part
@@ -265,6 +289,9 @@ class DockerLease(SQLModel, table=True):
     #: How many readings the peak is over. A reading the sampler could not take
     #: does not count, so this is not the number of attempts.
     observed_peak_sample_count: int = 0
+    #: An agent run's process tree, measured in cpus over the last sampling window
+    #: (`agent_overuse`); 0.0 where it was not measured.
+    observed_cpus: float = Field(default=0.0, sa_column_kwargs={"server_default": "0"})
 
     #: How the held command ended, for a lease `capacity run` held: its exit
     #: status (128+N for signal N), and the host's free memory and load per cpu

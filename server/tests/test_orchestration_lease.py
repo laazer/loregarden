@@ -61,8 +61,8 @@ def session_fixture(isolated_db):
 
 
 @pytest.fixture(name="workspace")
-def workspace_fixture(session):
-    ws = Workspace(slug="proj", name="proj", repo_path=".")
+def workspace_fixture(session, git_repo):
+    ws = Workspace(slug="proj", name="proj", repo_path=str(git_repo))
     session.add(ws)
     session.commit()
     session.refresh(ws)

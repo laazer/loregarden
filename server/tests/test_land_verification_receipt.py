@@ -32,18 +32,13 @@ The design these tests pin, so the implementer is not guessing at names:
   merge exists, so a writer in the callback would miss exactly the landings
   nobody verified — the subject of this ticket.
 
-Why the census (`test_every_landing_that_records_a_landed_sha_writes_a_receipt`,
-which AC4 names as the invariant's `prevented_by`) is an AST walk over
-`land_ticket._record`'s call sites and not one exercised path: a path that
-records a `landed_sha` and skips the receipt makes the `land_verification_ran`
-detector fire on a landing that was fine. That is the lg-milestone-that-1418
-learning — one gate, every writer reaching it, proved by a caller census rather
-than by review.
+That every landing reaches the receipt is the landing table's
+(`test_landing_state.py`): `landing_state.land` is the one writer of
+`landed_sha`, and it files the receipt in the landing's own commit.
 """
 
 from __future__ import annotations
 
-import ast
 import os
 import re
 import shlex
@@ -51,11 +46,11 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import unicodedata
 from pathlib import Path
 from unittest import mock
 
 import pytest
+import tomllib
 from loregarden.models.domain import (
     Artifact,
     ArtifactKind,
@@ -63,13 +58,14 @@ from loregarden.models.domain import (
     GateOutcome,
     TicketState,
 )
-from loregarden.services import land_verification
+from loregarden.services import land_verification, landing_state
 from loregarden.services.artifact_records import is_system_record
 from loregarden.services.gates.gate_capacity import GateCapacityUnavailable
 from loregarden.services.git.git_merge_noco import merge_tips, read_branch_tips
 from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.land_ticket import LandSkip, land_ticket
 from loregarden.services.land_verification import (
+    AMBIENT_SELECTION_OVERRIDES,
     LAND_BASE_ENV,
     LAND_VERIFY_TIMEOUT_SECONDS,
     VerifyOutcome,
@@ -95,9 +91,6 @@ NEVER_RAN = "python3 -c 'import sys; sys.exit(69)'"
 #: The three words `verdictTone` colours, and the whole of the client contract.
 PASSED, FAILED, DISABLED = "passed", "failed", "disabled"
 
-#: The one source file the census reads.
-LAND_TICKET_SOURCE = REPO_ROOT / "server" / "loregarden" / "services" / "land_ticket.py"
-
 
 @pytest.fixture(name="session")
 def session_fixture(isolated_db):
@@ -106,35 +99,8 @@ def session_fixture(isolated_db):
 
 
 # ---------------------------------------------------------------------------
-# AC4's census. The named test is the invariant's `prevented_by`.
+# AC4: every landing path, driven, and the receipt each one leaves.
 # ---------------------------------------------------------------------------
-
-#: The functions in `land_ticket` that may record a landing. A `_record` call in
-#: any other function is a landing path this file does not exercise, and
-#: therefore one the receipt may silently skip. `_land` is `land_ticket`'s body,
-#: behind its canary guard; the scenarios below reach it through `land_ticket`.
-RECORDING_FUNCTIONS = frozenset({"_land", "_held_without_shared_history"})
-
-
-def _record_call_sites(source: Path) -> dict[str, int]:
-    """Every `_record(...)` call in `source`, by the function that makes it."""
-    tree = ast.parse(source.read_text(encoding="utf-8"))
-    sites: dict[str, int] = {}
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):  # py-org: allow-isinstance
-            continue
-        if node.name == "_record":
-            continue
-        calls = [
-            sub
-            for sub in ast.walk(node)
-            if isinstance(sub, ast.Call)  # py-org: allow-isinstance
-            and isinstance(sub.func, ast.Name)  # py-org: allow-isinstance
-            and sub.func.id == "_record"
-        ]
-        if calls:
-            sites[node.name] = len(calls)
-    return sites
 
 
 def _verified(session, tmp_path, name, commands):
@@ -223,36 +189,10 @@ SCENARIOS: tuple[tuple[str, object, tuple[str, str] | None], ...] = (
 )
 
 
-def test_the_census_itself_reads_a_module_with_recording_paths_in_it():
-    """A zero here would make the census below vacuous: an AST walk that finds
-    no call site asserts nothing about the ones that exist."""
-    sites = _record_call_sites(LAND_TICKET_SOURCE)
-
-    assert sites, f"no `_record` call site found in {LAND_TICKET_SOURCE}"
-    assert sum(sites.values()) >= 3, f"the landing paths measured at 58b4d0f4 were 3: {sites}"
-
-
 def test_every_landing_that_records_a_landed_sha_writes_a_receipt(session, tmp_path):
-    """AC4's `prevented_by`, and it is a census rather than one exercised path.
-
-    Two halves, and both are load-bearing. The AST walk enumerates every caller
-    of `land_ticket._record` — the only writer of `landed_sha` — and fails when
-    one appears in a function this file does not exercise. Then each landing
-    path is actually driven, and the receipt it leaves is counted: exactly one
-    for every landing, none for a call that landed nothing.
-
-    A path that records a landing and skips the receipt makes the
-    `land_verification_ran` detector fire on a landing that was fine, which is
-    the failure mode that costs a later ticket its verify stage arguing
-    attribution.
-    """
-    sites = _record_call_sites(LAND_TICKET_SOURCE)
-    assert set(sites) == RECORDING_FUNCTIONS, (
-        f"`_record` is called from {sorted(set(sites) - RECORDING_FUNCTIONS)} as well; that is a "
-        "landing path no scenario below exercises. Add it to SCENARIOS and to "
-        "RECORDING_FUNCTIONS, or route it through the one that already writes the receipt"
-    )
-
+    """Each landing path, driven: exactly one receipt for every landing, none for
+    a call that landed nothing. That no other writer records a landing is
+    `test_landing_state.py::test_no_module_writes_a_landing_directly`."""
     for index, (label, build, expected) in enumerate(SCENARIOS):
         landing = build(session, tmp_path, f"c{index}")
         result = land_ticket(session, landing.ticket, landing.workspace)
@@ -279,7 +219,7 @@ def test_every_landing_that_records_a_landed_sha_writes_a_receipt(session, tmp_p
 
 def test_an_idempotent_re_land_writes_no_second_receipt(session, tmp_path):
     """One row per landing, and a re-land of a branch already on record is not a
-    second landing — `land_ticket` skips `_record` when the sha and branch are
+    second landing — `landing_state.land` writes nothing when the sha and branch are
     unchanged, and the receipt must skip with it. A row per reconcile-driven
     retry would be a per-ticket feed nobody can read."""
     landing = helpers.build(session, tmp_path, "reland", commands=[PASSING_SUITE])
@@ -510,23 +450,18 @@ def test_the_three_verdict_words_are_the_ones_the_client_already_colours():
 def test_every_gate_outcome_has_a_receipt_word_so_no_verdict_can_raise(session, tmp_path):
     """The map is subscripted, and it runs AFTER the landing is committed.
 
-    `record_land_verification` is called from `_recording_the_verification`,
-    which `_record` has already committed `landed_sha` through by the time the
-    receipt is written — so a `GateOutcome` member missing from `_RECEIPT_STATUS`
-    is a `KeyError` that leaves a STAMPED landing with no receipt. That is the
-    one state the AC4 detector reports and the census above cannot see, because
-    the census reads `_record`'s call sites and this failure is past all of them.
-    `SKIPPED` was the missing member; the assertion is totality, not that one
+    A `GateOutcome` member missing from `_RECEIPT_STATUS` is a `KeyError` inside
+    the landing's own commit. `SKIPPED` was the missing member; the assertion is totality, not that one
     name, so the next member added to the enum fails here instead.
     """
-    missing = set(GateOutcome) - set(land_verification._RECEIPT_STATUS)
+    missing = set(GateOutcome) - set(landing_state._RECEIPT_STATUS)
     assert not missing, (
         f"{sorted(m.value for m in missing)} would raise KeyError inside "
         "record_land_verification, after the landing is already stamped"
     )
 
     landing = helpers.build(session, tmp_path, "skipped")
-    receipt = land_verification.record_land_verification(
+    receipt = landing_state.record_land_verification(
         session,
         landing.ticket,
         branch=landing.ticket.branch,
@@ -684,6 +619,23 @@ def test_the_armed_commands_are_in_the_only_form_that_can_execute():
     )
 
 
+def test_the_nested_pytest_bound_sits_between_the_suites_and_the_inner_deadline():
+    """The two deadlines around the nested run cannot invert.
+
+    Below the suite's own timeout the test dies on load rather than on a fault
+    (lg-carry-product-3383); at or above `LAND_VERIFY_TIMEOUT_SECONDS` the outer
+    bound would fire first and a real hang in the landing command would be
+    reported as this test timing out instead of as the refusal it is."""
+    config = tomllib.loads((Path(__file__).resolve().parents[1] / "pyproject.toml").read_text())
+    suite_timeout = config["tool"]["pytest"]["ini_options"]["timeout"]
+
+    assert suite_timeout < NESTED_PYTEST_TIMEOUT_SECONDS < LAND_VERIFY_TIMEOUT_SECONDS, (
+        f"the suite's timeout is {suite_timeout}s, this test's is "
+        f"{NESTED_PYTEST_TIMEOUT_SECONDS}s and the landing command's is "
+        f"{LAND_VERIFY_TIMEOUT_SECONDS}s; they must stay in that order"
+    )
+
+
 @pytest.fixture(name="detached")
 def detached_fixture():
     """A detached worktree of this repository at HEAD — the tree the configured
@@ -740,6 +692,72 @@ def test_the_armed_command_parses_and_launches_where_it_will_actually_run(detach
     )
 
 
+@pytest.mark.parametrize("name", AMBIENT_SELECTION_OVERRIDES)
+def test_the_verify_command_does_not_inherit_an_ambient_override(detached, monkeypatch, name):
+    """The landing says what its suite runs; the shell it was started from does not.
+
+    `LOREGARDEN_FULL_TESTS` beats `LAND_BASE_ENV` inside `server-tests.sh`, so a
+    landing under a pre-push hook that set it ran all 24,896 tests inside the
+    901s land deadline instead of the one file its diff reached.
+    `LOREGARDEN_CLI_ADAPTER` is the autouse pytest stub, in `os.environ` for every
+    subprocess a test spawns: the nested run read it before import and came up
+    `local` where the shipped default is `claude`, failing
+    `test_agent_does_not_declare_a_cli.py::test_r2_last_tier_is_settings_cli_adapter`
+    inside a landing that had nothing to do with it. lg-carry-product-3384.
+    """
+    monkeypatch.setenv(name, "1")
+    launched: dict[str, object] = {}
+    real = subprocess.Popen
+
+    def capture(argv, **kwargs):
+        launched["env"] = kwargs.get("env") or {}
+        return real([sys.executable, "-c", "print('captured')"], **kwargs)
+
+    with mock.patch("loregarden.services.land_verification.subprocess.Popen", side_effect=capture):
+        outcome = run_verify_command(PYTEST_COMMAND, detached, footprint=DockerFootprint.NONE)
+
+    assert outcome.outcome is GateOutcome.PASSED, outcome
+    assert name not in launched["env"], launched["env"].get(name)
+
+
+def test_an_override_the_landing_passes_itself_still_reaches_the_command(detached, monkeypatch):
+    """The scrub drops the ambient value, not the landing's own: `extra_env` is
+    layered over the base, so a caller that means it is still obeyed."""
+    monkeypatch.setenv(AMBIENT_SELECTION_OVERRIDES[0], "1")
+    launched: dict[str, object] = {}
+    real = subprocess.Popen
+
+    def capture(argv, **kwargs):
+        launched["env"] = kwargs.get("env") or {}
+        return real([sys.executable, "-c", "print('captured')"], **kwargs)
+
+    with mock.patch("loregarden.services.land_verification.subprocess.Popen", side_effect=capture):
+        run_verify_command(
+            PYTEST_COMMAND,
+            detached,
+            footprint=DockerFootprint.NONE,
+            extra_env={AMBIENT_SELECTION_OVERRIDES[0]: "yes"},
+        )
+
+    assert launched["env"][AMBIENT_SELECTION_OVERRIDES[0]] == "yes"
+
+
+NESTED_PYTEST_TIMEOUT_SECONDS = 600
+"""The bound on the one test here that runs a real nested pytest.
+
+Its warm cost is 41s in the slow-test ratchet, and 20.09s standalone in a clean
+worktree at main 9f7fbb90cd under capacity on 2026-12-16. The suite's global
+timeout is 300s, about 7x that, and under `LOREGARDEN_FULL_TESTS=1` with xdist
+and other heavy leases on the machine a global bound is still not what should
+catch this test: it died on `Timeout (>120.0s)` on two consecutive full-suite
+pushes under the tighter ceiling in force then, with its sampled stack in
+`subprocess.communicate` — the nested run working, not hung. The inner
+command carries `LAND_VERIFY_TIMEOUT_SECONDS`, so that is the deadline that
+catches a real hang; this one only has to outlast load. lg-carry-product-3383.
+"""
+
+
+@pytest.mark.timeout(NESTED_PYTEST_TIMEOUT_SECONDS)
 def test_the_server_command_runs_what_the_landing_reaches_from_the_detached_root(detached):
     """The armed server command, run for real where it will run: a fresh
     `worktree add --detach` tree with no `server/.venv`, cwd at the repository
@@ -810,8 +828,7 @@ def test_a_landing_in_a_state_other_than_done_still_gets_its_receipt(session, tm
 
 # ---------------------------------------------------------------------------
 # test-break. The refusals that carry nothing, the output that is not an
-# excerpt, the two verdict words the AC8 fixture does not reach, and the
-# writer of `landed_sha` the AST census above cannot see.
+# excerpt, and the two verdict words the AC8 fixture does not reach.
 # ---------------------------------------------------------------------------
 
 #: A command that is not on this machine, which is the refusal shape with
@@ -927,94 +944,3 @@ def test_no_verdict_word_is_filtered_out_of_the_outputs_tab(status):
         assert not is_system_record(
             kind=ArtifactKind.LAND_VERIFICATION, title=title, run_code=run_code
         ), f"a `{status}` receipt is filtered out of the Outputs tab when run_code={run_code!r}"
-
-
-#: Every writer of `tickets.landed_sha` under `loregarden/`, as module and
-#: function. The AST census above enumerates the callers of
-#: `land_ticket._record`, which is the gate the receipt hangs off — but
-#: `_record` is not the only writer of the column the detector reads, and a
-#: writer that does not reach the gate is a landing with no receipt.
-#:
-#: `publish_tree` is the second one, measured at 58b4d0f4
-#: (`publish_tree.py:153`, documented in `db/migrations_landing.py`): it stamps
-#: a tree ROOT's landing when the tree's PR publishes, on the base's leg that
-#: `land_ticket` skips with `LandSkip.BASE_TARGET`. No land verification runs
-#: there and no receipt is written, so a root that later reaches `done` is a
-#: landing the AC4 detector reports forever. Not yet observed — on the live
-#: database 2026-10-23, 6 roots carry a tree-published `landed_sha` and none of
-#: them is `done` (8 `done` roots carry none) — which is why this is a census
-#: that fails on the THIRD writer rather than an assertion about the second.
-#: `prod_shape` is the third, and it is not a landing path at all: it is the
-#: production-shaped SCENARIO builder, stamping the 80-of-474 done-and-landed
-#: proportion AC10 requires so that "the first pass reports nothing" is a
-#: statement about the bound and not about a detector with nothing to scan. Its
-#: rows are dated BEFORE the invariant's `since` on purpose — they ARE the
-#: backlog — so the detector must not report them, and no receipt is written for
-#: them for the same reason. It writes to a test database and never to the live
-#: one, so there is no landing here for a receipt to be about.
-LANDED_SHA_WRITERS = frozenset(
-    {
-        ("loregarden/services/land_ticket.py", "_record"),
-        # `publish_tree`'s body, behind its canary guard.
-        ("loregarden/services/publish_tree.py", "_publish"),
-        ("loregarden/testing/prod_shape.py", "_add_landings"),
-    }
-)
-
-
-def _landed_sha_writers() -> set[tuple[str, str]]:
-    """Every `<expr>.landed_sha = …` under `loregarden/`, by file and function.
-
-    Only files that spell the attribute are parsed: an assignment target names
-    it verbatim (after NFKC, as Python normalizes identifiers), and parsing the
-    whole package is most of this test's cost.
-    """
-    package = REPO_ROOT / "server" / "loregarden"
-    found: set[tuple[str, str]] = set()
-    for source in sorted(package.rglob("*.py")):
-        text = source.read_text(encoding="utf-8")
-        if "landed_sha" not in unicodedata.normalize("NFKC", text):
-            continue
-        tree = ast.parse(text)
-        for node in ast.walk(tree):
-            if not isinstance(
-                node, ast.FunctionDef | ast.AsyncFunctionDef
-            ):  # py-org: allow-isinstance
-                continue
-            for sub in ast.walk(node):
-                targets = (
-                    [*sub.targets]
-                    if isinstance(sub, ast.Assign)  # py-org: allow-isinstance
-                    else [sub.target]
-                    if isinstance(sub, ast.AnnAssign | ast.AugAssign)  # py-org: allow-isinstance
-                    else []
-                )
-                if any(
-                    isinstance(t, ast.Attribute)
-                    and t.attr == "landed_sha"  # py-org: allow-isinstance
-                    for t in targets
-                ):
-                    found.add((str(source.relative_to(REPO_ROOT / "server")), node.name))
-    return found
-
-
-def test_the_census_sees_every_writer_of_the_column_the_detector_reads():
-    """A third writer of `landed_sha` must not appear unnoticed.
-
-    AC4's census is scoped to the callers of `land_ticket._record`, so by
-    construction it cannot see a landing recorded anywhere else — and AC4's own
-    last sentence is that a path which records a landing and skips the receipt
-    makes the detector fire on a landing that was fine. This is the half of
-    "every writer reaching the gate" that an AST walk over one module cannot
-    assert: the walk is over the whole package, and a new writer fails here with
-    the question it has to answer rather than by review.
-    """
-    writers = _landed_sha_writers()
-
-    assert writers, "the walk found no writer at all, so it asserts nothing"
-    assert writers == LANDED_SHA_WRITERS, (
-        f"`landed_sha` is written by {sorted(writers - LANDED_SHA_WRITERS)} as well. Every "
-        "writer is a recorded landing the `land_verification_ran` detector will read: either "
-        "route it through the one call site that writes the receipt, or state in "
-        "LANDED_SHA_WRITERS why the detector must not report it"
-    )

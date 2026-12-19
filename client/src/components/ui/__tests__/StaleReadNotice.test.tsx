@@ -163,15 +163,16 @@ describe("StaleReadNotice", () => {
       expect(css).not.toContain("@keyframes");
     });
 
-    it("carries .wm-stale's five declarations, with no color literal", () => {
+    it("carries one treatment for every surface, in tokens, with its tone as a bud", () => {
       // R5 deletes `.wm-stale` and migrates the monitor onto this class, so the
-      // treatment has to be the same one — and expressed in tokens, which is
-      // what the theme gate requires of a changed line.
+      // treatment is one shared look, expressed in tokens (the theme gate
+      // requires it of a changed line). Its tone is the bud (`.bud`, `--bud`),
+      // not the red side-stripe it used to carry (noSideStripes.test.ts).
       expect(css).toMatch(/font-size:\s*var\(--fs-small\)/);
       expect(css).toMatch(/color:\s*var\(--txm\)/);
-      expect(css).toMatch(/padding-left:\s*10px/);
-      expect(css).toMatch(/border-left:\s*3px solid color-mix\(in srgb, var\(--rdl\) 45%, transparent\)/);
+      expect(css).toMatch(/--bud:\s*color-mix\(in srgb, var\(--rdl\) 70%, transparent\)/);
       expect(css).toMatch(/margin:\s*0/);
+      expect(css).not.toMatch(/border-left/);
       expect(css).not.toMatch(/#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(/);
     });
   });

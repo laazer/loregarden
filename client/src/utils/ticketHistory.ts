@@ -23,6 +23,10 @@ export interface HistoryLine {
   at: string;
   text: string;
   tone: "normal" | "failed" | "unavailable";
+  /** The event type it came from (`GateEvaluated`, `OrchestratorDecision`, …). */
+  type: string;
+  /** The stage it is about, when it names one: how the timeline files it under a visit. */
+  stageKey?: string;
   /** What the line is about, when it is longer than a line: the block a repair
    *  was sent to, what the repair agent says it changed, why a stage was
    *  requeued. Absent when the event recorded nothing more. */
@@ -166,6 +170,7 @@ function tone(event: TicketHistoryEvent): HistoryLine["tone"] {
     decision === "criteria_sent_to_verify" ||
     decision === "criteria_checked" ||
     decision === "deferred_undecided_findings" ||
+    decision === "deferred_after_gate" ||
     decision === "signed_off_on_criteria" ||
     decision === "signed_off_nothing_to_judge" ||
     // A lens not re-run on a tree nothing changed is the pipeline saving a
@@ -190,7 +195,10 @@ function tone(event: TicketHistoryEvent): HistoryLine["tone"] {
     decision === "ticket_undeferred" ||
     // A repeated dispatch that got its in-flight run back instead of starting
     // a second agent: the retry absorbed, as designed.
-    decision === "dispatch_replayed"
+    decision === "dispatch_replayed" ||
+    // An implementer chosen by the files on the branch rather than the
+    // ticket's text: routing working as designed.
+    decision === "routed_by_branch_paths"
     ? "normal"
     : "failed";
   }
@@ -237,19 +245,25 @@ export function historyLines(events: TicketHistoryEvent[]): HistoryLine[] {
       const stage = str(event.payload.stage_key);
       lines.push({
         id: event.id,
-        at: event.created_at,
+        // The pass is when the stage cleared; the failure is folded into it.
+        at: next.created_at,
+        type: event.type,
         text: `Gate ${stage} failed, then passed${afterFix(str(next.payload.fix_tier))}`,
         tone: "normal",
+        ...(stage ? { stageKey: stage } : {}),
       });
       i += 1;
       continue;
     }
     const detail = event.type === "OrchestratorDecision" ? decisionDetail(event) : undefined;
+    const stageKey = str(event.payload.stage_key ?? event.payload.stage);
     lines.push({
       id: event.id,
       at: event.created_at,
+      type: event.type,
       text: describe(event),
       tone: tone(event),
+      ...(stageKey ? { stageKey } : {}),
       ...(detail ? { detail } : {}),
     });
   }

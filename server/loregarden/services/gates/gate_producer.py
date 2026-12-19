@@ -150,6 +150,48 @@ def _producer(run: AgentRun, join: ProducerJoin) -> GateProducer:
     )
 
 
+#: A git directory file (or directory) whose presence means that operation is
+#: half-finished, and the name the block message uses for it. Ordered: a
+#: conflicted rebase writes both `rebase-merge/` and `MERGE_HEAD`, and "rebase"
+#: is the truer answer for a reader deciding what to finish or abort.
+_OPERATIONS_IN_PROGRESS = (
+    ("rebase-merge", "rebase"),
+    ("rebase-apply", "rebase"),
+    ("MERGE_HEAD", "merge"),
+    ("CHERRY_PICK_HEAD", "cherry-pick"),
+    ("REVERT_HEAD", "revert"),
+    ("BISECT_LOG", "bisect"),
+)
+
+
+def operation_in_progress_at(repo_root: Path) -> str:
+    """The half-finished git operation in *repo_root*'s worktree, or "".
+
+    "" when git cannot say, which is warned about rather than raised: the caller
+    keeps the gate's own verdict, and loses only the note about the tree.
+    """
+    located = _git(["rev-parse", "--absolute-git-dir"], repo_root)
+    if located.returncode != 0:
+        logger.warning(
+            "cannot resolve the git dir of %s (%s); a gate failing mid-merge will not say so",
+            repo_root,
+            located.stderr.strip(),
+        )
+        return ""
+    return operation_in_progress(Path(located.stdout.strip()))
+
+
+def operation_in_progress(git_dir: Path) -> str:
+    """The half-finished git operation in *git_dir* (`merge`, `rebase`, …), or "".
+
+    Read from the git directory rather than `git status`'s prose, which is
+    localized and free to change its wording.
+    """
+    return next(
+        (name for marker, name in _OPERATIONS_IN_PROGRESS if (git_dir / marker).exists()), ""
+    )
+
+
 @dataclass(frozen=True)
 class WorktreeSnapshot:
     head_sha: str | None = None
@@ -157,6 +199,14 @@ class WorktreeSnapshot:
     #: (`.gitignore` respected). Unreferenced, so `git gc` may prune it after
     #: `gc.pruneExpire` — pin it before relying on it long-term.
     tree_sha: str | None = None
+    #: Whether that tree differs from HEAD's — i.e. whether the gate judged
+    #: uncommitted work. None when it could not be determined.
+    dirty: bool | None = None
+    #: The half-finished git operation the gate ran inside, or "". A gate that
+    #: ran mid-merge judged a tree that is part merge, which is the quantity
+    #: that separated pass from fail on lg-carry-product-831 and was recorded
+    #: nowhere.
+    operation_in_progress: str = ""
     error: str = ""
 
 
@@ -168,24 +218,42 @@ def snapshot_worktree(repo_root: Path) -> WorktreeSnapshot:
     moves. A failure comes back on the snapshot, not as an exception: a gate
     must still be recorded when its tree cannot be.
     """
-    # HEAD and the index path in one call; rev-parse answers them in order.
-    located = _git(["rev-parse", "HEAD", "--git-path", "index"], repo_root)
+    # HEAD, its tree, and the index path in one call; rev-parse answers them in order.
+    located = _git(["rev-parse", "HEAD", "HEAD^{tree}", "--git-path", "index"], repo_root)
     lines = located.stdout.splitlines()
-    if located.returncode != 0 or len(lines) != 2:
+    if located.returncode != 0 or len(lines) != 3:
         return WorktreeSnapshot(error=f"rev-parse HEAD: {located.stderr.strip()}")
-    head_sha, index_path = (line.strip() for line in lines)
+    head_sha, head_tree, index_path = (line.strip() for line in lines)
     real_index = repo_root / index_path
+    # `--git-path index` is relative to the worktree for the primary checkout and
+    # absolute for a linked one; either way its parent is this worktree's git dir,
+    # where the half-finished-operation markers live.
+    operation = operation_in_progress(real_index.parent)
     with tempfile.TemporaryDirectory(prefix="loregarden-gate-snapshot-") as tmp:
         scratch = Path(tmp) / "index"
         if real_index.is_file():
             shutil.copyfile(real_index, scratch)
         added = _git(["add", "-A", *excluding_own_files(repo_root)], repo_root, index_file=scratch)
         if added.returncode != 0:
-            return WorktreeSnapshot(head_sha, error=f"add -A: {added.stderr.strip()}")
+            return WorktreeSnapshot(
+                head_sha,
+                operation_in_progress=operation,
+                error=f"add -A: {added.stderr.strip()}",
+            )
         tree = _git(["write-tree"], repo_root, index_file=scratch)
         if tree.returncode != 0:
-            return WorktreeSnapshot(head_sha, error=f"write-tree: {tree.stderr.strip()}")
-    return WorktreeSnapshot(head_sha, tree.stdout.strip())
+            return WorktreeSnapshot(
+                head_sha,
+                operation_in_progress=operation,
+                error=f"write-tree: {tree.stderr.strip()}",
+            )
+    tree_sha = tree.stdout.strip()
+    return WorktreeSnapshot(
+        head_sha,
+        tree_sha,
+        dirty=tree_sha != head_tree,
+        operation_in_progress=operation,
+    )
 
 
 def _git(args: list[str], cwd: Path, index_file: Path | None = None) -> subprocess.CompletedProcess:
@@ -228,6 +296,11 @@ def gate_producer_payload(
         "model": producer.model if producer else None,
         "head_sha": snapshot.head_sha,
         "tree_sha": snapshot.tree_sha,
+        # Whether the gate judged uncommitted work, and whether it ran inside a
+        # half-finished merge or rebase. Without these a block can only be
+        # answered by re-running the gate (lg-carry-product-3344).
+        "tree_dirty": snapshot.dirty,
+        "operation_in_progress": snapshot.operation_in_progress or None,
         "snapshot_error": snapshot.error or None,
     }
 

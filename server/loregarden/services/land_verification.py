@@ -35,7 +35,6 @@ passing silently.
 
 from __future__ import annotations
 
-import json
 import logging
 import os
 import shlex
@@ -48,8 +47,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from loregarden.models.domain import (
-    Artifact,
-    ArtifactKind,
     DockerFootprint,
     GateOutcome,
     OrchestrationRun,
@@ -63,6 +60,7 @@ from loregarden.services.capacity.capacity_environment import REPO_ROOT_ENV, gra
 from loregarden.services.capacity.capacity_line import OrchestrationLeaseKeepAlive
 from loregarden.services.capacity.capacity_progress import PROGRESS_ENV, LeaseProgress, ProgressSync
 from loregarden.services.capacity.docker_capacity import CLASS_WEIGHTS, resolve_weights
+from loregarden.services.capacity.host_pressure import sample_host
 from loregarden.services.fix_coverage_proof import coverage_check_command
 from loregarden.services.gates.gate_capacity import (
     GateCapacityUnavailable,
@@ -73,13 +71,13 @@ from loregarden.services.gates.gate_runner import GATE_EX_UNAVAILABLE, strip_ans
 from loregarden.services.git.git_automation_config import resolve_git_automation
 from loregarden.services.git.git_subprocess import run_git, scrubbed_git_env
 from loregarden.services.land_verify_checkouts import LAND_VERIFY_HOLDER_PREFIX, TREE_NAME
+from loregarden.services.land_verify_label import LAND_VERIFY_TRANSITION
 from loregarden.services.target_branch import target_branch_name
 from loregarden.services.temp_holders import held_holder
 from loregarden.services.toolchain_links import link_ignored_toolchains
 from loregarden.services.tree_fix_section import ticket_fix_section
 from loregarden.services.workspace_paths import resolve_workspace_root
 from loregarden.services.worktree_environment import provision_worktree
-from pydantic import BaseModel, ValidationError
 from sqlmodel import Session, col, select
 
 logger = logging.getLogger(__name__)
@@ -101,10 +99,6 @@ LAND_VERIFY_TIMEOUT_SECONDS = 2700
 #: How long the capacity lease is held for, with the same reasoning.
 _LEASE_TTL_SECONDS = LAND_VERIFY_TIMEOUT_SECONDS + 300
 
-#: The gate transition a land verification's capacity lease is held under. The
-#: lease is how anyone outside this thread learns a landing is in line or
-#: running its tests (`landing_status`), so the name is shared, not re-spelled.
-LAND_VERIFY_TRANSITION = "land-verify"
 
 #: Where the configured commands learn what the land adds: the target's tip,
 #: which is the candidate merge's first parent. `server-tests.sh` reads it as
@@ -277,10 +271,26 @@ def land_verifier(
     return LandVerifier(note="", verify=verify)
 
 
+AMBIENT_SELECTION_OVERRIDES = ("LOREGARDEN_FULL_TESTS", "LOREGARDEN_CLI_ADAPTER")
+"""Ambient names that make a verify command do something the landing did not ask for.
+
+A landing names its own selection through `LAND_BASE_ENV`, which `server-tests.sh`
+narrows on — but `LOREGARDEN_FULL_TESTS` beats it in the same script, so a landing
+started from a shell (or a pre-push hook) that set it runs all 24,000 tests inside
+the 901s land deadline instead of the handful its diff reaches.
+`LOREGARDEN_CLI_ADAPTER` is pytest's own stub (`conftest.force_local_cli_adapter`),
+set with `monkeypatch.setenv` and therefore in `os.environ` for every subprocess a
+test spawns; the nested run reads it before import, so `settings.cli_adapter` comes
+up `local` where the real one ships `claude`. lg-carry-product-3384.
+"""
+
+
 def _verify_base_env() -> dict[str, str]:
-    """The ambient environment minus what names a checkout other than `cwd`."""
+    """The ambient environment minus what names a checkout, or a run, other than this one."""
     env = scrubbed_git_env()
     env.pop(REPO_ROOT_ENV, None)
+    for name in AMBIENT_SELECTION_OVERRIDES:
+        env.pop(name, None)
     return env
 
 
@@ -393,15 +403,42 @@ def run_verify_command(
             detail=f"exit {returncode}: a command it runs was not found or not executable",
         )
     if returncode != 0:
+        return _failed(command, returncode, output)
+    return VerifyOutcome(
+        ok=True, outcome=GateOutcome.PASSED, command=command, exit_code=0, output=output
+    )
+
+
+def _failed(command: str, returncode: int, output: str) -> VerifyOutcome:
+    """A red, FAILED unless the host was past its limit when it ended.
+
+    `capacity run` already reads a red taken at the host's limit as the
+    machine's (`capacity_run.classify_end`); this verifier never asked, so a
+    suite whose wall-clock budgets ran out at load 21 per cpu came back as "the
+    tests failed" and filed a publish card naming the code three times
+    (lg-carry-product-817). It still refuses — nothing unverified lands — but as
+    UNAVAILABLE, which routes to a person rather than arming a repair turn
+    against code that may be fine, and says what the host read.
+    """
+    reading = sample_host()
+    if reading.at_limit:
         return VerifyOutcome(
             ok=False,
-            outcome=GateOutcome.FAILED,
+            outcome=GateOutcome.UNAVAILABLE,
             command=command,
             exit_code=returncode,
             output=output,
+            detail=(
+                f"exit {returncode} while the host was at its limit ({reading.describe()}), "
+                "so the red says nothing about the code"
+            ),
         )
     return VerifyOutcome(
-        ok=True, outcome=GateOutcome.PASSED, command=command, exit_code=0, output=output
+        ok=False,
+        outcome=GateOutcome.FAILED,
+        command=command,
+        exit_code=returncode,
+        output=output,
     )
 
 
@@ -843,138 +880,25 @@ def _trailing(output: str, *, room: int) -> list[str]:
     spent = 0
     for line in reversed(output.strip().splitlines()[-_INLINE_OUTPUT_LINES:]):
         stripped = line.strip()
-        if not stripped or spent + 1 + len(stripped) > room:
+        # A blank line inside the tail is skipped, not an end: pytest puts one
+        # between its last test and its summary, and ending there spent the
+        # excerpt on the blank and kept neither.
+        if not stripped:
+            continue
+        left = room - spent - 1
+        if left <= 0:
+            break
+        if len(stripped) > left:
+            # Cut, never dropped. A pytest run's last line is routinely longer
+            # than what is left of the budget, and dropping it left the whole
+            # message with no output at all: five publishes of
+            # integration/lg-carry-product-817 were refused reading only "the
+            # tests failed / exited 2 · $ bash .lefthook/scripts/server-tests.sh",
+            # naming no test (lg-carry-product-3328). Its head is kept, which is
+            # where a pytest line says which file and which test.
+            kept.append(stripped[:left])
             break
         kept.append(stripped)
         spent += 1 + len(stripped)
     kept.reverse()
     return kept
-
-
-#: The receipt's three verdict words, and the whole of the client contract:
-#: `verdictTone` colours `passed` good (it is in `PASSING`) and `failed` bad (it
-#: is in `FAILING`), and `disabled` falls through to warn — the right tone for a
-#: landing nobody verified. Three, not four, because the client colours three;
-#: `GateOutcome`'s fourth value survives in `content_json.outcome`.
-RECEIPT_PASSED = "passed"
-RECEIPT_FAILED = "failed"
-RECEIPT_DISABLED = "disabled"
-
-#: What `content_json.outcome` says for a landing that produced no verdict at
-#: all: the target already held the branch, so there was no candidate merge for a
-#: suite to run against and no suite ran. `disabled` by status, because nobody
-#: verified it, and distinguishable here from a workspace that configured
-#: nothing.
-RECEIPT_ALREADY_CONTAINED = "already_contained"
-
-#: Every `GateOutcome` value onto three words, and TOTAL on purpose: this is
-#: subscripted, not `.get`, and `record_land_verification` runs AFTER `_record`
-#: has committed `landed_sha`, so a member missing here is a stamped landing
-#: with no receipt — the one state the AC4 detector reads and the receipt census
-#: cannot see. `SKIPPED` is `disabled` for the same reason as the no-verdict
-#: recording: no suite ran, and nobody verified the landing.
-#:
-#: UNAVAILABLE is `failed` and not a word of its own: the land was refused
-#: either way, so bad tone is right for both, and "the tests never ran" — which
-#: routes to a different person than "the tests failed" — keeps its distinction
-#: in `outcome` and `detail` rather than buying a fourth pill word the client
-#: does not colour.
-_RECEIPT_STATUS: dict[GateOutcome, str] = {
-    GateOutcome.PASSED: RECEIPT_PASSED,
-    GateOutcome.FAILED: RECEIPT_FAILED,
-    GateOutcome.UNAVAILABLE: RECEIPT_FAILED,
-    GateOutcome.TIMEOUT: RECEIPT_FAILED,
-    GateOutcome.DISABLED: RECEIPT_DISABLED,
-    GateOutcome.SKIPPED: RECEIPT_DISABLED,
-}
-
-
-def record_land_verification(
-    session: Session,
-    ticket: Ticket,
-    *,
-    branch: str,
-    target: str,
-    candidate_sha: str,
-    outcome: VerifyOutcome | None,
-) -> Artifact:
-    """File the one row that answers "was a suite run against this landing?".
-
-    One per landing, on every verdict, and it REPLACES the `kind=log`
-    `Land verification output — <branch>` row this module used to write under
-    `if not outcome.ok and outcome.output`. That guard is why the answer existed
-    nowhere: `select count(*) from artifacts where title like 'Land verification
-    output%'` was 0 across 19,418 live rows, so three recurrences of a ticket
-    marked done with its implementation missing were invisible until somebody ran
-    the full suite by hand (lg-milestone-that-1419).
-
-    `outcome=None` is a landing that produced no verdict at all. The title and
-    `content_json.status` carry the same three words so the Title column, the
-    Outputs tab's `matches()` search and `reportVerdict`'s pill all read it
-    without a client change; `stage_key` is the other key `reportVerdict`
-    requires, and without both it renders nothing. The body carries the FULL
-    output, never the inline excerpt `_trailing` cuts for the block message —
-    the operator already has those twenty lines there.
-    """
-    status = _RECEIPT_STATUS[outcome.outcome] if outcome is not None else RECEIPT_DISABLED
-    receipt = Artifact(
-        ticket_id=ticket.id,
-        kind=ArtifactKind.LAND_VERIFICATION,
-        title=f"Land verification — {status} — {branch}",
-        content_json=json.dumps(
-            {
-                "status": status,
-                "stage_key": ticket.workflow_stage_key,
-                "outcome": (
-                    outcome.outcome.value if outcome is not None else RECEIPT_ALREADY_CONTAINED
-                ),
-                "branch": branch,
-                "target": target,
-                "candidate_sha": candidate_sha,
-                "command": outcome.command if outcome is not None else "",
-                # None, never 0: nothing exited, and a 0 here would read as a
-                # clean run in the one field an operator checks first.
-                "exit_code": outcome.exit_code if outcome is not None else None,
-                "output": outcome.output if outcome is not None else "",
-            }
-        ),
-    )
-    session.add(receipt)
-    session.commit()
-    return receipt
-
-
-def receipt_on_file(session: Session, ticket: Ticket, candidate_sha: str) -> bool:
-    """Whether a receipt about exactly ``candidate_sha`` is already filed for ``ticket``.
-
-    A landing whose first pass filed its verdict and then died past the ref move
-    is re-landed as already contained, with the very commit that verdict was
-    about (lg-workflow-integrity-3253). `land_ticket` asks this before filing a
-    `disabled` row for it, so the passing verdict stays the landing's answer.
-    """
-    bodies = session.exec(
-        select(Artifact.content_json).where(
-            col(Artifact.ticket_id) == ticket.id,
-            col(Artifact.kind) == ArtifactKind.LAND_VERIFICATION,
-        )
-    ).all()
-    return any(_receipt_candidate(body) == candidate_sha for body in bodies)
-
-
-def _receipt_candidate(body: str | None) -> str:
-    """The commit a receipt body is about; "" for a body that names none.
-
-    An unreadable body is about no commit, and that is an answer rather than a
-    failure: `land_verification_receipt_is_service_written` reports such a row.
-    """
-    try:
-        return _ReceiptSubject.model_validate_json(body or "").candidate_sha
-    # silent-ok: an unreadable body names no commit; the writer invariant reports it
-    except ValidationError:
-        return ""
-
-
-class _ReceiptSubject(BaseModel):
-    """The one receipt key `receipt_on_file` reads."""
-
-    candidate_sha: str = ""

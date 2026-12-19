@@ -76,6 +76,38 @@ def make_workspace(
     return workspace
 
 
+def make_workspace_with_workflow(
+    session: Session,
+    *,
+    slug: str,
+    like: str = "loregarden",
+    repo_path: str = NO_REPO,
+) -> Workspace:
+    """A workspace that can hold executable work items, not merely exist.
+
+    `make_workspace` leaves `workflow_template_id` unset, and `create_ticket`
+    refuses an executable work item in a workspace with no template ("Workspace
+    has no workflow template for executable work items") — so every suite that
+    puts tickets in a SECOND workspace has had to wire one by hand, which half a
+    dozen of them do inline. A real workspace is bootstrapped with a template;
+    this is the factory for one, borrowing the template the seeded workspace
+    already uses rather than inventing a second.
+
+    Left as a separate factory rather than folded into `make_workspace`, because
+    a workspace with no template is a real state some suites need to exercise.
+    """
+    workspace = make_workspace(session, slug=slug, repo_path=repo_path)
+    if workspace.workflow_template_id:
+        return workspace
+    home = session.exec(select(Workspace).where(Workspace.slug == like)).first()
+    if home and home.workflow_template_id:
+        workspace.workflow_template_id = home.workflow_template_id
+        session.add(workspace)
+        session.commit()
+        session.refresh(workspace)
+    return workspace
+
+
 #: What a ticket built here says done means, so it is runnable (AC1). One
 #: criterion, because the count is never the point — only whether there are any.
 DEFAULT_CRITERIA: list[str] = ["It does what the ticket says"]

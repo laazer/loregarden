@@ -179,3 +179,11 @@
     background: var(--bg1);
   }
 }
+
+/* A long map scrolls inside its card, so Suggestions and Cards stay in reach. */
+.chat-side-card .living-map-vine {
+  max-height: 360px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}

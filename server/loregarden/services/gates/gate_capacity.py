@@ -37,6 +37,7 @@ import os
 from dataclasses import dataclass, field
 
 from loregarden.config import settings
+from loregarden.db.session import engine
 from loregarden.models.domain import (
     CapacityPool,
     DockerFootprint,
@@ -50,6 +51,7 @@ from loregarden.models.domain import (
 from loregarden.services.capacity.capacity_children import reserve_child
 from loregarden.services.capacity.capacity_environment import child_environment
 from loregarden.services.capacity.capacity_errors import CapacityUnavailable
+from loregarden.services.capacity.capacity_heartbeat import InServerHeartbeat
 from loregarden.services.capacity.capacity_line import (
     renew_orchestration_lease,
     retry_while_pool_moves,
@@ -74,8 +76,14 @@ class GateLease:
 
     lease_id: str = ""
     env: dict[str, str] = field(default_factory=dict)
+    #: The renew that makes this lease reclaimable. The commands run inside the
+    #: serving process, so `holder_pid` is the server's own and says nothing
+    #: about them (`capacity/capacity_heartbeat.py`, lg-carry-product-3343).
+    heartbeat: InServerHeartbeat | None = None
 
     def release(self, session: Session) -> None:
+        if self.heartbeat is not None:
+            self.heartbeat.stop()
         if self.lease_id:
             release_lease(session, self.lease_id, reason=DockerLeaseEndReason.RELEASED)
 
@@ -141,7 +149,7 @@ def acquire_gate_capacity(
             on_poll=keep_alive,
         )
         if reservation.granted:
-            return GateLease(lease_id=reservation.lease_id, env=child_environment(reservation, {}))
+            return _held(reservation)
         raise GateCapacityUnavailable(
             _child_refusal(session, footprint, transition, parent_lease_id, reservation)
         )
@@ -173,13 +181,31 @@ def acquire_gate_capacity(
         )
 
     if reservation.granted:
-        return GateLease(lease_id=reservation.lease_id, env=child_environment(reservation, {}))
+        return _held(reservation)
     if reservation.lease_id:
         release_lease(session, reservation.lease_id, reason=DockerLeaseEndReason.ABANDONED)
     raise GateCapacityUnavailable(
         f"Gate commands for {transition} did not run: no {footprint.value} host capacity "
         f"({reservation.error_kind or 'the line stopped moving'}) — {reservation.message}"
     )
+
+
+def _held(reservation: DockerReservation) -> GateLease:
+    """A granted gate lease, renewing for as long as this thread is running it.
+
+    The heartbeat opens its own sessions: it runs on a thread of its own, and a
+    `Session` belongs to one thread.
+    """
+    heartbeat = InServerHeartbeat(_heartbeat_session, reservation.lease_id).start()
+    return GateLease(
+        lease_id=reservation.lease_id,
+        env=child_environment(reservation, {}),
+        heartbeat=heartbeat,
+    )
+
+
+def _heartbeat_session() -> Session:
+    return Session(engine)
 
 
 def _reserve_gate_child(

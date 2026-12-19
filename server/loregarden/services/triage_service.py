@@ -36,6 +36,7 @@ from loregarden.services.agent_turn_runner import (
 from loregarden.services.approval_views import approval_views
 from loregarden.services.chat_mode import ChatModeView, resolve_chat_mode, stage_run_in_flight
 from loregarden.services.chat_primitives import cli_card_corrector, load_parts_json, settle_reply
+from loregarden.services.chat_queue import queued_for, queued_view
 from loregarden.services.chat_thinking import ChatTurnThinkingSink
 from loregarden.services.chat_wait import WaitLanding, outstanding_for, wait_payload
 from loregarden.services.cli_agent_runner import (
@@ -241,7 +242,8 @@ def triage_snapshot(session: Session, ticket: Ticket) -> dict:
                 "created_at": msg.created_at.isoformat(),
             }
             for msg in messages
-        ],
+        ]
+        + [queued_view(row) for row in queued_for(session, ChatSurface.TICKET_TRIAGE, ticket.id)],
         "runtime": get_triage_runtime(ticket).model_dump(),
         "run_status": run_status,
         "active_run_id": active_run_id,

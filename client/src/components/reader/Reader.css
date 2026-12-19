@@ -256,7 +256,6 @@ h4.sc-heading {
 .sc-card {
   padding: 10px 12px;
   border: 1px solid var(--bd);
-  border-left: 3px solid var(--bd2);
   border-radius: 8px;
   background: var(--bg1);
   min-width: 0;

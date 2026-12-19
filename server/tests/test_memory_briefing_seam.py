@@ -7,10 +7,10 @@ untested, and a seam that stopped calling the writer is precisely the failure th
 aggregate exists to detect.
 """
 
-import time
 from unittest.mock import patch
 
 import pytest
+from loregarden.agents import inherited_wisdom
 from loregarden.agents.executors.cli import CliAgentExecutor
 from loregarden.models.domain import (
     AgentRun,
@@ -274,29 +274,32 @@ def test_a_failing_telemetry_write_costs_the_row_and_nothing_else(isolated_db, t
 def test_elapsed_ms_measures_the_briefing_and_not_the_telemetry_write(isolated_db, tmp_path):
     """AC1's elapsed figure is the retrieval cost an operator would act on. A
     measurement that swallowed the write would attribute a slow database to a
-    slow vault."""
-    real_session = Session
-    write_delay = 0.4
+    slow vault.
 
-    def slow(*args, **kwargs):
-        time.sleep(write_delay)
+    Both costs are charged to the clock the measurement reads rather than slept:
+    the vault lookup costs 100ms and the write 400ms, so the recorded figure is
+    exactly the one and none of the other. A sleep made the oracle a comparison
+    of two wall-clock spans, which a loaded runner stretched unevenly (an
+    absolute bound failed at 364ms, lg-workflow-integrity-668)."""
+    real_session = Session
+    now = [1_000.0]
+    vault_cost, write_cost = 0.1, 0.4
+
+    def slow_vault(*_args, **_kwargs):
+        now[0] += vault_cost
+        return memory
+
+    def slow_write(*args, **kwargs):
+        now[0] += write_cost
         return real_session(*args, **kwargs)
 
     with Session(isolated_db, expire_on_commit=False) as session:
         ticket, workspace, run, memory = _fixture(session, tmp_path)
         with (
-            patch.object(AgentMemoryService, "from_settings", return_value=memory),
-            patch("loregarden.services.memory_briefing_telemetry.Session", slow),
+            patch.object(inherited_wisdom, "perf_counter", lambda: now[0]),
+            patch.object(AgentMemoryService, "from_settings", side_effect=slow_vault),
+            patch("loregarden.services.memory_briefing_telemetry.Session", slow_write),
         ):
-            started = time.monotonic()
             _assemble(session, ticket, workspace, run)
-            wall_ms = (time.monotonic() - started) * 1000
 
-    # Scale-free oracle: the assertion is that the injected write delay is
-    # *excluded* from `elapsed_ms`, not that the briefing itself is fast. An
-    # absolute bound conflated the two and failed on a loaded runner at 364ms
-    # while the exclusion it meant to test was working correctly. Comparing the
-    # two measured quantities holds however slow the machine is, because both
-    # scale together (lg-workflow-integrity-668).
-    elapsed_ms = _rows(isolated_db, run.id)[0].elapsed_ms
-    assert wall_ms - elapsed_ms >= write_delay * 1000 * 0.85
+    assert _rows(isolated_db, run.id)[0].elapsed_ms == round(vault_cost * 1000)

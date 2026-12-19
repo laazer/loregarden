@@ -9,7 +9,7 @@ one exited 0 having read nothing.
 
 The rule now: a missing path is a deletion only if HEAD tracks it. Anything else
 fails the run. Black-box over each gate's CLI, because the rule lives in two
-shared helpers (precommit_git_diff.py and ts_git_diff.cjs) and a gate that
+shared helper (precommit_git_diff.py, which every gate reaches) and a gate that
 bypasses them should fail here rather than quietly keep the old behaviour.
 """
 

@@ -21,6 +21,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 
 import { api } from "../../api/client";
 import type { LibraryRow } from "../../api/referenceLibraryApi";
+import { useDismissedInFlightFailure } from "../../hooks/useDismissedInFlightFailure";
 import { memoryLibrarySourceFromPath, memoryPath } from "../../lib/appNavigation";
 import { describeError, pushToast } from "../../state/toastStore";
 import { OverflowMenu, OverflowMenuItem } from "../OverflowMenu";
@@ -114,12 +115,20 @@ export function ReferenceSourceDelete({ source }: { source: LibraryRow }) {
     if (requested) setOpen(true);
   }, [requested]);
 
+  // `ConfirmDialog` can be dismissed mid-flight, so the inline alert is not
+  // always still on screen when the delete answers.
+  const dismissed = useDismissedInFlightFailure(`Delete ${source.name}`);
+
   const remove = useMutation({
     // The dialog renders the failure inline, which for the 409 is the only
     // place the pass and its age are named; the global toast would park a
-    // sticky "Action failed" beside it saying the same thing less well.
+    // sticky "Action failed" beside it saying the same thing less well. When
+    // the dialog is gone, `onError` toasts it rather than telling nobody.
     meta: { suppressErrorToast: true },
     mutationFn: () => api.deleteLibrarySource(source.id),
+    onError: (error) => {
+      dismissed.reportIfDismissed(error);
+    },
     onSuccess: (result) => {
       setRequested(false);
       setOpen(false);
@@ -144,7 +153,10 @@ export function ReferenceSourceDelete({ source }: { source: LibraryRow }) {
   function close() {
     setRequested(false);
     setOpen(false);
-    remove.reset();
+    // A dismissal mid-flight keeps the observer attached, or the delete's
+    // failure would reach nobody at all: it is toasted instead.
+    if (remove.isPending) dismissed.noteDismissal();
+    else remove.reset();
   }
 
   const refusal = readSourceDeleteRefusal(remove.error);
@@ -174,7 +186,16 @@ export function ReferenceSourceDelete({ source }: { source: LibraryRow }) {
   return (
     <>
       <OverflowMenu label={`${source.name} actions`} align="right">
-        <OverflowMenuItem danger onSelect={() => setRequested(true)}>
+        <OverflowMenuItem
+          danger
+          onSelect={() => {
+            // A failure already toasted is not shown inline a second time on
+            // the next open. Never while the request is still in flight: the
+            // reset would detach the observer and lose the answer altogether.
+            if (!remove.isPending) remove.reset();
+            setRequested(true);
+          }}
+        >
           Delete {source.name}…
         </OverflowMenuItem>
       </OverflowMenu>

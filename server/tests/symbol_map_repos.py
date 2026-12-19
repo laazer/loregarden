@@ -891,3 +891,29 @@ def drift_edges_repo(root: Path) -> str:
     _write(root, "pkg/aaa.py", GROUNDING_DUPLICATE_COPY)
     _write(root, "pkg/zzz.py", GROUNDING_DUPLICATE_COPY)
     return _commit(root, "refactor: copy one twice, redefine one, fork one")
+
+
+#: A SECOND project's tree, for lg-carry-product-829's cross-workspace
+#: grounding partition. Its one anchorable symbol deliberately exists in NO
+#: other fixture repo: a foreign claim anchored to `pkg.alpha.steady` would
+#: resolve against the reader's checkout and come back GROUNDED, which proves
+#: nothing about the partition. `pkg.omega.elsewhere` resolves in its own tree
+#: and is absent from `grounding_repo`, which is the asymmetry the criterion
+#: is about.
+FOREIGN_OMEGA = """\
+def elsewhere(ticket):
+    return ticket.workspace_id
+"""
+
+#: The anchor a foreign workspace's claim names.
+FOREIGN_ANCHOR_NAME = "pkg.omega.elsewhere"
+
+
+@pytest.fixture(name="foreign_grounding_repo")
+def foreign_grounding_repo_fixture(tmp_path: Path) -> Path:
+    """Another workspace's checkout, holding a symbol this one does not."""
+    root = _init(tmp_path / "foreign-grounding")
+    _write(root, "pkg/__init__.py", "")
+    _write(root, "pkg/omega.py", FOREIGN_OMEGA)
+    _commit(root, "feat: a symbol that lives somewhere else")
+    return root

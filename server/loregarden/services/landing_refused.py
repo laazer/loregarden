@@ -33,7 +33,8 @@ from loregarden.core.timestamps import as_utc
 from loregarden.models.domain import Artifact, ArtifactKind, Ticket, TicketState
 from loregarden.models.domain.enums import GateOutcome, utcnow
 from loregarden.services.git.git_merge_noco import rev
-from loregarden.services.land_verification import RECEIPT_FAILED, VerifyOutcome
+from loregarden.services.land_verification import VerifyOutcome
+from loregarden.services.landing_state import RECEIPT_FAILED
 from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.workspace_paths import resolve_workspace_root
 from pydantic import BaseModel, ConfigDict, ValidationError
@@ -199,7 +200,38 @@ def refusal_at_tips(
     latest = refusals[0]
     if (latest.target_sha, latest.source_sha) != (target_sha, source_sha):
         return None
+    if _control_plane_input_rewritten_since(session, ticket, latest.at):
+        return None
     return latest if _stands(refusals, 0, now or utcnow()) else None
+
+
+#: Artifact kinds land verification reads *out of the database* to build a
+#: check's input, rather than out of the candidate tree.
+_CONTROL_PLANE_INPUTS = (ArtifactKind.FIX_COVERAGE,)
+
+
+def _control_plane_input_rewritten_since(
+    session: Session, ticket: Ticket, receipt_at: datetime
+) -> bool:
+    """Whether a record the refused verification read has been rewritten since.
+
+    The tips are not the whole input. "PR fix coverage" (`fix_coverage_proof`)
+    runs the candidate tree's own copy of the script against a body built from
+    the ticket's fix-coverage record, so a refusal naming a prevention test that
+    "does not exist in this checkout" is answered by correcting the *record* —
+    no commit, no tip moving. Keyed on tips alone the refusal then stood
+    forever, and `land_ticket` told the operator to commit a fix to a branch
+    that was already right (lg-carry-product-831). A rewritten input is a
+    different landing, so it earns another attempt, exactly as a new commit does.
+    """
+    newest = session.exec(
+        select(Artifact)
+        .where(Artifact.ticket_id == ticket.id)
+        .where(col(Artifact.kind).in_(_CONTROL_PLANE_INPUTS))
+        .order_by(col(Artifact.created_at).desc())
+        .limit(1)
+    ).first()
+    return newest is not None and as_utc(newest.created_at) > as_utc(receipt_at)
 
 
 def _stands(refusals: Sequence[Refusal], index: int, now: datetime) -> bool:

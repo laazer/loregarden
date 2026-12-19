@@ -51,6 +51,7 @@ from loregarden.services.capacity.docker_capacity import DockerInvoke
 from loregarden.services.capacity.docker_leases import (
     drain_waiters,
     holder_gone,
+    launcher_dead,
     refresh_ceiling,
     release_lease,
     repair_pool,
@@ -348,6 +349,27 @@ def _drop_abandoned_waiters(session: Session, *, now: datetime, report: ReapRepo
         # while queued is the ordinary case — a push stopped by a tool timeout.
         if holder_gone(lease):
             release_lease(session, lease.id, reason=DockerLeaseEndReason.PID_GONE, drain=False)
+            report.reclaimed.append(lease.id)
+            continue
+        # The asker is alive and polling, and the command it is polling *for* is
+        # not: a pre-push hook orphaned by a killed `git push`. Nothing will ever
+        # consume this grant, and at the head of the line it holds real work back
+        # for as long as the hook keeps asking — which is forever, since a
+        # faithful poll never trips the cutoff below (lg-carry-product-3338).
+        # Logged at warning with the label, because a claim that vanishes from
+        # the board with no reason given is the silent failure this replaces.
+        if launcher_dead(lease):
+            logger.warning(
+                "capacity: dropping waiting lease %s (%s) from the line: its launching "
+                "command (pid %s) is gone, so nothing will consume the %s cpus / %s MB it "
+                "is holding a place for",
+                lease.id,
+                lease.holder_label or "unlabelled",
+                lease.launcher_pid,
+                lease.cpus,
+                lease.memory_mb,
+            )
+            release_lease(session, lease.id, reason=DockerLeaseEndReason.LAUNCHER_GONE, drain=False)
             report.reclaimed.append(lease.id)
             continue
         # A served poll is the waiter saying it is still there — the thing this

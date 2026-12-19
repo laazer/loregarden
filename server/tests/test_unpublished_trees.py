@@ -13,9 +13,6 @@ from unittest import mock
 
 import pytest
 from loregarden.models.domain import (
-    Approval,
-    ApprovalKind,
-    ApprovalStatus,
     InvariantReentry,
     MergeQueueAdmission,
 )
@@ -23,15 +20,13 @@ from loregarden.services import merge_queue, publish_cards, tree_publish_schedul
 from loregarden.services.git import git_automation
 from loregarden.services.invariant_registry import INVARIANTS, LANDED_WORK_REACHES_THE_BASE
 from loregarden.services.landing import land_before_done
-from loregarden.services.orchestration import ApprovalService
 from loregarden.services.reconciliation import PERIODIC_STEPS
-from loregarden.services.tree_publish_scheduler import publish_card_title
 from loregarden.services.unpublished_trees import (
     publish_trees,
     unpublished_trees,
     violations,
 )
-from sqlmodel import Session, select
+from sqlmodel import Session
 from tests.tree_publish_helpers import (
     NO_PUSH_CHAIN,
     clear_process_state,
@@ -41,6 +36,12 @@ from tests.tree_publish_helpers import (
     repo_with_remote,
     squash_onto_remote_main,
     tree_with_child_branch,
+)
+from tests.tree_publish_helpers import (
+    pending_publish_cards as _cards,
+)
+from tests.tree_publish_helpers import (
+    refuse_publish_pushes as _refuse_publish_pushes,
 )
 from tests.worktree_helpers import commit_on, git
 
@@ -66,31 +67,6 @@ def repo_fixture(tmp_path):
 @pytest.fixture(name="workspace")
 def workspace_fixture(session, repo):
     return make_workspace(session, repo, "unpublished-trees")
-
-
-def _cards(session, root) -> list[Approval]:
-    session.expire_all()
-    return list(
-        session.exec(
-            select(Approval).where(
-                Approval.ticket_id == root.id,
-                Approval.kind == ApprovalKind.HUMAN_ACTION,
-                Approval.status == ApprovalStatus.PENDING,
-                Approval.title == publish_card_title(root),
-            )
-        ).all()
-    )
-
-
-def _refuse_publish_pushes(repo) -> None:
-    """The remote takes the base but refuses every publish ref, as a pull-only account does."""
-    hook = repo.parent / "remote.git" / "hooks" / "pre-receive"
-    hook.write_text(
-        "#!/bin/sh\nwhile read old new ref; do\n"
-        '  case "$ref" in refs/heads/publish/*) echo "denied" >&2; exit 1;; esac\n'
-        "done\n"
-    )
-    hook.chmod(0o755)
 
 
 def _conflict_with_base(repo) -> None:
@@ -170,23 +146,6 @@ def test_every_way_a_landing_ends_leaves_its_tree_delivered_or_carded(
         assert len(_cards(session, ms)) == 1, f"{ending} left no card"
 
 
-def test_a_landing_nothing_published_is_found_and_published(session, workspace, repo):
-    """314's shape: landed, never published, no card."""
-    ms, _, branch = landed_tree(session, workspace, repo)
-
-    [found] = violations(session)
-    assert found.subject_id == ms.id
-    assert branch in found.detail
-
-    with mock.patch.object(git_automation, "_gh", side_effect=fake_gh()):
-        assert publish_trees(session, [found]) == 1
-
-    session.expire_all()
-    assert violations(session) == []
-    session.refresh(ms)
-    assert ms.landed_sha == git(repo, "rev-parse", branch).stdout.strip()
-
-
 def test_a_failed_repair_leaves_a_card_and_stops_reporting(session, workspace, repo, tmp_path):
     ms, _, _ = landed_tree(session, workspace, repo)
     _refuse_publish_pushes(repo)
@@ -196,21 +155,6 @@ def test_a_failed_repair_leaves_a_card_and_stops_reporting(session, workspace, r
 
     assert len(_cards(session, ms)) == 1
     assert violations(session) == [], "the card is in front of a person now"
-
-
-def test_a_dismissed_card_is_found_again(session, workspace, repo, tmp_path):
-    """A card closed with the work still unpublished was how 854 and 133 were lost.
-
-    A person may dismiss one now; this is what makes that safe.
-    """
-    ms, _, _ = landed_tree(session, workspace, repo)
-    _refuse_publish_pushes(repo)
-    with mock.patch.object(git_automation, "_gh", side_effect=fake_gh()):
-        publish_trees(session, violations(session))
-    [card] = _cards(session, ms)
-    ApprovalService(session).ignore(card.id, reason="seen it")
-
-    assert [v.subject_id for v in violations(session)] == [ms.id]
 
 
 def test_a_card_holds_off_only_the_tip_it_was_filed_for(session, workspace, repo):
@@ -253,21 +197,6 @@ def test_after_a_restart_a_card_older_than_the_tip_does_not_hold_it_off(session,
 def test_a_tip_the_base_holds_by_squash_is_not_a_violation(session, workspace, repo):
     landed_tree(session, workspace, repo)
     squash_onto_remote_main(repo)
-
-    assert violations(session) == []
-
-
-def test_a_tip_already_published_is_waiting_on_its_pr(session, workspace, repo):
-    ms, _, _ = landed_tree(session, workspace, repo)
-    with mock.patch.object(git_automation, "_gh", side_effect=fake_gh()):
-        tree_publish_scheduler.publish_and_settle(session, ms, workspace)
-
-    assert violations(session) == []
-
-
-def test_a_publish_in_flight_is_not_a_violation(session, workspace, repo):
-    ms, _, _ = landed_tree(session, workspace, repo)
-    tree_publish_scheduler._IN_FLIGHT.add(ms.id)
 
     assert violations(session) == []
 

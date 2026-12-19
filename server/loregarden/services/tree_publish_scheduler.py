@@ -10,6 +10,13 @@ One publish per root at a time. A landing that arrives while one is running
 asks for another, which runs once the first finishes, so the published tip is
 never older than the last landing.
 
+That is `_IN_FLIGHT`, and it answers *should another publish be queued behind
+this one* — it feeds `_AGAIN`, and it is in-process only. The landing lock is a
+different question, *may I publish this tree at all, from any path, in any
+process*, and the `TreePublishClaim` row answers it in `publish_and_settle`.
+Two landings of one ticket each cut their own publish commit on 2026-12-15
+because nothing asked the second question (lg-milestone-that-3350). Both stay.
+
 A failed publish puts a card in front of a person, naming the step that failed
 and what finishes it. A publish of that root that succeeds closes it, from any
 path (`publish_and_settle`), and so does the reconcile sweep once the base
@@ -23,6 +30,14 @@ A person cannot close the card while the base still lacks the work
 work unpublished with nothing tracking it. A tree that ends up with no card and
 no publish anyway is the `landed_work_reaches_the_base` invariant's
 (`unpublished_trees`), which publishes it again.
+
+A publish runs in this process, so a restart ends it. Its thread records itself
+in `tree_publish_claims` while it runs: the reload watcher holds a reload for
+it, and a reload that goes ahead anyway (the hold's bound, a person's reload)
+leaves the row for the next boot, which publishes the tree again
+(`resume_interrupted_publishes`). Before the row, such a publish ended with no
+line logged, and a card from an earlier failure of the same tip kept the sweep
+off it, so nothing took it up again (lg-carry-product-817, 2026-12-18 00:08Z).
 """
 
 from __future__ import annotations
@@ -63,10 +78,17 @@ from loregarden.services.publish_tree import (
     tree_chain,
 )
 from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tree_publish_claims import (
+    ClaimHeld,
+    all_claims,
+    drop_claim,
+    write_claim,
+)
 from loregarden.services.tree_root import subtree_root
 from loregarden.services.tree_ux_section import MISSING_UX_CARD_PREFIX
 from loregarden.services.work_landed import landing_commit
 from loregarden.services.workspace_paths import resolve_workspace_root
+from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session, col, or_, select
 
 logger = logging.getLogger(__name__)
@@ -128,7 +150,13 @@ def publish_in_flight(root_id: str) -> bool:
 
 
 def run_tree_publish(root_id: str, workspace_id: str) -> None:
-    """Publish until no landing is waiting on this root, then release it."""
+    """Publish until no landing is waiting on this root, then release it.
+
+    The claim row is taken inside `publish_and_settle`, not here: it is the
+    landing lock as well as the survivability record, and every publishing path
+    has to take it, including the two synchronous ones that never come through
+    this thread.
+    """
     try:
         while True:
             _publish_once(root_id, workspace_id)
@@ -140,6 +168,41 @@ def run_tree_publish(root_id: str, workspace_id: str) -> None:
         with _GUARD:
             _IN_FLIGHT.discard(root_id)
             _AGAIN.discard(root_id)
+
+
+def resume_interrupted_publishes(session: Session) -> int:
+    """Publish again every tree whose publish the last process was running when it ended.
+
+    Boot only, before anything in this process can publish: every claim row is
+    then one a dead process left. Each is logged at warning, removed, and
+    rescheduled; the new publish writes its own row. Returns how many it resumed.
+    """
+    resumed = 0
+    for claim in all_claims(session):
+        root = session.get(Ticket, claim.root_id)
+        workspace = session.get(Workspace, claim.workspace_id)
+        what = root.external_id if root is not None else claim.root_id
+        session.delete(claim)
+        session.commit()
+        if root is None or workspace is None:
+            logger.warning(
+                "Tree publish of %s was interrupted by a restart (started %s under pid %s), "
+                "and its root or workspace no longer exists; not publishing it again",
+                what,
+                claim.started_at,
+                claim.server_pid,
+            )
+            continue
+        logger.warning(
+            "Tree publish of %s was interrupted by a restart (started %s under pid %s); "
+            "publishing it again",
+            what,
+            claim.started_at,
+            claim.server_pid,
+        )
+        schedule_tree_publish(root.id, workspace.id)
+        resumed += 1
+    return resumed
 
 
 def _publish_once(root_id: str, workspace_id: str) -> None:
@@ -161,12 +224,88 @@ def _publish_once(root_id: str, workspace_id: str) -> None:
 
 
 def publish_and_settle(session: Session, root: Ticket, workspace: Workspace) -> PublishOutcome:
-    """Publish ``root``'s tree, and close its card or file one by how that went.
+    """Publish ``root``'s tree under its landing lock, and settle its card.
 
     Every path that publishes comes through here, so a card closes on whichever
     publish succeeds, not only the scheduler's (491's and 463's cards outlived
-    publishes from `loregarden_land_ticket`).
+    publishes from `loregarden_land_ticket`) — and so the lock on `root` can be
+    taken in one place and cover all of them (lg-milestone-that-3350).
+
+    A second landing of one ticket is refused rather than cutting a publish
+    commit of its own: `ok=True, skipped=True`, naming the pid that holds the
+    tree and when it took it. A refusal is not a failure, so it files no card
+    and closes none — the landing that holds the lock settles both.
     """
+    held = _take_the_tree(session, root, workspace)
+    if held is not None:
+        logger.warning("Not publishing %s: %s", root.external_id, held.detail)
+        return PublishOutcome(ok=True, branch="", skipped=True, detail=held.detail)
+    try:
+        return _publish_and_settle(session, root, workspace)
+    finally:
+        _release_the_tree(session, root)
+
+
+def _take_the_tree(session: Session, root: Ticket, workspace: Workspace) -> ClaimHeld | None:
+    """Take ``root``'s publish lock, or say who holds it.
+
+    A ledger that genuinely cannot be written is not a reason to refuse the
+    publish — the publish is the work — but it is logged, because the row is also
+    what makes a publish survive a restart. Losing the race is NOT that case:
+    `write_claim` answers it as a refusal rather than raising, because reading it
+    here as "the ledger could not be written" is this lock failing open on the
+    one race it exists for. The session is rolled back before the unlocked
+    publish goes on, or the first statement inside it raises
+    `PendingRollbackError` into the landing that called us.
+    """
+    try:
+        return write_claim(session, root.id, workspace.id)
+    except SQLAlchemyError:
+        logger.exception(
+            "Tree publish %s runs unlocked and unrecorded: a second landing of this ticket can "
+            "cut a publish commit of its own, and a restart before it ends loses it",
+            root.id,
+        )
+        _usable(session)
+        return None
+
+
+def _release_the_tree(session: Session, root: Ticket) -> None:
+    """Drop the lock, on a session the publish may have left needing a rollback.
+
+    A failed flush anywhere inside the publish — SQLite's one writer refusing a
+    busy database, or a constraint — deactivates the session's transaction, and
+    then `drop_claim`'s own read raises `PendingRollbackError`. That IS a
+    `SQLAlchemyError`, so the arm below would swallow it and the row would
+    outlive the publish carrying a pid that is still alive. `write_claim` never
+    steals a live pid, so every later landing of that ticket would be refused
+    `ok=True, skipped=True` for the life of the process: no card, no publish, and
+    nothing for the superseded detector to see, because the ref never moved.
+    """
+    try:
+        _usable(session)
+        drop_claim(session, root.id)
+    except SQLAlchemyError:
+        logger.exception(
+            "Tree publish %s ended but its claim row stays; the next landing of this ticket is "
+            "refused until the row's process is gone, and the next boot publishes the tree again",
+            root.id,
+        )
+
+
+def _usable(session: Session) -> None:
+    """Roll back a session a failed flush deactivated, and only then.
+
+    `Session.is_active` is false exactly in that state. An unconditional
+    rollback would discard whatever the caller has not committed yet, which is
+    not this function's to throw away.
+    """
+    if not session.is_active:
+        session.rollback()
+
+
+def _publish_and_settle(session: Session, root: Ticket, workspace: Workspace) -> PublishOutcome:
+    """`publish_and_settle` with the lock already held."""
     outcome = publish_tree(session, root, workspace)
     if outcome.ok:
         close_publish_card(session, root)

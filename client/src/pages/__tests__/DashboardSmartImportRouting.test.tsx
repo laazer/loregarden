@@ -16,10 +16,11 @@ import { useUiStore } from "../../state/uiStore";
  * These tests verify the end-to-end flow from ImportTicketsModal through Dashboard
  * handlers to Studio navigation:
  *
- * 1. Smart import mode creates a preview Ticket Studio session and navigates there
- *    (skipping the regular confirmation modal).
+ * 1. Smart import mode opens a Baxter chat in the picker's workspace and navigates
+ *    there (skipping the regular confirmation modal); Baxter proposes the items as
+ *    a ticket plan.
  * 2. Regular import mode continues to use the existing confirmation modal flow.
- * 3. Imported ticket data flows from file paths -> preview -> Studio session.
+ * 3. Imported ticket data flows from file paths -> preview -> the chat's attachment.
  * 4. Errors during smart import surface in the picker modal instead of navigating.
  */
 
@@ -62,10 +63,34 @@ jest.mock("../../components/ImportTicketFileExplorer", () => {
 });
 
 const navigateToStudioTicketSession = jest.fn();
+const navigateToChatSession = jest.fn();
 jest.mock("../../lib/useAppNavigation", () => ({
   ...jest.requireActual("../../lib/useAppNavigation"),
   navigateToStudioTicketSession: (...args: unknown[]) => navigateToStudioTicketSession(...args),
+  navigateToChatSession: (...args: unknown[]) => navigateToChatSession(...args),
 }));
+
+/** jsdom's File has no `text()`; FileReader reads it the way a browser would. */
+function readText(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsText(file);
+  });
+}
+
+function mockChatHandOff(chatId: string) {
+  jest.mocked(apiClient.api.createBaxterChatSession).mockResolvedValue({
+    id: chatId,
+  } as Awaited<ReturnType<typeof apiClient.api.createBaxterChatSession>>);
+  jest.mocked(apiClient.api.uploadBaxterChatAttachment).mockResolvedValue({
+    id: "att-1",
+  } as Awaited<ReturnType<typeof apiClient.api.uploadBaxterChatAttachment>>);
+  jest.mocked(apiClient.api.sendBaxterChatMessage).mockResolvedValue(
+    {} as Awaited<ReturnType<typeof apiClient.api.sendBaxterChatMessage>>,
+  );
+}
 
 const mkWorkspace = (over: Partial<apiClient.WorkspaceSummary> = {}): apiClient.WorkspaceSummary => ({
   id: "ws-1",
@@ -161,11 +186,9 @@ describe("Dashboard - Smart Import Routing Integration Tests", () => {
   };
 
   describe("DI1-DI5: Navigation Routing", () => {
-    it("DI1/DI2: smart import creates a preview Studio session and navigates there, without showing the confirm modal", async () => {
+    it("DI1/DI2: smart import opens a Baxter chat in the workspace and navigates there, without showing the confirm modal", async () => {
       jest.mocked(apiClient.api.previewTicketImportPaths).mockResolvedValue(samplePreview());
-      jest.mocked(apiClient.api.createTicketStudioSession).mockResolvedValue({
-        id: "session-1",
-      } as apiClient.TicketStudioSession);
+      mockChatHandOff("chat-1");
 
       renderDashboard();
       await openImportModal();
@@ -173,16 +196,10 @@ describe("Dashboard - Smart Import Routing Integration Tests", () => {
       await userEvent.click(screen.getByRole("button", { name: /continue/i }));
 
       await waitFor(() => {
-        expect(apiClient.api.createTicketStudioSession).toHaveBeenCalledWith(
-          expect.objectContaining({
-            workspace_slug: "loregarden",
-            is_preview: true,
-          }),
-        );
+        expect(navigateToChatSession).toHaveBeenCalledWith("chat-1");
       });
-      await waitFor(() => {
-        expect(navigateToStudioTicketSession).toHaveBeenCalledWith("session-1");
-      });
+      expect(apiClient.api.createBaxterChatSession).toHaveBeenCalledWith("loregarden", "Imported Feature");
+      expect(apiClient.api.createTicketStudioSession).not.toHaveBeenCalled();
       expect(screen.queryByRole("dialog", { name: /import work items/i })).not.toBeInTheDocument();
     });
 
@@ -203,7 +220,7 @@ describe("Dashboard - Smart Import Routing Integration Tests", () => {
   });
 
   describe("DI6-DI8: Data Flow & Context", () => {
-    it("DI6/DI7: smart import passes all parsed tickets into the Studio session's imported_tickets", async () => {
+    it("DI6/DI7: smart import attaches every parsed ticket to the chat's first message", async () => {
       const preview = samplePreview({
         tickets: [
           { title: "Feature One", work_item_type: "feature", external_id: "f1" },
@@ -212,9 +229,7 @@ describe("Dashboard - Smart Import Routing Integration Tests", () => {
         total: 2,
       });
       jest.mocked(apiClient.api.previewTicketImportPaths).mockResolvedValue(preview);
-      jest.mocked(apiClient.api.createTicketStudioSession).mockResolvedValue({
-        id: "session-2",
-      } as apiClient.TicketStudioSession);
+      mockChatHandOff("chat-2");
 
       renderDashboard();
       await openImportModal();
@@ -222,20 +237,18 @@ describe("Dashboard - Smart Import Routing Integration Tests", () => {
       await userEvent.click(screen.getByRole("button", { name: /continue/i }));
 
       await waitFor(() => {
-        expect(apiClient.api.createTicketStudioSession).toHaveBeenCalledWith(
-          expect.objectContaining({
-            imported_tickets: preview.tickets,
-          }),
-        );
+        expect(apiClient.api.sendBaxterChatMessage).toHaveBeenCalled();
       });
+      const [, , file] = jest.mocked(apiClient.api.uploadBaxterChatAttachment).mock.calls[0];
+      expect(JSON.parse(await readText(file))).toEqual(preview.tickets);
+      const [, , , , attachmentIds] = jest.mocked(apiClient.api.sendBaxterChatMessage).mock.calls[0];
+      expect(attachmentIds).toEqual(["att-1"]);
     });
 
     it("DI10: smart import uses the workspace the picker was opened for", async () => {
       jest.mocked(apiClient.api.workspaces).mockResolvedValue([mkWorkspace({ slug: "other-ws" })]);
       jest.mocked(apiClient.api.previewTicketImportPaths).mockResolvedValue(samplePreview());
-      jest.mocked(apiClient.api.createTicketStudioSession).mockResolvedValue({
-        id: "session-3",
-      } as apiClient.TicketStudioSession);
+      mockChatHandOff("chat-3");
 
       renderDashboard();
       await openImportModal();
@@ -243,10 +256,9 @@ describe("Dashboard - Smart Import Routing Integration Tests", () => {
       await userEvent.click(screen.getByRole("button", { name: /continue/i }));
 
       await waitFor(() => {
-        expect(apiClient.api.createTicketStudioSession).toHaveBeenCalledWith(
-          expect.objectContaining({ workspace_slug: "other-ws" }),
-        );
+        expect(navigateToChatSession).toHaveBeenCalledWith("chat-3");
       });
+      expect(apiClient.api.createBaxterChatSession).toHaveBeenCalledWith("other-ws", expect.any(String));
     });
   });
 
@@ -264,8 +276,8 @@ describe("Dashboard - Smart Import Routing Integration Tests", () => {
       await waitFor(() => {
         expect(screen.getByText("Could not parse selected file.")).toBeInTheDocument();
       });
-      expect(apiClient.api.createTicketStudioSession).not.toHaveBeenCalled();
-      expect(navigateToStudioTicketSession).not.toHaveBeenCalled();
+      expect(apiClient.api.createBaxterChatSession).not.toHaveBeenCalled();
+      expect(navigateToChatSession).not.toHaveBeenCalled();
     });
   });
 });

@@ -281,15 +281,6 @@
   vertical-align: middle;
 }
 
-.wi-sr {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-}
-
 /* Workspace and parent are the first to go: both are one click away on the
    ticket, and the title needs the room more. */
 @container (max-width: 1180px) {

@@ -95,6 +95,7 @@ export function IgnoreApprovalModal({
           Common reasons
         </div>
         <div className="ignore-approval-presets" role="group" aria-labelledby={`${fieldId}-presets`}>
+          {/* ux-ok: ignorePresets (client/src/lib/ignoreReason.ts:38-47) pushes duplicate, test and superseded unconditionally after the conditional ticket_completed entry, so the list is never empty — length is always at least 3 and the zero-row case cannot occur. */}
           {ignorePresets(approval).map((preset) => (
             <Button
               key={preset.key}

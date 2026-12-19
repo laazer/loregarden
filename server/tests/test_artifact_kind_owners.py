@@ -86,10 +86,11 @@ from loregarden.services.artifact_kind_owners import (
     refuse_if_writer_owned,
 )
 from loregarden.services.invariant_registry import INVARIANTS, LAND_VERIFICATION_RAN
-from loregarden.services.land_verification import VerifyOutcome, record_land_verification
+from loregarden.services.land_verification import VerifyOutcome
 from loregarden.services.land_verification_receipt_writer import (
     LAND_VERIFICATION_RECEIPT_WRITER_SINCE,
 )
+from loregarden.services.landing_state import record_land_verification
 from loregarden.services.operations import Caller, OperationId, Transport, run_operation
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.reconciliation import PERIODIC_STEPS
@@ -148,6 +149,13 @@ OPEN_KINDS = (
     ArtifactKind.PR.value,
     ArtifactKind.WORKFLOW_GATE.value,
     ArtifactKind.HANDOFF_NOT_VALIDATED.value,
+    # lg-carry-product-3361 D9: the same reasoning one notice later. The row
+    # records that the component check examined NOTHING, so an agent filing one
+    # claims nothing and the kind is not reserved. Spelled as the literal string
+    # rather than `ArtifactKind.COMPONENT_SET_NOT_CHECKED.value` so this module
+    # still COLLECTS while that member is unwritten — a collection error here
+    # would take the 20 green guards below with it.
+    "component_set_not_checked",
     "source_analysis",
     "test_strategy",
     "spike",
@@ -469,9 +477,19 @@ _KIND_WRITERS = frozenset({"attach_artifact", "write_document", "Artifact", "mak
 #:   plants the rows a guard exists to refuse (this module's own fixtures use it).
 #: - `testing/prod_shape.py::_add_worked_history` — the scenario builder, over a
 #:   `row["kind"]` from its own spec, writing a test database and never the live one.
+#: - `services/tickets/studio_plan_commit.py::write_documents` — a FIFTH way a
+#:   model-supplied kind reaches the column, through Ticket Studio's plan commit:
+#:   `parse_scope_documents` passes the scoper's own `kind` string through with no
+#:   allowed list. It needs no guard of its own because the kind is refused BEFORE
+#:   anything is created — `PlanCommit.refuse_invalid_draft` reports a
+#:   `WRITER_OWNED_KINDS` kind with every edge violation, which is what
+#:   PLAN-COMMIT-RESUMABLE (a) asks for; guarding it here instead would raise only
+#:   after every ticket and edge had landed, leaving a half-created plan that no
+#:   resume could finish. Door 3 below guards it again at the write.
 DATA_DRIVEN_KIND_WRITERS = frozenset(
     {
         ("loregarden/mcp/document_tools.py", "write_document_tool"),
+        ("loregarden/services/tickets/studio_plan_commit.py", "write_documents"),
         ("loregarden/services/operations/run_callbacks.py", "_attach_artifact"),
         ("loregarden/services/artifact_service.py", "_upsert_artifact"),
         ("loregarden/services/orchestration_callbacks.py", "attach_artifact"),
@@ -1632,7 +1650,7 @@ def test_a_forged_passing_land_verification_receipt_is_refused(
     assert refusal is not None, "the forged receipt was accepted without a refusal"
     message = str(refusal)
     assert ArtifactKind.LAND_VERIFICATION.value in message, message
-    assert "loregarden.services.land_verification.record_land_verification" in message, message
+    assert "loregarden.services.landing_state.record_land_verification" in message, message
 
 
 # --------------------------------------------------------------------------- #
