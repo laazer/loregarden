@@ -37,10 +37,8 @@ from loregarden.models.domain import (
 from loregarden.services.capacity.capacity_line import leases_ahead
 from loregarden.services.capacity.capacity_progress import describe_progress
 from loregarden.services.capacity.docker_ledger import OCCUPYING, as_utc
-from loregarden.services.land_verification import (
-    LAND_VERIFY_TIMEOUT_SECONDS,
-    LAND_VERIFY_TRANSITION,
-)
+from loregarden.services.land_verification import LAND_VERIFY_TIMEOUT_SECONDS
+from loregarden.services.land_verify_label import LAND_VERIFY_TRANSITION
 from loregarden.services.landing_state import RECEIPT_FAILED
 from loregarden.services.target_branch import target_branch_name
 from loregarden.services.workflow_service import resolve_ticket_stages

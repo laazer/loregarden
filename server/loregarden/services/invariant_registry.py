@@ -182,6 +182,9 @@ from loregarden.services.stranded_drives import FAILED_DRIVES_CONTINUE_PAST_FINI
 from loregarden.services.stranded_resolver_pins import LANDING_RESOLVERS_HAVE_A_LOOP
 from loregarden.services.stub_adapter_invariant import NO_WORKSPACE_RUNS_ON_AN_UNPINNED_STUB
 from loregarden.services.superseded_decision_cards import SPENT_REPORTS_RAISE_NO_OPEN_DECISION
+from loregarden.services.superseded_publish_invariant import (
+    NO_LANDING_VERIFIES_A_TREE_THE_PUBLISH_REF_MOVED_PAST,
+)
 from loregarden.services.superseded_report_blocks import REQUEUES_SUPERSEDE_EARLIER_REPORTS
 from loregarden.services.symbol_map.contents import UNREFERENCED_SYMBOL_CONTENTS_ARE_REMOVED
 from loregarden.services.symbol_map.idle_partitions import IDLE_SYMBOL_MAP_PARTITIONS_RETIRE
@@ -299,6 +302,7 @@ INVARIANTS: tuple[Invariant, ...] = (
     NO_TICKET_IS_STRANDED_BY_A_REFUSED_OVERLAP_WAIT,
     NO_TICKET_DEPENDS_ON_AN_ANCESTOR,
     NO_TWO_PUSHES_OF_ONE_REF_RUN_TWO_SUITES,
+    NO_LANDING_VERIFIES_A_TREE_THE_PUBLISH_REF_MOVED_PAST,
     LANDED_WORK_IS_COMMITTED,
     LANDINGS_CARRY_THE_WORK,
     LAND_VERIFICATION_RAN,

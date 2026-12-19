@@ -218,6 +218,9 @@ from loregarden.services.runs.run_service import (
 )
 from loregarden.services.scratch_space_invariant import SCRATCH_VOLUMES_HOLD_A_SUITE
 from loregarden.services.stranded_drives import FAILED_DRIVES_CONTINUE_PAST_FINISHED_STAGES
+from loregarden.services.superseded_publish_invariant import (
+    NO_LANDING_VERIFIES_A_TREE_THE_PUBLISH_REF_MOVED_PAST,
+)
 from loregarden.services.temp_holders import sweep_orphaned_holders
 from loregarden.services.terminal_stage_sweep import finish_parked_terminal_tickets
 from loregarden.services.tickets.ticket_rollup import reconcile_all_parents
@@ -585,6 +588,12 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # Report-only, and not at startup: a pair is live only while both suites
     # run, so a boot-time reading says nothing about a race that has ended.
     _invariant(NO_TWO_PUSHES_OF_ONE_REF_RUN_TWO_SUITES, at_startup=False),
+    # Beside it, and the same shape one layer up: a landing whose publish ref
+    # moved past the sha it leased is verifying a tree that can never be the PR
+    # head (lg-milestone-that-3350). Not at startup — every claim row a boot
+    # finds is a dead process's, and `resume_interrupted_publishes` has already
+    # taken them by the time this would run.
+    _invariant(NO_LANDING_VERIFIES_A_TREE_THE_PUBLISH_REF_MOVED_PAST, at_startup=False),
     # Report-only, and not at startup: a branch pushed with no pull request has
     # not changed since the last tick, and each reading costs a git process per
     # workspace (3387).

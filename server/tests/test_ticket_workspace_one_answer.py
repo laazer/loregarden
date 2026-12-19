@@ -208,8 +208,13 @@ MIN_FILES_SCANNED = 500
 #: receiver (`workspace_id: str`, the chat's host), the chat page looking up a
 #: thread's archive from its id. Main `66ca798105` measures 52 and the diff adds
 #: this one lookup and no other: package growth, not reach.
+#: 54 adds `services/superseded_publish_invariant._superseded_claim`'s
+#: `session.get(Workspace, claim.workspace_id)` on a `TreePublishClaim` receiver
+#: (`workspace_id: str`, not nullable), the superseded-landing detector reading
+#: each claim's checkout root. Main `1f4a4d4582` measures 53 with the same walk
+#: and the site lists differ by this one lookup and no other: package growth, not reach.
 #: Move this number only with that distinction measured and written down.
-NON_NULLABLE_RECEIVER_LOOKUPS = 53
+NON_NULLABLE_RECEIVER_LOOKUPS = 54
 
 #: Receiver prefixes the walk must see through, because real sites use them.
 #: Spelled as a comment rather than a list: `self.ticket`, `orch.ticket` and
