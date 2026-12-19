@@ -15,11 +15,8 @@ from uuid import uuid4
 
 import pytest
 from loregarden.agents.registry import VISUAL_QA_AGENT_ID
-from loregarden.db.versions.visual_qa_dispatch_paths import (
-    TEMPLATE,
-    VISUAL_QA_DISPATCH_PATHS,
-    m_visual_qa_dispatch_paths,
-)
+from loregarden.db.versions import product_tdd_visual_qa_dispatch_paths as product_tdd
+from loregarden.db.versions import visual_qa_dispatch_paths as loregarden_tdd
 from loregarden.models.domain import (
     AgentRun,
     ExternalHarness,
@@ -42,7 +39,7 @@ from loregarden.services.external_harness import (
 )
 from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.orchestration import OrchestrationService
-from loregarden.services.review_dispatch import members_called_for
+from loregarden.services.review_dispatch import members_called_for, skip_reason
 from loregarden.services.review_relens import decide_lenses
 from loregarden.services.workflow_state import initial_stages_json, parse_stage_notes
 from sqlmodel import Session, select
@@ -246,14 +243,29 @@ def test_the_trigger_is_read_from_the_stored_template_stage(db_session: Session,
     assert lanes == {ARCH: [], VISUAL_QA_AGENT_ID: [UI_PREFIX]}
 
 
+@pytest.mark.parametrize(
+    ("slug", "migrate", "paths"),
+    [
+        (
+            loregarden_tdd.TEMPLATE,
+            loregarden_tdd.m_visual_qa_dispatch_paths,
+            loregarden_tdd.VISUAL_QA_DISPATCH_PATHS,
+        ),
+        (
+            product_tdd.TEMPLATE,
+            product_tdd.m_product_tdd_visual_qa_dispatch_paths,
+            product_tdd.PRODUCT_TDD_VISUAL_QA_DISPATCH_PATHS,
+        ),
+    ],
+)
 def test_the_migration_declares_the_trigger_on_visual_qa_alone_and_is_idempotent(
-    db_session: Session,
+    db_session: Session, slug, migrate, paths
 ):
     lanes = [{"agent_id": agent} for agent in (ARCH, "static_qa", VISUAL_QA_AGENT_ID)]
     existing = db_session.exec(
-        select(WorkflowTemplate).where(WorkflowTemplate.slug == TEMPLATE)
+        select(WorkflowTemplate).where(WorkflowTemplate.slug == slug)
     ).first()
-    template = existing or WorkflowTemplate(slug=TEMPLATE, name="v3", transitions_json="[]")
+    template = existing or WorkflowTemplate(slug=slug, name=slug, transitions_json="[]")
     template.stages_json = json.dumps(
         [{"key": STAGE, "name": "Review", "stage_type": "parallel", "parallel_agents": lanes}]
     )
@@ -262,8 +274,8 @@ def test_the_migration_declares_the_trigger_on_visual_qa_alone_and_is_idempotent
     db_session.commit()
 
     connection = db_session.connection()
-    m_visual_qa_dispatch_paths(connection)
-    m_visual_qa_dispatch_paths(connection)
+    migrate(connection)
+    migrate(connection)
     db_session.commit()
     db_session.refresh(template)
 
@@ -271,7 +283,7 @@ def test_the_migration_declares_the_trigger_on_visual_qa_alone_and_is_idempotent
     assert {lane["agent_id"]: lane.get("dispatch_when_paths") for lane in stored} == {
         ARCH: None,
         "static_qa": None,
-        VISUAL_QA_AGENT_ID: VISUAL_QA_DISPATCH_PATHS,
+        VISUAL_QA_AGENT_ID: paths,
     }
     assert template.version == 8
 
@@ -361,3 +373,23 @@ def test_a_builtin_resume_does_not_open_the_lane_the_diff_left_out(
     )
 
     assert [spec.agent_id for spec in pending] == [ARCH]
+
+
+@pytest.mark.parametrize(
+    ("changed", "dispatched"),
+    [
+        (["server/loremaker/loremaker/terminus/services/canonical_workflow.py"], False),
+        (["ci/scripts/check_hook_env_borrow_guard.sh"], False),
+        (["client/src/components/Board/Board.tsx"], True),
+        (["client/src/liquid-glass/Glass.tsx"], True),
+        (["src/App.tsx"], True),
+        (["index.html"], True),
+    ],
+)
+def test_product_tdd_s_trigger_set_matches_its_workspaces_ui_and_nothing_else(changed, dispatched):
+    """Paths taken from the loremaker and canvas runs the migration's docstring replays."""
+    lane = ParallelAgentSpec(
+        agent_id=VISUAL_QA_AGENT_ID,
+        dispatch_when_paths=product_tdd.PRODUCT_TDD_VISUAL_QA_DISPATCH_PATHS,
+    )
+    assert (skip_reason(lane, set(changed)) == "") is dispatched
