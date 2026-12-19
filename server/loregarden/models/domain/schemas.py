@@ -66,6 +66,11 @@ class ParallelAgentSpec(SQLModel):
     #: Explicit price, overriding the named size; see `WorkflowStageDef`.
     docker_cpus: float = 0.0
     docker_memory_mb: int = 0
+    #: Repo-relative prefixes this lane is for. When non-empty, the lane is
+    #: dispatched only if the ticket's recorded diff touches one of them, and
+    #: recorded on the stage as skipped otherwise. Empty means always dispatched.
+    #: See `services.review_dispatch`.
+    dispatch_when_paths: list[str] = Field(default_factory=list)
 
 
 from loregarden.models.domain.schemas_exit_actions import (  # noqa: E402
