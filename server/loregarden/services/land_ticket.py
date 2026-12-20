@@ -64,6 +64,7 @@ from loregarden.services.target_branch import (
     target_branch_name,
 )
 from loregarden.services.tickets.ticket_worktree import resolve_ticket_root
+from loregarden.services.tree_publish_owner import landing_owns_its_publish
 from loregarden.services.work_landed import landing_commit
 from loregarden.services.workspace_paths import resolve_workspace_root
 from loregarden.services.worktree_receipt import landing_on_record
@@ -211,7 +212,8 @@ def land_ticket(session: Session, ticket: Ticket, workspace: Workspace) -> LandR
             target=target_branch_name(session, ticket, workspace),
             detail=refused,
         )
-    return _land(session, ticket, workspace)
+    with landing_owns_its_publish():
+        return _land(session, ticket, workspace)
 
 
 def _land(session: Session, ticket: Ticket, workspace: Workspace) -> LandResult:

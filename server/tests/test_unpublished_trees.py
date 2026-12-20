@@ -19,10 +19,13 @@ from loregarden.models.domain import (
     MergeQueueAdmission,
 )
 from loregarden.services import merge_queue, publish_cards, tree_publish_scheduler
+from loregarden.services import unpublished_trees as unpublished_trees_module
 from loregarden.services.git import git_automation
+from loregarden.services.integration_branch_moves import move_integration_branch
 from loregarden.services.invariant_registry import INVARIANTS, LANDED_WORK_REACHES_THE_BASE
 from loregarden.services.landing import land_before_done
 from loregarden.services.reconciliation import PERIODIC_STEPS
+from loregarden.services.tree_publish_owner import landing_owns_its_publish
 from loregarden.services.unpublished_trees import (
     publish_trees,
     unpublished_trees,
@@ -319,3 +322,81 @@ def test_the_entry_time_is_when_the_branch_moved_not_when_its_tip_was_written(
 
     [found] = violations(session)
     assert found.entered_at is not None and found.entered_at >= before
+
+
+# --- a move starts the publish it leaves owed (`publish_after_move`) ---------------------
+# Only the landing started one, so refresh, the uncarded merge turn and repair each
+# left the tree for this invariant's repair to find a pass later.
+
+
+def _move_to(session, workspace, repo, branch: str, new_tip: str) -> None:
+    move_integration_branch(session, workspace, branch, new_tip, "test move", writer="tests.move")
+
+
+def _commit_onto(repo, parent: str, filename: str) -> str:
+    """A commit on ``parent`` adding ``filename``, written without moving any ref."""
+    git(repo, "branch", "-f", "scratch-move", parent)
+    return commit_on(repo, "scratch-move", filename, f"{filename}\n")
+
+
+@pytest.fixture(name="scheduled")
+def scheduled_fixture():
+    with mock.patch.object(unpublished_trees_module, "schedule_tree_publish") as schedule:
+        yield schedule
+
+
+def test_a_move_that_adds_landed_work_starts_its_trees_publish(
+    session, workspace, repo, published_tree, scheduled
+):
+    ms, branch = published_tree
+    _move_to(session, workspace, repo, branch, _commit_onto(repo, branch, "moved-in.txt"))
+
+    scheduled.assert_called_once_with(ms.id, workspace.id)
+
+
+def test_a_move_that_only_brings_the_base_in_starts_nothing(
+    session, workspace, repo, published_tree, scheduled
+):
+    _, branch = published_tree
+    tree = git(repo, "merge-tree", "--write-tree", branch, "main").stdout.splitlines()[0]
+    merge = git(repo, "commit-tree", tree, "-p", branch, "-p", "main", "-m", "refresh").stdout
+    _move_to(session, workspace, repo, branch, merge.strip())
+
+    scheduled.assert_not_called()
+
+
+def test_a_move_while_the_tree_publishes_starts_nothing(
+    session, workspace, repo, published_tree, scheduled
+):
+    """The publish moves the branch itself; its own moves must not queue another."""
+    ms, branch = published_tree
+    with mock.patch.object(unpublished_trees_module, "publish_in_flight", return_value=True):
+        _move_to(session, workspace, repo, branch, _commit_onto(repo, branch, "mid-publish.txt"))
+
+    scheduled.assert_not_called()
+
+
+def test_a_move_whose_tree_cannot_be_read_stays_moved_and_says_so(
+    session, workspace, repo, published_tree, scheduled, caplog
+):
+    _, branch = published_tree
+    new_tip = _commit_onto(repo, branch, "unreadable.txt")
+    with mock.patch.object(
+        unpublished_trees_module, "_integration_tips", side_effect=RuntimeError("git is gone")
+    ):
+        _move_to(session, workspace, repo, branch, new_tip)
+
+    assert git(repo, "rev-parse", branch).stdout.strip() == new_tip
+    assert "could not be read: git is gone" in caplog.text
+    scheduled.assert_not_called()
+
+
+def test_a_landings_own_moves_are_left_to_the_landing(
+    session, workspace, repo, published_tree, scheduled
+):
+    """`land_ticket` refreshes and lands, then the landing publishes (`tree_delivery.landed`)."""
+    _, branch = published_tree
+    with landing_owns_its_publish():
+        _move_to(session, workspace, repo, branch, _commit_onto(repo, branch, "landing.txt"))
+
+    scheduled.assert_not_called()

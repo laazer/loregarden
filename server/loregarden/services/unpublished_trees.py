@@ -59,6 +59,7 @@ from loregarden.services.publish_ref import INTEGRATION_PREFIX
 from loregarden.services.publish_tree import tree_chain
 from loregarden.services.target_branch import subtree_root
 from loregarden.services.tree_delivery import TreeDelivery, TreeFacts, classify, entry_for
+from loregarden.services.tree_publish_owner import landing_in_progress
 from loregarden.services.tree_publish_scheduler import publish_in_flight, schedule_tree_publish
 from loregarden.services.workspace_paths import resolve_workspace_root
 from sqlmodel import Session, col, select
@@ -131,6 +132,38 @@ def tree_state(session: Session, workspace: Workspace, root: Ticket) -> TreeDeli
     branch = f"{INTEGRATION_PREFIX}{root.external_id}"
     tip = _integration_tips(repo_root).get(branch, "")
     return _state(session, root, branch, tip, _Base(repo_root, base_branch(workspace)))
+
+
+def publish_after_move(
+    session: Session, workspace: Workspace, branch: str, *, repo_root: Path | None = None
+) -> bool:
+    """A moved tree's obligation: start its publish if the move left it unpublished.
+
+    Only the landing started one (`tree_delivery.landed`), so every other writer
+    that moved a tree's tip left it unpublished until this invariant's repair
+    caught it on a later pass: about 52 of 90 December passes over 9 trees were
+    `target_branch.refresh`, a merge turn with no card, or a repair. A move that
+    only brought the base in reads `published` (`_Base.only_brought_in`), and a
+    publish in flight reads `publishing`, so the publish's own moves start
+    nothing, and a landing's own moves are its own (`landing_owns_its_publish`).
+    Returns whether a publish was asked for. Raises `RuntimeError`
+    when git cannot tell where the tree is.
+    """
+    if not branch.startswith(INTEGRATION_PREFIX):
+        return False
+    if landing_in_progress():
+        return False
+    root = _roots(session, workspace, [branch]).get(branch)
+    if root is None or not _pushes(workspace, root):
+        return False
+    repo = repo_root or resolve_workspace_root(workspace)
+    tip = _integration_tips(repo).get(branch, "")
+    if _state(session, root, branch, tip, _Base(repo, base_branch(workspace))) is not (
+        TreeDelivery.UNPUBLISHED
+    ):
+        return False
+    schedule_tree_publish(root.id, workspace.id)
+    return True
 
 
 def _state(session: Session, root: Ticket, branch: str, tip: str, base: _Base) -> TreeDelivery:
