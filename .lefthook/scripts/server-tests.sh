@@ -111,6 +111,8 @@ RAN_FILES=0
 FULL_SUITE_REASON=""
 # Every push run, however it ends: its time against the budget, and a line in
 # push_run_log.py, which counts the full-suite runs. A landing is not a push.
+# The count and per-file times are pytest's own, when it got that far; the
+# workspace Metrics page reads them.
 push_run_finish() {
   local rc="$1" elapsed=$((SECONDS - RUN_STARTED)) requested=()
   [ -z "${LOREGARDEN_TESTS_BASE:-}" ] || return 0
@@ -121,7 +123,8 @@ push_run_finish() {
   [ -z "${LOREGARDEN_FULL_TESTS:-}" ] || requested=(--requested)
   bash "$LEFTHOOK_SCRIPTS/server_python.sh" "$LEFTHOOK_SCRIPTS/push_run_log.py" record \
     --repo "$ROOT" --elapsed "$elapsed" --budget "$PUSH_BUDGET_SECONDS" --exit "$rc" \
-    --files "$RAN_FILES" --full-suite-reason "$FULL_SUITE_REASON" ${requested[@]+"${requested[@]}"} ||
+    --files "$RAN_FILES" --full-suite-reason "$FULL_SUITE_REASON" ${requested[@]+"${requested[@]}"} \
+    --durations "${LOREGARDEN_FILE_DURATIONS_FILE:-}" --test-count "${LOREGARDEN_TEST_COUNT_FILE:-}" ||
     echo "pre-push: WARNING: could not record this run in push_run_log.py; the push itself is unaffected" >&2
 }
 # This run's own basetemp: measured on the way out, then removed. The size is
