@@ -384,9 +384,11 @@ LANDED_WORK_REACHES_THE_BASE = Invariant(
     repair=_publish_unpublished_trees,
     reentry=InvariantReentry.DEFECT,
     since=date(2026, 11, 3),
+    # Every writer, not only the landing: refresh, repair and the merge turn
+    # re-entered it in December while the guard drove the landing alone.
     prevented_by=(
-        "server/tests/test_unpublished_trees.py"
-        "::test_every_way_a_landing_ends_leaves_its_tree_delivered_or_carded"
+        "server/tests/test_branch_movers_deliver.py"
+        "::test_every_branch_mover_leaves_its_tree_delivered_or_carded"
     ),
 )
 
