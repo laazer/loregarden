@@ -37,7 +37,9 @@ export function ReviewCriteria({
   onToggle: (criterion: string) => void;
 }) {
   const yours = ticket.criteria.filter((c) => c.disposition === "person");
-  const answered = ticket.criteria.filter((c) => c.disposition === "met" || c.disposition === "delegated");
+  const answered = ticket.criteria.filter(
+    (c) => c.disposition === "met" || c.disposition === "delegated" || c.disposition === "waived",
+  );
   const unproven = ticket.criteria.filter((c) => c.disposition === null);
   const checked = new Set(ticket.checked_criteria);
   return (

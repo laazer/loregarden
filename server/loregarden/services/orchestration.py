@@ -76,14 +76,18 @@ class OrchestrationService(StageLifecycleMixin, RunStartMixin):
     def __init__(self, session: Session) -> None:
         self.session = session
 
-    def update_ticket_manual(self, ticket: Ticket, body: UpdateTicketRequest) -> Ticket:
+    def update_ticket_manual(
+        self, ticket: Ticket, body: UpdateTicketRequest, *, delivered_elsewhere: str = ""
+    ) -> Ticket:
         """Apply a human's or an agent's direct edits. See `ticket_manual_edit`.
 
         A delegate rather than a re-export so every existing caller keeps
         working unchanged; the implementation moved out when this module hit its
         line cap (lg-workflow-integrity-449).
         """
-        return ticket_manual_edit.update_ticket_manual(self, ticket, body)
+        return ticket_manual_edit.update_ticket_manual(
+            self, ticket, body, delivered_elsewhere=delivered_elsewhere
+        )
 
     def complete_run(
         self,

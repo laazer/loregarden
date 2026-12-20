@@ -73,6 +73,20 @@ describe("TicketCriteriaList", () => {
     expect(screen.getByText("the button saves")).toBeInTheDocument();
   });
 
+  it("counts a waived criterion as answered, says so, and shows where the work went", async () => {
+    const waived = { ...criterion("the export streams", "waived"), reason: "PR #1529 landed as 0123456789ab" };
+    mockApi.ticketCriteria.mockResolvedValue({ criteria: [CRITERIA[0], waived] });
+    renderWith(<TicketCriteriaList ticketId="t1" />);
+
+    expect(await screen.findByText("2 of 2 answered for · 1 waived, delivered elsewhere")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Show 2 answered" }));
+    expect(screen.getByText("waived")).toBeInTheDocument();
+    expect(screen.getByText("the export streams").closest("li")).toHaveAttribute(
+      "title",
+      "PR #1529 landed as 0123456789ab",
+    );
+  });
+
   it("says when a ticket has no criteria, rather than showing nothing", async () => {
     mockApi.ticketCriteria.mockResolvedValue({ criteria: [] });
     renderWith(<TicketCriteriaList ticketId="t1" />);

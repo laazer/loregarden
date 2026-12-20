@@ -110,6 +110,42 @@ class InvalidTicketTransition(ValueError):
     """A chosen move the state machine does not allow."""
 
 
+class CriteriaUnanswered(InvalidTicketTransition):
+    """A close to done while criteria the workflow settles are still unanswered."""
+
+    def __init__(self, ticket: Ticket, criteria: list[str]) -> None:
+        self.criteria = criteria
+        quoted = "; ".join(repr(c) for c in criteria[:3])
+        more = f" and {len(criteria) - 3} more" if len(criteria) > 3 else ""
+        super().__init__(
+            f"{ticket.external_id} cannot be closed as done: {len(criteria)} acceptance "
+            f"criteria are unanswered ({quoted}{more}). Settle each with "
+            "loregarden_settle_criterion, or let its workflow finish."
+        )
+
+
+def _answer_before_done(
+    session: Session, ticket: Ticket, *, actor: str, delivered_elsewhere: str
+) -> None:
+    """Refuse a close that leaves criteria unanswered, or waive them for one delivered elsewhere.
+
+    `done_tickets_have_settled_criteria` re-entered from closes that bypassed
+    the check the workflow, rollup and aggregator make: `update_ticket` and the
+    merge queue's close. Here every chosen close makes it.
+    """
+    # Imported here: the criteria check reads workflows, which write through this module.
+    from loregarden.services.criteria_answered import criteria_left_unanswered  # noqa: PLC0415
+    from loregarden.services.criterion_ledger import waive  # noqa: PLC0415
+
+    unanswered = criteria_left_unanswered(session, ticket)
+    if not unanswered:
+        return
+    if not delivered_elsewhere.strip():
+        raise CriteriaUnanswered(ticket, unanswered)
+    for criterion in unanswered:
+        waive(session, ticket, criterion, by=actor, reason=delivered_elsewhere)
+
+
 def can_choose(current: TicketState, target: TicketState) -> bool:
     return target in _CHOSEN_TRANSITIONS.get(current, frozenset())
 
@@ -156,6 +192,7 @@ def choose(
     *,
     actor: str,
     emit: bool = True,
+    delivered_elsewhere: str = "",
 ) -> bool:
     """Move a ticket because someone decided to. Validated. False if unchanged.
 
@@ -163,6 +200,10 @@ def choose(
     does not allow from here. A decision is worth announcing, so this one takes
     a session in order to publish `TicketStateChanged`; pass ``emit=False`` when
     the caller publishes its own, richer event.
+
+    A close to done raises `CriteriaUnanswered` while criteria its workflow
+    settles are unanswered, unless ``delivered_elsewhere`` says where the work
+    went (a merged PR, a closed issue); then each is recorded waived.
     """
     if ticket.state == target:
         return False
@@ -170,6 +211,14 @@ def choose(
         raise InvalidTicketTransition(
             f"Invalid ticket transition {ticket.state.value} -> {target.value}"
         )
+    if target is TicketState.DONE:
+        reader = session or object_session(ticket)
+        if reader is None:
+            raise InvalidTicketTransition(
+                f"{ticket.external_id} cannot be closed as done without a session to read "
+                "whether its acceptance criteria are answered"
+            )
+        _answer_before_done(reader, ticket, actor=actor, delivered_elsewhere=delivered_elsewhere)
     if not _write(ticket, target, actor=actor):
         return False
     if emit and session is not None:

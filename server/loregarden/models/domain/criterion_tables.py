@@ -35,6 +35,9 @@ class CriterionDisposition(str, Enum):
     MET = "met"
     DELEGATED = "delegated"
     PERSON = "person"
+    #: Closed as done with the work delivered elsewhere (a merged PR, a closed
+    #: issue, an operator's close); `reason` says where. Answers for nothing.
+    WAIVED = "waived"
 
 
 class PersonJudgment(StrEnum):
