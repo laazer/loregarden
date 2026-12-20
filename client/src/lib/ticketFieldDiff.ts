@@ -27,6 +27,9 @@ export interface TicketFieldSnapshot {
   title: string;
   description: string;
   acceptanceCriteria: string[];
+  /** Each criterion's id, beside `acceptanceCriteria`. Not a field of its own:
+   * it travels with the criteria when they are sent, and is never compared. */
+  acceptanceCriterionIds?: string[];
   checkedAcceptanceCriteria: string[];
   tags: string[];
   state: TicketState;
@@ -48,6 +51,7 @@ export type TicketFieldPatch = Partial<{
   title: string;
   description: string;
   acceptance_criteria: string[];
+  acceptance_criterion_ids: string[];
   checked_acceptance_criteria: string[];
   tags: string[];
   state: TicketState;
@@ -126,6 +130,13 @@ export function ticketFieldPatch(
   for (const field of TICKET_FIELDS) {
     if (!field.same(base, next)) patch[field.key] = field.read(next);
   }
+  // The ids say which criterion each line is, so a reworded one keeps its
+  // identity. Sent only beside the criteria they pair with, and only when some
+  // line has one: a ticket read without ids has nothing to keep.
+  const ids = next.acceptanceCriterionIds ?? [];
+  if (patch.acceptance_criteria && ids.length === next.acceptanceCriteria.length && ids.some(Boolean)) {
+    patch.acceptance_criterion_ids = ids;
+  }
   return patch as TicketFieldPatch;
 }
 
@@ -176,6 +187,7 @@ export function ticketSnapshot(ticket: TicketDetail): TicketFieldSnapshot {
     title: asText(ticket.title).trim(),
     description: asText(ticket.description),
     acceptanceCriteria: criteria,
+    acceptanceCriterionIds: ticket.acceptance_criterion_ids ?? [],
     // The server drops checks whose text is not a criterion; comparing against
     // what it would keep stops that pruning from reading as an edit.
     checkedAcceptanceCriteria: asTextList(ticket.checked_acceptance_criteria).filter((check) =>

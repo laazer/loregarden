@@ -27,7 +27,8 @@ export function criteriaCounts(criteria: readonly ReviewCriterion[]) {
     answered: answered.length,
     waived: criteria.filter((c) => c.disposition === "waived").length,
     yours: criteria.filter((c) => c.disposition === "person"),
-    unproven: criteria.filter((c) => c.disposition === null),
+    reworded: criteria.filter((c) => c.disposition === null && c.proven_wording),
+    unproven: criteria.filter((c) => c.disposition === null && !c.proven_wording),
     answeredList: answered,
   };
 }
@@ -77,13 +78,20 @@ export function TicketCriteriaList({ ticketId }: { ticketId: string }) {
         {counts.answered} of {counts.total} answered for
         {counts.waived ? ` · ${counts.waived} waived, delivered elsewhere` : ""}
         {counts.yours.length ? ` · ${counts.yours.length} for you to judge` : ""}
+        {counts.reworded.length ? ` · ${counts.reworded.length} reworded since proven` : ""}
         {counts.unproven.length ? ` · ${counts.unproven.length} with no proof` : ""}
       </p>
       {counts.yours.length ? (
-        <CriteriaGroup label="For you to judge" texts={counts.yours.map((c) => c.ask || c.text)} />
+        <CriteriaGroup label="For you to judge" items={counts.yours.map((c) => ({ text: c.ask || c.text }))} />
+      ) : null}
+      {counts.reworded.length ? (
+        <CriteriaGroup
+          label="Reworded since proven"
+          items={counts.reworded.map((c) => ({ text: c.text, note: `The proof was for: ${c.proven_wording}` }))}
+        />
       ) : null}
       {counts.unproven.length ? (
-        <CriteriaGroup label="No proof recorded" texts={counts.unproven.map((c) => c.text)} />
+        <CriteriaGroup label="No proof recorded" items={counts.unproven.map((c) => ({ text: c.text }))} />
       ) : null}
       {counts.answered ? (
         <>
@@ -122,21 +130,23 @@ const LONG = 110;
  * three, two lines apiece, and opens whole on request: the count says what
  * is owed, and the column stays readable beside a thread.
  */
-function CriteriaGroup({ label, texts }: { label: string; texts: string[] }) {
+function CriteriaGroup({ label, items }: { label: string; items: { text: string; note?: string }[] }) {
   const listId = useId();
   const [open, setOpen] = useState(false);
-  const shown = open ? texts : texts.slice(0, SHOWN);
+  const texts = items.map((item) => item.text);
+  const shown = open ? items : items.slice(0, SHOWN);
   return (
     <div className="ticket-criteria-group">
       <p className="ticket-criteria-label">
         {label} · {texts.length}
       </p>
       <ul id={listId} className="ticket-criteria-list">
-        {shown.map((text) => (
-          <li key={text}>
+        {shown.map(({ text, note }) => (
+          <li key={text} className={note ? "ticket-criteria-item--noted" : undefined}>
             <span className={`ticket-criteria-text${open ? "" : " ticket-criteria-text--clamped"}`} title={open ? undefined : text}>
               {text}
             </span>
+            {note ? <span className="ticket-criteria-earlier">{note}</span> : null}
           </li>
         ))}
       </ul>
