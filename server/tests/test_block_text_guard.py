@@ -295,6 +295,9 @@ BLOCKING_ISSUES_WRITERS: dict[str, str] = {
     "services/subtree_auto_run.py": "assigns",
     "services/tickets/ticket_detail_view.py": "reads it into the detail view; stores nothing",
     "services/tickets/ticket_rollup.py": "assigns",
+    "services/tickets/ticket_state_service.py": (
+        "assigns: derive's note holding a ticket from done, quoting its criteria"
+    ),
     "services/unasked_awaits.py": "assigns",
     "services/unrun_gate_resume.py": "assigns: clears it as a parked gate is re-run",
     "services/workflow_routing.py": "assigns",
