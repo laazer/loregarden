@@ -34,6 +34,7 @@ import logging
 
 from loregarden.core.event_bus import event_bus
 from loregarden.models.domain import EventType, Ticket, TicketState, utcnow
+from loregarden.models.domain.block_kinds import BlockKind
 from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from sqlalchemy.orm import object_session
 from sqlmodel import Session
@@ -282,8 +283,8 @@ def derive(ticket: Ticket, target: TicketState, *, actor: str) -> bool:
     tracked by whichever transaction will commit it. It logs no event itself,
     because its two callers announce differently: the stage map through
     `record_derived_change`, in its transaction, and the parent rollup after its
-    commit (`ticket_rollup._announce_rollup`). Unvalidated on purpose — see the module docstring. Refuses two
-    things the inputs have no authority over:
+    commit (`ticket_rollup._announce_rollup`). Unvalidated on purpose — see the module docstring. Refuses
+    three things the inputs have no authority over:
 
     - a `state_locked` ticket, which is how an operator says "I decided this"
     - a `wont_do` ticket, since abandoning is a statement about the ticket
@@ -294,7 +295,72 @@ def derive(ticket: Ticket, target: TicketState, *, actor: str) -> bool:
       belt and braces — but it is the honest place for the rule, and it keeps a
       parked ticket parked when it is reached by any other writer
       (lg-workflow-integrity-449).
+
+    And it holds from done, blocked with a note saying which, a ticket whose
+    acceptance criteria are unanswered, the same check `choose` makes; the
+    next recomputation after they are settled closes it and clears the note.
     """
     if ticket.state_locked or ticket.state in (TicketState.WONT_DO, TicketState.PARKED):
         return False
-    return _write(ticket, target, actor=actor)
+    held = _held_from_done(ticket) if target is TicketState.DONE else []
+    # Noted before the write, so the event the caller logs carries the block's kind.
+    _note_criteria_hold(ticket, held)
+    return _write(ticket, TicketState.BLOCKED if held else target, actor=actor)
+
+
+#: How the note on a ticket `derive` holds from done starts, so it only ever
+#: clears a note it wrote.
+CRITERIA_HOLD_NOTE = "Held from done: "
+
+
+def _held_from_done(ticket: Ticket) -> list[str]:
+    """The criteria that keep a ticket its inputs call done from reaching it.
+
+    `choose` asks this of every chosen close; a derived one skipped it, so a
+    ticket whose criteria were rewritten after its gate still reached done when
+    its stages did (lg-carry-product-3060). A ticket already done is not
+    re-held: un-finishing it is the detector's report, not a recomputation's.
+    """
+    if ticket.state is TicketState.DONE:
+        return []
+    session = object_session(ticket)
+    if session is None:
+        # Nothing can read its criteria, and nothing will persist this write
+        # until a caller adds the ticket; say so rather than close it unchecked.
+        logger.warning(
+            "Ticket %s: derived done outside a session; its criteria could not be read, held open",
+            ticket.external_id or ticket.id,
+        )
+        return ["(criteria unreadable outside a session)"]
+    # Imported here: the criteria check reads workflows, which write through this module.
+    from loregarden.services.criteria_answered import criteria_left_unanswered  # noqa: PLC0415
+
+    return criteria_left_unanswered(session, ticket)
+
+
+def _note_criteria_hold(ticket: Ticket, held: list[str]) -> bool:
+    """Say why a ticket is held from done, or clear the note once it is not. True when it changed.
+
+    Agent work (`BlockKind.WORK`): settling a criterion is a run's job. A block
+    someone else recorded keeps its own kind and words.
+    """
+    ours = ticket.blocking_issues.startswith(CRITERIA_HOLD_NOTE)
+    if held:
+        if ticket.blocking_issues and not ours:
+            return False
+        quoted = "; ".join(repr(c) for c in held[:3])
+        more = f" and {len(held) - 3} more" if len(held) > 3 else ""
+        note = (
+            f"{CRITERIA_HOLD_NOTE}its stages finished, but {len(held)} acceptance criteria "
+            f"are unanswered ({quoted}{more}). Settle each with loregarden_settle_criterion."
+        )
+        if ticket.blocking_issues == note and ticket.block_kind is BlockKind.WORK:
+            return False
+        ticket.blocking_issues = note
+        ticket.block_kind = BlockKind.WORK
+        return True
+    if not ours:
+        return False
+    ticket.blocking_issues = ""
+    ticket.block_kind = None
+    return True
