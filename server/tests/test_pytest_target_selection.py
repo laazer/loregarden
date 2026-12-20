@@ -18,6 +18,11 @@ import pytest
 from tests.repo_paths import REPO_ROOT
 from tests.source_ast import trees_reused_by
 
+#: One worker for the whole module: `_real_repo_selection` walks this repository's import graph, a module fixture
+#: each worker would otherwise build again. Every `-n` run passes `--dist loadgroup`
+#: (CI, server-tests.sh, Taskfile); without it the mark is inert.
+pytestmark = pytest.mark.xdist_group("test_pytest_target_selection")
+
 _ROOT = REPO_ROOT
 _SELECTOR = _ROOT / ".lefthook" / "scripts" / "select_pytest_targets.py"
 _SCRUBBED_ENV = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE")}
@@ -71,10 +76,8 @@ def test_a_repo_file_read_by_name_selects_the_tests_naming_it(chain_repo: Path, 
     assert _names(selector.select(chain_repo, [name])) == {"test_hook.py", "test_gate.py"}
 
 
-@pytest.mark.usefixtures("package_trees")
-def test_the_hook_config_selects_the_tests_that_check_it():
-    with trees_reused_by(selector):
-        selected = _names(selector.select(_ROOT, ["lefthook.yml"]))
+def test_the_hook_config_selects_the_tests_that_check_it(_real_repo_selection):
+    selected = _real_repo_selection["lefthook.yml"]
     assert {
         "test_lefthook_hook_order.py",
         "test_lefthook_globs.py",
@@ -1481,7 +1484,7 @@ def test_the_selector_names_no_test_module_of_its_own(tmp_path: Path):
 
 
 @pytest.fixture(scope="module")
-def _real_repo_selection() -> dict[str, set[str]]:
+def _real_repo_selection(package_trees) -> dict[str, set[str]]:
     """What a push touching one path of this repository selects.
 
     Module-scoped: each call walks this repository's whole import graph (~7s).
@@ -1490,14 +1493,17 @@ def _real_repo_selection() -> dict[str, set[str]]:
     charged to its function-scoped setup, and broke the per-test ceiling at
     13.99s in CI run 49454627080.
     """
-    return {
-        path: _names(selector.select(_ROOT, [path]))
-        for path in (
-            ".lefthook/scripts/select_pytest_targets.py",
-            ".lefthook/scripts/push-prerequisites.sh",
-            ".lefthook/scripts/ts_organization_check.cjs",
-        )
-    }
+    del package_trees  # requested so the walk reuses the session's parsed package
+    with trees_reused_by(selector):
+        return {
+            path: _names(selector.select(_ROOT, [path]))
+            for path in (
+                "lefthook.yml",
+                ".lefthook/scripts/select_pytest_targets.py",
+                ".lefthook/scripts/push-prerequisites.sh",
+                ".lefthook/scripts/ts_organization_check.cjs",
+            )
+        }
 
 
 @pytest.mark.parametrize(

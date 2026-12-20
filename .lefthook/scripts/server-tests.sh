@@ -274,7 +274,7 @@ if [ -z "$TARGETS" ]; then
   fi
   progress_step "pytest, full suite"
   run_and_judge pytest -- "${WALL_LIMIT[@]}" env LOREGARDEN_REPO_ROOT="$ROOT" "${TEST_NICE[@]}" "${RUN[@]}" \
-    pytest -x --ff -q -n "$TEST_WORKERS" --basetemp="$BASETEMP" --maxschedchunk=1 -p pytest_push_progress -p pytest_file_durations \
+    pytest -x --ff -q -n "$TEST_WORKERS" --basetemp="$BASETEMP" --dist loadgroup --maxschedchunk=1 -p pytest_push_progress -p pytest_file_durations \
     -p pytest_run_first --run-first="$RUN_FIRST"
 else
   # Paths arrive repo-relative; pytest runs from server/.
@@ -301,5 +301,5 @@ else
   TEST_WORKERS="$(workers_for_files "${#FILES[@]}")"
   progress_step "pytest on ${#FILES[@]} file(s)"
   run_and_judge pytest -- "${WALL_LIMIT[@]}" env LOREGARDEN_REPO_ROOT="$ROOT" "${TEST_NICE[@]}" "${RUN[@]}" \
-    pytest -x --ff -q -n "$TEST_WORKERS" --basetemp="$BASETEMP" --maxschedchunk=1 -p pytest_push_progress -p pytest_file_durations "${FILES[@]}"
+    pytest -x --ff -q -n "$TEST_WORKERS" --basetemp="$BASETEMP" --dist loadgroup --maxschedchunk=1 -p pytest_push_progress -p pytest_file_durations "${FILES[@]}"
 fi
