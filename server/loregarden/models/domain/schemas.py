@@ -409,6 +409,9 @@ class TicketDetail(TicketSummary):
     admission: dict | None = None
     description: str
     acceptance_criteria: list[str]
+    #: Each criterion's stable id, in the same order: an editor sends them back
+    #: beside the criteria so a reworded one keeps its id.
+    acceptance_criterion_ids: list[str] = Field(default_factory=list)
     #: The subset of `acceptance_criteria` an operator has checked off.
     checked_acceptance_criteria: list[str]
     #: What the spec ruled out of scope, each with its reason.
@@ -868,6 +871,11 @@ class UpdateTicketRequest(SQLModel):
     description: str | None = None
     #: Replaces the stored list; omit to leave it alone, [] to clear it.
     acceptance_criteria: list[str] | None = None
+    #: The id each of `acceptance_criteria` was read with, in the same order
+    #: (None for a new one), so a reworded criterion keeps its identity and its
+    #: earlier proof reads as stale rather than vanishing. Only with
+    #: `acceptance_criteria`, aligned to the list as normalized.
+    acceptance_criterion_ids: list[str | None] | None = None
     #: Replaces which criteria are checked off; omit to leave them alone. Any
     #: text the ticket's criteria do not contain is dropped.
     checked_acceptance_criteria: list[str] | None = None

@@ -103,6 +103,26 @@ def settlements_of(session: Session, ticket: Ticket) -> dict[str, CriterionSettl
     return answering
 
 
+def proofs_of_earlier_wordings(session: Session, ticket: Ticket) -> dict[str, str]:
+    """Current criterion text -> the wording its last proof was for, for each
+    criterion reworded since it was proven.
+
+    The proof still names the criterion's id, but not its words, so it answers
+    for nothing (`settlements_of`); this says what it was, so a reader is told
+    "reworded since proven" rather than shown a bare "no proof".
+    """
+    rows = session.exec(
+        select(CriterionSettlement).where(CriterionSettlement.ticket_id == ticket.id)
+    ).all()
+    by_id = {row.criterion_id: row for row in rows if row.criterion_id}
+    earlier = {}
+    for cid, text in current_criteria(ticket):
+        row = by_id.get(cid)
+        if row is not None and row.criterion != text:
+            earlier[text] = row.criterion
+    return earlier
+
+
 def unsettled(session: Session, ticket: Ticket) -> list[str]:
     """The ticket's current criteria with no settlement, in the ticket's order."""
     settled = settlements_of(session, ticket)

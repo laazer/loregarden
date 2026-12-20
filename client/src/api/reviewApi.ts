@@ -94,6 +94,10 @@ export interface TicketReviewKit {
 /** Mirrors `ReviewCriterion` in `services/criterion_review.py`. */
 export interface ReviewCriterion {
   text: string;
+  /** The criterion's stable id. */
+  id: string;
+  /** Set when no proof answers for it but one proved an earlier wording: that wording. */
+  proven_wording: string;
   /** Null when nobody recorded how it was answered for; "waived" when a close
    * delivered the work elsewhere, and `reason` says where. */
   disposition: "met" | "delegated" | "person" | "waived" | null;

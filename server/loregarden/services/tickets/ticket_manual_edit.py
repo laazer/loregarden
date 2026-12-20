@@ -33,10 +33,12 @@ from loregarden.services.acceptance_criteria import (
     guard_criteria_growth,
     load_checked,
     load_criteria,
+    normalize_criteria,
     serialize_checked,
     serialize_criteria,
 )
 from loregarden.services.compatibility_posture import apply_compatibility_posture
+from loregarden.services.criterion_ids import carry_ids
 from loregarden.services.git.git_automation_config import serialize_override
 from loregarden.services.hierarchy_service import reparent_ticket
 from loregarden.services.piece_model import PIECE_FIELD_NAMES, piece_fields_of, resolve_piece_edit
@@ -144,6 +146,7 @@ def _apply_content_edits(ticket: Ticket, body: UpdateTicketRequest) -> bool:
         guard_criteria_growth(
             load_criteria(ticket.acceptance_criteria_json), body.acceptance_criteria
         )
+    carried = _carried_ids(body)
 
     before = _content_fields(ticket)
 
@@ -155,6 +158,7 @@ def _apply_content_edits(ticket: Ticket, body: UpdateTicketRequest) -> bool:
 
     if body.acceptance_criteria is not None:
         ticket.acceptance_criteria_json = serialize_criteria(body.acceptance_criteria)
+        carry_ids(ticket, carried)
 
     if body.out_of_scope is not None:
         # Same shape as the criteria, so the same normalizer.
@@ -167,6 +171,26 @@ def _apply_content_edits(ticket: Ticket, body: UpdateTicketRequest) -> bool:
         ticket.tags_json = serialize_tags(body.tags)
 
     return _content_fields(ticket) != before
+
+
+def _carried_ids(body: UpdateTicketRequest) -> list[str | None]:
+    """The ids the edit vouches for, checked against the criteria it sends; []
+    when it sends none, which vouches for nothing (each unchanged text keeps its id).
+
+    Aligned to the list as normalized (`collect_update_fields` pairs an
+    editor's raw rows), so here the counts must simply agree.
+    """
+    if body.acceptance_criterion_ids is None:
+        return []
+    if body.acceptance_criteria is None:
+        raise ValueError("acceptance_criterion_ids was given without acceptance_criteria")
+    criteria = normalize_criteria(body.acceptance_criteria)
+    if len(body.acceptance_criterion_ids) != len(criteria):
+        raise ValueError(
+            f"acceptance_criterion_ids has {len(body.acceptance_criterion_ids)} entries for "
+            f"{len(criteria)} acceptance criteria"
+        )
+    return list(body.acceptance_criterion_ids)
 
 
 def _apply_criteria_checks(ticket: Ticket, body: UpdateTicketRequest) -> None:

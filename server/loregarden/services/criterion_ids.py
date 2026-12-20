@@ -85,6 +85,22 @@ def criteria_with_ids(texts: Sequence[str], ids: Sequence[str]) -> list[tuple[st
     return list(zip(ids, texts, strict=True))
 
 
+def ids_for_normalized(texts: Sequence[str], ids: Sequence[str | None]) -> list[str | None]:
+    """The id sent with each criterion, kept for the criteria `normalize_criteria` keeps.
+
+    An editor sends its rows as written, blanks included, each beside the id it
+    was read with ("" or None for a new row). Dropping a blank row drops its id
+    with it, so the ids stay beside the texts they came with. A count that does
+    not match the criteria sent is a writer pairing them wrong, and raises.
+    """
+    if len(ids) != len(texts):
+        raise ValueError(
+            f"acceptance_criterion_ids has {len(ids)} entries for {len(texts)} acceptance "
+            'criteria; send one id per criterion, in the same order ("" for a new one)'
+        )
+    return [(cid or None) for text, cid in zip(texts, ids, strict=True) if text.strip()]
+
+
 def carry_ids(ticket: Ticket, ids: Sequence[str | None]) -> None:
     """Vouch for the id each criterion position carries, for the next flush.
 
