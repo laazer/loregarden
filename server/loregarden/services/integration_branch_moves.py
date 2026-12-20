@@ -198,7 +198,29 @@ def move_integration_branch(
         new_tip[:12] or "nothing",
         why,
     )
+    if old_tip and new_tip:
+        # A creation equals the base and a deletion leaves nothing to publish.
+        _publish_if_left_unpublished(session, workspace, branch, writer=writer, repo_root=root)
     return row
+
+
+def _publish_if_left_unpublished(
+    session: Session, workspace: Workspace, branch: str, *, writer: str, repo_root: Path
+) -> None:
+    """The move's own obligation, so no writer has to remember it (`publish_after_move`)."""
+    # Imported here: `unpublished_trees` reads trees through `target_branch`,
+    # which moves through this module, so a module-level import is a cycle.
+    from loregarden.services.unpublished_trees import publish_after_move  # noqa: PLC0415
+
+    try:
+        if publish_after_move(session, workspace, branch, repo_root=repo_root):
+            logger.info("%s moved %s and left it unpublished: publishing it", writer, branch)
+    except RuntimeError as exc:
+        # The ref has moved and stays moved. The reconcile's
+        # `landed_work_reaches_the_base` repair publishes it on its next pass.
+        logger.warning(
+            "%s moved %s but whether it needs a publish could not be read: %s", writer, branch, exc
+        )
 
 
 def mover(
