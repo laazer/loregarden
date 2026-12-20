@@ -22,11 +22,16 @@ from loregarden.services import merge_queue, publish_cards, tree_publish_schedul
 from loregarden.services import unpublished_trees as unpublished_trees_module
 from loregarden.services.git import git_automation
 from loregarden.services.integration_branch_moves import move_integration_branch
-from loregarden.services.invariant_registry import INVARIANTS, LANDED_WORK_REACHES_THE_BASE
+from loregarden.services.invariant_registry import (
+    HAND_WRITTEN_INTEGRATION_TIPS_ARE_PUBLISHED,
+    INVARIANTS,
+    LANDED_WORK_REACHES_THE_BASE,
+)
 from loregarden.services.landing import land_before_done
 from loregarden.services.reconciliation import PERIODIC_STEPS
 from loregarden.services.tree_publish_owner import landing_owns_its_publish
 from loregarden.services.unpublished_trees import (
+    hand_written_violations,
     publish_trees,
     unpublished_trees,
     violations,
@@ -174,12 +179,12 @@ def test_a_card_holds_off_only_the_tip_it_was_filed_for(session, workspace, repo
 
     commit_on(repo, branch, "resolved.txt", "the merge turn's resolution\n")
 
-    [found] = violations(session)
+    [found] = hand_written_violations(session)
     assert found.subject_id == ms.id
     with mock.patch.object(git_automation, "_gh", side_effect=fake_gh()):
         assert publish_trees(session, [found]) == 1
     assert len(_cards(session, ms)) == 1, "the failure refreshes the card a person has"
-    assert violations(session) == [], "the card now answers for the new tip"
+    assert hand_written_violations(session) == [], "the card now answers for the new tip"
 
 
 def test_after_a_restart_a_card_older_than_the_tip_does_not_hold_it_off(session, workspace, repo):
@@ -240,6 +245,60 @@ def test_it_is_registered_as_a_defect_and_scheduled():
     assert LANDED_WORK_REACHES_THE_BASE.name in [step.name for step in PERIODIC_STEPS]
 
 
+# --- a tip from outside loregarden is expected, and still published ----------------------
+# About 25 of the December re-entry passes were people's own sessions committing or
+# `update-ref`-ing an integration branch: no loregarden writer moved the tip, so no
+# guard of ours could have started its publish.
+
+
+def test_a_tip_a_loregarden_writer_moved_to_is_the_defect_invariants(session, workspace, repo):
+    ms, _, _ = landed_tree(session, workspace, repo)
+
+    assert [v.subject_id for v in violations(session)] == [ms.id]
+    assert hand_written_violations(session) == []
+
+
+def test_a_tip_written_by_hand_is_the_expected_invariants_and_its_repair_publishes_it(
+    session, workspace, repo
+):
+    ms, _, branch = landed_tree(session, workspace, repo)
+    with mock.patch.object(git_automation, "_gh", side_effect=fake_gh()):
+        publish_trees(session, violations(session))
+    commit_on(repo, branch, "by-hand.txt", "a person's own commit on the branch\n")
+
+    assert violations(session) == []
+    [found] = hand_written_violations(session)
+    assert found.subject_id == ms.id
+    with mock.patch.object(git_automation, "_gh", side_effect=fake_gh()):
+        assert HAND_WRITTEN_INTEGRATION_TIPS_ARE_PUBLISHED.repair(session, [found]) == 1
+    session.refresh(ms)
+    assert ms.landed_sha == git(repo, "rev-parse", branch).stdout.strip()
+    assert hand_written_violations(session) == []
+
+
+def test_a_hand_written_tip_loregarden_then_moves_past_is_the_defect_invariants_again(
+    session, workspace, repo, scheduled
+):
+    """Only the tip decides: a move by one of our writers puts a ledger row at it.
+
+    The move's own publish (`publish_after_move`) is stubbed, so the tip stays
+    unpublished and the question is only whose invariant reads it."""
+    ms, _, branch = landed_tree(session, workspace, repo)
+    by_hand = commit_on(repo, branch, "by-hand.txt", "x\n")
+    _move_to(session, workspace, repo, branch, _commit_onto(repo, by_hand, "ours.txt"))
+
+    assert [v.subject_id for v in violations(session)] == [ms.id]
+    assert hand_written_violations(session) == []
+
+
+def test_the_hand_written_invariant_is_registered_expected_with_a_repair_and_scheduled():
+    invariant = HAND_WRITTEN_INTEGRATION_TIPS_ARE_PUBLISHED
+    assert invariant in INVARIANTS
+    assert invariant.reentry is InvariantReentry.EXPECTED
+    assert invariant.repair is not None
+    assert invariant.name in [step.name for step in PERIODIC_STEPS]
+
+
 # --- a move that only brings the base in adds nothing to publish ------------------------
 # About 52 of the 90 December passes: `target_branch.refresh` and the merge turn moved
 # a published tree's tip by taking the base in, and the open publish still carried
@@ -286,7 +345,7 @@ def test_a_merge_that_resolved_something_is_landed_work_to_publish(session, repo
     ms, branch = published_tree
     _merge_base_into(repo, branch, extra="resolution.txt")
 
-    assert [v.subject_id for v in violations(session)] == [ms.id]
+    assert [v.subject_id for v in hand_written_violations(session)] == [ms.id]
 
 
 def test_a_commit_of_its_own_after_a_refresh_is_landed_work_to_publish(
@@ -296,7 +355,7 @@ def test_a_commit_of_its_own_after_a_refresh_is_landed_work_to_publish(
     _merge_base_into(repo, branch)
     commit_on(repo, branch, "more.txt", "new landed work\n")
 
-    assert [v.subject_id for v in violations(session)] == [ms.id]
+    assert [v.subject_id for v in hand_written_violations(session)] == [ms.id]
 
 
 def test_the_entry_time_is_when_the_branch_moved_not_when_its_tip_was_written(
@@ -320,7 +379,7 @@ def test_the_entry_time_is_when_the_branch_moved_not_when_its_tip_was_written(
     before = datetime.now(timezone.utc) - timedelta(seconds=5)
     git(repo, "update-ref", "-m", "by hand", f"refs/heads/{branch}", aged)
 
-    [found] = violations(session)
+    [found] = hand_written_violations(session)
     assert found.entered_at is not None and found.entered_at >= before
 
 

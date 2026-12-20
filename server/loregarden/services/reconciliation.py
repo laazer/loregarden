@@ -109,6 +109,7 @@ from loregarden.services.invariant_registry import (
     FIXABLE_LAND_FAILURES_GET_A_REPAIR_TURN,
     FOLLOW_UPS_LEAVE_THEIR_SOURCE,
     FRICTION_LOOPS_KEEP_THEIR_EVIDENCE,
+    HAND_WRITTEN_INTEGRATION_TIPS_ARE_PUBLISHED,
     HANDOFFS_DEFER_NO_REQUIRED_ITEM,
     HANDOFFS_LEAVE_NO_REQUIRED_ITEM_UNFINISHED,
     HELD_REPAIRS_READ_IN_PROGRESS,
@@ -473,6 +474,10 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # card it just closed (the base holds the work) is not read as missing.
     # Not at startup: it fetches the base, and boot runs before the server answers.
     _invariant(LANDED_WORK_REACHES_THE_BASE, at_startup=False),
+    # The same publish for a tip from outside loregarden (a person's commit or
+    # update-ref on the branch): expected, so a finding and a publish, no bug.
+    # Its base fetch is the step above's, rate-limited in `base_delivery`.
+    _invariant(HAND_WRITTEN_INTEGRATION_TIPS_ARE_PUBLISHED, at_startup=False),
     # Records when the base holds a landing, for the ticket's "not on main" row.
     # Not at startup: its first pass asks git about every landing once.
     SweepStep("record_base_holdings", record_base_holdings, at_startup=False),
