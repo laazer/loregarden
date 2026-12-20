@@ -44,7 +44,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from loregarden.models.domain import Approval, Ticket, Workspace
+from loregarden.models.domain import Approval, IntegrationBranchMove, Ticket, Workspace
 from loregarden.services.active_workspaces import active_workspaces
 from loregarden.services.base_delivery import base_shas, holder
 from loregarden.services.git.git_automation_config import (
@@ -82,6 +82,10 @@ class UnpublishedTree:
     tip: str
     #: When the branch moved to the tip (`_arrived_at`).
     entered_at: datetime | None
+    #: Whether one of loregarden's own writers moved the branch to this tip: the
+    #: move ledger (`IntegrationBranchMove`) has a row ending at it. False is a
+    #: write from outside, a person's commit or `update-ref` on the branch.
+    moved_by_loregarden: bool = True
 
 
 def unpublished_trees(session: Session) -> list[UnpublishedTree]:
@@ -107,6 +111,7 @@ def _workspace_trees(session: Session, workspace: Workspace) -> list[Unpublished
     if not tips:
         return []
     roots = _roots(session, workspace, list(tips))
+    ours = _tips_moved_by_loregarden(session, workspace, list(tips))
     base = _Base(repo_root, base_branch(workspace))
     found: list[UnpublishedTree] = []
     for branch, tip in sorted(tips.items()):
@@ -121,9 +126,32 @@ def _workspace_trees(session: Session, workspace: Workspace) -> list[Unpublished
             continue
         if state is TreeDelivery.UNPUBLISHED:
             found.append(
-                UnpublishedTree(root, workspace, branch, tip, _arrived_at(repo_root, branch, tip))
+                UnpublishedTree(
+                    root,
+                    workspace,
+                    branch,
+                    tip,
+                    _arrived_at(repo_root, branch, tip),
+                    moved_by_loregarden=(branch, tip) in ours,
+                )
             )
     return found
+
+
+def _tips_moved_by_loregarden(
+    session: Session, workspace: Workspace, branches: list[str]
+) -> set[tuple[str, str]]:
+    """``(branch, tip)`` for every tip one of loregarden's writers moved a branch to.
+
+    The ledger, not the reflog: `move_integration_branch` writes a row for every
+    move, and the row outlives a deleted branch whose reflog went with it.
+    """
+    rows = session.exec(
+        select(IntegrationBranchMove.branch, IntegrationBranchMove.new_tip)
+        .where(IntegrationBranchMove.workspace_id == workspace.id)
+        .where(col(IntegrationBranchMove.branch).in_(branches))
+    ).all()
+    return {(branch, tip) for branch, tip in rows if tip}
 
 
 def tree_state(session: Session, workspace: Workspace, root: Ticket) -> TreeDelivery:
@@ -378,7 +406,18 @@ def _commit_time(repo_root: Path, sha: str) -> datetime | None:
 
 
 def violations(session: Session) -> list[Violation]:
-    """The invariant's detector. `entered_at` is when the branch moved to its tip."""
+    """`landed_work_reaches_the_base`'s detector: unpublished trees whose tip one of
+    loregarden's own writers moved the branch to. `entered_at` is when it moved."""
+    return _violations(session, moved_by_loregarden=True)
+
+
+def hand_written_violations(session: Session) -> list[Violation]:
+    """`hand_written_integration_tips_are_published`'s detector: unpublished trees
+    whose tip came from outside loregarden, a person's commit or `update-ref`."""
+    return _violations(session, moved_by_loregarden=False)
+
+
+def _violations(session: Session, *, moved_by_loregarden: bool) -> list[Violation]:
     return [
         Violation(
             subject_id=tree.root.id,
@@ -391,6 +430,7 @@ def violations(session: Session) -> list[Violation]:
             ),
         )
         for tree in unpublished_trees(session)
+        if tree.moved_by_loregarden is moved_by_loregarden
     ]
 
 

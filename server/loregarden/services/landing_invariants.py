@@ -39,6 +39,9 @@ from loregarden.services.tree_publish_scheduler import (
     close_held_cards,
     published_cards_held,
 )
+from loregarden.services.unpublished_trees import (
+    hand_written_violations as _hand_written_tree_violations,
+)
 from loregarden.services.unpublished_trees import publish_trees as _publish_unpublished_trees
 from loregarden.services.unpublished_trees import violations as _unpublished_tree_violations
 from sqlmodel import Session, col, select
@@ -370,6 +373,9 @@ DONE_TICKET_SHIP_IS_OBSERVABLE = Invariant(
 LANDED_WORK_REACHES_THE_BASE = Invariant(
     name="landed_work_reaches_the_base",
     ticket="lg-milestone-that-1995",
+    # Tips loregarden's own writers moved the branch to (the move ledger). A tip
+    # from outside is `HAND_WRITTEN_INTEGRATION_TIPS_ARE_PUBLISHED`'s: no guard of
+    # ours wrote it, so it cannot falsify one.
     statement=(
         "no integration branch holds landed work its base lacks with no publish running, "
         "none of its tip, and no publish card filed since its tip"
@@ -381,6 +387,26 @@ LANDED_WORK_REACHES_THE_BASE = Invariant(
     prevented_by=(
         "server/tests/test_unpublished_trees.py"
         "::test_every_way_a_landing_ends_leaves_its_tree_delivered_or_carded"
+    ),
+)
+
+
+HAND_WRITTEN_INTEGRATION_TIPS_ARE_PUBLISHED = Invariant(
+    name="hand_written_integration_tips_are_published",
+    ticket="lg-milestone-that-1995",
+    statement=(
+        "no integration branch whose tip came from outside loregarden holds landed work its "
+        "base lacks with no publish running, none of its tip, and no publish card filed since"
+    ),
+    detect=_hand_written_tree_violations,
+    repair=_publish_unpublished_trees,
+    reentry=InvariantReentry.EXPECTED,
+    since=date(2026, 12, 20),
+    expected_because=(
+        "people's own sessions commit to or update-ref an integration branch directly, which "
+        "is allowed; no loregarden writer moved the tip (no IntegrationBranchMove row ends at "
+        "it), so there is no publish hook to have run, and this pass is the publish. About 25 "
+        "of landed_work_reaches_the_base's December re-entry passes were these"
     ),
 )
 
