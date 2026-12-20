@@ -7,12 +7,14 @@ import { PageTopbar } from "../components/TopbarPageSlot";
 import { INSTANCES_KEY, INTEGRATION_KEY } from "../hooks/useLocalInstances";
 import {
   WORKSPACES_TABS,
+  workspaceMetricsSlugFromPath,
   workspaceSlugFromPath,
   workspacesPath,
   workspacesTabFromPath,
   type WorkspacesTab as Tab,
 } from "../lib/appNavigation";
 import { WorkspaceDashboardPage } from "./WorkspaceDashboardPage";
+import { WorkspaceMetricsPage } from "./WorkspaceMetricsPage";
 import "../components/LocalInstancesModal.css";
 import "./WorkspacesPage.css";
 
@@ -29,10 +31,13 @@ const REFRESHED = [["workspaces"], ["canaries"], INSTANCES_KEY, INTEGRATION_KEY]
  *
  * Two tabs, in the URL: the workspace list (add, set up, archive) and the
  * running instances (watch, stop, launch). The topbar modal is the quick view
- * of the second. `/workspaces/<slug>` is one workspace's dashboard.
+ * of the second. `/workspaces/<slug>` is one workspace's dashboard, and
+ * `/workspaces/<slug>/metrics` its test-time metrics.
  */
 export function WorkspacesPage() {
   const location = useLocation();
+  const metricsSlug = workspaceMetricsSlugFromPath(location.pathname);
+  if (metricsSlug !== null) return <WorkspaceMetricsPage key={metricsSlug} workspaceSlug={metricsSlug} />;
   const dashboardSlug = workspaceSlugFromPath(location.pathname);
   if (dashboardSlug !== null) return <WorkspaceDashboardPage key={dashboardSlug} workspaceSlug={dashboardSlug} />;
   return <WorkspacesTabs pathname={location.pathname} />;

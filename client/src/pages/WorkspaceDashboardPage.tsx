@@ -20,7 +20,7 @@ import { PullRequestsSection } from "../components/workspaceDashboard/PullReques
 import { WorkspaceHeader } from "../components/workspaceDashboard/WorkspaceHeader";
 import { Button } from "../components/ui/Button";
 import { INSTANCES_KEY } from "../hooks/useLocalInstances";
-import { workspacesPath } from "../lib/appNavigation";
+import { workspaceMetricsPath, workspacesPath } from "../lib/appNavigation";
 import { beginVisit, resolveCatchUpWindow, type CatchUpSpan } from "../lib/catchUpWindow";
 import { blockedNeedingAction, indexTree } from "../lib/workspaceDashboard";
 import "./WorkspaceDashboardPage.css";
@@ -152,6 +152,9 @@ export function WorkspaceDashboardPage({ workspaceSlug }: WorkspaceDashboardPage
       <PageTopbar title="Workspace">
         <Link to={workspacesPath("workspaces")} className="topbar-page-note">
           All workspaces
+        </Link>
+        <Link to={workspaceMetricsPath(workspaceSlug)} className="topbar-page-note">
+          Test-time metrics
         </Link>
         <Button
           variant="secondary"
