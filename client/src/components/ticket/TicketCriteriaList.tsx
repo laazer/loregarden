@@ -18,18 +18,25 @@ export function useTicketCriteria(ticketId: string) {
   });
 }
 
+const ANSWERED: ReadonlySet<ReviewCriterion["disposition"]> = new Set(["met", "delegated", "waived"]);
+
 export function criteriaCounts(criteria: readonly ReviewCriterion[]) {
-  const answered = criteria.filter((c) => c.disposition === "met" || c.disposition === "delegated");
+  const answered = criteria.filter((c) => ANSWERED.has(c.disposition));
   return {
     total: criteria.length,
     answered: answered.length,
+    waived: criteria.filter((c) => c.disposition === "waived").length,
     yours: criteria.filter((c) => c.disposition === "person"),
     unproven: criteria.filter((c) => c.disposition === null),
     answeredList: answered,
   };
 }
 
-const HOW: Record<"met" | "delegated", string> = { met: "met", delegated: "handed on" };
+const HOW: Record<"met" | "delegated" | "waived", string> = {
+  met: "met",
+  delegated: "handed on",
+  waived: "waived",
+};
 
 /**
  * "Which of this ticket's criteria are still open, and which are mine?"
@@ -68,6 +75,7 @@ export function TicketCriteriaList({ ticketId }: { ticketId: string }) {
     <div className="ticket-criteria">
       <p className="ticket-criteria-summary">
         {counts.answered} of {counts.total} answered for
+        {counts.waived ? ` · ${counts.waived} waived, delivered elsewhere` : ""}
         {counts.yours.length ? ` · ${counts.yours.length} for you to judge` : ""}
         {counts.unproven.length ? ` · ${counts.unproven.length} with no proof` : ""}
       </p>
@@ -92,7 +100,7 @@ export function TicketCriteriaList({ ticketId }: { ticketId: string }) {
             <ul id={answeredId} className="ticket-criteria-list">
               {counts.answeredList.map((c) => (
                 <li key={c.text} title={c.reason || undefined}>
-                  <span className="ticket-criteria-tag">{HOW[c.disposition as "met" | "delegated"]}</span>
+                  <span className="ticket-criteria-tag">{HOW[c.disposition as "met" | "delegated" | "waived"]}</span>
                   <span className="ticket-criteria-text">{c.text}</span>
                 </li>
               ))}

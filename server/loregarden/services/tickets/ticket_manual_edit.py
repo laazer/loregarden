@@ -274,7 +274,11 @@ def _apply_workflow_template(
 
 
 def _apply_state_edit(
-    orch: OrchestrationService, ticket: Ticket, body: UpdateTicketRequest
+    orch: OrchestrationService,
+    ticket: Ticket,
+    body: UpdateTicketRequest,
+    *,
+    delivered_elsewhere: str,
 ) -> None:
     """Set the ticket's state, and decide whether that choice is pinned.
 
@@ -292,14 +296,28 @@ def _apply_state_edit(
         return
     # The one writer that took any value from the API and wrote it unchecked.
     # `choose` validates it as a move somebody decided on.
-    choose(orch.session, ticket, body.state, actor="human", emit=False)
+    choose(
+        orch.session,
+        ticket,
+        body.state,
+        actor="human",
+        emit=False,
+        delivered_elsewhere=delivered_elsewhere,
+    )
     if body.state == TicketState.WONT_DO:
         ticket.state_locked = True
 
 
 def update_ticket_manual(
-    orch: OrchestrationService, ticket: Ticket, body: UpdateTicketRequest
+    orch: OrchestrationService,
+    ticket: Ticket,
+    body: UpdateTicketRequest,
+    *,
+    delivered_elsewhere: str = "",
 ) -> Ticket:
+    """Apply ``body``. ``delivered_elsewhere`` says where the work went when it closes
+    the ticket as done with criteria unanswered (`ticket_state_service.choose`); only
+    in-process closers pass it, so the REST and MCP edit cannot waive."""
     # Before any field moves: a refusal must leave nothing half-applied.
     refuse_unasked_awaits(orch.session, ticket, _manual_targets(ticket, body, StageStatus.AWAITING))
     refuse_unrun_running(orch.session, ticket, _manual_targets(ticket, body, StageStatus.RUNNING))
@@ -308,7 +326,7 @@ def update_ticket_manual(
     _apply_workflow_template(orch, ticket, body)
 
     instance, stages = orch._resolve_stages(ticket)
-    _apply_state_edit(orch, ticket, body)
+    _apply_state_edit(orch, ticket, body, delivered_elsewhere=delivered_elsewhere)
 
     old_parent_id = ticket.parent_ticket_id
     if body.parent_ticket_id is not None:

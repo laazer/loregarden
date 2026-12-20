@@ -134,7 +134,12 @@ def carry_out(
     `no_diff_reason` when they continue without a diff.
     """
     if choice == CLOSE_DONE_OPTION:
-        orch.update_ticket_manual(ticket, UpdateTicketRequest(state=TicketState.DONE))
+        orch.update_ticket_manual(
+            ticket,
+            UpdateTicketRequest(state=TicketState.DONE),
+            delivered_elsewhere="closed by the operator's pick at the missing-input "
+            f"question: {words.strip() or CLOSE_DONE_OPTION}",
+        )
         return False
     rerun = _RERUN_PATTERN.match(choice)
     if rerun is None:

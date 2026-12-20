@@ -13,7 +13,9 @@ from loregarden.models.domain import Ticket, UpdateTicketRequest
 
 
 class StageControl(Protocol):
-    def update_ticket_manual(self, ticket: Ticket, body: UpdateTicketRequest) -> Ticket: ...
+    def update_ticket_manual(
+        self, ticket: Ticket, body: UpdateTicketRequest, *, delivered_elsewhere: str = ""
+    ) -> Ticket: ...
 
     def refresh_stage_retry_budget(self, ticket: Ticket, stage_key: str) -> None: ...
 

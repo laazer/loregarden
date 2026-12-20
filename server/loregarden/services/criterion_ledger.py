@@ -154,6 +154,29 @@ def settle_met(
     return row
 
 
+def waive(session: Session, ticket: Ticket, criterion: str, *, by: str, reason: str) -> None:
+    """Record ``criterion`` waived by a close that delivered the work elsewhere.
+
+    Not committed: `ticket_state_service.choose` writes it beside the close it
+    belongs to, and the caller's commit records both or neither.
+    """
+    if not reason.strip():
+        raise ValueError("A waiver needs a reason: where the work was delivered.")
+    row = _upsert(session, ticket, _current_criterion(ticket, criterion))
+    row.disposition = CriterionDisposition.WAIVED
+    row.tests_json = "[]"
+    row.evidence_artifact_id = None
+    row.commit_sha = ""
+    row.delegated_to_ticket_id = None
+    row.by_split = False
+    row.judges = None
+    row.person_ask = ""
+    row.settled_by = by
+    row.settled_at = utcnow()
+    row.reason = reason.strip()
+    session.add(row)
+
+
 def settle_person(
     session: Session,
     ticket: Ticket,
