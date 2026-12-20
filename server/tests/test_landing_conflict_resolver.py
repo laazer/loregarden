@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+from unittest import mock
 from uuid import uuid4
 
 import pytest
@@ -32,7 +33,7 @@ from loregarden.services.target_branch import resolve_target_branch
 from loregarden.services.workflow_state import parse_stage_map
 from sqlmodel import Session
 from tests.factories import make_orchestration_run
-from tests.history_helpers import decision_kinds
+from tests.history_helpers import decision_kinds, decision_payloads
 from tests.worktree_helpers import at_terminal_stage, blocking_text, commit_on, git, make_repo
 
 
@@ -492,6 +493,39 @@ def test_the_sweep_finishes_a_ticket_whose_conflict_was_resolved(
     assert conflicted.state is TicketState.DONE
     assert git(repo, "merge-base", "--is-ancestor", conflicted.branch, target).returncode == 0
     assert "finished_cleared_landing" in decision_kinds(session, conflicted.id)
+
+
+def test_a_cleared_landing_whose_finish_blocks_again_says_so_and_is_not_counted(
+    session, conflicted, workspace, repo
+):
+    """Git predicted a clean landing; the landing itself still failed (a push, a
+    verification). 160 of the first 195 decision rows said "the landing now
+    succeeds" about exactly this."""
+    from loregarden.services import landing
+    from loregarden.services.land_ticket import LandResult
+    from loregarden.services.terminal_stage_sweep import finish_tickets_whose_landing_cleared
+
+    _blocked_on_landing(session, conflicted)
+    target = resolve_target_branch(session, conflicted, workspace, repo_root=repo)
+    _resolve_by_hand(repo, conflicted, target)
+    refused = LandResult(
+        ok=False, branch=conflicted.branch, target=target, detail="git push was rejected"
+    )
+
+    with mock.patch.object(landing, "land_ticket", return_value=refused):
+        finished = finish_tickets_whose_landing_cleared(session, ticket_id=conflicted.id)
+
+    session.refresh(conflicted)
+    assert conflicted.state is TicketState.BLOCKED, "setup: the finish must block again"
+    assert finished == []
+    [payload] = [
+        p
+        for p in decision_payloads(session, conflicted.id)
+        if p["decision"] == "finished_cleared_landing"
+    ]
+    assert "now succeeds" not in payload["reason"]
+    assert "did not complete" in payload["reason"]
+    assert payload["state"] == "blocked"
 
 
 def test_the_sweep_leaves_a_conflict_that_is_still_there(session, conflicted):

@@ -131,10 +131,10 @@ function tone(event: TicketHistoryEvent): HistoryLine["tone"] {
   // stopped, which is the opposite and reads normal.
   if (event.type === "OrchestratorDecision") {
     const decision = str(event.payload.decision);
-    // The one kind whose tone depends on how it went: the sweep re-enters a
-    // workflow nothing was left to finish, and the finish can still block on
-    // the landing it retried. It carries the state it reached.
-    if (decision === "finished_parked_terminal_stage") {
+    // The two kinds whose tone depends on how it went: a sweep retries a
+    // finish, and the finish can still block on the landing it retried, even
+    // one git predicted would merge cleanly. Each carries the state it reached.
+    if (decision === "finished_parked_terminal_stage" || decision === "finished_cleared_landing") {
       return str(event.payload.state) === "done" ? "normal" : "failed";
     }
   return decision === "overruled_stale_gate" ||
@@ -147,7 +147,6 @@ function tone(event: TicketHistoryEvent): HistoryLine["tone"] {
     decision === "dispatched_repair" ||
     decision === "dispatched_landing_resolver" ||
     decision === "dispatched_ci_fix" ||
-    decision === "finished_cleared_landing" ||
     decision === "repaired" ||
     decision === "requeued" ||
     // Waiting on another ticket is not this one failing, and the two ways out
