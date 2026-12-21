@@ -70,6 +70,7 @@ from loregarden.mcp.own_spec_edits import keeps_own_spec_edits
 from loregarden.mcp.push_footprint_tools import TOOL_DEFINITIONS as PUSH_FOOTPRINT_TOOL_DEFINITIONS
 from loregarden.mcp.reference_tool import TOOL_DEFINITION as REFERENCE_TOOL_DEFINITION
 from loregarden.mcp.research_tools import RESEARCH_TOOL_DEFINITIONS
+from loregarden.mcp.retrieval_tools import TOOL_DEFINITIONS as RETRIEVAL_TOOL_DEFINITIONS
 from loregarden.mcp.stage_ask_tool import STAGE_ASK_TOOL_DEFINITIONS
 from loregarden.mcp.survey_tools import TOOL_DEFINITIONS as SURVEY_TOOL_DEFINITIONS
 from loregarden.mcp.ticket_edit_tools import normalize_update_ticket_args, normalize_work_model_args
@@ -915,6 +916,7 @@ TOOL_DEFINITIONS.extend(VISUAL_QA_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(RESEARCH_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(FIX_COVERAGE_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(FRICTION_TOOL_DEFINITIONS)
+TOOL_DEFINITIONS.extend(RETRIEVAL_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(WRONG_RESULT_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(OPERATOR_QUESTION_TOOL_DEFINITIONS)
 TOOL_DEFINITIONS.extend(ASSERTED_NOT_PROVEN_TOOL_DEFINITIONS)

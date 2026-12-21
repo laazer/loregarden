@@ -120,6 +120,7 @@ class McpTool(StrEnum):
     REGISTER_CHAT_WAIT = "loregarden_register_chat_wait"
     ASK_EARLIER_STAGE = "loregarden_ask_earlier_stage"
     LIST_BLOCKS = "loregarden_list_blocks"
+    FIND_CODE = "loregarden_find_code"
     RELEASE_TICKET_CHECKOUT = "loregarden_release_ticket_checkout"
     RECORD_FRICTION = "loregarden_record_friction"
     RECORD_WRONG_RESULT = "loregarden_record_wrong_result"
@@ -280,6 +281,8 @@ STAGE_DEFAULT_MCP_TOOLS: tuple[McpTool, ...] = (
     # The inventory is never rendered into a prompt, so this grant is the only
     # thing that tells an agent the catalog can be asked at all.
     McpTool.LIST_BLOCKS,
+    # The first hop to a file, and the run's budget of whole ones.
+    McpTool.FIND_CODE,
 )
 
 MEMORY_DEFAULT_MCP_TOOLS: tuple[McpTool, ...] = (
@@ -406,6 +409,8 @@ CONTROL_PLANE_WRITE_MCP_TOOLS: frozenset[McpTool] = frozenset(
         # construction. Every filing waiting on a human click would spend an
         # unattended run's timeout on the record of what went wrong.
         McpTool.RECORD_WRONG_RESULT,
+        # Reads the index and the run's own checkout, and records what that cost.
+        McpTool.FIND_CODE,
         # A warning to siblings about the run's own ticket; it moves nothing.
         McpTool.CLAIM_PATHS,
         # Files an inbox card, or the decision block a stage would raise anyway;
