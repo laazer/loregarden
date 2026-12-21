@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import subprocess
+from pathlib import Path
 
 import pytest
 from loregarden.models.domain import MergeQueueEntry, MergeQueueState, TicketState
@@ -42,7 +43,9 @@ def workspace_fixture(session, repo):
     return make_workspace(session, repo, "unpublished-push")
 
 
-def _push_branch(repo, branch: str, *, trailer: str | None = TICKET, filename="w.txt") -> str:
+def _push_branch(
+    repo, branch: str, *, trailer: str | None = TICKET, filename="w.txt", back_to="main"
+) -> str:
     """A commit on `branch`, pushed to origin, with a `Ticket:` trailer by default."""
     git(repo, "checkout", "-q", "-b", branch)
     (repo / filename).write_text(f"work on {branch}\n")
@@ -54,7 +57,7 @@ def _push_branch(repo, branch: str, *, trailer: str | None = TICKET, filename="w
     head = git(repo, "rev-parse", "HEAD").stdout.strip()
     git(repo, "push", "-q", "origin", f"{branch}:refs/heads/{branch}")
     git(repo, "fetch", "-q", "origin")
-    git(repo, "checkout", "-q", "main")
+    git(repo, "checkout", "-q", back_to)
     return head
 
 
@@ -171,6 +174,58 @@ def test_a_workspace_with_no_checkout_is_skipped(session, repo, tmp_path):
     assert pushed_branches_without_a_pull_request(session) == []
 
 
+@pytest.fixture(name="master_repo")
+def master_repo_fixture(repo):
+    """`repo` with `master` as its only default branch, here and on origin."""
+    git(repo, "branch", "-m", "main", "master")
+    git(repo, "push", "-q", "origin", "master:refs/heads/master")
+    # The remote's own `main` goes too, or the next fetch brings `origin/main` back.
+    remote = git(repo, "remote", "get-url", "origin").stdout.strip()
+    git(Path(remote), "symbolic-ref", "HEAD", "refs/heads/master")
+    git(repo, "push", "-q", "origin", "--delete", "main")
+    git(repo, "remote", "set-head", "origin", "master")
+    git(repo, "fetch", "-q", "--prune", "origin")
+    assert "origin/main" not in git(repo, "branch", "-r").stdout
+    return repo
+
+
+def test_a_repository_whose_default_branch_is_master_is_read_against_it(
+    session, workspace, master_repo, caplog
+):
+    """Read against `origin/main`, git failed and the branch was never reported."""
+    ticket = _ticket(session, workspace)
+    head = _push_branch(master_repo, "fix/on-master", back_to="master")
+
+    with caplog.at_level(logging.WARNING, logger="loregarden.services.unpublished_push_invariant"):
+        (violation,) = pushed_branches_without_a_pull_request(session)
+
+    assert violation.subject_id == "origin/fix/on-master"
+    assert violation.ticket_id == ticket.id
+    assert f"ahead of origin/master at {head[:12]}" in violation.detail
+    assert caplog.records == []
+
+
+def test_an_entry_grades_a_branch_cut_from_master(session, workspace, master_repo):
+    """The coverage read uses the same base: it grades one branch and leaves the other.
+
+    The ungraded branch is what tells "graded" from git failing, which also
+    reports nothing.
+    """
+    ticket = _ticket(session, workspace)
+    _push_branch(master_repo, "fix/graded-on-master", back_to="master")
+    git(master_repo, "checkout", "-q", "-b", "publish/on-master", "fix/graded-on-master")
+    git(master_repo, "commit", "-q", "--allow-empty", "-m", "publish")
+    publish_head = git(master_repo, "rev-parse", "HEAD").stdout.strip()
+    _entry(session, workspace, ticket, publish_head)
+
+    git(master_repo, "checkout", "-q", "master")
+    _push_branch(master_repo, "fix/ungraded-on-master", back_to="master")
+
+    violations = pushed_branches_without_a_pull_request(session)
+
+    assert [v.subject_id for v in violations] == ["origin/fix/ungraded-on-master"]
+
+
 def test_an_archived_workspace_is_not_read(session, workspace, repo, monkeypatch):
     """Archiving says a workspace is finished with; its branches are graded by nobody."""
     _ticket(session, workspace)
@@ -179,7 +234,7 @@ def test_an_archived_workspace_is_not_read(session, workspace, repo, monkeypatch
     session.add(workspace)
     session.commit()
 
-    def unread(root):
+    def unread(root, base):
         raise AssertionError(f"read the archived workspace's refs in {root}")
 
     monkeypatch.setattr("loregarden.services.unpublished_push_invariant._unmerged_refs", unread)
@@ -224,7 +279,7 @@ def test_git_failing_is_undecided_rather_than_empty(session, workspace, repo, mo
     _ticket(session, workspace)
     _push_branch(repo, "fix/unreadable")
     monkeypatch.setattr(
-        "loregarden.services.unpublished_push_invariant._unmerged_refs", lambda root: None
+        "loregarden.services.unpublished_push_invariant._unmerged_refs", lambda root, base: None
     )
 
     assert pushed_branches_without_a_pull_request(session) == []
