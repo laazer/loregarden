@@ -18,6 +18,7 @@ is precisely the run whose cost you want.
 
 from __future__ import annotations
 
+import json
 from contextlib import ExitStack
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -27,21 +28,25 @@ import pytest
 from loregarden.agents.cli_adapters import CliAdapter, build_triage_invocation
 from loregarden.agents.cli_invocation import CliInvocation
 from loregarden.agents.run_usage import parse_run_usage, usage_status_for
-from loregarden.models.domain import RunUsageStatus, Workspace
+from loregarden.models.domain import AgentRun, RunStatus, RunUsageStatus, Workspace
 from loregarden.models.domain.schemas import StudioAgentUpdate
 from loregarden.services import cli_agent_runner
 from loregarden.services.cli_agent_runner import CliTurnTimeout, run_cli_agent_turn
 from loregarden.services.integration_merge_agent import (
     INTEGRATION_MERGE_CLI_PROFILE,
+    _start_run,
     merge_base_by_agent,
 )
+from loregarden.services.integration_merge_budget import INTEGRATION_MERGE_STAGE
 from loregarden.services.merge_turn_usage_record import (
     MERGE_USAGE_SINCE,
     merge_runs_that_recorded_no_usage,
 )
+from loregarden.services.runs.run_log_stream import RunLogStreamer, bootstrap_run_log
+from loregarden.services.runs.run_service import fail_interrupted_runs
 from loregarden.services.studio_service import StudioService, seed_builtin_agents
 from loregarden.services.target_branch import IntegrationConflictError
-from sqlmodel import Session
+from sqlmodel import Session, select
 from tests.cli_turn_fakes import CAPTURED_MODEL, captured_turn, claude_stream
 from tests.integration_merge_tree import BRANCH, Tree, build_merge_tree
 from tests.worktree_helpers import commit_on, git
@@ -261,6 +266,57 @@ def _age_into_window(tree: Tree, run) -> None:
 
 def _violations(tree: Tree) -> list[str]:
     return [v.detail for v in merge_runs_that_recorded_no_usage(tree.session)]
+
+
+def test_a_turn_still_running_is_not_reported(pinned_tree: Tree, isolated_db):
+    """A reconcile pass runs on its own clock, so it meets turns mid-flight.
+
+    run_ec8619 was reported as a re-entry seconds after it started, then recorded
+    its model and tokens like every other turn.
+    """
+    during: list[tuple[RunStatus, int]] = []
+
+    def pass_meets_the_turn(worktree: Path) -> None:
+        with Session(isolated_db) as reader:
+            [run] = reader.exec(
+                select(AgentRun).where(AgentRun.stage_key == INTEGRATION_MERGE_STAGE)
+            ).all()
+            during.append((run.status, len(merge_runs_that_recorded_no_usage(reader))))
+        _resolve_conflict(worktree)
+
+    _run_merge(pinned_tree, captured_turn(MEASURED, on_start=pass_meets_the_turn))
+
+    assert during == [(RunStatus.RUNNING, 0)]
+
+
+def _killed_turn(tree: Tree, *stream: dict) -> AgentRun:
+    """A merge run whose server died after the CLI streamed `stream`, then was reaped."""
+    run = _start_run(tree.session, tree.workspace, tree.root, branch=BRANCH, branch_sha="a" * 40)
+    # Written as each line arrives: the writer's throttle would hold these in memory,
+    # where a turn that had run for seconds has long since saved its opening frame.
+    with mock.patch.object(RunLogStreamer, "_persist_interval", return_value=0):
+        log = bootstrap_run_log(run)
+        for frame in stream:
+            log.append_stream_line(json.dumps(frame))
+    assert [r.id for r in fail_interrupted_runs(tree.session)] == [run.id]
+    tree.session.refresh(run)
+    return run
+
+
+def test_a_turn_a_reload_killed_says_interrupted_and_is_not_reported(tree: Tree):
+    """run_6b5c34: killed 38s in, closed as NOT_RUN, reported 5,818 times."""
+    run = _killed_turn(tree, {"type": "system", "subtype": "init", "model": CAPTURED_MODEL})
+
+    assert run.status is RunStatus.FAILED
+    assert run.usage_status is RunUsageStatus.INTERRUPTED
+    assert _violations(tree) == []
+
+
+def test_a_merge_run_killed_before_its_agent_started_is_still_not_run(tree: Tree):
+    """The log's own opening lines are the control plane's, not proof of a turn."""
+    run = _killed_turn(tree)
+
+    assert run.usage_status is RunUsageStatus.NOT_RUN
 
 
 def test_a_clean_merge_in_the_worktree_records_that_no_turn_ran(tree: Tree):
