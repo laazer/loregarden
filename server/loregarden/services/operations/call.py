@@ -46,6 +46,7 @@ from loregarden.services.operations.path_claim_operations import PATH_CLAIM_OPER
 from loregarden.services.operations.pull_request_merges import PULL_REQUEST_MERGES
 from loregarden.services.operations.push_footprint_operations import PUSH_FOOTPRINT_OPERATIONS
 from loregarden.services.operations.research_record import RESEARCH_RECORD
+from loregarden.services.operations.retrieval_operations import RETRIEVAL_OPERATIONS
 from loregarden.services.operations.review_operations import REVIEW_OPERATIONS
 from loregarden.services.operations.run_callbacks import RUN_CALLBACKS
 from loregarden.services.operations.spec import (
@@ -117,6 +118,7 @@ OPERATIONS: Mapping[OperationId, Operation] = {
         *CLAUDE_LOGIN_OPERATIONS,
         *CANARY_OPERATIONS,
         *WORKSPACE_METRICS_OPERATIONS,
+        *RETRIEVAL_OPERATIONS,
         *REVIEW_OPERATIONS,
         *GITHUB_ISSUE_OPERATIONS,
         *ORGANIZATION_OPERATIONS,

@@ -486,6 +486,12 @@ class AgentRun(SQLModel, table=True):
     #: A list at exactly `read_paths.MAX_READ_PATHS` may be truncated and should
     #: be read as incomplete rather than exhaustive.
     read_paths_recorded_at: datetime | None = None
+    #: Searches of this run that covered most of the repository, as a JSON list
+    #: of `tree_scan.TreeScan`: each one a breach of the document budget
+    #: (`services/retrieval_budget`), with the files it covered as its cost.
+    #: NULL in the stamp means nobody looked; `[]` with one means no such search.
+    tree_scans_json: str = "[]"
+    tree_scans_recorded_at: datetime | None = None
     #: Secret-free snapshot of what this run's runtime could do at dispatch —
     #: capability / credential / authority statuses only. Empty means no
     #: snapshot was captured (pre-exit-actions runs, or a path that never
