@@ -28,6 +28,7 @@ the scan reports exactly that line.
 from __future__ import annotations
 
 import ast
+import functools
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -485,24 +486,33 @@ def _waits_in(source: str) -> list[RealTimeWait]:
     return finder.found
 
 
-_WAIT_HINTS = ("sleep", "timeout", "deadline", "grace", "ttl", "wait_seconds")
+#: The text every flagged wait leaves in its file: the word `sleep`, or a deadline
+#: keyword given a number. Looser than the finder on purpose: it only decides
+#: which files are parsed, so it may admit a file with no wait but not skip one.
+_WAIT_TEXT = re.compile(
+    r"sleep|(?:(?:timeout|deadline|grace|ttl)(?:_(?:seconds|secs|ms))?|wait_seconds)"
+    r"\s*=\s*[-+~(\d.]"
+)
 
 
-def _flagged_waits() -> list[tuple[str, RealTimeWait]]:
+@functools.cache
+def _flagged_waits() -> tuple[tuple[str, RealTimeWait], ...]:
     """(file name, wait) for every real-time wait in the suite but this file.
 
-    Files whose text names none of the shapes are not parsed, for the same
-    reason `_flagged` skips them; the stale-entry test reads this list too.
+    Files whose text can hold no wait are not parsed, for the same reason `_flagged`
+    skips them; the stale-entry test reads this list too. Naming a deadline word was
+    not filter enough: it admitted 522 of 1,310 files, and the scan took 7s on a
+    loaded CI runner. Cached, since the two tests that read it want one answer.
     """
     found: list[tuple[str, RealTimeWait]] = []
     for path in sorted(TESTS_DIR.rglob("*.py")):
         if path.name == Path(__file__).name:
             continue
         source = path.read_text()
-        if not any(hint in source for hint in _WAIT_HINTS):
+        if not _WAIT_TEXT.search(source):
             continue
         found.extend((path.name, wait) for wait in _waits_in(source))
-    return found
+    return tuple(found)
 
 
 @pytest.mark.registry
@@ -545,6 +555,25 @@ def test_the_wait_scan_finds_the_defect_it_was_built_from():
         "subprocess sleep",
         "subprocess sleep",
     ]
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "time.sleep(0.25)",
+        "subprocess.Popen(['sh', '-c', 'sleep 1; printf done'])",
+        "run(argv, timeout=1)",
+        "run(argv, timeout = .5)",
+        "run(argv, connect_timeout_ms=(\n    1 + 2\n))",
+        "run(argv, ttl_seconds=+1)",
+        "run(argv, wait_seconds=1)",
+    ],
+)
+def test_the_text_filter_admits_every_shape_the_finder_flags(call):
+    """A file the filter skips is never parsed, so a shape it cannot see is unguarded."""
+    source = f"def test_x():\n    {call}\n"
+    assert _waits_in(source), "the finder must flag this, or the case proves nothing"
+    assert _WAIT_TEXT.search(source)
 
 
 def test_waiting_for_a_condition_is_not_a_real_time_wait():
