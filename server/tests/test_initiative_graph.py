@@ -22,6 +22,7 @@ from loregarden.models.domain import (
     ScheduleMode,
     ScheduleStatus,
     ScheduleTargetInput,
+    StageStatus,
     StartWorkStatus,
     Ticket,
     TicketDependency,
@@ -274,6 +275,26 @@ def test_work_for_a_person_is_never_picked(db_session, workspaces, setup):
 
     assert _node(view, person).status == NodeStatus.NEEDS_PERSON
     assert person.id not in view.autopilot.next_up
+
+
+def test_work_parked_on_its_gate_waits_for_a_person_and_so_does_its_parent(db_session, workspaces):
+    """No run is live while a gate waits, so the ticket looks idle; it must not be
+    offered as ready to start again."""
+    here, _ = workspaces
+    initiative = _initiative(db_session)
+    m = _milestone(db_session, here, "M", initiative)
+    parent = _item(db_session, here, m, "parent")
+    parked = _item(db_session, here, parent, "at the gate")
+    parked.workflow_stage_status = StageStatus.AWAITING
+    db_session.add(parked)
+    db_session.commit()
+
+    view = plan_view(db_session, initiative.id, now=NOW)
+
+    assert _node(view, parked).status == NodeStatus.NEEDS_PERSON
+    assert _node(view, parent).status == NodeStatus.NEEDS_PERSON, "starting it reruns its child"
+    assert view.autopilot.next_up == []
+    assert view.autopilot.in_flight == 0, "it occupies no agent while it waits"
 
 
 def test_an_outside_prerequisite_is_scheduled_in_its_own_lane(db_session, workspaces):
