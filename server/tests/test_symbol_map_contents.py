@@ -411,3 +411,11 @@ def test_the_migration_is_registered_once_after_its_parent():
 
     assert ids.count("20261208_symbol_map_contents") == 1
     assert ids.index("20261208_symbol_map_contents") > ids.index("20261118_symbol_map_fingerprint")
+
+
+def test_contents_are_stored_before_the_symbols_that_reference_them(session):
+    """The keys are plain strings, so the unit of work cannot order the two inserts."""
+    keys = contents_module.write_contents(session, [_BASE])
+
+    assert {type(row) for row in session.new} == {SymbolMapSymbol}
+    assert set(keys.values()) == {content_key(_BASE)}
