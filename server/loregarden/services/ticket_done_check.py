@@ -94,10 +94,12 @@ def _criteria_lines(criteria: list[ReviewCriterion]) -> list[str]:
     if not criteria:
         return ["- Criteria: none written"]
     counts = {d: sum(1 for c in criteria if c.disposition is d) for d in CriterionDisposition}
-    answered = counts[CriterionDisposition.MET] + counts[CriterionDisposition.DELEGATED]
+    waived = counts[CriterionDisposition.WAIVED]
+    answered = counts[CriterionDisposition.MET] + counts[CriterionDisposition.DELEGATED] + waived
     line = (
         f"- Criteria: {answered} of {len(criteria)} answered for "
-        f"(met {counts[CriterionDisposition.MET]}, delegated {counts[CriterionDisposition.DELEGATED]})"
+        f"(met {counts[CriterionDisposition.MET]}, delegated {counts[CriterionDisposition.DELEGATED]}"
+        f"{f', waived {waived}' if waived else ''})"
     )
     if counts[CriterionDisposition.PERSON]:
         line += f"; {counts[CriterionDisposition.PERSON]} for the operator to judge at the gate"

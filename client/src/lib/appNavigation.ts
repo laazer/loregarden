@@ -456,6 +456,19 @@ export function workspaceSlugFromPath(pathname: string): string | null {
   return decodeSegment(match[1]);
 }
 
+const WORKSPACE_METRICS_PATH_RE = /^\/workspaces\/([^/]+)\/metrics\/?$/;
+
+/** One workspace's Metrics page: is its test suite getting slower, and where? */
+export function workspaceMetricsPath(slug: string): string {
+  return `${workspaceDashboardPath(slug)}/metrics`;
+}
+
+/** The workspace a Metrics path names, or null for any other Workspaces URL. */
+export function workspaceMetricsSlugFromPath(pathname: string): string | null {
+  const match = pathname.match(WORKSPACE_METRICS_PATH_RE);
+  return match ? decodeSegment(match[1]) : null;
+}
+
 export function pageFromPath(pathname: string): AppPage {
   if (pathname === "/" || pathname === "") return "home";
   if (pathname === "/chat" || pathname.startsWith("/chat/")) return "chat";

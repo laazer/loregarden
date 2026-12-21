@@ -233,6 +233,10 @@ class Ticket(SQLModel, table=True):
         default=None, sa_column=str_enum_column(StructureArchetype, nullable=True)
     )
     acceptance_criteria_json: str = "[]"
+    #: Each criterion's stable id, in the same order as `acceptance_criteria_json`.
+    #: Written only by `db.criterion_id_guard` at flush: an unchanged criterion
+    #: keeps its id across any edit, so a settlement keyed by it finds it.
+    criterion_ids_json: str = "[]"
     #: The criteria an operator has ticked off, by text (services.acceptance_criteria).
     checked_criteria_json: str = "[]"
     #: What the spec ruled out of this ticket's scope, each entry with its reason;

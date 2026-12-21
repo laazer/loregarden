@@ -48,11 +48,11 @@ from loregarden.models.domain import Artifact, ArtifactKind, Ticket
 from loregarden.services.artifact_write import write_artifact
 from loregarden.services.block_catalog import (
     NONE_APPLIED_PREFIX,
+    blocks_covering_name,
     none_applied_reason,
     resolve_components,
 )
 from loregarden.services.block_catalog_lookup import (
-    blocks_covering_name,
     catalog_was_read,
     look_up_blocks,
 )

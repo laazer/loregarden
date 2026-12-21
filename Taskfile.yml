@@ -207,7 +207,7 @@ tasks:
       - |
         base="$(mktemp -d "${TMPDIR:-/tmp}/loregarden-pytest-XXXXXX")"
         trap 'rm -rf "$base"' EXIT
-        uv run pytest -q -n auto --basetemp "$base" {{.CLI_ARGS}}
+        uv run pytest -q -n auto --dist loadgroup --basetemp "$base" {{.CLI_ARGS}}
 
   # The first Taskfile tasks to hold a capacity grant. Every other task here
   # runs a build, a lint or a scoped suite; these two run a mutation campaign —

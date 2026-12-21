@@ -143,6 +143,19 @@ def _ignored_entries(path: Path) -> list[str] | None:
     return [entry[3:].rstrip("/") for entry in proc.stdout.split("\0") if entry.startswith("!! ")]
 
 
+def _under_regenerable(entry: str) -> bool:
+    """True when a folder on `entry`'s path is one a package manager, build or tool rebuilds.
+
+    `find_precious` skips such a folder by its own name, which is enough when git
+    names the folder. Git names what is inside instead when the folder ignores
+    its own contents: mypy writes `.mypy_cache/.gitignore` holding `*`, so git
+    lists `server/.mypy_cache/3.10/`, and the walk started at `3.10` and refused
+    the tree over mypy's `cache.db` (lmkr-pub-10, 2026-12-19). The same rule as
+    `disk_usage.safety.regenerable_kind`: by its own name or an ancestor's.
+    """
+    return any(kind_for_name(part) in REGENERABLE_KINDS for part in Path(entry).parts)
+
+
 def _main_checkout_loss(path: Path) -> str | None:
     """The repository's own main checkout, asked in the ONE place that asks it.
 
@@ -181,6 +194,8 @@ def _ignored_loss(path: Path) -> str | None:
         return "git could not list what this worktree ignores."
     precious: list[str] = []
     for entry in ignored:
+        if _under_regenerable(entry):
+            continue
         hits, finished = find_precious(path / entry)
         if not finished:
             return f"Too many ignored files under {entry} to check them all."

@@ -19,6 +19,7 @@ from loregarden.models.domain import AgentRun, BlockKind, RunStatus
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.pre_spawn_failure_invariant import PRE_SPAWN_FAILURES_ARE_NOT_WORK
 from loregarden.services.runs import run_failure, run_state
+from loregarden.services.runs.run_errors import RECOVERED_FROM_STDOUT_PREFIX
 from loregarden.services.runs.run_failure import (
     CHECKOUT_FAILED_PREFIX,
     PRE_SPAWN_FAILURE_PREFIXES,
@@ -217,6 +218,45 @@ def test_complete_run_classifies_the_recovered_reason(db_session: Session, runni
         advance_workflow=False,
     )
     assert db_session.get(AgentRun, running_run.id).failure_kind is BlockKind.HARNESS
+
+
+#: The Claude CLI's final stream-json line on all six 2026-12-14 canary runs,
+#: verbatim but for the session and uuid. Everything is zero and the refusal is
+#: the `result` field, after `usage` and `modelUsage`.
+CLAUDE_WEEKLY_LIMIT_RESULT = (
+    '{"is_error":true,"duration_api_ms":0,"num_turns":1,"stop_reason":"stop_sequence",'
+    '"session_id":"00000000-0000-0000-0000-000000000000","total_cost_usd":0,"usage":'
+    '{"output_tokens_details":{"thinking_tokens":0},"input_tokens":0,'
+    '"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":0,'
+    '"server_tool_use":{"web_search_requests":0,"web_fetch_requests":0},'
+    '"service_tier":"standard","cache_creation":{"ephemeral_1h_input_tokens":0,'
+    '"ephemeral_5m_input_tokens":0},"inference_geo":"","iterations":[],"speed":"standard"},'
+    '"modelUsage":{},"permission_denials":[],"terminal_reason":"api_error",'
+    '"fast_mode_state":"off","fast_mode_disabled_reason":"sdk_opt_in_required",'
+    '"subtype":"success","api_error_status":429,'
+    '"result":"You\'ve hit your weekly limit \u00b7 resets Dec 17 at 5pm (America/New_York)",'
+    '"type":"result","duration_ms":335,"uuid":"00000000-0000-0000-0000-000000000001"}'
+)
+
+
+def test_a_claude_weekly_limit_recovered_from_stdout_is_harness(db_session: Session, running_run):
+    """It read as WORK, so the fallback chain skipped it as not the provider's."""
+    OrchestrationService(db_session).complete_run(
+        running_run,
+        status=RunStatus.FAILED,
+        stdout=f'{{"type":"system"}}\n{CLAUDE_WEEKLY_LIMIT_RESULT}\n',
+        stderr="",
+        advance_workflow=False,
+    )
+    stored = db_session.get(AgentRun, running_run.id)
+    assert stored.stderr.startswith(RECOVERED_FROM_STDOUT_PREFIX)
+    assert stored.failure_kind is BlockKind.HARNESS
+
+
+def test_agent_prose_naming_a_limit_with_no_reset_stays_work():
+    """The recovered tail can be the agent's words; without a reset window it is not a refusal."""
+    text = f"{RECOVERED_FROM_STDOUT_PREFIX}I added handling for the weekly limit to the client."
+    assert classify_run_failure(text) is BlockKind.WORK
 
 
 def test_a_succeeded_run_has_no_kind(db_session: Session, running_run):

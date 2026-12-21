@@ -74,9 +74,10 @@ class OrchestratorDecision(StrEnum):
     #: finish it was handed back to `finalize_workflow` (801). A landing that
     #: blocked and was then fixed by hand leaves exactly that residue.
     FINISHED_PARKED_TERMINAL_STAGE = "finished_parked_terminal_stage"
-    #: A ticket blocked on its terminal stage by its landing was finished
-    #: because the landing now succeeds: the conflict was resolved, or the work
-    #: was landed by hand (928). Selected only when git says so, read-only.
+    #: A ticket blocked on its terminal stage by its landing was handed back to
+    #: the finish because git, read-only, predicts the landing now succeeds: the
+    #: conflict was resolved, or the work was landed by hand (928). The finish
+    #: can still fail; the row's `state` and reason say how it ended.
     FINISHED_CLEARED_LANDING = "finished_cleared_landing"
     #: A landing conflicted on a ticket whose every stage passed, so one
     #: resolution turn was armed on the terminal stage rather than blocking

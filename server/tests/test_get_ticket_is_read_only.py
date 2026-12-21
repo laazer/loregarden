@@ -117,6 +117,8 @@ def test_rest_and_mcp_return_one_payload(client, db_session):
         "title",
         "description",
         "acceptance_criteria",
+        # Beside the criteria, so an agent can send them back with a rewording.
+        "acceptance_criterion_ids",
         "out_of_scope",
         "no_diff_reason",
         "documents",

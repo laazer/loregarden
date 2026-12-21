@@ -1,9 +1,14 @@
-"""The dependency links loregarden puts in a worktree, and telling them from a ticket's work.
+"""The dependencies loregarden puts in a worktree, and telling its old links from a ticket's work.
 
-A ticket tree gets a symlink to each of the repository's own installed
-`node_modules` (`client/node_modules` in loregarden). A
-repository that ignores `client/node_modules/` ignores a directory and not a
-symlink, so git lists the link as an untracked file. Every reader of "what is
+A ticket tree gets its own copy-on-write clone of each of the repository's
+installed `node_modules` (`client/node_modules` in loregarden), made only where
+git ignores that directory, so git never lists it (`copy_on_write` says why a
+clone and not a link). Trees cut before 2026-12-19 got a symlink instead, and
+`link_ignored_toolchains` replaces one when it next prepares the tree. Until
+then the old link is told from the ticket's work as below.
+
+A repository that ignores `client/node_modules/` ignores a directory and not a
+symlink, so git lists such a link as an untracked file. Every reader of "what is
 dirty here" then took loregarden's link for the ticket's work: landing refused
 lmkr-execution-leaves-11 over it, the stage-end commit would have committed an
 absolute path into this machine, and a done ticket's tree was never removed.
@@ -21,12 +26,13 @@ import logging
 import os
 from pathlib import Path
 
+from loregarden.services.copy_on_write import clone_tree
 from loregarden.services.git.git_subprocess import run_git
 
 logger = logging.getLogger(__name__)
 
 #: The gitignored build output a gate needs and git never puts in a worktree: a
-#: project's installed node dependencies. Linked from the parent checkout rather
+#: project's installed node dependencies. Cloned from the parent checkout rather
 #: than installed: `npm ci` per ticket costs minutes, a stage run's sandbox has no
 #: network to run it in, and a worktree of the same repo wants the same
 #: dependencies by definition.
@@ -175,31 +181,117 @@ def _head_commit(tree: Path) -> str:
 
 
 def link_ignored_toolchains(repo_path: Path, worktree_path: Path) -> None:
-    """Point a fresh worktree at the parent checkout's installed dependencies.
+    """Give a fresh worktree the parent checkout's installed dependencies.
 
     Without this the client gate runs `npx oxlint` in a tree with no
     node_modules, npx tries to fetch it over the network on every gate, and the
     300s budget expires — which the orchestrator handed to the stage's own agent
     as a code failure, re-running a stage that had already passed. Every ticket
-    hit it, every transition. Only loregarden's own `client/` was linked at
+    hit it, every transition. Only loregarden's own `client/` was provided at
     first, so blobert's `asset_generation/web/frontend` gate refused every
     commit in a ticket tree, where no agent could run `npm ci` to fix it.
 
-    Each project's ignored local ``.env`` (see `_ENV_TEMPLATES`) is linked the
-    same way, so a loremaker tree reads the settings its checkout runs with.
+    Each `node_modules` is the tree's own clone (`copy_on_write`); an old link
+    to the parent's is replaced by one. Each project's ignored local ``.env``
+    (see `_ENV_TEMPLATES`) is still linked: one file nobody installs over, and
+    a loremaker tree reads the settings its checkout runs with.
 
-    Best-effort: a project the parent has not installed, a link that cannot be
-    made, or a directory the ticket already has are all fine and leave the gate
-    to report for itself.
+    Best-effort: a project the parent has not installed, a copy that cannot be
+    made, or a directory the ticket already has leave the gate to report for
+    itself. An installed directory that is empty, or one git would not ignore,
+    is warned about rather than copied.
     """
-    for relative in dependency_dirs(worktree_path):
-        source = repo_path / relative
-        if source.is_dir():
-            _link(source, worktree_path / relative, relative, worktree_path)
+    _clone_dependencies(repo_path, worktree_path)
     for relative in env_files(worktree_path):
         source = repo_path / relative
         if source.is_file() and _ignored_in(repo_path, relative):
             _link(source, worktree_path / relative, relative, worktree_path)
+
+
+def _clone_dependencies(repo_path: Path, worktree_path: Path) -> None:
+    wanted = _to_clone(repo_path, worktree_path)
+    if not wanted:
+        return
+    # git will not answer for a path through a symlink, so an old link is taken
+    # away first and put back wherever no copy replaces it.
+    for _, _, target, old_link in wanted:
+        if old_link:
+            target.unlink()
+    ignored = _ignored_dirs(worktree_path, [relative for relative, *_ in wanted])
+    for relative, source, target, old_link in wanted:
+        if relative in ignored and _cloned(source, target, relative, worktree_path):
+            continue
+        if relative not in ignored:
+            logger.warning(
+                "%s is not ignored by git in worktree %s, so a copy would be committed as "
+                "the ticket's work; it is not provided",
+                relative,
+                worktree_path,
+            )
+        if old_link:
+            _link(source, target, relative, worktree_path)
+
+
+def _to_clone(repo_path: Path, worktree_path: Path) -> list[tuple[str, Path, Path, bool]]:
+    """Each project the tree lacks (or has only loregarden's old link for) and the parent installed."""
+    wanted: list[tuple[str, Path, Path, bool]] = []
+    for relative in dependency_dirs(worktree_path):
+        source = repo_path / relative
+        target = worktree_path / relative
+        old_link = os.path.islink(target) and _points_at(target, source)
+        if (os.path.lexists(target) and not old_link) or not source.is_dir():
+            continue
+        if not any(os.scandir(source)):
+            logger.warning(
+                "%s is empty in the parent checkout, so worktree %s gets no copy of it and "
+                "whatever needs it will fail; install it there (`npm ci` in %s)",
+                relative,
+                worktree_path,
+                source.parent,
+            )
+            continue
+        wanted.append((relative, source, target, old_link))
+    return wanted
+
+
+def _cloned(source: Path, target: Path, relative: str, worktree_path: Path) -> bool:
+    try:
+        clone_tree(source, target)
+    except OSError:
+        logger.warning(
+            "Could not copy %s into worktree %s; whatever needs it will report unavailable",
+            relative,
+            worktree_path,
+            exc_info=True,
+        )
+        return False
+    return True
+
+
+def _ignored_dirs(tree: Path, relatives: list[str]) -> frozenset[str]:
+    """Which of ``relatives`` git ignores in ``tree`` as directories, in one call.
+
+    Asked with a trailing slash, so a ``node_modules/`` rule matches a directory
+    the tree does not have yet. A git that cannot answer ignores nothing, so
+    nothing is copied where it could be committed.
+    """
+    done = run_git(
+        ["check-ignore", "-z", "--stdin"],
+        cwd=str(tree),
+        input="".join(f"{relative}/\0" for relative in relatives),
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    # 0 some ignored, 1 none; anything else is git failing.
+    if done.returncode > 1:
+        logger.warning(
+            "git check-ignore failed in %s; no dependencies are copied into it: %s",
+            tree,
+            (done.stderr or "").strip()[:400],
+        )
+        return frozenset()
+    return frozenset(path.rstrip("/") for path in done.stdout.split("\0") if path)
 
 
 def _link(source: Path, target: Path, relative: str, worktree_path: Path) -> None:

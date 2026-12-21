@@ -754,8 +754,9 @@ def test_the_tree_gets_the_checkout_s_client_toolchain_and_leaves_it_intact(
     in a row on `test_ts_org_gate_cache`, none of them about the ticket."""
     from loregarden.services.land_verification import land_verifier
 
-    # A project is a tracked package.json; its node_modules is what gets linked.
+    # A project is a tracked package.json; its ignored node_modules is what the tree gets.
     checked_out = git(Path(repo), "branch", "--show-current").stdout.strip()
+    commit_on(Path(repo), checked_out, ".gitignore", "node_modules/\n")
     commit_on(Path(repo), checked_out, "client/package.json", "{}\n")
     modules = Path(repo) / "client" / "node_modules"
     modules.mkdir(parents=True)
@@ -775,7 +776,7 @@ def test_the_tree_gets_the_checkout_s_client_toolchain_and_leaves_it_intact(
     )
 
     assert outcome.ok, f"the suite found no toolchain: exit={outcome.exit_code}"
-    # Removing the tree removes the link, never what it points at.
+    # Removing the tree removes its copy, never the checkout's own.
     assert (modules / "marker.txt").read_text() == "installed\n"
 
 

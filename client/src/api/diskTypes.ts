@@ -71,7 +71,7 @@ export interface DiskOverview {
 }
 
 export type DiskCleanupMethod =
-  "trash" | "trash_worktree" | "docker_prune" | "delete";
+  "trash" | "trash_worktree" | "docker_prune" | "delete" | "remove_worktree";
 
 export interface DiskVerdict {
   path: string;

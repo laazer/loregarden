@@ -70,6 +70,9 @@ from loregarden.services.operations.ticket_writes import TICKET_WRITES
 from loregarden.services.operations.ux_answers_operations import UX_ANSWERS_OPERATIONS
 from loregarden.services.operations.version_operations import VERSION_OPERATIONS
 from loregarden.services.operations.visual_qa_operations import VISUAL_QA_OPERATIONS
+from loregarden.services.operations.workspace_metrics_operations import (
+    WORKSPACE_METRICS_OPERATIONS,
+)
 from loregarden.services.operations.workspace_operations import WORKSPACE_OPERATIONS
 from loregarden.services.operations.worktree_setup_operations import WORKTREE_SETUP_OPERATIONS
 from loregarden.services.operations.wrong_result_operations import (
@@ -113,6 +116,7 @@ OPERATIONS: Mapping[OperationId, Operation] = {
         *CHAT_CAPTURE_OPERATIONS,
         *CLAUDE_LOGIN_OPERATIONS,
         *CANARY_OPERATIONS,
+        *WORKSPACE_METRICS_OPERATIONS,
         *REVIEW_OPERATIONS,
         *GITHUB_ISSUE_OPERATIONS,
         *ORGANIZATION_OPERATIONS,

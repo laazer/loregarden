@@ -42,7 +42,7 @@ from unittest.mock import patch
 import loregarden
 import pytest
 from loregarden.agents import inherited_wisdom
-from loregarden.agents.executors.cli import CliAgentExecutor
+from loregarden.agents.executors.prompt_briefing import inherited_context
 from loregarden.agents.inherited_wisdom import build_inherited_wisdom
 from loregarden.models.domain import (
     AgentRun,
@@ -656,9 +656,9 @@ def world_fixture(isolated_db, tmp_path):
 
 
 def _inherited(session, workspace, ticket, run, memory, repo_root: Path) -> str:
-    executor = CliAgentExecutor(session)
     with patch.object(AgentMemoryService, "from_settings", return_value=memory):
-        return executor._inherited_context(
+        return inherited_context(
+            session,
             ticket,
             run,
             workspace,
@@ -758,7 +758,13 @@ def test_no_call_site_anywhere_in_the_tree_passes_the_single_slug_spelling():
     """
     offenders: list[str] = []
     for path in _python_sources():
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"), filename=str(path))):
+        text = path.read_text(encoding="utf-8")
+        # A call `_call_name` resolves to a target names it in the text, so a
+        # file naming neither cannot hold one; skipping its parse is what keeps
+        # this walk of ~3,000 files inside the per-test ceiling.
+        if not any(target in text for target in _TARGETS):
+            continue
+        for node in ast.walk(ast.parse(text, filename=str(path))):
             if not isinstance(node, ast.Call) or _call_name(node) not in _TARGETS:
                 continue
             where = f"{path.name}:{node.lineno}"

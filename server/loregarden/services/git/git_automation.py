@@ -106,6 +106,13 @@ class PublishSubject:
     #: that opened it, and a description written once said nothing of the user-
     #: facing changes later landings brought, so the PR UX check failed on them.
     refresh_body: bool = False
+    #: What the remote held on ``branch`` before ``head`` was cut: the value the
+    #: push stands behind, so a second landing that moved the ref in between has
+    #: this push refused by git rather than clobbered over
+    #: (`publish_tree.read_publish_lease`, lg-milestone-that-3350). ``""`` leases
+    #: on the ref being absent. None means nobody decided, and the push reads the
+    #: remote itself, as it did before any caller passed one.
+    lease: str | None = None
 
 
 #: Bracket the part of a PR description loregarden writes; what a person adds
@@ -416,9 +423,11 @@ def _push_outcome(
     return StepResult("push", False, _push_failure(push))
 
 
-def _push(repo_root: Path, branch: str, head: str = "", *, base: str = "main") -> StepResult:
+def _push(
+    repo_root: Path, branch: str, head: str = "", *, base: str = "main", lease: str | None = None
+) -> StepResult:
     if head:
-        return push_commit_as(repo_root, branch, head, base=base)
+        return push_commit_as(repo_root, branch, head, base=base, lease=lease)
     carried = _git(["rev-parse", branch], repo_root)
     tip = carried.stdout.strip() if carried.returncode == 0 else ""
     push = _git(["push", "-u", "origin", branch], repo_root)
@@ -765,7 +774,13 @@ def publish_branch(
             continue
         if step == "push":
             result.steps.append(
-                _push(repo_root, subject.branch, subject.head, base=config.base_branch)
+                _push(
+                    repo_root,
+                    subject.branch,
+                    subject.head,
+                    base=config.base_branch,
+                    lease=subject.lease,
+                )
             )
         elif step == "open_pr":
             pr_step, pr_url = _open_pr(repo_root, subject, config.base_branch)

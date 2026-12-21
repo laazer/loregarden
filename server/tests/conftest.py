@@ -17,6 +17,7 @@ from fastapi.testclient import TestClient
 from lore_eden.testing import pytest_profile
 from loregarden import main as main_module
 from loregarden.config import settings
+from loregarden.core import process_boot
 from loregarden.db import write_lock_hold
 from loregarden.db.session import get_session, init_db
 from loregarden.main import BootMode, app
@@ -262,6 +263,21 @@ def no_write_lock_outlives_its_test():
             + "): close or roll back its session",
             pytrace=False,
         )
+
+
+@pytest.fixture(autouse=True)
+def no_boot_mark_outlives_its_test(monkeypatch):
+    """Each test starts in a process that never booted, as `process_boot` says a test does.
+
+    The app's lifespan marks the process booted, once, for the process's life.
+    A test that ran it (`booted_client`, a migration test that starts the app)
+    left the mark set for every later test on its xdist worker, and the
+    detectors that read it (`final_runs_record_their_completion`,
+    `orphaned_orchestrations`) then saw every ended run in the prod-shape
+    database as orphaned: one invariant test went from 0 s to 151 s, depending
+    only on which file its worker had run first (merge queue, 2026-12-20).
+    """
+    monkeypatch.setattr(process_boot, "_booted_at", None)
 
 
 @pytest.fixture(autouse=True)

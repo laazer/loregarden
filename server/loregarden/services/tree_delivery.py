@@ -21,7 +21,8 @@ publish card standing for that tip, and the merge-queue entry admitted for it.
 ``publishing``  a publish of the tree is running
 ``carded``      a publish card stands for this tip: a person's
 ``published``   the tip is pushed and no queue entry is live for it (a PR
-                waiting on a person, or its entry withdrawn)
+                waiting on a person, or its entry withdrawn), or every
+                commit since the pushed tip only brought the base in
 ``queued``      the queue holds an entry for this tip
 ``stopped``     the queue stopped this tip's entry; its card is a person's
 ``merged``      the queue merged this tip
@@ -33,7 +34,7 @@ publish card standing for that tip, and the merge-queue entry admitted for it.
 from                   event                   to                              writer
 =====================  ======================  ==============================  =================================================
 any                    ``landed``              ``publishing``                  `landed` (the landing starts its tree's publish)
-any                    ``publish_started``     ``publishing``                  `schedule_tree_publish` (reconcile, refresh, boot)
+any                    ``publish_started``     ``publishing``                  `schedule_tree_publish` (a move, reconcile, boot)
 ``publishing``         ``publish_pushed``      ``published``                   `publish_tree._cut_and_publish`, no merge step
 ``publishing``         ``publish_enqueued``    ``queued``                      the same, its PR admitted (`merge_queue.enqueue`)
 ``publishing``         ``publish_held``        ``settled``                     `publish_tree._settled_on_base`
@@ -48,6 +49,13 @@ owned, not ``carded``  ``publish_refreshed``   itself                          `
 ``carded``             ``card_dismissed``      ``unpublished``                 `ApprovalService.ignore`
 =====================  ======================  ==============================  =================================================
 
+``publish_started`` from a move: every writer of an integration branch goes
+through `move_integration_branch`, and a move that leaves landed work the base
+lacks starts the publish itself (`publish_after_move`), so refresh, repair and
+the merge turn need not remember to. A landing's own moves are the exception:
+the landing publishes once it has landed (``landed``). Only a creation or a
+deletion starts nothing. `test_branch_movers_deliver` drives every writer.
+
 "Owned" (`OWNED`) is every state but ``unpublished`` and ``publishing``. A
 publish started on a tip already published or held pushes nothing and ends
 where it began (``publish_refreshed``, the ``publishing`` interlude collapsed).
@@ -59,7 +67,11 @@ the base lacks the work (`card_closed` has no edge;
 (`publish_tree`'s skips). And it permits exactly one edge into
 ``unpublished``: a person dismissing the card, after which the reconcile's
 `publish_trees` (``publish_started``) owns the tree. A tree read
-``unpublished`` after any other event is a writer that broke the table.
+``unpublished`` after any other event is a writer that broke the table, with
+one exception the table has no event for: a tip written from outside
+loregarden (a person's commit or `update-ref` on the branch, with no
+`IntegrationBranchMove` row ending at it). That is expected, and the
+reconcile publishes it (`hand_written_integration_tips_are_published`).
 
 Live, read-only, 2026-12-18: 0 `tree_publish_claims`; of the 18 roots with an
 integration landing and a queue entry, 17 have their newest entry ``merged``
@@ -162,6 +174,8 @@ class TreeFacts:
     card_stands: bool
     entry: MergeQueueState | None
     base_holds: Callable[[], bool]
+    #: Whether every commit since ``published_tip`` only brought the base in. Reads git.
+    only_base_since_published: Callable[[], bool] = lambda: False
 
 
 _ENTRY_STATE = {
@@ -186,6 +200,8 @@ def classify(facts: TreeFacts) -> TreeDelivery:
     if facts.entry in _ENTRY_STATE:
         return _ENTRY_STATE[facts.entry]
     if facts.published_tip == facts.tip:
+        return _T.PUBLISHED
+    if facts.published_tip and facts.only_base_since_published():
         return _T.PUBLISHED
     return _T.SETTLED if facts.base_holds() else _T.UNPUBLISHED
 

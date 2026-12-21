@@ -1,0 +1,422 @@
+{
+ "compare_days": 7,
+ "file_timed_runs": 0,
+ "generated_at": "2026-12-20T18:00:00Z",
+ "merge_queue": {
+  "days": [
+   {
+    "day": "2026-11-20",
+    "failed": 4,
+    "median_seconds": 1440.2,
+    "median_tests": null,
+    "runs": 8
+   },
+   {
+    "day": "2026-11-21",
+    "failed": 0,
+    "median_seconds": 1499.6,
+    "median_tests": null,
+    "runs": 9
+   },
+   {
+    "day": "2026-11-22",
+    "failed": 0,
+    "median_seconds": 1525.4,
+    "median_tests": null,
+    "runs": 6
+   },
+   {
+    "day": "2026-11-23",
+    "failed": 2,
+    "median_seconds": 1581.6,
+    "median_tests": null,
+    "runs": 13
+   },
+   {
+    "day": "2026-11-24",
+    "failed": 0,
+    "median_seconds": 1549.5,
+    "median_tests": null,
+    "runs": 14
+   },
+   {
+    "day": "2026-11-25",
+    "failed": 0,
+    "median_seconds": 1378.0,
+    "median_tests": null,
+    "runs": 10
+   },
+   {
+    "day": "2026-11-26",
+    "failed": 14,
+    "median_seconds": 325.9,
+    "median_tests": null,
+    "runs": 52
+   },
+   {
+    "day": "2026-11-27",
+    "failed": 7,
+    "median_seconds": 357.3,
+    "median_tests": null,
+    "runs": 19
+   },
+   {
+    "day": "2026-11-28",
+    "failed": 19,
+    "median_seconds": 344.0,
+    "median_tests": null,
+    "runs": 35
+   },
+   {
+    "day": "2026-11-29",
+    "failed": 2,
+    "median_seconds": 376.4,
+    "median_tests": null,
+    "runs": 13
+   },
+   {
+    "day": "2026-11-30",
+    "failed": 1,
+    "median_seconds": 345.8,
+    "median_tests": null,
+    "runs": 19
+   },
+   {
+    "day": "2026-12-01",
+    "failed": 0,
+    "median_seconds": 362.6,
+    "median_tests": null,
+    "runs": 8
+   },
+   {
+    "day": "2026-12-02",
+    "failed": 4,
+    "median_seconds": 371.1,
+    "median_tests": null,
+    "runs": 21
+   },
+   {
+    "day": "2026-12-03",
+    "failed": 3,
+    "median_seconds": 367.0,
+    "median_tests": null,
+    "runs": 16
+   },
+   {
+    "day": "2026-12-04",
+    "failed": 6,
+    "median_seconds": 381.5,
+    "median_tests": null,
+    "runs": 27
+   },
+   {
+    "day": "2026-12-05",
+    "failed": 4,
+    "median_seconds": 390.3,
+    "median_tests": null,
+    "runs": 25
+   },
+   {
+    "day": "2026-12-06",
+    "failed": 7,
+    "median_seconds": 380.0,
+    "median_tests": null,
+    "runs": 18
+   },
+   {
+    "day": "2026-12-07",
+    "failed": 26,
+    "median_seconds": 408.3,
+    "median_tests": null,
+    "runs": 45
+   },
+   {
+    "day": "2026-12-08",
+    "failed": 11,
+    "median_seconds": 464.3,
+    "median_tests": null,
+    "runs": 43
+   },
+   {
+    "day": "2026-12-09",
+    "failed": 6,
+    "median_seconds": 475.5,
+    "median_tests": null,
+    "runs": 36
+   },
+   {
+    "day": "2026-12-10",
+    "failed": 13,
+    "median_seconds": 474.7,
+    "median_tests": null,
+    "runs": 37
+   },
+   {
+    "day": "2026-12-11",
+    "failed": 18,
+    "median_seconds": 470.2,
+    "median_tests": null,
+    "runs": 56
+   },
+   {
+    "day": "2026-12-12",
+    "failed": 13,
+    "median_seconds": 473.2,
+    "median_tests": null,
+    "runs": 38
+   },
+   {
+    "day": "2026-12-13",
+    "failed": 9,
+    "median_seconds": 473.7,
+    "median_tests": null,
+    "runs": 37
+   },
+   {
+    "day": "2026-12-14",
+    "failed": 3,
+    "median_seconds": 483.9,
+    "median_tests": null,
+    "runs": 17
+   },
+   {
+    "day": "2026-12-15",
+    "failed": 24,
+    "median_seconds": 513.9,
+    "median_tests": null,
+    "runs": 65
+   },
+   {
+    "day": "2026-12-16",
+    "failed": 5,
+    "median_seconds": 526.6,
+    "median_tests": null,
+    "runs": 25
+   },
+   {
+    "day": "2026-12-17",
+    "failed": 7,
+    "median_seconds": 561.4,
+    "median_tests": null,
+    "runs": 26
+   },
+   {
+    "day": "2026-12-18",
+    "failed": 8,
+    "median_seconds": 576.3,
+    "median_tests": null,
+    "runs": 37
+   },
+   {
+    "day": "2026-12-19",
+    "failed": 11,
+    "median_seconds": 585.1,
+    "median_tests": null,
+    "runs": 28
+   },
+   {
+    "day": "2026-12-20",
+    "failed": 2,
+    "median_seconds": 576.4,
+    "median_tests": null,
+    "runs": 7
+   }
+  ],
+  "detail": "",
+  "failed": 229,
+  "previous_median_seconds": 468.7,
+  "recent_median_seconds": 545.0,
+  "runs": 810,
+  "source": "ok"
+ },
+ "pre_push": {
+  "days": [
+   {
+    "day": "2026-11-26",
+    "failed": 3,
+    "median_seconds": 168.0,
+    "median_tests": null,
+    "runs": 51
+   },
+   {
+    "day": "2026-11-27",
+    "failed": 2,
+    "median_seconds": 145.0,
+    "median_tests": null,
+    "runs": 21
+   },
+   {
+    "day": "2026-11-28",
+    "failed": 0,
+    "median_seconds": 119.0,
+    "median_tests": null,
+    "runs": 13
+   },
+   {
+    "day": "2026-11-29",
+    "failed": 2,
+    "median_seconds": 46.0,
+    "median_tests": null,
+    "runs": 17
+   },
+   {
+    "day": "2026-11-30",
+    "failed": 0,
+    "median_seconds": 35.5,
+    "median_tests": null,
+    "runs": 20
+   },
+   {
+    "day": "2026-12-01",
+    "failed": 0,
+    "median_seconds": 85.0,
+    "median_tests": null,
+    "runs": 6
+   },
+   {
+    "day": "2026-12-02",
+    "failed": 1,
+    "median_seconds": 100.0,
+    "median_tests": null,
+    "runs": 23
+   },
+   {
+    "day": "2026-12-03",
+    "failed": 0,
+    "median_seconds": 130.0,
+    "median_tests": null,
+    "runs": 11
+   },
+   {
+    "day": "2026-12-04",
+    "failed": 0,
+    "median_seconds": 105.5,
+    "median_tests": null,
+    "runs": 22
+   },
+   {
+    "day": "2026-12-05",
+    "failed": 0,
+    "median_seconds": 94.0,
+    "median_tests": null,
+    "runs": 25
+   },
+   {
+    "day": "2026-12-06",
+    "failed": 0,
+    "median_seconds": 96.5,
+    "median_tests": null,
+    "runs": 10
+   },
+   {
+    "day": "2026-12-07",
+    "failed": 2,
+    "median_seconds": 189.0,
+    "median_tests": null,
+    "runs": 19
+   },
+   {
+    "day": "2026-12-08",
+    "failed": 2,
+    "median_seconds": 134.5,
+    "median_tests": null,
+    "runs": 38
+   },
+   {
+    "day": "2026-12-09",
+    "failed": 6,
+    "median_seconds": 163.5,
+    "median_tests": null,
+    "runs": 40
+   },
+   {
+    "day": "2026-12-10",
+    "failed": 5,
+    "median_seconds": 201.5,
+    "median_tests": null,
+    "runs": 40
+   },
+   {
+    "day": "2026-12-11",
+    "failed": 1,
+    "median_seconds": 166.0,
+    "median_tests": null,
+    "runs": 31
+   },
+   {
+    "day": "2026-12-12",
+    "failed": 4,
+    "median_seconds": 108.5,
+    "median_tests": null,
+    "runs": 32
+   },
+   {
+    "day": "2026-12-13",
+    "failed": 8,
+    "median_seconds": 142.0,
+    "median_tests": null,
+    "runs": 70
+   },
+   {
+    "day": "2026-12-14",
+    "failed": 13,
+    "median_seconds": 146.0,
+    "median_tests": null,
+    "runs": 39
+   },
+   {
+    "day": "2026-12-15",
+    "failed": 12,
+    "median_seconds": 156.0,
+    "median_tests": null,
+    "runs": 96
+   },
+   {
+    "day": "2026-12-16",
+    "failed": 9,
+    "median_seconds": 180.0,
+    "median_tests": null,
+    "runs": 31
+   },
+   {
+    "day": "2026-12-17",
+    "failed": 0,
+    "median_seconds": 141.0,
+    "median_tests": null,
+    "runs": 25
+   },
+   {
+    "day": "2026-12-18",
+    "failed": 3,
+    "median_seconds": 142.0,
+    "median_tests": null,
+    "runs": 32
+   },
+   {
+    "day": "2026-12-19",
+    "failed": 0,
+    "median_seconds": 113.0,
+    "median_tests": null,
+    "runs": 25
+   },
+   {
+    "day": "2026-12-20",
+    "failed": 0,
+    "median_seconds": 80.0,
+    "median_tests": null,
+    "runs": 5
+   }
+  ],
+  "detail": "",
+  "failed": 73,
+  "previous_median_seconds": 150.0,
+  "recent_median_seconds": 145.0,
+  "runs": 742,
+  "source": "ok"
+ },
+ "push_budget_seconds": 300,
+ "push_log_keep_days": 30,
+ "slowest_files": [],
+ "window_days": 30,
+ "workspace_slug": "loregarden"
+}

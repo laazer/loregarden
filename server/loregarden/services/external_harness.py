@@ -77,6 +77,7 @@ from loregarden.services.parallel_stage import (
     reconcile_parallel_stage,
 )
 from loregarden.services.parent_own_work import owes_own_stages
+from loregarden.services.review_dispatch import members_called_for
 from loregarden.services.review_relens import (
     decide_lenses,
     record_relens_decisions,
@@ -390,7 +391,9 @@ def _begin_parallel_stage(
     # prevent — so a render failure may only reap what this pass opened
     # (lg-milestone-that-974 AC13/AC14).
     stamped: list[AgentRun] = []
-    for spec in stage_def.parallel_agents:
+    # On a resume `decisions` is empty, so the diff is asked again here: a
+    # member it does not call for was never opened and must not be on resume.
+    for spec in members_called_for(session, ticket, stage_def, stage_key):
         if (spec.agent_id, member_skill_name(stage_def, spec)) in skipped:
             continue
         latest = (

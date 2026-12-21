@@ -71,6 +71,7 @@ from loregarden.services.gates.gate_runner import GATE_EX_UNAVAILABLE, strip_ans
 from loregarden.services.git.git_automation_config import resolve_git_automation
 from loregarden.services.git.git_subprocess import run_git, scrubbed_git_env
 from loregarden.services.land_verify_checkouts import LAND_VERIFY_HOLDER_PREFIX, TREE_NAME
+from loregarden.services.land_verify_label import LAND_VERIFY_TRANSITION
 from loregarden.services.target_branch import target_branch_name
 from loregarden.services.temp_holders import held_holder
 from loregarden.services.toolchain_links import link_ignored_toolchains
@@ -98,10 +99,6 @@ LAND_VERIFY_TIMEOUT_SECONDS = 2700
 #: How long the capacity lease is held for, with the same reasoning.
 _LEASE_TTL_SECONDS = LAND_VERIFY_TIMEOUT_SECONDS + 300
 
-#: The gate transition a land verification's capacity lease is held under. The
-#: lease is how anyone outside this thread learns a landing is in line or
-#: running its tests (`landing_status`), so the name is shared, not re-spelled.
-LAND_VERIFY_TRANSITION = "land-verify"
 
 #: Where the configured commands learn what the land adds: the target's tip,
 #: which is the candidate merge's first parent. `server-tests.sh` reads it as
