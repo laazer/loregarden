@@ -26,6 +26,11 @@ describe("medianChange", () => {
 });
 
 describe("sortFileTimings", () => {
+  it("puts files with nothing earlier to compare after the rest, slowest first", () => {
+    const rows = [row("a.py", 25, null), row("b.py", 212, null), row("c.py", 10, 9)];
+    expect(sortFileTimings(rows, "change", true).map((r) => r.file)).toEqual(["c.py", "b.py", "a.py"]);
+  });
+
   const rows = [row("b.py", 10, 9), row("a.py", 30, 10), row("c.py", 50, null)];
 
   it("puts rows with nothing to compare last, in either direction", () => {

@@ -20,12 +20,13 @@ import { Button } from "../ui/Button";
 
 interface WorkspaceHeaderProps {
   workspaceSlug: string;
-  name: string;
   remote: UseQueryResult<WorkspaceRemote>;
   summary: UseQueryResult<TicketStatusSummary>;
   approvals: UseQueryResult<Approval[]>;
   /** Blocked tickets a person or an agent has to clear; undefined while loading. */
   blockedNeedingAction: number | undefined;
+  /** Parked tickets, all of them a person's; undefined while loading. */
+  parked: number | undefined;
   pullRequests: UseQueryResult<WorkspacePullRequests>;
 }
 
@@ -40,18 +41,18 @@ interface Stat {
 }
 
 /**
- * The top of the dashboard: the workspace's name, one sentence saying where it
- * stands, the board in five numbers, and the jumps a person catching up makes
+ * The top of the dashboard (the breadcrumb names the workspace): one sentence
+ * saying where it stands, the board in five numbers, and the jumps a person catching up makes
  * next. Branch cleanup reads a branch-triage snapshot, which walks every branch
  * in the repo, so it is fetched when the button is pressed rather than on load.
  */
 export function WorkspaceHeader({
   workspaceSlug,
-  name,
   remote,
   summary,
   approvals,
   blockedNeedingAction,
+  parked,
   pullRequests,
 }: WorkspaceHeaderProps) {
   const navigate = useNavigate();
@@ -100,13 +101,15 @@ export function WorkspaceHeader({
       key: "blocked",
       label: "Blocked",
       value: counts?.blocked,
+      // The rest wait on other tickets, so the sentence above counts fewer.
+      note: blockedNeedingAction && counts?.blocked ? `${blockedNeedingAction} waiting on you` : undefined,
       tone: "danger",
     },
     {
       key: "prs",
       label: "Open pull requests",
       value: prs?.length,
-      note: approved === undefined ? undefined : approved ? `${approved} approved` : "none approved",
+      note: !prs?.length ? undefined : approved ? `${approved} approved` : "none approved",
     },
     {
       key: "in_progress",
@@ -126,11 +129,11 @@ export function WorkspaceHeader({
     <>
       <header className="wsd-header">
         <div className="wsd-header-text">
-          <h1 className="wsd-title">{name}</h1>
           <p className="wsd-standing">
             {standingSentence({
               approvals: approvals.data?.length,
               blocked: blockedNeedingAction,
+              parked,
               pullRequests: prs,
             })}
           </p>

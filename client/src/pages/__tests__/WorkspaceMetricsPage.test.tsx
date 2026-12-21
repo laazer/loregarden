@@ -55,7 +55,7 @@ describe("WorkspaceMetricsPage", () => {
     mockMetrics.mockResolvedValue(live);
     renderMetrics();
 
-    const queue = await screen.findByRole("region", { name: /Merge queue check time/ });
+    const queue = await screen.findByRole("region", { name: /CI time per landing/ });
     expect(await within(queue).findByText("9m 5s")).toBeInTheDocument();
     expect(within(queue).getByText("+16%")).toHaveClass("wsm-change--slower");
     expect(within(queue).getByText(/7m 49s/)).toBeInTheDocument();
@@ -71,7 +71,7 @@ describe("WorkspaceMetricsPage", () => {
     });
     renderMetrics();
 
-    const chart = await screen.findByRole("img", { name: /Merge queue check time, daily median/ });
+    const chart = await screen.findByRole("img", { name: /CI time per landing, daily median/ });
     const xs = Array.from(chart.querySelectorAll("rect")).map((bar) => Number(bar.getAttribute("x")));
     // Four calendar days across the chart: the 3rd is empty, the 4th sits in the last slot.
     expect(xs).toEqual([1, 161, 481]);
@@ -81,14 +81,14 @@ describe("WorkspaceMetricsPage", () => {
     mockMetrics.mockResolvedValue(live);
     renderMetrics();
 
-    const table = await screen.findByRole("table", { name: "Pre-push test time per UTC day, newest first", hidden: true });
+    const table = await screen.findByRole("table", { name: "Test time per push per UTC day, newest first", hidden: true });
     const rows = () => within(table).getAllByRole("row", { hidden: true }).slice(1);
     expect(rows()).toHaveLength(14);
     expect(within(rows()[0]).getByText("2026-12-20")).toBeInTheDocument();
     expect(within(table).getByRole("columnheader", { name: "Median tests", hidden: true })).toBeInTheDocument();
     expect(findUsabilityProblems(document.body)).toEqual([]);
 
-    const pushSection = screen.getByRole("region", { name: /Pre-push test time/ });
+    const pushSection = screen.getByRole("region", { name: /Test time per push/ });
     const more = within(pushSection).getByRole("button", {
       name: `Show ${live.pre_push.days.length - 14} earlier days`,
       hidden: true,
@@ -132,12 +132,40 @@ describe("WorkspaceMetricsPage", () => {
     );
   });
 
+  it("lists the slowest first, without comparison columns, while no file has an earlier median", async () => {
+    mockMetrics.mockResolvedValue({
+      ...live,
+      file_timed_runs: 13,
+      slowest_files: Array.from({ length: 25 }, (_, i) => file(`tests/test_${i}.py`, i + 1, null, i + 1)),
+    });
+    renderMetrics();
+
+    const table = await screen.findByRole("table", { name: "Slowest test files in pre-push runs" });
+    expect(within(table).queryByRole("columnheader", { name: /Change|before/ })).toBeNull();
+    const rows = within(table).getAllByRole("row").slice(1);
+    expect(rows).toHaveLength(10);
+    expect(rows[0]).toHaveTextContent("tests/test_24.py");
+    fireEvent.click(screen.getByRole("button", { name: "Show 15 more" }));
+    expect(within(table).getAllByRole("row").slice(1)).toHaveLength(25);
+  });
+
+  it("names the workspace in the title, and the budget on its own line", async () => {
+    mockMetrics.mockResolvedValue(live);
+    renderMetrics();
+
+    expect(await screen.findByRole("heading", { level: 1, name: "Loregarden test times" })).toBeInTheDocument();
+    const push = await screen.findByRole("region", { name: /Test time per push/ });
+    expect(within(push).getByText("5m 0s budget")).toBeInTheDocument();
+    // The tallest day, not the budget that tops the scale.
+    expect(within(push).getByText(/^peak /)).not.toHaveTextContent("5m 0s");
+  });
+
   it("asks for another window and keeps the last one on screen while it loads", async () => {
     mockMetrics.mockResolvedValueOnce(live);
     let answer: (value: WorkspaceMetrics) => void = () => {};
     mockMetrics.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
     renderMetrics();
-    await screen.findByRole("img", { name: /Merge queue check time, daily median/ });
+    await screen.findByRole("img", { name: /CI time per landing, daily median/ });
 
     fireEvent.change(screen.getByRole("combobox", { name: "Window" }), { target: { value: "90" } });
 

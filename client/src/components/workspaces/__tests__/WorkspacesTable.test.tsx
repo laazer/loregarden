@@ -6,6 +6,7 @@ import { MemoryRouter } from "react-router-dom";
 import { canaryApi, type WorkspaceCanaries } from "../../../api/canaryApi";
 import { localInstancesApi } from "../../../api/localInstancesApi";
 import type { InstallState, WorkspaceIntegration } from "../../../api/localInstancesTypes";
+import { api } from "../../../api/client";
 import { ticketPath } from "../../../lib/appNavigation";
 import { pushToast } from "../../../state/toastStore";
 import canaryFixture from "../../../test/fixtures/prod-shape/canaries.json";
@@ -15,7 +16,14 @@ import { WorkspacesTable } from "../WorkspacesTable";
 jest.mock("../../../api/localInstancesApi", () => ({
   localInstancesApi: { integration: jest.fn(), installPullRequest: jest.fn() },
 }));
-jest.mock("../../../api/client", () => ({ api: { createWorkspaceRepository: jest.fn() } }));
+jest.mock("../../../api/client", () => ({
+  api: {
+    createWorkspaceRepository: jest.fn(),
+    approvals: jest.fn(),
+    tickets: jest.fn(),
+    ticketStatusSummary: jest.fn(),
+  },
+}));
 jest.mock("../../../api/canaryApi", () => ({
   ...jest.requireActual("../../../api/canaryApi"),
   canaryApi: { list: jest.fn(), workspace: jest.fn() },
@@ -32,6 +40,8 @@ jest.mock("../WorkspaceSetupDialog", () => ({
 
 const integrationApi = localInstancesApi.integration as jest.Mock;
 const installPullRequest = localInstancesApi.installPullRequest as jest.Mock;
+const mockApi = api as jest.Mocked<typeof api>;
+const status = (counts = {}) => ({ in_progress: 0, running: 0, awaiting: 0, queued: 0, ...counts }) as never;
 const listCanaries = canaryApi.list as jest.Mock;
 /** The API's own response over the prod-shape scenario: the live nights of 2026-12-06 to -09. */
 const canaries = canaryFixture as unknown as WorkspaceCanaries[];
@@ -83,16 +93,52 @@ beforeEach(() => {
   integrationApi.mockReset().mockImplementation(async (slug: string) => integrationFor(slug));
   installPullRequest.mockReset();
   listCanaries.mockReset().mockResolvedValue(canaries);
+  mockApi.approvals.mockReset().mockResolvedValue([]);
+  mockApi.tickets.mockReset().mockResolvedValue([]);
+  mockApi.ticketStatusSummary.mockReset().mockResolvedValue(status());
   (pushToast as jest.Mock).mockReset();
 });
 
 describe("WorkspacesTable", () => {
-  it("puts the workspaces that need something first, each name a link to its dashboard", async () => {
+  it("breaks a tie by what setup needs, each name a link to its dashboard", async () => {
     renderTable();
     await screen.findByText("AGENTS.md outdated");
     expect(names()).toEqual(["Blobert", "loregarden"]);
     expect(screen.getByRole("link", { name: "Blobert" })).toHaveAttribute("href", "/workspaces/blobert");
-    expect(screen.getByRole("columnheader", { name: /Needs/ })).toHaveAttribute("aria-sort", "descending");
+  });
+
+  it("leads with the workspace that has most waiting on a person, counted as its dashboard counts", async () => {
+    const stuck = (workspace_slug: string, state: string, blocked_on: string | null) => ({ workspace_slug, state, blocked_on });
+    mockApi.approvals.mockResolvedValue([{ workspace_slug: "loregarden" }] as never);
+    mockApi.tickets.mockResolvedValue([
+      stuck("loregarden", "blocked", "person"),
+      stuck("loregarden", "parked", null),
+      // Waiting on other tickets is nobody's to clear here.
+      stuck("blobert", "blocked", "tickets"),
+      stuck("blobert", "blocked", "agent"),
+    ] as never);
+    mockApi.ticketStatusSummary.mockImplementation(async (slug) =>
+      slug === "loregarden" ? status({ in_progress: 123 }) : status({ in_progress: 19, running: 1, queued: 2 }),
+    );
+    renderTable();
+
+    expect(await screen.findByText("1 approval · 1 blocked · 1 parked")).toBeInTheDocument();
+    await screen.findByText("AGENTS.md outdated");
+    // Blobert's setup problem no longer outranks what waits on a person.
+    expect(names()).toEqual(["loregarden", "Blobert"]);
+    expect(screen.getByRole("columnheader", { name: /Waiting on you/ })).toHaveAttribute("aria-sort", "descending");
+    const [, loregarden, blobert] = screen.getAllByRole("row");
+    expect(within(loregarden).getByText("3")).toBeInTheDocument();
+    expect(loregarden).toHaveTextContent("123 all idle");
+    expect(blobert).toHaveTextContent("1 blocked");
+    expect(blobert).toHaveTextContent("19 1 running, 2 queued");
+  });
+
+  it("says what waits on you did not load rather than showing nothing waiting", async () => {
+    mockApi.approvals.mockRejectedValue(new Error("server unreachable"));
+    renderTable();
+    expect(await screen.findAllByText("Not loaded")).toHaveLength(2);
+    expect(screen.queryByText("Nothing")).not.toBeInTheDocument();
   });
 
   it("opens a pull request only after confirming, then shows its link in place of the button", async () => {
@@ -225,13 +271,13 @@ describe("WorkspacesTable canary column", () => {
     expect(screen.getByText(/Off for this workspace \(its profile sets canary.enabled: false\)/)).toBeInTheDocument();
   });
 
-  it("leaves a reason every workspace shares out of the rows, for the page to say once", async () => {
+  it("drops the column when canaries are off for every workspace", async () => {
     const sandboxed = canaries.map((h) => ({ ...h, switch: "sandbox" as const }));
     listCanaries.mockResolvedValue(sandboxed);
     renderTable();
-    await screen.findByText(/Failed at ac_gate/, { selector: ".canary-outcome" });
+    await waitFor(() => expect(screen.queryByRole("columnheader", { name: /Canary/ })).toBeNull());
 
-    expect(screen.queryByText(/sandbox/)).toBeNull();
+    expect(screen.queryByText(/Failed at ac_gate/)).toBeNull();
     expect(serverWideOff(sandboxed)).toBe("Not run on a sandbox server.");
     expect(serverWideOff(canaries)).toBeNull();
     expect(serverWideOff([])).toBeNull();

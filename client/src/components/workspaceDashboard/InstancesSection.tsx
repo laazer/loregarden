@@ -22,7 +22,10 @@ interface InstancesSectionProps {
 /** "What is running from this repo, and where do I open it?" Stop is the one action. */
 export function InstancesSection({ workspaceSlug, now }: InstancesSectionProps) {
   const { instances, stop, stopping } = useLocalInstances(true);
-  const mine = (instances.data?.instances ?? []).filter((instance) => instance.project === workspaceSlug);
+  const all = (instances.data?.instances ?? []).filter((instance) => instance.project === workspaceSlug);
+  // An exited instance runs nothing: 16 of loregarden's 18 were (2026-12-21).
+  const mine = all.filter((instance) => instance.state !== "exited");
+  const exited = all.length - mine.length;
 
   return (
     <DashboardSection
@@ -35,7 +38,8 @@ export function InstancesSection({ workspaceSlug, now }: InstancesSectionProps) 
       emptyMessage={
         <>
           Nothing is running from {workspaceSlug}.{" "}
-          <Link to={workspacesPath("instances")}>Launch one from Instances</Link>.
+          <Link to={workspacesPath("instances")}>Launch one from Instances</Link>
+          {exited > 0 ? `, which also keeps ${exited} exited.` : "."}
         </>
       }
       skeletonRows={2}
@@ -58,7 +62,7 @@ export function InstancesSection({ workspaceSlug, now }: InstancesSectionProps) 
               <span className={`wsd-tag wsd-tag--instance-${instance.state}`}>{STATE_LABELS[instance.state]}</span>
               <span className="wsd-row-where">{formatRelativeAge(instance.started_at, now) || "just now"}</span>
               {instance.last_error ? <span className="wsd-danger">{instance.last_error}</span> : null}
-              {instance.managed && instance.state !== "exited" ? (
+              {instance.managed ? (
                 <Button
                   variant="secondary"
                   compact
@@ -73,6 +77,11 @@ export function InstancesSection({ workspaceSlug, now }: InstancesSectionProps) 
           </li>
         ))}
       </ul>
+      {exited > 0 ? (
+        <p className="wsd-note">
+          <Link to={workspacesPath("instances")}>{exited} exited, on Instances</Link>
+        </p>
+      ) : null}
     </DashboardSection>
   );
 }
