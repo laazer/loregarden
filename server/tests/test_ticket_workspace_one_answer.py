@@ -218,8 +218,13 @@ MIN_FILES_SCANNED = 500
 #: (`workspace_id: str`, not nullable), a transient canary's retry creating its
 #: fresh tickets in the run's workspace. Main `7f9826c092` measures 54 and the
 #: diff adds this one lookup and no other: package growth, not reach.
+#: 56 adds `services/operations/retrieval_operations`'s
+#: `session.get(Workspace, run.workspace_id)` on an `AgentRun` receiver
+#: (`workspace_id: str`, not nullable), the find-code tool resolving the calling
+#: run's workspace. Main `14e2031d04` measures 55 and the diff adds this one
+#: lookup and no other: package growth, not reach.
 #: Move this number only with that distinction measured and written down.
-NON_NULLABLE_RECEIVER_LOOKUPS = 55
+NON_NULLABLE_RECEIVER_LOOKUPS = 56
 
 #: Receiver prefixes the walk must see through, because real sites use them.
 #: Spelled as a comment rather than a list: `self.ticket`, `orch.ticket` and

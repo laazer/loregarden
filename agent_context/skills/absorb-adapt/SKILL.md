@@ -40,6 +40,12 @@ repo root); query it with `sqlite3`.
   counts the passes. The same invariant on several tickets is a writer the guard
   does not cover. Also look for repairs with no invariant behind them: a
   `fix(...)` commit whose state has no entry in `invariant_registry.py`.
+- **`agent_runs.tree_scans_json`** — searches that covered at least half the
+  repository instead of using the index, each with its command and `files`.
+  Count only rows with `tree_scans_recorded_at` set; earlier runs were never
+  looked at. `run_retrievals` is the other side: index lookups (`step='index'`)
+  and whole files charged to the run (`documents_granted`, `documents_refused`).
+  A stage that scans and never looks up is not being told where code is.
 - **`auto_fix_attempts`** — `attempt_number` by gate. A gate needing several
   self-heal attempts is a gate whose failure text agents cannot act on.
 - **`approvals`** — where humans intervene, and on what. **Trap:** auto-approved

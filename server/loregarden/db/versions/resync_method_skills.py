@@ -62,7 +62,7 @@ def m_resync_method_skills(conn: Connection) -> None:
         logger.warning("no skills tables; absorb-adapt and vulcan were not resynced")
         return
     for slug in RESYNCED_SKILLS:
-        _resync(conn, slug)
+        resync_skill(conn, slug, "Resynced to agent_context/skills (fix-churn hand-off)")
 
 
 def _other_owners(conn: Connection, skill_id: str) -> list[str]:
@@ -74,7 +74,8 @@ def _other_owners(conn: Connection, skill_id: str) -> list[str]:
     return sorted(row[0] for row in rows if row[0] not in allowed)
 
 
-def _resync(conn: Connection, slug: str) -> None:
+def resync_skill(conn: Connection, slug: str, note: str) -> None:
+    """Make one skill's live row equal its file; later skill edits reuse this."""
     path = skill_seed_root() / slug / "SKILL.md"
     try:
         parsed = parse_skill_markdown(slug, path.read_text(encoding="utf-8"))
@@ -139,7 +140,7 @@ def _resync(conn: Connection, slug: str) -> None:
             "skill_id": row["id"],
             "version": version,
             "snapshot": json.dumps(snapshot),
-            "note": "Resynced to agent_context/skills (fix-churn hand-off)",
+            "note": note,
             "now": now,
         },
     )

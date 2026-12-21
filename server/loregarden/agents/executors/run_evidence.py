@@ -20,6 +20,7 @@ from pathlib import Path
 
 from loregarden.agents.cli_invocation import CliInvocation
 from loregarden.agents.executors.read_paths import record_read_paths
+from loregarden.agents.executors.tree_scan import record_tree_scans
 from loregarden.agents.usage_absent import (  # noqa: F401 - re-export for callers
     ensure_terminal_usage_status,
     mark_interrupted_usage_if_cli_evidence,
@@ -167,6 +168,7 @@ def record_run_evidence(
     """
     record_changed_paths(session, run, repo_root, paths_before)
     record_read_paths(session, run, stdout, repo_root)
+    record_tree_scans(session, run, stdout, repo_root)
     record_usage(session, run, stdout=stdout, invocation=invocation)
 
 
