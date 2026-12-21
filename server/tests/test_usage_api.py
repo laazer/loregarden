@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 import time
 from datetime import datetime, timedelta, timezone
@@ -145,6 +146,52 @@ def test_claude_oauth_ignores_cached_file_holding_captured_terminal_output(tmp_p
     oauth = usage_service._claude_oauth()
 
     assert oauth is None
+
+
+def _token_file_warnings(caplog) -> list[str]:
+    return [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == usage_service.__name__ and record.levelno == logging.WARNING
+    ]
+
+
+@pytest.mark.parametrize("content", [None, "", " \n"], ids=["missing", "empty", "blank"])
+def test_a_token_file_with_nothing_saved_is_no_token_and_no_warning(
+    tmp_path, monkeypatch, caplog, content
+):
+    path = tmp_path / "token"
+    if content is not None:
+        path.write_text(content, encoding="utf-8")
+    monkeypatch.setattr(usage_service, "claude_oauth_token_file_path", lambda: path)
+
+    assert usage_service._read_claude_oauth_token_file() is None
+    assert _token_file_warnings(caplog) == []
+
+
+@pytest.mark.parametrize("content", ["two words", "caf\u00e9"], ids=["whitespace", "non-ascii"])
+def test_a_token_file_holding_no_bare_token_warns_without_printing_it(
+    tmp_path, monkeypatch, caplog, content
+):
+    path = tmp_path / "token"
+    path.write_text(content, encoding="utf-8")
+    monkeypatch.setattr(usage_service, "claude_oauth_token_file_path", lambda: path)
+
+    assert usage_service._read_claude_oauth_token_file() is None
+    [warning] = _token_file_warnings(caplog)
+    assert str(path) in warning and content not in warning
+
+
+def test_a_token_file_that_cannot_be_read_is_no_token_and_says_why(tmp_path, monkeypatch, caplog):
+    path = tmp_path / "token"
+    path.write_text("saved-token", encoding="utf-8")
+    monkeypatch.setattr(usage_service, "claude_oauth_token_file_path", lambda: path)
+
+    with patch.object(Path, "read_text", side_effect=PermissionError("denied")):
+        assert usage_service._read_claude_oauth_token_file() is None
+
+    [warning] = _token_file_warnings(caplog)
+    assert str(path) in warning and "denied" in warning
 
 
 def test_claude_login_diagnosis_distinguishes_logged_out_from_unreadable():
