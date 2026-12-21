@@ -240,6 +240,17 @@ def test_no_single_batched_read_binds_more_than_one_chunk(
 # --- C2: the growth curve -----------------------------------------------------
 
 
+@pytest.mark.slow(
+    reason="it commits two whole plans — the 121-item reference and its 241-item double, "
+    "362 tickets through ticket_service.create_ticket, which this ticket scopes out of "
+    "further reduction as the honest part. Measured 2026-12-21 on this tree: 1.41s and "
+    "2.95s for the two commits against 0.04s for everything else in the test, so there is "
+    "no harness cost to trim; one reference commit alone is 1.41s, so no pair of commits "
+    "fits a 2s budget. Committing smaller plans instead would be the fixture that cannot "
+    "see the defect: the quadratic is edges x reachable graph, and shrinking the plan "
+    "shrinks both factors (same-items-twice-the-edges measures 1.47x under the defect and "
+    "passes this test's own 2.5x bar)."
+)
 def test_statements_grow_linearly_in_the_plans_edges(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path_factory,
