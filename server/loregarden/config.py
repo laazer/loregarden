@@ -301,7 +301,8 @@ class Settings(BaseSettings):
     # Restages one entry may take (base moved, push refused) before it fails.
     merge_queue_max_attempts: int = 6
     # Automatic retries one entry may spend on recoverable stops (checks timed
-    # out, a flaky check, a failed base fetch) before its card asks a person
+    # out, a flaky check, a failed base fetch, a merge call GitHub answered
+    # with a 5xx) before its card asks a person
     # (`merge_queue_stop_reasons`). 2 because, in the 30 days to 2026-12-04,
     # one PR's suite-time check failed twice on a tree that then landed.
     merge_queue_auto_retries: int = 2

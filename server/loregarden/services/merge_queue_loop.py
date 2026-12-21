@@ -65,7 +65,9 @@ the loop reports it as `EntryGone` and moves on.
 `MergeQueueStopReason`, written on the entry and its card with the action to
 take. The few a person was shown not to be needed for (checks timed out, a
 known-flaky check, a failed base fetch) restage on their own first, bounded by
-`merge_queue_auto_retries` (`merge_queue_stop_reasons`).
+`merge_queue_auto_retries` (`merge_queue_stop_reasons`). A merge call GitHub
+answered with a 5xx, or not at all, spends the same bound but keeps its staged
+commit: the merge is asked for again next cycle, with no new CI.
 
 Nothing here returns False, [] or {} for a failure it would also return on
 success.
@@ -846,18 +848,20 @@ class MergeQueueLoop:
         try:
             self.github.merge(entry.pr_number, entry.staged_sha)
         except MergeFailed as exc:
-            return self._merge_refused(entry, str(exc))
+            return self._merge_refused(entry, exc)
         return self._confirm_merged(entry)
 
-    def _merge_refused(self, entry: MergeQueueEntry, why: str) -> bool:
+    def _merge_refused(self, entry: MergeQueueEntry, error: MergeFailed) -> bool:
         """The merge call failed. Only GitHub knows whether it merged anyway, so ask.
 
         `gh pr merge` can land and still error: a 504 on it, or on the read
         that confirms it. The landing moves the base, so reading the error as a
         refusal restaged a merged PR (laazer/loregarden#1048). Merged settles
-        as merged; unanswered stays MERGING for `_resume_merging`; only an open
-        PR was refused, and then a moved base restages and anything else stops.
+        as merged; unanswered stays MERGING for `_resume_merging`. An open PR
+        did not merge: a moved base restages, a server error is asked again
+        (`_merge_unanswered`), and anything else is a refusal and stops.
         """
+        why = str(error)
         try:
             pr = self.github.read_pull_request(entry.pr_number)
         except GitHubReadError as exc:
@@ -877,12 +881,48 @@ class MergeQueueLoop:
             if not self._relabel(entry, MergeQueueState.MERGING, MergeQueueState.TESTING):
                 return self._gone(entry, "after GitHub refused the merge")
             return self._restage(entry, f"GitHub refused the merge as the base moved: {why}")
+        if not error.judged:
+            return self._merge_unanswered(entry, why)
         return self._stop(
             entry,
             MergeQueueState.MERGING,
             MergeQueueState.FAILED,
             reason=MergeQueueStopReason.MERGE_REFUSED,
             detail=f"GitHub refused to merge {entry.staged_sha[:12]}: {why}",
+        )
+
+    def _merge_unanswered(self, entry: MergeQueueEntry, why: str) -> bool:
+        """GitHub errored on the merge call: ask again on the same commit, or stop once spent.
+
+        The entry stays MERGING with what it staged. `_resume_merging` reads the
+        PR next cycle, so a merge that lands late still settles as merged, and
+        an open one goes back through `_wait` and `_land`, which re-check the
+        head, the checks and the base before asking again.
+        """
+        bound = settings.merge_queue_auto_retries
+        if not retries_left(entry, MergeQueueStopReason.MERGE_UNANSWERED):
+            return self._stop(
+                entry,
+                MergeQueueState.MERGING,
+                MergeQueueState.FAILED,
+                reason=MergeQueueStopReason.MERGE_UNANSWERED,
+                detail=f"GitHub errored when asked to merge {entry.staged_sha[:12]}, and "
+                f"the entry's {bound} automatic retries are spent: {why}",
+            )
+        spent = entry.auto_retries + 1
+        detail = f"GitHub errored on the merge; asking again ({spent}/{bound}): {why}"
+        logger.warning("Merge queue: PR #%s: %s", entry.pr_number, detail)
+        self.report.actions.append(f"PR #{entry.pr_number}: {detail}")
+        return self._hold(
+            entry,
+            MergeQueueState.MERGING,
+            when="while its merge was to be asked for again",
+            wait=MergeQueueWait.GITHUB_UNREACHABLE,
+            auto_retries=spent,
+            stop_reason=MergeQueueStopReason.MERGE_UNANSWERED,
+            # The checks passed; the time they took must not time out the retry.
+            testing_started_at=utcnow(),
+            detail=detail,
         )
 
     def _confirm_merged(self, entry: MergeQueueEntry) -> bool:
