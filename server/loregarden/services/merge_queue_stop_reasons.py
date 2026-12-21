@@ -13,6 +13,11 @@ measured over the 86 stops in the 30 days to 2026-12-04):
   later with the same tree.
 - ``BASE_FETCH_FAILED``: ``git fetch origin`` refused while staging. None in
   the window, but it is a network read, and it reads nothing about the change.
+- ``MERGE_UNANSWERED``: the merge call got a 5xx or no connection, and the PR is
+  still open on an unmoved base. laazer/loregarden#1546 stopped on one ``502 Bad
+  Gateway`` on 2026-12-21 with every check green. This one alone does not
+  restage: the merge is asked for again on the same tested commit, so it costs
+  no CI (`MergeQueueLoop._merge_unanswered`).
 
 Retried before this, and still bounded where they are: a base that moved
 (restage, `merge_queue_max_attempts`), a failed push (the same bound), and a
@@ -21,7 +26,9 @@ check whose runner died (re-run once, `merge_queue_failures`).
 **Not retried.** A test failure: 12 of 58 landed later with the same tree, but
 46 needed new code, and nothing tells the two apart before a re-run. Not
 conflicts, tree mismatches, or refusals either: nothing showed them to be
-transient.
+transient. A refusal is GitHub's judgement of the PR (a 4xx, a branch rule); a
+server error on the same call judged nothing and is ``MERGE_UNANSWERED``
+(`pull_request_merge.merge_failure` tells them apart).
 """
 
 from __future__ import annotations
@@ -36,7 +43,7 @@ from loregarden.models.domain import MergeQueueEntry, MergeQueueStopReason
 class StopPolicy:
     #: The next thing a person does, in words for the card.
     action: str
-    #: Whether the loop re-stages the entry itself first, within the bound.
+    #: Whether the loop retries the entry itself first, within the bound.
     retryable: bool = False
 
 
@@ -86,6 +93,12 @@ STOP_POLICIES: dict[MergeQueueStopReason, StopPolicy] = {
     MergeQueueStopReason.MERGE_REFUSED: StopPolicy(
         "GitHub refused the merge. Read its words in the reason, fix the branch rule, "
         "permission or head on GitHub, then retry."
+    ),
+    MergeQueueStopReason.MERGE_UNANSWERED: StopPolicy(
+        "GitHub kept erroring or could not be reached when asked to merge, and the "
+        "automatic retries are spent. Nothing was found wrong with the PR: check "
+        "githubstatus.com and that the PR is still open, then retry.",
+        retryable=True,
     ),
     MergeQueueStopReason.MERGE_UNCONFIRMED: StopPolicy(
         "GitHub accepted the merge but reports the PR unmerged. Look at the PR on GitHub; "

@@ -40,6 +40,7 @@ STOP_PATHS: frozenset[tuple[str, str]] = frozenset(
         ("_checks_failed", "failed_checks_reason([r.name for r in failing])"),
         ("_land", "MergeQueueStopReason.TREE_MISMATCH"),
         ("_merge_refused", "MergeQueueStopReason.MERGE_REFUSED"),
+        ("_merge_unanswered", "MergeQueueStopReason.MERGE_UNANSWERED"),
         ("_confirm_merged", "MergeQueueStopReason.MERGE_UNCONFIRMED"),
         ("_confirm_merged", "MergeQueueStopReason.LANDED_DIFFERENT_TREE"),
         ("_closed_outside", "MergeQueueStopReason.CLOSED_OUTSIDE_QUEUE"),
@@ -150,6 +151,7 @@ def test_the_retryable_classes_are_exactly_the_ones_shown_to_recover():
         MergeQueueStopReason.CHECKS_TIMED_OUT,
         MergeQueueStopReason.FLAKY_CHECK_FAILED,
         MergeQueueStopReason.BASE_FETCH_FAILED,
+        MergeQueueStopReason.MERGE_UNANSWERED,
     }
 
 
@@ -173,6 +175,9 @@ def test_a_failure_is_flaky_only_when_every_failing_check_is_known_flaky(failing
         (MergeQueueStopReason.CHECKS_TIMED_OUT, 1, 1),
         (MergeQueueStopReason.CHECKS_TIMED_OUT, 2, 0),
         (MergeQueueStopReason.CHECKS_TIMED_OUT, 5, 0),
+        (MergeQueueStopReason.MERGE_UNANSWERED, 0, 2),
+        (MergeQueueStopReason.MERGE_UNANSWERED, 2, 0),
+        (MergeQueueStopReason.MERGE_REFUSED, 0, 0),
         (MergeQueueStopReason.CHECKS_FAILED, 0, 0),
         (MergeQueueStopReason.CONFLICT, 0, 0),
     ],
