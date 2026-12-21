@@ -1056,3 +1056,28 @@ def test_a_plan_workspace_deleted_after_it_was_set_is_refused_before_anything_is
     assert "names no workspace in this database" in str(caught.value)
     assert len(tickets_in(db_session)) == before
     assert service.get_session(session_id).status == TicketStudioSessionStatus.DRAFT
+
+
+def test_a_document_on_a_ticket_outside_the_plan_is_refused_before_anything_is_created(
+    db_session, plan_workspaces
+):
+    """The document pass runs last, so reaching it with no ticket to write on would
+    leave the items landed and the session unable to finish."""
+    service, session_id = make_plan_session(
+        db_session,
+        [
+            draft_item("m-1", work_item_type=WorkItemType.MILESTONE),
+            draft_item("a", parent_ref="m-1"),
+        ],
+        documents=[
+            {"ref": "doc-1", "ticket_ref": "ghost", "title": "Phasing", "summary": "Phases"}
+        ],
+    )
+    before = len(tickets_in(db_session))
+
+    with pytest.raises(ValueError) as refusal:
+        service.commit_session(session_id)
+
+    assert "doc-1" in str(refusal.value) and "'ghost'" in str(refusal.value)
+    assert len(tickets_in(db_session)) == before
+    assert service.get_session(session_id).status == TicketStudioSessionStatus.DRAFT

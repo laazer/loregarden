@@ -24,6 +24,7 @@ from loregarden.services.merge_queue_stop_reasons import (
     retries_left,
     stop_policy,
 )
+from tests.source_ast import parse_source
 
 SERVICES = pathlib.Path(merge_queue_loop.__file__).parent
 
@@ -111,17 +112,27 @@ def test_the_listed_stop_paths_name_every_reason_there_is():
 
 
 def test_only_the_stop_writers_end_an_entry_and_each_records_its_reason():
-    """A transition into FAILED or TIMED_OUT anywhere else would skip the reason and card."""
+    """A transition into FAILED or TIMED_OUT anywhere else would skip the reason and card.
+
+    An offender names both `transition` and `MergeQueueState`, so a file without them
+    is not parsed: 8 of 961 have both, and parsing the rest took 4-7s on CI.
+    """
     offenders = []
+    writers_seen = set()
     for path in sorted(SERVICES.rglob("*.py")):
-        tree = ast.parse(path.read_text())
+        source = path.read_text()
+        if "transition" not in source or "MergeQueueState" not in source:
+            continue
+        tree = parse_source(source, str(path))
         for func in _functions(tree):
             for call in _calls(func, "transition"):
                 if _keyword(call, "state") not in _TERMINAL:
                     continue
+                writers_seen.add(func.name)
                 if func.name not in STOP_WRITERS or _keyword(call, "stop_reason") is None:
                     offenders.append(f"{path.name}:{func.name}:{call.lineno}")
     assert offenders == []
+    assert writers_seen, "the scan read no file that ends an entry, so it checked nothing"
 
 
 def test_every_reason_has_an_action_for_the_card():

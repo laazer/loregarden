@@ -9,7 +9,8 @@ no queue entry holds it, and the control plane does not know it exists: a hand
 push writes no landing row, so the remote ref is the only state there is.
 
 So the ref is what this reads. A candidate is a remote-tracking ref under
-`refs/remotes/origin/` that is **not merged into `origin/main`** and whose tip
+`refs/remotes/origin/` that is **not merged into the workspace's base branch
+on origin** (`base_branch`: `main` here, `master` in loremaker) and whose tip
 carries a `Ticket:` trailer naming a ticket this workspace still has open. The
 trailer is what separates 8 refs from 400: the abandoned `claude/*` branches of
 months past carry none, and a squash-merged branch's ticket is `done`.
@@ -50,6 +51,7 @@ from loregarden.models.domain import (
 from loregarden.models.domain.merge_queue_enums import MERGE_QUEUE_TERMINAL_STATES
 from loregarden.services.active_workspaces import active_workspaces
 from loregarden.services.delivered_by_trailer import TICKET_TRAILER
+from loregarden.services.git.git_automation_config import base_branch
 from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.invariants import Invariant, Violation
 from loregarden.services.workspace_paths import resolve_workspace_root
@@ -73,13 +75,14 @@ _LIVE_TICKET_STATES = (
 _FIELD = "\x1f"
 _RECORD = "\x1e"
 
-#: Refs that are the remote's own HEAD or default branch, never a ticket's work.
-_NOT_WORK = ("origin", "origin/main", "origin/HEAD")
+#: The remote's own HEAD, under both spellings git gives it; never a ticket's
+#: work. The base branch needs no entry: `--no-merged` already leaves it out.
+_REMOTE_HEAD = ("origin", "origin/HEAD")
 
 
 @dataclass(frozen=True)
 class _Candidate:
-    """A remote ref ahead of main whose tip names a ticket."""
+    """A remote ref ahead of the base whose tip names a ticket."""
 
     ref: str
     head_sha: str
@@ -97,13 +100,13 @@ def _parse_pushed_at(raw: str) -> datetime | None:
         return None
 
 
-def _unmerged_refs(root: Path) -> list[_Candidate] | None:
-    """Every ref under `refs/remotes/origin/` not merged into `origin/main`.
+def _unmerged_refs(root: Path, base: str) -> list[_Candidate] | None:
+    """Every ref under `refs/remotes/origin/` not merged into `base`.
 
     One git call for the whole repository: `--no-merged` does the ancestry
     filtering inside git, and `%(contents)` brings each tip's message back with
     it, so 400 refs cost one process instead of 800. Returns None when git could
-    not answer — a repository mid-fetch, a missing `origin/main` — which is
+    not answer — a repository mid-fetch, a `base` never fetched — which is
     undecided, not empty.
     """
     fields = (
@@ -114,7 +117,7 @@ def _unmerged_refs(root: Path) -> list[_Candidate] | None:
         [
             "for-each-ref",
             "--no-merged",
-            "origin/main",
+            base,
             f"--format={fields}",
             "refs/remotes/origin/",
         ],
@@ -138,7 +141,7 @@ def _unmerged_refs(root: Path) -> list[_Candidate] | None:
         if len(parts) < 4:
             continue  # the trailing fragment after the last record separator
         ref, sha, pushed, message = parts[0], parts[1], parts[2], parts[3]
-        if ref in _NOT_WORK or not sha:
+        if ref in _REMOTE_HEAD or not sha:
             continue
         # The one reader of a bare `Ticket:` line in the tree. A second
         # spelling here read `Ticket: lg-example-77.` as a name with the period
@@ -165,7 +168,7 @@ def _live_entry_heads(session: Session, workspace_id: str) -> list[str]:
     ]
 
 
-def _graded_shas(root: Path, entry_heads: list[str]) -> set[str] | None:
+def _graded_shas(root: Path, entry_heads: list[str], base: str) -> set[str] | None:
     """Every commit the live entry heads reach, so a tip one was cut from counts.
 
     One `rev-list` per live head — a handful at most — rather than one
@@ -180,7 +183,7 @@ def _graded_shas(root: Path, entry_heads: list[str]) -> set[str] | None:
     reached: set[str] = set(entry_heads)
     for head in entry_heads:
         result = run_git(
-            ["rev-list", head, "--not", "origin/main"],
+            ["rev-list", head, "--not", base],
             cwd=root,
             capture_output=True,
             text=True,
@@ -245,20 +248,21 @@ def _could_have_pushed(root: Path) -> bool:
 
 
 def pushed_branches_without_a_pull_request(session: Session) -> list[Violation]:
-    """Remote refs ahead of main, naming a live ticket, that no entry is grading."""
+    """Remote refs ahead of the base branch, naming a live ticket, that no entry is grading."""
     violations: list[Violation] = []
     # Archived: a person said the workspace is finished with, so nothing in it is graded.
     for workspace in active_workspaces(session):
         root = resolve_workspace_root(workspace)
         if not _could_have_pushed(root):
             continue
-        candidates = _unmerged_refs(root)
+        base = f"origin/{base_branch(workspace)}"
+        candidates = _unmerged_refs(root, base)
         if candidates is None:
             continue  # retryable: git could not answer this pass
         if not candidates:
             continue
         entry_heads = _live_entry_heads(session, workspace.id)
-        graded = _graded_shas(root, entry_heads)
+        graded = _graded_shas(root, entry_heads, base)
         if graded is None:
             continue  # retryable: git could not answer this pass
         for candidate in candidates:
@@ -278,7 +282,7 @@ def pushed_branches_without_a_pull_request(session: Session) -> list[Violation]:
                     ticket_id=ticket.id,
                     entered_at=candidate.pushed_at,
                     detail=(
-                        f"{candidate.ref} is ahead of origin/main at {candidate.head_sha[:12]} for "
+                        f"{candidate.ref} is ahead of {base} at {candidate.head_sha[:12]} for "
                         f"{candidate.ticket_external_id} ({ticket.state.value}), and no live "
                         f"merge-queue entry grades it or anything cut from it"
                     ),
@@ -296,7 +300,7 @@ EVERY_PUSHED_BRANCH_REACHES_A_PULL_REQUEST = Invariant(
     name="every_pushed_branch_reaches_a_pull_request",
     ticket="lg-carry-product-3387",
     statement=(
-        "every remote branch ahead of main for a live ticket is graded by a merge-queue entry"
+        "every remote branch ahead of the base branch for a live ticket is graded by a merge-queue entry"
     ),
     detect=pushed_branches_without_a_pull_request,
     repair=None,
