@@ -44,6 +44,7 @@ from loregarden.services.dependency_readiness import (
 )
 from loregarden.services.orchestrator_decisions import record_orchestrator_decision
 from loregarden.services.tickets.ticket_dependencies import (
+    LazyWaitGraph,
     TicketDependencyService,
     resolve_prerequisites,
 )
@@ -205,10 +206,15 @@ def link_reported_prerequisites(session: Session, ticket: Ticket, refs: Sequence
     could not be linked, one line each; empty when every ref was linked."""
     problems: list[str] = []
     dependencies = TicketDependencyService(session)
+    # One graph for the call, folded per accepted edge, so two refs that close a
+    # loop only between them are still refused (lg-carry-product-3348 C11).
+    waits = LazyWaitGraph(session)
     for ref in refs:
         try:
             (prerequisite,) = resolve_prerequisites(session, [ref])
-            dependencies.add_dependency(ticket.id, prerequisite.id, created_by="agent")
+            dependencies.add_dependency(
+                ticket.id, prerequisite.id, created_by="agent", graph=waits.graph()
+            )
         except ValueError as exc:
             problems.append(f"{ref}: {exc}")
     return problems

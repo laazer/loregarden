@@ -131,7 +131,11 @@ def refuse_reparent_onto_a_prerequisite(
 
 
 def refuse_prerequisites_for_new_child(
-    session: Session, parent_id: str | None, prerequisites: Sequence[Ticket]
+    session: Session,
+    parent_id: str | None,
+    prerequisites: Sequence[Ticket],
+    *,
+    waits: LazyWaitGraph | None = None,
 ) -> None:
     """Raise before a ticket is created under ``parent_id`` if one of its
     prerequisites would close a loop of waits.
@@ -141,14 +145,22 @@ def refuse_prerequisites_for_new_child(
     the ticket is written, so a refusal leaves nothing behind. lg-milestone-
     that-2596 was committed first and refused after, and stayed as an ordinary
     child of its source with no finding recorded.
+
+    ``waits`` is the create's own wait graph, so asking this of five
+    prerequisites costs one read rather than five: the same question over the
+    same graph, which `create_ticket` then hands to `add_dependency`
+    (lg-carry-product-3348 C11).
     """
     if parent_id is None:
         return
-    ancestors = {parent_id} | ancestor_ids(session, parent_id)
+    if not prerequisites:
+        return
+    graph = (waits or LazyWaitGraph(session)).graph()
+    ancestors = {parent_id} | graph.ancestors(parent_id)
     for prerequisite in prerequisites:
         if prerequisite.id in ancestors:
             raise ValueError(ANCESTOR_WAIT_REFUSED)
-        path = wait_path(session, prerequisite.id, ancestors)
+        path = graph.wait_path(prerequisite.id, ancestors)
         if path:
             raise DependencyCycleError(
                 f"{prerequisite.external_id} already waits for {path[-1]} "

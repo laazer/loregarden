@@ -25,6 +25,7 @@ from loregarden.services.initiative_coverage import initiatives_tracking
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.piece_model import PieceFields, resolve_new_piece
 from loregarden.services.tickets.ticket_dependencies import (
+    LazyWaitGraph,
     TicketDependencyService,
     refuse_prerequisites_for_new_child,
 )
@@ -261,8 +262,12 @@ class TicketService:
             workspace_slug=workspace_slug,
         )
 
+        # One wait graph for the whole create: the refusal below asks it once per
+        # prerequisite and the writer below asks it again per edge, which was two
+        # whole-database reads per prerequisite (lg-carry-product-3348 C11).
+        waits = LazyWaitGraph(self.session)
         # Every refusal before the first commit, so a refused create leaves nothing.
-        refuse_prerequisites_for_new_child(self.session, parent_ticket_id, depends_on)
+        refuse_prerequisites_for_new_child(self.session, parent_ticket_id, depends_on, waits=waits)
         self.session.add(ticket)
         if on_insert is not None:
             try:
@@ -277,9 +282,17 @@ class TicketService:
         ticket = self.session.get(Ticket, ticket_id) or ticket
 
         # A new ticket has no dependents yet, so no edge from it can close a cycle.
+        # The graph is the one `refuse_prerequisites_for_new_child` already asked,
+        # and it deliberately predates this row: the only loop an edge from a new
+        # ticket can close runs through its ancestors, and that is the stricter,
+        # earlier form of the same two checks, asked above before anything was
+        # written. Re-reading the database here would answer the same question a
+        # second time per prerequisite.
         dependencies = TicketDependencyService(self.session)
         for prerequisite in depends_on:
-            dependencies.add_dependency(ticket.id, prerequisite.id, created_by=created_by)
+            dependencies.add_dependency(
+                ticket.id, prerequisite.id, created_by=created_by, graph=waits.graph()
+            )
 
         if work_item_type in WORKFLOW_WORK_ITEM_TYPES and template and stages:
             instance = WorkflowInstance(
