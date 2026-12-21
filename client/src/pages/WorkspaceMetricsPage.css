@@ -32,6 +32,20 @@
   vector-effect: non-scaling-stroke;
 }
 
+.wsm-trend-plot {
+  position: relative;
+}
+
+.wsm-budget-label {
+  position: absolute;
+  right: 0;
+  padding: 2px 6px;
+  background: var(--bg1);
+  font-family: var(--mono);
+  font-size: var(--fs-micro);
+  color: var(--txm);
+}
+
 .wsm-trend-axis {
   display: flex;
   justify-content: space-between;

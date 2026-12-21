@@ -3,6 +3,10 @@ import { useMemo, useState } from "react";
 import type { FileTiming } from "../../api/workspaceMetricsApi";
 import { fileChange, sortFileTimings, type FileSortKey } from "../../lib/workspaceMetrics";
 import { Button } from "../ui/Button";
+import { FoldToggle } from "../workspaceDashboard/FoldToggle";
+
+/** Files listed before the rest fold away. */
+const SHOWN = 10;
 
 interface SlowestFilesTableProps {
   rows: FileTiming[];
@@ -26,10 +30,15 @@ function seconds(value: number | null): string {
  * "what was always slow"; every column header re-sorts.
  */
 export function SlowestFilesTable({ rows, compareDays }: SlowestFilesTableProps) {
-  const [sortKey, setSortKey] = useState<FileSortKey>("change");
+  const [sortKey, setSortKey] = useState<FileSortKey>(() =>
+    rows.some((row) => row.previous_median_seconds !== null) ? "change" : "recent",
+  );
   const [descending, setDescending] = useState(true);
+  const [expanded, setExpanded] = useState(false);
   const sorted = useMemo(() => sortFileTimings(rows, sortKey, descending), [rows, sortKey, descending]);
-  const columns: Column[] = [
+  // Until the log is two windows old no file has an earlier median: two columns of dashes.
+  const comparable = rows.some((row) => row.previous_median_seconds !== null);
+  const allColumns: Column[] = [
     { key: "file", label: "File", numeric: false },
     { key: "runs", label: "Runs", numeric: true },
     { key: "recent", label: `Median, last ${compareDays} days`, numeric: true },
@@ -37,6 +46,7 @@ export function SlowestFilesTable({ rows, compareDays }: SlowestFilesTableProps)
     { key: "change", label: "Change", numeric: true },
     { key: "max", label: "Slowest run", numeric: true },
   ];
+  const columns = comparable ? allColumns : allColumns.filter(({ key }) => key !== "previous" && key !== "change");
   const sortBy = (key: FileSortKey) => {
     if (key === sortKey) {
       setDescending(!descending);
@@ -78,7 +88,7 @@ export function SlowestFilesTable({ rows, compareDays }: SlowestFilesTableProps)
           </tr>
         </thead>
         <tbody>
-          {sorted.map((row) => (
+          {(expanded ? sorted : sorted.slice(0, SHOWN)).map((row) => (
             <tr key={row.file}>
               <td data-label="File" className="wsd-mono">
                 {row.file}
@@ -89,12 +99,16 @@ export function SlowestFilesTable({ rows, compareDays }: SlowestFilesTableProps)
               <td data-label={`Median, last ${compareDays} days`} className="wsm-num">
                 {seconds(row.recent_median_seconds)}
               </td>
-              <td data-label={`Median, ${compareDays} days before`} className="wsm-num">
-                {seconds(row.previous_median_seconds)}
-              </td>
-              <td data-label="Change" className="wsm-num">
-                {fileChange(row)}
-              </td>
+              {comparable ? (
+                <>
+                  <td data-label={`Median, ${compareDays} days before`} className="wsm-num">
+                    {seconds(row.previous_median_seconds)}
+                  </td>
+                  <td data-label="Change" className="wsm-num">
+                    {fileChange(row)}
+                  </td>
+                </>
+              ) : null}
               <td data-label="Slowest run" className="wsm-num">
                 {seconds(row.max_seconds)}
               </td>
@@ -102,6 +116,7 @@ export function SlowestFilesTable({ rows, compareDays }: SlowestFilesTableProps)
           ))}
         </tbody>
       </table>
+      <FoldToggle total={sorted.length} limit={SHOWN} expanded={expanded} onToggle={() => setExpanded((v) => !v)} />
     </div>
   );
 }

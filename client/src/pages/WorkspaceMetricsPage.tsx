@@ -29,7 +29,7 @@ interface WorkspaceMetricsPageProps {
 /**
  * "Is this workspace's test suite getting slower, and where?"
  *
- * Merge queue check time first (CI's full suite as a landing waits on it),
+ * CI time per landing first (CI's full suite as a landing waits on it),
  * then pre-push time, each a daily median with the last week beside the one
  * before; then the test files that grew, which is where the operator goes
  * next. One read, so the sections load and fail together.
@@ -49,7 +49,7 @@ export function WorkspaceMetricsPage({ workspaceSlug }: WorkspaceMetricsPageProp
 
   return (
     <div className="screen-view screen-view--workspace-dashboard">
-      <PageTopbar title="Metrics">
+      <PageTopbar title={`${name} test times`}>
         <Link to={workspaceDashboardPath(workspaceSlug)} className="topbar-page-note">
           {name} dashboard
         </Link>
@@ -80,15 +80,15 @@ export function WorkspaceMetricsPage({ workspaceSlug }: WorkspaceMetricsPageProp
       </PageTopbar>
 
       <div className="wsd-body" aria-busy={updating}>
-        <p className="wsd-headline">
-          Is {name}’s test suite getting slower, and where? Days are UTC; each median compares the last{" "}
-          {data?.compare_days ?? 7} days with the {data?.compare_days ?? 7} before.
-          {updating ? <span className="wsd-muted"> Updating…</span> : null}
-        </p>
+        {updating ? (
+          <p className="wsd-note" role="status">
+            Updating…
+          </p>
+        ) : null}
 
         <DashboardSection
           id="wsm-queue"
-          title="Merge queue check time"
+          title="CI time per landing"
           count={data ? latestMedian(data.merge_queue) : undefined}
           queries={[query]}
           errorTitle="Could not read this workspace's metrics"
@@ -101,13 +101,9 @@ export function WorkspaceMetricsPage({ workspaceSlug }: WorkspaceMetricsPageProp
         >
           {data ? (
             <>
-              <SeriesHeadline series={data.merge_queue} compareDays={data.compare_days} what="entries ended" />
-              <p className="wsd-note">
-                From a landed entry’s checks starting to its landing: CI’s suite on the staged tree, as a landing
-                waits on it. Entries that ended without landing are counted, not timed.
-              </p>
+              <SeriesHeadline series={data.merge_queue} compareDays={data.compare_days} what="queue entries" failedWhat="did not land" />
               <TimingTrend
-                label="Merge queue check time"
+                label="CI time per landing"
                 days={data.merge_queue.days}
                 runsLabel="Entries ended"
                 failedLabel="Not landed"
@@ -118,7 +114,7 @@ export function WorkspaceMetricsPage({ workspaceSlug }: WorkspaceMetricsPageProp
 
         <DashboardSection
           id="wsm-push"
-          title="Pre-push test time"
+          title="Test time per push"
           count={data && data.pre_push.source === "ok" ? latestMedian(data.pre_push) : undefined}
           queries={[query]}
           errorTitle="Could not read this workspace's metrics"
@@ -137,17 +133,10 @@ export function WorkspaceMetricsPage({ workspaceSlug }: WorkspaceMetricsPageProp
           ) : null}
           {data && data.pre_push.source === "ok" ? (
             <>
-              <SeriesHeadline series={data.pre_push} compareDays={data.compare_days} what="pushes ran tests" />
-              <p className="wsd-note">
-                The nearest test files to each push, not the whole suite.
-                {data.push_budget_seconds !== null
-                  ? ` The line is the ${duration(data.push_budget_seconds)} push budget.`
-                  : ""}{" "}
-                The log keeps {data.push_log_keep_days} days.
-                {data.pre_push.detail ? ` ${data.pre_push.detail}` : ""}
-              </p>
+              <SeriesHeadline series={data.pre_push} compareDays={data.compare_days} what="pushes" failedWhat="failed" />
+              {data.pre_push.detail ? <p className="wsd-note">{data.pre_push.detail}</p> : null}
               <TimingTrend
-                label="Pre-push test time"
+                label="Test time per push"
                 days={data.pre_push.days}
                 budgetSeconds={data.push_budget_seconds}
                 runsLabel="Pushes"
@@ -161,7 +150,7 @@ export function WorkspaceMetricsPage({ workspaceSlug }: WorkspaceMetricsPageProp
         <DashboardSection
           id="wsm-files"
           title="Slowest test files"
-          count={data && data.slowest_files.length > 0 ? `${data.file_timed_runs} runs` : undefined}
+          count={data && data.slowest_files.length > 0 ? `from ${data.file_timed_runs} ${data.file_timed_runs === 1 ? "push" : "pushes"}` : undefined}
           queries={[query]}
           errorTitle="Could not read this workspace's metrics"
           empty={(data?.slowest_files.length ?? 0) === 0}
@@ -174,13 +163,7 @@ export function WorkspaceMetricsPage({ workspaceSlug }: WorkspaceMetricsPageProp
           skeletonRows={5}
         >
           {data ? (
-            <>
-              <p className="wsd-note">
-                Each file’s total test seconds in a pre-push run (setup, call and teardown), across the{" "}
-                {data.file_timed_runs} runs that recorded them. Sorted by how much the median grew.
-              </p>
-              <SlowestFilesTable rows={data.slowest_files} compareDays={data.compare_days} />
-            </>
+            <SlowestFilesTable rows={data.slowest_files} compareDays={data.compare_days} />
           ) : null}
         </DashboardSection>
       </div>
@@ -196,10 +179,11 @@ interface SeriesHeadlineProps {
   series: TimingSeries;
   compareDays: number;
   what: string;
+  failedWhat: string;
 }
 
 /** The answer in one line: the recent median, how it moved, and how many runs it rests on. */
-function SeriesHeadline({ series, compareDays, what }: SeriesHeadlineProps) {
+function SeriesHeadline({ series, compareDays, what, failedWhat }: SeriesHeadlineProps) {
   const change = medianChange(series.recent_median_seconds, series.previous_median_seconds);
   const tone = changeTone(series.recent_median_seconds, series.previous_median_seconds);
   return (
@@ -221,7 +205,7 @@ function SeriesHeadline({ series, compareDays, what }: SeriesHeadlineProps) {
         </>
       )}{" "}
       <span className="wsd-muted">
-        {series.runs} {what} in this window, {series.failed} failed.
+        {series.runs} {what} in this window, {series.failed} {failedWhat}.
       </span>
     </p>
   );
