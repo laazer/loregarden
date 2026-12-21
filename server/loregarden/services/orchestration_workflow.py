@@ -8,6 +8,7 @@ Everything else on the service reaches the instance through these methods.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from typing import cast
 
 from loregarden.models.domain import (
     WORKFLOW_WORK_ITEM_TYPES,
@@ -28,6 +29,8 @@ from loregarden.services.tickets.ticket_rollup import (
 from loregarden.services.tickets.ticket_state_service import choose
 from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.workflow_service import (
+    UNREAD_INSTANCE,
+    InstanceOrUnread,
     resolve_ticket_stages,
     resolve_ticket_transitions,
     resolve_workspace_stages,
@@ -63,10 +66,23 @@ class WorkflowInstanceMixin:
     def get_workflow_instance(self, ticket_id: str) -> WorkflowInstance | None:
         return workflow_instance_for(self.session, ticket_id)
 
-    def _resolve_stages(self, ticket: Ticket) -> tuple[WorkflowInstance | None, list]:
-        instance = self.get_workflow_instance(ticket.id)
-        _, stages = resolve_ticket_stages(self.session, ticket)
-        return instance, stages
+    def _resolve_stages(
+        self, ticket: Ticket, *, instance: InstanceOrUnread = UNREAD_INSTANCE
+    ) -> tuple[WorkflowInstance | None, list]:
+        """This ticket's instance and stages.
+
+        ``instance`` is the row a caller already holds: `reconcile_ticket` is
+        handed one by `ensure_workflow_instance` and used to read it twice more
+        here (lg-carry-product-3348). ``None`` is a real answer, so the default is
+        the sentinel.
+        """
+        resolved = (
+            self.get_workflow_instance(ticket.id)
+            if instance is UNREAD_INSTANCE
+            else cast("WorkflowInstance | None", instance)
+        )
+        _, stages = resolve_ticket_stages(self.session, ticket, instance=resolved)
+        return resolved, stages
 
     def next_executable_stage_key(self, ticket: Ticket) -> str | None:
         """The stage a driver should run next, or None if nothing may run.
@@ -112,13 +128,14 @@ class WorkflowInstanceMixin:
         ws = workspace_for_ticket(self.session, ticket)
         if not ws:
             return None, False
-        template, stages = resolve_ticket_stages(self.session, ticket)
+        existing = self.get_workflow_instance(ticket.id)
+        template, stages = resolve_ticket_stages(self.session, ticket, instance=existing)
         if not template or not stages:
             template, stages = resolve_workspace_stages(self.session, ws)
         if not template or not stages:
             return None, False
 
-        instance, changed = self._attach_instance(ticket, template, stages)
+        instance, changed = self._attach_instance(ticket, template, stages, existing=existing)
         if changed:
             self._reconcile_workflow(ticket, instance, stages)
             self.session.add(ticket)
@@ -132,9 +149,18 @@ class WorkflowInstanceMixin:
         ticket: Ticket,
         template: WorkflowTemplate,
         stages: list[WorkflowStageDef],
+        *,
+        existing: InstanceOrUnread = UNREAD_INSTANCE,
     ) -> tuple[WorkflowInstance, bool]:
-        """The ticket's instance on ``template``, created or re-templated; True if it changed."""
-        instance = self.get_workflow_instance(ticket.id)
+        """The ticket's instance on ``template``, created or re-templated; True if it changed.
+
+        ``existing`` is the row its caller already read; ``None`` means it has none.
+        """
+        instance = (
+            self.get_workflow_instance(ticket.id)
+            if existing is UNREAD_INSTANCE
+            else cast("WorkflowInstance | None", existing)
+        )
         if not instance:
             if not ticket.workflow_stage_key:
                 first_stage = min(stages, key=lambda s: s.order)
@@ -170,20 +196,28 @@ class WorkflowInstanceMixin:
         ticket: Ticket,
         instance: WorkflowInstance,
         stages: list[WorkflowStageDef],
+        *,
+        owns_state: bool | None = None,
     ) -> dict[str, StageStatus]:
         """Every workflow reconcile in this service, with the owner decided once.
 
         A seam rather than a keyword at each call site: the rule is easy to
         state and was previously enforced nowhere, so a new call site should
         inherit it instead of remembering it.
+
+        ``owns_state`` is that decision when the caller has already made it:
+        `reconcile_ticket` asks the same children read twice otherwise, once here
+        and once to decide whether to roll the parent up (lg-carry-product-3348).
         """
+        if owns_state is None:
+            owns_state = self._owns_state(ticket)
         return reconcile_workflow_state(
-            ticket, instance, stages, persist=False, owns_state=self._owns_state(ticket)
+            ticket, instance, stages, persist=False, owns_state=owns_state
         )
 
     def reconcile_ticket(self, ticket: Ticket, *, commit: bool = True) -> Ticket:
         instance, ensured = self.ensure_workflow_instance(ticket, commit=False)
-        _, stages = self._resolve_stages(ticket)
+        _, stages = self._resolve_stages(ticket, instance=instance)
         if not instance or not stages:
             if commit and ensured:
                 self.session.commit()
@@ -194,12 +228,13 @@ class WorkflowInstanceMixin:
             ticket.workflow_stage_status,
             instance.stages_json,
         )
-        self._reconcile_workflow(ticket, instance, stages)
+        owns_state = self._owns_state(ticket)
+        self._reconcile_workflow(ticket, instance, stages, owns_state=owns_state)
         # A read repairs a parent rather than merely declining to corrupt it.
         # The push-on-child-change hook and the startup sweep both leave windows
         # — a child created rather than moved, a server that has not restarted —
         # and this is the call every ticket read already passes through.
-        if not self._owns_state(ticket):
+        if not owns_state:
             reconcile_parent(self.session, ticket)
         after = (
             ticket.state,

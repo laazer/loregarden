@@ -26,16 +26,17 @@ still override it.
 
 from __future__ import annotations
 
+from collections import deque
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from loregarden.models.domain import Ticket, TicketDependency
 from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.deferral_state import is_deferred
-from loregarden.services.discovered_work import owned_children
+from loregarden.services.discovered_work import held_out_ids
 from loregarden.services.tickets.ticket_discovery import looks_like_ticket_uuid
 from loregarden.services.tickets.ticket_ids import TicketNotFound, resolve_one
-from sqlmodel import Session, col, select
+from sqlmodel import Session, select
 
 #: Raised when an edge would wait on a parent (or further ancestor). Cycle
 #: detection only walks ``ticket_dependencies``; the parent→child wait is
@@ -85,9 +86,20 @@ def ancestor_ids(session: Session, ticket_id: str) -> set[str]:
     return found
 
 
-def refuse_wait_on_ancestor(session: Session, ticket_id: str, depends_on_ticket_id: str) -> None:
-    """Raise if ``depends_on_ticket_id`` sits above ``ticket_id`` in the tree."""
-    if depends_on_ticket_id in ancestor_ids(session, ticket_id):
+def refuse_wait_on_ancestor(
+    session: Session,
+    ticket_id: str,
+    depends_on_ticket_id: str,
+    *,
+    graph: WaitGraph | None = None,
+) -> None:
+    """Raise if ``depends_on_ticket_id`` sits above ``ticket_id`` in the tree.
+
+    ``graph`` answers from a batch's single read; without one the parent chain is
+    walked a row at a time, which is what a lone writer pays for one edge.
+    """
+    above = graph.ancestors(ticket_id) if graph is not None else ancestor_ids(session, ticket_id)
+    if depends_on_ticket_id in above:
         raise ValueError(ANCESTOR_WAIT_REFUSED)
 
 
@@ -211,13 +223,25 @@ class TicketDependencyService:
         self.session = session
 
     def add_dependency(
-        self, ticket_id: str, depends_on_ticket_id: str, *, created_by: str = ""
+        self,
+        ticket_id: str,
+        depends_on_ticket_id: str,
+        *,
+        created_by: str = "",
+        graph: WaitGraph | None = None,
     ) -> TicketDependency:
         """Link ``ticket_id`` to wait for ``depends_on_ticket_id``. Idempotent;
-        rejects self-edges, ancestor-waits, and any edge that would close a cycle."""
+        rejects self-edges, ancestor-waits, and any edge that would close a cycle.
+
+        ``graph`` is a batch's :class:`WaitGraph`, loaded once by the caller: the
+        edge is validated against it and, once accepted, folded into it. Without
+        one this loads its own. Either way this is the single writer and the
+        single cycle rule — the batch is an argument to it, not a path beside it.
+        """
         if ticket_id == depends_on_ticket_id:
             raise ValueError("A ticket cannot depend on itself")
-        refuse_wait_on_ancestor(self.session, ticket_id, depends_on_ticket_id)
+        waits = graph if graph is not None else load_wait_graph(self.session)
+        refuse_wait_on_ancestor(self.session, ticket_id, depends_on_ticket_id, graph=waits)
         existing = self.session.exec(
             select(TicketDependency).where(
                 TicketDependency.ticket_id == ticket_id,
@@ -228,7 +252,7 @@ class TicketDependencyService:
             return existing
         # A cycle would form iff the prospective prerequisite already waits,
         # by edges or through its children, for the dependent.
-        path = wait_path(self.session, depends_on_ticket_id, {ticket_id})
+        path = waits.wait_path(depends_on_ticket_id, {ticket_id})
         if path:
             raise DependencyCycleError(
                 f"{path[0]} already waits for {path[-1]} ({' → '.join(path)}); "
@@ -242,6 +266,8 @@ class TicketDependencyService:
         self.session.add(edge)
         self.session.commit()
         self.session.refresh(edge)
+        # After the check, so a refused edge is never left in a batch's graph.
+        waits.add_edge(ticket_id, depends_on_ticket_id)
         return edge
 
     def remove_dependency(self, ticket_id: str, depends_on_ticket_id: str) -> bool:
@@ -317,6 +343,148 @@ class TicketDependencyService:
         return result
 
 
+@dataclass
+class WaitGraph:
+    """Every wait in the database, read once and walked in memory.
+
+    A *wait* is what :func:`wait_path` says it is: a depends-on edge, and a
+    parent, which is done only once its owned children are. Both are held here as
+    adjacency maps so a batch of edges is checked against one read instead of one
+    read per edge — 34,132 of one plan commit's 40,802 SQL statements were
+    `wait_path` walking the graph from scratch for every edge the commit added
+    (lg-carry-product-3348).
+
+    Not a cache. :func:`load_wait_graph` reads the database on every call and the
+    graph lives only as long as the batch it was loaded for; an edge the batch
+    accepts is folded in with :meth:`add_edge`, so a loop closed *jointly* by two
+    edges of one batch is refused on the second — the shape the per-edge check
+    made unconstructible by committing every edge before checking the next.
+    """
+
+    #: ``ticket_id`` → the ids it waits for by edge.
+    prerequisites: dict[str, list[str]] = field(default_factory=dict)
+    #: ``parent_id`` → its owned children, the ones it is done only once they are.
+    children: dict[str, list[str]] = field(default_factory=dict)
+    #: ``ticket_id`` → its parent, for the ancestor-wait refusal.
+    parent_of: dict[str, str] = field(default_factory=dict)
+    #: ``ticket_id`` → ``external_id``, so a refusal names the path as it always has.
+    names: dict[str, str] = field(default_factory=dict)
+
+    def ancestors(self, ticket_id: str) -> set[str]:
+        """Every parent walking up from ``ticket_id``, bounded by a seen-set so a
+        stored parent cycle cannot hang the writer that would report it."""
+        found: set[str] = set()
+        cursor = self.parent_of.get(ticket_id)
+        while cursor and cursor not in found:
+            found.add(cursor)
+            cursor = self.parent_of.get(cursor)
+        return found
+
+    def add_edge(self, ticket_id: str, depends_on_ticket_id: str) -> None:
+        """Fold an edge this graph *accepted* into it, so the next question the
+        batch asks is asked of a world that contains it.
+
+        Called after the check, never before: an edge folded in first and refused
+        afterwards leaves the batch answering against an edge nobody stored.
+        """
+        waits_for = self.prerequisites.setdefault(ticket_id, [])
+        if depends_on_ticket_id not in waits_for:
+            waits_for.append(depends_on_ticket_id)
+
+    def add_child(self, parent_id: str, child_id: str) -> None:
+        """Fold in a child created after the load — the integration review the
+        commit's last step creates under a parent this graph already holds."""
+        self.parent_of[child_id] = parent_id
+        owned = self.children.setdefault(parent_id, [])
+        if child_id not in owned:
+            owned.append(child_id)
+
+    def wait_path(self, start: str, targets: set[str]) -> list[str]:
+        """How ``start`` comes to wait for one of ``targets``, or [] when it does not.
+
+        The same breadth-first walk :func:`wait_path` ran against the database,
+        over the maps instead — edges first, then children, so the path a refusal
+        names is the one it named before.
+        """
+        came_from: dict[str, tuple[str, bool] | None] = {start: None}
+        queue = deque([start])
+        while queue:
+            current = queue.popleft()
+            if current in targets:
+                return self._spell(came_from, current)
+            onward = [(nxt, False) for nxt in self.prerequisites.get(current, ())]
+            onward += [(nxt, True) for nxt in self.children.get(current, ())]
+            for nxt, is_child in onward:
+                if nxt not in came_from:
+                    came_from[nxt] = (current, is_child)
+                    queue.append(nxt)
+        return []
+
+    def _spell(self, came_from: dict[str, tuple[str, bool] | None], end: str) -> list[str]:
+        """The external ids along the way, each child step marked, for a refusal
+        to name. A node created after the load has no name yet and spells as its id."""
+        steps: list[tuple[str, bool]] = []
+        cursor: str | None = end
+        while cursor is not None:
+            back = came_from[cursor]
+            steps.append((cursor, back[1] if back else False))
+            cursor = back[0] if back else None
+        steps.reverse()
+        return [
+            f"{'child ' if is_child else ''}{self.names.get(tid, tid)}" for tid, is_child in steps
+        ]
+
+
+def load_wait_graph(session: Session) -> WaitGraph:
+    """Read every wait in the database, once, for a batch of edges to check against.
+
+    Three statements whatever the plan's size, against the one depends-on read
+    plus one owned-children read per node per edge that :func:`wait_path` ran.
+    The held-out findings come from `discovered_work.held_out_ids` rather than a
+    restatement of it, so "whose children are the parent's work" has one answer
+    here and in `owned_children`.
+    """
+    prerequisites: dict[str, list[str]] = {}
+    for dependent, prerequisite in session.exec(
+        select(TicketDependency.ticket_id, TicketDependency.depends_on_ticket_id)
+    ).all():
+        prerequisites.setdefault(dependent, []).append(prerequisite)
+    held_out = set(session.exec(held_out_ids()).all())
+    children: dict[str, list[str]] = {}
+    parent_of: dict[str, str] = {}
+    names: dict[str, str] = {}
+    for ticket_id, parent_id, external_id in session.exec(
+        select(Ticket.id, Ticket.parent_ticket_id, Ticket.external_id)
+    ).all():
+        names[ticket_id] = external_id
+        if not parent_id:
+            continue
+        parent_of[ticket_id] = parent_id
+        if ticket_id not in held_out:
+            children.setdefault(parent_id, []).append(ticket_id)
+    return WaitGraph(
+        prerequisites=prerequisites, children=children, parent_of=parent_of, names=names
+    )
+
+
+class LazyWaitGraph:
+    """One :class:`WaitGraph` for a batch, loaded when the batch first needs it.
+
+    `integration_review.ensure_reviews_for_tickets` reads 121 candidates and
+    writes edges for 8 of them; a graph loaded up front is three table reads a
+    pass over childless candidates never asks a question of.
+    """
+
+    def __init__(self, session: Session) -> None:
+        self.session = session
+        self._graph: WaitGraph | None = None
+
+    def graph(self) -> WaitGraph:
+        if self._graph is None:
+            self._graph = load_wait_graph(self.session)
+        return self._graph
+
+
 def wait_path(session: Session, start: str, targets: set[str]) -> list[str]:
     """How ``start`` comes to wait for one of ``targets``, or [] when it does not.
 
@@ -326,24 +494,12 @@ def wait_path(session: Session, start: str, targets: set[str]) -> list[str]:
     waited for 1661: no edge path closes that loop, but 1420 waits for 1431,
     and all three sat for a week (10-30). Returns the external ids along the
     way, each child step marked, for a refusal to name.
+
+    Loads the whole graph and walks it in memory. A caller with a *batch* of
+    edges loads it once with :func:`load_wait_graph` and hands it to
+    `add_dependency`, which is the same question asked of the same rule.
     """
-    came_from: dict[str, tuple[str, bool] | None] = {start: None}
-    queue = [start]
-    while queue:
-        current = queue.pop(0)
-        if current in targets:
-            return _spell(session, came_from, current)
-        prerequisites = session.exec(
-            select(TicketDependency.depends_on_ticket_id).where(
-                TicketDependency.ticket_id == current
-            )
-        ).all()
-        children = session.exec(owned_children(current)).all()
-        for nxt, is_child in [(p, False) for p in prerequisites] + [(c.id, True) for c in children]:
-            if nxt not in came_from:
-                came_from[nxt] = (current, is_child)
-                queue.append(nxt)
-    return []
+    return load_wait_graph(session).wait_path(start, targets)
 
 
 @dataclass(frozen=True)
@@ -355,26 +511,16 @@ class WaitLoop:
 
 
 def wait_loops(session: Session) -> list[WaitLoop]:
-    """Every edge that closes a loop of waits, through edges or children."""
+    """Every edge that closes a loop of waits, through edges or children.
+
+    One graph for the whole database: this asks the question of every stored
+    edge, so a graph reloaded per edge was the commit path's quadratic at the
+    width of the whole table.
+    """
+    graph = load_wait_graph(session)
     found: list[WaitLoop] = []
     for edge in session.exec(select(TicketDependency)).all():
-        path = wait_path(session, edge.depends_on_ticket_id, {edge.ticket_id})
+        path = graph.wait_path(edge.depends_on_ticket_id, {edge.ticket_id})
         if path:
             found.append(WaitLoop(edge=edge, path=path))
     return found
-
-
-def _spell(session: Session, came_from: dict[str, tuple[str, bool] | None], end: str) -> list[str]:
-    steps: list[tuple[str, bool]] = []
-    cursor: str | None = end
-    while cursor is not None:
-        back = came_from[cursor]
-        steps.append((cursor, back[1] if back else False))
-        cursor = back[0] if back else None
-    steps.reverse()
-    names = dict(
-        session.exec(
-            select(Ticket.id, Ticket.external_id).where(col(Ticket.id).in_([t for t, _ in steps]))
-        ).all()
-    )
-    return [f"{'child ' if is_child else ''}{names.get(tid, tid)}" for tid, is_child in steps]

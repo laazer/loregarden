@@ -95,6 +95,23 @@ def _memo_bucket(name: str) -> dict | None:
     return None if memo is None else memo[name]
 
 
+class UnreadInstance:
+    """ "Nobody has read this ticket's instance yet", told apart from "it has none".
+
+    `None` is a real answer, so a keyword defaulting to it cannot mean "go and
+    look"; this can. See :func:`resolve_ticket_stages`.
+    """
+
+    def __bool__(self) -> bool:  # pragma: no cover - a sentinel is never truthy
+        return False
+
+
+#: Pass an instance you already read instead of this, and the read is not repeated.
+UNREAD_INSTANCE = UnreadInstance()
+
+InstanceOrUnread = WorkflowInstance | None | UnreadInstance
+
+
 def workflow_instance_for(session: Session, ticket_id: str) -> WorkflowInstance | None:
     """This ticket's workflow instance — the memo's copy inside a read scope.
 
@@ -185,7 +202,10 @@ def resolve_workspace_stages(
 ) -> tuple[WorkflowTemplate | None, list[WorkflowStageDef]]:
     if not workspace.workflow_template_id:
         return None, []
-    template = session.get(WorkflowTemplate, workspace.workflow_template_id)
+    # `_template_for`, not a raw `session.get`: the same template row is read by
+    # `resolve_ticket_stages` for every ticket on the page, and two readers of one
+    # row are one read each (lg-carry-product-3348).
+    template = _template_for(session, workspace.workflow_template_id)
     if not template:
         return None, []
     stages = get_template_stages(template)
@@ -193,9 +213,14 @@ def resolve_workspace_stages(
 
 
 def resolve_ticket_stages(
-    session: Session, ticket: Ticket
+    session: Session, ticket: Ticket, *, instance: InstanceOrUnread = UNREAD_INSTANCE
 ) -> tuple[WorkflowTemplate | None, list[WorkflowStageDef]]:
     """Resolve workflow template + stages for a ticket (per-ticket override or workspace default).
+
+    ``instance`` is this ticket's workflow instance when the caller has already
+    read it — `OrchestrationService.reconcile_ticket` asked for the same row four
+    times in one call (lg-carry-product-3348). ``None`` means "it has none", which
+    is why the default is :data:`UNREAD_INSTANCE` and not ``None``.
 
     Memoised per session, because the tail of this function is expensive and
     identical for every ticket sharing a template: it parses the template's
@@ -215,7 +240,8 @@ def resolve_ticket_stages(
     if not ws:
         return None, []
 
-    instance = workflow_instance_for(session, ticket.id)
+    if instance is UNREAD_INSTANCE:
+        instance = workflow_instance_for(session, ticket.id)
     template: WorkflowTemplate | None = None
     pinned_version: int | None = None
     if instance and instance.template_id:

@@ -52,12 +52,16 @@ from sqlmodel import Session, select
 from tests.conftest import _ENGINE_BINDINGS
 from tests.db_templates import copy_database, open_wal, without_fsync
 
-#: The ticket's own bar: an order of magnitude fewer than the 40,802 statements
-#: measured inside `commit_plan` on the landed tree (evidence 61604b5c). Kept as the
-#: ticket's author wrote it rather than relaxed to what the two named hotspots reach
-#: on their own; if the measurement lands above it, implement reports the number with
-#: the per-function attribution rather than re-shaping `ticket_service.create_ticket`.
-COMMIT_PLAN_STATEMENT_CEILING = 4_080
+#: The ceiling on statements inside `commit_plan` over the reference plan, against the
+#: 40,802 measured on the landed tree (evidence 61604b5c). The ticket was written
+#: asking for an order of magnitude — 4,080 — and the operator RAISED that bar to
+#: 5,400 on 2026-12-21, after implement measured 5,198 and reported the per-function
+#: attribution rather than re-shaping `ticket_service.create_ticket` to reach lower.
+#: So this is not a tenth of the baseline and is not meant to be: ~4,100 statements of
+#: `create_ticket` x 129 tickets is the floor the ticket itself calls the honest part,
+#: and 5,400 sits just above the measurement with room for the create path to move a
+#: little, while staying far below what any per-edge graph walk costs.
+COMMIT_PLAN_STATEMENT_CEILING = 5_400
 
 #: The other counter. Bound parameters are what a batched `IN (...)` read spends
 #: instead of statements, so a ceiling on statements alone is one a
