@@ -27,6 +27,8 @@ export interface LocalInstance {
   started_at: string;
   exit_code: number | null;
   last_error: string | null;
+  /** When the idle sweep stopped it; an expected stop, not a failure. */
+  idle_stopped_at?: string | null;
   state: LocalInstanceState;
 }
 

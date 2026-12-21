@@ -1,14 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 
-import { canaryApi, canaryKeys } from "../../api/canaryApi";
 import { api } from "../../api/client";
 import { localInstancesApi } from "../../api/localInstancesApi";
 import type { WorkspaceSummary } from "../../api/types";
 import { WORKSPACE_TEMPLATES_KEY } from "../../hooks/useLocalInstances";
 import { useAgentAction } from "../../lib/agentActions/useAgentAction";
 import { describeError, pushToast, toastActionFailed } from "../../state/toastStore";
-import { serverWideOff } from "../canary/CanaryCell";
 import { Button } from "../ui/Button";
 import { AddWorkspaceFlow, refreshAfterWorkspaceAdded } from "./AddWorkspaceFlow";
 import { WorkspacesTable } from "./WorkspacesTable";
@@ -17,11 +15,11 @@ import "./WorkspacesTable.css";
 const WORKSPACES_KEY = ["workspaces"] as const;
 
 /**
- * Every workspace loregarden knows, and what each still needs.
+ * Every workspace loregarden knows, the one that needs you most first.
  *
- * Answers "which of my repositories needs something from loregarden, and what
- * fixes it?" as a table whose Needs column carries the fix beside each
- * problem. Adding a workspace starts here. Archived workspaces fold into their
+ * Answers "which project do I open?" as a table of what waits on a person and
+ * what is moving, with a Setup column whose problems each carry their fix.
+ * Adding a workspace starts here. Archived workspaces fold into their
  * own table so the active ones stay short.
  */
 export function WorkspacesTab() {
@@ -29,9 +27,6 @@ export function WorkspacesTab() {
   const [adding, setAdding] = useState(false);
   const setups = useQuery({ queryKey: WORKSPACE_TEMPLATES_KEY, queryFn: localInstancesApi.workspaceTemplates });
   const summaries = useQuery({ queryKey: WORKSPACES_KEY, queryFn: api.workspaces });
-  // The table's own read, from the cache: a reason every row shares is said here once.
-  const canaries = useQuery({ queryKey: canaryKeys.all, queryFn: canaryApi.list });
-  const canariesOff = serverWideOff(canaries.data ?? []);
 
   const archive = useMutation({
     // Its own toast names archive or restore; the global one would say "Action failed" beside it.
@@ -97,16 +92,6 @@ export function WorkspacesTab() {
           Add workspace…
         </Button>
       </header>
-      <p className="instances-meta">
-        A workspace&rsquo;s name opens its dashboard. Each need carries its fix: a missing or outdated AGENTS.md or gate
-        block opens a pull request in that repository, and never edits its checkout. ⋯ → Set up… installs in place,
-        and edits gate presets and launch templates.
-      </p>
-      {canariesOff ? (
-        <p className="canary-note">
-          Nightly canary: {canariesOff} The Canary column shows the nights that ran before.
-        </p>
-      ) : null}
 
       {failed && (
         <div className="instances-error" role="alert">
