@@ -12,6 +12,7 @@ up (loose files) takes what budget is left instead of waiting forever.
 from __future__ import annotations
 
 import ast
+import logging
 from pathlib import Path
 from unittest import mock
 
@@ -291,7 +292,7 @@ def test_the_invariant_re_splits_a_stored_map_from_the_clone_at_its_commit(clone
     assert {"big/ui/a", "big/ui/b"} <= leaves
 
 
-def test_the_invariant_leaves_a_map_alone_when_the_clone_has_moved_on(cloned) -> None:
+def test_the_invariant_leaves_a_map_alone_when_the_clone_has_moved_on(cloned, caplog) -> None:
     """The map must describe its own commit; a clone at another one cannot repair it."""
     session, source, tree = cloned
     (tree / "big/ui/a/new.ts").write_text("x")
@@ -302,10 +303,36 @@ def test_the_invariant_leaves_a_map_alone_when_the_clone_has_moved_on(cloned) ->
         run_git(args, cwd=tree, check=True, capture_output=True)
     violations = SURVEY_MAPS_SPLIT_WHAT_NO_PASS_CAN_HOLD.detect(session)
 
-    assert SURVEY_MAPS_SPLIT_WHAT_NO_PASS_CAN_HOLD.repair(session, violations) == 0
+    with caplog.at_level(logging.WARNING, logger=map_repair.__name__):
+        assert SURVEY_MAPS_SPLIT_WHAT_NO_PASS_CAN_HOLD.repair(session, violations) == 0
+    assert [r.args[0] for r in caplog.records if r.name == map_repair.__name__] == [source.name]
     assert [v.subject_id for v in SURVEY_MAPS_SPLIT_WHAT_NO_PASS_CAN_HOLD.detect(session)] == [
         source.id
     ]
+
+
+@pytest.mark.parametrize(
+    ("on_disk", "cause"), [(False, "clone-dir"), (True, "not a git repository")]
+)
+def test_a_map_whose_clone_cannot_be_read_is_left_alone_and_the_warning_says_why(
+    cloned, tmp_path, caplog, on_disk, cause
+) -> None:
+    """No clone names where it was looked for; an unreadable one passes on git's error."""
+    session, source, _tree = cloned
+    clone = tmp_path / "clone-dir"
+    if on_disk:
+        clone.mkdir()
+    violations = SURVEY_MAPS_SPLIT_WHAT_NO_PASS_CAN_HOLD.detect(session)
+
+    with (
+        mock.patch.object(map_repair, "clone_path_for", return_value=clone),
+        caplog.at_level(logging.WARNING, logger=map_repair.__name__),
+    ):
+        assert SURVEY_MAPS_SPLIT_WHAT_NO_PASS_CAN_HOLD.repair(session, violations) == 0
+
+    [warning] = [r for r in caplog.records if r.name == map_repair.__name__]
+    assert source.name in warning.getMessage() and cause in warning.getMessage()
+    assert unsplit_maps(session), "the map still needs its repair"
 
 
 def test_a_repair_re_checks_and_counts_only_what_it_changed(cloned) -> None:
