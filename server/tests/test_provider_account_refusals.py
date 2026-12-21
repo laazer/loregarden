@@ -12,6 +12,7 @@ import json
 import os
 import time
 from datetime import datetime, timedelta, timezone
+from datetime import time as clock_time
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -121,6 +122,18 @@ def new_york_fixture():
     else:
         os.environ["TZ"] = before
     time.tzset()
+
+
+def _cursor_quota_still_running() -> tuple[str, datetime]:
+    """Cursor's refusal with its cycle end still ahead, and the reset it names.
+
+    For tests that go through the real clock: the recorded 12/20/2026 passed, and
+    from 2026-12-21 12:00 UTC the mark they expect to be live had expired.
+    """
+    ends = (utcnow() + timedelta(days=17)).date()
+    text = CURSOR_QUOTA.replace("12/20/2026", f"{ends:%m/%d/%Y}")
+    assert text != CURSOR_QUOTA
+    return text, datetime.combine(ends + timedelta(days=1), clock_time(12))
 
 
 def _workspace(session: Session, tmp_path, *, chain: list[str]) -> Workspace:
@@ -311,11 +324,13 @@ def test_every_writer_of_an_account_refusal_marks_the_provider(
     workspace = _workspace(db_session, tmp_path, chain=chain)
     ticket = _writer_ticket(db_session, workspace, writer)
 
-    writer(db_session, ticket, "cursor", CURSOR_QUOTA)
+    quota, reset_at = _cursor_quota_still_running()
+
+    writer(db_session, ticket, "cursor", quota)
 
     mark = live_unavailability(db_session, workspace.id)["cursor"]
     assert mark.cause is ProviderUnavailableCause.USAGE_LIMIT
-    assert mark.reset_at == datetime(2026, 12, 21, 12)
+    assert mark.reset_at == reset_at
     assert unmarked_provider_refusals(db_session) == []
 
 
@@ -351,13 +366,15 @@ def test_a_refusal_with_no_chain_parks_the_stage_until_the_reset(
 ):
     ticket = _writer_ticket(db_session, lone, writer)
 
-    writer(db_session, ticket, "cursor", CURSOR_QUOTA)
+    quota, reset_at = _cursor_quota_still_running()
+
+    writer(db_session, ticket, "cursor", quota)
 
     assert ticket.workflow_stage_status is StageStatus.BLOCKED
     [marker] = pending_usage_limit_waits(db_session)
     wait = read_wait(marker)
     assert wait is not None
-    assert wait.reset_at.replace(tzinfo=None) == datetime(2026, 12, 21, 12)
+    assert wait.reset_at.replace(tzinfo=None) == reset_at
 
 
 @pytest.mark.parametrize("writer", [_single_stage, _parallel], ids=["single", "lane"])

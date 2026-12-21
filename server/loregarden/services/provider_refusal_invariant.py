@@ -107,7 +107,7 @@ def _unmarked(session: Session, *, now: datetime | None = None) -> list[_Unmarke
         if key in successes and successes[key] > ended:
             continue
         if run.workspace_id not in live:
-            live[run.workspace_id] = set(live_unavailability(session, run.workspace_id))
+            live[run.workspace_id] = set(live_unavailability(session, run.workspace_id, now=moment))
         if adapter in live[run.workspace_id]:
             continue
         found[key] = _Unmarked(run, adapter, limit)

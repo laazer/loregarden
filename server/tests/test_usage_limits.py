@@ -1,6 +1,6 @@
 """Provider usage limits must read as usage limits, not as agent defects."""
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from loregarden.models.domain import RunStatus
 from loregarden.services.cli_auth_errors import format_agent_unavailable
@@ -201,6 +201,15 @@ def test_cursor_retry_after_metadata_is_a_reset():
     assert limit is not None
     assert limit.reset_at == datetime(2026, 8, 8, 12, 2, tzinfo=timezone.utc)
     assert limit.reset_text == "in 2 minutes"
+
+
+def test_a_retry_after_in_seconds_is_a_reset():
+    now = datetime(2026, 7, 13, 22, 0, tzinfo=timezone.utc)
+
+    limit = detect_usage_limit("Error: rate limit exceeded (retry-after: 120)", now=now)
+
+    assert limit is not None
+    assert limit.reset_at == now + timedelta(seconds=120)
 
 
 def test_cursor_spend_cap_is_not_described_as_something_waiting_fixes():
