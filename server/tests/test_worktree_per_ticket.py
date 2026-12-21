@@ -163,8 +163,9 @@ def test_a_ticket_worktree_gets_the_parent_checkout_s_node_modules(
     re-running a stage that had already passed. No agent can install a toolchain
     it cannot see, so every ticket looped on every transition.
     """
-    # A project is a tracked package.json; its node_modules is what gets linked.
+    # A project is a tracked package.json; its ignored node_modules is what the tree gets.
     checked_out = git(Path(repo), "branch", "--show-current").stdout.strip()
+    commit_on(Path(repo), checked_out, ".gitignore", "node_modules/\n")
     commit_on(Path(repo), checked_out, "client/package.json", "{}\n")
     modules = Path(repo) / "client" / "node_modules"
     modules.mkdir(parents=True)
@@ -176,8 +177,9 @@ def test_a_ticket_worktree_gets_the_parent_checkout_s_node_modules(
     )
 
     assert worktree is not None
-    linked = Path(worktree.worktree_path) / "client" / "node_modules" / "marker.txt"
-    assert linked.exists(), "the gate's toolchain never reached the worktree"
+    copied = Path(worktree.worktree_path) / "client" / "node_modules"
+    assert (copied / "marker.txt").exists(), "the gate's toolchain never reached the worktree"
+    assert not copied.is_symlink(), "a link lets `npm ci` in the tree empty the parent's"
 
 
 def test_linking_is_best_effort_when_the_parent_has_nothing_installed(

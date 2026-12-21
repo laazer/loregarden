@@ -95,6 +95,7 @@ from loregarden.services.publish_ref import publish_ref_for
 from loregarden.services.root_integration_sync import fold_root_branch
 from loregarden.services.target_branch import integration_branch_for, subtree_root
 from loregarden.services.tree_fix_section import tree_fix_section
+from loregarden.services.tree_publish_claims import record_cut
 from loregarden.services.tree_ux_section import (
     TreeUxSection,
     close_missing_ux_answers,
@@ -228,12 +229,18 @@ def _cut_and_publish(
     prepared = _prepare(
         session, repo_root, ticket, branch=branch, base_sha=base_sha, tip=tip, config=chain
     )
+    record_cut(session, ticket.id, leased=prepared.leased, cut=prepared.subject.head)
     verdict = _verify_cut(session, ticket, workspace, prepared)
     refused = prepared.failure or _refusal(session, ticket, verdict, branch=branch)
     if refused:
         failed = PublishOutcome(ok=False, branch=branch, tip=tip, detail=refused)
         _emit(session, ticket, base, failed)
         return failed
+    superseded = _publish_ref_moved_past(
+        repo_root, branch, leased=prepared.leased, cut=prepared.subject.head
+    )
+    if superseded:
+        return _superseded(session, ticket, branch=branch, tip=tip, base=base, why=superseded)
     taken = _taken_while_verifying(
         session,
         repo_root,
@@ -251,6 +258,16 @@ def _cut_and_publish(
         session, ticket, workspace, branch=branch, subject=prepared.subject, tip=tip, base=base
     )
     result = publish_branch(repo_root, prepared.subject, chain, enqueue)
+    if not result.ok and result.failure is not None and result.failure.step == "push":
+        # The ref moved between the re-read above and the push itself, so the
+        # lease did its job and git refused us. Not a publish failure: a card
+        # here sends a person to republish a tree the winner already published
+        # correctly (AC10).
+        outran = _publish_ref_moved_past(
+            repo_root, branch, leased=prepared.leased, cut=prepared.subject.head
+        )
+        if outran:
+            return _superseded(session, ticket, branch=branch, tip=tip, base=base, why=outran)
     if result.ok and result.pr_url:
         _settle_ux_card(session, ticket, prepared.section, result.pr_url)
     outcome = PublishOutcome(
@@ -351,6 +368,28 @@ def _taken_while_verifying(
     )
 
 
+def _superseded(
+    session: Session,
+    ticket: Ticket,
+    *,
+    branch: str,
+    tip: str,
+    base: str,
+    why: str,
+) -> PublishOutcome:
+    """End a landing the publish ref has moved past: push nothing, move nothing, card nothing.
+
+    `skipped=True` and `ok=True`, because the tree IS published — by the landing
+    that won — and `report_publish_failure` would otherwise file "`<branch>` was
+    not pushed... Publish again", sending a person to republish a tree that is
+    already correct (lg-milestone-that-3350).
+    """
+    outcome = PublishOutcome(ok=True, branch=branch, tip=tip, skipped=True, detail=why)
+    logger.warning("Published nothing for %s: %s", ticket.external_id, why)
+    _emit(session, ticket, base, outcome)
+    return outcome
+
+
 def _settled_on_base(
     session: Session,
     ticket: Ticket,
@@ -431,6 +470,11 @@ class _Prepared:
     section: TreeUxSection = TreeUxSection()
     failure: str = ""
 
+    @property
+    def leased(self) -> str | None:
+        """What the publish ref held before the cut; None when it could not be read."""
+        return self.subject.lease
+
 
 def _prepare(
     session: Session,
@@ -446,6 +490,10 @@ def _prepare(
     subject = _subject(ticket, branch)
     if "push" not in enabled_steps(config):
         return _Prepared(subject)
+    # Read BEFORE the cut: the ~30 minute verification sits between here and the
+    # push, and a lease read after it is satisfied by whatever a second landing
+    # put there meanwhile (lg-milestone-that-3350).
+    lease = read_publish_lease(repo_root, branch)
     cut = squash_onto(repo_root, base_sha, tip, message=subject.commit_message)
     if not cut.ok:
         return _Prepared(subject, failure=_cut_failure(branch, config, cut))
@@ -473,6 +521,7 @@ def _prepare(
             head=cut.sha,
             pr_body=body,
             refresh_body=True,
+            lease=lease,
         ),
         section=section,
     )
@@ -695,6 +744,77 @@ def publish_base(repo_root: Path, base_branch: str, config: GitAutomationConfig)
         reason = (fetched.stderr or fetched.stdout or "").strip()
         return "", f"could not fetch {base_branch} from origin to cut the publish from: {reason}"
     return rev(repo_root, tracking), ""
+
+
+def read_publish_lease(repo_root: Path, branch: str) -> str | None:
+    """What the remote holds on ``publish/<branch>`` right now: the value a push leases on.
+
+    Read from the remote, not a tracking ref, and read BEFORE the cut: that is
+    the whole point. `push_commit_as` without a lease reads the remote
+    microseconds before it pushes, so its lease is satisfied by whatever a second
+    landing pushed in the half hour its own cut spent verifying, and the later of
+    two landings always won whatever it was carrying (lg-milestone-that-3350).
+
+    Three answers, and the difference between the last two is the trap:
+
+    - a sha: the ref holds that commit;
+    - ``""``: the ref is genuinely absent, which every first publish of a tree
+      finds, and `--force-with-lease=<ref>:` leases on exactly that;
+    - ``None``: the read FAILED, said at WARNING. Not ``""`` — that would lease
+      on absence, and git refuses such a push against a ref that holds
+      something, so a failed read would refuse every publish of a tree that has
+      published before. None hands the lease back to `push_commit_as`'s own
+      fresh read, which is how the push behaved before any lease was passed.
+    """
+    ref = f"refs/heads/{publish_ref_for(branch)}"
+    listed = run_git(
+        ["ls-remote", "origin", ref],
+        cwd=str(repo_root),
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if listed.returncode != 0:
+        reason = (listed.stderr or listed.stdout or "").strip()
+        logger.warning(
+            "Could not read %s to lease this publish of %s on it: %s; the push reads the remote "
+            "itself instead",
+            ref,
+            branch,
+            reason,
+        )
+        return None
+    fields = listed.stdout.split()
+    return fields[0] if fields else ""
+
+
+def _publish_ref_moved_past(repo_root: Path, branch: str, *, leased: str | None, cut: str) -> str:
+    """Why this landing can no longer ship, or "" when it still can.
+
+    Two values this landing may legitimately find on its publish ref: what it
+    read there before it cut, and the commit it cut. Anything else is another
+    landing of the same ticket having published while this one verified, and
+    pushing over it would reset the PR's head to a tree that landing had already
+    superseded — on 2026-12-15 a tree with neither of the test fixes that were
+    blocking the landing (lg-milestone-that-3350).
+
+    The comparison is against what this landing RECORDED, never "my cut is not
+    the publish tip": nothing is pushed until the verification passes, so a cut
+    that is not the tip is what every honest landing in flight looks like.
+    Undecidable — the read failed at cut time, or fails now — is not superseded:
+    the push's own lease is still in front of the clobber.
+    """
+    if leased is None:
+        return ""
+    held = read_publish_lease(repo_root, branch)
+    if held is None or held in (leased, cut):
+        return ""
+    return (
+        f"{publish_ref_for(branch)} holds {held[:12]}, which is neither "
+        f"{leased[:12] or 'the absent ref'} — what this landing leased before it cut — nor its "
+        f"own cut {cut[:12]}: another landing of this ticket published while this one verified, "
+        "so nothing was pushed and the ref was not moved"
+    )
 
 
 def tree_chain(config: GitAutomationConfig) -> GitAutomationConfig:

@@ -13,6 +13,8 @@ from datetime import date, datetime, time
 from loregarden.models.domain import (
     Artifact,
     ArtifactKind,
+    DomainEvent,
+    EventType,
     GateOutcome,
     InvariantReentry,
     Ticket,
@@ -21,6 +23,7 @@ from loregarden.models.domain import (
 )
 from loregarden.services.git.git_automation_config import parse_override, resolve_git_automation
 from loregarden.services.invariants import Invariant, Violation
+from loregarden.services.land_ticket import LandSkip
 from loregarden.services.landing_state import RECEIPT_ALREADY_CONTAINED, RECEIPT_PASSED
 from loregarden.services.recorded_paths import tickets_that_recorded_writing_nothing
 from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
@@ -88,7 +91,7 @@ def _landed_without_a_verified_suite(session: Session) -> list[Violation]:
         judged.extend(tickets)
     if not judged:
         return violations
-    covered = covered_landings(session, judged)
+    covered = covered_landings(session, judged) | landed_before_any_receipt(session, judged)
     violations.extend(
         Violation(
             subject_id=ticket.id,
@@ -190,6 +193,67 @@ def covered_landings(session: Session, tickets: Sequence[Ticket]) -> set[str]:
             found, wrote_nothing=ticket_id in wrote_nothing, overridden=ticket_id in overridden
         )
     }
+
+
+def landed_before_any_receipt(session: Session, tickets: Sequence[Ticket]) -> set[str]:
+    """The ids of these tickets whose recorded landing predates the receipt writer.
+
+    `resolved_at` dates the RESOLUTION, and a requeue re-stamps it: a landing
+    from before `LAND_VERIFICATION_SINCE`, re-landed at an unchanged sha, writes
+    nothing (`landing_state.land` keeps the landing on record) and reads as new.
+    blob-core-absorption-133 landed 2026-10-02 and re-entered on 2026-12-05.
+
+    The read: no receipt at all, and the ticket's FIRST `TicketLanded` for its
+    `landed_sha` skipped as `already_landed`. A landing recorded by any event
+    since writes its receipt in the same commit, so a first event that found the
+    sha already on record means it was recorded before events were. A ticket
+    with no such event stays reported: nothing dates it.
+    """
+    ids = [ticket.id for ticket in tickets]
+    with_receipt = set(
+        session.exec(
+            select(col(Artifact.ticket_id)).where(
+                col(Artifact.kind) == ArtifactKind.LAND_VERIFICATION,
+                col(Artifact.ticket_id).in_(ids),
+            )
+        ).all()
+    )
+    sha_of = {ticket.id: ticket.landed_sha for ticket in tickets if ticket.id not in with_receipt}
+    if not sha_of:
+        return set()
+    first_skip: dict[str, str] = {}
+    for ticket_id, body in session.exec(
+        select(col(DomainEvent.ticket_id), col(DomainEvent.payload_json))
+        .where(
+            col(DomainEvent.type) == EventType.TICKET_LANDED,
+            col(DomainEvent.ticket_id).in_(list(sha_of)),
+        )
+        .order_by(col(DomainEvent.created_at))
+    ).all():
+        payload = _landed_event(body)
+        if payload is None or payload.landed_sha != sha_of[ticket_id]:
+            continue
+        first_skip.setdefault(ticket_id, payload.skipped)
+    return {
+        ticket_id for ticket_id, skipped in first_skip.items() if skipped == LandSkip.ALREADY_LANDED
+    }
+
+
+class _LandedEvent(BaseModel):
+    """The two fields of a `TicketLanded` payload this reads."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    landed_sha: str = ""
+    skipped: str = ""
+
+
+def _landed_event(body: str | None) -> _LandedEvent | None:
+    try:
+        return _LandedEvent.model_validate(json.loads(body or ""))
+    # silent-ok: an unreadable payload dates nothing, so its landing stays reported
+    except (ValueError, ValidationError):
+        return None
 
 
 LAND_VERIFICATION_RAN = Invariant(

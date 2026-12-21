@@ -154,7 +154,8 @@ def test_the_decision_kind_is_closed(db_session: Session):
         # Normal, like dispatched_landing_resolver: CI failed on a done ticket's
         # PR and the orchestrator reopened it for a fix turn.
         "dispatched_ci_fix",
-        # Normal: selected only when git says the landing now succeeds (928).
+        # Toned by its own outcome in the client, like finished_parked_terminal_stage:
+        # selected when git predicts a clean landing, and the landing can still fail.
         "finished_cleared_landing",
         # Normal, like requeued_after_decision: a person's answer, acted on.
         "parked_after_decision",

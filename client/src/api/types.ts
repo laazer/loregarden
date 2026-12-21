@@ -211,6 +211,8 @@ export interface TicketDetail extends TicketSummary {
   } | null;
   description: string;
   acceptance_criteria: string[];
+  /** Each criterion's stable id, in the same order; sent back with an edit. */
+  acceptance_criterion_ids?: string[];
   /** The subset of `acceptance_criteria` an operator has checked off. */
   checked_acceptance_criteria: string[];
   /** What the spec ruled out of scope, each entry with its reason. */

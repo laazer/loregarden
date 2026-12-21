@@ -19,6 +19,9 @@ import {
   ticketPath,
   viewIdFromPath,
   viewPath,
+  workspaceMetricsPath,
+  workspaceMetricsSlugFromPath,
+  workspaceSlugFromPath,
   workspacesPath,
   workspacesTabFromPath,
 } from "../appNavigation";
@@ -65,6 +68,14 @@ describe("appNavigation", () => {
     expect(workspacesTabFromPath(workspacesPath("workspaces"))).toBe("workspaces");
     expect(workspacesTabFromPath(workspacesPath("instances"))).toBe("instances");
     expect(workspacesTabFromPath("/workspaces/instancesx")).toBe("workspaces");
+  });
+
+  it("round-trips a workspace's Metrics path, which is not its dashboard", () => {
+    expect(workspaceMetricsPath("lore eden")).toBe("/workspaces/lore%20eden/metrics");
+    expect(workspaceMetricsSlugFromPath(workspaceMetricsPath("lore eden"))).toBe("lore eden");
+    expect(workspaceSlugFromPath(workspaceMetricsPath("blobert"))).toBeNull();
+    expect(workspaceMetricsSlugFromPath("/workspaces/blobert")).toBeNull();
+    expect(pageFromPath(workspaceMetricsPath("blobert"))).toBe("workspaces");
   });
 
   it("falls back to home for unknown paths", () => {

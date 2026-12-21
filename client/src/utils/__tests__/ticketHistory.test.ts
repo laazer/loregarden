@@ -171,6 +171,20 @@ describe("orchestrator decisions", () => {
     expect(blocked.tone).toBe("failed");
   });
 
+  // A cleared landing is selected on git's prediction; 160 of its first 195
+  // finishes blocked again, and those must not read as a success.
+  it("tones a cleared-landing finish by the state it reached", () => {
+    const finished = decision("finished_cleared_landing", "The landing now succeeds; finished it.", "done");
+    finished.payload.state = "done";
+    const stillBlocked = decision("finished_cleared_landing", "The landing did not complete.", "done");
+    stillBlocked.payload.state = "blocked";
+
+    const [landed, blocked] = historyLines([finished, stillBlocked]);
+
+    expect(landed.tone).toBe("normal");
+    expect(blocked.tone).toBe("failed");
+  });
+
   // lg-milestone-that-2468: a lens carried forward saved a turn; a stage
   // refused for a missing input needs someone to supply it.
   it("reads a carried-forward pass as normal and a stage missing its input as trouble", () => {

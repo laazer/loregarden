@@ -7,8 +7,13 @@ remote ref, because a hand push leaves no other state.
 
 from __future__ import annotations
 
+import logging
+import subprocess
+
 import pytest
 from loregarden.models.domain import MergeQueueEntry, MergeQueueState, TicketState
+from loregarden.models.domain.enums import utcnow
+from loregarden.services import unpublished_push_invariant
 from loregarden.services.unpublished_push_invariant import (
     EVERY_PUSHED_BRANCH_REACHES_A_PULL_REQUEST,
     pushed_branches_without_a_pull_request,
@@ -164,6 +169,54 @@ def test_a_workspace_with_no_checkout_is_skipped(session, repo, tmp_path):
     _ticket(session, workspace)
 
     assert pushed_branches_without_a_pull_request(session) == []
+
+
+def test_an_archived_workspace_is_not_read(session, workspace, repo, monkeypatch):
+    """Archiving says a workspace is finished with; its branches are graded by nobody."""
+    _ticket(session, workspace)
+    _push_branch(repo, "fix/archived")
+    workspace.archived_at = utcnow()
+    session.add(workspace)
+    session.commit()
+
+    def unread(root):
+        raise AssertionError(f"read the archived workspace's refs in {root}")
+
+    monkeypatch.setattr("loregarden.services.unpublished_push_invariant._unmerged_refs", unread)
+
+    assert pushed_branches_without_a_pull_request(session) == []
+
+
+def test_a_repository_with_no_origin_is_skipped_without_a_warning(session, workspace, repo, caplog):
+    """A local-only repository pushed nothing, and saying so every pass is noise."""
+    _ticket(session, workspace)
+    git(repo, "remote", "remove", "origin")
+
+    with caplog.at_level(logging.WARNING, logger="loregarden.services.unpublished_push_invariant"):
+        assert pushed_branches_without_a_pull_request(session) == []
+
+    assert caplog.records == []
+
+
+def test_git_failing_to_read_the_remote_is_undecided_and_says_so(
+    session, workspace, repo, monkeypatch, caplog
+):
+    """Only an unset key means no origin; any other failure warns and decides nothing."""
+    _ticket(session, workspace)
+    _push_branch(repo, "fix/config-unreadable")
+    real = unpublished_push_invariant.run_git
+
+    def failing_config(args, **kwargs):
+        if args[:1] == ["config"]:
+            return subprocess.CompletedProcess(args, 128, "", "fatal: bad config line 1")
+        return real(args, **kwargs)
+
+    monkeypatch.setattr(unpublished_push_invariant, "run_git", failing_config)
+
+    with caplog.at_level(logging.WARNING, logger="loregarden.services.unpublished_push_invariant"):
+        assert pushed_branches_without_a_pull_request(session) == []
+
+    assert any("bad config line 1" in r.getMessage() for r in caplog.records)
 
 
 def test_git_failing_is_undecided_rather_than_empty(session, workspace, repo, monkeypatch, caplog):

@@ -22,6 +22,8 @@ describe("canaryOutcome", () => {
     [{ status: "passed" }, "Passed", "", "ok"],
     [{ status: "running" }, "Running", "", "neutral"],
     [{ status: "missed" }, "Missed", "", "warn"],
+    [{ status: "skipped" }, "Skipped", "", "ok"],
+    [{ status: "transient", failed_stage: "triage" }, "Not tested", "at triage", "warn"],
     [{ status: "failed", failed_at: "stage", failed_stage: "implement" }, "Failed", "at implement", "bad"],
     [{ status: "failed", failed_at: "timeout", failed_stage: "gate" }, "Timed out", "at gate", "bad"],
     [{ status: "failed", failed_at: "readiness" }, "Failed", "at the readiness check", "bad"],
@@ -39,9 +41,11 @@ it("ranks a failing latest night above a missed, running, passed or absent one",
     utc_hour: 7,
     nights: [night({ status })],
   });
-  const ranks = (["failed", "missed", "running", "passed"] as const).map((s) => canaryRank(history(s)));
+  const ranks = (["failed", "transient", "missed", "running", "passed"] as const).map((s) =>
+    canaryRank(history(s)),
+  );
   expect(ranks).toEqual([...ranks].sort((a, b) => b - a));
-  expect(new Set(ranks).size).toBe(4);
+  expect(new Set(ranks).size).toBe(5);
   expect(canaryRank(undefined)).toBeLessThan(Math.min(...ranks));
 });
 

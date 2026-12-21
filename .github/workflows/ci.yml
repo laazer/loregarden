@@ -152,7 +152,9 @@ jobs:
             --shard ${{ matrix.shard }} --of ${{ strategy.job-total }})
           started=$(date +%s)
           set +e
-          uv run pytest -q -n auto $files
+          # loadgroup: a module marked `xdist_group` runs on one worker, so its
+          # module fixture is built once, not once per worker that runs its tests.
+          uv run pytest -q -n auto --dist loadgroup $files
           code=$?
           set -e
           mkdir -p ../.profile

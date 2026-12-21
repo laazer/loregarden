@@ -38,6 +38,7 @@ from loregarden.services.agent_ticket_filing import (
     place_finding,
     record_filing,
 )
+from loregarden.services.criterion_ids import ids_for_normalized
 from loregarden.services.discovered_work import record_discovery
 from loregarden.services.finding_intake import Filing, intake_filing
 from loregarden.services.finding_triage import place_in_triage, refuse_agent_reparent
@@ -338,6 +339,12 @@ class TicketUpdateArgs(BaseModel):
     """Acceptance criteria, one per entry. Combined with the stored list per 'mode'. Send [] with
     mode 'replace' to clear them.
     """
+    acceptance_criterion_ids: list[str] | None = None
+    """The id each entry of acceptance_criteria was read with (from the ticket's
+    acceptance_criterion_ids), in the same order; "" for a new criterion. Send them when you
+    reword a criterion, so it keeps its id and any proof of the old wording shows as stale.
+    Only with mode 'replace'.
+    """
     #: How ``acceptance_criteria`` combines with the stored list.
     mode: str | None = Field(default=None, json_schema_extra=one_of_values(CRITERIA_MODES))
     """How acceptance_criteria combines with the stored list. 'replace' (default) overwrites it;
@@ -456,12 +463,21 @@ def _criteria_fields(ticket: Ticket, args: TicketUpdateArgs) -> dict[str, Any]:
     if args.acceptance_criteria is None:
         if args.mode is not None:
             raise ValueError("mode was given without acceptance_criteria")
+        if args.acceptance_criterion_ids is not None:
+            raise ValueError("acceptance_criterion_ids was given without acceptance_criteria")
         return {}
-    return {
+    fields: dict[str, Any] = {
         "acceptance_criteria": merge_criteria(
             load_criteria(ticket.acceptance_criteria_json), args.acceptance_criteria, mode
         )
     }
+    if args.acceptance_criterion_ids is not None:
+        if mode != "replace":
+            raise ValueError("acceptance_criterion_ids goes only with mode 'replace'")
+        fields["acceptance_criterion_ids"] = ids_for_normalized(
+            args.acceptance_criteria, args.acceptance_criterion_ids
+        )
+    return fields
 
 
 def collect_update_fields(ticket: Ticket, args: TicketUpdateArgs) -> dict[str, Any]:

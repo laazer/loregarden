@@ -91,6 +91,8 @@ UNIT_FACTORS: dict[str, int] = {
     "s": 1,
     "seconds": 1,
     "minutes": 1,
+    "hours": 1,
+    "days": 1,
     "px": 1,
     "rows": 1,
     "items": 1,

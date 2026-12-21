@@ -83,7 +83,7 @@ describe("CanarySection", () => {
     mockApi.workspace.mockResolvedValue({ ...prodShape, switch: "off_everywhere" });
     render();
 
-    expect(await screen.findByText(/Off on this server/)).toBeInTheDocument();
+    expect(await screen.findByText(/Off for every workspace/)).toBeInTheDocument();
     expect(screen.getByRole("table", { name: "Nightly canaries, newest first" })).toBeInTheDocument();
   });
 

@@ -224,7 +224,13 @@ def tickets_whose_landing_cleared(
 
 
 def finish_cleared_landings(session: Session, tickets: list[Ticket]) -> list[Ticket]:
-    """Hand each of ``tickets`` to `finalize_workflow`. Returns the ones finished."""
+    """Hand each of ``tickets`` to `finalize_workflow`. Returns the ones that ended done.
+
+    Selection is git's read-only prediction that the landing would succeed; the
+    finish is what happened. The decision row says which: 160 of the first 195
+    rows said "the landing now succeeds" about a finish that blocked again, and
+    12 more about one that armed a resolver.
+    """
     orch = OrchestrationService(session)
     finished: list[Ticket] = []
     for ticket in tickets:
@@ -244,13 +250,11 @@ def finish_cleared_landings(session: Session, tickets: list[Ticket]) -> list[Tic
             ticket,
             decision=OrchestratorDecision.FINISHED_CLEARED_LANDING,
             stage_key=stage_key,
-            reason=(
-                f"Ticket was blocked on terminal stage '{stage_key}' by its landing, and the "
-                f"landing now succeeds; finished it, which ended {ticket.state.value}."
-            ),
+            reason=_cleared_landing_reason(stage_key, ticket.state),
             evidence={"state": ticket.state.value, "landed_sha": ticket.landed_sha},
         )
-        finished.append(ticket)
+        if ticket.state is TicketState.DONE:
+            finished.append(ticket)
     if finished:
         logger.warning(
             "Finished %d ticket(s) whose landing block had cleared: %s",
@@ -258,3 +262,14 @@ def finish_cleared_landings(session: Session, tickets: list[Ticket]) -> list[Tic
             ", ".join(t.external_id for t in finished),
         )
     return finished
+
+
+def _cleared_landing_reason(stage_key: str, state: TicketState) -> str:
+    """The history-rail sentence for one finish, by the state it actually reached."""
+    blocked = f"Ticket was blocked on terminal stage '{stage_key}' by its landing"
+    if state is TicketState.DONE:
+        return f"{blocked}, and the landing now succeeds; finished it, which ended done."
+    return (
+        f"{blocked}. Git said the landing would now succeed, so the finish was retried, "
+        f"but the landing did not complete: the ticket ended {state.value}."
+    )

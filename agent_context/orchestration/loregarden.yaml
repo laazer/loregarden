@@ -52,6 +52,14 @@ gates:
     # checkout's, shared by every tree. Exits 69 with no toolchain, where a
     # bare `npx --no-install tsc` exits 1 and reads as a type error.
     - bash {loregarden_root}/.lefthook/scripts/client-typecheck.sh --repo {workspace_root}
+    # Tests that pass a stage and fail CI. Leaving a test-writing or implementing
+    # stage, it runs the whole-tree guards CI runs (repo root by depth, real-time
+    # waits) and times the stage's changed tests against a fixed budget with no
+    # load factor; any other stage it names and passes. At least 37 merge-queue
+    # entries failed CI on these in the two weeks to 2026-12-19, because pre-push
+    # runs only the nearest tests and the per-test ceiling only reports off CI.
+    # No fixer pairs with it: making a test faster is the stage agent's job.
+    - bash {loregarden_root}/.lefthook/scripts/server_python.sh {loregarden_root}/.lefthook/scripts/stage_test_budget.py --repo {workspace_root} --scope worktree --from-stage {from_stage}
   autofix_commands:
     - bash -c "cd server && uv run ruff check --fix ."
     - bash -c "cd server && uv run ruff format ."

@@ -131,7 +131,14 @@ def _driven(session: Session, ticket: Ticket) -> bool:
 
 
 def _close(session: Session, ticket: Ticket, entry: MergeQueueEntry, merge_commit: str) -> None:
-    choose(session, ticket, TicketState.DONE, actor=RESOLVED_BY_QUEUE, emit=False)
+    choose(
+        session,
+        ticket,
+        TicketState.DONE,
+        actor=RESOLVED_BY_QUEUE,
+        emit=False,
+        delivered_elsewhere=f"PR #{entry.pr_number} landed as {merge_commit[:12]}",
+    )
     # Pinned, as an operator's close is: the work is on the base whatever the
     # stage map says, so `derive` must not reopen it from a stage left pending.
     ticket.state_locked = True

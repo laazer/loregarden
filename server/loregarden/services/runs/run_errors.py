@@ -96,6 +96,12 @@ NO_RECORDED_REASON = (
 )
 
 
+#: How `failure_reason` opens a reason it recovered from stdout. What follows it
+#: is the CLI's last line, which may be the agent's own words, so a reader that
+#: trusts stderr more than stdout (`run_failure.classify_run_failure`) checks it.
+RECOVERED_FROM_STDOUT_PREFIX = "Agent run failed with no error output. Last line of its output: "
+
+
 def failure_reason(*, stderr: str, stdout: str) -> str:
     """The best available account of why a run failed, never "".
 
@@ -117,5 +123,5 @@ def failure_reason(*, stderr: str, stdout: str) -> str:
         return stderr
     tail = next((line for line in reversed(stdout.splitlines()) if line.strip()), "")
     if tail:
-        return f"Agent run failed with no error output. Last line of its output: {tail[:1000]}"
+        return f"{RECOVERED_FROM_STDOUT_PREFIX}{tail[:1000]}"
     return NO_RECORDED_REASON

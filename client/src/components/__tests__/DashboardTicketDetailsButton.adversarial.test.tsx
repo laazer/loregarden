@@ -205,6 +205,34 @@ describe('DashboardTicketDetailsButton - Adversarial Test Suite', () => {
       });
     });
 
+    it('sends each criterion\'s id back with a rewording, so the reworded one keeps its identity', async () => {
+      jest.mocked(apiClient.api.ticket).mockResolvedValue(
+        createMockTicket({
+          title: 'T',
+          acceptance_criteria: ['Width is read', 'Errors name the arm'],
+          acceptance_criterion_ids: ['a1', 'b2'],
+        }),
+      );
+      jest.mocked(apiClient.api.updateTicket).mockResolvedValue(createMockTicket());
+
+      renderButton();
+      fireEvent.click(screen.getByRole('button', { name: /view ticket details/i }));
+      await openEditorWhenLoaded('T');
+
+      fireEvent.change(screen.getByLabelText('Criterion 1'), { target: { value: 'Width is read twice' } });
+      fireEvent.click(screen.getByRole('button', { name: /add criterion/i }));
+      fireEvent.change(screen.getByLabelText('Criterion 3'), { target: { value: 'Retries are bounded' } });
+      fireEvent.click(screen.getByRole('button', { name: /save changes/i }));
+
+      await waitFor(() => {
+        expect(apiClient.api.updateTicket).toHaveBeenCalledWith('ticket-123', {
+          acceptance_criteria: ['Width is read twice', 'Errors name the arm', 'Retries are bounded'],
+          acceptance_criterion_ids: ['a1', 'b2', ''],
+          expected_revision: 1,
+        });
+      });
+    });
+
     it('should send checks made in edit mode with the rest of the edit', async () => {
       jest
         .mocked(apiClient.api.ticket)

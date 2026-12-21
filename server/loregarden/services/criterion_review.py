@@ -9,14 +9,21 @@ answered for them, or that nobody recorded an answer.
 from __future__ import annotations
 
 from loregarden.models.domain import CriterionDisposition, PersonJudgment, Ticket
-from loregarden.services.acceptance_criteria import load_criteria
-from loregarden.services.criterion_ledger import settlements_of
+from loregarden.services.criterion_ledger import (
+    current_criteria,
+    proofs_of_earlier_wordings,
+    settlements_of,
+)
 from pydantic import BaseModel
 from sqlmodel import Session
 
 
 class ReviewCriterion(BaseModel):
     text: str
+    #: The criterion's stable id ("" on a ticket not yet flushed through the guard).
+    id: str = ""
+    #: When no proof answers for it but one proved an earlier wording: that wording.
+    proven_wording: str = ""
     #: None when no one recorded how it was answered for.
     disposition: CriterionDisposition | None = None
     #: PERSON: the question, and the kind of judgment it needs.
@@ -28,15 +35,19 @@ class ReviewCriterion(BaseModel):
 
 def review_criteria(session: Session, ticket: Ticket) -> list[ReviewCriterion]:
     settled = settlements_of(session, ticket)
+    earlier = proofs_of_earlier_wordings(session, ticket)
     criteria: list[ReviewCriterion] = []
-    for text in load_criteria(ticket.acceptance_criteria_json):
+    for cid, text in current_criteria(ticket):
         row = settled.get(text)
         if row is None:
-            criteria.append(ReviewCriterion(text=text))
+            criteria.append(
+                ReviewCriterion(text=text, id=cid, proven_wording=earlier.get(text, ""))
+            )
             continue
         criteria.append(
             ReviewCriterion(
                 text=text,
+                id=cid,
                 disposition=row.disposition,
                 ask=row.person_ask,
                 judges=row.judges,
@@ -66,10 +77,17 @@ def gate_criteria_lines(session: Session, ticket: Ticket) -> list[str]:
     criteria = review_criteria(session, ticket)
     if not criteria:
         return []
-    if all(c.disposition is None for c in criteria):
+    # A proof of an earlier wording means something was settled: not a plan sign-off.
+    if all(c.disposition is None and not c.proven_wording for c in criteria):
         return ["Acceptance criteria:", *(f"- {c.text}" for c in criteria)]
     asks = [f"- For you to judge: {c.ask}" for c in criteria if _is_persons(c)]
-    unanswered = [f"- No proof recorded: {c.text}" for c in criteria if c.disposition is None]
+    unanswered = [
+        f"- Reworded since proven: {c.text}"
+        if c.proven_wording
+        else f"- No proof recorded: {c.text}"
+        for c in criteria
+        if c.disposition is None
+    ]
     answered = len(criteria) - len(asks) - len(unanswered)
     count = [f"- {answered} of {len(criteria)} answered for by agents"] if answered else []
     return ["Acceptance criteria:", *asks, *unanswered, *count]

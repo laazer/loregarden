@@ -46,9 +46,9 @@ from loregarden.models.domain import (
     MergeQueueEntry,
     Ticket,
     TicketState,
-    Workspace,
 )
 from loregarden.models.domain.merge_queue_enums import MERGE_QUEUE_TERMINAL_STATES
+from loregarden.services.active_workspaces import active_workspaces
 from loregarden.services.delivered_by_trailer import TICKET_TRAILER
 from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.invariants import Invariant, Violation
@@ -199,17 +199,59 @@ def _graded_shas(root: Path, entry_heads: list[str]) -> set[str] | None:
     return reached
 
 
-def _workspaces(session: Session) -> list[Workspace]:
-    return list(session.exec(select(Workspace)).all())
+#: `git config --get` exits 1 when the key is unset, and only then.
+_CONFIG_KEY_UNSET = 1
+
+
+def _has_origin(root: Path) -> bool | None:
+    """Whether this checkout has an `origin` remote; None when git could not say.
+
+    A repository with no `origin` has nothing on a remote to grade, and never
+    will until a person adds one. Reading it as "git could not answer" logged a
+    warning on every pass for good: two disposable experiment workspaces and an
+    archived test workspace, all created local-only, did so 93 times in the
+    first ninety minutes of 2026-12-20's evening.
+    """
+    result = run_git(
+        ["config", "--get", "remote.origin.url"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode == 0:
+        return True
+    if result.returncode == _CONFIG_KEY_UNSET:
+        return False
+    logger.warning(
+        "unpublished-push: git config in %s exited %d: %s",
+        root,
+        result.returncode,
+        (result.stderr or "").strip()[:200],
+    )
+    return None
+
+
+def _could_have_pushed(root: Path) -> bool:
+    """Whether this checkout can hold a pushed branch this pass.
+
+    No checkout yet, or no `origin`, means nothing was pushed from it. Git
+    failing to read the remote is retryable: `_has_origin` has warned, and the
+    next pass asks again.
+    """
+    if not (root / ".git").exists():
+        return False
+    return bool(_has_origin(root))
 
 
 def pushed_branches_without_a_pull_request(session: Session) -> list[Violation]:
     """Remote refs ahead of main, naming a live ticket, that no entry is grading."""
     violations: list[Violation] = []
-    for workspace in _workspaces(session):
+    # Archived: a person said the workspace is finished with, so nothing in it is graded.
+    for workspace in active_workspaces(session):
         root = resolve_workspace_root(workspace)
-        if not (root / ".git").exists():
-            continue  # a workspace with no checkout yet; nothing was pushed from it
+        if not _could_have_pushed(root):
+            continue
         candidates = _unmerged_refs(root)
         if candidates is None:
             continue  # retryable: git could not answer this pass

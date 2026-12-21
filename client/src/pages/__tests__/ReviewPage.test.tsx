@@ -62,7 +62,7 @@ function emptyKit(): ReviewItem["kit"] {
 }
 
 function persons(text: string, ask: string): ReviewCriterion {
-  return { text, disposition: "person", ask, judges: "feel", reason: "Only a player can say" };
+  return { text, id: "", proven_wording: "", disposition: "person", ask, judges: "feel", reason: "Only a player can say" };
 }
 
 function item(n: number, overrides: Partial<ReviewItem> = {}): ReviewItem {
@@ -309,7 +309,7 @@ describe("ReviewPage", () => {
     });
 
     it("offers a tick only for a criterion that is the person's", async () => {
-      const plain = { ask: "", judges: null };
+      const plain = { ask: "", judges: null, id: "", proven_wording: "" };
       reviewApi.queue.mockResolvedValue(
         oneItem({
           ticket: {

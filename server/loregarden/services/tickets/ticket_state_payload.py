@@ -14,6 +14,7 @@ from typing import Any
 
 from loregarden.models.domain import Ticket, WorkflowStageView
 from loregarden.services.acceptance_criteria import load_criteria
+from loregarden.services.criterion_ids import load_ids
 from loregarden.services.cycle_payload import cycles_payload
 from loregarden.services.dependency_readiness import unmet_prerequisites_for_start
 from loregarden.services.evidence_reuse import ticket_evidence_reuse
@@ -162,6 +163,9 @@ def ticket_body(ticket: Ticket) -> dict[str, Any]:
         "title": ticket.title,
         "description": ticket.description,
         "acceptance_criteria": load_criteria(ticket.acceptance_criteria_json),
+        # Beside the criteria, in order: send them back with a reworded criterion
+        # so it keeps its id (and its old proof reads as stale, not as gone).
+        "acceptance_criterion_ids": load_ids(ticket.criterion_ids_json),
         # What the spec ruled out, with reasons: a finding on one of these is
         # not new scope unless the reason is wrong.
         "out_of_scope": load_criteria(ticket.out_of_scope_json),

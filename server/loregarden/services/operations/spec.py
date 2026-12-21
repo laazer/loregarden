@@ -162,6 +162,11 @@ class OperationId(StrEnum):
     #: Nightly canary history for the Workspaces table and a dashboard (`canary_operations.py`).
     CANARIES = "canaries"
     WORKSPACE_CANARIES = "workspace_canaries"
+    #: The operator's switch for every workspace's canary, from Settings (`canary_operations.py`).
+    CANARY_SETTING = "canary_setting"
+    CANARY_SETTING_SET = "canary_setting_set"
+    #: A workspace's test-time trend, for its Metrics page (`workspace_metrics_operations.py`).
+    WORKSPACE_METRICS = "workspace_metrics"
     #: The `loregarden_sync_github_issues` tool, dispatching on its action.
     GITHUB_ISSUES = "github_issues"
     GITHUB_ISSUE_LINK = "github_issue_link"

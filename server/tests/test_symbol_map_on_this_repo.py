@@ -57,6 +57,11 @@ from tests.db_templates import copy_database
 from tests.repo_paths import REPO_ROOT
 from tests.symbol_map_repos import file_rows
 
+#: One worker for the whole module: `cold_map` builds the symbol map of this whole checkout, a module fixture
+#: each worker would otherwise build again. Every `-n` run passes `--dist loadgroup`
+#: (CI, server-tests.sh, Taskfile); without it the mark is inert.
+pytestmark = pytest.mark.xdist_group("test_symbol_map_on_this_repo")
+
 R = TypeVar("R")
 
 #: MEASURED, not estimated. One partition built on this repository at HEAD
