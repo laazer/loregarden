@@ -42,7 +42,7 @@ from loregarden.services.merge_queue_github import RequiredChecksUnavailable, St
 from loregarden.services.merge_queue_loop import MergeQueueLoop, MergeVerdict, merge_verdict
 from loregarden.services.merge_queue_reports import MergeQueueStopCard
 from loregarden.services.merge_queue_stop_reasons import STOP_POLICIES
-from loregarden.services.pull_request_merge import MergeFailed
+from loregarden.services.pull_request_merge import MergeFailed, MergeUnanswered
 from loregarden.services.tickets.ticket_pull_request import GhCheck
 from sqlmodel import Session, select
 from tests.repo_templates import from_template
@@ -1015,6 +1015,16 @@ def _case_merge_refused(session, workspace, github, entry, stack):
     _cycle(session, workspace, github)
 
 
+def _case_merge_unanswered(session, workspace, github, entry, stack):
+    _staged(session, workspace, github, entry)
+    transition(session, entry, MergeQueueState.TESTING, auto_retries=SPENT)
+    github.pass_everything = True
+    stack.enter_context(
+        mock.patch.object(github, "merge", side_effect=MergeUnanswered("HTTP 502: Bad Gateway"))
+    )
+    _cycle(session, workspace, github)
+
+
 def _case_merge_unconfirmed(session, workspace, github, entry, stack):
     _staged(session, workspace, github, entry)
     github.pass_everything = True
@@ -1054,6 +1064,7 @@ STOP_CASES = {
     MergeQueueStopReason.FLAKY_CHECK_FAILED: _case_flaky,
     MergeQueueStopReason.TREE_MISMATCH: _case_tree_mismatch,
     MergeQueueStopReason.MERGE_REFUSED: _case_merge_refused,
+    MergeQueueStopReason.MERGE_UNANSWERED: _case_merge_unanswered,
     MergeQueueStopReason.MERGE_UNCONFIRMED: _case_merge_unconfirmed,
     MergeQueueStopReason.LANDED_DIFFERENT_TREE: _case_landed_different_tree,
     MergeQueueStopReason.CLOSED_OUTSIDE_QUEUE: _case_closed_outside,
