@@ -118,6 +118,9 @@ NEEDS_A_BLOCKED_TICKET = "loregarden_defer_ticket"
 #   is a refusal. test_conceptual_transitions.py drives both directions over REST and
 #   through the service.
 NEEDS_A_CONCEPTUAL_PIECE = "loregarden_set_ticket_conceptual"
+#: Charged to a supervised run, which a bare MCP call is not
+#: (`test_retrieval_budget.py` drives it as one, and refuses it as none).
+NEEDS_A_SUPERVISED_RUN = "loregarden_find_code"
 #   loregarden_set_initiative_archetype -> re-chooses an INITIATIVE's archetype and
 #   refuses anything else by name: the seed ticket is not an initiative, and an
 #   initiative with no pieces in its subtree has no structure to re-shape, so its
@@ -832,6 +835,7 @@ def test_every_advertised_tool_is_callable(client: TestClient, isolated_db, tmp_
         *NEEDS_A_QUEUED_PULL_REQUEST,
         NEEDS_A_BLOCKED_TICKET,
         NEEDS_A_CONCEPTUAL_PIECE,
+        NEEDS_A_SUPERVISED_RUN,
         NEEDS_AN_INITIATIVE_WITH_PIECES,
         NEEDS_A_CLAUDE_SESSION,
         NEEDS_A_PENDING_INBOX_ITEM,

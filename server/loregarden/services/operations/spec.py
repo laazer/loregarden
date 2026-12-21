@@ -241,6 +241,10 @@ class OperationId(StrEnum):
     #: than rendered into every prompt (`block_catalog_operations.py`).
     BLOCK_CATALOG_READ = "block_catalog_read"
 
+    #: A stage run finding code through the index and spending its document
+    #: budget (`retrieval_operations.py`).
+    CODE_RETRIEVE = "code_retrieve"
+
     #: A ticket tree Baxter proposed in a chat, and the operator's review of it
     #: (`ticket_plan_operations.py`): propose, read, edit, create.
     TICKET_PLAN_PROPOSE = "ticket_plan_propose"
