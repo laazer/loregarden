@@ -43,17 +43,25 @@ function sortValue(row: FileTiming, key: FileSortKey): number | string | null {
   }
 }
 
+function slowestFirst(a: FileTiming, b: FileTiming): number {
+  return (
+    (b.recent_median_seconds ?? b.max_seconds) - (a.recent_median_seconds ?? a.max_seconds) ||
+    a.file.localeCompare(b.file)
+  );
+}
+
 /**
  * The slowest-files rows in the order a column asks for. A row with nothing to
  * compare (no runs in a window) sorts last either way, so "grew most" never
- * opens on files that were simply not run.
+ * opens on files that were simply not run; among themselves, those go slowest
+ * first, since a new log has nothing earlier to compare for any file.
  */
 export function sortFileTimings(rows: readonly FileTiming[], key: FileSortKey, descending: boolean): FileTiming[] {
   return [...rows].sort((a, b) => {
     const left = sortValue(a, key);
     const right = sortValue(b, key);
     if (left === null || right === null) {
-      if (left === right) return a.file.localeCompare(b.file);
+      if (left === right) return slowestFirst(a, b);
       return left === null ? 1 : -1;
     }
     const order = typeof left === "string" ? left.localeCompare(String(right)) : left - (right as number);

@@ -270,7 +270,7 @@ describe("Tickets waiting on other tickets, at production volume", () => {
     expect(screen.getByRole("heading", { name: /Waiting on other tickets/ })).toHaveTextContent(
       `${held.length} held by`,
     );
-    expect(screen.getByRole("button", { name: /^Show all \d+$/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Show \d+ more$/ })).toBeInTheDocument();
     expect(findUsabilityProblems(container)).toEqual([]);
   });
 });

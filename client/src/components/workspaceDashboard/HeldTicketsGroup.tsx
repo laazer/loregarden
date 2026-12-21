@@ -2,11 +2,11 @@ import { useState } from "react";
 
 import type { TicketSummary } from "../../api/types";
 import { groupByRootBlocker } from "../../lib/workspaceDashboard";
-import { Button } from "../ui/Button";
+import { FoldToggle } from "./FoldToggle";
 import { WaitingOnLinks } from "../waiting/WaitingOnLinks";
 
-/** Roots listed before the rest fold away: past about a dozen near-identical rows, group. */
-const SHOWN = 8;
+/** Roots listed before the rest fold away: the ones needing a person sort into them. */
+const SHOWN = 4;
 
 /**
  * Tickets waiting on other tickets, by what they wait on first.
@@ -30,13 +30,11 @@ export function HeldTicketsGroup({ held, workspaceSlug }: { held: TicketSummary[
       </h3>
       <ul className="wsd-rows">
         {visible.map(({ root, held: holding }) => (
-          <li key={root.id} className="wsd-row">
-            <span className="wsd-row-title">
-              <WaitingOnLinks refs={[root]} here={workspaceSlug} />{" "}
-              <span className="wsd-row-aside">{root.title}</span>
-            </span>
-            <span className="wsd-row-aside">
-              holds{" "}
+          <li key={root.id} className="wsd-row wsd-row--stack">
+            <span className="wsd-row-title">{root.title}</span>
+            <span className="wsd-held-line">
+              <WaitingOnLinks refs={[root]} here={workspaceSlug} />
+              <span>holds {holding.length}:</span>
               <WaitingOnLinks
                 refs={holding.map((ticket) => ({
                   id: ticket.id,
@@ -54,11 +52,7 @@ export function HeldTicketsGroup({ held, workspaceSlug }: { held: TicketSummary[
           </li>
         ))}
       </ul>
-      {groups.length > SHOWN ? (
-        <Button variant="plain" className="wait-more" aria-expanded={expanded} onClick={() => setExpanded((open) => !open)}>
-          {expanded ? "Show fewer" : `Show all ${groups.length}`}
-        </Button>
-      ) : null}
+      <FoldToggle total={groups.length} limit={SHOWN} expanded={expanded} onToggle={() => setExpanded((open) => !open)} />
     </div>
   );
 }
