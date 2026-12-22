@@ -47,6 +47,7 @@ from loregarden.services.integration_review import ensure_reviews_for_tickets
 from loregarden.services.tickets.studio_plan_edges import find_edge_violations
 from loregarden.services.tickets.ticket_dependencies import (
     TicketDependencyService,
+    load_wait_graph,
     resolve_prerequisites,
 )
 from loregarden.services.tickets.ticket_documents import (
@@ -521,10 +522,19 @@ class PlanCommit:
         Replaying a landed edge is invisible in this tree — ``add_dependency``
         and ``add_relation`` are both idempotent — which is exactly why the skip
         is ledger-driven rather than trusted to the writers.
+
+        The wait graph is loaded once here, after ``create_items`` and so over a
+        world containing every ticket this commit creates, and handed to every
+        edge: one read for the batch instead of a walk of the whole graph per
+        edge, which was 34,132 of this commit’s 40,802 SQL statements
+        (lg-carry-product-3348). Not in ``__init__``: `ticket_plans.propose_plan`
+        and `update_plan_draft` build a ``PlanCommit`` solely to call
+        ``violations()``, on every proposal and every draft edit, writing nothing.
         """
         landed = set(self.ledger["edges"])
         dependencies = TicketDependencyService(self.session)
         relations = TicketRelationService(self.session)
+        waits = load_wait_graph(self.session)
         for field, ref, target in _plan_edges(self.selected):
             key = _edge_key(field, ref, target)
             if key in landed:
@@ -532,7 +542,9 @@ class PlanCommit:
             waiter_id = self.ref_to_id[ref]
             target_id = self._target_id(target)
             if field == _DEPENDS_ON:
-                dependencies.add_dependency(waiter_id, target_id, created_by=self.committed_by)
+                dependencies.add_dependency(
+                    waiter_id, target_id, created_by=self.committed_by, graph=waits
+                )
             else:
                 relations.add_relation(waiter_id, target_id, created_by=self.committed_by)
             self.ledger["edges"].append(key)
