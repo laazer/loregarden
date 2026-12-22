@@ -232,6 +232,12 @@ def commit_and_push_ticket_branch(session: Session, ticket: Ticket) -> dict:
             )
         raise ValueError((commit.stderr or commit.stdout or "git commit failed").strip())
 
+    push_branch(repo_root, branch)
+    return {"branch": branch, "committed": True, "pushed": True}
+
+
+def push_branch(repo_root: Path, branch: str) -> None:
+    """Push ``branch`` to origin and track it there; ValueError with git's words when refused."""
     push = run_git(
         ["push", "-u", "origin", branch],
         cwd=repo_root,
@@ -240,5 +246,3 @@ def commit_and_push_ticket_branch(session: Session, ticket: Ticket) -> dict:
     )
     if push.returncode != 0:
         raise ValueError((push.stderr or push.stdout or "git push failed").strip())
-
-    return {"branch": branch, "committed": True, "pushed": True}

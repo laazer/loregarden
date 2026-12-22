@@ -441,7 +441,7 @@ def test_a_move_whose_tree_cannot_be_read_stays_moved_and_says_so(
     _, branch = published_tree
     new_tip = _commit_onto(repo, branch, "unreadable.txt")
     with mock.patch.object(
-        unpublished_trees_module, "_integration_tips", side_effect=RuntimeError("git is gone")
+        unpublished_trees_module, "integration_tips", side_effect=RuntimeError("git is gone")
     ):
         _move_to(session, workspace, repo, branch, new_tip)
 

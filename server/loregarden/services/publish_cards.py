@@ -9,8 +9,9 @@ from __future__ import annotations
 
 import threading
 
-from loregarden.models.domain import Approval, ApprovalKind, ApprovalStatus, Ticket
-from sqlmodel import Session, select
+from loregarden.models.domain import Approval, ApprovalKind, Ticket
+from loregarden.services.root_cards import pending_cards
+from sqlmodel import Session
 
 #: Every publish card's title starts with this; the sweep finds them by it.
 PUBLISH_CARD_PREFIX = "Publish failed: "
@@ -51,16 +52,7 @@ def publish_card_title(root: Ticket) -> str:
 
 
 def pending_publish_cards(session: Session, root: Ticket) -> list[Approval]:
-    return list(
-        session.exec(
-            select(Approval).where(
-                Approval.ticket_id == root.id,
-                Approval.kind == ApprovalKind.HUMAN_ACTION,
-                Approval.status == ApprovalStatus.PENDING,
-                Approval.title == publish_card_title(root),
-            )
-        ).all()
-    )
+    return pending_cards(session, root, publish_card_title(root))
 
 
 def pending_publish_card(session: Session, root: Ticket) -> Approval | None:

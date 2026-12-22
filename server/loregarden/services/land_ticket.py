@@ -24,6 +24,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
+from typing import Any
 
 from loregarden.models.domain import Ticket, Workspace
 from loregarden.services.branch_names import resolve_ticket_branch
@@ -108,6 +109,19 @@ class LandResult:
     @property
     def conflicted(self) -> bool:
         return bool(self.conflicted_files)
+
+    def payload(self) -> dict[str, Any]:
+        """The landing as JSON: what `TICKET_LANDED` records and the land tool
+        returns, one shape so a reader of either sees the same keys."""
+        return {
+            "ok": self.ok,
+            "branch": self.branch,
+            "target": self.target,
+            "landed_sha": self.landed_sha,
+            "skipped": self.skipped.value if self.skipped else "",
+            "conflicted_files": list(self.conflicted_files),
+            "detail": self.detail,
+        }
 
 
 def _filing(

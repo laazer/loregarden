@@ -26,7 +26,9 @@ from loregarden.services.runnable_readiness import leaf_map
 from loregarden.services.sql_like import like_contains
 from loregarden.services.tickets.ticket_activity import classify_ticket_activity
 from loregarden.services.tickets.ticket_detail_view import latest_run_codes, ticket_summary
+from loregarden.services.tickets.ticket_discovery import title_or_id_matches
 from loregarden.services.workflow_service import prime_workflow_instances, stage_resolution_memo
+from pydantic import BaseModel, ConfigDict, Field
 from sqlmodel import Session, col, select
 
 
@@ -68,16 +70,20 @@ def apply_ticket_query_filters(
     if milestone:
         query = query.where(Ticket.milestone == milestone)
     if search:
-        term = like_contains(search.strip())
-        query = query.where(
-            col(Ticket.title).like(term.pattern, escape=term.escape)
-            | col(Ticket.external_id).like(term.pattern, escape=term.escape)
-        )
+        query = query.where(title_or_id_matches(like_contains(search.strip())))
     return query
 
 
-@dataclass(frozen=True)
-class SummaryFilters:
+class SummaryFilters(BaseModel):
+    """What the board's list is narrowed to.
+
+    A model, not a dataclass, because the `ticket_summaries` operation takes it
+    as its arguments (`operations.ticket_lists.TicketSummaryQuery`): one field
+    list, so the operation cannot accept a filter this function ignores.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
     workspace: str | None = None
     states: list[TicketState] | None = None
     work_item_types: list[WorkItemType] | None = None
@@ -87,8 +93,8 @@ class SummaryFilters:
     blocked_on: list[BlockedOn] | None = None
     milestone: str | None = None
     search: str | None = None
-    limit: int | None = None
-    offset: int = 0
+    limit: int | None = Field(default=None, ge=1, le=500)
+    offset: int = Field(default=0, ge=0)
 
 
 def ticket_summaries(session: Session, filters: SummaryFilters) -> list[TicketSummary]:

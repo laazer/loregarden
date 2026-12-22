@@ -202,16 +202,28 @@ def invoke_studio_generate_model(session: Session, prompt: str) -> str:
     )
 
 
-def parse_agent_generate_payload(
-    text: str, *, skills: list[str] | None = None
-) -> StudioGeneratedAgent | None:
+def _named_payload(text: str) -> tuple[dict, str, str] | None:
+    """The reply's JSON block with its name and slug, or None when it names nothing.
+
+    Every generated thing is refused without a name; the slug falls back to one
+    made from the name.
+    """
     payload = extract_json_block(text)
     if not payload:
         return None
     name = str(payload.get("name") or "").strip()
     if not name:
         return None
-    slug = slugify(str(payload.get("slug") or name))
+    return payload, name, slugify(str(payload.get("slug") or name))
+
+
+def parse_agent_generate_payload(
+    text: str, *, skills: list[str] | None = None
+) -> StudioGeneratedAgent | None:
+    named = _named_payload(text)
+    if named is None:
+        return None
+    payload, name, slug = named
     tools_raw = payload.get("mcp_tools") or []
     mcp_tools = [str(item).strip() for item in tools_raw if str(item).strip()]
     known_tools = set(tool_names())
@@ -325,13 +337,10 @@ def parse_workflow_generate_payload(
     agent_ids: list[str],
     skills: list[str],
 ) -> StudioGeneratedWorkflow | None:
-    payload = extract_json_block(text)
-    if not payload:
+    named = _named_payload(text)
+    if named is None:
         return None
-    name = str(payload.get("name") or "").strip()
-    if not name:
-        return None
-    slug = slugify(str(payload.get("slug") or name))
+    payload, name, slug = named
     agent_id_set = set(agent_ids)
     skill_set = set(skills)
     stages: list[StudioWorkflowStage] = []

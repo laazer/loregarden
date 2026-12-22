@@ -280,6 +280,20 @@ class DeadlineRun:
     output: str
 
 
+def git_in(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    """`git *args` in ``cwd``, captured as text; a non-zero exit is returned, never raised.
+
+    The shape the tree-handling services read every answer in: they branch on
+    ``returncode`` and quote git's own words (`git_words`) when it refused.
+    """
+    return run_git(list(args), cwd=str(cwd), check=False, capture_output=True, text=True)
+
+
+def git_words(result: subprocess.CompletedProcess[str], fallback: str) -> str:
+    """What git said about a failure: stderr, else stdout, else ``fallback``."""
+    return (result.stderr or result.stdout or fallback).strip()
+
+
 #: How long a killed tree gets to close its end of the pipe.
 _DRAIN_SECONDS = 10
 

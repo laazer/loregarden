@@ -42,6 +42,7 @@ from loregarden.models.domain import (
     InvariantReentry,
     MonitorArtifactKind,
     MonitorCondition,
+    Ticket,
 )
 from loregarden.models.domain.workflow_monitor import MonitorFinding
 from loregarden.services.escalation_lifecycle import (
@@ -136,6 +137,16 @@ class InvariantCheck:
     repaired: int
     #: Report-only: violations from before `since`, left for a person.
     unrepaired: int = 0
+
+
+def violation_tickets(session: Session, violations: Sequence[Violation]) -> list[Ticket]:
+    """The tickets these violations name, skipping any deleted since detection.
+
+    A repair runs on violations read earlier; a ticket gone in between has
+    nothing left to repair.
+    """
+    tickets = (session.get(Ticket, v.subject_id) for v in violations)
+    return [ticket for ticket in tickets if ticket is not None]
 
 
 def _since(invariant: Invariant) -> datetime:

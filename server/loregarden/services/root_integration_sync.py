@@ -45,7 +45,7 @@ from loregarden.services.git.git_merge_noco import (
     read_branch_tips,
     rev,
 )
-from loregarden.services.git.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import git_in, git_words, run_git
 from loregarden.services.own_tree_files import excluding_own_files
 
 logger = logging.getLogger(__name__)
@@ -66,33 +66,37 @@ def _fix_base_ref(own: str) -> str:
     return f"{FIX_BASE_PREFIX}{own}"
 
 
-def _git(cwd: Path, *args: str):
-    return run_git(list(args), cwd=str(cwd), check=False, capture_output=True, text=True)
-
-
-def _words(result, fallback: str) -> str:
-    return (result.stderr or result.stdout or fallback).strip()
+def _write_mark(repo_root: Path, *args: str):
+    """`git update-ref *args` on a fix-base mark, run here rather than through `git_in`
+    so the git-call index (`git_call_index`) counts the write against this module."""
+    # py-org: allow-ref-write - refs/loregarden/tree-fix-base/* is this module's own mark,
+    # not a branch: integration_branch_moves governs refs/heads/* only.
+    return run_git(
+        ["update-ref", *args], cwd=str(repo_root), check=False, capture_output=True, text=True
+    )
 
 
 def _merge_in_checkout(checkout: Path, own: str, integration: str) -> SyncOutcome:
-    status = _git(
+    status = git_in(
         checkout, "status", "--porcelain", "--untracked-files=all", *excluding_own_files(checkout)
     )
     if status.returncode != 0:
-        return SyncOutcome(False, f"cannot read {checkout}: {_words(status, 'git status failed')}")
+        return SyncOutcome(
+            False, f"cannot read {checkout}: {git_words(status, 'git status failed')}"
+        )
     if status.stdout.strip():
         return SyncOutcome(
             False,
             f"{own} is checked out at {checkout} with uncommitted changes; "
             f"it cannot take {integration} until they are committed or discarded",
         )
-    merged = _git(checkout, "merge", "--no-edit", integration)
+    merged = git_in(checkout, "merge", "--no-edit", integration)
     if merged.returncode == 0:
         return SyncOutcome(True)
-    detail = _words(merged, "git merge failed")
-    aborted = _git(checkout, "merge", "--abort")
+    detail = git_words(merged, "git merge failed")
+    aborted = git_in(checkout, "merge", "--abort")
     if aborted.returncode != 0:
-        detail += f"; and `git merge --abort` failed: {_words(aborted, 'no output')}"
+        detail += f"; and `git merge --abort` failed: {git_words(aborted, 'no output')}"
     return SyncOutcome(False, f"{own} cannot take {integration} at {checkout}: {detail}")
 
 
@@ -105,10 +109,10 @@ def take_integration_branch(repo_root: Path, *, own: str, integration: str) -> S
     if not synced.ok:
         return synced
     tip = rev(repo_root, f"refs/heads/{own}")
-    marked = _git(repo_root, "update-ref", _fix_base_ref(own), tip)
+    marked = _write_mark(repo_root, _fix_base_ref(own), tip)
     if not tip or marked.returncode != 0:
         return SyncOutcome(
-            False, f"cannot mark {own} at {tip[:12] or '?'}: {_words(marked, 'no tip')}"
+            False, f"cannot mark {own} at {tip[:12] or '?'}: {git_words(marked, 'no tip')}"
         )
     return SyncOutcome(True)
 
@@ -118,9 +122,9 @@ def _take(repo_root: Path, *, own: str, integration: str) -> SyncOutcome:
     if not tips.of(integration):
         return SyncOutcome(False, tips.error or f"branch {integration!r} does not exist")
     if not tips.of(own):
-        created = _git(repo_root, "branch", own, tips.of(integration))
+        created = git_in(repo_root, "branch", own, tips.of(integration))
         if created.returncode != 0:
-            return SyncOutcome(False, f"cannot create {own!r}: {_words(created, 'git branch')}")
+            return SyncOutcome(False, f"cannot create {own!r}: {git_words(created, 'git branch')}")
         return SyncOutcome(True)
     if is_ancestor(repo_root, tips.of(integration), tips.of(own)):
         return SyncOutcome(True)
@@ -177,10 +181,10 @@ def fold_root_branch(
 
 
 def _forget(repo_root: Path, own: str) -> None:
-    dropped = _git(repo_root, "update-ref", "-d", _fix_base_ref(own))
+    dropped = _write_mark(repo_root, "-d", _fix_base_ref(own))
     if dropped.returncode != 0:
         # A mark left behind makes a later publish fold the root's later
         # commits too: say so rather than leave it unexplained.
-        logger.warning(
-            "Could not clear %s: %s", _fix_base_ref(own), _words(dropped, "git update-ref -d")
-        )
+        # py-org: allow-ref-write - writes nothing: the literal only names the failed command.
+        why = git_words(dropped, "git update-ref -d")
+        logger.warning("Could not clear %s: %s", _fix_base_ref(own), why)

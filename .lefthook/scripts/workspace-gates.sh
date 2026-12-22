@@ -54,6 +54,7 @@ GATES=(
   "py py_organization_check.py"
   "py py_silent_except_check.py"
   "py py_ceiling_marker_check.py"
+  "py py_clone_check.py"
   "md md_report_check.py"
   "ts ts_organization_check.cjs"
   "ts ts_no_silent_failures_check.cjs"
@@ -118,8 +119,18 @@ for gate in "${GATES[@]}"; do
 
   # Keyed on the EXTENSION, not on "$lang": the tag says what the checker grades,
   # and a Python checker grading TypeScript still needs loregarden's interpreter.
+  gate_path="$PATH"
   case "$checker" in
-    *.py) cmd=(bash "$SCRIPTS/server_python.sh" "$SCRIPTS/$checker") ;;
+    *.py)
+      # Node 20 first on PATH for a Python checker too: py_clone_check runs
+      # loregarden's jscpd, whose `#!/usr/bin/env node` would otherwise take
+      # whatever node the hook inherited. Without one, that gate reports 69.
+      resolve_ts_node
+      if ts_node_bin="$(command -v "$ts_node" 2>/dev/null)"; then
+        gate_path="${ts_node_bin%/*}:$PATH"
+      fi
+      cmd=(bash "$SCRIPTS/server_python.sh" "$SCRIPTS/$checker")
+      ;;
     *.cjs)
       resolve_ts_node
       if ! command -v "$ts_node" >/dev/null 2>&1; then
@@ -141,7 +152,7 @@ for gate in "${GATES[@]}"; do
   # Merged into stdout: the orchestration runner reports stderr *instead of*
   # stdout when both are present, which would hide one gate's findings behind
   # another gate's warning.
-  output="$("${cmd[@]}" ${flags[@]+"${flags[@]}"} ${selected[@]+"${selected[@]}"} 2>&1)"
+  output="$(PATH="$gate_path" "${cmd[@]}" ${flags[@]+"${flags[@]}"} ${selected[@]+"${selected[@]}"} 2>&1)"
   rc=$?
 
   # The gate's own scope line, lifted onto the verdict. `examined` is the one

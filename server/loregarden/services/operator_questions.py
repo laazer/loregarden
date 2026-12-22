@@ -44,7 +44,6 @@ import logging
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from loregarden.core.event_bus import event_bus
 from loregarden.models.domain import (
     AgentRun,
     Approval,
@@ -54,7 +53,6 @@ from loregarden.models.domain import (
     ArtifactKind,
     BlockKind,
     DefaultScope,
-    EventType,
     QuestionBlockReason,
     QuestionConfidence,
     QuestionOutcome,
@@ -65,6 +63,7 @@ from loregarden.models.domain import (
     WorkflowStageDef,
 )
 from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
+from loregarden.services.approval_requests import raise_card
 from loregarden.services.block_classification import (
     chosen_option,
     raise_decision,
@@ -482,16 +481,7 @@ def _file_question(session: Session, ticket: Ticket, request: AskRequest) -> Ask
         tool_input_json=_payload(request, options, meta, check),
         status=ApprovalStatus.PENDING,
     )
-    session.add(approval)
-    session.commit()
-    session.refresh(approval)
-    event_bus.publish(
-        session,
-        EventType.APPROVAL_REQUESTED,
-        workspace_id=ticket.workspace_id,
-        ticket_id=ticket.id,
-        payload={"approval_id": approval.id, "stage_key": asking},
-    )
+    raise_card(session, approval, stage_key=asking)
     return AskResult(approval=approval, blocking=False, reasons=(), existing=False)
 
 

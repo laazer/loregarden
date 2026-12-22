@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import os
 from datetime import datetime, timezone
+from typing import TypedDict, Unpack
 
 from loregarden.agents.executors.cli import CliAgentExecutor
 from loregarden.agents.usage_absent import mark_interrupted_usage_if_cli_evidence
@@ -692,16 +693,25 @@ def schedule_agent_run(run_id: str) -> None:
     )
 
 
+class OrchestrationOptions(TypedDict, total=False):
+    """How one orchestration runs, as `RunService.orchestrate_ticket` takes it.
+
+    One keyword set for scheduling it and running it in the background, which
+    each used to spell out in full; a key left out takes `orchestrate_ticket`'s
+    default.
+    """
+
+    max_stages: int | None
+    driver: OrchestrationDriver | None
+    stop_at_stage_key: str | None
+    auto_approve: bool
+    approve_design_plans: bool
+    auto_repair: bool
+    timeout_seconds: int | None
+
+
 def execute_orchestration_background(
-    ticket_id: str,
-    *,
-    max_stages: int | None = None,
-    driver=None,
-    stop_at_stage_key: str | None = None,
-    auto_approve: bool = False,
-    approve_design_plans: bool = True,
-    auto_repair: bool = True,
-    timeout_seconds: int | None = None,
+    ticket_id: str, **options: Unpack[OrchestrationOptions]
 ) -> None:
     try:
         with Session(engine) as session:
@@ -709,31 +719,12 @@ def execute_orchestration_background(
             if not ticket:
                 logger.error("Background orchestration ticket not found: %s", ticket_id)
                 return
-            RunService(session).orchestrate_ticket(
-                ticket,
-                max_stages=max_stages,
-                driver=driver,
-                stop_at_stage_key=stop_at_stage_key,
-                auto_approve=auto_approve,
-                approve_design_plans=approve_design_plans,
-                auto_repair=auto_repair,
-                timeout_seconds=timeout_seconds,
-            )
+            RunService(session).orchestrate_ticket(ticket, **options)
     except Exception:  # noqa: BLE001 - background boundary: a dead task must still be reported
         logger.exception("Background orchestration failed for ticket %s", ticket_id)
 
 
-def schedule_orchestration(
-    ticket_id: str,
-    *,
-    max_stages: int | None = None,
-    driver=None,
-    stop_at_stage_key: str | None = None,
-    auto_approve: bool = False,
-    approve_design_plans: bool = True,
-    auto_repair: bool = True,
-    timeout_seconds: int | None = None,
-) -> None:
+def schedule_orchestration(ticket_id: str, **options: Unpack[OrchestrationOptions]) -> None:
     """Queue orchestration without blocking the API event loop.
 
     Refuses while draining, for the same reason as `schedule_agent_run`.
@@ -745,15 +736,7 @@ def schedule_orchestration(
         execute_orchestration_background,
         (ticket_id,),
         name=f"loregarden-orch-{ticket_id[:8]}",
-        kwargs={
-            "max_stages": max_stages,
-            "driver": driver,
-            "stop_at_stage_key": stop_at_stage_key,
-            "auto_approve": auto_approve,
-            "approve_design_plans": approve_design_plans,
-            "auto_repair": auto_repair,
-            "timeout_seconds": timeout_seconds,
-        },
+        kwargs=dict(options),
         inline_when=InlineSwitch.ORCHESTRATION,
     )
 

@@ -295,13 +295,7 @@ def amend_claim(
     slug = claim_slug(claim.claim)
     stored = _must_exist(session, ticket, slug)
     payload = to_payload(claim, ClaimLifecycle(amends=stored.artifact_id))
-    if _unchanged(stored, payload):
-        # An identical rewrite writes nothing, so it obliges nothing: demanding
-        # document answers for a no-op would make R10.1's idempotency
-        # unreachable in practice.
-        return Written(artifact_id=stored.artifact_id, amended=False)
-    _obligations_met(session, stored, dependent_document_answers)
-    return Written(artifact_id=_write(session, ticket, slug, payload).id, amended=True)
+    return _rewrite(session, ticket, slug, stored, payload, dependent_document_answers)
 
 
 def record_measurement(
@@ -378,10 +372,7 @@ def close_claim(
             measured_unit=stored.lifecycle.measured_unit,
         ),
     )
-    if _unchanged(stored, payload):
-        return Written(artifact_id=stored.artifact_id, amended=False)
-    _obligations_met(session, stored, dependent_document_answers)
-    return Written(artifact_id=_write(session, ticket, slug, payload).id, amended=True)
+    return _rewrite(session, ticket, slug, stored, payload, dependent_document_answers)
 
 
 def _closable_as(
@@ -430,6 +421,26 @@ def _must_exist(session: Session, ticket: Ticket, slug: str) -> StoredClaim:
             "name an existing claim, and a typo must not quietly create a second member"
         )
     return stored
+
+
+def _rewrite(
+    session: Session,
+    ticket: Ticket,
+    slug: str,
+    stored: StoredClaim,
+    payload: dict,
+    dependent_document_answers: dict[str, str],
+) -> Written:
+    """Write ``payload`` as the claim's next row, unless it says what the latest one says.
+
+    An identical rewrite writes nothing, so it obliges nothing: demanding
+    document answers for a no-op would make R10.1's idempotency unreachable in
+    practice. A real change must answer every dependent document first.
+    """
+    if _unchanged(stored, payload):
+        return Written(artifact_id=stored.artifact_id, amended=False)
+    _obligations_met(session, stored, dependent_document_answers)
+    return Written(artifact_id=_write(session, ticket, slug, payload).id, amended=True)
 
 
 def _unchanged(stored: StoredClaim, payload: dict) -> bool:

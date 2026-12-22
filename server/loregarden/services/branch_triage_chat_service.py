@@ -26,7 +26,7 @@ from loregarden.services.branch_triage_service import (
     resolve_branch_checkout,
 )
 from loregarden.services.chat_mode import resolve_chat_mode
-from loregarden.services.chat_primitives import load_parts_json
+from loregarden.services.chat_primitives import stored_message_view
 from loregarden.services.chat_queue import queued_for, queued_view
 from loregarden.services.chat_wait import outstanding_for, thread_key, wait_payload
 from loregarden.services.cli_agent_runner import stub_response
@@ -152,16 +152,7 @@ def branch_chat_snapshot(session: Session, workspace: Workspace, branch: str) ->
         "branch": branch,
         "linked_ticket_id": ticket.id if ticket else None,
         "linked_ticket_external_id": ticket.external_id if ticket else None,
-        "messages": [
-            {
-                "id": msg.id,
-                "role": msg.role,
-                "content": msg.content,
-                "parts": load_parts_json(msg.parts_json),
-                "created_at": msg.created_at.isoformat(),
-            }
-            for msg in messages
-        ]
+        "messages": [stored_message_view(msg) for msg in messages]
         + [queued_view(row) for row in queued_for(session, ChatSurface.BRANCH_TRIAGE, key)],
         "runtime": _runtime_for_branch(session, workspace, ticket).model_dump(),
         "adapter_capabilities": capabilities.as_dict(),

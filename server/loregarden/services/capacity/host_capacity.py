@@ -69,7 +69,7 @@ from datetime import datetime, timezone
 
 from loregarden.config import settings
 from loregarden.models.domain.enums_capacity import DockerCeilingSource
-from loregarden.services.capacity.docker_capacity import Ceiling
+from loregarden.services.capacity.docker_capacity import Ceiling, failed_probe_ceiling
 
 logger = logging.getLogger(__name__)
 
@@ -360,18 +360,7 @@ def resolve_host_ceiling(
         )
 
     logger.warning("Host capacity probe failed: %s", probe.error)
-    if previous is not None and previous.known:
-        return Ceiling(
-            cpus=previous.cpus,
-            memory_mb=previous.memory_mb,
-            leases=previous.leases,
-            source=DockerCeilingSource.STALE_PROBE,
-            probed_at=previous.probed_at,
-            error=probe.error,
-        )
-    return Ceiling(
-        cpus=0.0, memory_mb=0, leases=0, source=DockerCeilingSource.UNKNOWN, error=probe.error
-    )
+    return failed_probe_ceiling(previous, probe.error)
 
 
 def host_external_load(

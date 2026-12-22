@@ -35,7 +35,7 @@ Usage: py_one_home_check.py [--repo R --scope S [--base B]] [files...]
 
 import ast
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -49,16 +49,15 @@ from gate_python_guard import require_supported_python  # noqa: E402 - path set 
 
 require_supported_python(Path(__file__).name)
 
+from gate_entry import (  # noqa: E402 - sys.path is set up just above
+    LineGate,
+)
 from precommit_git_diff import (  # noqa: E402 - sys.path is set up just above
-    GateInvocation,
-    UnexaminableError,
     UnexaminableFileError,
-    parse_gate_argv,
     parse_python_source,
     read_source_text,
-    resolve_gate_scope,
 )
-from py_organization_check import python_files_in_scope  # noqa: E402 - path set above
+from py_organization_check import python_files_except  # noqa: E402 - path set above
 
 _ALLOW_MARKER = "# py-org: allow-own-copy"
 
@@ -322,51 +321,20 @@ def violations_in(path: Path, *, repo: Path | None) -> list[tuple[int, int, str]
     return sorted(found)
 
 
-def _graded_files(repo: Path | None, candidates: Sequence[Path], discovered: bool) -> list[Path]:
-    in_scope = python_files_in_scope(repo, candidates, discovered)
-    return [path for path in in_scope if not _is_test(path)]
+_graded_files = python_files_except(_is_test)
+
+
+GATE = LineGate(
+    select=_graded_files,
+    located=lambda path, repo: violations_in(path, repo=repo),
+    passed="one-home check passed.",
+    headline="A shared mechanism copied outside its home:",
+    why="Copies drift: each one is a place the next fix to the original will not reach.",
+)
 
 
 def main(argv: list[str]) -> int:
-    invocation = parse_gate_argv(argv)
-    try:
-        return _check(invocation)
-    except UnexaminableError as exc:
-        print(f"{invocation.label}: cannot determine what to examine: {exc}")
-        return 1
-
-
-def _check(invocation: GateInvocation) -> int:
-    run = resolve_gate_scope(
-        label=invocation.label,
-        repo=invocation.repo,
-        diff_scope=invocation.diff_scope,
-        base_ref=invocation.base_ref,
-        explicit_files=invocation.files,
-        select=_graded_files,
-    )
-    if not run.files:
-        return 0
-
-    failures: list[str] = []
-    for path in run.files:
-        touched = run.touched_lines(path)
-        for lineno, end, message in violations_in(path, repo=run.repo):
-            # A finding is this change's when any of its lines is.
-            if touched is not None and not touched & set(range(lineno, end + 1)):
-                continue
-            failures.append(f"   {path}:{lineno}: {message}")
-
-    if not failures:
-        print(f"{invocation.label}: one-home check passed.")
-        return 0
-
-    print(f"{invocation.label}: ❌ A shared mechanism copied outside its home:")
-    print("   Copies drift: each one is a place the next fix to the original will not reach.")
-    print()
-    for failure in failures:
-        print(failure)
-    return 1
+    return GATE.main(argv)
 
 
 if __name__ == "__main__":

@@ -37,13 +37,13 @@ from gate_python_guard import require_supported_python  # noqa: E402 - path set 
 
 require_supported_python(Path(__file__).name)
 
+from gate_entry import (  # noqa: E402 - sys.path is set up just above
+    run_gate,
+)
 from precommit_git_diff import (  # noqa: E402 - sys.path is set up just above
     GateInvocation,
-    UnexaminableError,
-    parse_gate_argv,
     read_source_text,
     repo_relative_posix,
-    resolve_gate_scope,
 )
 
 CLAUDE_MD_BUDGET_BYTES = 16_000
@@ -91,24 +91,11 @@ def _rules_files(repo: Path | None, candidates: Sequence[Path], discovered: bool
 
 
 def main(argv: list[str]) -> int:
-    invocation = parse_gate_argv(argv, suffix=".md")
-    try:
-        return _check(invocation)
-    except UnexaminableError as exc:
-        # A scope this run could not resolve, or a file it could not read, is not clean.
-        print(f"{invocation.label}: cannot determine what to examine: {exc}")
-        return 1
+    return run_gate(argv, _check, suffix=".md")
 
 
 def _check(invocation: GateInvocation) -> int:
-    run = resolve_gate_scope(
-        label=invocation.label,
-        repo=invocation.repo,
-        diff_scope=invocation.diff_scope,
-        base_ref=invocation.base_ref,
-        explicit_files=invocation.files,
-        select=_rules_files,
-    )
+    run = invocation.scope(_rules_files)
     findings = []
     for path in run.files:
         size = len(read_source_text(path, repo=run.repo).encode("utf-8"))

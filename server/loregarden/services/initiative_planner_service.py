@@ -43,8 +43,7 @@ from loregarden.services.chat_primitives import (
 )
 from loregarden.services.chat_thinking import (
     ChatTurnThinkingSink,
-    finish_chat_turn_thinking,
-    with_thinking_part,
+    write_turn_reply,
 )
 from loregarden.services.cli_agent_runner import CliAgentProfile, run_cli_agent_turn, stub_response
 from loregarden.services.cli_settings import (
@@ -401,12 +400,8 @@ def _settle(
     status: PlannerTurnStatus,
     parts_json: str = EMPTY_PARTS_JSON,
 ) -> None:
-    thinking = finish_chat_turn_thinking(session, assistant.id)
-    assistant.content = content
     assistant.status = status
-    assistant.parts_json = with_thinking_part(parts_json, thinking, content=content)
-    session.add(assistant)
-    session.commit()
+    write_turn_reply(session, assistant, content=content, parts_json=parts_json)
 
 
 def _latest_user_content(session: Session, initiative_id: str) -> str:

@@ -96,6 +96,9 @@ class EventBus:
         session.commit()
         return session.get(DomainEvent, event.id) or event
 
+    # py-clone: allow - `add` is `publish` without the commit, so the two take the same
+    # explicit keywords on purpose; sharing them needs a **kwargs bag, which hides a
+    # mistyped field from every caller of the bus.
     def add(
         self,
         session: Session,

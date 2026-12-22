@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import functools
 import threading
 from collections.abc import Callable, Sequence
-from typing import Unpack
+from typing import ParamSpec, TypeVar, Unpack
 
 from loregarden.core.event_bus import event_bus
 from loregarden.mcp.shaped_errors import UnknownWorkspaceSlug
@@ -40,11 +41,30 @@ from sqlmodel import Session, col, select
 
 _create_ticket_lock = threading.Lock()
 
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+
+
+def _serialized_by_create_lock(method: Callable[_P, _R]) -> Callable[_P, _R]:
+    """Run ``method`` holding `_create_ticket_lock`.
+
+    A decorator rather than a locked wrapper around an ``_impl``, because that
+    wrapper had to repeat the whole keyword signature to forward it.
+    """
+
+    @functools.wraps(method)
+    def locked(*args: _P.args, **kwargs: _P.kwargs) -> _R:
+        with _create_ticket_lock:
+            return method(*args, **kwargs)
+
+    return locked
+
 
 class TicketService:
     def __init__(self, session: Session) -> None:
         self.session = session
 
+    @_serialized_by_create_lock
     def create_ticket(
         self,
         *,
@@ -76,145 +96,6 @@ class TicketService:
         before it says so. lg-milestone-that-1315 was filed with "blocked on
         1314" only in its prose, and spent five agent turns finding that out.
         """
-        with _create_ticket_lock:
-            return self._create_ticket_impl(
-                workspace_slug=workspace_slug,
-                title=title,
-                work_item_type=work_item_type,
-                parent_ticket_id=parent_ticket_id,
-                description=description,
-                acceptance_criteria=acceptance_criteria,
-                priority=priority,
-                milestone=milestone,
-                external_id=external_id,
-                is_integration_review=is_integration_review,
-                depends_on=depends_on,
-                created_by=created_by,
-                on_insert=on_insert,
-                **piece_fields,
-            )
-
-    def _validated_parent(
-        self,
-        *,
-        workspace_id: str | None,
-        work_item_type: WorkItemType,
-        parent_ticket_id: str | None,
-    ) -> Ticket | None:
-        """The parent this work item may hang off, or None for a parentless root."""
-        if not parent_ticket_id:
-            validate_parent_assignment(work_item_type, None)
-            return None
-
-        parent = self.session.get(Ticket, parent_ticket_id)
-        if not parent:
-            raise ValueError("Parent work item not found in workspace")
-        # Null-workspace INITIATIVE parents may own a workspace-bound child.
-        if parent.workspace_id is not None and parent.workspace_id != workspace_id:
-            raise ValueError("Parent work item not found in workspace")
-        validate_parent_assignment(work_item_type, parent.work_item_type)
-        return parent
-
-    def _reject_taken_supplied_id(
-        self, *, workspace_id: str | None, ticket: Ticket, supplied_id: str
-    ) -> None:
-        """Refuse a caller-supplied id that some other ticket already answers to.
-
-        Checked against both spellings. A supplied id that shadows another
-        ticket's own id is worse than a plain duplicate: resolution matches
-        `external_id` first, so the new ticket would never answer to the id it was
-        created under, and nothing would say why.
-
-        Excluding this ticket is not belt-and-braces: deriving a milestone's code
-        adds it to the session, so the query below autoflushes it and would
-        otherwise find the new ticket as its own duplicate.
-        """
-        if not supplied_id:
-            return
-        dup = self.session.exec(
-            select(Ticket).where(
-                Ticket.workspace_id == workspace_id,
-                (col(Ticket.external_id) == supplied_id)
-                | (col(Ticket.legacy_external_id) == supplied_id),
-                Ticket.id != ticket.id,
-            )
-        ).first()
-        if dup:
-            raise ValueError(f"external_id already exists: {supplied_id}")
-
-    def _resolve_create_workspace(
-        self,
-        *,
-        workspace_slug: str | None,
-        work_item_type: WorkItemType,
-    ) -> tuple[Workspace | None, str | None]:
-        """Resolve workspace for create, enforcing the binding seam first."""
-        slug = (workspace_slug or "").strip()
-        if work_item_type == WorkItemType.INITIATIVE:
-            # Binding before lookup so a non-empty slug cannot false-green as
-            # "Workspace not found" (AC1) and a missing slug cannot false-green
-            # as "Workspace not found: None" (AC2 adversarial pin).
-            if slug:
-                validate_workspace_binding(work_item_type, slug)
-            validate_workspace_binding(work_item_type, None)
-            return None, None
-
-        if not slug:
-            validate_workspace_binding(work_item_type, None)
-        ws = self.session.exec(select(Workspace).where(Workspace.slug == slug)).first()
-        if not ws:
-            raise UnknownWorkspaceSlug(workspace_slug)
-        validate_workspace_binding(work_item_type, ws.id)
-        return ws, ws.id
-
-    def _assign_create_identity(
-        self,
-        ticket: Ticket,
-        *,
-        ws: Workspace | None,
-        work_item_type: WorkItemType,
-        external_id: str,
-        workspace_slug: str | None,
-    ) -> tuple:
-        """Spell external_id / workflow stage fields for a new ticket."""
-        if work_item_type == WorkItemType.INITIATIVE:
-            # Global init-* spelling; never workspace assign_external_id / workflow.
-            assign_initiative_external_id(self.session, ticket, supplied_id=external_id.strip())
-            return None, None
-
-        if ws is None:
-            raise UnknownWorkspaceSlug(workspace_slug)
-        supplied_id = external_id.strip().lower()
-        self._reject_taken_supplied_id(workspace_id=ws.id, ticket=ticket, supplied_id=supplied_id)
-        assign_external_id(self.session, ticket, ws, supplied_id=supplied_id)
-
-        template, stages = resolve_workspace_stages(self.session, ws)
-        if work_item_type in WORKFLOW_WORK_ITEM_TYPES:
-            if not template or not stages:
-                raise ValueError("Workspace has no workflow template for executable work items")
-            first_stage = min(stages, key=lambda s: s.order)
-            ticket.workflow_stage_key = first_stage.key
-            ticket.workflow_stage_status = StageStatus.PENDING
-        return template, stages
-
-    def _create_ticket_impl(
-        self,
-        *,
-        workspace_slug: str | None = None,
-        title: str,
-        work_item_type: WorkItemType,
-        parent_ticket_id: str | None = None,
-        description: str = "",
-        acceptance_criteria: list[str] | None = None,
-        priority: int = 3,
-        milestone: str = "",
-        external_id: str = "",
-        is_integration_review: bool = False,
-        depends_on: Sequence[Ticket] = (),
-        created_by: str = "user",
-        on_insert: Callable[[Ticket], object] | None = None,
-        **piece_fields: Unpack[PieceFields],
-    ) -> Ticket:
         title = title.strip()
         if not title:
             raise ValueError("Title is required")
@@ -321,6 +202,109 @@ class TicketService:
         ticket_id = ticket.id
         self.session.commit()
         return self.session.get(Ticket, ticket_id) or ticket
+
+    def _validated_parent(
+        self,
+        *,
+        workspace_id: str | None,
+        work_item_type: WorkItemType,
+        parent_ticket_id: str | None,
+    ) -> Ticket | None:
+        """The parent this work item may hang off, or None for a parentless root."""
+        if not parent_ticket_id:
+            validate_parent_assignment(work_item_type, None)
+            return None
+
+        parent = self.session.get(Ticket, parent_ticket_id)
+        if not parent:
+            raise ValueError("Parent work item not found in workspace")
+        # Null-workspace INITIATIVE parents may own a workspace-bound child.
+        if parent.workspace_id is not None and parent.workspace_id != workspace_id:
+            raise ValueError("Parent work item not found in workspace")
+        validate_parent_assignment(work_item_type, parent.work_item_type)
+        return parent
+
+    def _reject_taken_supplied_id(
+        self, *, workspace_id: str | None, ticket: Ticket, supplied_id: str
+    ) -> None:
+        """Refuse a caller-supplied id that some other ticket already answers to.
+
+        Checked against both spellings. A supplied id that shadows another
+        ticket's own id is worse than a plain duplicate: resolution matches
+        `external_id` first, so the new ticket would never answer to the id it was
+        created under, and nothing would say why.
+
+        Excluding this ticket is not belt-and-braces: deriving a milestone's code
+        adds it to the session, so the query below autoflushes it and would
+        otherwise find the new ticket as its own duplicate.
+        """
+        if not supplied_id:
+            return
+        dup = self.session.exec(
+            select(Ticket).where(
+                Ticket.workspace_id == workspace_id,
+                (col(Ticket.external_id) == supplied_id)
+                | (col(Ticket.legacy_external_id) == supplied_id),
+                Ticket.id != ticket.id,
+            )
+        ).first()
+        if dup:
+            raise ValueError(f"external_id already exists: {supplied_id}")
+
+    def _resolve_create_workspace(
+        self,
+        *,
+        workspace_slug: str | None,
+        work_item_type: WorkItemType,
+    ) -> tuple[Workspace | None, str | None]:
+        """Resolve workspace for create, enforcing the binding seam first."""
+        slug = (workspace_slug or "").strip()
+        if work_item_type == WorkItemType.INITIATIVE:
+            # Binding before lookup so a non-empty slug cannot false-green as
+            # "Workspace not found" (AC1) and a missing slug cannot false-green
+            # as "Workspace not found: None" (AC2 adversarial pin).
+            if slug:
+                validate_workspace_binding(work_item_type, slug)
+            validate_workspace_binding(work_item_type, None)
+            return None, None
+
+        if not slug:
+            validate_workspace_binding(work_item_type, None)
+        ws = self.session.exec(select(Workspace).where(Workspace.slug == slug)).first()
+        if not ws:
+            raise UnknownWorkspaceSlug(workspace_slug)
+        validate_workspace_binding(work_item_type, ws.id)
+        return ws, ws.id
+
+    def _assign_create_identity(
+        self,
+        ticket: Ticket,
+        *,
+        ws: Workspace | None,
+        work_item_type: WorkItemType,
+        external_id: str,
+        workspace_slug: str | None,
+    ) -> tuple:
+        """Spell external_id / workflow stage fields for a new ticket."""
+        if work_item_type == WorkItemType.INITIATIVE:
+            # Global init-* spelling; never workspace assign_external_id / workflow.
+            assign_initiative_external_id(self.session, ticket, supplied_id=external_id.strip())
+            return None, None
+
+        if ws is None:
+            raise UnknownWorkspaceSlug(workspace_slug)
+        supplied_id = external_id.strip().lower()
+        self._reject_taken_supplied_id(workspace_id=ws.id, ticket=ticket, supplied_id=supplied_id)
+        assign_external_id(self.session, ticket, ws, supplied_id=supplied_id)
+
+        template, stages = resolve_workspace_stages(self.session, ws)
+        if work_item_type in WORKFLOW_WORK_ITEM_TYPES:
+            if not template or not stages:
+                raise ValueError("Workspace has no workflow template for executable work items")
+            first_stage = min(stages, key=lambda s: s.order)
+            ticket.workflow_stage_key = first_stage.key
+            ticket.workflow_stage_status = StageStatus.PENDING
+        return template, stages
 
     def delete_ticket(self, ticket_id: str) -> None:
         ticket = self.session.get(Ticket, ticket_id)

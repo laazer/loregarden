@@ -21,18 +21,16 @@ from pathlib import Path
 from loregarden.core.event_bus import event_bus
 from loregarden.models.domain import (
     Approval,
-    ApprovalKind,
-    ApprovalStatus,
     EventType,
     HumanActionTier,
     Ticket,
 )
-from loregarden.services import approval_state
 from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.hierarchy_service import descendants_by_root
 from loregarden.services.prepared_action import PreparedAction
+from loregarden.services.root_cards import close_cards, file_card, pending_cards
 from loregarden.services.ux_answers import UxAnswers, is_surface, latest_ux_answers
-from sqlmodel import Session, select
+from sqlmodel import Session
 
 logger = logging.getLogger(__name__)
 
@@ -246,19 +244,6 @@ def missing_card_title(root: Ticket) -> str:
     return f"{MISSING_UX_CARD_PREFIX}{root.external_id or root.id[:8]}"
 
 
-def _pending(session: Session, root: Ticket) -> list[Approval]:
-    return list(
-        session.exec(
-            select(Approval).where(
-                Approval.ticket_id == root.id,
-                Approval.kind == ApprovalKind.HUMAN_ACTION,
-                Approval.status == ApprovalStatus.PENDING,
-                Approval.title == missing_card_title(root),
-            )
-        ).all()
-    )
-
-
 def report_missing_ux_answers(
     session: Session, root: Ticket, missing: tuple[SurfaceOwner, ...], pr_url: str
 ) -> Approval:
@@ -276,7 +261,7 @@ def report_missing_ux_answers(
         "The next publish of the tree writes them into the PR and closes this card; so does "
         "the base taking the tree's work in, since nothing publishes after that."
     )
-    existing = _pending(session, root)
+    existing = pending_cards(session, root, missing_card_title(root))
     if existing:
         card = existing[0]
         if card.impact != impact:
@@ -289,20 +274,9 @@ def report_missing_ux_answers(
         attempted="Assembled the tree PR's user-facing surfaces section; some tickets had no answers.",
         command=RECORD_TOOL,
     )
-    card = Approval(
-        ticket_id=root.id,
-        workspace_id=root.workspace_id,
-        kind=ApprovalKind.HUMAN_ACTION,
-        title=missing_card_title(root),
-        level="medium",
-        impact=impact,
-        tool_name=action.command,
-        tool_input_json=action.model_dump_json(),
-        status=ApprovalStatus.PENDING,
+    card = file_card(
+        session, root, title=missing_card_title(root), level="medium", impact=impact, action=action
     )
-    session.add(card)
-    session.commit()
-    session.refresh(card)
     logger.warning(
         "Tree PR for %s changes user-facing files with no UX answers from %s; filed card %s",
         root.external_id,
@@ -321,20 +295,12 @@ def report_missing_ux_answers(
 
 def close_missing_ux_answers(session: Session, root: Ticket) -> int:
     """Close the pending card on ``root``, if any. Returns how many closed."""
-    cards = _pending(session, root)
-    for card in cards:
-        approval_state.transition(card, ApprovalStatus.APPROVED, caller="close_missing_ux_answers")
-        card.resolved_by = RESOLVED_BY_PUBLISH
-        session.add(card)
-    if not cards:
-        return 0
-    session.commit()
-    for card in cards:
-        event_bus.publish(
-            session,
-            EventType.APPROVAL_RESOLVED,
-            workspace_id=root.workspace_id,
-            ticket_id=root.id,
-            payload={"approval_id": card.id},
-        )
-    return len(cards)
+    closed = close_cards(
+        session,
+        root,
+        missing_card_title(root),
+        caller="close_missing_ux_answers",
+        resolved_by=RESOLVED_BY_PUBLISH,
+        payload={},
+    )
+    return len(closed)

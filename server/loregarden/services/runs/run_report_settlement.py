@@ -20,7 +20,6 @@ from loregarden.models.domain import (
     StageReportStatus,
     StageStatus,
     Ticket,
-    TicketState,
     WorkflowInstance,
     WorkflowStageDef,
 )
@@ -56,12 +55,12 @@ from loregarden.services.stages.stage_transient_retry import (
     clear_transient_retries,
 )
 from loregarden.services.stages.stage_verdict import (
+    StageVerdict,
     collect_signals,
     derive_verdict,
     handoff_expected_for,
     report_with_verdict,
 )
-from loregarden.services.tickets.ticket_state_service import choose
 from loregarden.services.unresolved_ledger import LedgerActor, settle_unresolved
 from loregarden.services.workflow_routing import apply_stage_route, reject_fallback_key
 from loregarden.services.workflow_state import parse_stage_map, set_stage_status
@@ -69,7 +68,11 @@ from loregarden.services.workflow_state import parse_stage_map, set_stage_status
 if TYPE_CHECKING:
     from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.runs.run_provider_recovery import settled_by_provider_fallback
-from loregarden.services.runs.run_stage_block import run_blocking_issue, settle_run_block
+from loregarden.services.runs.run_stage_block import (
+    block_run_stage,
+    run_blocking_issue,
+    settle_run_block,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -161,9 +164,7 @@ def _reroute_or_block_for_rework(
             )
         if split.refusal:
             reason = f"{reason} {split.refusal}"
-        ticket.blocking_issues = run_blocking_issue(orch.session, ticket, run, reason)
-        set_stage_status(ticket, instance, stages, run.stage_key, StageStatus.BLOCKED)
-        choose(orch.session, ticket, TicketState.BLOCKED, actor="orchestrator", emit=False)
+        block_run_stage(orch, ticket, run, instance, stages, reason, halt_ticket=True)
         # The pause is a decision to put in front of a person, not just a stop:
         # file it as a REWORK_PAUSE carrying the rounds that led here, so
         # approving accepts the stage and rejecting sends the work back. Without
@@ -207,8 +208,7 @@ def _reroute_or_block_for_rework(
             ticket.external_id,
             exc_info=True,
         )
-        ticket.blocking_issues = run_blocking_issue(orch.session, ticket, run, full_context)
-        set_stage_status(ticket, instance, stages, run.stage_key, StageStatus.BLOCKED)
+        block_run_stage(orch, ticket, run, instance, stages, full_context, halt_ticket=False)
         settle_run_block(orch, ticket, run, instance, stages, message=full_context)
 
 
@@ -235,8 +235,7 @@ def _held_for_operation_criteria(
     attest_assigned_actions(run, report_status=report.status)
     orch.session.add(run)
     message = operation_criteria_message(pending)
-    ticket.blocking_issues = run_blocking_issue(orch.session, ticket, run, message)
-    set_stage_status(ticket, instance, stages, run.stage_key, StageStatus.BLOCKED)
+    block_run_stage(orch, ticket, run, instance, stages, message, halt_ticket=False)
     settle_run_block(
         orch,
         ticket,
@@ -251,25 +250,20 @@ def _held_for_operation_criteria(
     return True
 
 
-def pass_held(
+def _settled_verdict(
     orch: OrchestrationService,
     ticket: Ticket,
     run: AgentRun,
-    report: StageReport | None,
-    instance: WorkflowInstance,
+    report: StageReport,
     stages: list[WorkflowStageDef],
-    stderr: str,
-) -> StageReport | None:
-    """Settle a claimed pass that did not earn one. None means the pass stands.
+    stage_def: WorkflowStageDef,
+) -> StageVerdict:
+    """Derive this run's verdict, settle its unresolved names, and return what is left.
 
-    Collect+derive is the verdict; this function is the sentinel call site.
-    Returns the derived report to persist when the pass was held.
+    Every settlement path judges a report the same way, so it is one function:
+    the signals collected for the run's stage, then the unresolved ledger
+    written for the run, then the verdict as the ledger leaves it.
     """
-    if report is None or report.status != StageReportStatus.PASS:
-        return None
-    stage_def = next((stage for stage in stages if stage.key == run.stage_key), None)
-    if stage_def is None:
-        return None
     verdict = derive_verdict(
         collect_signals(
             orch.session,
@@ -292,6 +286,29 @@ def pass_held(
         run_id=run.id,
     )
     verdict = verdict.after_settle(remaining)
+    return verdict
+
+
+def pass_held(
+    orch: OrchestrationService,
+    ticket: Ticket,
+    run: AgentRun,
+    report: StageReport | None,
+    instance: WorkflowInstance,
+    stages: list[WorkflowStageDef],
+    stderr: str,
+) -> StageReport | None:
+    """Settle a claimed pass that did not earn one. None means the pass stands.
+
+    Collect+derive is the verdict; this function is the sentinel call site.
+    Returns the derived report to persist when the pass was held.
+    """
+    if report is None or report.status != StageReportStatus.PASS:
+        return None
+    stage_def = next((stage for stage in stages if stage.key == run.stage_key), None)
+    if stage_def is None:
+        return None
+    verdict = _settled_verdict(orch, ticket, run, report, stages, stage_def)
     if verdict.status is StageReportStatus.PASS:
         return None
     derived = report_with_verdict(report, verdict, current_stage=run.stage_key)
@@ -339,8 +356,7 @@ def _block_on_report(
     message = report.reroute_context or stderr[:2000] or fallback
     if unlinked:
         message = f"{message}\n\n{unlinked}"
-    ticket.blocking_issues = run_blocking_issue(orch.session, ticket, run, message)
-    set_stage_status(ticket, instance, stages, run.stage_key, StageStatus.BLOCKED)
+    block_run_stage(orch, ticket, run, instance, stages, message, halt_ticket=False)
     # Who can unblock it — the agent's own word, or the message's (749). A
     # `decision` becomes an inbox question here rather than a dead ticket. A
     # `tickets` wait that could not be held is classified from its message.
@@ -467,27 +483,8 @@ def settled_pessimistic_report(
         return False
     stage_def = next((stage for stage in stages if stage.key == run.stage_key), None)
     if stage_def is not None:
-        live = derive_verdict(
-            collect_signals(
-                orch.session,
-                ticket,
-                report=report,
-                tool_outcome=None,
-                stage_def=judged_stage_def(stages, stage_def, run=run),
-                handoff_expected=handoff_expected_for(stage_def),
-                agent_id=run.agent_id,
-            )
-        ).unresolved
-        settle_unresolved(
-            orch.session,
-            ticket,
-            live,
-            LedgerActor(agent_id=run.agent_id, stage_key=run.stage_key),
-            waivers=tuple(report.waivers),
-            current_stage_key=run.stage_key,
-            stage_keys_in_order=[stage.key for stage in stages],
-            run_id=run.id,
-        )
+        # Settled for the ledger; the claimed status decides what happens next.
+        _settled_verdict(orch, ticket, run, report, stages, stage_def)
     if report.status == StageReportStatus.BLOCKED:
         _settle_reported_block(orch, ticket, run, instance, stages, report, stderr)
         return True
@@ -510,26 +507,5 @@ def _stamp_derived_report(
     stage_def = next((stage for stage in stages if stage.key == run.stage_key), None)
     if stage_def is None:
         return report
-    verdict = derive_verdict(
-        collect_signals(
-            orch.session,
-            ticket,
-            report=report,
-            tool_outcome=None,
-            stage_def=judged_stage_def(stages, stage_def, run=run),
-            handoff_expected=handoff_expected_for(stage_def),
-            agent_id=run.agent_id,
-        )
-    )
-    remaining = settle_unresolved(
-        orch.session,
-        ticket,
-        verdict.unresolved,
-        LedgerActor(agent_id=run.agent_id, stage_key=run.stage_key),
-        waivers=tuple(report.waivers),
-        current_stage_key=run.stage_key,
-        stage_keys_in_order=[stage.key for stage in stages],
-        run_id=run.id,
-    )
-    verdict = verdict.after_settle(remaining)
+    verdict = _settled_verdict(orch, ticket, run, report, stages, stage_def)
     return report_with_verdict(report, verdict, current_stage=run.stage_key)

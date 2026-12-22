@@ -935,7 +935,7 @@ UNGUARDED_WRITERS: dict[str, str] = {
 GUARDED_WRITERS: frozenset[str] = frozenset(
     {
         "loregarden/services/tickets/ticket_manual_edit.py::_apply_content_edits",
-        "loregarden/services/tickets/ticket_service.py::_create_ticket_impl",
+        "loregarden/services/tickets/ticket_service.py::create_ticket",
         "loregarden/services/finalize_hierarchy.py::_build_ticket",
         "loregarden/services/monitor_escalation.py::_refresh_bug",
         "loregarden/services/escalation_lifecycle.py::_note_close",

@@ -53,7 +53,6 @@ Usage: ts_duplicate_block_check.py [--kit <root>] [files... | --repo <root> --sc
 
 import json
 import os
-import subprocess
 import sys
 from pathlib import Path
 
@@ -70,11 +69,10 @@ require_supported_python(Path(__file__).name)
 from precommit_git_diff import (  # noqa: E402 - sys.path is set up just above
     GateInvocation,
     UnexaminableError,
+    git_common_checkout,
     parse_gate_argv,
     read_source_text,
     repo_relative_posix,
-    resolve_gate_scope,
-    scrubbed_git_env,
 )
 
 #: sysexits EX_UNAVAILABLE. `workspace-gates.sh` and `gate_runner` both read it
@@ -159,30 +157,6 @@ def pop_kit_flag(argv):
     return rest, kit
 
 
-def _git_common_checkout(scripts):
-    """The checkout holding the git directory ``scripts`` belongs to, or None.
-
-    A linked worktree runs the WORKTREE's own copy of this script, whose sibling
-    (`<worktree>/../lore-eden`) does not exist, while `--git-common-dir` still
-    points at the primary checkout — whose sibling is the kit. Every orchestrated
-    run's pre-commit is in a worktree, so without this step the gate is
-    unavailable in all of them.
-    """
-    result = subprocess.run(
-        ["git", "-C", str(scripts), "rev-parse", "--path-format=absolute", "--git-common-dir"],
-        capture_output=True,
-        text=True,
-        check=False,
-        env=scrubbed_git_env(),
-    )
-    if result.returncode != 0:
-        # Not a git checkout at all. Reported by the caller as an unresolved
-        # kit, which is a `CatalogUnreadable` naming the path it tried.
-        return None
-    common = result.stdout.strip()
-    return Path(common).parent if common else None
-
-
 def resolve_kit_root(flag=None, *, environ=None, scripts=None):
     """Where the shared kit is, in the order a caller can predict.
 
@@ -204,7 +178,7 @@ def resolve_kit_root(flag=None, *, environ=None, scripts=None):
     if from_env:
         return Path(from_env)
     scripts = _LEFTHOOK_SCRIPTS if scripts is None else Path(scripts)
-    checkouts = [scripts.parent.parent, _git_common_checkout(scripts)]
+    checkouts = [scripts.parent.parent, git_common_checkout(scripts)]
     candidate = None
     for checkout in checkouts:
         if checkout is None:
@@ -268,7 +242,13 @@ def kit_dependency(repo):
                 for field in DEPENDENCY_FIELDS
                 if KIT_PACKAGE in (manifest.get(field) or {}).keys()
             ]
-        except (OSError, ValueError, AttributeError, TypeError, UnexaminableError) as exc:
+        except (
+            OSError,
+            ValueError,
+            AttributeError,
+            TypeError,
+            UnexaminableError,
+        ) as exc:
             # Treated as "does not declare the kit", and SAID so: swallowing it
             # silently downgrades the failing arm to report-only. A manifest whose
             # top level or dependency section is not an object lands here too — it
@@ -458,14 +438,7 @@ def main(argv):
 
 
 def _check(invocation: GateInvocation, kit_flag) -> int:
-    run = resolve_gate_scope(
-        label=invocation.label,
-        repo=invocation.repo,
-        diff_scope=invocation.diff_scope,
-        base_ref=invocation.base_ref,
-        explicit_files=invocation.files,
-        select=_graded_files,
-    )
+    run = invocation.scope(_graded_files)
     if not run.files:
         print(f"{invocation.label}: duplicate-block check passed.")
         return 0

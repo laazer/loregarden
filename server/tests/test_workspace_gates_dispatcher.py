@@ -94,6 +94,7 @@ EXPECTED_GATES = [
     "py_organization_check.py",
     "py_silent_except_check.py",
     "py_ceiling_marker_check.py",
+    "py_clone_check.py",
     "md_report_check.py",
     "ts_organization_check.cjs",
     "ts_no_silent_failures_check.cjs",
@@ -102,7 +103,7 @@ EXPECTED_GATES = [
 ]
 
 
-def test_lists_the_eight_workspace_gates():
+def test_lists_the_nine_workspace_gates():
     """AC9. Every workspace gets the new gate from this one list, with no
     reinstall: the managed block names no gate and delegates here. Its half of
     that criterion is `test_lefthook_portability.py`'s installed-block test,
@@ -124,6 +125,7 @@ def test_each_gate_sees_only_its_own_languages_files(stubbed: Path):
         "py_organization_check.py a.py",
         "py_silent_except_check.py a.py",
         "py_ceiling_marker_check.py a.py",
+        "py_clone_check.py a.py",
         "md_report_check.py notes.md",
         "ts_organization_check.cjs b.ts c.tsx",
         "ts_no_silent_failures_check.cjs b.ts c.tsx",

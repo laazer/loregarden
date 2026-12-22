@@ -314,6 +314,9 @@ def run_cli_agent_turn(
     workspace: Workspace,
     prompt: str,
     reply_cap: int | None = None,
+    # py-clone: allow - these keywords are forwarded one for one to
+    # build_triage_invocation, a different layer with its own callers; a shared
+    # parameter object would change ~40 call sites, and **kwargs hides typos.
     user_prompt: str | None = None,
     run_id: str = "",
     workspace_slug: str = "",

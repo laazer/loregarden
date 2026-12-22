@@ -46,8 +46,8 @@ _SOURCE_ROOT = pathlib.Path(__file__).resolve().parents[1] / "loregarden"
 #: bridge's rejection and scope denial hand theirs over now (lg-workflow-integrity-3266).
 _KNOWN_WRITERS = (
     ("services/agent_turn_runner.py", "_finish_run"),
-    ("services/baxter_chat_run_service.py", "_settle"),
-    ("services/branch_triage_run_service.py", "_settle"),
+    # Home chat's and branch triage's `_settle` end their turn's run through this.
+    ("services/chat_turn_run.py", "settle_turn_run"),
     ("services/integration_merge_agent.py", "_finish_run"),
     ("services/orchestration.py", "complete_run"),
     ("services/runs/run_resupervise.py", "_complete"),

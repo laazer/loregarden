@@ -13,9 +13,15 @@ from collections.abc import Callable
 
 from loregarden.dot_line import SYS
 from loregarden.models.domain import AgentRun, DockerLease
-from loregarden.services.capacity.capacity_line import leases_ahead
+from loregarden.services.capacity.capacity_line import (
+    leases_ahead,
+    renew_orchestration_lease,
+    wait_while_line_moves,
+)
 from loregarden.services.capacity.capacity_progress import format_seconds
+from loregarden.services.capacity.docker_leases import DockerReservation
 from loregarden.services.capacity.docker_ledger import OCCUPYING
+from loregarden.services.runs.run_cancellation import cancel_requested
 from loregarden.services.runs.run_log_stream import RunLogStreamer
 from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session
@@ -97,3 +103,36 @@ class RunWaitLog:
             self._streamer.set_live(live)
         except SQLAlchemyError:
             logger.exception("Run %s: its capacity wait could not be logged", self._run_code)
+
+
+def wait_in_line(
+    session: Session, run: AgentRun, reservation: DockerReservation, *, stall_seconds: float
+) -> DockerReservation:
+    """Wait a queued claim for ``run`` out while the line moves, saying so in its log.
+
+    Each poll writes the run's wait and keeps its orchestration's lease alive,
+    and a cancel of the run ends the wait. One function for the run's own host
+    claim and its stage's docker claim, so both waits read the same in the log.
+    """
+    orchestration_run_id = run.orchestration_run_id
+    run_id = run.id
+    lease_id = reservation.lease_id
+    log = RunWaitLog(run)
+
+    def on_poll() -> None:
+        # The log first: it writes on its own connection, which the renewal's
+        # uncommitted write would lock out.
+        log.waiting(session, lease_id)
+        if orchestration_run_id:
+            renew_orchestration_lease(session, orchestration_run_id)
+
+    reservation = wait_while_line_moves(
+        session,
+        reservation,
+        stall_seconds=stall_seconds,
+        on_poll=on_poll,
+        stop_requested=lambda: cancel_requested(run_id),
+    )
+    if reservation.granted:
+        log.granted()
+    return reservation

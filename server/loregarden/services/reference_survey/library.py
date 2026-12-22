@@ -36,7 +36,7 @@ from loregarden.models.domain.survey_tables import (
     SurveyUnknown,
 )
 from loregarden.services.memory_service import AgentMemoryService
-from loregarden.services.reference_survey.areas import area_labels_by_source
+from loregarden.services.reference_survey.areas import area_labels_by_source, workspace_by_slug
 from loregarden.services.reference_survey.discovery import DiscoveryView, recent_discoveries
 from loregarden.services.reference_survey.errors import SurveyNotFound
 from loregarden.services.reference_survey.initiatives import (
@@ -50,7 +50,11 @@ from loregarden.services.reference_survey.passes import (
     pass_counts,
 )
 from loregarden.services.reference_survey.queue import target_workspaces
-from loregarden.services.reference_survey.record import finding_evidence, render_finding
+from loregarden.services.reference_survey.record import (
+    finding_evidence,
+    render_finding,
+    source_findings,
+)
 from loregarden.services.reference_survey.schedule import QueueSchedule, queue_schedule
 from loregarden.services.reference_survey.topics import TOPICS
 from pydantic import BaseModel
@@ -211,13 +215,6 @@ class LibraryDetail(BaseModel):
     open_unknowns: list[LibraryUnknown]
     coverage: LibraryCoverage
     learnings: LibraryLearnings
-
-
-def _workspace(session: Session, slug: str) -> Workspace:
-    workspace = session.exec(select(Workspace).where(Workspace.slug == slug)).first()
-    if workspace is None:
-        raise SurveyNotFound(f"No workspace {slug!r}")
-    return workspace
 
 
 def _states(session: Session, sources: list[SurveySource]) -> dict[str, LibraryState]:
@@ -397,7 +394,7 @@ def library_row(session: Session, source: SurveySource) -> LibraryRow:
 
 def library_list(session: Session, workspace_slug: str) -> LibraryList:
     """Every source serving the workspace, with counts per state."""
-    rows = _rows(session, _serving(session, _workspace(session, workspace_slug)))
+    rows = _rows(session, _serving(session, workspace_by_slug(session, workspace_slug)))
     counts = Counter(row.state for row in rows)
     return LibraryList(
         workspace_slug=workspace_slug,
@@ -558,11 +555,7 @@ def library_detail(session: Session, source_id: str) -> LibraryDetail:
     if source is None:
         raise SurveyNotFound(f"No survey source {source_id!r}")
     tickets, unresolved = _tickets(session, source.id)
-    findings = session.exec(
-        select(SurveyFinding)
-        .where(SurveyFinding.source_id == source.id)
-        .order_by(col(SurveyFinding.created_at))
-    ).all()
+    findings = source_findings(session, source.id)
     unknowns = session.exec(
         select(SurveyUnknown).where(
             SurveyUnknown.source_id == source.id, SurveyUnknown.status == SurveyUnknownStatus.OPEN

@@ -60,6 +60,35 @@ def scrubbed_git_env() -> dict[str, str]:
     return env
 
 
+def git_common_checkout(inside: Path) -> Path | None:
+    """The checkout holding the git directory ``inside`` belongs to, or None.
+
+    A linked worktree's `--git-common-dir` still names the primary checkout, so
+    a gate run from a worktree's copy of these scripts can find what only the
+    primary checkout holds: the shared kit beside it, the client toolchain
+    installed in it. None when ``inside`` is not in a git checkout at all; the
+    caller reports the path it tried.
+    """
+    result = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(inside),
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-common-dir",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=scrubbed_git_env(),
+    )
+    if result.returncode != 0:
+        return None
+    common = result.stdout.strip()
+    return Path(common).parent if common else None
+
+
 class UnexaminableError(RuntimeError):
     """This run could not examine something it was asked to grade.
 
@@ -97,7 +126,17 @@ class UnexaminableFileError(UnexaminableError):
 
 
 #: git's C-quoting escapes, as `quote_c_style` writes them.
-_C_ESCAPES = {"a": 7, "b": 8, "f": 12, "n": 10, "r": 13, "t": 9, "v": 11, "\\": 92, '"': 34}
+_C_ESCAPES = {
+    "a": 7,
+    "b": 8,
+    "f": 12,
+    "n": 10,
+    "r": 13,
+    "t": 9,
+    "v": 11,
+    "\\": 92,
+    '"': 34,
+}
 _OCTAL_DIGITS = "01234567"
 
 
@@ -670,7 +709,8 @@ class _RunQueries:
                 ""
                 if self.unborn(diff_scope)
                 else _run_git(
-                    [*_scope_args(diff_scope, base_ref), "--no-color", "-U0", "--"], self.repo
+                    [*_scope_args(diff_scope, base_ref), "--no-color", "-U0", "--"],
+                    self.repo,
                 )
             )
         return self._unified[key]
@@ -925,6 +965,17 @@ class GateInvocation:
     base_ref: str
     label: str
 
+    def scope(self, select: GateFileSelector) -> GateRun:
+        """`resolve_gate_scope` for this invocation, the call every gate makes."""
+        return resolve_gate_scope(
+            label=self.label,
+            repo=self.repo,
+            diff_scope=self.diff_scope,
+            base_ref=self.base_ref,
+            explicit_files=self.files,
+            select=select,
+        )
+
 
 def parse_gate_argv(argv: Sequence[str], *, suffix: str = ".py") -> GateInvocation:
     """The argv every gate accepts: flags, then paths this gate might grade."""
@@ -1070,6 +1121,24 @@ class GateRun:
             # `.gitattributes` `-diff` entry pass every violation in the repo.
             return all_line_numbers(path, repo=self.repo)
         return self.additions.get(rel, set())
+
+    def touched_findings(
+        self, located: Callable[[Path, Path | None], Iterable[tuple[int, int, str]]]
+    ) -> list[str]:
+        """``   path:line: message`` for each finding on a line this run touched.
+
+        ``located(path, repo)`` yields ``(start, end, message)``; a finding is
+        this change's when any of its lines is, so a moved argument or a new
+        waiver line counts as an edit to the statement it belongs to.
+        """
+        failures: list[str] = []
+        for path in self.files:
+            touched = self.touched_lines(path)
+            for start, end, message in located(path, self.repo):
+                if touched is not None and not touched & set(range(start, end + 1)):
+                    continue
+                failures.append(f"   {path}:{start}: {message}")
+        return failures
 
     def net_growing(self, path: Path) -> bool:
         """True when this change adds more lines to ``path`` than it removes.

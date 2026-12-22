@@ -863,6 +863,33 @@ def _function_def(relative: str, name: str) -> ast.FunctionDef | None:
     )
 
 
+def _reached_names(relative: str, name: str) -> set[str]:
+    """What `name` calls, directly or through this module's own functions.
+
+    The settlement paths share one wrapper (`_settled_verdict`) for
+    collect+derive+settle, so a direct-call census would miss them; following
+    calls within the module still fails a path that reaches none of the three.
+    """
+    tree = _tree(relative)
+    functions = {
+        node.name: node
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    }
+    reached: set[str] = set()
+    pending = [name]
+    seen: set[str] = set()
+    while pending:
+        current = pending.pop()
+        if current in seen or current not in functions:
+            continue
+        seen.add(current)
+        called = _called_names(functions[current])
+        reached |= called
+        pending.extend(called & set(functions))
+    return reached
+
+
 def test_every_unresolved_writer_persists():
     """136 R6 / R11. A new derive/DONE site that skips settle_unresolved fails this test.
 
@@ -884,7 +911,7 @@ def test_every_unresolved_writer_persists():
         relative, name = key.split(":")
         node = _function_def(relative, name)
         assert node is not None, f"{key} does not exist"
-        called = _called_names(node)
+        called = _reached_names(relative, name)
         if answer == "settles" and "settle_unresolved" not in called:
             liars.append(key)
         if answer == "visible_check" and "visible_unresolved" not in called:
@@ -913,7 +940,7 @@ def test_settled_pessimistic_report_collects_derives_and_settles():
     """
     node = _function_def("services/runs/run_report_settlement.py", "settled_pessimistic_report")
     assert node is not None, "settled_pessimistic_report does not exist"
-    called = _called_names(node)
+    called = _reached_names("services/runs/run_report_settlement.py", "settled_pessimistic_report")
     missing = sorted({"collect_signals", "derive_verdict", "settle_unresolved"} - called)
     assert not missing, f"settled_pessimistic_report must collect+derive+settle; missing: {missing}"
 

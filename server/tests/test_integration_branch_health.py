@@ -210,7 +210,7 @@ def test_a_workspace_with_no_repository_is_not_checked(session, tmp_path):
     session.add(ws)
     session.commit()
 
-    with mock.patch.object(integration_branch_health, "run_git") as git_call:
+    with mock.patch.object(integration_branch_health, "integration_tips") as git_call:
         assert integration_branch_health.check_workspace(session, ws) == []
     git_call.assert_not_called()
 
@@ -454,7 +454,7 @@ def test_a_refused_member_reaches_neither_git_nor_gh(session, workspace, tree):
         raise AssertionError(f"the refusal must come first, before {args!r}")
 
     with (
-        mock.patch.object(github_pr_service, "run_git", _forbidden),
+        mock.patch.object(github_pr_service, "push_branch", _forbidden),
         mock.patch.object(github_pr_service, "run_gh", _forbidden),
     ):
         with pytest.raises(ValueError, match="integration/ms"):

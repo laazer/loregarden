@@ -40,7 +40,7 @@ import logging
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Protocol
 
 from loregarden.core.json_payload import as_list, parse_object
 from loregarden.db.session import engine
@@ -521,3 +521,27 @@ def clear_orphaned_chat_turn_thinking(session: Session) -> int:
     if orphaned:
         session.commit()
     return len(orphaned)
+
+
+class ReplyRow(Protocol):
+    """An assistant message row a turn's reply is written onto."""
+
+    id: str
+    content: str
+    parts_json: str
+
+
+def write_turn_reply(session: Session, row: ReplyRow, *, content: str, parts_json: str) -> None:
+    """Write a finished turn's reply onto ``row``, with its reasoning folded in, and commit.
+
+    The caller sets ``row.status`` first, in its own surface's vocabulary.
+
+    The turn's thinking is always taken, failure paths included: what the
+    agent was working through when it died is the most useful thing a failed
+    turn produced.
+    """
+    thinking = finish_chat_turn_thinking(session, row.id)
+    row.content = content
+    row.parts_json = with_thinking_part(parts_json, thinking, content=content)
+    session.add(row)
+    session.commit()

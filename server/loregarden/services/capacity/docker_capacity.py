@@ -28,7 +28,7 @@ import logging
 import subprocess
 import threading
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 
 from loregarden.config import settings
@@ -127,6 +127,17 @@ class Ceiling:
             "probed_at": self.probed_at.isoformat() if self.probed_at else None,
             "error": self.error,
         }
+
+
+def failed_probe_ceiling(previous: Ceiling | None, error: str) -> Ceiling:
+    """The ceiling after a probe failed: the last measurement marked stale, else unknown.
+
+    The docker and host pools both degrade this way, so a failed probe never
+    reads as a measured zero in one pool and a stale ceiling in the other.
+    """
+    if previous is not None and previous.known:
+        return replace(previous, source=DockerCeilingSource.STALE_PROBE, error=error)
+    return Ceiling(cpus=0.0, memory_mb=0, leases=0, source=DockerCeilingSource.UNKNOWN, error=error)
 
 
 class ClaimTooVague(ValueError):
@@ -323,20 +334,4 @@ def resolve_ceiling(
         probe.error,
         "the last measurement" if previous and previous.known else "unknown",
     )
-    if previous is not None and previous.known:
-        return Ceiling(
-            cpus=previous.cpus,
-            memory_mb=previous.memory_mb,
-            leases=previous.leases,
-            source=DockerCeilingSource.STALE_PROBE,
-            probed_at=previous.probed_at,
-            error=probe.error,
-        )
-    return Ceiling(
-        cpus=0.0,
-        memory_mb=0,
-        leases=0,
-        source=DockerCeilingSource.UNKNOWN,
-        probed_at=None,
-        error=probe.error,
-    )
+    return failed_probe_ceiling(previous, probe.error)

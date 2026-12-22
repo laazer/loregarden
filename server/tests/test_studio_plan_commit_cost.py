@@ -2,7 +2,7 @@
 
 Measured 2026-12-15 with cProfile and re-measured 2026-12-19 on the landed tree:
 committing the 121-item / 279-edge reference plan ran 40,802 SQL statements inside
-`studio_plan_commit.commit_plan`, 34,132 of them (83.6%) inside `wait_path` — cycle
+`studio_plan_commit.PlanCommit.run`, 34,132 of them (83.6%) inside `wait_path` — cycle
 detection walked the dependency graph from scratch for every edge the commit added
 (lg-carry-product-3348).
 
@@ -10,7 +10,7 @@ Three things are measured here, and the second is the one a ceiling alone would
 not catch:
 
 * `test_committing_the_reference_plan_stays_under_the_statement_ceiling` — C1. The
-  ceiling, over `commit_plan` rather than `commit_session`, because `commit_plan`
+  ceiling, over `PlanCommit.run` rather than `commit_session`, because `PlanCommit.run`
   has two callers (`ticket_studio_service.commit_session` and
   `ticket_plans.commit_ticket_plan`) and the ceiling covers both.
 * `test_statements_grow_linearly_in_the_plans_edges` — C2. A per-edge graph walk
@@ -37,7 +37,7 @@ from dataclasses import dataclass
 import pytest
 from loregarden.models.domain import TicketStudioSession, Workspace
 from loregarden.models.domain.ticket_studio_schemas import TicketStudioSessionCreate
-from loregarden.services.tickets import studio_plan_commit, ticket_studio_service
+from loregarden.services.tickets import studio_plan_commit
 from loregarden.services.tickets.studio_plan_commit import PlanCommit
 from loregarden.services.tickets.ticket_studio_service import TicketStudioService
 from loregarden.testing.factories import make_workspace_with_workflow
@@ -52,7 +52,7 @@ from sqlmodel import Session, select
 from tests.conftest import _ENGINE_BINDINGS
 from tests.db_templates import copy_database, open_wal, without_fsync
 
-#: The ceiling on statements inside `commit_plan` over the reference plan, against the
+#: The ceiling on statements inside `PlanCommit.run` over the reference plan, against the
 #: 40,802 measured on the landed tree (evidence 61604b5c). The ticket was written
 #: asking for an order of magnitude — 4,080 — and the operator RAISED that bar to
 #: 5,400 on 2026-12-21, after implement measured 5,198 and reported the per-function
@@ -152,25 +152,25 @@ def _studio_session_over(session: Session, draft) -> tuple[TicketStudioService, 
 def commit_cost(
     monkeypatch: pytest.MonkeyPatch, engine: Engine, session: Session, draft
 ) -> Reading:
-    """What one `commit_plan` costs, driven all the way through `commit_session`.
+    """What one `PlanCommit.run` costs, driven all the way through `commit_session`.
 
-    The count is taken AROUND `commit_plan` rather than around `commit_session`, so
+    The count is taken AROUND `PlanCommit.run` rather than around `commit_session`, so
     the ceiling it feeds covers `ticket_plans.commit_ticket_plan` — the other caller —
     and excludes the session bookkeeping neither of them shares.
     """
     service, session_id = _studio_session_over(session, draft)
     readings: list[Reading] = []
-    real = studio_plan_commit.commit_plan
+    real = studio_plan_commit.PlanCommit.run
 
-    def counted(*args, **kwargs):
+    def counted(commit):
         with recording(engine) as seen:
-            result = real(*args, **kwargs)
+            result = real(commit)
         readings.append(_reading(seen))
         return result
 
-    monkeypatch.setattr(ticket_studio_service, "commit_plan", counted)
+    monkeypatch.setattr(studio_plan_commit.PlanCommit, "run", counted)
     service.commit_session(session_id)
-    assert len(readings) == 1, f"commit_plan ran {len(readings)} times, not once"
+    assert len(readings) == 1, f"PlanCommit.run ran {len(readings)} times, not once"
     return readings[0]
 
 
@@ -213,11 +213,11 @@ def test_committing_the_reference_plan_stays_under_the_statement_ceiling(
     reading = commit_cost(monkeypatch, isolated_db, db_session, reference_shaped_draft())
 
     assert reading.statements <= COMMIT_PLAN_STATEMENT_CEILING, (
-        f"commit_plan ran {reading} over the reference plan; the ceiling is "
+        f"PlanCommit.run ran {reading} over the reference plan; the ceiling is "
         f"{COMMIT_PLAN_STATEMENT_CEILING} statements against a {BASELINE_STATEMENTS} baseline"
     )
     assert reading.parameters <= COMMIT_PLAN_PARAMETER_CEILING, (
-        f"commit_plan bound {reading.parameters} parameters over the reference plan "
+        f"PlanCommit.run bound {reading.parameters} parameters over the reference plan "
         f"(ceiling {COMMIT_PLAN_PARAMETER_CEILING}): the cost moved out of the statement "
         "count and into the parameter count rather than going away"
     )
