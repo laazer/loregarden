@@ -12,8 +12,14 @@ So under ``--dist load`` this plugin schedules with `SharedBuildScheduling`:
 xdist's own scope scheduler (what ``--dist loadgroup`` uses), where every test
 file named in `SHARED_BUILDS` is one unit, and every other test is a unit of its
 own, exactly as ``load`` hands it out. A unit runs whole on one worker, so a shard
-builds the scenario once, and the other workers never wait on it. Any other
-``--dist`` mode is left alone.
+builds the scenario once, and the other workers never wait on it.
+
+CI runs ``--dist loadgroup``, whose scheduler groups only tests marked
+``xdist_group``, so there each item of a named file is given that mark with its
+unit's name, before xdist's own collection hook turns the mark into the node-id
+suffix the controller groups by. Without it every CI worker handed one of these
+tests built its own scenario: 24 builds over 5 s, ~500 s, in one run (51113721390).
+Any other ``--dist`` mode is left alone.
 
 A file is named here rather than marked, because the scheduler runs in the
 controller, which sees node ids and never the items. Collection keeps the list
@@ -53,6 +59,10 @@ SHARED_BUILDS: Mapping[str, frozenset[str]] = {
     # One file, so that its module template is built once per shard rather than
     # once per worker handed one of its tests. See `imported_here` there.
     "tinkercg-backlog-import": frozenset({"tests/test_tinkercg_backlog_import.py"}),
+    # `_wiring` imports each entry point in a fresh interpreter, 5-7 s, cached per
+    # process for the two checks that read it; spread across workers, the 8 cases
+    # paid the import 8 times instead of 4 (CI run 51113721390).
+    "service-layering-wiring": frozenset({"tests/test_service_layering.py"}),
 }
 
 
@@ -81,6 +91,15 @@ def unlisted_builders(
     )
 
 
+def mark_units(items: Iterable[pytest.Item], groups: Mapping[str, Iterable[str]]) -> None:
+    """Mark each item of a named file ``xdist_group(<unit>)``, for ``--dist loadgroup``."""
+    unit_of = _unit_of_file(groups)
+    for item in items:
+        unit = unit_of.get(file_of(item.nodeid))
+        if unit is not None:
+            item.add_marker(pytest.mark.xdist_group(unit))
+
+
 class SharedBuildScheduling(LoadScopeScheduling):
     """xdist's scope scheduler with a unit per named file group, else per test."""
 
@@ -104,7 +123,10 @@ class SharedBuilds:
             return None
         return SharedBuildScheduling(config, log, groups=self._groups)
 
-    def pytest_collection_modifyitems(self, items: list[pytest.Item]) -> None:
+    @pytest.hookimpl(tryfirst=True)
+    def pytest_collection_modifyitems(
+        self, config: pytest.Config, items: list[pytest.Item]
+    ) -> None:
         unlisted = unlisted_builders(items, self._groups)
         if unlisted:
             raise pytest.UsageError(
@@ -112,6 +134,10 @@ class SharedBuilds:
                 "tests/shared_builds.py's SHARED_BUILDS, so every xdist worker that is "
                 f"handed one of their tests builds its own: {', '.join(unlisted)}"
             )
+        # A worker sees `dist` as "no"; xdist hands it the mode as `loadgroup`, and
+        # reads the mark in its own collection hook, hence tryfirst.
+        if getattr(config.option, "loadgroup", False):
+            mark_units(items, self._groups)
 
 
 def register(config: pytest.Config, groups: Mapping[str, Iterable[str]] = SHARED_BUILDS) -> None:
