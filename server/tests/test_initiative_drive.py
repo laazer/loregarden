@@ -381,7 +381,7 @@ def test_wakes_that_move_nothing_stop_drive_with_a_reason(
     assert stop.outcome is DriveWakeOutcome.STOPPED_NO_PROGRESS
     assert stop.assistant_message_id is None
     [message] = _system_messages(db_session, thread)
-    assert message.startswith("Drive stopped for Ship it")
+    assert message.startswith("I stopped waking for Ship it")
     assert "stuck is blocked" in message
     assert "and " not in message.split("Still stalled on:")[1].split("What I need")[0]
     assert "What I need from you" in message
@@ -482,7 +482,7 @@ def test_a_wake_that_cannot_start_says_so_on_the_thread(
     [wake] = _wakes(db_session, initiative)
     assert wake.outcome is DriveWakeOutcome.FAILED
     assert _system_messages(db_session, thread) == [
-        "Drive could not start a turn on this thread: no workspace answers"
+        "Baxter could not wake on this thread: no workspace answers"
     ]
 
 

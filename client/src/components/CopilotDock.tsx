@@ -23,8 +23,7 @@ import { showChatMessage } from "../lib/chatJump";
 import { quickPrompts as promptsFor } from "../lib/dockChatPrompts";
 import { useTerminalTarget } from "../hooks/useTerminalTarget";
 import { useLayoutDockEdge, useUiStore } from "../state/uiStore";
-import { ChatWaitLogButton } from "./chat/ChatWaitLogDialog";
-import { ChatWaitStatus } from "./chat/ChatWaitStatus";
+import { ChatWaitCard } from "./chat/ChatWaitCard";
 import { StudioChatMessages } from "./studio/StudioChat";
 import { TerminalWorkspace } from "./TerminalWorkspace";
 import "./CopilotDock.css";
@@ -328,10 +327,7 @@ export function CopilotDock() {
                 // would make the thread hold something focusable, and the
                 // thread is a tab stop only while it holds nothing.
                 <div className="copilot-dock-wait">
-                  <ChatWaitStatus
-                    wait={session.wait}
-                    logAction={<ChatWaitLogButton wait={session.wait} />}
-                  />
+                  <ChatWaitCard wait={session.wait} scope={archiveScope} />
                 </div>
               ) : null}
             </div>

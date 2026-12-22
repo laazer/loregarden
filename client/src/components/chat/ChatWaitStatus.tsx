@@ -40,7 +40,16 @@ function LandingProgress({ landing }: { landing: ChatWaitLanding }) {
  * focusable, so the dock pins the card under its thread instead. The button's
  * label never changes, so the live region never announces it.
  */
-export function ChatWaitStatus({ wait, logAction }: { wait: ChatWait; logAction?: ReactNode }) {
+export function ChatWaitStatus({
+  wait,
+  logAction,
+  note,
+}: {
+  wait: ChatWait;
+  logAction?: ReactNode;
+  /** What a timeout leads to, where the surface knows (`ChatWaitCard`). */
+  note?: string;
+}) {
   const command = waitCommandOneLine(wait.command);
   return (
     <div className="lg-chat-wait" role="status" aria-live="polite">
@@ -72,7 +81,7 @@ export function ChatWaitStatus({ wait, logAction }: { wait: ChatWait; logAction?
         </div>
         <footer className="lg-primitive-card-actions">
           <span className="lg-primitive-card-hint">
-            {formatWaitRemaining(wait.deadline)} before this wait times out
+            {formatWaitRemaining(wait.deadline)} before this wait times out{note ? `. ${note}` : ""}
           </span>
           {logAction}
         </footer>

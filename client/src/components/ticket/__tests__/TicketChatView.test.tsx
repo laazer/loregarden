@@ -151,7 +151,7 @@ it("floats the ticket's own cards beside its thread, Finish first", async () => 
 it("sends the drive go-ahead to this ticket's own thread", async () => {
   renderView();
 
-  fireEvent.click(await screen.findByRole("button", { name: "Drive to done" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Ask Baxter to finish this" }));
 
   await waitFor(() =>
     expect(mockApi.sendTriageMessage).toHaveBeenCalledWith("t1", DRIVE_TICKET_TO_DONE_PROMPT, expect.anything()),
