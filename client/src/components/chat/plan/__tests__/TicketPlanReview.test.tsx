@@ -330,7 +330,7 @@ describe("the commit button", () => {
     ];
     renderReview({ items });
 
-    expect(screen.getByRole("button", { name: "Create 1 items across 1 workspaces" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Create 1 item across 1 workspace" })).toBeTruthy();
   });
 
   it("does not count the workspace-less initiative as a workspace", () => {
@@ -340,7 +340,7 @@ describe("the commit button", () => {
     ];
     renderReview({ items });
 
-    expect(screen.getByRole("button", { name: "Create 2 items across 1 workspaces" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Create 2 items across 1 workspace" })).toBeTruthy();
   });
 
   it("calls onCommit when pressed", async () => {

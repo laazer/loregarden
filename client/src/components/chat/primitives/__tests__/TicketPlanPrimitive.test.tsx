@@ -91,7 +91,7 @@ it("shows the plan as a table with one Create action", async () => {
   const table = await screen.findByRole("table");
   expect(within(table).getByRole("button", { name: "Open Theme picker" })).toBeInTheDocument();
   expect(screen.getByText("3 of 3 selected · loregarden")).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Create 3 items across 1 workspaces" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Create 3 items across 1 workspace" })).toBeEnabled();
 });
 
 it("saves a deselection and counts it", async () => {
@@ -146,7 +146,7 @@ it("creates the plan once and shows what it created", async () => {
   mockPlans.commit.mockImplementation(() => new Promise((resolve) => (finish = resolve)));
 
   renderCard();
-  const create = await screen.findByRole("button", { name: "Create 3 items across 1 workspaces" });
+  const create = await screen.findByRole("button", { name: "Create 3 items across 1 workspace" });
   await userEvent.click(create);
 
   const inFlight = await screen.findByRole("button", { name: /Creating…/ });
@@ -185,11 +185,11 @@ it("shows a refusal's reasons inline when nothing was created", async () => {
   );
 
   renderCard();
-  await userEvent.click(await screen.findByRole("button", { name: "Create 3 items across 1 workspaces" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Create 3 items across 1 workspace" }));
 
   const alert = await screen.findByRole("alert");
   expect(alert).toHaveTextContent("not selected");
-  expect(screen.getByRole("button", { name: "Create 3 items across 1 workspaces" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Create 3 items across 1 workspace" })).toBeEnabled();
 });
 
 it("offers Resume when a create stopped part way", async () => {
@@ -200,7 +200,7 @@ it("offers Resume when a create stopped part way", async () => {
   mockPlans.get.mockResolvedValue(
     plan({ commit_ledger: { items: { m: "lg-dark-mode-1" }, edges: [], total_items: 3, total_edges: 1 } }),
   );
-  await userEvent.click(await screen.findByRole("button", { name: "Create 3 items across 1 workspaces" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Create 3 items across 1 workspace" }));
 
   expect(await screen.findByRole("button", { name: "Resume commit" })).toBeInTheDocument();
   expect(screen.getByTestId("plan-commit-failure")).toHaveTextContent("stopped at item 2 of 3");

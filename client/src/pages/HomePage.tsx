@@ -261,7 +261,7 @@ export function HomePage() {
             toolbar={
               <ChatWorkspacePicker
                 value={pickedWorkspaces ?? newChatWorkspaces.value}
-                fallbackLabel={chatScopeLabel(chatScope, initiativesQ.data ?? []) || "No workspace"}
+                fallbackLabel={chatScopeLabel(chatScope, initiativesQ.data ?? [])}
                 onChange={setPickedWorkspaces}
               />
             }

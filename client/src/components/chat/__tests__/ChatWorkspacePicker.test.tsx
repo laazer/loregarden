@@ -53,16 +53,18 @@ function Harness({
   initial,
   onChange,
   disabled = false,
+  fallbackLabel = "INI-1",
 }: {
   initial: ChatWorkspaceSelection;
   onChange: (slugs: string[]) => void;
   disabled?: boolean;
+  fallbackLabel?: string;
 }) {
   const [value, setValue] = useState<ChatWorkspaceSelection>(initial);
   return (
     <ChatWorkspacePicker
       value={value}
-      fallbackLabel="INI-1"
+      fallbackLabel={fallbackLabel}
       disabled={disabled}
       onChange={(slugs) => {
         onChange(slugs);
@@ -72,12 +74,12 @@ function Harness({
   );
 }
 
-function renderPicker(initial: ChatWorkspaceSelection, disabled = false) {
+function renderPicker(initial: ChatWorkspaceSelection, disabled = false, fallbackLabel?: string) {
   const onChange = jest.fn();
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
     <QueryClientProvider client={qc}>
-      <Harness initial={initial} onChange={onChange} disabled={disabled} />
+      <Harness initial={initial} onChange={onChange} disabled={disabled} fallbackLabel={fallbackLabel} />
     </QueryClientProvider>,
   );
   return onChange;
@@ -109,6 +111,30 @@ test.each([
 ])("a selection of %j reads %s", (selection, label) => {
   renderPicker(selection as ChatWorkspaceSelection);
   expect(trigger()).toHaveTextContent(label);
+});
+
+describe("before any scope resolves", () => {
+  test("it says the workspaces are loading, not that there is no workspace", async () => {
+    let answer: (value: never) => void = () => {};
+    mockedWorkspaces.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    renderPicker(null, false, "");
+    expect(trigger()).toHaveTextContent("Loading workspaces…");
+    await act(async () => answer(WORKSPACES));
+    // Listed but not yet resolved into a scope by the page: still loading.
+    expect(trigger()).toHaveTextContent("Loading workspaces…");
+  });
+
+  test("with no workspaces at all it says there is none", async () => {
+    mockedWorkspaces.mockResolvedValue([] as never);
+    renderPicker(null, false, "");
+    await waitFor(() => expect(trigger()).toHaveTextContent("No workspace"));
+  });
+
+  test("a failed workspace list reads as unavailable", async () => {
+    mockedWorkspaces.mockRejectedValue(new Error("down"));
+    renderPicker(null, false, "");
+    await waitFor(() => expect(trigger()).toHaveTextContent("Workspaces unavailable"));
+  });
 });
 
 test("ticking adds to the selection, unticking the last returns to every workspace", async () => {

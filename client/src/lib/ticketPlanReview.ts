@@ -189,7 +189,9 @@ export function edgeCell(refs: string[]): { shown: string[]; more: number } {
 }
 
 export function commitLabel(items: number, workspaces: number): string {
-  return `Create ${items} items across ${workspaces} workspaces`;
+  const itemNoun = items === 1 ? "item" : "items";
+  const workspaceNoun = workspaces === 1 ? "workspace" : "workspaces";
+  return `Create ${items} ${itemNoun} across ${workspaces} ${workspaceNoun}`;
 }
 
 function ledgerCounts(ledger: TicketPlanCommitLedger | null) {
