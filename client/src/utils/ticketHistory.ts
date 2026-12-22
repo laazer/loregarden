@@ -154,6 +154,10 @@ function tone(event: TicketHistoryEvent): HistoryLine["tone"] {
     decision === "held_on_prerequisites" ||
     decision === "prerequisites_overridden" ||
     decision === "released_on_prerequisites" ||
+    // A parked ticket whose wait arrived — its date, or the ticket it waited
+    // for — going back to the backlog is the wait ending as planned.
+    decision === "woke_on_date" ||
+    decision === "woke_on_awaited_ticket" ||
     // Waiting for a sibling that claimed the same files first is the same wait,
     // decided when the claim was made instead of asked of a person.
     decision === "ordered_after_overlapping_sibling" ||
