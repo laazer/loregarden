@@ -49,7 +49,7 @@ function standing(ticket: TicketDetail, approvals: number): string {
  * The same thread the dock shows on this ticket (`useTicketChatSession`), not a
  * second conversation; on this view the dock steps aside so there is one
  * composer. The thread's job is to finish the ticket on main
- * (`agents/ticket_drive_prompt.py`); Drive to done on the Finish card says go.
+ * (`agents/ticket_drive_prompt.py`); Ask Baxter to finish this, on the Finish card, says go.
  */
 export function TicketChatView({
   ticket,

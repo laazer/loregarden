@@ -18,8 +18,7 @@ import {
 import { primitiveGallerySections } from "../components/chat/primitiveGallery";
 import { PendingApprovalsSection } from "../components/PendingApprovalsSection";
 import { Button } from "../components/ui/Button";
-import { ChatWaitStatus } from "../components/chat/ChatWaitStatus";
-import { ChatWaitLogButton } from "../components/chat/ChatWaitLogDialog";
+import { ChatWaitCard } from "../components/chat/ChatWaitCard";
 import { StudioChatComposer, StudioChatMessages } from "../components/studio/StudioChat";
 import { useApprovalResolution } from "../hooks/useApprovalResolution";
 import type { ChatArchive } from "../hooks/useActiveChatSession";
@@ -332,7 +331,7 @@ export function BaxterChatPage() {
 
 /**
  * The chat view, on whichever thread the caller binds: `/chat`'s own, or an
- * initiative's Drive tab (`InitiativeDrivePage`), which is this same page on
+ * initiative's Baxter tab (`InitiativeDrivePage`), which is this same page on
  * that initiative's own thread rather than a second chat to keep in step.
  */
 export function BaxterChatView({
@@ -347,7 +346,7 @@ export function BaxterChatView({
   chat: BaxterChatSessionBinding;
   /**
    * The composer's workspace picker for a chat not yet created; `/chat` only.
-   * A binding without one (an initiative's Drive tab) has its scope fixed.
+   * A binding without one (an initiative's Baxter tab) has its scope fixed.
    */
   newChatWorkspaces?: NewChatWorkspaces;
   /**
@@ -853,7 +852,7 @@ export function BaxterChatView({
                 isThinking={
                   showsChatWalker(busy, chat.snapshot?.run_status) && turnApprovals.length === 0
                 }
-                trailingStatus={wait ? <ChatWaitStatus wait={wait} logAction={<ChatWaitLogButton wait={wait} />} /> : null}
+                trailingStatus={wait ? <ChatWaitCard wait={wait} scope={scope} /> : null}
                 activeTurnId={inGallery ? null : chat.activeTurnId}
                 thinkingMessage="Baxter is looking…"
                 thinkingSub="Fetching a reply from your workspace model"
