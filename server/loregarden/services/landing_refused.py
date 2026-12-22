@@ -55,9 +55,20 @@ class _Receipt(BaseModel):
     status: str
     outcome: str = ""
     candidate_sha: str = ""
+    #: The (target, source) tips the candidate merged, recorded by
+    #: `record_land_verification` while the candidate still existed. Absent on
+    #: every receipt written before 2026-12-22, which falls back to the commit.
+    target_sha: str = ""
+    source_sha: str = ""
     command: str = ""
     exit_code: int | None = None
     output: str = ""
+
+    def recorded_tips(self) -> tuple[str, str] | None:
+        """The tips this receipt recorded, or None when it recorded none."""
+        if self.target_sha and self.source_sha:
+            return self.target_sha, self.source_sha
+        return None
 
 
 @dataclass(frozen=True)
@@ -88,6 +99,13 @@ def candidate_tips(repo_root: Path, candidate: str) -> tuple[str, str] | None:
     so `git gc` may prune it): logged, and read as "unknown", which lets the
     landing be tried again rather than blocking it on a commit nobody can
     inspect.
+
+    Pruning is the common case rather than the rare one — 13,774 of these
+    warnings on the live server on 2026-12-22, each one a landing retried at
+    tips its suite had already refused, which is defect 2284 over again. So
+    `record_land_verification` now files the pair on the receipt itself and
+    `_refusal` prefers it; this read is the fallback for receipts written
+    before that, and for the `land()` path, which has no repository to read.
     """
     if not candidate:
         return None
@@ -143,7 +161,7 @@ def _refusal(row: Artifact, repo_root: Path) -> Refusal | None:
             receipt.outcome,
         )
         return None
-    tips = candidate_tips(repo_root, receipt.candidate_sha)
+    tips = receipt.recorded_tips() or candidate_tips(repo_root, receipt.candidate_sha)
     if tips is None:
         return None
     return Refusal(
