@@ -9,6 +9,8 @@ it. AC3: a decision or a question files nothing.
 from __future__ import annotations
 
 import json
+import logging
+from unittest import mock
 from uuid import uuid4
 
 import pytest
@@ -22,12 +24,14 @@ from loregarden.models.domain import (
     GuardLinkOutcome,
     InterventionCause,
     InterventionGuardLink,
+    InterventionSource,
     Ticket,
     TicketState,
     WorkItemType,
     Workspace,
     utcnow,
 )
+from loregarden.services import intervention_guard
 from loregarden.services.autopilot_sign_off import RESOLVED_BY_AUTOMATION
 from loregarden.services.intervention_guard import (
     GUARD_CREATED_BY,
@@ -150,6 +154,42 @@ def test_a_landing_card_a_person_resolved_files_a_bug_with_the_evidence(db_sessi
     assert ticket.external_id in bug.description
     parent = db_session.get(Ticket, bug.parent_ticket_id)
     assert parent is not None and parent.work_item_type is WorkItemType.MILESTONE
+
+
+def test_a_bug_the_tracker_refuses_is_reported_failed_not_raised(db_session, caplog):
+    """The person's resolution already committed; the refusal must not reach them."""
+    ticket = _ticket(db_session)
+    card = _queue_card(db_session, ticket)
+    caplog.set_level(logging.WARNING, logger=intervention_guard.logger.name)
+
+    with mock.patch.object(
+        intervention_guard.TicketService, "create_ticket", side_effect=ValueError("no workflow")
+    ):
+        result = guard_resolved_approval(db_session, card)
+
+    assert (result.outcome, result.error) == (GuardLinkOutcome.FAILED, "no workflow")
+    assert _link_count(db_session) == 0
+    assert [r.getMessage().endswith(": no workflow") for r in caplog.records] == [True]
+
+
+def test_a_guard_for_a_workspace_that_is_gone_is_reported_failed(db_session):
+    resolved = intervention_guard._Resolved(
+        workspace_id="ws-gone",
+        ticket_id=None,
+        cause=InterventionCause.LANDING,
+        signature="sig",
+        source=InterventionSource.APPROVAL,
+        record_id="rec-1",
+        detail="",
+    )
+
+    result = intervention_guard._file_guard(db_session, resolved)
+
+    assert (result.outcome, result.error) == (
+        GuardLinkOutcome.FAILED,
+        "workspace ws-gone not found",
+    )
+    assert _guards(db_session) == []
 
 
 def test_a_harness_block_a_person_cleared_files_a_bug(db_session):

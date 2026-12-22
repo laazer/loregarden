@@ -19,6 +19,7 @@ from loregarden.models.domain import (
     Approval,
     ApprovalKind,
     ApprovalStatus,
+    EventType,
     RunStatus,
     Ticket,
     TicketState,
@@ -28,12 +29,15 @@ from loregarden.models.domain import (
 from loregarden.services import (
     github_pr_service,
     integration_branch_health,
+    integration_conflict_card,
     integration_merge_agent,
 )
 from loregarden.services.git.git_merge_noco import MergeOutcome
 from loregarden.services.github_pr_service import _refuse_tree_member, create_ticket_pull_request
 from loregarden.services.integration_branch_health import check_integration_branches
 from loregarden.services.integration_conflict_card import (
+    RESOLVED_BY_SWEEP,
+    clear_integration_conflict,
     conflict_card_title,
     report_integration_conflict,
 )
@@ -135,6 +139,24 @@ def tree_fixture(session, workspace, repo):
     child = _ticket(session, workspace, "b", parent=ms)
     assert resolve_target_branch(session, child, workspace, repo_root=repo) == BRANCH
     return ms, child
+
+
+def test_a_tree_root_is_found_by_external_id_or_by_the_id_prefix_of_one_without(session, workspace):
+    named = _ticket(session, workspace, "ms", kind=WorkItemType.MILESTONE)
+    unnamed = _ticket(session, workspace, "", kind=WorkItemType.MILESTONE)
+    shadowed = _ticket(session, workspace, "", kind=WorkItemType.MILESTONE)
+    squatter = _ticket(session, workspace, shadowed.id[:8], kind=WorkItemType.MILESTONE)
+    # An id prefix names a root only when it has no external id to be named by,
+    # and never one some root already has as its external id.
+    slugs = ["ms", unnamed.id[:8], named.id[:8], shadowed.id[:8], "no-such-root"]
+
+    found = integration_branch_health.tree_roots(session, workspace, slugs)
+
+    assert {slug: ticket.id for slug, ticket in found.items()} == {
+        "ms": named.id,
+        unnamed.id[:8]: unnamed.id,
+        shadowed.id[:8]: squatter.id,
+    }
 
 
 def _conflict(repo):
@@ -298,6 +320,31 @@ def test_the_sweep_closes_the_card_once_main_holds_the_branch_squashed(session, 
 
     assert _cards(session, ms) == []
     assert git(repo, "rev-parse", BRANCH).stdout.strip() == before, "the sweep writes nothing"
+
+
+def test_clearing_with_no_card_pending_closes_nothing(session, tree):
+    ms, _ = tree
+    with mock.patch.object(integration_conflict_card.event_bus, "publish") as publish:
+        assert clear_integration_conflict(session, ms, branch=BRANCH, base="main") == 0
+    publish.assert_not_called()
+
+
+def test_clearing_closes_the_card_for_everyone_and_says_so(session, isolated_db, tree):
+    ms, _ = tree
+    card = report_integration_conflict(
+        session, ms, branch=BRANCH, base="main", files=("shared.txt",)
+    )
+
+    with mock.patch.object(integration_conflict_card.event_bus, "publish") as publish:
+        assert clear_integration_conflict(session, ms, branch=BRANCH, base="main") == 1
+
+    with Session(isolated_db) as other:
+        closed = other.get(Approval, card.id)
+        assert (closed.status, closed.resolved_by) == (ApprovalStatus.APPROVED, RESOLVED_BY_SWEEP)
+    [call] = publish.call_args_list
+    assert call.args[1] is EventType.APPROVAL_RESOLVED
+    assert call.kwargs["ticket_id"] == ms.id
+    assert call.kwargs["payload"] == {"approval_id": card.id, "branch": BRANCH, "base": "main"}
 
 
 # --- 2 & 3. a cut that hits it files the card; chat survives, stages refuse -----------

@@ -334,6 +334,38 @@ def test_a_later_filing_cannot_change_an_answer_the_loop_already_has(
     )
 
 
+def test_a_later_filing_fills_a_blank_judge_and_records_no_disagreement(
+    db_session, workspace, milestone, ticket
+):
+    """The judge is the other half of F5.4's amendment, and filling it is a repair."""
+    second = leaf(db_session, workspace, milestone, "lg-friction-t-8")
+    file_friction(db_session, ticket, outside_judge=None)
+    [loop] = loops(db_session)
+    assert loop.actionable is False
+
+    result = file_friction(db_session, second, outside_judge="the merge queue's receipts")
+
+    db_session.refresh(loop)
+    assert result["actionable"] is True
+    assert loop.outside_judge == "the merge queue's receipts"
+    assert rows_for(db_session, loop)[-1].disagreement == ""
+
+
+def test_a_later_filing_cannot_change_the_judge_the_loop_already_has(
+    db_session, workspace, milestone, ticket
+):
+    second = leaf(db_session, workspace, milestone, "lg-friction-t-9")
+    file_friction(db_session, ticket)
+    [loop] = loops(db_session)
+    original = loop.outside_judge
+
+    file_friction(db_session, second, outside_judge="somebody else entirely")
+
+    db_session.refresh(loop)
+    assert loop.outside_judge == original
+    assert rows_for(db_session, loop)[-1].disagreement == "outside_judge: somebody else entirely"
+
+
 def test_a_run_id_the_control_plane_does_not_know_is_stored_not_refused(db_session, ticket):
     """F6's list is CLOSED: anything not on R1-R8 is stored.
 

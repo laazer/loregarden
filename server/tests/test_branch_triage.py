@@ -106,6 +106,50 @@ def test_branch_triage_flags_orphan_branch(triage_workspace, triage_session: Ses
     assert orphan["ahead"] >= 1
 
 
+def test_a_workspace_that_is_not_a_repository_has_no_branches(
+    triage_session: Session, tmp_path, monkeypatch
+):
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    monkeypatch.setattr(settings, "browse_root", str(tmp_path))
+    ws = Workspace(name="Plain", slug="plain", repo_path=str(plain))
+    triage_session.add(ws)
+    triage_session.commit()
+
+    assert branch_triage_snapshot(triage_session, ws) == {
+        "workspace_id": ws.id,
+        "workspace_slug": "plain",
+        "base_branch": "",
+        "current_branch": "",
+        "branches": [],
+        "issue_count": 0,
+    }
+
+
+def test_branches_with_issues_come_first_and_are_counted(
+    triage_workspace, triage_repo, triage_session: Session
+):
+    """`aaa-linked` sorts first by name; having no issue puts it after the orphan."""
+    subprocess.run(["git", "branch", "aaa-linked"], cwd=triage_repo, check=True)
+    triage_session.add(
+        Ticket(
+            external_id="TK-linked",
+            workspace_id=triage_workspace.id,
+            title="Linked",
+            branch="aaa-linked",
+        )
+    )
+    triage_session.commit()
+
+    snapshot = branch_triage_snapshot(triage_session, triage_workspace)
+
+    names = [b["name"] for b in snapshot["branches"]]
+    flagged = [b["name"] for b in snapshot["branches"] if b["issues"]]
+    assert flagged == ["loregarden/orphan"]
+    assert names == ["loregarden/orphan", "aaa-linked", "main"]
+    assert snapshot["issue_count"] == 1
+
+
 def test_branch_triage_links_ticket(triage_workspace, triage_session: Session):
     ticket = Ticket(
         external_id="TK-orphan",
