@@ -9,6 +9,12 @@ blocked the ticket (lg-code-knowledge-1084 ran three such rounds of 50-105
 minutes each). `unresolved_ledger.clear` now binds the name to its stage; this
 invariant repairs the names that went stale before that, and reports any that
 still do.
+
+A name whose own stage is running is not stale yet. That stage attaches the
+evidence part-way through and clears the name when it ends; judged in between,
+every such turn read as a re-entry (ten findings, three escalation bugs, each
+fired seconds after the proof landed and gone a pass later). So a name is
+judged only once no run of its stage is in progress on the ticket.
 """
 
 from __future__ import annotations
@@ -17,7 +23,8 @@ import re
 from collections.abc import Sequence
 from datetime import date
 
-from loregarden.models.domain import InvariantReentry, Ticket
+from loregarden.models.domain import AgentRun, InvariantReentry, Ticket
+from loregarden.models.domain.status_groups import IN_PROGRESS_RUN_STATUSES
 from loregarden.services.evidence import evidence_for_commit, resolve_head_sha
 from loregarden.services.invariants import Invariant, Violation
 from loregarden.services.unresolved_ledger import (
@@ -27,7 +34,7 @@ from loregarden.services.unresolved_ledger import (
     open_items,
     tickets_with_open_names,
 )
-from sqlmodel import Session
+from sqlmodel import Session, col, select
 
 #: The ledger actor a repair clears as; never an agent, never `human`.
 RECONCILER_AGENT_ID = "reconciler"
@@ -35,13 +42,31 @@ RECONCILER_AGENT_ID = "reconciler"
 _MISSING = re.compile(r"^evidence:(?P<kind>.+) missing$")
 
 
+def _stages_running(session: Session, ticket: Ticket) -> set[str]:
+    """The stages with a run in progress on ``ticket`` right now."""
+    return set(
+        session.exec(
+            select(AgentRun.stage_key).where(
+                col(AgentRun.ticket_id) == ticket.id,
+                col(AgentRun.status).in_(list(IN_PROGRESS_RUN_STATUSES)),
+            )
+        ).all()
+    )
+
+
 def _proven_names(session: Session, ticket: Ticket) -> list[tuple[UnresolvedOpenItem, Violation]]:
-    """Open missing-evidence names whose evidence is attached at the ticket's HEAD."""
+    """Open missing-evidence names whose evidence is attached at the ticket's HEAD,
+    and whose own stage is not running: that stage clears its name when it ends."""
     found: list[tuple[UnresolvedOpenItem, Violation]] = []
     head = ""
+    running: set[str] | None = None
     for item in open_items(session, ticket):
         match = _MISSING.match(item.name)
         if match is None or not item.producer_stage_key:
+            continue
+        if running is None:
+            running = _stages_running(session, ticket)
+        if (item.stage_key or item.producer_stage_key) in running:
             continue
         head = head or resolve_head_sha(session, ticket)
         if not head:
