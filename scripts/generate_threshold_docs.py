@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Write the threshold block into every document that is generated, not rendered.
 
-`AGENTS.md` and `CLAUDE.md` are read straight out of the worktree, so a
-placeholder in them would reach an agent as a literal brace. They carry a
-marker-delimited block instead, written here from the registry; a document that
-is neither rendered nor generated carries the same renderer's footnote.
+`docs/thresholds.md` holds the whole table, written here from the registry. A
+document read straight out of the worktree (`AGENTS.md`, `CLAUDE.md`, some common
+assets) cannot use a placeholder, which would reach an agent as a literal brace,
+so it carries the same renderer's footnote for the rows it quotes.
 
 Run it after editing a threshold:
 
