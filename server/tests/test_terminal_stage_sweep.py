@@ -271,6 +271,20 @@ def test_a_landing_its_tests_refused_is_not_retried_on_the_same_tips(session, pa
     assert len(_receipts(session, parked)) == 1, "the suite was not run again"
 
 
+def test_a_refusal_still_stands_once_its_candidate_merge_has_been_pruned(session, repo, parked):
+    """Nothing references the candidate merge, so `git gc` prunes it. The
+    refusal was then read as "unknown tips" and the landing was retried at the
+    same tips forever — the whole defect 2284 was written to stop, back on the
+    live machine as 13,774 warnings and a capacity queue full of re-runs."""
+    _refused(session, parked, FAILING_SUITE)
+    git(repo, "reflog", "expire", "--expire=now", "--all")
+    git(repo, "gc", "--prune=now")
+
+    assert tickets_whose_landing_cleared(session) == []
+    assert finish_tickets_whose_landing_cleared(session) == []
+    assert len(_receipts(session, parked)) == 1, "the suite was run again on pruned tips"
+
+
 def test_a_new_commit_on_the_branch_earns_the_landing_another_attempt(session, repo, parked):
     _refused(session, parked, FAILING_SUITE)
 

@@ -55,7 +55,7 @@ from loregarden.services.landing_race import (
     lost_to_a_sibling,
     remerge_conflicted,
 )
-from loregarden.services.landing_refused import Refusal, refusal_at_tips
+from loregarden.services.landing_refused import Refusal, candidate_tips, refusal_at_tips
 from loregarden.services.landing_state import land, record_land_verification
 from loregarden.services.landing_uncommitted import describe_uncommitted, uncommitted_at_landing
 from loregarden.services.target_branch import (
@@ -125,7 +125,13 @@ class LandResult:
 
 
 def _filing(
-    session: Session, ticket: Ticket, verifier: LandVerifier, *, branch: str, target: str
+    session: Session,
+    ticket: Ticket,
+    verifier: LandVerifier,
+    *,
+    branch: str,
+    target: str,
+    repo_root: Path,
 ) -> Callable[[str], VerifyOutcome]:
     """The verify `merge_tips` calls, filing each verdict as a receipt as it is given.
 
@@ -133,12 +139,23 @@ def _filing(
     a process killed after the ref moved lost a passing verdict for good, and
     the re-land, finding the branch contained, could only file `disabled`. A
     verdict whose ref then never moves (a refusal, a lost race) keeps its receipt.
+
+    The candidate's two parents are read HERE, where it certainly still exists,
+    and filed on the receipt: nothing references a refused candidate, so `git
+    gc` prunes it, and a refusal whose tips can no longer be read is retried at
+    those same tips forever.
     """
 
     def verify(candidate: str) -> VerifyOutcome:
         outcome = verifier(candidate)
         record_land_verification(
-            session, ticket, branch=branch, target=target, candidate_sha=candidate, outcome=outcome
+            session,
+            ticket,
+            branch=branch,
+            target=target,
+            candidate_sha=candidate,
+            outcome=outcome,
+            tips=candidate_tips(repo_root, candidate),
         )
         return outcome
 
@@ -289,7 +306,9 @@ def _land(session: Session, ticket: Ticket, workspace: Workspace) -> LandResult:
         source=branch,
         subject=subject,
         verify=(
-            _filing(session, ticket, verification, branch=branch, target=target)
+            _filing(
+                session, ticket, verification, branch=branch, target=target, repo_root=repo_root
+            )
             if verification is not None
             else None
         ),
