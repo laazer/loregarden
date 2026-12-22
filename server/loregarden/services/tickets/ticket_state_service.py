@@ -36,6 +36,9 @@ from loregarden.core.event_bus import event_bus
 from loregarden.models.domain import EventType, Ticket, TicketState, utcnow
 from loregarden.models.domain.block_kinds import BlockKind
 from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
+from loregarden.models.domain.wait_tables import ParkWait, WaitSettlement
+from loregarden.services.tickets.ticket_waits import settle_open_wait, start_wait
+from sqlalchemy.orm import Session as OrmSession
 from sqlalchemy.orm import object_session
 from sqlmodel import Session
 
@@ -111,6 +114,16 @@ class InvalidTicketTransition(ValueError):
     """A chosen move the state machine does not allow."""
 
 
+class WaitRequired(InvalidTicketTransition):
+    """A move to `parked` that does not say what the ticket is waiting for."""
+
+    def __init__(self, ticket: Ticket) -> None:
+        super().__init__(
+            f"{ticket.external_id} cannot be parked without a wait: pass wait_reason "
+            "(what it is waiting for), and wake_at for a date or waits_for for a ticket"
+        )
+
+
 class CriteriaUnanswered(InvalidTicketTransition):
     """A close to done while criteria the workflow settles are still unanswered."""
 
@@ -156,17 +169,23 @@ def _write(
     target: TicketState,
     *,
     actor: str,
+    wait_settled: WaitSettlement = WaitSettlement.CLEARED,
 ) -> bool:
     """The bookkeeping every state write owes, in one place. False if unchanged.
 
     Mutates only. Persistence is the caller's transaction to commit: a ticket
     reached through a session is already tracked, so SQLAlchemy writes a dirty
     field at commit whether or not anything called `add` on it.
+
+    Leaving `parked` settles the ticket's open wait here, the one door every
+    exit passes through, as ``wait_settled`` says it ended.
     """
     if ticket.state == target:
         return False
 
     previous = ticket.state
+    if previous is TicketState.PARKED:
+        _settle_wait_on_leaving(ticket, wait_settled)
     ticket.state = target
     ticket.revision += 1
     ticket.last_updated_by = actor
@@ -186,6 +205,19 @@ def _write(
     return True
 
 
+def _settle_wait_on_leaving(ticket: Ticket, how: WaitSettlement) -> None:
+    session = object_session(ticket)
+    if session is None:
+        # The state write this belongs to persists only if a caller adds the
+        # ticket later; its wait stays open, and the invariant will name it.
+        logger.warning(
+            "Ticket %s left parked outside a session; its open wait was not settled",
+            ticket.external_id or ticket.id,
+        )
+        return
+    settle_open_wait(session, ticket, how)
+
+
 def choose(
     session: Session | None,
     ticket: Ticket,
@@ -194,6 +226,8 @@ def choose(
     actor: str,
     emit: bool = True,
     delivered_elsewhere: str = "",
+    wait: ParkWait | None = None,
+    wait_settled: WaitSettlement = WaitSettlement.CLEARED,
 ) -> bool:
     """Move a ticket because someone decided to. Validated. False if unchanged.
 
@@ -205,6 +239,10 @@ def choose(
     A close to done raises `CriteriaUnanswered` while criteria its workflow
     settles are unanswered, unless ``delivered_elsewhere`` says where the work
     went (a merged PR, a closed issue); then each is recorded waived.
+
+    A move to parked raises `WaitRequired` without a ``wait``, and records it as
+    the ticket's open wait. A move out of parked settles that wait as
+    ``wait_settled`` says.
     """
     if ticket.state == target:
         return False
@@ -212,6 +250,7 @@ def choose(
         raise InvalidTicketTransition(
             f"Invalid ticket transition {ticket.state.value} -> {target.value}"
         )
+    parking_session = _parking_session(session, ticket, target, wait)
     if target is TicketState.DONE:
         reader = session or object_session(ticket)
         if reader is None:
@@ -220,8 +259,10 @@ def choose(
                 "whether its acceptance criteria are answered"
             )
         _answer_before_done(reader, ticket, actor=actor, delivered_elsewhere=delivered_elsewhere)
-    if not _write(ticket, target, actor=actor):
+    if not _write(ticket, target, actor=actor, wait_settled=wait_settled):
         return False
+    if parking_session is not None and wait is not None:
+        start_wait(parking_session, ticket, wait, actor=actor)
     if emit and session is not None:
         event_bus.publish(
             session,
@@ -231,6 +272,22 @@ def choose(
             payload=state_change_payload(ticket, actor=actor),
         )
     return True
+
+
+def _parking_session(
+    session: Session | None, ticket: Ticket, target: TicketState, wait: ParkWait | None
+) -> OrmSession | None:
+    """The session a move to parked records its wait in; None for any other move."""
+    if target is not TicketState.PARKED:
+        return None
+    if wait is None:
+        raise WaitRequired(ticket)
+    writer = session or object_session(ticket)
+    if writer is None:
+        raise InvalidTicketTransition(
+            f"{ticket.external_id} cannot be parked without a session to record its wait in"
+        )
+    return writer
 
 
 def record_derived_change(ticket: Ticket, *, actor: str) -> None:

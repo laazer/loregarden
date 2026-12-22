@@ -31,6 +31,7 @@ from loregarden.models.domain import (
     UpdateTicketRequest,
 )
 from loregarden.models.domain.block_kinds import is_block_pointer
+from loregarden.models.domain.wait_tables import ParkWait, WaitKind
 from loregarden.services import missing_input_decision
 from loregarden.services.approval_requests import raise_card
 from loregarden.services.capacity.capacity_errors import CAPACITY_UNAVAILABLE_PREFIX
@@ -401,6 +402,15 @@ def record_decision_outcome(
     session.commit()
 
 
+def _decision_park_wait(approval: Approval) -> ParkWait:
+    """The wait a ticket parked at a block decision carries: the block a person still owes."""
+    owed = approval.impact.strip() or approval.title.strip()
+    return ParkWait(
+        kind=WaitKind.PERSON,
+        reason=f"A person chose to park it at the block on '{approval.stage_key}': {owed}",
+    )
+
+
 def resolve_block_decision(
     session: Session,
     orch: StageControl,
@@ -431,7 +441,10 @@ def resolve_block_decision(
             choice=choice,
             decision=OrchestratorDecision.PARKED_AFTER_DECISION,
         )
-        orch.update_ticket_manual(ticket, UpdateTicketRequest(state=TicketState.PARKED))
+        orch.update_ticket_manual(
+            ticket,
+            UpdateTicketRequest(state=TicketState.PARKED, wait=_decision_park_wait(approval)),
+        )
         return False
     if choice in OPERATION_DECISION_OPTIONS:
         _settle_operation_criteria(session, orch, ticket, approval, choice=choice)

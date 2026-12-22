@@ -464,6 +464,15 @@ export const api = {
       /** Replaces the stored tags; omit to leave them alone, [] to clear them. */
       tags?: string[];
       state?: TicketState;
+      /** What the ticket waits for: required with state "parked"; alone on a parked
+       * ticket it replaces the wait. */
+      wait_reason?: string;
+      /** With wait_reason: the day to look again, ISO date or date-time, still ahead. */
+      wake_at?: string;
+      /** With wait_reason: the ticket it waits for (UUID or external id). */
+      waits_for?: string;
+      /** With wait_reason: date, ticket, person or external; defaults from the rest. */
+      wait_kind?: "date" | "ticket" | "person" | "external";
       priority?: number;
       workflow_stage_key?: string;
       workflow_stage_status?: StageStatus;

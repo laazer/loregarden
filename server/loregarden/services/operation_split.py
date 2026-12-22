@@ -13,6 +13,7 @@ because a person owes it, and related to the ticket it came from.
 from __future__ import annotations
 
 from loregarden.models.domain import Ticket, TicketState, UpdateTicketRequest
+from loregarden.models.domain.wait_tables import ParkWait, WaitKind
 from loregarden.services.acceptance_criteria import load_criteria
 from loregarden.services.operation_criteria import set_operation_splitter
 from loregarden.services.orchestration import OrchestrationService
@@ -41,7 +42,19 @@ def _split(session: Session, ticket: Ticket, criteria: list[str]) -> Ticket:
         priority=ticket.priority,
     )
     orch = OrchestrationService(session)
-    orch.update_ticket_manual(sibling, UpdateTicketRequest(state=TicketState.PARKED))
+    orch.update_ticket_manual(
+        sibling,
+        UpdateTicketRequest(
+            state=TicketState.PARKED,
+            wait=ParkWait(
+                kind=WaitKind.PERSON,
+                reason=(
+                    f"Its criteria change shared state rather than code, so a person runs "
+                    f"them; split from {ticket.external_id} when its spec passed."
+                ),
+            ),
+        ),
+    )
     moved = set(criteria)
     remaining = [c for c in load_criteria(ticket.acceptance_criteria_json) if c not in moved]
     orch.update_ticket_manual(ticket, UpdateTicketRequest(acceptance_criteria=remaining))

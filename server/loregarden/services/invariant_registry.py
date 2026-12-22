@@ -192,6 +192,7 @@ from loregarden.services.symbol_map.idle_partitions import IDLE_SYMBOL_MAP_PARTI
 from loregarden.services.symbol_map.partitions import (
     ORPHANED_SYMBOL_MAP_PARTITION,
 )
+from loregarden.services.ticket_wait_invariant import PARKED_TICKETS_HAVE_AN_OPEN_WAIT
 from loregarden.services.transcript_invariant import STORED_TRANSCRIPTS_ARE_BOUNDED
 from loregarden.services.ungated_stage_invariant import NO_STAGE_RUNS_PAST_AN_UNRUN_GATE
 from loregarden.services.unjudged_gate_invariant import UNJUDGED_GATES_CLOSE
@@ -283,6 +284,7 @@ INVARIANTS: tuple[Invariant, ...] = (
     BLOCK_REASONS_NAME_A_CAUSE,
     USAGE_LIMIT_BLOCKS_ARE_PARKED,
     PROVIDER_REFUSALS_ARE_MARKED,
+    PARKED_TICKETS_HAVE_AN_OPEN_WAIT,
     CLOSED_TICKETS_HOLD_NO_PENDING_CARDS,
     CLOSED_TICKETS_HOLD_NO_PENDING_HANDOVERS,
     QUESTIONS_AND_DECISIONS_ARE_ONE_ITEM,

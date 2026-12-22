@@ -31,6 +31,7 @@ from loregarden.models.domain import (
     WorkItemType,
     WorkKind,
 )
+from loregarden.models.domain.wait_tables import ParkWait, WaitKind
 from loregarden.services.acceptance_criteria import CRITERIA_MODES, load_criteria, merge_criteria
 from loregarden.services.agent_ticket_filing import (
     check_filing_budget,
@@ -69,6 +70,7 @@ from loregarden.services.tickets.ticket_revision_guard import guard_ticket_revis
 from loregarden.services.tickets.ticket_service import TicketService
 from loregarden.services.tickets.ticket_state_payload import ticket_state_payload
 from loregarden.services.tickets.ticket_tags import normalize_tags
+from loregarden.services.tickets.ticket_waits import park_wait, parse_wait_kind
 from pydantic import BaseModel, ConfigDict, Field
 from sqlmodel import Session
 
@@ -331,6 +333,22 @@ class TicketUpdateArgs(BaseModel):
     true to release the pin (on its own, or beside a state that is where the ticket waits rather
     than where it ends up); false pins it without naming a new state.
     """
+    wait_reason: str | None = None
+    """What the ticket is waiting for, in a sentence. Required with state 'parked'; on a ticket
+    already parked, sent alone, it replaces the wait.
+    """
+    wake_at: str | None = None
+    """With wait_reason: the day to look at it again, as an ISO date (2027-01-18, start of that
+    day UTC) or date-time. Still ahead, or refused. Makes the wait a date wait.
+    """
+    waits_for: str | None = None
+    """With wait_reason: the ticket it is waiting for (UUID or external id). Makes the wait a
+    ticket wait.
+    """
+    wait_kind: str | None = Field(default=None, json_schema_extra=one_of(WaitKind))
+    """With wait_reason: what it waits for. Defaults from what you give: 'date' with wake_at,
+    'ticket' with waits_for, else 'person'. 'external' is something outside loregarden.
+    """
     title: str | None = None
     """New ticket title."""
     description: str | None = None
@@ -522,10 +540,35 @@ def _guard_if_unblocked(
         guard_cleared_block(session, ticket, blocked)
 
 
+def _requested_wait(
+    resolver: OrchestrationCallbackService, ticket: Ticket, args: TicketUpdateArgs
+) -> ParkWait | None:
+    """The wait an edit names, validated; None when it names none.
+
+    Any wait field without a reason is refused by `park_wait`, so a wake date
+    sent alone is an error rather than silently dropped.
+    """
+    named = (args.wait_reason, args.wake_at, args.waits_for, args.wait_kind)
+    if all(value is None for value in named):
+        return None
+    target = (args.waits_for or "").strip()
+    kind = (args.wait_kind or "").strip()
+    return park_wait(
+        reason=args.wait_reason,
+        kind=parse_wait_kind(kind) if kind else None,
+        wake_at=args.wake_at,
+        waits_for_ticket_id=resolver.resolve_ticket(ticket_id=target).id if target else None,
+        parking_ticket_id=ticket.id,
+    )
+
+
 def _update(session: Session, args: TicketUpdateArgs, caller: Caller) -> Ticket:
     resolver = OrchestrationCallbackService(session)
     ticket = resolver.resolve_ticket(ticket_id=args.ticket_id)
     fields = collect_update_fields(ticket, args)
+    wait = _requested_wait(resolver, ticket, args)
+    if wait is not None:
+        fields["wait"] = wait
     if args.parent is not None:
         # "" is a deliberate detach, so it must reach the applier, not be
         # dropped as falsy.
@@ -538,9 +581,9 @@ def _update(session: Session, args: TicketUpdateArgs, caller: Caller) -> Ticket:
         # this refusal exists for. The page's empty PATCH answers with the
         # ticket, as it always has.
         raise ValueError(
-            "Nothing to update — supply at least one of: state, auto_state, title, "
-            "description, priority, acceptance_criteria, out_of_scope, no_diff_reason, tags, "
-            "parent."
+            "Nothing to update — supply at least one of: state, auto_state, wait_reason, "
+            "title, description, priority, acceptance_criteria, out_of_scope, no_diff_reason, "
+            "tags, parent."
         )
     # After the fields guard, so a refused call does not claim the row. Not in
     # `update_ticket_manual`: its system writers must never fail on contention.
