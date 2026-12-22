@@ -73,6 +73,7 @@ a proposal reviewable.
 | One agent fails the same way | Its role/skill omits a rule | `studio_agents.role_body` / skill body |
 | Every agent invents one assumption | Upstream stage under-specifies | Upstream skill, ticket template |
 | A stage reroutes in a loop | Routing or gate feedback unreadable | `stages_json`, gate detail text |
+| Runs repeat a mistake no rule names | A rule is missing | A rules file, if it passes section 6 |
 | A mechanical step is still prompted | It should be code | Hand to the `vulcan` skill |
 | An invariant keeps re-entering | Its guard misses a writer | The writer, plus a prevention test that enumerates writers |
 | The same bad state fixed twice | Fixed per instance, no invariant | `invariant_registry.py` (CLAUDE.md "Fixing a bad state") |
@@ -134,3 +135,10 @@ One ticket is an anecdote. If a pattern appears once, say so and ask for more
 data — a rule added on one example is paid for on every run forever and is
 nearly impossible to remove, because nobody can prove it is not helping. And do
 not propose a change you cannot point at a failure for.
+
+**A rule enters a rules file (`CLAUDE.md`, `AGENTS.md`, a role body) only when the
+same mistake repeats or a review catches it.** A lesson from one session goes to
+`loregarden_append_learning`, `loregarden_append_checkpoint` or the commit message
+instead. A rule a gate already asserts becomes a pointer to that gate, and
+`agent_rules_budget_check.py` refuses a rules file over its byte budget, so name
+what the new rule displaces.
