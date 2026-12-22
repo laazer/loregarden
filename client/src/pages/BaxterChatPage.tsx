@@ -700,7 +700,7 @@ export function BaxterChatView({
     newChatWorkspaces && !chat.sessionId ? (
       <ChatWorkspacePicker
         value={newChatWorkspaces.value}
-        fallbackLabel={chatScopeLabel(scope, initiatives) || "No workspace"}
+        fallbackLabel={chatScopeLabel(scope, initiatives)}
         onChange={newChatWorkspaces.apply}
         disabled={busy}
       />
