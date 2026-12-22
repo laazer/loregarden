@@ -273,3 +273,29 @@ def test_a_retry_after_an_input_changed_is_not_reported_as_a_rerun(
     session.add(refused.ticket)
     session.commit()
     assert REFUSED_LANDINGS_WAIT_FOR_A_CHANGE.detect(session) == []
+
+
+#: A verify command whose runner is absent: it exits 1, and no test runs.
+NEVER_STARTS = "python3 -m loregarden_no_such_runner_2758"
+
+
+@pytest.mark.parametrize(
+    ("command", "verdict"),
+    [(FAILING_SUITE, "The tests failed: "), (NEVER_STARTS, "The tests never ran: ")],
+)
+def test_a_standing_refusal_says_which_verdict_stands(session, tmp_path, command, verdict):
+    # lg-build-verification-2758: the operator reading the block must not be
+    # told a suite that never ran had failed.
+    landing = build(session, tmp_path, "standing", commands=[command])
+    configure(session, landing.ticket, land_verify_commands=[command], auto_resolve_conflicts=False)
+    assert not land_ticket(session, landing.ticket, landing.workspace).ok
+    assert len(receipts(session, landing.ticket)) == 1, "the first attempt ran"
+    landing.ticket.state = TicketState.IN_PROGRESS
+    session.add(landing.ticket)
+    session.commit()
+    at_terminal_stage(session, landing.ticket)
+
+    again = land_ticket(session, landing.ticket, landing.workspace)
+
+    assert len(receipts(session, landing.ticket)) == 1, "the refusal stood"
+    assert again.detail.startswith(verdict), again.detail

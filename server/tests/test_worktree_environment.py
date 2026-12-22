@@ -313,6 +313,7 @@ def _node_repo(tmp_path: Path, *, installed: bool = True) -> Path:
     _commit(repo, {"ts/package.json": '{"name": "p"}\n', "ts/package-lock.json": '{"v": 1}\n'})
     if installed:
         (repo / "ts" / "node_modules" / "dep").mkdir(parents=True)
+        (repo / "ts" / "node_modules" / ".package-lock.json").write_text("{}\n")
     return repo
 
 
@@ -320,6 +321,20 @@ def test_a_node_lockfile_the_parent_shares_installs_nothing_beyond_the_clone(tmp
     repo = _node_repo(tmp_path)
 
     assert detected_steps(repo, _tree(repo)) == []
+
+
+def test_a_lockfile_that_lists_no_package_is_owed_no_install(tmp_path):
+    # npm installs nothing for one, not even an empty node_modules, so a check
+    # wanting the directory reported a missing install nobody could provide.
+    repo = make_repo(tmp_path)
+    nothing = '{"lockfileVersion": 3, "packages": {"": {"name": "p"}}}\n'
+    _commit(repo, {"ts/package.json": '{"name": "p"}\n', "ts/package-lock.json": nothing})
+    tree = _tree(repo)
+
+    report = provision_worktree(_workspace(repo), repo, tree)
+
+    assert detected_steps(repo, tree) == []
+    assert report.ok and report.missing == []
 
 
 def test_a_node_lockfile_that_differs_from_the_parents_is_installed_in_the_tree(tmp_path):
