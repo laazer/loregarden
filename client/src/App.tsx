@@ -121,6 +121,8 @@ export function AppShell() {
               }
             />
             <Route path="/studio" element={<StudioSectionRedirect />} />
+            {/* Ticket Studio was retired: Baxter chat scopes a ticket tree as a plan now. */}
+            <Route path="/studio/tickets/*" element={<Navigate to="/chat" replace />} />
             <Route path="/studio/:studioSection/:resourceId/*" element={<StudioPage />} />
             <Route path="/studio/:studioSection/*" element={<StudioPage />} />
             <Route path="/editor/*" element={<EditorPage />} />

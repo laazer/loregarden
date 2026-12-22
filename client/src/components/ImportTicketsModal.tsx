@@ -174,7 +174,7 @@ export function ImportTicketsModal({
           </h2>
           <p className="modal-subtitle">
             {lockMode && mode === "smart"
-              ? "Select ticket files to open as a scoping session in Ticket Studio."
+              ? "Select ticket files to scope in a Baxter chat."
               : "Select ticket files to import from the repository."}
           </p>
         </div>

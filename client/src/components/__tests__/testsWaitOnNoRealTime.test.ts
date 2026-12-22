@@ -36,13 +36,6 @@ const DEFAULT_WAIT_MS = 1000;
  * under `src/` and the call's text with its whitespace collapsed.
  */
 const ALLOWED: Record<string, string> = {
-  'components/studio/__tests__/TicketStudioCapCommit.test.tsx :: waitFor(() => screen.getByRole("button", { name: /create .* items across/i }), { timeout: 10_000, })':
-    "A bound on a condition, not a wait for a timer: the fixture's sessions are idle, so the " +
-    "panel polls nothing, and the button appears once the lazy studio panel has rendered " +
-    "(the whole file runs in about 1.3s). The budget covers that cold render on a loaded runner.",
-  'components/studio/__tests__/TicketStudioFinalization.test.tsx :: waitFor(() => screen.getByRole("button", { name: /create .* items across/i }), { timeout: 10_000, })':
-    "The same helper and the same idle fixture as TicketStudioCapCommit: a bound on a cold " +
-    "render, which nothing in the panel times.",
 };
 
 const TEST_FILE = /\.(test|spec)\.tsx?$/;

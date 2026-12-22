@@ -244,15 +244,15 @@ export const StudioChatMessages = memo(function StudioChatMessages({
     return (
       <div
         ref={listRef}
-        className={["lg-chat-messages", "ticket-studio-messages", className].filter(Boolean).join(" ")}
+        className={["lg-chat-messages", "studio-chat-messages", className].filter(Boolean).join(" ")}
         tabIndex={tabIndex}
         role={role}
         aria-label={ariaLabel}
       >
-        <p className="lg-chat-messages-empty ticket-studio-messages-empty">
+        <p className="lg-chat-messages-empty studio-chat-messages-empty">
           {emptyMessage ?? "No messages yet."}
         </p>
-        <div ref={bottomRef} className="lg-chat-messages-tail ticket-studio-messages-tail" aria-hidden />
+        <div ref={bottomRef} className="lg-chat-messages-tail studio-chat-messages-tail" aria-hidden />
       </div>
     );
   }
@@ -419,7 +419,7 @@ export const StudioChatMessages = memo(function StudioChatMessages({
               <div className="lg-chat-assistant-col lg-chat-assistant-col--avatar">
                 {roleLabel}
                 {leadingReasoning}
-                <div className="lg-chat-assistant-row ticket-studio-msg-row">
+                <div className="lg-chat-assistant-row studio-chat-msg-row">
                   <BaxterAvatar variant="head" state={state} label={assistantLabel} />
                   {textBody ? (
                     <div className="lg-chat-reply">
@@ -460,7 +460,7 @@ export const StudioChatMessages = memo(function StudioChatMessages({
   return (
     <div
       ref={listRef}
-      className={["lg-chat-messages", "ticket-studio-messages", className].filter(Boolean).join(" ")}
+      className={["lg-chat-messages", "studio-chat-messages", className].filter(Boolean).join(" ")}
       tabIndex={tabIndex}
       role={role}
       aria-label={ariaLabel}
@@ -493,7 +493,7 @@ export const StudioChatMessages = memo(function StudioChatMessages({
             className={`lg-chat-assistant-col${showAssistantAvatar ? " lg-chat-assistant-col--avatar" : ""}`}
           >
             {showAssistantAvatar ? (
-              <div className="lg-chat-assistant-row ticket-studio-msg-row">
+              <div className="lg-chat-assistant-row studio-chat-msg-row">
                 <BaxterAvatar variant="head" state="idle" label={assistantLabel} />
               </div>
             ) : null}
@@ -514,7 +514,7 @@ export const StudioChatMessages = memo(function StudioChatMessages({
         >
           <div className="lg-chat-loading">
             {showAssistantAvatar ? (
-              <div className="lg-chat-loading-header ticket-studio-msg-row ticket-studio-thinking-row">
+              <div className="lg-chat-loading-header studio-chat-msg-row studio-chat-thinking-row">
                 <BaxterAvatar variant="head" state={busyState} label={assistantLabel} />
                 <p className="lg-chat-loading-title">{thinkingMessage}</p>
               </div>
@@ -567,7 +567,7 @@ export const StudioChatMessages = memo(function StudioChatMessages({
         </div>
       ) : null}
       {autoScroll ? <JumpToLatest visible={awayFromBottom} onJump={jumpToLatest} /> : null}
-      <div ref={bottomRef} className="lg-chat-messages-tail ticket-studio-messages-tail" aria-hidden />
+      <div ref={bottomRef} className="lg-chat-messages-tail studio-chat-messages-tail" aria-hidden />
     </div>
   );
 });
@@ -679,7 +679,7 @@ export function StudioChatComposer({
         "lg-chat-composer-wrap",
         `lg-chat-composer-wrap--${variant}`,
         dense ? "lg-chat-composer-wrap--dense" : "",
-        "ticket-studio-composer-wrap",
+        "studio-chat-composer-wrap",
       ]
         .filter((name) => name !== "")
         .join(" ")}
@@ -795,7 +795,7 @@ export function StudioChatComposer({
             variant="plain"
             className={[
               "lg-chat-composer-send",
-              "ticket-studio-composer-send",
+              "studio-chat-composer-send",
               showStop ? "" : "send-leaf",
               roundSend ? "" : "lg-chat-composer-send--labeled",
               showStop ? "lg-chat-composer-send--stop" : "",

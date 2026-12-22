@@ -736,7 +736,7 @@ def should_skip_stage(
     """Whether `stage` declares a skip condition this ticket already satisfies.
 
     Motivating case: a ticket that arrived already scoped skips plan/spec rather
-    than paying for work Ticket Studio has done.
+    than paying for work its ticket plan has done.
     """
     condition = (stage.skip_when or "").strip()
     if not condition:

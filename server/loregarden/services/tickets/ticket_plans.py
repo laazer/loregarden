@@ -5,7 +5,7 @@ Baxter proposes the whole tree with `loregarden_propose_ticket_plan`, the chat's
 and Create commits the selection. Proposing writes no ticket: the operator's
 Create is the write, which is why the proposal is auto-approved.
 
-The checks and the commit are Ticket Studio's, unchanged: the hierarchy rules
+The checks and the commit live in their own modules: the hierarchy rules
 (`draft_hierarchy.find_hierarchy_violations`), the edge and workspace rules
 (`studio_plan_commit.PlanCommit.violations`), and the resumable commit
 (`studio_plan_commit.PlanCommit.run`). A proposal is refused with EVERY violation
@@ -30,14 +30,14 @@ from loregarden.models.domain import (
     BaxterChatSession,
     Ticket,
     TicketPlan,
+    TicketPlanCommitResult,
+    TicketPlanDraftItem,
     TicketPlanStatus,
-    TicketStudioCommitResult,
-    TicketStudioDraftItem,
     WorkItemType,
     Workspace,
 )
 from loregarden.models.domain.enums import utcnow
-from loregarden.models.domain.ticket_studio_schemas import TicketStudioPlanDocument
+from loregarden.models.domain.ticket_plan_schemas import TicketPlanDocument
 from loregarden.services.acceptance_criteria import (
     MAX_ACCEPTANCE_CRITERIA,
     MAX_CRITERION_CHARS,
@@ -45,17 +45,18 @@ from loregarden.services.acceptance_criteria import (
 )
 from loregarden.services.draft_hierarchy import find_hierarchy_violations
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
-from loregarden.services.tickets.studio_plan_commit import PlanCommit, load_ledger
+from loregarden.services.tickets.studio_plan_commit import (
+    COMMITTED_BY,
+    PlanCommit,
+    load_ledger,
+)
 from loregarden.services.tickets.ticket_dependencies import resolve_prerequisites
 from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from pydantic import TypeAdapter
 from sqlmodel import Field, Session, SQLModel, col, select
 
-#: Who a chat plan's tickets, edges and documents are recorded as created by.
-COMMITTED_BY = "ticket-plan"
-
-_ITEMS = TypeAdapter(list[TicketStudioDraftItem])
-_DOCUMENTS = TypeAdapter(list[TicketStudioPlanDocument])
+_ITEMS = TypeAdapter(list[TicketPlanDraftItem])
+_DOCUMENTS = TypeAdapter(list[TicketPlanDocument])
 _SLUGS = TypeAdapter(list[str])
 
 
@@ -95,8 +96,8 @@ class TicketPlanView(SQLModel):
     title: str
     brief: str
     status: TicketPlanStatus
-    draft: list[TicketStudioDraftItem] = Field(default_factory=list)
-    documents: list[TicketStudioPlanDocument] = Field(default_factory=list)
+    draft: list[TicketPlanDraftItem] = Field(default_factory=list)
+    documents: list[TicketPlanDocument] = Field(default_factory=list)
     #: Every workspace an item may be moved to, the home workspace first.
     plan_workspaces: list[str] = Field(default_factory=list)
     #: `studio_plan_commit.CommitLedger`, readable while a commit runs.
@@ -120,11 +121,11 @@ def _plan_row(session: Session, plan_id: str) -> TicketPlan:
     return plan
 
 
-def _items(plan: TicketPlan) -> list[TicketStudioDraftItem]:
+def _items(plan: TicketPlan) -> list[TicketPlanDraftItem]:
     return _ITEMS.validate_json(plan.draft_json or "[]")
 
 
-def _documents(plan: TicketPlan) -> list[TicketStudioPlanDocument]:
+def _documents(plan: TicketPlan) -> list[TicketPlanDocument]:
     return _DOCUMENTS.validate_json(plan.documents_json or "[]")
 
 
@@ -159,7 +160,7 @@ def get_plan(session: Session, plan_id: str) -> TicketPlanView:
 # --- checking a draft ----------------------------------------------------------
 
 
-def _criteria_violations(items: list[TicketStudioDraftItem]) -> list[str]:
+def _criteria_violations(items: list[TicketPlanDraftItem]) -> list[str]:
     """The criteria caps `create_ticket` enforces, asked before anything is created.
 
     Left to the commit they refuse at the item that breaks them, with the items
@@ -183,7 +184,7 @@ def _criteria_violations(items: list[TicketStudioDraftItem]) -> list[str]:
 
 
 def _parent_workspace_violations(
-    items: list[TicketStudioDraftItem], *, parent: Ticket | None, home: Workspace
+    items: list[TicketPlanDraftItem], *, parent: Ticket | None, home: Workspace
 ) -> list[str]:
     """Root items that would leave the parent ticket's workspace.
 
@@ -203,7 +204,7 @@ def _parent_workspace_violations(
     ]
 
 
-def _missing_edge_targets(session: Session, items: list[TicketStudioDraftItem]) -> list[str]:
+def _missing_edge_targets(session: Session, items: list[TicketPlanDraftItem]) -> list[str]:
     """Edge targets that are not draft refs and name no ticket in this database."""
     refs = {item.ref for item in items}
     outside = dict.fromkeys(
@@ -225,8 +226,8 @@ def _missing_edge_targets(session: Session, items: list[TicketStudioDraftItem]) 
 def _draft_violations(
     session: Session,
     plan: TicketPlan,
-    items: list[TicketStudioDraftItem],
-    documents: list[TicketStudioPlanDocument],
+    items: list[TicketPlanDraftItem],
+    documents: list[TicketPlanDocument],
     *,
     home: Workspace,
     parent: Ticket | None,
@@ -267,7 +268,7 @@ def _home_workspace(
     session: Session,
     chat_session: BaxterChatSession,
     parent: Ticket | None,
-    items: list[TicketStudioDraftItem],
+    items: list[TicketPlanDraftItem],
 ) -> Workspace:
     """Where an item naming no workspace lands.
 
@@ -298,7 +299,7 @@ def _home_workspace(
 # --- writing ---------------------------------------------------------------------
 
 
-def _placed(items: list[TicketStudioDraftItem], home: Workspace) -> list[TicketStudioDraftItem]:
+def _placed(items: list[TicketPlanDraftItem], home: Workspace) -> list[TicketPlanDraftItem]:
     """The items with the workspace each will be created in written on it.
 
     The commit creates an item naming no workspace in the home workspace; the
@@ -320,8 +321,8 @@ def propose_plan(
     title: str,
     brief: str,
     parent_ticket: str,
-    items: list[TicketStudioDraftItem],
-    documents: list[TicketStudioPlanDocument],
+    items: list[TicketPlanDraftItem],
+    documents: list[TicketPlanDocument],
 ) -> ProposedPlan:
     """Hold a new plan for review, replacing the chat's earlier drafts.
 
@@ -382,7 +383,7 @@ def _require_draft(plan: TicketPlan) -> None:
 
 
 def update_plan_draft(
-    session: Session, plan_id: str, items: list[TicketStudioDraftItem]
+    session: Session, plan_id: str, items: list[TicketPlanDraftItem]
 ) -> TicketPlanView:
     """Save the operator's edits and selection, checked as a whole draft."""
     plan = _plan_row(session, plan_id)
@@ -436,7 +437,7 @@ def _sole_commit(plan_id: str) -> Iterator[None]:
             _committing.discard(plan_id)
 
 
-def commit_ticket_plan(session: Session, plan_id: str) -> TicketStudioCommitResult:
+def commit_ticket_plan(session: Session, plan_id: str) -> TicketPlanCommitResult:
     """Create the selected items, resuming whatever an earlier pass already created.
 
     Documents follow their ticket: one recorded against a deselected item is not

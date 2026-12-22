@@ -663,11 +663,6 @@ export const BASELINE: readonly BaselineEntry[] = [
     note: "tab stop in the subtree: <Button> components/SettingsModal.tsx:171 (gated on runtime state)",
   },
   {
-    selector: ".ticket-studio-chat-body",
-    reason: "focusable-descendant",
-    note: "tab stop in the subtree: <Input> components/studio/TicketStudioPanel.tsx:750",
-  },
-  {
     selector: ".topbar-search-popover",
     reason: "composite-widget-keys",
     note: "composite rows driven from outside: <div> components/TopbarSearch.tsx:95",

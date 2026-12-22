@@ -316,7 +316,6 @@ def test_r7_pipeline_callers_stop_passing_a_declared_cli():
         "agents/executors/cli.py",
         "services/runs/run_capacity.py",
         "services/agent_turn_runner.py",
-        "services/tickets/ticket_studio_service.py",
     )
     leftover = []
     for rel in callers:

@@ -1027,7 +1027,7 @@ def execute_tool(
     It is threaded down from the MCP transport: the HTTP endpoint sets it from the
     `X-Loregarden-Orchestrated` header, which only Loregarden's own CLI invocation
     builders attach to a run's `--mcp-config`/stdio env. A caller that never sets that
-    header — a human's own terminal `claude` session, Ticket Studio chat, a direct
+    header — a human's own terminal `claude` session, an operator chat, a direct
     operator `curl` against `/mcp`, or an `external_mcp`-driven orchestrator calling
     tools/call directly — is NOT covered by this check; `orchestrated` defaults to False
     for exactly that reason. That gap is recorded debt (a9-create-ticket-mcp-tool),

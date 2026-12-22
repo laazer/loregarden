@@ -50,8 +50,8 @@ describe("the composer's file picker", () => {
     expect(screen.getAllByRole("button", { name: "Attach files" })).toHaveLength(1);
   });
 
-  // AC9: a composer with no drop path offers no picker either — the three
-  // callers that pass no `onFiles` (TicketChatView ×2, TicketStudioChat) gain
+  // AC9: a composer with no drop path offers no picker either — the
+  // callers that pass no `onFiles` (TicketChatView ×2) gain
   // nothing and show nothing.
   it("renders no Attach files control when onFiles is absent", () => {
     renderComposer();

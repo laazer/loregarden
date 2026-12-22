@@ -15,7 +15,7 @@ appear in the message, because a violation nobody can locate is not reportable.
 from __future__ import annotations
 
 import pytest
-from loregarden.models.domain import TicketStudioDraftItem, WorkItemType
+from loregarden.models.domain import TicketPlanDraftItem, WorkItemType
 from loregarden.services.tickets.studio_plan_edges import find_edge_violations
 
 PLAN_WORKSPACES = frozenset({"loregarden", "lore-eden", "loremaker", "tinkercg"})
@@ -29,8 +29,8 @@ def item(
     depends_on: list[str] | None = None,
     related_to: list[str] | None = None,
     work_item_type: WorkItemType = WorkItemType.FEATURE,
-) -> TicketStudioDraftItem:
-    return TicketStudioDraftItem(
+) -> TicketPlanDraftItem:
+    return TicketPlanDraftItem(
         ref=ref,
         work_item_type=work_item_type,
         parent_ref=parent_ref,
@@ -68,7 +68,7 @@ def test_a_clean_cross_workspace_draft_reports_nothing():
 def test_an_item_with_no_edges_and_the_default_empty_workspace_is_clean():
     # `workspace_slug` defaults to "" — the pre-change draft shape. An empty slug
     # means "the session's own workspace" and is NOT outside the plan set.
-    plain = TicketStudioDraftItem(ref="only", work_item_type=WorkItemType.FEATURE, title="Only")
+    plain = TicketPlanDraftItem(ref="only", work_item_type=WorkItemType.FEATURE, title="Only")
 
     assert plain.workspace_slug == ""
     assert violations([plain]) == []

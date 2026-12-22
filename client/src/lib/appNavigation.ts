@@ -69,9 +69,9 @@ const RETIRED_ARTIFACT_TABS: Record<string, ArtifactTab> = {
   tests: "outputs",
 };
 
-export type StudioSection = "agents" | "workflows" | "tickets" | "gates";
+export type StudioSection = "agents" | "workflows" | "gates";
 
-export const STUDIO_SECTIONS: StudioSection[] = ["agents", "workflows", "tickets", "gates"];
+export const STUDIO_SECTIONS: StudioSection[] = ["agents", "workflows", "gates"];
 
 export const STUDIO_NEW_RESOURCE = "new";
 
@@ -97,7 +97,7 @@ export const APP_PAGES = Object.keys(PAGE_PATHS) as AppPage[];
 
 const TICKET_PATH_RE = /^\/tickets\/([^/]+)(?:\/([^/]+))?/;
 const VIEW_PATH_RE = /^\/view\/([^/]+)/;
-const STUDIO_RESOURCE_PATH_RE = /^\/studio\/(agents|workflows|tickets|gates)(?:\/([^/]+))?/;
+const STUDIO_RESOURCE_PATH_RE = /^\/studio\/(agents|workflows|gates)(?:\/([^/]+))?/;
 
 /**
  * A URL segment is whatever the address bar holds, and a bare `%` is not valid
@@ -183,14 +183,6 @@ export function studioWorkflowNewPath(): string {
   return studioResourcePath("workflows", STUDIO_NEW_RESOURCE);
 }
 
-export function studioTicketSessionPath(sessionId: string): string {
-  return studioResourcePath("tickets", sessionId);
-}
-
-export function studioTicketSessionNewPath(): string {
-  return studioResourcePath("tickets", STUDIO_NEW_RESOURCE);
-}
-
 export function studioResourceFromPath(pathname: string): string | null {
   const match = pathname.match(STUDIO_RESOURCE_PATH_RE);
   if (!match?.[2]) return null;
@@ -270,9 +262,6 @@ export function studioPath(section: StudioSection = "agents"): string {
 export function studioSectionFromPath(pathname: string): StudioSection {
   if (pathname === "/studio/workflows" || pathname.startsWith("/studio/workflows/")) {
     return "workflows";
-  }
-  if (pathname === "/studio/tickets" || pathname.startsWith("/studio/tickets/")) {
-    return "tickets";
   }
   if (pathname === "/studio/gates" || pathname.startsWith("/studio/gates/")) {
     return "gates";

@@ -8,7 +8,6 @@ const mockApi = {
   createBaxterChatSession: jest.fn(),
   uploadBaxterChatAttachment: jest.fn(),
   sendBaxterChatMessage: jest.fn(),
-  createTicketStudioSession: jest.fn(),
 };
 jest.mock("../../../api/client", () => {
   const actual = jest.requireActual("../../../api/client");
@@ -87,7 +86,6 @@ it("opens a Baxter chat in the workspace that hands it the items to propose as a
   const [scope, chatId, content, , attachments] = mockApi.sendBaxterChatMessage.mock.calls[0];
   expect([scope, chatId, attachments]).toEqual(["loregarden", "chat-1", ["att-1"]]);
   expect(content).toContain("loregarden_propose_ticket_plan");
-  expect(mockApi.createTicketStudioSession).not.toHaveBeenCalled();
 });
 
 it("stays on the picker naming why when the files hold no tickets", async () => {

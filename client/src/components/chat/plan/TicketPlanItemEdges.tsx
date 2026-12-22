@@ -19,7 +19,7 @@ import { Button } from "../../ui/Button";
 import { Input } from "../../ui/Input";
 import { Select } from "../../ui/Select";
 
-import type { TicketStudioDraftItem } from "../../../api/types";
+import type { TicketPlanDraftItem } from "../../../api/types";
 
 import "./TicketPlanItemEdges.css";
 
@@ -51,7 +51,7 @@ export function TicketPlanItemEdges({
   /** The edges already on the draft item, draft refs and external ids alike. */
   refs: string[];
   /** The other draft items, for the picker. */
-  options: TicketStudioDraftItem[];
+  options: TicketPlanDraftItem[];
   readOnly?: boolean;
   onChange: (next: string[]) => void;
 }) {

@@ -370,7 +370,7 @@ class BuiltinOrchestrator:
         # them would create an unused ticket branch (ensure_ticket_branch
         # fires per stage agent) and sweep a parent commit onto whatever
         # branch is checked out — the last child's — and decomposition
-        # happens in Ticket Studio, before orchestration, not in a stage
+        # happens in a ticket plan, before orchestration, not in a stage
         # agent. Reaching here means every child is complete
         # (the pause above returns otherwise), so finalize the parent and stop.
         # Unless it ran its own stages through review before they were filed:

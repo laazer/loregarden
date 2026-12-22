@@ -3,7 +3,7 @@ import { useEffect, useId, useMemo, useState } from "react";
 import { IconCloseButton } from "../../IconCloseButton";
 import { Input } from "../../ui/Input";
 
-import type { StudioWorkflow, TicketStudioDraftItem } from "../../../api/client";
+import type { StudioWorkflow, TicketPlanDraftItem } from "../../../api/client";
 import {
   formatAcceptanceCriteriaText,
   parseAcceptanceCriteriaText,
@@ -20,8 +20,8 @@ const TYPE_OPTIONS = ["feature", "capability", "task", "bug", "milestone", "init
 const PRIORITY_OPTIONS = [1, 2, 3] as const;
 
 export interface TicketPlanItemModalProps {
-  item: TicketStudioDraftItem | null;
-  allItems: TicketStudioDraftItem[];
+  item: TicketPlanDraftItem | null;
+  allItems: TicketPlanDraftItem[];
   workflowOptions: StudioWorkflow[];
   isOpen: boolean;
   /**
@@ -32,10 +32,10 @@ export interface TicketPlanItemModalProps {
   planWorkspaces?: string[];
   readOnly?: boolean;
   onClose: () => void;
-  onSave?: (item: TicketStudioDraftItem) => void;
+  onSave?: (item: TicketPlanDraftItem) => void;
 }
 
-function draftEquals(a: TicketStudioDraftItem, b: TicketStudioDraftItem): boolean {
+function draftEquals(a: TicketPlanDraftItem, b: TicketPlanDraftItem): boolean {
   return (
     a.ref === b.ref &&
     a.work_item_type === b.work_item_type &&
@@ -62,7 +62,7 @@ export function TicketPlanItemModal({
   onClose,
   onSave,
 }: TicketPlanItemModalProps) {
-  const [draft, setDraft] = useState<TicketStudioDraftItem | null>(null);
+  const [draft, setDraft] = useState<TicketPlanDraftItem | null>(null);
   const [acceptanceText, setAcceptanceText] = useState("");
   const kindLabelId = useId();
 
@@ -91,7 +91,7 @@ export function TicketPlanItemModal({
     return <ModalShell open={false} onDismiss={undefined} labelledBy="studio-draft-modal-title">{null}</ModalShell>;
   }
 
-  const nextDraft: TicketStudioDraftItem = {
+  const nextDraft: TicketPlanDraftItem = {
     ...draft,
     acceptance_criteria: parseAcceptanceCriteriaText(acceptanceText),
   };
@@ -110,7 +110,7 @@ export function TicketPlanItemModal({
     nextDraft.workspace_slug && !planWorkspaces.includes(nextDraft.workspace_slug),
   );
 
-  const patch = (patch: Partial<TicketStudioDraftItem>) => {
+  const patch = (patch: Partial<TicketPlanDraftItem>) => {
     setDraft((current) => (current ? { ...current, ...patch } : current));
   };
 
@@ -157,7 +157,7 @@ export function TicketPlanItemModal({
             value={draft.work_item_type}
             disabled={readOnly}
             onChange={(e) =>
-              patch({ work_item_type: e.target.value as TicketStudioDraftItem["work_item_type"] })
+              patch({ work_item_type: e.target.value as TicketPlanDraftItem["work_item_type"] })
             }
           >
             {TYPE_OPTIONS.map((type) => (

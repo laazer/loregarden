@@ -192,7 +192,7 @@ class FastApproveMixin(BridgeRunnerBase):
             # budget that stopped the caller). `mcp.tools.execute_tool` refuses
             # both again server-side; this is the early, attributable denial, not
             # the only one, since a direct `/mcp` POST never comes through here.
-            # Interactive contexts (Ticket Studio chat, a human's terminal session)
+            # Interactive contexts (an operator chat, a human's terminal session)
             # construct PermissionBridgeRunner with track_workflow_stage=False and
             # fall through to the normal approval gate below instead.
             return self._deny_orchestrated_tool(

@@ -43,7 +43,6 @@ _RESTART_ONLY = (
     "fail_interrupted_triage_turns",
     "fail_interrupted_branch_triage_turns",
     "fail_interrupted_baxter_chat_turns",
-    "fail_interrupted_studio_turns",
     "fail_interrupted_asides",
     "resume_interrupted_orchestrations",
     "reconcile_worktrees",

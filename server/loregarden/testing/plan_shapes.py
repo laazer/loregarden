@@ -9,7 +9,7 @@ beside `factories`, with one definition each.
 
 from __future__ import annotations
 
-from loregarden.models.domain import TicketStudioDraftItem, WorkItemType
+from loregarden.models.domain import TicketPlanDraftItem, WorkItemType
 
 #: The four workspaces the reference plan spans. Milestones alternate between them,
 #: which is what makes a milestone-to-milestone edge cross a workspace boundary.
@@ -19,7 +19,7 @@ MILESTONES = 8
 FEATURES_PER_MILESTONE = 14
 
 
-def reference_shaped_draft(milestones: int = MILESTONES) -> list[TicketStudioDraftItem]:
+def reference_shaped_draft(milestones: int = MILESTONES) -> list[TicketPlanDraftItem]:
     """A draft of the reference plan's shape: 1 initiative, 8 milestones over the
     four workspaces, 112 features, 167 dependency edges (63 of them crossing a
     workspace boundary) and 40 relations.
@@ -29,14 +29,14 @@ def reference_shaped_draft(milestones: int = MILESTONES) -> list[TicketStudioDra
     plan never promised.
     """
     items = [
-        TicketStudioDraftItem(
+        TicketPlanDraftItem(
             ref="init", work_item_type=WorkItemType.INITIATIVE, title="TinkerCG build"
         )
     ]
     for index in range(milestones):
         slug = PLAN_WORKSPACES[index % len(PLAN_WORKSPACES)]
         items.append(
-            TicketStudioDraftItem(
+            TicketPlanDraftItem(
                 ref=f"m-{index}",
                 work_item_type=WorkItemType.MILESTONE,
                 parent_ref="init",
@@ -44,12 +44,12 @@ def reference_shaped_draft(milestones: int = MILESTONES) -> list[TicketStudioDra
                 workspace_slug=slug,
             )
         )
-    features: list[TicketStudioDraftItem] = []
+    features: list[TicketPlanDraftItem] = []
     for milestone in range(milestones):
         slug = PLAN_WORKSPACES[milestone % len(PLAN_WORKSPACES)]
         for position in range(FEATURES_PER_MILESTONE):
             features.append(
-                TicketStudioDraftItem(
+                TicketPlanDraftItem(
                     ref=f"f-{milestone}-{position}",
                     work_item_type=WorkItemType.FEATURE,
                     parent_ref=f"m-{milestone}",

@@ -354,21 +354,21 @@ def loader_calls_fixture(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]
     yield calls
 
 
-def _studio_draft(edges_per_feature: int) -> list:
+def _plan_draft(edges_per_feature: int) -> list:
     """A small plan: one initiative, one milestone, six features, each waiting on up
     to ``edges_per_feature`` lower-numbered siblings. Small on purpose — this is a
     count of loader invocations, and the 121-item reference plan is measured for cost
     in `test_studio_plan_commit_cost.py`."""
-    from loregarden.models.domain import TicketStudioDraftItem, WorkItemType
+    from loregarden.models.domain import TicketPlanDraftItem, WorkItemType
 
     items = [
-        TicketStudioDraftItem(ref="init", work_item_type=WorkItemType.INITIATIVE, title="Plan"),
-        TicketStudioDraftItem(
+        TicketPlanDraftItem(ref="init", work_item_type=WorkItemType.INITIATIVE, title="Plan"),
+        TicketPlanDraftItem(
             ref="m", work_item_type=WorkItemType.MILESTONE, parent_ref="init", title="Milestone"
         ),
     ]
     for position in range(6):
-        item = TicketStudioDraftItem(
+        item = TicketPlanDraftItem(
             ref=f"f-{position}",
             work_item_type=WorkItemType.FEATURE,
             parent_ref="m",
@@ -382,15 +382,9 @@ def _studio_draft(edges_per_feature: int) -> list:
 
 
 def _commit(session: Session, draft: list) -> None:
-    from loregarden.models.domain.ticket_studio_schemas import TicketStudioSessionCreate
-    from loregarden.services.tickets.ticket_studio_service import TicketStudioService
+    from tests.ticket_plan_helpers import PlanService, make_plan
 
-    service = TicketStudioService(session)
-    created = service.create_session(
-        TicketStudioSessionCreate(workspace_slug="loregarden", title="Plan")
-    )
-    service.update_draft(created.id, draft)
-    service.commit_session(created.id)
+    PlanService(session).commit(make_plan(session, draft, title="Plan"))
 
 
 def test_no_site_loads_the_wait_graph_once_per_edge(db_session: Session, loader_calls: list[str]):
@@ -401,11 +395,11 @@ def test_no_site_loads_the_wait_graph_once_per_edge(db_session: Session, loader_
     batched call, not per edge. Counting invocations rather than naming the three
     sites means a fourth site nobody listed is counted too.
     """
-    _commit(db_session, _studio_draft(edges_per_feature=1))
+    _commit(db_session, _plan_draft(edges_per_feature=1))
     with_few = len(loader_calls)
     loader_calls.clear()
 
-    _commit(db_session, _studio_draft(edges_per_feature=5))
+    _commit(db_session, _plan_draft(edges_per_feature=5))
     with_many = len(loader_calls)
 
     assert with_few > 0, (

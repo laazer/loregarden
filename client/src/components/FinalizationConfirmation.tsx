@@ -1,13 +1,13 @@
 import { useNavigate } from "react-router-dom";
 
-import type { TicketStudioCommitResult, WorkItemType } from "../api/client";
+import type { TicketPlanCommitResult, WorkItemType } from "../api/client";
 import { ticketPath } from "../lib/appNavigation";
 import { Button } from "./ui/Button";
 import "./FinalizationConfirmation.css";
 
 export interface FinalizationConfirmationProps {
   /** What the commit created; null until it has. */
-  result: Pick<TicketStudioCommitResult, "created_count" | "breakdown" | "root_ticket_id"> | null;
+  result: Pick<TicketPlanCommitResult, "created_count" | "breakdown" | "root_ticket_id"> | null;
   isLoading: boolean;
   error: string | null;
   onClose: () => void;

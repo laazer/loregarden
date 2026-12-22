@@ -11,8 +11,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from loregarden.models.domain import TicketStudioCommitResult, TicketStudioDraftItem
-from loregarden.models.domain.ticket_studio_schemas import TicketStudioPlanDocument
+from loregarden.models.domain import TicketPlanCommitResult, TicketPlanDraftItem
+from loregarden.models.domain.ticket_plan_schemas import TicketPlanDocument
 from loregarden.services.operations.spec import (
     Caller,
     Effect,
@@ -55,13 +55,13 @@ class Proposal(BaseModel):
         description="An existing work item (UUID or external id) the plan's root items "
         "hang off; empty for a new root.",
     )
-    items: list[TicketStudioDraftItem] = Field(
+    items: list[TicketPlanDraftItem] = Field(
         min_length=1,
         description="Every ticket, parents first. `ref` is a short id unique in the plan; "
         "`parent_ref` names another item's ref; `depends_on`/`related_to` name refs or "
         "existing external ids; `workspace_slug` empty means the home workspace.",
     )
-    documents: list[TicketStudioPlanDocument] = Field(
+    documents: list[TicketPlanDocument] = Field(
         default_factory=list,
         description="Planning documents to record against items once created "
         "(`ticket_ref` is an item's ref; `summary` is the first version's body).",
@@ -73,7 +73,7 @@ class PlanRef(BaseModel):
 
 
 class DraftEdit(PlanRef):
-    items: list[TicketStudioDraftItem] = Field(
+    items: list[TicketPlanDraftItem] = Field(
         description="The whole draft as the operator left it, selection included."
     )
 
@@ -112,7 +112,7 @@ def _edit(session: Session, args: DraftEdit, _caller: Caller) -> TicketPlanView:
     return update_plan_draft(session, args.plan_id, args.items)
 
 
-def _commit(session: Session, args: PlanRef, _caller: Caller) -> TicketStudioCommitResult:
+def _commit(session: Session, args: PlanRef, _caller: Caller) -> TicketPlanCommitResult:
     return commit_ticket_plan(session, args.plan_id)
 
 

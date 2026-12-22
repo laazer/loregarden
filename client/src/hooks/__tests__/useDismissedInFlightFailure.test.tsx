@@ -2,12 +2,11 @@
  * lg-carry-product-826 — the hook that reports a failure whose only surface
  * was dismissed while the request was still in flight.
  *
- * The two caller-level tests (`ReferenceRepoDelete.adversarial`,
- * `ReferenceLibraryTabDelete.adversarial`) drive the dismissal through the
- * real dialog, which is the behaviour the criterion names. They cannot see the
- * half that only shows when NOTHING was dismissed: a hook that toasts every
- * failure passes both of them, and double-reports the failure that arrives
- * with the dialog still open — beside the inline alert that both callers set
+ * The caller-level test (`ReferenceLibraryTabDelete.adversarial`) drives the
+ * dismissal through the real dialog, which is the behaviour the criterion
+ * names. It cannot see the half that only shows when NOTHING was dismissed: a
+ * hook that toasts every failure passes it, and double-reports the failure that
+ * arrives with the dialog still open — beside the inline alert the caller sets
  * `meta.suppressErrorToast` to keep as the sole surface. That mutant is what
  * this file kills.
  *

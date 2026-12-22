@@ -9,8 +9,6 @@ export type { AgentRetry, BlockedOn, BlockKind, WaitingOnRef };
 // Shared API type definitions for the Loregarden client.
 // Split out of client.ts so the module boundary separates data shapes from calls.
 
-import type { ChatPart } from "../components/chat/primitives/types";
-
 export type TicketState =
   | "backlog"
   | "in_progress"
@@ -813,10 +811,7 @@ export interface WorkspaceWorkflow {
 }
 
 // The approval and conversation shapes live in ./chatTypes, re-exported here so
-// existing importers keep resolving them from `api/types`. `TriageRunStatus` is
-// imported as well: a re-export does not bring a name into local scope, and the
-// studio session below is typed against it.
-import type { TriageRunStatus } from "./chatTypes";
+// existing importers keep resolving them from `api/types`.
 
 export type {
   AdapterCapabilities,
@@ -910,7 +905,7 @@ export interface ImportedTicket {
   source_workspace?: string;
 }
 
-export interface TicketStudioDraftItem {
+export interface TicketPlanDraftItem {
   ref: string;
   work_item_type: WorkItemType;
   parent_ref: string | null;
@@ -934,7 +929,7 @@ export interface TicketStudioDraftItem {
 }
 
 /** One row of the approved planning-document index; bodies are written after commit. */
-export interface TicketStudioPlanDocument {
+export interface TicketPlanDocument {
   ref: string;
   ticket_ref: string;
   kind: string;
@@ -946,7 +941,7 @@ export interface TicketStudioPlanDocument {
  * The commit ledger, readable from the session read WHILE a commit runs, which
  * is where the in-flight and half-commit copy reads its counts from.
  */
-export interface TicketStudioCommitLedger {
+export interface TicketPlanCommitLedger {
   /** Draft ref to the external id created for it. */
   items: Record<string, string>;
   /** Edges already written, as opaque keys. */
@@ -955,83 +950,7 @@ export interface TicketStudioCommitLedger {
   total_edges: number;
 }
 
-export interface TicketStudioMessage {
-  id: string;
-  role: string;
-  content: string;
-  display_content?: string;
-  /** Resolved at write time and stored, so cards survive a reload. */
-  parts?: ChatPart[];
-  created_at: string;
-}
-
-export interface ReferenceRepo {
-  id: string;
-  workspace_slug: string;
-  url: string;
-  slug: string;
-  name: string;
-  local_path: string;
-  default_branch: string;
-  head_sha: string;
-  notes: string;
-  cloned: boolean;
-  last_synced_at: string | null;
-  created_at: string;
-  updated_at: string;
-}
-
-export type SurveyVerdict = "adopt" | "adapt" | "inspire" | "skip";
-
-export interface TicketStudioSurveyFinding {
-  ref: string;
-  title: string;
-  repo_slug: string;
-  source_paths: string[];
-  what_it_gives: string;
-  fit: string;
-  risks: string;
-  verdict: SurveyVerdict;
-  effort: string;
-  selected: boolean;
-}
-
-export interface TicketStudioSession {
-  id: string;
-  workspace_slug: string;
-  title: string;
-  brief: string;
-  parent_ticket_id: string | null;
-  parent_ticket_title: string;
-  status: "draft" | "committed";
-  summary: string;
-  clarifying_questions: string[];
-  clarifying_answers: string[];
-  clarifying_resolved: boolean;
-  draft: TicketStudioDraftItem[];
-  messages: TicketStudioMessage[];
-  runtime: WorkspaceRuntimeSettings;
-  is_preview: boolean;
-  imported_tickets: ImportedTicket[];
-  /** Server-derived, so a reload mid-turn still shows the scoper working. */
-  run_status: TriageRunStatus;
-  active_turn_id: string | null;
-  reference_repos: ReferenceRepo[];
-  survey: TicketStudioSurveyFinding[];
-  /** The workspaces this plan spans; the session's own is always one of them. */
-  plan_workspaces: string[];
-  /** The approved planning-document index. Bodies are written after the commit. */
-  documents: TicketStudioPlanDocument[];
-  /**
-   * Readable WHILE a commit runs, which is where the in-flight and half-commit
-   * copy reads its counts from rather than from the commit POST's return value.
-   */
-  commit_ledger: TicketStudioCommitLedger;
-  created_at: string;
-  updated_at: string;
-}
-
-export interface TicketStudioCommitResult {
+export interface TicketPlanCommitResult {
   session_id: string;
   created_ticket_ids: string[];
   created_count: number;

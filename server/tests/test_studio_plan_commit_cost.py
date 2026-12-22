@@ -10,9 +10,8 @@ Three things are measured here, and the second is the one a ceiling alone would
 not catch:
 
 * `test_committing_the_reference_plan_stays_under_the_statement_ceiling` — C1. The
-  ceiling, over `PlanCommit.run` rather than `commit_session`, because `PlanCommit.run`
-  has two callers (`ticket_studio_service.commit_session` and
-  `ticket_plans.commit_ticket_plan`) and the ceiling covers both.
+  ceiling, over `PlanCommit.run` rather than `ticket_plans.commit_ticket_plan`, so
+  the plan's own bookkeeping around the commit is not counted.
 * `test_statements_grow_linearly_in_the_plans_edges` — C2. A per-edge graph walk
   reintroduced on a smaller fixture passes a ceiling; it cannot pass this.
 * `test_building_a_plan_commit_and_asking_for_violations_runs_no_more_sql` — C9.
@@ -35,11 +34,9 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 
 import pytest
-from loregarden.models.domain import TicketStudioSession, Workspace
-from loregarden.models.domain.ticket_studio_schemas import TicketStudioSessionCreate
+from loregarden.models.domain import TicketPlan, Workspace
 from loregarden.services.tickets import studio_plan_commit
 from loregarden.services.tickets.studio_plan_commit import PlanCommit
-from loregarden.services.tickets.ticket_studio_service import TicketStudioService
 from loregarden.testing.factories import make_workspace_with_workflow
 from loregarden.testing.plan_shapes import (
     DOUBLED_MILESTONES,
@@ -51,6 +48,7 @@ from sqlalchemy.engine import Engine
 from sqlmodel import Session, select
 from tests.conftest import _ENGINE_BINDINGS
 from tests.db_templates import copy_database, open_wal, without_fsync
+from tests.ticket_plan_helpers import PlanService, make_plan
 
 #: The ceiling on statements inside `PlanCommit.run` over the reference plan, against the
 #: 40,802 measured on the landed tree (evidence 61604b5c). The ticket was written
@@ -133,32 +131,25 @@ def _reading(seen: list[int]) -> Reading:
     )
 
 
-def _studio_session_over(session: Session, draft) -> tuple[TicketStudioService, str]:
-    """A Ticket Studio session carrying ``draft``, ready to commit."""
+def _plan_over(session: Session, draft) -> str:
+    """A chat's DRAFT ticket plan carrying ``draft``, ready to commit."""
     for slug in PLAN_WORKSPACES:
         # With a workflow template: a workspace that cannot hold an executable work
         # item cannot hold a plan's tickets either. Idempotent, and the seeded
         # workspaces are among these slugs without one.
         make_workspace_with_workflow(session, slug=slug)
-    service = TicketStudioService(session)
-    created = service.create_session(
-        TicketStudioSessionCreate(workspace_slug="loregarden", title="TinkerCG plan")
-    )
-    service.update_plan_workspaces(created.id, list(PLAN_WORKSPACES))
-    service.update_draft(created.id, draft)
-    return service, created.id
+    return make_plan(session, draft, plan_workspaces=list(PLAN_WORKSPACES))
 
 
 def commit_cost(
     monkeypatch: pytest.MonkeyPatch, engine: Engine, session: Session, draft
 ) -> Reading:
-    """What one `PlanCommit.run` costs, driven all the way through `commit_session`.
+    """What one `PlanCommit.run` costs, driven all the way through `commit_ticket_plan`.
 
-    The count is taken AROUND `PlanCommit.run` rather than around `commit_session`, so
-    the ceiling it feeds covers `ticket_plans.commit_ticket_plan` — the other caller —
-    and excludes the session bookkeeping neither of them shares.
+    The count is taken AROUND `PlanCommit.run` rather than around the service call,
+    so it excludes the plan's own bookkeeping around the commit.
     """
-    service, session_id = _studio_session_over(session, draft)
+    plan_id = _plan_over(session, draft)
     readings: list[Reading] = []
     real = studio_plan_commit.PlanCommit.run
 
@@ -169,7 +160,7 @@ def commit_cost(
         return result
 
     monkeypatch.setattr(studio_plan_commit.PlanCommit, "run", counted)
-    service.commit_session(session_id)
+    PlanService(session).commit(plan_id)
     assert len(readings) == 1, f"PlanCommit.run ran {len(readings)} times, not once"
     return readings[0]
 
@@ -313,13 +304,8 @@ def violations_cost(engine: Engine, session: Session, draft) -> Reading:
         # workspaces are among these slugs without one.
         make_workspace_with_workflow(session, slug=slug)
     home = session.exec(select(Workspace).where(Workspace.slug == "loregarden")).one()
-    service = TicketStudioService(session)
-    created = service.create_session(
-        TicketStudioSessionCreate(workspace_slug="loregarden", title="TinkerCG plan")
-    )
-    service.update_plan_workspaces(created.id, list(PLAN_WORKSPACES))
-    service.update_draft(created.id, draft)
-    session_row = session.get(TicketStudioSession, created.id)
+    plan_id = make_plan(session, draft, plan_workspaces=list(PLAN_WORKSPACES))
+    session_row = session.get(TicketPlan, plan_id)
     assert session_row is not None
     with recording(engine) as seen:
         PlanCommit(

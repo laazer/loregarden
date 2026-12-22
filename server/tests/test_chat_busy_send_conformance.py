@@ -91,13 +91,8 @@ def test_an_exempt_surface_has_no_background_waits():
             thread_key(surface, ticket_id="t", chat_session_id="c", workspace_slug="w", branch="b")
 
 
-#: The only places an exempt surface's turn may be scheduled: the operator's
-#: send, and studio's scope turn, which chains only from a turn that asked nothing.
+#: The only places an exempt surface's turn may be scheduled: the operator's send.
 EXEMPT_TURN_STARTERS = {
-    "schedule_studio_turn": {
-        "api/ticket_studio.py",
-        "services/tickets/ticket_studio_run_service.py:_chain_scope_turn",
-    },
     "schedule_planner_turn": {"api/initiatives.py"},
 }
 

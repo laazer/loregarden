@@ -1,6 +1,6 @@
 """The initiative planner: a conversation, and a "draft the schedule" turn, per initiative.
 
-Same lifecycle as the Ticket Studio scoper (`ticket_studio_run_service`): a
+Same lifecycle as the other operator chats: a
 turn is a pending assistant row, executed on a background thread, settled to
 complete or failed — and a stop settles it first, so a late reply is discarded
 rather than reopening a turn the operator ended.

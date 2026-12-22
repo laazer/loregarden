@@ -227,7 +227,7 @@ A check already refuses these, and says what to do instead: report markdown and 
 - **Complexity hotspots** (>1000 lines, measured 2026-10-12, migrations and model definitions
   left out): `permission_bridge.py` (1499), `mcp/tools.py` (1489), `memory_store.py` (1474),
   `studio_service.py` (1460), `orchestration.py` (1460), `usage_service.py` (1428),
-  `api/tickets.py` (1421), `ticket_studio_service.py` (1419), `artifact_service.py` (1261),
+  `api/tickets.py` (1421), `artifact_service.py` (1261),
   `parallel_queue.py` (1240), `queue_lanes.py` (1133), `cli_adapters.py` (1101),
   `builtin_orchestrator.py` (1076), `agents/executors/cli.py` (1063), `docker_leases.py` (1036).
   These are refactoring candidates.

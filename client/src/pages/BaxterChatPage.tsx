@@ -150,7 +150,7 @@ function suggestionChips(approvals: Approval[], tickets: TicketSummary[]): strin
     MOST_VALUABLE_TICKET,
     "What should we ship today?",
     "Open the Console",
-    "Start a Ticket Studio session",
+    "Plan a ticket tree with me",
   ];
 }
 

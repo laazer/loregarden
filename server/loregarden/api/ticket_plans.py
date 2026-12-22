@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends
 from loregarden.api.operation_inputs import OperationBody
 from loregarden.api.operation_routes import run_rest_operation
 from loregarden.db.session import get_session
-from loregarden.models.domain import TicketStudioCommitResult
+from loregarden.models.domain import TicketPlanCommitResult
 from loregarden.services.operations import OperationId
 from loregarden.services.tickets.ticket_plans import TicketPlanView
 from sqlmodel import Session
@@ -44,6 +44,6 @@ def edit_ticket_plan_draft(
     )
 
 
-@router.post("/{plan_id}/commit", response_model=TicketStudioCommitResult)
-def commit_ticket_plan(plan_id: str, session: Session = _DB) -> TicketStudioCommitResult:
+@router.post("/{plan_id}/commit", response_model=TicketPlanCommitResult)
+def commit_ticket_plan(plan_id: str, session: Session = _DB) -> TicketPlanCommitResult:
     return run_rest_operation(session, OperationId.TICKET_PLAN_COMMIT, {"plan_id": plan_id})

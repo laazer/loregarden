@@ -50,8 +50,6 @@ export {
   studioResourceFromPath,
   studioResourcePath,
   studioSectionFromPath,
-  studioTicketSessionNewPath,
-  studioTicketSessionPath,
   studioWorkflowNewPath,
   studioWorkflowPath,
   ticketIdFromPath,
@@ -127,14 +125,6 @@ export function navigateToStudioWorkflow(slug: string, replace = false) {
 
 export function navigateToStudioWorkflowNew(replace = false) {
   navigateToStudioResource("workflows", "new", replace);
-}
-
-export function navigateToStudioTicketSession(sessionId: string, replace = false) {
-  navigateToStudioResource("tickets", sessionId, replace);
-}
-
-export function navigateToStudioTicketSessionNew(replace = false) {
-  navigateToStudioResource("tickets", "new", replace);
 }
 
 export function navigateToTicket(
@@ -218,8 +208,6 @@ export function useAppNavigation() {
     navigateToStudioAgentNew,
     navigateToStudioWorkflow,
     navigateToStudioWorkflowNew,
-    navigateToStudioTicketSession,
-    navigateToStudioTicketSessionNew,
     navigateToTicket,
     navigateToTicketTab,
   };

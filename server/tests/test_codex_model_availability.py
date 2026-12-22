@@ -112,15 +112,6 @@ def _triage(client: TestClient, session: Session) -> str:
     return _ticket(client, session).replace("/runtime", "/triage/runtime")
 
 
-def _studio(client: TestClient, _session: Session) -> str:
-    made = client.post(
-        "/api/ticket-studio/sessions",
-        json={"workspace_slug": "loregarden", "title": "Pin", "brief": "Pin a model"},
-    )
-    assert made.status_code == 200, made.text
-    return f"/api/ticket-studio/sessions/{made.json()['id']}/runtime"
-
-
 def _chat(client: TestClient, _session: Session) -> str:
     made = client.post("/api/workspaces/loregarden/baxter-chat/sessions", json={})
     assert made.status_code == 201, made.text
@@ -138,7 +129,6 @@ WRITERS: dict[str, Callable[[TestClient, Session], str]] = {
     "workspace": _workspace,
     "ticket": _ticket,
     "triage": _triage,
-    "ticket studio": _studio,
     "baxter chat": _chat,
     "initiative planner": _planner,
 }

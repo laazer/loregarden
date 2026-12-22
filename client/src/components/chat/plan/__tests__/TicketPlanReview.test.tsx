@@ -28,12 +28,12 @@ import {
   planReviewDraft,
 } from "../../../../test/fixtures/planReviewProdShape";
 
-import type { TicketStudioDraftItem } from "../../../../api/types";
+import type { TicketPlanDraftItem } from "../../../../api/types";
 
 function item(
   ref: string,
-  overrides: Partial<TicketStudioDraftItem> = {},
-): TicketStudioDraftItem {
+  overrides: Partial<TicketPlanDraftItem> = {},
+): TicketPlanDraftItem {
   return {
     ref,
     work_item_type: "feature",

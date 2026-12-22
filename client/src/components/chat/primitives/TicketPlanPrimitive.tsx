@@ -3,9 +3,8 @@
  *
  * It answers "is this the tree I want filed, and what is wrong with it before I
  * create it?" and leads to one action, Create. The review table, the item modal
- * and the edge editor are the plan review surface Ticket Studio used
- * (`components/chat/plan/`); this card reads the plan by id, saves each edit as
- * it is made, and commits.
+ * and the edge editor are the plan review surface in `components/chat/plan/`;
+ * this card reads the plan by id, saves each edit as it is made, and commits.
  *
  * States: loading is the card's skeleton; a failed first read is the card's
  * error line, a failed re-read the table's stale notice; a failed save or create
@@ -22,7 +21,7 @@ import { Link } from "react-router-dom";
 
 import { api } from "../../../api/client";
 import { ticketPlanApi, ticketPlanKey, type TicketPlanView } from "../../../api/ticketPlanApi";
-import type { TicketStudioCommitResult, TicketStudioDraftItem } from "../../../api/types";
+import type { TicketPlanCommitResult, TicketPlanDraftItem } from "../../../api/types";
 import { usePolledReadFailure } from "../../../hooks/usePolledReadFailure";
 import { ticketPath } from "../../../lib/appNavigation";
 import { overCapCommitTitle } from "../../../lib/ticketPlanReview";
@@ -116,7 +115,7 @@ export function TicketPlanPrimitive({ part }: { part: TicketPlanPart }) {
   const qc = useQueryClient();
   const key = ticketPlanKey(part.plan_id);
   const [openRef, setOpenRef] = useState<string | null>(null);
-  const [result, setResult] = useState<TicketStudioCommitResult | null>(null);
+  const [result, setResult] = useState<TicketPlanCommitResult | null>(null);
 
   const commit = useMutation({
     mutationFn: () => ticketPlanApi.commit(part.plan_id),
@@ -140,7 +139,7 @@ export function TicketPlanPrimitive({ part }: { part: TicketPlanPart }) {
   });
 
   const saveDraft = useMutation({
-    mutationFn: (items: TicketStudioDraftItem[]) => ticketPlanApi.updateDraft(part.plan_id, items),
+    mutationFn: (items: TicketPlanDraftItem[]) => ticketPlanApi.updateDraft(part.plan_id, items),
     onSuccess: (saved) => qc.setQueryData(key, saved),
     onError: (error) => {
       pushToast({ tone: "error", title: describeError(error, "Your change to the plan was not saved") });
@@ -148,7 +147,7 @@ export function TicketPlanPrimitive({ part }: { part: TicketPlanPart }) {
     },
   });
 
-  const replaceItem = (next: TicketStudioDraftItem) => {
+  const replaceItem = (next: TicketPlanDraftItem) => {
     if (!data) return;
     saveDraft.mutate(data.draft.map((item) => (item.ref === next.ref ? next : item)));
   };

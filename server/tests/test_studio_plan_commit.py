@@ -6,15 +6,16 @@ exactly the approved plan after — per-item workspace, every `depends_on` and
 and PLAN-COMMIT-RESUMABLE (b) and (c) (a per-item ledger, nothing created twice,
 and the ledger readable from the session read while a commit is in flight).
 
-Written against the public behaviour — `TicketStudioService.commit_session` and
-`get_session` — not against `studio_plan_commit`'s internals, so moving code
-between the two modules cannot break them. The only mock is a failure injected
+Written against the public behaviour — `ticket_plans.commit_ticket_plan` and
+`get_plan`, the service the chat's `ticket_plan` card calls — not against
+`studio_plan_commit`'s internals, so moving code between the modules cannot
+break them. The only mock is a failure injected
 into `TicketService.create_ticket` to interrupt a commit mid-flight: there is no
 other way to observe a half-landed plan, and everything under it is the real
 path (real rows, real edges, real session reads on a second Session).
 
 Ledger contract this stage fixes, since the criteria name the counts but not the
-keys: `commit_ledger` on the session read is
+keys: `commit_ledger` on the plan read is
 `{"items": {ref: external_id}, "edges": [<edge key>], "total_items": int,
 "total_edges": int}`. UI-STATE-INFLIGHT's "60 / 129 items, 0 / 236 edges" is
 `len(items)`/`total_items` and `len(edges)`/`total_edges`. Recorded as an
@@ -29,20 +30,21 @@ import pytest
 from loregarden.models.domain import (
     Ticket,
     TicketDependency,
+    TicketPlan,
+    TicketPlanDocument,
+    TicketPlanDraftItem,
+    TicketPlanStatus,
     TicketRelation,
-    TicketStudioDraftItem,
-    TicketStudioSessionStatus,
     WorkItemType,
     Workspace,
 )
-from loregarden.models.domain.ticket_studio_schemas import TicketStudioSessionCreate
 from loregarden.services.draft_hierarchy import DraftHierarchyError
 from loregarden.services.tickets import studio_plan_commit
 from loregarden.services.tickets import ticket_service as ticket_service_module
 from loregarden.services.tickets.ticket_documents import MAX_DOCUMENT_CHARS
-from loregarden.services.tickets.ticket_studio_service import TicketStudioService
 from loregarden.testing.factories import make_ticket, make_workspace_with_workflow
 from sqlmodel import Session, select
+from tests.ticket_plan_helpers import PlanService, make_plan
 
 PLAN_WORKSPACES = ["loregarden", "tinkercg"]
 
@@ -54,32 +56,29 @@ def plan_workspaces(db_session):
     return PLAN_WORKSPACES
 
 
-def draft_item(ref, **kwargs) -> TicketStudioDraftItem:
+def draft_item(ref, **kwargs) -> TicketPlanDraftItem:
     kwargs.setdefault("work_item_type", WorkItemType.FEATURE)
     kwargs.setdefault("title", f"Item {ref}")
-    return TicketStudioDraftItem(ref=ref, **kwargs)
+    return TicketPlanDraftItem(ref=ref, **kwargs)
 
 
-def make_plan_session(
+def make_plan_and_service(
     db_session,
-    items: list[TicketStudioDraftItem],
+    items: list[TicketPlanDraftItem],
     *,
     parent_ticket_id: str | None = None,
     documents: list[dict] | None = None,
     plan_workspaces: list[str] | None = None,
 ):
-    """A DRAFT session carrying `items`, its plan workspaces, and its documents."""
-    service = TicketStudioService(db_session)
-    created = service.create_session(
-        TicketStudioSessionCreate(
-            workspace_slug="loregarden", title="TinkerCG plan", parent_ticket_id=parent_ticket_id
-        )
+    """A DRAFT plan carrying `items`, its plan workspaces, and its documents."""
+    plan_id = make_plan(
+        db_session,
+        items,
+        parent_ticket_id=parent_ticket_id,
+        documents=documents,
+        plan_workspaces=plan_workspaces or PLAN_WORKSPACES,
     )
-    service.update_plan_workspaces(created.id, plan_workspaces or PLAN_WORKSPACES)
-    service.update_draft(created.id, items)
-    if documents:
-        service.update_documents(created.id, documents)
-    return service, created.id
+    return PlanService(db_session), plan_id
 
 
 def tickets_in(session: Session) -> list[Ticket]:
@@ -117,7 +116,7 @@ def test_a_two_workspace_draft_with_edges_and_documents_creates_zero_rows_before
         draft_item("b", parent_ref="m-1", workspace_slug="tinkercg", depends_on=["a"]),
     ]
 
-    service, session_id = make_plan_session(
+    service, plan_id = make_plan_and_service(
         db_session,
         items,
         documents=[
@@ -133,7 +132,7 @@ def test_a_two_workspace_draft_with_edges_and_documents_creates_zero_rows_before
 
     assert len(tickets_in(db_session)) == before
     assert db_session.exec(select(TicketDependency)).all() == []
-    assert service.get_session(session_id).status == TicketStudioSessionStatus.DRAFT
+    assert service.get(plan_id).status == TicketPlanStatus.DRAFT
 
 
 # --- what the commit creates ----------------------------------------------------
@@ -151,9 +150,9 @@ def test_each_item_lands_in_the_workspace_its_own_slug_names(db_session, plan_wo
         draft_item("home", parent_ref="m-1", workspace_slug="loregarden"),
         draft_item("away", parent_ref="m-2", workspace_slug="tinkercg"),
     ]
-    service, session_id = make_plan_session(db_session, items)
+    service, plan_id = make_plan_and_service(db_session, items)
 
-    service.commit_session(session_id)
+    service.commit(plan_id)
 
     by_title = {row.title: row for row in tickets_in(db_session)}
     home_ws = db_session.get(Ticket, by_title["Item home"].id).workspace_id
@@ -167,9 +166,9 @@ def test_an_item_with_no_slug_lands_in_the_sessions_own_workspace(db_session, pl
         draft_item("m-1", work_item_type=WorkItemType.MILESTONE),
         draft_item("a", parent_ref="m-1"),
     ]
-    service, session_id = make_plan_session(db_session, items)
+    service, plan_id = make_plan_and_service(db_session, items)
 
-    service.commit_session(session_id)
+    service.commit(plan_id)
 
     created = next(row for row in tickets_in(db_session) if row.title == "Item a")
     home = next(row for row in tickets_in(db_session) if row.title == "Item m-1")
@@ -182,9 +181,9 @@ def test_an_initiative_item_lands_in_no_workspace_at_all(db_session, plan_worksp
         draft_item("init", work_item_type=WorkItemType.INITIATIVE, title="TinkerCG build"),
         draft_item("m-1", work_item_type=WorkItemType.MILESTONE, parent_ref="init"),
     ]
-    service, session_id = make_plan_session(db_session, items)
+    service, plan_id = make_plan_and_service(db_session, items)
 
-    service.commit_session(session_id)
+    service.commit(plan_id)
 
     initiative = next(row for row in tickets_in(db_session) if row.title == "TinkerCG build")
     assert initiative.work_item_type == WorkItemType.INITIATIVE
@@ -202,9 +201,9 @@ def test_every_item_lands_under_the_sessions_initiative_parent(db_session, plan_
         draft_item("m-1", work_item_type=WorkItemType.MILESTONE, workspace_slug="loregarden"),
         draft_item("m-2", work_item_type=WorkItemType.MILESTONE, workspace_slug="tinkercg"),
     ]
-    service, session_id = make_plan_session(db_session, items, parent_ticket_id=initiative.id)
+    service, plan_id = make_plan_and_service(db_session, items, parent_ticket_id=initiative.id)
 
-    service.commit_session(session_id)
+    service.commit(plan_id)
 
     milestones = [row for row in tickets_in(db_session) if row.title.startswith("Item m-")]
     assert len(milestones) == 2
@@ -218,9 +217,9 @@ def test_depends_on_between_draft_refs_becomes_a_real_dependency(db_session, pla
         draft_item("a", parent_ref="m-1", workspace_slug="loregarden"),
         draft_item("b", parent_ref="m-2", workspace_slug="tinkercg", depends_on=["a"]),
     ]
-    service, session_id = make_plan_session(db_session, items)
+    service, plan_id = make_plan_and_service(db_session, items)
 
-    service.commit_session(session_id)
+    service.commit(plan_id)
 
     by_title = {row.title: row.external_id for row in tickets_in(db_session)}
     assert (by_title["Item b"], by_title["Item a"]) in dependency_pairs(db_session)
@@ -234,9 +233,9 @@ def test_the_dependency_points_the_way_round_the_draft_asked(db_session, plan_wo
         draft_item("a", parent_ref="m-1"),
         draft_item("b", parent_ref="m-1", depends_on=["a"]),
     ]
-    service, session_id = make_plan_session(db_session, items)
+    service, plan_id = make_plan_and_service(db_session, items)
 
-    service.commit_session(session_id)
+    service.commit(plan_id)
 
     by_title = {row.title: row.external_id for row in tickets_in(db_session)}
     pairs = dependency_pairs(db_session)
@@ -250,9 +249,9 @@ def test_related_to_between_draft_refs_becomes_a_real_relation(db_session, plan_
         draft_item("a", parent_ref="m-1"),
         draft_item("b", parent_ref="m-1", related_to=["a"]),
     ]
-    service, session_id = make_plan_session(db_session, items)
+    service, plan_id = make_plan_and_service(db_session, items)
 
-    service.commit_session(session_id)
+    service.commit(plan_id)
 
     by_title = {row.title: row.external_id for row in tickets_in(db_session)}
     assert frozenset({by_title["Item a"], by_title["Item b"]}) in relation_pairs(db_session)
@@ -275,9 +274,9 @@ def test_an_edge_target_that_predates_the_plan_resolves_by_external_id(db_sessio
         draft_item("a", parent_ref="m-1", depends_on=[existing.external_id]),
         draft_item("b", parent_ref="m-1", related_to=[existing.external_id]),
     ]
-    service, session_id = make_plan_session(db_session, items)
+    service, plan_id = make_plan_and_service(db_session, items)
 
-    service.commit_session(session_id)
+    service.commit(plan_id)
 
     by_title = {row.title: row.external_id for row in tickets_in(db_session)}
     assert (by_title["Item a"], "lg-carry-product-999") in dependency_pairs(db_session)
@@ -294,9 +293,9 @@ def test_an_edge_target_resolved_by_uuid_also_lands(db_session, plan_workspaces)
         draft_item("m-1", work_item_type=WorkItemType.MILESTONE),
         draft_item("a", parent_ref="m-1", depends_on=[existing.id]),
     ]
-    service, session_id = make_plan_session(db_session, items)
+    service, plan_id = make_plan_and_service(db_session, items)
 
-    service.commit_session(session_id)
+    service.commit(plan_id)
 
     by_title = {row.title: row.external_id for row in tickets_in(db_session)}
     assert (by_title["Item a"], existing.external_id) in dependency_pairs(db_session)
@@ -314,13 +313,13 @@ def test_an_edge_target_is_pre_resolved_before_anything_is_created(db_session, p
         draft_item("a", parent_ref="m-1"),
         draft_item("b", parent_ref="m-1", depends_on=["lg-carry-product-does-not-exist"]),
     ]
-    service, session_id = make_plan_session(db_session, items)
+    service, plan_id = make_plan_and_service(db_session, items)
 
     with pytest.raises(ValueError):
-        service.commit_session(session_id)
+        service.commit(plan_id)
 
     assert len(tickets_in(db_session)) == before
-    assert service.get_session(session_id).status == TicketStudioSessionStatus.DRAFT
+    assert service.get(plan_id).status == TicketPlanStatus.DRAFT
 
 
 def test_the_approved_document_index_is_recorded_against_the_committed_tickets(
@@ -330,7 +329,7 @@ def test_the_approved_document_index_is_recorded_against_the_committed_tickets(
         draft_item("m-1", work_item_type=WorkItemType.MILESTONE),
         draft_item("a", parent_ref="m-1"),
     ]
-    service, session_id = make_plan_session(
+    service, plan_id = make_plan_and_service(
         db_session,
         items,
         documents=[
@@ -344,7 +343,7 @@ def test_the_approved_document_index_is_recorded_against_the_committed_tickets(
         ],
     )
 
-    service.commit_session(session_id)
+    service.commit(plan_id)
 
     created = next(row for row in tickets_in(db_session) if row.title == "Item a")
     from loregarden.services.tickets.ticket_documents import list_artifacts
@@ -365,15 +364,15 @@ def test_an_unselected_item_is_not_created_and_neither_are_its_edges(db_session,
         draft_item("a", parent_ref="m-1"),
         draft_item("skipped", parent_ref="m-1", selected=False, depends_on=["a"]),
     ]
-    service, session_id = make_plan_session(db_session, items)
+    service, plan_id = make_plan_and_service(db_session, items)
 
-    service.commit_session(session_id)
+    service.commit(plan_id)
 
     titles = {row.title for row in tickets_in(db_session)}
     assert "Item skipped" not in titles
     # The only dependency edges are the ones the commit's own integration-review
     # child carries onto its siblings (`integration_review.link_review_to_siblings`,
-    # pinned by test_ticket_studio.py:177). None of the DRAFT's edges were written,
+    # pinned by test_studio_workflow_assignment.py). None of the DRAFT's edges were written,
     # which is what the unselected item means.
     reviews = {row.external_id for row in tickets_in(db_session) if row.is_integration_review}
     assert {pair for pair in dependency_pairs(db_session) if pair[0] not in reviews} == set()
@@ -388,10 +387,10 @@ def test_an_edge_pointing_at_an_UNSELECTED_item_refuses_the_commit(db_session, p
         draft_item("a", parent_ref="m-1", selected=False),
         draft_item("b", parent_ref="m-1", depends_on=["a"]),
     ]
-    service, session_id = make_plan_session(db_session, items)
+    service, plan_id = make_plan_and_service(db_session, items)
 
     with pytest.raises(ValueError):
-        service.commit_session(session_id)
+        service.commit(plan_id)
 
     assert len(tickets_in(db_session)) == before
 
@@ -418,14 +417,14 @@ def test_a_draft_carrying_an_edge_violation_commits_zero_tickets_and_stays_draft
     """PLAN-COMMIT-RESUMABLE (a): "commits ZERO tickets and leaves the session in DRAFT"."""
     before = len(tickets_in(db_session))
     items = [draft_item("m-1", work_item_type=WorkItemType.MILESTONE), *bad]
-    service, session_id = make_plan_session(db_session, items)
+    service, plan_id = make_plan_and_service(db_session, items)
 
     with pytest.raises((ValueError, DraftHierarchyError)):
-        service.commit_session(session_id)
+        service.commit(plan_id)
 
     assert len(tickets_in(db_session)) == before
-    assert service.get_session(session_id).status == TicketStudioSessionStatus.DRAFT
-    assert service.get_session(session_id).commit_ledger.get("items", {}) == {}
+    assert service.get(plan_id).status == TicketPlanStatus.DRAFT
+    assert service.get(plan_id).commit_ledger.get("items", {}) == {}
 
 
 def test_a_cycle_across_many_edges_is_refused_before_any_row_is_created(
@@ -439,10 +438,10 @@ def test_a_cycle_across_many_edges_is_refused_before_any_row_is_created(
             for i in range(12)
         ],
     ]
-    service, session_id = make_plan_session(db_session, items)
+    service, plan_id = make_plan_and_service(db_session, items)
 
     with pytest.raises((ValueError, DraftHierarchyError)):
-        service.commit_session(session_id)
+        service.commit(plan_id)
 
     assert len(tickets_in(db_session)) == before
 
@@ -453,10 +452,10 @@ def test_the_refusal_names_every_violation_not_just_the_first(db_session, plan_w
         draft_item("bad-ref", parent_ref="m-1", depends_on=["cap-nope"]),
         draft_item("bad-slug", parent_ref="m-1", workspace_slug="nowhere"),
     ]
-    service, session_id = make_plan_session(db_session, items)
+    service, plan_id = make_plan_and_service(db_session, items)
 
     with pytest.raises((ValueError, DraftHierarchyError)) as caught:
-        service.commit_session(session_id)
+        service.commit(plan_id)
 
     message = str(caught.value)
     assert "cap-nope" in message
@@ -477,17 +476,17 @@ def test_the_ledger_covers_every_item_and_edge_once_the_commit_finishes(
             "b", parent_ref="m-2", workspace_slug="tinkercg", depends_on=["a"], related_to=["a"]
         ),
     ]
-    service, session_id = make_plan_session(db_session, items)
+    service, plan_id = make_plan_and_service(db_session, items)
 
-    service.commit_session(session_id)
+    service.commit(plan_id)
 
-    view = service.get_session(session_id)
+    view = service.get(plan_id)
     ledger = view.commit_ledger
     assert set(ledger["items"]) == {"m-1", "m-2", "a", "b"}
     assert ledger["total_items"] == 4
     assert ledger["total_edges"] == 2
     assert len(ledger["edges"]) == 2
-    assert view.status == TicketStudioSessionStatus.COMMITTED
+    assert view.status == TicketPlanStatus.COMMITTED
     # ref → created EXTERNAL id, which is what the recovery list reads out.
     created = {row.external_id for row in tickets_in(db_session)}
     assert set(ledger["items"].values()) <= created
@@ -504,7 +503,7 @@ def test_the_session_leaves_draft_only_once_the_ledger_covers_every_edge(
         draft_item("a", parent_ref="m-1"),
         draft_item("b", parent_ref="m-1", depends_on=["a"]),
     ]
-    service, session_id = make_plan_session(db_session, items)
+    service, plan_id = make_plan_and_service(db_session, items)
 
     from loregarden.services.tickets import ticket_dependencies
 
@@ -516,10 +515,10 @@ def test_the_session_leaves_draft_only_once_the_ledger_covers_every_edge(
     )
 
     with pytest.raises(RuntimeError):
-        service.commit_session(session_id)
+        service.commit(plan_id)
 
-    view = service.get_session(session_id)
-    assert view.status == TicketStudioSessionStatus.DRAFT
+    view = service.get(plan_id)
+    assert view.status == TicketPlanStatus.DRAFT
     assert len(view.commit_ledger["items"]) == 3
     assert view.commit_ledger["edges"] == []
 
@@ -546,16 +545,16 @@ def test_a_commit_interrupted_part_way_leaves_the_ledger_at_what_it_created(
         draft_item("m-1", work_item_type=WorkItemType.MILESTONE),
         *[draft_item(f"n-{i}", parent_ref="m-1") for i in range(7)],
     ]
-    service, session_id = make_plan_session(db_session, items)
+    service, plan_id = make_plan_and_service(db_session, items)
     interrupt_after(monkeypatch, 3)
 
     with pytest.raises(RuntimeError):
-        service.commit_session(session_id)
+        service.commit(plan_id)
 
-    view = service.get_session(session_id)
+    view = service.get(plan_id)
     assert len(view.commit_ledger["items"]) == 3
     assert view.commit_ledger["total_items"] == 8
-    assert view.status == TicketStudioSessionStatus.DRAFT
+    assert view.status == TicketPlanStatus.DRAFT
 
 
 def test_re_running_an_interrupted_commit_creates_nothing_twice(
@@ -567,21 +566,21 @@ def test_re_running_an_interrupted_commit_creates_nothing_twice(
         *[draft_item(f"n-{i}", parent_ref="m-1") for i in range(7)],
         draft_item("last", parent_ref="m-1", depends_on=["n-0"]),
     ]
-    service, session_id = make_plan_session(db_session, items)
+    service, plan_id = make_plan_and_service(db_session, items)
     before = len(tickets_in(db_session))
     interrupt_after(monkeypatch, 3)
 
     with pytest.raises(RuntimeError):
-        service.commit_session(session_id)
+        service.commit(plan_id)
     created_first_pass = {row.external_id for row in tickets_in(db_session)}
     assert len(created_first_pass) == before + 3
 
     monkeypatch.undo()
-    result = service.commit_session(session_id)
+    result = service.commit(plan_id)
 
     after = tickets_in(db_session)
     # 9 draft items, plus the one integration-review child m-1 earns once it has
-    # children (existing Ticket Studio commit behaviour, test_ticket_studio.py:177).
+    # children (see test_studio_workflow_assignment.py).
     reviews = [row for row in after if row.is_integration_review]
     assert len(reviews) == 1
     assert len(after) == before + 10, "an item was created twice"
@@ -589,8 +588,8 @@ def test_re_running_an_interrupted_commit_creates_nothing_twice(
     assert created_first_pass <= {row.external_id for row in after}
     titles = [row.title for row in after]
     assert len(titles) == len(set(titles)), "a duplicate title means a re-created item"
-    view = service.get_session(session_id)
-    assert view.status == TicketStudioSessionStatus.COMMITTED
+    view = service.get(plan_id)
+    assert view.status == TicketPlanStatus.COMMITTED
     assert len(view.commit_ledger["items"]) == 9
     assert result.created_count >= 9
 
@@ -610,7 +609,7 @@ def test_an_edge_already_in_the_ledger_is_not_written_twice(
         draft_item("b", parent_ref="m-1", depends_on=["a"]),
         draft_item("c", parent_ref="m-1", depends_on=["a"]),
     ]
-    service, session_id = make_plan_session(db_session, items)
+    service, plan_id = make_plan_and_service(db_session, items)
 
     from loregarden.services.tickets import ticket_dependencies
 
@@ -625,8 +624,8 @@ def test_an_edge_already_in_the_ledger_is_not_written_twice(
 
     monkeypatch.setattr(ticket_dependencies.TicketDependencyService, "add_dependency", counted)
     with pytest.raises(RuntimeError):
-        service.commit_session(session_id)
-    assert len(service.get_session(session_id).commit_ledger["edges"]) == 1
+        service.commit(plan_id)
+    assert len(service.get(plan_id).commit_ledger["edges"]) == 1
 
     monkeypatch.undo()
     writes = {"n": 0}
@@ -643,10 +642,10 @@ def test_an_edge_already_in_the_ledger_is_not_written_twice(
         return real_add(self, *args, **kwargs)
 
     monkeypatch.setattr(ticket_dependencies.TicketDependencyService, "add_dependency", tallied)
-    service.commit_session(session_id)
+    service.commit(plan_id)
 
     assert writes["n"] == 1, "the resume replayed an edge the ledger already held"
-    assert len(service.get_session(session_id).commit_ledger["edges"]) == 2
+    assert len(service.get(plan_id).commit_ledger["edges"]) == 2
 
 
 def test_a_resumed_commit_is_refused_once_the_session_is_committed(db_session, plan_workspaces):
@@ -656,12 +655,12 @@ def test_a_resumed_commit_is_refused_once_the_session_is_committed(db_session, p
         draft_item("m-1", work_item_type=WorkItemType.MILESTONE),
         draft_item("a", parent_ref="m-1"),
     ]
-    service, session_id = make_plan_session(db_session, items)
-    service.commit_session(session_id)
+    service, plan_id = make_plan_and_service(db_session, items)
+    service.commit(plan_id)
     before = len(tickets_in(db_session))
 
     with pytest.raises(ValueError):
-        service.commit_session(session_id)
+        service.commit(plan_id)
 
     assert len(tickets_in(db_session)) == before
 
@@ -682,7 +681,7 @@ def test_the_ledger_is_readable_from_a_separate_session_while_the_commit_runs(
         draft_item("m-1", work_item_type=WorkItemType.MILESTONE),
         *[draft_item(f"n-{i}", parent_ref="m-1") for i in range(5)],
     ]
-    service, session_id = make_plan_session(db_session, items)
+    service, plan_id = make_plan_and_service(db_session, items)
 
     seen: list[int] = []
     real = ticket_service_module.TicketService.create_ticket
@@ -695,13 +694,13 @@ def test_the_ledger_is_readable_from_a_separate_session_while_the_commit_runs(
         if kwargs.get("is_integration_review"):
             return created
         with Session(isolated_db) as reader:
-            view = TicketStudioService(reader).get_session(session_id)
+            view = PlanService(reader).get(plan_id)
             seen.append(len(view.commit_ledger.get("items", {})))
         return created
 
     ticket_service_module.TicketService.create_ticket = observing
     try:
-        service.commit_session(session_id)
+        service.commit(plan_id)
     finally:
         ticket_service_module.TicketService.create_ticket = real
 
@@ -719,7 +718,7 @@ def test_the_in_flight_read_reports_the_total_so_a_count_can_be_rendered(
         draft_item("m-1", work_item_type=WorkItemType.MILESTONE),
         *[draft_item(f"n-{i}", parent_ref="m-1") for i in range(5)],
     ]
-    service, session_id = make_plan_session(db_session, items)
+    service, plan_id = make_plan_and_service(db_session, items)
 
     totals: list[int] = []
     real = ticket_service_module.TicketService.create_ticket
@@ -729,14 +728,12 @@ def test_the_in_flight_read_reports_the_total_so_a_count_can_be_rendered(
         if kwargs.get("is_integration_review"):
             return created
         with Session(isolated_db) as reader:
-            totals.append(
-                TicketStudioService(reader).get_session(session_id).commit_ledger.get("total_items")
-            )
+            totals.append(PlanService(reader).get(plan_id).commit_ledger.get("total_items"))
         return created
 
     ticket_service_module.TicketService.create_ticket = observing
     try:
-        service.commit_session(session_id)
+        service.commit(plan_id)
     finally:
         ticket_service_module.TicketService.create_ticket = real
 
@@ -756,11 +753,11 @@ def test_the_ledger_total_counts_only_the_SELECTED_items_edges(db_session, plan_
         draft_item("b", parent_ref="m-1", depends_on=["a"]),
         draft_item("skipped", parent_ref="m-1", selected=False, related_to=["a"]),
     ]
-    service, session_id = make_plan_session(db_session, items)
+    service, plan_id = make_plan_and_service(db_session, items)
 
-    service.commit_session(session_id)
+    service.commit(plan_id)
 
-    ledger = service.get_session(session_id).commit_ledger
+    ledger = service.get(plan_id).commit_ledger
     assert ledger["total_items"] == 3
     assert ledger["total_edges"] == 1
     assert len(ledger["edges"]) == ledger["total_edges"]
@@ -772,19 +769,19 @@ def test_a_session_row_with_a_blank_ledger_column_still_reads(db_session, plan_w
     Every pre-change session row is one of these, and the read is on the panel's
     poll — a raise here takes the whole studio panel down, not one session.
     """
-    from loregarden.models.domain import TicketStudioSession
+    from loregarden.models.domain import TicketPlan
 
-    service, session_id = make_plan_session(
+    service, plan_id = make_plan_and_service(
         db_session, [draft_item("m-1", work_item_type=WorkItemType.MILESTONE)]
     )
-    row = db_session.get(TicketStudioSession, session_id)
+    row = db_session.get(TicketPlan, plan_id)
     row.commit_ledger_json = ""
     row.plan_workspaces_json = ""
     row.documents_json = ""
     db_session.add(row)
     db_session.commit()
 
-    view = service.get_session(session_id)
+    view = service.get(plan_id)
 
     assert view.commit_ledger.get("items", {}) == {}
     assert view.plan_workspaces == [] or "loregarden" in view.plan_workspaces
@@ -807,10 +804,10 @@ def test_a_resume_after_the_draft_was_edited_does_not_strand_the_ledger(
         draft_item("a", parent_ref="m-1", title="Original title"),
         draft_item("b", parent_ref="m-1"),
     ]
-    service, session_id = make_plan_session(db_session, items)
+    service, plan_id = make_plan_and_service(db_session, items)
     interrupt_after(monkeypatch, 2)
     with pytest.raises(RuntimeError):
-        service.commit_session(session_id)
+        service.commit(plan_id)
     monkeypatch.undo()
 
     edited = [
@@ -818,8 +815,8 @@ def test_a_resume_after_the_draft_was_edited_does_not_strand_the_ledger(
         draft_item("a", parent_ref="m-1", title="Renamed after the failure"),
         draft_item("b", parent_ref="m-1"),
     ]
-    service.update_draft(session_id, edited)
-    service.commit_session(session_id)
+    service.update_draft(plan_id, edited)
+    service.commit(plan_id)
 
     titles = [row.title for row in tickets_in(db_session)]
     assert titles.count("Original title") == 1
@@ -838,9 +835,9 @@ def test_the_commit_creates_parents_before_children_at_plan_depth(db_session, pl
         draft_item("f-1", parent_ref="m-1", work_item_type=WorkItemType.FEATURE),
         draft_item("m-1", work_item_type=WorkItemType.MILESTONE),
     ]
-    service, session_id = make_plan_session(db_session, items)
+    service, plan_id = make_plan_and_service(db_session, items)
 
-    service.commit_session(session_id)
+    service.commit(plan_id)
 
     rows = {row.title: row for row in tickets_in(db_session)}
     assert rows["Item t-1"].parent_ticket_id == rows["Item c-1"].id
@@ -862,9 +859,9 @@ def test_an_edge_between_two_items_in_different_workspaces_is_not_dropped(
         draft_item("home", parent_ref="m-1", workspace_slug="loregarden"),
         draft_item("away", parent_ref="m-2", workspace_slug="tinkercg", depends_on=["home"]),
     ]
-    service, session_id = make_plan_session(db_session, items)
+    service, plan_id = make_plan_and_service(db_session, items)
 
-    service.commit_session(session_id)
+    service.commit(plan_id)
 
     by_title = {row.title: row.external_id for row in tickets_in(db_session)}
     assert (by_title["Item away"], by_title["Item home"]) in dependency_pairs(db_session)
@@ -877,7 +874,7 @@ def test_a_cross_workspace_PARENT_link_is_refused_before_anything_is_created(
     one used to die part way through creating the plan (measured on a real run: ten
     rows existed before the refusal). PLAN-COMMIT-RESUMABLE (a) wants it reported with
     every other violation, while nothing has been created."""
-    service, session_id = make_plan_session(
+    service, plan_id = make_plan_and_service(
         db_session,
         [
             draft_item(
@@ -889,7 +886,7 @@ def test_a_cross_workspace_PARENT_link_is_refused_before_anything_is_created(
     before = len(tickets_in(db_session))
 
     with pytest.raises(ValueError) as caught:
-        service.commit_session(session_id)
+        service.commit(plan_id)
 
     assert "may not cross a workspace" in str(caught.value)
     assert len(tickets_in(db_session)) == before
@@ -921,7 +918,7 @@ def test_a_document_kind_write_document_refuses_is_reported_before_anything_is_c
         draft_item("m-1", work_item_type=WorkItemType.MILESTONE),
         draft_item("a", parent_ref="m-1"),
     ]
-    service, session_id = make_plan_session(
+    service, plan_id = make_plan_and_service(
         db_session,
         items,
         documents=[
@@ -936,12 +933,12 @@ def test_a_document_kind_write_document_refuses_is_reported_before_anything_is_c
     )
 
     with pytest.raises(ValueError):
-        service.commit_session(session_id)
+        service.commit(plan_id)
 
     assert len(tickets_in(db_session)) == before, (
         "the refusal must be reported in the draft, before any row is created"
     )
-    assert service.get_session(session_id).status == TicketStudioSessionStatus.DRAFT
+    assert service.get(plan_id).status == TicketPlanStatus.DRAFT
 
 
 @pytest.mark.parametrize(
@@ -991,14 +988,14 @@ def test_every_refusal_write_document_makes_is_reported_before_anything_is_creat
         draft_item("m-1", work_item_type=WorkItemType.MILESTONE),
         draft_item("a", parent_ref="m-1"),
     ]
-    service, session_id = make_plan_session(
+    service, plan_id = make_plan_and_service(
         db_session,
         items,
         documents=[{"ref": "doc-1", "ticket_ref": "a", **entry}],
     )
 
     with pytest.raises(ValueError) as refusal:
-        service.commit_session(session_id)
+        service.commit(plan_id)
 
     message = str(refusal.value)
     assert expected in message, message
@@ -1006,7 +1003,7 @@ def test_every_refusal_write_document_makes_is_reported_before_anything_is_creat
     assert len(tickets_in(db_session)) == before, (
         "the refusal must be reported in the draft, before any row is created"
     )
-    assert service.get_session(session_id).status == TicketStudioSessionStatus.DRAFT
+    assert service.get(plan_id).status == TicketPlanStatus.DRAFT
 
 
 def test_the_mirror_and_the_writer_read_one_body_expression(db_session, plan_workspaces):
@@ -1038,7 +1035,7 @@ def test_a_plan_workspace_deleted_after_it_was_set_is_refused_before_anything_is
     two made `create_ticket` raise `UnknownWorkspaceSlug` part way through the item
     pass: the same half-landed state, from the same cause, as the late document
     refusal this change hoisted."""
-    service, session_id = make_plan_session(
+    service, plan_id = make_plan_and_service(
         db_session,
         [
             draft_item("m-1", work_item_type=WorkItemType.MILESTONE, workspace_slug="tinkercg"),
@@ -1051,33 +1048,47 @@ def test_a_plan_workspace_deleted_after_it_was_set_is_refused_before_anything_is
     before = len(tickets_in(db_session))
 
     with pytest.raises(ValueError) as caught:
-        service.commit_session(session_id)
+        service.commit(plan_id)
 
     assert "names no workspace in this database" in str(caught.value)
     assert len(tickets_in(db_session)) == before
-    assert service.get_session(session_id).status == TicketStudioSessionStatus.DRAFT
+    assert service.get(plan_id).status == TicketPlanStatus.DRAFT
 
 
 def test_a_document_on_a_ticket_outside_the_plan_is_refused_before_anything_is_created(
     db_session, plan_workspaces
 ):
     """The document pass runs last, so reaching it with no ticket to write on would
-    leave the items landed and the session unable to finish."""
-    service, session_id = make_plan_session(
-        db_session,
-        [
-            draft_item("m-1", work_item_type=WorkItemType.MILESTONE),
-            draft_item("a", parent_ref="m-1"),
-        ],
-        documents=[
-            {"ref": "doc-1", "ticket_ref": "ghost", "title": "Phasing", "summary": "Phases"}
-        ],
-    )
+    leave the items landed and the plan unable to finish.
+
+    Driven through `PlanCommit` itself: `commit_ticket_plan` passes only documents
+    on a selected item, so this refusal guards the commit's other callers and any
+    future one that hands it the plan's whole document list."""
+    draft = [
+        draft_item("m-1", work_item_type=WorkItemType.MILESTONE),
+        draft_item("a", parent_ref="m-1"),
+    ]
+    plan_id = make_plan(db_session, draft, plan_workspaces=list(PLAN_WORKSPACES))
+    plan = db_session.get(TicketPlan, plan_id)
+    home = db_session.exec(select(Workspace).where(Workspace.slug == "loregarden")).one()
     before = len(tickets_in(db_session))
 
     with pytest.raises(ValueError) as refusal:
-        service.commit_session(session_id)
+        studio_plan_commit.PlanCommit(
+            db_session,
+            plan,
+            home_workspace=home,
+            parent_ticket=None,
+            selected=draft,
+            full_draft=draft,
+            plan_workspaces=list(PLAN_WORKSPACES),
+            documents=[
+                TicketPlanDocument(
+                    ref="doc-1", ticket_ref="ghost", title="Phasing", summary="Phases"
+                )
+            ],
+        ).run()
 
     assert "doc-1" in str(refusal.value) and "'ghost'" in str(refusal.value)
     assert len(tickets_in(db_session)) == before
-    assert service.get_session(session_id).status == TicketStudioSessionStatus.DRAFT
+    assert PlanService(db_session).get(plan_id).status == TicketPlanStatus.DRAFT

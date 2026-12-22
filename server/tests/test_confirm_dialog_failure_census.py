@@ -7,8 +7,9 @@ button a person presses is not). A caller that sets
 `meta.suppressErrorToast` on the strength of the dialog's inline `errorText`
 can therefore have its only failure renderer taken away before the request
 answers — which is finding lg-carry-product-3278, and why
-`ReferenceRepoDelete` and `ReferenceSourceDelete` now report a dismissed
-in-flight failure as a toast.
+`ReferenceRepoDelete` and `ReferenceSourceDelete` came to report a dismissed
+in-flight failure as a toast. `ReferenceRepoDelete` left with Ticket Studio;
+`ReferenceSourceDelete` is the suppressing caller that remains.
 
 The amended criterion says *the class, not the instance*: both callers are
 fixed, every call site is censused, and any other site whose only failure
@@ -20,8 +21,7 @@ the silent failure and turns nothing red. That is what this census is for.
 It is a structural read of the source, so it states its own limits: it sees
 whether a file that renders `<ConfirmDialog` and suppresses the error toast
 also wires `useDismissedInFlightFailure`, not whether it wires it correctly.
-Correctness per caller is the jest tests' job (`ReferenceRepoDelete`
-`.adversarial`, `ReferenceLibraryTabDelete.adversarial`,
+Correctness per caller is the jest tests' job (`ReferenceLibraryTabDelete.adversarial`,
 `useDismissedInFlightFailure.test.tsx`). Both failure modes are represented
 below — a check that cannot report a bad caller is a vacuous pass, and one
 that accuses a caller routing failures through `meta.errorTitle` is noise.
@@ -36,14 +36,14 @@ import pytest
 from tests.repo_paths import OWN_CHECKOUT_ROOT
 
 #: The call sites as censused for the amended criterion: five besides this
-#: ticket's own new one in `TicketWaitingOn`. The finding said seven. Pinned so
-#: that adding a caller is a deliberate act that reads this file first.
+#: ticket's own new one in `TicketWaitingOn`, four since Ticket Studio's deletion
+#: took `studio/ReferenceRepoDelete.tsx`. The finding said seven. Pinned so that
+#: adding a caller is a deliberate act that reads this file first.
 CENSUS = (
     "components/chat/UnpublishedChatDeleteDialog.tsx",
     "components/memory/DiscreditConfirmModal.tsx",
     "components/memory/ProposalsPanel.tsx",
     "components/memory/ReferenceSourceDelete.tsx",
-    "components/studio/ReferenceRepoDelete.tsx",
     "components/waiting/TicketWaitingOn.tsx",
 )
 
@@ -100,23 +100,20 @@ def test_no_confirm_dialog_caller_is_its_own_only_failure_surface(client_src: Pa
         "these ConfirmDialog callers suppress the error toast and never report a "
         "failure that arrives after the dialog was dismissed mid-flight, so that "
         f"failure reaches nobody: {offenders}. Wire useDismissedInFlightFailure "
-        "as ReferenceRepoDelete does, or drop meta.suppressErrorToast."
+        "as ReferenceSourceDelete does, or drop meta.suppressErrorToast."
     )
 
 
 def test_the_census_is_the_roster_the_criterion_settled(client_src: Path) -> None:
-    """Five call sites besides `TicketWaitingOn`'s, not the finding's seven."""
+    """Four call sites besides `TicketWaitingOn`'s, not the finding's seven."""
     assert [caller.path for caller in census(client_src)] == list(CENSUS)
-    assert len(CENSUS) - 1 == 5
+    assert len(CENSUS) - 1 == 4
 
 
-def test_both_migrated_callers_are_still_the_two_that_suppress(client_src: Path) -> None:
-    """The two permanent deletes, and only those, keep the failure inline."""
+def test_the_migrated_caller_is_still_the_one_that_suppresses(client_src: Path) -> None:
+    """The permanent delete, and only it, keeps the failure inline."""
     suppressing = [caller.path for caller in census(client_src) if caller.suppresses]
-    assert suppressing == [
-        "components/memory/ReferenceSourceDelete.tsx",
-        "components/studio/ReferenceRepoDelete.tsx",
-    ]
+    assert suppressing == ["components/memory/ReferenceSourceDelete.tsx"]
     assert all(caller.reports_dismissal for caller in census(client_src) if caller.suppresses), (
         "a suppressing caller must report a dismissed in-flight failure"
     )

@@ -122,7 +122,7 @@ def _runs(session: Session, ticket_id: str | None) -> list[AgentRun]:
     """Stage dispatches only.
 
     Two exclusions, both load-bearing. Rows with `agent_id == TRIAGE_AGENT_ID`
-    are Ticket Studio / Baxter chat turns built by hand in
+    are operator chat turns built by hand in
     `agent_turn_runner._start_run`; they never went through `start_run`, are not
     stage dispatches, and `RunService.list_runs` filters them out for the same
     reason. Counting them is precisely the wrong exhibit that made an earlier

@@ -1,20 +1,18 @@
-"""Ticket Studio can put a committed ticket on a chosen workflow (U4c)."""
-
-import json
+"""A ticket plan can put a committed ticket on a chosen workflow (U4c)."""
 
 import pytest
 from loregarden.core.workflow_loader import sync_workflow_templates
 from loregarden.models.domain import (
     Ticket,
-    TicketStudioSession,
+    TicketPlanDraftItem,
     WorkflowInstance,
     WorkflowTemplate,
     WorkItemType,
     Workspace,
 )
 from loregarden.services.tickets.ticket_dependencies import TicketDependencyService
-from loregarden.services.tickets.ticket_studio_service import TicketStudioService
 from sqlmodel import Session, select
+from tests.ticket_plan_helpers import PlanService, make_plan
 
 
 def _draft(**overrides):
@@ -63,17 +61,9 @@ def _ticket_by_title(db_session, ticket_ids, title):
     raise AssertionError(f"no committed ticket titled {title!r}")
 
 
-def _session_row(db_session: Session, workspace: Workspace, draft) -> TicketStudioSession:
-    row = TicketStudioSession(
-        workspace_id=workspace.id,
-        title="Import work",
-        brief="",
-        draft_json=json.dumps(draft),
-    )
-    db_session.add(row)
-    db_session.commit()
-    db_session.refresh(row)
-    return row
+def _plan(db_session: Session, draft, *, parent_ticket_id: str | None = None) -> str:
+    items = [TicketPlanDraftItem.model_validate(item) for item in draft]
+    return make_plan(db_session, items, title="Import work", parent_ticket_id=parent_ticket_id)
 
 
 def _committed_template(db_session: Session, ticket_id: str) -> str:
@@ -87,10 +77,9 @@ def _committed_template(db_session: Session, ticket_id: str) -> str:
 
 def test_draft_workflow_choice_is_applied_on_commit(client, db_session: Session):
     sync_workflow_templates(db_session)
-    workspace = db_session.exec(select(Workspace).where(Workspace.slug == "loregarden")).first()
-    row = _session_row(db_session, workspace, _draft(workflow_template_slug="extended-tdd"))
+    plan_id = _plan(db_session, _draft(workflow_template_slug="extended-tdd"))
 
-    result = TicketStudioService(db_session).commit_session(row.id)
+    result = PlanService(db_session).commit(plan_id)
 
     assert result.created_ticket_ids
     task = _ticket_by_title(db_session, result.created_ticket_ids, "Wire the import parser")
@@ -104,9 +93,9 @@ def test_without_a_choice_the_workspace_default_still_applies(client, db_session
     """Existing drafts carry no slug, so commit must keep working unchanged."""
     sync_workflow_templates(db_session)
     workspace = db_session.exec(select(Workspace).where(Workspace.slug == "loregarden")).first()
-    row = _session_row(db_session, workspace, _draft())
+    plan_id = _plan(db_session, _draft())
 
-    result = TicketStudioService(db_session).commit_session(row.id)
+    result = PlanService(db_session).commit(plan_id)
 
     task = _ticket_by_title(db_session, result.created_ticket_ids, "Wire the import parser")
     assigned = _committed_template(db_session, task.id)
@@ -117,11 +106,10 @@ def test_without_a_choice_the_workspace_default_still_applies(client, db_session
 def test_an_unknown_workflow_is_rejected_rather_than_silently_ignored(client, db_session: Session):
     """A typo'd slug must not commit a ticket onto the wrong pipeline quietly."""
     sync_workflow_templates(db_session)
-    workspace = db_session.exec(select(Workspace).where(Workspace.slug == "loregarden")).first()
-    row = _session_row(db_session, workspace, _draft(workflow_template_slug="no-such-template"))
+    plan_id = _plan(db_session, _draft(workflow_template_slug="no-such-template"))
 
     with pytest.raises(ValueError):
-        TicketStudioService(db_session).commit_session(row.id)
+        PlanService(db_session).commit(plan_id)
 
 
 def test_commit_adds_integration_review_child_with_sibling_dependency(client, db_session: Session):
@@ -130,18 +118,14 @@ def test_commit_adds_integration_review_child_with_sibling_dependency(client, db
     from loregarden.services.tickets.ticket_service import TicketService
 
     sync_workflow_templates(db_session)
-    workspace = db_session.exec(select(Workspace).where(Workspace.slug == "loregarden")).first()
-    # A session parent milestone keeps the feature from being parentless (no
+    # A plan parent milestone keeps the feature from being parentless (no
     # synthetic milestone), so exactly one review — the feature's — is created.
     milestone = TicketService(db_session).create_ticket(
         workspace_slug="loregarden", title="Parent milestone", work_item_type=WorkItemType.MILESTONE
     )
-    row = _session_row(db_session, workspace, _draft())
-    row.parent_ticket_id = milestone.id
-    db_session.add(row)
-    db_session.commit()
+    plan_id = _plan(db_session, _draft(), parent_ticket_id=milestone.id)
 
-    result = TicketStudioService(db_session).commit_session(row.id)
+    result = PlanService(db_session).commit(plan_id)
 
     reviews = [
         t

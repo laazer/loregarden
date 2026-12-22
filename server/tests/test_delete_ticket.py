@@ -20,7 +20,6 @@ from loregarden.models.domain import (
     Ticket,
     TicketDependency,
     TicketRelation,
-    TicketStudioSession,
 )
 from loregarden.models.domain.friction_tables import FrictionEvidence, FrictionLoop
 from loregarden.services.friction.orphans import FRICTION_LOOPS_KEEP_THEIR_EVIDENCE
@@ -136,7 +135,6 @@ def test_delete_ticket_leaves_no_row_pointing_at_it(client: TestClient, isolated
                 TicketDependency(ticket_id=neighbour["id"], depends_on_ticket_id=ticket.id),
                 TicketRelation(ticket_id=ticket.id, related_ticket_id=neighbour["id"]),
                 TicketRelation(ticket_id=neighbour["id"], related_ticket_id=ticket.id),
-                TicketStudioSession(workspace_id=ticket.workspace_id, parent_ticket_id=ticket.id),
             ]
         )
         session.commit()

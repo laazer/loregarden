@@ -6,6 +6,8 @@ DEBUGGER_AGENT_ID = "debugger"
 #: Reruns a blocked stage the orchestrator judged fixable without a person
 #: (lg-workflow-integrity-750). One turn, never a second; see services.block_repair.
 REPAIR_AGENT_ID = "repair"
+#: Breaks a brief or an oversized ticket into a tree of tickets.
+TICKET_SCOPER_AGENT_ID = "ticket_scoper"
 #: Agents the orchestrator itself pins on a stage through `next_agent`, though no
 #: stage declares them: the repair turn, and the debugger a failing-test gate
 #: hands over to. Dispatch honours them ahead of routing (`resolve_orchestrator_pin`).

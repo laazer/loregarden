@@ -51,10 +51,6 @@ class QueueSurface:
 #: someone made, not one nobody made: the conformance test refuses a surface
 #: that is neither registered nor named here.
 EXEMPT_SURFACES: dict[ChatSurface, str] = {
-    ChatSurface.TICKET_STUDIO: (
-        "no question cards and no background waits: its composer is the only sender, "
-        "and the composer waits for the reply"
-    ),
     ChatSurface.INITIATIVE_PLANNER: (
         "no question cards and no background waits: its composer is the only sender, "
         "and the composer waits for the reply"

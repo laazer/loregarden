@@ -1,5 +1,5 @@
 import pytest
-from loregarden.models.domain import TicketStudioDraftItem, WorkItemType
+from loregarden.models.domain import TicketPlanDraftItem, WorkItemType
 from loregarden.services.draft_hierarchy import (
     DraftHierarchyError,
     find_hierarchy_violations,
@@ -8,8 +8,8 @@ from loregarden.services.draft_hierarchy import (
 )
 
 
-def _item(ref: str, work_item_type: str, parent_ref: str | None = None) -> TicketStudioDraftItem:
-    return TicketStudioDraftItem(
+def _item(ref: str, work_item_type: str, parent_ref: str | None = None) -> TicketPlanDraftItem:
+    return TicketPlanDraftItem(
         ref=ref,
         work_item_type=WorkItemType(work_item_type),
         parent_ref=parent_ref,
@@ -270,11 +270,11 @@ def test_a_parentless_item_joins_the_initiative_root_instead_of_a_new_milestone(
     feature directly, and synthesizing a milestone beside the initiative put a root
     in the plan nobody planned (measured: three of them on one real scope turn)."""
     items = [
-        TicketStudioDraftItem(ref="init", work_item_type=WorkItemType.INITIATIVE, title="Plan"),
-        TicketStudioDraftItem(
+        TicketPlanDraftItem(ref="init", work_item_type=WorkItemType.INITIATIVE, title="Plan"),
+        TicketPlanDraftItem(
             ref="ms", work_item_type=WorkItemType.MILESTONE, parent_ref="init", title="Milestone"
         ),
-        TicketStudioDraftItem(ref="orphan", work_item_type=WorkItemType.FEATURE, title="Orphan"),
+        TicketPlanDraftItem(ref="orphan", work_item_type=WorkItemType.FEATURE, title="Orphan"),
     ]
 
     repaired = repair_draft_hierarchy(items, parent_type=None, root_title="Plan")
@@ -288,9 +288,9 @@ def test_a_parentless_item_joins_the_initiative_root_instead_of_a_new_milestone(
 def test_two_initiative_roots_still_get_the_old_treatment():
     """ "Under which initiative" has no answer with two of them, so nothing is moved."""
     items = [
-        TicketStudioDraftItem(ref="init-a", work_item_type=WorkItemType.INITIATIVE, title="A"),
-        TicketStudioDraftItem(ref="init-b", work_item_type=WorkItemType.INITIATIVE, title="B"),
-        TicketStudioDraftItem(ref="orphan", work_item_type=WorkItemType.FEATURE, title="Orphan"),
+        TicketPlanDraftItem(ref="init-a", work_item_type=WorkItemType.INITIATIVE, title="A"),
+        TicketPlanDraftItem(ref="init-b", work_item_type=WorkItemType.INITIATIVE, title="B"),
+        TicketPlanDraftItem(ref="orphan", work_item_type=WorkItemType.FEATURE, title="Orphan"),
     ]
 
     repaired = repair_draft_hierarchy(items, parent_type=None, root_title="Plan")

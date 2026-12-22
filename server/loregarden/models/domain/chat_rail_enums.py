@@ -1,5 +1,5 @@
 """Operator chat-rail vocabularies: the rails, whether a turn can act and why
-not, attachments, asides, and Ticket Studio prompt and session states."""
+not, attachments, and asides."""
 
 from enum import Enum, StrEnum
 
@@ -14,11 +14,6 @@ class ChatAttachmentKind(StrEnum):
 
     TEXT = "text"
     IMAGE = "image"
-
-
-class TicketStudioSessionStatus(str, Enum):
-    DRAFT = "draft"
-    COMMITTED = "committed"
 
 
 class BtwStatus(str, Enum):
@@ -39,14 +34,13 @@ class ChatSurface(StrEnum):
 
     Home and ticket triage are the same agent answering in two places; the
     surface is what tells a shared prompt block which one it is rendering for.
-    Branch triage and Ticket Studio are declared but not yet routed through the
-    shared blocks — they adopt them by passing their own member.
+    Branch triage is declared but not yet routed through the shared blocks — it
+    adopts them by passing its own member.
     """
 
     HOME = "home"
     TICKET_TRIAGE = "ticket_triage"
     BRANCH_TRIAGE = "branch_triage"
-    TICKET_STUDIO = "ticket_studio"
     INITIATIVE_PLANNER = "initiative_planner"
 
 
@@ -101,12 +95,3 @@ class ChatAdvisoryCause(StrEnum):
     RESEARCH_THREAD = "research_thread"
     #: A research thread on an adapter that cannot be held to read-only tools.
     ADAPTER_CANNOT_RESEARCH = "adapter_cannot_research"
-
-
-class StudioPromptMode(StrEnum):
-    """Which instructions close a Ticket Studio scoper prompt."""
-
-    CHAT = "chat"
-    CLARIFY = "clarify"
-    SCOPE = "scope"
-    SURVEY = "survey"
