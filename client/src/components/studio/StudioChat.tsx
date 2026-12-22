@@ -10,7 +10,7 @@ import {
 } from "../chat/ChatMessageActions";
 import { ComposerAttachButton } from "../chat/ComposerAttachments";
 import { ComposerCommandMenu } from "../chat/ComposerCommandMenu";
-import { ComposerNotes } from "../chat/ComposerNotes";
+import { ComposerStrip } from "../chat/ComposerStrip";
 import { DriveActivityRow } from "../chat/DriveActivityRow";
 import { GardenBed } from "../chat/GardenBed";
 import { LiveThinkingStream } from "../chat/LiveThinkingStream";
@@ -694,7 +694,7 @@ export function StudioChatComposer({
         .filter((name) => name !== "")
         .join(" ")}
     >
-      {commands ? <ComposerNotes commands={commands} /> : null}
+      {commands ? <ComposerStrip commands={commands} /> : null}
       {/*
         ux-ok: the drop path below is paired with a keyboard-reachable picker —
         ComposerAttachButton (client/src/components/chat/ComposerAttachments.tsx),

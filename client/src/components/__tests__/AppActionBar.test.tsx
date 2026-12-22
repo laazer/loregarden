@@ -499,7 +499,7 @@ it("shows Stopping… and refuses a second click", () => {
   expect(stopBtn).toBeDisabled();
 });
 
-it("keeps the composer typeable so /stop, /queue, and /note still work", () => {
+it("keeps the composer typeable so /stop and /queue still work", () => {
   mockResolver.mockReturnValue(
     bind({
       session: waitingSession({ kind: "baxter-home" }),

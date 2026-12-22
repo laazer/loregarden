@@ -10,30 +10,21 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
-import { ComposerNotes } from "../ComposerNotes";
+import { ComposerStrip } from "../ComposerStrip";
 import type { ComposerCommandsBinding } from "../../../hooks/useComposerCommands";
 import type { ComposerCommand } from "../../../lib/composerCommands";
 
 const COMMANDS: ComposerCommand[] = [
   { name: "help", aliases: [], summary: "List the commands", kind: "builtin" },
   { name: "queue", aliases: ["q"], summary: "Hold this message", kind: "builtin" },
-  { name: "note", aliases: [], summary: "Keep a post-it", kind: "builtin" },
 ];
 
-/** Only the fields `ComposerNotes` reads; the rest of the binding is the hook's. */
+/** Only the fields `ComposerStrip` reads; the rest of the binding is the hook's. */
 function binding(helpCommands: ComposerCommand[] | null): ComposerCommandsBinding {
   return {
-    notes: [],
-    draftNote: null,
     queued: [],
     helpCommands,
     closeHelp: jest.fn(),
-    setDraftNote: jest.fn(),
-    saveNote: jest.fn(),
-    updateNote: jest.fn(),
-    deleteNote: jest.fn(),
-    sendNote: jest.fn(),
-    sendNoteInNewChat: null,
     cancelQueued: jest.fn(),
   } as unknown as ComposerCommandsBinding;
 }
@@ -42,7 +33,7 @@ const REGION = "Composer slash commands";
 
 describe("the help strip's command list", () => {
   it("is a list, named, and a tab stop stepping back to Dismiss help — AC3", async () => {
-    render(<ComposerNotes commands={binding(COMMANDS)} />);
+    render(<ComposerStrip commands={binding(COMMANDS)} />);
 
     // `getByRole("list")`, not "group": a <ul> keeps its native `list` role so
     // it still announces "list, 3 items", which `group` would override.
@@ -57,7 +48,7 @@ describe("the help strip's command list", () => {
   });
 
   it("renders no labelled list while the help strip is closed — AC8", () => {
-    render(<ComposerNotes commands={binding(null)} />);
+    render(<ComposerStrip commands={binding(null)} />);
 
     // `helpCommands` is null exactly when the strip is closed, so there is
     // never a named list with nothing in it.
@@ -66,7 +57,7 @@ describe("the help strip's command list", () => {
 
   it("binds no key of its own, so Escape is untouched — AC9", () => {
     const bound = binding(COMMANDS);
-    render(<ComposerNotes commands={bound} />);
+    render(<ComposerStrip commands={bound} />);
 
     const list = screen.getByRole("list", { name: REGION });
     list.focus();

@@ -105,7 +105,7 @@ describe("parseDraft", () => {
   });
 
   it("keeps a multi-line body intact", () => {
-    expect(parseDraft("/note first\nsecond").body).toBe("first\nsecond");
+    expect(parseDraft("/queue first\nsecond").body).toBe("first\nsecond");
   });
 
   it("reports no command for ordinary text", () => {
@@ -116,7 +116,7 @@ describe("parseDraft", () => {
   });
 
   it("reports a bare command with an empty body", () => {
-    expect(parseDraft("/note")).toEqual({ command: "note", body: "" });
+    expect(parseDraft("/queue")).toEqual({ command: "queue", body: "" });
   });
 });
 
@@ -149,7 +149,6 @@ describe("BUILTIN_COMMANDS", () => {
     expect(BUILTIN_COMMANDS.map((command) => command.name)).toEqual([
       "help",
       "queue",
-      "note",
       "new",
       "fork",
       "clear",

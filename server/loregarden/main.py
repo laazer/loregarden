@@ -28,7 +28,6 @@ from loregarden.api import (
     chat_waits,
     ci,
     claude_login,
-    composer_notes,
     diff_review,
     docker_capacity,
     done_ticket_ship,
@@ -463,7 +462,6 @@ app.include_router(branch_triage.router, prefix="/api")
 app.include_router(baxter_chat.router, prefix="/api")
 app.include_router(baxter_chat.global_router, prefix="/api")
 app.include_router(baxter_chat.lookup_router, prefix="/api")
-app.include_router(composer_notes.router, prefix="/api")
 app.include_router(views.router, prefix="/api")
 app.include_router(system.router, prefix="/api")
 app.include_router(inbox.router, prefix="/api")

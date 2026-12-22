@@ -581,13 +581,6 @@ export function BaxterChatView({
     queueKey,
     isBusy: busy,
     onSend: (content, skill) => respond(content, skill),
-    onSendInNewChat: (content) => {
-      setGalleryTurns(null);
-      void chat.sendInNewChat(content).catch(() => {
-        // silent-ok: sendInNewChat is a mutation with meta.errorTitle, so the
-        // global MutationCache toast already reported the failure.
-      });
-    },
     // This is the one thread whose turn carries a skill to the agent.
     skillsEnabled: true,
     actions: commandActions,

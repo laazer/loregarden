@@ -21,7 +21,7 @@ import { ComposerAttachButton, ComposerAttachmentTray } from "./chat/ComposerAtt
 import { Button } from "./ui/Button";
 import { Input } from "./ui/Input";
 import { ComposerCommandMenu } from "./chat/ComposerCommandMenu";
-import { ComposerNotes } from "./chat/ComposerNotes";
+import { ComposerStrip } from "./chat/ComposerStrip";
 import { SendIcon } from "./chat/SendIcon";
 import { TriageModelModal } from "./TriageModelModal";
 import { runtimeSummaryLabel } from "./WorkspaceRuntimeFields";
@@ -220,15 +220,6 @@ export function AppActionBar() {
     queueKey,
     isBusy: Boolean(session?.isBusy),
     onSend: send,
-    onSendInNewChat: archive
-      ? (content) => {
-          setChatOpen(true);
-          void archive.sendInNewChat(content).catch(() => {
-            // silent-ok: sendInNewChat is a mutation with meta.errorTitle, so
-            // the global MutationCache toast already reported the failure.
-          });
-        }
-      : undefined,
     skillsEnabled: session?.kind === "baxter-home",
     actions: commandActions,
   });
@@ -335,8 +326,8 @@ export function AppActionBar() {
         />
       </Button>
 
-      <div className="app-action-bar-notes">
-        <ComposerNotes commands={commands} />
+      <div className="app-action-bar-strip">
+        <ComposerStrip commands={commands} />
       </div>
 
       {/* The composer and its sheet are one focus group: focus anywhere in it
