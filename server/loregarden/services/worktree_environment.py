@@ -75,8 +75,11 @@ from loregarden.models.domain import Workspace, WorktreeSetupSource
 from loregarden.services.git.git_subprocess import without_git_bindings
 from loregarden.services.toolchain_links import (
     NODE_LOCK,
+    NPM_INSTALL_RECORD,
+    VENV_RECORD,
     ManifestListingFailed,
     git_dir,
+    lock_declares_packages,
     parent_install_serves,
     tracked_manifests,
 )
@@ -197,8 +200,10 @@ class _Plan:
     #: What the steps leave behind, where that is known: the record is trusted
     #: only while every one of these exists.
     outputs: list[Path] = field(default_factory=list)
-    #: What the tree must hold once prepared, however it arrives (a copy of the
-    #: parent's, or a step): checked after every preparation.
+    #: The record each install the tree must hold leaves once it finished, however
+    #: it arrives (a copy of the parent's, or a step): checked after every
+    #: preparation. A record, not the directory: an interrupted install leaves
+    #: the directory.
     declared: list[Path] = field(default_factory=list)
 
 
@@ -343,7 +348,7 @@ def _detected(repo_path: Path, tree: Path) -> _Plan:
         source=WorktreeSetupSource.DETECTED if steps else WorktreeSetupSource.NONE,
         manifests=[*manifests, *node.manifests],
         outputs=[*outputs, *node.outputs],
-        declared=[*outputs, *node.declared],
+        declared=[*(venv / VENV_RECORD for venv in outputs), *node.declared],
     )
 
 
@@ -355,7 +360,9 @@ def _node_plan(repo_path: Path, tree: Path, tracked: set[str]) -> _Plan:
     declared: list[Path] = []
     for lock in sorted(path for path in tracked if Path(path).name == NODE_LOCK):
         project = Path(lock).parent
-        declared.append(tree / project / _NODE_MODULES)
+        if not lock_declares_packages(tree / lock):
+            continue
+        declared.append(tree / project / _NODE_MODULES / NPM_INSTALL_RECORD)
         if parent_install_serves(project, repo_path, tree):
             continue
         where = "" if str(project) == "." else str(project)
@@ -372,10 +379,10 @@ def _node_plan(repo_path: Path, tree: Path, tracked: set[str]) -> _Plan:
 
 
 def _missing(plan: _Plan, tree: Path) -> list[str]:
-    """What the tree's manifests declare and it does not have, relative to the tree."""
-    return sorted(
-        str(path.relative_to(tree)) for path in {*plan.declared, *plan.outputs} if not path.is_dir()
-    )
+    """Each install the tree's manifests declare and it does not hold finished, relative to the tree."""
+    absent = {record.parent for record in plan.declared if not record.is_file()}
+    absent.update(output for output in plan.outputs if not output.is_dir())
+    return sorted(str(path.relative_to(tree)) for path in absent)
 
 
 def _project_steps(

@@ -8,6 +8,7 @@ tree exists, is prepared, and is gone afterwards however the block ended.
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 
 import pytest
@@ -149,13 +150,14 @@ def test_an_environment_the_record_vouches_for_but_is_gone_is_installed_again(
         # Stands in for `uv venv` / `uv pip install`: what they leave is the .venv.
         runs.append(step.command)
         (where / step.dir / ".venv").mkdir(parents=True, exist_ok=True)
+        (where / step.dir / ".venv" / "pyvenv.cfg").write_text("home = /usr\n")
         return StepOutcome(dir=step.dir, command=step.command, returncode=0, seconds=0.0)
 
     monkeypatch.setattr(worktree_environment, "_run_step", install)
 
     first = provision_worktree(None, repo, tree)
     again = provision_worktree(None, repo, tree)
-    (tree / "py" / ".venv").rmdir()
+    shutil.rmtree(tree / "py" / ".venv")
     after_clean = provision_worktree(None, repo, tree)
 
     assert first.ok and not first.reused

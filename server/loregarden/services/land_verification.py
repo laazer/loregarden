@@ -60,6 +60,7 @@ from loregarden.services.capacity.capacity_line import OrchestrationLeaseKeepAli
 from loregarden.services.capacity.capacity_progress import PROGRESS_ENV, LeaseProgress, ProgressSync
 from loregarden.services.capacity.docker_capacity import CLASS_WEIGHTS, resolve_weights
 from loregarden.services.capacity.host_pressure import sample_host
+from loregarden.services.command_never_started import never_started
 from loregarden.services.fix_coverage_proof import coverage_check_command
 from loregarden.services.gates.gate_capacity import (
     GateCapacityUnavailable,
@@ -430,6 +431,19 @@ def run_verify_command(
             exit_code=returncode,
             output=output,
             detail=f"exit {returncode}: a command it runs was not found or not executable",
+        )
+    missing = never_started(argv, output) if returncode != 0 else None
+    if missing is not None:
+        # The runner itself did not load, so no test ran: a fact about the
+        # install, routed to a person, never to the repair turn FAILED arms
+        # (lg-build-verification-2758 was "the tests failed" on a missing jest).
+        return VerifyOutcome(
+            ok=False,
+            outcome=GateOutcome.UNAVAILABLE,
+            command=command,
+            exit_code=returncode,
+            output=output,
+            detail=f"exit {returncode}: {missing}, so no test ran",
         )
     if returncode != 0:
         return _failed(command, returncode, output)
@@ -811,11 +825,14 @@ def _land_base(repo_root: Path, candidate: str) -> str:
     return parent.stdout.strip()
 
 
+def verdict_words(outcome: GateOutcome) -> str:
+    """A refusal's verdict in the operator's words: "never ran" or "failed"."""
+    return _UNAVAILABLE_VERDICT if outcome is GateOutcome.UNAVAILABLE else _FAILED_VERDICT
+
+
 def _refusal(outcome: VerifyOutcome, *, lead: int) -> VerifyOutcome:
     """The refusal with the operator's words on it, sized to the block message."""
-    verdict = (
-        _UNAVAILABLE_VERDICT if outcome.outcome is GateOutcome.UNAVAILABLE else _FAILED_VERDICT
-    )
+    verdict = verdict_words(outcome.outcome)
     return VerifyOutcome(
         ok=False,
         outcome=outcome.outcome,
