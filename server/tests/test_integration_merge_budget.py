@@ -274,6 +274,24 @@ def test_a_usage_limit_that_names_its_reset_is_waited_out(tree: Tree):
     assert _retry_at(tree) == resets
 
 
+def test_a_harness_failure_with_no_time_on_it_sets_no_retry(tree: Tree):
+    tree.session.add(
+        AgentRun(
+            run_code="run_untimed",
+            ticket_id=tree.root.id,
+            workspace_id=tree.workspace.id,
+            agent_id="repair",
+            stage_key=INTEGRATION_MERGE_STAGE,
+            status=RunStatus.FAILED,
+            failure_kind=BlockKind.HARNESS,
+            start_head_sha=tree.tip,
+        )
+    )
+    tree.session.commit()
+
+    assert _retry_at(tree) is None
+
+
 def test_runs_from_before_the_kind_existed_count_as_neither(tree: Tree):
     _failed_run(tree, None, T0)
     _failed_run(tree, None, T0 + timedelta(minutes=1))
