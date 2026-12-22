@@ -19,7 +19,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 
-from loregarden.agents.cli_adapters import CliInvocation, session_resume_invocation
+from loregarden.agents.cli_adapters import session_resume_invocation
+from loregarden.agents.cli_invocation import CliInvocation
 from loregarden.dot_line import SYS
 from loregarden.models.domain import AgentRun, CliAdapter, RunStatus
 from loregarden.services.rework_resume import (
@@ -27,9 +28,9 @@ from loregarden.services.rework_resume import (
     record_cli_session,
     record_resume_fallback,
 )
-from loregarden.services.run_log_stream import RunLogStreamer
+from loregarden.services.runs.run_log_stream import RunLogStreamer
 from loregarden.services.session_prompt import keep_session_prompt
-from loregarden.services.stage_report import result_envelope
+from loregarden.services.stages.stage_report import result_envelope
 from sqlmodel import Session
 
 FRESH_STEM_SUFFIX = "-fresh"

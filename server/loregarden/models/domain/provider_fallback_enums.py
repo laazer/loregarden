@@ -32,6 +32,11 @@ class ProviderUnavailableCause(StrEnum):
     #: server error, a CLI crash, a CLI refusing to start. Marked for
     #: `PROVIDER_ERROR_COOLDOWN` only, so the provider is tried again on its own.
     PROVIDER_ERROR = "provider_error"
+    #: The account's plan does not include the model the run asked for
+    #: (`provider_errors.model_unavailable`): Codex on a ChatGPT account refusing
+    #: `gpt-5.5` with `model_not_found`, nine runs on 2026-12-03. Re-running
+    #: cannot change it; a person changes the model or the plan, then clears it.
+    MODEL_UNAVAILABLE = "model_unavailable"
 
 
 __all__ = ["ProviderUnavailableCause"]

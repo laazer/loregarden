@@ -22,7 +22,7 @@ and on `loregarden_record_visual_qa_result`, and both are satisfied today.
 from __future__ import annotations
 
 from loregarden.db.migration_utils import table_exists
-from loregarden.db.migrations_role_refresh import refresh_role_from_seed
+from loregarden.db.migrations_role_refresh import RoleRefresh, refresh_role_from_seed
 from loregarden.db.versions import migration
 from sqlalchemy import Connection
 
@@ -32,25 +32,21 @@ MIGRATION_ID = "20261206_surface_record_roles"
 #: (slug, seed role file, the new section's own sentinel). One entry per role
 #: whose rules changed, and no others: a third slug here is a role body rewritten
 #: by a migration nothing asked for.
-REFRESHES: tuple[tuple[str, str, str], ...] = (
-    (
-        "ui-design-decision",
+ROLES: dict[str, RoleRefresh] = {
+    "ui-design-decision": RoleRefresh(
         "agents/misc_agents/ui_design_decision_v1.md",
         "persuade | operate | read | experience",
     ),
-    (
-        "visual_qa",
+    "visual_qa": RoleRefresh(
         "agents/misc_agents/visual_qa_v1.md",
         "Amend the design record — do not report beside it",
     ),
-)
+}
 
 
 @migration("20261206_surface_record_roles", after="20261206_provider_fallback_chain")
 def m_surface_record_roles(conn: Connection) -> None:
     if not (table_exists(conn, "studio_agents") and table_exists(conn, "studio_agent_versions")):
         return
-    for slug, role_file, marker in REFRESHES:
-        refresh_role_from_seed(
-            conn, migration_id=MIGRATION_ID, slug=slug, role_file=role_file, marker=marker
-        )
+    for slug, row in ROLES.items():
+        refresh_role_from_seed(conn, migration_id=MIGRATION_ID, slug=slug, **row._asdict())

@@ -403,6 +403,16 @@ def _relative_reset(text: str, now: datetime) -> tuple[datetime | None, str] | N
 
 
 def _clock_reset(text: str, now: datetime) -> tuple[datetime | None, str] | None:
+    """A bare clock time: the next time this machine's clock reads it, after ``now``.
+
+    The CLI that printed it ran here and formats in this machine's local zone:
+    Codex's "try again at 5:10 PM" on 2026-12-03 came from runs ending at
+    16:17-16:21 New York time, and "2:20 PM" on 2026-12-05 from runs ending
+    10:25-11:59, each a few hours before the time it named. So the instant is
+    the next local occurrence, which is never more than a day away. Only a
+    time that cannot be misread resolves: "3" with no meridiem or minutes may
+    be a date or a count, and keeps no instant.
+    """
     match = _CLOCK_RESET.search(text)
     if not match:
         return None
@@ -411,7 +421,23 @@ def _clock_reset(text: str, now: datetime) -> tuple[datetime | None, str] | None
     if not (0 <= hour < 24 and 0 <= minute < 60):
         return None
     # Echo the provider's own spacing ("3pm", not "3 pm").
-    return None, " ".join(match.group("when").split())
+    wording = " ".join(match.group("when").split())
+    if not (match.group("ampm") or match.group("minute")):
+        return None, wording
+    return _next_local(now, hour, minute), wording
+
+
+def _next_local(now: datetime, hour: int, minute: int) -> datetime:
+    """The first instant after ``now`` at which local wall-clock time reads hour:minute."""
+    # Stored timestamps are naive UTC; read one as UTC, never as local time.
+    aware = now if now.tzinfo is not None else now.replace(tzinfo=timezone.utc)
+    local_now = aware.astimezone().replace(tzinfo=None)
+    candidate = local_now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    if candidate <= local_now:
+        candidate += timedelta(days=1)
+    # A naive datetime's `astimezone` reads it as local time with that day's offset,
+    # so a reset across a daylight-saving change still lands on the stated clock time.
+    return candidate.astimezone(timezone.utc)
 
 
 #: Most specific wording first — a message carrying a full date should not be

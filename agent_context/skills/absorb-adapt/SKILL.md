@@ -13,6 +13,18 @@ guess** (§1); **the DB is what runs — files are seed material** (§3); and
 **output goes to `loregarden_create_ticket` / `attach_artifact` /
 `append_learning`, never to a findings `.md`** (§4).
 
+**A rule enters a rules file (`CLAUDE.md`, `AGENTS.md`, a role body) only when the
+same mistake repeats or a review catches it.** One session's lesson goes to
+`loregarden_append_learning`, `loregarden_append_checkpoint` or the commit message.
+A rule a gate asserts is a pointer to that gate, and `agent_rules_budget_check.py`
+refuses a rules file over its byte budget, so name what a new rule displaces.
+
+**When it is a family, not friction:** friction that comes back after its fix
+lands, fixes outnumbering features, a climbing invariant count, or a request for
+a blunt "is this good work, what would you delete?" — use `fix-churn`: an honest
+audit with numbers, the cut, one lever per family, then a re-measure. A
+mechanical step goes to `vulcan`.
+
 ## 1. Read the telemetry before forming an opinion
 
 Loregarden observes its own runs, so most friction you would guess at is already
@@ -34,6 +46,12 @@ repo root); query it with `sqlite3`.
   counts the passes. The same invariant on several tickets is a writer the guard
   does not cover. Also look for repairs with no invariant behind them: a
   `fix(...)` commit whose state has no entry in `invariant_registry.py`.
+- **`agent_runs.tree_scans_json`** — searches that covered at least half the
+  repository instead of using the index, each with its command and `files`.
+  Count only rows with `tree_scans_recorded_at` set; earlier runs were never
+  looked at. `run_retrievals` is the other side: index lookups (`step='index'`)
+  and whole files charged to the run (`documents_granted`, `documents_refused`).
+  A stage that scans and never looks up is not being told where code is.
 - **`auto_fix_attempts`** — `attempt_number` by gate. A gate needing several
   self-heal attempts is a gate whose failure text agents cannot act on.
 - **`approvals`** — where humans intervene, and on what. **Trap:** auto-approved
@@ -61,9 +79,11 @@ a proposal reviewable.
 | One agent fails the same way | Its role/skill omits a rule | `studio_agents.role_body` / skill body |
 | Every agent invents one assumption | Upstream stage under-specifies | Upstream skill, ticket template |
 | A stage reroutes in a loop | Routing or gate feedback unreadable | `stages_json`, gate detail text |
+| Runs repeat a mistake no rule names | A rule is missing | A rules file, if it passes section 6 |
 | A mechanical step is still prompted | It should be code | Hand to the `vulcan` skill |
 | An invariant keeps re-entering | Its guard misses a writer | The writer, plus a prevention test that enumerates writers |
 | The same bad state fixed twice | Fixed per instance, no invariant | `invariant_registry.py` (CLAUDE.md "Fixing a bad state") |
+| A family keeps coming back after its fixes | Fixed per instance, no lever | Hand to the `fix-churn` skill |
 
 Prefer extending what exists. A role body that has grown a second job justifies
 a new agent; one that is merely long does not.
@@ -83,7 +103,7 @@ System-evolution work here most often fails by landing somewhere inert.
 - **A skill reaches an agent only if named** — a stage's `run.skill_name` or
   `studio_agents.default_skill`. A misspelled one raises `SkillNotFoundError`;
   an unreferenced one is dead weight. Bodies are truncated at
-  `SKILL_PROMPT_CAP` (3000 chars) when rendered into a prompt, so a long skill
+  `SKILL_PROMPT_CAP` ({{lg:threshold:SKILL_PROMPT_CAP}} chars) when rendered into a prompt, so a long skill
   silently loses its tail — keep the load-bearing part first.
 - **`alwaysApply: true` does nothing here** (Cursor convention). A common asset
   reaches an agent only if a role body says to read it or `executors/cli.py`

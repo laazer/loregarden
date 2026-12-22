@@ -22,8 +22,12 @@ STUCK_STATES = frozenset(
         FollowMainState.DIVERGED,
         FollowMainState.REFUSED,
         FollowMainState.GIT_FAILED,
+        FollowMainState.DEPS_FAILED,
     }
 )
+
+#: Outcomes where a landed change is waiting on work in flight to reload.
+WAITING_STATES = frozenset({FollowMainState.WAITING_FOR_IDLE, FollowMainState.HOLDING})
 
 
 @dataclass(frozen=True)
@@ -33,6 +37,8 @@ class FollowStatus:
     #: The checkout's head after this tick.
     head: str = ""
     at: str = ""
+    #: When the ticks that are still waiting began; "" when this one is not waiting.
+    waiting_since: str = ""
 
 
 def read_follow_status(repo_root: Path) -> FollowStatus | None:
@@ -52,6 +58,7 @@ def read_follow_status(repo_root: Path) -> FollowStatus | None:
             detail=data["detail"],
             head=data.get("head", ""),
             at=data.get("at", ""),
+            waiting_since=data.get("waiting_since", ""),
         )
     except (json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
         raise ValueError(f"{path} is not a follow-main status: {exc}") from exc

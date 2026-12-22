@@ -16,6 +16,7 @@ from loregarden.models.domain.path_claim_enums import (
 )
 from loregarden.services.path_claims import sibling_overlaps
 from loregarden.services.sibling_overlap_order import already_ordered
+from loregarden.services.tickets.ticket_dependencies import LazyWaitGraph
 from pydantic import BaseModel
 from sqlmodel import Session
 
@@ -70,13 +71,16 @@ def sibling_claims_view(session: Session, ticket: Ticket) -> SiblingClaimsView:
     operator has learned to dismiss the error styling.
     """
     read = sibling_overlaps(session, ticket)
+    # One graph for the whole card: `already_ordered` is asked once per sibling,
+    # and a view over no overlaps asks nothing and reads nothing.
+    waits = LazyWaitGraph(session)
     siblings = [
         SiblingClaim(
             ticket_id=overlap.sibling.id,
             external_id=overlap.sibling.external_id,
             title=overlap.sibling.title,
             state=overlap.sibling.state,
-            ordered=already_ordered(session, ticket.id, overlap.sibling.id),
+            ordered=already_ordered(session, ticket.id, overlap.sibling.id, waits=waits),
             paths=[
                 SharedPath(path=claim.path, source=claim.source)
                 for claim in sorted(overlap.shared, key=lambda c: (_SOURCE_ORDER[c.source], c.path))

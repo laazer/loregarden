@@ -29,7 +29,7 @@ from loregarden.models.domain.survey_enums import SurveyPassOutcome, SurveyPassS
 from loregarden.services.invariant_registry import FINISHED_PASSES_CLOSE_THEIR_CARRIER
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.reference_survey import carrier_settlement, feeder
-from loregarden.services.ticket_state_service import choose
+from loregarden.services.tickets.ticket_state_service import choose
 from loregarden.services.workflow_state import set_stage_status
 from loregarden.testing.factories import make_agent_run
 from sqlmodel import Session

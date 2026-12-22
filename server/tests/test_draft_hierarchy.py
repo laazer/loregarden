@@ -1,5 +1,5 @@
 import pytest
-from loregarden.models.domain import TicketStudioDraftItem, WorkItemType
+from loregarden.models.domain import TicketPlanDraftItem, WorkItemType
 from loregarden.services.draft_hierarchy import (
     DraftHierarchyError,
     find_hierarchy_violations,
@@ -8,8 +8,8 @@ from loregarden.services.draft_hierarchy import (
 )
 
 
-def _item(ref: str, work_item_type: str, parent_ref: str | None = None) -> TicketStudioDraftItem:
-    return TicketStudioDraftItem(
+def _item(ref: str, work_item_type: str, parent_ref: str | None = None) -> TicketPlanDraftItem:
+    return TicketPlanDraftItem(
         ref=ref,
         work_item_type=WorkItemType(work_item_type),
         parent_ref=parent_ref,
@@ -240,7 +240,9 @@ class TestFindHierarchyViolations:
         violations = find_hierarchy_violations([_item("t1", "task")], parent_type=None)
 
         assert len(violations) == 1
-        assert "must be a milestone or feature" in violations[0]
+        # An initiative is a legal draft root too, now that a plan decomposed from a
+        # brief produces one; a task at the root is still the one violation here.
+        assert "must be an initiative, milestone or feature" in violations[0]
 
     def test_root_is_checked_against_the_session_parent(self):
         violations = find_hierarchy_violations(
@@ -260,3 +262,38 @@ class TestFindHierarchyViolations:
         ]
 
         assert find_hierarchy_violations(items, parent_type=None) == []
+
+
+def test_a_parentless_item_joins_the_initiative_root_instead_of_a_new_milestone():
+    """A draft with an initiative root that leaves an item parentless has forgotten a
+    `parent_ref`, not asked for a second root: `VALID_HIERARCHY[INITIATIVE]` takes a
+    feature directly, and synthesizing a milestone beside the initiative put a root
+    in the plan nobody planned (measured: three of them on one real scope turn)."""
+    items = [
+        TicketPlanDraftItem(ref="init", work_item_type=WorkItemType.INITIATIVE, title="Plan"),
+        TicketPlanDraftItem(
+            ref="ms", work_item_type=WorkItemType.MILESTONE, parent_ref="init", title="Milestone"
+        ),
+        TicketPlanDraftItem(ref="orphan", work_item_type=WorkItemType.FEATURE, title="Orphan"),
+    ]
+
+    repaired = repair_draft_hierarchy(items, parent_type=None, root_title="Plan")
+
+    by_ref = {item.ref: item for item in repaired}
+    assert by_ref["orphan"].parent_ref == "init"
+    assert [item.ref for item in repaired if item.parent_ref is None] == ["init"]
+    assert sum(1 for item in repaired if item.work_item_type == WorkItemType.MILESTONE) == 1
+
+
+def test_two_initiative_roots_still_get_the_old_treatment():
+    """ "Under which initiative" has no answer with two of them, so nothing is moved."""
+    items = [
+        TicketPlanDraftItem(ref="init-a", work_item_type=WorkItemType.INITIATIVE, title="A"),
+        TicketPlanDraftItem(ref="init-b", work_item_type=WorkItemType.INITIATIVE, title="B"),
+        TicketPlanDraftItem(ref="orphan", work_item_type=WorkItemType.FEATURE, title="Orphan"),
+    ]
+
+    repaired = repair_draft_hierarchy(items, parent_type=None, root_title="Plan")
+
+    by_ref = {item.ref: item for item in repaired}
+    assert by_ref["orphan"].parent_ref not in {"init-a", "init-b"}

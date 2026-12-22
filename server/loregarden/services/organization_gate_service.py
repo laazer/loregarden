@@ -15,8 +15,10 @@ so this cannot drift from what they enforce.
 
 from __future__ import annotations
 
+import re
 import subprocess
 from collections.abc import Iterable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
@@ -181,9 +183,25 @@ def _run(argv: list[str]) -> subprocess.CompletedProcess[str]:
     )
 
 
-def _parse_findings(stdout: str) -> list[str]:
-    """The checkers print one ` - <finding>` line per violation."""
-    return [line[3:].strip() for line in stdout.splitlines() if line.startswith(" - ")]
+#: One violation, as the gates print it: most as ` - <finding>`, the
+#: silent-except and ceiling-marker gates as `   <path>:<line>: <why>`, and the
+#: TypeScript gates on stderr rather than stdout. Reading only the first shape
+#: on stdout left four of the seven gates' findings unread: the gate still
+#: failed, but with no findings it could not be narrowed to the lines a merge
+#: turn wrote (`integration_merge_agent._resolution_failures`), so a branch's
+#: own debt refused a resolution that added none (lor-shared-groundwork-52,
+#: 2026-12-02: `py_silent_except_check.py: failed (exit 1)`, no findings).
+_FINDING_LINE = re.compile(r"^(?: - (?P<listed>.+)| {3}(?P<located>\S+:\d+: .+))$")
+
+
+def _parse_findings(stdout: str, stderr: str = "") -> list[str]:
+    """Every violation the checker printed, on either stream, in order."""
+    findings: list[str] = []
+    for line in (stdout + "\n" + stderr).splitlines():
+        match = _FINDING_LINE.match(line)
+        if match:
+            findings.append((match["listed"] or match["located"]).strip())
+    return findings
 
 
 def _failure_message(completed: subprocess.CompletedProcess[str]) -> str:
@@ -211,7 +229,7 @@ def _checker_result(checker: str, argv: list[str]) -> CheckerResult:
     return CheckerResult(
         checker,
         ok=ok,
-        findings=_parse_findings(completed.stdout),
+        findings=_parse_findings(completed.stdout, completed.stderr),
         message="" if ok else _failure_message(completed),
     )
 
@@ -279,17 +297,22 @@ def check_repo(root: Path, scope: OrganizationScope, *, base: str = "") -> list[
     except (GateListError, OSError, subprocess.TimeoutExpired) as exc:
         # An empty list here would read as "every gate passed".
         return [CheckerResult(GATES_DISPATCHER, ok=False, message=f"could not list gates: {exc}")]
-    results = []
-    for checker in gates:
+
+    def run_gate(checker: str) -> CheckerResult:
         argv = _gate_argv(scripts, checker)
-        results.append(
-            CheckerResult(
+        if argv is None:
+            return CheckerResult(
                 checker, ok=False, message=f"no runner for {checker!r} (unknown file type)"
             )
-            if argv is None
-            else _checker_result(checker, [*argv, *common])
-        )
-    return results
+        return _checker_result(checker, [*argv, *common])
+
+    # The gates are independent read-only subprocesses: run together, a call
+    # takes the slowest gate's time rather than the sum (13.7s -> one gate's
+    # worth on this tree, 2026-12-19). `map` keeps the results in gate order.
+    if not gates:
+        return []
+    with ThreadPoolExecutor(max_workers=len(gates), thread_name_prefix="org-gate") as pool:
+        return list(pool.map(run_gate, gates))
 
 
 #: The file `install-workspace-hooks.sh` writes the hook block into.

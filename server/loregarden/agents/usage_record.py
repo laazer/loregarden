@@ -7,7 +7,8 @@ paths can record usage without importing the git / worktree chain that
 
 from __future__ import annotations
 
-from loregarden.agents.cli_adapters import CliAdapter, CliInvocation
+from loregarden.agents.cli_adapters import CliAdapter
+from loregarden.agents.cli_invocation import CliInvocation
 from loregarden.agents.run_usage import parse_run_usage, usage_status_for
 from loregarden.models.domain import AgentRun
 from loregarden.services import claude_rate_limit_events

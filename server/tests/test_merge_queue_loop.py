@@ -32,8 +32,8 @@ from loregarden.models.domain import (
     utcnow,
 )
 from loregarden.services import merge_queue_github, merge_queue_loop
-from loregarden.services.git_automation import StepResult
-from loregarden.services.git_merge_noco import MergeOutcome
+from loregarden.services.git.git_automation import StepResult
+from loregarden.services.git.git_merge_noco import MergeOutcome
 from loregarden.services.github_pr_listing import GitHubReadError
 from loregarden.services.merge_queue import Candidate, enqueue, retry, transition, withdraw
 from loregarden.services.merge_queue_cards import queue_card_title
@@ -42,8 +42,8 @@ from loregarden.services.merge_queue_github import RequiredChecksUnavailable, St
 from loregarden.services.merge_queue_loop import MergeQueueLoop, MergeVerdict, merge_verdict
 from loregarden.services.merge_queue_reports import MergeQueueStopCard
 from loregarden.services.merge_queue_stop_reasons import STOP_POLICIES
-from loregarden.services.pull_request_merge import MergeFailed
-from loregarden.services.ticket_pull_request import GhCheck
+from loregarden.services.pull_request_merge import MergeFailed, MergeUnanswered
+from loregarden.services.tickets.ticket_pull_request import GhCheck
 from sqlmodel import Session, select
 from tests.repo_templates import from_template
 
@@ -212,6 +212,10 @@ class FakeGitHub:
         return list(self.required)
 
     def commit_checks(self, sha: str) -> list[GhCheck]:
+        # GitHub answers 422 "No commit found for SHA" for a commit it has never
+        # had, which is every local-only sha (lg-carry-product-3277).
+        if not _origin_has(self.origin, sha):
+            raise GitHubReadError(f"GitHub has no commit {sha[:12]}")
         return list(self.checks.get(sha, []))
 
     def read_pull_request(self, number: int) -> StagedPullRequest:
@@ -294,6 +298,21 @@ def _admit(
     )
 
 
+def _origin_has(origin, sha: str) -> bool:
+    """Whether the remote has ``sha`` at all, the way GitHub knows a commit."""
+    import subprocess
+
+    return (
+        subprocess.run(
+            ["git", "cat-file", "-e", f"{sha}^{{commit}}"],
+            cwd=origin,
+            check=False,
+            capture_output=True,
+        ).returncode
+        == 0
+    )
+
+
 def _enqueue(
     session, workspace, github, ticket, *, pr: int, branch: str, head: str
 ) -> MergeQueueEntry:
@@ -309,6 +328,7 @@ def _enqueue(
             pr_head_branch=publish,
             source_branch=branch,
             head_sha=head,
+            pr_head_sha=head,
             base_branch="main",
         ),
     )
@@ -753,6 +773,43 @@ def test_an_entry_withdrawn_under_the_loop_is_left_alone(session, workspace, git
     assert any("withdrawn" in action for action in report.actions)
 
 
+def test_a_fix_committed_on_the_branch_while_it_waits_is_staged_instead_of_the_admitted_tip(
+    session, workspace, repo, github, entry
+):
+    """lg-carry-product-3349: a tree entry re-reads its branch, as a PR re-reads its author's."""
+    admitted = entry.head_sha
+    repair = commit_file(repo, ENTRY_BRANCH, "ci-repair.txt", "the fix CI asked for\n")
+    assert repair != admitted
+
+    _cycle(session, workspace, github)  # staging sees the branch moved: adopt
+    session.refresh(entry)
+    assert entry.state is MergeQueueState.QUEUED
+    assert entry.head_sha == repair
+
+    _cycle(session, workspace, github)  # stage the adopted tip
+    session.refresh(entry)
+
+    assert entry.state is MergeQueueState.TESTING, entry.detail
+    assert "ci-repair.txt" in _staged_names(repo, entry.staged_sha)
+
+
+def test_a_branch_whose_tip_cannot_be_read_holds_the_entry_instead_of_staging_it(
+    session, workspace, repo, github, entry
+):
+    git(repo, "branch", "-D", ENTRY_BRANCH)
+
+    _cycle(session, workspace, github)
+    session.refresh(entry)
+
+    assert entry.state is MergeQueueState.QUEUED
+    assert not entry.staged_sha
+    assert ENTRY_BRANCH in entry.detail and "no tip" in entry.detail
+
+
+def _staged_names(repo: Path, sha: str) -> set[str]:
+    return set(git(repo, "ls-tree", "-r", "--name-only", sha).splitlines())
+
+
 def test_the_loop_only_merges_the_candidate_onto_the_base(
     session, workspace, repo, origin, github, entry
 ):
@@ -958,6 +1015,16 @@ def _case_merge_refused(session, workspace, github, entry, stack):
     _cycle(session, workspace, github)
 
 
+def _case_merge_unanswered(session, workspace, github, entry, stack):
+    _staged(session, workspace, github, entry)
+    transition(session, entry, MergeQueueState.TESTING, auto_retries=SPENT)
+    github.pass_everything = True
+    stack.enter_context(
+        mock.patch.object(github, "merge", side_effect=MergeUnanswered("HTTP 502: Bad Gateway"))
+    )
+    _cycle(session, workspace, github)
+
+
 def _case_merge_unconfirmed(session, workspace, github, entry, stack):
     _staged(session, workspace, github, entry)
     github.pass_everything = True
@@ -997,6 +1064,7 @@ STOP_CASES = {
     MergeQueueStopReason.FLAKY_CHECK_FAILED: _case_flaky,
     MergeQueueStopReason.TREE_MISMATCH: _case_tree_mismatch,
     MergeQueueStopReason.MERGE_REFUSED: _case_merge_refused,
+    MergeQueueStopReason.MERGE_UNANSWERED: _case_merge_unanswered,
     MergeQueueStopReason.MERGE_UNCONFIRMED: _case_merge_unconfirmed,
     MergeQueueStopReason.LANDED_DIFFERENT_TREE: _case_landed_different_tree,
     MergeQueueStopReason.CLOSED_OUTSIDE_QUEUE: _case_closed_outside,
@@ -1113,3 +1181,34 @@ def test_a_persons_retry_gives_the_automatic_retries_back(session, workspace, gi
 
     assert retried.state is MergeQueueState.QUEUED
     assert retried.auto_retries == 0
+
+
+def test_a_tree_whose_work_the_remote_never_had_still_gates_on_its_prs_checks(
+    session, workspace, repo, github, entry
+):
+    """The stand-in is read off the PR's head, not the local integration tip.
+
+    `head_sha` for a tree is the local branch; the remote only has the cut on
+    `publish/<branch>`. Asking GitHub for the local tip's checks answered "No
+    commit found for SHA" and held loremaker#63 on `github_unreachable` until
+    its checks timed out, with the staged commit green (lg-carry-product-3277).
+    """
+    published = entry.admitted_head_sha
+    local_only = commit_file(repo, ENTRY_BRANCH, "local-only.txt", "never pushed")
+    assert not _origin_has(github.origin, local_only)
+    entry.head_sha = local_only
+    session.add(entry)
+    session.commit()
+    github.no_rulesets = True
+    github.checks[published] = [_check("claude-review", "SUCCESS")]
+
+    _cycle(session, workspace, github)
+    session.refresh(entry)
+    assert entry.state is MergeQueueState.TESTING
+    assert entry.wait is not MergeQueueWait.GITHUB_UNREACHABLE
+
+    github.checks[entry.staged_sha] = [_check("claude-review", "SUCCESS")]
+    _cycle(session, workspace, github)
+    session.refresh(entry)
+
+    assert entry.state is MergeQueueState.MERGED

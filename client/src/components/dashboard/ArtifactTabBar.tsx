@@ -14,6 +14,7 @@ const TAB_LABELS: Record<ArtifactTab, string> = {
   pr: "PR",
   approvals: "Approvals",
   hive: "Hive",
+  chat: "Chat",
   monitor: "Monitor",
 };
 

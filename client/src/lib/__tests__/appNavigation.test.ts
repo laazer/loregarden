@@ -1,4 +1,6 @@
 import {
+  gateStudioPath,
+  gateStudioTargetFromPath,
   artifactTabFromPath,
   machinePath,
   machineTabFromPath,
@@ -11,12 +13,14 @@ import {
   studioPath,
   studioResourceFromPath,
   studioSectionFromPath,
-  studioTicketSessionPath,
   studioWorkflowPath,
   ticketIdFromPath,
   ticketPath,
   viewIdFromPath,
   viewPath,
+  workspaceMetricsPath,
+  workspaceMetricsSlugFromPath,
+  workspaceSlugFromPath,
   workspacesPath,
   workspacesTabFromPath,
 } from "../appNavigation";
@@ -65,6 +69,14 @@ describe("appNavigation", () => {
     expect(workspacesTabFromPath("/workspaces/instancesx")).toBe("workspaces");
   });
 
+  it("round-trips a workspace's Metrics path, which is not its dashboard", () => {
+    expect(workspaceMetricsPath("lore eden")).toBe("/workspaces/lore%20eden/metrics");
+    expect(workspaceMetricsSlugFromPath(workspaceMetricsPath("lore eden"))).toBe("lore eden");
+    expect(workspaceSlugFromPath(workspaceMetricsPath("blobert"))).toBeNull();
+    expect(workspaceMetricsSlugFromPath("/workspaces/blobert")).toBeNull();
+    expect(pageFromPath(workspaceMetricsPath("blobert"))).toBe("workspaces");
+  });
+
   it("falls back to home for unknown paths", () => {
     expect(pageFromPath("/unknown")).toBe("home");
   });
@@ -104,14 +116,12 @@ describe("appNavigation", () => {
     expect(studioPath("agents")).toBe("/studio/agents");
     expect(studioPath("workflows")).toBe("/studio/workflows");
     expect(studioSectionFromPath("/studio/workflows")).toBe("workflows");
-    expect(studioSectionFromPath("/studio/tickets")).toBe("tickets");
     expect(studioSectionFromPath("/studio")).toBe("agents");
     expect(studioAgentPath("planner")).toBe("/studio/agents/planner");
     expect(studioAgentNewPath()).toBe("/studio/agents/new");
     expect(studioWorkflowPath("loregarden-tdd")).toBe("/studio/workflows/loregarden-tdd");
-    expect(studioTicketSessionPath("session-42")).toBe("/studio/tickets/session-42");
     expect(studioResourceFromPath("/studio/agents/planner")).toBe("planner");
-    expect(studioResourceFromPath("/studio/tickets/new")).toBe("new");
+    expect(studioResourceFromPath("/studio/workflows/new")).toBe("new");
     expect(studioResourceFromPath("/studio/agents")).toBeNull();
   });
 
@@ -119,6 +129,15 @@ describe("appNavigation", () => {
     expect(studioPath("gates")).toBe("/studio/gates");
     expect(studioSectionFromPath("/studio/gates")).toBe("gates");
     expect(studioSectionFromPath("/studio/gates/anything")).toBe("gates");
+  });
+
+  it("tells the gates index from the workspace-wide editor", () => {
+    const index = { workspaceSlug: "blobert", workflowSlug: null, controlId: null };
+    expect(gateStudioPath(index)).toBe("/studio/gates/blobert");
+    expect(gateStudioTargetFromPath("/studio/gates/blobert")).toEqual(index);
+    expect(gateStudioPath({ ...index, workspaceWide: true })).toBe("/studio/gates/blobert/_");
+    expect(gateStudioTargetFromPath("/studio/gates/blobert/_")).toEqual({ ...index, workspaceWide: true });
+    expect(gateStudioTargetFromPath("/studio/gates/blobert/tdd").workspaceWide).toBeUndefined();
   });
 
   it("reads a view id off its route, decoded", () => {

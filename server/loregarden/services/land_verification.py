@@ -35,22 +35,17 @@ passing silently.
 
 from __future__ import annotations
 
-import json
 import logging
 import os
 import shlex
-import shutil
 import signal
 import subprocess
-import tempfile
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from loregarden.models.domain import (
-    Artifact,
-    ArtifactKind,
     DockerFootprint,
     GateOutcome,
     OrchestrationRun,
@@ -60,20 +55,26 @@ from loregarden.models.domain import (
 )
 from loregarden.services.artifact_service import BLOCKING_ISSUE_INLINE_LIMIT
 from loregarden.services.branch_names import resolve_ticket_branch
-from loregarden.services.capacity_environment import REPO_ROOT_ENV, grant_environment
-from loregarden.services.capacity_line import OrchestrationLeaseKeepAlive
-from loregarden.services.capacity_progress import PROGRESS_ENV, LeaseProgress, ProgressSync
-from loregarden.services.docker_capacity import CLASS_WEIGHTS, resolve_weights
-from loregarden.services.gate_capacity import (
+from loregarden.services.capacity.capacity_environment import REPO_ROOT_ENV, grant_environment
+from loregarden.services.capacity.capacity_line import OrchestrationLeaseKeepAlive
+from loregarden.services.capacity.capacity_progress import PROGRESS_ENV, LeaseProgress, ProgressSync
+from loregarden.services.capacity.docker_capacity import CLASS_WEIGHTS, resolve_weights
+from loregarden.services.capacity.host_pressure import sample_host
+from loregarden.services.fix_coverage_proof import coverage_check_command
+from loregarden.services.gates.gate_capacity import (
     GateCapacityUnavailable,
     GateLease,
     acquire_gate_capacity,
 )
-from loregarden.services.gate_runner import GATE_EX_UNAVAILABLE, strip_ansi
-from loregarden.services.git_automation_config import resolve_git_automation
-from loregarden.services.git_subprocess import run_git, scrubbed_git_env
+from loregarden.services.gates.gate_runner import GATE_EX_UNAVAILABLE, strip_ansi
+from loregarden.services.git.git_automation_config import resolve_git_automation
+from loregarden.services.git.git_subprocess import run_git, scrubbed_git_env
+from loregarden.services.land_verify_checkouts import LAND_VERIFY_HOLDER_PREFIX
+from loregarden.services.land_verify_inputs import InputParts, verification_inputs
+from loregarden.services.land_verify_label import LAND_VERIFY_TRANSITION
 from loregarden.services.target_branch import target_branch_name
-from loregarden.services.toolchain_links import link_ignored_toolchains
+from loregarden.services.tree_fix_section import ticket_fix_section
+from loregarden.services.tree_preparation import prepare_tree, throwaway_tree
 from loregarden.services.workspace_paths import resolve_workspace_root
 from sqlmodel import Session, col, select
 
@@ -96,10 +97,6 @@ LAND_VERIFY_TIMEOUT_SECONDS = 2700
 #: How long the capacity lease is held for, with the same reasoning.
 _LEASE_TTL_SECONDS = LAND_VERIFY_TIMEOUT_SECONDS + 300
 
-#: The gate transition a land verification's capacity lease is held under. The
-#: lease is how anyone outside this thread learns a landing is in line or
-#: running its tests (`landing_status`), so the name is shared, not re-spelled.
-LAND_VERIFY_TRANSITION = "land-verify"
 
 #: Where the configured commands learn what the land adds: the target's tip,
 #: which is the candidate merge's first parent. `server-tests.sh` reads it as
@@ -171,6 +168,14 @@ class VerifyOutcome:
 
 
 @dataclass(frozen=True)
+class _Coverage:
+    """The PR text a candidate must prove its fix coverage for, and the title it goes under."""
+
+    title: str
+    body: str
+
+
+@dataclass(frozen=True)
 class LandVerifier:
     """The `merge_tips` verifier for one ticket, and what to say if it checked nothing.
 
@@ -188,6 +193,11 @@ class LandVerifier:
 
     note: str
     verify: Callable[[str], VerifyOutcome]
+    #: What the verdict depends on besides the tips (`land_verify_inputs`),
+    #: read when the verifier was built, before anything ran: the receipt files
+    #: it so a refusal stands only while these are unchanged. Empty when no
+    #: verification is configured, which never refuses.
+    inputs: InputParts = field(default_factory=dict, compare=False)
     #: Every (candidate, verdict) this verifier produced, in order. A list
     #: because the dataclass is frozen and the verdict is only known once
     #: `merge_tips` has written the candidate; `compare=False` so an accumulated
@@ -206,11 +216,21 @@ class LandVerifier:
         return self.verdicts[-1] if self.verdicts else None
 
 
-def land_verifier(session: Session, ticket: Ticket, workspace: Workspace) -> LandVerifier:
+def land_verifier(
+    session: Session,
+    ticket: Ticket,
+    workspace: Workspace,
+    *,
+    fix_coverage: str | None = None,
+) -> LandVerifier:
     """The verification this ticket's land must pass, as `merge_tips` wants it.
 
     Resolves the workspace's (and the ticket's) configuration once, here, so the
     candidate-shaped callback it returns needs nothing but a sha.
+
+    ``fix_coverage`` is the PR text whose "Fix coverage" section the candidate
+    must prove (`fix_coverage_proof`): a publish passes its whole PR body; a
+    landing passes nothing and proves the ticket's own block.
     """
     automation = resolve_git_automation(workspace, ticket)
     repo_root = resolve_workspace_root(workspace)
@@ -232,6 +252,18 @@ def land_verifier(session: Session, ticket: Ticket, workspace: Workspace) -> Lan
             ),
         )
 
+    coverage = _Coverage(
+        title=f"{ticket.external_id}: {ticket.title}",
+        body=ticket_fix_section(session, ticket) if fix_coverage is None else fix_coverage,
+    )
+    inputs = verification_inputs(
+        workspace,
+        repo_root,
+        commands=automation.land_verify_commands,
+        footprint=str(automation.land_verify_capacity_footprint),
+        coverage_body=coverage.body,
+    )
+
     def verify(candidate: str) -> VerifyOutcome:
         outcome = _verify_candidate(
             session,
@@ -242,16 +274,52 @@ def land_verifier(session: Session, ticket: Ticket, workspace: Workspace) -> Lan
             commands=automation.land_verify_commands,
             footprint=automation.land_verify_capacity_footprint,
             lead=lead,
+            coverage=coverage,
         )
         return outcome
 
-    return LandVerifier(note="", verify=verify)
+    return LandVerifier(note="", verify=verify, inputs=inputs)
+
+
+def current_inputs(session: Session, ticket: Ticket, workspace: Workspace) -> InputParts:
+    """What a landing of ``ticket`` would be verified against now, read without running it.
+
+    The same inputs `land_verifier` files on the receipt of a landing (whose
+    fix coverage is always the ticket's own); empty when the workspace verifies
+    nothing, where no refusal can exist to compare against.
+    """
+    automation = resolve_git_automation(workspace, ticket)
+    if not automation.land_verify_commands:
+        return {}
+    return verification_inputs(
+        workspace,
+        resolve_workspace_root(workspace),
+        commands=automation.land_verify_commands,
+        footprint=str(automation.land_verify_capacity_footprint),
+        coverage_body=ticket_fix_section(session, ticket),
+    )
+
+
+AMBIENT_SELECTION_OVERRIDES = ("LOREGARDEN_FULL_TESTS", "LOREGARDEN_CLI_ADAPTER")
+"""Ambient names that make a verify command do something the landing did not ask for.
+
+A landing names its own selection through `LAND_BASE_ENV`, which `server-tests.sh`
+narrows on — but `LOREGARDEN_FULL_TESTS` beats it in the same script, so a landing
+started from a shell (or a pre-push hook) that set it runs all 24,000 tests inside
+the 901s land deadline instead of the handful its diff reaches.
+`LOREGARDEN_CLI_ADAPTER` is pytest's own stub (`conftest.force_local_cli_adapter`),
+set with `monkeypatch.setenv` and therefore in `os.environ` for every subprocess a
+test spawns; the nested run reads it before import, so `settings.cli_adapter` comes
+up `local` where the real one ships `claude`. lg-carry-product-3384.
+"""
 
 
 def _verify_base_env() -> dict[str, str]:
-    """The ambient environment minus what names a checkout other than `cwd`."""
+    """The ambient environment minus what names a checkout, or a run, other than this one."""
     env = scrubbed_git_env()
     env.pop(REPO_ROOT_ENV, None)
+    for name in AMBIENT_SELECTION_OVERRIDES:
+        env.pop(name, None)
     return env
 
 
@@ -364,15 +432,42 @@ def run_verify_command(
             detail=f"exit {returncode}: a command it runs was not found or not executable",
         )
     if returncode != 0:
+        return _failed(command, returncode, output)
+    return VerifyOutcome(
+        ok=True, outcome=GateOutcome.PASSED, command=command, exit_code=0, output=output
+    )
+
+
+def _failed(command: str, returncode: int, output: str) -> VerifyOutcome:
+    """A red, FAILED unless the host was past its limit when it ended.
+
+    `capacity run` already reads a red taken at the host's limit as the
+    machine's (`capacity_run.classify_end`); this verifier never asked, so a
+    suite whose wall-clock budgets ran out at load 21 per cpu came back as "the
+    tests failed" and filed a publish card naming the code three times
+    (lg-carry-product-817). It still refuses — nothing unverified lands — but as
+    UNAVAILABLE, which routes to a person rather than arming a repair turn
+    against code that may be fine, and says what the host read.
+    """
+    reading = sample_host()
+    if reading.at_limit:
         return VerifyOutcome(
             ok=False,
-            outcome=GateOutcome.FAILED,
+            outcome=GateOutcome.UNAVAILABLE,
             command=command,
             exit_code=returncode,
             output=output,
+            detail=(
+                f"exit {returncode} while the host was at its limit ({reading.describe()}), "
+                "so the red says nothing about the code"
+            ),
         )
     return VerifyOutcome(
-        ok=True, outcome=GateOutcome.PASSED, command=command, exit_code=0, output=output
+        ok=False,
+        outcome=GateOutcome.FAILED,
+        command=command,
+        exit_code=returncode,
+        output=output,
     )
 
 
@@ -466,6 +561,7 @@ def _verify_candidate(
     commands: list[str],
     footprint: DockerFootprint,
     lead: int,
+    coverage: _Coverage,
 ) -> VerifyOutcome:
     """Run every configured command against `candidate`, stopping at the first refusal.
 
@@ -473,27 +569,55 @@ def _verify_candidate(
     — so a runner that reads only the first entry verifies the cheap half of it,
     and one that lets a later pass overwrite an earlier failure verifies none of
     it. The first command that does not pass decides.
+
+    The checkout is cut in a holder whose lock this process holds until it
+    returns (`temp_holders.held_holder`): a process killed before its `finally`
+    removes the checkout leaves the lock free, and the reconcile pass reclaims
+    the checkout and its registration by it (lg-workflow-integrity-3252).
     """
-    holder = Path(tempfile.mkdtemp(prefix="loregarden-land-verify-"))
-    tree = holder / "tree"
-    added = run_git(
-        ["worktree", "add", "--detach", str(tree), candidate],
-        cwd=str(repo_root),
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    if added.returncode != 0:
-        shutil.rmtree(holder, ignore_errors=True)
-        words = (added.stderr or added.stdout or "git worktree add failed").strip()
-        return _refusal(
-            VerifyOutcome(ok=False, outcome=GateOutcome.UNAVAILABLE, detail=words), lead=lead
+    # Prepared inside `_verify_in`, under the lease the suite holds, not here.
+    with throwaway_tree(
+        repo_root,
+        candidate,
+        prefix=LAND_VERIFY_HOLDER_PREFIX,
+        workspace=workspace,
+        prepare=False,
+    ) as cut:
+        if cut.path is None or cut.holder is None:
+            return _refusal(
+                VerifyOutcome(ok=False, outcome=GateOutcome.UNAVAILABLE, detail=cut.refusal),
+                lead=lead,
+            )
+        return _verify_in(
+            session,
+            ticket,
+            workspace,
+            holder=cut.holder,
+            tree=cut.path,
+            repo_root=repo_root,
+            candidate=candidate,
+            commands=commands,
+            footprint=footprint,
+            lead=lead,
+            coverage=coverage,
         )
 
-    # The same toolchain a ticket worktree gets. Without it every suite that
-    # drives a client gate found no node_modules, and from 2026-11-02 every
-    # landing in loregarden was refused on `test_ts_org_gate_cache` (84 of 84).
-    link_ignored_toolchains(repo_root, tree)
+
+def _verify_in(
+    session: Session,
+    ticket: Ticket,
+    workspace: Workspace,
+    *,
+    holder: Path,
+    tree: Path,
+    repo_root: Path,
+    candidate: str,
+    commands: list[str],
+    footprint: DockerFootprint,
+    lead: int,
+    coverage: _Coverage,
+) -> VerifyOutcome:
+    """`_verify_candidate` in the tree it cut; `throwaway_tree` removes both."""
     try:
         # A passing verdict carries the last command it ran and the output of
         # every one of them. `VerifyOutcome(ok=True, outcome=PASSED)` on its own
@@ -503,7 +627,11 @@ def _verify_candidate(
         said: list[str] = []
         ran = ""
         progress = holder / "progress.json"
-        extra_env = {PROGRESS_ENV: str(progress)}
+        # Pin the subprocess's repo root to `tree`: the server's own ambient
+        # LOREGARDEN_REPO_ROOT would otherwise be inherited and win over cwd in
+        # server/tests/repo_paths.find_repo_root, pointing this landing worktree's
+        # rerun at the primary checkout's fixtures instead of its own.
+        extra_env = {PROGRESS_ENV: str(progress), "LOREGARDEN_REPO_ROOT": str(tree)}
         base = _land_base(repo_root, candidate)
         if base:
             extra_env[LAND_BASE_ENV] = base
@@ -520,10 +648,29 @@ def _verify_candidate(
             ) as lease,
             _syncing_progress(session, lease, progress),
         ):
-            for index, command in enumerate(commands, start=1):
+            # What a ticket tree gets (`tree_preparation`), installed under the
+            # lease the suite holds. A suite run without it reports `No module
+            # named …` or a missing `node_modules` as a test failure, which is a
+            # refusal no agent can fix (84 of 84 loregarden landings from
+            # 2026-11-02, before the dependencies were linked here).
+            _announce(progress, "installing the tree's environments")
+            environment = prepare_tree(repo_root, tree, workspace)
+            if not environment.ok:
+                return _refusal(
+                    VerifyOutcome(
+                        ok=False,
+                        outcome=GateOutcome.UNAVAILABLE,
+                        detail=environment.describe_failure(),
+                    ),
+                    lead=lead,
+                )
+            # The fix-coverage proof first: it reads files and takes a second,
+            # and its finding is the cheapest refusal to act on.
+            proof = coverage_check_command(tree, holder, title=coverage.title, body=coverage.body)
+            for index, command in enumerate([proof, *commands] if proof else commands, start=1):
                 # Ours first, so the lease names the command even when it never
                 # reports; a command that does (server-tests.sh) overwrites it.
-                _announce(progress, f"{command} ({index}/{len(commands)})")
+                _announce(progress, f"{command} ({index}/{len(commands) + bool(proof)})")
                 outcome = run_verify_command(
                     command, tree, footprint=footprint, extra_env=extra_env
                 )
@@ -544,28 +691,6 @@ def _verify_candidate(
         return _refusal(
             VerifyOutcome(ok=False, outcome=GateOutcome.UNAVAILABLE, detail=str(exc)), lead=lead
         )
-    finally:
-        # In `finally` because a worktree left at a refused candidate is a ref
-        # nothing prunes, and refusals repeat. It must not raise over the verdict
-        # it is cleaning up after, so a failure is logged rather than returned —
-        # but it IS logged: a `worktree remove` that quietly does nothing leaks
-        # one tree per refusal, which is the thing this block exists to stop.
-        removed = run_git(
-            ["worktree", "remove", "--force", str(tree)],
-            cwd=str(repo_root),
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-        if removed.returncode != 0:
-            logger.warning(
-                "land verification could not remove its worktree at %s (%s); "
-                "`git worktree prune` in %s will clear it",
-                tree,
-                (removed.stderr or removed.stdout or "git gave no reason").strip(),
-                repo_root,
-            )
-        shutil.rmtree(holder, ignore_errors=True)
 
 
 @contextmanager
@@ -759,102 +884,25 @@ def _trailing(output: str, *, room: int) -> list[str]:
     spent = 0
     for line in reversed(output.strip().splitlines()[-_INLINE_OUTPUT_LINES:]):
         stripped = line.strip()
-        if not stripped or spent + 1 + len(stripped) > room:
+        # A blank line inside the tail is skipped, not an end: pytest puts one
+        # between its last test and its summary, and ending there spent the
+        # excerpt on the blank and kept neither.
+        if not stripped:
+            continue
+        left = room - spent - 1
+        if left <= 0:
+            break
+        if len(stripped) > left:
+            # Cut, never dropped. A pytest run's last line is routinely longer
+            # than what is left of the budget, and dropping it left the whole
+            # message with no output at all: five publishes of
+            # integration/lg-carry-product-817 were refused reading only "the
+            # tests failed / exited 2 · $ bash .lefthook/scripts/server-tests.sh",
+            # naming no test (lg-carry-product-3328). Its head is kept, which is
+            # where a pytest line says which file and which test.
+            kept.append(stripped[:left])
             break
         kept.append(stripped)
         spent += 1 + len(stripped)
     kept.reverse()
     return kept
-
-
-#: The receipt's three verdict words, and the whole of the client contract:
-#: `verdictTone` colours `passed` good (it is in `PASSING`) and `failed` bad (it
-#: is in `FAILING`), and `disabled` falls through to warn — the right tone for a
-#: landing nobody verified. Three, not four, because the client colours three;
-#: `GateOutcome`'s fourth value survives in `content_json.outcome`.
-RECEIPT_PASSED = "passed"
-RECEIPT_FAILED = "failed"
-RECEIPT_DISABLED = "disabled"
-
-#: What `content_json.outcome` says for a landing that produced no verdict at
-#: all: the target already held the branch, so there was no candidate merge for a
-#: suite to run against and no suite ran. `disabled` by status, because nobody
-#: verified it, and distinguishable here from a workspace that configured
-#: nothing.
-RECEIPT_ALREADY_CONTAINED = "already_contained"
-
-#: Every `GateOutcome` value onto three words, and TOTAL on purpose: this is
-#: subscripted, not `.get`, and `record_land_verification` runs AFTER `_record`
-#: has committed `landed_sha`, so a member missing here is a stamped landing
-#: with no receipt — the one state the AC4 detector reads and the receipt census
-#: cannot see. `SKIPPED` is `disabled` for the same reason as the no-verdict
-#: recording: no suite ran, and nobody verified the landing.
-#:
-#: UNAVAILABLE is `failed` and not a word of its own: the land was refused
-#: either way, so bad tone is right for both, and "the tests never ran" — which
-#: routes to a different person than "the tests failed" — keeps its distinction
-#: in `outcome` and `detail` rather than buying a fourth pill word the client
-#: does not colour.
-_RECEIPT_STATUS: dict[GateOutcome, str] = {
-    GateOutcome.PASSED: RECEIPT_PASSED,
-    GateOutcome.FAILED: RECEIPT_FAILED,
-    GateOutcome.UNAVAILABLE: RECEIPT_FAILED,
-    GateOutcome.TIMEOUT: RECEIPT_FAILED,
-    GateOutcome.DISABLED: RECEIPT_DISABLED,
-    GateOutcome.SKIPPED: RECEIPT_DISABLED,
-}
-
-
-def record_land_verification(
-    session: Session,
-    ticket: Ticket,
-    *,
-    branch: str,
-    target: str,
-    candidate_sha: str,
-    outcome: VerifyOutcome | None,
-) -> Artifact:
-    """File the one row that answers "was a suite run against this landing?".
-
-    One per landing, on every verdict, and it REPLACES the `kind=log`
-    `Land verification output — <branch>` row this module used to write under
-    `if not outcome.ok and outcome.output`. That guard is why the answer existed
-    nowhere: `select count(*) from artifacts where title like 'Land verification
-    output%'` was 0 across 19,418 live rows, so three recurrences of a ticket
-    marked done with its implementation missing were invisible until somebody ran
-    the full suite by hand (lg-milestone-that-1419).
-
-    `outcome=None` is a landing that produced no verdict at all. The title and
-    `content_json.status` carry the same three words so the Title column, the
-    Outputs tab's `matches()` search and `reportVerdict`'s pill all read it
-    without a client change; `stage_key` is the other key `reportVerdict`
-    requires, and without both it renders nothing. The body carries the FULL
-    output, never the inline excerpt `_trailing` cuts for the block message —
-    the operator already has those twenty lines there.
-    """
-    status = _RECEIPT_STATUS[outcome.outcome] if outcome is not None else RECEIPT_DISABLED
-    receipt = Artifact(
-        ticket_id=ticket.id,
-        kind=ArtifactKind.LAND_VERIFICATION,
-        title=f"Land verification — {status} — {branch}",
-        content_json=json.dumps(
-            {
-                "status": status,
-                "stage_key": ticket.workflow_stage_key,
-                "outcome": (
-                    outcome.outcome.value if outcome is not None else RECEIPT_ALREADY_CONTAINED
-                ),
-                "branch": branch,
-                "target": target,
-                "candidate_sha": candidate_sha,
-                "command": outcome.command if outcome is not None else "",
-                # None, never 0: nothing exited, and a 0 here would read as a
-                # clean run in the one field an operator checks first.
-                "exit_code": outcome.exit_code if outcome is not None else None,
-                "output": outcome.output if outcome is not None else "",
-            }
-        ),
-    )
-    session.add(receipt)
-    session.commit()
-    return receipt

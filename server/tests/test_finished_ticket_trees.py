@@ -23,7 +23,7 @@ from loregarden.services.finished_ticket_trees import (
     finished_trees_the_sweep_would_remove,
     release_finished_trees,
 )
-from loregarden.services.ticket_worktree import resolve_execution_root
+from loregarden.services.tickets.ticket_worktree import resolve_execution_root
 from sqlmodel import Session, select
 from tests.worktree_helpers import git, make_repo, make_run
 from tests.worktree_helpers import make_ticket_on_id_branch as _ticket

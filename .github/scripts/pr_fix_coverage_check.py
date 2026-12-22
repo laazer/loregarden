@@ -62,6 +62,7 @@ _HERE_WAS_ON_PATH = _HERE in sys.path
 if not _HERE_WAS_ON_PATH:
     sys.path.insert(0, _HERE)
 try:
+    from body_fields import field_pattern  # noqa: E402
     from fix_coverage_refs import (  # noqa: E402
         JEST_TEST_REF,
         JEST_UNQUOTED_REF,
@@ -84,9 +85,11 @@ _COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
 _SECTION = re.compile(r"^#{2,3}\s*Fix coverage\s*$", re.IGNORECASE | re.MULTILINE)
 _NEXT_HEADING = re.compile(r"^#{1,3}\s", re.MULTILINE)
 _BLOCK = re.compile(r"^####\s+(?P<name>.+)$", re.MULTILINE)
-_FIELD = re.compile(
-    r"^\s*[-*]?\s*\*\*(?P<name>[^*]+?)\s*:?\*\*\s*:?\s*(?P<value>.*)$", re.MULTILINE
-)
+#: A field's value runs from its label to the NEXT field label in this gate's own
+#: closed set, or the end of the block — the one parser both gates read
+#: (`body_fields.py`), so an answer in indented sub-bullets stays one value and a
+#: bold sub-bullet such as `  - **unit:** a/test_a.py::test_a` does not truncate it.
+_FIELD = field_pattern((*FIELDS, WAIVER))
 _BACKTICKED = re.compile(r"`([a-z][a-z0-9_]*)`")
 #: `it("name"`, `test.concurrent('name'`, `xit(\`name\``: the call and its first argument.
 _JEST_CALL = re.compile(
@@ -267,8 +270,13 @@ def _prevention_problems(value: str, root: Path) -> list[str]:
             missing.append(f'{m["path"]}::"{m["name"]}"')
         if problem:
             unverifiable.append(problem)
-    if len(missing) == len(python) + len(jest):
-        return [f"'Prevention' names {', '.join(missing)}, which does not exist in this checkout."]
+    if missing:
+        # Every missing reference is reported, not only the case where all of them are:
+        # one real test beside an absent one used to silence the absent one entirely. The
+        # unverifiable problems come too — a jest reference can be both absent and unreadable.
+        return [
+            f"'Prevention' names {', '.join(missing)}, which does not exist in this checkout."
+        ] + unverifiable
     return unverifiable
 
 

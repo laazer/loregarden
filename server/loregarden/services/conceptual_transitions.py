@@ -51,9 +51,9 @@ from loregarden.services.piece_model import (
     refuse_baseline_outside_range,
     resolve_piece_edit,
 )
-from loregarden.services.ticket_dependencies import TicketDependencyService, ancestor_ids
-from loregarden.services.ticket_ids import TicketNotFound, resolve_one
-from loregarden.services.ticket_relations import TicketRelationService
+from loregarden.services.tickets.ticket_dependencies import TicketDependencyService, ancestor_ids
+from loregarden.services.tickets.ticket_ids import TicketNotFound, resolve_one
+from loregarden.services.tickets.ticket_relations import TicketRelationService
 from sqlmodel import Session, select
 
 

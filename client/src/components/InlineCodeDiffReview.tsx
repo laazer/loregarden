@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 
 import type { DiffArtifact, DiffFileSection, DiffLine } from "../api/client";
@@ -18,6 +18,7 @@ import {
 import type { EditDiffComment } from "../lib/textDiff";
 import { describeError } from "../state/toastStore";
 import { TreeExpandChevron } from "./icons/TicketTreeIcons";
+import { Button } from "./ui/Button";
 import { Textarea } from "./ui/Textarea";
 import "./InlineCodeDiffReview.css";
 
@@ -498,6 +499,9 @@ export function InlineCodeDiffReview({
   const [submitInstructions, setSubmitInstructions] = useState("");
   const [showSubmit, setShowSubmit] = useState(false);
   const [submitMessage, setSubmitMessage] = useState<string | null>(null);
+  // Per-instance so two reviews on one page (a ticket's diff beside a branch's)
+  // never both claim the same panel id.
+  const submitPanelId = `inline-code-diff-submit-${useId()}`;
 
   const commentsByAnchor = useMemo(() => {
     const map = new Map<string, DiffReviewComment[]>();
@@ -830,14 +834,16 @@ export function InlineCodeDiffReview({
               {isCommittingPush ? "Committing…" : "Commit & push"}
             </button>
           )}
-          <button
-            type="button"
-            className="btn-secondary btn-compact"
+          <Button
+            variant="secondary"
+            compact
             disabled={isLoading || unresolvedCount === 0}
+            aria-expanded={showSubmit}
+            aria-controls={submitPanelId}
             onClick={() => setShowSubmit((open) => !open)}
           >
             {submitActionLabel}
-          </button>
+          </Button>
         </div>
         </div>
       </div>
@@ -846,7 +852,7 @@ export function InlineCodeDiffReview({
       {submitMessage ? <div className="inline-code-diff-success">{submitMessage}</div> : null}
 
       {showSubmit ? (
-        <div className="inline-code-diff-submit">
+        <div className="inline-code-diff-submit" id={submitPanelId}>
           <Textarea
             aria-label={localMode ? "Note for Baxter" : "Instructions for the agent"}
             className="inline-code-diff-submit-input"

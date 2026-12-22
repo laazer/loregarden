@@ -943,24 +943,25 @@
   border-radius: 12px;
   background: var(--bg0);
   border: 1px solid var(--bd);
-  border-left: 3px solid color-mix(in srgb, var(--ac) 70%, var(--bd));
+  --bud: var(--ac);
 }
 
+/* An event's kind is the bud on its title (`.bud`), not a coloured edge. */
 .lg-primitive-calendar-agenda-item--run {
-  border-left-color: color-mix(in srgb, var(--blue) 75%, var(--bd));
+  --bud: var(--blue);
 }
 
 .lg-primitive-calendar-agenda-item--scheduled,
 .lg-primitive-calendar-agenda-item--cron {
-  border-left-color: color-mix(in srgb, var(--amb) 75%, var(--bd));
+  --bud: var(--amb);
 }
 
 .lg-primitive-calendar-agenda-item--plan {
-  border-left-color: color-mix(in srgb, var(--ac) 75%, var(--bd));
+  --bud: var(--ac);
 }
 
 .lg-primitive-calendar-agenda-item--one_time {
-  border-left-color: color-mix(in srgb, var(--grn) 70%, var(--bd));
+  --bud: var(--grn);
 }
 
 .lg-primitive-calendar-agenda-time {
@@ -1074,9 +1075,7 @@
 .lg-primitive-workflow-node--gate.react-flow__node {
   border-color: color-mix(in srgb, var(--red) 68%, var(--bd2));
   background: color-mix(in srgb, var(--red) 11%, var(--bg2));
-  box-shadow:
-    inset 3px 0 0 color-mix(in srgb, var(--red) 72%, transparent),
-    0 8px 18px rgba(0, 0, 0, 0.2);
+  box-shadow: 0 8px 18px color-mix(in srgb, var(--shadow) 20%, transparent);
 }
 
 .lg-primitive-workflow-node-content {
@@ -1404,22 +1403,14 @@
   flex-direction: column;
   align-items: center;
   gap: 0;
-  min-width: 26px;
+  /* Holds a fixed-size mark (the 32px priority leaf) and the chevron under it,
+     never text, so it has a set width rather than its content's. */
+  width: 32px;
 }
 
+/* The mark itself is `.prio`; here only its place in the card's head. */
 .lg-primitive-ticket-prio {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  height: 16px;
   margin-top: 1px;
-  padding: 0 6px;
-  border: 1px solid;
-  border-radius: 6px;
-  font-family: var(--mono);
-  font-size: var(--fs-micro);
-  font-weight: 700;
-  letter-spacing: 0.02em;
 }
 
 .lg-primitive-ticket-v6-title {
@@ -1998,7 +1989,8 @@
 /* The fourth event kind. `--run`, `--scheduled`, `--cron` and `--plan` were all
    written; a one-off event fell through to the unmodified event chip. */
 .lg-primitive-calendar-event--one_time {
-  border-left-color: var(--vio);
+  background: color-mix(in srgb, var(--vio) 22%, transparent);
+  color: var(--vio);
 }
 
 /* The aside: the question as a quiet quote, the answer, then the sentence
@@ -2045,161 +2037,3 @@
   color: var(--txl);
 }
 
-/* Tickets compared across rows. Flush to the card's edges, rules between rows;
-   at a narrow width each row stacks, so it stays a list a phone can read. */
-.lg-ticket-table-wrap {
-  margin: 0 -12px;
-  container-type: inline-size;
-  display: flex;
-  flex-direction: column;
-}
-
-.lg-ticket-table-filter {
-  margin: 0 12px 8px;
-}
-
-.lg-ticket-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: var(--fs-small);
-}
-
-.lg-ticket-table th {
-  padding: 6px 12px;
-  border-top: 1px solid var(--bd);
-  border-bottom: 1px solid var(--bd);
-  text-align: left;
-  font-weight: 500;
-  font-size: var(--fs-micro);
-  color: var(--txl);
-}
-
-.lg-ticket-table td {
-  padding: 6px 12px;
-  border-bottom: 1px solid var(--bd);
-  color: var(--txm);
-  vertical-align: middle;
-}
-
-.lg-ticket-table tbody tr:last-child td {
-  border-bottom: 0;
-}
-
-.lg-ticket-table-p {
-  width: 1%;
-}
-
-.lg-ticket-table-ticket {
-  max-width: 0;
-  width: 100%;
-}
-
-.lg-ticket-table-cell {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-}
-
-.lg-ticket-table-toggle {
-  flex: none;
-  width: 18px;
-  height: 18px;
-  padding: 0;
-  border-radius: 4px;
-  font-size: var(--fs-small);
-  line-height: 1;
-  color: var(--txm);
-}
-
-.lg-ticket-table-toggle:hover,
-.lg-ticket-table-toggle[aria-expanded="true"] {
-  background: var(--bg3);
-  color: var(--tx);
-}
-
-.lg-ticket-table-open {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  min-width: 0;
-  padding: 0;
-  text-align: left;
-  color: var(--tx);
-}
-
-.lg-ticket-table-open:hover .lg-ticket-table-title,
-.lg-ticket-table-open:focus-visible .lg-ticket-table-title {
-  text-decoration: underline;
-}
-
-.lg-ticket-table-title {
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.lg-ticket-table-id {
-  font-family: var(--mono);
-  font-size: var(--fs-micro);
-  color: var(--txl);
-}
-
-.lg-ticket-table-status,
-.lg-ticket-table-stage {
-  width: 1%;
-  white-space: nowrap;
-}
-
-.lg-ticket-table-stage {
-  font-family: var(--mono);
-  font-size: var(--fs-micro);
-  color: var(--txl);
-}
-
-.lg-ticket-table-more {
-  align-self: flex-start;
-  margin: 8px 12px 0;
-  padding: 0;
-  font-size: var(--fs-small);
-  color: var(--ac);
-}
-
-@container (max-width: 420px) {
-  .lg-ticket-table thead {
-    display: none;
-  }
-
-  /* A list row: priority, then the title on the full width with its status
-     under it. Beside it, a long status ("Blocked · Waiting on tickets") took
-     half a 380px sidebar and cut the title to two words. */
-  .lg-ticket-table tr {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr);
-    align-items: center;
-    row-gap: 4px;
-    padding: 6px 12px;
-    border-bottom: 1px solid var(--bd);
-  }
-
-  .lg-ticket-table td {
-    width: auto;
-    padding: 0 4px;
-    border: 0;
-  }
-
-  .lg-ticket-table-status {
-    grid-column: 2;
-    justify-self: start;
-  }
-
-  .lg-ticket-table-ticket {
-    max-width: none;
-    width: auto;
-  }
-
-  .lg-ticket-table-stage {
-    display: none;
-  }
-}

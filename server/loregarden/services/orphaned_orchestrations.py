@@ -34,16 +34,16 @@ from loregarden.models.domain import (
     Ticket,
     TicketState,
 )
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.invariants import Invariant, Violation
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.reload_yield import Continuation, queue_continuation
-from loregarden.services.run_concurrency import (
+from loregarden.services.runs.run_concurrency import (
     ACTIVE_ORCHESTRATION_STATUSES,
     orchestration_lease_expired,
     subtree_orchestration_ids,
 )
-from loregarden.services.run_interruption import blocked_by_interruption
-from loregarden.services.ticket_state_service import RESOLVED_STATES
+from loregarden.services.runs.run_interruption import blocked_by_interruption
 from sqlmodel import Session, col, select
 
 logger = logging.getLogger(__name__)
@@ -109,7 +109,7 @@ def orphaned_orchestrations(session: Session) -> list[Violation]:
 
 def _driver_would_stop(ticket: Ticket) -> bool:
     """What `BuiltinOrchestrator._should_stop_orchestration` reads, plus a park."""
-    if ticket.state in RESOLVED_STATES or ticket.state is TicketState.PARKED:
+    if ticket.state in CLOSED_TICKET_STATES or ticket.state is TicketState.PARKED:
         return True
     return ticket.state is TicketState.BLOCKED and not blocked_by_interruption(ticket)
 

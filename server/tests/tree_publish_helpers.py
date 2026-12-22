@@ -6,11 +6,23 @@ import json
 import subprocess
 from pathlib import Path
 
-from loregarden.models.domain import Ticket, WorkItemType, Workspace
-from loregarden.services import base_delivery, tree_publish_scheduler, unpublished_trees
+from loregarden.models.domain import (
+    Approval,
+    ApprovalKind,
+    ApprovalStatus,
+    Ticket,
+    WorkItemType,
+    Workspace,
+)
+from loregarden.services import (
+    base_delivery,
+    publish_cards,
+    tree_publish_scheduler,
+    unpublished_trees,
+)
 from loregarden.services.land_ticket import land_ticket
 from loregarden.services.target_branch import resolve_target_branch
-from sqlmodel import Session
+from sqlmodel import Session, select
 from tests.repo_templates import from_template
 from tests.worktree_helpers import commit_on, git, make_repo, make_tree_ticket
 
@@ -125,5 +137,36 @@ def clear_process_state() -> None:
     base_delivery._FETCHED.clear()
     base_delivery._NOT_HELD.clear()
     unpublished_trees._ATTEMPTED.clear()
+    publish_cards._CARD_TIPS.clear()
     tree_publish_scheduler._IN_FLIGHT.clear()
     tree_publish_scheduler._AGAIN.clear()
+
+
+def pending_publish_cards(session: Session, root: Ticket) -> list[Approval]:
+    """The pending "Publish failed" cards on ``root``, read fresh."""
+    session.expire_all()
+    return list(
+        session.exec(
+            select(Approval).where(
+                Approval.ticket_id == root.id,
+                Approval.kind == ApprovalKind.HUMAN_ACTION,
+                Approval.status == ApprovalStatus.PENDING,
+                Approval.title == tree_publish_scheduler.publish_card_title(root),
+            )
+        ).all()
+    )
+
+
+def refuse_publish_pushes(repo: Path) -> Path:
+    """The remote takes the base but refuses every publish ref, as a pull-only account does.
+
+    Returns the hook, so a test can lift the refusal by deleting it.
+    """
+    hook = repo.parent / "remote.git" / "hooks" / "pre-receive"
+    hook.write_text(
+        "#!/bin/sh\nwhile read old new ref; do\n"
+        '  case "$ref" in refs/heads/publish/*) echo "denied" >&2; exit 1;; esac\n'
+        "done\n"
+    )
+    hook.chmod(0o755)
+    return hook

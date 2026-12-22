@@ -31,10 +31,10 @@ from loregarden.models.domain import (
     QueueHistoryClear,
     QueuePosition,
     Ticket,
-    TicketState,
     Workspace,
 )
 from loregarden.models.domain.enums import comparable_utc
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from sqlalchemy import func
 from sqlmodel import Session, col, select
 
@@ -60,11 +60,6 @@ OUTCOMES = ("succeeded", "blocked", "failed", "cancelled", "running", "unknown")
 #: cancelled entry was a decision, not a surprise; these two were not.
 ATTENTION_OUTCOMES = ("blocked", "failed")
 
-#: Ticket states that retire a lane's card without anyone dismissing it. The
-#: attempt really did stop, but the ticket has since been finished or dropped —
-#: usually by the retry that succeeded in another lane — so the card is asking
-#: an operator to look at work that is already over.
-RESOLVED_TICKET_STATES = (TicketState.DONE, TicketState.WONT_DO)
 
 #: Cards carried per lane in the queue snapshot. The websocket pushes that
 #: snapshot every few seconds, so an unbounded list would ride along with it —
@@ -315,7 +310,11 @@ class QueueHistoryService:
             .where(col(QueuedRun.dismissed_at).is_(None))
             .where(QueuedRun.slot_number > 0)
             .join(Ticket, col(QueuedRun.ticket_id) == col(Ticket.id))
-            .where(col(Ticket.state).not_in(RESOLVED_TICKET_STATES))
+            # Ticket states that retire a lane's card without anyone dismissing it. The
+            # attempt really did stop, but the ticket has since been finished or dropped —
+            # usually by the retry that succeeded in another lane — so the card is asking
+            # an operator to look at work that is already over.
+            .where(col(Ticket.state).not_in(CLOSED_TICKET_STATES))
             .join(Workspace, col(QueuedRun.workspace_id) == col(Workspace.id))
             .join(
                 OrchestrationRun,

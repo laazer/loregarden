@@ -4,7 +4,6 @@ driver: builtin_autopilot
 workflow_template: loregarden-tdd
 orchestrator:
   skill: autopilot
-  pipeline: agents/common_assets/pipeline_stages_v1.md
 gates:
   enabled: true
   # Static-analysis gate: each check is paired with a fixer of the same name in
@@ -30,12 +29,16 @@ gates:
     # vocabulary, modelling a payload, or deciding how a failure should surface
     # is a design decision, so a failure goes straight to the stage's own agent.
     - bash {loregarden_root}/.lefthook/scripts/workspace-gates.sh --repo {workspace_root} --scope worktree
+    # loregarden only: the budgets are this repository's own CLAUDE.md and AGENTS.md.
+    - bash {loregarden_root}/.lefthook/scripts/server_python.sh {loregarden_root}/.lefthook/scripts/agent_rules_budget_check.py --repo {workspace_root} --scope worktree
     # loregarden only: it asks for loregarden's components/ui primitives and :root tokens.
     - node {loregarden_root}/.lefthook/scripts/ts_theme_check.cjs --repo {workspace_root} --scope worktree
     # loregarden only for now: it asks for the --fs-* type scale on :root.
     - node {loregarden_root}/.lefthook/scripts/ts_type_check.cjs --repo {workspace_root} --scope worktree
     # loregarden only for now: it asks for the --t-* motion tokens on :root.
     - node {loregarden_root}/.lefthook/scripts/ts_motion_check.cjs --repo {workspace_root} --scope worktree
+    # loregarden only for now: it reads class rules from client/src stylesheets.
+    - node {loregarden_root}/.lefthook/scripts/ts_text_overflow_check.cjs --repo {workspace_root} --scope worktree
     # loregarden only for now: it reads the app's entry from client/index.html.
     - node {loregarden_root}/.lefthook/scripts/ts_unreachable_check.cjs --repo {workspace_root} --scope worktree
     # Type checks. mypy ran only at pre-commit and `tsc -b` only at pre-push, so
@@ -51,6 +54,14 @@ gates:
     # checkout's, shared by every tree. Exits 69 with no toolchain, where a
     # bare `npx --no-install tsc` exits 1 and reads as a type error.
     - bash {loregarden_root}/.lefthook/scripts/client-typecheck.sh --repo {workspace_root}
+    # Tests that pass a stage and fail CI. Leaving a test-writing or implementing
+    # stage, it runs the whole-tree guards CI runs (repo root by depth, real-time
+    # waits) and times the stage's changed tests against a fixed budget with no
+    # load factor; any other stage it names and passes. At least 37 merge-queue
+    # entries failed CI on these in the two weeks to 2026-12-19, because pre-push
+    # runs only the nearest tests and the per-test ceiling only reports off CI.
+    # No fixer pairs with it: making a test faster is the stage agent's job.
+    - bash {loregarden_root}/.lefthook/scripts/server_python.sh {loregarden_root}/.lefthook/scripts/stage_test_budget.py --repo {workspace_root} --scope worktree --from-stage {from_stage}
   autofix_commands:
     - bash -c "cd server && uv run ruff check --fix ."
     - bash -c "cd server && uv run ruff format ."
@@ -195,6 +206,13 @@ git:
   # `client/`; `link_ignored_toolchains` links the primary checkout's
   # `client/node_modules` into the throwaway tree, and `jest.config.cjs` sizes
   # its workers from the grant (`LOREGARDEN_CAPACITY_WORKERS`).
+  #
+  # The same commands run on a tree's publish cut before it is pushed
+  # (`publish_tree._unverified`): the cut is the branch merged onto the base's
+  # tip, which no landing ran. #1261 reached the merge queue with a module that
+  # no longer imported, and every server shard failed there instead. A bug
+  # ticket's candidate also runs `.github/scripts/pr_fix_coverage_check.py`
+  # first (`fix_coverage_proof`).
   land_verify_commands:
     - npm --prefix client test -- --ci
     - bash .lefthook/scripts/server-tests.sh

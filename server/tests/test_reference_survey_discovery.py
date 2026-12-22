@@ -9,17 +9,12 @@ from unittest import mock
 import pytest
 from fastapi.testclient import TestClient
 from loregarden.agents.registry import AGENTS
-from loregarden.config import settings
 from loregarden.db.migration_utils import table_columns, table_exists
+from loregarden.db.versions import surveyor_discovery_runs
 from loregarden.db.versions.reference_survey_record import m_reference_survey_record
 from loregarden.db.versions.survey_discoveries import m_survey_discoveries
 from loregarden.db.versions.survey_source_description import m_survey_source_description
-from loregarden.db.versions.surveyor_discovery_runs import (
-    MARKER,
-    ROLE_FILE,
-    SLUG,
-    m_surveyor_discovery_runs,
-)
+from loregarden.db.versions.surveyor_discovery_runs import m_surveyor_discovery_runs
 from loregarden.mcp.tools import execute_tool
 from loregarden.models.domain import Approval, ApprovalStatus, StudioAgent, Ticket, WorkItemType
 from loregarden.models.domain.survey_enums import (
@@ -43,8 +38,20 @@ from loregarden.services.reference_survey.topics import TOPICS
 from sqlalchemy import create_engine
 from sqlmodel import Session, select
 from tests.factories import make_ticket
-from tests.role_refresh_helpers import strip_role_marker
+from tests.role_refresh_helpers import seed_body, strip_role_marker
 from tests.survey_support import build_world, second_workspace
+
+#: The one row the migration refreshes, read off its `ROLES` table rather
+#: than its scalars, so this test goes through the shape every caller exports.
+SLUG, _ROW = next(iter(surveyor_discovery_runs.ROLES.items()))
+ROLE_FILE, MARKER = _ROW.role_file, _ROW.marker
+
+
+def _seed(role_file: str) -> str:
+    """Kept as `_seed` because the behavioural map in
+    `tests/test_migration_seed_dir.py` calls `module._seed`; the setting it
+    resolves under now lives in one place."""
+    return seed_body(role_file)
 
 
 @pytest.fixture(name="ctx")
@@ -232,7 +239,7 @@ def test_the_discovery_table_and_column_are_added_idempotently():
 
 def test_the_surveyor_role_carries_discovery_runs_once_migrated(isolated_db):
     assert AGENTS[SLUG]["role_file"] == ROLE_FILE
-    assert MARKER in (settings.agent_context_dir / ROLE_FILE).read_text(encoding="utf-8")
+    assert MARKER in seed_body(ROLE_FILE)
     with Session(isolated_db) as session:
         before = strip_role_marker(session, SLUG, MARKER)
     with isolated_db.begin() as conn:

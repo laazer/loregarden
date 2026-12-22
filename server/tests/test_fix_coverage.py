@@ -34,7 +34,7 @@ from loregarden.services.fix_coverage import (
     latest_fix_coverage,
     missing_fix_coverage,
 )
-from loregarden.services.memory_store import AgentMemoryService
+from loregarden.services.memory_service import AgentMemoryService
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.rework_feedback import MAX_REWORK_REROUTES, render_rework_feedback
 from loregarden.services.workflow_state import initial_stages_json, parse_stage_map
@@ -220,7 +220,9 @@ def test_recording_writes_the_learning_to_memory_first(db_session, bug):
 
     assert result["learning"]["graph"]["title"].startswith("A block written outside settle_block")
     workspace = db_session.get(Workspace, bug.workspace_id)
-    found = AgentMemoryService.from_settings().search("settle_block", workspace_slug=workspace.slug)
+    found = AgentMemoryService.from_settings().search(
+        "settle_block", workspace_slugs=[workspace.slug]
+    )
     assert found, "the learning must be readable where the next agent searches"
     assert latest_fix_coverage(db_session, bug) == FixCoverage(**ANSWERS)
 

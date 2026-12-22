@@ -19,8 +19,9 @@ from loregarden.services import merge_queue_requests
 from loregarden.services.github_pr_listing import GitHubReadError
 from loregarden.services.merge_queue import Candidate, enqueue, transition
 from loregarden.services.merge_queue_github import StagedPullRequest
-from loregarden.services.ticket_pull_request import GhCheck
+from loregarden.services.tickets.ticket_pull_request import GhCheck
 from sqlmodel import Session, select
+from tests.merge_queue_helpers import place
 
 REQUIRED = ["Client (TypeScript)", "Server (Python)"]
 
@@ -82,11 +83,10 @@ def queue_fixture(client, isolated_db):
             )
         head, behind = entries
         recorded = [{"name": "Server (Python)", "outcome": "pending", "url": ""}]
-        transition(
+        place(
             session,
             head,
-            MergeQueueState.QUEUED,
-            state=MergeQueueState.TESTING,
+            MergeQueueState.TESTING,
             wait=MergeQueueWait.CHECKS_RUNNING,
             staged_sha="s" * 40,
             checks_json=json.dumps(recorded),
@@ -238,6 +238,8 @@ def test_enqueue_with_an_open_pr_admits_it(client, queue):
         mock.patch.object(merge_queue_requests, "GhQueueGitHub") as gh,
     ):
         gh.return_value.open_pull_request.return_value = (9, "https://github.com/o/r/pull/9")
+        # The publish ref's own head: the cut, not the integration tip.
+        gh.return_value.read_pull_request.return_value.head_sha = "f" * 40
         response = client.post("/api/merge-queue/mq/entries", json={"ticket_id": "lg-1"})
 
     assert response.status_code == 200, response.text
@@ -323,7 +325,7 @@ def _gh_view(pr_number: int, *, returncode: int = 0, stderr: str = ""):
     proc = mock.Mock(
         returncode=returncode, stdout="" if returncode else json.dumps(payload), stderr=stderr
     )
-    return mock.patch("loregarden.services.ticket_pull_request.run_gh", return_value=proc)
+    return mock.patch("loregarden.services.tickets.ticket_pull_request.run_gh", return_value=proc)
 
 
 def test_pr_cycle_reads_the_branchs_pr_and_its_queue_entry(client, queue):

@@ -24,7 +24,8 @@ from pathlib import Path
 from unittest import mock
 
 import pytest
-from loregarden.services import git_merge_noco, work_landed
+from loregarden.services import work_landed
+from loregarden.services.git import git_merge_noco
 from loregarden.services.work_landed import landing_commit
 from tests.source_ast import parse_path
 
@@ -237,7 +238,7 @@ def test_a_failing_ancestry_check_never_reads_as_not_landed(repo: _Repo, shape: 
 _BUILDING_BLOCKS = frozenset({"superseding_commit", "adds_nothing"})
 
 #: Where they may still be used: their definition, and the one owner.
-_OWNERS = frozenset({"services/git_merge_noco.py", "services/work_landed.py"})
+_OWNERS = frozenset({"services/git/git_merge_noco.py", "services/work_landed.py"})
 
 
 @pytest.mark.usefixtures("package_trees")

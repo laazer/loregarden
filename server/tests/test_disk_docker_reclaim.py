@@ -19,7 +19,8 @@ from loregarden.models.domain import (
     DiskCleanupOutcome,
     DiskKind,
 )
-from loregarden.services import docker_subprocess
+from loregarden.services.capacity import docker_subprocess
+from loregarden.services.capacity.docker_subprocess import DockerVerbRefused, assert_disk_reclaim
 from loregarden.services.disk_usage import docker_reclaim
 from loregarden.services.disk_usage.docker_reclaim import (
     DockerOutputUnreadable,
@@ -27,7 +28,6 @@ from loregarden.services.disk_usage.docker_reclaim import (
     DockerUnavailable,
     parse_size,
 )
-from loregarden.services.docker_subprocess import DockerVerbRefused, assert_disk_reclaim
 from sqlmodel import Session, select
 
 ANON_A = "a" * 64

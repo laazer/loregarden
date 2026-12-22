@@ -11,7 +11,10 @@ import logging
 
 from loregarden.models.domain import Approval, ApprovalKind, Ticket
 from loregarden.models.domain.path_claim_enums import StageParkReason
-from loregarden.services.ticket_dependencies import TicketDependencyService, wait_path
+from loregarden.services.tickets.ticket_dependencies import (
+    LazyWaitGraph,
+    TicketDependencyService,
+)
 from pydantic import BaseModel, ConfigDict
 from sqlmodel import Session
 
@@ -51,13 +54,19 @@ def wait_for_siblings(session: Session, ticket: Ticket, approval: Approval) -> N
     """
     park = SiblingOverlapPark.model_validate_json(approval.tool_input_json)
     dependencies = TicketDependencyService(session)
+    # One graph for the whole resolution: the guard below and the edges written
+    # after it are the same question over the same world, and each accepted edge
+    # folds into it (lg-carry-product-3348 C11).
+    waits = LazyWaitGraph(session)
     waited_for: list[str] = []
     for sibling_id, sibling_external_id in zip(
         park.sibling_ids, park.sibling_external_ids, strict=True
     ):
-        if wait_path(session, sibling_id, {ticket.id}):
+        if waits.graph().wait_path(sibling_id, {ticket.id}):
             continue
-        dependencies.add_dependency(ticket.id, sibling_id, created_by=f"approval:{approval.id}")
+        dependencies.add_dependency(
+            ticket.id, sibling_id, created_by=f"approval:{approval.id}", graph=waits.graph()
+        )
         waited_for.append(sibling_external_id)
     logger.info(
         "%s now waits for %s (sibling overlap park %s)",

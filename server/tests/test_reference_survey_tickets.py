@@ -45,8 +45,7 @@ from loregarden.services.reference_survey.ticket_writer import (
     publish_retraction,
     write_findings_to_ticket,
 )
-from loregarden.services.ticket_relations import TicketRelationService
-from loregarden.services.ticket_tags import load_tags
+from loregarden.services.tickets.ticket_tags import load_tags
 from sqlmodel import Session, col, select
 from tests.factories import make_ticket
 from tests.survey_support import build_world, running_pass, second_workspace, serve, write_tree
@@ -162,41 +161,40 @@ def test_criteria_dropped_by_the_write_path_are_caught_not_trusted(ctx):
     assert session.exec(select(SurveyPassTicket)).all() == []
 
 
-@pytest.mark.parametrize(
-    "existing, action", [(11, SurveyTicketAction.APPENDED), (12, SurveyTicketAction.SPLIT)]
-)
-def test_the_split_happens_exactly_at_the_cap(ctx, existing, action):
+def test_criteria_append_up_to_the_cap(ctx):
     session, world, survey_pass, finding = ctx
-    target = _with_criteria(session, world.feature_id, existing)
+    target = _with_criteria(session, world.feature_id, 11)
     result = _write(session, survey_pass, finding, ticket=world.feature_ext, criteria=["One more."])
-    assert result.action is action
-    target = session.get(Ticket, target.id)
-    if action is SurveyTicketAction.APPENDED:
-        assert len(load_criteria(target.acceptance_criteria_json)) == 12
-        return
-    assert len(load_criteria(target.acceptance_criteria_json)) == 12
-    sibling = result.ticket
-    assert sibling.id != target.id
-    assert sibling.parent_ticket_id == target.parent_ticket_id
-    assert sibling.work_item_type is target.work_item_type
-    assert load_criteria(sibling.acceptance_criteria_json) == ["One more."]
-    assert target.id in TicketRelationService(session).related(sibling.id)
-    assert result.aimed_at.id == target.id
+    assert (result.action, result.ticket.id) == (SurveyTicketAction.APPENDED, target.id)
+    assert len(load_criteria(session.get(Ticket, target.id).acceptance_criteria_json)) == 12
 
 
-def test_criteria_aimed_at_a_done_ticket_go_to_a_new_related_one(ctx):
+def test_criteria_past_the_cap_are_refused_and_nothing_is_written(ctx):
+    """630 "— continued" siblings were filed this way by 2026-12-17; 4 were ever done."""
+    session, world, survey_pass, finding = ctx
+    target = _with_criteria(session, world.feature_id, 12)
+    before = len(session.exec(select(Ticket)).all())
+    with pytest.raises(SurveyError, match="without criteria.*unstarted child.*create"):
+        _write(session, survey_pass, finding, ticket=world.feature_ext, criteria=["One more."])
+    assert len(session.exec(select(Ticket)).all()) == before
+    assert len(load_criteria(session.get(Ticket, target.id).acceptance_criteria_json)) == 12
+    assert session.exec(select(SurveyPassTicket)).all() == []
+    # The finding itself still lands, on the ticket it bears on.
+    doc_only = _write(session, survey_pass, finding, ticket=world.feature_ext)
+    assert (doc_only.action, doc_only.ticket.id) == (SurveyTicketAction.APPENDED, target.id)
+
+
+def test_criteria_aimed_at_a_done_ticket_are_refused_but_the_block_lands(ctx):
     session, world, survey_pass, finding = ctx
     done = _with_criteria(session, world.feature_id, 3)
     done.state = TicketState.DONE
     session.add(done)
     session.commit()
-    result = _write(
-        session, survey_pass, finding, ticket=world.feature_ext, criteria=["Follow-up."]
-    )
-    assert result.action is SurveyTicketAction.ROUTED_FROM_DONE
+    before = len(session.exec(select(Ticket)).all())
+    with pytest.raises(SurveyError, match="is done"):
+        _write(session, survey_pass, finding, ticket=world.feature_ext, criteria=["Follow-up."])
+    assert len(session.exec(select(Ticket)).all()) == before
     assert len(load_criteria(session.get(Ticket, done.id).acceptance_criteria_json)) == 3
-    assert done.id in TicketRelationService(session).related(result.ticket.id)
-    # No criteria: the block still lands on the done ticket's own document.
     doc_only = _write(session, survey_pass, finding, ticket=world.feature_ext)
     assert (doc_only.action, doc_only.ticket.id) == (SurveyTicketAction.APPENDED, done.id)
 

@@ -34,7 +34,7 @@ from loregarden.models.domain import AgentRun, RunStatus, Ticket
 from loregarden.models.domain.orchestrator_decisions import OrchestratorDecision
 from loregarden.services.acceptance_criteria import load_criteria
 from loregarden.services.orchestrator_decisions import record_orchestrator_decision
-from loregarden.services.ticket_documents import document_index
+from loregarden.services.tickets.ticket_documents import document_index
 from pydantic import BaseModel, ConfigDict
 from sqlmodel import Session
 

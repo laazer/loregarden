@@ -20,7 +20,7 @@ from loregarden.services.operations.run_callbacks import RunCall
 from loregarden.services.operations.spec import Caller, Effect, Operation, OperationId, Transport
 from loregarden.services.operations.ticket_reads import TicketKey
 from loregarden.services.path_claims import declare_paths, paths_overlap, sibling_overlaps
-from loregarden.services.run_resolution import attributed_agent_run_id
+from loregarden.services.runs.run_resolution import attributed_agent_run_id
 from loregarden.services.sibling_claims_view import SiblingClaimsView, sibling_claims_view
 from loregarden.services.sibling_overlap_order import order_on_claim
 from pydantic import Field

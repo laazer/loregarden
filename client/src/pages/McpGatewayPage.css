@@ -135,10 +135,10 @@
   background: var(--bg3);
 }
 
-/* Not selectable — it is not a registry row, it is always present. */
+/* Not selectable — it is not a registry row, it is always present. No
+   opacity: the row is read, and 0.75 put its text under 4.5:1. */
 .mcp-server-row.builtin {
   cursor: default;
-  opacity: 0.75;
 }
 
 .mcp-server-row-head {

@@ -68,14 +68,11 @@ from loregarden.models.domain import (
     WorkflowInstance,
 )
 from loregarden.models.domain.block_kinds import is_block_pointer
-from loregarden.models.domain.enums import utcnow
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
+from loregarden.services import approval_state, stage_state
 from sqlalchemy import ColumnElement, and_, event, inspect, or_, select
 from sqlalchemy.orm import Session as OrmSession
 from sqlalchemy.orm import UOWTransaction
-
-#: Ticket states meaning the work is behind us. The same pair as
-#: `ticket_state_service.RESOLVED_STATES`, which this layer cannot import.
-CLOSED_STATES = frozenset({TicketState.DONE, TicketState.WONT_DO})
 
 #: Stage statuses that say work is still owed.
 OPEN_STAGE_STATUSES = frozenset(
@@ -164,13 +161,15 @@ def settle_closed_workflow(ticket: Ticket, instance: WorkflowInstance) -> tuple[
     explicitly (a block, a cursor move) must not be overridden here. Mutates
     only; the caller's transaction commits.
     """
-    closed = ticket.state in CLOSED_STATES
+    closed = ticket.state in CLOSED_TICKET_STATES
     if closed:
         change = close_stage_rows(instance.stages_json, ticket.state)
     else:
         change = reopen_stage_rows(instance.stages_json)
     if change.keys:
-        instance.stages_json = change.stages_json
+        stage_state.rewrite_stages(
+            instance, change.stages_json, caller="db.closed_workflow_guard.settle_closed_workflow"
+        )
     if closed or change.keys:
         _follow_cursor(ticket, instance)
     return change.keys
@@ -189,7 +188,7 @@ def clear_closed_block(ticket: Ticket) -> bool:
     `done` loses both fields; `wont_do` loses its `block_kind` and keeps a
     supersession reason, losing only a pointer to an error.
     """
-    if ticket.state not in CLOSED_STATES:
+    if ticket.state not in CLOSED_TICKET_STATES:
         return False
     clear_text = stale_block_text(ticket)
     if not clear_text and ticket.block_kind is None:
@@ -207,14 +206,15 @@ def close_stale_card(approval: Approval, ticket: Ticket) -> bool:
     query that found it, so a card being answered in this same unit of work
     (whose answer is what closed the ticket) is left as answered.
     """
-    if ticket.state not in CLOSED_STATES:
+    if ticket.state not in CLOSED_TICKET_STATES:
         return False
     if approval.status != ApprovalStatus.PENDING:
         return False
     if not closes_with_ticket(approval):
         return False
-    approval.status = ApprovalStatus.IGNORED
-    approval.resolved_at = utcnow()
+    approval_state.transition(
+        approval, ApprovalStatus.IGNORED, caller="closed_workflow_guard.close_stale_card"
+    )
     approval.resolved_by = CARD_CLOSED_WITH_TICKET
     consequence = (
         f"so '{approval.stage_key}', which this hands work over to, will not run again."
@@ -283,10 +283,12 @@ def _settle_closed_workflows(session: OrmSession, _flush: UOWTransaction, _objec
     touched = [*session.new, *session.dirty]
     # session.new/dirty is SQLAlchemy's heterogeneous set of every mapped
     # object in the flush; there is no protocol to dispatch on, only the type.
+    # isinstance: SQLAlchemy session sets hold every mapped class
     tickets = [o for o in touched if isinstance(o, Ticket)]  # py-org: allow-isinstance
     instances = {
         o.ticket_id: o
         for o in touched
+        # isinstance: SQLAlchemy session sets hold every mapped class
         if isinstance(o, WorkflowInstance)  # py-org: allow-isinstance
     }
     if not tickets and not instances:
@@ -295,10 +297,10 @@ def _settle_closed_workflows(session: OrmSession, _flush: UOWTransaction, _objec
         settled: set[str] = set()
         for ticket in tickets:
             settled.add(ticket.id)
-            if ticket.state not in CLOSED_STATES and not _state_changed(ticket):
+            if ticket.state not in CLOSED_TICKET_STATES and not _state_changed(ticket):
                 continue
             clear_closed_block(ticket)
-            if ticket.state in CLOSED_STATES and _state_changed(ticket):
+            if ticket.state in CLOSED_TICKET_STATES and _state_changed(ticket):
                 for card in pending_stage_cards(session, ticket.id):
                     close_stale_card(card, ticket)
             instance = _instance_for(session, ticket.id, instances)
@@ -308,5 +310,5 @@ def _settle_closed_workflows(session: OrmSession, _flush: UOWTransaction, _objec
             if ticket_id in settled:
                 continue
             ticket = session.get(Ticket, ticket_id)
-            if ticket is not None and ticket.state in CLOSED_STATES:
+            if ticket is not None and ticket.state in CLOSED_TICKET_STATES:
                 settle_closed_workflow(ticket, instance)

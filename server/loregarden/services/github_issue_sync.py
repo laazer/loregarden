@@ -47,6 +47,7 @@ from loregarden.models.domain import (
     WorkspaceSyncResult,
 )
 from loregarden.models.domain.enums import utcnow
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.github_issue_client import (
     GithubIssue,
     GithubIssueError,
@@ -59,10 +60,10 @@ from loregarden.services.github_issue_client import (
 )
 from loregarden.services.github_sync_origin import applying_remote_changes
 from loregarden.services.orchestration import OrchestrationService
-from loregarden.services.ticket_service import TicketService
-from loregarden.services.ticket_state_service import can_choose
-from loregarden.services.ticket_tags import serialize_tags
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_service import TicketService
+from loregarden.services.tickets.ticket_state_service import can_choose
+from loregarden.services.tickets.ticket_tags import serialize_tags
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.workspace_paths import resolve_workspace_root
 from pydantic import BaseModel, ConfigDict
 from sqlmodel import Session, select
@@ -177,7 +178,14 @@ def _record_base(link: GithubIssueLink, snapshot: IssueSnapshot, fields: set[Syn
         link.synced_closure = snapshot.closure
 
 
-def _pull(session: Session, ticket: Ticket, remote: IssueSnapshot, fields: set[SyncField]) -> None:
+def _pull(
+    session: Session,
+    ticket: Ticket,
+    remote: IssueSnapshot,
+    fields: set[SyncField],
+    *,
+    issue: str,
+) -> None:
     """Write the issue's side of `fields` into the ticket, through the edit path."""
     orch = OrchestrationService(session)
     target_state: TicketState | None = None
@@ -185,10 +193,7 @@ def _pull(session: Session, ticket: Ticket, remote: IssueSnapshot, fields: set[S
         target_state = _STATE_FOR_CLOSURE[remote.closure]
         # Reopening lands in the backlog, but a ticket that is open already
         # (it cannot be here unless the base was closed) keeps its state.
-        if remote.closure is IssueClosure.OPEN and ticket.state not in (
-            TicketState.DONE,
-            TicketState.WONT_DO,
-        ):
+        if remote.closure is IssueClosure.OPEN and ticket.state not in CLOSED_TICKET_STATES:
             target_state = None
         # wont_do -> done is not a move the state machine allows directly; a
         # finished-or-abandoned ticket reopens through the backlog.
@@ -199,7 +204,13 @@ def _pull(session: Session, ticket: Ticket, remote: IssueSnapshot, fields: set[S
         description=remote.body if SyncField.BODY in fields else None,
         state=target_state,
     )
-    orch.update_ticket_manual(ticket, request)
+    orch.update_ticket_manual(
+        ticket,
+        request,
+        delivered_elsewhere=f"{issue} was closed as completed"
+        if target_state is TicketState.DONE
+        else "",
+    )
     ticket.last_updated_by = SYNC_ACTOR
     session.add(ticket)
     session.commit()
@@ -300,7 +311,7 @@ def sync_link(
 
     if pulls:
         with applying_remote_changes():
-            _pull(session, ticket, remote, pulls)
+            _pull(session, ticket, remote, pulls, issue=f"{link.repo}#{link.issue_number}")
         result.pulled = sorted(pulls)
     _record_base(link, remote, pulls | converged)
 

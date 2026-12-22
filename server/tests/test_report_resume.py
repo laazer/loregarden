@@ -13,8 +13,9 @@ from pathlib import Path
 from unittest import mock
 
 import pytest
-from loregarden.agents import cli_adapters
-from loregarden.agents.cli_adapters import CliInvocation, cursor_resume_invocation
+from loregarden.agents import cli_cursor
+from loregarden.agents.cli_cursor import cursor_resume_invocation
+from loregarden.agents.cli_invocation import CliInvocation
 from loregarden.agents.executors import report_resume, stage_turn
 from loregarden.agents.executors.cli import CliAgentExecutor
 from loregarden.agents.executors.report_resume import (
@@ -23,8 +24,8 @@ from loregarden.agents.executors.report_resume import (
     resume_for_missing_report,
 )
 from loregarden.models.domain import AgentRun, RunStatus
-from loregarden.services.run_log_stream import RunLogStreamer
-from loregarden.services.stage_report import parse_stage_report
+from loregarden.services.runs.run_log_stream import RunLogStreamer
+from loregarden.services.stages.stage_report import parse_stage_report
 from tests.factories import make_workspace_ticket
 
 REPORT = (
@@ -50,7 +51,7 @@ def _stream(final_text: str, *, session_id: str = SESSION) -> str:
 @pytest.fixture
 def cursor_invocation(tmp_path: Path) -> CliInvocation:
     with mock.patch.dict("os.environ", {"LOREGARDEN_CURSOR_OUTPUT_FORMAT": "stream-json"}):
-        return cli_adapters._cursor_print_invocation(
+        return cli_cursor.cursor_print_invocation(
             prompt="the stage prompt", workspace_root=tmp_path, orchestrated=True
         )
 

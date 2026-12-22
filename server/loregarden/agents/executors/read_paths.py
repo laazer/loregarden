@@ -64,6 +64,9 @@ CURSOR_READ_CALLS = frozenset({"readToolCall"})
 #: Claude's shell tool, and the wrapper Cursor nests its shell call under.
 CLAUDE_SHELL_TOOL = "Bash"
 CURSOR_SHELL_CALL = "shellToolCall"
+#: Their content-search tools, which name a scope rather than a file read.
+CLAUDE_SEARCH_TOOL = "Grep"
+CURSOR_SEARCH_CALL = "grepToolCall"
 
 #: Codex writes each item twice, `item.started` and `item.completed`, under one id.
 CODEX_ITEM_EVENTS = frozenset({"item.started", "item.completed"})
@@ -201,34 +204,52 @@ def _args_paths(raw: object) -> list[str]:
         return []
 
 
-def _paths_from_claude_event(event: TranscriptEvent) -> list[str]:
+def _claude_inputs(event: TranscriptEvent, tools: frozenset[str]) -> list[dict[str, object]]:
+    """The arguments of each call this event makes to one of *tools*."""
     if event.message is None:
         return []
-    found: list[str] = []
-    for block in event.message.content:
-        if block.type == "tool_use" and block.name in CLAUDE_READ_TOOLS:
-            found.extend(_args_paths(block.input))
-    return found
+    return [
+        block.input
+        for block in event.message.content
+        if block.type == "tool_use" and block.name in tools
+    ]
 
 
-def _commands_from_event(event: TranscriptEvent) -> list[str]:
+def _started_cursor_args(event: TranscriptEvent, call: str) -> list[dict[str, object]]:
+    """The arguments of a cursor call as it starts; at most one, once per call."""
+    if event.type != "tool_call" or event.subtype != "started" or call not in event.tool_call:
+        return []
+    try:
+        return [CursorCallBody.model_validate(event.tool_call[call]).args]
+    except ValidationError:
+        logger.warning("ignoring an unparseable cursor %s", call, exc_info=True)
+        return []
+
+
+def _paths_from_claude_event(event: TranscriptEvent) -> list[str]:
+    return [path for args in _claude_inputs(event, CLAUDE_READ_TOOLS) for path in _args_paths(args)]
+
+
+def commands_from_event(event: TranscriptEvent) -> list[str]:
     """Shell commands this event ran, in any of the three schemas."""
-    commands: list[str] = []
-    if event.message is not None:
-        commands += [
-            shell_command(block.input)
-            for block in event.message.content
-            if block.type == "tool_use" and block.name == CLAUDE_SHELL_TOOL
-        ]
-    if event.type == "tool_call" and event.subtype == "started":
-        body = event.tool_call.get(CURSOR_SHELL_CALL)
-        if body is not None:
-            try:
-                commands.append(shell_command(CursorCallBody.model_validate(body).args))
-            except ValidationError:
-                logger.warning("ignoring an unparseable cursor shell call", exc_info=True)
-    commands.append(codex_command(event))
+    shells = [
+        *_claude_inputs(event, frozenset({CLAUDE_SHELL_TOOL})),
+        *_started_cursor_args(event, CURSOR_SHELL_CALL),
+    ]
+    commands = [*map(shell_command, shells), codex_command(event)]
     return [command for command in commands if command]
+
+
+def search_scopes_from_event(event: TranscriptEvent) -> list[str]:
+    """The scope of each search-tool call in this event; "" is the working directory.
+
+    Not reads (see `CLAUDE_READ_TOOLS`): `tree_scan` judges how much they covered.
+    """
+    searches = [
+        *_claude_inputs(event, frozenset({CLAUDE_SEARCH_TOOL})),
+        *_started_cursor_args(event, CURSOR_SEARCH_CALL),
+    ]
+    return [next(iter(_args_paths(args)), "") for args in searches]
 
 
 def _existing_in_repo(raw: str, repo_root: Path) -> str | None:
@@ -337,7 +358,7 @@ def extract_read_paths(stdout: str, repo_root: Path) -> list[str]:
             relative = _relative_to_repo(raw, repo_root)
             if relative:
                 seen.add(relative)
-        for command in _commands_from_event(event):
+        for command in commands_from_event(event):
             for raw in shell_reads(command).named:
                 relative = _existing_in_repo(raw, repo_root)
                 if relative:

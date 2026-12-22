@@ -22,6 +22,7 @@ from loregarden.models.domain import (
     TicketState,
     utcnow,
 )
+from loregarden.models.domain.chat_wait_enums import ChatWaitStatus
 from loregarden.models.domain.chat_wait_tables import ChatWait
 from loregarden.services import chat_wait
 from loregarden.services.chat_wait import last_log_line, wait_payload
@@ -204,3 +205,98 @@ def test_a_ticket_chat_with_no_landing_sends_none(session, tmp_path):
     session.commit()
 
     assert triage_snapshot(session, ticket)["wait"]["landing"] is None
+
+
+# The card's log modal reads the wait's own log through a route that takes the
+# wait's id, never a path.
+
+
+def test_the_payload_names_the_wait_so_its_log_can_be_opened(tmp_path):
+    wait = _wait(str(tmp_path / "push.log"))
+
+    assert wait_payload(wait)["id"] == wait.id
+
+
+def test_the_log_modal_reads_the_end_of_the_log_as_a_terminal_shows_it(tmp_path):
+    log = tmp_path / "push.log"
+    log.write_text("\x1b[32mstarting\x1b[m\r\n[1/3] 10%\r[2/3] 60%\r[3/3] 100%\nok\n")
+
+    read = chat_wait.read_wait_log(_wait(str(log), status=ChatWaitStatus.OUTSTANDING))
+
+    assert read.exists and not read.truncated
+    assert read.text == "starting\n[3/3] 100%\nok\n"
+    assert read.size_bytes == log.stat().st_size
+
+
+def test_a_long_log_is_read_from_its_end_and_says_it_was_cut(tmp_path):
+    log = tmp_path / "long.log"
+    log.write_text("a" * 5000 + "TAIL")
+
+    read = chat_wait.read_wait_log(_wait(str(log), status=ChatWaitStatus.OUTSTANDING), max_bytes=10)
+
+    assert read.truncated
+    assert read.text == "aaaaaaTAIL"
+
+
+def test_a_log_not_written_yet_reads_as_absent_not_as_empty(tmp_path):
+    read = chat_wait.read_wait_log(
+        _wait(str(tmp_path / "absent.log"), status=ChatWaitStatus.OUTSTANDING)
+    )
+
+    assert not read.exists
+    assert read.text == ""
+
+
+def _home_wait(session, log_path: str) -> ChatWait:
+    workspace = make_workspace(session, slug="wait-log")
+    origin = make_run(session, workspace, None, "run_waitlog", agent_id="triage")
+    wait = ChatWait(
+        surface=ChatSurface.HOME,
+        thread_key="thread-1",
+        origin_run_id=origin.id,
+        pid=1,
+        pid_identity="",
+        command="git push -u origin HEAD",
+        log_path=log_path,
+        deadline=utcnow() + timedelta(hours=2),
+    )
+    session.add(wait)
+    session.commit()
+    session.refresh(wait)
+    return wait
+
+
+def test_the_route_serves_the_waits_own_log(client, isolated_db, tmp_path):
+    log = tmp_path / "push.log"
+    log.write_text("pre-push server-tests [5/5]\n")
+    with Session(isolated_db) as session:
+        wait_id = _home_wait(session, str(log)).id
+
+    response = client.get(f"/api/chat-waits/{wait_id}/log")
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["text"] == "pre-push server-tests [5/5]\n"
+    assert body["status"] == "outstanding"
+    assert body["log_path"] == str(log)
+
+
+def test_the_route_says_when_there_is_no_such_wait(client):
+    response = client.get("/api/chat-waits/no-such-wait/log")
+
+    assert response.status_code == 404
+    assert "no-such-wait" in response.json()["detail"]
+
+
+def test_the_route_reports_an_unreadable_log_rather_than_an_empty_one(
+    client, isolated_db, tmp_path
+):
+    directory = tmp_path / "a-directory"
+    directory.mkdir()
+    with Session(isolated_db) as session:
+        wait_id = _home_wait(session, str(directory)).id
+
+    response = client.get(f"/api/chat-waits/{wait_id}/log")
+
+    assert response.status_code == 500
+    assert "Could not read" in response.json()["detail"]

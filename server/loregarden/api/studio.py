@@ -1,3 +1,5 @@
+from collections.abc import Callable
+
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse, Response
 from loregarden.db.session import get_session
@@ -24,9 +26,23 @@ from loregarden.services.studio_drift import (
 )
 from loregarden.services.studio_service import AgentSlugImmutable, StudioService
 from loregarden.services.workflow_usage_stats import WorkflowUsageStats, workflow_usage_stats
+from pydantic import BaseModel
 from sqlmodel import Session, select
 
 router = APIRouter(prefix="/studio", tags=["studio"])
+
+
+def _generated(generate: Callable[[], BaseModel]) -> dict:
+    """Run a model-backed generator, its failures as statuses a client can act on:
+    a description it refused 400, the model timing out 504, the model failing 502."""
+    try:
+        return generate().model_dump()
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except TimeoutError as exc:
+        raise HTTPException(status_code=504, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
 @router.get("/exit-action-requirements")
@@ -60,14 +76,7 @@ def preview_studio_agent(
 def generate_studio_agent(
     body: StudioGenerateRequest, session: Session = Depends(get_session)
 ) -> dict:
-    try:
-        return StudioService(session).generate_agent(body.description).model_dump()
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except TimeoutError as exc:
-        raise HTTPException(status_code=504, detail=str(exc)) from exc
-    except RuntimeError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    return _generated(lambda: StudioService(session).generate_agent(body.description))
 
 
 @router.get("/agents")
@@ -252,14 +261,7 @@ def list_studio_workflows(session: Session = Depends(get_session)) -> list[dict]
 def generate_studio_workflow(
     body: StudioGenerateRequest, session: Session = Depends(get_session)
 ) -> dict:
-    try:
-        return StudioService(session).generate_workflow(body.description).model_dump()
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except TimeoutError as exc:
-        raise HTTPException(status_code=504, detail=str(exc)) from exc
-    except RuntimeError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    return _generated(lambda: StudioService(session).generate_workflow(body.description))
 
 
 @router.get("/workflow-usage")

@@ -85,7 +85,10 @@ Field rules:
   finding against this ticket, and this ticket's spec decides, before the gate, whether it is
   this ticket's work (amend), its parent's (follow-up), deferred, or dropped. Write the
   finding so that decision is easy: what is wrong, where, and which criterion or exclusion
-  it sits next to. If the new ticket cannot start until
+  it sits next to. Say in `observation` what shows it is live (a run id, a row id, a PR, a
+  log line), or write `reasoned, not observed` if you reasoned it from code: a reasoned
+  finding is filed in the workspace's "Findings to triage" milestone, not beside this ticket,
+  and only a person moves it into a milestone. If the new ticket cannot start until
   other work lands, pass those tickets in `depends_on` when you create it: a dependency written
   only in the description holds nothing, and the ticket is dispatched straight into the wall.
   A run may file three tickets, and a ticket's runs three over its whole life; findings that
@@ -170,7 +173,7 @@ Field rules:
   that require changing shared state rather than code (force-pushing or republishing a ref,
   opening or closing a pull request by hand, re-cutting another ticket's branch, rewriting other
   tickets' rows) go in a separate ticket: create it under the same parent with
-  `loregarden_create_ticket`, set it `parked` with `loregarden_update_ticket` (a person owes it),
+  `loregarden_create_ticket` and `split_from_scope` naming what it carries, set it `parked` with `loregarden_update_ticket` (a person owes it),
   link the two with `loregarden_link_relation`, and leave only code criteria here. Code that
   *implements* such an operation (a feature that opens PRs) is ordinary code and stays. An
   implementer cannot finish an operation criterion without stopping for a person every round;

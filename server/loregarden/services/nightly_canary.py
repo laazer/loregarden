@@ -35,7 +35,9 @@ uses, so it runs exactly what a real ticket runs:
   landing it, and every other writer on that path refuses it.
 
 **Before any ticket.** The workspace readiness preflight (`workspace_readiness`)
-runs first; a gap there is the canary's failure, found at zero tokens.
+runs first; a gap there is the canary's failure, found at zero tokens. So is
+a marker file git ignores (`canary_marker`): its change could never reach the
+branch, and found at `verify` it read as work not produced.
 
 **Settling.** A canary that reaches done passed: its cost is recorded, the
 workspace's failure card closes, and its tickets are purged. So did one parked
@@ -46,9 +48,24 @@ stages after it went unexercised. One that blocks,
 parks for a person or closes short of done failed at that stage, and one still
 running at `nightly_canary_timeout_hours` failed by timeout. A failure is
 recorded on the row and reported as a doctor finding and an inbox card
-(`canary_findings`); its ticket is left for diagnosis.
+(`canary_findings`), with a bounded diagnosis of its tickets written onto the
+row first (`canary_diagnosis`); then its tickets, checkouts, branches and
+pending cards are purged, at once, so nothing waits on a person. A failure from
+before that rule, still holding tickets, is diagnosed and purged by the next
+settle pass.
 
-**Off switches.** `settings.nightly_canary_enabled` for every workspace, the
+**Transient stops.** A canary stopped by infrastructure rather than the
+pipeline (a provider's usage limit or error, the network, a server reload) is
+restarted once under the same night, and recorded as `CanaryStatus.TRANSIENT`
+with no card if it stops that way again (`canary_transient`).
+
+**Cost.** A night whose pipeline inputs equal those of the workspace's last
+pass, within `nightly_canary_max_skip_days` of it, is written SKIPPED after
+the preflight instead of run (`canary_skip`). A canary that runs does so on the
+cheap model and effort its ticket pins (`canary_runtime`).
+
+**Off switches.** `canary_settings.canaries_enabled` for every workspace (the
+operator's switch in Settings, else `settings.nightly_canary_enabled`), the
 profile's ``canary.enabled`` for one. Never in a sandbox server: it runs on a
 copy of the database, but a queued run works in the real repositories.
 """
@@ -58,6 +75,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from datetime import date, datetime, time, timedelta
+from pathlib import Path
 
 from loregarden.config import settings
 from loregarden.models.domain import (
@@ -77,16 +95,29 @@ from loregarden.models.domain import (
     utcnow,
 )
 from loregarden.services.autopilot_sign_off import signer_for_gate
+from loregarden.services.canary_diagnosis import capture_diagnosis
 from loregarden.services.canary_findings import close_failure_card, file_failure_card
+from loregarden.services.canary_marker import CANARY_FILE, MARKER_FIX, marker_ignored
+from loregarden.services.canary_prompt_losses import prompt_losses_note
 from loregarden.services.canary_purge import canary_tickets, purge_canary
+from loregarden.services.canary_runtime import canary_runtime_json
+from loregarden.services.canary_settings import canaries_enabled
+from loregarden.services.canary_skip import skip_if_unchanged
+from loregarden.services.canary_superseded import close_superseded_cards
+from loregarden.services.canary_transient import (
+    MAX_TRANSIENT_RETRIES,
+    TransientStop,
+    transient_stop,
+)
 from loregarden.services.exit_action_ledger import gate_is_operator_judgment_only
 from loregarden.services.orchestration_profile import (
+    OrchestrationProfile,
     ProfileUnreadableError,
     resolve_orchestration_profile,
 )
 from loregarden.services.queue_lanes import QueueLaneService, least_busy_lane
-from loregarden.services.run_token_usage import totals_for
-from loregarden.services.ticket_service import TicketService
+from loregarden.services.runs.run_token_usage import totals_for
+from loregarden.services.tickets.ticket_service import TicketService
 from loregarden.services.workspace_paths import resolve_workspace_root
 from loregarden.services.workspace_readiness import workspace_gaps
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
@@ -96,11 +127,11 @@ logger = logging.getLogger(__name__)
 
 #: `Ticket.last_updated_by` on the tickets a canary creates.
 CANARY_CREATED_BY = "nightly-canary"
-#: Where the canary's one criterion asks for a change, relative to the repo root.
-CANARY_FILE = ".loregarden/canary.txt"
-
 #: Ticket states a canary cannot reach done from without a person.
 _STOPPED = frozenset({TicketState.BLOCKED, TicketState.PARKED, TicketState.WONT_DO})
+
+#: Outcomes whose tickets go once the outcome is recorded.
+_PURGED_WHEN_SETTLED = (CanaryStatus.PASSED, CanaryStatus.FAILED, CanaryStatus.TRANSIENT)
 
 #: Queues a canary's feature. Raises ValueError when it cannot be queued.
 Dispatch = Callable[[Session, Ticket], None]
@@ -155,7 +186,7 @@ def start_due_canaries(
     Returns the rows started this call, failed ones included: a canary refused
     by the preflight is a canary that ran and found something.
     """
-    if not settings.nightly_canary_enabled or settings.sandbox:
+    if settings.sandbox or not canaries_enabled(session):
         return []
     night = due_night(now or utcnow())
     started = []
@@ -254,7 +285,7 @@ def start_canary(
     """Start ``workspace``'s canary for ``night``, or None when it needs none.
 
     None means off for this workspace, or one already ran tonight or is still
-    running; every other outcome is a row, RUNNING or FAILED.
+    running; every other outcome is a row, RUNNING, FAILED or SKIPPED.
     """
     try:
         profile = resolve_orchestration_profile(workspace)
@@ -271,18 +302,11 @@ def start_canary(
     if run is None:
         return None
 
-    gaps = workspace_gaps(workspace, resolve_workspace_root(workspace))
-    if gaps:
-        fail(session, run, CanaryFailurePoint.READINESS, " ".join(gap.line() for gap in gaps))
+    refusal = _preflight_refusal(workspace, profile)
+    if refusal is not None:
+        fail(session, run, *refusal)
         return run
-    if not profile.git.worktree:
-        fail(
-            session,
-            run,
-            CanaryFailurePoint.SETUP,
-            f"profile {profile.slug} runs tickets in the shared checkout (git.worktree: false), "
-            "so there is no throwaway worktree to run a canary in.",
-        )
+    if skip_if_unchanged(session, workspace, profile, run):
         return run
 
     try:
@@ -301,6 +325,39 @@ def start_canary(
     return run
 
 
+def _preflight_refusal(
+    workspace: Workspace, profile: OrchestrationProfile
+) -> tuple[CanaryFailurePoint, str] | None:
+    """Where and why the canary stops before any ticket, or None when it may go on."""
+    root = resolve_workspace_root(workspace)
+    gaps = workspace_gaps(workspace, root)
+    if gaps:
+        return CanaryFailurePoint.READINESS, " ".join(gap.line() for gap in gaps)
+    unseen = _marker_unseen(root)
+    if unseen:
+        return CanaryFailurePoint.SETUP, unseen
+    if not profile.git.worktree:
+        return (
+            CanaryFailurePoint.SETUP,
+            f"profile {profile.slug} runs tickets in the shared checkout (git.worktree: false), "
+            "so there is no throwaway worktree to run a canary in.",
+        )
+    return None
+
+
+def _marker_unseen(root: Path) -> str:
+    """Why the canary's change could not reach its branch, or "" when it could.
+
+    Asked before any ticket: an ignored marker otherwise costs the whole
+    workflow up to `verify` and then reads as work not produced.
+    """
+    try:
+        cause = marker_ignored(root)
+    except ValueError as exc:
+        return f"whether git ignores `{CANARY_FILE}` could not be asked: {exc}"
+    return f"{cause} Fix: {MARKER_FIX}" if cause else ""
+
+
 def _create_tickets(session: Session, workspace: Workspace, run: WorkspaceCanaryRun) -> Ticket:
     """The canary's milestone and feature, each marked by ``run`` as it is inserted."""
     tickets = TicketService(session)
@@ -313,6 +370,9 @@ def _create_tickets(session: Session, workspace: Workspace, run: WorkspaceCanary
         run.canary_ticket_id = ticket.id
         run.canary_ticket_external_id = ticket.external_id
         session.add(run)
+        # The canary's own model pin; no real ticket carries it (`canary_runtime`).
+        ticket.orchestration_runtime_json = canary_runtime_json()
+        session.add(ticket)
 
     root = tickets.create_ticket(
         workspace_slug=workspace.slug,
@@ -372,34 +432,104 @@ def fail(
     stage: str = "",
     now: datetime | None = None,
 ) -> None:
-    """Record where ``run`` stopped and why, with its cost, and report it."""
+    """Record where ``run`` stopped and why, with its cost and diagnosis, report it, and purge it."""
     now = now or utcnow()
     _record_cost(session, run, now)
     run.status = CanaryStatus.FAILED
     run.failed_at = point
     run.failed_stage = stage
     run.cause = cause
+    run.diagnosis = capture_diagnosis(session, run)
     session.add(run)
     session.commit()
     workspace = session.get(Workspace, run.workspace_id)
     if workspace is not None:
         file_failure_card(session, run, workspace)
+    purge(session, run, now)
+
+
+def _record_transient(
+    session: Session, run: WorkspaceCanaryRun, stop: TransientStop, stage: str, now: datetime
+) -> None:
+    """Record a canary infrastructure stopped, with no card, and purge it."""
+    _record_cost(session, run, now)
+    run.status = CanaryStatus.TRANSIENT
+    run.failed_at = CanaryFailurePoint.STAGE
+    run.failed_stage = stage
+    run.cause = stop.cause
+    run.diagnosis = capture_diagnosis(session, run)
+    session.add(run)
+    session.commit()
+    logger.warning(
+        "Nightly canary %s (%s) stopped on infrastructure at %s, not the pipeline: %s",
+        run.id,
+        run.night,
+        stage,
+        stop.cause,
+    )
+    purge(session, run, now)
+
+
+def _retry_transient(
+    session: Session,
+    run: WorkspaceCanaryRun,
+    stop: TransientStop,
+    stage: str,
+    now: datetime,
+    dispatch: Dispatch,
+) -> None:
+    """Restart a transient stop once under the same night, else record it as transient."""
+    workspace = session.get(Workspace, run.workspace_id)
+    if not stop.retry or run.transient_retries >= MAX_TRANSIENT_RETRIES or workspace is None:
+        _record_transient(session, run, stop, stage, now)
+        return
+    run_id = run.id
+    if not purge(session, run, now):
+        # Its tickets would not go, so fresh ones would sit beside them; the
+        # purge error is on the row and the next pass retries the purge.
+        run = session.get(WorkspaceCanaryRun, run_id) or run
+        _record_transient(session, run, stop, stage, now)
+        return
+    run = session.get(WorkspaceCanaryRun, run_id) or run
+    run.transient_retries += 1
+    run.purged_at = None
+    run.canary_root_ticket_id = run.canary_ticket_id = run.canary_ticket_external_id = ""
+    run.cause = f"Restarted once after `{stage}` stopped on infrastructure: {stop.cause}."
+    session.add(run)
+    session.commit()
+    logger.warning("Nightly canary %s restarted: %s", run_id, run.cause)
+    try:
+        feature = _create_tickets(session, workspace, run)
+    except ValueError as exc:
+        session.rollback()
+        fail(session, run, CanaryFailurePoint.SETUP, f"its retry could not be created: {exc}")
+        return
+    try:
+        dispatch(session, feature)
+    except ValueError as exc:
+        session.rollback()
+        fail(session, run, CanaryFailurePoint.DISPATCH, f"its retry: {exc}")
 
 
 def _pass(session: Session, run: WorkspaceCanaryRun, now: datetime, *, note: str = "") -> None:
     _record_cost(session, run, now)
     run.status = CanaryStatus.PASSED
-    run.cause = note
+    # Read before the purge below deletes the artifacts it is read from.
+    losses = prompt_losses_note(session, canary_tickets(session, run))
+    if losses:
+        logger.warning("Nightly canary %s passed with prompt losses: %s", run.id, losses)
+    run.cause = " ".join(part for part in (note, losses) if part)
     session.add(run)
     session.commit()
     workspace = session.get(Workspace, run.workspace_id)
     if workspace is not None:
         close_failure_card(session, workspace)
+    close_superseded_cards(session, run)
     purge(session, run, now)
 
 
 def purge(session: Session, run: WorkspaceCanaryRun, now: datetime) -> bool:
-    """Remove a passed canary's tickets; record why not when it cannot. True when gone."""
+    """Remove a finished canary's tickets; record why not when it cannot. True when gone."""
     run_id = run.id
     try:
         outcome = purge_canary(session, run)
@@ -418,6 +548,19 @@ def purge(session: Session, run: WorkspaceCanaryRun, now: datetime) -> bool:
     session.add(run)
     session.commit()
     return not detail
+
+
+def purge_diagnosed(session: Session, run: WorkspaceCanaryRun, now: datetime) -> bool:
+    """`purge`, writing a stopped canary's diagnosis first if it has none. True when gone.
+
+    A failure recorded before failures were purged has tickets and no diagnosis;
+    this is how the settle pass, and the manual purge tool, repair one.
+    """
+    if run.status is not CanaryStatus.PASSED and not run.diagnosis:
+        run.diagnosis = capture_diagnosis(session, run)
+        session.add(run)
+        session.commit()
+    return purge(session, run, now)
 
 
 def waits_on_a_persons_judgment(session: Session, ticket: Ticket) -> bool:
@@ -445,7 +588,9 @@ def waits_on_a_persons_judgment(session: Session, ticket: Ticket) -> bool:
     )
 
 
-def _settle_running(session: Session, run: WorkspaceCanaryRun, now: datetime) -> None:
+def _settle_running(
+    session: Session, run: WorkspaceCanaryRun, now: datetime, dispatch: Dispatch = queue_canary
+) -> None:
     ticket = session.get(Ticket, run.canary_ticket_id) if run.canary_ticket_id else None
     if ticket is None:
         fail(
@@ -470,6 +615,10 @@ def _settle_running(session: Session, run: WorkspaceCanaryRun, now: datetime) ->
         )
         return
     if ticket.state in _STOPPED or ticket.workflow_stage_status is StageStatus.BLOCKED:
+        stop = transient_stop(session, run)
+        if stop is not None:
+            _retry_transient(session, run, stop, stage, now, dispatch)
+            return
         fail(
             session,
             run,
@@ -493,7 +642,9 @@ def _settle_running(session: Session, run: WorkspaceCanaryRun, now: datetime) ->
         )
 
 
-def settle_canaries(session: Session, now: datetime | None = None) -> int:
+def settle_canaries(
+    session: Session, now: datetime | None = None, *, dispatch: Dispatch = queue_canary
+) -> int:
     """Settle every running canary, and retry every unfinished purge. Returns rows settled."""
     now = now or utcnow()
     running = list(
@@ -503,16 +654,17 @@ def settle_canaries(session: Session, now: datetime | None = None) -> int:
     )
     settled = {run.id for run in running}
     for run in running:
-        _settle_running(session, run, now)
-    # A purge that failed, or never ran because the process died after the pass
-    # was recorded. The ones that passed just now already had their attempt.
+        _settle_running(session, run, now, dispatch)
+    # A purge that failed, or never ran because the process died after the
+    # outcome was recorded, or a failure from before failures were purged. The
+    # ones settled just now already had their attempt.
     unpurged = session.exec(
         select(WorkspaceCanaryRun).where(
-            WorkspaceCanaryRun.status == CanaryStatus.PASSED,
+            col(WorkspaceCanaryRun.status).in_(_PURGED_WHEN_SETTLED),
             col(WorkspaceCanaryRun.purged_at).is_(None),
             col(WorkspaceCanaryRun.id).not_in(settled),
         )
     ).all()
     for run in unpurged:
-        purge(session, run, now)
+        purge_diagnosed(session, run, now)
     return sum(1 for run in running if run.status is not CanaryStatus.RUNNING)

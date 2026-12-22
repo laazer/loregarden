@@ -20,26 +20,42 @@ import json
 import os
 import sqlite3
 import sys
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Protocol, cast
 
 from loregarden.cli.errors import UsageError
 from loregarden.cli.main_build import run_on_main_build
 from loregarden.cli.server_scheduler import start_on_server
-from loregarden.config import resolved_database_path, settings
+from loregarden.config import DEFAULT_DATABASE_URL, resolved_database_path, settings
+from loregarden.core.json_payload import parse_object
 from loregarden.db import session as db_session
 from loregarden.db.migrations import MIGRATIONS
 from loregarden.db.migrations_runner import unknown_migration_ids
+from loregarden.db.shared_database_guard import (
+    CODE_ROOT,
+    UnshippedMigrationError,
+    primary_checkout,
+)
 from loregarden.mcp.caller import (
+    CLAUDE_SESSION_ENV,
+    CLI_CLIENT,
     chat_run_id_from_env,
     chat_turn_caller,
+    claude_session_ref,
+    mcp_client,
     orchestrated_from_env,
     run_id_from_env,
 )
 from loregarden.mcp.tool_ids import READ_ONLY_MCP_TOOLS, McpTool
 from loregarden.mcp.tools import TOOL_DEFINITIONS, execute_tool
 from loregarden.services.operations import Transport
+from loregarden.services.path_resolve import collides, resolve_sqlite_path
 from loregarden.services.scheduling import orchestration_scheduler
+from loregarden.services.tool_call_ledger import record_dispatch
+from loregarden.services.tool_telemetry import DECISION_EXECUTED, DECISION_FAILED
 from sqlalchemy.exc import OperationalError
 from sqlmodel import Session
 
@@ -134,10 +150,10 @@ def parse_pair_arguments(tool: dict[str, Any], pairs: list[str]) -> dict[str, An
 def _parse_json_arguments(raw: str) -> dict[str, Any]:
     text = sys.stdin.read() if raw.strip() == "-" else _read_value_source(raw)
     try:
-        parsed = json.loads(text)
+        parsed = parse_object(text)
     except json.JSONDecodeError as exc:
         raise UsageError(f"--json is not valid JSON: {exc}") from exc
-    if not isinstance(parsed, dict):
+    if parsed is None:
         raise UsageError("--json must be a JSON object")
     return parsed
 
@@ -241,6 +257,107 @@ def refuse_stale_write(name: str, *, allow_stale: bool, supervised: bool) -> Non
     )
 
 
+class PrimaryCheckoutWriteError(UsageError):
+    """A write refused because this build *is* the primary checkout's.
+
+    Deliberately not a `StaleBuildError`: `_run_tool` catches that one and hands
+    the call to main's build, so a refusal that subclassed it would be performed
+    rather than reported.
+    """
+
+
+def refuse_primary_checkout_write(name: str) -> None:
+    """Refuse a write made from the primary checkout against its own live database.
+
+    The primary checkout is routinely parked on another session's branch, so a
+    write from here comes from a build that is not what main ships — the same
+    hazard `refuse_stale_write` covers only the migration-shaped half of. Rather
+    than ask "is this build what main ships" (a HEAD-versus-`origin/main`
+    predicate that would refuse ordinary development), this uses the proxy "the
+    code root IS the primary checkout", with `data/cli-main-build` — a detached
+    worktree pinned to `origin/main` — as the sanctioned escape.
+
+    Two resolved-path facts, ANDed, and neither alone refuses:
+
+    (b) the target IS the live control-plane database, derived through config's
+        own default url. A `task sandbox` copy, a snapshot, a launched
+        instance's database and a test database are four different files, and
+        all are legitimate write targets from here.
+
+        Asked as IDENTITY, through `path_resolve.collides`, not as resolved
+        strings. `Path.resolve()` normalizes symlinks, `..` and relative
+        segments but does NOT fold case, and APFS — the filesystem this control
+        plane runs on — does, so a `DATA/` spelling and a `data/` spelling of
+        the same directory reach ONE file with one inode under two different
+        strings. `resolved_database_path()` is whatever
+        `LOREGARDEN_DATABASE_URL` says, so a string comparison lets any second
+        spelling of the live database — a case-variant directory, or a hardlink,
+        which needs no help from the filesystem — answer "not live" for a write
+        that lands squarely in it. Comparing `(st_dev, st_ino)` is one condition
+        rather than an enumeration of the ways two names reach one file. Where
+        either path has no inode yet, `collides` falls back to resolved-string
+        equality, which is why a database that does not exist yet is still
+        refusable. Identity, never containment: `<primary>/data/cli-main-build`
+        is the remedy this refusal names, and the database under its own `data/`
+        is a different file that has to stay writable.
+
+    (a) the code root is the same directory as the primary checkout — the same
+        identity question as (b), asked the same way, because the same
+        case-folding gap sits between `Path(__file__).resolve()` and the path
+        git reports for the checkout.
+        Resolved-root EQUALITY, not containment: `<primary>/data/cli-main-build`
+        is a linked worktree nested *under* the primary, and it is where this very
+        refusal sends the operator, so a containment test would reject the only
+        remedy it offers. Keyed on the code root and not `settings.repo_root`,
+        because `scripts/loregarden-cli.sh` exports `LOREGARDEN_REPO_ROOT=<primary>`
+        from every checkout — a predicate on that refuses every worktree's writes
+        while its reads still pass, the exact inversion of what this is for.
+
+    They are evaluated in that order, (b) then (a), and the order is load-bearing
+    even though the conjunction is not. (b) is path resolution and a `stat`, and
+    cannot raise — `resolve()` keeps its default `strict=False` and `file_id`
+    treats a missing inode as an answer; (a) asks git, which *can* fail, and `primary_checkout` raises rather than
+    returning None when it cannot tell which repository a checkout belongs to —
+    a linked worktree whose admin directory under `.git/worktrees/` has been
+    pruned, say, which `git rev-parse --git-common-dir` exits 128 for. Asking the
+    topology question first asks it unconditionally, so such a checkout would have
+    EVERY `mcp call` write refused, its own sandbox copy included, with a
+    migration-flavoured `UnshippedMigrationError` escaping to `cli/main.py`'s
+    generic handler at `EXIT_ERROR` instead of this refusal at `EXIT_USAGE` — for
+    a write making no migration, which before this guard existed went straight
+    through. Deciding the target first means a non-live target never asks git.
+
+    Unwaivable, and a leaf: a resolved Path and a git topology question, no
+    session and no migration ledger, so it can be raised before `init_db` has
+    touched anything. When the question *is* asked and git cannot answer, the
+    raise propagates rather than being swallowed: catching it and returning turns
+    "I cannot tell" into "go ahead", the one failure mode that leaves no trace.
+    """
+    if _is_read_only(name):
+        # A read is safe here whatever the topology, so the question is not even
+        # asked: an unreadable repository must not be able to fail a read.
+        return
+    code_root = CODE_ROOT.resolve()
+    live = resolve_sqlite_path(DEFAULT_DATABASE_URL, code_root)
+    if collides(live, resolved_database_path()) is None:
+        return
+    if collides(code_root, primary_checkout(CODE_ROOT)) is None:
+        return
+    raise PrimaryCheckoutWriteError(
+        f"Refusing to run {name}: this is the primary checkout ({code_root}), and the "
+        "target is its live control-plane database. The primary checkout is routinely "
+        "parked on another session's branch, so a write from here comes from a build "
+        "that is not what main ships — 38 tickets were once created that way, each "
+        "carrying ticket_number = 0, which broke id resolution for all of them. Three "
+        "ways to make this write: the run's attached MCP server "
+        f"(`mcp__loregarden__{name}`; under Codex, the `loregarden` server's `{name}`); "
+        "the worktree this work is being done in (`<that worktree>/scripts/"
+        f"loregarden-cli.sh mcp call {name} …`); or main's own build at "
+        f"`{code_root}/data/cli-main-build/scripts/loregarden-cli.sh mcp call {name} "
+        "…`. Reads are not refused here: every read-only tool works from this checkout."
+    )
+
+
 class ReadOnlyDatabaseError(RuntimeError):
     """A write this process cannot make: the database is read-only to it."""
 
@@ -276,6 +393,116 @@ def _read_only_database_error(name: str, exc: OperationalError) -> ReadOnlyDatab
     )
 
 
+class BuildAheadOfDatabaseError(RuntimeError):
+    """A read that failed because this build's model is ahead of the database's schema."""
+
+
+def _names_missing_schema(exc: OperationalError) -> bool:
+    """Whether SQLite refused the statement for a column or table it does not have.
+
+    The primary code for both is `SQLITE_ERROR`; the two messages are what
+    separates a schema the database lacks from any other statement error, and
+    sqlite3 exposes no narrower code for them.
+    """
+    if cast(_SqliteError, exc.orig).sqlite_errorcode & 0xFF != sqlite3.SQLITE_ERROR:
+        return False
+    return str(exc.orig).startswith(("no such column", "no such table"))
+
+
+def _main_build_root() -> str:
+    """Where main's own build sits, for a message that must not raise.
+
+    `primary_checkout` raises rather than guessing when git cannot say which
+    repository a checkout belongs to. That contract is right for a guard and
+    wrong inside an error message: raising here would replace the diagnosis with
+    an unrelated `UnshippedMigrationError` and lose the failure it explains.
+    """
+    try:
+        return f"{primary_checkout(CODE_ROOT)}/data/cli-main-build"
+    except UnshippedMigrationError:
+        return "<the primary checkout>/data/cli-main-build"
+
+
+def _build_ahead_error(
+    name: str, exc: OperationalError, pending: list[str]
+) -> BuildAheadOfDatabaseError:
+    """Say that this build is ahead of the database it read, and name the remedy.
+
+    `refuse_stale_write` covers the other direction — a build OLDER than the
+    database, for writes — with a diagnosable message. There was no counterpart
+    for a build NEWER than the database, for reads, though every worktree off an
+    integration branch carrying an unlanded additive migration is in exactly
+    that state: `open_db_for_read` migrates nothing (it must not migrate the
+    live database), so the first statement selecting the new column dies on a
+    raw `OperationalError` naming one column, with nothing saying the build is
+    ahead and nothing naming what to do. That contradicts the "reads work from
+    any checkout" sentence this CLI's own docs carry at four sites.
+
+    Not a refusal: a read that touches no unapplied column still works, and
+    refusing every read from such a worktree would take away more than the
+    confusion is worth. This diagnoses the failure that actually happens.
+    """
+    return BuildAheadOfDatabaseError(
+        f"{name} could not read the database at {resolved_database_path()}: this build "
+        f"carries {len(pending)} migration(s) it has not applied there "
+        f"({', '.join(pending[:3])}{', …' if len(pending) > 3 else ''}), so its model knows "
+        f"schema the database lacks ({exc.orig}). That is expected from a worktree on an "
+        "integration branch: a worktree build deliberately migrates nothing in the shared "
+        "database. Call the tool through the run's attached `loregarden` MCP server "
+        f"(`mcp__loregarden__{name}`; under Codex, the `loregarden` server's `{name}`), or "
+        "run this CLI from main's own build at "
+        f"`{_main_build_root()}/scripts/loregarden-cli.sh`. "
+        "Once this branch's migration lands on main, main's server applies it and this read "
+        "works from here too."
+    )
+
+
+@contextmanager
+def _recorded_call(
+    session: Session, name: str, arguments: dict[str, Any], *, run_id: str, record: bool
+) -> Iterator[None]:
+    """Name the CLI as the caller, and record a write in `mcp_tool_calls` as dispatch does.
+
+    A CLI write reached no ledger at all: dispatch records in `protocol`, and the
+    CLI calls `execute_tool` directly. Reads are not recorded, because a read
+    from a worktree opens the database for reading only.
+    """
+    started = time.monotonic()
+    with mcp_client(CLI_CLIENT, _cli_ref()):
+        try:
+            yield
+        except Exception:
+            session.rollback()
+            if record:
+                _record(session, name, arguments, DECISION_FAILED, started, run_id)
+            raise
+        if record:
+            _record(session, name, arguments, DECISION_EXECUTED, started, run_id)
+
+
+def _cli_ref() -> str:
+    """The session behind this CLI call: the Claude Code session that ran it, else its parent."""
+    return claude_session_ref(os.environ.get(CLAUDE_SESSION_ENV, "")) or f"pid:{os.getppid()}"
+
+
+def _record(
+    session: Session,
+    name: str,
+    arguments: dict[str, Any],
+    decision: str,
+    started: float,
+    run_id: str,
+) -> None:
+    record_dispatch(
+        session,
+        name=name,
+        arguments=arguments,
+        decision=decision,
+        decision_ms=int((time.monotonic() - started) * 1000),
+        transport_run_id=run_id,
+    )
+
+
 def _run_tool(
     name: str,
     arguments: dict[str, Any],
@@ -284,10 +511,17 @@ def _run_tool(
     run_id: str,
     allow_stale: bool,
 ) -> str:
+    # First, before `init_db`: after it, a refused write from the primary checkout
+    # has already run `create_all` and the migrations against the live database,
+    # which would make the refusal true about the tool and false about the process.
+    refuse_primary_checkout_write(name)
+    pending: list[str] = []
     if _is_read_only(name):
         # A read migrates nothing: from a worktree carrying an unshipped
-        # migration, `init_db` is refused by `shared_database_guard`.
-        db_session.open_db_for_read()
+        # migration, `init_db` is refused by `shared_database_guard`. What it
+        # returns is this build's own migrations the database has not applied —
+        # held so a statement that dies on schema the database lacks can say so.
+        pending = db_session.open_db_for_read()
     else:
         db_session.init_db()
     try:
@@ -300,7 +534,11 @@ def _run_tool(
     # The pipeline a write resumes runs in the server, never on a daemon thread
     # in this process, which exits as soon as the tool returns (`server_scheduler`).
     try:
-        with orchestration_scheduler(start_on_server), Session(db_session.engine) as session:
+        with (
+            orchestration_scheduler(start_on_server),
+            Session(db_session.engine) as session,
+            _recorded_call(session, name, arguments, run_id=run_id, record=not _is_read_only(name)),
+        ):
             return execute_tool(
                 session,
                 name,
@@ -312,6 +550,8 @@ def _run_tool(
     except OperationalError as exc:
         if _is_read_only_database(exc):
             raise _read_only_database_error(name, exc) from exc
+        if pending and _names_missing_schema(exc):
+            raise _build_ahead_error(name, exc, pending) from exc
         raise
 
 

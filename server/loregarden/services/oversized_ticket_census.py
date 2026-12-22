@@ -24,11 +24,14 @@ guard landed, i.e. a writer that walked around the create-path guard.
 
 from __future__ import annotations
 
-from loregarden.models.domain import Ticket
+from datetime import date
+
+from loregarden.models.domain import InvariantReentry, Ticket
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.acceptance_criteria import MAX_ACCEPTANCE_CRITERIA, load_criteria
-from loregarden.services.invariants import Violation
-from loregarden.services.ticket_growth_guard import MAX_DESCRIPTION_CHARS
-from sqlmodel import Session, select
+from loregarden.services.invariants import Invariant, Violation
+from loregarden.services.tickets.ticket_growth_guard import MAX_DESCRIPTION_CHARS
+from sqlmodel import Session, col, select
 
 
 def _reasons(ticket: Ticket) -> list[str]:
@@ -55,9 +58,14 @@ def tickets_over_a_write_cap(session: Session) -> list[Violation]:
     A ticket over both caps is **one** violation naming both: one row in the bad
     state is one thing for a person to deal with, however many ways it is over.
     At the cap is not over it — 358 live tickets sit at exactly 12 criteria.
+
+    Only open tickets count: the remedy is a person splitting the ticket, and
+    nobody splits finished work, so a done ticket over a cap is history that
+    would keep its escalation bug open forever (58 of 93 were, 2026-12-22).
     """
     violations: list[Violation] = []
-    for ticket in session.exec(select(Ticket)).all():
+    open_tickets = select(Ticket).where(col(Ticket.state).not_in(list(CLOSED_TICKET_STATES)))
+    for ticket in session.exec(open_tickets).all():
         over = _reasons(ticket)
         if not over:
             continue
@@ -71,3 +79,26 @@ def tickets_over_a_write_cap(session: Session) -> list[Violation]:
             )
         )
     return violations
+
+
+TICKETS_ARE_CREATED_UNDER_THE_SIZE_CAPS = Invariant(
+    name="tickets_are_created_under_the_size_caps",
+    ticket="lg-milestone-that-2250",
+    statement="no ticket is created over a write-time size cap",
+    detect=tickets_over_a_write_cap,
+    repair=None,
+    reentry=InvariantReentry.DEFECT,
+    since=date(2026, 11, 5),
+    prevented_by=(
+        "server/tests/test_ticket_size_guard.py"
+        "::test_every_ticket_content_writer_is_a_guarded_seam_or_a_named_exception"
+    ),
+    unrepaired_action=(
+        "Split the ticket the finding names: file a sibling under the same parent with "
+        "loregarden_create_ticket and depends_on set to it, move the overflowing criteria or "
+        "description text onto the sibling, then shorten this one. Never truncated "
+        "automatically — only a person decides what a too-large ticket splits into, which is "
+        "why this invariant reports rather than repairs; lg-milestone-that-2251 carries the "
+        "existing population."
+    ),
+)

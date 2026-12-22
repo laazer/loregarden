@@ -9,8 +9,8 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
-from loregarden.services.git_merge_noco import merge_base
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_merge_noco import merge_base
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.publish_ref import comparison_ref
 
 logger = logging.getLogger(__name__)

@@ -38,6 +38,7 @@ from loregarden.models.domain import (
 )
 from loregarden.services.canary_guard import canary_refusal
 from loregarden.services.merge_queue_cards import close_card
+from loregarden.services.merge_queue_state import check_transition
 from sqlalchemy import and_, exists, func, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import aliased
@@ -61,6 +62,8 @@ class Candidate:
     source_branch: str
     head_sha: str
     base_branch: str
+    #: The PR's head on GitHub, which for a tree is not ``head_sha``.
+    pr_head_sha: str = ""
 
 
 @dataclass(frozen=True)
@@ -307,6 +310,7 @@ def _take_new_head(session: Session, entry: MergeQueueEntry, candidate: Candidat
         state=MergeQueueState.QUEUED,
         wait=MergeQueueWait.NONE,
         head_sha=candidate.head_sha,
+        admitted_head_sha=candidate.pr_head_sha or entry.admitted_head_sha,
         pr_url=candidate.pr_url or entry.pr_url,
         pr_head_branch=candidate.pr_head_branch or entry.pr_head_branch,
         source_branch=candidate.source_branch or entry.source_branch,
@@ -360,6 +364,7 @@ def _insert(
             pr_head_branch=candidate.pr_head_branch,
             source_branch=candidate.source_branch,
             head_sha=candidate.head_sha,
+            admitted_head_sha=candidate.pr_head_sha,
             base_branch=candidate.base_branch,
             position=_next_position(session, workspace.id),
             detail="waiting its turn",
@@ -431,12 +436,19 @@ def transition(
     named outcome callers handle, never an error to log and continue past.
     ``fields`` are column values, checked against the model so a misspelled
     name fails here rather than writing nothing.
+
+    The edge ``expected -> state`` (a self-edge when ``state`` is not passed)
+    is checked against `merge_queue_state.MERGE_QUEUE_TRANSITIONS` first: an
+    illegal one raises `IllegalMergeQueueTransition` and writes nothing. That
+    is a writer's bug, not a race, so it is never folded into the False above.
     """
     unknown = set(fields) - set(MergeQueueEntry.model_fields)
     if unknown:
         raise TypeError(f"not merge queue entry columns: {sorted(unknown)}")
     values = dict(fields)
-    if values.get("state", expected) is not expected:
+    target = values.get("state", expected)
+    check_transition(entry, current=expected, target=target)
+    if target is not expected:
         values["state_changed_at"] = utcnow()
     result = session.execute(
         update(MergeQueueEntry)

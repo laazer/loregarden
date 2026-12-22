@@ -27,11 +27,12 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.models.domain.enums import GateOutcome
-from loregarden.services.gate_runner import GATE_EX_UNAVAILABLE
+from loregarden.services.gates.gate_runner import GATE_EX_UNAVAILABLE
 from loregarden.services.invariant_registry import REFUSED_LANDINGS_WAIT_FOR_A_CHANGE
 from loregarden.services.land_ticket import land_ticket
-from loregarden.services.land_verification import VerifyOutcome, record_land_verification
+from loregarden.services.land_verification import VerifyOutcome
 from loregarden.services.landing_refused import UNAVAILABLE_RETRY_AFTER
+from loregarden.services.landing_state import record_land_verification
 from loregarden.services.reconciliation import reconcile_once
 from loregarden.services.target_branch import resolve_target_branch
 from loregarden.services.terminal_stage_sweep import (
@@ -270,6 +271,20 @@ def test_a_landing_its_tests_refused_is_not_retried_on_the_same_tips(session, pa
     assert len(_receipts(session, parked)) == 1, "the suite was not run again"
 
 
+def test_a_refusal_still_stands_once_its_candidate_merge_has_been_pruned(session, repo, parked):
+    """Nothing references the candidate merge, so `git gc` prunes it. The
+    refusal was then read as "unknown tips" and the landing was retried at the
+    same tips forever — the whole defect 2284 was written to stop, back on the
+    live machine as 13,774 warnings and a capacity queue full of re-runs."""
+    _refused(session, parked, FAILING_SUITE)
+    git(repo, "reflog", "expire", "--expire=now", "--all")
+    git(repo, "gc", "--prune=now")
+
+    assert tickets_whose_landing_cleared(session) == []
+    assert finish_tickets_whose_landing_cleared(session) == []
+    assert len(_receipts(session, parked)) == 1, "the suite was run again on pruned tips"
+
+
 def test_a_new_commit_on_the_branch_earns_the_landing_another_attempt(session, repo, parked):
     _refused(session, parked, FAILING_SUITE)
 
@@ -354,6 +369,8 @@ def test_a_landing_verified_again_on_refused_tips_is_reported(session, parked):
         target=receipt["target"],
         candidate_sha=receipt["candidate_sha"],
         outcome=VerifyOutcome(ok=False, outcome=GateOutcome.FAILED),
+        # Against the inputs the first refusal recorded: nothing changed.
+        inputs=receipt["input_parts"],
     )
     session.commit()
 

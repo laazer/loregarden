@@ -34,13 +34,13 @@ from loregarden.models.domain import (
 from loregarden.services.land_ticket import LandSkip, land_ticket
 from loregarden.services.landing import parked_on_failed_landing
 from loregarden.services.orchestration import OrchestrationService
-from loregarden.services.stage_agent_pin import pin_stage_agent
-from loregarden.services.ticket_dependencies import refuse_reparent_onto_a_prerequisite
-from loregarden.services.ticket_ids import reissue_in_workspace
-from loregarden.services.ticket_relations import TicketRelationService
-from loregarden.services.ticket_service import TicketService
-from loregarden.services.ticket_state_payload import ticket_state_payload
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.stages.stage_agent_pin import pin_stage_agent
+from loregarden.services.tickets.ticket_dependencies import refuse_reparent_onto_a_prerequisite
+from loregarden.services.tickets.ticket_ids import reissue_in_workspace
+from loregarden.services.tickets.ticket_relations import TicketRelationService
+from loregarden.services.tickets.ticket_service import TicketService
+from loregarden.services.tickets.ticket_state_payload import ticket_state_payload
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.tree_publish_scheduler import publish_and_settle
 
 
@@ -169,15 +169,7 @@ def _land_ticket(session: Session, svc, arguments: dict[str, Any]) -> str:
         raise ValueError(f"Ticket {ticket.external_id} has no workspace to land in")
     parked = parked_on_failed_landing(session, ticket)
     result = land_ticket(session, ticket, workspace)
-    payload: dict[str, Any] = {
-        "ok": result.ok,
-        "branch": result.branch,
-        "target": result.target,
-        "landed_sha": result.landed_sha,
-        "skipped": result.skipped.value if result.skipped else "",
-        "conflicted_files": list(result.conflicted_files),
-        "detail": result.detail,
-    }
+    payload = result.payload()
     if result.ok and parked:
         # The landing was all that stood between this ticket and done. Finish
         # through the workflow's own path, which re-lands (a no-op now) and
@@ -333,6 +325,26 @@ TICKET_OPS_TOOL_DEFINITIONS: list[dict[str, Any]] = [
             },
             required=["ticket_id"],
         ),
+    },
+    {
+        "name": McpTool.RECORD_DELIVERY,
+        "description": (
+            "Record the base commit that delivered a done ticket whose work shipped under "
+            "another ticket, so the done ledger can settle it. For a ticket closed as "
+            "'already fixed by <other ticket / PR>': the delivering commit names that other "
+            "ticket, so the trailer sweep can never settle this one. Verifies against git "
+            "that the commit exists and that the workspace's base holds it, and refuses a "
+            "ticket that is not done, one whose pipeline landing a local branch or settled ref "
+            "still reaches (there `record_base_holdings` is the thing that answers), and one "
+            "already recorded against a different commit. A landing none of those reaches — a "
+            "tree squashed and published with no settled ref kept, or one only a stale "
+            "remote-tracking ref still holds — is accepted, because the recorder can never "
+            "answer for it. It cannot verify whose work a commit "
+            "carries, so `reason` records how that was read. Writes on_base_sha only: a "
+            "landed_sha is a landing this control plane ran, with a verification receipt "
+            "these have none of."
+        ),
+        # No inputSchema: it is generated from the operation's args model.
     },
     {
         "name": McpTool.REPAIR_INTEGRATION_BRANCH,

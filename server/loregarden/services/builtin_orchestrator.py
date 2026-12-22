@@ -24,6 +24,7 @@ from loregarden.models.domain import (
     WorkflowInstance,
     WorkflowStageDef,
 )
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services import orchestration_capacity, reload_hold
 from loregarden.services.agent_group_dispatch import (
     GroupSettlement,
@@ -43,8 +44,8 @@ from loregarden.services.criterion_gate import before_next_stage
 from loregarden.services.dependency_hold import DependencyHold, refuse_held_dispatch
 from loregarden.services.discovered_work import has_owned_children
 from loregarden.services.exit_actions import resolve_exit_actions
-from loregarden.services.gate_observability import record_gate_evaluation
-from loregarden.services.gate_recovery import GateDecision, GateRecovery
+from loregarden.services.gates.gate_observability import record_gate_evaluation
+from loregarden.services.gates.gate_recovery import GateDecision, GateRecovery
 from loregarden.services.hold_line import render_hold_line
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
@@ -68,26 +69,27 @@ from loregarden.services.reload_yield import (
     queue_continuation,
     yielded_to_reload,
 )
+from loregarden.services.review_dispatch import members_called_for
 from loregarden.services.review_relens import decide_lenses, record_relens_decisions
-from loregarden.services.run_boundary import block_at_run_boundary
-from loregarden.services.run_cancellation import (
+from loregarden.services.runs.run_boundary import block_at_run_boundary
+from loregarden.services.runs.run_cancellation import (
     orchestration_cancel_requested,
     settle_stopped_before_start,
 )
-from loregarden.services.run_capacity import host_capacity_for_run, run_capacity
-from loregarden.services.run_concurrency import OrchestrationAlreadyRunning
-from loregarden.services.run_interruption import blocked_by_interruption, interrupted_stage_key
-from loregarden.services.run_lease import RunStoppedBeforeStart, supervised
-from loregarden.services.stage_retry_budget import (
+from loregarden.services.runs.run_capacity import host_capacity_for_run, run_capacity
+from loregarden.services.runs.run_concurrency import OrchestrationAlreadyRunning
+from loregarden.services.runs.run_interruption import blocked_by_interruption, interrupted_stage_key
+from loregarden.services.runs.run_lease import RunStoppedBeforeStart, supervised
+from loregarden.services.stages.stage_retry_budget import (
     enforce_stage_retry_budget,
 )
-from loregarden.services.stage_timeouts import (  # re-exported: tests read them here
+from loregarden.services.stages.stage_timeouts import (  # re-exported: tests read them here
     STAGE_TIMEOUT_BUDGETS as STAGE_TIMEOUT_BUDGETS,
 )
-from loregarden.services.stage_timeouts import (
+from loregarden.services.stages.stage_timeouts import (
     stage_timeout_seconds as stage_timeout_seconds,
 )
-from loregarden.services.stage_transient_retry import (
+from loregarden.services.stages.stage_transient_retry import (
     latest_run_for_stage,
     stage_rearmed_for_latest_run,
 )
@@ -102,7 +104,7 @@ from loregarden.services.subtree_auto_run import (
     resolve_gate_if_permitted,
     ticket_workflow_complete,
 )
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.workflow_state import (
     next_executable_stage,
     parse_stage_map,
@@ -368,7 +370,7 @@ class BuiltinOrchestrator:
         # them would create an unused ticket branch (ensure_ticket_branch
         # fires per stage agent) and sweep a parent commit onto whatever
         # branch is checked out — the last child's — and decomposition
-        # happens in Ticket Studio, before orchestration, not in a stage
+        # happens in a ticket plan, before orchestration, not in a stage
         # agent. Reaching here means every child is complete
         # (the pause above returns otherwise), so finalize the parent and stop.
         # Unless it ran its own stages through review before they were filed:
@@ -738,7 +740,7 @@ class BuiltinOrchestrator:
     def _should_stop_orchestration(ticket: Ticket, orch_run: OrchestrationRun) -> bool:
         if orchestration_cancel_requested(orch_run.id):
             return True
-        if ticket.state in (TicketState.DONE, TicketState.WONT_DO):
+        if ticket.state in CLOSED_TICKET_STATES:
             return True
         return ticket.state == TicketState.BLOCKED and not blocked_by_interruption(ticket)
 
@@ -1057,10 +1059,12 @@ class BuiltinOrchestrator:
         an already-succeeded member here avoids redoing work a crash didn't touch,
         while whatever remains still runs concurrently via the normal parallel path.
         """
+        called_for = members_called_for(self.session, ticket, stage_def, stage_key)
         return [
             spec
             for spec in specs
-            if not member_passed(
+            if spec in called_for
+            and not member_passed(
                 latest_member_run(self.session, ticket, stage_def, stage_key, spec)
             )
         ]
@@ -1293,7 +1297,7 @@ def _run_and_collect_parallel_results(
 
     from sqlmodel.pool import StaticPool
 
-    if isinstance(engine.pool, StaticPool):
+    if isinstance(engine.pool, StaticPool):  # py-org: allow-isinstance - SQLAlchemy pool class
         for run in runs:
             try:
                 results.append(_run_agent(run.id))

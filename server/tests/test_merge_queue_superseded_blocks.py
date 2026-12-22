@@ -19,9 +19,10 @@ from loregarden.models.domain import (
     TicketState,
     Workspace,
 )
-from loregarden.services.merge_queue import Candidate, enqueue, transition
+from loregarden.services.merge_queue import Candidate, enqueue
 from loregarden.services.merge_queue_loop import MergeQueueLoop
 from sqlmodel import Session
+from tests.merge_queue_helpers import place
 
 PR = 8
 
@@ -59,9 +60,7 @@ def _failed(session, workspace, ticket, head: str, **fields):
         base_branch="main",
     )
     entry = enqueue(session, ticket, workspace, candidate).entry
-    assert transition(
-        session, entry, MergeQueueState.QUEUED, state=MergeQueueState.FAILED, **fields
-    )
+    assert place(session, entry, MergeQueueState.FAILED, **fields)
     session.refresh(entry)
     return entry
 

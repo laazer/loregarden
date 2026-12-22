@@ -25,8 +25,8 @@ from pathlib import Path
 from unittest import mock
 
 import pytest
-from loregarden.services import git_merge_noco
-from loregarden.services.git_merge_noco import (
+from loregarden.services.git import git_merge_noco
+from loregarden.services.git.git_merge_noco import (
     BranchTips,
     MergeOutcome,
     merge_preview,

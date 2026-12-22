@@ -16,6 +16,7 @@ The properties a pre-push hook depends on:
 from __future__ import annotations
 
 import argparse
+import itertools
 import os
 import signal
 import subprocess
@@ -23,6 +24,7 @@ import sys
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 import pytest
@@ -38,8 +40,8 @@ from loregarden.models.domain import (
     DockerLeaseEndReason,
     DockerLeaseStatus,
 )
-from loregarden.services import capacity_run, docker_leases, host_capacity
-from loregarden.services.capacity_run import (
+from loregarden.services.capacity import capacity_run, docker_leases, host_capacity
+from loregarden.services.capacity.capacity_run import (
     CALLER_REPO_ROOT_ENV,
     REPO_ROOT_ENV,
     WORKERS_ENV,
@@ -50,14 +52,15 @@ from loregarden.services.capacity_run import (
     child_environment,
     run_holding,
 )
-from loregarden.services.docker_ledger import load_pool
-from loregarden.services.host_pressure import HostReading
+from loregarden.services.capacity.docker_ledger import load_pool
+from loregarden.services.capacity.host_pressure import HostReading
 from loregarden.services.push_footprint import FootprintSpec, set_push_footprint
 from loregarden.testing.factories import make_workspace
 from loregarden.testing.lefthook_config import hook_jobs
 from sqlalchemy import create_engine
 from sqlmodel import Session, select
 from tests.repo_paths import REPO_ROOT
+from tests.slow_test_ceiling import load_factor
 
 SERVER_ROOT = Path(__file__).resolve().parents[1]
 
@@ -595,26 +598,47 @@ def _exit_line(isolated_db, command: list[str]) -> str:
     return lines[-1]
 
 
-def test_a_run_says_how_little_of_its_grant_it_used(isolated_db, host) -> None:
-    line = _exit_line(isolated_db, ["sleep", "1.2"])
+def _ran_two_seconds(monkeypatch) -> None:
+    """`capacity_run`'s clock, stepping a second per reading.
+
+    The run is read four times before its use is judged, so it reads as having
+    run two seconds, past the one-second floor below which nothing is said. A
+    command that sleeps past that floor instead spent real seconds per test.
+    """
+    monkeypatch.setattr(
+        capacity_run, "time", SimpleNamespace(monotonic=itertools.count(0.0, 1.0).__next__)
+    )
+
+
+def test_a_run_says_how_little_of_its_grant_it_used(isolated_db, host, monkeypatch) -> None:
+    _ran_two_seconds(monkeypatch)
+    line = _exit_line(isolated_db, ["true"])
     assert line.endswith(", on 0.0 of 2 cpus (ask for fewer next time: --cpus)")
 
 
-def test_a_run_that_used_its_grant_is_not_told_to_ask_for_less(isolated_db, host) -> None:
+def test_a_run_that_used_its_grant_is_not_told_to_ask_for_less(
+    isolated_db, host, monkeypatch
+) -> None:
     spin = "import time\nend = time.time() + 1.5\nwhile time.time() < end: pass"
     line = _exit_line(isolated_db, [sys.executable, "-c", spin])
     assert " of 2 cpus" in line
+    _ran_two_seconds(monkeypatch)
     with mock.patch.object(capacity_run, "_child_cpu_seconds", side_effect=[0.0, 1e6]):
-        assert "ask for fewer" not in _exit_line(isolated_db, ["sleep", "1.1"])
+        assert "ask for fewer" not in _exit_line(isolated_db, ["true"])
 
 
-def test_what_an_earlier_child_used_is_not_this_runs(isolated_db, host) -> None:
+def test_what_an_earlier_child_used_is_not_this_runs(isolated_db, host, monkeypatch) -> None:
+    _ran_two_seconds(monkeypatch)
     with mock.patch.object(capacity_run, "_child_cpu_seconds", side_effect=[1e6, 1e6]):
-        assert "on 0.0 of 2 cpus" in _exit_line(isolated_db, ["sleep", "1.1"])
+        assert "on 0.0 of 2 cpus" in _exit_line(isolated_db, ["true"])
 
 
-def test_a_run_too_short_to_measure_says_nothing(isolated_db, host) -> None:
-    assert " cpus" not in _exit_line(isolated_db, ["true"])
+def test_a_run_too_short_to_measure_says_nothing() -> None:
+    # Asked of the rule itself, with the run's start taken just now. Through
+    # `run_holding` with `true`, the spawn and the lease bookkeeping alone passed
+    # the one-second floor at a load average near 140, and the test failed on a
+    # wall clock rather than on the rule.
+    assert capacity_run._use_of_grant(0.0, time.monotonic(), 2) == ""
 
 
 def test_the_lease_is_renewed_while_the_command_runs(isolated_db, session, host) -> None:
@@ -660,6 +684,13 @@ def _cli(*args: str) -> list[str]:
 
 
 def _wait_for_status(database: Path, status: DockerLeaseStatus, *, timeout: float = 60.0) -> None:
+    """Poll the ledger until a lease reaches `status`, within `timeout` x load factor.
+
+    Each wait covers a `capacity run` CLI booting its interpreter and imports, and
+    a flat minute was not enough at a load factor of 21 (lg-carry-product-817's
+    publish cut): the second CLI had not asked for its lease when the wait gave up.
+    """
+    timeout *= load_factor()
     engine = create_engine(f"sqlite:///{database}")
     deadline = time.monotonic() + timeout
     try:
@@ -688,7 +719,7 @@ def test_two_runs_with_room_for_one_do_not_overlap(tmp_path) -> None:
     release = tmp_path / "release"
     stamp = (
         "import os, sys, time; open(sys.argv[1], 'w').write(str(time.time())); "
-        "deadline = time.monotonic() + 120\n"
+        f"deadline = time.monotonic() + {120 * load_factor()}\n"
         "while not os.path.exists(sys.argv[3]) and time.monotonic() < deadline: time.sleep(0.05)\n"
         "open(sys.argv[2], 'w').write(str(time.time()))"
     )
@@ -719,8 +750,8 @@ def test_two_runs_with_room_for_one_do_not_overlap(tmp_path) -> None:
     second = run("second")
     _wait_for_status(database, DockerLeaseStatus.WAITING)
     release.touch()
-    assert first.wait(timeout=120) == 0
-    assert second.wait(timeout=120) == 0
+    assert first.wait(timeout=120 * load_factor()) == 0
+    assert second.wait(timeout=120 * load_factor()) == 0
 
     first_end = float((tmp_path / "first.end").read_text())
     second_start = float((tmp_path / "second.start").read_text())
@@ -960,3 +991,103 @@ def test_the_line_names_the_first_holders_and_counts_the_rest(holding, lines):
     assert named == list(range(min(holding, 3)))
     if holding > 3:
         assert str(holding - 3) in said[-1]
+
+
+def _fill_the_host(session) -> str:
+    return docker_leases.reserve(
+        session,
+        holder_label="other push",
+        footprint=DockerFootprint.CUSTOM,
+        cpus=4.0,
+        memory_mb=4096,
+        pool=CapacityPool.HOST,
+    ).lease_id
+
+
+def _my_waiting_lease(session) -> DockerLease:
+    return next(
+        lease
+        for lease in _leases(session)
+        if lease.holder_label.startswith("pytest") and lease.status is DockerLeaseStatus.WAITING
+    )
+
+
+def test_a_wait_reaps_and_reprints_once_a_minute_and_sleeps_outside_a_transaction(
+    session, host
+) -> None:
+    holder = _fill_the_host(session)
+    clock = SimpleNamespace(now=0.0, sleeps=0)
+    lines: list[str] = []
+
+    def sleep(_seconds: float) -> None:
+        assert not session.in_transaction(), "a wait must not hold a read open while it sleeps"
+        clock.sleeps += 1
+        clock.now += 30.0
+        if clock.sleeps == 4:
+            docker_leases.release_lease(session, holder)
+
+    with mock.patch.object(
+        capacity_run, "reap_docker_leases", wraps=capacity_run.reap_docker_leases
+    ) as reap:
+        reservation = acquire(
+            session,
+            _request(stall_seconds=3600),
+            report=lines.append,
+            sleep=sleep,
+            clock=lambda: clock.now,
+        )
+
+    # Passes at 0, 30, 60 and 90s: the reap and the reprint are due only at 60.
+    assert reap.call_count == 1
+    assert len([line for line in lines if "waiting for host capacity" in line]) == 2
+    lease = session.get(DockerLease, reservation.lease_id)
+    assert reservation.granted
+    assert reservation.position is None
+    assert reservation.expires_at is not None
+    assert reservation.expires_at == lease.expires_at.replace(tzinfo=timezone.utc)
+
+
+def test_a_waiter_takes_room_freed_by_a_release_that_did_not_drain(
+    session, host, isolated_db
+) -> None:
+    holder = _fill_the_host(session)
+    sleeps: list[float] = []
+
+    def sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        assert len(sleeps) < 3, "the waiter never took the room its holder left"
+        if len(sleeps) == 1:
+            with Session(isolated_db) as other:
+                docker_leases.release_lease(other, holder, drain=False)
+
+    # A clock that stands still: no reap comes due to do the waiter's draining for it.
+    reservation = acquire(
+        session,
+        _request(stall_seconds=3600),
+        report=lambda _line: None,
+        sleep=sleep,
+        clock=lambda: 0.0,
+    )
+
+    # Released during the first sleep, taken by the next pass's drain, seen by the one after.
+    assert reservation.granted
+    assert len(sleeps) == 2
+
+
+@pytest.mark.parametrize("ending", ["ended", "vanished"])
+def test_a_waiting_lease_someone_else_ends_stops_the_wait(
+    session, host, isolated_db, ending
+) -> None:
+    _fill_the_host(session)
+
+    def sleep(_seconds: float) -> None:
+        mine = _my_waiting_lease(session)
+        with Session(isolated_db) as other:
+            if ending == "ended":
+                docker_leases.release_lease(other, mine.id, drain=False)
+            else:
+                other.delete(other.get(DockerLease, mine.id))
+                other.commit()
+
+    with pytest.raises(CapacityNotGranted, match=f" {ending}.* while waiting$"):
+        acquire(session, _request(stall_seconds=3600), report=lambda _line: None, sleep=sleep)

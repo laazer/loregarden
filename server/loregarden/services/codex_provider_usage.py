@@ -15,6 +15,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 
 import httpx
+from loregarden.core.timestamps import iso_from_text
 from loregarden.services import codex_usage
 
 logger = logging.getLogger(__name__)
@@ -39,15 +40,6 @@ def _iso_from_epoch(value: Any) -> str | None:
         return None
     seconds = number / 1000 if abs(number) >= 1e10 else number
     return datetime.fromtimestamp(seconds, tz=timezone.utc).isoformat()
-
-
-def _iso_from_text(value: Any) -> str | None:
-    if not isinstance(value, str) or not value.strip():  # py-org: allow-isinstance
-        return None
-    try:
-        return datetime.fromisoformat(value.replace("Z", "+00:00")).isoformat()
-    except ValueError:
-        return None
 
 
 def _parse_iso(value: Any) -> datetime | None:
@@ -163,7 +155,7 @@ def _from_local_transcripts(*, error: str | None = None):
         error=error,
         meters=_meters_from_limits(limits),
         breakdown=breakdown,
-        observed_at=_iso_from_text(observed_at),
+        observed_at=iso_from_text(observed_at),
     )
 
 

@@ -1,6 +1,6 @@
 import type { Approval } from "../../api/chatTypes";
 import type { TicketSummary } from "../../api/types";
-import { failedToday, needsYouRows, pendingApprovals, type RecentRun } from "../homeNeedsYou";
+import { failedToday, needYouCount, needsYouRows, pendingApprovals, type RecentRun } from "../homeNeedsYou";
 
 const NOW = new Date(2026, 9, 26, 15, 0);
 const at = (hours: number) => new Date(2026, 9, 26, hours, 0).toISOString();
@@ -198,6 +198,21 @@ test("two done tickets on PR #733 collapse to one ship row; click ticketId is th
   expect(rows[0].where).toBe("2 tickets");
   expect("count" in rows[0] && rows[0].count).toBe(2);
   expect(rows[0].ticketId).toBe("id-a");
+});
+
+test("need you counts each approval, each ship row once, and each waiting ticket, not failed runs", () => {
+  const rows = needsYouRows(
+    [approval({ id: "a1" }), approval({ id: "a2" })],
+    [run({ id: "r1", ticket_id: "t9", status: "failed", finished_at: at(14) })],
+    [ticket({ id: "p1", state: "parked" })],
+    [
+      ship({ ticket_id: "id-z", external_id: "lg-ship-z" }),
+      ship({ ticket_id: "id-a", external_id: "lg-ship-a" }),
+      ship({ ticket_id: "id-b", external_id: "lg-ship-b" }),
+    ],
+  );
+  // 2 approvals + 1 PR (carrying three done tickets) + 1 parked ticket.
+  expect(needYouCount(rows)).toBe(4);
 });
 
 test("several never-reached-remote on one carrying branch collapse to one row", () => {

@@ -1,7 +1,7 @@
 /**
  * The machine capacity ledger — host and docker pools — as the board reads it.
  *
- * Mirrors `services/docker_board.capacity_status`. Own module rather than more
+ * Mirrors `services/capacity/docker_board.capacity_status`. Own module rather than more
  * of `types.ts`, which is 1142 lines against a 1200 cap — a file this feature
  * would push over, making its whole size ours to solve.
  *

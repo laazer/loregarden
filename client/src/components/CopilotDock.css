@@ -287,6 +287,15 @@
   );
 }
 
+/* The wait card, pinned between the turns and the composer. Above the fade so
+   the turns dissolve into it rather than the card itself fading out. */
+.copilot-dock-wait {
+  position: relative;
+  z-index: 3;
+  flex: none;
+  padding: 0 4px 8px;
+}
+
 /* Stacked when the dock is too narrow to hold both. Keyed to the dock's own
    width, not the window's — the icon rail and any open panes take their share
    first, so the window is the wrong thing to measure. */

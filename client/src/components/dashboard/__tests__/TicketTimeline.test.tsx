@@ -131,6 +131,7 @@ function stageButton(name: RegExp) {
 beforeEach(() => {
   jest.clearAllMocks();
   (stageFanoutApi.list as jest.Mock).mockResolvedValue({ groups: [], open_group_id: null });
+  mockApi.ticketHistory.mockResolvedValue([]);
   useReaderStore.getState().close();
 });
 
@@ -365,11 +366,55 @@ function renderWithFeed(feed: Promise<{ items: TicketArtifactItem[]; total: numb
   );
 }
 
+describe("the history woven into the visits", () => {
+  const event = (id: string, type: string, created_at: string, payload: Record<string, unknown>) => ({
+    id,
+    type,
+    ticket_id: "t1",
+    workspace_id: "w1",
+    payload,
+    created_at,
+  });
+
+  it("files a stage's gate inside its visit and a state move between the visits it fell between", async () => {
+    mockApi.ticketHistory.mockResolvedValue([
+      // implement ended 10:40; its gate failed 30s later.
+      event("g", "GateEvaluated", "2026-09-20T10:40:30+00:00", { stage_key: "implement", outcome: "failed" }),
+      // Between implement's end and the gate stage's start (10:50).
+      event("s", "TicketStateChanged", "2026-09-20T10:45:00+00:00", { to: "blocked" }),
+    ]);
+    renderTimeline();
+
+    fireEvent.click(await screen.findByRole("button", { name: /Implementation/ }));
+    const implement = stageButton(/Implementation/).closest("li")!;
+    expect(await within(implement).findByText("Gate implement failed")).toBeInTheDocument();
+
+    const moved = screen.getByText("State → blocked").closest("li.tl-between")!;
+    const rows = [...document.querySelectorAll(".tl-list > li")];
+    // Newest first: the gate stage, then the state move, then implement.
+    expect(rows.indexOf(moved)).toBe(rows.indexOf(stageButton(/Quality Gate/).closest("li")!) + 1);
+    expect(rows.indexOf(implement)).toBe(rows.indexOf(moved) + 1);
+  });
+
+  it("says so when the history cannot load, keeps the visits, and offers a retry", async () => {
+    mockApi.ticketHistory.mockRejectedValue(new Error("boom"));
+    renderTimeline();
+
+    expect(await screen.findByText(/Could not load this ticket.s history/)).toBeInTheDocument();
+    expect(stageButton(/Implementation/)).toBeInTheDocument();
+    mockApi.ticketHistory.mockResolvedValue([
+      event("s", "TicketStateChanged", "2026-09-20T10:45:00+00:00", { to: "blocked" }),
+    ]);
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText("State → blocked")).toBeInTheDocument();
+  });
+});
+
 it("shows the stages from the ledger while the output feed is still loading", async () => {
   renderWithFeed(new Promise(() => {}));
 
   expect(await screen.findByRole("button", { name: /Implementation/ })).toBeInTheDocument();
-  expect(screen.getByRole("status")).toHaveTextContent("Loading what each stage produced");
+  expect(screen.getByText("Loading what each stage produced…")).toHaveAttribute("role", "status");
 });
 
 it("keeps the stages when the output feed fails, and retries the feed", async () => {

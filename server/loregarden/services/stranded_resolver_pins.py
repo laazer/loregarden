@@ -35,8 +35,8 @@ from loregarden.models.domain import (
     QueuedRun,
     StageStatus,
     Ticket,
-    TicketState,
 )
+from loregarden.models.domain.status_groups import SETTLED_TICKET_STATES, UNFINISHED_RUN_STATUSES
 from loregarden.services.idle_orchestrations import did_nothing
 from loregarden.services.invariants import Invariant, Violation
 from loregarden.services.landing import block_stranded_resolver
@@ -48,22 +48,12 @@ from loregarden.services.orchestration_recovery import (
     schedule_interrupted_resumes,
 )
 from loregarden.services.orchestrator_decisions import record_orchestrator_decision
-from loregarden.services.parallel_queue import (
-    LIVE_ORCHESTRATION_STATUSES,
-    LIVE_RUN_STATUSES,
-    WAITING_STATUSES,
-)
+from loregarden.services.parallel_queue import LIVE_ORCHESTRATION_STATUSES, WAITING_STATUSES
 from loregarden.services.workflow_service import resolve_ticket_stages
 from loregarden.services.workflow_state import parse_stage_map
 from sqlmodel import Session, col, select
 
 logger = logging.getLogger(__name__)
-
-_SETTLED_STATES: tuple[TicketState, ...] = (
-    TicketState.DONE,
-    TicketState.WONT_DO,
-    TicketState.PARKED,
-)
 
 
 def _tickets_with_a_loop():
@@ -72,7 +62,7 @@ def _tickets_with_a_loop():
         select(OrchestrationRun.ticket_id)
         .where(col(OrchestrationRun.status).in_(LIVE_ORCHESTRATION_STATUSES))
         .union(
-            select(AgentRun.ticket_id).where(col(AgentRun.status).in_(LIVE_RUN_STATUSES)),
+            select(AgentRun.ticket_id).where(col(AgentRun.status).in_(UNFINISHED_RUN_STATUSES)),
             select(QueuedRun.ticket_id).where(col(QueuedRun.status).in_(WAITING_STATUSES)),
         )
     )
@@ -84,7 +74,7 @@ def stranded_resolver_tickets(session: Session, *, ticket_id: str | None = None)
         select(Ticket)
         .where(Ticket.next_agent == REPAIR_AGENT_ID)
         .where(Ticket.workflow_stage_status == StageStatus.PENDING)
-        .where(col(Ticket.state).not_in(_SETTLED_STATES))
+        .where(col(Ticket.state).not_in(SETTLED_TICKET_STATES))
         .where(col(Ticket.id).not_in(_tickets_with_a_loop()))
     )
     if ticket_id:

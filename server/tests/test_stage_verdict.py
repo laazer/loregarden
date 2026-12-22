@@ -38,15 +38,15 @@ from loregarden.models.domain import (
 )
 from loregarden.services.acceptance_criteria import serialize_criteria
 from loregarden.services.evidence import resolve_head_sha
+from loregarden.services.handoff_requirements import load_pair_catalogs as _load_pair_catalogs
 from loregarden.services.handoff_store import build_handoff_doc, store_handoff
 from loregarden.services.operation_criteria import pending_operation_criteria
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
-from loregarden.services.stage_report import StageReport
-from loregarden.services.stage_verdict import (
+from loregarden.services.stages.stage_report import StageReport
+from loregarden.services.stages.stage_verdict import (
     StageVerdict,
     UnresolvedItem,
     VerdictSignal,
-    _load_pair_catalogs,
     claim_from_tool_outcome,
     collect_signals,
     derive_verdict,
@@ -683,7 +683,7 @@ def test_deferred_or_blocked_required_item_vetoes_pass(db_session, tmp_path):
 
 
 # --------------------------------------------------------------------------- #
-# R4 — evidence-missing and folded _pass_held
+# R4 — evidence-missing and folded pass_held
 # --------------------------------------------------------------------------- #
 
 
@@ -1239,7 +1239,7 @@ def test_an_unusable_pair_catalog_is_skipped(tmp_path, caplog, name, source):
 def test_a_broken_pair_catalog_is_reported(tmp_path, caplog, source):
     path = tmp_path / "catalog.py"
     path.write_text(source)
-    with caplog.at_level(logging.WARNING, logger="loregarden.services.stage_verdict"):
+    with caplog.at_level(logging.WARNING, logger="loregarden.services.handoff_requirements"):
         _load_pair_catalogs(path)
     assert [r.levelno >= logging.WARNING for r in caplog.records] == [True]
 
@@ -1392,7 +1392,13 @@ def test_collect_signals_requires_agent_id():
 
 def test_collect_signals_does_not_use_standing_of_proves():
     """R3.6. AC3 is status, not standing_of.proves — factory-killer if copied."""
-    source = Path(__file__).resolve().parents[1] / "loregarden" / "services" / "stage_verdict.py"
+    source = (
+        Path(__file__).resolve().parents[1]
+        / "loregarden"
+        / "services"
+        / "stages"
+        / "stage_verdict.py"
+    )
     text = source.read_text(encoding="utf-8")
     assert "standing_of" not in text
     assert ".proves" not in text

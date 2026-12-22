@@ -186,7 +186,11 @@ def test_build_mcp_run_context_includes_ids():
     )
     workspace = Workspace(id="ws-1", slug="loregarden", name="Loregarden")
     text = build_mcp_run_context(
-        ticket=ticket, run=run, workspace=workspace, transport=ControlPlaneTransport.MCP
+        ticket=ticket,
+        run=run,
+        workspace=workspace,
+        transport=ControlPlaneTransport.MCP,
+        adapter="claude",
     )
     assert "loregarden_get_ticket" in text
     assert "native MCP tools" in text
@@ -223,6 +227,7 @@ def _handoff_run(stage_type: str) -> str:
         workspace=workspace,
         stage_def=stage_def,
         transport=ControlPlaneTransport.MCP,
+        adapter="claude",
     )
 
 
@@ -246,7 +251,11 @@ def test_handoff_instruction_defaults_to_linear_when_stage_unknown():
     run = AgentRun(run_code="run_h", ticket_id="t", workspace_id="ws", agent_id="static_qa")
     workspace = Workspace(id="ws", slug="loregarden", name="Loregarden")
     text = build_mcp_run_context(
-        ticket=ticket, run=run, workspace=workspace, transport=ControlPlaneTransport.MCP
+        ticket=ticket,
+        run=run,
+        workspace=workspace,
+        transport=ControlPlaneTransport.MCP,
+        adapter="claude",
     )
     assert "**Finishing agents:**" in text
 
@@ -298,7 +307,7 @@ def test_cli_prompt_includes_mcp_module():
         assert "Memory protocol module" in prompt
         assert "loregarden_get_ticket" in prompt
         assert load_loregarden_mcp_doc(transport=ControlPlaneTransport.MCP)[:200] in prompt
-        assert load_memory_protocol_doc(resolve_agent_context_dir(workspace))[:200] in prompt
+        assert load_memory_protocol_doc()[:200] in prompt
 
 
 def test_cli_prompt_includes_stage_report_contract():
@@ -342,6 +351,52 @@ def test_cli_prompt_includes_stage_report_contract():
         assert "## Stage report contract" in prompt
         assert "<<<LOREGARDEN_STAGE_REPORT>>>" in prompt
         assert "<<<END_STAGE_REPORT>>>" in prompt
+
+
+@pytest.mark.parametrize(
+    ("adapter", "call"),
+    [
+        ("claude", "mcp__loregarden__loregarden_record_friction"),
+        ("local", "loregarden_record_friction"),
+    ],
+)
+def test_a_stage_prompt_tells_the_agent_when_to_file_friction(adapter, call):
+    """No role or skill told agents to file friction, so only runs whose ticket asked
+    for it ever did. The stage prompt is the one text every stage run reads."""
+    engine = create_engine(
+        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
+    )
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as session:
+        seed_database(session)
+        ticket = session.exec(
+            select(Ticket).where(Ticket.legacy_external_id == "03-wire-cli-agent-runner")
+        ).one()
+        workspace = session.get(Workspace, ticket.workspace_id)
+        run = AgentRun(
+            run_code="run_friction",
+            ticket_id=ticket.id,
+            workspace_id=ticket.workspace_id,
+            agent_id="static_qa",
+            skill_name="",
+            stage_key="testing",
+        )
+        executor = CliAgentExecutor(session)
+        stage_def = executor._resolve_stage_def(ticket, run)
+        assert stage_def is not None
+        with mock.patch.dict(os.environ, {"LOREGARDEN_CLI_ADAPTER": adapter}):
+            prompt = executor._build_prompt(
+                ticket,
+                run,
+                {"role_file": "agents/9_static_qa/static_qa_v1.md", "adapter": adapter},
+                resolve_agent_context_dir(workspace),
+                workspace,
+                stage_def,
+                assembly_source=MemoryBriefingAssembly.DISPATCH,
+            )
+    section = prompt.split("## Friction", 1)[1].split("\n## ", 1)[0]
+    assert "keeps forcing a person to step in" in section
+    assert call in section
 
 
 def test_stage_report_contract_doc_excludes_v1_sections():

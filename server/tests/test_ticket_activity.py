@@ -17,7 +17,7 @@ from loregarden.models.domain import (
     TicketState,
     Workspace,
 )
-from loregarden.services.ticket_activity import (
+from loregarden.services.tickets.ticket_activity import (
     classify_ticket_activity,
     summarize_ticket_status,
 )

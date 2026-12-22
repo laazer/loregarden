@@ -9,7 +9,6 @@ the child ordering for sequential subtree runs.
 
 from __future__ import annotations
 
-from loregarden.core.state_machine import StateMachine
 from loregarden.models.domain import (
     Approval,
     ApprovalKind,
@@ -21,6 +20,7 @@ from loregarden.models.domain import (
     WorkflowStageDef,
     WorkItemType,
 )
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.autopilot_sign_off import (
     RESOLVED_BY_AUTOMATION,
     record_sign_off,
@@ -34,12 +34,12 @@ from loregarden.services.exit_action_ledger import gate_is_operator_judgment_onl
 from loregarden.services.orchestration import ApprovalService, OrchestrationService
 from loregarden.services.orchestration_profile import OrchestrationProfile
 from loregarden.services.studio_routing import is_terminal_stage
-from loregarden.services.ticket_rollup import (
+from loregarden.services.tickets.ticket_rollup import (
     own_reason_to_stay_open,
     reconcile_ancestors,
     reconcile_parent,
 )
-from loregarden.services.ticket_state_service import choose
+from loregarden.services.tickets.ticket_state_service import choose
 from loregarden.services.workflow_state import parse_stage_map, set_stage_status
 from sqlmodel import Session, select
 
@@ -56,7 +56,7 @@ def finalize_aggregator_ticket(
     carries work that landed nowhere or whose own criteria are unanswered: forcing
     its stages shut would close it past both, so the rollup holds it blocked and
     says why (`ticket_rollup.own_reason_to_stay_open`)."""
-    if ticket.state in StateMachine.TERMINAL_TICKET_STATES or ticket.workflow_stage_status in (
+    if ticket.state in CLOSED_TICKET_STATES or ticket.workflow_stage_status in (
         StageStatus.RUNNING,
         StageStatus.AWAITING,
     ):
@@ -79,7 +79,25 @@ def mark_aggregator_done(session: Session, orch: OrchestrationService, ticket: T
     every still-open stage as WONT_DO and set the ticket DONE. Used when
     finalize_workflow can't run because the instance lacks a done stage (an older
     instance or template drift) — the parent's children carry the work, so its own
-    stage shape must not block it."""
+    stage shape must not block it.
+
+    The order below is not what makes this work. `set_stage_status` reconciles
+    on every pass, so on the last pass every required stage is resolved with
+    none DONE — the shape a waived ticket is in — and `_derive_ticket_state`
+    answers WONT_DO. What keeps that off the parent is a guard in
+    `reconcile_workflow_state`, which accepts a derived WONT_DO only onto a
+    ticket already closed; the prune leaves this parent open, so the write is
+    refused whichever side of the prune the `choose(DONE)` sits on
+    (lg-carry-product-3366). Before that guard the ordering was the only
+    protection, and `choose(DONE)` after the prune raised
+    `InvalidTicketTransition` (`_CHOSEN_TRANSITIONS[WONT_DO]` is
+    `{BACKLOG, IN_PROGRESS}`), so the parent never closed — pinned now by
+    `tests/test_waived_ticket_state.py
+    ::test_an_aggregator_parent_closes_with_the_prune_ahead_of_the_choose`.
+    """
+    choose(session, ticket, TicketState.DONE, actor="orchestrator", emit=False)
+    ticket.state_locked = True
+    ticket.blocking_issues = ""
     instance, stages = orch._resolve_stages(ticket)
     if instance and stages:
         stage_map = parse_stage_map(instance, stages)
@@ -87,9 +105,6 @@ def mark_aggregator_done(session: Session, orch: OrchestrationService, ticket: T
             if stage_map.get(stage.key) not in (StageStatus.DONE, StageStatus.WONT_DO):
                 set_stage_status(ticket, instance, stages, stage.key, StageStatus.WONT_DO)
         session.add(instance)
-    choose(session, ticket, TicketState.DONE, actor="orchestrator", emit=False)
-    ticket.state_locked = True
-    ticket.blocking_issues = ""
     session.add(ticket)
     session.commit()
     # This parent is itself a child: finishing a feature can finish the
@@ -202,7 +217,7 @@ def ticket_workflow_complete(orch: OrchestrationService, ticket: Ticket) -> bool
     re-enter execute() which does nothing, still see "incomplete", and pause the
     whole subtree there, never advancing to the remaining siblings.
     """
-    if ticket.state in (TicketState.DONE, TicketState.WONT_DO):
+    if ticket.state in CLOSED_TICKET_STATES:
         return True
     instance, stages = orch._resolve_stages(ticket)
     if not instance or not stages:

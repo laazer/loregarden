@@ -39,7 +39,7 @@ from loregarden.services.initiative_appetite import (
     set_appetite,
 )
 from loregarden.services.initiative_membership import add_member
-from loregarden.services.ticket_service import TicketService
+from loregarden.services.tickets.ticket_service import TicketService
 from sqlmodel import Session, col, select
 from tests.cycle_fixtures import (
     attemptable_stages,

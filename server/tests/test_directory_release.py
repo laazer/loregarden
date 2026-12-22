@@ -54,7 +54,7 @@ from loregarden.services.directory_release import (
     directory_state,
     release_directory,
 )
-from loregarden.services.ticket_worktree import resolve_execution_root
+from loregarden.services.tickets.ticket_worktree import resolve_execution_root
 from loregarden.services.worktree_lifecycle import (
     REMOVAL_REFUSED_OUTSIDE_BASE,
     KeepReason,

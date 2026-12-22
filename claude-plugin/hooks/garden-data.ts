@@ -319,6 +319,83 @@ async function nameTickets(
 export const ACTIVE_MS = 10 * 60_000
 export const isActive = (activeAt: number, now: number): boolean => now - activeAt < ACTIVE_MS
 
+// ── One light read for every session ──
+//
+// The poll runs in every Claude Code session the plugin is in, whatever the
+// repository, and each read costs the server about a second. On 2026-12-11
+// seventeen sessions, nearly all idle, sent each light endpoint about 23 times
+// a minute. Sessions now share the light read through the plugin's store, a
+// file they all reach: one claims the read and publishes it, the rest show it.
+
+/** The store key of the shared read; its tag changes when SharedRead's shape does. */
+export const SHARED_KEY = 'light-read-1'
+/** A shared read younger than this is shown as is: under the poll, so the next tick reads again. */
+export const SHARE_MS = 55_000
+/** A claim older than this was abandoned (its session died mid-read): another may claim. */
+export const CLAIM_MS = 30_000
+
+/** What the light read fills; the heavy fields stay each session's own. */
+export type Light = Pick<
+  Garden,
+  'approvals' | 'counts' | 'ships' | 'queue' | 'lanes' | 'laneQueue' | 'laneTotal' | 'names' | 'failed'
+>
+
+/** The latest light read, as one session published it for the others. */
+export type SharedRead = {
+  /** When the light read finished (or failed): 0 until one has. */
+  readAt: number
+  /** When a session last claimed the read. */
+  claimedAt: number
+  /** Why the last read failed, or ''. */
+  error: string
+  light: Light | null
+}
+
+export const lightOf = (g: Garden): Light => ({
+  approvals: g.approvals,
+  counts: g.counts,
+  ships: g.ships,
+  queue: g.queue,
+  lanes: g.lanes,
+  laneQueue: g.laneQueue,
+  laneTotal: g.laneTotal,
+  names: g.names,
+  failed: g.failed,
+})
+
+/** This session's garden with another session's light read in it; its own heavy read kept. */
+export const withLight = (previous: Garden | null, light: Light, readAt: number): Garden => ({
+  lightAt: readAt,
+  heavyAt: previous?.heavyAt ?? 0,
+  tickets: previous?.tickets ?? null,
+  runs: previous?.runs ?? null,
+  capacity: previous?.capacity ?? null,
+  ...light,
+})
+
+/** The stored value, when it is one this version wrote; anything else reads as nothing shared. */
+export function asShared(value: unknown): SharedRead | undefined {
+  const v = obj(value)
+  if (typeof v.readAt !== 'number' || typeof v.claimedAt !== 'number') return undefined
+  return {
+    readAt: v.readAt,
+    claimedAt: v.claimedAt,
+    error: typeof v.error === 'string' ? v.error : '',
+    light: v.light && typeof v.light === 'object' ? (v.light as Light) : null,
+  }
+}
+
+/**
+ * What a tick does with the shared read: show it while it is fresh, wait on a
+ * session that is reading it now, or claim the read for itself.
+ */
+export function shareStep(held: SharedRead | undefined, now: number): 'show' | 'wait' | 'claim' {
+  if (!held) return 'claim'
+  if (now - held.readAt < SHARE_MS) return 'show'
+  if (now - held.claimedAt < CLAIM_MS) return 'wait'
+  return 'claim'
+}
+
 // ── Home's derivations (client/src/lib/homeNeedsYou.ts, mergeQueueRows) ──
 
 export type Tone = 'you' | 'bad' | 'wait' | 'run'

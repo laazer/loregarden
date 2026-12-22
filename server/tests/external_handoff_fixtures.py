@@ -40,7 +40,7 @@ from loregarden.models.domain import (
 from loregarden.services.external_harness import (
     start_external_orchestration,
 )
-from loregarden.services.stage_retry_budget import (
+from loregarden.services.stages.stage_retry_budget import (
     stage_dispatch_artifact_title,
 )
 from loregarden.services.target_branch import IntegrationConflictError
@@ -382,7 +382,7 @@ def _one_line_settle_reason(payload: dict, *, stage_key: str, run_code: str) -> 
 #: to build `start_point`. A patch on only one is green against the other shape.
 RESOLUTION_BINDINGS = (
     "loregarden.agents.executors.cli.resolve_target_branch",
-    "loregarden.services.ticket_worktree.resolve_target_branch",
+    "loregarden.services.tickets.ticket_worktree.resolve_target_branch",
 )
 
 

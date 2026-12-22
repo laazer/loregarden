@@ -27,7 +27,7 @@ workspace the control plane drives gets the same rules.
 import ast
 import os
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
@@ -44,21 +44,22 @@ from gate_python_guard import require_supported_python  # noqa: E402 - path set 
 
 require_supported_python(Path(__file__).name)
 
+from gate_entry import (  # noqa: E402 - path set above
+    run_gate,
+)
 from gate_unclassified import (  # noqa: E402 - path set above
     Outcome,
     Unclassified,
     unclassified_message,
 )
 from precommit_git_diff import (  # noqa: E402 - path set above
+    GateFileSelector,
     GateInvocation,
-    UnexaminableError,
     UnexaminableFileError,
     located_path,
-    parse_gate_argv,
     parse_python_source,
     read_source_text,
     repo_relative_posix,
-    resolve_gate_scope,
 )
 from py_string_vocab import (  # noqa: E402 - path set above
     collect_enum_members,
@@ -627,6 +628,18 @@ def python_files_in_scope(
     ]
 
 
+def python_files_except(exempt: Callable[[Path], bool]) -> GateFileSelector:
+    """`python_files_in_scope` minus what ``exempt`` names: a gate's own selector.
+
+    The scope is shared; the exemptions are each gate's own.
+    """
+
+    def select(repo: Optional[Path], candidates: Sequence[Path], discovered: bool) -> list[Path]:
+        return [p for p in python_files_in_scope(repo, candidates, discovered) if not exempt(p)]
+
+    return select
+
+
 def _read_and_parse(py_file: Path, *, repo: Optional[Path]) -> Optional[tuple[str, ast.AST]]:
     """Source and AST for a file this run grades; ``None`` only for bad syntax.
 
@@ -752,26 +765,11 @@ def codebase_dry_errors(
 
 
 def main(argv: list[str]) -> int:
-    invocation = parse_gate_argv(argv)
-    try:
-        return _check(invocation)
-    except UnexaminableError as exc:
-        # One handler for the one invariant: a scope this run could not resolve,
-        # and a file it could not read, are both things it did not examine — and
-        # neither may leave by the success exit.
-        print(f"{invocation.label}: cannot determine what to examine: {exc}")
-        return 1
+    return run_gate(argv, _check)
 
 
 def _check(invocation: GateInvocation) -> int:
-    run = resolve_gate_scope(
-        label=invocation.label,
-        repo=invocation.repo,
-        diff_scope=invocation.diff_scope,
-        base_ref=invocation.base_ref,
-        explicit_files=invocation.files,
-        select=python_files_in_scope,
-    )
+    run = invocation.scope(python_files_in_scope)
     candidates = run.files
     if not candidates:
         return 0

@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { Route, Routes } from "react-router-dom";
 
 import type { Approval } from "../../api/chatTypes";
@@ -22,6 +22,12 @@ jest.mock("../../api/mergeQueueApi", () => ({
   ...jest.requireActual("../../api/mergeQueueApi"),
   mergeQueueApi: {
     queue: jest.fn().mockResolvedValue({ workspace_slug: "blobert", entries: [], head_id: null }),
+  },
+}));
+jest.mock("../../api/canaryApi", () => ({
+  ...jest.requireActual("../../api/canaryApi"),
+  canaryApi: {
+    workspace: jest.fn().mockResolvedValue({ workspace_slug: "blobert", switch: "on", utc_hour: 7, nights: [] }),
   },
 }));
 jest.mock("../../api/workspaceDashboardApi", () => ({
@@ -312,6 +318,60 @@ describe("WorkspaceDashboardPage", () => {
     fireEvent.click(idle);
     expect(idle).toHaveAttribute("aria-pressed", "true");
     expect(names()).toEqual(["Title of blob-idle-1"]);
+  });
+
+  it("opens long lists folded, so the sections after them stay in reach", async () => {
+    mockApi.tickets.mockImplementation(async (params) =>
+      params?.blocked_on || Array.isArray(params?.state)
+        ? []
+        : Array.from({ length: 123 }, (_, i) => ticket(`blob-${i}`, { activity: i === 122 ? "running" : "idle" })),
+    );
+    renderDashboard();
+
+    const active = await screen.findByRole("region", { name: /active tickets/i });
+    const table = await within(active).findByRole("table");
+    expect(within(table).getAllByRole("link")).toHaveLength(10);
+    // Folding hides idle rows, never the one that is executing.
+    expect(within(table).getAllByRole("link")[0]).toHaveTextContent("Title of blob-122");
+    fireEvent.click(within(active).getByRole("button", { name: "Show 113 more" }));
+    expect(within(table).getAllByRole("link")).toHaveLength(123);
+
+    const away = screen.getByRole("region", { name: /since you were away/i });
+    await within(away).findByText(/355 more tickets had activity/);
+    expect(within(away).getAllByRole("listitem")).toHaveLength(8);
+    // The steps on the way to "now …" are left to the chips.
+    expect(within(away).queryByText(/Moved to/)).not.toBeInTheDocument();
+  });
+
+  it("lists what needs you without waiting for the tickets held by others, and says when that read fails", async () => {
+    let failHeld: (error: Error) => void = () => {};
+    mockApi.tickets.mockImplementation((params) => {
+      if (params?.blocked_on) return new Promise<never>((_, reject) => (failHeld = reject));
+      if (params?.state === "in_progress") return Promise.resolve([]);
+      // 1 is the highest priority.
+      return Promise.resolve([
+        ticket("later", { state: "blocked", blocked_on: "person", priority: 3 }),
+        ticket("first", { state: "blocked", blocked_on: "person", priority: 1 }),
+        ticket("parked", { state: "parked", priority: 1 }),
+      ]);
+    });
+    renderDashboard();
+
+    const list = await screen.findByRole("list", { name: "Blocked or parked tickets" });
+    expect(within(list).getAllByRole("link").map((l) => l.querySelector(".wsd-card-title")?.textContent)).toEqual([
+      "Title of first",
+      "Title of later",
+      "Title of parked",
+    ]);
+    expect(screen.getByText(/2 blocked tickets and 1 parked ticket are waiting on you/)).toBeInTheDocument();
+    expect(screen.getByText("Loading tickets waiting on other tickets…")).toBeInTheDocument();
+
+    act(() => failHeld(new ApiError(500, "database is locked")));
+    expect(await screen.findByText(/Could not load tickets waiting on other tickets: .*locked/)).toHaveAttribute(
+      "role",
+      "alert",
+    );
+    expect(list).toBeInTheDocument();
   });
 
   it("digests the activity since the last visit, and narrows it by kind on the server", async () => {

@@ -4,9 +4,10 @@ Four verbs, because a fan-out has exactly four moments: launch it, look at it,
 promote one attempt, or decline them all. There is no "cancel one attempt" —
 the comparison is the product, and a partial set is not one.
 
-Launching blocks until every attempt finishes. That is deliberate: there is
-nothing to show until they are all in, and the caller is a human who just asked
-for N agent runs.
+Launching returns as soon as the attempts are prepared, with them queued; they
+run in the background and the caller reads the group again to watch them. A
+refusal (a held dispatch, an unchecked gate, an open fan-out) is still a 409,
+because everything that can refuse runs before anything starts.
 """
 
 import logging
@@ -14,8 +15,8 @@ import logging
 from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query
 from loregarden.db.session import get_session
 from loregarden.models.domain import StageFanoutGroup, Ticket
-from loregarden.services import stage_fanout_groups as groups
-from loregarden.services.stage_fanout_service import (
+from loregarden.services.stages import stage_fanout_groups as groups
+from loregarden.services.stages.stage_fanout_service import (
     MAX_ATTEMPTS,
     FanoutError,
     attempt_diffs,
@@ -58,7 +59,7 @@ def launch(
     body: LaunchFanoutRequest = Body(...),
     session: Session = Depends(get_session),
 ) -> dict:
-    """Run the stage `attempt_count` times, each in its own worktree."""
+    """Start the stage `attempt_count` times, each in its own worktree, and return at once."""
     ticket = _ticket(session, ticket_id)
     try:
         return launch_fanout(

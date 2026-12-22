@@ -32,7 +32,7 @@ names no destination, the destination is **a control-plane tool** — never a ne
 | A question you would have asked the operator (with the default you proceed on) | `loregarden_ask_operator` | a checkpoint entry nobody reads |
 | An assumption that needs nobody's answer | `loregarden_append_checkpoint` | a checkpoint `.md` |
 | Ticket learnings, anti-patterns | `loregarden_append_learning` | `LEARNINGS.md` / `learning-output.md` |
-| Spec, description, acceptance criteria | `loregarden_update_ticket` | a spec `.md` |
+| Spec, description, acceptance criteria (each one behaviour a test pins, ≤600 chars; a class gets one, its detail an artifact) | `loregarden_update_ticket` | a spec `.md` |
 | Handoff to the next stage | `loregarden_write_handoff` | a hand-written YAML |
 
 Short findings belong **in your response text**. Long ones belong in
@@ -64,6 +64,7 @@ If the MCP tools error or the server is unreachable, run the same tool from Bash
 `./scripts/loregarden-cli.sh mcp call <tool> key=value…` (`mcp describe <tool>` for arguments).
 In a sandboxed run (Codex), that CLI can read the database but **cannot write it**: a write
 fails naming the MCP tool to call instead. Make every write through the MCP tool.
+Reads work from any checkout; a write from the primary checkout is refused, naming three commands. A read from a worktree whose branch adds a migration main has not landed fails on the schema the live database lacks, and says so, naming the migrations and the remedy.
 If that fails too, see *When the control plane fails* below.
 <!-- /loregarden:transport -->
 
@@ -79,6 +80,7 @@ against the database from Bash, so no server has to be up:
 ./scripts/loregarden-cli.sh mcp call loregarden_get_ticket ticket_id=<id> workspace_slug=<slug>
 ```
 
+- Reads work from any checkout; a write from the primary checkout is refused, naming three commands. A read from a worktree whose branch adds a migration main has not landed fails on the schema the live database lacks, and says so, naming the migrations and the remedy.
 - The wrapper script exists when your cwd is the **loregarden checkout**; when the package is
   installed, the same command is just `loregarden mcp …`.
 - Arguments are `key=value`, typed from each tool's own schema. `describe` tells you the

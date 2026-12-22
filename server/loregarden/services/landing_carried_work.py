@@ -42,12 +42,12 @@ from pathlib import Path
 from loregarden.models.domain import Ticket, TicketState
 from loregarden.services.branch_names import resolve_ticket_branch
 from loregarden.services.canary_guard import canary_run_for
-from loregarden.services.git_automation_config import base_branch
-from loregarden.services.git_merge_noco import rev
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_automation_config import base_branch
+from loregarden.services.git.git_merge_noco import rev
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.recorded_paths import ticket_recorded_paths
 from loregarden.services.target_branch import target_branch_name
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.workspace_paths import resolve_workspace_root
 from sqlmodel import Session, col, select
 
@@ -101,7 +101,7 @@ def empty_landing(
     ``target`` is on record, or when the branch has a commit of its own.
     """
     recorded = ticket_recorded_paths(session, ticket)
-    if not recorded or _landed_on_record(ticket, target):
+    if not recorded or _landed_on_record(ticket, target, branch):
         return None
     wrote = _describe_paths(recorded)
     branch_sha = rev(repo_root, f"refs/heads/{branch}")
@@ -166,14 +166,18 @@ def done_tickets_that_landed_nothing(session: Session, since: datetime) -> list[
     return found
 
 
-def _landed_on_record(ticket: Ticket, target: str) -> bool:
-    """A landing on ``target`` is on record.
+def _landed_on_record(ticket: Ticket, target: str, branch: str) -> bool:
+    """A landing on ``target``, or the publish of ``branch`` itself, is on record.
 
     Not re-checked against the target's history, for the squash-and-move the
     module docstring names: lg-durable-remote-336 and lg-bug-hole-574 landed
     real merges, lost their branch afterwards, and would read as never landed.
+    A top-level ticket's target is the base, and `publish_tree` records its
+    landing on its own branch; once that branch is deleted after its PR merged,
+    reading only the target reported lg-inbox-organized-2738, lg-baxter-chat-2742
+    and lg-new-chat-2962 as done with nothing landed.
     """
-    return ticket.landed_branch == target and bool(ticket.landed_sha)
+    return bool(ticket.landed_sha) and ticket.landed_branch in (target, branch)
 
 
 def _describe_paths(paths: set[str]) -> str:

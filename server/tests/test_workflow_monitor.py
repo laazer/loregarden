@@ -23,13 +23,15 @@ from loregarden.models.domain import (
     OrchestrationRunStatus,
     RunStatus,
     Ticket,
+    TicketState,
     WorkflowInstance,
     WorkflowTemplate,
 )
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.models.domain.workflow_monitor import MonitorFinding
 from loregarden.services import workflow_monitor
 from loregarden.services.builtin_orchestrator import STAGE_TIMEOUT_BUDGETS
-from loregarden.services.run_duration_stats import DEFAULT_LOOKBACK_DAYS, MIN_SAMPLES
+from loregarden.services.runs.run_duration_stats import DEFAULT_LOOKBACK_DAYS, MIN_SAMPLES
 from loregarden.services.triage_service import TRIAGE_AGENT_ID
 from loregarden.services.workflow_monitor import (
     WORKSPACE_SCOPED,
@@ -192,6 +194,41 @@ def test_unbudgeted_repeats_are_reported_separately(db_session: Session):
     findings = [f for f in scan(db_session) if f.condition is MonitorCondition.UNBUDGETED_REPEAT]
     assert len(findings) == 1
     assert findings[0].evidence["attempts"] == "4"
+
+
+@pytest.mark.parametrize("closed_as", sorted(CLOSED_TICKET_STATES, key=lambda s: s.value))
+def test_a_closed_ticket_holds_no_thrash_or_repeat_finding(db_session: Session, closed_as):
+    """Both counts are lifetime tallies: a ticket that once thrashed and then
+    finished would hold its finding forever, so its escalation bug could never
+    read clear (84 of 111 live findings were on closed tickets)."""
+    ticket = make_workspace_ticket(db_session, f"monitor-closed-{closed_as.value}")
+    for _ in range(9):
+        _run(db_session, ticket, stage_key="implement", orch_id=f"orch-{closed_as.value}")
+    for _ in range(4):
+        _run(db_session, ticket, stage_key="triage-stage", orch_id=None)
+    ticket.state = closed_as
+    db_session.add(ticket)
+    db_session.commit()
+
+    found = _conditions(scan(db_session))
+    assert MonitorCondition.STAGE_THRASH not in found
+    assert MonitorCondition.UNBUDGETED_REPEAT not in found
+
+
+def test_a_blocked_ticket_still_holds_its_thrash_and_repeat_findings(db_session: Session):
+    """The control: blocked is open work a person still has to settle."""
+    ticket = make_workspace_ticket(db_session, "monitor-blocked-thrash")
+    for _ in range(9):
+        _run(db_session, ticket, stage_key="implement", orch_id="orch-blocked")
+    for _ in range(4):
+        _run(db_session, ticket, stage_key="triage-stage", orch_id=None)
+    ticket.state = TicketState.BLOCKED
+    db_session.add(ticket)
+    db_session.commit()
+
+    found = _conditions(scan(db_session))
+    assert MonitorCondition.STAGE_THRASH in found
+    assert MonitorCondition.UNBUDGETED_REPEAT in found
 
 
 def test_chat_turns_are_not_counted_as_stage_dispatches(db_session: Session):

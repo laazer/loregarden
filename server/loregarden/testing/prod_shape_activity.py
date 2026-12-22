@@ -51,13 +51,12 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.models.domain.enums import utcnow
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.rework_feedback import (
     REWORK_FEEDBACK_KIND,
     rework_feedback_artifact_title,
 )
 
-#: Ticket states that close a run's grading window however its stage went.
-_FINISHED_STATES = (TicketState.DONE, TicketState.WONT_DO)
 #: Run codes this history writes. The worked history uses `run_w`.
 _RUN_CODE_PREFIX = "run_o"
 #: Where the added run history sits: after the worked history the scenario
@@ -330,8 +329,8 @@ def _ticket_pools(session: Session) -> tuple[list[tuple[str, str]], list[tuple[s
         ).all(),
         key=lambda row: row[0],
     )
-    finished = [(id_, ws) for id_, ws, state in rows if ws and state in _FINISHED_STATES]
-    unfinished = [(id_, ws) for id_, ws, state in rows if ws and state not in _FINISHED_STATES]
+    finished = [(id_, ws) for id_, ws, state in rows if ws and state in CLOSED_TICKET_STATES]
+    unfinished = [(id_, ws) for id_, ws, state in rows if ws and state not in CLOSED_TICKET_STATES]
     return finished, unfinished
 
 
@@ -419,13 +418,16 @@ def add_agent_outcomes(session: Session, event_id: Callable[[str, int], str]) ->
     budgets = _run_budgets(len(with_runs), AGENT_RUN_CALIBRATION.finished_runs)
     autofix = _autofix_per_agent(len(with_runs))
     finished, unfinished = _ticket_pools(session)
+    # Read once rather than `session.get` per run: each get autoflushed the run
+    # before it and issued its own SELECT, about half of the whole build.
+    existing = set(session.exec(select(AgentRun.id)).all())
     graded_n, ungraded_n = 0, 0
     for index, (slug, budget) in enumerate(zip(with_runs, budgets, strict=True)):
         for position, rung in enumerate(_outcome_plan(budget, index % 2 == 0, autofix[index])):
             pool, n = (finished, graded_n) if rung is not None else (unfinished, ungraded_n)
             ticket_id, workspace_id, stage, attempt = _slot(pool, n)
             run_id = event_id("outcome-run", f"{slug}-{position}")
-            if session.get(AgentRun, run_id) is None:
+            if run_id not in existing:
                 run = AgentRun(
                     id=run_id,
                     run_code=f"{_RUN_CODE_PREFIX}{n:05d}",

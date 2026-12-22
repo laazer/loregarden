@@ -29,20 +29,17 @@ from loregarden.models.domain import (
     WorkItemType,
     Workspace,
 )
-from loregarden.services import (
-    ci_autofix_dispatch,
-    ci_checks,
-    ci_poll_scheduler,
-    git_automation,
-    github_pr_listing,
-)
+from loregarden.services import ci_autofix_dispatch, ci_checks, ci_poll_scheduler, github_pr_listing
 from loregarden.services import ci_service as ci_service_module
 from loregarden.services import publish_tree as publish_tree_module
 from loregarden.services.ci_checks import OpenPullRequest, rollup
 from loregarden.services.ci_poll_scheduler import poll_workspace
 from loregarden.services.ci_service import AutoFixRefusal, CIService, _reachable_branches
+from loregarden.services.git import git_automation
+from loregarden.services.git.git_merge_noco import squash_onto
 from loregarden.services.github_pr_listing import PR_PAGE_SIZE, GitHubReadError
-from loregarden.services.ticket_pull_request import GhCheck
+from loregarden.services.publish_ref import publish_ref_for
+from loregarden.services.tickets.ticket_pull_request import GhCheck
 from loregarden.services.workflow_service import resolve_ticket_stages, workflow_instance_for
 from loregarden.services.workflow_state import set_stage_status
 from sqlalchemy import event
@@ -402,6 +399,27 @@ def test_a_passing_fix_commit_settles_the_attempt_succeeded(session, workspace, 
     assert attempt.completed_at is not None
 
 
+def test_a_settled_attempt_is_not_judged_again(session, workspace, repo, done_ticket):
+    branch = done_ticket.branch
+    _observe(session, done_ticket, workspace, _pr(branch, _tip(repo, branch), FAILING))
+    fix = commit_on(repo, branch, "feature.txt", "v2\n")
+    _finish_fix_turn(session, done_ticket)
+    passing, _ = _observe(session, done_ticket, workspace, _pr(branch, fix, PASSING))
+    (attempt,) = CIService(session).attempts(done_ticket.id)
+    assert attempt.status is AutoFixStatus.SUCCEEDED
+    completed_at = attempt.completed_at
+
+    # The result that settled it, read again, would settle an open attempt;
+    # a closed one is left as it was.
+    settled = CIService(session).settle_attempts(
+        done_ticket, passing, repo_root=repo, branch=branch
+    )
+
+    assert settled == []
+    session.refresh(attempt)
+    assert (attempt.status, attempt.completed_at) == (AutoFixStatus.SUCCEEDED, completed_at)
+
+
 def test_a_still_failing_fix_fails_the_attempt_and_spends_the_next(
     session, workspace, repo, done_ticket
 ):
@@ -583,6 +601,52 @@ def test_a_tree_root_turn_with_no_commit_fails_its_attempt(session, workspace, r
     (attempt,) = CIService(session).attempts(root.id)
     assert attempt.status is AutoFixStatus.FAILED
     assert _tip(repo, integration) == pr.head_sha
+
+
+def _published(repo, integration: str) -> str:
+    """The PR head `publish_tree` pushes: a squash of the local tip cut on main, never the tip."""
+    cut = squash_onto(repo, _tip(repo, "main"), _tip(repo, integration), message="publish")
+    assert cut.ok, cut.detail
+    return cut.sha
+
+
+def test_a_tree_root_pr_published_as_a_squash_reopens_the_root(session, workspace, repo, tree_root):
+    """Every tree PR's head is `publish/<branch>`'s squash, not the local tip (#1484's era:
+    3 of 4 attempts ever were refused as HEAD_MOVED for this alone)."""
+    root, integration = tree_root
+    head = _published(repo, integration)
+
+    _, outcome = _observe(
+        session, root, workspace, _pr(publish_ref_for(integration), head, FAILING)
+    )
+
+    assert outcome is not None and outcome.dispatched, outcome
+
+
+def test_a_squash_of_an_older_tip_is_refused_and_recorded(session, workspace, repo, tree_root):
+    root, integration = tree_root
+    head = _published(repo, integration)
+    commit_on(repo, integration, "child.txt", "newer\n")
+
+    _, outcome = _observe(
+        session, root, workspace, _pr(publish_ref_for(integration), head, FAILING)
+    )
+
+    assert outcome is not None and outcome.refusal is AutoFixRefusal.HEAD_MOVED
+    (attempt,) = CIService(session).attempts(root.id)
+    assert attempt.status is AutoFixStatus.REFUSED
+
+
+def test_a_squash_pr_turn_with_no_commit_fails_its_attempt(session, workspace, repo, tree_root):
+    root, integration = tree_root
+    pr = _pr(publish_ref_for(integration), _published(repo, integration), FAILING)
+    _observe(session, root, workspace, pr)
+    _finish_fix_turn(session, root)
+
+    _observe(session, root, workspace, pr)
+
+    (attempt,) = CIService(session).attempts(root.id)
+    assert attempt.status is AutoFixStatus.FAILED
 
 
 def test_a_tree_root_checked_out_takes_the_integration_branch_in_its_checkout(
@@ -774,9 +838,38 @@ def test_the_override_endpoint_skips_the_result_and_status_shows_it(
     assert status["ci_status"]["status"] == CIStatus.SKIPPED.value
 
 
+def test_a_failing_result_the_loop_passes_over_says_why_on_the_panel(
+    client, session, workspace, repo, done_ticket
+):
+    """An expected refusal writes no attempt, so the panel is where it is said."""
+    done_ticket.state = TicketState.IN_PROGRESS
+    session.add(done_ticket)
+    session.commit()
+    pr = _pr(done_ticket.branch, _tip(repo, done_ticket.branch), FAILING)
+    _observe(session, done_ticket, workspace, pr)
+
+    status = client.get(f"/api/ci/status/{done_ticket.id}").json()
+
+    assert status["auto_fix_history"] == []
+    assert "the ticket is in_progress" in status["auto_fix_withheld"]
+
+
+def test_a_failing_result_the_next_poll_would_fix_withholds_nothing(
+    session, workspace, repo, done_ticket
+):
+    sha = _tip(repo, done_ticket.branch)
+    with mock.patch.object(settings, "ci_enabled", False):
+        _observe(session, done_ticket, workspace, _pr(done_ticket.branch, sha, FAILING))
+
+    assert CIService(session).withheld(done_ticket) is None
+
+
 def test_a_ticket_with_no_ci_result_has_a_null_status_and_nothing_to_skip(client, done_ticket):
     res = client.get(f"/api/ci/status/{done_ticket.id}")
-    assert (res.status_code, res.json()) == (200, {"ci_status": None, "auto_fix_history": []})
+    assert (res.status_code, res.json()) == (
+        200,
+        {"ci_status": None, "auto_fix_history": [], "auto_fix_withheld": None},
+    )
 
     assert client.post(f"/api/ci/manual-override/{done_ticket.id}").status_code == 404
 

@@ -11,6 +11,9 @@ from loregarden.db.block_text_guard import store_readable_reason  # noqa: F401
 
 # Same side effect, on every session's flush: a closed ticket's stages are closed.
 from loregarden.db.closed_workflow_guard import CLOSED_WITH_TICKET  # noqa: F401
+
+# Same, for the Ticket flush: every criterion has its stable id.
+from loregarden.db.criterion_id_guard import ids_before_flush  # noqa: F401
 from loregarden.db.enum_integrity import report_unreadable_enum_values
 
 # Same, for the Ticket flush: an integration point's subtree stays in one workspace.
@@ -28,6 +31,9 @@ from loregarden.db.workflow_pin_guard import WorkflowPinWithoutTerminalStageErro
 
 # Same, for the Workspace mapper: a temp-directory repo is refused in the live database.
 from loregarden.db.workspace_repo_guard import TempRepoInLiveDatabaseError  # noqa: F401
+
+# Same, on every engine: a write lock held past a threshold is logged with its holder.
+from loregarden.db.write_lock_hold import WARN_AFTER_SECONDS  # noqa: F401
 from loregarden.services.path_resolve import (
     is_under_icloud,
     resolve_icloud_root,
@@ -201,11 +207,30 @@ def open_db(report: Callable[[str], None]) -> None:
     `open_db_for_read`, which still refuses a database it cannot read, and says
     so through ``report``. A statement that needs an unapplied migration fails
     on its own, loudly.
+
+    A refused database can also be *unreadable* — no file, or no
+    `schema_migrations` table, which is what a parked primary checkout's live
+    database looks like on a first boot, after a `rm`, or after restoring a file
+    that never carried the ledger. `open_db_for_read` raises `DatabaseNotReadable`
+    there, and server boot calls this with no handler of its own
+    (lg-carry-product-824, R6): an uncaught raise would take down every agent run
+    on the machine. So both facts — the refusal and the unreadable state — go
+    through ``report`` instead, which at boot logs at warning. The caller then
+    continues against a database it cannot query, and the statements that need the
+    missing schema fail on their own, loudly.
     """
     try:
         init_db()
     except UnshippedMigrationError as refused:
-        pending = open_db_for_read()
+        try:
+            pending = open_db_for_read()
+        except DatabaseNotReadable as unreadable:
+            report(
+                "did not migrate the shared database and cannot read it either "
+                f"({unreadable}); a statement that needs its schema will fail. "
+                f"Guard: {refused}"
+            )
+            return
         report(
             "opened the shared database without migrating it: this worktree build "
             f"carries {len(pending)} migration(s) main does not ship "

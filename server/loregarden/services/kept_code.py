@@ -17,7 +17,6 @@ import subprocess
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from loregarden.core.state_machine import StateMachine
 from loregarden.models.domain import (
     DoctorCheck,
     DoctorFinding,
@@ -25,9 +24,14 @@ from loregarden.models.domain import (
     Ticket,
     Workspace,
 )
-from loregarden.services.git_subprocess import run_git
-from loregarden.services.ticket_ids import AmbiguousTicketReference, TicketNotFound, resolve_one
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
+from loregarden.services.git.git_subprocess import run_git
+from loregarden.services.tickets.ticket_ids import (
+    AmbiguousTicketReference,
+    TicketNotFound,
+    resolve_one,
+)
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.workspace_paths import resolve_workspace_root
 from sqlmodel import Session
 
@@ -109,7 +113,7 @@ def _problem(session: Session, marker: KeptCode) -> str:
         return str(exc)
     if ticket.external_id != marker.ticket:
         return f"{marker.ticket} is now {ticket.external_id}"
-    if ticket.state in StateMachine.TERMINAL_TICKET_STATES:
+    if ticket.state in CLOSED_TICKET_STATES:
         return f"{marker.ticket} is {ticket.state.value}"
     return ""
 

@@ -193,3 +193,57 @@ def add_ticket_allow_rule(
     session.add(ticket)
     session.commit()
     return True
+
+
+def ticket_allowlist_sanctions(
+    session: Session,
+    *,
+    ticket_id: str,
+    stage_key: str,
+    tool_name: str,
+    tool_input: dict[str, Any],
+) -> bool:
+    """True when a ticket- or stage-scoped rule names this exact call.
+
+    This is what lets a person lift `ORCHESTRATED_DENIED_MCP_TOOLS` for one
+    ticket: the denial stops an agent that wanders into the wrong tool, and a
+    rule written on the ticket is the decision that it is the right one here
+    (lg-carry-product-3293 — the denial parked lg-carry-product-2917 and
+    lg-carry-product-898 on a block whose own message named the call to make).
+
+    A ticket rule that names the tool with NO arguments sanctions every call of
+    it on that ticket. The exact-argument match the rest of the allowlist uses
+    cannot express lg-carry-product-2917's case at all: its criteria have the run
+    create a disposable ticket and then dispatch it, so the `ticket_id` the
+    sanctioned call carries does not exist when the rule has to be written.
+
+    Workspace-scoped rules deliberately do not count. Lifting a pipeline-wide
+    boundary for every ticket in a workspace is not a decision anyone makes once.
+    """
+    if not ticket_id:
+        return False
+    if (
+        is_permission_allowed(
+            session,
+            workspace_id="",
+            ticket_id=ticket_id,
+            stage_key=stage_key,
+            tool_name=tool_name,
+            tool_input=tool_input,
+        )
+        is not None
+    ):
+        return True
+    normalized_stage = stage_key.strip()
+    for rule in load_ticket_allowlist(session.get(Ticket, ticket_id)):
+        if not isinstance(rule, dict):  # py-org: allow-isinstance
+            continue
+        if str(rule.get("tool_name") or "") != tool_name:
+            continue
+        if normalize_tool_input(rule.get("tool_input")):
+            continue
+        rule_stage = _rule_stage_key(rule)
+        if rule_stage and rule_stage != normalized_stage:
+            continue
+        return True
+    return False

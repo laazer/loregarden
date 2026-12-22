@@ -10,7 +10,7 @@
 
 import { act, renderHook, waitFor } from '@testing-library/react';
 
-import { useParallelExecutionWS } from '../useParallelExecutionWS';
+import { FALLBACK_POLL_INTERVAL, useParallelExecutionWS } from '../useParallelExecutionWS';
 import type { QueueStatusSnapshot } from '../../lib/queueSocket';
 
 const SNAPSHOT: QueueStatusSnapshot = {
@@ -91,11 +91,26 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  jest.useRealTimers();
   (global as unknown as { WebSocket: unknown }).WebSocket = originalWebSocket;
   jest.restoreAllMocks();
 });
 
 const latest = () => FakeWebSocket.instances[FakeWebSocket.instances.length - 1];
+
+/**
+ * Let one whole fallback poll interval pass, on a faked clock.
+ *
+ * A real wait here was 50ms against a 5s interval: it could only catch a
+ * fetch made at once, never a poll left running. The test that calls this
+ * fakes timers before it renders, so the hook's `setInterval` is on the faked
+ * clock and fires here if it was left running.
+ */
+async function pastOnePollInterval(): Promise<void> {
+  await act(async () => {
+    await jest.advanceTimersByTimeAsync(FALLBACK_POLL_INTERVAL + 1);
+  });
+}
 
 it('opens the shared queue socket', () => {
   renderHook(() => useParallelExecutionWS());
@@ -137,6 +152,7 @@ it('reports real-time and the pushed data once a snapshot arrives', () => {
 });
 
 it('stops polling once the socket is carrying the data', async () => {
+  jest.useFakeTimers({ advanceTimers: true });
   renderHook(() => useParallelExecutionWS());
   await waitFor(() => expect(global.fetch).toHaveBeenCalled());
 
@@ -146,8 +162,9 @@ it('stops polling once the socket is carrying the data', async () => {
     latest().push(SNAPSHOT);
   });
 
-  // The poll interval is torn down with the effect, so no further requests.
-  await new Promise((resolve) => setTimeout(resolve, 50));
+  // The poll interval is torn down with the effect, so no further requests —
+  // not even once a whole interval has passed on the faked clock.
+  await pastOnePollInterval();
   expect((global.fetch as jest.Mock).mock.calls.length).toBe(pollsBefore);
 });
 
@@ -180,9 +197,10 @@ it('does not poll when disabled, even with a workspace in hand', async () => {
   // poll forever. The provider does exactly that when you leave the queue page,
   // with the workspace still resolved from cache, so this polled the queue on
   // every other page in the app.
+  jest.useFakeTimers({ advanceTimers: true });
   renderHook(() => useParallelExecutionWS(false));
 
-  await new Promise((resolve) => setTimeout(resolve, 50));
+  await pastOnePollInterval();
   expect(global.fetch).not.toHaveBeenCalled();
 });
 

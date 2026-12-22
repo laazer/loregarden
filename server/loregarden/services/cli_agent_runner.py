@@ -18,7 +18,6 @@ between the two paths now: approvals, not visibility.
 
 from __future__ import annotations
 
-import json
 import logging
 import os
 import re
@@ -29,14 +28,16 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from loregarden.agents.cli_adapters import CliInvocation, build_triage_invocation, invocation_env
+from loregarden.agents.cli_adapters import build_triage_invocation
+from loregarden.agents.cli_invocation import CliInvocation, invocation_env
 from loregarden.agents.registry import get_agent
 from loregarden.agents.tool_grants import agent_tool_grants
 from loregarden.config import settings
+from loregarden.core.json_payload import parse_object
 from loregarden.models.domain import ChatSurface, Workspace
 from loregarden.services.cli_output import extract_triage_reply
 from loregarden.services.cli_settings import resolve_effective_adapter
-from loregarden.services.run_stream_sink import RunStreamSink
+from loregarden.services.runs.run_stream_sink import RunStreamSink
 from loregarden.services.subprocess_lines import SubprocessLineReader
 from loregarden.services.workspace_paths import resolve_workspace_root
 
@@ -103,10 +104,10 @@ def _stream_events(stdout_text: str) -> list[dict]:
         if not line.startswith("{"):
             continue
         try:
-            event = json.loads(line)
+            event = parse_object(line)
         except ValueError:  # silent-ok: a non-JSON line is plain CLI output, read below
             continue
-        if isinstance(event, dict):  # py-org: allow-isinstance — a foreign CLI's stream
+        if event is not None:
             events.append(event)
     return events
 
@@ -216,6 +217,11 @@ def _drain_to_sink(
     while True:
         if time.time() >= deadline:
             proc.kill()
+            # What the CLI wrote before the kill is still in the pipe: a loaded
+            # host lets the deadline pass before this loop reads it, and raising
+            # with only the lines read so far lost the turn's last words. The
+            # drain stops at end of file, which the kill brings, or when quiet.
+            _drain(reader, lines, sink)
             raise CliTurnTimeout(f"{assistant_label} timed out after {timeout}s", "".join(lines))
         line = reader.readline(timeout=STREAM_READ_TIMEOUT_SECONDS)
         if line is None:
@@ -231,15 +237,16 @@ def _drain_to_sink(
         sink.append_stream_line(line)
         last_touch = time.time()
 
-    # The process is gone but its pipe may still hold buffered output.
-    while True:
-        line = reader.readline(timeout=0.1)
-        if line is None:
-            break
+    # The process is gone (poll() said so) but its pipe may still hold output.
+    _drain(reader, lines, sink)
+    return "".join(lines)
+
+
+def _drain(reader: SubprocessLineReader, lines: list[str], sink: RunStreamSink) -> None:
+    """Take every line left from a process that has exited or been killed."""
+    for line in reader.drain():
         lines.append(line)
         sink.append_stream_line(line)
-
-    return "".join(lines)
 
 
 def _collect_cli_stdout(
@@ -307,6 +314,9 @@ def run_cli_agent_turn(
     workspace: Workspace,
     prompt: str,
     reply_cap: int | None = None,
+    # py-clone: allow - these keywords are forwarded one for one to
+    # build_triage_invocation, a different layer with its own callers; a shared
+    # parameter object would change ~40 call sites, and **kwargs hides typos.
     user_prompt: str | None = None,
     run_id: str = "",
     workspace_slug: str = "",

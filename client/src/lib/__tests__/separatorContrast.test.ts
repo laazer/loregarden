@@ -371,7 +371,6 @@ describe("AC5 — no site under client/src paints text with var(--bd2)", () => {
         "components/chat/primitives/PrimitiveCard.css",
         `scrollbar-color: ${BORDER_TOKEN} transparent;`,
       ],
-      ["components/PrioBars.tsx", `"${BORDER_TOKEN}"`],
       ["components/chat/primitives/TicketCardMeta.tsx", `"${BORDER_TOKEN}"`],
       ["components/knowledge/MemoryMap.tsx", `colour: "${BORDER_TOKEN}"`],
     ];

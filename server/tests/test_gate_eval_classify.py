@@ -9,7 +9,7 @@ collisions they exist to settle.
 
 import pytest
 from loregarden.models.domain import GateFailureCategory, GateFailureKind, GateOutcome
-from loregarden.services.gate_eval_classify import canonical_stage, classify_gate_failure
+from loregarden.services.gates.gate_eval_classify import canonical_stage, classify_gate_failure
 
 C = GateFailureCategory
 K = GateFailureKind

@@ -2,8 +2,9 @@
 
 The writers are here, and so is the question the gate check asks: which of
 this ticket's current criteria are not answered for? A settlement names the
-criterion by its text, so only settlements whose text the ticket still carries
-count. A reworded criterion is unsettled until it is proven again.
+criterion by its stable id and records the text it proved, so a settlement
+counts while its criterion still has that id and that text. A reworded
+criterion is unsettled until it is proven again.
 """
 
 from __future__ import annotations
@@ -12,7 +13,6 @@ import json
 from dataclasses import dataclass
 from enum import StrEnum
 
-from loregarden.core.state_machine import StateMachine
 from loregarden.models.domain import (
     Artifact,
     CriterionDisposition,
@@ -22,7 +22,9 @@ from loregarden.models.domain import (
     TicketState,
     utcnow,
 )
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.acceptance_criteria import load_criteria
+from loregarden.services.criterion_ids import criteria_with_ids, load_ids
 from loregarden.services.evidence import ARTIFACT_KIND
 from loregarden.services.person_judgment import fact_problem, reason_problem
 from pydantic import TypeAdapter
@@ -73,13 +75,52 @@ def test_ids(settlement: CriterionSettlement) -> list[str]:
     return _TEST_IDS.validate_json(settlement.tests_json or "[]")
 
 
+def current_criteria(ticket: Ticket) -> list[tuple[str, str]]:
+    """``(id, text)`` for each of the ticket's criteria, in order.
+
+    Read after a query has autoflushed the ticket, so the guard has given any
+    criterion written in this transaction its id.
+    """
+    return criteria_with_ids(
+        load_criteria(ticket.acceptance_criteria_json), load_ids(ticket.criterion_ids_json)
+    )
+
+
 def settlements_of(session: Session, ticket: Ticket) -> dict[str, CriterionSettlement]:
-    """The ticket's settlements whose criterion it still carries, by criterion text."""
-    current = set(load_criteria(ticket.acceptance_criteria_json))
+    """The settlements answering for the ticket's current criteria, by criterion text.
+
+    One answers while its criterion has its id and the text it proved.
+    """
     rows = session.exec(
         select(CriterionSettlement).where(CriterionSettlement.ticket_id == ticket.id)
     ).all()
-    return {row.criterion: row for row in rows if row.criterion in current}
+    by_id = {row.criterion_id: row for row in rows if row.criterion_id}
+    answering = {}
+    for cid, text in current_criteria(ticket):
+        row = by_id.get(cid)
+        if row is not None and row.criterion == text:
+            answering[text] = row
+    return answering
+
+
+def proofs_of_earlier_wordings(session: Session, ticket: Ticket) -> dict[str, str]:
+    """Current criterion text -> the wording its last proof was for, for each
+    criterion reworded since it was proven.
+
+    The proof still names the criterion's id, but not its words, so it answers
+    for nothing (`settlements_of`); this says what it was, so a reader is told
+    "reworded since proven" rather than shown a bare "no proof".
+    """
+    rows = session.exec(
+        select(CriterionSettlement).where(CriterionSettlement.ticket_id == ticket.id)
+    ).all()
+    by_id = {row.criterion_id: row for row in rows if row.criterion_id}
+    earlier = {}
+    for cid, text in current_criteria(ticket):
+        row = by_id.get(cid)
+        if row is not None and row.criterion != text:
+            earlier[text] = row.criterion
+    return earlier
 
 
 def unsettled(session: Session, ticket: Ticket) -> list[str]:
@@ -99,15 +140,27 @@ def _current_criterion(ticket: Ticket, criterion: str) -> str:
 
 
 def _upsert(session: Session, ticket: Ticket, criterion: str) -> CriterionSettlement:
-    row = session.exec(
-        select(CriterionSettlement).where(
-            CriterionSettlement.ticket_id == ticket.id,
-            CriterionSettlement.criterion == criterion,
-        )
-    ).first()
-    return row or CriterionSettlement(
-        ticket_id=ticket.id, criterion=criterion, disposition=CriterionDisposition.MET
-    )
+    """The ticket's settlement row for ``criterion``, now keyed by its id and text.
+
+    Found by its text (the same words are the same claim, even for a criterion
+    removed and written again), else by its id (a stale proof of an earlier
+    wording is replaced). Text is unique per ticket, so at most one row each.
+    """
+    rows = session.exec(
+        select(CriterionSettlement).where(CriterionSettlement.ticket_id == ticket.id)
+    ).all()
+    cid = next(i for i, text in current_criteria(ticket) if text == criterion)
+    by_text = next((r for r in rows if r.criterion == criterion), None)
+    by_id = next((r for r in rows if r.criterion_id == cid), None)
+    if by_text is not None and by_id is not None and by_id is not by_text:
+        # The id's proof of an earlier wording is superseded by the row for these words.
+        session.delete(by_id)
+    row = by_text or by_id
+    if row is None:
+        row = CriterionSettlement(ticket_id=ticket.id, disposition=CriterionDisposition.MET)
+    row.criterion_id = cid
+    row.criterion = criterion
+    return row
 
 
 def settle_met(
@@ -152,6 +205,29 @@ def settle_met(
     session.add(row)
     session.commit()
     return row
+
+
+def waive(session: Session, ticket: Ticket, criterion: str, *, by: str, reason: str) -> None:
+    """Record ``criterion`` waived by a close that delivered the work elsewhere.
+
+    Not committed: `ticket_state_service.choose` writes it beside the close it
+    belongs to, and the caller's commit records both or neither.
+    """
+    if not reason.strip():
+        raise ValueError("A waiver needs a reason: where the work was delivered.")
+    row = _upsert(session, ticket, _current_criterion(ticket, criterion))
+    row.disposition = CriterionDisposition.WAIVED
+    row.tests_json = "[]"
+    row.evidence_artifact_id = None
+    row.commit_sha = ""
+    row.delegated_to_ticket_id = None
+    row.by_split = False
+    row.judges = None
+    row.person_ask = ""
+    row.settled_by = by
+    row.settled_at = utcnow()
+    row.reason = reason.strip()
+    session.add(row)
 
 
 def settle_person(
@@ -221,7 +297,7 @@ def record_delegation(
         raise ValueError("A criterion cannot be delegated to its own ticket")
     if text not in load_criteria(target.acceptance_criteria_json):
         raise ValueError(f"{target.external_id} does not carry {text!r} as a criterion")
-    if target.state in StateMachine.TERMINAL_TICKET_STATES and target.state is not TicketState.DONE:
+    if target.state in CLOSED_TICKET_STATES and target.state is not TicketState.DONE:
         raise ValueError(f"{target.external_id} is closed {target.state.value}; it will not do it")
     if not reason.strip():
         raise ValueError("A reason is required: say why this is another ticket's work.")
@@ -269,10 +345,7 @@ def delegation_gaps(session: Session, ticket: Ticket) -> list[CriterionGap]:
             gaps.append(
                 CriterionGap(text, GapKind.DELEGATE_LOST_IT, f"{name} no longer carries it")
             )
-        elif (
-            target.state in StateMachine.TERMINAL_TICKET_STATES
-            and target.state is not TicketState.DONE
-        ):
+        elif target.state in CLOSED_TICKET_STATES and target.state is not TicketState.DONE:
             gaps.append(
                 CriterionGap(
                     text,

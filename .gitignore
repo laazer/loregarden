@@ -19,9 +19,12 @@ server/mutants/
 # loregarden reads from a repo are committed like any other workspace's.
 .loregarden/*
 !.loregarden/review.yaml
-client/node_modules/
+!.loregarden/instances.yaml
+# No trailing slash: worktrees hold node_modules as a link to the main
+# checkout's, and a pattern ending in / matches only a directory.
+client/node_modules
 client/dist/
-node_modules/
+node_modules
 
 # Secrets
 .env
@@ -76,3 +79,7 @@ mutation-out/
 # run (mutmut's also_copy resolves against server/ and only copies
 # top-level files). Its trap removes it; a SIGKILL would not.
 server/mutmut_killers.py
+
+# A chat wait writes its child exit code beside its log ("$2.rc"); a run whose log
+# path was empty drops a bare .rc here, and the orchestrator sweep commits it.
+.rc

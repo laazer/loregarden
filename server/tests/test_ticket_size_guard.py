@@ -33,10 +33,12 @@ from types import SimpleNamespace
 import pytest
 from loregarden.models.domain import (
     Ticket,
+    TicketState,
     UpdateTicketRequest,
     WorkItemType,
     Workspace,
 )
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services import monitor_escalation
 from loregarden.services.acceptance_criteria import (
     MAX_ACCEPTANCE_CRITERIA,
@@ -47,19 +49,19 @@ from loregarden.services.acceptance_criteria import (
 )
 from loregarden.services.finalize_hierarchy import _build_ticket
 from loregarden.services.invariant_registry import INVARIANTS
-from loregarden.services.memory_store import AgentMemoryService
+from loregarden.services.memory_service import AgentMemoryService
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.oversized_ticket_census import tickets_over_a_write_cap
 from loregarden.services.reference_survey import ticket_writer
 from loregarden.services.seed import seed_database
-from loregarden.services.ticket_growth_guard import (
+from loregarden.services.tickets.ticket_growth_guard import (
     MAX_DESCRIPTION_CHARS,
     DescriptionCapError,
     guard_description_growth,
     would_exceed,
 )
-from loregarden.services.ticket_service import TicketService
-from loregarden.services.ticket_size_limits import (
+from loregarden.services.tickets.ticket_service import TicketService
+from loregarden.services.tickets.ticket_size_limits import (
     SPLIT_AT_ACCEPTANCE_CRITERIA,
     SPLIT_AT_DESCRIPTION_CHARS,
 )
@@ -934,10 +936,11 @@ UNGUARDED_WRITERS: dict[str, str] = {
 #: Every writer that must call a growth guard before it writes.
 GUARDED_WRITERS: frozenset[str] = frozenset(
     {
-        "loregarden/services/ticket_manual_edit.py::_apply_content_edits",
-        "loregarden/services/ticket_service.py::_create_ticket_impl",
+        "loregarden/services/tickets/ticket_manual_edit.py::_apply_content_edits",
+        "loregarden/services/tickets/ticket_service.py::create_ticket",
         "loregarden/services/finalize_hierarchy.py::_build_ticket",
         "loregarden/services/monitor_escalation.py::_refresh_bug",
+        "loregarden/services/escalation_lifecycle.py::_note_close",
         "loregarden/services/intervention_review.py::_update",
     }
 )
@@ -1375,6 +1378,23 @@ def test_the_census_counts_every_ticket_over_a_write_cap(isolated_db, ws):
 
         # `created_at`, not `updated_at`: see the invariant test below.
         assert by_ticket[over_criteria.id].entered_at == over_criteria.created_at
+
+
+@pytest.mark.parametrize("state", list(TicketState))
+def test_only_an_open_ticket_over_a_cap_is_a_violation(isolated_db, ws, state):
+    """Nobody splits finished work, so a closed ticket over a cap is history that
+    would hold the escalation bug open forever (58 of 93 live ones were)."""
+    with Session(isolated_db) as session:
+        over = make_ticket(
+            session, workspace_id=ws.id, external_id="proj-closed", parent_ticket_id=ws.milestone_id
+        )
+        over.acceptance_criteria_json = serialize_criteria(_criteria(MAX_ACCEPTANCE_CRITERIA + 1))
+        over.state = state
+        session.add(over)
+        session.commit()
+        reported = over.id in {v.ticket_id for v in tickets_over_a_write_cap(session)}
+
+        assert reported is (state not in CLOSED_TICKET_STATES)
 
 
 def test_a_ticket_over_both_caps_is_one_violation_naming_both(isolated_db, ws):

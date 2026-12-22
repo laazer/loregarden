@@ -58,7 +58,19 @@ DISCOVERY_TOOL_DEFINITIONS: list[dict[str, Any]] = [
             },
             required=["ticket_id", "decision", "reason"],
         ),
-    }
+    },
+    {
+        "name": McpTool.RECORD_OCCURRENCE,
+        "description": (
+            "Record that you saw a defect that is already filed as an open ticket, instead "
+            "of filing it again. loregarden_create_ticket refuses a finding that reads like "
+            "an open ticket and lists the matches: when it is the same defect, call this on "
+            "the match with what you saw this time. The ticket keeps the evidence, and a "
+            "defect seen twice rises to priority 2, three times to priority 1. A closed "
+            "ticket is refused: a defect back after its ticket closed is a regression, filed "
+            "as a new finding."
+        ),
+    },
 ]
 
 

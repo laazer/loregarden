@@ -3,7 +3,7 @@
  * Covers run selection, actions, bulk operations, and error handling
  */
 
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { API_BASE } from '../../api/client';
 import { QueueAdvancedControls } from '../QueueAdvancedControls';
 
@@ -193,8 +193,11 @@ describe('QueueAdvancedControls', () => {
     });
 
     test('disables actions while processing', async () => {
+      // Held open by the test, not by a 100ms timer: under load the timer
+      // could settle before the disabled state was ever observed.
+      let finish: () => void = () => {};
       const mockOnRunControl = jest.fn(
-        () => new Promise<void>((resolve) => setTimeout(resolve, 100))
+        () => new Promise<void>((resolve) => { finish = resolve; })
       );
 
       render(
@@ -214,6 +217,12 @@ describe('QueueAdvancedControls', () => {
       await waitFor(() => {
         expect(promoteButton).toBeDisabled();
       });
+
+      await act(async () => {
+        finish();
+      });
+      // Once the action settles the row's controls close.
+      expect(screen.queryByText(/Promote/)).toBeNull();
     });
   });
 

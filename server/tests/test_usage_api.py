@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 import time
 from datetime import datetime, timedelta, timezone
@@ -145,6 +146,52 @@ def test_claude_oauth_ignores_cached_file_holding_captured_terminal_output(tmp_p
     oauth = usage_service._claude_oauth()
 
     assert oauth is None
+
+
+def _token_file_warnings(caplog) -> list[str]:
+    return [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == usage_service.__name__ and record.levelno == logging.WARNING
+    ]
+
+
+@pytest.mark.parametrize("content", [None, "", " \n"], ids=["missing", "empty", "blank"])
+def test_a_token_file_with_nothing_saved_is_no_token_and_no_warning(
+    tmp_path, monkeypatch, caplog, content
+):
+    path = tmp_path / "token"
+    if content is not None:
+        path.write_text(content, encoding="utf-8")
+    monkeypatch.setattr(usage_service, "claude_oauth_token_file_path", lambda: path)
+
+    assert usage_service._read_claude_oauth_token_file() is None
+    assert _token_file_warnings(caplog) == []
+
+
+@pytest.mark.parametrize("content", ["two words", "caf\u00e9"], ids=["whitespace", "non-ascii"])
+def test_a_token_file_holding_no_bare_token_warns_without_printing_it(
+    tmp_path, monkeypatch, caplog, content
+):
+    path = tmp_path / "token"
+    path.write_text(content, encoding="utf-8")
+    monkeypatch.setattr(usage_service, "claude_oauth_token_file_path", lambda: path)
+
+    assert usage_service._read_claude_oauth_token_file() is None
+    [warning] = _token_file_warnings(caplog)
+    assert str(path) in warning and content not in warning
+
+
+def test_a_token_file_that_cannot_be_read_is_no_token_and_says_why(tmp_path, monkeypatch, caplog):
+    path = tmp_path / "token"
+    path.write_text("saved-token", encoding="utf-8")
+    monkeypatch.setattr(usage_service, "claude_oauth_token_file_path", lambda: path)
+
+    with patch.object(Path, "read_text", side_effect=PermissionError("denied")):
+        assert usage_service._read_claude_oauth_token_file() is None
+
+    [warning] = _token_file_warnings(caplog)
+    assert str(path) in warning and "denied" in warning
 
 
 def test_claude_login_diagnosis_distinguishes_logged_out_from_unreadable():
@@ -1403,6 +1450,45 @@ def test_stored_snapshot_reports_the_reading_age_not_now(tmp_path, monkeypatch):
     assert snapshot is not None
     assert snapshot["fetched_at"] == "2026-07-05T20:00:00+00:00"
     assert snapshot["providers"][0]["from_cache"] is True
+
+
+def _codex_reading(**fields) -> usage_service.ProviderUsage:
+    return usage_service.ProviderUsage(provider="codex", logged_in=True, **fields)
+
+
+def _meter() -> usage_service.UsageMeter:
+    return usage_service.UsageMeter(
+        key="primary", label="Weekly", used=10.0, limit=100.0, unit="percent"
+    )
+
+
+def test_a_local_reading_keeps_its_own_age_through_the_cache(tmp_path, monkeypatch):
+    """A Codex transcript from days ago was cached just now. Served back after a
+    restart, or when the live route fails, it must not read as just fetched."""
+    recorded = "2026-07-02T08:00:00+00:00"
+    _, entry = usage_service._resolve_provider_with_cache(
+        _codex_reading(observed_at=recorded, meters=[_meter()]), {}
+    )
+    cache_path = tmp_path / usage_service.USAGE_CACHE_FILENAME
+    cache_path.write_text(json.dumps({"codex": entry}), encoding="utf-8")
+    monkeypatch.setattr(usage_service, "_usage_cache_path", lambda: cache_path)
+
+    snapshot = usage_service.snapshot_from_stored_cache()
+    failed, _ = usage_service._resolve_provider_with_cache(
+        _codex_reading(error="offline"), {"codex": entry}
+    )
+
+    assert snapshot["providers"][0]["cached_at"] == recorded
+    assert snapshot["fetched_at"] == recorded
+    assert (failed.from_cache, failed.cached_at) == (True, recorded)
+
+
+def test_a_cached_entry_without_meters_is_not_served(monkeypatch):
+    """There is nothing in it to show, so the live failure stands on its own."""
+    live = _codex_reading(error="offline")
+    empty = {"provider": "codex", "logged_in": True, "meters": [], "cached_at": "2026-07-05"}
+
+    assert usage_service._resolve_provider_with_cache(live, {"codex": empty}) == (live, None)
 
 
 def test_stored_snapshot_is_none_when_nothing_has_been_read(tmp_path, monkeypatch):

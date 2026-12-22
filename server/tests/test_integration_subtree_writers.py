@@ -34,7 +34,7 @@ from loregarden.services.operations.call import run_operation
 from loregarden.services.operations.spec import Caller, OperationId, Transport
 from loregarden.services.operations.ticket_writes import TicketCreateArgs
 from loregarden.services.orchestration import OrchestrationService
-from loregarden.services.ticket_service import TicketService
+from loregarden.services.tickets.ticket_service import TicketService
 from sqlalchemy import event
 from sqlalchemy.orm import Session as OrmSession
 from sqlmodel import Session, select
@@ -165,7 +165,7 @@ def _via_operations_ticket_writes(session: Session, ip: Ticket, ws_b: Workspace)
 #: mapped to `(attempt_fn, note)`. Where a writer derives its parent from a same-workspace
 #: ticket by construction, `attempt_fn` exercises the shared ORM before_flush guard directly.
 PARENT_WRITERS: dict[str, tuple[Callable[[Session, Ticket, Workspace], None], str]] = {
-    "services/ticket_service.py": (
+    "services/tickets/ticket_service.py": (
         _via_ticket_service_create,
         "TicketService.create_ticket",
     ),
@@ -173,7 +173,7 @@ PARENT_WRITERS: dict[str, tuple[Callable[[Session, Ticket, Workspace], None], st
         _via_hierarchy_reparent,
         "hierarchy_service.reparent_ticket",
     ),
-    "services/ticket_manual_edit.py": (
+    "services/tickets/ticket_manual_edit.py": (
         _via_ticket_manual_edit,
         "update_ticket_manual (reparents via hierarchy_service.reparent_ticket)",
     ),
@@ -184,10 +184,6 @@ PARENT_WRITERS: dict[str, tuple[Callable[[Session, Ticket, Workspace], None], st
     "services/operations/ticket_writes.py": (
         _via_operations_ticket_writes,
         "operations/ticket_writes TICKET_CREATE",
-    ),
-    "services/ticket_studio_service.py": (
-        _direct_orm_flush,
-        "parent is same-workspace by construction (studio session workspace); guard verified via ORM flush",
     ),
     "services/oversized_ticket_split.py": (
         _direct_orm_flush,
@@ -245,11 +241,11 @@ PARENT_WRITERS: dict[str, tuple[Callable[[Session, Ticket, Workspace], None], st
         _direct_orm_flush,
         "parent is same-workspace by construction (delegates workspace sync); guard verified via ORM flush",
     ),
-    "services/ticket_import_service.py": (
+    "services/tickets/ticket_import_service.py": (
         _direct_orm_flush,
         "parent is same-workspace by construction (imports into one workspace); guard verified via ORM flush",
     ),
-    "services/ticket_import.py": (
+    "services/tickets/ticket_import.py": (
         _direct_orm_flush,
         "parent is same-workspace by construction (imports into one workspace); guard verified via ORM flush",
     ),
@@ -285,13 +281,22 @@ PARENT_WRITERS: dict[str, tuple[Callable[[Session, Ticket, Workspace], None], st
 
 #: Files matching `parent_ticket_id =` that do NOT write `Ticket.parent_ticket_id` in production.
 WAIVED_FILES: dict[str, str] = {
-    "services/ticket_detail_view.py": "builds a TicketDetail view model, never writes a Ticket",
+    "services/tickets/ticket_detail_view.py": "builds a TicketDetail view model, never writes a Ticket",
     "services/operations/ticket_lists.py": "builds a list query filter / args model, never writes a Ticket",
     "testing/factories.py": "test fixture builder",
     "testing/prod_shape.py": "prod-shape scenario fixture builder",
     "testing/prod_shape_tree.py": "prod-shape tree fixture builder",
     "testing/prod_shape_initiatives.py": "prod-shape initiative fixture builder",
     "db/versions/ticket_work_model.py": "migration backfill reads parentage in SQL; it writes only kind and is_integration_point",
+    "services/tickets/studio_plan_commit.py": (
+        "passes parent_ticket_id to TicketService.create_ticket (a PARENT_WRITER, so guarded "
+        "there); never assigns Ticket.parent_ticket_id itself. Every parent it names is either "
+        "the session's own parent work item or a ticket this same commit created a moment before"
+    ),
+    "services/tickets/ticket_plans.py": (
+        "writes TicketPlan.parent_ticket_id, the plan row's own column, never Ticket's; the "
+        "tickets it commits get their parent through studio_plan_commit and create_ticket"
+    ),
     "services/nightly_canary.py": (
         "passes parent_ticket_id to TicketService.create_ticket (a PARENT_WRITER, so guarded "
         "there); the parent is the canary's own milestone, created by the call before"
@@ -299,7 +304,7 @@ WAIVED_FILES: dict[str, str] = {
 }
 
 #: Writers in `PARENT_WRITERS` that reparent via delegation rather than a literal `parent_ticket_id =`.
-_DELEGATING_WRITERS = frozenset({"services/ticket_manual_edit.py"})
+_DELEGATING_WRITERS = frozenset({"services/tickets/ticket_manual_edit.py"})
 
 
 @pytest.mark.parametrize(

@@ -75,8 +75,8 @@ from loregarden.services import parallel_stage, ux_answers
 from loregarden.services import visual_qa_result as visual_qa_result_module
 from loregarden.services.review_kit import captures_root
 from loregarden.services.rework_feedback import rework_reroute_count
-from loregarden.services.stage_report import StageReport
-from loregarden.services.stage_verdict import collect_signals, derive_verdict
+from loregarden.services.stages.stage_report import StageReport
+from loregarden.services.stages.stage_verdict import collect_signals, derive_verdict
 from loregarden.services.ux_answers import latest_ux_answers
 from loregarden.services.visual_qa_result import (
     Capture,
@@ -699,6 +699,80 @@ def test_an_unreadable_design_output_holds_the_lane_and_names_the_record(
     assert held, "an unreadable design output must not excuse the lane"
     assert "no longer validate" in held, held
     assert "cannot be read" in held, held
+
+
+def test_the_remedy_both_held_messages_name_actually_clears_both_holds(
+    db_session: Session, ticket: Ticket
+):
+    """R5 of lg-carry-product-3026: the act the holds name must be performable.
+
+    Both messages end "re-record the design answers, then report pass again".
+    They are the only way out of the two holds above, and at bc9a104e3 neither
+    could be taken: `ux_answers_operations._record` computes the new row's
+    revision with `next_ux_revision`, which reads through `latest_ux_answers`,
+    which raises on the unreadable row — so the record tool refuses the remedy
+    with the same `ValueError` that caused the hold. The lazy read alone leaves
+    this true while every test of the read is green; that is the half-fix this
+    test exists to prevent.
+
+    **It goes through the `UX_ANSWERS_RECORD` operation on purpose.** A
+    hand-built `Artifact` row never calls `next_ux_revision`, so a test written
+    that way passes under the defect and proves nothing about the remedy.
+
+    Both catch sites are asserted directly — `_no_user_facing_surface`'s, folded
+    into `missing_visual_qa_result`, and `_amendment_owed`'s — because they are
+    two separate `except ValueError` branches and fixing one leaves the other
+    holding the lane. The assertions are on live behaviour: the "before" half
+    only checks the substance both messages share, not their wording.
+    """
+    db_session.add(
+        Artifact(
+            ticket_id=ticket.id,
+            kind=ArtifactKind.UX_ANSWERS,
+            title="UX answers",
+            content_json=json.dumps({"question": "?", "not_a_field": "forbidden by the model"}),
+        )
+    )
+    db_session.commit()
+
+    before_surface = missing_visual_qa_result(db_session, ticket, agent_id=VISUAL_QA_AGENT_ID)
+    before_amendment = visual_qa_result_module._amendment_owed(db_session, ticket)
+    assert "no longer validate" in before_surface, before_surface
+    assert "no longer validate" in before_amendment, before_amendment
+
+    _record_no_visible_change(db_session, ticket)
+
+    assert missing_visual_qa_result(db_session, ticket, agent_id=VISUAL_QA_AGENT_ID) == ""
+    assert visual_qa_result_module._amendment_owed(db_session, ticket) == ""
+
+
+def test_the_re_recorded_row_is_the_one_read_back_rather_than_the_unreadable_one(
+    db_session: Session, ticket: Ticket
+):
+    """The remedy's other half: the re-record must WIN the ranking.
+
+    A `next_ux_revision` that stops raising by answering a constant lets the
+    write succeed and leaves the new row tying, or losing to, the unreadable row
+    it was meant to supersede — the holds then come back on the next read and
+    the agent is told to do again the thing it just did. The stored bad row
+    claims revision 4, so only `max(raw revision) + 1` puts the remedy above it.
+    """
+    db_session.add(
+        Artifact(
+            ticket_id=ticket.id,
+            kind=ArtifactKind.UX_ANSWERS,
+            title="UX answers",
+            content_json=json.dumps({"not_a_field": "forbidden by the model", "revision": 4}),
+        )
+    )
+    db_session.commit()
+
+    _record_no_visible_change(db_session, ticket)
+
+    latest = latest_ux_answers(db_session, ticket)
+    assert latest is not None
+    assert latest.revision == 5
+    assert latest.no_change_reason
 
 
 def test_a_non_capture_on_a_ticket_with_nothing_to_see_does_not_hold_or_block_the_lane(
@@ -1767,3 +1841,34 @@ def test_the_missing_ids_are_listed_in_the_order_the_record_carries_them(
 
     positions = [held.index(capture_id) for capture_id in ALL_IDS]
     assert positions == sorted(positions), held
+
+
+# =====================================================================================
+# lg-carry-product-3292 AC4: adding a third review surface loosens no existing lane.
+# =====================================================================================
+
+
+def test_a_non_capture_from_a_workspace_that_declares_nothing_is_still_an_environment_fault(
+    db_session: Session, ticket: Ticket
+):
+    """The half of `visual_qa_environment_fault` that must NOT move.
+
+    lg-carry-product-3292 adds `VisualReviewSurface.TERMINAL` and replaces the
+    two `is RENDERED_ASSET` comparisons with a question asked on the enum. The
+    temptation while doing it is to widen the fault so an honest `not_captured`
+    stops being the lane's own hold — which would release a review stage with
+    nobody having looked, the one distinction this module exists to keep.
+
+    So the genuine fault is pinned here, directly on the function rather than
+    through the verdict: a workspace that declares no instance template really
+    did give the lane nothing to drive, and that is the environment's fault,
+    named with the file to commit and not sent back for rework.
+    """
+    _undeclare_instance(db_session, ticket)
+    _record_not_captured(db_session, ticket, [".loregarden/instances.yaml"])
+
+    fault = visual_qa_environment_fault(db_session, ticket, agent_id=VISUAL_QA_AGENT_ID)
+
+    assert "tinkercg" in fault, fault
+    assert ".loregarden/instances.yaml" in fault, fault
+    assert "not sent back for rework" in fault, fault

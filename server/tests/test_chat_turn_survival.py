@@ -1,0 +1,270 @@
+"""A chat turn whose agent outlived the restart keeps its row (3340).
+
+`./scripts/reload-backend.sh` replaces the server process; it does not kill the
+chat turn's CLI, which is reparented and keeps making tool calls. The boot
+reapers settled every `pending` row anyway, so the operator was shown "Baxter
+was interrupted by a server restart" for a turn that was still working, and
+`loregarden_register_chat_wait` refused `no_in_flight_turn` for the rest of it —
+a push started in that turn became unwatchable.
+
+The identity check is the point, not the liveness check: a pid alone is not
+evidence, because pids are recycled. The fail-closed direction is the reaper's,
+and the opposite of `run_reattach`'s: spare what you cannot prove is dead, and
+let the invariant ask again.
+"""
+
+from __future__ import annotations
+
+import io
+import os
+from pathlib import Path
+
+import pytest
+from loregarden.agents.cli_claude import build_interactive_invocation
+from loregarden.agents.executors.permission_bridge import PermissionBridgeRunner
+from loregarden.models.domain import (
+    AgentRun,
+    BaxterChatMessage,
+    BaxterChatSession,
+    BranchTriageMessage,
+    ChatSurface,
+    RunStatus,
+    WorkItemType,
+    Workspace,
+)
+from loregarden.services.baxter_chat_run_service import fail_interrupted_baxter_chat_turns
+from loregarden.services.branch_triage_run_service import fail_interrupted_branch_triage_turns
+from loregarden.services.chat_turn_liveness_invariant import (
+    pending_chat_turns_whose_agent_exited,
+    settle_chat_turns_whose_agent_exited,
+)
+from loregarden.services.chat_wait import _running_origin
+from loregarden.services.runs.run_reattach import surviving_runs
+from loregarden.services.tickets.ticket_service import TicketService
+from sqlmodel import Session
+from tests.process_probe import stamp_of
+
+#: A pid no process on a sane machine holds. The point is that it is gone, not
+#: which process it was.
+_DEAD_PID = 2147483646
+
+
+def _home_turn(session: Session, *, pid: int | None, identity: str) -> BaxterChatMessage:
+    workspace = Workspace(slug="proj", name="proj", repo_path="/nonexistent/proj")
+    session.add(workspace)
+    session.commit()
+    chat = BaxterChatSession(workspace_id=workspace.id, title="Drive it")
+    run = AgentRun(
+        run_code="r_home",
+        ticket_id=None,
+        workspace_id=workspace.id,
+        agent_id="triage",
+        stage_key="home-chat",
+        status=RunStatus.RUNNING,
+        agent_pid=pid,
+        agent_pid_identity=identity,
+    )
+    session.add(chat)
+    session.add(run)
+    session.commit()
+    reply = BaxterChatMessage(session_id=chat.id, role="assistant", status="pending", run_id=run.id)
+    session.add(reply)
+    session.commit()
+    session.refresh(reply)
+    return reply
+
+
+def _branch_turn(session: Session, *, pid: int | None, identity: str) -> BranchTriageMessage:
+    workspace = Workspace(slug="branchy", name="branchy", repo_path="/nonexistent/branchy")
+    session.add(workspace)
+    session.commit()
+    run = AgentRun(
+        run_code="r_branch",
+        ticket_id=None,
+        workspace_id=workspace.id,
+        agent_id="triage",
+        stage_key="branch-triage",
+        status=RunStatus.RUNNING,
+        agent_pid=pid,
+        agent_pid_identity=identity,
+    )
+    session.add(run)
+    session.commit()
+    reply = BranchTriageMessage(
+        workspace_id=workspace.id,
+        branch="fix/thing",
+        role="assistant",
+        status="pending",
+        run_id=run.id,
+    )
+    session.add(reply)
+    session.commit()
+    session.refresh(reply)
+    return reply
+
+
+@pytest.fixture
+def live_home_turn(isolated_db) -> tuple[Session, BaxterChatMessage]:
+    """A pending Home turn whose agent is this very process, so it is provably alive."""
+    session = Session(isolated_db)
+    reply = _home_turn(session, pid=os.getpid(), identity=stamp_of(os.getpid()))
+    return session, reply
+
+
+def test_a_restart_leaves_a_live_home_turn_pending(live_home_turn) -> None:
+    session, reply = live_home_turn
+
+    settled = fail_interrupted_baxter_chat_turns(session)
+
+    assert settled == []
+    session.refresh(reply)
+    assert reply.status == "pending"
+    run = session.get(AgentRun, reply.run_id)
+    assert run.status is RunStatus.RUNNING
+
+
+def test_a_restart_still_settles_a_home_turn_whose_agent_is_gone(isolated_db) -> None:
+    with Session(isolated_db) as session:
+        reply = _home_turn(session, pid=_DEAD_PID, identity="Wed Jan  1 00:00:00 2020")
+
+        settled = fail_interrupted_baxter_chat_turns(session)
+
+        assert [m.id for m in settled] == [reply.id]
+        session.refresh(reply)
+        assert reply.status == "failed"
+        assert "restart" in reply.content
+        assert session.get(AgentRun, reply.run_id).status is RunStatus.FAILED
+
+
+def test_a_turn_that_recorded_no_process_is_still_settled(isolated_db) -> None:
+    """Every turn from before the pid was recorded, and every read-only one-shot."""
+    with Session(isolated_db) as session:
+        reply = _home_turn(session, pid=None, identity="")
+
+        assert [m.id for m in fail_interrupted_baxter_chat_turns(session)] == [reply.id]
+
+
+def test_the_branch_sweep_takes_the_same_liveness_test(isolated_db) -> None:
+    session = Session(isolated_db)
+    live = _branch_turn(session, pid=os.getpid(), identity=stamp_of(os.getpid()))
+
+    assert fail_interrupted_branch_triage_turns(session) == []
+    session.refresh(live)
+    assert live.status == "pending"
+    session.close()
+
+
+def test_the_branch_sweep_settles_a_dead_turn(isolated_db) -> None:
+    with Session(isolated_db) as session:
+        reply = _branch_turn(session, pid=_DEAD_PID, identity="Wed Jan  1 00:00:00 2020")
+
+        assert [m.id for m in fail_interrupted_branch_triage_turns(session)] == [reply.id]
+        session.refresh(reply)
+        assert reply.status == "failed"
+
+
+def test_register_chat_wait_finds_the_turn_that_survived(live_home_turn) -> None:
+    """AC4: `_running_origin` is what `register_chat_wait` refuses on when it is empty."""
+    session, reply = live_home_turn
+    chat = session.get(BaxterChatSession, session.get(BaxterChatMessage, reply.id).session_id)
+
+    fail_interrupted_baxter_chat_turns(session)
+    origin = _running_origin(
+        session,
+        ChatSurface.HOME,
+        ticket_id=None,
+        chat_session_id=chat.id,
+        workspace_slug=None,
+        branch=None,
+    )
+
+    assert origin is not None
+    assert origin.id == reply.run_id
+
+
+def test_a_spared_home_turn_is_not_adopted_by_the_new_server(live_home_turn) -> None:
+    """Recording the pid must not make `run_reattach` resume a conversation it cannot read."""
+    session, reply = live_home_turn
+
+    assert reply.run_id not in {run.id for run in surviving_runs(session)}
+
+
+def test_the_invariant_settles_a_spared_turn_once_its_agent_exits(isolated_db) -> None:
+    with Session(isolated_db) as session:
+        reply = _home_turn(session, pid=_DEAD_PID, identity="Wed Jan  1 00:00:00 2020")
+
+        violations = pending_chat_turns_whose_agent_exited(session)
+        assert [v.subject_id for v in violations] == [reply.id]
+
+        assert settle_chat_turns_whose_agent_exited(session, violations) == 1
+        session.refresh(reply)
+        assert reply.status == "failed"
+
+
+def test_the_invariant_is_silent_while_the_agent_is_alive(live_home_turn) -> None:
+    session, _reply = live_home_turn
+
+    assert pending_chat_turns_whose_agent_exited(session) == []
+
+
+class _ExitedProc:
+    """A CLI that produces nothing and has already exited."""
+
+    returncode = 0
+
+    def __init__(self, pid: int) -> None:
+        self.pid = pid
+        self.stdin = io.BytesIO()
+        self.stderr = None
+        self.stdout = self
+
+    def readline(self) -> str:
+        return ""
+
+    def poll(self) -> int | None:
+        return 0
+
+    def wait(self, timeout: float | None = None) -> int:
+        return 0
+
+    def kill(self) -> None:
+        self.returncode = 1
+
+
+def test_the_bridge_records_the_pid_it_spawned(db_session: Session, tmp_path: Path) -> None:
+    """AC1: without this there is nothing for the reapers above to test."""
+    ticket = TicketService(db_session).create_ticket(
+        workspace_slug="loregarden", title="bridge pid", work_item_type=WorkItemType.MILESTONE
+    )
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    run = AgentRun(
+        run_code="run_bridge_pid",
+        ticket_id=ticket.id,
+        workspace_id=ticket.workspace_id,
+        agent_id="triage",
+        stage_key="home-chat",
+        status=RunStatus.RUNNING,
+    )
+    db_session.add(run)
+    db_session.commit()
+    db_session.refresh(run)
+    prompt = tmp_path / "prompt.md"
+    prompt.write_text("do work", encoding="utf-8")
+    invocation = build_interactive_invocation(
+        adapter="claude", prompt_file=prompt, workspace_root=repo
+    )
+
+    PermissionBridgeRunner(db_session).run(
+        run_id=run.id,
+        ticket=ticket,
+        invocation=invocation,
+        prompt="do work",
+        timeout_seconds=5,
+        spawn_process=lambda *args, **kwargs: _ExitedProc(os.getpid()),
+    )
+
+    db_session.expire_all()
+    stored = db_session.get(AgentRun, run.id)
+    assert stored.agent_pid == os.getpid()
+    assert stored.agent_pid_identity == stamp_of(os.getpid())

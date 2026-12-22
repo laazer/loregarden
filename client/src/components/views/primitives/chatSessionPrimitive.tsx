@@ -34,8 +34,9 @@ import { useState } from "react";
 import { useBaxterChatSessionAt } from "../../../hooks/useBaxterChatSession";
 import { sendCardAnswer, showsChatWalker } from "../../../lib/chatSession";
 import { ChatWaitStatus } from "../../chat/ChatWaitStatus";
+import { ChatWaitLogButton } from "../../chat/ChatWaitLogDialog";
 import { useComposerAttachments } from "../../../hooks/useComposerAttachments";
-import { ComposerAttachButton, ComposerAttachmentTray } from "../../chat/ComposerAttachments";
+import { ComposerAttachmentTray } from "../../chat/ComposerAttachments";
 import { StudioChatComposer, StudioChatMessages } from "../../studio/StudioChat";
 import { usePaneSize } from "../paneSize";
 import { definePrimitive } from "./definePrimitive";
@@ -80,10 +81,11 @@ function ChatSessionPane({ workspaceSlug, sessionId }: ChatSessionSettings) {
       <div className="chat-session-thread">
         <StudioChatMessages
           messages={chat.messages}
+          earlierHistory={chat.earlierHistory}
           isThinking={showsChatWalker(chat.isBusy, chat.runStatus)}
           trailingStatus={
             chat.runStatus === "waiting" && chat.wait ? (
-              <ChatWaitStatus wait={chat.wait} />
+              <ChatWaitStatus wait={chat.wait} logAction={<ChatWaitLogButton wait={chat.wait} />} />
             ) : null
           }
           activeTurnId={chat.activeTurnId}
@@ -118,7 +120,6 @@ function ChatSessionPane({ workspaceSlug, sessionId }: ChatSessionSettings) {
         accessory={
           <ComposerAttachmentTray items={attachments.items} onRemove={attachments.remove} />
         }
-        toolbar={<ComposerAttachButton onFiles={attachments.add} />}
       />
     </div>
   );

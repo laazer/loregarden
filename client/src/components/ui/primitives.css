@@ -105,7 +105,7 @@
 
 /* An inline failure or warning line, under the thing it is about. Lives here
    rather than in the reference library's stylesheet because `ConfirmDialog`
-   renders one and is shared by memory, the reference library and Ticket Studio. */
+   renders one and is shared by memory, the reference library and chat. */
 .rl-warn {
   margin: 0;
   color: var(--amb);

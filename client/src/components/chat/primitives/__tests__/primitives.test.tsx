@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
@@ -56,7 +56,7 @@ jest.mock("../../../../api/client", () => {
       approvals: jest.fn(),
       advance: jest.fn(),
       resolveApproval: jest.fn(),
-      ciStatus: jest.fn().mockResolvedValue({ ci_status: null, auto_fix_history: [] }),
+      ciStatus: jest.fn().mockResolvedValue({ ci_status: null, auto_fix_history: [], auto_fix_withheld: null }),
     },
   };
 });
@@ -359,7 +359,7 @@ describe("Gate primitive", () => {
     mockedApi.approvals.mockReset();
     mockedApi.advance.mockReset();
     mockedApi.resolveApproval.mockReset();
-    mockedApi.ciStatus.mockResolvedValue({ ci_status: null, auto_fix_history: [] });
+    mockedApi.ciStatus.mockResolvedValue({ ci_status: null, auto_fix_history: [], auto_fix_withheld: null });
   });
 
   it("renders a useful draft preview with checks", () => {
@@ -497,7 +497,7 @@ describe("Ticket primitive chrome", () => {
       expect(screen.getByText("Ship gate polish")).toBeInTheDocument();
     });
     // The head names the ticket, its state and where it lives; the body is progress.
-    expect(screen.getByText("P1")).toBeInTheDocument();
+    expect(screen.getByRole("img", { name: "Priority P1 — High" })).toBeInTheDocument();
     expect(container.querySelector(".lg-primitive-card-header-actions")?.textContent).toContain(
       "In Progress",
     );
@@ -536,10 +536,11 @@ describe("Ticket primitive chrome", () => {
     expect(mockedApi.tickets).toHaveBeenCalledWith({ parent_ticket_id: "gate-ticket-1" });
     expect(container.querySelector(".lg-primitive-card-ref")?.textContent).toContain("1 of 2 children done");
     expect(container.querySelectorAll(".lg-primitive-ticket-seg")).toHaveLength(2);
-    // The children are rows of a table, each opening its ticket.
-    const table = screen.getByRole("table", { name: "Under Ship gate polish" });
-    expect(within(table).getAllByRole("row")).toHaveLength(3);
-    expect(within(table).getByRole("button", { name: /Child two/ })).toBeInTheDocument();
+    // The children are the ticket page's list, each row opening its ticket.
+    expect(screen.getAllByRole("treeitem").map((row) => row.querySelector("h3")?.textContent)).toEqual([
+      "43-one · Child one",
+      "44-two · Child two",
+    ]);
     // Its stage is awaiting, so the footer offers Stop; idle, it would offer Continue run.
     expect(container.querySelector(".lg-primitive-card-actions")?.textContent).toContain("Stop pauses");
   });
@@ -560,7 +561,7 @@ describe("Ticket primitive chrome", () => {
     expect(screen.queryByRole("table")).toBeNull();
   });
 
-  it("lays open work out as a table: priority, ticket, status, stage", async () => {
+  it("lists open work with the ticket page's list: priority, ticket, state, stage", async () => {
     mockedApi.ticket.mockResolvedValue(gateTicket({ title: "Open work parent" }));
     mockedApi.tickets.mockResolvedValue([
       gateTicket({
@@ -584,18 +585,11 @@ describe("Ticket primitive chrome", () => {
     await waitFor(() => {
       expect(screen.getByText("Hive Workplace Upgrade")).toBeInTheDocument();
     });
-    const table = screen.getByRole("table", { name: "Open work" });
-    expect(within(table).getAllByRole("columnheader").map((h) => h.textContent)).toEqual([
-      "P",
-      "Ticket",
-      "Status",
-      "Stage",
-    ]);
-    const cells = within(table).getAllByRole("row")[1].querySelectorAll("td");
-    expect(cells[0].textContent).toBe("P1");
-    expect(cells[1].textContent).toContain("43-hive-upgrade");
-    expect(cells[2].textContent).toContain("In Progress");
-    expect(cells[3].textContent).toBe("Quality Gate");
+    const row = screen.getByRole("treeitem");
+    expect(within(row).getByRole("img", { name: "Priority P1 — High" })).toBeInTheDocument();
+    expect(row.textContent).toContain("43-hive-upgrade");
+    expect(row.textContent).toContain("In Progress");
+    expect(row.textContent).toContain("Quality Gate");
     // A parent's list names the parent it lists.
     expect(container.querySelector(".lg-primitive-card-ref")?.textContent).toBe("42-quality-gate");
   });
@@ -640,6 +634,10 @@ describe("Ticket primitive chrome", () => {
   });
 
   it("does not keep refetching a missing ticket id", async () => {
+    // Faked before render, so react-query's retry and refetch timers run on a
+    // clock the test can move: a real 1.2s wait caught a 1s poll but never
+    // the 5s one, nor a retry backing off past it.
+    jest.useFakeTimers({ advanceTimers: true });
     mockedApi.ticket.mockRejectedValue(new ApiError(404, "Ticket not found"));
 
     wrap(
@@ -652,8 +650,15 @@ describe("Ticket primitive chrome", () => {
       expect(screen.getByText("Ticket not found")).toBeInTheDocument();
     });
     const calls = mockedApi.ticket.mock.calls.length;
-    await new Promise((resolve) => setTimeout(resolve, 1200));
-    expect(mockedApi.ticket).toHaveBeenCalledTimes(calls);
+    try {
+      // Two of the slow 5s polls, and every retry backoff react-query uses.
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(30_000);
+      });
+      expect(mockedApi.ticket).toHaveBeenCalledTimes(calls);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it("swaps the play button for stop while the stage runs", async () => {
@@ -682,7 +687,7 @@ describe("Ticket primitive chrome", () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByText("P1")).toBeInTheDocument();
+      expect(screen.getByRole("img", { name: "Priority P1 — High" })).toBeInTheDocument();
     });
     expect(container.querySelector(".lg-primitive-card-header-actions")?.textContent).toContain(
       "In Progress",
@@ -714,7 +719,7 @@ describe("Board tiles", () => {
     const tile = container.querySelector(".lg-primitive-ticket-tile");
     expect(tile).not.toBeNull();
     expect(tile?.querySelector(".lg-primitive-ticket-v6--compact")).not.toBeNull();
-    expect(screen.getByText("P1")).toBeInTheDocument();
+    expect(screen.getByRole("img", { name: "Priority P1 — High" })).toBeInTheDocument();
     expect(tile?.textContent).toContain("In Progress");
     expect(tile?.textContent).toContain("Quality Gate");
     expect(

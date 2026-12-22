@@ -17,6 +17,7 @@ from loregarden.models.domain.enums import (
     OrchestrationRunStatus,
     RunStatus,
     StageStatus,
+    StructureArchetype,
     TicketActivity,
     TicketState,
     ToolGrantWarningCode,
@@ -30,6 +31,7 @@ from loregarden.models.domain.enums_exit_actions import (
 from loregarden.models.domain.review_surface_enums import VisualReviewSurface
 from loregarden.models.domain.stage_input_enums import StageInput
 from loregarden.models.domain.start_hold import StartHold, ValidationReference
+from loregarden.models.domain.wait_tables import ParkWait
 from loregarden.models.domain.work_item_types import WorkItemType
 from loregarden.models.domain.work_kinds import WorkKind
 from pydantic import ConfigDict, model_validator
@@ -65,6 +67,11 @@ class ParallelAgentSpec(SQLModel):
     #: Explicit price, overriding the named size; see `WorkflowStageDef`.
     docker_cpus: float = 0.0
     docker_memory_mb: int = 0
+    #: Repo-relative prefixes this lane is for. When non-empty, the lane is
+    #: dispatched only if the ticket's recorded diff touches one of them, and
+    #: recorded on the stage as skipped otherwise. Empty means always dispatched.
+    #: See `services.review_dispatch`.
+    dispatch_when_paths: list[str] = Field(default_factory=list)
 
 
 from loregarden.models.domain.schemas_exit_actions import (  # noqa: E402
@@ -88,7 +95,7 @@ class WorkflowStageDef(ExitActionsStage):
     # pass. Empty means unproven work advances, which is the old behaviour.
     required_evidence: list[str] = Field(default_factory=list)
     # What this stage must be given before its agent is spawned, the mirror of
-    # `required_evidence`: checked by `services.stage_readiness`, and a missing
+    # `required_evidence`: checked by `services.stages.stage_readiness`, and a missing
     # one blocks the stage without spawning. Empty means no check, as before.
     required_inputs: list[StageInput] = Field(default_factory=list)
     # Ends the workflow when reached. Falls back to `key == "done"` for templates
@@ -155,9 +162,10 @@ class WorkflowStageDef(ExitActionsStage):
     agent_is_default: bool = False
     #: What this stage's `visual_qa` lane reviews. `WEB_PAGE` (the default)
     #: drives an instance of the ticket's workspace; `RENDERED_ASSET` reviews the
-    #: images the change produces, where no instance or viewport applies. The
-    #: template declares it so the lane cannot choose its own exemption from the
-    #: browser; `services.visual_qa_result` holds a record that disagrees.
+    #: images the change produces and `TERMINAL` a command's own output (its exit
+    #: code and the bytes on each stream), where no instance or viewport applies.
+    #: The template declares it so the lane cannot choose its own exemption from
+    #: the browser; `services.visual_qa_result` holds a record that disagrees.
     review_surface: VisualReviewSurface = VisualReviewSurface.WEB_PAGE
 
 
@@ -336,6 +344,16 @@ class TicketTreeNode(SQLModel):
     home_parent_external_id: str = ""
 
 
+class FindingOccurrenceView(SQLModel):
+    """One more sighting of this ticket's defect (`services.finding_occurrences`)."""
+
+    evidence: str
+    #: The ticket the run that saw it was working on; "" when an operator recorded it.
+    seen_on: str = ""
+    recorded_by: str
+    recorded_at: datetime
+
+
 class TicketDependencyRef(SQLModel):
     """A ticket at one end of an edge (dependency or relation), enough for the UI
     to render it."""
@@ -392,6 +410,9 @@ class TicketDetail(TicketSummary):
     admission: dict | None = None
     description: str
     acceptance_criteria: list[str]
+    #: Each criterion's stable id, in the same order: an editor sends them back
+    #: beside the criteria so a reworded one keeps its id.
+    acceptance_criterion_ids: list[str] = Field(default_factory=list)
     #: The subset of `acceptance_criteria` an operator has checked off.
     checked_acceptance_criteria: list[str]
     #: What the spec ruled out of scope, each with its reason.
@@ -410,6 +431,10 @@ class TicketDetail(TicketSummary):
     risk_impact: str = ""
     is_integration_point: bool = False
     is_theme: bool = False
+    #: Initiatives only: how this structure is drawn (design §9). Null until the
+    #: subtree holds its first piece, which is a third state and not a fourth
+    #: archetype (`services.archetype_choice`).
+    archetype: StructureArchetype | None = None
     #: Snapshotted when the conceptual flag was cleared; null while unresolved.
     baseline_estimate_cycles: int | None = None
     #: What showed the approach was tried or built; null while unset.
@@ -448,6 +473,8 @@ class TicketDetail(TicketSummary):
     ships_with: str = ""  # Its tree's integration branch; "" when it lands on the base itself.
     #: Whether its landed work is on the base yet (`services.base_delivery`).
     delivery: DeliveryView = Field(default_factory=lambda: DeliveryView(state=Delivery.NOT_LANDED))
+    #: Each time a run saw this defect again instead of filing it twice, oldest first.
+    occurrences: list[FindingOccurrenceView] = Field(default_factory=list)
 
 
 class WorkspaceSummary(SQLModel):
@@ -607,7 +634,7 @@ class ExternalStageView(SQLModel):
     runs: list[ExternalStageRunView] = Field(default_factory=list)
     message: str = ""
     #: What this stage is, in words, with the next primitive named — see
-    #: ``services.stage_shape``.
+    #: ``services.stages.stage_shape``.
     stage_shape: str = ""
 
 
@@ -724,7 +751,7 @@ class GatesConfigUpdate(SQLModel):
     autofix_commands: list[str] | None = None
     autofix_agent_fallback: bool | None = None
     autofix_max_agent_attempts: int | None = Field(default=None, ge=0, le=10)
-    # The host capacity gate commands hold (services/gate_capacity.py); None
+    # The host capacity gate commands hold (services/gates/gate_capacity.py); None
     # keeps the saved value.
     capacity_footprint: DockerFootprint | None = None
 
@@ -845,6 +872,11 @@ class UpdateTicketRequest(SQLModel):
     description: str | None = None
     #: Replaces the stored list; omit to leave it alone, [] to clear it.
     acceptance_criteria: list[str] | None = None
+    #: The id each of `acceptance_criteria` was read with, in the same order
+    #: (None for a new one), so a reworded criterion keeps its identity and its
+    #: earlier proof reads as stale rather than vanishing. Only with
+    #: `acceptance_criteria`, aligned to the list as normalized.
+    acceptance_criterion_ids: list[str | None] | None = None
     #: Replaces which criteria are checked off; omit to leave them alone. Any
     #: text the ticket's criteria do not contain is dropped.
     checked_acceptance_criteria: list[str] | None = None
@@ -855,6 +887,9 @@ class UpdateTicketRequest(SQLModel):
     #: Replaces the stored tags; omit to leave them alone, [] to clear them.
     tags: list[str] | None = None
     state: TicketState | None = None
+    #: What the ticket waits for; required with ``state=parked``, and alone on a
+    #: ticket already parked it replaces the open wait (`ticket_waits`).
+    wait: ParkWait | None = None
     #: Move this work item under a different parent. Omit to leave it alone;
     #: "" detaches it (only legal for a milestone). `None` cannot mean "detach"
     #: here because this model uses None for "not supplied" throughout.
@@ -910,6 +945,10 @@ class TriageMessageCreate(SQLModel):
     #: The assistant message holding the question card this message answers.
     #: Refused when that card is not a question here or is already answered.
     answers_question: str | None = None
+    #: While a turn is running, keep the message and start it when that turn
+    #: ends instead of refusing it (`chat_queue`). A question card's answer
+    #: sends this; the composer does not.
+    queue_if_busy: bool = False
 
 
 class BtwQuestionCreate(SQLModel):
@@ -1164,8 +1203,9 @@ class StudioWorkflowStage(ExitActionsStage):
     docker_footprint: DockerFootprint = DockerFootprint.NONE
     docker_cpus: float = 0.0
     docker_memory_mb: int = 0
-    #: See `WorkflowStageDef.review_surface`. Dropping it on publish would send
-    #: a rendered-asset review back to demanding a browser instance.
+    #: See `WorkflowStageDef.review_surface`: `WEB_PAGE`, `RENDERED_ASSET` or
+    #: `TERMINAL`. Dropping it on publish would send a rendered-asset or terminal
+    #: review back to demanding a browser instance.
     review_surface: VisualReviewSurface = VisualReviewSurface.WEB_PAGE
 
 
@@ -1175,6 +1215,8 @@ class StudioWorkflowCreate(SQLModel):
     description: str = ""
     stages: list[StudioWorkflowStage] = Field(default_factory=list)
     transitions: list[dict[str, str]] = Field(default_factory=list)
+    #: See `StudioWorkflowView.gate_commands`.
+    gate_commands: list[str] = Field(default_factory=list)
 
 
 class StudioWorkflowUpdate(SQLModel):
@@ -1182,6 +1224,8 @@ class StudioWorkflowUpdate(SQLModel):
     description: str | None = None
     stages: list[StudioWorkflowStage] | None = None
     transitions: list[dict[str, str]] | None = None
+    #: Replaces the workflow's list when given; None leaves it as it is.
+    gate_commands: list[str] | None = None
     change_note: str | None = None
 
 
@@ -1192,6 +1236,9 @@ class StudioWorkflowView(SQLModel):
     description: str
     stages: list[StudioWorkflowStage]
     transitions: list[dict[str, str]]
+    #: Commands run on every handoff of this workflow, after the workspace's own
+    #: and before the stage's (`gate_runner.collect_gate_commands`).
+    gate_commands: list[str]
     published_template_id: str | None = None
     published_template_slug: str = ""
     built_in: bool = False

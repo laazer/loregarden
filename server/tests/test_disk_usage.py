@@ -44,7 +44,7 @@ from loregarden.services.disk_usage.scanner import (
     ScanProgress,
     scan_roots,
 )
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 from pydantic import ValidationError
 from sqlmodel import Session, select
 from tests.factories import make_agent_run, make_ticket, make_workspace
@@ -341,6 +341,22 @@ def test_a_worktree_with_only_regenerable_ignored_files_is_allowed(repo, linked)
     _write(linked / "node_modules" / "pkg" / "cert.pem")
     verdict = assess(_ctx(_plan(repo, linked)), str(linked))
     assert verdict.allowed, verdict.reasons
+
+
+def test_a_database_inside_a_cache_that_ignores_its_own_contents_is_allowed(repo, linked) -> None:
+    """mypy's cache ignores itself with `*`, so git names the folders inside it."""
+    cache = linked / "server" / ".mypy_cache"
+    _write(cache / "3.10" / "cache.db")
+    (cache / ".gitignore").write_text("# Automatically created by mypy\n*\n")
+    verdict = assess(_ctx(_plan(repo, linked)), str(linked))
+    assert verdict.allowed, verdict.reasons
+
+
+def test_a_database_in_an_ignored_folder_that_is_no_cache_is_still_refused(repo, linked) -> None:
+    _write(linked / "data" / "app.db")
+    verdict = assess(_ctx(_plan(repo, linked)), str(linked))
+    assert not verdict.allowed
+    assert "app.db" in verdict.reasons[0]
 
 
 def test_a_worktree_an_unfinished_ticket_owns_is_refused(isolated_db, repo, linked) -> None:

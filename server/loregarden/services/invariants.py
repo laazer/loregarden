@@ -33,15 +33,26 @@ invariant this registry holds.
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 
-from loregarden.models.domain import InvariantReentry, MonitorCondition
+from loregarden.models.domain import (
+    Artifact,
+    InvariantReentry,
+    MonitorArtifactKind,
+    MonitorCondition,
+    Ticket,
+)
 from loregarden.models.domain.workflow_monitor import MonitorFinding
+from loregarden.services.escalation_lifecycle import (
+    close_settled,
+    invariant_settlements,
+    reopen_where_violated,
+)
 from loregarden.services.monitor_escalation import escalate_invariant_reentries
 from loregarden.services.workflow_monitor import record_findings
-from sqlmodel import Session
+from sqlmodel import Session, col, select
 
 logger = logging.getLogger(__name__)
 
@@ -93,6 +104,13 @@ class Invariant:
     expected_because: str = ""
     #: Report-only (no `repair`): what a person does to resolve one violation.
     unrepaired_action: str = ""
+    #: Report-only: delete a finding once the detector stops naming it. Only for a
+    #: detector that always answers; `done_ticket_ship`'s returns [] on an outage.
+    clears_resolved: bool = False
+    #: The workspaces this pass's detector could not evaluate, for a detector that
+    #: answers "none" where it could not look (an outage, a probe that did not
+    #: complete). No escalation bug closes in them: unknown is not clean.
+    undetermined_workspaces: Callable[[Session], Collection[str]] | None = None
 
     def __post_init__(self) -> None:
         if self.reentry is InvariantReentry.DEFECT and not self.prevented_by:
@@ -119,6 +137,16 @@ class InvariantCheck:
     repaired: int
     #: Report-only: violations from before `since`, left for a person.
     unrepaired: int = 0
+
+
+def violation_tickets(session: Session, violations: Sequence[Violation]) -> list[Ticket]:
+    """The tickets these violations name, skipping any deleted since detection.
+
+    A repair runs on violations read earlier; a ticket gone in between has
+    nothing left to repair.
+    """
+    tickets = (session.get(Ticket, v.subject_id) for v in violations)
+    return [ticket for ticket in tickets if ticket is not None]
 
 
 def _since(invariant: Invariant) -> datetime:
@@ -210,17 +238,98 @@ def _report(
     )
 
 
+def _standing(
+    session: Session,
+    invariant: Invariant,
+    reports: dict[MonitorCondition, list[Violation]],
+) -> dict[MonitorCondition, list[Violation]]:
+    """Mirror a report-only invariant's findings onto the violations standing now.
+
+    Written once, not per pass (6.37M occurrences on 383 `land_verification_ran`
+    findings by 2026-12-17). Returns the violations with no finding yet.
+    """
+    titles = {f"{condition.value}:{invariant.name}": condition for condition in reports}
+    wanted = {(v.ticket_id, t) for t, c in titles.items() for v in reports[c] if v.ticket_id}
+    have: set[tuple[str, str]] = set()
+    for finding in session.exec(
+        select(Artifact).where(
+            col(Artifact.kind) == MonitorArtifactKind.FINDING.value,
+            col(Artifact.title).in_(list(titles)),
+        )
+    ).all():
+        if (finding.ticket_id, finding.title) in wanted:
+            have.add((finding.ticket_id, finding.title))
+        elif invariant.clears_resolved:
+            session.delete(finding)
+    session.commit()
+    return {
+        condition: [v for v in reports[condition] if (v.ticket_id, title) not in have]
+        for title, condition in titles.items()
+    }
+
+
+def _settle_escalations(
+    session: Session,
+    invariant: Invariant,
+    current: dict[MonitorCondition, list[Violation]],
+) -> int:
+    """Reopen and close the escalation bugs this pass's detect result settles.
+
+    See `escalation_lifecycle`.
+
+    Called only with a result in hand: a detector that raised never gets here,
+    so a pass that could not look closes nothing.
+    """
+    undetermined = (
+        frozenset(invariant.undetermined_workspaces(session))
+        if invariant.undetermined_workspaces is not None
+        else frozenset()
+    )
+    closed = 0
+    for condition, violations in current.items():
+        reopen_where_violated(
+            session,
+            title=f"{condition.value}:{invariant.name}",
+            violating_ticket_ids=[v.ticket_id for v in violations],
+        )
+        closed += close_settled(
+            session,
+            invariant_settlements(
+                session,
+                title=f"{condition.value}:{invariant.name}",
+                violating_ticket_ids=[v.ticket_id for v in violations],
+                self_repairing=invariant.repair is not None,
+                undetermined_workspaces=undetermined,
+            ),
+        )
+    return closed
+
+
 def run_invariant(session: Session, invariant: Invariant) -> InvariantCheck:
     """Detect, report, repair. The reconcile pass's one call per invariant."""
     violations = list(invariant.detect(session))
-    if not violations:
-        return InvariantCheck(invariant.name, found=0, reentered=0, repaired=0)
     reentered = reentries(invariant, violations)
-    _report(session, invariant, reentered, MonitorCondition.INVARIANT_REENTERED)
     if invariant.repair is None:
         reentered_ids = {v.subject_id for v in reentered}
         backlog = [v for v in violations if v.subject_id not in reentered_ids]
-        _report(session, invariant, backlog, MonitorCondition.INVARIANT_UNREPAIRED)
+        new = _standing(
+            session,
+            invariant,
+            {
+                MonitorCondition.INVARIANT_REENTERED: reentered,
+                MonitorCondition.INVARIANT_UNREPAIRED: backlog,
+            },
+        )
+        for condition, found in new.items():
+            _report(session, invariant, found, condition)
+        _settle_escalations(
+            session,
+            invariant,
+            {
+                MonitorCondition.INVARIANT_REENTERED: reentered,
+                MonitorCondition.INVARIANT_UNREPAIRED: backlog,
+            },
+        )
         return InvariantCheck(
             invariant.name,
             found=len(violations),
@@ -228,6 +337,22 @@ def run_invariant(session: Session, invariant: Invariant) -> InvariantCheck:
             repaired=0,
             unrepaired=len(backlog),
         )
+    if violations:
+        _report(session, invariant, reentered, MonitorCondition.INVARIANT_REENTERED)
+    # After the report, so a violation this pass found has refreshed its
+    # finding's last_seen and keeps the quiet window from opening.
+    _settle_escalations(
+        session,
+        invariant,
+        {
+            MonitorCondition.INVARIANT_REENTERED: reentered,
+            MonitorCondition.INVARIANT_UNREPAIRED: [
+                v for v in violations if v.subject_id not in {r.subject_id for r in reentered}
+            ],
+        },
+    )
+    if not violations:
+        return InvariantCheck(invariant.name, found=0, reentered=0, repaired=0)
     repaired = invariant.repair(session, violations)
     if repaired < len(violations):
         logger.warning(

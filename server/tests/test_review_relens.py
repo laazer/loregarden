@@ -219,7 +219,7 @@ def test_the_decision_and_its_reason_are_reportable(db_session: Session, stage_d
     _rework_run(db_session, ticket, changed=["a.py"], when=base + timedelta(minutes=5))
 
     note = relens_note(stage_def, decide_lenses(db_session, ticket, stage_def, STAGE))
-    assert "re-ran" in note and "skipped" in note
+    assert ": ran — " in note and ": skipped — " in note
     assert ARCH in note and SECURITY in note
 
 

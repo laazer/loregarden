@@ -29,6 +29,7 @@ from loregarden.agents.chat_role_prompt import (
     chat_ui_primitives_blocks,
 )
 from loregarden.agents.executors.permission_bridge import HOME_CHAT_STAGE_KEY
+from loregarden.agents.initiative_drive_prompt import initiative_drive_blocks
 from loregarden.agents.prompt_blocks import raw_block
 from loregarden.agents.registry import get_agent
 from loregarden.models.domain import (
@@ -65,13 +66,20 @@ from loregarden.services.baxter_chat_branch import (
     unpublished_thread_commits,
 )
 from loregarden.services.baxter_chat_focus import (
+    ChatFocusError,
     copy_focus,
     delete_focus,
     focus_view,
     load_focus,
     scope_initiative_ids,
     scope_workspace_ids,
+    set_focus,
     spans_workspaces,
+)
+from loregarden.services.baxter_chat_history import (
+    chat_message_view,
+    chat_messages_before,
+    latest_chat_messages,
 )
 from loregarden.services.baxter_chat_research import (
     is_research,
@@ -91,9 +99,13 @@ from loregarden.services.chat_attachments import (
     delete_session_attachments,
     has_image,
     image_adapter_refusal,
-    load_attachments_json,
     render_attachments_for_prompt,
     session_attachments_dir,
+)
+from loregarden.services.chat_captures import (
+    copy_chat_captures,
+    delete_chat_captures,
+    rehome_capture_cards,
 )
 from loregarden.services.chat_feature_loop import (
     delete_feature_loop,
@@ -103,10 +115,10 @@ from loregarden.services.chat_feature_loop import (
 )
 from loregarden.services.chat_mode import resolve_chat_mode
 from loregarden.services.chat_primitives import (
-    load_parts_json,
     parse_primitive_parts,
     reply_preview,
 )
+from loregarden.services.chat_queue import queued_for, queued_view
 from loregarden.services.chat_wait import outstanding_for, wait_payload
 from loregarden.services.cli_agent_runner import stub_response
 from loregarden.services.cli_settings import (
@@ -117,9 +129,11 @@ from loregarden.services.cli_settings import (
     validated_effort_pins,
 )
 from loregarden.services.codex_model_availability import require_available_codex_model
-from loregarden.services.run_concurrency import find_active_chat_thread_run
+from loregarden.services.initiative_drive_wakes import wake_views_by_message
+from loregarden.services.runs.run_concurrency import find_active_chat_thread_run
 from loregarden.services.studio_agent_prompt import build_studio_prompt_sections
 from loregarden.services.studio_routing import ticket_stage_agent
+from loregarden.services.tickets.ticket_plans import delete_chat_plans
 from loregarden.services.triage_service import (
     TRIAGE_AGENT_ID,
     TRIAGE_CLI_PROFILE,
@@ -366,12 +380,20 @@ def list_chat_sessions(
 
 
 def create_chat_session(
-    session: Session, owner: ChatOwner, *, title: str = ""
+    session: Session,
+    owner: ChatOwner,
+    *,
+    title: str = "",
+    workspace_slugs: Sequence[str] = (),
 ) -> BaxterChatSession:
     """Open a thread in ``owner``'s archive.
 
     A global thread borrows its host workspace here, once, so every later turn
     runs in the same checkout and the thread's worktree stays in one repository.
+
+    ``workspace_slugs`` ticks the thread's focus in the same transaction, with
+    ``set_focus``'s rules: an unknown or archived name raises ``ChatFocusError``
+    and no thread is created.
     """
     if owner.scope == BaxterChatScope.WORKSPACE:
         workspace_id = owner.workspace_id
@@ -384,7 +406,15 @@ def create_chat_session(
         title=(title or "").strip() or UNTITLED_SESSION_TITLE,
     )
     session.add(row)
-    session.commit()
+    if workspace_slugs:
+        session.flush()
+        try:
+            set_focus(session, row, workspace_slugs=workspace_slugs, initiative_ids=())
+        except ChatFocusError:
+            session.rollback()
+            raise
+    else:
+        session.commit()
     session.refresh(row)
     return row
 
@@ -435,7 +465,7 @@ def fork_chat_session(
                 role=message.role,
                 content=message.content,
                 status=message.status,
-                parts_json=message.parts_json,
+                parts_json=rehome_capture_cards(message.parts_json, source.id, row.id),
                 skill_name=message.skill_name,
                 attachments_json=message.attachments_json,
                 created_at=message.created_at,
@@ -444,6 +474,7 @@ def fork_chat_session(
 
     copy_focus(session, source.id, row.id)
     copy_session_attachments(source.id, row.id)
+    copy_chat_captures(source.id, row.id)
     session.commit()
     session.refresh(row)
     return row
@@ -551,10 +582,12 @@ def delete_chat_session(
         session.delete(message)
     delete_focus(session, chat_session.id)
     delete_feature_loop(session, chat_session.id)
+    delete_chat_plans(session, chat_session.id)
     session.flush()
     session.delete(chat_session)
     session.commit()
     delete_session_attachments(chat_session.id)
+    delete_chat_captures(chat_session.id)
 
 
 def touch_chat_session(session: Session, chat_session: BaxterChatSession) -> None:
@@ -639,21 +672,6 @@ def baxter_chat_run_status(
     return "idle", None
 
 
-def _message_view(message: BaxterChatMessage) -> dict:
-    return {
-        "id": message.id,
-        "role": message.role,
-        "content": message.content,
-        "parts": load_parts_json(message.parts_json),
-        # "" on every turn sent without a `/skill`, which is most of them.
-        "skill_name": message.skill_name,
-        "attachments": [
-            a.model_dump(mode="json") for a in load_attachments_json(message.attachments_json)
-        ],
-        "created_at": message.created_at.isoformat(),
-    }
-
-
 def chat_session_summary(session: Session, chat_session: BaxterChatSession) -> dict:
     """One archive row: enough to recognise a thread without loading it."""
     messages = list_chat_messages(session, chat_session.id)
@@ -669,7 +687,14 @@ def chat_session_summary(session: Session, chat_session: BaxterChatSession) -> d
 
 
 def chat_session_snapshot(session: Session, chat_session: BaxterChatSession) -> dict:
-    messages = list_chat_messages(session, chat_session.id)
+    """The thread as the client polls it: its newest page of messages, not all of them."""
+    page = latest_chat_messages(session, chat_session.id)
+    messages = page.messages
+    wakes = (
+        wake_views_by_message(session, (m.id for m in messages if m.role == "assistant"))
+        if chat_session.initiative_id
+        else {}
+    )
     run_status, active_turn_id = baxter_chat_run_status(session, chat_session)
     wait = outstanding_for(session, ChatSurface.HOME, chat_session.id)
     workspace = session.get(Workspace, chat_session.workspace_id)
@@ -691,7 +716,12 @@ def chat_session_snapshot(session: Session, chat_session: BaxterChatSession) -> 
         # Where a global thread runs; the same workspace's slug on a scoped one.
         "host_workspace_slug": workspace.slug if workspace else None,
         "title": chat_session.title or UNTITLED_SESSION_TITLE,
-        "messages": [_message_view(message) for message in messages],
+        "messages": [
+            *(chat_message_view(message, wakes.get(message.id)) for message in messages),
+            *(queued_view(row) for row in queued_for(session, ChatSurface.HOME, chat_session.id)),
+        ],
+        # Settled messages older than `messages`; `chat_message_page` serves them.
+        "earlier_count": page.earlier_count,
         "pending_approvals": list_home_chat_pending_approvals(session, chat_session),
         "runtime": parse_runtime_settings(chat_session.runtime_json).model_dump(),
         "adapter_capabilities": caps,
@@ -705,6 +735,22 @@ def chat_session_snapshot(session: Session, chat_session: BaxterChatSession) -> 
         "chat_branch": chat_branch_view(session, chat_session),
         "created_at": chat_session.created_at.isoformat(),
         "updated_at": chat_session.updated_at.isoformat(),
+    }
+
+
+def chat_message_page(
+    session: Session, chat_session: BaxterChatSession, before_id: str, *, limit: int
+) -> dict:
+    """The page of settled messages just older than ``before_id``, as the snapshot draws them."""
+    page = chat_messages_before(session, chat_session.id, before_id, limit=limit)
+    wakes = (
+        wake_views_by_message(session, (m.id for m in page.messages if m.role == "assistant"))
+        if chat_session.initiative_id
+        else {}
+    )
+    return {
+        "messages": [chat_message_view(m, wakes.get(m.id)) for m in page.messages],
+        "earlier_count": page.earlier_count,
     }
 
 
@@ -837,7 +883,7 @@ def _initiative_section(context: GlobalChatContext | None) -> list[str]:
             [
                 "",
                 f"## Focused initiative: {initiative.title}",
-                "The operator opened this chat to work on this initiative. Its milestones "
+                "The operator opened this chat to finish this initiative. Its milestones "
                 "can live in any workspace.",
                 f"id: `{initiative.id}`",
                 f"external id: {initiative.external_id}",
@@ -847,6 +893,7 @@ def _initiative_section(context: GlobalChatContext | None) -> list[str]:
                 "### Current plan (computed now; re-read with "
                 "loregarden_get_initiative_plan after acting)",
                 focused.plan,
+                *initiative_drive_blocks(initiative.title, focused.ledger),
             ]
         )
     return lines
@@ -910,7 +957,8 @@ def build_baxter_chat_prompt(
     if interactive and chat_session_id and not research:
         sections.append(
             f"This thread's chat_session_id is {chat_session_id}. Pass it as "
-            "chat_session_id when calling loregarden_register_chat_wait."
+            "chat_session_id when calling loregarden_register_chat_wait, "
+            "loregarden_attach_chat_image or loregarden_propose_ticket_plan."
         )
     if not interactive:
         sections.append(

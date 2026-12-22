@@ -33,7 +33,7 @@ from pathlib import Path
 
 from loregarden.config import settings
 from loregarden.models.domain import Workspace
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.path_resolve import expand_path
 from loregarden.services.review_config import (
     CONFIG_FILE,
@@ -43,6 +43,7 @@ from loregarden.services.review_config import (
     choose_target,
     load_review_config,
 )
+from loregarden.services.tree_preparation import prepare_tree
 from loregarden.services.workspace_paths import resolve_workspace_root
 from pydantic import BaseModel, Field
 
@@ -110,7 +111,13 @@ def resolve_ref_sha(repo_root: Path, ref: str) -> str:
 
 
 def checkout_review_worktree(workspace: Workspace, ref: str) -> tuple[Path, str]:
-    """The review worktree, detached at ``ref``'s tip, created on first use."""
+    """The review worktree, detached at ``ref``'s tip and prepared, created on first use.
+
+    Prepared as a ticket tree is (`tree_preparation`), so a review build and a
+    preview server start with the dependencies and environments the ref needs.
+    A workspace's ``prepare`` step still runs after this, for what only the
+    build knows about (an asset import, a code generator).
+    """
     repo_root = resolve_workspace_root(workspace)
     sha = resolve_ref_sha(repo_root, ref)
     path = review_worktree_path(workspace)
@@ -119,6 +126,7 @@ def checkout_review_worktree(workspace: Workspace, ref: str) -> tuple[Path, str]
         result = _git(repo_root, "worktree", "add", "--detach", str(path), sha)
         if result.returncode != 0:
             raise LaunchError(f"git worktree add failed: {result.stderr.strip()}")
+        prepare_tree(repo_root, path, workspace)
         return path, sha
     if not (path / ".git").exists():
         raise LaunchError(f"{path} exists but is not a git worktree; move it aside")
@@ -127,6 +135,9 @@ def checkout_review_worktree(workspace: Workspace, ref: str) -> tuple[Path, str]
     result = _git(path, "checkout", "--detach", "--force", sha)
     if result.returncode != 0:
         raise LaunchError(f"git checkout {sha[:10]} failed: {result.stderr.strip()}")
+    # Every move: a lockfile the new ref changed is installed before the build
+    # runs; an unchanged one costs a hash (`tree_preparation`).
+    prepare_tree(repo_root, path, workspace)
     return path, sha
 
 
@@ -198,22 +209,31 @@ class ReviewLauncher:
         return state.model_copy()
 
     def stop(self, workspace_slug: str) -> LaunchState | None:
+        # The flag and the process are read under the lock `_adopt` writes them
+        # under: either this finds the process, or `_adopt` finds the flag.
         with self._lock:
             launch = self._launches.get(workspace_slug)
-        if launch is None:
-            return None
-        launch.stop_requested = True
-        process = launch.process
-        if process is not None and process.poll() is None:
-            try:
-                os.killpg(process.pid, signal.SIGTERM)
-                process.wait(timeout=10)
-            except ProcessLookupError:  # silent-ok: it exited between poll and kill
-                pass
-            except subprocess.TimeoutExpired:
-                logger.warning("review build %s ignored SIGTERM; killing", workspace_slug)
-                os.killpg(process.pid, signal.SIGKILL)
+            if launch is None:
+                return None
+            launch.stop_requested = True
+            process = launch.process
+        if process is not None:
+            _terminate(process, workspace_slug)
         return self.status(workspace_slug)
+
+    def _adopt(self, launch: _Launch, process: subprocess.Popen) -> None:
+        """Make `process` the one a stop signals, and end it now if a stop came first.
+
+        A stop between `Popen` returning and this record found no process, so it
+        only set the flag: the prepare then ran to its end, and a build ran until
+        killed by hand (lg-build-verification-3409). Whichever of the two takes
+        the lock second does the kill.
+        """
+        with self._lock:
+            launch.process = process
+            stopped = launch.stop_requested
+        if stopped:
+            _terminate(process, launch.state.workspace_slug)
 
     def _run(
         self,
@@ -250,8 +270,7 @@ class ReviewLauncher:
                 )  # fmt: skip
             except FileNotFoundError as exc:
                 raise LaunchError(f"prepare command not found: {argv[0]}") from exc
-            with self._lock:
-                launch.process = process
+            self._adopt(launch, process)
             try:
                 code = process.wait(timeout=PREPARE_TIMEOUT_SECONDS)
             except subprocess.TimeoutExpired as exc:
@@ -278,9 +297,9 @@ class ReviewLauncher:
             raise LaunchError(f"launch command not found: {argv[0]}") from exc
         started = time.monotonic()
         with self._lock:
-            launch.process = process
             launch.state.pid = process.pid
             launch.state.phase = LaunchPhase.RUNNING
+        self._adopt(launch, process)
         code = process.wait()
         log.close()
         if launch.stop_requested:
@@ -307,13 +326,30 @@ class ReviewLauncher:
             launch.state.error = error
 
 
+def _terminate(process: subprocess.Popen, workspace_slug: str) -> None:
+    """SIGTERM the process's group, and SIGKILL it if that has not ended it in 10s."""
+    if process.poll() is not None:
+        return
+    try:
+        os.killpg(process.pid, signal.SIGTERM)
+        process.wait(timeout=10)
+    except ProcessLookupError:  # silent-ok: it exited between poll and kill
+        pass
+    except subprocess.TimeoutExpired:
+        logger.warning("review build %s ignored SIGTERM; killing", workspace_slug)
+        os.killpg(process.pid, signal.SIGKILL)
+
+
 def _tail(path: Path) -> list[str]:
     try:
         with path.open(encoding="utf-8", errors="replace") as handle:
             return [
                 _ANSI.sub("", line.rstrip("\n")) for line in deque(handle, maxlen=LOG_TAIL_LINES)
             ]
-    except FileNotFoundError:  # silent-ok: no launch has written a log yet; status shows none
+    except FileNotFoundError:
+        # `launch()` writes the log before it registers the launch, so a missing
+        # file here means it was removed under a live launch.
+        logger.warning("review launch log %s is missing; status shows no output", path)
         return []
 
 

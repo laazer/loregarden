@@ -26,7 +26,7 @@ from loregarden.models.domain import (
     Ticket,
 )
 from loregarden.services.orchestration import OrchestrationService
-from loregarden.services.run_service import settle_orphaned_agent_runs, settle_stranded_stages
+from loregarden.services.runs.run_service import settle_orphaned_agent_runs, settle_stranded_stages
 from loregarden.services.seed import seed_database
 from sqlmodel import Session, select
 from tests.factories import make_agent_run, make_workspace_ticket
@@ -154,7 +154,8 @@ def test_the_decision_kind_is_closed(db_session: Session):
         # Normal, like dispatched_landing_resolver: CI failed on a done ticket's
         # PR and the orchestrator reopened it for a fix turn.
         "dispatched_ci_fix",
-        # Normal: selected only when git says the landing now succeeds (928).
+        # Toned by its own outcome in the client, like finished_parked_terminal_stage:
+        # selected when git predicts a clean landing, and the landing can still fail.
         "finished_cleared_landing",
         # Normal, like requeued_after_decision: a person's answer, acted on.
         "parked_after_decision",
@@ -171,6 +172,9 @@ def test_the_decision_kind_is_closed(db_session: Session):
         "held_on_prerequisites",
         "prerequisites_overridden",
         "released_on_prerequisites",
+        # Normal (client tone()): a parked ticket's wait arrived (lg-living-map-3461).
+        "woke_on_date",
+        "woke_on_awaited_ticket",
         # Normal (client tone()): ordered after a sibling claiming the same files.
         "ordered_after_overlapping_sibling",
         # Normal: the orchestrator shrinking the work (client tone()).
@@ -183,6 +187,7 @@ def test_the_decision_kind_is_closed(db_session: Session):
         "criteria_sent_to_verify",
         "criteria_checked",
         "deferred_undecided_findings",
+        "deferred_after_gate",
         "signed_off_on_criteria",
         "signed_off_nothing_to_judge",
         "stage_inputs_missing",
@@ -205,6 +210,8 @@ def test_the_decision_kind_is_closed(db_session: Session):
         "ticket_undeferred",
         # Normal (client tone()): a repeated dispatch got its in-flight run back.
         "dispatch_replayed",
+        # Normal (client tone()): the branch's files chose the implementer.
+        "routed_by_branch_paths",
         # Failed tone, the default: a run finished on a spec that moved under it.
         "spec_changed_under_run",
     }, "a decision kind changed — update client/src/utils/ticketHistory.ts to match"

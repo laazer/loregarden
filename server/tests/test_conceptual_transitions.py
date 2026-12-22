@@ -41,10 +41,10 @@ from loregarden.services.conceptual_transitions import clear_conceptual, mark_co
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.piece_model import parse_validation_reference
 from loregarden.services.seed import seed_database
-from loregarden.services.ticket_dependencies import TicketDependencyService
-from loregarden.services.ticket_ids import TicketNotFound
-from loregarden.services.ticket_manual_edit import update_ticket_manual
-from loregarden.services.ticket_relations import TicketRelationService
+from loregarden.services.tickets.ticket_dependencies import TicketDependencyService
+from loregarden.services.tickets.ticket_ids import TicketNotFound
+from loregarden.services.tickets.ticket_manual_edit import update_ticket_manual
+from loregarden.services.tickets.ticket_relations import TicketRelationService
 from sqlmodel import Session, select
 from tests.factories import make_ticket, make_workspace, make_workspace_ticket
 from tests.repo_paths import REPO_ROOT as _REPO_ROOT

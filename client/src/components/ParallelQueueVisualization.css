@@ -750,6 +750,21 @@
   color: var(--rdl);
 }
 
+/*
+ * What an accepted lane move says. A sibling of the error above, never the same
+ * node: a success must not overwrite a live refusal, and the two are announced
+ * differently (status against alert).
+ */
+.queue-inline-status {
+  margin-top: 16px;
+  padding: 10px 12px;
+  background: var(--bg2);
+  border: 1px solid var(--ln);
+  border-radius: 11px;
+  font-size: var(--fs-small);
+  color: var(--txl);
+}
+
 .queue-inline-error-dot {
   flex: none;
   width: 7px;
@@ -832,8 +847,8 @@
   color: var(--amb);
 }
 
-/* Rows in the lane, split by rules, not cards inside the lane's card. The amber
-   left rule stays: it is the mark, not a box. */
+/* Rows in the lane, split by rules, not cards inside the lane's card. The lane's
+   amber label marks them; a coloured edge per row said it again. */
 .queue-lane-attention-item {
   display: grid;
   /* What stopped and what you can do about it on one line, the ticket on its own
@@ -845,7 +860,6 @@
   align-items: center;
   gap: 4px 8px;
   padding: 6px 8px;
-  border-left: 2px solid var(--amb);
 }
 
 .queue-lane-attention-item + .queue-lane-attention-item {

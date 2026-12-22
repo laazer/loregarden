@@ -11,7 +11,7 @@ import threading
 from pathlib import Path
 
 import pytest
-from loregarden.services.git_subprocess import (
+from loregarden.services.git.git_subprocess import (
     git_common_dir,
     run_git,
     worktree_admin_lock,

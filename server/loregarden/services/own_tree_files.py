@@ -23,7 +23,7 @@ import logging
 import re
 from pathlib import Path, PurePosixPath
 
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.handoff_store import HANDOFF_SCRATCH_SUBDIR, scratch_root
 from loregarden.services.reload_sentinel import RELOAD_SENTINEL
 from loregarden.services.toolchain_links import own_toolchain_links

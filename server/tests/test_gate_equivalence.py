@@ -6,7 +6,11 @@ from unittest import mock
 
 import pytest
 from loregarden.models.domain import Workspace
-from loregarden.services.gate_equivalence import CanonicalCommand, canonical, running_equivalents
+from loregarden.services.gates.gate_equivalence import (
+    CanonicalCommand,
+    canonical,
+    running_equivalents,
+)
 from loregarden.services.orchestration_profile import OrchestrationProfile
 from ruamel.yaml import YAML
 from sqlmodel import Session
@@ -28,6 +32,8 @@ def repo_fixture(tmp_path: Path) -> Path:
     [
         # The shell wrapper loregarden's own profile uses.
         ('bash -c "cd server && uv run ruff check ."', ("server", ("ruff", "check"))),
+        # No `cd`: it runs where the wrapper was started.
+        ("bash -c 'ruff check'", (".", ("ruff", "check"))),
         ("uv run --directory server ruff check", ("server", ("ruff", "check"))),
         ("sh -c 'cd {workspace_root}/server && ruff check'", ("server", ("ruff", "check"))),
         ("uvx ruff format --check server", (".", ("ruff", "format", "--check", "server"))),

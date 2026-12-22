@@ -7,6 +7,7 @@ use a dedicated fixture: ``auto_approve`` must never resolve those gates.
 """
 
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -35,7 +36,7 @@ from loregarden.services.oversized_ticket_split import (
     SPLIT_AT_ACCEPTANCE_CRITERIA,
     TICKET_SPLIT_CLI_PROFILE,
 )
-from loregarden.services.ticket_dependencies import TicketDependencyService
+from loregarden.services.tickets.ticket_dependencies import TicketDependencyService
 from loregarden.services.workflow_state import parse_stage_map, set_stage_status
 from loregarden.testing.factories import DEFAULT_CRITERIA
 from sqlalchemy import text
@@ -718,6 +719,10 @@ class _FakeStdin:
 
 
 class _FakeProc:
+    #: Every `Popen` has one, and the bridge records it so the restart reapers
+    #: can test whether this turn's agent is still alive (lg-carry-product-3340).
+    pid = os.getpid()
+
     returncode = 0
 
     def __init__(self, lines):
@@ -740,7 +745,7 @@ def test_ask_user_question_still_pauses_for_an_auto_approved_run(tmp_path):
     must still stop and create a pending CLI_QUESTION approval when the agent asks
     a clarifying question — auto-mode answers nothing on the agent's behalf.
     """
-    from loregarden.agents.cli_adapters import build_interactive_invocation
+    from loregarden.agents.cli_claude import build_interactive_invocation
     from loregarden.agents.executors.permission_bridge import PermissionBridgeRunner
     from loregarden.services.seed import seed_database
     from sqlmodel import SQLModel, create_engine

@@ -21,14 +21,12 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.models.domain.enums import utcnow
-from loregarden.services.docker_ledger import as_utc
+from loregarden.services.capacity.docker_ledger import as_utc
 from loregarden.services.land_verification import (
     LAND_VERIFY_TIMEOUT_SECONDS,
     LAND_VERIFY_TRANSITION,
-    RECEIPT_DISABLED,
-    RECEIPT_FAILED,
-    RECEIPT_PASSED,
 )
+from loregarden.services.landing_state import RECEIPT_DISABLED, RECEIPT_FAILED, RECEIPT_PASSED
 from loregarden.services.landing_status import AHEAD_SHOWN, ticket_landing_status
 from loregarden.testing.factories import (
     make_artifact,

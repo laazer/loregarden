@@ -38,12 +38,17 @@ from loregarden.models.domain import (
     Ticket,
     TicketState,
 )
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.discovered_work import has_owned_children
 from loregarden.services.merge_queue_reports import RESOLVED_BY_QUEUE
-from loregarden.services.run_concurrency import ACTIVE_ORCHESTRATION_STATUSES
-from loregarden.services.ticket_ids import AmbiguousTicketReference, TicketNotFound, resolve_one
-from loregarden.services.ticket_rollup import reconcile_ancestors
-from loregarden.services.ticket_state_service import RESOLVED_STATES, choose
+from loregarden.services.runs.run_concurrency import ACTIVE_ORCHESTRATION_STATUSES
+from loregarden.services.tickets.ticket_ids import (
+    AmbiguousTicketReference,
+    TicketNotFound,
+    resolve_one,
+)
+from loregarden.services.tickets.ticket_rollup import reconcile_ancestors
+from loregarden.services.tickets.ticket_state_service import choose
 from sqlmodel import Session, col, select
 
 logger = logging.getLogger(__name__)
@@ -96,7 +101,7 @@ def close_landed_tickets(
         except (TicketNotFound, AmbiguousTicketReference) as exc:
             result.problems.append(f"{ref}: {exc}")
             continue
-        if ticket.state in RESOLVED_STATES:
+        if ticket.state in CLOSED_TICKET_STATES:
             continue  # already closed: nothing to do, nothing wrong
         if has_owned_children(session, ticket.id):
             result.left_to_rollup.append(ticket.external_id)
@@ -126,7 +131,14 @@ def _driven(session: Session, ticket: Ticket) -> bool:
 
 
 def _close(session: Session, ticket: Ticket, entry: MergeQueueEntry, merge_commit: str) -> None:
-    choose(session, ticket, TicketState.DONE, actor=RESOLVED_BY_QUEUE, emit=False)
+    choose(
+        session,
+        ticket,
+        TicketState.DONE,
+        actor=RESOLVED_BY_QUEUE,
+        emit=False,
+        delivered_elsewhere=f"PR #{entry.pr_number} landed as {merge_commit[:12]}",
+    )
     # Pinned, as an operator's close is: the work is on the base whatever the
     # stage map says, so `derive` must not reopen it from a stage left pending.
     ticket.state_locked = True

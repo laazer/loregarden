@@ -18,13 +18,24 @@ The same tips refused twice running is not the machine: lg-code-knowledge-1055
 reported "could not run" every two hours for ten hours because a test module
 failed to import, which no wait changes. A refusal that repeats the one before
 it at the same tips stands until a tip moves, whatever its outcome.
+
+The tips are not the whole input, though. The suite runs in a tree loregarden
+prepared, with configured commands, against a fix-coverage text from the
+database, using this machine's tools (`land_verify_inputs`). A refusal records
+a digest of all of them and stands only while the same inputs, read now, give
+the same digest: a corrected fix-coverage record (lg-carry-product-831), a
+rewritten worktree setup or a change to how trees are prepared
+(lor-what-new-60, refused on a tree that lacked a moved project's
+`node_modules`) is a different landing and earns another attempt, as a new
+commit does. A receipt that recorded no inputs (every one before 2026-12-22)
+never stands: nothing says what it was verified against.
 """
 
 from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -32,9 +43,11 @@ from pathlib import Path
 from loregarden.core.timestamps import as_utc
 from loregarden.models.domain import Artifact, ArtifactKind, Ticket, TicketState
 from loregarden.models.domain.enums import GateOutcome, utcnow
-from loregarden.services.git_merge_noco import rev
-from loregarden.services.land_verification import RECEIPT_FAILED, VerifyOutcome
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.git.git_merge_noco import rev
+from loregarden.services.land_verification import VerifyOutcome
+from loregarden.services.land_verify_inputs import InputParts, inputs_digest
+from loregarden.services.landing_state import RECEIPT_FAILED
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.workspace_paths import resolve_workspace_root
 from pydantic import BaseModel, ConfigDict, ValidationError
 from sqlmodel import Session, col, select
@@ -54,9 +67,23 @@ class _Receipt(BaseModel):
     status: str
     outcome: str = ""
     candidate_sha: str = ""
+    #: The (target, source) tips the candidate merged, recorded by
+    #: `record_land_verification` while the candidate still existed. Absent on
+    #: every receipt written before 2026-12-22, which falls back to the commit.
+    target_sha: str = ""
+    source_sha: str = ""
+    #: `land_verify_inputs.inputs_digest` of what it ran against; "" before
+    #: 2026-12-22, and on a receipt nothing verified.
+    inputs: str = ""
     command: str = ""
     exit_code: int | None = None
     output: str = ""
+
+    def recorded_tips(self) -> tuple[str, str] | None:
+        """The tips this receipt recorded, or None when it recorded none."""
+        if self.target_sha and self.source_sha:
+            return self.target_sha, self.source_sha
+        return None
 
 
 @dataclass(frozen=True)
@@ -67,6 +94,9 @@ class Refusal:
     outcome: GateOutcome
     target_sha: str
     source_sha: str
+    #: The digest of every other input it was verified against; "" when the
+    #: receipt recorded none, which never stands.
+    inputs: str
     #: What the refused command said, so a landing that meets this refusal again
     #: can brief a repair turn without re-running the suite.
     command: str = ""
@@ -87,6 +117,13 @@ def candidate_tips(repo_root: Path, candidate: str) -> tuple[str, str] | None:
     so `git gc` may prune it): logged, and read as "unknown", which lets the
     landing be tried again rather than blocking it on a commit nobody can
     inspect.
+
+    Pruning is the common case rather than the rare one — 13,774 of these
+    warnings on the live server on 2026-12-22, each one a landing retried at
+    tips its suite had already refused, which is defect 2284 over again. So
+    `record_land_verification` now files the pair on the receipt itself and
+    `_refusal` prefers it; this read is the fallback for receipts written
+    before that, and for the `land()` path, which has no repository to read.
     """
     if not candidate:
         return None
@@ -142,7 +179,7 @@ def _refusal(row: Artifact, repo_root: Path) -> Refusal | None:
             receipt.outcome,
         )
         return None
-    tips = candidate_tips(repo_root, receipt.candidate_sha)
+    tips = receipt.recorded_tips() or candidate_tips(repo_root, receipt.candidate_sha)
     if tips is None:
         return None
     return Refusal(
@@ -150,6 +187,7 @@ def _refusal(row: Artifact, repo_root: Path) -> Refusal | None:
         outcome=outcome,
         target_sha=tips[0],
         source_sha=tips[1],
+        inputs=receipt.inputs,
         command=receipt.command,
         exit_code=receipt.exit_code,
         output=receipt.output,
@@ -189,15 +227,24 @@ def refusal_at_tips(
     *,
     target_sha: str,
     source_sha: str,
+    inputs: Callable[[], InputParts],
     now: datetime | None = None,
 ) -> Refusal | None:
     """The latest land verification's refusal, when it refused exactly these
-    tips and still stands (see the module docstring); otherwise None."""
+    tips against exactly these inputs and still stands (see the module
+    docstring); otherwise None.
+
+    ``inputs`` is read only when a refusal names these tips: it reads files and
+    the database, and most landings have no refusal to compare against.
+    """
     refusals = recent_refusals(session, ticket, repo_root, limit=2)
     if not refusals:
         return None
     latest = refusals[0]
     if (latest.target_sha, latest.source_sha) != (target_sha, source_sha):
+        return None
+    current = inputs()
+    if not latest.inputs or not current or latest.inputs != inputs_digest(current):
         return None
     return latest if _stands(refusals, 0, now or utcnow()) else None
 
@@ -214,8 +261,16 @@ def _stands(refusals: Sequence[Refusal], index: int, now: datetime) -> bool:
         return True
     if index + 1 >= len(refusals):
         return False
-    earlier = refusals[index + 1]
-    return (earlier.target_sha, earlier.source_sha) == (refusal.target_sha, refusal.source_sha)
+    return _same_landing(refusals[index + 1], refusal)
+
+
+def _same_landing(one: Refusal, other: Refusal) -> bool:
+    """The same tips verified against the same inputs: nothing that could change the verdict moved."""
+    return bool(one.inputs) and (one.target_sha, one.source_sha, one.inputs) == (
+        other.target_sha,
+        other.source_sha,
+        other.inputs,
+    )
 
 
 @dataclass(frozen=True)
@@ -228,8 +283,8 @@ class RetriedRefusal:
 
 
 def landings_retried_on_refused_tips(session: Session) -> Sequence[RetriedRefusal]:
-    """Blocked tickets whose last two land verifications refused the same tips,
-    the second while the first still stood.
+    """Blocked tickets whose last two land verifications refused the same tips
+    against the same inputs, the second while the first still stood.
 
     That is a landing retried with nothing changed, which the guard in
     `landing_would_succeed` exists to prevent.
@@ -252,7 +307,6 @@ def landings_retried_on_refused_tips(session: Session) -> Sequence[RetriedRefusa
         if len(refusals) < 2:
             continue
         retry, first = refusals[0], refusals[1]
-        same_tips = (retry.target_sha, retry.source_sha) == (first.target_sha, first.source_sha)
-        if same_tips and _stands(refusals, 1, retry.at):
+        if _same_landing(retry, first) and _stands(refusals, 1, retry.at):
             retried.append(RetriedRefusal(ticket=ticket, retry=retry, first=first))
     return retried

@@ -21,7 +21,7 @@ from pathlib import Path
 
 from loregarden.models.domain import InvariantReentry, Workspace
 from loregarden.services.active_workspaces import active_workspaces
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.invariants import Invariant, Violation
 from loregarden.services.publish_ref import INTEGRATION_PREFIX
 from loregarden.services.reload_sentinel import RELOAD_SENTINEL, SELF_IMPROVE_WORKSPACE

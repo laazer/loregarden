@@ -37,7 +37,7 @@ from loregarden.services.github_issue_sync import (
     sync_workspace,
 )
 from loregarden.services.operations.github_issue_operations import IssueNotLinked
-from loregarden.services.ticket_service import TicketService
+from loregarden.services.tickets.ticket_service import TicketService
 from loregarden.testing.factories import make_ticket
 from pydantic import ValidationError
 from sqlmodel import Session, select
