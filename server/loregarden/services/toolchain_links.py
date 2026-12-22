@@ -236,15 +236,21 @@ def _clone_dependencies(repo_path: Path, worktree_path: Path) -> None:
 
 
 def _to_clone(repo_path: Path, worktree_path: Path) -> list[tuple[str, Path, Path, bool]]:
-    """Each project the tree lacks (or has only loregarden's old link for) and the parent installed."""
+    """Each project the tree lacks (or has only loregarden's old link for) that a copy serves."""
     wanted: list[tuple[str, Path, Path, bool]] = []
     for relative in dependency_dirs(worktree_path):
         source = repo_path / relative
         target = worktree_path / relative
         old_link = os.path.islink(target) and _points_at(target, source)
-        if (os.path.lexists(target) and not old_link) or not source.is_dir():
+        if os.path.lexists(target) and not old_link:
             continue
-        if not any(os.scandir(source)):
+        project = Path(relative).parent
+        if parent_install_serves(project, repo_path, worktree_path):
+            wanted.append((relative, source, target, old_link))
+        elif not (worktree_path / project / NODE_LOCK).is_file() and source.is_dir():
+            # A locked project is installed from its own lockfile and checked
+            # afterwards (`worktree_environment`); an unlocked one has nothing
+            # else to say it is short.
             logger.warning(
                 "%s is empty in the parent checkout, so worktree %s gets no copy of it and "
                 "whatever needs it will fail; install it there (`npm ci` in %s)",
@@ -252,9 +258,34 @@ def _to_clone(repo_path: Path, worktree_path: Path) -> list[tuple[str, Path, Pat
                 worktree_path,
                 source.parent,
             )
-            continue
-        wanted.append((relative, source, target, old_link))
     return wanted
+
+
+def parent_install_serves(project: Path, repo_path: Path, tree: Path) -> bool:
+    """Whether a copy of the parent's ``project/node_modules`` is the tree's install.
+
+    Only where the parent installed something, from the lockfile the tree has at
+    the same path. A lockfile the ticket changed, added or moved, or one the
+    parent never installed, is installed from the tree's own instead
+    (lor-extract-lore-36 changed one, lor-what-new-60 moved one). A project with
+    no lockfile has nothing to compare, so the parent's install is what it gets.
+    """
+    installed = repo_path / project / _DEPENDENCY_DIR
+    if not installed.is_dir() or not any(os.scandir(installed)):
+        return False
+    ours = tree / project / NODE_LOCK
+    if not ours.is_file():
+        return True
+    theirs = repo_path / project / NODE_LOCK
+    try:
+        return theirs.is_file() and ours.read_bytes() == theirs.read_bytes()
+    except OSError:
+        logger.warning(
+            "Could not compare %s with the parent's; installing from it to be sure",
+            ours,
+            exc_info=True,
+        )
+        return False
 
 
 def _cloned(source: Path, target: Path, relative: str, worktree_path: Path) -> bool:
