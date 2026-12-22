@@ -623,6 +623,18 @@ def violations_for_invariant(session: Session) -> list[Violation]:
     return found
 
 
+def unprobed_workspaces(session: Session) -> frozenset[str]:
+    """Active workspaces with no COMPLETE probe: `violations_for_invariant` reads
+    nothing from them, so its silence there is an unanswered question, not a green one."""
+    workspaces = active_workspaces(session)
+    rows = _probe_rows(session, [ws.id for ws in workspaces])
+    return frozenset(
+        ws.id
+        for ws in workspaces
+        if (row := rows.get(ws.id)) is None or row.listing_state is not PrListingState.COMPLETE
+    )
+
+
 def retract_resolved_ships(session: Session) -> int:
     """Drop this invariant's findings for tickets a COMPLETE probe no longer names.
 

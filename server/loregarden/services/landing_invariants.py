@@ -22,6 +22,9 @@ from loregarden.services.canary_guard import canary_run_for
 from loregarden.services.closed_sources import parents_closed_without_their_work
 from loregarden.services.delivered_by_trailer import all_deliveries_on_the_base, record_deliveries
 from loregarden.services.done_ticket_ship import (
+    unprobed_workspaces,
+)
+from loregarden.services.done_ticket_ship import (
     violations_for_invariant as _recorded_ship_violations,
 )
 from loregarden.services.invariants import Invariant, Violation
@@ -356,6 +359,7 @@ DONE_TICKET_SHIP_IS_OBSERVABLE = Invariant(
     # per tick through `done_ticket_ship`, and a probe that could not ask
     # contributes nothing here rather than reading as every ship green.
     detect=_recorded_ship_violations,
+    undetermined_workspaces=unprobed_workspaces,
     repair=None,
     reentry=InvariantReentry.EXPECTED,
     since=date(2026, 10, 28),

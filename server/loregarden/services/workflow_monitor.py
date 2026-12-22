@@ -55,6 +55,7 @@ from loregarden.models.domain.workflow_monitor import (
     MonitorFindingView,
 )
 from loregarden.services.active_workspaces import active_workspaces
+from loregarden.services.escalation_lifecycle import close_settled, recurring_settlements
 from loregarden.services.interruption_messages import CONTROL_PLANE_DEATH_MESSAGES
 from loregarden.services.monitor_escalation import escalate_recurring_findings
 from loregarden.services.monitor_harness_cluster import detect_harness_failure_clusters
@@ -759,6 +760,21 @@ def clear_resolved_findings(session: Session, findings: list[MonitorFinding]) ->
     return cleared
 
 
+def _held_titles(session: Session, findings: list[MonitorFinding]) -> set[tuple[str, str]]:
+    """``(workspace_id, title)`` for each swept condition some ticket holds this sweep."""
+    swept = [f for f in findings if f.condition in SWEPT_TICKET_CONDITIONS and f.ticket_id]
+    workspace_of = dict(
+        session.exec(
+            select(Ticket.id, Ticket.workspace_id).where(
+                col(Ticket.id).in_(list({f.ticket_id for f in swept}))
+            )
+        ).all()
+    )
+    return {
+        (workspace_of[f.ticket_id], _finding_title(f)) for f in swept if f.ticket_id in workspace_of
+    }
+
+
 def sweep(session: Session) -> int:
     """Scan, persist, escalate recurring titles, then repair whatever the config allows.
 
@@ -776,6 +792,14 @@ def sweep(session: Session) -> int:
     findings = scan(session)
     touched = record_findings(session, findings)
     escalate_recurring_findings(session, sweep_started_at=sweep_started_at)
+    close_settled(
+        session,
+        recurring_settlements(
+            session,
+            swept_conditions=[condition.value for condition in SWEPT_TICKET_CONDITIONS],
+            current=_held_titles(session, findings),
+        ),
+    )
     apply_autofixes(session, findings)
     clear_resolved_findings(session, findings)
     return touched
