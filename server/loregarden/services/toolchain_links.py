@@ -54,7 +54,10 @@ _ENV_FILE = ".env"
 #: cost; three separate listings broke the per-stage git ceiling
 #: (`test_stage_git_snapshot`).
 _PYTHON_MANIFESTS = ("pyproject.toml", "uv.lock", "poetry.lock", ".python-version")
-_TRACKED_NAMES = (_MANIFEST, *_ENV_TEMPLATES, *_PYTHON_MANIFESTS)
+#: Read by `worktree_environment`: a tree whose lockfile differs from the
+#: parent's needs its own install, not the parent's clone.
+NODE_LOCK = "package-lock.json"
+_TRACKED_NAMES = (_MANIFEST, NODE_LOCK, *_ENV_TEMPLATES, *_PYTHON_MANIFESTS)
 
 #: That listing, by the commit the tree's HEAD names. Every read of a ticket tree
 #: asks which of its paths are loregarden's links, and every stage hands a tree

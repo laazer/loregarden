@@ -19,13 +19,29 @@ What runs, per directory with a tracked ``pyproject.toml``:
   and an editable install with every extra, which is how such a ``.venv`` is
   made. A project the parent never installed is not one its gates run.
 
+Node dependencies arrive as a clone of the parent checkout's `node_modules`
+(`toolchain_links`), which is right only while the tree's lockfile is the
+parent's. A ticket that adds a dependency changes the lockfile on its branch,
+and a clone of the parent's install lacks it: lor-extract-lore-36's landing
+failed `tsup: command not found` for a devDependency its own lockfile declared.
+So a tracked ``package-lock.json`` that differs from the parent's gets
+``npm ci`` in the tree, from that lockfile, as a Python project gets
+``uv sync``. A lockfile the parent shares costs nothing beyond the clone.
+
 A workspace whose repository needs something else stores its own steps
 (`Workspace.worktree_setup_json`), and they replace the detected ones whole.
+Without a workspace (a push knows only its repository) the detected steps run.
+
+Callers do not call this directly: `tree_preparation.prepare_tree` runs it
+after the dependency links, for every tree loregarden runs code in.
 
 Each tree records what it last installed (`_STAMP`, in the tree's own git
 directory, so git never sees it and removing the tree removes it). A tree
 handed back to a later stage installs again only when a manifest or the steps
-changed, or when the last attempt failed and `_RETRY_FAILED_AFTER` has passed.
+changed, or when the last attempt failed and `_RETRY_FAILED_AFTER` has passed,
+or when an environment the record names is no longer there: the push checkout's
+`git clean -x` deletes every `.venv` and leaves the record, which is in the git
+directory, so a record alone would vouch for an environment that is gone.
 A failed install leaves the tree usable and says so: a warning here, and the
 record `stamped_report` reads back for `loregarden_doctor`.
 """
@@ -37,14 +53,19 @@ import logging
 import os
 import subprocess
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import tomllib
 from loregarden.agents.cli_invocation import SERVER_VENV_ENV_VARS
 from loregarden.models.domain import Workspace, WorktreeSetupSource
 from loregarden.services.git.git_subprocess import without_git_bindings
-from loregarden.services.toolchain_links import ManifestListingFailed, git_dir, tracked_manifests
+from loregarden.services.toolchain_links import (
+    NODE_LOCK,
+    ManifestListingFailed,
+    git_dir,
+    tracked_manifests,
+)
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
 logger = logging.getLogger(__name__)
@@ -55,6 +76,11 @@ _POETRY_LOCK = "poetry.lock"
 _PYTHON_VERSION = ".python-version"
 _VENV = ".venv"
 _STAMP = "loregarden-environment.json"
+_NODE_MANIFEST = "package.json"
+_NODE_MODULES = "node_modules"
+#: From the lockfile exactly, preferring the local cache; no audit or funding
+#: requests, which only slow an install nobody reads the output of.
+_NPM_CI = ("npm", "ci", "--prefer-offline", "--no-audit", "--no-fund")
 
 #: One step's budget. A cold `poetry install` of loremaker is the slowest
 #: realistic case; a warm `uv sync` takes seconds.
@@ -147,16 +173,21 @@ class _Plan:
     steps: list[WorktreeSetupStep]
     source: WorktreeSetupSource
     manifests: list[Path]
+    #: What the steps leave behind, where that is known: the record is trusted
+    #: only while every one of these exists.
+    outputs: list[Path] = field(default_factory=list)
 
 
-def provision_worktree(workspace: Workspace, repo_path: Path, tree: Path) -> EnvironmentReport:
+def provision_worktree(
+    workspace: Workspace | None, repo_path: Path, tree: Path
+) -> EnvironmentReport:
     """Install ``tree``'s language environments, unless its record says they are current."""
     try:
         plan = _plan(workspace, repo_path, tree)
     except (ValidationError, ValueError) as exc:
         logger.warning(
             "Workspace %s has unusable worktree setup steps; %s was not provisioned: %s",
-            workspace.slug,
+            workspace.slug if workspace else "(none)",
             tree,
             exc,
         )
@@ -173,7 +204,11 @@ def provision_worktree(workspace: Workspace, repo_path: Path, tree: Path) -> Env
     fingerprint = _fingerprint(plan)
     stamp_path = _stamp_path(tree)
     previous = _read_stamp(stamp_path)
-    if previous is not None and previous.fingerprint == fingerprint:
+    if (
+        previous is not None
+        and previous.fingerprint == fingerprint
+        and all(output.exists() for output in plan.outputs)
+    ):
         if previous.ok or time.time() - previous.at < _RETRY_FAILED_AFTER_SECONDS:
             return previous.model_copy(update={"reused": True})
     report = _run(plan, tree, fingerprint)
@@ -211,8 +246,8 @@ def detected_steps(repo_path: Path, tree: Path) -> list[WorktreeSetupStep]:
     return _detected(repo_path, tree).steps
 
 
-def _plan(workspace: Workspace, repo_path: Path, tree: Path) -> _Plan:
-    stored = parse_setup_steps(workspace.worktree_setup_json)
+def _plan(workspace: Workspace | None, repo_path: Path, tree: Path) -> _Plan:
+    stored = parse_setup_steps(workspace.worktree_setup_json) if workspace else []
     if stored:
         for step in stored:
             step.runs_in(tree)
@@ -228,7 +263,8 @@ def _plan(workspace: Workspace, repo_path: Path, tree: Path) -> _Plan:
 def _detected(repo_path: Path, tree: Path) -> _Plan:
     steps: list[WorktreeSetupStep] = []
     manifests: list[Path] = []
-    tracked = set(_tracked(tree, (_PYPROJECT, _UV_LOCK, _POETRY_LOCK, _PYTHON_VERSION)))
+    outputs: list[Path] = []
+    tracked = set(_tracked(tree, (_PYPROJECT, _UV_LOCK, _POETRY_LOCK, _PYTHON_VERSION, NODE_LOCK)))
     for pyproject in sorted(path for path in tracked if Path(path).name == _PYPROJECT):
         project = Path(pyproject).parent
         found = _project_steps(project, tracked, repo_path, tree)
@@ -238,11 +274,45 @@ def _detected(repo_path: Path, tree: Path) -> _Plan:
                 tree / project / name
                 for name in (_PYPROJECT, _UV_LOCK, _POETRY_LOCK, _PYTHON_VERSION)
             )
+            # Every detected step installs into the project's own `.venv`
+            # (uv's default, poetry's with `POETRY_VIRTUALENVS_IN_PROJECT`).
+            outputs.append(tree / project / _VENV)
+    for lock in sorted(path for path in tracked if Path(path).name == NODE_LOCK):
+        project = Path(lock).parent
+        if not _node_lock_diverged(project, repo_path, tree):
+            continue
+        where = "" if str(project) == "." else str(project)
+        steps.append(WorktreeSetupStep(dir=where, command=_NPM_CI))
+        manifests.extend(tree / project / name for name in (NODE_LOCK, _NODE_MANIFEST))
+        outputs.append(tree / project / _NODE_MODULES)
     return _Plan(
         steps=steps,
         source=WorktreeSetupSource.DETECTED if steps else WorktreeSetupSource.NONE,
         manifests=manifests,
+        outputs=outputs,
     )
+
+
+def _node_lock_diverged(project: Path, repo_path: Path, tree: Path) -> bool:
+    """Whether ``project``'s lockfile in ``tree`` is not the one the parent installed from.
+
+    Only a project the parent installed: as with an unlocked Python project, one
+    the parent never installed is not one its gates run. A lockfile the parent
+    does not have (the ticket added the project) diverges.
+    """
+    if not (repo_path / project / _NODE_MODULES).is_dir():
+        return False
+    ours = tree / project / NODE_LOCK
+    theirs = repo_path / project / NODE_LOCK
+    try:
+        return not theirs.is_file() or ours.read_bytes() != theirs.read_bytes()
+    except OSError:
+        logger.warning(
+            "Could not compare %s with the parent's; installing from it to be sure",
+            ours,
+            exc_info=True,
+        )
+        return True
 
 
 def _project_steps(

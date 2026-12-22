@@ -40,9 +40,8 @@ from loregarden.services.stale_chat_checkouts import (
     advance_chat_checkout,
     stale_chat_checkouts,
 )
-from loregarden.services.toolchain_links import link_ignored_toolchains
+from loregarden.services.tree_preparation import prepare_tree
 from loregarden.services.workspace_paths import resolve_workspace_root
-from loregarden.services.worktree_environment import provision_worktree
 from loregarden.services.worktree_state import INITIAL_WORKTREE_STATE, transition
 from sqlmodel import Session, select
 
@@ -319,16 +318,15 @@ class WorktreeService:
         The environments install only when the tree's record says they are not
         current (`worktree_environment`), so handing a tree back costs a hash.
         """
-        link_ignored_toolchains(self.repo_path, worktree_path)
         workspace = self.session.get(Workspace, workspace_id)
         if workspace is None:
             logger.warning(
-                "Workspace %s not found; worktree %s gets no environment provisioning",
+                "Workspace %s not found; worktree %s gets only the environments its own "
+                "lockfiles call for, not any setup steps the workspace stored",
                 workspace_id,
                 worktree_path,
             )
-            return
-        provision_worktree(workspace, self.repo_path, worktree_path)
+        prepare_tree(self.repo_path, worktree_path, workspace)
 
     def _restamp_claim(self, worktree: Worktree) -> Worktree:
         """Record the process reusing this tree as its claimant.

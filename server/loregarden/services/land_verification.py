@@ -38,7 +38,6 @@ from __future__ import annotations
 import logging
 import os
 import shlex
-import shutil
 import signal
 import subprocess
 from collections.abc import Callable, Iterator
@@ -70,14 +69,12 @@ from loregarden.services.gates.gate_capacity import (
 from loregarden.services.gates.gate_runner import GATE_EX_UNAVAILABLE, strip_ansi
 from loregarden.services.git.git_automation_config import resolve_git_automation
 from loregarden.services.git.git_subprocess import run_git, scrubbed_git_env
-from loregarden.services.land_verify_checkouts import LAND_VERIFY_HOLDER_PREFIX, TREE_NAME
+from loregarden.services.land_verify_checkouts import LAND_VERIFY_HOLDER_PREFIX
 from loregarden.services.land_verify_label import LAND_VERIFY_TRANSITION
 from loregarden.services.target_branch import target_branch_name
-from loregarden.services.temp_holders import held_holder
-from loregarden.services.toolchain_links import link_ignored_toolchains
 from loregarden.services.tree_fix_section import ticket_fix_section
+from loregarden.services.tree_preparation import prepare_tree, throwaway_tree
 from loregarden.services.workspace_paths import resolve_workspace_root
-from loregarden.services.worktree_environment import provision_worktree
 from sqlmodel import Session, col, select
 
 logger = logging.getLogger(__name__)
@@ -546,12 +543,25 @@ def _verify_candidate(
     removes the checkout leaves the lock free, and the reconcile pass reclaims
     the checkout and its registration by it (lg-workflow-integrity-3252).
     """
-    with held_holder(LAND_VERIFY_HOLDER_PREFIX) as holder:
+    # Prepared inside `_verify_in`, under the lease the suite holds, not here.
+    with throwaway_tree(
+        repo_root,
+        candidate,
+        prefix=LAND_VERIFY_HOLDER_PREFIX,
+        workspace=workspace,
+        prepare=False,
+    ) as cut:
+        if cut.path is None or cut.holder is None:
+            return _refusal(
+                VerifyOutcome(ok=False, outcome=GateOutcome.UNAVAILABLE, detail=cut.refusal),
+                lead=lead,
+            )
         return _verify_in(
             session,
             ticket,
             workspace,
-            holder=holder,
+            holder=cut.holder,
+            tree=cut.path,
             repo_root=repo_root,
             candidate=candidate,
             commands=commands,
@@ -567,6 +577,7 @@ def _verify_in(
     workspace: Workspace,
     *,
     holder: Path,
+    tree: Path,
     repo_root: Path,
     candidate: str,
     commands: list[str],
@@ -574,26 +585,7 @@ def _verify_in(
     lead: int,
     coverage: _Coverage,
 ) -> VerifyOutcome:
-    """`_verify_candidate` inside the holder it owns."""
-    tree = holder / TREE_NAME
-    added = run_git(
-        ["worktree", "add", "--detach", str(tree), candidate],
-        cwd=str(repo_root),
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    if added.returncode != 0:
-        shutil.rmtree(holder, ignore_errors=True)
-        words = (added.stderr or added.stdout or "git worktree add failed").strip()
-        return _refusal(
-            VerifyOutcome(ok=False, outcome=GateOutcome.UNAVAILABLE, detail=words), lead=lead
-        )
-
-    # The same toolchain a ticket worktree gets. Without it every suite that
-    # drives a client gate found no node_modules, and from 2026-11-02 every
-    # landing in loregarden was refused on `test_ts_org_gate_cache` (84 of 84).
-    link_ignored_toolchains(repo_root, tree)
+    """`_verify_candidate` in the tree it cut; `throwaway_tree` removes both."""
     try:
         # A passing verdict carries the last command it ran and the output of
         # every one of them. `VerifyOutcome(ok=True, outcome=PASSED)` on its own
@@ -624,11 +616,13 @@ def _verify_in(
             ) as lease,
             _syncing_progress(session, lease, progress),
         ):
-            # The environments a ticket tree gets, installed under the lease the
-            # suite holds. A suite run without them reports `No module named …`
-            # as a test failure, which is a refusal no agent can fix.
+            # What a ticket tree gets (`tree_preparation`), installed under the
+            # lease the suite holds. A suite run without it reports `No module
+            # named …` or a missing `node_modules` as a test failure, which is a
+            # refusal no agent can fix (84 of 84 loregarden landings from
+            # 2026-11-02, before the dependencies were linked here).
             _announce(progress, "installing the tree's environments")
-            environment = provision_worktree(workspace, repo_root, tree)
+            environment = prepare_tree(repo_root, tree, workspace)
             if not environment.ok:
                 return _refusal(
                     VerifyOutcome(
@@ -665,28 +659,6 @@ def _verify_in(
         return _refusal(
             VerifyOutcome(ok=False, outcome=GateOutcome.UNAVAILABLE, detail=str(exc)), lead=lead
         )
-    finally:
-        # In `finally` because a worktree left at a refused candidate is a ref
-        # nothing prunes, and refusals repeat. It must not raise over the verdict
-        # it is cleaning up after, so a failure is logged rather than returned —
-        # but it IS logged: a `worktree remove` that quietly does nothing leaks
-        # one tree per refusal, which is the thing this block exists to stop.
-        removed = run_git(
-            ["worktree", "remove", "--force", str(tree)],
-            cwd=str(repo_root),
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-        if removed.returncode != 0:
-            logger.warning(
-                "land verification could not remove its worktree at %s (%s); "
-                "`git worktree prune` in %s will clear it",
-                tree,
-                (removed.stderr or removed.stdout or "git gave no reason").strip(),
-                repo_root,
-            )
-        shutil.rmtree(holder, ignore_errors=True)
 
 
 @contextmanager
