@@ -45,6 +45,7 @@ GUARDED_ENTRY_POINTS = [
     "py_ref_writers_check.py",
     "py_one_home_check.py",
     "md_report_check.py",
+    "agent_rules_budget_check.py",
     "gate_scope_json.py",
     "select_pytest_targets.py",
 ]

@@ -484,6 +484,45 @@ THRESHOLDS: tuple[ThresholdSpec, ...] = (
         cannot_see="whether the lines under the cap are cohesive",
     ),
     _row(
+        "CLAUDE_MD_BUDGET_BYTES",
+        "python:.lefthook/scripts/agent_rules_budget_check.py:CLAUDE_MD_BUDGET_BYTES",
+        unit="bytes",
+        value_display="16000",
+        provenance_kind=ProvenanceKind.REASONED,
+        reason="what the file measured after its generated table and gate restatements left it, with"
+        " room for a rule or two: every Claude run pays for it, so a new section displaces one",
+        change_condition="lower it whenever a pass shrinks the file; raise it only for a rule that"
+        " repeats and has no other home",
+        rerun_after="server/tests/test_agent_rules_budget.py::test_this_repositorys_rules_files_fit_their_budgets",
+        cannot_see="whether the rules under it are the ones worth the bytes",
+    ),
+    _row(
+        "AGENTS_MD_BUDGET_BYTES",
+        "python:.lefthook/scripts/agent_rules_budget_check.py:AGENTS_MD_BUDGET_BYTES",
+        unit="bytes",
+        value_display="26000",
+        provenance_kind=ProvenanceKind.REASONED,
+        reason="Codex stops adding project instructions at its project_doc_max_bytes, root and"
+        " nested files together, so the root file leaves room for one nested file and a short"
+        " global one",
+        change_condition="raise it only together with a lower nested budget, or if Codex raises its"
+        " default (https://developers.openai.com/codex/guides/agents-md)",
+        rerun_after="server/tests/test_agent_rules_budget.py::test_a_root_and_a_nested_file_fit_codexs_limit_together",
+        cannot_see="how much of the limit a person's own global AGENTS.md already takes",
+    ),
+    _row(
+        "NESTED_RULES_BUDGET_BYTES",
+        "python:.lefthook/scripts/agent_rules_budget_check.py:NESTED_RULES_BUDGET_BYTES",
+        unit="bytes",
+        value_display="5000",
+        provenance_kind=ProvenanceKind.REASONED,
+        reason="what the root file's budget leaves of the same Codex limit",
+        change_condition="change it together with AGENTS_MD_BUDGET_BYTES, which it shares the limit"
+        " with",
+        rerun_after="server/tests/test_agent_rules_budget.py::test_a_root_and_a_nested_file_fit_codexs_limit_together",
+        cannot_see="two nested files on one path, which share this budget's room",
+    ),
+    _row(
         "UI_DURATION_CEILING_MS",
         "ts:.lefthook/scripts/ts_motion_check.cjs:UI_DURATION_CEILING_MS",
         unit="ms",
@@ -502,7 +541,7 @@ THRESHOLDS: tuple[ThresholdSpec, ...] = (
         value_display="12",
         provenance_kind=ProvenanceKind.REASONED,
         reason="the same sentence this many times is a wall, whatever varies inside it",
-        change_condition="change it with the grouping rule in CLAUDE.md, which quotes the same"
+        change_condition="change it with the grouping rule in the UX surfaces asset, which quotes the same"
         " number",
         rerun_after='client/src/lib/__tests__/usabilityCheckRepeatedText.test.ts::"stays silent at the threshold, identical or not"',
         cannot_see="whether the rows under it are worth reading",
@@ -515,7 +554,7 @@ THRESHOLDS: tuple[ThresholdSpec, ...] = (
         provenance_kind=ProvenanceKind.REASONED,
         reason="a list this long with no way to narrow it cannot be used, measured on the"
         " prod-shape scenario",
-        change_condition="change it with the filter rule in CLAUDE.md, which quotes the same"
+        change_condition="change it with the filter rule in the UX surfaces asset, which quotes the same"
         " number",
         rerun_after='client/src/lib/__tests__/usabilityCheck.test.ts::"flags a run of cards past the long-list threshold with no way to narrow it"',
         cannot_see="whether the filter a surface offers narrows by anything an operator asks for",
@@ -527,7 +566,7 @@ THRESHOLDS: tuple[ThresholdSpec, ...] = (
         value_display="8",
         provenance_kind=ProvenanceKind.REASONED,
         reason="this many items sharing one shape are records, and records are rows",
-        change_condition="change it with the list-versus-table rule in CLAUDE.md, which quotes"
+        change_condition="change it with the list-versus-table rule in the UX surfaces asset, which quotes"
         " the same number",
         rerun_after='client/src/lib/__tests__/usabilityCheck.test.ts::"flags list items that all repeat a name and four attributes"',
         cannot_see="whether a table would answer the operator's question better than the list",
@@ -539,7 +578,7 @@ THRESHOLDS: tuple[ThresholdSpec, ...] = (
         value_display="5",
         provenance_kind=ProvenanceKind.REASONED,
         reason="a name and three short tags is still a list; a name and four attributes is a row",
-        change_condition="change it with the list-versus-table rule in CLAUDE.md, which quotes"
+        change_condition="change it with the list-versus-table rule in the UX surfaces asset, which quotes"
         " the same number",
         rerun_after='client/src/lib/__tests__/usabilityCheck.test.ts::"flags list items that all repeat a name and four attributes"',
         cannot_see="whether the fields it counted are the ones a reader compares across",
@@ -629,7 +668,7 @@ THRESHOLDS: tuple[ThresholdSpec, ...] = (
         unit="ms",
         value_display="200",
         provenance_kind=ProvenanceKind.NOT_EVALUATED,
-        where="nowhere in code: CLAUDE.md states it as a judgement",
+        where="nowhere in code: the UX surfaces asset states it as a judgement",
         change_condition="measure the wait on real data first; the number is a reading aid,"
         " not a gate",
         rerun_after=_SCAN_TEST,
@@ -642,8 +681,8 @@ THRESHOLDS: tuple[ThresholdSpec, ...] = (
         value_display="12",
         provenance_kind=ProvenanceKind.REASONED,
         reason="past a dozen summaries of equal weight the operator is reading a table",
-        where="nowhere in code: CLAUDE.md states it as a layout rule",
-        change_condition="change it with the layout table in CLAUDE.md, which is where it is read",
+        where="nowhere in code: the UX surfaces asset states it as a layout rule",
+        change_condition="change it with the layout table in the UX surfaces asset, which is where it is read",
         rerun_after=_SCAN_TEST,
         cannot_see="whether the cards are summaries or records",
     ),
