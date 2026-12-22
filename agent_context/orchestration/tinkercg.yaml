@@ -30,8 +30,7 @@ git:
   # would merge a tree's PR at once, untested. Turn it on only once `main`
   # requires checks.
   tree_auto_merge: false
-  # No land_verify_commands yet. The one suite is spikes/render-engine's vitest,
-  # and the primary checkout has no node_modules there, so
-  # `link_ignored_toolchains` has nothing to clone and the command would refuse
-  # every landing. Add `npm --prefix spikes/render-engine test` once that
-  # checkout runs `npm ci` there.
+  # No land_verify_commands yet. The one suite is spikes/render-engine's vitest.
+  # The primary checkout has no node_modules there, which no longer matters: a
+  # tree installs every tracked lockfile it cannot copy (`worktree_environment`),
+  # so `npm --prefix spikes/render-engine test` can be added when it is wanted.

@@ -20,13 +20,26 @@ What runs, per directory with a tracked ``pyproject.toml``:
   made. A project the parent never installed is not one its gates run.
 
 Node dependencies arrive as a clone of the parent checkout's `node_modules`
-(`toolchain_links`), which is right only while the tree's lockfile is the
-parent's. A ticket that adds a dependency changes the lockfile on its branch,
-and a clone of the parent's install lacks it: lor-extract-lore-36's landing
-failed `tsup: command not found` for a devDependency its own lockfile declared.
-So a tracked ``package-lock.json`` that differs from the parent's gets
-``npm ci`` in the tree, from that lockfile, as a Python project gets
-``uv sync``. A lockfile the parent shares costs nothing beyond the clone.
+(`toolchain_links`), which is right only while the parent installed the same
+lockfile at the same path. Every other tracked ``package-lock.json`` gets
+``npm ci`` in the tree, from that lockfile, as a Python project gets ``uv sync``:
+one the ticket changed (lor-extract-lore-36 added tsup, and a clone of main's
+install failed `tsup: command not found`), one it added or moved (lor-what-new-60
+moved `gates/` to `gates/lore_eden_gates/`, the parent had nothing at the new
+path, and the landing ran without a parser), and one the parent never
+installed. A lockfile is a declaration, so whatever the parent happens to hold
+does not decide whether it is honoured. These run whether or not the workspace
+stores its own steps, and before them.
+
+After installing, every tracked lockfile must have its `node_modules` and every
+detected Python project its `.venv`; a tree that lacks one is reported not ok,
+naming the paths (`EnvironmentReport.missing`), rather than handed to a suite
+that would report the gap as test failures no agent can fix.
+
+An unlocked Python project's ``uv venv`` is seeded with pip, setuptools and
+wheel, as a ``python -m venv`` is, and gets its declared ``[build-system]
+requires``: a test that builds the project's wheel offline runs ``python -m pip``
+with them (lor-what-new-60's 11 errors).
 
 A workspace whose repository needs something else stores its own steps
 (`Workspace.worktree_setup_json`), and they replace the detected ones whole.
@@ -64,6 +77,7 @@ from loregarden.services.toolchain_links import (
     NODE_LOCK,
     ManifestListingFailed,
     git_dir,
+    parent_install_serves,
     tracked_manifests,
 )
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
@@ -140,7 +154,7 @@ class StepOutcome(BaseModel):
 
 
 class EnvironmentReport(BaseModel):
-    """What provisioning a tree did. ``ok`` is false only when a step failed."""
+    """What provisioning a tree did. ``ok`` is false when a step failed or a declared install is missing."""
 
     ok: bool
     fingerprint: str = ""
@@ -150,6 +164,8 @@ class EnvironmentReport(BaseModel):
     """True when the tree's record already covered these steps and nothing ran."""
     detail: str = ""
     at: float = 0.0
+    missing: list[str] = Field(default_factory=list)
+    """Paths the tree's manifests declare and nothing provided, relative to the tree."""
 
     @property
     def failed_step(self) -> StepOutcome | None:
@@ -160,6 +176,11 @@ class EnvironmentReport(BaseModel):
         if self.ok:
             return ""
         failed = self.failed_step
+        if failed is None and self.missing:
+            return (
+                f"the tree lacks {', '.join(self.missing)}, which its tracked manifests declare "
+                "and neither a copy of the parent checkout's install nor an install step provided"
+            )
         if failed is None:
             return f"the tree's environment could not be planned: {self.detail}"
         return (
@@ -176,12 +197,37 @@ class _Plan:
     #: What the steps leave behind, where that is known: the record is trusted
     #: only while every one of these exists.
     outputs: list[Path] = field(default_factory=list)
+    #: What the tree must hold once prepared, however it arrives (a copy of the
+    #: parent's, or a step): checked after every preparation.
+    declared: list[Path] = field(default_factory=list)
 
 
 def provision_worktree(
     workspace: Workspace | None, repo_path: Path, tree: Path
 ) -> EnvironmentReport:
-    """Install ``tree``'s language environments, unless its record says they are current."""
+    """Install ``tree``'s language environments, unless its record says they are current.
+
+    Then check the tree has every one its manifests declare: whatever the steps
+    reported, a missing one makes the report not ok.
+    """
+    report, plan = _provisioned(workspace, repo_path, tree)
+    if plan is None or not report.ok:
+        return report
+    missing = _missing(plan, tree)
+    if not missing:
+        return report
+    logger.warning(
+        "Worktree %s lacks %s after provisioning; whatever needs them will fail, so the tree "
+        "is reported not ready",
+        tree,
+        ", ".join(missing),
+    )
+    return report.model_copy(update={"ok": False, "missing": missing})
+
+
+def _provisioned(
+    workspace: Workspace | None, repo_path: Path, tree: Path
+) -> tuple[EnvironmentReport, _Plan | None]:
     try:
         plan = _plan(workspace, repo_path, tree)
     except (ValidationError, ValueError) as exc:
@@ -191,16 +237,18 @@ def provision_worktree(
             tree,
             exc,
         )
-        return EnvironmentReport(
+        report = EnvironmentReport(
             ok=False, source=WorktreeSetupSource.WORKSPACE, detail=str(exc), at=time.time()
         )
+        return report, None
     except ManifestListingFailed as exc:
         logger.warning("Could not tell what %s needs installed, so nothing was: %s", tree, exc)
-        return EnvironmentReport(
+        report = EnvironmentReport(
             ok=False, source=WorktreeSetupSource.DETECTED, detail=str(exc), at=time.time()
         )
+        return report, None
     if not plan.steps:
-        return EnvironmentReport(ok=True, source=WorktreeSetupSource.NONE, at=time.time())
+        return EnvironmentReport(ok=True, source=WorktreeSetupSource.NONE, at=time.time()), plan
     fingerprint = _fingerprint(plan)
     stamp_path = _stamp_path(tree)
     previous = _read_stamp(stamp_path)
@@ -210,7 +258,7 @@ def provision_worktree(
         and all(output.exists() for output in plan.outputs)
     ):
         if previous.ok or time.time() - previous.at < _RETRY_FAILED_AFTER_SECONDS:
-            return previous.model_copy(update={"reused": True})
+            return previous.model_copy(update={"reused": True}), plan
     report = _run(plan, tree, fingerprint)
     if stamp_path is not None:
         try:
@@ -233,7 +281,7 @@ def provision_worktree(
             failed.returncode,
             failed.output_tail,
         )
-    return report
+    return report, plan
 
 
 def stamped_report(tree: Path) -> EnvironmentReport | None:
@@ -248,16 +296,27 @@ def detected_steps(repo_path: Path, tree: Path) -> list[WorktreeSetupStep]:
 
 def _plan(workspace: Workspace | None, repo_path: Path, tree: Path) -> _Plan:
     stored = parse_setup_steps(workspace.worktree_setup_json) if workspace else []
-    if stored:
-        for step in stored:
-            step.runs_in(tree)
-        manifests = [
-            tree / step.dir / name
-            for step in stored
-            for name in (_PYPROJECT, _UV_LOCK, _POETRY_LOCK, _PYTHON_VERSION)
-        ]
-        return _Plan(steps=stored, source=WorktreeSetupSource.WORKSPACE, manifests=manifests)
-    return _detected(repo_path, tree)
+    if not stored:
+        return _detected(repo_path, tree)
+    for step in stored:
+        step.runs_in(tree)
+    # The node installs are loregarden's whatever the workspace stores, as the
+    # clones of the parent's are: a stored script that installs only the paths it
+    # knew of would leave a moved project without one. They run first, so a
+    # script that installs only what is absent finds them done.
+    node = _node_plan(repo_path, tree, set(_tracked(tree, (NODE_LOCK,))))
+    manifests = [
+        tree / step.dir / name
+        for step in stored
+        for name in (_PYPROJECT, _UV_LOCK, _POETRY_LOCK, _PYTHON_VERSION)
+    ]
+    return _Plan(
+        steps=[*node.steps, *stored],
+        source=WorktreeSetupSource.WORKSPACE,
+        manifests=[*node.manifests, *manifests],
+        outputs=node.outputs,
+        declared=node.declared,
+    )
 
 
 def _detected(repo_path: Path, tree: Path) -> _Plan:
@@ -277,9 +336,27 @@ def _detected(repo_path: Path, tree: Path) -> _Plan:
             # Every detected step installs into the project's own `.venv`
             # (uv's default, poetry's with `POETRY_VIRTUALENVS_IN_PROJECT`).
             outputs.append(tree / project / _VENV)
+    node = _node_plan(repo_path, tree, tracked)
+    steps.extend(node.steps)
+    return _Plan(
+        steps=steps,
+        source=WorktreeSetupSource.DETECTED if steps else WorktreeSetupSource.NONE,
+        manifests=[*manifests, *node.manifests],
+        outputs=[*outputs, *node.outputs],
+        declared=[*outputs, *node.declared],
+    )
+
+
+def _node_plan(repo_path: Path, tree: Path, tracked: set[str]) -> _Plan:
+    """An `npm ci` for each tracked lockfile a copy of the parent's install cannot serve."""
+    steps: list[WorktreeSetupStep] = []
+    manifests: list[Path] = []
+    outputs: list[Path] = []
+    declared: list[Path] = []
     for lock in sorted(path for path in tracked if Path(path).name == NODE_LOCK):
         project = Path(lock).parent
-        if not _node_lock_diverged(project, repo_path, tree):
+        declared.append(tree / project / _NODE_MODULES)
+        if parent_install_serves(project, repo_path, tree):
             continue
         where = "" if str(project) == "." else str(project)
         steps.append(WorktreeSetupStep(dir=where, command=_NPM_CI))
@@ -287,32 +364,18 @@ def _detected(repo_path: Path, tree: Path) -> _Plan:
         outputs.append(tree / project / _NODE_MODULES)
     return _Plan(
         steps=steps,
-        source=WorktreeSetupSource.DETECTED if steps else WorktreeSetupSource.NONE,
+        source=WorktreeSetupSource.DETECTED,
         manifests=manifests,
         outputs=outputs,
+        declared=declared,
     )
 
 
-def _node_lock_diverged(project: Path, repo_path: Path, tree: Path) -> bool:
-    """Whether ``project``'s lockfile in ``tree`` is not the one the parent installed from.
-
-    Only a project the parent installed: as with an unlocked Python project, one
-    the parent never installed is not one its gates run. A lockfile the parent
-    does not have (the ticket added the project) diverges.
-    """
-    if not (repo_path / project / _NODE_MODULES).is_dir():
-        return False
-    ours = tree / project / NODE_LOCK
-    theirs = repo_path / project / NODE_LOCK
-    try:
-        return not theirs.is_file() or ours.read_bytes() != theirs.read_bytes()
-    except OSError:
-        logger.warning(
-            "Could not compare %s with the parent's; installing from it to be sure",
-            ours,
-            exc_info=True,
-        )
-        return True
+def _missing(plan: _Plan, tree: Path) -> list[str]:
+    """What the tree's manifests declare and it does not have, relative to the tree."""
+    return sorted(
+        str(path.relative_to(tree)) for path in {*plan.declared, *plan.outputs} if not path.is_dir()
+    )
 
 
 def _project_steps(
@@ -341,14 +404,28 @@ def _project_steps(
         return steps
     if not (repo_path / project / _VENV).is_dir():
         return []
-    extras = _extras(tree / project / _PYPROJECT)
-    target = f".[{','.join(extras)}]" if extras else "."
-    return [
-        WorktreeSetupStep(dir=where, command=("uv", "venv", "--allow-existing", _VENV)),
+    declared = _declared(tree / project / _PYPROJECT)
+    target = f".[{','.join(declared.extras)}]" if declared.extras else "."
+    # `--seed`: pip, setuptools and wheel, as `python -m venv` gives every other
+    # `.venv`; lor-what-new-60's wheel-build tests run `python -m pip`.
+    steps = [
+        WorktreeSetupStep(dir=where, command=("uv", "venv", "--seed", "--allow-existing", _VENV))
+    ]
+    if declared.build_requires:
+        # A `uv venv` has no setuptools; what the project declares it builds
+        # with goes in, so a test that builds its wheel offline finds it.
+        steps.append(
+            WorktreeSetupStep(
+                dir=where,
+                command=("uv", "pip", "install", "--python", _VENV, *declared.build_requires),
+            )
+        )
+    steps.append(
         WorktreeSetupStep(
             dir=where, command=("uv", "pip", "install", "--python", _VENV, "-e", target)
-        ),
-    ]
+        )
+    )
+    return steps
 
 
 class _ProjectTable(BaseModel):
@@ -359,21 +436,39 @@ class _ProjectTable(BaseModel):
     )
 
 
-class _Pyproject(BaseModel):
+class _BuildSystem(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
+    requires: list[str] = Field(default_factory=list)
+
+
+class _Pyproject(BaseModel):
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
     project: _ProjectTable = Field(default_factory=_ProjectTable)
+    build_system: _BuildSystem = Field(default_factory=_BuildSystem, alias="build-system")
 
 
-def _extras(pyproject: Path) -> list[str]:
+@dataclass(frozen=True)
+class _Declared:
+    extras: list[str]
+    build_requires: list[str]
+
+
+def _declared(pyproject: Path) -> _Declared:
     try:
         parsed = _Pyproject.model_validate(tomllib.loads(pyproject.read_text(encoding="utf-8")))
     except (OSError, tomllib.TOMLDecodeError, ValidationError):
         logger.warning(
-            "Could not read extras from %s; installing it without them", pyproject, exc_info=True
+            "Could not read extras and build requirements from %s; installing it without them",
+            pyproject,
+            exc_info=True,
         )
-        return []
-    return sorted(parsed.project.optional_dependencies)
+        return _Declared(extras=[], build_requires=[])
+    return _Declared(
+        extras=sorted(parsed.project.optional_dependencies),
+        build_requires=list(parsed.build_system.requires),
+    )
 
 
 def _tracked(tree: Path, names: tuple[str, ...]) -> list[str]:
