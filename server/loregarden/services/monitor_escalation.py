@@ -31,6 +31,7 @@ from loregarden.models.domain import (
     WorkItemType,
     Workspace,
 )
+from loregarden.services.escalation_lifecycle import reopen_if_sweep_closed
 from loregarden.services.tickets.ticket_growth_guard import (
     MAX_DESCRIPTION_CHARS,
     DescriptionCapError,
@@ -287,6 +288,7 @@ def _upsert_group(
     description = _build_description(title=title, findings=findings)
     existing = resolve_ticket_id(session, bug_legacy, workspace_id=workspace.id)
     if existing is not None:
+        reopen_if_sweep_closed(session, existing, title=title)
         _refresh_bug(session, existing, description=description)
         return
     _create_bug(
