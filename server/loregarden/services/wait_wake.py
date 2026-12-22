@@ -81,27 +81,53 @@ def due_waits(session: Session, *, now: datetime | None = None) -> list[_Due]:
     return due
 
 
-def _wake(session: Session, due: _Due) -> str:
-    """Wake one ticket and commit; its external id."""
-    wait = session.get(TicketWait, due.wait_id)
-    ticket = session.get(Ticket, due.ticket_id)
-    if wait is None or ticket is None:
-        raise LookupError(f"wait {due.wait_id} or its ticket {due.ticket_id} is gone")
+class WaitNotOpen(LookupError):
+    """The wait is settled, gone, or its ticket is no longer parked: nothing to wake."""
+
+
+def wake_wait(
+    session: Session,
+    wait_id: str,
+    *,
+    how: WaitSettlement,
+    decision: OrchestratorDecision,
+    actor: str,
+) -> Ticket:
+    """Wake the ticket an open wait holds, settle the wait ``how``, and commit.
+
+    The one door both the sweep and a person's "wake now" go through, so the
+    two leave the same record: the ticket in the backlog with its state handed
+    back to the workflow, and a decision naming what it waited for. Nothing is
+    started.
+    """
+    wait = session.get(TicketWait, wait_id)
+    ticket = session.get(Ticket, wait.ticket_id) if wait is not None else None
+    if wait is None or ticket is None or wait.settled_at is not None:
+        raise WaitNotOpen(f"wait {wait_id} is not open")
+    if ticket.state is not TicketState.PARKED:
+        raise WaitNotOpen(f"{ticket.external_id} is {ticket.state.value}, not parked")
     reason = wait.reason
-    choose(session, ticket, TicketState.BACKLOG, actor=WAKE_ACTOR, wait_settled=due.how)
+    choose(session, ticket, TicketState.BACKLOG, actor=actor, wait_settled=how)
     # Back to the workflow: a woken ticket is not one a person pinned.
     ticket.state_locked = False
     session.add(ticket)
     record_orchestrator_decision(
         session,
         ticket,
-        decision=due.decision,
+        decision=decision,
         stage_key=ticket.workflow_stage_key,
         reason=f"woke: {ticket.external_id} — {reason}",
-        evidence={"wait_id": wait.id, "settled_how": due.how.value},
+        evidence={"wait_id": wait.id, "settled_how": how.value, "actor": actor},
     )
     session.commit()
-    return ticket.external_id
+    return ticket
+
+
+def _wake(session: Session, due: _Due) -> str:
+    """Wake one due ticket; its external id."""
+    return wake_wait(
+        session, due.wait_id, how=due.how, decision=due.decision, actor=WAKE_ACTOR
+    ).external_id
 
 
 def wake_due_waits(session: Session, *, now: datetime | None = None) -> list[str]:
