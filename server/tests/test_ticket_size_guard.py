@@ -33,10 +33,12 @@ from types import SimpleNamespace
 import pytest
 from loregarden.models.domain import (
     Ticket,
+    TicketState,
     UpdateTicketRequest,
     WorkItemType,
     Workspace,
 )
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services import monitor_escalation
 from loregarden.services.acceptance_criteria import (
     MAX_ACCEPTANCE_CRITERIA,
@@ -1376,6 +1378,23 @@ def test_the_census_counts_every_ticket_over_a_write_cap(isolated_db, ws):
 
         # `created_at`, not `updated_at`: see the invariant test below.
         assert by_ticket[over_criteria.id].entered_at == over_criteria.created_at
+
+
+@pytest.mark.parametrize("state", list(TicketState))
+def test_only_an_open_ticket_over_a_cap_is_a_violation(isolated_db, ws, state):
+    """Nobody splits finished work, so a closed ticket over a cap is history that
+    would hold the escalation bug open forever (58 of 93 live ones were)."""
+    with Session(isolated_db) as session:
+        over = make_ticket(
+            session, workspace_id=ws.id, external_id="proj-closed", parent_ticket_id=ws.milestone_id
+        )
+        over.acceptance_criteria_json = serialize_criteria(_criteria(MAX_ACCEPTANCE_CRITERIA + 1))
+        over.state = state
+        session.add(over)
+        session.commit()
+        reported = over.id in {v.ticket_id for v in tickets_over_a_write_cap(session)}
+
+        assert reported is (state not in CLOSED_TICKET_STATES)
 
 
 def test_a_ticket_over_both_caps_is_one_violation_naming_both(isolated_db, ws):

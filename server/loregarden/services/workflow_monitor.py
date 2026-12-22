@@ -164,6 +164,23 @@ def _runs(session: Session, ticket_id: str | None) -> list[AgentRun]:
     return list(session.exec(statement).all())
 
 
+def _runs_of_open_tickets(session: Session, runs: list[AgentRun]) -> list[AgentRun]:
+    """The runs whose ticket is still open.
+
+    Thrash and repeat counts are lifetime tallies, so a finished ticket that once
+    thrashed would hold its finding forever, and its escalation bug could never
+    read clear: 84 of the 111 findings on the live database (2026-12-22) were
+    on closed tickets, some done 105 days. Like the cursor, group and block
+    detectors, these report only work that can still go wrong.
+    """
+    closed = set(
+        session.exec(
+            select(Ticket.id).where(col(Ticket.state).in_(list(CLOSED_TICKET_STATES)))
+        ).all()
+    )
+    return [run for run in runs if run.ticket_id not in closed]
+
+
 def _detect_stage_thrash(runs: list[AgentRun], stats: DurationStats) -> list[MonitorFinding]:
     """One agent attempted one stage of one orchestration run far more than the baseline.
 
@@ -621,10 +638,11 @@ def scan(session: Session, *, ticket_id: str | None = None) -> list[MonitorFindi
     """
     runs = _runs(session, ticket_id)
     stats = cached_duration_stats(session)
+    open_runs = _runs_of_open_tickets(session, runs)
 
     findings = [
-        *_detect_stage_thrash(runs, stats),
-        *_detect_unbudgeted_repeats(runs),
+        *_detect_stage_thrash(open_runs, stats),
+        *_detect_unbudgeted_repeats(open_runs),
         *_detect_stalled_runs(runs, stats),
         *_detect_stale_cursors(session, ticket_id),
         *_detect_emptied_groups(session, ticket_id),
