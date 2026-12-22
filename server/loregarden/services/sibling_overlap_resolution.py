@@ -25,6 +25,18 @@ logger = logging.getLogger(__name__)
 WAIT_REFUSED_PREFIX = "Could not wait for the overlapping siblings:"
 
 
+#: What a rejected park leaves when its check could not run: it names no sibling, so
+#: there is nothing to wait for. Before, the reject linked nothing and requeued the
+#: stage, which met the same unreadable check and parked again within seconds
+#: (blob-mesh-surface-154, rejected twice on 2026-12-22, re-parked each time).
+CHECK_UNAVAILABLE_HOLD = (
+    "Held by a person: the sibling file-claim check could not run, so there is no "
+    "sibling to wait for. Order the siblings by hand (link this ticket to wait for "
+    "them on the ticket page), then requeue the ticket; or approve Run anyway on the "
+    "next park."
+)
+
+
 class SiblingOverlapPark(BaseModel):
     """What an overlap park's approval carries in `tool_input_json`."""
 
@@ -40,6 +52,15 @@ def is_sibling_overlap_park(approval: Approval) -> bool:
         approval.kind is ApprovalKind.STAGE_PARK
         and approval.tool_name == StageParkReason.SIBLING_OVERLAP
     )
+
+
+def names_no_sibling(approval: Approval) -> bool:
+    """Whether an overlap park was raised because the check could not run.
+
+    `sibling_overlap_park._park_unavailable` is the one writer of an empty list:
+    a refused ordering always names the siblings it refused.
+    """
+    return not SiblingOverlapPark.model_validate_json(approval.tool_input_json).sibling_ids
 
 
 def wait_for_siblings(session: Session, ticket: Ticket, approval: Approval) -> None:
