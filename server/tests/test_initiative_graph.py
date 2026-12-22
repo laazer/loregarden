@@ -782,6 +782,29 @@ def test_an_agent_may_not_turn_back_on_what_the_operator_turned_off(
     assert on.status_code == 200 and on.json()["autopilot"]["enabled"] is True
 
 
+def test_an_agent_may_say_on_to_what_the_operator_turned_back_on(db_session, workspaces, queue):
+    """The operator's off counts only while it is off: once the operator turns it on
+    again, an agent repeating "on" is not undoing anything."""
+    initiative = _on_with_ready_work(db_session, workspaces[0])
+    set_autopilot(db_session, initiative.id, AutopilotUpdate(enabled=False), actor="human")
+    set_autopilot(db_session, initiative.id, AutopilotUpdate(enabled=True), actor="human")
+
+    assert _agent_turns_it_on(db_session, initiative)["enabled"] is True
+
+
+def test_an_agent_turning_it_off_leaves_the_operators_cap_alone(db_session, workspaces, queue):
+    initiative = _on_with_ready_work(db_session, workspaces[0])
+    set_autopilot(db_session, initiative.id, AutopilotUpdate(max_parallel=4), actor="human")
+
+    _call(
+        db_session,
+        "loregarden_set_initiative_autopilot",
+        {"initiative_id": initiative.external_id, "enabled": False},
+    )
+
+    assert db_session.get(InitiativePlan, initiative.id).max_parallel == 4
+
+
 def test_an_agent_may_not_turn_back_on_what_its_timer_stopped(db_session, workspaces, queue):
     """The same thread restarted it minutes after it 'ran for its 12h', twice in a day."""
     lanes, _ = queue

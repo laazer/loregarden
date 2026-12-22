@@ -541,6 +541,20 @@ def test_a_publish_already_running_is_asked_again_rather_than_run_twice():
     assert tree_publish_scheduler._AGAIN == {"root-1"}
 
 
+def test_one_ask_again_buys_exactly_one_more_publish():
+    tree_publish_scheduler._AGAIN.add("root-1")
+    publishes: list[str] = []
+
+    def publish_once(root_id, _ws):
+        assert len(publishes) < 3, "the ask was never consumed"
+        publishes.append(root_id)
+
+    with mock.patch.object(tree_publish_scheduler, "_publish_once", side_effect=publish_once):
+        tree_publish_scheduler.run_tree_publish("root-1", "ws-1")
+
+    assert publishes == ["root-1", "root-1"]
+
+
 def test_a_publish_is_marked_running_before_it_starts():
     seen: list[bool] = []
     with mock.patch.object(
