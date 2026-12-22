@@ -47,7 +47,12 @@ from loregarden.services.git.git_merge_noco import (
     rev,
 )
 from loregarden.services.integration_branch_moves import mover
-from loregarden.services.land_verification import LandVerifier, VerifyOutcome, land_verifier
+from loregarden.services.land_verification import (
+    LandVerifier,
+    VerifyOutcome,
+    current_inputs,
+    land_verifier,
+)
 from loregarden.services.landing_carried_work import empty_landing
 from loregarden.services.landing_race import (
     LANDING_SWAP_ATTEMPTS,
@@ -155,6 +160,7 @@ def _filing(
             target=target,
             candidate_sha=candidate,
             outcome=outcome,
+            inputs=verifier.inputs,
             tips=candidate_tips(repo_root, candidate),
         )
         return outcome
@@ -418,11 +424,16 @@ def _ready_to_merge(
     failed = _refresh_branch(repo_root, branch, target)
     if failed is not None:
         return failed
-    return _refusal_standing(session, ticket, repo_root, branch, target)
+    return _refusal_standing(session, ticket, workspace, repo_root, branch, target)
 
 
 def _refusal_standing(
-    session: Session, ticket: Ticket, repo_root: Path, branch: str, target: str
+    session: Session,
+    ticket: Ticket,
+    workspace: Workspace,
+    repo_root: Path,
+    branch: str,
+    target: str,
 ) -> LandResult | None:
     """A failure, without running the suite, when it already refused these tips.
 
@@ -437,7 +448,12 @@ def _refusal_standing(
     if not target_sha or not source_sha:
         return None
     standing = refusal_at_tips(
-        session, ticket, repo_root, target_sha=target_sha, source_sha=source_sha
+        session,
+        ticket,
+        repo_root,
+        target_sha=target_sha,
+        source_sha=source_sha,
+        inputs=lambda: current_inputs(session, ticket, workspace),
     )
     if standing is None:
         return None
@@ -447,10 +463,12 @@ def _refusal_standing(
         target=target,
         detail=(
             f"Land verification already refused {branch} at {source_sha[:12]} onto {target} at "
-            f"{target_sha[:12]}, and neither has moved since. Its output is the latest Land "
-            "verification receipt on the Outputs tab. Commit a fix to the branch (or let the "
-            "target move) and land again; re-running the suite on the same tree cannot "
-            "answer differently."
+            f"{target_sha[:12]}, and nothing it ran on has changed since: neither tip, nor the "
+            "verify commands, the fix-coverage record, the worktree setup, loregarden's tree "
+            "preparation, the primary checkout's installs or the machine's tools. Its output is "
+            "the latest Land verification receipt on the Outputs tab. Commit a fix to the "
+            "branch (or change whichever of those was wrong) and land again; re-running the "
+            "suite on the same inputs cannot answer differently."
         ),
         verification_refusal=_standing_verdict(standing),
     )
@@ -526,7 +544,12 @@ def landing_would_succeed(session: Session, ticket: Ticket, workspace: Workspace
         # clean, and `land_ticket` would refuse it again.
         return False
     standing = refusal_at_tips(
-        session, ticket, repo_root, target_sha=target_sha, source_sha=source_sha
+        session,
+        ticket,
+        repo_root,
+        target_sha=target_sha,
+        source_sha=source_sha,
+        inputs=lambda: current_inputs(session, ticket, workspace),
     )
     if standing is not None:
         # The same again (2284): land verification already refused this exact

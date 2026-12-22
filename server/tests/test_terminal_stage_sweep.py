@@ -369,6 +369,8 @@ def test_a_landing_verified_again_on_refused_tips_is_reported(session, parked):
         target=receipt["target"],
         candidate_sha=receipt["candidate_sha"],
         outcome=VerifyOutcome(ok=False, outcome=GateOutcome.FAILED),
+        # Against the inputs the first refusal recorded: nothing changed.
+        inputs=receipt["input_parts"],
     )
     session.commit()
 
