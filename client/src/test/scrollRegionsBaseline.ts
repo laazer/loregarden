@@ -581,9 +581,9 @@ export const BASELINE: readonly BaselineEntry[] = [
     note: "tab stop in the subtree: <button> components/instances/WorkspaceIntegrationPanel.tsx:103 (gated on runtime state)",
   },
   {
-    selector: ".app-action-bar-notes",
+    selector: ".app-action-bar-strip",
     reason: "focusable-descendant",
-    note: "tab stop in the subtree: <button> components/chat/ComposerNotes.tsx:25",
+    note: "tab stop in the subtree: <Button> components/chat/ComposerStrip.tsx:23",
   },
   {
     selector: ".artifact-tab-body",

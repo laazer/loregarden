@@ -1,13 +1,9 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { useDebounced } from "./useDebounced";
 
-import {
-  composerApi,
-  type ComposerNote,
-  type EditorPathMatch,
-} from "../api/composerApi";
+import { composerApi, type EditorPathMatch } from "../api/composerApi";
 import { api } from "../api/client";
 import { agentPlanRequestMessage } from "../components/chat/primitives/agentPlan";
 import {
@@ -61,7 +57,7 @@ const EMPTY_ACTIONS: ComposerCommandActions = {};
 export interface UseComposerCommandsOptions {
   value: string;
   onChange: (value: string) => void;
-  /** Workspace the `@` picker searches and notes belong to. "" disables both. */
+  /** Workspace the `@` picker searches. "" disables it. */
   workspaceSlug: string;
   /** Conversation identity for `/queue`; null when this surface cannot queue. */
   queueKey: string | null;
@@ -76,8 +72,6 @@ export interface UseComposerCommandsOptions {
    * are left out of the menu entirely rather than offered and ignored.
    */
   skillsEnabled?: boolean;
-  /** Start a fresh conversation and send into it; omit to hide that note action. */
-  onSendInNewChat?: (content: string) => void;
   /** Optional builtins that need host context (ticket, archive, approvals). */
   actions?: ComposerCommandActions;
 }
@@ -99,15 +93,6 @@ export interface ComposerCommandsBinding {
   handleKeyDown: (event: React.KeyboardEvent<ComposerInput>) => boolean;
   /** Interpret the draft and act. Returns true when it handled the send. */
   submit: () => boolean;
-  notes: ComposerNote[];
-  /** A `/note` with no text yet — persisted once it has some. */
-  draftNote: string | null;
-  setDraftNote: (body: string | null) => void;
-  saveNote: (body: string) => void;
-  updateNote: (id: string, body: string) => void;
-  deleteNote: (id: string) => void;
-  sendNote: (note: ComposerNote) => void;
-  sendNoteInNewChat: ((note: ComposerNote) => void) | null;
   queued: QueuedComposerMessage[];
   cancelQueued: (id: string) => void;
   /** Commands listed by `/help`, or null when the strip is closed. */
@@ -119,8 +104,7 @@ export interface ComposerCommandsBinding {
  * `/` commands and `@` references for one composer.
  *
  * Owns the completion menu, what a leading `/command` means at send time, the
- * `/queue` drain, and the `/note` post-its. The composer keeps its draft; this
- * only rewrites it when a completion is accepted.
+ * `/queue` drain. The composer keeps its draft; this only rewrites it when a completion is accepted.
  */
 export function useComposerCommands({
   value,
@@ -129,16 +113,13 @@ export function useComposerCommands({
   queueKey,
   isBusy,
   onSend,
-  onSendInNewChat,
   skillsEnabled = false,
   actions = EMPTY_ACTIONS,
 }: UseComposerCommandsOptions): ComposerCommandsBinding {
-  const qc = useQueryClient();
   const inputRef = useRef<ComposerInput | null>(null);
   const [caret, setCaret] = useState(0);
   const [dismissed, setDismissed] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
-  const [draftNote, setDraftNote] = useState<string | null>(null);
   const [helpCommands, setHelpCommands] = useState<ComposerCommand[] | null>(null);
   // Set when a completion rewrites the draft; applied once React has rendered
   // the new value, or the browser drops the caret at the end of the text.
@@ -157,13 +138,12 @@ export function useComposerCommands({
   });
   // A command whose prerequisite is missing is left out rather than offered and
   // ignored — the same rule the skills follow. `/queue` needs a conversation to
-  // queue into; `/note` needs a workspace to belong to.
+  // queue into.
   const available = useMemo(() => {
     const supported: Record<string, boolean> = {
       help: true,
       clear: true,
       queue: Boolean(queueKey),
-      note: Boolean(workspaceSlug),
       new: Boolean(actions.onNewChat),
       fork: Boolean(actions.onFork),
       orchestrate: Boolean(actions.onOrchestrate),
@@ -180,7 +160,6 @@ export function useComposerCommands({
     return BUILTIN_COMMANDS.filter((command) => supported[command.name] ?? true);
   }, [
     queueKey,
-    workspaceSlug,
     actions.onNewChat,
     actions.onFork,
     actions.onOrchestrate,
@@ -204,32 +183,6 @@ export function useComposerCommands({
     queryFn: () => composerApi.editorSearch(workspaceSlug, settledMention ?? ""),
     enabled: Boolean(workspaceSlug) && settledMention !== null,
     staleTime: 30_000,
-  });
-
-  const notesQuery = useQuery({
-    queryKey: ["composer-notes", workspaceSlug],
-    queryFn: () => composerApi.notes(workspaceSlug),
-    enabled: Boolean(workspaceSlug),
-  });
-  const invalidateNotes = useCallback(() => {
-    qc.invalidateQueries({ queryKey: ["composer-notes", workspaceSlug] });
-  }, [qc, workspaceSlug]);
-
-  const createNote = useMutation({
-    meta: { errorTitle: "Save note" },
-    mutationFn: (body: string) => composerApi.createNote(workspaceSlug, body),
-    onSuccess: invalidateNotes,
-  });
-  const patchNote = useMutation({
-    meta: { errorTitle: "Update note" },
-    mutationFn: ({ id, ...body }: { id: string; body?: string; mark_sent?: boolean }) =>
-      composerApi.updateNote(workspaceSlug, id, body),
-    onSuccess: invalidateNotes,
-  });
-  const removeNote = useMutation({
-    meta: { errorTitle: "Delete note" },
-    mutationFn: (id: string) => composerApi.deleteNote(workspaceSlug, id),
-    onSuccess: invalidateNotes,
   });
 
   const items = useMemo<ComposerMenuItem[]>(() => {
@@ -362,12 +315,6 @@ export function useComposerCommands({
         enqueue(queueKey, text);
         reset();
         return true;
-      case "note":
-        // `/note` with no text opens an empty post-it to type into; it persists
-        // once it has something to persist.
-        setDraftNote(text);
-        reset();
-        return true;
       case "new":
         actions.onNewChat?.();
         reset();
@@ -429,32 +376,6 @@ export function useComposerCommands({
     if (next) sendRef.current(next.content, next.skill);
   }, [queueKey, isBusy, queued.length, dequeue]);
 
-  const saveNote = useCallback(
-    (body: string) => {
-      const text = body.trim();
-      if (!text || !workspaceSlug) return;
-      createNote.mutate(text);
-      setDraftNote(null);
-    },
-    [createNote, workspaceSlug],
-  );
-
-  const sendNote = useCallback(
-    (note: ComposerNote) => {
-      onSend(note.body, "");
-      patchNote.mutate({ id: note.id, mark_sent: true });
-    },
-    [onSend, patchNote],
-  );
-
-  const sendNoteInNewChat = useMemo(() => {
-    if (!onSendInNewChat) return null;
-    return (note: ComposerNote) => {
-      onSendInNewChat(note.body);
-      patchNote.mutate({ id: note.id, mark_sent: true });
-    };
-  }, [onSendInNewChat, patchNote]);
-
   return {
     inputRef,
     items,
@@ -467,14 +388,6 @@ export function useComposerCommands({
     handleChange,
     handleKeyDown,
     submit,
-    notes: notesQuery.data ?? [],
-    draftNote,
-    setDraftNote,
-    saveNote,
-    updateNote: (id, body) => patchNote.mutate({ id, body }),
-    deleteNote: (id) => removeNote.mutate(id),
-    sendNote,
-    sendNoteInNewChat,
     queued,
     cancelQueued: (id) => {
       if (queueKey) removeQueued(queueKey, id);
