@@ -32,6 +32,7 @@ from loregarden.models.domain import Ticket, TicketState, WorkItemType
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.tickets.ticket_rollup import has_children, reconcile_ancestors
 from loregarden.services.tickets.ticket_service import TicketService
+from sqlmodel import Session
 
 
 def _subtree(session) -> tuple[Ticket, Ticket, Ticket]:
@@ -211,3 +212,67 @@ def test_gaining_a_child_moves_ownership(db_session, instances_exist):
         parent_ticket_id=capability.id,
     )
     assert has_children(db_session, fresh.id) is False
+
+
+# ---- what a read writes, and when --------------------------------------
+
+
+def _stored_state(session, ticket: Ticket) -> TicketState:
+    """The row as another connection sees it: committed, or not there at all."""
+    with Session(session.get_bind()) as other:
+        stored = other.get(Ticket, ticket.id)
+        assert stored is not None
+        return stored.state
+
+
+def test_a_leaf_whose_state_moves_on_read_commits_it_and_carries_its_parent(
+    db_session, instances_exist
+):
+    capability, task, _sibling = instances_exist
+    _set_child_state(db_session, capability, task, TicketState.IN_PROGRESS)
+    assert capability.state == TicketState.IN_PROGRESS
+
+    returned = OrchestrationService(db_session).reconcile_ticket(task)
+
+    assert returned is task
+    assert _stored_state(db_session, task) == TicketState.BACKLOG
+    assert _stored_state(db_session, capability) == TicketState.BACKLOG
+
+
+def test_a_read_that_repairs_only_the_stage_cursor_commits_it(db_session, instances_exist):
+    _capability, task, _sibling = instances_exist
+    expected = task.workflow_stage_key
+    task.workflow_stage_key = "no-such-stage"
+    db_session.add(task)
+    db_session.commit()
+
+    OrchestrationService(db_session).reconcile_ticket(task)
+
+    assert task.state == TicketState.BACKLOG
+    with Session(db_session.get_bind()) as other:
+        stored = other.get(Ticket, task.id)
+        assert stored is not None
+        assert (stored.state, stored.workflow_stage_key) == (TicketState.BACKLOG, expected)
+
+
+def test_a_read_asked_not_to_commit_leaves_the_row_as_it_was(db_session, instances_exist):
+    _capability, task, _sibling = instances_exist
+    task.state = TicketState.IN_PROGRESS
+    db_session.add(task)
+    db_session.commit()
+
+    OrchestrationService(db_session).reconcile_ticket(task, commit=False)
+
+    assert task.state == TicketState.BACKLOG
+    assert _stored_state(db_session, task) == TicketState.IN_PROGRESS
+
+
+def test_a_ticket_with_its_workflow_turned_off_is_returned_untouched(db_session, instances_exist):
+    _capability, task, _sibling = instances_exist
+    task.workflow_disabled = True
+    task.state = TicketState.IN_PROGRESS
+    db_session.add(task)
+    db_session.commit()
+
+    assert OrchestrationService(db_session).reconcile_ticket(task) is task
+    assert _stored_state(db_session, task) == TicketState.IN_PROGRESS

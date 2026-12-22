@@ -13,6 +13,7 @@ runs on a CLI that can never authenticate.
 """
 
 import json
+import logging
 
 import pytest
 from loregarden.core.workflow_loader import get_template_stages, sync_workflow_templates
@@ -21,6 +22,7 @@ from loregarden.models.domain import (
     Artifact,
     RunStatus,
     RunUsageStatus,
+    StageBudgetArtifactKind,
     StageStatus,
     Ticket,
     TicketState,
@@ -36,9 +38,12 @@ from loregarden.services.rework_feedback import rework_reroute_count
 from loregarden.services.stages.stage_retry_budget import count_stage_dispatches
 from loregarden.services.stages.stage_transient_retry import (
     INFRASTRUCTURE,
+    armed_for_run,
     count_transient_retries,
+    record_transient_retry,
     stage_rearmed_for_latest_run,
     transient_failure_reason,
+    transient_retry_artifact_title,
 )
 from loregarden.services.workflow_state import initial_stages_json
 from sqlmodel import Session, col, select
@@ -485,3 +490,33 @@ def test_the_retry_reason_is_always_a_string_and_empty_when_the_work_died(
     reason = transient_failure_reason(status, stdout="", stderr=stderr)
     assert type(reason) is str
     assert reason == expected
+
+
+def test_only_the_run_a_marker_names_is_armed_and_an_unreadable_marker_arms_nothing(
+    db_session: Session, caplog: pytest.LogCaptureFixture
+):
+    ticket = _ticket_on_stage(db_session)
+    record_transient_retry(
+        db_session, ticket.id, "testing", run_id="run-1", reason=INFRASTRUCTURE, message="m"
+    )
+    unreadable = Artifact(
+        ticket_id=ticket.id,
+        kind=StageBudgetArtifactKind.TRANSIENT_RETRY,
+        title=transient_retry_artifact_title("testing"),
+        content_json="{not json",
+    )
+    empty = Artifact(
+        ticket_id=ticket.id,
+        kind=StageBudgetArtifactKind.TRANSIENT_RETRY,
+        title=transient_retry_artifact_title("testing"),
+        content_json="",
+    )
+    db_session.add_all([unreadable, empty])
+    db_session.commit()
+
+    assert armed_for_run(db_session, ticket.id, "testing", "run-1") is True
+    with caplog.at_level(logging.WARNING):
+        assert armed_for_run(db_session, ticket.id, "testing", "run-2") is False
+    # The empty marker is skipped quietly; only the unreadable one is reported.
+    [said] = [record.getMessage() for record in caplog.records]
+    assert unreadable.id in said and ticket.id in said
