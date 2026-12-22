@@ -8,7 +8,7 @@ import { composerQueueKey, useComposerCommands } from "../hooks/useComposerComma
 import { useComposerHostActions } from "../hooks/useComposerHostActions";
 import { useTerminalTarget } from "../hooks/useTerminalTarget";
 import { useTicketAsides } from "../hooks/useTicketAsides";
-import { isChatThinking } from "../lib/chatSession";
+import { canSendMessage, isChatThinking, isTurnInFlight } from "../lib/chatSession";
 import { COMPOSER_PLACEHOLDER, followUpPrompts } from "../lib/dockChatPrompts";
 import { useComposerQueueStore } from "../state/composerQueueStore";
 import { useUiStore, useUtilityDockEdge } from "../state/uiStore";
@@ -22,6 +22,7 @@ import { Button } from "./ui/Button";
 import { Input } from "./ui/Input";
 import { ComposerCommandMenu } from "./chat/ComposerCommandMenu";
 import { ComposerNotes } from "./chat/ComposerNotes";
+import { SendIcon } from "./chat/SendIcon";
 import { TriageModelModal } from "./TriageModelModal";
 import { runtimeSummaryLabel } from "./WorkspaceRuntimeFields";
 import { useRuntimeOptionsQuery } from "../hooks/useRuntimeOptionsQuery";
@@ -142,6 +143,9 @@ export function AppActionBar() {
   // Every surface exposes stop now, so the only question left is whether this
   // one is busy.
   const canStop = Boolean(session?.isBusy);
+  // A background wait keeps Stop but holds nothing back: a message sent now
+  // starts its turn at once.
+  const turnInFlight = Boolean(session && isTurnInFlight(session));
   // Only the Baxter thread has an attachments endpoint.
   const canAttach = session?.kind === "baxter-home";
   const files = canAttach ? attachments.items.map((item) => item.file) : [];
@@ -166,9 +170,11 @@ export function AppActionBar() {
     // Open the thread on the way out: a reply arriving behind a collapsed dock
     // is a message the operator never sees.
     setChatOpen(true);
-    // A turn is already in flight, so the server would refuse a second one:
-    // hold this behind it in the composer queue, which sends it on idle.
-    if (session.isBusy && queueKey && !files.length) {
+    // Mid-turn the server keeps a plain message and starts it when that turn
+    // ends. It keeps neither a skill nor the auto-approve choice, so those wait
+    // in the composer queue, which sends them on idle.
+    const keptByServer = turnInFlight && canSendMessage(session) && !skill && !autoApprove;
+    if (turnInFlight && !keptByServer && queueKey && !files.length) {
       enqueueMessage(queueKey, question, skill);
       return;
     }
@@ -177,7 +183,7 @@ export function AppActionBar() {
       ? `Question about the run logs below:\n\n\`\`\`\n${excerpt}\n\`\`\`\n\n${question}`
       : question;
     attachments.clear();
-    void session.send(message, { autoApprove, skill, ...(files.length ? { files } : {}) }).catch(() => {
+    void session.send(message, { autoApprove, skill, ...(files.length ? { files } : {}), ...(keptByServer ? { queueIfBusy: true } : {}) }).catch(() => {
       // silent-ok: send is a mutation carrying meta.errorTitle, so the global
       // MutationCache toast fires and session.error renders in the bar's pill.
     });
@@ -406,6 +412,17 @@ export function AppActionBar() {
         <kbd className="app-action-bar-kbd" aria-hidden="true">
           ⌘J
         </kbd>
+        {canStop && draft.trim() ? (
+          <Button
+            variant="plain"
+            className="app-action-bar-send send-leaf"
+            aria-label="Send"
+            disabled={!sendable || asides.isAsking}
+            onClick={() => submit(draft)}
+          >
+            <SendIcon />
+          </Button>
+        ) : null}
         <Button
           variant="plain"
           className={`app-action-bar-send${canStop ? " app-action-bar-send--stop" : " send-leaf"}`}
@@ -439,9 +456,7 @@ export function AppActionBar() {
               <rect x="6" y="6" width="12" height="12" rx="1.5" />
             </svg>
           ) : (
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
-              <path d="M22 2 11 13M22 2l-7 20-4-9-9-4z" />
-            </svg>
+            <SendIcon />
           )}
         </Button>
         <ActionBarSheet
@@ -488,7 +503,7 @@ export function AppActionBar() {
             session ? (
               <ActionBarQuickPrompts
                 prompts={followUpPrompts(promptKind, branch, session.messages)}
-                disabled={!sendable || session.isBusy}
+                disabled={!sendable || turnInFlight}
                 onPick={(prompt) => submit(prompt)}
               />
             ) : null

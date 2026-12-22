@@ -15,7 +15,7 @@ import { DockHandoffs } from "./chat/DockHandoffs";
 import { DockChatWelcome } from "./chat/DockChatWelcome";
 import { GardenSky } from "./GardenSky";
 import { ChatHistoryRail } from "./chat/ChatHistoryRail";
-import { sendCardAnswer, showsChatWalker } from "../lib/chatSession";
+import { isTurnInFlight, sendCardAnswer, showsChatWalker } from "../lib/chatSession";
 import type { ThreadPrimitiveSubmit } from "./chat/primitives/types";
 import { primitiveHistory } from "./chat/primitiveHistory";
 import { Button } from "./ui/Button";
@@ -194,7 +194,7 @@ export function CopilotDock() {
     !(approvalsInThread && pendingApprovals.length > 0);
 
   const sendQuick = (content: string) => {
-    if (!session || session.isBusy || session.loadError || composerBlocked) return;
+    if (!session || isTurnInFlight(session) || session.loadError || composerBlocked) return;
     void session.send(content, { autoApprove: false }).catch(() => {
       // silent-ok: send is a mutation carrying meta.errorTitle, so the global
       // MutationCache toast reports the failure and session.error renders it.
@@ -289,7 +289,7 @@ export function CopilotDock() {
                   context={label}
                   promptKind={promptKind}
                   prompts={openers}
-                  promptsDisabled={session.isBusy}
+                  promptsDisabled={isTurnInFlight(session)}
                   blocked={composerBlocked}
                   loadError={Boolean(session.loadError)}
                   onPick={sendQuick}

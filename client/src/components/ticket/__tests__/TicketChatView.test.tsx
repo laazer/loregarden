@@ -214,3 +214,25 @@ it("asks a posted question once: its card in the thread, not again in the traili
   expect(within(asking).getByText("Gate — Implement")).toBeInTheDocument();
   expect(within(asking).queryByText("Assumed — Save button")).not.toBeInTheDocument();
 });
+
+it("sends a message typed while the thread waits on background work", async () => {
+  mockApi.triage.mockResolvedValue({
+    messages: [{ id: "m1", role: "user", content: "push it", created_at: "2026-12-01T00:00:00Z" }],
+    run_status: "waiting",
+    wait: null,
+  } as never);
+  renderView();
+  await screen.findByRole("button", { name: "Stop" });
+
+  const box = screen.getByRole("textbox");
+  fireEvent.change(box, { target: { value: "is this stuck?" } });
+  fireEvent.keyDown(box, { key: "Enter" });
+
+  await waitFor(() =>
+    expect(mockApi.sendTriageMessage).toHaveBeenCalledWith(
+      "t1",
+      "is this stuck?",
+      expect.objectContaining({ queue_if_busy: true }),
+    ),
+  );
+});
