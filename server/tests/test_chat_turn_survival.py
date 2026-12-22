@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import io
 import os
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -32,12 +33,14 @@ from loregarden.models.domain import (
     WorkItemType,
     Workspace,
 )
+from loregarden.models.domain.enums import utcnow
 from loregarden.services.baxter_chat_run_service import fail_interrupted_baxter_chat_turns
 from loregarden.services.branch_triage_run_service import fail_interrupted_branch_triage_turns
 from loregarden.services.chat_turn_liveness_invariant import (
     pending_chat_turns_whose_agent_exited,
     settle_chat_turns_whose_agent_exited,
 )
+from loregarden.services.chat_turn_survival import PID_RECORD_WINDOW_SECONDS
 from loregarden.services.chat_wait import _running_origin
 from loregarden.services.runs.run_reattach import surviving_runs
 from loregarden.services.tickets.ticket_service import TicketService
@@ -103,6 +106,14 @@ def _branch_turn(session: Session, *, pid: int | None, identity: str) -> BranchT
     return reply
 
 
+def _began(session: Session, reply, *, seconds_ago: int) -> None:
+    """Age the turn's run, which is what the spawn window measures."""
+    run = session.get(AgentRun, reply.run_id)
+    run.started_at = utcnow() - timedelta(seconds=seconds_ago)
+    session.add(run)
+    session.commit()
+
+
 @pytest.fixture
 def live_home_turn(isolated_db) -> tuple[Session, BaxterChatMessage]:
     """A pending Home turn whose agent is this very process, so it is provably alive."""
@@ -140,6 +151,56 @@ def test_a_turn_that_recorded_no_process_is_still_settled(isolated_db) -> None:
     """Every turn from before the pid was recorded, and every read-only one-shot."""
     with Session(isolated_db) as session:
         reply = _home_turn(session, pid=None, identity="")
+        _began(session, reply, seconds_ago=PID_RECORD_WINDOW_SECONDS + 1)
+
+        assert [m.id for m in fail_interrupted_baxter_chat_turns(session)] == [reply.id]
+
+
+def test_a_turn_whose_cli_is_still_spawning_is_spared(isolated_db) -> None:
+    """The wake turn of 3340's second cause: RUNNING at .395, reaped at .399, pid at .50.
+
+    The run goes RUNNING before the CLI exists, so inside the spawn window an
+    absent pid is not evidence of death.
+    """
+    with Session(isolated_db) as session:
+        reply = _home_turn(session, pid=None, identity="")
+        _began(session, reply, seconds_ago=1)
+
+        assert fail_interrupted_baxter_chat_turns(session) == []
+        session.refresh(reply)
+        assert reply.status == "pending"
+        assert session.get(AgentRun, reply.run_id).status is RunStatus.RUNNING
+
+
+def test_a_spared_mid_spawn_turn_can_still_register_a_wait(isolated_db) -> None:
+    """What the refusal cost: `_running_origin` is what register_chat_wait reads."""
+    with Session(isolated_db) as session:
+        reply = _home_turn(session, pid=None, identity="")
+        _began(session, reply, seconds_ago=1)
+        chat_session_id = reply.session_id
+
+        fail_interrupted_baxter_chat_turns(session)
+        origin = _running_origin(
+            session,
+            ChatSurface.HOME,
+            ticket_id=None,
+            chat_session_id=chat_session_id,
+            workspace_slug=None,
+            branch=None,
+        )
+
+        assert origin is not None and origin.id == reply.run_id
+
+
+def test_the_window_does_not_spare_a_queued_run(isolated_db) -> None:
+    """Only a RUNNING run is mid-spawn; a queued one has no CLI on the way."""
+    with Session(isolated_db) as session:
+        reply = _home_turn(session, pid=None, identity="")
+        run = session.get(AgentRun, reply.run_id)
+        run.status = RunStatus.QUEUED
+        session.add(run)
+        session.commit()
+        _began(session, reply, seconds_ago=1)
 
         assert [m.id for m in fail_interrupted_baxter_chat_turns(session)] == [reply.id]
 
