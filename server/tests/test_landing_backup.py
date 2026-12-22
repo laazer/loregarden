@@ -575,3 +575,16 @@ def test_refusals_recorded_from_the_primary_checkout_are_dropped(clone: Path) ->
 
     assert refusal_at(clone, BRANCH, tip) is None
     assert not retired.exists()
+
+
+def test_a_refusal_with_no_repository_to_keep_it_in_is_reported_not_raised(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.WARNING):
+        record_refusal(tmp_path, "main", "abc123", "refused")
+
+    assert refusal_at(tmp_path, "main", "abc123") is None
+    assert any(
+        str(tmp_path) in record.getMessage() and "no git dir" in record.getMessage()
+        for record in caplog.records
+    )

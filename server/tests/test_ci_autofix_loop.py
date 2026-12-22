@@ -399,6 +399,27 @@ def test_a_passing_fix_commit_settles_the_attempt_succeeded(session, workspace, 
     assert attempt.completed_at is not None
 
 
+def test_a_settled_attempt_is_not_judged_again(session, workspace, repo, done_ticket):
+    branch = done_ticket.branch
+    _observe(session, done_ticket, workspace, _pr(branch, _tip(repo, branch), FAILING))
+    fix = commit_on(repo, branch, "feature.txt", "v2\n")
+    _finish_fix_turn(session, done_ticket)
+    passing, _ = _observe(session, done_ticket, workspace, _pr(branch, fix, PASSING))
+    (attempt,) = CIService(session).attempts(done_ticket.id)
+    assert attempt.status is AutoFixStatus.SUCCEEDED
+    completed_at = attempt.completed_at
+
+    # The result that settled it, read again, would settle an open attempt;
+    # a closed one is left as it was.
+    settled = CIService(session).settle_attempts(
+        done_ticket, passing, repo_root=repo, branch=branch
+    )
+
+    assert settled == []
+    session.refresh(attempt)
+    assert (attempt.status, attempt.completed_at) == (AutoFixStatus.SUCCEEDED, completed_at)
+
+
 def test_a_still_failing_fix_fails_the_attempt_and_spends_the_next(
     session, workspace, repo, done_ticket
 ):
