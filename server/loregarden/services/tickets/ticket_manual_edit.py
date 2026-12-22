@@ -45,8 +45,9 @@ from loregarden.services.piece_model import PIECE_FIELD_NAMES, piece_fields_of, 
 from loregarden.services.stages.stage_liveness import refuse_unrun_running
 from loregarden.services.tickets.ticket_growth_guard import guard_description_growth
 from loregarden.services.tickets.ticket_rollup import reconcile_ancestors, reconcile_lineage
-from loregarden.services.tickets.ticket_state_service import choose
+from loregarden.services.tickets.ticket_state_service import WaitRequired, choose
 from loregarden.services.tickets.ticket_tags import serialize_tags
+from loregarden.services.tickets.ticket_waits import replace_wait
 from loregarden.services.unasked_awaits import refuse_unasked_awaits
 from loregarden.services.workflow_service import WorkflowService
 from loregarden.services.workflow_state import (
@@ -316,6 +317,8 @@ def _apply_state_edit(
     elif body.auto_state is False or body.state is not None:
         ticket.state_locked = True
 
+    if _edit_wait_in_place(orch, ticket, body):
+        return
     if body.state is None:
         return
     # The one writer that took any value from the API and wrote it unchecked.
@@ -327,9 +330,41 @@ def _apply_state_edit(
         actor="human",
         emit=False,
         delivered_elsewhere=delivered_elsewhere,
+        wait=body.wait,
     )
     if body.state == TicketState.WONT_DO:
         ticket.state_locked = True
+
+
+def _refuse_stray_wait(ticket: Ticket, body: UpdateTicketRequest) -> None:
+    """Refuse a wait that goes with neither a move to parked nor a ticket staying parked.
+
+    Such a wait would be dropped while the edit answered as if it had been kept.
+    A move to parked without one is refused here too, rather than by `choose`
+    after the other fields have moved.
+    """
+    if body.state is TicketState.PARKED:
+        if body.wait is None and ticket.state is not TicketState.PARKED:
+            raise WaitRequired(ticket)
+        return
+    if body.wait is None:
+        return
+    if ticket.state is TicketState.PARKED and body.state is None:
+        return
+    raise ValueError(
+        f"{ticket.external_id}: a wait goes with state 'parked', or on a ticket already "
+        f"parked; this edit leaves it {(body.state or ticket.state).value}"
+    )
+
+
+def _edit_wait_in_place(
+    orch: OrchestrationService, ticket: Ticket, body: UpdateTicketRequest
+) -> bool:
+    """Replace a parked ticket's wait when the edit leaves it parked. True when it did."""
+    if body.wait is None or ticket.state is not TicketState.PARKED:
+        return False
+    replace_wait(orch.session, ticket, body.wait, actor="human")
+    return True
 
 
 def update_ticket_manual(
@@ -343,6 +378,7 @@ def update_ticket_manual(
     the ticket as done with criteria unanswered (`ticket_state_service.choose`); only
     in-process closers pass it, so the REST and MCP edit cannot waive."""
     # Before any field moves: a refusal must leave nothing half-applied.
+    _refuse_stray_wait(ticket, body)
     refuse_unasked_awaits(orch.session, ticket, _manual_targets(ticket, body, StageStatus.AWAITING))
     refuse_unrun_running(orch.session, ticket, _manual_targets(ticket, body, StageStatus.RUNNING))
     _apply_operator_edits(ticket, body)

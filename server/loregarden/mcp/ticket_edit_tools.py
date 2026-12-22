@@ -97,7 +97,18 @@ def normalize_update_ticket_args(
     payload: dict[str, Any] = {
         "ticket_id": coerce_string(args.get("ticket_id"), field="ticket_id"),
     }
-    for field in ("state", "title", "description", "mode", "parent", "no_diff_reason"):
+    for field in (
+        "state",
+        "title",
+        "description",
+        "mode",
+        "parent",
+        "no_diff_reason",
+        "wait_reason",
+        "wake_at",
+        "waits_for",
+        "wait_kind",
+    ):
         if args.get(field) is not None:
             payload[field] = coerce_string(args.get(field), field=field)
     if "description" in payload:

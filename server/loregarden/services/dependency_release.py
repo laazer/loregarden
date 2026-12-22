@@ -35,6 +35,7 @@ from loregarden.models.domain import (
     TicketState,
 )
 from loregarden.models.domain.enums import utcnow
+from loregarden.models.domain.wait_tables import WaitSettlement
 from loregarden.services.dependency_hold import (
     holding_prerequisites,
     latest_hold_at,
@@ -57,6 +58,7 @@ from loregarden.services.runs.run_concurrency import (
     find_driving_ancestor,
 )
 from loregarden.services.tickets.ticket_tags import load_tags, serialize_tags
+from loregarden.services.tickets.ticket_waits import settle_open_wait
 from sqlalchemy import func
 from sqlmodel import Session, col, select
 
@@ -149,6 +151,8 @@ def _stopped_by_a_person(session: Session, ticket: Ticket) -> bool:
 def _release_parked(session: Session, ticket: Ticket) -> InterruptionResume | None:
     """Release a parked ticket whose prerequisites have landed; its resume plan, if any."""
     _set_waiting_tag(session, ticket, present=False)
+    # What it waited for arrived; the unpark below would otherwise call it cleared.
+    settle_open_wait(session, ticket, WaitSettlement.REACHED)
     _record_release(session, ticket)
     session.commit()
     plan = None

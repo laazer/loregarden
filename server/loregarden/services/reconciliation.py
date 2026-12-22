@@ -150,6 +150,7 @@ from loregarden.services.invariant_registry import (
     PARENTS_RUN_THEIR_OWED_GATE,
     PARKED_GATES_ARE_SIGNED_WHEN_THE_RULE_ALLOWS,
     PARKED_STARTS_KEEP_THEIR_KEY,
+    PARKED_TICKETS_HAVE_AN_OPEN_WAIT,
     PRE_SPAWN_FAILURES_ARE_NOT_WORK,
     PROVEN_EVIDENCE_IS_NOT_HELD_OPEN,
     PROVIDER_REFUSALS_ARE_MARKED,
@@ -454,6 +455,9 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # Marks a provider whose quota refusal nothing recorded, so the next dispatch
     # onto it is held (`provider_dispatch_hold`) rather than spawned into it.
     _invariant(PROVIDER_REFUSALS_ARE_MARKED),
+    # A parked ticket a build older than the wait guard parked, or a raw write,
+    # gets a not-recorded wait, so the Waiting page lists it (lg-living-map-3460).
+    _invariant(PARKED_TICKETS_HAVE_AN_OPEN_WAIT),
     SweepStep("resume_usage_limit_waits", resume_usage_limit_waits),
     SweepStep("resume_stranded_stages", resume_stranded_stages),
     # Report-only, like the monitor scan: it previews each live tree's refresh

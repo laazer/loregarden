@@ -31,6 +31,7 @@ from loregarden.models.domain.enums_exit_actions import (
 from loregarden.models.domain.review_surface_enums import VisualReviewSurface
 from loregarden.models.domain.stage_input_enums import StageInput
 from loregarden.models.domain.start_hold import StartHold, ValidationReference
+from loregarden.models.domain.wait_tables import ParkWait
 from loregarden.models.domain.work_item_types import WorkItemType
 from loregarden.models.domain.work_kinds import WorkKind
 from pydantic import ConfigDict, model_validator
@@ -886,6 +887,9 @@ class UpdateTicketRequest(SQLModel):
     #: Replaces the stored tags; omit to leave them alone, [] to clear them.
     tags: list[str] | None = None
     state: TicketState | None = None
+    #: What the ticket waits for; required with ``state=parked``, and alone on a
+    #: ticket already parked it replaces the open wait (`ticket_waits`).
+    wait: ParkWait | None = None
     #: Move this work item under a different parent. Omit to leave it alone;
     #: "" detaches it (only legal for a milestone). `None` cannot mean "detach"
     #: here because this model uses None for "not supplied" throughout.

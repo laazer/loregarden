@@ -4747,6 +4747,11 @@ button.send-leaf:hover:not(:disabled) {
   color: var(--txl);
 }
 
+/* What a ticket being parked waits for: shown under the state grid only while parking. */
+.modal-wait-fields {
+  margin-top: 12px;
+}
+
 .modal-section-header {
   display: flex;
   align-items: center;
