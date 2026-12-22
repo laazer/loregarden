@@ -7,7 +7,7 @@ import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { useTicketApprovals } from "../../hooks/useTicketApprovals";
 import { useTicketChatSession } from "../../hooks/useTicketChatSession";
 import type { TicketWork } from "../../hooks/useTicketWork";
-import { sendCardAnswer, showsChatWalker } from "../../lib/chatSession";
+import { canSendMessage, isTurnInFlight, sendCardAnswer, showsChatWalker } from "../../lib/chatSession";
 import { postedQuestionIds } from "../../lib/operatorQuestions";
 import { COMPOSER_PLACEHOLDER, TICKET_NOT_STARTED_PROMPTS } from "../../lib/dockChatPrompts";
 import { TRIAGE_AGENT_NAME } from "../../lib/triageAgent";
@@ -85,9 +85,9 @@ export function TicketChatView({
 
   const send = (text: string) => {
     const body = text.trim();
-    if (!body || session.isBusy) return;
+    if (!body || !canSendMessage(session)) return;
     setDraft("");
-    void session.send(body).catch(() => {
+    void session.send(body, { queueIfBusy: session.isBusy }).catch(() => {
       // silent-ok: the send mutation's meta.errorTitle toasts the failure, and
       // session.error renders it under the composer.
       setDraft(body);
@@ -199,7 +199,7 @@ export function TicketChatView({
                   variant="dock"
                   iconOnlySend={false}
                 />
-                <ChatPromptRow prompts={TICKET_NOT_STARTED_PROMPTS} disabled={session.isBusy} onPick={send} />
+                <ChatPromptRow prompts={TICKET_NOT_STARTED_PROMPTS} disabled={isTurnInFlight(session)} onPick={send} />
               </BaxterHero>
             </div>
           ) : (
@@ -248,6 +248,7 @@ export function TicketChatView({
             onStop={stop}
             placeholder={COMPOSER_PLACEHOLDER[KIND]}
             isSending={session.isBusy}
+            sendsWhileBusy={canSendMessage(session)}
             isStopping={session.isStopping}
             error={session.error}
             variant="dock"
@@ -260,7 +261,7 @@ export function TicketChatView({
           ticket={ticket}
           work={work}
           overlay={overlay}
-          busy={session.isBusy}
+          busy={isTurnInFlight(session)}
           controls={toggle}
           expandedIds={expandedIds}
           onDrive={send}
