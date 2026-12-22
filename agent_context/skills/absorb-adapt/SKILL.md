@@ -13,6 +13,12 @@ guess** (§1); **the DB is what runs — files are seed material** (§3); and
 **output goes to `loregarden_create_ticket` / `attach_artifact` /
 `append_learning`, never to a findings `.md`** (§4).
 
+**A rule enters a rules file (`CLAUDE.md`, `AGENTS.md`, a role body) only when the
+same mistake repeats or a review catches it.** One session's lesson goes to
+`loregarden_append_learning`, `loregarden_append_checkpoint` or the commit message.
+A rule a gate asserts is a pointer to that gate, and `agent_rules_budget_check.py`
+refuses a rules file over its byte budget, so name what a new rule displaces.
+
 **When it is a family, not friction:** friction that comes back after its fix
 lands, fixes outnumbering features, a climbing invariant count, or a request for
 a blunt "is this good work, what would you delete?" — use `fix-churn`: an honest
@@ -135,10 +141,3 @@ One ticket is an anecdote. If a pattern appears once, say so and ask for more
 data — a rule added on one example is paid for on every run forever and is
 nearly impossible to remove, because nobody can prove it is not helping. And do
 not propose a change you cannot point at a failure for.
-
-**A rule enters a rules file (`CLAUDE.md`, `AGENTS.md`, a role body) only when the
-same mistake repeats or a review catches it.** A lesson from one session goes to
-`loregarden_append_learning`, `loregarden_append_checkpoint` or the commit message
-instead. A rule a gate already asserts becomes a pointer to that gate, and
-`agent_rules_budget_check.py` refuses a rules file over its byte budget, so name
-what the new rule displaces.
