@@ -44,6 +44,7 @@ from sqlmodel import Session, col, select
 from tests.factories import make_ticket, make_workspace_ticket
 from tests.test_invariants import _invariant, _Rows, _violation
 from tests.test_monitor_escalation import _plant_finding
+from tests.test_workflow_monitor import _run
 
 
 def _report_only(rows: _Rows, **overrides) -> Invariant:
@@ -274,6 +275,31 @@ def test_a_recurring_bug_closed_by_the_sweep_reopens_when_it_recurs(db_session: 
 
     assert _only_bug(db_session).state is TicketState.BACKLOG
     assert len(_bugs(db_session)) == 1
+
+
+def test_a_thrash_bug_closes_once_every_ticket_that_thrashed_is_finished(db_session: Session):
+    """End to end, no patched scan: real runs thrash on two tickets, the sweep
+    files the bug, both tickets finish, and the next sweep finds nobody holding it."""
+    tickets = [make_workspace_ticket(db_session, f"esc-real-{i}") for i in range(2)]
+    for ticket in tickets:
+        for _ in range(9):
+            _run(db_session, ticket, stage_key="implement", orch_id=f"orch-{ticket.id[:8]}")
+    workflow_monitor.sweep(db_session)
+    assert _only_bug(db_session).state is TicketState.BACKLOG
+
+    tickets[0].state = TicketState.DONE
+    db_session.add(tickets[0])
+    db_session.commit()
+    workflow_monitor.sweep(db_session)
+    assert _only_bug(db_session).state is TicketState.BACKLOG
+
+    tickets[1].state = TicketState.WONT_DO
+    db_session.add(tickets[1])
+    db_session.commit()
+    workflow_monitor.sweep(db_session)
+    bug = _only_bug(db_session)
+    assert bug.state is TicketState.DONE
+    assert [e["rule"] for e in _sweep_events(db_session, bug)] == [RULE_RECURRING]
 
 
 # ---- ownership: the sweep only moves a bug it filed and nobody touched ----
