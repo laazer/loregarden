@@ -29,6 +29,8 @@ gates:
     # vocabulary, modelling a payload, or deciding how a failure should surface
     # is a design decision, so a failure goes straight to the stage's own agent.
     - bash {loregarden_root}/.lefthook/scripts/workspace-gates.sh --repo {workspace_root} --scope worktree
+    # loregarden only: the budgets are this repository's own CLAUDE.md and AGENTS.md.
+    - bash {loregarden_root}/.lefthook/scripts/server_python.sh {loregarden_root}/.lefthook/scripts/agent_rules_budget_check.py --repo {workspace_root} --scope worktree
     # loregarden only: it asks for loregarden's components/ui primitives and :root tokens.
     - node {loregarden_root}/.lefthook/scripts/ts_theme_check.cjs --repo {workspace_root} --scope worktree
     # loregarden only for now: it asks for the --fs-* type scale on :root.

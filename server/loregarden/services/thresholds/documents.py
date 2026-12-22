@@ -15,8 +15,8 @@ stated in the row rather than implied.
 
 **One resolution mode per document.** `PLACEHOLDER` for a document the control
 plane renders into a prompt (the placeholder is resolved at the render choke
-point, before the cap). `GENERATED_BLOCK` for the two an agent reads straight
-out of the worktree. `STATED_PROVENANCE` for a document that is neither
+point, before the cap). `GENERATED_BLOCK` for the full table, which lives in
+`docs/thresholds.md` alone. `STATED_PROVENANCE` for a document that is neither
 rendered nor generated and still quotes a threshold: it carries a footnote
 written by the same renderer, so a hand-edited one cannot drift.
 
@@ -133,13 +133,22 @@ def _embed(path: str, markers: tuple[str, ...] = ()) -> SourceDoc:
 SOURCE_DOCS: tuple[SourceDoc, ...] = (
     SourceDoc(
         path="AGENTS.md",
-        mode=ResolutionMode.GENERATED_BLOCK,
+        mode=ResolutionMode.STATED_PROVENANCE,
         consumers=(DocConsumer(kind=ConsumerKind.READ_IN_TREE, locator=_CODE_MAP),),
+        keys=("AGENTS_MD_BUDGET_BYTES", "NESTED_RULES_BUDGET_BYTES"),
     ),
     SourceDoc(
         path="CLAUDE.md",
-        mode=ResolutionMode.GENERATED_BLOCK,
+        mode=ResolutionMode.STATED_PROVENANCE,
         consumers=(DocConsumer(kind=ConsumerKind.READ_IN_TREE, locator=_CLI_EXECUTOR),),
+        keys=("CLAUDE_MD_BUDGET_BYTES",),
+    ),
+    # The full table, once. It was in both files above, where every run paid for
+    # it twice over; they point here instead.
+    SourceDoc(
+        path="docs/thresholds.md",
+        mode=ResolutionMode.GENERATED_BLOCK,
+        consumers=(DocConsumer(kind=ConsumerKind.DOC_REFERENCE, locator="CLAUDE.md"),),
     ),
     _embed(f"{_COMMON}/loregarden_mcp_v1.md", ("loregarden:transport",)),
     _embed(f"{_COMMON}/memory_protocol_v1.md"),
@@ -420,3 +429,33 @@ __all__ = [
     "documents_consumers_name",
     "routed_paths",
 ]
+
+
+#: The modules that put a common asset in front of an agent: the prompt builder,
+#: and the registry that names a role file.
+_ASSET_EMBEDDERS = (_MCP_CONTEXT, _AGENT_REGISTRY)
+
+
+def common_assets_without_a_reader(repo_root: Path) -> list[str]:
+    """Common assets no role file names and no prompt module embeds.
+
+    Read from the tree rather than from `SOURCE_DOCS`, so an asset nobody
+    declared is caught too: 21 KB of pipeline rules reached no agent for months
+    because the only files naming them were a human index and each other. Another
+    asset naming one counts only when that asset has a reader itself.
+    """
+    repo_root = Path(repo_root)
+    agents = repo_root / "agent_context" / "agents"
+    assets = {path.name: path for path in sorted((agents / "common_assets").glob("*.md"))}
+    readers = [repo_root / module for module in _ASSET_EMBEDDERS]
+    readers += [
+        path
+        for path in agents.rglob("*.md")
+        if path.name.lower() != "readme.md" and path.parent != agents / "common_assets"
+    ]
+    unread = dict(assets)
+    while readers:
+        text = readers.pop().read_text(encoding="utf-8")
+        for name in [name for name in unread if name in text]:
+            readers.append(unread.pop(name))
+    return [path.relative_to(repo_root).as_posix() for path in unread.values()]
