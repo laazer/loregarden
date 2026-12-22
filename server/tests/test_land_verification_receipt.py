@@ -468,6 +468,7 @@ def test_every_gate_outcome_has_a_receipt_word_so_no_verdict_can_raise(session, 
         target=landing.target,
         candidate_sha=landing.tip,
         outcome=VerifyOutcome(ok=True, outcome=GateOutcome.SKIPPED, detail="not run"),
+        inputs={},
     )
 
     payload = helpers.content(receipt)

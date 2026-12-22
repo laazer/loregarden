@@ -704,6 +704,7 @@ def test_the_service_writer_still_writes_every_receipt_status(landed_ticket, res
         target="main",
         candidate_sha="dec0de" + "0" * 34,
         outcome=_outcome(result),
+        inputs={},
     )
 
     assert receipt.kind == ArtifactKind.LAND_VERIFICATION
@@ -727,6 +728,7 @@ def test_a_real_passing_receipt_still_clears_the_detector(landed_ticket):
         target="main",
         candidate_sha="dec0de" + "0" * 34,
         outcome=_outcome(GateOutcome.PASSED),
+        inputs={},
     )
 
     assert {v.subject_id for v in LAND_VERIFICATION_RAN.detect(session)} == set()
@@ -820,6 +822,7 @@ def test_a_receipt_the_owning_service_wrote_is_not_a_violation(landed_ticket):
         target="main",
         candidate_sha="dec0de" + "0" * 34,
         outcome=_outcome(GateOutcome.PASSED),
+        inputs={},
     )
 
     assert {v.subject_id for v in _invariant().detect(session)} == set()
@@ -841,6 +844,7 @@ def test_the_detectors_required_keys_are_the_ones_the_service_actually_writes(la
         target="main",
         candidate_sha="dec0de" + "0" * 34,
         outcome=_outcome(GateOutcome.PASSED),
+        inputs={},
     )
     body = json.loads(receipt.content_json)
 
@@ -882,6 +886,7 @@ def test_a_receipt_carrying_a_run_id_is_a_violation(landed_ticket):
         target="main",
         candidate_sha="dec0de" + "0" * 34,
         outcome=_outcome(GateOutcome.PASSED),
+        inputs={},
     )
     receipt.run_id = landed_ticket.run_id
     session.add(receipt)
@@ -899,6 +904,7 @@ def test_the_violation_names_the_ticket_and_what_a_person_should_look_at(landed_
         target="main",
         candidate_sha="dec0de" + "0" * 34,
         outcome=_outcome(GateOutcome.PASSED),
+        inputs={},
     )
     receipt.run_id = landed_ticket.run_id
     session.add(receipt)
@@ -938,6 +944,7 @@ def test_a_forgery_that_copies_every_key_and_sets_no_run_id_is_invisible_to_the_
         target="main",
         candidate_sha="dec0de" + "0" * 34,
         outcome=_outcome(GateOutcome.PASSED),
+        inputs={},
     )
     body = json.loads(real.content_json)
     session.delete(real)
@@ -1839,6 +1846,7 @@ def _service_written_body(landing: _Landing) -> dict:
         target="main",
         candidate_sha="dec0de" + "0" * 34,
         outcome=_outcome(GateOutcome.PASSED),
+        inputs={},
     )
     body = json.loads(receipt.content_json)
     landing.session.delete(receipt)

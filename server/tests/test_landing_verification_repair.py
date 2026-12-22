@@ -439,10 +439,17 @@ def test_a_rewritten_fix_coverage_record_clears_the_standing_refusal(
     the candidate tree, so correcting a prevention test name is the whole fix
     and moves no tip. Before the guard the refusal stood anyway, and the only
     advice `land_ticket` could give was to commit to a branch already right.
+
+    A bug, because only a bug's landing reads the record (`ticket_fix_section`):
+    a refusal is cleared by an input its verification read, not by any write
+    near it.
     """
     ticket = _ticket(
         session, workspace, repo, milestone, command=LINT_FAILURE, auto_resolve_conflicts=False
     )
+    ticket.work_item_type = WorkItemType.BUG
+    session.add(ticket)
+    session.commit()
     _land(session, ticket)
     assert ticket.state is TicketState.BLOCKED
     ran = _receipt_count(session, ticket)

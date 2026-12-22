@@ -86,7 +86,7 @@ def _retried_refusals(session: Session) -> list[Violation]:
             detail=(
                 f"{item.ticket.external_id}'s landing was verified again at "
                 f"{item.retry.source_sha[:12]} onto {item.retry.target_sha[:12]} after a "
-                f"{item.first.outcome.value} refusal at the same tips"
+                f"{item.first.outcome.value} refusal at the same tips, against the same inputs"
             ),
         )
         for item in landings_retried_on_refused_tips(session)

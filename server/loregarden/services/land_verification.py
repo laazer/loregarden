@@ -70,6 +70,7 @@ from loregarden.services.gates.gate_runner import GATE_EX_UNAVAILABLE, strip_ans
 from loregarden.services.git.git_automation_config import resolve_git_automation
 from loregarden.services.git.git_subprocess import run_git, scrubbed_git_env
 from loregarden.services.land_verify_checkouts import LAND_VERIFY_HOLDER_PREFIX
+from loregarden.services.land_verify_inputs import InputParts, verification_inputs
 from loregarden.services.land_verify_label import LAND_VERIFY_TRANSITION
 from loregarden.services.target_branch import target_branch_name
 from loregarden.services.tree_fix_section import ticket_fix_section
@@ -192,6 +193,11 @@ class LandVerifier:
 
     note: str
     verify: Callable[[str], VerifyOutcome]
+    #: What the verdict depends on besides the tips (`land_verify_inputs`),
+    #: read when the verifier was built, before anything ran: the receipt files
+    #: it so a refusal stands only while these are unchanged. Empty when no
+    #: verification is configured, which never refuses.
+    inputs: InputParts = field(default_factory=dict, compare=False)
     #: Every (candidate, verdict) this verifier produced, in order. A list
     #: because the dataclass is frozen and the verdict is only known once
     #: `merge_tips` has written the candidate; `compare=False` so an accumulated
@@ -250,6 +256,13 @@ def land_verifier(
         title=f"{ticket.external_id}: {ticket.title}",
         body=ticket_fix_section(session, ticket) if fix_coverage is None else fix_coverage,
     )
+    inputs = verification_inputs(
+        workspace,
+        repo_root,
+        commands=automation.land_verify_commands,
+        footprint=str(automation.land_verify_capacity_footprint),
+        coverage_body=coverage.body,
+    )
 
     def verify(candidate: str) -> VerifyOutcome:
         outcome = _verify_candidate(
@@ -265,7 +278,26 @@ def land_verifier(
         )
         return outcome
 
-    return LandVerifier(note="", verify=verify)
+    return LandVerifier(note="", verify=verify, inputs=inputs)
+
+
+def current_inputs(session: Session, ticket: Ticket, workspace: Workspace) -> InputParts:
+    """What a landing of ``ticket`` would be verified against now, read without running it.
+
+    The same inputs `land_verifier` files on the receipt of a landing (whose
+    fix coverage is always the ticket's own); empty when the workspace verifies
+    nothing, where no refusal can exist to compare against.
+    """
+    automation = resolve_git_automation(workspace, ticket)
+    if not automation.land_verify_commands:
+        return {}
+    return verification_inputs(
+        workspace,
+        resolve_workspace_root(workspace),
+        commands=automation.land_verify_commands,
+        footprint=str(automation.land_verify_capacity_footprint),
+        coverage_body=ticket_fix_section(session, ticket),
+    )
 
 
 AMBIENT_SELECTION_OVERRIDES = ("LOREGARDEN_FULL_TESTS", "LOREGARDEN_CLI_ADAPTER")
