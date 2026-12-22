@@ -172,6 +172,9 @@ def test_the_decision_kind_is_closed(db_session: Session):
         "held_on_prerequisites",
         "prerequisites_overridden",
         "released_on_prerequisites",
+        # Normal (client tone()): a parked ticket's wait arrived (lg-living-map-3461).
+        "woke_on_date",
+        "woke_on_awaited_ticket",
         # Normal (client tone()): ordered after a sibling claiming the same files.
         "ordered_after_overlapping_sibling",
         # Normal: the orchestrator shrinking the work (client tone()).

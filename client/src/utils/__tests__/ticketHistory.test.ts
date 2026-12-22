@@ -157,6 +157,18 @@ describe("orchestrator decisions", () => {
     expect(escalated.tone).toBe("failed"); // it could not; a person must
   });
 
+  // lg-living-map-3461: a parked ticket whose wait arrived goes back to the
+  // backlog. That is the wait ending as planned, not trouble.
+  it("reads a wake as normal and shows what the ticket waited for", () => {
+    const [byDate, byTicket] = historyLines([
+      decision("woke_on_date", "woke: lg-adopt-from-3458 — The 30-day window closes"),
+      decision("woke_on_awaited_ticket", "woke: lg-x-2 — Needs lg-x-1 first"),
+    ]);
+    expect(byDate.tone).toBe("normal");
+    expect(byTicket.tone).toBe("normal");
+    expect(byDate.text).toContain("The 30-day window closes");
+  });
+
   // 801: the sweep that finishes a ticket nothing was left to finish. Unlike
   // every other kind, how it went is not implied by the kind.
   it("tones a parked-terminal finish by the state it reached", () => {

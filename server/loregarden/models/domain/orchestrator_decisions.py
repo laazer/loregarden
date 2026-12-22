@@ -104,6 +104,11 @@ class OrchestratorDecision(StrEnum):
     ORDERED_AFTER_OVERLAPPING_SIBLING = "ordered_after_overlapping_sibling"
     #: A held or parked ticket's prerequisites all landed, so it was resumed.
     RELEASED_ON_PREREQUISITES = "released_on_prerequisites"
+    #: A parked ticket's dated wait came due, so it went back to the backlog.
+    #: Nothing was started: whatever picks up ready work finds it (lg-living-map-3461).
+    WOKE_ON_DATE = "woke_on_date"
+    #: A parked ticket's awaited ticket is done, so it went back to the backlog.
+    WOKE_ON_AWAITED_TICKET = "woke_on_awaited_ticket"
     #: A blocked ticket was deferred: it stays blocked, and its dependents
     #: proceed without it (`ticket_deferral`).
     TICKET_DEFERRED = "ticket_deferred"

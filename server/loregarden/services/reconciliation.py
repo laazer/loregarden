@@ -226,6 +226,7 @@ from loregarden.services.superseded_publish_invariant import (
 from loregarden.services.temp_holders import sweep_orphaned_holders
 from loregarden.services.terminal_stage_sweep import finish_parked_terminal_tickets
 from loregarden.services.tickets.ticket_rollup import reconcile_all_parents
+from loregarden.services.wait_wake import wake_due_waits
 from loregarden.services.waiting_tree_check import check_waiting_trees
 from loregarden.services.workflow_monitor import sweep as monitor_sweep
 from sqlmodel import Session
@@ -458,6 +459,9 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # A parked ticket a build older than the wait guard parked, or a raw write,
     # gets a not-recorded wait, so the Waiting page lists it (lg-living-map-3460).
     _invariant(PARKED_TICKETS_HAVE_AN_OPEN_WAIT),
+    # A parked ticket whose wake date passed, or whose awaited ticket is done,
+    # goes back to the backlog; it starts nothing (lg-living-map-3461).
+    SweepStep("wake_due_waits", wake_due_waits),
     SweepStep("resume_usage_limit_waits", resume_usage_limit_waits),
     SweepStep("resume_stranded_stages", resume_stranded_stages),
     # Report-only, like the monitor scan: it previews each live tree's refresh
