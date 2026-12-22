@@ -69,7 +69,6 @@ from loregarden.api import (
     ticket_landing,
     ticket_plans,
     ticket_pull_request,
-    ticket_studio,
     tickets,
     ui_action_events,
     usage,
@@ -125,7 +124,6 @@ from loregarden.services.sandbox_endpoint import (
     verify_this_instance,
 )
 from loregarden.services.seed import seed_database
-from loregarden.services.tickets.ticket_studio_run_service import fail_interrupted_studio_turns
 from loregarden.services.tree_publish_claims import claims_here
 from loregarden.services.tree_publish_scheduler import resume_interrupted_publishes
 from loregarden.services.triage_run_service import fail_interrupted_triage_turns
@@ -156,7 +154,6 @@ def _recover_previous_boot(session: Session, timer: BootTimer | None = None) -> 
     run("fail_interrupted_triage_turns", fail_interrupted_triage_turns)
     run("fail_interrupted_branch_triage_turns", fail_interrupted_branch_triage_turns)
     run("fail_interrupted_baxter_chat_turns", fail_interrupted_baxter_chat_turns)
-    run("fail_interrupted_studio_turns", fail_interrupted_studio_turns)
     run("fail_interrupted_planner_turns", fail_interrupted_planner_turns)
     # An aside has no run row of its own, so nothing above would ever reach it.
     run("fail_interrupted_asides", fail_interrupted_asides)
@@ -485,7 +482,6 @@ app.include_router(orchestration.router, prefix="/api")
 app.include_router(workflow_monitor.router, prefix="/api")
 app.include_router(stage_fanout.router)
 app.include_router(studio.router, prefix="/api")
-app.include_router(ticket_studio.router, prefix="/api")
 app.include_router(reference_repos.router, prefix="/api")
 app.include_router(memory.router, prefix="/api")
 app.include_router(reference_library.router, prefix="/api")

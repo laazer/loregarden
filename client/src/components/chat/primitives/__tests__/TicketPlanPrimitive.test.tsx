@@ -6,7 +6,7 @@ import { MemoryRouter } from "react-router-dom";
 import { api } from "../../../../api/client";
 import { ApiError } from "../../../../api/http";
 import { ticketPlanApi, type TicketPlanView } from "../../../../api/ticketPlanApi";
-import type { TicketStudioDraftItem } from "../../../../api/types";
+import type { TicketPlanDraftItem } from "../../../../api/types";
 import { useToastStore } from "../../../../state/toastStore";
 import { TicketPlanPrimitive } from "../TicketPlanPrimitive";
 
@@ -25,7 +25,7 @@ jest.mock("../../../../api/client", () => {
 const mockPlans = ticketPlanApi as jest.Mocked<typeof ticketPlanApi>;
 const mockApi = api as jest.Mocked<typeof api>;
 
-function item(ref: string, extra: Partial<TicketStudioDraftItem> = {}): TicketStudioDraftItem {
+function item(ref: string, extra: Partial<TicketPlanDraftItem> = {}): TicketPlanDraftItem {
   return {
     ref,
     work_item_type: "feature",

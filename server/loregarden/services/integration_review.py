@@ -4,7 +4,7 @@ A feature/milestone whose children carry the work gets one childless
 integration-review child, which runs its own workflow to check the pieces fit
 together. It runs last because it *depends on* its siblings (see
 TicketDependencyService). Review children are created on persisted tickets — as a
-post-commit step in Ticket Studio, and by the standalone backfill — never as
+post-commit step of a ticket plan, and by the standalone backfill — never as
 draft items, so the scope preview and imports are left untouched.
 """
 
@@ -170,7 +170,7 @@ def ensure_reviews_for_tickets(
     session: Session, ticket_ids: list[str], *, created_by: str = ""
 ) -> list[str]:
     """Ensure an integration-review child for each given ticket that is a
-    feature/milestone with children. Used as the Ticket Studio post-commit step.
+    feature/milestone with children. Used as the ticket-plan post-commit step.
 
     The candidates and their children are read as two grouped queries per chunk of
     ids, not one `session.get` and one `owned_children` per candidate: over the

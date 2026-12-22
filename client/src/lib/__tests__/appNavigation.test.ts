@@ -13,7 +13,6 @@ import {
   studioPath,
   studioResourceFromPath,
   studioSectionFromPath,
-  studioTicketSessionPath,
   studioWorkflowPath,
   ticketIdFromPath,
   ticketPath,
@@ -117,14 +116,12 @@ describe("appNavigation", () => {
     expect(studioPath("agents")).toBe("/studio/agents");
     expect(studioPath("workflows")).toBe("/studio/workflows");
     expect(studioSectionFromPath("/studio/workflows")).toBe("workflows");
-    expect(studioSectionFromPath("/studio/tickets")).toBe("tickets");
     expect(studioSectionFromPath("/studio")).toBe("agents");
     expect(studioAgentPath("planner")).toBe("/studio/agents/planner");
     expect(studioAgentNewPath()).toBe("/studio/agents/new");
     expect(studioWorkflowPath("loregarden-tdd")).toBe("/studio/workflows/loregarden-tdd");
-    expect(studioTicketSessionPath("session-42")).toBe("/studio/tickets/session-42");
     expect(studioResourceFromPath("/studio/agents/planner")).toBe("planner");
-    expect(studioResourceFromPath("/studio/tickets/new")).toBe("new");
+    expect(studioResourceFromPath("/studio/workflows/new")).toBe("new");
     expect(studioResourceFromPath("/studio/agents")).toBeNull();
   });
 

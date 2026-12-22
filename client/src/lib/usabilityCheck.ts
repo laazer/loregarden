@@ -791,7 +791,7 @@ export function findUsabilityProblems(root: ParentNode): UsabilityProblem[] {
   /**
    * Text with less than this many ems to itself shows about eight characters.
    * Measured: the Lanes board gave a stopped ticket's title 0-5px at 1280 and
-   * 47px (3.9em) at 1440, and Ticket Studio's title 3.2em at 1024.
+   * 47px (3.9em) at 1440, and the retired Ticket Studio's title 3.2em at 1024.
    */
   const SQUEEZED_EMS = 4;
   /** Shorter than this is a tag or a count, which may be narrow. */

@@ -167,7 +167,7 @@ describe("the import mode", () => {
   it("is not offered when the caller locks it, and the locked mode is what is sent", async () => {
     const { props } = renderModal({ lockMode: true, initialMode: "smart" });
     expect(screen.queryByRole("radiogroup")).not.toBeInTheDocument();
-    expect(screen.getByText(/open as a scoping session in ticket studio/i)).toBeInTheDocument();
+    expect(screen.getByText(/scope in a baxter chat/i)).toBeInTheDocument();
 
     await toggle("a.md");
     await userEvent.click(continueButton());

@@ -5,7 +5,6 @@ import type { ChatWait } from "./chatWait";
 export type ChatSessionKind =
   | "ticket-triage"
   | "branch-triage"
-  | "ticket-studio"
   | "baxter-home"
   | "initiative-planner";
 

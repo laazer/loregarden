@@ -53,7 +53,7 @@ from loregarden.models.domain import (
     SurveyResearchQuestion,
     SurveySource,
     Ticket,
-    TicketStudioDraftItem,
+    TicketPlanDraftItem,
     WorkflowTemplate,
     Workspace,
     Worktree,
@@ -210,9 +210,6 @@ def _made_through_the_api(reader: TestClient, workspace: Workspace, run: AgentRu
             f"/api/baxter-chat/global/sessions/{global_chat['id']}/attachments", files=upload
         ).json(),
         "view": reader.post(f"{base}/views", json={"title": "v", "layout": layout}).json(),
-        "studio": reader.post(
-            "/api/ticket-studio/sessions", json={"workspace_slug": workspace.slug, "title": "t"}
-        ).json(),
         "graph": reader.get("/api/memory/graph", params={"workspace_slug": workspace.slug}).json(),
     }
 
@@ -366,7 +363,7 @@ def world_fixture(prod_shape_session, isolated_db, reader, monkeypatch) -> World
             title="A plan the GET route reads back",
             brief="",
             parent_ticket="",
-            items=[TicketStudioDraftItem(ref="m", work_item_type="milestone", title="Plan")],
+            items=[TicketPlanDraftItem(ref="m", work_item_type="milestone", title="Plan")],
             documents=[],
         ).plan.id
 
@@ -406,7 +403,6 @@ def world_fixture(prod_shape_session, isolated_db, reader, monkeypatch) -> World
                 "session_id": api["global_chat"]["id"],
                 "attachment_id": api["global_file"]["id"],
             },
-            "/api/ticket-studio/": {"session_id": api["studio"]["id"]},
             "/api/baxter-chat/threads/": {"session_id": api["global_chat"]["id"]},
         },
         query={

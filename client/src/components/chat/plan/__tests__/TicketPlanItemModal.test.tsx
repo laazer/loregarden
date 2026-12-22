@@ -1,9 +1,9 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 
-import type { TicketStudioDraftItem } from "../../../../api/client";
+import type { TicketPlanDraftItem } from "../../../../api/client";
 import { TicketPlanItemModal } from "../TicketPlanItemModal";
 
-function mockItem(overrides: Partial<TicketStudioDraftItem> = {}): TicketStudioDraftItem {
+function mockItem(overrides: Partial<TicketPlanDraftItem> = {}): TicketPlanDraftItem {
   return {
     ref: "t1",
     work_item_type: "task",

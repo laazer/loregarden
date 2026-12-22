@@ -17,9 +17,9 @@ import userEvent from "@testing-library/user-event";
 import { TicketPlanReview } from "../TicketPlanReview";
 import { PLAN_WORKSPACES } from "../../../../test/fixtures/planReviewProdShape";
 
-import type { TicketStudioDraftItem } from "../../../../api/types";
+import type { TicketPlanDraftItem } from "../../../../api/types";
 
-function item(ref: string, overrides: Partial<TicketStudioDraftItem> = {}): TicketStudioDraftItem {
+function item(ref: string, overrides: Partial<TicketPlanDraftItem> = {}): TicketPlanDraftItem {
   return {
     ref,
     work_item_type: "feature",

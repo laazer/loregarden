@@ -7,7 +7,6 @@ from loregarden.mcp.tool_ids import (
     ORCHESTRATED_DENIED_MCP_ARGUMENTS,
     ORCHESTRATED_DENIED_MCP_TOOLS,
     STAGE_DEFAULT_MCP_TOOLS,
-    TICKET_STUDIO_MCP_TOOLS,
     McpTool,
 )
 from loregarden.mcp.tools import tool_names
@@ -24,7 +23,6 @@ def test_policy_sets_only_reference_known_tools():
     for group in (
         STAGE_DEFAULT_MCP_TOOLS,
         MEMORY_DEFAULT_MCP_TOOLS,
-        TICKET_STUDIO_MCP_TOOLS,
         AUTO_APPROVED_MCP_TOOLS,
         ORCHESTRATED_DENIED_MCP_TOOLS,
     ):

@@ -327,7 +327,7 @@ def test_no_decision_but_follow_up_makes_a_finding_a_sibling_the_review_waits_on
 def test_the_review_pass_over_no_candidates_runs_no_queries(db_session: Session):
     """The empty case, and the `IN ()` one.
 
-    `commit_plan` reaches this with an empty created-id list on a resume that
+    `PlanCommit.run` reaches this with an empty created-id list on a resume that
     created nothing. A grouped read built without an empty-input guard either emits
     `IN ()` — which SQLite parses but which no index serves — or raises.
     """

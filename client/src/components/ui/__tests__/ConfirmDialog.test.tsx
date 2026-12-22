@@ -1,9 +1,9 @@
 /**
  * The shared confirm dialog, after the move out of `components/memory/`.
  *
- * The move is forced rather than cosmetic: the Ticket Studio catalog delete
- * imports the same dialog, and a `components/studio/` → `components/memory/`
- * import is the wrong edge. It gains exactly two optional props —
+ * The move is forced rather than cosmetic: callers outside `components/memory/`
+ * import the same dialog, and an import into `components/memory/` from
+ * elsewhere is the wrong edge. It gains exactly two optional props —
  * `errorText` (the one state it lacked) and `pendingLabel` ("Saving…" is the
  * wrong verb for a delete) — and nothing else.
  */

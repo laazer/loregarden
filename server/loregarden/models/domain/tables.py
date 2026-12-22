@@ -30,7 +30,6 @@ from loregarden.models.domain.enums import (
     StageVerdictChannel,
     StructureArchetype,
     TicketState,
-    TicketStudioSessionStatus,
     ViewKind,
     str_enum_column,
     utcnow,
@@ -285,7 +284,7 @@ class Ticket(SQLModel, table=True):
     # A synthesized "review that the parent's children integrate" work item. It is
     # childless (so it runs its own workflow, unlike an aggregator parent) and is
     # ordered to run last among its siblings (see child_sort_key). Added under
-    # feature/milestone parents by the Ticket Studio draft repair and the backfill.
+    # feature/milestone parents by the plan draft repair and the backfill.
     is_integration_review: bool = Field(default=False)
     state_locked: bool = Field(default=False)
     workflow_disabled: bool = Field(default=False)
@@ -1309,48 +1308,10 @@ class ChatTurnThinking(SQLModel, table=True):
     updated_at: datetime = Field(default_factory=utcnow, index=True)
 
 
-class TicketStudioSession(SQLModel, table=True):
-    __tablename__ = "ticket_studio_sessions"
-
-    id: str = Field(default_factory=lambda: str(uuid4()), primary_key=True)
-    workspace_id: str = Field(foreign_key="workspaces.id", index=True)
-    title: str = ""
-    brief: str = ""
-    parent_ticket_id: str | None = Field(default=None, foreign_key="tickets.id")
-    status: TicketStudioSessionStatus = Field(
-        default=TicketStudioSessionStatus.DRAFT,
-        sa_column=str_enum_column(
-            TicketStudioSessionStatus, TicketStudioSessionStatus.DRAFT, index=True
-        ),
-    )
-    draft_json: str = "[]"
-    summary: str = ""
-    clarifying_questions_json: str = "[]"
-    clarifying_answers_json: str = "[]"
-    runtime_json: str = "{}"
-    is_preview: bool = Field(default=False)
-    imported_tickets_json: str = "[]"
-    # Ids of the workspace reference repos this session scopes against, and the
-    # survey findings the scoper produced from them (see ReferenceRepo).
-    reference_repo_ids_json: str = "[]"
-    survey_json: str = "[]"
-    # The workspaces this plan spans (validated against `workspaces` on write;
-    # the session's own is always one of them), the approved planning-document
-    # index, and the commit ledger. The ledger is
-    # `{"items": {ref: external_id}, "edges": [...], "total_items", "total_edges"}`
-    # and is written per item and per edge as the commit lands them, so a
-    # concurrent session read sees the progress a half-commit's recovery needs.
-    plan_workspaces_json: str = "[]"
-    documents_json: str = "[]"
-    commit_ledger_json: str = "{}"
-    created_at: datetime = Field(default_factory=utcnow)
-    updated_at: datetime = Field(default_factory=utcnow)
-
-
 class ReferenceRepo(SQLModel, table=True):
     """A third-party repo cloned locally so the scoper can read it alongside the
     workspace repo. Workspace-scoped and reusable: the clone is cached on disk and
-    any number of ticket studio sessions can attach the same row."""
+    any number of agents can read the same row."""
 
     __tablename__ = "reference_repos"
 
@@ -1366,29 +1327,6 @@ class ReferenceRepo(SQLModel, table=True):
     last_synced_at: datetime | None = None
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow)
-
-
-class TicketStudioMessage(SQLModel, table=True):
-    __tablename__ = "ticket_studio_messages"
-
-    id: str = Field(default_factory=lambda: str(uuid4()), primary_key=True)
-    session_id: str = Field(foreign_key="ticket_studio_sessions.id", index=True)
-    role: str = Field(index=True)  # user | assistant | system
-    content: str = ""
-    # pending | complete | failed, as on BranchTriageMessage and BaxterChatMessage.
-    status: str = Field(default="complete", index=True)
-    # Which scoper turn this is: chat | clarify | bootstrap_clarify | scope. It
-    # selects the prompt AND how the reply is applied to the session, so the
-    # background worker can finish a turn it did not start.
-    turn_mode: str = ""
-    # The draft ref a scope turn expands, "" for a whole-draft replace. On the
-    # TURN rather than the request, for the same reason `turn_mode` is: the
-    # background worker folds the reply in and has to know which of the two this
-    # was, or a merge turn silently replaces the whole plan.
-    expand_ref: str = ""
-    # Ordered ChatPart JSON (see chat_primitives). Empty when the turn is plain text.
-    parts_json: str = "[]"
-    created_at: datetime = Field(default_factory=utcnow)
 
 
 class View(SQLModel, table=True):

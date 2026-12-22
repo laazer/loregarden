@@ -185,10 +185,6 @@ PARENT_WRITERS: dict[str, tuple[Callable[[Session, Ticket, Workspace], None], st
         _via_operations_ticket_writes,
         "operations/ticket_writes TICKET_CREATE",
     ),
-    "services/tickets/ticket_studio_service.py": (
-        _direct_orm_flush,
-        "parent is same-workspace by construction (studio session workspace); guard verified via ORM flush",
-    ),
     "services/oversized_ticket_split.py": (
         _direct_orm_flush,
         "parent is same-workspace by construction (splits a single ticket); guard verified via ORM flush",

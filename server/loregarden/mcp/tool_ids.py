@@ -294,29 +294,11 @@ MEMORY_DEFAULT_MCP_TOOLS: tuple[McpTool, ...] = (
     McpTool.CREATE_MEMORY_RELATION,
 )
 
-TICKET_STUDIO_MCP_TOOLS: tuple[McpTool, ...] = (
-    McpTool.GET_TICKET,
-    McpTool.GET_TICKET_BY_EXTERNAL,
-    McpTool.LIST_TICKETS,
-    McpTool.CREATE_TICKET,
-    McpTool.UPDATE_TICKET,
-    McpTool.LINK_DEPENDENCY,
-    McpTool.UNLINK_DEPENDENCY,
-    McpTool.LINK_RELATION,
-    McpTool.UNLINK_RELATION,
-    McpTool.SEARCH_PRIOR_WORK,
-    McpTool.SUPERSEDE_TICKET,
-    # Scoping a brief produces the documents its tickets are planned against.
-    McpTool.WRITE_DOCUMENT,
-    McpTool.LIST_ARTIFACTS,
-    McpTool.READ_ARTIFACT,
-)
-
 #: The initiative planner: read the plan and the tickets behind it, file a
 #: schedule proposal, drive the work, and grow the initiative when the operator
 #: asks it to. Dates stay proposals; scope does not, because the operator asking
-#: in the initiative's own chat is the request (the same footing Ticket Studio
-#: creates tickets on). Without these the planner could only tell the operator
+#: in the initiative's own chat is the request (the same footing a Baxter
+#: chat's ticket plan is created on). Without these the planner could only tell the operator
 #: to go and cut the tickets somewhere else.
 INITIATIVE_PLANNER_MCP_TOOLS: tuple[McpTool, ...] = (
     McpTool.GET_INITIATIVE_PLAN,

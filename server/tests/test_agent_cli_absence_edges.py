@@ -30,7 +30,6 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.models.domain.enums import CliAdapter
-from loregarden.services import cli_settings
 from loregarden.services.baxter_chat_service import home_chat_adapter
 from loregarden.services.cli_settings import adapter_model_pins_apply, adapter_override_warning
 from loregarden.services.studio_service import StudioService, seed_builtin_agents
@@ -116,29 +115,6 @@ def test_r1_a_migration_drops_studio_agents_adapter_via_the_helper():
 
 
 # --- R2 leftover role CLI must not steer the pipeline -------------------------
-
-
-def test_r2_leftover_role_cli_does_not_steer_unpinned_pipeline():
-    """Inherit + leftover AGENTS adapter=cursor still resolves local, not cursor.
-
-    # CHECKPOINT: ticket studio stays on the pipeline seam, so leftover claude
-    on the role must not keep inherit sessions off process-default local.
-    """
-    from loregarden.services.tickets.ticket_studio_service import (
-        _assert_adapter_can_read_extra_dirs,
-    )
-
-    # The shipped default is claude (2843); pin the process tier to local so a
-    # leftover cursor on the role would show up as a different adapter.
-    with (
-        mock.patch(
-            "loregarden.agents.registry.get_agent",
-            side_effect=_leftover_cursor,
-        ),
-        mock.patch.object(cli_settings.settings, "cli_adapter", "local"),
-    ):
-        with pytest.raises(ValueError, match="local"):
-            _assert_adapter_can_read_extra_dirs(_workspace(cli_adapter="default"))
 
 
 def test_r2_no_production_caller_passes_agent_adapter():
@@ -286,14 +262,6 @@ def test_r5_chat_callers_do_not_call_the_pipeline_resolver():
         assert "CHAT_SURFACE_DEFAULT" in src, fn.__name__
         assert "override_json" in src, fn.__name__
         assert "resolve_effective_adapter(" not in src, fn.__name__
-
-
-def test_r5_ticket_studio_stays_on_the_pipeline_resolver():
-    from loregarden.services.tickets import ticket_studio_service
-
-    src = inspect.getsource(ticket_studio_service)
-    assert "resolve_effective_adapter(" in src
-    assert "resolve_chat_adapter(" not in src
 
 
 # --- R6 / R8 / R10 client source mutations ------------------------------------

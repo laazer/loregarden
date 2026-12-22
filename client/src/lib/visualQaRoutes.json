@@ -16,7 +16,6 @@
   { "name": "mcp", "path": "/mcp" },
   { "name": "studio-agents", "path": "/studio/agents" },
   { "name": "studio-workflows", "path": "/studio/workflows" },
-  { "name": "studio-tickets", "path": "/studio/tickets" },
   { "name": "studio-gates", "path": "/studio/gates" },
   { "name": "machine", "path": "/machine" },
   { "name": "machine-lanes", "path": "/machine/lanes" },

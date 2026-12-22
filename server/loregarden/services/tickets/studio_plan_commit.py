@@ -1,4 +1,4 @@
-"""Commit a Ticket Studio plan draft: cross-workspace, edged, and resumable.
+"""Commit a ticket plan draft: cross-workspace, edged, and resumable.
 
 ``commit_session`` used to create every item with the session's own workspace
 slug and write no dependency, relation or document at all. A plan decomposed
@@ -35,12 +35,12 @@ from typing import Protocol
 
 from loregarden.models.domain import (
     Ticket,
-    TicketStudioCommitResult,
-    TicketStudioDraftItem,
+    TicketPlanCommitResult,
+    TicketPlanDraftItem,
     WorkItemType,
     Workspace,
 )
-from loregarden.models.domain.ticket_studio_schemas import TicketStudioPlanDocument
+from loregarden.models.domain.ticket_plan_schemas import TicketPlanDocument
 from loregarden.services.artifact_kind_owners import WRITER_OWNED_KINDS
 from loregarden.services.draft_hierarchy import topo_sort_draft_items
 from loregarden.services.integration_review import ensure_reviews_for_tickets
@@ -68,11 +68,11 @@ SYNTHETIC_MILESTONE_KEY = "__synthetic_root_milestone__"
 
 #: Who the plan's edges and documents are recorded as having been written by,
 #: unless the caller names itself.
-COMMITTED_BY = "ticket-studio"
+COMMITTED_BY = "ticket-plan"
 
 
 class PlanRow(Protocol):
-    """The row a plan is committed from: a Ticket Studio session or a chat's ticket plan.
+    """The row a plan is committed from: a chat's ticket plan.
 
     Only what the commit reads and the ledger it writes. Leaving DRAFT is the
     caller's, because each row says "committed" in its own words.
@@ -90,7 +90,7 @@ _DEPENDS_ON = "depends_on"
 _RELATED_TO = "related_to"
 
 
-def _document_row_body(document: TicketStudioPlanDocument) -> str:
+def _document_row_body(document: TicketPlanDocument) -> str:
     """The body the document row WOULD carry, asked once for both callers.
 
     `write_documents` passes `summary or title` and `write_document` refuses a
@@ -108,7 +108,7 @@ class CommitLedger(BaseModel):
     A model rather than a hand-checked dict, so one `model_validate` answers every
     question about a stored column this file has to read back on each panel poll.
     Readers take it as a plain dict (`commit_ledger` on the session view), which is
-    what the client's `TicketStudioCommitLedger` is typed as.
+    what the client's `TicketPlanCommitLedger` is typed as.
     """
 
     model_config = ConfigDict(extra="ignore")
@@ -154,7 +154,7 @@ def _edge_key(field: str, ref: str, target: str) -> str:
     return f"{field}:{ref}->{target}"
 
 
-def _plan_edges(items: list[TicketStudioDraftItem]) -> list[tuple[str, str, str]]:
+def _plan_edges(items: list[TicketPlanDraftItem]) -> list[tuple[str, str, str]]:
     """(field, waiter ref, target) for every edge the selected draft carries, once.
 
     Deduplicated per (field, ref, target) so a draft repeating one edge does not
@@ -191,10 +191,10 @@ class PlanCommit:
         *,
         home_workspace: Workspace,
         parent_ticket: Ticket | None,
-        selected: list[TicketStudioDraftItem],
-        full_draft: list[TicketStudioDraftItem],
+        selected: list[TicketPlanDraftItem],
+        full_draft: list[TicketPlanDraftItem],
         plan_workspaces: list[str],
-        documents: list[TicketStudioPlanDocument],
+        documents: list[TicketPlanDocument],
         committed_by: str = COMMITTED_BY,
     ) -> None:
         self.session = session
@@ -214,7 +214,7 @@ class PlanCommit:
         self.root_ticket_id: str | None = session_row.parent_ticket_id
         self._external_targets: dict[str, Ticket] = {}
 
-    def run(self) -> TicketStudioCommitResult:
+    def run(self) -> TicketPlanCommitResult:
         """Create the approved plan, resuming whatever an earlier pass already landed.
 
         Returns once every item and edge exists; leaving DRAFT is the caller's.
@@ -474,7 +474,7 @@ class PlanCommit:
             self.root_ticket_id = milestone.id
         return milestone.id
 
-    def _parent_id_for(self, item: TicketStudioDraftItem) -> str | None:
+    def _parent_id_for(self, item: TicketPlanDraftItem) -> str | None:
         if item.parent_ref:
             parent_id = self.ref_to_id.get(item.parent_ref)
             if not parent_id:
@@ -486,7 +486,7 @@ class PlanCommit:
             return None
         return self._synthetic_milestone_id()
 
-    def _workspace_slug_for(self, item: TicketStudioDraftItem) -> str | None:
+    def _workspace_slug_for(self, item: TicketPlanDraftItem) -> str | None:
         """The workspace this item lands in: its own slug, or the session's.
 
         An initiative lands in none — not in the session's workspace as a
@@ -601,7 +601,7 @@ class PlanCommit:
 
     # --- finishing ------------------------------------------------------------------
 
-    def finish(self) -> TicketStudioCommitResult:
+    def finish(self) -> TicketPlanCommitResult:
         """Report the plan created, but only once the ledger covers every item and every edge.
 
         The caller leaves DRAFT on the strength of this returning: a raise here is
@@ -621,7 +621,7 @@ class PlanCommit:
         # commit's own doing, not one of the operator's approved items.
         self._record_created_from_ledger()
         self._add_integration_reviews()
-        return TicketStudioCommitResult(
+        return TicketPlanCommitResult(
             session_id=self.row.id,
             created_ticket_ids=self.created_ids,
             created_count=len(self.created_ids),

@@ -354,9 +354,7 @@ def test_thread_key_is_session_ticket_or_slug_unit_separator_branch(ticket, work
     )
 
 
-def test_thread_key_rejects_studio_and_planner():
-    with pytest.raises(ValueError):
-        thread_key(ChatSurface.TICKET_STUDIO, ticket_id="nope")
+def test_thread_key_rejects_the_planner():
     with pytest.raises(ValueError):
         thread_key(ChatSurface.INITIATIVE_PLANNER, ticket_id="nope")
 
@@ -1613,7 +1611,6 @@ _BOOT_REAPERS = (
     "fail_interrupted_triage_turns",
     "fail_interrupted_branch_triage_turns",
     "fail_interrupted_baxter_chat_turns",
-    "fail_interrupted_studio_turns",
     "fail_interrupted_planner_turns",
     "fail_interrupted_asides",
 )

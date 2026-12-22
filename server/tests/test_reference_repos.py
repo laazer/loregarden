@@ -1,7 +1,5 @@
 import fcntl
-import json
 import os
-import shutil
 import subprocess
 import threading
 import time
@@ -9,7 +7,6 @@ from unittest import mock
 
 import pytest
 from fastapi.testclient import TestClient
-from loregarden.models.domain import TicketStudioSession, Workspace
 from loregarden.services import reference_repo_service
 from loregarden.services.reference_repo_service import (
     ParsedRepoUrl,
@@ -19,46 +16,6 @@ from loregarden.services.reference_repo_service import (
     is_cloned,
     parse_repo_url,
 )
-from loregarden.services.tickets.ticket_studio_service import (
-    _assert_adapter_can_read_extra_dirs,
-    build_studio_prompt,
-    selected_findings_block,
-)
-from sqlmodel import select
-
-SURVEY_STUB = """Here is what is worth taking.
-
-```json
-{
-  "summary": "The reference repo's learning loop maps onto our memory layer.",
-  "clarifying_questions": [],
-  "findings": [
-    {
-      "ref": "find-1",
-      "title": "Skill creation loop",
-      "repo_slug": "github.com/nousresearch/hermes-agent",
-      "source_paths": ["skills/", "agent/loop.py"],
-      "what_it_gives": "Agents write their own reusable skills after a run",
-      "fit": "Sits next to our learnings service",
-      "risks": "Depends on their provider abstraction",
-      "verdict": "adapt",
-      "effort": "M"
-    },
-    {
-      "ref": "find-2",
-      "title": "Telegram gateway",
-      "repo_slug": "github.com/nousresearch/hermes-agent",
-      "source_paths": ["gateway/telegram.py"],
-      "what_it_gives": "Chat over Telegram",
-      "fit": "No local-first use for it",
-      "risks": "",
-      "verdict": "skip",
-      "effort": "L"
-    }
-  ]
-}
-```
-"""
 
 
 def _make_origin(tmp_path):
@@ -255,165 +212,3 @@ def test_reference_repo_rejects_a_bad_url(client: TestClient):
         json={"workspace_slug": "loregarden", "url": "file:///etc"},
     )
     assert response.status_code == 400
-
-
-def test_survey_then_scope_uses_selected_findings(
-    client: TestClient, tmp_path, cache_dir, monkeypatch
-):
-    repo = _add_repo(client, tmp_path, cache_dir)
-    create = client.post(
-        "/api/ticket-studio/sessions",
-        json={
-            "workspace_slug": "loregarden",
-            "title": "Adopt a learning loop",
-            "brief": "Take what is useful from the reference agent platform.",
-            "reference_repo_ids": [repo["id"]],
-        },
-    )
-    assert create.status_code == 200, create.text
-    session_id = create.json()["id"]
-    assert [item["id"] for item in create.json()["reference_repos"]] == [repo["id"]]
-
-    monkeypatch.setenv("LOREGARDEN_TICKET_STUDIO_STUB_RESPONSE", SURVEY_STUB)
-    survey = client.post(f"/api/ticket-studio/sessions/{session_id}/survey")
-    assert survey.status_code == 200, survey.text
-    findings = survey.json()["survey"]
-    assert [f["ref"] for f in findings] == ["find-1", "find-2"]
-    # A "skip" verdict arrives unchecked so the operator prunes rather than re-picks.
-    assert [f["selected"] for f in findings] == [True, False]
-
-    findings[0]["selected"] = False
-    findings[1]["selected"] = True
-    saved = client.patch(
-        f"/api/ticket-studio/sessions/{session_id}/survey", json={"findings": findings}
-    )
-    assert saved.status_code == 200, saved.text
-    assert [f["selected"] for f in saved.json()["survey"]] == [False, True]
-
-
-def test_prompt_exposes_the_clone_path_and_guards_the_adapter(
-    client: TestClient, db_session, tmp_path, cache_dir, monkeypatch
-):
-    repo = _add_repo(client, tmp_path, cache_dir)
-    create = client.post(
-        "/api/ticket-studio/sessions",
-        json={
-            "workspace_slug": "loregarden",
-            "title": "Adopt a learning loop",
-            "brief": "Take what is useful.",
-            "reference_repo_ids": [repo["id"]],
-        },
-    )
-    row = db_session.get(TicketStudioSession, create.json()["id"])
-    workspace = db_session.exec(select(Workspace).where(Workspace.slug == "loregarden")).first()
-
-    prompt = build_studio_prompt(row, workspace, [], "go", session=db_session, mode="survey")
-    assert "## Reference repos" in prompt
-    assert repo["local_path"] in prompt
-    assert "self-improving agent platform" in prompt
-
-    # A clone the operator deleted from disk must not be advertised as readable.
-    shutil.rmtree(repo["local_path"])
-    assert "## Reference repos" not in build_studio_prompt(
-        row, workspace, [], "go", session=db_session, mode="survey"
-    )
-
-    # The seeded workspace runs the local adapter, which cannot take --add-dir.
-    with pytest.raises(ValueError, match="claude CLI adapter"):
-        _assert_adapter_can_read_extra_dirs(workspace)
-
-
-def test_survey_requires_an_attached_repo(client: TestClient):
-    create = client.post(
-        "/api/ticket-studio/sessions",
-        json={"workspace_slug": "loregarden", "title": "No repos", "brief": "Nothing attached."},
-    )
-    session_id = create.json()["id"]
-    response = client.post(f"/api/ticket-studio/sessions/{session_id}/survey")
-    assert response.status_code == 400
-    assert "reference repo" in response.json()["detail"]
-
-
-def test_attaching_a_repo_from_another_workspace_is_rejected(
-    client: TestClient, tmp_path, cache_dir
-):
-    repo = _add_repo(client, tmp_path, cache_dir)
-    other = client.post(
-        "/api/workspaces",
-        json={"slug": "other-project", "name": "Other", "repo_path": str(tmp_path)},
-    )
-    assert other.status_code == 201, other.text
-
-    create = client.post(
-        "/api/ticket-studio/sessions",
-        json={"workspace_slug": "other-project", "title": "Cross", "brief": "x"},
-    )
-    session_id = create.json()["id"]
-    response = client.patch(
-        f"/api/ticket-studio/sessions/{session_id}/reference-repos",
-        json={"reference_repo_ids": [repo["id"]]},
-    )
-    assert response.status_code == 400
-
-
-def test_deleting_a_catalog_repo_leaves_its_ticket_studio_sessions_readable(
-    client: TestClient, tmp_path, cache_dir
-):
-    """Criterion 11's server half. This asserts *existing* behaviour —
-    `reference_repo_service.get_many` already skips ids it cannot find — so if
-    it is not green on the first run that is a real defect and a separate
-    finding, not a thing to design around.
-    """
-    repo = _add_repo(client, tmp_path, cache_dir)
-    created = client.post(
-        "/api/ticket-studio/sessions",
-        json={
-            "workspace_slug": "loregarden",
-            "title": "Adopt a learning loop",
-            "brief": "What is worth taking from it",
-        },
-    )
-    assert created.status_code == 200, created.text
-    session_id = created.json()["id"]
-    attached = client.patch(
-        f"/api/ticket-studio/sessions/{session_id}/reference-repos",
-        json={"reference_repo_ids": [repo["id"]]},
-    )
-    assert attached.status_code == 200, attached.text
-    assert [r["id"] for r in attached.json()["reference_repos"]] == [repo["id"]]
-
-    assert client.delete(f"/api/reference-repos/{repo['id']}").status_code == 200
-
-    read_back = client.get(f"/api/ticket-studio/sessions/{session_id}")
-    assert read_back.status_code == 200, read_back.text
-    assert read_back.json()["reference_repos"] == []
-
-
-def _findings_block(*findings: dict) -> list[str]:
-    row = TicketStudioSession(workspace_id="ws", survey_json=json.dumps(list(findings)))
-    return selected_findings_block(row)
-
-
-def test_the_scoper_is_told_only_the_findings_the_operator_selected() -> None:
-    full = {
-        "ref": "f-1", "title": "Plugin loader", "repo_slug": "acme/widget",
-        "source_paths": ["src/load.py", "src/hooks.py"], "what_it_gives": "hot reload",
-        "fit": "matches our hooks", "risks": "global state", "verdict": "adopt",
-        "effort": "M", "selected": True,
-    }  # fmt: skip
-    bare = {"ref": "f-2", "title": "Theme tokens", "selected": True}
-    dropped = {"ref": "f-3", "title": "Telemetry", "selected": False}
-
-    lines = _findings_block(full, bare, dropped)
-    text = "\n".join(lines)
-
-    for value in [*(full[k] for k in ("ref", "title", "repo_slug", "what_it_gives", "fit", "risks", "verdict", "effort")), *full["source_paths"], "f-2", "Theme tokens"]:  # fmt: skip
-        assert value in text
-    assert "Telemetry" not in text
-    # A heading pair, then per finding its title and source, plus one line per field it has.
-    assert len(lines) == 2 + (2 + 3) + 2
-
-
-def test_no_selected_finding_adds_nothing_to_the_scopers_prompt() -> None:
-    assert _findings_block({"ref": "f-3", "title": "Telemetry", "selected": False}) == []
-    assert _findings_block() == []

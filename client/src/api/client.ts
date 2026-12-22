@@ -107,11 +107,6 @@ import type {
   TicketImportItem,
   TicketImportPreviewResponse,
   TicketImportResult,
-  TicketStudioCommitResult,
-  TicketStudioDraftItem,
-  TicketStudioSession,
-  TicketStudioSurveyFinding,
-  ReferenceRepo,
   UsageSnapshot,
   CIStatusResponse,
   DoneTicketShipResponse,
@@ -896,102 +891,6 @@ export const api = {
   restoreStudioWorkflowVersion: (slug: string, version: number) =>
     request<StudioWorkflow>(`/api/studio/workflows/${slug}/versions/${version}/restore`, {
       method: "POST",
-    }),
-  ticketStudioSessions: (workspace?: string) => {
-    const q = workspace ? `?workspace=${encodeURIComponent(workspace)}` : "";
-    return request<TicketStudioSession[]>(`/api/ticket-studio/sessions${q}`);
-  },
-  createTicketStudioSession: (body: {
-    workspace_slug: string;
-    title: string;
-    brief?: string;
-    parent_ticket_id?: string | null;
-    is_preview?: boolean;
-    imported_tickets?: TicketImportItem[];
-    reference_repo_ids?: string[];
-  }) =>
-    request<TicketStudioSession>("/api/ticket-studio/sessions", {
-      method: "POST",
-      body: JSON.stringify(body),
-    }),
-  ticketStudioSession: (id: string) => request<TicketStudioSession>(`/api/ticket-studio/sessions/${id}`),
-  updateTicketStudioSession: (
-    id: string,
-    body: { title?: string; brief?: string; parent_ticket_id?: string | null },
-  ) =>
-    request<TicketStudioSession>(`/api/ticket-studio/sessions/${id}`, {
-      method: "PATCH",
-      body: JSON.stringify(body),
-    }),
-  deleteTicketStudioSession: (id: string) =>
-    request<{ ok: boolean }>(`/api/ticket-studio/sessions/${id}`, { method: "DELETE" }),
-  setTicketStudioRuntime: (id: string, body: WorkspaceRuntimeSettings) =>
-    request<WorkspaceRuntimeSettings>(`/api/ticket-studio/sessions/${id}/runtime`, {
-      method: "PATCH",
-      body: JSON.stringify(body),
-    }),
-  updateTicketStudioDraft: (id: string, items: TicketStudioDraftItem[]) =>
-    request<TicketStudioSession>(`/api/ticket-studio/sessions/${id}/draft`, {
-      method: "PATCH",
-      body: JSON.stringify({ items }),
-    }),
-  sendTicketStudioMessage: (id: string, content: string) =>
-    request<TicketStudioSession>(`/api/ticket-studio/sessions/${id}/messages`, {
-      method: "POST",
-      body: JSON.stringify({ content }),
-    }),
-  /**
-   * `autoScope` bootstraps a new session: the server generates the breakdown
-   * itself when the scoper has nothing to ask, so the chain survives a reload
-   * that an await here would not.
-   */
-  requestTicketStudioClarifications: (id: string, autoScope = false) =>
-    request<TicketStudioSession>(`/api/ticket-studio/sessions/${id}/clarify`, {
-      method: "POST",
-      body: JSON.stringify({ auto_scope: autoScope }),
-    }),
-  saveTicketStudioClarifications: (id: string, answers: string[]) =>
-    request<TicketStudioSession>(`/api/ticket-studio/sessions/${id}/clarifications`, {
-      method: "PATCH",
-      body: JSON.stringify({ answers }),
-    }),
-  /**
-   * Settle the in-flight scoper turn so the panel unlocks.
-   *
-   * A pending turn blocks every later one on the session, and the restart
-   * reaper that would clear it only runs at boot — so without this a hung
-   * model call makes the session unusable until the server is restarted.
-   */
-  stopTicketStudioTurn: (id: string) =>
-    request<TicketStudioSession>(`/api/ticket-studio/sessions/${id}/stop`, { method: "POST" }),
-  generateTicketStudioScope: (id: string) =>
-    request<TicketStudioSession>(`/api/ticket-studio/sessions/${id}/scope`, { method: "POST" }),
-  commitTicketStudioSession: (id: string) =>
-    request<TicketStudioCommitResult>(`/api/ticket-studio/sessions/${id}/commit`, { method: "POST" }),
-  referenceRepos: (workspace: string) =>
-    request<ReferenceRepo[]>(`/api/reference-repos?workspace=${encodeURIComponent(workspace)}`),
-  addReferenceRepo: (body: { workspace_slug: string; url: string; notes?: string }) =>
-    request<ReferenceRepo>("/api/reference-repos", {
-      method: "POST",
-      body: JSON.stringify(body),
-    }),
-  syncReferenceRepo: (id: string) =>
-    request<ReferenceRepo>(`/api/reference-repos/${id}/sync`, { method: "POST" }),
-  deleteReferenceRepo: (id: string, removeClone = false) =>
-    request<{ ok: boolean }>(`/api/reference-repos/${id}?remove_clone=${removeClone}`, {
-      method: "DELETE",
-    }),
-  setTicketStudioReferenceRepos: (id: string, referenceRepoIds: string[]) =>
-    request<TicketStudioSession>(`/api/ticket-studio/sessions/${id}/reference-repos`, {
-      method: "PATCH",
-      body: JSON.stringify({ reference_repo_ids: referenceRepoIds }),
-    }),
-  generateTicketStudioSurvey: (id: string) =>
-    request<TicketStudioSession>(`/api/ticket-studio/sessions/${id}/survey`, { method: "POST" }),
-  saveTicketStudioSurvey: (id: string, findings: TicketStudioSurveyFinding[]) =>
-    request<TicketStudioSession>(`/api/ticket-studio/sessions/${id}/survey`, {
-      method: "PATCH",
-      body: JSON.stringify({ findings }),
     }),
   usage: (refresh = false) =>
     request<UsageSnapshot>(`/api/usage${refresh ? "?refresh=true" : ""}`),

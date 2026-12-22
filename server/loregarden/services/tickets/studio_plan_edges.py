@@ -1,4 +1,4 @@
-"""Every edge violation in a Ticket Studio plan draft, reported at once.
+"""Every edge violation in a ticket plan draft, reported at once.
 
 Sibling of ``draft_hierarchy.find_hierarchy_violations`` and shaped like it:
 pure, takes the draft items plus the plan's workspace slugs, and returns
@@ -27,7 +27,7 @@ import re
 from collections import Counter
 from collections.abc import Collection, Iterator
 
-from loregarden.models.domain import TicketStudioDraftItem, WorkItemType
+from loregarden.models.domain import TicketPlanDraftItem, WorkItemType
 from loregarden.services.tickets.ticket_discovery import looks_like_ticket_uuid
 
 #: An edge target that is not a draft ref may still be a ticket that predates the
@@ -42,7 +42,7 @@ _EXTERNAL_TICKET_ID = re.compile(r"^[a-z][a-z0-9]*(?:-[a-z0-9]+){2,}-\d+$")
 _MAX_ANCESTOR_DEPTH = 32
 
 
-def _edges(item: TicketStudioDraftItem) -> list[tuple[str, str]]:
+def _edges(item: TicketPlanDraftItem) -> list[tuple[str, str]]:
     """(field name, target) for every non-blank edge on one item.
 
     Blanks are skipped rather than reported: `resolve_prerequisites` skips them
@@ -61,7 +61,7 @@ def _names_an_existing_ticket(target: str) -> bool:
     return looks_like_ticket_uuid(target) or bool(_EXTERNAL_TICKET_ID.match(target))
 
 
-def _duplicate_ref_violations(items: list[TicketStudioDraftItem]) -> list[str]:
+def _duplicate_ref_violations(items: list[TicketPlanDraftItem]) -> list[str]:
     counts = Counter(item.ref for item in items)
     return [
         f"{ref}: two draft items share this ref, so every edge naming it is ambiguous"
@@ -71,7 +71,7 @@ def _duplicate_ref_violations(items: list[TicketStudioDraftItem]) -> list[str]:
 
 
 def _workspace_violations(
-    item: TicketStudioDraftItem, known_workspace_slugs: Collection[str]
+    item: TicketPlanDraftItem, known_workspace_slugs: Collection[str]
 ) -> list[str]:
     """An initiative binds to no workspace; everything else binds to one in the plan."""
     slug = item.workspace_slug
@@ -93,7 +93,7 @@ def _workspace_violations(
     return []
 
 
-def _target_violations(item: TicketStudioDraftItem, known_refs: Collection[str]) -> list[str]:
+def _target_violations(item: TicketPlanDraftItem, known_refs: Collection[str]) -> list[str]:
     """Self-edges, and targets that name neither a draft ref nor an existing ticket."""
     violations: list[str] = []
     for field, target in _edges(item):
@@ -111,9 +111,7 @@ def _target_violations(item: TicketStudioDraftItem, known_refs: Collection[str])
     return violations
 
 
-def _ancestor_refs(
-    item: TicketStudioDraftItem, by_ref: dict[str, TicketStudioDraftItem]
-) -> set[str]:
+def _ancestor_refs(item: TicketPlanDraftItem, by_ref: dict[str, TicketPlanDraftItem]) -> set[str]:
     found: set[str] = set()
     cursor = by_ref.get(item.parent_ref) if item.parent_ref else None
     while cursor is not None and cursor.ref not in found and len(found) < _MAX_ANCESTOR_DEPTH:
@@ -123,7 +121,7 @@ def _ancestor_refs(
 
 
 def _ancestor_wait_violations(
-    items: list[TicketStudioDraftItem], by_ref: dict[str, TicketStudioDraftItem]
+    items: list[TicketPlanDraftItem], by_ref: dict[str, TicketPlanDraftItem]
 ) -> list[str]:
     """A ticket cannot wait on an ancestor: a parent is done only when its children
     are, so that edge deadlocks both ends (`ticket_dependencies.ANCESTOR_WAIT_REFUSED`).
@@ -144,7 +142,7 @@ def _ancestor_wait_violations(
 
 
 def _dependency_cycle_refs(
-    items: list[TicketStudioDraftItem], known_refs: Collection[str]
+    items: list[TicketPlanDraftItem], known_refs: Collection[str]
 ) -> list[str]:
     """Refs caught in a depends_on cycle, in draft order.
 
@@ -189,7 +187,7 @@ def _dependency_cycle_refs(
 
 
 def find_edge_violations(
-    items: list[TicketStudioDraftItem],
+    items: list[TicketPlanDraftItem],
     *,
     known_workspace_slugs: Collection[str],
 ) -> list[str]:
@@ -202,7 +200,7 @@ def find_edge_violations(
     if not items:
         return []
 
-    by_ref: dict[str, TicketStudioDraftItem] = {}
+    by_ref: dict[str, TicketPlanDraftItem] = {}
     for item in items:
         by_ref.setdefault(item.ref, item)
     known_refs = frozenset(by_ref)

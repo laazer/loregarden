@@ -1,16 +1,16 @@
-"""Repair and validate Ticket Studio draft hierarchies before they are persisted.
+"""Repair and validate ticket-plan draft hierarchies before they are persisted.
 
 Work items form a strict chain — milestone → feature → capability → task — with bugs
 as leaves under any of the three. Scoping models and the ticket importer routinely skip
 a layer: a task hung straight off a feature, or a batch of parentless tasks. Those
-drafts used to be written to the session unchecked and only rejected later, on save or
-commit, which left the session unusable. Close the mechanical gaps here instead, and
+drafts used to be written to the plan unchecked and only rejected later, on save or
+commit, which left the plan unusable. Close the mechanical gaps here instead, and
 reject outright the drafts that no insertion can rescue.
 """
 
 from __future__ import annotations
 
-from loregarden.models.domain import VALID_HIERARCHY, TicketStudioDraftItem, WorkItemType
+from loregarden.models.domain import VALID_HIERARCHY, TicketPlanDraftItem, WorkItemType
 
 _CHAIN: tuple[WorkItemType, ...] = (
     WorkItemType.MILESTONE,
@@ -94,7 +94,7 @@ def _missing_ranks(parent_rank: int | None, child_type: WorkItemType) -> list[in
     return list(range(parent_rank + 1, child_rank))
 
 
-def topo_sort_draft_items(items: list[TicketStudioDraftItem]) -> list[TicketStudioDraftItem]:
+def topo_sort_draft_items(items: list[TicketPlanDraftItem]) -> list[TicketPlanDraftItem]:
     """Order a draft parents-first, so it can be read — and created — top down.
 
     Items caught in a parent_ref cycle have no valid position; they are emitted last,
@@ -102,13 +102,13 @@ def topo_sort_draft_items(items: list[TicketStudioDraftItem]) -> list[TicketStud
     them: find_hierarchy_violations reports the cycle.
     """
     by_ref = {item.ref: item for item in items}
-    ordered: list[TicketStudioDraftItem] = []
+    ordered: list[TicketPlanDraftItem] = []
     placed: set[str] = set()
 
     for item in items:
-        chain: list[TicketStudioDraftItem] = []
+        chain: list[TicketPlanDraftItem] = []
         walked: set[str] = set()
-        cursor: TicketStudioDraftItem | None = item
+        cursor: TicketPlanDraftItem | None = item
         while cursor and cursor.ref not in placed and cursor.ref not in walked:
             chain.append(cursor)
             walked.add(cursor.ref)
@@ -123,7 +123,7 @@ def topo_sort_draft_items(items: list[TicketStudioDraftItem]) -> list[TicketStud
     return ordered
 
 
-def _cycle_refs(items: list[TicketStudioDraftItem]) -> list[str]:
+def _cycle_refs(items: list[TicketPlanDraftItem]) -> list[str]:
     """Refs whose parent chain loops back on itself."""
     by_ref = {item.ref: item for item in items}
     cyclic: set[str] = set()
@@ -132,7 +132,7 @@ def _cycle_refs(items: list[TicketStudioDraftItem]) -> list[str]:
     for item in items:
         walked: list[str] = []
         seen: set[str] = set()
-        cursor: TicketStudioDraftItem | None = item
+        cursor: TicketPlanDraftItem | None = item
         while cursor and cursor.ref not in settled and cursor.ref not in seen:
             walked.append(cursor.ref)
             seen.add(cursor.ref)
@@ -155,7 +155,7 @@ def _unique_ref(base: str, used_refs: set[str]) -> str:
 
 
 def find_hierarchy_violations(
-    items: list[TicketStudioDraftItem],
+    items: list[TicketPlanDraftItem],
     *,
     parent_type: WorkItemType | None,
 ) -> list[str]:
@@ -194,7 +194,7 @@ def find_hierarchy_violations(
     return violations
 
 
-def _initiative_root_ref(items: list[TicketStudioDraftItem]) -> str:
+def _initiative_root_ref(items: list[TicketPlanDraftItem]) -> str:
     """The ref of this draft's single parentless initiative, or "" if it has none.
 
     A decomposed brief produces one initiative at the root and everything else
@@ -217,7 +217,7 @@ def _initiative_root_ref(items: list[TicketStudioDraftItem]) -> str:
     return roots[0].ref if len(roots) == 1 else ""
 
 
-def _adopt_parentless_items(items: list[TicketStudioDraftItem]) -> None:
+def _adopt_parentless_items(items: list[TicketPlanDraftItem]) -> None:
     """Put every parentless item under the draft's lone initiative root, in place.
 
     A no-op when the draft has no single initiative root, which leaves a lone
@@ -232,12 +232,12 @@ def _adopt_parentless_items(items: list[TicketStudioDraftItem]) -> None:
 
 
 def repair_draft_hierarchy(
-    items: list[TicketStudioDraftItem],
+    items: list[TicketPlanDraftItem],
     *,
     parent_type: WorkItemType | None,
     root_title: str,
     root_description: str = "",
-) -> list[TicketStudioDraftItem]:
+) -> list[TicketPlanDraftItem]:
     """Insert the layers a draft skipped, so it is legal before it is stored.
 
     Items are re-parented onto synthesized wrappers, which are shared between siblings:
@@ -260,7 +260,7 @@ def repair_draft_hierarchy(
         raise DraftHierarchyError(broken)
 
     used_refs = set(by_ref)
-    wrappers: dict[tuple[str, int], TicketStudioDraftItem] = {}
+    wrappers: dict[tuple[str, int], TicketPlanDraftItem] = {}
     violations: list[str] = []
 
     _adopt_parentless_items(items)
@@ -297,7 +297,7 @@ def repair_draft_hierarchy(
                 is_root_milestone = (
                     parent_key == _ROOT_KEY and _CHAIN[rank] == WorkItemType.MILESTONE
                 )
-                wrapper = TicketStudioDraftItem(
+                wrapper = TicketPlanDraftItem(
                     ref=_unique_ref(f"{parent_key}-{_CHAIN[rank].value}", used_refs),
                     work_item_type=_CHAIN[rank],
                     parent_ref=chain_parent_ref,

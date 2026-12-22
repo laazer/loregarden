@@ -43,7 +43,6 @@ from loregarden.services.cli_settings import WEAK_MCP_CLAUDE_MODELS
 from loregarden.services.integration_merge_agent import INTEGRATION_MERGE_CLI_PROFILE
 from loregarden.services.studio_service import StudioService, seed_builtin_agents
 from loregarden.services.target_branch import IntegrationConflictError
-from loregarden.services.tickets.ticket_studio_service import TICKET_STUDIO_CLI_PROFILE
 from loregarden.services.triage_service import TRIAGE_CLI_PROFILE
 from sqlmodel import Session, select
 from tests.cli_turn_fakes import captured_turn, claude_stream
@@ -149,23 +148,7 @@ def test_a_one_shot_turn_for_an_unpinned_agent_stays_on_the_workspace_model(
     assert _model_flag(argv) == WORKSPACE_MODEL
 
 
-# --- AC2: the Ticket Studio scoper and the v3 triage stage are unchanged ---------
-
-
-def test_the_ticket_studio_scoper_resolves_the_workspace_model(isolated_db, tmp_path: Path):
-    """AC2, first half. `20261009_sonnet_for_mechanical_lanes` deliberately left
-    `ticket_scoper.default_model` empty and pinned the v3 *stage* instead, so the
-    Studio keeps the workspace model. Threading the agent tier must not change
-    that — and it holds because the pin is empty, not because of an exemption."""
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    with Session(isolated_db) as session:
-        seed_builtin_agents(session)
-        assert _agent_row(session, "ticket_scoper").default_model == ""
-        workspace = _workspace(session, repo)
-        argv = _one_shot_argv(TICKET_STUDIO_CLI_PROFILE, workspace, repo)
-
-    assert _model_flag(argv) == WORKSPACE_MODEL
+# --- AC2: the v3 triage stage is unchanged ------------------------------------
 
 
 def _v3_template(session: Session) -> dict:

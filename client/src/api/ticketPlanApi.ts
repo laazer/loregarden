@@ -8,10 +8,10 @@
 
 import { request } from "./http";
 import type {
-  TicketStudioCommitLedger,
-  TicketStudioCommitResult,
-  TicketStudioDraftItem,
-  TicketStudioPlanDocument,
+  TicketPlanCommitLedger,
+  TicketPlanCommitResult,
+  TicketPlanDraftItem,
+  TicketPlanDocument,
 } from "./types";
 
 /** Mirrors `TicketPlanStatus`. */
@@ -29,12 +29,12 @@ export interface TicketPlanView {
   title: string;
   brief: string;
   status: TicketPlanStatus;
-  draft: TicketStudioDraftItem[];
-  documents: TicketStudioPlanDocument[];
+  draft: TicketPlanDraftItem[];
+  documents: TicketPlanDocument[];
   /** Every workspace an item may be moved to, the home workspace first. */
   plan_workspaces: string[];
   /** Written per item and per edge as a commit lands them; read while one runs. */
-  commit_ledger: TicketStudioCommitLedger;
+  commit_ledger: TicketPlanCommitLedger;
 }
 
 export function ticketPlanKey(planId: string) {
@@ -45,11 +45,11 @@ const planPath = (planId: string) => `/api/ticket-plans/${encodeURIComponent(pla
 
 export const ticketPlanApi = {
   get: (planId: string): Promise<TicketPlanView> => request<TicketPlanView>(planPath(planId)),
-  updateDraft: (planId: string, items: TicketStudioDraftItem[]): Promise<TicketPlanView> =>
+  updateDraft: (planId: string, items: TicketPlanDraftItem[]): Promise<TicketPlanView> =>
     request<TicketPlanView>(`${planPath(planId)}/draft`, {
       method: "PATCH",
       body: JSON.stringify({ items }),
     }),
-  commit: (planId: string): Promise<TicketStudioCommitResult> =>
-    request<TicketStudioCommitResult>(`${planPath(planId)}/commit`, { method: "POST" }),
+  commit: (planId: string): Promise<TicketPlanCommitResult> =>
+    request<TicketPlanCommitResult>(`${planPath(planId)}/commit`, { method: "POST" }),
 };

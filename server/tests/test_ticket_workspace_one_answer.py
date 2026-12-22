@@ -223,8 +223,14 @@ MIN_FILES_SCANNED = 500
 #: (`workspace_id: str`, not nullable), the find-code tool resolving the calling
 #: run's workspace. Main `14e2031d04` measures 55 and the diff adds this one
 #: lookup and no other: package growth, not reach.
+#: 51 removes five on a `TicketStudioSession` receiver (`workspace_id: str`, the
+#: studio session's home) when Ticket Studio was deleted: two module-level reads
+#: and two `TicketStudioService` methods in `services/tickets/ticket_studio_service.py`
+#: and one in `ticket_studio_run_service.py`'s interrupted-turn sweep. Main
+#: `62229d6e9a` measures 56 and the diff removes these five and adds none:
+#: package shrinkage, not reach.
 #: Move this number only with that distinction measured and written down.
-NON_NULLABLE_RECEIVER_LOOKUPS = 56
+NON_NULLABLE_RECEIVER_LOOKUPS = 51
 
 #: Receiver prefixes the walk must see through, because real sites use them.
 #: Spelled as a comment rather than a list: `self.ticket`, `orch.ticket` and

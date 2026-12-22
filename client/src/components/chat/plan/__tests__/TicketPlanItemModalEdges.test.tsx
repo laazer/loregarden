@@ -18,11 +18,11 @@ import userEvent from "@testing-library/user-event";
 
 import { TicketPlanItemModal } from "../TicketPlanItemModal";
 
-import type { TicketStudioDraftItem } from "../../../../api/types";
+import type { TicketPlanDraftItem } from "../../../../api/types";
 
 const PLAN_WORKSPACES = ["loregarden", "lore-eden", "loremaker", "tinkercg"];
 
-function item(overrides: Partial<TicketStudioDraftItem> = {}): TicketStudioDraftItem {
+function item(overrides: Partial<TicketPlanDraftItem> = {}): TicketPlanDraftItem {
   return {
     ref: "f-1",
     work_item_type: "feature",

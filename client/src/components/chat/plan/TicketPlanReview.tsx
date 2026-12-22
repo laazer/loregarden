@@ -60,9 +60,9 @@ import {
 } from "../../../lib/ticketPlanReview";
 
 import type {
-  TicketStudioCommitLedger,
-  TicketStudioDraftItem,
-  TicketStudioPlanDocument,
+  TicketPlanCommitLedger,
+  TicketPlanDraftItem,
+  TicketPlanDocument,
 } from "../../../api/types";
 
 import "./TicketPlanReview.css";
@@ -78,14 +78,14 @@ export type PlanCommitState = "idle" | "pending" | "error" | "done";
 
 export interface TicketPlanReviewProps {
   /** The draft, in the session's own parent-first order. */
-  items: TicketStudioDraftItem[];
+  items: TicketPlanDraftItem[];
   /** The approved document index, rendered as the second table. */
-  documents: TicketStudioPlanDocument[];
+  documents: TicketPlanDocument[];
   /** The workspaces in play, for the grouping and the filter facet. */
   planWorkspaces: string[];
   commitState: PlanCommitState;
   /** Read from the session WHILE a commit runs; null before one starts. */
-  ledger: TicketStudioCommitLedger | null;
+  ledger: TicketPlanCommitLedger | null;
   /** True while the draft read is in flight. */
   isLoading?: boolean;
   /** A failed draft read, or a failed or interrupted commit. */
@@ -97,7 +97,7 @@ export interface TicketPlanReviewProps {
   onResume?: () => void;
   /** The empty state's one live control; without it the empty state is copy alone. */
   onScope?: () => void;
-  /** What the empty state says; Ticket Studio's scoping sentence by default. */
+  /** What the empty state says; the scoping sentence by default. */
   emptyCopy?: string;
   /** The filtered-to-nothing state's one live control. */
   onClearFilters?: () => void;
@@ -224,7 +224,7 @@ function DocumentTable({
   readOnly,
   onOpenItem,
 }: {
-  documents: TicketStudioPlanDocument[];
+  documents: TicketPlanDocument[];
   readOnly: boolean;
   onOpenItem: TicketPlanReviewProps["onOpenItem"];
 }) {
@@ -402,7 +402,7 @@ export function TicketPlanReview({
             <option value={ALL}>All types ({rows.length})</option>
             {Array.from(typeCounts.keys()).map((type) => (
               <option key={type} value={type}>
-                {workItemTypeLabel(type as TicketStudioDraftItem["work_item_type"])} (
+                {workItemTypeLabel(type as TicketPlanDraftItem["work_item_type"])} (
                 {typeCounts.get(type) ?? 0})
               </option>
             ))}

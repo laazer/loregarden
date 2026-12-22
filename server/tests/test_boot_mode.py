@@ -20,7 +20,6 @@ RECOVERY_STEPS = (
     "fail_interrupted_triage_turns",
     "fail_interrupted_branch_triage_turns",
     "fail_interrupted_baxter_chat_turns",
-    "fail_interrupted_studio_turns",
     "fail_interrupted_planner_turns",
     "fail_interrupted_asides",
     "resume_chat_waits",

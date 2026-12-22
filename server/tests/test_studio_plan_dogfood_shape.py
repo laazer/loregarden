@@ -1,6 +1,6 @@
 """PLAN-DOGFOOD's measurable half: a committed plan of the required SHAPE.
 
-The criterion's subject is one Ticket Studio session driven from the stored
+The criterion's subject is one plan driven from the stored
 TinkerCG brief by the scoper itself. That run needs a model and a sandbox
 database, so it is evidence an implement/verify stage attaches — it cannot be a
 deterministic test, and pretending otherwise would be a test that passes or fails
@@ -8,7 +8,7 @@ on the model's mood.
 
 What IS deterministic, and what this module pins, is everything downstream of the
 model: that a draft of the reference's shape, committed through the real
-`commit_session`, produces committed ROWS that satisfy every bound the criterion
+`commit_ticket_plan`, produces committed ROWS that satisfy every bound the criterion
 measures — and that the measurement is taken from the rows rather than from the
 draft. If this fails, the dogfood run cannot pass however good the model's reply
 is; if it passes, the only thing left to prove is that the scoper can write such
@@ -39,12 +39,11 @@ from loregarden.models.domain import (
     TicketRelation,
     WorkItemType,
 )
-from loregarden.models.domain.ticket_studio_schemas import TicketStudioSessionCreate
-from loregarden.services.tickets.ticket_studio_service import TicketStudioService
 from loregarden.testing.factories import make_workspace_with_workflow
 from loregarden.testing.plan_shapes import PLAN_WORKSPACES, reference_shaped_draft
 from sqlmodel import Session, select
 from tests.slow_test_ratchet import INHERITED
+from tests.ticket_plan_helpers import PlanService, make_plan
 
 # The criterion's own numbers, named once so a later edit to one of them is a
 # visible edit to the bound rather than to a magic literal in an assertion.
@@ -73,14 +72,9 @@ def committed_plan(db_session) -> Session:
         # With a workflow template: a workspace that cannot hold an executable
         # work item cannot hold a plan's tickets either.
         make_workspace_with_workflow(db_session, slug=slug)
-    service = TicketStudioService(db_session)
-    created = service.create_session(
-        TicketStudioSessionCreate(workspace_slug="loregarden", title="TinkerCG plan")
-    )
-    service.update_plan_workspaces(created.id, list(PLAN_WORKSPACES))
-    service.update_draft(created.id, reference_shaped_draft())
+    plan_id = make_plan(db_session, reference_shaped_draft(), plan_workspaces=list(PLAN_WORKSPACES))
 
-    service.commit_session(created.id)
+    PlanService(db_session).commit(plan_id)
 
     return db_session
 

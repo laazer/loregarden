@@ -856,60 +856,6 @@ textarea::placeholder {
   overflow: hidden;
 }
 
-.studio-shell {
-  height: 100%;
-  display: flex;
-  min-height: 0;
-  container: studio / inline-size;
-}
-
-.studio-library-cta {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  font-size: var(--fs-body);
-  font-weight: 600;
-  color: var(--onac);
-  background: var(--ac);
-  border: none;
-  border-radius: 10px;
-  padding: 10px;
-  cursor: pointer;
-  margin-bottom: 18px;
-  box-shadow: 0 2px 12px rgba(111, 174, 143, 0.28);
-}
-
-.studio-library-cta:hover {
-  background: var(--ac2);
-}
-
-.ticket-studio-smart-import-btn {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  font-size: var(--fs-body);
-  font-weight: 600;
-  border-radius: 10px;
-  padding: 10px;
-}
-
-.ticket-studio-smart-import-btn svg {
-  flex: none;
-}
-
-.studio-library-section-label {
-  font-size: var(--fs-micro);
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  color: var(--txl);
-  font-weight: 600;
-  margin: 0 10px 6px;
-}
-
 .studio-card {
   background: var(--bg1);
   border: 1px solid var(--bd);
@@ -1032,7 +978,7 @@ textarea::placeholder {
 
 /*
  * `.field-label` / `.input` are the app-wide names for this treatment; the
- * `.studio-*` names are the same rule under the label Ticket Studio reached for
+ * `.studio-*` names are the same rule under the label the studio forms reached for
  * first. They share one declaration rather than two copies because the drift
  * this file already carries — six near-identical field rules, one per feature —
  * is what let a field ship with no treatment at all (555): there was no generic
@@ -1795,25 +1741,6 @@ label:is(
   padding-bottom: 16px;
 }
 
-.studio-shell .ticket-studio-shell {
-  width: 100%;
-}
-
-.ticket-studio-shell {
-  height: 100%;
-  display: flex;
-  min-height: 0;
-  flex: 1;
-}
-
-.ticket-studio-rail {
-  flex: 0 1 232px;
-  min-width: 200px;
-  overflow-y: auto;
-  padding: 16px 10px;
-  border-right: 1px solid var(--bd);
-}
-
 .studio-workspace-card {
   position: relative;
   display: flex;
@@ -1878,167 +1805,38 @@ label:is(
   pointer-events: none;
 }
 
-.ticket-studio-session-list {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-}
-
-.ticket-studio-session-item {
-  text-align: left;
-  cursor: pointer;
-  width: 100%;
-  border: 0;
-  background: none;
-  border-radius: 8px;
-  padding: 7px 10px;
-  font-family: inherit;
-  color: inherit;
-}
-
-.ticket-studio-session-item:hover {
-  background: color-mix(in srgb, var(--tx) 5%, transparent);
-}
-
-.ticket-studio-session-item.active {
-  background: color-mix(in srgb, var(--ac) 14%, transparent);
-}
-
-.ticket-studio-session-title {
-  font-size: var(--fs-body);
-  font-weight: 500;
-  color: var(--tx);
-  margin-bottom: 2px;
-}
-
-.ticket-studio-session-meta {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: var(--fs-micro);
-  color: var(--txm);
-}
-
-.ticket-studio-status-draft {
-  font-size: var(--fs-micro);
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--aml);
-  background: rgba(229, 167, 44, 0.14);
-  padding: 1px 6px;
-  border-radius: 5px;
-}
-
-.ticket-studio-chat {
-  /* The chat grows into spare width; when there is none, the rail and the drafts
-     give up theirs first. They were fixed, and left it 196px of a 1024px window. */
-  flex: 1 0 320px;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  border-right: 1px solid var(--bd);
-}
-
-.ticket-studio-chat-header {
-  flex: none;
-  padding: 20px 24px 16px;
-  border-bottom: 1px solid var(--bd);
-}
-
-.ticket-studio-chat-title {
-  margin: 0 0 5px;
-  font-family: var(--ui);
-  font-size: var(--fs-title);
-  font-weight: 600;
-  letter-spacing: -0.01em;
-}
-
-.ticket-studio-chat-sub {
-  margin: 0;
-  font-size: var(--fs-small);
-  color: var(--txm);
-}
-
-.ticket-studio-chat-body {
-  flex: 1;
-  overflow-y: auto;
-  padding: 20px 24px;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  min-height: 0;
-}
-
-.ticket-studio-chat-body--new {
-  justify-content: flex-start;
-}
-
-.ticket-studio-new-scope {
-  max-width: 720px;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-.ticket-studio-delete-btn {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: var(--fs-small);
-  font-weight: 500;
-  color: var(--txm);
-  background: var(--bg2);
-  border: 1px solid var(--bd);
-  border-radius: 8px;
-  padding: 7px 12px;
-  cursor: pointer;
-  flex: none;
-}
-
-.ticket-studio-delete-btn:hover:not(:disabled) {
-  color: var(--rdl);
-  border-color: rgba(255, 106, 84, 0.4);
-}
-
-.ticket-studio-delete-btn:disabled {
-  opacity: 0.6;
-  cursor: default;
-}
-
-/* Every chat surface — ticket studio, triage, branch triage — renders this list, and each
+/* Every chat surface — the studio chats, triage, branch triage — renders this list, and each
    nests it in a flex column whose scrolling is done by an ancestor. The list itself does not
    scroll (overflow stays visible), so it must never be shrunk below its content: flexbox would
    spill the conversation outside the box, where the ancestor's scrollport cannot reach it and
    later siblings paint over it. Grow to fill a short conversation, never shrink a long one.
    Visual chrome: .lg-chat-messages in ChatLook.css. */
-.ticket-studio-messages {
+.studio-chat-messages {
   display: flex;
   flex-direction: column;
   gap: 18px;
   flex: 1 0 auto;
 }
 
-.ticket-studio-messages-empty {
+.studio-chat-messages-empty {
   margin: 0;
   font-size: var(--fs-small);
   color: var(--txm);
   line-height: 1.55;
 }
 
-.ticket-studio-messages-tail {
+.studio-chat-messages-tail {
   flex-shrink: 0;
   min-height: 24px;
 }
 
-.ticket-studio-msg-row {
+.studio-chat-msg-row {
   display: flex;
   gap: 11px;
   max-width: 92%;
 }
 
-.ticket-studio-thinking-row {
+.studio-chat-thinking-row {
   align-items: center;
 }
 
@@ -2112,51 +1910,7 @@ label:is(
 }
 
 /* Message + composer chrome: components/chat/ChatLook.css (Baxter-first).
-   Legacy class names remain on StudioChat nodes for existing layout wrappers. */
-
-.ticket-studio-clarify-card {
-  background: var(--bg1);
-  border: 1px solid var(--bd);
-  border-radius: 14px;
-  padding: 16px 18px;
-}
-
-.ticket-studio-composer-action {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: var(--fs-micro);
-  color: var(--txm);
-  background: var(--bg3);
-  border: 1px solid var(--bd);
-  border-radius: 8px;
-  padding: 6px 10px;
-  cursor: pointer;
-}
-
-.ticket-studio-composer-action:hover:not(:disabled) {
-  color: var(--tx);
-}
-
-.ticket-studio-composer-action:disabled {
-  opacity: 0.55;
-  cursor: default;
-}
-
-.ticket-studio-composer-action.accent {
-  color: var(--bll);
-  background: rgba(75, 155, 255, 0.1);
-  border-color: rgba(75, 155, 255, 0.25);
-}
-
-.ticket-studio-composer-action.accent:hover:not(:disabled) {
-  background: rgba(75, 155, 255, 0.18);
-}
-
-.ticket-studio-commit-btn {
-  width: 100%;
-  margin-top: 14px;
-}
+   The studio-chat-* layout names on StudioChat nodes live above. */
 
 .btn-focus-ring:focus-visible {
   outline: 2px solid var(--ac);
@@ -2173,80 +1927,6 @@ label:is(
   outline-offset: -2px;
 }
 
-.ticket-studio-drafts {
-  flex: 0 1 400px;
-  min-width: 280px;
-  overflow-y: auto;
-  background: linear-gradient(180deg, var(--bg1), var(--bg0));
-  padding: 20px 18px 40px;
-}
-
-/*
- * The plan review table is the surface the operator reads hundreds of rows in,
- * not a summary beside the chat, so the pane carrying it takes the room its six
- * columns need (~770px plus the pane's padding). Without this the pane stays at
- * its 400px basis whatever the monitor, and `Relates to` is never on screen.
- */
-.ticket-studio-drafts--plan {
-  flex: 1 1 820px;
-}
-
-
-/* Too narrow for three columns at their floors (200 + 320 + 280): one column
-   that scrolls, in the same order. */
-@container studio (max-width: 799px) {
-  .ticket-studio-shell {
-    flex-direction: column;
-    overflow-y: auto;
-  }
-
-  .ticket-studio-rail,
-  .ticket-studio-chat,
-  .ticket-studio-drafts {
-    flex: none;
-    min-width: 0;
-    border-right: 0;
-  }
-
-  .ticket-studio-rail {
-    max-height: 260px;
-    border-bottom: 1px solid var(--bd);
-  }
-
-  .ticket-studio-chat {
-    height: min(100%, 560px);
-    min-height: 440px;
-  }
-
-  .ticket-studio-drafts {
-    overflow-y: visible;
-    border-top: 1px solid var(--bd);
-  }
-}
-
-.ticket-studio-drafts-header {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 16px;
-}
-
-.ticket-studio-drafts-title {
-  font-family: var(--ui);
-  font-size: var(--fs-body);
-  font-weight: 600;
-}
-
-.ticket-studio-selected-badge {
-  font-family: var(--mono);
-  font-size: var(--fs-micro);
-  color: var(--ac2);
-  background: rgba(111, 174, 143, 0.1);
-  border: 1px solid rgba(111, 174, 143, 0.22);
-  padding: 1px 8px;
-  border-radius: 6px;
-}
-
 .ticket-draft-card {
   border: 1px solid var(--bd);
   border-radius: 13px;
@@ -2256,84 +1936,6 @@ label:is(
 
 .ticket-draft-card.selected {
   border-color: rgba(111, 174, 143, 0.45);
-}
-
-.ticket-draft-check {
-  width: 19px;
-  height: 19px;
-  flex: none;
-  margin-top: 1px;
-  border-radius: 6px;
-  border: 1.5px solid var(--bd2);
-  background: transparent;
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0;
-}
-
-.ticket-draft-check.checked {
-  border-color: var(--ac);
-  background: var(--ac);
-}
-
-.ticket-draft-type {
-  font-size: var(--fs-micro);
-  font-weight: 700;
-  letter-spacing: 0.05em;
-  padding: 2px 7px;
-  border-radius: 5px;
-  text-transform: uppercase;
-}
-
-.ticket-draft-type.milestone {
-  color: var(--vil);
-  background: rgba(157, 140, 255, 0.14);
-}
-
-.ticket-draft-type.feature {
-  color: var(--ac2);
-  background: rgba(111, 174, 143, 0.12);
-}
-
-.ticket-draft-type.capability {
-  color: var(--bll);
-  background: rgba(75, 155, 255, 0.12);
-}
-
-.ticket-draft-type.task {
-  color: var(--txm);
-  background: var(--bg3);
-}
-
-.ticket-draft-type.bug {
-  color: var(--rdl);
-  background: rgba(255, 106, 84, 0.12);
-}
-
-.ticket-draft-meta {
-  font-family: var(--mono);
-  font-size: var(--fs-micro);
-  color: var(--txl);
-}
-
-.ticket-draft-title {
-  font-size: var(--fs-body);
-  font-weight: 600;
-  color: var(--tx);
-  line-height: 1.3;
-  margin-bottom: 6px;
-}
-
-.ticket-draft-desc {
-  font-size: var(--fs-micro);
-  color: var(--txm);
-  line-height: 1.5;
-  display: -webkit-box;
-  -webkit-line-clamp: 3;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
 }
 
 /* v6 combined bar: Baxter, one composer, and the shell switch on one line. */
@@ -6506,25 +6108,5 @@ button.send-leaf:hover:not(:disabled) {
   display: flex;
   flex-direction: column;
   gap: 6px;
-}
-
-.preview-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  margin-left: 8px;
-  padding: 2px 8px;
-  border-radius: 3px;
-  background: rgba(229, 167, 44, 0.14);
-  color: var(--aml);
-  font-size: var(--fs-micro);
-  font-weight: 500;
-}
-
-.ticket-imported-item {
-  padding: 10px;
-  border-radius: 4px;
-  background: var(--bg3);
-  font-size: var(--fs-small);
 }
 
