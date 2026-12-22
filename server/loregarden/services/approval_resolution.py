@@ -31,8 +31,10 @@ from loregarden.models.domain import (
 from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.rework_pause import pause_retry_stage
 from loregarden.services.sibling_overlap_resolution import (
+    CHECK_UNAVAILABLE_HOLD,
     WAIT_REFUSED_PREFIX,
     is_sibling_overlap_park,
+    names_no_sibling,
     wait_for_siblings,
 )
 from loregarden.services.tickets.ticket_dependencies import DependencyCycleError
@@ -102,6 +104,8 @@ def apply_park_resolution(
     Rejecting a sibling-overlap park is "wait" instead: the ticket is linked to
     wait for the siblings and the stage goes back to PENDING, where the
     dependency hold keeps it until they land (`services.sibling_overlap_park`).
+    A park raised because the check could not run names no sibling, so its
+    reject holds the stage blocked instead: requeueing it would only park again.
     """
     instance, stages = orchestration._resolve_stages(ticket)
     if not instance or not stages or not approval.stage_key:
@@ -139,6 +143,8 @@ def _wait_for_siblings_instead(
     """
     if not is_sibling_overlap_park(approval) or approval.status is not ApprovalStatus.REJECTED:
         return False, ""
+    if names_no_sibling(approval):
+        return False, CHECK_UNAVAILABLE_HOLD
     try:
         wait_for_siblings(session, ticket, approval)
     except DependencyCycleError as exc:
