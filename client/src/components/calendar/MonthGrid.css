@@ -66,6 +66,11 @@
   color: var(--ac);
 }
 
+.lg-primitive-calendar-event--wake {
+  background: color-mix(in srgb, var(--leaf) 22%, transparent);
+  color: var(--leaf);
+}
+
 .lg-primitive-calendar-more {
   display: block;
   margin-top: 3px;

@@ -731,6 +731,10 @@
   background: var(--ac);
 }
 
+.lg-primitive-calendar-week-event--wake::before {
+  background: var(--leaf);
+}
+
 .lg-primitive-calendar-week-event-meta {
   display: flex;
   align-items: center;
@@ -889,6 +893,10 @@
 
 .lg-primitive-calendar-agenda-item--one_time {
   --bud: var(--grn);
+}
+
+.lg-primitive-calendar-agenda-item--wake {
+  --bud: var(--leaf);
 }
 
 .lg-primitive-calendar-agenda-time {

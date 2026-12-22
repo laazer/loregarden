@@ -85,7 +85,7 @@ def _instant(value: datetime) -> str:
     return comparable_utc(value).replace(tzinfo=timezone.utc).isoformat()
 
 
-def _wake_on(value: datetime) -> str | None:
+def wake_on(value: datetime) -> str | None:
     """The bare date a wake date was given as, if it was given as one."""
     moment = comparable_utc(value)
     return moment.date().isoformat() if moment.time() == time(0) else None
@@ -103,7 +103,7 @@ def _wait_row(wait: TicketWait, ticket: Ticket, awaited: Ticket | None, now: dat
             "kind": wait.kind.value,
             "reason": wait.reason,
             "wake_at": _instant(wait.wake_at) if wait.wake_at else None,
-            "wake_on": _wake_on(wait.wake_at) if wait.wake_at else None,
+            "wake_on": wake_on(wait.wake_at) if wait.wake_at else None,
             "waits_for": _ref(awaited) if awaited else None,
             "created_at": _instant(wait.created_at),
             "overdue": due,
@@ -111,7 +111,8 @@ def _wait_row(wait: TicketWait, ticket: Ticket, awaited: Ticket | None, now: dat
     }
 
 
-def _open_waits(session: Session, workspace_id: str) -> list[tuple[TicketWait, Ticket]]:
+def open_waits(session: Session, workspace_id: str) -> list[tuple[TicketWait, Ticket]]:
+    """Every unsettled wait on a parked ticket in the workspace, with its ticket."""
     rows = session.exec(
         select(TicketWait, Ticket)
         .join(Ticket, col(Ticket.id) == col(TicketWait.ticket_id))
@@ -170,7 +171,7 @@ def waiting_board(
     dated: list[dict] = []
     groups: dict[WaitingGroup, list[dict]] = {group: [] for group in WaitingGroup}
 
-    waits = _open_waits(session, workspace.id)
+    waits = open_waits(session, workspace.id)
     awaited_ids = {w.waits_for_ticket_id for w, _ in waits if w.waits_for_ticket_id}
     awaited = {
         t.id: t for t in session.exec(select(Ticket).where(col(Ticket.id).in_(awaited_ids))).all()
