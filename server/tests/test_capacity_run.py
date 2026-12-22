@@ -991,3 +991,103 @@ def test_the_line_names_the_first_holders_and_counts_the_rest(holding, lines):
     assert named == list(range(min(holding, 3)))
     if holding > 3:
         assert str(holding - 3) in said[-1]
+
+
+def _fill_the_host(session) -> str:
+    return docker_leases.reserve(
+        session,
+        holder_label="other push",
+        footprint=DockerFootprint.CUSTOM,
+        cpus=4.0,
+        memory_mb=4096,
+        pool=CapacityPool.HOST,
+    ).lease_id
+
+
+def _my_waiting_lease(session) -> DockerLease:
+    return next(
+        lease
+        for lease in _leases(session)
+        if lease.holder_label.startswith("pytest") and lease.status is DockerLeaseStatus.WAITING
+    )
+
+
+def test_a_wait_reaps_and_reprints_once_a_minute_and_sleeps_outside_a_transaction(
+    session, host
+) -> None:
+    holder = _fill_the_host(session)
+    clock = SimpleNamespace(now=0.0, sleeps=0)
+    lines: list[str] = []
+
+    def sleep(_seconds: float) -> None:
+        assert not session.in_transaction(), "a wait must not hold a read open while it sleeps"
+        clock.sleeps += 1
+        clock.now += 30.0
+        if clock.sleeps == 4:
+            docker_leases.release_lease(session, holder)
+
+    with mock.patch.object(
+        capacity_run, "reap_docker_leases", wraps=capacity_run.reap_docker_leases
+    ) as reap:
+        reservation = acquire(
+            session,
+            _request(stall_seconds=3600),
+            report=lines.append,
+            sleep=sleep,
+            clock=lambda: clock.now,
+        )
+
+    # Passes at 0, 30, 60 and 90s: the reap and the reprint are due only at 60.
+    assert reap.call_count == 1
+    assert len([line for line in lines if "waiting for host capacity" in line]) == 2
+    lease = session.get(DockerLease, reservation.lease_id)
+    assert reservation.granted
+    assert reservation.position is None
+    assert reservation.expires_at is not None
+    assert reservation.expires_at == lease.expires_at.replace(tzinfo=timezone.utc)
+
+
+def test_a_waiter_takes_room_freed_by_a_release_that_did_not_drain(
+    session, host, isolated_db
+) -> None:
+    holder = _fill_the_host(session)
+    sleeps: list[float] = []
+
+    def sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        assert len(sleeps) < 3, "the waiter never took the room its holder left"
+        if len(sleeps) == 1:
+            with Session(isolated_db) as other:
+                docker_leases.release_lease(other, holder, drain=False)
+
+    # A clock that stands still: no reap comes due to do the waiter's draining for it.
+    reservation = acquire(
+        session,
+        _request(stall_seconds=3600),
+        report=lambda _line: None,
+        sleep=sleep,
+        clock=lambda: 0.0,
+    )
+
+    # Released during the first sleep, taken by the next pass's drain, seen by the one after.
+    assert reservation.granted
+    assert len(sleeps) == 2
+
+
+@pytest.mark.parametrize("ending", ["ended", "vanished"])
+def test_a_waiting_lease_someone_else_ends_stops_the_wait(
+    session, host, isolated_db, ending
+) -> None:
+    _fill_the_host(session)
+
+    def sleep(_seconds: float) -> None:
+        mine = _my_waiting_lease(session)
+        with Session(isolated_db) as other:
+            if ending == "ended":
+                docker_leases.release_lease(other, mine.id, drain=False)
+            else:
+                other.delete(other.get(DockerLease, mine.id))
+                other.commit()
+
+    with pytest.raises(CapacityNotGranted, match=f" {ending}.* while waiting$"):
+        acquire(session, _request(stall_seconds=3600), report=lambda _line: None, sleep=sleep)

@@ -9,6 +9,8 @@ asks, against a real thread worktree.
 from __future__ import annotations
 
 import json
+import logging
+import subprocess
 
 import pytest
 from loregarden.models.domain import (
@@ -351,3 +353,49 @@ def test_a_commit_the_base_does_not_carry_is_still_unpushed(tmp_path):
     git(repo, "commit", "-q", "-m", "other work")
 
     assert chat_publish.unpublished_commits(repo, "main") == 1
+
+
+def _counting_git(monkeypatch, *, refuse: str = "") -> list[str]:
+    """Record each git subcommand unpublished_commits runs; fail the one named."""
+    real, ran = chat_publish.run_git, []
+
+    def run(args, **kwargs):
+        ran.append(args[0])
+        if args[0] == refuse:
+            return subprocess.CompletedProcess(args, 128, "", f"fatal: {refuse} refused")
+        return real(args, **kwargs)
+
+    monkeypatch.setattr(chat_publish, "run_git", run)
+    return ran
+
+
+def test_an_unknown_base_is_an_unknown_count(tmp_path, caplog):
+    repo = make_repo(tmp_path, "nobase")
+
+    with caplog.at_level(logging.WARNING):
+        assert chat_publish.unpublished_commits(repo, "no-such-base") is None
+
+    assert "count unpublished commits against no-such-base" in caplog.text
+
+
+def test_a_head_on_its_base_is_zero_without_comparing_patches(tmp_path, monkeypatch):
+    repo = make_repo(tmp_path, "onbase")
+    ran = _counting_git(monkeypatch)
+
+    assert chat_publish.unpublished_commits(repo, "main") == 0
+    assert ran == ["rev-list"]
+
+
+def test_patches_git_cannot_compare_are_an_unknown_count(tmp_path, monkeypatch, caplog):
+    repo = make_repo(tmp_path, "nocherry")
+    git(repo, "checkout", "-q", "-b", "fix/z")
+    (repo / "z.txt").write_text("z\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "z work")
+    ran = _counting_git(monkeypatch, refuse="cherry")
+
+    with caplog.at_level(logging.WARNING):
+        assert chat_publish.unpublished_commits(repo, "main") is None
+
+    assert ran == ["rev-list", "cherry"]
+    assert "compare HEAD's patches against main" in caplog.text
