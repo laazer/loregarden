@@ -506,6 +506,11 @@ export const BASELINE: readonly BaselineEntry[] = [
     note: "tab stop in the subtree: <button> components/chat/MarkdownContent.tsx:114",
   },
   {
+    selector: ".schedule-page",
+    reason: "focusable-descendant",
+    note: "tab stop in the subtree: <Link> components/TopbarPageSlot.tsx:78",
+  },
+  {
     selector: ".review-page",
     reason: "focusable-descendant",
     note: "tab stop in the subtree: <Link> components/TopbarPageSlot.tsx:78",

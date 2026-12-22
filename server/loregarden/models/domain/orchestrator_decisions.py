@@ -109,6 +109,8 @@ class OrchestratorDecision(StrEnum):
     WOKE_ON_DATE = "woke_on_date"
     #: A parked ticket's awaited ticket is done, so it went back to the backlog.
     WOKE_ON_AWAITED_TICKET = "woke_on_awaited_ticket"
+    #: A person woke a parked ticket before its wait arrived (the Waiting page).
+    WOKEN_BY_PERSON = "woken_by_person"
     #: A blocked ticket was deferred: it stays blocked, and its dependents
     #: proceed without it (`ticket_deferral`).
     TICKET_DEFERRED = "ticket_deferred"

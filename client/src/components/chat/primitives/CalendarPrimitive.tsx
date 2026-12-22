@@ -7,38 +7,8 @@ import type { CalendarEventItem, CalendarEventPart, CalendarPart } from "./types
 import { PrimitiveCard } from "./PrimitiveCard";
 import { Button } from "../../ui/Button";
 import { OpenTicketButton } from "./ResourceActionButton";
-
-function startOfMonth(date: Date): Date {
-  return new Date(date.getFullYear(), date.getMonth(), 1);
-}
-
-function addDays(date: Date, days: number): Date {
-  const next = new Date(date);
-  next.setDate(next.getDate() + days);
-  return next;
-}
-
-function sameDay(a: Date, b: Date): boolean {
-  return (
-    a.getFullYear() === b.getFullYear() &&
-    a.getMonth() === b.getMonth() &&
-    a.getDate() === b.getDate()
-  );
-}
-
-const DATE_ONLY = /^(\d{4})-(\d{2})-(\d{2})$/;
-
-function parseDate(value: string | null | undefined): Date | null {
-  if (!value) return null;
-  // `new Date("2026-07-29")` is UTC midnight, which is the previous day west of
-  // Greenwich — a bare date means that calendar day in the operator's zone.
-  const dateOnly = DATE_ONLY.exec(value);
-  if (dateOnly) {
-    return new Date(Number(dateOnly[1]), Number(dateOnly[2]) - 1, Number(dateOnly[3]));
-  }
-  const d = new Date(value);
-  return Number.isNaN(d.getTime()) ? null : d;
-}
+import { MonthGrid } from "../../calendar/MonthGrid";
+import { addDays, monthGridDays, parseDate, sameDay, startOfMonth } from "../../../lib/calendarDates";
 
 function formatTime(value: Date): string {
   return value.toLocaleTimeString(undefined, {
@@ -261,64 +231,6 @@ function WeekAgenda({ days, events }: { days: Date[]; events: CalendarEventItem[
   );
 }
 
-function MonthGrid({
-  days,
-  cursor,
-  events,
-}: {
-  days: Date[];
-  cursor: Date;
-  events: CalendarEventItem[];
-}) {
-  return (
-    <div className="lg-primitive-calendar-grid">
-      {days.map((day) => {
-        const dayEvents = events.filter((e) => {
-          const starts = parseDate(e.starts_at);
-          return starts ? sameDay(starts, day) : false;
-        });
-        const muted = day.getMonth() !== cursor.getMonth();
-        const isToday = sameDay(day, new Date());
-        return (
-          <div
-            key={day.toISOString()}
-            className={[
-              "lg-primitive-calendar-cell",
-              muted ? "lg-primitive-calendar-cell--muted" : "",
-              isToday ? "lg-primitive-calendar-cell--today" : "",
-            ]
-              .filter(Boolean)
-              .join(" ")}
-          >
-            <div className="lg-primitive-calendar-daynum">{day.getDate()}</div>
-            {dayEvents.slice(0, 3).map((event, i) => (
-              <div
-                key={event.id ?? `${event.title}-${i}`}
-                className={`lg-primitive-calendar-event lg-primitive-calendar-event--${event.kind ?? "one_time"}`}
-                title={event.title}
-              >
-                <span>{event.title}</span>
-                {event.ticket_id ? (
-                  <OpenTicketButton
-                    ticketId={event.ticket_id}
-                    compact
-                    label={`Open ${event.title}`}
-                  />
-                ) : null}
-              </div>
-            ))}
-            {dayEvents.length > 3 ? (
-              <span className="lg-primitive-calendar-more">
-                +{dayEvents.length - 3} more
-              </span>
-            ) : null}
-          </div>
-        );
-      })}
-    </div>
-  );
-}
-
 export function CalendarPrimitive({ part }: { part: CalendarPart }) {
   const workspace = useUiStore((s) => s.workspace);
   const workspaceSlug = workspace && workspace !== "all" ? workspace : undefined;
@@ -367,9 +279,7 @@ export function CalendarPrimitive({ part }: { part: CalendarPart }) {
       const start = addDays(cursor, -cursor.getDay());
       return Array.from({ length: 7 }, (_, i) => addDays(start, i));
     }
-    const start = startOfMonth(cursor);
-    const gridStart = addDays(start, -start.getDay());
-    return Array.from({ length: 42 }, (_, i) => addDays(gridStart, i));
+    return monthGridDays(cursor);
   }, [cursor, view]);
 
   const dayEvents = useMemo(() => {
@@ -446,7 +356,26 @@ export function CalendarPrimitive({ part }: { part: CalendarPart }) {
       ) : view === "week" ? (
         <WeekAgenda days={days} events={events} />
       ) : (
-        <MonthGrid days={days} cursor={cursor} events={events} />
+        <MonthGrid
+          days={days}
+          cursor={cursor}
+          items={events}
+          noun="event"
+          label="Month schedule"
+          dayOf={(event) => parseDate(event.starts_at)}
+          itemKey={(event, i) => event.id ?? `${event.title}-${i}`}
+          renderItem={(event) => (
+            <div
+              className={`lg-primitive-calendar-event lg-primitive-calendar-event--${event.kind ?? "one_time"}`}
+              title={event.title}
+            >
+              <span>{event.title}</span>
+              {event.ticket_id ? (
+                <OpenTicketButton ticketId={event.ticket_id} compact label={`Open ${event.title}`} />
+              ) : null}
+            </div>
+          )}
+        />
       )}
     </PrimitiveCard>
   );

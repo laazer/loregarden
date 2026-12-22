@@ -71,6 +71,7 @@ from loregarden.services.operations.ticket_writes import TICKET_WRITES
 from loregarden.services.operations.ux_answers_operations import UX_ANSWERS_OPERATIONS
 from loregarden.services.operations.version_operations import VERSION_OPERATIONS
 from loregarden.services.operations.visual_qa_operations import VISUAL_QA_OPERATIONS
+from loregarden.services.operations.wait_operations import WAIT_OPERATIONS
 from loregarden.services.operations.workspace_metrics_operations import (
     WORKSPACE_METRICS_OPERATIONS,
 )
@@ -120,6 +121,7 @@ OPERATIONS: Mapping[OperationId, Operation] = {
         *WORKSPACE_METRICS_OPERATIONS,
         *RETRIEVAL_OPERATIONS,
         *REVIEW_OPERATIONS,
+        *WAIT_OPERATIONS,
         *GITHUB_ISSUE_OPERATIONS,
         *ORGANIZATION_OPERATIONS,
         *WORKSPACE_OPERATIONS,

@@ -214,6 +214,10 @@ class OperationId(StrEnum):
     REVIEW_LAUNCH = "review_launch"
     REVIEW_LAUNCH_STOP = "review_launch_stop"
     REVIEW_TRY = "review_try"
+    #: The Schedule page's waits: the board, and waking a parked ticket now
+    #: (`wait_operations.py`).
+    WAITING_BOARD = "waiting_board"
+    WAIT_WAKE = "wait_wake"
     REVIEW_PREVIEW_STATUS = "review_preview_status"
     REVIEW_PREVIEW_START = "review_preview_start"
     REVIEW_CAPTURE_PAGES = "review_capture_pages"

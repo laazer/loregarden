@@ -73,6 +73,7 @@ from loregarden.api import (
     ui_action_events,
     usage,
     views,
+    waits,
     workflow_monitor,
     workflows,
     workspace_dashboard,
@@ -456,6 +457,7 @@ app.include_router(workspace_dashboard.router, prefix="/api")
 app.include_router(canaries.router, prefix="/api")
 app.include_router(canary_setting.router, prefix="/api")
 app.include_router(calendar_events.router, prefix="/api")
+app.include_router(waits.router, prefix="/api")
 app.include_router(editor.router, prefix="/api")
 app.include_router(branch_triage.router, prefix="/api")
 app.include_router(baxter_chat.router, prefix="/api")

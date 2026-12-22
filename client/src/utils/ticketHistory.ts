@@ -158,6 +158,7 @@ function tone(event: TicketHistoryEvent): HistoryLine["tone"] {
     // for — going back to the backlog is the wait ending as planned.
     decision === "woke_on_date" ||
     decision === "woke_on_awaited_ticket" ||
+    decision === "woken_by_person" ||
     // Waiting for a sibling that claimed the same files first is the same wait,
     // decided when the claim was made instead of asked of a person.
     decision === "ordered_after_overlapping_sibling" ||

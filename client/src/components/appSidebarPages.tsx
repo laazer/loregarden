@@ -117,6 +117,19 @@ export const SIDEBAR_PAGES: SidebarPageDef[] = [
     ),
   },
   {
+    key: "schedule",
+    group: "work",
+    label: "Schedule",
+    path: pathForPage("schedule"),
+    ownsPage: ownsOnly("schedule"),
+    icon: (
+      <svg {...STROKE} aria-hidden>
+        <circle cx="12" cy="13" r="8" />
+        <path d="M12 9v4l2.5 2.5M9 2h6" />
+      </svg>
+    ),
+  },
+  {
     key: "editor",
     group: "build",
     label: "Editor",

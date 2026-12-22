@@ -92,6 +92,7 @@ class UiPage(StrEnum):
     MACHINE = "machine"
     BRANCH_TRIAGE = "branch-triage"
     REVIEW = "review"
+    SCHEDULE = "schedule"
     MCP = "mcp"
     MEMORY = "memory"
     WORKSPACES = "workspaces"
