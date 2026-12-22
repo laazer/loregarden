@@ -16,14 +16,12 @@ refresh the budget. Only when both are exhausted does a human get pulled in.
 
 from __future__ import annotations
 
-import json
 import logging
 from enum import Enum
 from pathlib import Path
 
 from loregarden.agents.registry import DEBUGGER_AGENT_ID
 from loregarden.models.domain import (
-    AgentRun,
     ArtifactKind,
     BlockKind,
     BlockOrigin,
@@ -60,6 +58,7 @@ from loregarden.services.gates.gate_runner import run_gate_autofix, run_transiti
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.orchestration_profile import OrchestrationProfile
+from loregarden.services.recorded_paths import all_recorded_paths
 from loregarden.services.repair_brief import record_gate_fix_brief
 from loregarden.services.rework_feedback import (
     record_reroute_exhausts_budget,
@@ -79,7 +78,7 @@ from loregarden.services.unrun_gate_park import (
     unrun_gate_summary,
 )
 from loregarden.services.workflow_routing import apply_stage_route
-from sqlmodel import Session, select
+from sqlmodel import Session
 
 logger = logging.getLogger(__name__)
 
@@ -460,13 +459,7 @@ class GateRecovery:
         left work in the tree, and the fix belongs with the work that provoked
         it. Paths no run recorded are someone else's and stay uncommitted.
         """
-        rows = self.session.exec(
-            select(AgentRun.changed_paths_json).where(AgentRun.ticket_id == ticket.id)
-        ).all()
-        paths: set[str] = set()
-        for raw in rows:
-            paths.update(json.loads(raw or "[]"))
-        return sorted(paths)
+        return sorted(all_recorded_paths(self.session, ticket))
 
     def _commit_autofix(
         self,

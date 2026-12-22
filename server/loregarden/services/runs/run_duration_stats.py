@@ -57,6 +57,24 @@ def _duration_seconds(run: AgentRun) -> float | None:
     return (run.finished_at - run.started_at).total_seconds()
 
 
+def _successful_run_conditions(workspace_id: str | None, lookback_days: int) -> list[Any]:
+    """The runs a duration estimate learns from: finished successes in the window.
+
+    Shared by every estimate here, so the agent medians and the stage p95s
+    cannot disagree about which runs count.
+    """
+    cutoff = datetime.now(timezone.utc) - timedelta(days=lookback_days)
+    conditions: list[Any] = [
+        AgentRun.status == RunStatus.SUCCEEDED,
+        AgentRun.started_at.isnot(None),
+        AgentRun.finished_at.isnot(None),
+        AgentRun.finished_at >= cutoff,
+    ]
+    if workspace_id is not None:
+        conditions.append(AgentRun.workspace_id == workspace_id)
+    return conditions
+
+
 def median_duration_by_agent(
     session: Session,
     workspace_id: str | None = None,
@@ -81,16 +99,7 @@ def median_duration_by_agent(
     every byte of it across the window to read two timestamps and a slug. This
     read sits behind the queue snapshot, so that was paid on a timer.
     """
-    cutoff = datetime.now(timezone.utc) - timedelta(days=lookback_days)
-
-    conditions = [
-        AgentRun.status == RunStatus.SUCCEEDED,
-        AgentRun.started_at.isnot(None),
-        AgentRun.finished_at.isnot(None),
-        AgentRun.finished_at >= cutoff,
-    ]
-    if workspace_id is not None:
-        conditions.append(AgentRun.workspace_id == workspace_id)
+    conditions = _successful_run_conditions(workspace_id, lookback_days)
 
     stmt = (
         select(AgentRun)
@@ -155,17 +164,8 @@ def load_stage_duration_profiles(
     when comparing against a workspace-local configured floor — otherwise one
     workspace's thick sample can launder another's thin one into a trusted p95.
     """
-    cutoff = datetime.now(timezone.utc) - timedelta(days=lookback_days)
-
-    conditions = [
-        AgentRun.status == RunStatus.SUCCEEDED,
-        AgentRun.started_at.isnot(None),
-        AgentRun.finished_at.isnot(None),
-        AgentRun.finished_at >= cutoff,
-        col(AgentRun.stage_key) != "",
-    ]
-    if workspace_id is not None:
-        conditions.append(AgentRun.workspace_id == workspace_id)
+    conditions = _successful_run_conditions(workspace_id, lookback_days)
+    conditions.append(col(AgentRun.stage_key) != "")
 
     stmt = (
         select(AgentRun)

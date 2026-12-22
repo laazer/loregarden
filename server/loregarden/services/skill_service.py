@@ -323,14 +323,21 @@ class SkillService:
         )
         if not skill.body.strip():
             raise ValueError("Skill body must not be empty")
+        return self._save_with_version(
+            skill, created_by=body.created_by or "studio-ui", change_note=body.change_note
+        )
+
+    def _save_with_version(
+        self, skill: Skill, *, created_by: str, change_note: str
+    ) -> StudioSkillView:
+        """Store ``skill`` and the version row that records this write, in one commit.
+
+        A create and an edit both land through here, so neither can store a
+        skill whose history is missing the body it now has.
+        """
         self.session.add(skill)
         self.session.flush()
-        _write_skill_version(
-            self.session,
-            skill,
-            created_by=body.created_by or "studio-ui",
-            change_note=body.change_note,
-        )
+        _write_skill_version(self.session, skill, created_by=created_by, change_note=change_note)
         self.session.commit()
         self.session.refresh(skill)
         return _skill_view(skill)
@@ -346,17 +353,9 @@ class SkillService:
             raise ValueError("Skill body must not be empty")
         skill.version += 1
         skill.updated_at = datetime.now(timezone.utc)
-        self.session.add(skill)
-        self.session.flush()
-        _write_skill_version(
-            self.session,
-            skill,
-            created_by=body.created_by or "studio-ui",
-            change_note=body.change_note,
+        return self._save_with_version(
+            skill, created_by=body.created_by or "studio-ui", change_note=body.change_note
         )
-        self.session.commit()
-        self.session.refresh(skill)
-        return _skill_view(skill)
 
     def list_skill_versions(self, slug: str) -> list[StudioSkillVersionView]:
         skill = self.session.exec(

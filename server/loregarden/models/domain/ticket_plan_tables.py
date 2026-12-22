@@ -3,7 +3,7 @@
 The agent drafts the whole tree with `loregarden_propose_ticket_plan`; the row is
 the draft the chat's `ticket_plan` card reads, edits and commits. Nothing here is
 a ticket until the operator presses Create: that commit is
-`services.tickets.studio_plan_commit.commit_plan`, the same resumable commit
+`services.tickets.studio_plan_commit.PlanCommit.run`, the same resumable commit
 Ticket Studio used, writing its ledger into ``commit_ledger_json`` as each item
 and edge lands.
 

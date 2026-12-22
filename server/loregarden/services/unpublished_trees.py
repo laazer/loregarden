@@ -53,6 +53,7 @@ from loregarden.services.git.git_automation_config import (
     resolve_git_automation,
 )
 from loregarden.services.git.git_subprocess import run_git
+from loregarden.services.git.integration_tips import integration_tips
 from loregarden.services.invariants import Violation
 from loregarden.services.publish_cards import card_tip, pending_publish_card
 from loregarden.services.publish_ref import INTEGRATION_PREFIX
@@ -107,7 +108,7 @@ def _workspace_trees(session: Session, workspace: Workspace) -> list[Unpublished
     repo_root = resolve_workspace_root(workspace)
     if not (repo_root / ".git").exists():
         return []
-    tips = _integration_tips(repo_root)
+    tips = integration_tips(repo_root)
     if not tips:
         return []
     roots = _roots(session, workspace, list(tips))
@@ -158,7 +159,7 @@ def tree_state(session: Session, workspace: Workspace, root: Ticket) -> TreeDeli
     """Where ``root``'s tree is on its way to the base (`tree_delivery`). Reads git."""
     repo_root = resolve_workspace_root(workspace)
     branch = f"{INTEGRATION_PREFIX}{root.external_id}"
-    tip = _integration_tips(repo_root).get(branch, "")
+    tip = integration_tips(repo_root).get(branch, "")
     return _state(session, root, branch, tip, _Base(repo_root, base_branch(workspace)))
 
 
@@ -185,7 +186,7 @@ def publish_after_move(
     if root is None or not _pushes(workspace, root):
         return False
     repo = repo_root or resolve_workspace_root(workspace)
-    tip = _integration_tips(repo).get(branch, "")
+    tip = integration_tips(repo).get(branch, "")
     if _state(session, root, branch, tip, _Base(repo, base_branch(workspace))) is not (
         TreeDelivery.UNPUBLISHED
     ):
@@ -282,30 +283,6 @@ def _card_stands_for(card: Approval, root: Ticket, tip: str, entered_at: datetim
 
 def _pushes(workspace: Workspace, root: Ticket) -> bool:
     return "push" in enabled_steps(tree_chain(resolve_git_automation(workspace, root)))
-
-
-def _integration_tips(repo_root: Path) -> dict[str, str]:
-    result = run_git(
-        [
-            "for-each-ref",
-            "--format=%(refname:short) %(objectname)",
-            f"refs/heads/{INTEGRATION_PREFIX}",
-        ],
-        cwd=str(repo_root),
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    if result.returncode != 0:
-        raise RuntimeError(
-            f"git for-each-ref failed in {repo_root}: {(result.stderr or result.stdout).strip()}"
-        )
-    tips: dict[str, str] = {}
-    for line in result.stdout.splitlines():
-        name, _, sha = line.rpartition(" ")
-        if name:
-            tips[name] = sha
-    return tips
 
 
 def _roots(session: Session, workspace: Workspace, branches: list[str]) -> dict[str, Ticket]:

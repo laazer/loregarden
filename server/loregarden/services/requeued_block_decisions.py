@@ -36,7 +36,6 @@ from datetime import date
 from loregarden.models.domain import (
     AgentRun,
     Approval,
-    ApprovalStatus,
     DomainEvent,
     EventType,
     InvariantReentry,
@@ -47,7 +46,7 @@ from loregarden.models.domain import (
 )
 from loregarden.services.invariants import Invariant, Violation
 from loregarden.services.requeue import requeued_since
-from loregarden.services.stale_stage_cards import announce_closed, close_card
+from loregarden.services.stale_stage_cards import close_still_pending
 from loregarden.services.superseded_decision_cards import pending_block_decisions
 from loregarden.services.workflow_service import resolve_ticket_stages, workflow_instance_for
 from loregarden.services.workflow_state import parse_stage_map
@@ -193,20 +192,13 @@ def decisions_a_requeue_already_took(session: Session) -> list[Violation]:
 
 def close_requeued_decisions(session: Session, violations: Sequence[Violation]) -> int:
     """Close each card that still qualifies; re-checks each one."""
-    closed: list[Approval] = []
-    for violation in violations:
-        approval = session.get(Approval, violation.subject_id)
-        if approval is None or approval.status is not ApprovalStatus.PENDING:
-            continue
+
+    def why(approval: Approval) -> str | None:
         if not _decided_by_a_re_entry(session, approval):
-            continue
-        close_card(session, approval, _CLOSED_BECAUSE.format(stage=approval.stage_key))
-        closed.append(approval)
-    if closed:
-        session.commit()
-        for approval in closed:
-            announce_closed(session, approval)
-    return len(closed)
+            return None
+        return _CLOSED_BECAUSE.format(stage=approval.stage_key)
+
+    return close_still_pending(session, (v.subject_id for v in violations), why)
 
 
 REQUEUED_BLOCKS_LEAVE_NO_DECISION_CARD = Invariant(

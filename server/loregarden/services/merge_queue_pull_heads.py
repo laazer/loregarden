@@ -17,6 +17,7 @@ from pathlib import Path
 
 from loregarden.models.domain import MergeQueueEntry
 from loregarden.services.git.git_subprocess import run_git
+from loregarden.services.git.remote_base import fetch_commit
 
 PIN_PREFIX = "refs/loregarden/merge-queue/pr-"
 
@@ -53,27 +54,12 @@ def fetch_branch_head(repo_root: Path, pr_number: int, branch: str) -> tuple[str
 
 
 def _fetch_into_pin(repo_root: Path, pr_number: int, source: str, what: str) -> tuple[str, str]:
-    ref = pin_ref(pr_number)
-    fetched = run_git(
-        ["fetch", "--quiet", "origin", f"+{source}:{ref}"],
-        cwd=str(repo_root),
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    if fetched.returncode != 0:
-        reason = (fetched.stderr or fetched.stdout or "git fetch failed").strip()
-        return "", f"could not fetch PR #{pr_number}'s {what} from origin: {reason}"
-    tip = run_git(
-        ["rev-parse", "--verify", f"{ref}^{{commit}}"],
-        cwd=str(repo_root),
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    if tip.returncode != 0:
-        return "", f"fetched PR #{pr_number}'s {what} but cannot read it: {tip.stderr.strip()}"
-    return tip.stdout.strip(), ""
+    got = fetch_commit(repo_root, source, pin_ref(pr_number))
+    if got.fetch_failed:
+        return "", f"could not fetch PR #{pr_number}'s {what} from origin: {got.fetch_failed}"
+    if got.unreadable:
+        return "", f"fetched PR #{pr_number}'s {what} but cannot read it: {got.unreadable}"
+    return got.sha, ""
 
 
 def drop_pull_pin(repo_root: Path, pr_number: int) -> str:

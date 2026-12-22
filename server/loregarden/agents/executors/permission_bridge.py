@@ -122,6 +122,17 @@ def extract_permission_request(payload: dict[str, Any]) -> dict[str, Any] | None
     return None
 
 
+def _timeout_result(state: LoopState, timeout_seconds: int) -> BridgeResult:
+    """The run's end when a deadline passed: what it printed so far, and the timeout
+    as its error."""
+    return BridgeResult(
+        status=RunStatus.FAILED,
+        stdout="\n".join(state.stdout_lines),
+        stderr=agent_timeout_message(timeout_seconds),
+        session_id=state.session_id,
+    )
+
+
 def _close_stdin(proc: Any) -> None:
     stdin = getattr(proc, "stdin", None)
     if not stdin:
@@ -497,12 +508,7 @@ class PermissionBridgeRunner(FastApproveMixin, ScopeRerouteMixin):
         except subprocess.TimeoutExpired:
             if proc is not None:
                 proc.kill()
-            return BridgeResult(
-                status=RunStatus.FAILED,
-                stdout="\n".join(state.stdout_lines),
-                stderr=agent_timeout_message(timeout_seconds),
-                session_id=state.session_id,
-            )
+            return _timeout_result(state, timeout_seconds)
 
     def _deliver_steer_messages(
         self,
@@ -741,12 +747,7 @@ class PermissionBridgeRunner(FastApproveMixin, ScopeRerouteMixin):
             proc.kill()
             return LoopStep(
                 "return",
-                BridgeResult(
-                    status=RunStatus.FAILED,
-                    stdout="\n".join(state.stdout_lines),
-                    stderr=agent_timeout_message(timeout_seconds),
-                    session_id=state.session_id,
-                ),
+                _timeout_result(state, timeout_seconds),
             )
 
         state.pending_approval = approval
@@ -781,7 +782,15 @@ class PermissionBridgeRunner(FastApproveMixin, ScopeRerouteMixin):
 
         remaining = min(state.idle_deadline, state.hard_deadline) - _now()
         if proc.poll() is None:
-            if remaining <= 0:
+            timed_out = remaining <= 0
+            if not timed_out:
+                try:
+                    proc.wait(timeout=remaining)
+                except subprocess.TimeoutExpired:
+                    # silent-ok: the deadline passing is the timeout, reported
+                    # below as RunStatus.FAILED.
+                    timed_out = True
+            if timed_out:
                 proc.kill()
                 try:
                     proc.wait(timeout=5)
@@ -789,28 +798,7 @@ class PermissionBridgeRunner(FastApproveMixin, ScopeRerouteMixin):
                     # silent-ok: teardown — the reap raced the kill; the timeout is
                     # already reported below as RunStatus.FAILED.
                     proc.kill()
-                return BridgeResult(
-                    status=RunStatus.FAILED,
-                    stdout="\n".join(state.stdout_lines),
-                    stderr=agent_timeout_message(timeout_seconds),
-                    session_id=state.session_id,
-                )
-            try:
-                proc.wait(timeout=remaining)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                try:
-                    proc.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    # silent-ok: teardown — the reap raced the kill; the timeout is
-                    # already reported below as RunStatus.FAILED.
-                    proc.kill()
-                return BridgeResult(
-                    status=RunStatus.FAILED,
-                    stdout="\n".join(state.stdout_lines),
-                    stderr=agent_timeout_message(timeout_seconds),
-                    session_id=state.session_id,
-                )
+                return _timeout_result(state, timeout_seconds)
         elif proc.returncode is None:
             try:
                 proc.wait(timeout=5)

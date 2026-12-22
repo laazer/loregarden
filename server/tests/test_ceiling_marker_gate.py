@@ -28,6 +28,7 @@ from pathlib import Path
 
 import pytest
 from tests.repo_paths import REPO_ROOT
+from tests.worktree_helpers import make_repo
 
 _ROOT = REPO_ROOT
 _SCRIPTS = _ROOT / ".lefthook" / "scripts"
@@ -49,6 +50,8 @@ def _load_checker():
 
 
 checker = _load_checker()
+
+import precommit_git_diff  # noqa: E402 - loaded beside the checker, on its sys.path
 
 
 def _write(tmp_path: Path, source: str, name: str = "service.py") -> Path:
@@ -232,14 +235,14 @@ def join_all(tickets):
 
 
 def test_bare_file_list_is_precommit_mode():
-    inv = checker.parse_gate_argv(["src/pkg/mod.py"])
+    inv = precommit_git_diff.parse_gate_argv(["src/pkg/mod.py"])
     assert inv.diff_scope == "staged"
     assert inv.label == "pre-commit"
     assert [p.name for p in inv.files] == ["mod.py"]
 
 
 def test_repo_and_scope_flags_are_gate_mode():
-    inv = checker.parse_gate_argv(["--repo", "/tmp/ws", "--scope", "worktree"])
+    inv = precommit_git_diff.parse_gate_argv(["--repo", "/tmp/ws", "--scope", "worktree"])
     assert inv.diff_scope == "worktree"
     assert inv.label == "gate"
     assert inv.repo == Path("/tmp/ws").resolve()
@@ -349,10 +352,18 @@ def test_the_gate_is_in_the_workspace_gates_list():
     assert "py_ceiling_marker_check.py" in listed
 
 
-def test_the_dispatcher_runs_the_gate_over_this_worktree():
-    """R6.8. The ranked risk is registering in lefthook.yml only."""
+def test_the_dispatcher_runs_the_gate_over_a_worktree(tmp_path):
+    """R6.8. The ranked risk is registering in lefthook.yml only.
+
+    A one-file repository, not this checkout: what is pinned is that the
+    dispatcher runs the gate, and over this checkout every gate grades the
+    whole branch, which on a large branch outran the per-test ceiling.
+    """
+    repo = make_repo(tmp_path)
+    (repo / "src" / "pkg").mkdir(parents=True)
+    (repo / "src" / "pkg" / "service.py").write_text("x = 1\n")
     result = subprocess.run(
-        ["bash", str(_DISPATCHER), "--repo", str(_ROOT), "--scope", "worktree"],
+        ["bash", str(_DISPATCHER), "--repo", str(repo), "--scope", "worktree"],
         capture_output=True,
         text=True,
         check=False,

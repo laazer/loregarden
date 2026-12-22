@@ -214,6 +214,19 @@ class PlanCommit:
         self.root_ticket_id: str | None = session_row.parent_ticket_id
         self._external_targets: dict[str, Ticket] = {}
 
+    def run(self) -> TicketStudioCommitResult:
+        """Create the approved plan, resuming whatever an earlier pass already landed.
+
+        Returns once every item and edge exists; leaving DRAFT is the caller's.
+        """
+        self.refuse_invalid_draft()
+        self.pre_resolve_edge_targets()
+        self.begin_ledger()
+        self.create_items()
+        self.write_edges()
+        self.write_documents()
+        return self.finish()
+
     # --- refusals, all of them before anything is created ---------------------
 
     def refuse_invalid_draft(self) -> None:
@@ -662,39 +675,3 @@ def apply_draft_workflow(session: Session, ticket: Ticket, template_slug: str) -
     if not slug:
         return
     WorkflowService(session).set_ticket_workflow_template(ticket, slug)
-
-
-def commit_plan(
-    session: Session,
-    session_row: PlanRow,
-    *,
-    home_workspace: Workspace,
-    parent_ticket: Ticket | None,
-    selected: list[TicketStudioDraftItem],
-    full_draft: list[TicketStudioDraftItem],
-    plan_workspaces: list[str],
-    documents: list[TicketStudioPlanDocument],
-    committed_by: str = COMMITTED_BY,
-) -> TicketStudioCommitResult:
-    """Create the approved plan, resuming whatever an earlier pass already landed.
-
-    Returns once every item and edge exists; leaving DRAFT is the caller's.
-    """
-    commit = PlanCommit(
-        session,
-        session_row,
-        home_workspace=home_workspace,
-        parent_ticket=parent_ticket,
-        selected=selected,
-        full_draft=full_draft,
-        plan_workspaces=plan_workspaces,
-        documents=documents,
-        committed_by=committed_by,
-    )
-    commit.refuse_invalid_draft()
-    commit.pre_resolve_edge_targets()
-    commit.begin_ledger()
-    commit.create_items()
-    commit.write_edges()
-    commit.write_documents()
-    return commit.finish()

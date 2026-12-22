@@ -320,18 +320,17 @@ def normalize_docker_capacity_status(args: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def normalize_force_release_docker_lease(args: dict[str, Any]) -> dict[str, Any]:
+def _normalize_lease_and_reason(args: dict[str, Any]) -> dict[str, Any]:
+    """An operator's action on one capacity lease: which lease, and the reason
+    the ledger records for it. Both are required."""
     return {
         "lease_id": coerce_string(args.get("lease_id"), field="lease_id"),
         "reason": coerce_string(args.get("reason"), field="reason"),
     }
 
 
-def normalize_prioritize_capacity_lease(args: dict[str, Any]) -> dict[str, Any]:
-    return {
-        "lease_id": coerce_string(args.get("lease_id"), field="lease_id"),
-        "reason": coerce_string(args.get("reason"), field="reason"),
-    }
+normalize_force_release_docker_lease = _normalize_lease_and_reason
+normalize_prioritize_capacity_lease = _normalize_lease_and_reason
 
 
 def normalize_list_instances(args: dict[str, Any]) -> dict[str, Any]:

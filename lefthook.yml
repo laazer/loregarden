@@ -179,6 +179,10 @@ pre-commit:
             # Python copies of a shared mechanism outside its one home
             glob: "{server/**/*.py,.claude/hooks/*.py,.lefthook/scripts/*.py,.github/scripts/*.py}"
             run: bash .lefthook/scripts/server_python.sh .lefthook/scripts/py_one_home_check.py {staged_files}
+          - name: py-clone
+            # Python code that already exists elsewhere in the source root (jscpd, 6 lines)
+            glob: "{server/**/*.py,.claude/hooks/*.py,.lefthook/scripts/*.py,.github/scripts/*.py}"
+            run: bash .lefthook/scripts/py-clone.sh {staged_files}
           - name: py-mypy
             # Python (mypy, staged files)
             glob: "{server/**/*.py,.claude/hooks/*.py,.lefthook/scripts/*.py,.github/scripts/*.py}"

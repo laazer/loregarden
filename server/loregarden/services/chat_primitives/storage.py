@@ -12,7 +12,8 @@ from __future__ import annotations
 import json
 import logging
 from dataclasses import dataclass
-from typing import Any
+from datetime import datetime
+from typing import Any, Protocol
 
 from loregarden.core.json_payload import objects_in
 from loregarden.models.domain.chat_primitives import TextPart
@@ -125,3 +126,28 @@ def _reparse_rejected_text(part: dict[str, Any]) -> list[dict[str, Any]]:
     if not holds_fence(text.content):
         return [part]
     return parts_to_jsonable(parse_primitive_parts(text.content))
+
+
+class StoredChatMessage(Protocol):
+    """The columns every chat surface's message row shares."""
+
+    id: str
+    role: str
+    content: str
+    parts_json: str
+    created_at: datetime
+
+
+def stored_message_view(message: StoredChatMessage) -> dict[str, Any]:
+    """A stored chat message as a thread serves it, parts rehydrated.
+
+    The shape the ticket and branch triage threads both render; a surface with
+    columns of its own adds them to this.
+    """
+    return {
+        "id": message.id,
+        "role": message.role,
+        "content": message.content,
+        "parts": load_parts_json(message.parts_json),
+        "created_at": message.created_at.isoformat(),
+    }

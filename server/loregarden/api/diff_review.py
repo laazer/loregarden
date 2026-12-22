@@ -3,42 +3,24 @@
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
+from loregarden.api.diff_comments import (
+    DiffCommentCreate,
+    DiffCommentSubmit,
+    comment_fields,
+    new_comment_fields,
+    review_message,
+    save_comment,
+)
 from loregarden.db.session import get_session
 from loregarden.models.domain import Ticket, TicketDiffComment
 from loregarden.services.triage_service import send_triage_message
-from pydantic import BaseModel, Field
 from sqlmodel import Session, select
 
 router = APIRouter(prefix="/tickets", tags=["diff-review"])
 
 
-class DiffCommentCreate(BaseModel):
-    file_path: str
-    line_index: int = Field(ge=0)
-    line_kind: str = "c"
-    content: str = Field(min_length=1)
-    created_by: str = "reviewer"
-
-
-class DiffCommentSubmit(BaseModel):
-    instructions: str = ""
-    created_by: str = "reviewer"
-    include_resolved: bool = False
-
-
 def _serialize(comment: TicketDiffComment) -> dict:
-    return {
-        "id": comment.id,
-        "ticket_id": comment.ticket_id,
-        "file_path": comment.file_path,
-        "line_index": comment.line_index,
-        "line_kind": comment.line_kind,
-        "content": comment.content,
-        "resolved": comment.resolved,
-        "created_at": comment.created_at.isoformat(),
-        "created_by": comment.created_by,
-        "updated_at": comment.updated_at.isoformat(),
-    }
+    return {"id": comment.id, "ticket_id": comment.ticket_id, **comment_fields(comment)}
 
 
 def _get_ticket(session: Session, ticket_id: str) -> Ticket:
@@ -72,18 +54,8 @@ def add_diff_comment(
     session: Session = Depends(get_session),
 ) -> dict:
     _get_ticket(session, ticket_id)
-    comment = TicketDiffComment(
-        ticket_id=ticket_id,
-        file_path=body.file_path,
-        line_index=body.line_index,
-        line_kind=body.line_kind,
-        content=body.content.strip(),
-        created_by=body.created_by,
-    )
-    session.add(comment)
-    session.commit()
-    session.refresh(comment)
-    return _serialize(comment)
+    comment = TicketDiffComment(ticket_id=ticket_id, **new_comment_fields(body))
+    return _serialize(save_comment(session, comment))
 
 
 @router.post("/{ticket_id}/diff-comments/submit-to-agent")
@@ -100,22 +72,7 @@ def submit_diff_comments_to_agent(
     if not comments and not body.instructions.strip():
         raise HTTPException(status_code=400, detail="No review comments to submit")
 
-    lines: list[str] = ["## Inline code review"]
-    by_file: dict[str, list[TicketDiffComment]] = {}
-    for comment in comments:
-        by_file.setdefault(comment.file_path, []).append(comment)
-
-    for file_path, file_comments in sorted(by_file.items()):
-        lines.append(f"\n### {file_path}")
-        for comment in sorted(file_comments, key=lambda c: c.line_index):
-            kind = comment.line_kind
-            prefix = "+" if kind == "a" else "−" if kind == "d" else " "
-            lines.append(f"- Line {comment.line_index + 1} ({prefix}): {comment.content}")
-
-    if body.instructions.strip():
-        lines.append(f"\n## Additional instructions\n{body.instructions.strip()}")
-
-    message = "\n".join(lines)
+    message = review_message("## Inline code review", comments, body.instructions)
     triage = send_triage_message(session, ticket, message)
 
     return {

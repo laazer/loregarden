@@ -21,7 +21,9 @@ from loregarden.db.session import engine
 from loregarden.models.domain import TicketStudioMessage, TicketStudioSession, Workspace
 from loregarden.models.domain.enums import utcnow
 from loregarden.services.chat_primitives import EMPTY_PARTS_JSON, cli_card_corrector, settle_reply
-from loregarden.services.chat_thinking import finish_chat_turn_thinking, with_thinking_part
+from loregarden.services.chat_thinking import (
+    write_turn_reply,
+)
 from loregarden.services.interruption_messages import restart_interruption_message
 from loregarden.services.tickets.ticket_studio_service import (
     STUDIO_PROMPT_MODES,
@@ -66,14 +68,8 @@ def _settle(
     status: str,
     parts_json: str = EMPTY_PARTS_JSON,
 ) -> None:
-    # Always taken, including on the failure paths: what the scoper was working
-    # through when it died is the most useful thing a failed turn produced.
-    thinking = finish_chat_turn_thinking(session, assistant.id)
-    assistant.content = content
     assistant.status = status
-    assistant.parts_json = with_thinking_part(parts_json, thinking, content=content)
-    session.add(assistant)
-    session.commit()
+    write_turn_reply(session, assistant, content=content, parts_json=parts_json)
 
 
 def execute_studio_turn_background(assistant_id: str) -> None:

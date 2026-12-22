@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from loregarden.models.domain import BlockedOn, TicketState, TicketSummary, WorkItemType
+from loregarden.models.domain import TicketState, TicketSummary, WorkItemType
 from loregarden.services.artifact_service import get_ticket_artifact, list_ticket_artifacts
 from loregarden.services.criterion_review import TicketCriteria, ticket_criteria
 from loregarden.services.operations.spec import (
@@ -59,18 +59,10 @@ class TicketSearch(BaseModel):
     """Max results (default 50, max 100)."""
 
 
-class TicketSummaryQuery(BaseModel):
-    workspace: str | None = None
-    states: list[TicketState] | None = None
-    work_item_types: list[WorkItemType] | None = None
-    parent_ticket_id: str | None = None
-    ancestor_ticket_id: str | None = None
-    roots_only: bool = False
-    blocked_on: list[BlockedOn] | None = None
-    milestone: str | None = None
-    search: str | None = None
-    limit: int | None = Field(default=None, ge=1, le=500)
-    offset: int = Field(default=0, ge=0)
+class TicketSummaryQuery(SummaryFilters):
+    # The board's filters as they stand: a subclass only so the operation's
+    # arguments keep their own name.
+    pass
 
 
 class ArtifactIndexQuery(BaseModel):
@@ -118,7 +110,7 @@ def _search(session: Session, query: TicketSearch, _caller: Caller) -> dict[str,
 
 
 def _summaries(session: Session, query: TicketSummaryQuery, _caller: Caller) -> list[TicketSummary]:
-    return ticket_summaries(session, SummaryFilters(**query.model_dump()))
+    return ticket_summaries(session, query)
 
 
 def _index(session: Session, query: ArtifactIndexQuery, _caller: Caller) -> dict[str, Any]:

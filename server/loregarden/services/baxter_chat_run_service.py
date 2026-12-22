@@ -12,10 +12,8 @@ import json
 import logging
 import threading
 from collections.abc import Sequence
-from datetime import datetime, timezone
 
 from loregarden.agents.executors.approval_scope import HOME_CHAT_STAGE_KEY
-from loregarden.agents.usage_absent import ensure_terminal_usage_status
 from loregarden.core.background import InlineSwitch, runs_inline, start_in_background
 from loregarden.db.session import engine
 from loregarden.models.domain import (
@@ -60,6 +58,7 @@ from loregarden.services.chat_queue import (
 )
 from loregarden.services.chat_run_cancel import request_chat_run_cancel
 from loregarden.services.chat_thinking import finish_chat_turn_thinking, with_thinking_part
+from loregarden.services.chat_turn_run import TurnOutcome, settle_turn_reply, start_turn_run
 from loregarden.services.chat_turn_survival import turn_agent_is_gone
 from loregarden.services.chat_wait import (
     attach_continuation_run,
@@ -217,7 +216,7 @@ def _settle(
     assistant_id: str,
     *,
     content: str,
-    status: str,
+    status: TurnOutcome,
     parts_json: str = EMPTY_PARTS_JSON,
 ) -> BaxterChatMessage | None:
     # Always taken, including on the failure paths: what the agent was working
@@ -227,37 +226,17 @@ def _settle(
     if not assistant:
         logger.error("Baxter chat assistant message not found: %s", assistant_id)
         return None
-    # Operator stop (or a restart reap) may settle the row while the CLI is still
-    # working — do not let a late success overwrite the cancelled turn.
-    if assistant.status != "pending":
-        logger.warning(
-            "Baxter chat turn %s settled late as %s; it was already %s, which stands",
-            assistant_id,
-            status,
-            assistant.status,
-        )
+    if not settle_turn_reply(
+        session,
+        assistant,
+        content=content,
+        status=status,
+        parts_json=parts_json,
+        thinking=thinking,
+        turn_label="Baxter chat turn",
+        caller="baxter_chat_run_service._settle",
+    ):
         return assistant
-    assistant.content = content
-    assistant.status = status
-    assistant.parts_json = with_thinking_part(parts_json, thinking, content=content)
-    session.add(assistant)
-    if assistant.run_id:
-        run = session.get(AgentRun, assistant.run_id)
-        if run:
-            failed = status != "complete"
-            ensure_terminal_usage_status(session, run)
-            # An interactive turn's run was already ended by agent_turn_runner;
-            # its stderr and finished_at stand (`settle` logs the refusal).
-            if run_state.settle(
-                run,
-                RunStatus.FAILED if failed else RunStatus.SUCCEEDED,
-                failure_text=content,
-                caller="baxter_chat_run_service._settle",
-            ):
-                if failed:
-                    run.stderr = content[:4000]
-                run.finished_at = datetime.now(timezone.utc)
-            session.add(run)
     session.commit()
     start_next_queued(session, ChatSurface.HOME, assistant.session_id)
     settle_wake_for_reply(
@@ -287,27 +266,15 @@ def _start_turn(session: Session, assistant: BaxterChatMessage) -> bool:
     A turn cancelled while queued is not started: its pending reply is settled
     with the stop message instead, and the skip logged at warning.
     """
-    run = session.get(AgentRun, assistant.run_id) if assistant.run_id else None
-    if run is None:
-        return True
-    if not run_state.claim(
+    if start_turn_run(
         session,
-        run,
-        RunStatus.RUNNING,
+        assistant.run_id,
+        turn_label="Home chat turn",
         caller="baxter_chat_run_service.execute_baxter_chat_turn_background",
     ):
-        session.refresh(run)
-        logger.warning(
-            "Home chat turn %s was %s before its starter ran; not starting it",
-            run.run_code,
-            run.status.value,
-        )
-        _settle(session, assistant.id, content=CANCELLED_TURN_MESSAGE, status="failed")
-        return False
-    run.started_at = datetime.now(timezone.utc)
-    session.add(run)
-    session.commit()
-    return True
+        return True
+    _settle(session, assistant.id, content=CANCELLED_TURN_MESSAGE, status="failed")
+    return False
 
 
 def execute_baxter_chat_turn_background(assistant_id: str) -> None:

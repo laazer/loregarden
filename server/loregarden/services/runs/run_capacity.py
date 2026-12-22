@@ -59,10 +59,6 @@ from loregarden.models.domain import (
 )
 from loregarden.services.capacity.capacity_children import reserve_child
 from loregarden.services.capacity.capacity_errors import CapacityUnavailable
-from loregarden.services.capacity.capacity_line import (
-    renew_orchestration_lease,
-    wait_while_line_moves,
-)
 from loregarden.services.capacity.docker_leases import (
     DockerReservation,
     release_lease,
@@ -73,8 +69,7 @@ from loregarden.services.cli_settings import (
 )
 from loregarden.services.orchestration_capacity import parent_lease_for
 from loregarden.services.provider_fallback import resolve_dispatch_choice
-from loregarden.services.runs.run_cancellation import cancel_requested
-from loregarden.services.runs.run_wait_log import RunWaitLog
+from loregarden.services.runs.run_wait_log import wait_in_line
 from loregarden.services.stages.stage_docker_capacity import stage_docker_capacity
 from sqlmodel import Session
 
@@ -208,28 +203,7 @@ def _wait_in_line(
         stall,
         reservation.message,
     )
-    orchestration_run_id = run.orchestration_run_id
-    run_id = run.id
-    lease_id = reservation.lease_id
-    log = RunWaitLog(run)
-
-    def on_poll() -> None:
-        # The log first: it writes on its own connection, which the renewal's
-        # uncommitted write would lock out.
-        log.waiting(session, lease_id)
-        if orchestration_run_id:
-            renew_orchestration_lease(session, orchestration_run_id)
-
-    reservation = wait_while_line_moves(
-        session,
-        reservation,
-        stall_seconds=stall,
-        on_poll=on_poll,
-        stop_requested=lambda: cancel_requested(run_id),
-    )
-    if reservation.granted:
-        log.granted()
-    return reservation
+    return wait_in_line(session, run, reservation, stall_seconds=stall)
 
 
 def _acquire(

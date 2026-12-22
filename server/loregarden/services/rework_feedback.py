@@ -149,13 +149,22 @@ def record_rework_feedback(
     session.commit()
 
 
-def _handoff_to(artifact: Artifact) -> str:
+def _field(artifact: Artifact, key: str) -> str:
+    """``key`` of a rework artifact's content, stripped; "" when absent or unreadable.
+
+    "" also means "nothing recorded", so a corrupt artifact reads as a fresh
+    one (loop detection stops matching it); the warning is what says so.
+    """
     try:
         payload = json.loads(artifact.content_json or "{}")
     except json.JSONDecodeError:
         logger.warning("rework artifact %s has unparseable content", artifact.id, exc_info=True)
         return ""
-    return (payload.get("handoff_to") or "").strip()
+    return (payload.get(key) or "").strip()
+
+
+def _handoff_to(artifact: Artifact) -> str:
+    return _field(artifact, "handoff_to")
 
 
 def _charged(entries: list[Artifact]) -> list[Artifact]:
@@ -298,14 +307,7 @@ def rework_is_stuck(session: Session, ticket: Ticket, target_stage: str) -> bool
 
 
 def _context_of(artifact: Artifact) -> str:
-    try:
-        payload = json.loads(artifact.content_json or "{}")
-    except json.JSONDecodeError:
-        # "" also means "no context recorded", so a corrupt artifact silently
-        # reads as a fresh one and the loop-detection below stops matching.
-        logger.warning("rework artifact %s has unparseable content", artifact.id, exc_info=True)
-        return ""
-    return (payload.get("context") or "").strip()
+    return _field(artifact, "context")
 
 
 def record_reroute_exhausts_budget(

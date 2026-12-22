@@ -20,7 +20,6 @@ from loregarden.models.domain import (
     RunStatus,
     StageStatus,
     Ticket,
-    TicketState,
     WorkflowInstance,
     WorkflowStageDef,
 )
@@ -58,7 +57,6 @@ from loregarden.services.stages.stage_transient_retry import (
     retrying_message,
     transient_failure_reason,
 )
-from loregarden.services.tickets.ticket_state_service import choose
 from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.usage_limit_wait import record_usage_limit_wait, resume_note
 from loregarden.services.usage_limits import (
@@ -70,7 +68,10 @@ from loregarden.services.workflow_state import set_stage_status
 
 if TYPE_CHECKING:
     from loregarden.services.orchestration import OrchestrationService
-from loregarden.services.runs.run_stage_block import run_blocking_issue, settle_run_block
+from loregarden.services.runs.run_stage_block import (
+    block_run_stage,
+    settle_run_block,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -139,9 +140,7 @@ def settled_by_provider_fallback(
     if not block_when_exhausted:
         return False
     message = exhausted_message(plan, run.stage_key)
-    ticket.blocking_issues = run_blocking_issue(orch.session, ticket, run, message)
-    set_stage_status(ticket, instance, stages, run.stage_key, StageStatus.BLOCKED)
-    choose(orch.session, ticket, TicketState.BLOCKED, actor="orchestrator", emit=False)
+    block_run_stage(orch, ticket, run, instance, stages, message, halt_ticket=True)
     no_repair_reason = ""
     if plan.earliest_reset is not None:
         record_usage_limit_wait(
@@ -182,12 +181,15 @@ def _block_for_usage_limit(
     is halted only on the clean-exit path, matching the fail-closed branch a
     quota-killed exit-0 run used to land in.
     """
-    ticket.blocking_issues = run_blocking_issue(
-        orch.session, ticket, run, usage_limit_blocking_issue(limit, resumes=True)
+    block_run_stage(
+        orch,
+        ticket,
+        run,
+        instance,
+        stages,
+        usage_limit_blocking_issue(limit, resumes=True),
+        halt_ticket=status == RunStatus.SUCCEEDED,
     )
-    set_stage_status(ticket, instance, stages, run.stage_key, StageStatus.BLOCKED)
-    if status == RunStatus.SUCCEEDED:
-        choose(orch.session, ticket, TicketState.BLOCKED, actor="orchestrator", emit=False)
     # Harness, but not one a repair turn can clear — the fix is the quota
     # window passing. With the reset time known, the stage is parked and the
     # reconcile pass resumes it then; without one, a person decides when.
@@ -278,9 +280,7 @@ def rearmed_for_transient_retry(
         ):
             return True
         message = retry_exhausted_message(run.stage_key, spent, detail)
-        ticket.blocking_issues = run_blocking_issue(orch.session, ticket, run, message)
-        set_stage_status(ticket, instance, stages, run.stage_key, StageStatus.BLOCKED)
-        choose(orch.session, ticket, TicketState.BLOCKED, actor="orchestrator", emit=False)
+        block_run_stage(orch, ticket, run, instance, stages, message, halt_ticket=True)
         logger.warning(
             "Stage %r on ticket %s exhausted %d transient retries (%s)",
             run.stage_key,
@@ -337,9 +337,7 @@ def _parked_for_network(
     if provider_reachable():
         return False
     message = network_wait_message(run.stage_key, detail)
-    ticket.blocking_issues = run_blocking_issue(orch.session, ticket, run, message)
-    set_stage_status(ticket, instance, stages, run.stage_key, StageStatus.BLOCKED)
-    choose(orch.session, ticket, TicketState.BLOCKED, actor="orchestrator", emit=False)
+    block_run_stage(orch, ticket, run, instance, stages, message, halt_ticket=True)
     record_network_wait(orch.session, ticket.id, run.stage_key, run_id=run.id)
     logger.warning(
         "Stage %r on ticket %s parked until %s is reachable",
@@ -416,9 +414,7 @@ def _block_for_refused_model(
         "the plan includes, or add another provider to the workspace's fallback chain; "
         "then clear the provider in Settings → Agent runtime and resume the stage."
     )
-    ticket.blocking_issues = run_blocking_issue(orch.session, ticket, run, message)
-    set_stage_status(ticket, instance, stages, run.stage_key, StageStatus.BLOCKED)
-    choose(orch.session, ticket, TicketState.BLOCKED, actor="orchestrator", emit=False)
+    block_run_stage(orch, ticket, run, instance, stages, message, halt_ticket=True)
     settle_run_block(
         orch,
         ticket,

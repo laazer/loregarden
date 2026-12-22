@@ -18,7 +18,6 @@ import logging
 import re
 from datetime import datetime, timezone
 
-from loregarden.core.event_bus import event_bus
 from loregarden.models.domain import (
     Approval,
     ApprovalKind,
@@ -26,7 +25,6 @@ from loregarden.models.domain import (
     Artifact,
     ArtifactKind,
     BlockKind,
-    EventType,
     OrchestratorDecision,
     Ticket,
     TicketState,
@@ -34,6 +32,7 @@ from loregarden.models.domain import (
 )
 from loregarden.models.domain.block_kinds import is_block_pointer
 from loregarden.services import missing_input_decision
+from loregarden.services.approval_requests import raise_card
 from loregarden.services.capacity.capacity_errors import CAPACITY_UNAVAILABLE_PREFIX
 from loregarden.services.decision_fold import fold_question_into_decision, pending_question_restated
 from loregarden.services.interruption_messages import (
@@ -236,17 +235,7 @@ def raise_decision(
         ),
         status=ApprovalStatus.PENDING,
     )
-    session.add(approval)
-    session.commit()
-    session.refresh(approval)
-    event_bus.publish(
-        session,
-        EventType.APPROVAL_REQUESTED,
-        workspace_id=ticket.workspace_id,
-        ticket_id=ticket.id,
-        payload={"approval_id": approval.id, "stage_key": stage_key},
-    )
-    return approval
+    return raise_card(session, approval, stage_key=stage_key)
 
 
 def _how_classified(declared: BlockKind | None, kind_as_written: str) -> str:

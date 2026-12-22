@@ -8,7 +8,7 @@ Create is the write, which is why the proposal is auto-approved.
 The checks and the commit are Ticket Studio's, unchanged: the hierarchy rules
 (`draft_hierarchy.find_hierarchy_violations`), the edge and workspace rules
 (`studio_plan_commit.PlanCommit.violations`), and the resumable commit
-(`studio_plan_commit.commit_plan`). A proposal is refused with EVERY violation
+(`studio_plan_commit.PlanCommit.run`). A proposal is refused with EVERY violation
 listed, so the agent fixes them all in one retry rather than one per call.
 
 What a proposal is checked for and what a commit is checked for differ on one
@@ -45,7 +45,7 @@ from loregarden.services.acceptance_criteria import (
 )
 from loregarden.services.draft_hierarchy import find_hierarchy_violations
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
-from loregarden.services.tickets.studio_plan_commit import PlanCommit, commit_plan, load_ledger
+from loregarden.services.tickets.studio_plan_commit import PlanCommit, load_ledger
 from loregarden.services.tickets.ticket_dependencies import resolve_prerequisites
 from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from pydantic import TypeAdapter
@@ -459,7 +459,7 @@ def commit_ticket_plan(session: Session, plan_id: str) -> TicketStudioCommitResu
         if violations:
             raise TicketPlanInvalid(violations)
         selected_refs = {item.ref for item in selected}
-        result = commit_plan(
+        result = PlanCommit(
             session,
             plan,
             home_workspace=home,
@@ -469,7 +469,7 @@ def commit_ticket_plan(session: Session, plan_id: str) -> TicketStudioCommitResu
             plan_workspaces=_plan_workspaces(plan) or [home.slug],
             documents=[doc for doc in _documents(plan) if doc.ticket_ref in selected_refs],
             committed_by=COMMITTED_BY,
-        )
+        ).run()
         plan.status = TicketPlanStatus.COMMITTED
         plan.updated_at = utcnow()
         session.add(plan)

@@ -7,9 +7,10 @@ from typing import Any
 from uuid import UUID
 
 from loregarden.models.domain import Ticket, TicketState, WorkItemType, Workspace
-from loregarden.services.sql_like import like_contains
+from loregarden.services.sql_like import LikePattern, like_contains
 from loregarden.services.tickets.ticket_ids import resolve as resolve_external_id
 from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
+from sqlalchemy import ColumnElement
 from sqlmodel import Session, col, select
 
 _UUID_RE = re.compile(
@@ -111,8 +112,7 @@ def list_tickets_mcp(
     if search:
         term = like_contains(search.strip())
         query = query.where(
-            col(Ticket.title).like(term.pattern, escape=term.escape)
-            | col(Ticket.external_id).like(term.pattern, escape=term.escape)
+            title_or_id_matches(term)
             # Someone searching a ticket they knew under its old id should find it.
             # `legacy_external_id` is underscore-dense, so the escape matters on
             # the data side here as much as on the needle.
@@ -174,3 +174,14 @@ def ticket_neighbors_mcp(session: Session, ticket: Ticket) -> dict[str, Any]:
         "siblings": siblings,
         "children": children,
     }
+
+
+def title_or_id_matches(term: LikePattern) -> ColumnElement[bool]:
+    """A ticket whose title or external id contains `term`: what a ticket search reads.
+
+    One clause for the board's search and the agent's, so the two cannot drift
+    into matching different tickets for the same words.
+    """
+    return col(Ticket.title).like(term.pattern, escape=term.escape) | col(Ticket.external_id).like(
+        term.pattern, escape=term.escape
+    )

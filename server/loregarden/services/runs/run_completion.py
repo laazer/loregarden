@@ -37,7 +37,6 @@ from loregarden.models.domain import (
     StageStatus,
     StageVerdictChannel,
     Ticket,
-    TicketState,
     WorkflowInstance,
     WorkflowStageDef,
 )
@@ -81,7 +80,10 @@ from loregarden.services.runs.run_report_settlement import (
     settled_pessimistic_report,
     stop_if_already_settled,
 )
-from loregarden.services.runs.run_stage_block import run_blocking_issue, settle_run_block
+from loregarden.services.runs.run_stage_block import (
+    block_run_stage,
+    settle_run_block,
+)
 from loregarden.services.runs.run_worktree_commit import commit_succeeded_run_worktree
 from loregarden.services.spec_snapshot import record_spec_drift
 from loregarden.services.stage_block_decisions import stage_has_an_outstanding_block
@@ -94,7 +96,6 @@ from loregarden.services.stages.stage_report import (
 from loregarden.services.stages.stage_transient_retry import (
     clear_transient_retries,
 )
-from loregarden.services.tickets.ticket_state_service import choose
 from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.usage_limits import (
     format_usage_limit_hint,
@@ -344,9 +345,8 @@ def settle_stage_after_failed_completion(
         instance, stages = orch._resolve_stages(ticket) if ticket else (None, None)
         if not ticket or not instance or not stages or not run.stage_key:
             return
-        set_stage_status(ticket, instance, stages, run.stage_key, StageStatus.BLOCKED)
         message = f"Run completion failed: {exc}"
-        ticket.blocking_issues = run_blocking_issue(orch.session, ticket, run, message)
+        block_run_stage(orch, ticket, run, instance, stages, message, halt_ticket=False)
         orch.session.add(ticket)
         orch.session.add(instance)
         orch.session.commit()
@@ -416,11 +416,9 @@ def _advance_clean_exit(
         # but never emitted the sentinel — or whose MCP complete_stage call was
         # cancelled — then silently promoted bad work. Require an explicit
         # report before any agent stage can leave RUNNING.
-        ticket.blocking_issues = run_blocking_issue(
-            orch.session, ticket, run, _MISSING_STAGE_REPORT
+        block_run_stage(
+            orch, ticket, run, instance, stages, _MISSING_STAGE_REPORT, halt_ticket=True
         )
-        set_stage_status(ticket, instance, stages, run.stage_key, StageStatus.BLOCKED)
-        choose(orch.session, ticket, TicketState.BLOCKED, actor="orchestrator", emit=False)
         # The most common non-work block there is, and until 802 the only block
         # branch that called neither half of the pair — it blocked and stopped.
         # The repair turn does not weaken the rule above: the stage is re-armed
@@ -434,8 +432,7 @@ def _advance_clean_exit(
     orch.session.commit()
     commit = commit_succeeded_run_worktree(orch.session, ticket, run)
     if commit.error:
-        ticket.blocking_issues = run_blocking_issue(orch.session, ticket, run, commit.error)
-        set_stage_status(ticket, instance, stages, run.stage_key, StageStatus.BLOCKED)
+        block_run_stage(orch, ticket, run, instance, stages, commit.error, halt_ticket=False)
         settle_run_block(orch, ticket, run, instance, stages, message=commit.error)
         return None
 
@@ -555,8 +552,7 @@ def advance_stage_after_run(
         set_stage_status(ticket, instance, stages, run.stage_key, StageStatus.PENDING)
     else:
         failure = stderr[:2000] or "Agent run failed"
-        ticket.blocking_issues = run_blocking_issue(orch.session, ticket, run, failure)
-        set_stage_status(ticket, instance, stages, run.stage_key, StageStatus.BLOCKED)
+        block_run_stage(orch, ticket, run, instance, stages, failure, halt_ticket=False)
         # A failed run wrote no report, so the message decides the kind (749).
         # Only a `work` failure gets its repair turn here: a harness message on
         # this path is a control-plane death (interruption, orphan, lease) that

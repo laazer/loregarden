@@ -726,26 +726,15 @@ def publish_run(
         result.steps.append(StepResult("resolve", False, str(exc)))
         return result
 
-    # enabled_steps owns the chain. Re-deriving it here with a ladder of
-    # `if not config.x: return` is how the two drift apart.
-    for step in enabled_steps(config):
-        if step == "commit":
-            result.steps.append(_commit(repo_root, subject))
-        elif step == "push":
-            result.steps.append(_push(repo_root, subject.branch, base=config.base_branch))
-        elif step == "open_pr":
-            pr_step, pr_url = _open_pr(repo_root, subject, config.base_branch)
-            result.steps.append(pr_step)
-            result.pr_url = pr_url
-        elif step == "auto_merge":
-            result.steps.append(_auto_merge(result.pr_url, enqueue))
-
-        # A step that failed makes every later one meaningless — an unpushed
-        # branch has no PR to open, and an unopened PR has nothing to merge.
-        if not result.ok:
-            return result
-
-    return result
+    return _run_chain(
+        result,
+        repo_root,
+        subject,
+        config,
+        enqueue,
+        commit=lambda: _commit(repo_root, subject),
+        push=lambda: _push(repo_root, subject.branch, base=config.base_branch),
+    )
 
 
 def publish_branch(
@@ -769,25 +758,51 @@ def publish_branch(
         result.steps.append(StepResult("resolve", False, str(exc)))
         return result
 
+    return _run_chain(
+        result,
+        repo_root,
+        subject,
+        config,
+        enqueue,
+        commit=None,
+        push=lambda: _push(
+            repo_root, subject.branch, subject.head, base=config.base_branch, lease=subject.lease
+        ),
+    )
+
+
+def _run_chain(
+    result: AutomationResult,
+    repo_root: Path,
+    subject: PublishSubject,
+    config: GitAutomationConfig,
+    enqueue: Enqueue | None,
+    *,
+    commit: Callable[[], StepResult] | None,
+    push: Callable[[], StepResult],
+) -> AutomationResult:
+    """Run the enabled steps in order onto ``result``, stopping at the first failure.
+
+    `enabled_steps` owns the chain. Re-deriving it per caller with a ladder of
+    `if not config.x: return` is how the two drift apart; the callers differ
+    only in how they commit (``None``: nothing to commit, the step is skipped,
+    not turned off) and push.
+    """
     for step in enabled_steps(config):
         if step == "commit":
-            continue
-        if step == "push":
-            result.steps.append(
-                _push(
-                    repo_root,
-                    subject.branch,
-                    subject.head,
-                    base=config.base_branch,
-                    lease=subject.lease,
-                )
-            )
+            if commit is not None:
+                result.steps.append(commit())
+        elif step == "push":
+            result.steps.append(push())
         elif step == "open_pr":
             pr_step, pr_url = _open_pr(repo_root, subject, config.base_branch)
             result.steps.append(pr_step)
             result.pr_url = pr_url
         elif step == "auto_merge":
             result.steps.append(_auto_merge(result.pr_url, enqueue))
+
+        # A step that failed makes every later one meaningless — an unpushed
+        # branch has no PR to open, and an unopened PR has nothing to merge.
         if not result.ok:
             return result
     return result

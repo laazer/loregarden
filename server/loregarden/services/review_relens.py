@@ -45,6 +45,7 @@ from loregarden.models.domain import (
 )
 from loregarden.services.evidence import resolve_head_sha
 from loregarden.services.parallel_stage import latest_member_run, member_passed, member_skill_name
+from loregarden.services.recorded_paths import paths_changed_since
 from loregarden.services.review_dispatch import changed_paths_outside_stage, skip_reason
 from loregarden.services.stages.stage_readiness import record_carried_forward, unchanged_since
 from loregarden.services.workflow_service import resolve_ticket_stages
@@ -80,28 +81,6 @@ def _read_paths(run: AgentRun) -> set[str] | None:
     if run.read_paths_recorded_at is None:
         return None
     return set(json.loads(run.read_paths_json or "[]"))
-
-
-def _paths_changed_since(session: Session, ticket: Ticket, since: AgentRun) -> set[str] | None:
-    """Everything later runs on this ticket changed, or None if that is unknown.
-
-    A single later run with no changed-path record makes the whole diff unknown:
-    the files it touched could be exactly the ones a lens depended on, and
-    treating "we did not record it" as "it changed nothing" is how a lens gets
-    skipped for a change it needed to see.
-    """
-    later = session.exec(
-        select(AgentRun).where(
-            col(AgentRun.ticket_id) == ticket.id,
-            col(AgentRun.created_at) > since.created_at,
-        )
-    ).all()
-    changed: set[str] = set()
-    for run in later:
-        if run.changed_paths_recorded_at is None:
-            return None
-        changed.update(json.loads(run.changed_paths_json or "[]"))
-    return changed
 
 
 def _decide_one(
@@ -144,7 +123,7 @@ def _decide_one(
             spec, True, "read nothing in the repo last time, so its basis is unclear"
         )
 
-    changed = _paths_changed_since(session, ticket, previous)
+    changed = paths_changed_since(session, ticket, previous)
     if changed is None:
         return LensDecision(spec, True, "the rework diff since it passed is not fully recorded")
 

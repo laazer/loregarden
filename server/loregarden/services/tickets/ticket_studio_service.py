@@ -47,7 +47,7 @@ from loregarden.services.draft_hierarchy import (
     repair_draft_hierarchy,
 )
 from loregarden.services.reference_repo_service import ReferenceRepoService, is_cloned
-from loregarden.services.tickets.studio_plan_commit import commit_plan, load_ledger
+from loregarden.services.tickets.studio_plan_commit import PlanCommit, load_ledger
 from loregarden.services.tickets.studio_plan_merge import merge_expansion
 from loregarden.services.tickets.ticket_studio_prompt import (
     build_studio_prompt,
@@ -1284,7 +1284,7 @@ class TicketStudioService:
         )
         _validate_draft_hierarchy(selected, parent_ticket=parent_ticket)
 
-        result = commit_plan(
+        result = PlanCommit(
             self.session,
             row,
             home_workspace=workspace,
@@ -1297,8 +1297,8 @@ class TicketStudioService:
                 *dict.fromkeys([*load_plan_workspaces(row), workspace.slug]),
             ],
             documents=load_documents(row),
-        )
-        # Leaves DRAFT only now: `commit_plan` returns once the ledger covers
+        ).run()
+        # Leaves DRAFT only now: `PlanCommit.run` returns once the ledger covers
         # every item and every edge, and raises otherwise.
         row.status = TicketStudioSessionStatus.COMMITTED
         row.is_preview = False

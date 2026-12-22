@@ -287,6 +287,11 @@ def test_a_settled_block_that_gets_no_repair_records_a_reason_worth_reading(
 #: fails and its author has to state which of the three this is — which is the
 #: only reason 749/750 ever covered three sites out of twenty-five.
 BLOCK_WRITERS: dict[str, str] = {
+    "services/runs/run_stage_block.py:block_run_stage": (
+        "exempt: the first half of a run-completion block, never a block on its own; the "
+        "scan counts a call to it as a block, so every caller is listed here and settles "
+        "with settle_run_block"
+    ),
     "agents/executors/bridge_cards.py:_mark_stage_blocked": (
         "delegates: run_completion.advance_stage_after_run — the bridge blocks the stage mid-"
         "dispatch (a denied permission, a scope denial) and the run it is inside then finishes "
@@ -383,6 +388,10 @@ _SOURCE_ROOT = pathlib.Path(__file__).resolve().parents[1] / "loregarden"
 #: Calls that leave a ticket or its stage blocked. `block_ticket` is the funnel;
 #: the other three are the raw writes that reach BLOCKED without it.
 _STAGE_WRITERS = frozenset({"set_stage_status", "finalize_stage", "_set_stage_status"})
+#: Funnels: a call to one blocks, whatever its arguments. `block_run_stage` is
+#: the run-completion branches' first half (issue, stage, ticket), so each
+#: branch that calls it is still found here and still has to settle.
+_BLOCKING_FUNNELS = frozenset({"block_ticket", "block_run_stage"})
 
 
 def _writes_a_block(node: ast.AST) -> bool:
@@ -392,7 +401,7 @@ def _writes_a_block(node: ast.AST) -> bool:
         called = (
             sub.func.attr if isinstance(sub.func, ast.Attribute) else getattr(sub.func, "id", "")
         )
-        if called == "block_ticket":
+        if called in _BLOCKING_FUNNELS:
             return True
         arguments = list(sub.args) + [kw.value for kw in sub.keywords]
         blocked = any(isinstance(a, ast.Attribute) and a.attr == "BLOCKED" for a in arguments)
@@ -465,7 +474,7 @@ def _trees_mentioning(*needles: str) -> list[tuple[str, ast.Module]]:
 def _discovered_block_writers() -> dict[str, bool]:
     """Every function that blocks, mapped to whether it settles the block itself."""
     found: dict[str, bool] = {}
-    for relative, tree in _trees_mentioning("block_ticket", "BLOCKED"):
+    for relative, tree in _trees_mentioning(*_BLOCKING_FUNNELS, "BLOCKED"):
         settling = _settling_names(tree)
         for node in ast.walk(tree):
             if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):

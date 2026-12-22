@@ -50,7 +50,6 @@ import resource
 import shutil
 import signal
 import tempfile
-import threading
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -125,6 +124,7 @@ from loregarden.services.capacity.docker_wait_estimate import (
     poll_interval_for,
 )
 from loregarden.services.capacity.host_pressure import HostReading, sample_host
+from loregarden.services.capacity.periodic_renewal import PeriodicRenewal
 from loregarden.services.signal_relay import SignalRelay, Terminated
 from loregarden.services.sweep_limit import sweep_holder
 from sqlalchemy.exc import SQLAlchemyError
@@ -467,7 +467,7 @@ def _holder_lines(front: Iterable[DockerLease]) -> list[str]:
     return lines
 
 
-class _Heartbeat:
+class _Heartbeat(PeriodicRenewal):
     """Renews the lease from a thread of its own while the command runs."""
 
     def __init__(
@@ -475,35 +475,25 @@ class _Heartbeat:
     ) -> None:
         self._session_factory = session_factory
         self._lease_id = lease_id
-        self._interval = interval
         self._report = report
-        self._stop = threading.Event()
-        self._thread = threading.Thread(target=self._run, name="capacity-heartbeat", daemon=True)
+        super().__init__(interval=interval, name="capacity-heartbeat")
 
-    def __enter__(self) -> _Heartbeat:
-        self._thread.start()
-        return self
-
-    def __exit__(self, *_exc: object) -> None:
-        self._stop.set()
-        self._thread.join(timeout=self._interval + 5)
-
-    def _run(self) -> None:
-        while not self._stop.wait(self._interval):
-            try:
-                with self._session_factory() as session:
-                    renewed = renew_lease(session, self._lease_id)
-            except SQLAlchemyError as exc:
-                # Transient (a locked database) is the common case; the next beat
-                # retries, and the TTL is three beats long.
-                self._report(f"capacity: could not renew lease {self._lease_id}: {exc}")
-                continue
-            if renewed is None:
-                self._report(
-                    f"capacity: lease {self._lease_id} was reclaimed while the command runs; "
-                    "it is no longer holding capacity."
-                )
-                return
+    def _beat(self) -> bool:
+        try:
+            with self._session_factory() as session:
+                renewed = renew_lease(session, self._lease_id)
+        except SQLAlchemyError as exc:
+            # Transient (a locked database) is the common case; the next beat
+            # retries, and the TTL is three beats long.
+            self._report(f"capacity: could not renew lease {self._lease_id}: {exc}")
+            return True
+        if renewed is None:
+            self._report(
+                f"capacity: lease {self._lease_id} was reclaimed while the command runs; "
+                "it is no longer holding capacity."
+            )
+            return False
+        return True
 
 
 def run_holding(

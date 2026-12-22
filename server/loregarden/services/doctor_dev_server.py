@@ -14,8 +14,6 @@ reports the same outcome to whoever asked for the reload.
 
 from __future__ import annotations
 
-import ctypes
-import ctypes.util
 import shutil
 import sys
 from datetime import datetime, timedelta, timezone
@@ -44,6 +42,7 @@ from loregarden.services.git.native_git import (
     apple_silicon,
     git_choice,
     inspect_binary,
+    sysctl_flag,
 )
 from sqlmodel import Session
 
@@ -97,16 +96,7 @@ def check_dev_server_reload(
 
 def is_translated() -> bool:
     """Whether this process runs through Rosetta. False where the kernel has no such answer."""
-    if sys.platform != "darwin":
-        return False
-    libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
-    value = ctypes.c_int(0)
-    size = ctypes.c_size_t(ctypes.sizeof(value))
-    # ENOENT is an Intel Mac, which has no Rosetta and nothing to translate.
-    found = libc.sysctlbyname(
-        b"sysctl.proc_translated", ctypes.byref(value), ctypes.byref(size), None, 0
-    )
-    return found == 0 and value.value == 1
+    return sysctl_flag(b"sysctl.proc_translated")
 
 
 def check_native_python(

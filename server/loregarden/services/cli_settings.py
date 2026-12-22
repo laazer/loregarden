@@ -774,16 +774,27 @@ def runtime_override_json(body: WorkspaceRuntimeUpdate) -> str:
     efforts = validated_effort_pins(body)
     return json.dumps(
         {
-            "cli_adapter": body.cli_adapter,
-            "claude_model": body.claude_model.strip(),
-            "cursor_model": body.cursor_model.strip(),
-            "codex_model": require_available_codex_model(body.codex_model),
-            "lmstudio_base_url": body.lmstudio_base_url.strip(),
-            "lmstudio_model": body.lmstudio_model.strip(),
+            **runtime_model_pins(body),
             "opencode_model": body.opencode_model.strip(),
             **efforts,
         }
     )
+
+
+def runtime_model_pins(body: WorkspaceRuntimeUpdate) -> dict[str, str]:
+    """The adapter and per-adapter model pins of an override, trimmed.
+
+    Raises when the codex model is not one this machine offers. The caller
+    checks `cli_adapter` against `VALID_CLI_ADAPTERS` first.
+    """
+    return {
+        "cli_adapter": body.cli_adapter,
+        "claude_model": body.claude_model.strip(),
+        "cursor_model": body.cursor_model.strip(),
+        "codex_model": require_available_codex_model(body.codex_model),
+        "lmstudio_base_url": body.lmstudio_base_url.strip(),
+        "lmstudio_model": body.lmstudio_model.strip(),
+    }
 
 
 def get_ticket_orchestration_runtime(ticket: Ticket) -> WorkspaceRuntimeSettings:

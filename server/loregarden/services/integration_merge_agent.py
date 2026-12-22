@@ -47,6 +47,7 @@ from __future__ import annotations
 
 import logging
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -81,7 +82,7 @@ from loregarden.services.git.git_merge_noco import (
     rev,
     signs_commits,
 )
-from loregarden.services.git.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import git_in, git_words
 from loregarden.services.git.landed_base import landed_base_tips
 from loregarden.services.integration_branch_moves import mover
 from loregarden.services.integration_merge_budget import (
@@ -154,14 +155,6 @@ def _lock_for(repo_root: Path, branch: str) -> threading.Lock:
     key = (str(repo_root.resolve()), branch)
     with _LOCKS_GUARD:
         return _LOCKS.setdefault(key, threading.Lock())
-
-
-def _git(cwd: Path, *args: str):
-    return run_git(list(args), cwd=str(cwd), check=False, capture_output=True, text=True)
-
-
-def _words(result, fallback: str) -> str:
-    return (result.stderr or result.stdout or fallback).strip()
 
 
 def merge_base_by_agent(
@@ -425,7 +418,7 @@ def _merge_in_worktree(
             return _unable(f"cannot cut a worktree: {cut.refusal}"), ""
         tree = cut.path
         # `--no-commit` either way: the commit is written below, never by a hook-run `git commit`.
-        merged = _git(tree, "merge", "--no-ff", "--no-commit", base_sha)
+        merged = git_in(tree, "merge", "--no-ff", "--no-commit", base_sha)
         turn = AgentTurn(reply="git merged cleanly in a checkout; no agent turn was needed.")
         clean_tree = _clean_merge_tree(tree) if merged.returncode == 0 and failing else ""
         if merged.returncode != 0 or failing:
@@ -436,19 +429,23 @@ def _merge_in_worktree(
             # here, and cannot in a tree with no environment.
             prepare_tree(repo_root, tree, workspace)
             turn = _attempt(
-                session,
-                workspace,
-                root,
                 run,
-                usage_sink=usage_sink,
-                tree=tree,
-                branch=branch,
-                base=base,
-                tips=tips,
-                files=files,
-                refused=refused,
-                about=about,
-                failing=failing,
+                branch,
+                lambda: _run_agent(
+                    session,
+                    workspace,
+                    root,
+                    run,
+                    usage_sink=usage_sink,
+                    tree=tree,
+                    branch=branch,
+                    base=base,
+                    tips=tips,
+                    files=files,
+                    refused=refused,
+                    about=about,
+                    failing=failing,
+                ),
             )
         verdict = _settle(repo_root, tree, branch=branch, base=base, tips=tips, files=files)
         if verdict.ok and clean_tree:
@@ -485,43 +482,12 @@ def _cli_refused(detail: str) -> bool:
     )
 
 
-def _attempt(
-    session: Session,
-    workspace: Workspace,
-    root: Ticket,
-    run: AgentRun,
-    *,
-    usage_sink: UsageSink,
-    tree: Path,
-    branch: str,
-    base: str,
-    tips: tuple[str, str],
-    files: tuple[str, ...],
-    refused: str,
-    about: str,
-    failing: str,
-) -> AgentTurn:
-    """Run the agent. Its failure is not final on its own: a turn that staged the
-    resolution and then timed out still did the work, and the tree, not the
-    reply, is what `_settle` checks."""
+def _attempt(run: AgentRun, branch: str, turn: Callable[[], str]) -> AgentTurn:
+    """Run the agent's ``turn`` (`_run_agent`, bound by the caller). Its failure is
+    not final on its own: a turn that staged the resolution and then timed out
+    still did the work, and the tree, not the reply, is what `_settle` checks."""
     try:
-        return AgentTurn(
-            reply=_run_agent(
-                session,
-                workspace,
-                root,
-                run,
-                usage_sink=usage_sink,
-                tree=tree,
-                branch=branch,
-                base=base,
-                tips=tips,
-                files=files,
-                refused=refused,
-                about=about,
-                failing=failing,
-            )
-        )
+        return AgentTurn(reply=turn())
     except CliTurnTimeout as exc:
         # First: TimeoutError is an OSError. The agent ran out of time on the merge;
         # what it said until then is kept, so the run shows how far it got.
@@ -570,17 +536,17 @@ def _settle(
 
 def _clean_merge_tree(tree: Path) -> str:
     """The tree git's own clean merge staged, before the agent touches it."""
-    written = _git(tree, "write-tree")
+    written = git_in(tree, "write-tree")
     if written.returncode != 0 or not written.stdout.strip():
-        raise RuntimeError(f"cannot read the clean merge: {_words(written, 'git write-tree')}")
+        raise RuntimeError(f"cannot read the clean merge: {git_words(written, 'git write-tree')}")
     return written.stdout.strip()
 
 
 def _changed_the_clean_merge(tree: Path, clean_tree: str) -> MergeResolution:
     """Refuse a turn handed failing tests that committed git's merge unchanged."""
-    committed = _git(tree, "rev-parse", "--verify", "HEAD^{tree}")
+    committed = git_in(tree, "rev-parse", "--verify", "HEAD^{tree}")
     if committed.returncode != 0:
-        return _unable(f"cannot read the merge commit: {_words(committed, 'git rev-parse')}")
+        return _unable(f"cannot read the merge commit: {git_words(committed, 'git rev-parse')}")
     if committed.stdout.strip() == clean_tree:
         return _refused(
             "the turn changed nothing over git's clean merge, so the tests it was handed "
@@ -610,9 +576,9 @@ def _keeps_branch_work(tree: Path, *, branch: str) -> MergeResolution:
 
 def _paths(tree: Path, *args: str) -> tuple[str, str]:
     """The paths a listing command names, or why it could not list them."""
-    listed = _git(tree, *args)
+    listed = git_in(tree, *args)
     if listed.returncode != 0:
-        return "", f"cannot read the merge tree: {_words(listed, 'git ' + args[0])}"
+        return "", f"cannot read the merge tree: {git_words(listed, 'git ' + args[0])}"
     return ", ".join(sorted(set(listed.stdout.split()))), ""
 
 
@@ -637,11 +603,11 @@ def _commit_staged_merge(
         named, error = _paths(tree, *args)
         if error or named:
             return _unable(error) if error else _refused(f"the merge turn {problem}: {named}")
-    written = _git(tree, "write-tree")
+    written = git_in(tree, "write-tree")
     if written.returncode != 0:
-        return _unable(f"cannot write the merge: {_words(written, 'write-tree')}")
+        return _unable(f"cannot write the merge: {git_words(written, 'write-tree')}")
     sign = ["-S"] if signs_commits(repo_root) else []
-    commit = _git(
+    commit = git_in(
         tree,
         "commit-tree",
         written.stdout.strip(),
@@ -654,13 +620,13 @@ def _commit_staged_merge(
         subject,
     )
     if commit.returncode != 0:
-        return _unable(f"cannot commit the merge: {_words(commit, 'commit-tree')}")
+        return _unable(f"cannot commit the merge: {git_words(commit, 'commit-tree')}")
     # Leave the merge (index and files stay) and stand on the commit, so the
     # gates' diff from the base tip reads this commit and nothing else.
     for args in (("merge", "--quit"), ("reset", "--soft", commit.stdout.strip())):
-        moved = _git(tree, *args)
+        moved = git_in(tree, *args)
         if moved.returncode != 0:
-            return _unable(f"cannot check out the merge: {_words(moved, args[0])}")
+            return _unable(f"cannot check out the merge: {git_words(moved, args[0])}")
     return MergeResolution(True)
 
 
@@ -798,9 +764,9 @@ def _verify(
     tree: Path, *, branch_sha: str, base_sha: str, files: tuple[str, ...]
 ) -> MergeResolution:
     """HEAD is a finished merge of both tips, with nothing left half-resolved."""
-    status = _git(tree, "status", "--porcelain")
+    status = git_in(tree, "status", "--porcelain")
     if status.returncode != 0:
-        return _unable(f"cannot read the merge tree: {_words(status, 'git status')}")
+        return _unable(f"cannot read the merge tree: {git_words(status, 'git status')}")
     if status.stdout.strip():
         return _refused(f"the merge turn left uncommitted changes:\n{status.stdout.strip()[:1500]}")
     head = rev(tree, "HEAD")
@@ -809,11 +775,11 @@ def _verify(
             f"HEAD {head[:12] or '?'} does not contain both {branch_sha[:12]} and {base_sha[:12]}"
         )
     if files:
-        markers = _git(tree, "grep", "-n", "-E", _MARKER_PATTERN, "HEAD", "--", *files)
+        markers = git_in(tree, "grep", "-n", "-E", _MARKER_PATTERN, "HEAD", "--", *files)
         if markers.returncode == 0:
             return _refused(f"conflict markers were committed:\n{markers.stdout.strip()[:1500]}")
         if markers.returncode != 1:
-            return _unable(f"cannot check for markers: {_words(markers, 'git grep')}")
+            return _unable(f"cannot check for markers: {git_words(markers, 'git grep')}")
     return MergeResolution(True)
 
 

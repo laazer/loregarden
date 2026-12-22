@@ -18,6 +18,20 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/parallel/queue", tags=["queue"])
 
 
+def _waiting_run_or_raise(session: Session, run_id: str) -> QueuedRun:
+    """The run still waiting in line: 404 when there is no such entry, 400 when it
+    has already left the line, since only a waiting run can be moved or promoted."""
+    queued_run = session.exec(select(QueuedRun).where(QueuedRun.run_id == run_id)).first()
+    if not queued_run:
+        raise HTTPException(status_code=404, detail="Queued run not found")
+    if queued_run.status != QueuePosition.QUEUED:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Run is not queued (status: {queued_run.status.value})",
+        )
+    return queued_run
+
+
 @router.post("/{run_id}/reorder")
 def reorder_queued_run(
     run_id: str = Path(...),
@@ -41,18 +55,7 @@ def reorder_queued_run(
         }
     """
     try:
-        # Get the queued run
-        stmt = select(QueuedRun).where(QueuedRun.run_id == run_id)
-        queued_run = session.exec(stmt).first()
-
-        if not queued_run:
-            raise HTTPException(status_code=404, detail="Queued run not found")
-
-        if queued_run.status != QueuePosition.QUEUED:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Run is not queued (status: {queued_run.status.value})",
-            )
+        queued_run = _waiting_run_or_raise(session, run_id)
 
         old_position = queued_run.position
 
@@ -235,18 +238,7 @@ def promote_run(
         }
     """
     try:
-        # Get the queued run
-        stmt = select(QueuedRun).where(QueuedRun.run_id == run_id)
-        queued_run = session.exec(stmt).first()
-
-        if not queued_run:
-            raise HTTPException(status_code=404, detail="Queued run not found")
-
-        if queued_run.status != QueuePosition.QUEUED:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Run is not queued (status: {queued_run.status.value})",
-            )
+        _waiting_run_or_raise(session, run_id)
 
         # Promote this specific run. Passing run_id matters: without it the
         # service promotes the head of the queue, which would start the wrong
