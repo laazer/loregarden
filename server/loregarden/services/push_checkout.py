@@ -17,6 +17,12 @@ does run, runs on the tree being pushed. One per repository, in its git common
 directory, reused across pushes so a push pays a checkout of what changed, not
 of the whole tree. A lock serializes the pushes that share it.
 
+The hook then runs that commit's suites, so the checkout is prepared as a
+ticket tree is (`tree_preparation`) once it is placed. Before that it had
+neither `node_modules` nor a `.venv`, because `git clean -x` takes every ignored
+directory with it, and loregarden's pre-push refused with `client/node_modules
+missing` on commits with nothing wrong with them.
+
 The landing backup (`landing_backup`) pushes from a second one,
 `BACKUP_PUSH_CHECKOUT_DIR`: its pushes may run for most of half an hour, and
 sharing this one's lock would hold a merge-queue push of the same repository
@@ -32,6 +38,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from loregarden.services.git.git_subprocess import run_git
+from loregarden.services.tree_preparation import prepare_tree
 
 #: The checkout's directory, inside the repository's git common directory: out of
 #: the work tree, so no `git status` lists it, and shared by every worktree.
@@ -73,7 +80,11 @@ def _place(repo_root: Path, path: Path, commit: str) -> None:
 
 @contextmanager
 def push_checkout(repo_root: Path, commit: str, name: str = PUSH_CHECKOUT_DIR) -> Iterator[Path]:
-    """Yield this repository's push checkout ``name``, on ``commit``, held for the block.
+    """Yield this repository's push checkout ``name``, on ``commit``, prepared, held for the block.
+
+    Prepared without a workspace: a push knows only its repository, so the
+    environments the tree's own lockfiles call for are installed, and any setup
+    steps a workspace stored are not.
 
     Raises PushCheckoutError, naming git's refusal, when it cannot be placed.
     """
@@ -83,6 +94,7 @@ def push_checkout(repo_root: Path, commit: str, name: str = PUSH_CHECKOUT_DIR) -
         fcntl.flock(handle, fcntl.LOCK_EX)
         try:
             _place(repo_root, path, commit)
+            prepare_tree(repo_root, path, None)
             yield path
         finally:
             fcntl.flock(handle, fcntl.LOCK_UN)

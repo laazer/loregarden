@@ -301,3 +301,40 @@ def test_provisioning_asks_git_nothing_the_links_did_not_already_ask(tmp_path):
 
     assert report.ok and len(_runs(log)) == 1
     assert detected == []  # unlocked, and the parent never made a .venv
+
+
+_NPM_CI = ("npm", "ci", "--prefer-offline", "--no-audit", "--no-fund")
+
+
+def _node_repo(tmp_path: Path, *, installed: bool = True) -> Path:
+    repo = make_repo(tmp_path)
+    _commit(repo, {"ts/package.json": '{"name": "p"}\n', "ts/package-lock.json": '{"v": 1}\n'})
+    if installed:
+        (repo / "ts" / "node_modules" / "dep").mkdir(parents=True)
+    return repo
+
+
+def test_a_node_lockfile_the_parent_shares_installs_nothing_beyond_the_clone(tmp_path):
+    repo = _node_repo(tmp_path)
+
+    assert detected_steps(repo, _tree(repo)) == []
+
+
+def test_a_node_lockfile_that_differs_from_the_parents_is_installed_in_the_tree(tmp_path):
+    # lor-extract-lore-36 added tsup on its branch; the clone of main's
+    # node_modules lacked it, and its landing failed `tsup: command not found`.
+    repo = _node_repo(tmp_path)
+    tree = _tree(repo)
+    (tree / "ts" / "package-lock.json").write_text('{"v": 2, "tsup": true}\n')
+    git(tree, "commit", "-qam", "add a dependency")
+
+    assert detected_steps(repo, tree) == [WorktreeSetupStep(dir="ts", command=_NPM_CI)]
+
+
+def test_a_node_project_the_parent_never_installed_is_not_installed_in_the_tree(tmp_path):
+    repo = _node_repo(tmp_path, installed=False)
+    tree = _tree(repo)
+    (tree / "ts" / "package-lock.json").write_text('{"v": 2}\n')
+    git(tree, "commit", "-qam", "add a dependency")
+
+    assert detected_steps(repo, tree) == []

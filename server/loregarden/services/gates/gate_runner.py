@@ -855,7 +855,7 @@ def dry_run_gate_commands(
     fails here as it would at a transition (`gate_tree_guard`).
     """
     drafts = [template for template in templates if template.strip()]
-    with throwaway_checkout(resolve_workspace_root(workspace)) as checkout:
+    with throwaway_checkout(resolve_workspace_root(workspace), workspace) as checkout:
         if checkout.path is None:
             context = sample_gate_context(workspace, from_stage=from_stage, to_stage=to_stage)
             refused = [

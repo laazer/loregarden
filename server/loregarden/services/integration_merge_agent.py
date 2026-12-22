@@ -46,7 +46,6 @@ Kept free of `target_branch` imports so `target_branch` can call it.
 from __future__ import annotations
 
 import logging
-import shutil
 import threading
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -101,7 +100,7 @@ from loregarden.services.runs import run_state
 from loregarden.services.runs.run_concurrency import new_run_code
 from loregarden.services.runs.run_lease import lease_renewal
 from loregarden.services.runs.run_log_stream import bootstrap_run_log, finalize_run_log_artifact
-from loregarden.services.temp_holders import make_holder
+from loregarden.services.tree_preparation import prepare_tree, throwaway_tree
 from sqlmodel import Session
 
 logger = logging.getLogger(__name__)
@@ -415,13 +414,16 @@ def _merge_in_worktree(
     move: MoveRef,
 ) -> tuple[MergeResolution, str]:
     branch_sha, base_sha = tips
-    holder = make_holder("loregarden-integration-merge-")
-    tree = holder / "tree"
-    added = _git(repo_root, "worktree", "add", "--detach", str(tree), branch_sha)
-    if added.returncode != 0:
-        shutil.rmtree(holder, ignore_errors=True)
-        return _unable(f"cannot cut a worktree: {_words(added, 'git worktree add')}"), ""
-    try:
+    with throwaway_tree(
+        repo_root,
+        branch_sha,
+        prefix="loregarden-integration-merge-",
+        workspace=workspace,
+        prepare=False,
+    ) as cut:
+        if cut.path is None:
+            return _unable(f"cannot cut a worktree: {cut.refusal}"), ""
+        tree = cut.path
         # `--no-commit` either way: the commit is written below, never by a hook-run `git commit`.
         merged = _git(tree, "merge", "--no-ff", "--no-commit", base_sha)
         turn = AgentTurn(reply="git merged cleanly in a checkout; no agent turn was needed.")
@@ -429,6 +431,10 @@ def _merge_in_worktree(
         if merged.returncode != 0 or failing:
             # Exit 1 with conflicts is the expected start; the agent finishes it.
             # A clean merge with failing tests is the other: the agent fixes them.
+            # Prepared like a ticket tree (`tree_preparation`) only now, so a
+            # merge git settles alone pays no install: the agent runs tests
+            # here, and cannot in a tree with no environment.
+            prepare_tree(repo_root, tree, workspace)
             turn = _attempt(
                 session,
                 workspace,
@@ -457,9 +463,6 @@ def _merge_in_worktree(
                 ), turn.reply
             return verdict, turn.reply
         return _move_branch(tree, branch=branch, expected=branch_sha, move=move), turn.reply
-    finally:
-        _remove_worktree(repo_root, tree)
-        shutil.rmtree(holder, ignore_errors=True)
 
 
 @dataclass(frozen=True)
@@ -886,17 +889,6 @@ def _move_branch(tree: Path, *, branch: str, expected: str, move: MoveRef) -> Me
         )
     logger.warning("Merged the base into %s as %s (was %s)", branch, head[:12], expected[:12])
     return MergeResolution(True)
-
-
-def _remove_worktree(repo_root: Path, tree: Path) -> None:
-    removed = _git(repo_root, "worktree", "remove", "--force", str(tree))
-    if removed.returncode != 0:
-        logger.warning(
-            "Could not remove merge worktree %s: %s; `git worktree prune` clears it once the "
-            "directory is gone",
-            tree,
-            _words(removed, "git worktree remove"),
-        )
 
 
 def _failing_brief(
