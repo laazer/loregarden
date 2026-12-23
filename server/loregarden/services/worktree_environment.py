@@ -505,7 +505,27 @@ def _fingerprint(plan: _Plan) -> str:
     return digest.hexdigest()
 
 
+def _drop_dependency_links(plan: _Plan) -> None:
+    """Take away each symlinked `node_modules` this plan installs over, leaving what it names.
+
+    `npm ci` empties the directory first, through a link too, so a tree cut
+    before trees were given clones emptied the primary checkout's install, and
+    every gate that needs its jscpd then failed (lg-hive-workplace-900,
+    2026-12-23). `link_ignored_toolchains` swaps the link for a clone only
+    where the parent's lockfile matches; this is the other case.
+    """
+    for output in plan.outputs:
+        if output.name == _NODE_MODULES and output.is_symlink():
+            logger.warning(
+                "%s is a link to %s; removing the link before installing there",
+                output,
+                output.readlink(),
+            )
+            output.unlink()
+
+
 def _run(plan: _Plan, tree: Path, fingerprint: str) -> EnvironmentReport:
+    _drop_dependency_links(plan)
     outcomes: list[StepOutcome] = []
     for step in plan.steps:
         outcome = _run_step(step, tree)

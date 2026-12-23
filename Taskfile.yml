@@ -24,12 +24,14 @@ tasks:
       # installs a tree Vite cannot run, and the failure only shows up later as
       # a client that exits 0 without ever serving.
       - node scripts/check-node-version.cjs
+      - test ! -L node_modules || rm node_modules
       - npm ci
 
   setup:desktop:
     desc: Install the root Tauri CLI dependency (only `task tauri:dev` / `tauri:build` need it)
     dir: "{{.ROOT_DIR}}"
     cmds:
+      - test ! -L node_modules || rm node_modules
       - npm ci
 
   server:
