@@ -271,6 +271,43 @@
   overflow-wrap: anywhere;
 }
 
+.wsd-preview-lead {
+  margin: 0 0 8px;
+}
+
+.wsd-preview-snippet {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.wsd-preview-snippet pre {
+  margin: 0;
+  padding: 6px 10px;
+  border: 1px solid var(--bd);
+  border-radius: 8px;
+  font-family: var(--mono);
+  font-size: var(--fs-small);
+  color: var(--tx);
+  background: var(--bg2);
+}
+
+.wsd-preview-url {
+  display: block;
+  font-family: var(--mono);
+  word-break: break-all;
+}
+
+/* Fixed height: a cross-origin page's height cannot be read, and a full-viewport frame captures the page's scrolling. */
+.wsd-preview-frame {
+  display: flex;
+  height: clamp(360px, 60vh, 720px);
+  border: 1px solid var(--bd);
+  border-radius: 10px;
+  overflow: hidden;
+}
+
 .wsd-group + .wsd-group {
   margin-top: 14px;
 }
