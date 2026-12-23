@@ -11,6 +11,8 @@ export interface HiveSkinTextures {
   station: Record<HiveStationId, Texture>;
   artifact: Record<HiveArtifactKind, Texture>;
   event: Record<HiveEventKind, Texture>;
+  /** URLs that failed to load. */
+  failures: string[];
 }
 
 const CAST: HiveCastVariant[] = ["worker", "planner", "implementer", "tester", "reviewer"];
@@ -72,6 +74,7 @@ async function loadSkinTexturesUncached(skin: HiveSkinId): Promise<HiveSkinTextu
       waiting: await loadTexture(manifest.events.waiting),
       error: await loadTexture(manifest.events.error),
     },
+    failures: [],
   };
 }
 

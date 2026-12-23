@@ -7,13 +7,28 @@ import type { HiveArtifactKind, HiveEventKind, HiveSkinId, HiveStationId } from 
 import { HIVE_SKIN_IDS, HIVE_STATION_IDS } from "./skins";
 import { HIVE_MANIFESTS } from "./manifests";
 import { HIVE_SPRITE_URL_MAP } from "./spriteUrlMap";
+import type { SpritePoint, SpriteRect, SpriteBundle } from "./spriteBundle/types";
+
+/** A named character's sprite: a bundle standing pose, or its one-PNG legacy sprite. */
+export type HiveCharacterSprite =
+  | {
+      kind: "bundle";
+      standing: { sheetUrl: string; rect: SpriteRect; footAnchor: SpritePoint; mirrored: boolean };
+      legacyUrl: string | null;
+    }
+  | { kind: "legacy"; url: string | null };
+
+export function characterSpriteUrl(sprite: HiveCharacterSprite | undefined): string | null {
+  if (!sprite) return null;
+  return sprite.kind === "legacy" ? sprite.url : sprite.legacyUrl;
+}
 
 export interface HiveCssSpriteUrls {
   floor: string | null;
   scenery: string | null;
   agent: Record<HiveCastVariant, string | null>;
   /** Named cast, empty for skins that draw a single generic worker per role. */
-  character: Partial<Record<HiveCharacterId, string | null>>;
+  character: Partial<Record<HiveCharacterId, HiveCharacterSprite>>;
   station: Record<HiveStationId, string | null>;
   artifact: Record<HiveArtifactKind, string | null>;
   event: Record<HiveEventKind, string | null>;
@@ -25,7 +40,7 @@ function resolveAssetUrl(relativeFromHiveRoot: string): string | null {
   return HIVE_SPRITE_URL_MAP[relativeFromHiveRoot] ?? null;
 }
 
-export function resolveSkinSprites(skin: HiveSkinId): HiveCssSpriteUrls {
+export function resolveSkinSprites(skin: HiveSkinId, _bundle?: SpriteBundle): HiveCssSpriteUrls {
   const manifest = HIVE_MANIFESTS[skin];
   const agent = {} as Record<HiveCastVariant, string | null>;
   for (const cast of CAST) {
@@ -35,10 +50,10 @@ export function resolveSkinSprites(skin: HiveSkinId): HiveCssSpriteUrls {
   for (const id of HIVE_STATION_IDS) {
     station[id] = resolveAssetUrl(manifest.stations[id] ?? `${skin}/stations/${id}.png`);
   }
-  const character: Partial<Record<HiveCharacterId, string | null>> = {};
+  const character: Partial<Record<HiveCharacterId, HiveCharacterSprite>> = {};
   for (const id of HIVE_CHARACTER_IDS) {
-    const path = manifest.cast?.[id];
-    if (path) character[id] = resolveAssetUrl(path);
+    const path = manifest.legacyCast?.[id];
+    if (path) character[id] = { kind: "legacy", url: resolveAssetUrl(path) };
   }
   return {
     floor: resolveAssetUrl(manifest.floor),
@@ -80,8 +95,8 @@ export function assertAllSkinSpritesResolve(): void {
     }
     // A skin need not declare a cast, but anything it does declare must load —
     // otherwise a typo'd path degrades to an invisible agent at runtime.
-    for (const [id, url] of Object.entries(sprites.character)) {
-      if (!url) throw new Error(`missing character ${skin}/${id}`);
+    for (const [id, sprite] of Object.entries(sprites.character)) {
+      if (!characterSpriteUrl(sprite)) throw new Error(`missing character ${skin}/${id}`);
     }
     if (!sprites.artifact.context || !sprites.artifact.diff) {
       throw new Error(`missing artifacts for ${skin}`);

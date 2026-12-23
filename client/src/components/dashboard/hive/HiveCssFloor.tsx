@@ -1,7 +1,11 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 
 import { tilePercent, tileTranslate } from "../../../lib/hive/coords";
-import { floorBackgroundStyle, resolveSkinSprites } from "../../../lib/hive/spriteUrls";
+import {
+  characterSpriteUrl,
+  floorBackgroundStyle,
+  resolveSkinSprites,
+} from "../../../lib/hive/spriteUrls";
 import {
   HIVE_FLYER_FADE_MS,
   HIVE_FLYER_MOTION_MS,
@@ -240,7 +244,7 @@ export function HiveCssFloor({ model, speedMultiplier = 1 }: HiveCssFloorProps) 
           title={model.receptionist.label}
         >
           <SpriteOrFallback
-            src={sprites.character[model.receptionist.character] ?? sprites.agent.worker}
+            src={characterSpriteUrl(sprites.character[model.receptionist.character]) ?? sprites.agent.worker}
             className="hive-css__resident-sprite"
             alt={model.receptionist.label}
             fallback={model.receptionist.label}
@@ -261,7 +265,7 @@ export function HiveCssFloor({ model, speedMultiplier = 1 }: HiveCssFloorProps) 
             title={staff.label}
           >
             <SpriteOrFallback
-              src={sprites.character[staff.character] ?? sprites.agent.tester}
+              src={characterSpriteUrl(sprites.character[staff.character]) ?? sprites.agent.tester}
               className="hive-css__resident-sprite"
               alt={staff.label}
               fallback={staff.label}
@@ -289,7 +293,7 @@ export function HiveCssFloor({ model, speedMultiplier = 1 }: HiveCssFloorProps) 
           errands={layout.errands}
           speedMultiplier={speedMultiplier}
           avatarSrc={
-            (agent.character ? sprites.character[agent.character] : null) ??
+            (agent.character ? characterSpriteUrl(sprites.character[agent.character]) : null) ??
             sprites.agent[agent.cast]
           }
           avatarFallback={agent.name.slice(0, 2)}

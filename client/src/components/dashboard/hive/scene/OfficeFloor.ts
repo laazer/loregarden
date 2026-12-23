@@ -29,6 +29,7 @@ function placeholderTextures(): HiveSkinTextures {
     },
     artifact: { context: white, diff: white },
     event: { waiting: white, error: white },
+    failures: [],
   };
 }
 
