@@ -151,6 +151,7 @@ from loregarden.services.reload_sentinel_invariant import RELOAD_SENTINEL_STAYS_
 from loregarden.services.repair_pass_blocks import (
     NO_BLOCK_OUTLIVES_A_PASSING_REPAIR,
 )
+from loregarden.services.replaced_plan import NO_TICKET_IS_HELD_BY_A_REPLACED_PLAN
 from loregarden.services.requeued_block_decisions import REQUEUED_BLOCKS_LEAVE_NO_DECISION_CARD
 from loregarden.services.rework_cap_checks import REWORK_PAUSES_STAND_ON_CHARGED_ROUNDS
 from loregarden.services.runs.run_ending_invariants import (
@@ -373,6 +374,7 @@ INVARIANTS: tuple[Invariant, ...] = (
     PARKED_STARTS_KEEP_THEIR_KEY,
     INTEGRATION_MERGE_RUNS_RECORD_THEIR_USAGE,
     NO_DIFF_TICKETS_WAIT_ON_NO_PLANNED_OVERLAP,
+    NO_TICKET_IS_HELD_BY_A_REPLACED_PLAN,
     IDLE_SYMBOL_MAP_PARTITIONS_RETIRE,
     SETTLED_RUNS_LEAVE_NO_OUTPUT_FILES,
     STORED_TRANSCRIPTS_ARE_BOUNDED,

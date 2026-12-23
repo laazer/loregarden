@@ -71,7 +71,8 @@ WAITING_TAG = "waiting-on-prerequisites"
 
 _HELD_STATES = (TicketState.BACKLOG, TicketState.IN_PROGRESS)
 
-RELEASE_REASON = "Every prerequisite it waited on is done and landed."
+#: Not "they all landed": a wait can also be removed (`replaced_plan`, or by hand).
+RELEASE_REASON = "Nothing it waited on holds it any more."
 
 
 def _held_candidates(session: Session) -> list[Ticket]:
@@ -278,6 +279,8 @@ def release_tickets(session: Session, tickets: list[Ticket]) -> list[str]:
     schedule_interrupted_resumes(requests)
     if released:
         logger.warning(
-            "Prerequisites landed; released %d ticket(s): %s", len(released), ", ".join(released)
+            "Nothing holds them any more; released %d ticket(s): %s",
+            len(released),
+            ", ".join(released),
         )
     return released
