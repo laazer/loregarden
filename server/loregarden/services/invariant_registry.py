@@ -146,6 +146,7 @@ from loregarden.services.reference_survey.invariants import (
     SURVEY_CARDS_CLOSE,
     SURVEY_MAPS_SPLIT_WHAT_NO_PASS_CAN_HOLD,
 )
+from loregarden.services.rejected_gate_invariant import REJECTED_GATES_WAIT_ON_A_PERSON
 from loregarden.services.reload_sentinel_invariant import RELOAD_SENTINEL_STAYS_IN_LOREGARDEN
 from loregarden.services.repair_pass_blocks import (
     NO_BLOCK_OUTLIVES_A_PASSING_REPAIR,
@@ -285,6 +286,7 @@ INVARIANTS: tuple[Invariant, ...] = (
     USAGE_LIMIT_BLOCKS_ARE_PARKED,
     PROVIDER_REFUSALS_ARE_MARKED,
     PARKED_TICKETS_HAVE_AN_OPEN_WAIT,
+    REJECTED_GATES_WAIT_ON_A_PERSON,
     CLOSED_TICKETS_HOLD_NO_PENDING_CARDS,
     CLOSED_TICKETS_HOLD_NO_PENDING_HANDOVERS,
     QUESTIONS_AND_DECISIONS_ARE_ONE_ITEM,

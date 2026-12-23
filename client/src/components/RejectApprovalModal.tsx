@@ -91,6 +91,7 @@ export function RejectApprovalModal({
           />
           <p className="modal-hint" style={{ marginTop: 6 }}>
             Shared with the agent that picks this back up as blocking context.
+            The ticket then waits on you: nothing runs until you press Continue Run.
           </p>
         </div>
 
