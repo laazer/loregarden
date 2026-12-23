@@ -140,7 +140,12 @@ Dispatch = Callable[[Session, Ticket], None]
 def queue_canary(session: Session, ticket: Ticket) -> None:
     """Queue ``ticket``'s whole workflow on the least busy lane, unattended."""
     lanes = QueueLaneService(session)
-    lanes.add_to_lane(ticket_id=ticket.id, slot_number=least_busy_lane(lanes), auto_approve=True)
+    lanes.add_to_lane(
+        ticket_id=ticket.id,
+        slot_number=least_busy_lane(lanes),
+        auto_approve=True,
+        lane_chosen=False,
+    )
 
 
 # ---- when ------------------------------------------------------------------

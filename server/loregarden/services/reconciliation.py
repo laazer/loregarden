@@ -759,8 +759,9 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # multi-megabyte transcripts, 50 rows a pass (lg-workflow-integrity-3066).
     _invariant(STORED_TRANSCRIPTS_ARE_BOUNDED, at_startup=False),
     # A ticket the workspace readiness check holds for a gap it no longer finds:
-    # nothing re-asks once the file lands (lg-intervention-guards-3027). Report-only.
-    _invariant(WORKSPACE_HOLDS_NAME_A_LIVE_GAP),
+    # nothing re-asks once the file lands, so it is resumed here
+    # (lg-intervention-guards-3027). Not at startup: it may fetch the base.
+    _invariant(WORKSPACE_HOLDS_NAME_A_LIVE_GAP, at_startup=False),
     # A stage dispatched again into a missing repo path: the hold above it should
     # have refused it (lg-workflow-integrity-3261). Report-only.
     _invariant(NO_STAGE_IS_REDISPATCHED_INTO_A_MISSING_REPO),

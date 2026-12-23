@@ -139,7 +139,7 @@ def _ever_ran(session: Session, ticket_id: str) -> bool:
     )
 
 
-def _stopped_by_a_person(session: Session, ticket: Ticket) -> bool:
+def stopped_by_a_person(session: Session, ticket: Ticket) -> bool:
     """Its last drive was cancelled: resuming it would undo the stop."""
     previous = latest_orchestration_run(session, ticket)
     return previous is not None and (
@@ -235,7 +235,7 @@ def _held_and_releasable(session: Session, ticket: Ticket) -> bool:
         # loser's refusal blocked lg-milestone-that-1216 for a person. A later
         # pass releases it if that drive ends without running it.
         return False
-    return not _stopped_by_a_person(session, ticket) and not holding_prerequisites(session, ticket)
+    return not stopped_by_a_person(session, ticket) and not holding_prerequisites(session, ticket)
 
 
 def _parked_and_releasable(session: Session, ticket: Ticket) -> bool:

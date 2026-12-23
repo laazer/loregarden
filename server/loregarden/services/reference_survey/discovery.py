@@ -18,7 +18,6 @@ from loregarden.config import settings
 from loregarden.models.domain import Ticket
 from loregarden.models.domain.survey_enums import SurveyCardKind, SurveyTopic
 from loregarden.models.domain.survey_tables import SurveyDiscovery, SurveySource
-from loregarden.services.queue_lanes import QueueLaneService, least_busy_lane
 from loregarden.services.reference_survey import feeder
 from loregarden.services.reference_survey.errors import SurveyError, SurveyNotFound
 from loregarden.services.reference_survey.inbox import SurveyCardKey, report_exception
@@ -132,11 +131,8 @@ def start_discovery(session: Session, body: DiscoveryIn) -> DiscoveryView:
     discovery.carrier_ticket_id = carrier.id
     session.add(discovery)
     session.commit()
-    lanes = QueueLaneService(session)
     try:
-        lanes.add_to_lane(
-            ticket_id=carrier.id, slot_number=least_busy_lane(lanes), auto_approve=True
-        )
+        feeder.queue_carrier(session, carrier)
     except ValueError as exc:
         report_exception(
             session,

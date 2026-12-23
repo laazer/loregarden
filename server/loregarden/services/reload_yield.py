@@ -61,6 +61,7 @@ def queue_continuation(
         workspace_id=ticket.workspace_id,
         ticket_id=ticket.id,
         slot_number=lane,
+        lane_chosen=False,
         # Waiting entries are numbered from 1, and `renumber` closes the gap.
         position=0,
         status=QueuePosition.QUEUED,

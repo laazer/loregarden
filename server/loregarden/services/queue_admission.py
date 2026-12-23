@@ -308,6 +308,9 @@ class QueueAdmissionService:
             timeout_seconds=timeout_seconds,
             force=force,
             idempotency_key=idempotency_key,
+            # Even a named slot is a preference here: any free one was taken above,
+            # so any that frees later may take this too (`lane_takeover`).
+            lane_chosen=False,
         )
         position = result.get("position")
         logger.info(
@@ -323,7 +326,8 @@ class QueueAdmissionService:
             position=position,
             message=(
                 f"All {self.lanes.max_concurrent} execution slots are busy. "
-                f"Queued in slot {lane} at position {position}."
+                f"Queued in slot {lane} at position {position}; it starts there or in "
+                "the first slot to come free with nothing waiting."
             ),
             _session=self.session,
         )
