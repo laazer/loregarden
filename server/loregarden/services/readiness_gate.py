@@ -162,7 +162,7 @@ def _hold_for_workspace(
         message=(
             f"{workspace_hold_lead(workspace.slug)}{fixes} ({kinds}) before "
             f"{ticket.external_id}'s '{found.stage.key}' can run.\n{lines}\n"
-            "Fix these, then resume the ticket."
+            "Fix these and the ticket resumes by itself; a file counts once it is on the base branch."
         ),
         prepared_action=PreparedAction(
             tier=HumanActionTier.MANUAL,

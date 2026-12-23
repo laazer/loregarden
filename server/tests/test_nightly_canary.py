@@ -354,7 +354,9 @@ def test_the_default_dispatch_queues_the_whole_workflow_unattended_through_a_lan
         patch.object(nightly_canary, "least_busy_lane", return_value=2),
     ):
         nightly_canary.queue_canary(db_session, ticket)
-    lanes.add_to_lane.assert_called_once_with(ticket_id="t-1", slot_number=2, auto_approve=True)
+    lanes.add_to_lane.assert_called_once_with(
+        ticket_id="t-1", slot_number=2, auto_approve=True, lane_chosen=False
+    )
 
 
 def test_the_reconciliation_pass_settles_first_and_starts_later_and_not_at_boot():

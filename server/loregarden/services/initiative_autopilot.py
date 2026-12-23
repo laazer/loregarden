@@ -373,7 +373,12 @@ def _dispatch(
             if refused:
                 raise ValueError(refused)
         slot = least_busy_lane(lanes)
-        result = lanes.add_to_lane(ticket_id=ticket.id, slot_number=slot, auto_approve=True)
+        result = lanes.add_to_lane(
+            ticket_id=ticket.id,
+            slot_number=slot,
+            auto_approve=True,
+            lane_chosen=False,
+        )
     except ValueError as exc:
         logger.warning("Autopilot could not queue %s: %s", ticket.external_id, exc)
         _record(

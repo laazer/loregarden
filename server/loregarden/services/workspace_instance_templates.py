@@ -6,7 +6,8 @@
 - **file** — the workspace's committed `.loregarden/instances.yaml`, read from
   its primary checkout — or, asked on a ticket's behalf, from the ticket's own
   tree first (`ticket_template_file`), since a file committed by a tree still
-  in flight is not on the primary checkout's branch yet.
+  in flight is not on the primary checkout's branch yet. When neither has it,
+  from the base branch as landed, since the checkout may be on another branch.
 - **stored** — rows a person created on the Instances page.
 
 Templates are named `<workspace>/<name>` so two workspaces' `api` do not
@@ -47,6 +48,7 @@ from loregarden.services.active_workspaces import active_workspaces
 from loregarden.services.tickets.ticket_template_file import (
     TEMPLATE_FILE,
     TemplateFileCopy,
+    landed_copy,
     primary_copy,
     ticket_copy,
 )
@@ -210,18 +212,21 @@ def collect_one(
 
     With ``ticket`` (one of this workspace's), the file is read from the
     ticket's own tree when that tree commits one, and from the primary
-    checkout otherwise.
+    checkout otherwise, or the landed base branch when that checkout has none.
     """
     root = resolve_workspace_root(workspace)
     primary = primary_copy(root)
     own = ticket_copy(session, ticket, root) if ticket is not None else None
-    copy = own or primary
+    committed = own
+    if committed is None and not (root / TEMPLATE_FILE).is_file():
+        committed = landed_copy(workspace, root)
+    copy = committed or primary
     found = WorkspaceTemplates(
         slug=workspace.slug,
         name=workspace.name,
         repo_root=root,
         template_file=root / TEMPLATE_FILE,
-        file_exists=own is not None or (root / TEMPLATE_FILE).is_file(),
+        file_exists=committed is not None or (root / TEMPLATE_FILE).is_file(),
         file_source=copy.location,
     )
     make = _spec_maker(workspace.slug, root, registry)
