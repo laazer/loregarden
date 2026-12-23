@@ -3,7 +3,9 @@
 A wait says what a parked ticket waits for (`ticket_waits`). Two kinds clear by
 themselves, and this sweep notices them on every reconcile pass:
 
-- **date** — its `wake_at` has passed. The wait is settled `woken`.
+- **date** — its wake date has come: a bare date once that day has begun
+  where the operator is (`operator_clock`), a date-time once its instant has
+  passed. The wait is settled `woken`.
 - **ticket** — the ticket it waits for is done. The wait is settled `reached`.
 
 Either way the ticket goes back to the backlog with its state handed back to
@@ -26,6 +28,7 @@ from loregarden.models.domain.enums import comparable_utc
 from loregarden.models.domain.wait_tables import TicketWait, WaitKind, WaitSettlement
 from loregarden.services.orchestrator_decisions import record_orchestrator_decision
 from loregarden.services.tickets.ticket_state_service import choose
+from loregarden.services.tickets.ticket_waits import wake_has_arrived
 from sqlmodel import Session, col, select
 
 logger = logging.getLogger(__name__)
@@ -63,7 +66,7 @@ def due_waits(session: Session, *, now: datetime | None = None) -> list[_Due]:
     due = [
         _Due(w.id, w.ticket_id, WaitSettlement.WOKEN, OrchestratorDecision.WOKE_ON_DATE)
         for w in _open_waits_on_parked(session, WaitKind.DATE)
-        if w.wake_at is not None and comparable_utc(w.wake_at) <= moment
+        if w.wake_at is not None and wake_has_arrived(w.wake_at, moment)
     ]
     for wait in _open_waits_on_parked(session, WaitKind.TICKET):
         awaited = (

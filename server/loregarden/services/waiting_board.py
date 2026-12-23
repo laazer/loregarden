@@ -27,7 +27,7 @@ west of Greenwich.
 from __future__ import annotations
 
 from collections import Counter
-from datetime import datetime, time, timezone
+from datetime import datetime, timezone
 from enum import StrEnum
 from typing import Any
 
@@ -41,6 +41,7 @@ from loregarden.services.operator_questions import (
     question_meta,
     question_text,
 )
+from loregarden.services.tickets.ticket_waits import bare_wake_date, wake_has_arrived
 from sqlalchemy.orm import aliased
 from sqlmodel import Session, col, select
 
@@ -87,12 +88,12 @@ def _instant(value: datetime) -> str:
 
 def wake_on(value: datetime) -> str | None:
     """The bare date a wake date was given as, if it was given as one."""
-    moment = comparable_utc(value)
-    return moment.date().isoformat() if moment.time() == time(0) else None
+    day = bare_wake_date(value)
+    return day.isoformat() if day else None
 
 
 def _wait_row(wait: TicketWait, ticket: Ticket, awaited: Ticket | None, now: datetime) -> dict:
-    due = wait.wake_at is not None and comparable_utc(wait.wake_at) <= now
+    due = wait.wake_at is not None and wake_has_arrived(wait.wake_at, now)
     return {
         "key": f"wait-{wait.id}",
         "source": WaitSource.WAIT.value,

@@ -1,5 +1,6 @@
 from pathlib import Path
 from typing import Literal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -421,6 +422,12 @@ class Settings(BaseSettings):
     # per-summary cap: a per-summary cut would be a second truncation with no
     # reporter.
     ancestor_documents_block_chars: int = 8000
+    #: The operator's time zone, as an IANA name (``America/Los_Angeles``). A
+    #: wait given a bare date wakes when that date begins here, not at UTC
+    #: midnight, which is the evening before for anyone west of UTC. Empty: the
+    #: zone of the machine the server runs on, which for this local control
+    #: plane is the operator's (`services.operator_clock`).
+    operator_timezone: str = ""
 
     @field_validator("repo_root")
     @classmethod
@@ -429,6 +436,20 @@ class Settings(BaseSettings):
         resolves those paths against its own cwd, not the server's: a relative
         root writes run output where the server never reads it."""
         return value.expanduser().resolve()
+
+    @field_validator("operator_timezone")
+    @classmethod
+    def _known_operator_zone(cls, value: str) -> str:
+        """An unknown name would otherwise fail on the first sweep, not at startup."""
+        name = value.strip()
+        if name:
+            try:
+                ZoneInfo(name)
+            except (ZoneInfoNotFoundError, ValueError) as exc:
+                raise ValueError(
+                    f"LOREGARDEN_OPERATOR_TIMEZONE: unknown time zone {name!r}"
+                ) from exc
+        return name
 
     @field_validator("database_url", "memory_sqlite_url", mode="before")
     @classmethod
