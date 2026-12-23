@@ -52,8 +52,10 @@ missing=""
     fi
   fi
   if [ "$need_client" -eq 1 ]; then
+    # A link to another checkout's install goes first: npm ci empties what it points at.
     # shellcheck source=../../.lefthook/scripts/ensure-node.sh
-    (source .lefthook/scripts/ensure-node.sh && cd client && npm ci --no-audit --no-fund) || status=1
+    (source .lefthook/scripts/ensure-node.sh && cd client \
+      && { [ ! -L node_modules ] || rm node_modules; } && npm ci --no-audit --no-fund) || status=1
   fi
   if [ "$status" -eq 0 ]; then
     echo "worktree-bootstrap: done $(date -u +%FT%TZ)"
