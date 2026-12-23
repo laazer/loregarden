@@ -290,9 +290,8 @@ THRESHOLDS: tuple[ThresholdSpec, ...] = (
         unit="seconds",
         value_display="7200",
         provenance_kind=ProvenanceKind.REASONED,
-        reason="the reload hold's start delay and length get a full try first; on"
-        " 2026-12-15 chat turns ended every hold for most of a day, so past two hours waiting"
-        " cannot be what ends the wait",
+        reason="nothing is held while a change waits, so waiting is cheap and draining is not;"
+        " replaying the days to 2026-12-23, a single wait lasted this long",
         change_condition="lower it when landed fixes must reach the server sooner; raising it"
         " leaves the server further behind main on a busy machine",
         rerun_after="server/tests/test_follow_main.py::test_follow_main_reloads_within_the_bound_while_work_is_continuously_in_flight",
@@ -302,12 +301,12 @@ THRESHOLDS: tuple[ThresholdSpec, ...] = (
         "FOLLOW_MAIN_DRAIN_SECONDS",
         "python:server/loregarden/config.py:FOLLOW_MAIN_DRAIN_SECONDS",
         unit="seconds",
-        value_display="2700",
+        value_display="600",
         provenance_kind=ProvenanceKind.REASONED,
-        reason="the same length as the reload hold, which the agent runs in flight at a landing"
-        " nearly always ended inside, measured over the landings to 2026-11-24",
-        change_condition="change it with follow_main_hold_seconds, which states the same"
-        " judgement about how long a stage takes to finish",
+        reason="agents outlive the reload, so it waits only for gates and chat turns, and it"
+        " idles every lane while it does",
+        change_condition="raise it if drains keep cutting short gates that were about to pass;"
+        " it is also how long the lanes stay held if a requested reload never comes",
         rerun_after="server/tests/test_reload_hold.py::test_the_drain_reloads_when_its_window_closes_and_holds_through_the_reload",
         cannot_see="how much work the reload interrupts, which the next boot's reap settles",
     ),
@@ -317,8 +316,8 @@ THRESHOLDS: tuple[ThresholdSpec, ...] = (
         unit="seconds",
         value_display="1800",
         provenance_kind=ProvenanceKind.REASONED,
-        reason="three times the hold's start delay: by then the machine is not falling idle on"
-        " its own, and a fix that landed is not running",
+        reason="most waits end within minutes, so by then something is keeping the server from"
+        " a fix that landed",
         change_condition="keep it under FOLLOW_MAIN_DRAIN_AFTER_SECONDS so the operator hears"
         " before the drain cuts work short",
         rerun_after="server/tests/test_follow_main.py::test_a_server_behind_main_past_the_threshold_warns_naming_the_holder",
