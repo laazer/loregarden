@@ -214,6 +214,8 @@ def test_the_decision_kind_is_closed(db_session: Session):
         "dispatch_replayed",
         # Normal (client tone()): the branch's files chose the implementer.
         "routed_by_branch_paths",
+        # Normal (client tone()): waits from a plan being rewritten were dropped.
+        "dropped_replaced_plan_waits",
         # Failed tone, the default: a run finished on a spec that moved under it.
         "spec_changed_under_run",
     }, "a decision kind changed — update client/src/utils/ticketHistory.ts to match"
