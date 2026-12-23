@@ -63,6 +63,7 @@ from loregarden.services.orchestration_children import (
 from loregarden.services.orchestration_finality import driver_outlived
 from loregarden.services.path_claims import validate_plan_files
 from loregarden.services.person_gate import refuse_skipping_a_persons_gate
+from loregarden.services.plan_premises import validate_plan_premises, validate_survey_scope
 from loregarden.services.prepared_action import (
     PreparedAction,
     assess_handover,
@@ -1115,6 +1116,9 @@ class OrchestrationCallbackService:
             # A plan names its files, so a sibling planned beside it can be
             # warned and ordered before either writes (`services.path_claims`).
             validate_plan_files(content)
+            # And it checked the ticket it plans, before later stages build on it.
+            validate_plan_premises(ticket, content)
+            validate_survey_scope(self.session, ticket, content)
         artifact = write_artifact(
             self.session,
             ticket,
