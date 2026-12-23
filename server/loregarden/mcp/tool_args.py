@@ -131,7 +131,7 @@ def coerce_optional_int(value: Any, *, field: str = "max_stages") -> int | None:
         raise ValueError(f"{field} must be an integer: {exc}") from exc
 
 
-def _json_string_list(text: str, *, field: str) -> list[Any]:
+def json_string_list(text: str, *, field: str) -> list[Any]:
     try:
         value = as_list(json.loads(text))
     except json.JSONDecodeError as exc:
@@ -160,7 +160,7 @@ def coerce_string_list(value: Any, *, field: str) -> list[str]:
         if not text:
             return []
         if text.startswith("["):
-            value = _json_string_list(text, field=field)
+            value = json_string_list(text, field=field)
         else:
             value = [line.lstrip("-*").strip() for line in text.splitlines()]
     return _clean_items(value, field=field)
@@ -184,7 +184,7 @@ def coerce_tag_list(value: Any, *, field: str) -> list[str]:
         if not text:
             return []
         if text.startswith(_JSON_OPENERS):
-            value = _json_string_list(text, field=field)
+            value = json_string_list(text, field=field)
         else:
             value = text.split(",")
     return _clean_items(value, field=field)
