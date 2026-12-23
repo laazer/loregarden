@@ -46,6 +46,7 @@ from enum import Enum
 from typing import TYPE_CHECKING
 
 from loregarden.models.domain import Artifact, ArtifactKind, GateOutcome, Ticket
+from loregarden.services.land_verify_inputs import InputParts, inputs_digest
 from pydantic import BaseModel, ValidationError
 from sqlmodel import Session, col, select
 
@@ -134,6 +135,10 @@ def land(
         target=target or branch,
         candidate_sha=candidate,
         outcome=outcome,
+        # A landing that went through: never a refusal, so nothing compares
+        # its inputs. The verdict that let it through filed its own receipt,
+        # with them, in `land_ticket._filing`.
+        inputs={},
     )
     return True
 
@@ -199,6 +204,8 @@ def record_land_verification(
     target: str,
     candidate_sha: str,
     outcome: VerifyOutcome | None,
+    inputs: InputParts,
+    tips: tuple[str, str] | None = None,
 ) -> Artifact:
     """File the one row that answers "was a suite run against this landing?" (1419).
 
@@ -210,6 +217,24 @@ def record_land_verification(
     requires, and without both it renders nothing. The body carries the FULL
     output, never the inline excerpt `_trailing` cuts for the block message —
     the operator already has those twenty lines there.
+
+    ``tips`` is the (target, source) pair the candidate merged, recorded here
+    because nothing references a refused candidate, so `git gc` prunes it and
+    `landing_refused.candidate_tips` can no longer read its parents. Without the
+    pair on the receipt, a pruned refusal reads as "unknown tips" and the
+    landing is retried at the same tips forever — defect 2284 again, measured on
+    2026-12-22 as 13,774 warnings and a capacity queue full of re-runs. The two
+    keys are deliberately NOT added to
+    `land_verification_receipt_writer._SERVICE_WRITTEN_RECEIPT_KEYS`: that set
+    is a forgery discriminator over every receipt ever written, and a key added
+    today would report every older receipt as a forgery.
+
+    ``inputs`` is what the verdict depended on besides the tips
+    (`land_verify_inputs`), required so no writer can file a refusal that
+    stands on tips alone: `landing_refused` lets a refusal stand only while the
+    inputs read now digest the same. The parts are kept beside the digest so a
+    person can see which input moved. The same exemption from the key set
+    applies.
     """
     status = _RECEIPT_STATUS[outcome.outcome] if outcome is not None else RECEIPT_DISABLED
     receipt = Artifact(
@@ -226,6 +251,15 @@ def record_land_verification(
                 "branch": branch,
                 "target": target,
                 "candidate_sha": candidate_sha,
+                # "" when the caller had no repository to read the candidate's
+                # parents from, which `landing_refused` reads as "not recorded"
+                # and falls back to the commit for.
+                "target_sha": tips[0] if tips else "",
+                "source_sha": tips[1] if tips else "",
+                # "" when nothing was verified: a landing with no inputs is no
+                # refusal, and `landing_refused` never lets "" stand.
+                "inputs": inputs_digest(inputs) if inputs else "",
+                "input_parts": inputs,
                 "command": outcome.command if outcome is not None else "",
                 # None, never 0: nothing exited, and a 0 here would read as a
                 # clean run in the one field an operator checks first.

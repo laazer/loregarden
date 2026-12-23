@@ -14,7 +14,7 @@ jest.mock("../../../api/client");
 const mockApi = api as jest.Mocked<typeof api>;
 
 function criterion(text: string, disposition: ReviewCriterion["disposition"], ask = ""): ReviewCriterion {
-  return { text, disposition, ask, judges: disposition === "person" ? "look" : null, reason: "" };
+  return { text, id: "", proven_wording: "", disposition, ask, judges: disposition === "person" ? "look" : null, reason: "" };
 }
 
 const CRITERIA = [
@@ -71,6 +71,35 @@ describe("TicketCriteriaList", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Show 1 answered" }));
     expect(screen.getByText("the button saves")).toBeInTheDocument();
+  });
+
+  it("counts a waived criterion as answered, says so, and shows where the work went", async () => {
+    const waived = { ...criterion("the export streams", "waived"), reason: "PR #1529 landed as 0123456789ab" };
+    mockApi.ticketCriteria.mockResolvedValue({ criteria: [CRITERIA[0], waived] });
+    renderWith(<TicketCriteriaList ticketId="t1" />);
+
+    expect(await screen.findByText("2 of 2 answered for · 1 waived, delivered elsewhere")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Show 2 answered" }));
+    expect(screen.getByText("waived")).toBeInTheDocument();
+    expect(screen.getByText("the export streams").closest("li")).toHaveAttribute(
+      "title",
+      "PR #1529 landed as 0123456789ab",
+    );
+  });
+
+  it("shows a criterion reworded since its proof apart from the unproven ones, with the wording that was proven", async () => {
+    const reworded = {
+      ...criterion("the export streams in chunks", null),
+      proven_wording: "the export streams",
+    };
+    mockApi.ticketCriteria.mockResolvedValue({ criteria: [CRITERIA[0], reworded] });
+    renderWith(<TicketCriteriaList ticketId="t1" />);
+
+    expect(await screen.findByText("1 of 2 answered for · 1 reworded since proven")).toBeInTheDocument();
+    expect(screen.getByText(/Reworded since proven · 1/)).toBeInTheDocument();
+    expect(screen.queryByText(/No proof recorded/)).not.toBeInTheDocument();
+    const row = screen.getByText("the export streams in chunks").closest("li");
+    expect(row).toHaveTextContent("The proof was for: the export streams");
   });
 
   it("says when a ticket has no criteria, rather than showing nothing", async () => {

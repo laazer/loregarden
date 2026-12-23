@@ -1,0 +1,36 @@
+slug: tinkercg
+name: tinkercg
+driver: external_mcp
+workflow_template: loregarden-tdd
+orchestrator:
+  skill: autopilot
+gates:
+  # The same gates default.yaml runs, through loregarden's dispatcher: tinkercg
+  # ships none of its own, and its pre-commit hook calls the same script.
+  enabled: true
+  commands:
+    - bash {loregarden_root}/.lefthook/scripts/workspace-gates.sh --repo {workspace_root} --scope worktree
+subagents:
+  spawn_via: external
+callbacks:
+  mode: mcp
+max_stages_per_run: 0
+git:
+  # Commit and push finished work, and open a tree's PR to `main`. With no
+  # profile of its own tinkercg ran on default.yaml, whose git switches are all
+  # off, so nothing published a tinkercg tree: integration/tin-slice-card-1 sat 8
+  # commits ahead of `main` with no PR (2026-12-20). blobert and lore-eden had
+  # the same gap and the same fix. A tree now publishes after every landing on
+  # its integration branch.
+  commit: true
+  push: true
+  tree_open_pr: true
+  # Off on purpose, as blobert's: tinkercg is private on a GitHub plan with no
+  # branch protection (the API answers 403) and has no CI, so GitHub auto-merge
+  # would merge a tree's PR at once, untested. Turn it on only once `main`
+  # requires checks.
+  tree_auto_merge: false
+  # No land_verify_commands yet. The one suite is spikes/render-engine's vitest.
+  # The primary checkout has no node_modules there, which no longer matters: a
+  # tree installs every tracked lockfile it cannot copy (`worktree_environment`),
+  # so `npm --prefix spikes/render-engine test` can be added when it is wanted.

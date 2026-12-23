@@ -175,6 +175,10 @@ class AgentMemoryService:
         content: str,
         tags: list[str] | None = None,
         title: str = "",
+        # py-clone: allow - these keywords are the ones append_learning forwards to the
+        # store's upsert_node, whose list they match; the service's learning writer
+        # requires ticket, workspace and content and fixes node_type, so the two
+        # signatures differ and a shared parameter object would change every caller.
         aliases: list[str] | None = None,
         origin_kind: MemoryOriginKind | None = None,
         origin_ref: str | None = None,

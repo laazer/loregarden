@@ -23,6 +23,9 @@ from loregarden.services.operations.chat_wait_operations import CHAT_WAIT_OPERAT
 from loregarden.services.operations.claude_login_operations import CLAUDE_LOGIN_OPERATIONS
 from loregarden.services.operations.conceptual import CONCEPTUAL_OPERATIONS
 from loregarden.services.operations.delivery_operations import DELIVERY_OPERATIONS
+from loregarden.services.operations.detached_orchestration_operations import (
+    DETACHED_ORCHESTRATION_OPERATIONS,
+)
 from loregarden.services.operations.disk_operations import DISK_OPERATIONS
 from loregarden.services.operations.docker_capacity_operations import DOCKER_CAPACITY_OPERATIONS
 from loregarden.services.operations.fallback_chain_operations import FALLBACK_CHAIN_OPERATIONS
@@ -46,6 +49,7 @@ from loregarden.services.operations.path_claim_operations import PATH_CLAIM_OPER
 from loregarden.services.operations.pull_request_merges import PULL_REQUEST_MERGES
 from loregarden.services.operations.push_footprint_operations import PUSH_FOOTPRINT_OPERATIONS
 from loregarden.services.operations.research_record import RESEARCH_RECORD
+from loregarden.services.operations.retrieval_operations import RETRIEVAL_OPERATIONS
 from loregarden.services.operations.review_operations import REVIEW_OPERATIONS
 from loregarden.services.operations.run_callbacks import RUN_CALLBACKS
 from loregarden.services.operations.spec import (
@@ -70,6 +74,10 @@ from loregarden.services.operations.ticket_writes import TICKET_WRITES
 from loregarden.services.operations.ux_answers_operations import UX_ANSWERS_OPERATIONS
 from loregarden.services.operations.version_operations import VERSION_OPERATIONS
 from loregarden.services.operations.visual_qa_operations import VISUAL_QA_OPERATIONS
+from loregarden.services.operations.wait_operations import WAIT_OPERATIONS
+from loregarden.services.operations.workspace_metrics_operations import (
+    WORKSPACE_METRICS_OPERATIONS,
+)
 from loregarden.services.operations.workspace_operations import WORKSPACE_OPERATIONS
 from loregarden.services.operations.worktree_setup_operations import WORKTREE_SETUP_OPERATIONS
 from loregarden.services.operations.wrong_result_operations import (
@@ -99,6 +107,7 @@ OPERATIONS: Mapping[OperationId, Operation] = {
         *RESEARCH_RECORD,
         *MEMORY_OPERATIONS,
         *DOCKER_CAPACITY_OPERATIONS,
+        *DETACHED_ORCHESTRATION_OPERATIONS,
         *PUSH_FOOTPRINT_OPERATIONS,
         *FALLBACK_CHAIN_OPERATIONS,
         *WORKTREE_SETUP_OPERATIONS,
@@ -113,7 +122,10 @@ OPERATIONS: Mapping[OperationId, Operation] = {
         *CHAT_CAPTURE_OPERATIONS,
         *CLAUDE_LOGIN_OPERATIONS,
         *CANARY_OPERATIONS,
+        *WORKSPACE_METRICS_OPERATIONS,
+        *RETRIEVAL_OPERATIONS,
         *REVIEW_OPERATIONS,
+        *WAIT_OPERATIONS,
         *GITHUB_ISSUE_OPERATIONS,
         *ORGANIZATION_OPERATIONS,
         *WORKSPACE_OPERATIONS,

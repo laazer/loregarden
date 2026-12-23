@@ -77,7 +77,7 @@ from loregarden.services.orchestration_profile import (
     load_profile_from_path,
     orchestration_dir,
 )
-from loregarden.services.worktree_service import link_ignored_toolchains
+from loregarden.services.toolchain_links import link_ignored_toolchains
 from sqlmodel import Session, col, select
 from tests import land_receipt_helpers as helpers
 from tests.land_receipt_helpers import FAILING_SUITE, PASSING_SUITE
@@ -468,6 +468,7 @@ def test_every_gate_outcome_has_a_receipt_word_so_no_verdict_can_raise(session, 
         target=landing.target,
         candidate_sha=landing.tip,
         outcome=VerifyOutcome(ok=True, outcome=GateOutcome.SKIPPED, detail="not run"),
+        inputs={},
     )
 
     payload = helpers.content(receipt)

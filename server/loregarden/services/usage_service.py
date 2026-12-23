@@ -1244,7 +1244,9 @@ def _provider_from_cache_entry(data: dict[str, Any]) -> ProviderUsage:
         error=None,
         meters=_meters_from_cache(data.get("meters")),
         breakdown=_breakdown_from_cache(data.get("breakdown")),
-        cached_at=data.get("cached_at"),
+        # A local fallback reading (Codex transcripts) can be days older than the
+        # write that cached it; its own time is the age of the numbers.
+        cached_at=data.get("observed_at") or data.get("cached_at"),
     )
 
 

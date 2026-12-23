@@ -36,8 +36,6 @@ export interface UiActionArgs {
   "workspace.archive": { workspace_slug: string };
   "workspace.restore": { workspace_slug: string };
   "workspace.set_workflow": { workspace_slug: string; template: string };
-  "reference_repo.add": { workspace_slug: string; url: string; notes?: string };
-  "reference_repo.sync": { reference_repo_id: string };
   "ticket.start_stage": { ticket_id: string; stage_key: string };
   "ticket.stop": { ticket_id: string };
   "ticket.set_runtime": { ticket_id: string } & Partial<WorkspaceRuntimeSettings>;
@@ -83,8 +81,6 @@ export const UI_ACTION_LABELS: Record<UiActionName, string> = {
   "workspace.archive": "Archived a workspace",
   "workspace.restore": "Restored a workspace",
   "workspace.set_workflow": "Changed a workspace's workflow",
-  "reference_repo.add": "Added a reference repo",
-  "reference_repo.sync": "Synced a reference repo",
   "ticket.start_stage": "Started a stage",
   "ticket.stop": "Stopped the ticket's work",
   "ticket.set_runtime": "Changed the ticket's runtime",

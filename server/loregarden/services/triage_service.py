@@ -35,7 +35,11 @@ from loregarden.services.agent_turn_runner import (
 )
 from loregarden.services.approval_views import approval_views
 from loregarden.services.chat_mode import ChatModeView, resolve_chat_mode, stage_run_in_flight
-from loregarden.services.chat_primitives import cli_card_corrector, load_parts_json, settle_reply
+from loregarden.services.chat_primitives import (
+    cli_card_corrector,
+    settle_reply,
+    stored_message_view,
+)
 from loregarden.services.chat_queue import queued_for, queued_view
 from loregarden.services.chat_thinking import ChatTurnThinkingSink
 from loregarden.services.chat_wait import WaitLanding, outstanding_for, wait_payload
@@ -51,8 +55,8 @@ from loregarden.services.cli_settings import (
     apply_runtime_overrides,
     parse_runtime_settings,
     resolve_chat_adapter,
+    runtime_model_pins,
 )
-from loregarden.services.codex_model_availability import require_available_codex_model
 from loregarden.services.gates.gate_checklist import gate_checklist_for_ticket
 from loregarden.services.hierarchy_service import collect_ticket_scope_ids
 from loregarden.services.landing_status import landing_summary, ticket_landing_status
@@ -94,15 +98,7 @@ def set_triage_runtime(
 ) -> WorkspaceRuntimeSettings:
     if body.cli_adapter not in VALID_CLI_ADAPTERS:
         raise ValueError(f"Invalid cli_adapter: {body.cli_adapter}")
-    payload = {
-        "cli_adapter": body.cli_adapter,
-        "claude_model": body.claude_model.strip(),
-        "cursor_model": body.cursor_model.strip(),
-        "codex_model": require_available_codex_model(body.codex_model),
-        "lmstudio_base_url": body.lmstudio_base_url.strip(),
-        "lmstudio_model": body.lmstudio_model.strip(),
-    }
-    ticket.triage_runtime_json = json.dumps(payload)
+    ticket.triage_runtime_json = json.dumps(runtime_model_pins(body))
     ticket.updated_at = utcnow()
     session.add(ticket)
     session.commit()
@@ -233,16 +229,7 @@ def triage_snapshot(session: Session, ticket: Ticket) -> dict:
         "adapter_capabilities": capabilities.as_dict(),
         "chat_intent": intent if mode.can_act else "advisory",
         "chat_mode": mode.as_dict(),
-        "messages": [
-            {
-                "id": msg.id,
-                "role": msg.role,
-                "content": msg.content,
-                "parts": load_parts_json(msg.parts_json),
-                "created_at": msg.created_at.isoformat(),
-            }
-            for msg in messages
-        ]
+        "messages": [stored_message_view(msg) for msg in messages]
         + [queued_view(row) for row in queued_for(session, ChatSurface.TICKET_TRIAGE, ticket.id)],
         "runtime": get_triage_runtime(ticket).model_dump(),
         "run_status": run_status,
@@ -309,13 +296,7 @@ def send_triage_message(session: Session, ticket: Ticket, content: str) -> dict:
             "content": user_message.content,
             "created_at": user_message.created_at.isoformat(),
         },
-        "assistant_message": {
-            "id": assistant_message.id,
-            "role": assistant_message.role,
-            "content": assistant_message.content,
-            "parts": load_parts_json(assistant_message.parts_json),
-            "created_at": assistant_message.created_at.isoformat(),
-        },
+        "assistant_message": stored_message_view(assistant_message),
     }
 
 

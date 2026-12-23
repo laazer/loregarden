@@ -44,7 +44,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from loregarden.models.domain import Approval, Ticket, Workspace
+from loregarden.models.domain import Approval, IntegrationBranchMove, Ticket, Workspace
 from loregarden.services.active_workspaces import active_workspaces
 from loregarden.services.base_delivery import base_shas, holder
 from loregarden.services.git.git_automation_config import (
@@ -53,12 +53,14 @@ from loregarden.services.git.git_automation_config import (
     resolve_git_automation,
 )
 from loregarden.services.git.git_subprocess import run_git
+from loregarden.services.git.integration_tips import integration_tips
 from loregarden.services.invariants import Violation
 from loregarden.services.publish_cards import card_tip, pending_publish_card
 from loregarden.services.publish_ref import INTEGRATION_PREFIX
 from loregarden.services.publish_tree import tree_chain
 from loregarden.services.target_branch import subtree_root
 from loregarden.services.tree_delivery import TreeDelivery, TreeFacts, classify, entry_for
+from loregarden.services.tree_publish_owner import landing_in_progress
 from loregarden.services.tree_publish_scheduler import publish_in_flight, schedule_tree_publish
 from loregarden.services.workspace_paths import resolve_workspace_root
 from sqlmodel import Session, col, select
@@ -79,8 +81,12 @@ class UnpublishedTree:
     workspace: Workspace
     branch: str
     tip: str
-    #: The tip's commit time: when the unpublished work was last added.
+    #: When the branch moved to the tip (`_arrived_at`).
     entered_at: datetime | None
+    #: Whether one of loregarden's own writers moved the branch to this tip: the
+    #: move ledger (`IntegrationBranchMove`) has a row ending at it. False is a
+    #: write from outside, a person's commit or `update-ref` on the branch.
+    moved_by_loregarden: bool = True
 
 
 def unpublished_trees(session: Session) -> list[UnpublishedTree]:
@@ -102,10 +108,11 @@ def _workspace_trees(session: Session, workspace: Workspace) -> list[Unpublished
     repo_root = resolve_workspace_root(workspace)
     if not (repo_root / ".git").exists():
         return []
-    tips = _integration_tips(repo_root)
+    tips = integration_tips(repo_root)
     if not tips:
         return []
     roots = _roots(session, workspace, list(tips))
+    ours = _tips_moved_by_loregarden(session, workspace, list(tips))
     base = _Base(repo_root, base_branch(workspace))
     found: list[UnpublishedTree] = []
     for branch, tip in sorted(tips.items()):
@@ -120,17 +127,72 @@ def _workspace_trees(session: Session, workspace: Workspace) -> list[Unpublished
             continue
         if state is TreeDelivery.UNPUBLISHED:
             found.append(
-                UnpublishedTree(root, workspace, branch, tip, _commit_time(repo_root, tip))
+                UnpublishedTree(
+                    root,
+                    workspace,
+                    branch,
+                    tip,
+                    _arrived_at(repo_root, branch, tip),
+                    moved_by_loregarden=(branch, tip) in ours,
+                )
             )
     return found
+
+
+def _tips_moved_by_loregarden(
+    session: Session, workspace: Workspace, branches: list[str]
+) -> set[tuple[str, str]]:
+    """``(branch, tip)`` for every tip one of loregarden's writers moved a branch to.
+
+    The ledger, not the reflog: `move_integration_branch` writes a row for every
+    move, and the row outlives a deleted branch whose reflog went with it.
+    """
+    rows = session.exec(
+        select(IntegrationBranchMove.branch, IntegrationBranchMove.new_tip)
+        .where(IntegrationBranchMove.workspace_id == workspace.id)
+        .where(col(IntegrationBranchMove.branch).in_(branches))
+    ).all()
+    return {(branch, tip) for branch, tip in rows if tip}
 
 
 def tree_state(session: Session, workspace: Workspace, root: Ticket) -> TreeDelivery:
     """Where ``root``'s tree is on its way to the base (`tree_delivery`). Reads git."""
     repo_root = resolve_workspace_root(workspace)
     branch = f"{INTEGRATION_PREFIX}{root.external_id}"
-    tip = _integration_tips(repo_root).get(branch, "")
+    tip = integration_tips(repo_root).get(branch, "")
     return _state(session, root, branch, tip, _Base(repo_root, base_branch(workspace)))
+
+
+def publish_after_move(
+    session: Session, workspace: Workspace, branch: str, *, repo_root: Path | None = None
+) -> bool:
+    """A moved tree's obligation: start its publish if the move left it unpublished.
+
+    Only the landing started one (`tree_delivery.landed`), so every other writer
+    that moved a tree's tip left it unpublished until this invariant's repair
+    caught it on a later pass: about 52 of 90 December passes over 9 trees were
+    `target_branch.refresh`, a merge turn with no card, or a repair. A move that
+    only brought the base in reads `published` (`_Base.only_brought_in`), and a
+    publish in flight reads `publishing`, so the publish's own moves start
+    nothing, and a landing's own moves are its own (`landing_owns_its_publish`).
+    Returns whether a publish was asked for. Raises `RuntimeError`
+    when git cannot tell where the tree is.
+    """
+    if not branch.startswith(INTEGRATION_PREFIX):
+        return False
+    if landing_in_progress():
+        return False
+    root = _roots(session, workspace, [branch]).get(branch)
+    if root is None or not _pushes(workspace, root):
+        return False
+    repo = repo_root or resolve_workspace_root(workspace)
+    tip = integration_tips(repo).get(branch, "")
+    if _state(session, root, branch, tip, _Base(repo, base_branch(workspace))) is not (
+        TreeDelivery.UNPUBLISHED
+    ):
+        return False
+    schedule_tree_publish(root.id, workspace.id)
+    return True
 
 
 def _state(session: Session, root: Ticket, branch: str, tip: str, base: _Base) -> TreeDelivery:
@@ -138,16 +200,18 @@ def _state(session: Session, root: Ticket, branch: str, tip: str, base: _Base) -
     stands = (
         bool(tip)
         and card is not None
-        and _card_stands_for(card, root, tip, _commit_time(base.repo_root, tip))
+        and _card_stands_for(card, root, tip, _arrived_at(base.repo_root, branch, tip))
     )
+    published = root.landed_sha if root.landed_branch == branch else ""
     return classify(
         TreeFacts(
             tip=tip,
-            published_tip=root.landed_sha if root.landed_branch == branch else "",
+            published_tip=published,
             publishing=publish_in_flight(root.id),
             card_stands=stands,
             entry=entry_for(session, branch, tip),
             base_holds=lambda: base.holds(tip),
+            only_base_since_published=lambda: base.only_brought_in(published, tip),
         )
     )
 
@@ -165,6 +229,37 @@ class _Base:
         if self.shas is None:
             self.shas = base_shas(self.repo_root, self.branch)
         return not self.shas or bool(holder(self.repo_root, tip, self.shas))
+
+    def only_brought_in(self, published: str, tip: str) -> bool:
+        """Whether every commit from ``published`` to ``tip`` only brought the base in.
+
+        A refresh from the base, or a merge turn taking it in cleanly, moves the
+        tip without adding landed work: the open publish of ``published`` still
+        carries all of it. Each commit since must be the base's own, or a merge
+        whose other parent the base holds and whose tree is exactly the clean
+        merge git makes of its parents. A merge that resolved a conflict
+        (blob-rust-terrain-108, 2026-11-30) wrote content of its own, so it is
+        landed work nobody has published. Raises `RuntimeError` when git cannot tell.
+        """
+        if not published or published == tip:
+            return False
+        if self.shas is None:
+            self.shas = base_shas(self.repo_root, self.branch)
+        if not self.shas or not _is_ancestor(self.repo_root, published, tip):
+            return False
+        span = f"{published}..{tip}"
+        if _git_lines(self.repo_root, "rev-list", "--no-merges", span, "--not", *self.shas):
+            return False
+        for line in _git_lines(self.repo_root, "rev-list", "--merges", "--parents", span):
+            merge, *parents = line.split()
+            if len(parents) != 2 or not self._holds_commit(parents[1]):
+                return False
+            if not _clean_merge_of(self.repo_root, merge, *parents):
+                return False
+        return True
+
+    def _holds_commit(self, sha: str) -> bool:
+        return any(_is_ancestor(self.repo_root, sha, base) for base in self.shas or ())
 
 
 def _card_stands_for(card: Approval, root: Ticket, tip: str, entered_at: datetime | None) -> bool:
@@ -190,30 +285,6 @@ def _pushes(workspace: Workspace, root: Ticket) -> bool:
     return "push" in enabled_steps(tree_chain(resolve_git_automation(workspace, root)))
 
 
-def _integration_tips(repo_root: Path) -> dict[str, str]:
-    result = run_git(
-        [
-            "for-each-ref",
-            "--format=%(refname:short) %(objectname)",
-            f"refs/heads/{INTEGRATION_PREFIX}",
-        ],
-        cwd=str(repo_root),
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    if result.returncode != 0:
-        raise RuntimeError(
-            f"git for-each-ref failed in {repo_root}: {(result.stderr or result.stdout).strip()}"
-        )
-    tips: dict[str, str] = {}
-    for line in result.stdout.splitlines():
-        name, _, sha = line.rpartition(" ")
-        if name:
-            tips[name] = sha
-    return tips
-
-
 def _roots(session: Session, workspace: Workspace, branches: list[str]) -> dict[str, Ticket]:
     """Branch → the tree root it is keyed by. A branch no root here is keyed by is
     not a tree this control plane runs (a hand-made `…-signed-rebuild`, say)."""
@@ -228,6 +299,72 @@ def _roots(session: Session, workspace: Workspace, branches: list[str]) -> dict[
         for ticket in tickets
         if subtree_root(session, ticket).id == ticket.id
     }
+
+
+def _git_lines(repo_root: Path, *args: str) -> list[str]:
+    result = run_git(list(args), cwd=str(repo_root), check=False, capture_output=True, text=True)
+    if result.returncode != 0:
+        raise RuntimeError(
+            f"git {args[0]} failed in {repo_root}: {(result.stderr or result.stdout).strip()}"
+        )
+    return [line for line in result.stdout.splitlines() if line.strip()]
+
+
+def _is_ancestor(repo_root: Path, ancestor: str, descendant: str) -> bool:
+    result = run_git(
+        ["merge-base", "--is-ancestor", ancestor, descendant],
+        cwd=str(repo_root),
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode in (0, 1):
+        return result.returncode == 0
+    raise RuntimeError(
+        f"git merge-base --is-ancestor failed in {repo_root}: "
+        f"{(result.stderr or result.stdout).strip()}"
+    )
+
+
+def _clean_merge_of(repo_root: Path, merge: str, first: str, second: str) -> bool:
+    """Whether ``merge``'s tree is the clean merge git makes of its two parents."""
+    result = run_git(
+        ["merge-tree", "--write-tree", first, second],
+        cwd=str(repo_root),
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode == 1:
+        return False  # conflicted: whatever the merge committed, a person or agent resolved it
+    if result.returncode != 0:
+        raise RuntimeError(
+            f"git merge-tree failed in {repo_root}: {(result.stderr or result.stdout).strip()}"
+        )
+    [tree] = _git_lines(repo_root, "rev-parse", f"{merge}^{{tree}}")
+    return result.stdout.splitlines()[0].strip() == tree
+
+
+def _arrived_at(repo_root: Path, branch: str, tip: str) -> datetime | None:
+    """When ``branch`` last moved, from its reflog; the tip's commit time without one.
+
+    The commit time says when the work was written, not when it reached the
+    tree: a merge of an old commit, or an `update-ref` by hand, dated the move
+    days before it happened (817's 2026-12-19 move read as its tip's commit).
+    The reflog records every move, the ones no code path makes included.
+    """
+    result = run_git(
+        ["reflog", "show", "-n1", "--date=unix", "--format=%gd %H", f"refs/heads/{branch}"],
+        cwd=str(repo_root),
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    entry, _, sha = (result.stdout or "").strip().partition(" ")
+    stamp = entry.rpartition("@{")[2].rstrip("}")
+    if result.returncode == 0 and sha == tip and stamp.isdigit():
+        return datetime.fromtimestamp(int(stamp), tz=timezone.utc)
+    return _commit_time(repo_root, tip)
 
 
 def _commit_time(repo_root: Path, sha: str) -> datetime | None:
@@ -246,7 +383,18 @@ def _commit_time(repo_root: Path, sha: str) -> datetime | None:
 
 
 def violations(session: Session) -> list[Violation]:
-    """The invariant's detector. `entered_at` is the tip's commit time."""
+    """`landed_work_reaches_the_base`'s detector: unpublished trees whose tip one of
+    loregarden's own writers moved the branch to. `entered_at` is when it moved."""
+    return _violations(session, moved_by_loregarden=True)
+
+
+def hand_written_violations(session: Session) -> list[Violation]:
+    """`hand_written_integration_tips_are_published`'s detector: unpublished trees
+    whose tip came from outside loregarden, a person's commit or `update-ref`."""
+    return _violations(session, moved_by_loregarden=False)
+
+
+def _violations(session: Session, *, moved_by_loregarden: bool) -> list[Violation]:
     return [
         Violation(
             subject_id=tree.root.id,
@@ -259,6 +407,7 @@ def violations(session: Session) -> list[Violation]:
             ),
         )
         for tree in unpublished_trees(session)
+        if tree.moved_by_loregarden is moved_by_loregarden
     ]
 
 

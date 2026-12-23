@@ -41,9 +41,8 @@ from loregarden.services import orchestration_capacity
 from loregarden.services.capacity import capacity_line, docker_leases
 from loregarden.services.capacity.capacity_activity import WORKING_HOLD_COUNTS_SECONDS
 from loregarden.services.capacity.docker_leases import DockerReservation
-from loregarden.services.runs import run_capacity
+from loregarden.services.runs import run_wait_log
 from loregarden.services.runs.run_capacity import HostCapacityUnavailable, host_capacity_for_run
-from loregarden.services.stages import stage_docker_capacity
 from loregarden.services.stages.stage_docker_capacity import (
     DockerCapacityUnavailable,
     docker_capacity_for_stage,
@@ -154,7 +153,7 @@ def test_an_agent_run_waits_out_a_moving_line_past_the_stall_window(
     session, workspace, monkeypatch
 ) -> None:
     line = ScriptedLine(session)
-    line.install(monkeypatch, run_capacity)
+    line.install(monkeypatch, run_wait_log)
     _moving_line(session, CapacityPool.HOST, line)
     orch_run = _orchestration(session, workspace)
     run = make_agent_run(
@@ -171,7 +170,7 @@ def test_an_agent_run_gives_up_when_nothing_ahead_finishes_naming_the_holder(
     session, workspace, monkeypatch
 ) -> None:
     line = ScriptedLine(session)
-    line.install(monkeypatch, run_capacity)
+    line.install(monkeypatch, run_wait_log)
     _stalled_line(session, CapacityPool.HOST)
     run = make_agent_run(session, workspace_id=workspace.id, stage_key="survey")
 
@@ -184,7 +183,7 @@ def test_a_stage_waits_out_a_moving_line_for_its_docker_lease(
     session, workspace, monkeypatch
 ) -> None:
     line = ScriptedLine(session)
-    line.install(monkeypatch, stage_docker_capacity)
+    line.install(monkeypatch, run_wait_log)
     _moving_line(session, CapacityPool.DOCKER, line)
     orch_run = _orchestration(session, workspace)
     run = make_agent_run(
@@ -206,7 +205,7 @@ def test_a_stage_waits_out_a_moving_line_for_its_docker_lease(
 
 def test_a_stage_gives_up_when_nothing_ahead_finishes(session, workspace, monkeypatch) -> None:
     line = ScriptedLine(session)
-    line.install(monkeypatch, stage_docker_capacity)
+    line.install(monkeypatch, run_wait_log)
     _stalled_line(session, CapacityPool.DOCKER)
     run = make_agent_run(session, workspace_id=workspace.id, stage_key="e2e")
     stage = WorkflowStageDef(
@@ -476,7 +475,7 @@ def test_an_agent_run_keeps_its_place_behind_a_suite_working_past_the_window(
     session, workspace, watched, monkeypatch
 ) -> None:
     """Nothing ahead ends for 150s against a 60s window; the suite is at work throughout."""
-    watched.install(monkeypatch, run_capacity)
+    watched.install(monkeypatch, run_wait_log)
     watched.hold("pre-push server-tests", _busy, cpus=4, ends=150)
     run = make_agent_run(session, workspace_id=workspace.id, stage_key="survey")
 
@@ -553,7 +552,7 @@ def test_a_docker_stage_keeps_its_place_behind_a_host_suite_at_work(
 ) -> None:
     """A docker claim is charged to the host pool too, so a host suite at work holds
     capacity the stage is waiting for: counting it is the rule, not a leak."""
-    watched.install(monkeypatch, stage_docker_capacity)
+    watched.install(monkeypatch, run_wait_log)
     watched.hold("pre-push server-tests", _busy, cpus=4, ends=150)
     run = make_agent_run(session, workspace_id=workspace.id, stage_key="e2e")
     stage = WorkflowStageDef(

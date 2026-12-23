@@ -89,18 +89,21 @@ class GitChoice(BaseModel):
     reason: str
 
 
-def apple_silicon() -> bool:
-    """Whether the hardware is arm64, asked of the kernel, so a translated process gets it right."""
+def sysctl_flag(name: bytes) -> bool:
+    """Whether the macOS kernel answers ``name`` with 1. False off macOS, and where it has
+    no such name (ENOENT: an Intel Mac has neither arm64 nor Rosetta)."""
     if sys.platform != "darwin":
         return False
     libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
     value = ctypes.c_int(0)
     size = ctypes.c_size_t(ctypes.sizeof(value))
-    # ENOENT is an Intel Mac.
-    found = libc.sysctlbyname(
-        b"hw.optional.arm64", ctypes.byref(value), ctypes.byref(size), None, 0
-    )
+    found = libc.sysctlbyname(name, ctypes.byref(value), ctypes.byref(size), None, 0)
     return found == 0 and value.value == 1
+
+
+def apple_silicon() -> bool:
+    """Whether the hardware is arm64, asked of the kernel, so a translated process gets it right."""
+    return sysctl_flag(b"hw.optional.arm64")
 
 
 class BinaryInspection(BaseModel):

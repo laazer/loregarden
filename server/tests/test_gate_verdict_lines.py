@@ -21,7 +21,7 @@ What these pin:
   zero and a gate that said nothing.
 * **AC10** the same shape over the real dispatcher and the real gates, on a
   fixture branch committing `.py`, `.md` **and** `client/src` changes with a
-  clean tree. All three kinds, because a client-only branch cannot give seven
+  clean tree. All three kinds, because a client-only branch cannot give every gate a
   non-zero counts — the Python and markdown gates would honestly examine zero.
 
 Stubbed where the dispatcher is what is under test, real where the claim is that
@@ -274,7 +274,7 @@ def test_a_run_with_one_silent_gate_never_exits_zero(stubbed: Path) -> None:
 
 @pytest.mark.parametrize("gate", _gates())
 def test_any_single_silent_gate_unavailables_the_run(stubbed: Path, gate: str) -> None:
-    """Parametrized over all seven: a dispatcher that checks the count for the
+    """Parametrized over every gate: a dispatcher that checks the count for the
     gates it was written against and not the rest leaves the same hole in a
     smaller place."""
     result = _run(stubbed, "--repo", "/w", "--scope", "worktree", examined={gate: "none"})
@@ -383,8 +383,8 @@ def _git(repo: Path, *args: str) -> None:
 def three_kinds_repo(tmp_path: Path) -> Path:
     """A branch committing `.py`, `.md` AND `client/src` changes, tree clean.
 
-    All three kinds on purpose: a client-only branch cannot give seven non-zero
-    counts, because the Python and markdown gates would honestly examine zero
+    All three kinds on purpose: a client-only branch cannot give every gate a non-zero
+    non-zero count, because the Python and markdown gates would honestly examine zero
     and the test would be asserting the wrong thing (AC9, not AC10).
 
     Not from a template: it commits twice and the gates read the real
@@ -422,7 +422,7 @@ def three_kinds_repo(tmp_path: Path) -> Path:
     return repo
 
 
-def test_all_seven_real_gates_report_a_non_zero_count(three_kinds_repo: Path) -> None:
+def test_every_real_gate_reports_a_non_zero_count(three_kinds_repo: Path) -> None:
     """The end-to-end claim, and the one a stub cannot make: at the scope the
     orchestration transition gate uses, over a branch whose work is committed,
     no dispatched gate goes silent."""

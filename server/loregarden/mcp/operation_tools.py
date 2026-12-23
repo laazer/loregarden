@@ -56,6 +56,8 @@ OPERATION_TOOLS: Mapping[str, OperationId] = {
     McpTool.RESEARCH_RECORD.value: OperationId.RESEARCH_RECORD,
     # What the shared UI library provides, asked rather than injected.
     McpTool.LIST_BLOCKS.value: OperationId.BLOCK_CATALOG_READ,
+    # Finding code by name, then reading whole files against the run's budget.
+    McpTool.FIND_CODE.value: OperationId.CODE_RETRIEVE,
     # Memory, docker capacity, disk, GitHub issues, organization.
     McpTool.MEMORY_STATUS.value: OperationId.MEMORY_STATUS,
     McpTool.CREATE_MEMORY_RELATION.value: OperationId.MEMORY_RELATION_CREATE,

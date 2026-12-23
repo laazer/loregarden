@@ -43,6 +43,7 @@ from loregarden.services.review_config import (
     choose_target,
     load_review_config,
 )
+from loregarden.services.tree_preparation import prepare_tree
 from loregarden.services.workspace_paths import resolve_workspace_root
 from pydantic import BaseModel, Field
 
@@ -110,7 +111,13 @@ def resolve_ref_sha(repo_root: Path, ref: str) -> str:
 
 
 def checkout_review_worktree(workspace: Workspace, ref: str) -> tuple[Path, str]:
-    """The review worktree, detached at ``ref``'s tip, created on first use."""
+    """The review worktree, detached at ``ref``'s tip and prepared, created on first use.
+
+    Prepared as a ticket tree is (`tree_preparation`), so a review build and a
+    preview server start with the dependencies and environments the ref needs.
+    A workspace's ``prepare`` step still runs after this, for what only the
+    build knows about (an asset import, a code generator).
+    """
     repo_root = resolve_workspace_root(workspace)
     sha = resolve_ref_sha(repo_root, ref)
     path = review_worktree_path(workspace)
@@ -119,6 +126,7 @@ def checkout_review_worktree(workspace: Workspace, ref: str) -> tuple[Path, str]
         result = _git(repo_root, "worktree", "add", "--detach", str(path), sha)
         if result.returncode != 0:
             raise LaunchError(f"git worktree add failed: {result.stderr.strip()}")
+        prepare_tree(repo_root, path, workspace)
         return path, sha
     if not (path / ".git").exists():
         raise LaunchError(f"{path} exists but is not a git worktree; move it aside")
@@ -127,6 +135,9 @@ def checkout_review_worktree(workspace: Workspace, ref: str) -> tuple[Path, str]
     result = _git(path, "checkout", "--detach", "--force", sha)
     if result.returncode != 0:
         raise LaunchError(f"git checkout {sha[:10]} failed: {result.stderr.strip()}")
+    # Every move: a lockfile the new ref changed is installed before the build
+    # runs; an unchanged one costs a hash (`tree_preparation`).
+    prepare_tree(repo_root, path, workspace)
     return path, sha
 
 

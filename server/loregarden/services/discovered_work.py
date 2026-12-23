@@ -17,6 +17,7 @@ The decision itself, and the round that asks for it, are `scope_round`'s.
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator, Sequence
 
 from loregarden.models.domain import AgentRun, FindingDecision, Ticket, TicketDiscovery
 from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
@@ -58,11 +59,58 @@ def held_out_ids():
     )
 
 
+#: Batched ``IN (...)`` reads chunk here. SQLite's bound-parameter limit is 999 and
+#: `workflow_service._ID_CHUNK` sets the precedent for staying well inside it; this
+#: sits lower still so a chunk of ids *plus* `held_out_ids`' own bound value fits
+#: inside the 400 one statement is budgeted (lg-carry-product-3348).
+ID_CHUNK = 300
+
+
+def in_chunks(ids: Sequence[str]) -> Iterator[list[str]]:
+    """``ids``, deduplicated and emptied of blanks, in :data:`ID_CHUNK` batches.
+
+    Yields nothing for no ids, so a caller cannot emit the ``IN ()`` no index serves.
+    """
+    unique = [value for value in dict.fromkeys(ids) if value]
+    for start in range(0, len(unique), ID_CHUNK):
+        yield unique[start : start + ID_CHUNK]
+
+
+def owned_children_of(parent_ids: Sequence[str]):
+    """The one where-clause: children of these parents, minus held-out findings.
+
+    :func:`owned_children` and :func:`owned_children_by_parent` both read it from
+    here rather than restating it, so "whose children are the parent's work" has
+    one definition and a grouped read cannot drift into waiting on an undecided
+    finding (lg-carry-product-3348).
+    """
+    return select(Ticket).where(
+        col(Ticket.parent_ticket_id).in_(list(parent_ids)),
+        col(Ticket.id).not_in(held_out_ids()),
+    )
+
+
 def owned_children(parent_id: str):
     """A ``select(Ticket)`` of the children that are the parent's work."""
-    return select(Ticket).where(
-        Ticket.parent_ticket_id == parent_id, col(Ticket.id).not_in(held_out_ids())
-    )
+    return owned_children_of([parent_id])
+
+
+def owned_children_by_parent(
+    session: Session, parent_ids: Sequence[str]
+) -> dict[str, list[Ticket]]:
+    """:func:`owned_children` for many parents at once, grouped by parent id.
+
+    One chunked read instead of one read per parent: the Ticket Studio commit's
+    review pass asked this of 121 candidates one at a time. Every id in
+    ``parent_ids`` gets an entry, so a parent with no owned children is an empty
+    list rather than a miss the caller re-queries.
+    """
+    grouped: dict[str, list[Ticket]] = {parent_id: [] for parent_id in parent_ids}
+    for chunk in in_chunks(parent_ids):
+        for child in session.exec(owned_children_of(chunk)).all():
+            if child.parent_ticket_id is not None:
+                grouped.setdefault(child.parent_ticket_id, []).append(child)
+    return grouped
 
 
 def has_owned_children(session: Session, parent_id: str) -> bool:

@@ -36,22 +36,8 @@ export function CanarySection({ workspaceSlug }: CanarySectionProps) {
   const shown = showAll ? nights : nights.slice(0, RECENT_NIGHTS);
   const earlier = nights.length - RECENT_NIGHTS;
 
-  return (
-    <DashboardSection
-      id="wsd-canary"
-      title="Nightly canary"
-      count={nights.length > 0 ? `${passed} of ${nights.length} passed` : undefined}
-      queries={[query]}
-      errorTitle="Could not read the canary history"
-      empty={nights.length === 0}
-      emptyMessage={
-        off ??
-        `No canary has run here yet. Each night at ${canaryStartTime(history?.utc_hour ?? 7)} one small ticket runs ` +
-          "through this workspace's whole workflow, so a broken stage shows up here before a real ticket meets it."
-      }
-      skeletonRows={3}
-    >
-      {off ? <p className="wsd-section-empty">{off} The nights below are the ones that ran.</p> : null}
+  const table = (
+    <>
       <div className="wsd-table-wrap">
         <table className="wsd-table">
           <caption className="visually-hidden">Nightly canaries, newest first</caption>
@@ -108,6 +94,37 @@ export function CanarySection({ workspaceSlug }: CanarySectionProps) {
           {showAll ? "Show the last week only" : `Show ${earlier} earlier nights`}
         </Button>
       ) : null}
+    </>
+  );
+
+  return (
+    <DashboardSection
+      id="wsd-canary"
+      title="Nightly canary"
+      count={off ? "off" : nights.length > 0 ? `${passed} of ${nights.length} passed` : undefined}
+      queries={[query]}
+      errorTitle="Could not read the canary history"
+      empty={nights.length === 0}
+      emptyMessage={
+        off ??
+        `No canary has run here yet. Each night at ${canaryStartTime(history?.utc_hour ?? 7)} one small ticket runs ` +
+          "through this workspace's whole workflow, so a broken stage shows up here before a real ticket meets it."
+      }
+      skeletonRows={3}
+    >
+      {off ? (
+        <>
+          <p className="wsd-section-empty">{off}</p>
+          <details className="mq-landed">
+            <summary>
+              Past nights ({passed} of {nights.length} passed)
+            </summary>
+            {table}
+          </details>
+        </>
+      ) : (
+        table
+      )}
     </DashboardSection>
   );
 }

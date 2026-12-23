@@ -3,13 +3,12 @@
 The agent drafts the whole tree with `loregarden_propose_ticket_plan`; the row is
 the draft the chat's `ticket_plan` card reads, edits and commits. Nothing here is
 a ticket until the operator presses Create: that commit is
-`services.tickets.studio_plan_commit.commit_plan`, the same resumable commit
-Ticket Studio used, writing its ledger into ``commit_ledger_json`` as each item
+`services.tickets.studio_plan_commit.PlanCommit.run`, the resumable commit,
+writing its ledger into ``commit_ledger_json`` as each item
 and edge lands.
 
 The draft, its documents and the plan's workspaces are JSON columns of the
-Ticket Studio schemas (`TicketStudioDraftItem`, `TicketStudioPlanDocument`), so
-one validator and one commit serve both until Ticket Studio is removed.
+schemas in ``ticket_plan_schemas`` (`TicketPlanDraftItem`, `TicketPlanDocument`).
 """
 
 from __future__ import annotations

@@ -1,5 +1,5 @@
 /* Shared Baxter-first chat look. Used by StudioChat, CopilotDock, Triage,
-   Ticket Studio, Home, and the main /chat page. Their ground is the app's
+   Home, and the main /chat page. Their ground is the app's
    (.app-ambient), so none paints a background of its own. */
 
 /* Width budgets for chat UI primitives. A surface that has room to spare (the full-page

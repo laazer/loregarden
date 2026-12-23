@@ -354,9 +354,7 @@ def test_thread_key_is_session_ticket_or_slug_unit_separator_branch(ticket, work
     )
 
 
-def test_thread_key_rejects_studio_and_planner():
-    with pytest.raises(ValueError):
-        thread_key(ChatSurface.TICKET_STUDIO, ticket_id="nope")
+def test_thread_key_rejects_the_planner():
     with pytest.raises(ValueError):
         thread_key(ChatSurface.INITIATIVE_PLANNER, ticket_id="nope")
 
@@ -1613,7 +1611,6 @@ _BOOT_REAPERS = (
     "fail_interrupted_triage_turns",
     "fail_interrupted_branch_triage_turns",
     "fail_interrupted_baxter_chat_turns",
-    "fail_interrupted_studio_turns",
     "fail_interrupted_planner_turns",
     "fail_interrupted_asides",
 )
@@ -2251,8 +2248,8 @@ def test_switching_home_archive_sessions_does_not_cancel_the_wait_left_behind(
 # ---- Drive off: a Drive wake's chain stops waking its thread ----------------
 
 DRIVE_OFF_COPY = (
-    "Drive is off, so {command} finishing did not start another turn here "
-    "— turn Drive on, or ask here. Its log is {log_path}."
+    "“Wake Baxter when work stalls” is off, so {command} finishing did not start "
+    "another turn here — turn it on, or ask here. Its log is {log_path}."
 )
 
 

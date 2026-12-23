@@ -24,8 +24,9 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
+from typing import Any
 
-from loregarden.models.domain import Ticket, Workspace
+from loregarden.models.domain import GateOutcome, Ticket, Workspace
 from loregarden.services.branch_names import resolve_ticket_branch
 from loregarden.services.canary_guard import canary_refusal
 from loregarden.services.git.git_automation_config import (
@@ -46,7 +47,13 @@ from loregarden.services.git.git_merge_noco import (
     rev,
 )
 from loregarden.services.integration_branch_moves import mover
-from loregarden.services.land_verification import LandVerifier, VerifyOutcome, land_verifier
+from loregarden.services.land_verification import (
+    LandVerifier,
+    VerifyOutcome,
+    current_inputs,
+    land_verifier,
+    verdict_words,
+)
 from loregarden.services.landing_carried_work import empty_landing
 from loregarden.services.landing_race import (
     LANDING_SWAP_ATTEMPTS,
@@ -54,7 +61,7 @@ from loregarden.services.landing_race import (
     lost_to_a_sibling,
     remerge_conflicted,
 )
-from loregarden.services.landing_refused import Refusal, refusal_at_tips
+from loregarden.services.landing_refused import Refusal, candidate_tips, refusal_at_tips
 from loregarden.services.landing_state import land, record_land_verification
 from loregarden.services.landing_uncommitted import describe_uncommitted, uncommitted_at_landing
 from loregarden.services.target_branch import (
@@ -64,6 +71,7 @@ from loregarden.services.target_branch import (
     target_branch_name,
 )
 from loregarden.services.tickets.ticket_worktree import resolve_ticket_root
+from loregarden.services.tree_publish_owner import landing_owns_its_publish
 from loregarden.services.work_landed import landing_commit
 from loregarden.services.workspace_paths import resolve_workspace_root
 from loregarden.services.worktree_receipt import landing_on_record
@@ -108,9 +116,28 @@ class LandResult:
     def conflicted(self) -> bool:
         return bool(self.conflicted_files)
 
+    def payload(self) -> dict[str, Any]:
+        """The landing as JSON: what `TICKET_LANDED` records and the land tool
+        returns, one shape so a reader of either sees the same keys."""
+        return {
+            "ok": self.ok,
+            "branch": self.branch,
+            "target": self.target,
+            "landed_sha": self.landed_sha,
+            "skipped": self.skipped.value if self.skipped else "",
+            "conflicted_files": list(self.conflicted_files),
+            "detail": self.detail,
+        }
+
 
 def _filing(
-    session: Session, ticket: Ticket, verifier: LandVerifier, *, branch: str, target: str
+    session: Session,
+    ticket: Ticket,
+    verifier: LandVerifier,
+    *,
+    branch: str,
+    target: str,
+    repo_root: Path,
 ) -> Callable[[str], VerifyOutcome]:
     """The verify `merge_tips` calls, filing each verdict as a receipt as it is given.
 
@@ -118,12 +145,24 @@ def _filing(
     a process killed after the ref moved lost a passing verdict for good, and
     the re-land, finding the branch contained, could only file `disabled`. A
     verdict whose ref then never moves (a refusal, a lost race) keeps its receipt.
+
+    The candidate's two parents are read HERE, where it certainly still exists,
+    and filed on the receipt: nothing references a refused candidate, so `git
+    gc` prunes it, and a refusal whose tips can no longer be read is retried at
+    those same tips forever.
     """
 
     def verify(candidate: str) -> VerifyOutcome:
         outcome = verifier(candidate)
         record_land_verification(
-            session, ticket, branch=branch, target=target, candidate_sha=candidate, outcome=outcome
+            session,
+            ticket,
+            branch=branch,
+            target=target,
+            candidate_sha=candidate,
+            outcome=outcome,
+            inputs=verifier.inputs,
+            tips=candidate_tips(repo_root, candidate),
         )
         return outcome
 
@@ -211,7 +250,8 @@ def land_ticket(session: Session, ticket: Ticket, workspace: Workspace) -> LandR
             target=target_branch_name(session, ticket, workspace),
             detail=refused,
         )
-    return _land(session, ticket, workspace)
+    with landing_owns_its_publish():
+        return _land(session, ticket, workspace)
 
 
 def _land(session: Session, ticket: Ticket, workspace: Workspace) -> LandResult:
@@ -273,7 +313,9 @@ def _land(session: Session, ticket: Ticket, workspace: Workspace) -> LandResult:
         source=branch,
         subject=subject,
         verify=(
-            _filing(session, ticket, verification, branch=branch, target=target)
+            _filing(
+                session, ticket, verification, branch=branch, target=target, repo_root=repo_root
+            )
             if verification is not None
             else None
         ),
@@ -383,11 +425,16 @@ def _ready_to_merge(
     failed = _refresh_branch(repo_root, branch, target)
     if failed is not None:
         return failed
-    return _refusal_standing(session, ticket, repo_root, branch, target)
+    return _refusal_standing(session, ticket, workspace, repo_root, branch, target)
 
 
 def _refusal_standing(
-    session: Session, ticket: Ticket, repo_root: Path, branch: str, target: str
+    session: Session,
+    ticket: Ticket,
+    workspace: Workspace,
+    repo_root: Path,
+    branch: str,
+    target: str,
 ) -> LandResult | None:
     """A failure, without running the suite, when it already refused these tips.
 
@@ -402,20 +449,36 @@ def _refusal_standing(
     if not target_sha or not source_sha:
         return None
     standing = refusal_at_tips(
-        session, ticket, repo_root, target_sha=target_sha, source_sha=source_sha
+        session,
+        ticket,
+        repo_root,
+        target_sha=target_sha,
+        source_sha=source_sha,
+        inputs=lambda: current_inputs(session, ticket, workspace),
     )
     if standing is None:
         return None
+    # The verdict leads: the teaser shows the first line, and "never ran" and
+    # "failed" go to different people (lg-build-verification-2758).
+    verdict = verdict_words(standing.outcome).capitalize()
+    remedy = (
+        "Fix what kept the suite from running (its output says what); the landing is "
+        "retried once any of those changes, or after the unavailable window."
+        if standing.outcome is GateOutcome.UNAVAILABLE
+        else "Commit a fix to the branch (or change whichever of those was wrong) and land "
+        "again; re-running the suite on the same inputs cannot answer differently."
+    )
     return LandResult(
         ok=False,
         branch=branch,
         target=target,
         detail=(
-            f"Land verification already refused {branch} at {source_sha[:12]} onto {target} at "
-            f"{target_sha[:12]}, and neither has moved since. Its output is the latest Land "
-            "verification receipt on the Outputs tab. Commit a fix to the branch (or let the "
-            "target move) and land again; re-running the suite on the same tree cannot "
-            "answer differently."
+            f"{verdict}: land verification already refused {branch} at {source_sha[:12]} onto "
+            f"{target} at {target_sha[:12]}, and nothing it ran on has changed since: neither "
+            "tip, nor the verify commands, the fix-coverage record, the worktree setup, "
+            "loregarden's tree preparation, the primary checkout's installs or the machine's "
+            "tools. Its output is the latest Land verification receipt on the Outputs tab. "
+            f"{remedy}"
         ),
         verification_refusal=_standing_verdict(standing),
     )
@@ -491,7 +554,12 @@ def landing_would_succeed(session: Session, ticket: Ticket, workspace: Workspace
         # clean, and `land_ticket` would refuse it again.
         return False
     standing = refusal_at_tips(
-        session, ticket, repo_root, target_sha=target_sha, source_sha=source_sha
+        session,
+        ticket,
+        repo_root,
+        target_sha=target_sha,
+        source_sha=source_sha,
+        inputs=lambda: current_inputs(session, ticket, workspace),
     )
     if standing is not None:
         # The same again (2284): land verification already refused this exact

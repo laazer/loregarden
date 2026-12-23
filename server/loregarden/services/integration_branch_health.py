@@ -39,7 +39,7 @@ from loregarden.services.active_workspaces import active_workspaces
 from loregarden.services.drain import is_draining, refuse_reason
 from loregarden.services.git.git_automation_config import base_branch
 from loregarden.services.git.git_merge_noco import MergeOutcome, merge_preview
-from loregarden.services.git.git_subprocess import run_git
+from loregarden.services.git.integration_tips import integration_tips
 from loregarden.services.integration_conflict_card import (
     CONFLICT_CARD_PREFIX,
     clear_integration_conflict,
@@ -75,31 +75,6 @@ class BranchHealth:
     conflicted_files: tuple[str, ...]
 
 
-def integration_tips(repo_root: Path, base: str) -> dict[str, str]:
-    result = run_git(
-        [
-            "for-each-ref",
-            "--format=%(refname:short) %(objectname)",
-            f"refs/heads/{INTEGRATION_PREFIX}",
-            f"refs/heads/{base}",
-        ],
-        cwd=str(repo_root),
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    if result.returncode != 0:
-        raise RuntimeError(
-            f"git for-each-ref failed in {repo_root}: "
-            f"{(result.stderr or result.stdout or '').strip()}"
-        )
-    tips: dict[str, str] = {}
-    for line in result.stdout.splitlines():
-        name, _, sha = line.rpartition(" ")
-        tips[name] = sha
-    return tips
-
-
 def tree_roots(session: Session, workspace: Workspace, slugs: list[str]) -> dict[str, Ticket]:
     """Each slug's root ticket. `integration_branch_for` uses the external id,
     or the first 8 characters of the id when there is none."""
@@ -122,6 +97,41 @@ def tree_roots(session: Session, workspace: Workspace, slugs: list[str]) -> dict
         if by_id is not None and not by_id.external_id.strip():
             found[slug] = by_id
     return found
+
+
+@dataclass(frozen=True)
+class LiveTrees:
+    """A workspace's integration branches, read with its base at one instant."""
+
+    repo_root: Path
+    base: str
+    base_sha: str
+    #: ``(branch, tip, root)`` by branch name, for each branch a root ticket
+    #: here is keyed by: a branch with none is not a tree this control plane runs.
+    trees: tuple[tuple[str, str, Ticket], ...]
+
+
+def live_trees(session: Session, workspace: Workspace) -> LiveTrees | None:
+    """The trees in ``workspace`` to compare with its base; None when there are none.
+
+    None too when the workspace is not a git repository or its base has no
+    local tip: there is nothing to compare against.
+    """
+    repo_root = resolve_workspace_root(workspace)
+    if not (repo_root / ".git").exists():
+        return None
+    base = base_branch(workspace)
+    tips = integration_tips(repo_root, base)
+    base_sha = tips.pop(base, "")
+    if not base_sha or not tips:
+        return None
+    roots = tree_roots(session, workspace, [b.removeprefix(INTEGRATION_PREFIX) for b in tips])
+    trees = tuple(
+        (branch, sha, root)
+        for branch, sha in sorted(tips.items())
+        if (root := roots.get(branch.removeprefix(INTEGRATION_PREFIX))) is not None
+    )
+    return LiveTrees(repo_root, base, base_sha, trees)
 
 
 def preview_refresh(repo_root: Path, branch_sha: str, base_sha: str) -> MergeOutcome:
@@ -191,23 +201,15 @@ def refuse_closing_conflicted(session: Session, approval: Approval) -> None:
 
 def check_workspace(session: Session, workspace: Workspace) -> list[BranchHealth]:
     """Preview every live tree's refresh in ``workspace``; file or close cards."""
-    repo_root = resolve_workspace_root(workspace)
-    if not (repo_root / ".git").exists():
+    found = live_trees(session, workspace)
+    if found is None:
         return []
-    base = base_branch(workspace)
-    tips = integration_tips(repo_root, base)
-    base_sha = tips.pop(base, "")
-    if not base_sha or not tips:
-        return []
-    slugs = [name.removeprefix(INTEGRATION_PREFIX) for name in tips]
-    roots = tree_roots(session, workspace, slugs)
+    repo_root, base, base_sha = found.repo_root, found.base, found.base_sha
 
     report: list[BranchHealth] = []
-    for branch, branch_sha in sorted(tips.items()):
-        root = roots.get(branch.removeprefix(INTEGRATION_PREFIX))
-        # A branch with no root ticket here is not a tree this control plane
-        # runs, and a finished tree's branch is never cut from again.
-        if root is None or root.state in CLOSED_TICKET_STATES:
+    for branch, branch_sha, root in found.trees:
+        # A finished tree's branch is never cut from again.
+        if root.state in CLOSED_TICKET_STATES:
             continue
         outcome = preview_refresh(repo_root, branch_sha, base_sha)
         if outcome.conflicted:

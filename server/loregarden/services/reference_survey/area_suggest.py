@@ -28,9 +28,9 @@ from loregarden.services.cli_agent_runner import (
     run_cli_agent_turn,
     stub_response,
 )
+from loregarden.services.json_reply import extract_json_block
 from loregarden.services.reference_survey.areas import AreaView, list_areas
 from loregarden.services.reference_survey.schemas import MAX_BULK_URLS
-from loregarden.services.tickets.ticket_studio_service import extract_json_block
 from loregarden.services.triage_service import TRIAGE_AGENT_ID
 from loregarden.services.workspace_paths import workspace_repo_exists
 from pydantic import BaseModel, Field, ValidationError

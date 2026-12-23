@@ -10,8 +10,8 @@ That was fifteen identical lines in two services. It lives here now because a
 third surface asking the same question should not have to copy it a second time.
 
 Deliberately *not* generalised past that: settling the pending row is each
-surface's own, because the row is in each surface's own table, and Ticket Studio
-has no run to cancel at all — its turn is an in-process model call. A helper
+surface's own, because the row is in each surface's own table, and a surface
+whose turn is an in-process model call has no run to cancel at all. A helper
 that pretended those were the same shape would take callbacks for every part
 that differs and share only its name.
 """

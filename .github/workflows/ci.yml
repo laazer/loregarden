@@ -136,6 +136,18 @@ jobs:
         working-directory: client
         run: npm ci
 
+      # The shard runner's speed on fixed work, and its CPU, so the 30-minute
+      # ceiling can tell a slow runner from a slower suite
+      # (.github/scripts/server_ceiling.py). A failure here only leaves the
+      # ceiling without that reading, which its output says.
+      - name: Runner benchmark
+        continue-on-error: true
+        run: |
+          mkdir -p ../.profile
+          node ../.github/scripts/runner_bench.mjs > ../.profile/server-runner.json
+          cpu=$(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 | xargs)
+          printf '{"cpu": "%s", "cpus": %s}\n' "$cpu" "$(nproc)" > ../.profile/server-machine.json
+
       # A runner can stop for minutes: on 2026-11-23 all four workers stalled at
       # once and the four tests they held failed together at 182-187s, under the
       # tighter ceiling in force then. The per-test ceiling is set once, in
@@ -152,7 +164,9 @@ jobs:
             --shard ${{ matrix.shard }} --of ${{ strategy.job-total }})
           started=$(date +%s)
           set +e
-          uv run pytest -q -n auto $files
+          # loadgroup: a module marked `xdist_group` runs on one worker, so its
+          # module fixture is built once, not once per worker that runs its tests.
+          uv run pytest -q -n auto --dist loadgroup $files
           code=$?
           set -e
           mkdir -p ../.profile
@@ -174,6 +188,8 @@ jobs:
           path: |
             .profile/server.json
             .profile/server-wall.json
+            .profile/server-runner.json
+            .profile/server-machine.json
           if-no-files-found: error
 
   # The check main's ruleset requires by name. `always()` with no `!cancelled()`:
@@ -355,12 +371,13 @@ jobs:
           --summary "$GITHUB_STEP_SUMMARY"
 
       # A hard ceiling, not a trend: every shard's pytest wall time, and all shards
-      # together (about what one runner would take), must stay within 30 minutes.
+      # together (about what one runner would take), must stay within 30 minutes,
+      # each read at a fast runner's speed against main's stored baseline.
       - name: Server wall time (30-minute ceiling)
         if: ${{ !cancelled() }}
         run: >-
           uv run --project server python .github/scripts/suite_timing.py ceiling
-          --profiles .profile
+          --profiles .profile --repo "$GITHUB_REPOSITORY" --work .timing/ceiling
 
   gates:
     name: Workspace gates (PR diff)

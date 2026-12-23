@@ -31,6 +31,7 @@ from loregarden.models.domain.enums_exit_actions import (
 from loregarden.models.domain.review_surface_enums import VisualReviewSurface
 from loregarden.models.domain.stage_input_enums import StageInput
 from loregarden.models.domain.start_hold import StartHold, ValidationReference
+from loregarden.models.domain.wait_tables import ParkWait
 from loregarden.models.domain.work_item_types import WorkItemType
 from loregarden.models.domain.work_kinds import WorkKind
 from pydantic import ConfigDict, model_validator
@@ -66,6 +67,11 @@ class ParallelAgentSpec(SQLModel):
     #: Explicit price, overriding the named size; see `WorkflowStageDef`.
     docker_cpus: float = 0.0
     docker_memory_mb: int = 0
+    #: Repo-relative prefixes this lane is for. When non-empty, the lane is
+    #: dispatched only if the ticket's recorded diff touches one of them, and
+    #: recorded on the stage as skipped otherwise. Empty means always dispatched.
+    #: See `services.review_dispatch`.
+    dispatch_when_paths: list[str] = Field(default_factory=list)
 
 
 from loregarden.models.domain.schemas_exit_actions import (  # noqa: E402
@@ -404,6 +410,9 @@ class TicketDetail(TicketSummary):
     admission: dict | None = None
     description: str
     acceptance_criteria: list[str]
+    #: Each criterion's stable id, in the same order: an editor sends them back
+    #: beside the criteria so a reworded one keeps its id.
+    acceptance_criterion_ids: list[str] = Field(default_factory=list)
     #: The subset of `acceptance_criteria` an operator has checked off.
     checked_acceptance_criteria: list[str]
     #: What the spec ruled out of scope, each with its reason.
@@ -863,6 +872,11 @@ class UpdateTicketRequest(SQLModel):
     description: str | None = None
     #: Replaces the stored list; omit to leave it alone, [] to clear it.
     acceptance_criteria: list[str] | None = None
+    #: The id each of `acceptance_criteria` was read with, in the same order
+    #: (None for a new one), so a reworded criterion keeps its identity and its
+    #: earlier proof reads as stale rather than vanishing. Only with
+    #: `acceptance_criteria`, aligned to the list as normalized.
+    acceptance_criterion_ids: list[str | None] | None = None
     #: Replaces which criteria are checked off; omit to leave them alone. Any
     #: text the ticket's criteria do not contain is dropped.
     checked_acceptance_criteria: list[str] | None = None
@@ -873,6 +887,9 @@ class UpdateTicketRequest(SQLModel):
     #: Replaces the stored tags; omit to leave them alone, [] to clear them.
     tags: list[str] | None = None
     state: TicketState | None = None
+    #: What the ticket waits for; required with ``state=parked``, and alone on a
+    #: ticket already parked it replaces the open wait (`ticket_waits`).
+    wait: ParkWait | None = None
     #: Move this work item under a different parent. Omit to leave it alone;
     #: "" detaches it (only legal for a milestone). `None` cannot mean "detach"
     #: here because this model uses None for "not supplied" throughout.

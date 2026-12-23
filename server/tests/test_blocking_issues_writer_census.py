@@ -146,6 +146,13 @@ CENSUS: dict[str, Writer] = {
         "writes to the PARENT, clearing a derived rollup note rather than a classified "
         "block; the parent's own stage cursor is untouched",
     ),
+    "services/tickets/ticket_state_service.py::_note_criteria_hold": Writer(
+        NO_CLASSIFIED_BLOCK,
+        1,
+        None,
+        "clears only its own 'Held from done: ' note, which it writes only when no other "
+        "block is recorded, so a stage's classified block never shares the field with it",
+    ),
     "services/orchestration_stage_lifecycle.py::StageLifecycleMixin.advance_stage": Writer(
         EXEMPT_STATUS, 1, StageStatus.DONE, "the pass route sets the card's stage DONE"
     ),
@@ -257,10 +264,10 @@ def test_every_blocking_issues_writer_is_classified():
 
 
 def test_the_census_counts_what_the_grep_counts():
-    """Twenty-eight sites, so a reader can check this against the artifact and
+    """Twenty-nine sites, so a reader can check this against the artifact and
     against `grep -rn 'blocking_issues *= *\"\"' server/loregarden` by hand."""
-    assert sum(writers_in(SOURCE_ROOT).values()) == 28
-    assert sum(w.count for w in CENSUS.values()) == 28
+    assert sum(writers_in(SOURCE_ROOT).values()) == 29
+    assert sum(w.count for w in CENSUS.values()) == 29
 
 
 def test_the_two_writers_ac11_names_are_the_detector_s_to_catch():

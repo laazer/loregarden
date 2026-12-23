@@ -3,7 +3,6 @@ import { useEffect, useMemo, useState } from "react";
 
 import {
   api,
-  type StageStatus,
   type TicketDetail,
   type TicketTreeNode,
   type WorkflowReassignmentPreview,
@@ -12,6 +11,7 @@ import {
 import { ticketPullRequestKey } from "../api/ticketPullRequestApi";
 import { type AgentsAssembleOptions, orchestrateBody } from "../components/AgentsAssembleModal";
 import type { StateUpdateDraft } from "../components/UpdateStateModal";
+import { statePatch } from "../lib/stateUpdatePatch";
 import { runtimeFromWorkspace, runtimeSettingsEqual } from "../components/WorkspaceRuntimeFields";
 import { archivedWorkspaceSlugs } from "../lib/archivedWorkspaces";
 import { findTicketTreeNode } from "../lib/parentTicketTree";
@@ -220,24 +220,7 @@ export function useTicketWork(ticketId: string | null) {
     meta: { errorTitle: "Update ticket state" },
     mutationFn: async ({ draft, original }: { draft: StateUpdateDraft; original: StateUpdateDraft }) => {
       if (!ticketId) return;
-      const patch: Parameters<typeof api.updateTicket>[1] = {};
-      if (draft.state !== original.state) {
-        patch.state = draft.state;
-        patch.auto_state = false;
-      } else if (draft.stateLocked !== original.stateLocked) {
-        patch.auto_state = !draft.stateLocked;
-      }
-      if (draft.workflowStageKey !== original.workflowStageKey) {
-        patch.workflow_stage_key = draft.workflowStageKey;
-      }
-      if (draft.workflowStageStatus !== original.workflowStageStatus) {
-        patch.workflow_stage_status = draft.workflowStageStatus;
-      }
-      const stageUpdates: Record<string, StageStatus> = {};
-      for (const [key, status] of Object.entries(draft.stageStatuses)) {
-        if (original.stageStatuses[key] !== status) stageUpdates[key] = status;
-      }
-      if (Object.keys(stageUpdates).length > 0) patch.stage_updates = stageUpdates;
+      const patch = statePatch(draft, original);
       if (Object.keys(patch).length > 0) await api.updateTicket(ticketId, patch);
     },
     onSuccess: () => {

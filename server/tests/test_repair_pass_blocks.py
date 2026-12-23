@@ -360,14 +360,14 @@ def test_this_census_can_fail(tmp_path):
 
 
 def test_this_change_adds_no_blocking_issues_writer_and_amends_the_one_it_reaches():
-    """C9. The census stays at 28, and the `_advance_clean_exit` entry's `why` —
+    """C9. The census stays at 29 (28 then, and derive's criteria hold since), and the `_advance_clean_exit` entry's `why` —
     which reads `the OUTLIVES_ITS_STAGE arm, not a re-entry` — says which arm now
     closes the decision card, rather than leaving the EXEMPT_STATUS reason stale.
     """
     from tests.test_blocking_issues_writer_census import CENSUS, writers_in
     from tests.test_blocking_issues_writer_census import SOURCE_ROOT as CENSUS_ROOT
 
-    assert sum(writers_in(CENSUS_ROOT).values()) == 28
+    assert sum(writers_in(CENSUS_ROOT).values()) == 29
     why = CENSUS["services/runs/run_completion.py::_advance_clean_exit"].why
     assert "repair" in why, why
 

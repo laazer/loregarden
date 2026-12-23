@@ -112,8 +112,12 @@ def test_the_patch_model_adds_only_the_token() -> None:
     callers; a field there that the applier never reads would read as supported
     on paths where it does nothing.
     """
-    parent = set(UpdateTicketRequest.model_fields)
     child = {field.alias or name for name, field in TicketPatchRequest.model_fields.items()}
+    # `wait` is the parsed park wait (lg-living-map-3460): a caller reaches it through
+    # these flat keys, which the operation turns into one `ParkWait`.
+    wait_keys = {"wait_reason", "wake_at", "waits_for", "wait_kind"}
+    assert wait_keys <= child, "the page must be able to say what a parked ticket waits for"
+    parent = (set(UpdateTicketRequest.model_fields) - {"wait"}) | wait_keys
 
     assert parent < child, "the patch model must carry every field a caller can already send"
     assert child - parent == {"expected_revision"}

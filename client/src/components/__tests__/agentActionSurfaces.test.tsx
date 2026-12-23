@@ -11,7 +11,6 @@ import { MemoryRouter } from "react-router-dom";
 
 import { uiActionRegistry } from "../../lib/agentActions/registry";
 import { DashboardWorkspacesPane } from "../dashboard/DashboardWorkspacesPane";
-import { ReferenceRepoPicker } from "../studio/ReferenceRepos";
 import { WorkspacesTab } from "../workspaces/WorkspacesTab";
 
 const api = {
@@ -19,9 +18,6 @@ const api = {
   archiveWorkspace: jest.fn(),
   restoreWorkspace: jest.fn(),
   setWorkspaceTemplate: jest.fn(),
-  referenceRepos: jest.fn(),
-  addReferenceRepo: jest.fn(),
-  syncReferenceRepo: jest.fn(),
 };
 
 jest.mock("../../api/client", () => ({
@@ -66,9 +62,6 @@ beforeEach(() => {
   api.archiveWorkspace.mockImplementation(async (slug: string) => summary(slug, true));
   api.restoreWorkspace.mockImplementation(async (slug: string) => summary(slug, false));
   api.setWorkspaceTemplate.mockResolvedValue({});
-  api.referenceRepos.mockResolvedValue([{ id: "repo-1", url: "https://example.com/r.git", name: "r" }]);
-  api.addReferenceRepo.mockResolvedValue({ id: "repo-2", url: "https://example.com/new.git" });
-  api.syncReferenceRepo.mockResolvedValue({ id: "repo-1", url: "https://example.com/r.git" });
 });
 
 afterEach(() => expect(uiActionRegistry.available()).toEqual([]));
@@ -146,46 +139,3 @@ describe("workspace.set_workflow", () => {
   });
 });
 
-describe("reference_repo.add / reference_repo.sync", () => {
-  it("adds to the open picker's workspace, and syncs a repo it lists", async () => {
-    const onChange = jest.fn();
-    const view = wrap(<ReferenceRepoPicker workspaceSlug="alpha" selectedIds={[]} onChange={onChange} />);
-    await waitFor(() => expect(api.referenceRepos).toHaveBeenCalled());
-
-    await act(() =>
-      uiActionRegistry.run("reference_repo.add", { workspace_slug: "alpha", url: " https://example.com/new.git " }),
-    );
-    expect(api.addReferenceRepo).toHaveBeenCalledWith({
-      workspace_slug: "alpha",
-      url: "https://example.com/new.git",
-      notes: "",
-    });
-    expect(onChange).toHaveBeenCalledWith(["repo-2"]);
-
-    await waitFor(async () =>
-      expect(await uiActionRegistry.run("reference_repo.sync", { reference_repo_id: "repo-1" })).toEqual({
-        reference_repo_id: "repo-1",
-        url: "https://example.com/r.git",
-      }),
-    );
-    view.unmount();
-  });
-
-  it("refuses another workspace, a repo it does not list, and everything while disabled", async () => {
-    const view = wrap(<ReferenceRepoPicker workspaceSlug="alpha" selectedIds={[]} onChange={() => {}} />);
-    await waitFor(() => expect(api.referenceRepos).toHaveBeenCalled());
-    await expect(
-      uiActionRegistry.run("reference_repo.add", { workspace_slug: "beta", url: "https://x" }),
-    ).rejects.toThrow("this picker is for alpha, not beta");
-    await expect(uiActionRegistry.run("reference_repo.sync", { reference_repo_id: "repo-9" })).rejects.toThrow(
-      "no reference repo repo-9",
-    );
-    expect(api.addReferenceRepo).not.toHaveBeenCalled();
-    expect(api.syncReferenceRepo).not.toHaveBeenCalled();
-    view.unmount();
-
-    const disabled = wrap(<ReferenceRepoPicker workspaceSlug="alpha" selectedIds={[]} onChange={() => {}} disabled />);
-    expect(uiActionRegistry.available()).toEqual([]);
-    disabled.unmount();
-  });
-});

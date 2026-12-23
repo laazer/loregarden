@@ -122,6 +122,8 @@ class MergeQueueStopReason(StrEnum):
     TREE_MISMATCH = "tree_mismatch"
     #: GitHub refused the merge call and the base had not moved.
     MERGE_REFUSED = "merge_refused"
+    #: The merge call kept getting a 5xx or no connection; the PR is still open.
+    MERGE_UNANSWERED = "merge_unanswered"
     #: GitHub accepted the merge and then reported the PR not merged.
     MERGE_UNCONFIRMED = "merge_unconfirmed"
     #: The merge commit's tree is not the tree the checks passed on.

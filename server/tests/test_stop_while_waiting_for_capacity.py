@@ -39,14 +39,13 @@ from loregarden.services.builtin_orchestrator import BuiltinOrchestrator
 from loregarden.services.capacity import capacity_line
 from loregarden.services.capacity.capacity_errors import CapacityWaitStopped
 from loregarden.services.orchestration import OrchestrationService
-from loregarden.services.runs import run_capacity
+from loregarden.services.runs import run_wait_log
 from loregarden.services.runs.run_cancellation import (
     request_cancel,
     request_orchestration_cancel,
 )
 from loregarden.services.runs.run_capacity import host_capacity_for_run
 from loregarden.services.runs.run_lease import RunStoppedBeforeStart, supervised
-from loregarden.services.stages import stage_docker_capacity as stage_docker
 from loregarden.services.stages.stage_docker_capacity import docker_capacity_for_stage
 from loregarden.services.stopped_run_invariant import (
     STOP_HONOURED_WITHIN,
@@ -121,7 +120,7 @@ def test_a_run_stopped_in_the_host_line_leaves_it_at_once(session, monkeypatch) 
         session, workspace_id=workspace.id, stage_key="triage", status=RunStatus.RUNNING
     )
     line = StopInLine(session, run)
-    line.install(monkeypatch, run_capacity)
+    line.install(monkeypatch, run_wait_log)
     _full(session, CapacityPool.HOST)
 
     with pytest.raises(CapacityWaitStopped):
@@ -138,7 +137,7 @@ def test_a_run_stopped_in_the_docker_line_leaves_it_at_once(session, monkeypatch
         session, workspace_id=workspace.id, stage_key="e2e", status=RunStatus.RUNNING
     )
     line = StopInLine(session, run)
-    line.install(monkeypatch, stage_docker)
+    line.install(monkeypatch, run_wait_log)
     _full(session, CapacityPool.DOCKER)
     stage = WorkflowStageDef(
         key="e2e",

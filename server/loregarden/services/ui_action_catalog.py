@@ -32,8 +32,6 @@ class UiAction(StrEnum):
     WORKSPACE_ARCHIVE = "workspace.archive"
     WORKSPACE_RESTORE = "workspace.restore"
     WORKSPACE_SET_WORKFLOW = "workspace.set_workflow"
-    REFERENCE_REPO_ADD = "reference_repo.add"
-    REFERENCE_REPO_SYNC = "reference_repo.sync"
     TICKET_START_STAGE = "ticket.start_stage"
     TICKET_STOP = "ticket.stop"
     TICKET_SET_RUNTIME = "ticket.set_runtime"
@@ -94,6 +92,7 @@ class UiPage(StrEnum):
     MACHINE = "machine"
     BRANCH_TRIAGE = "branch-triage"
     REVIEW = "review"
+    SCHEDULE = "schedule"
     MCP = "mcp"
     MEMORY = "memory"
     WORKSPACES = "workspaces"
@@ -155,16 +154,6 @@ class WorkspaceClearUnavailableArgs(_Args):
 class WorkspaceSetWorkflowArgs(_Args):
     workspace_slug: str = Field(min_length=1)
     template: str = Field(min_length=1, description="A workflow template slug.")
-
-
-class ReferenceRepoAddArgs(_Args):
-    workspace_slug: str = Field(min_length=1, description="The workspace whose picker is open.")
-    url: str = Field(min_length=1, description="The repository URL to clone.")
-    notes: str = ""
-
-
-class ReferenceRepoSyncArgs(_Args):
-    reference_repo_id: str = Field(min_length=1)
 
 
 class TicketStartStageArgs(_Args):
@@ -364,20 +353,6 @@ CATALOG: dict[UiAction, UiActionSpec] = {
             "Set a workspace's default workflow template, from the console's workspaces pane.",
             WorkspaceSetWorkflowArgs,
             offered="on the console with that workspace selected (navigate.page dashboard)",
-        ),
-        UiActionSpec(
-            UiAction.REFERENCE_REPO_ADD,
-            UiActionEffect.WRITE,
-            "Clone a repository into the workspace's reference library, from the open picker.",
-            ReferenceRepoAddArgs,
-            offered="while that workspace's reference-repo picker is open in Ticket Studio",
-        ),
-        UiActionSpec(
-            UiAction.REFERENCE_REPO_SYNC,
-            UiActionEffect.WRITE,
-            "Fetch the latest of a reference repository shown in the open picker.",
-            ReferenceRepoSyncArgs,
-            offered="while a reference-repo picker listing it is open in Ticket Studio",
         ),
         UiActionSpec(
             UiAction.TICKET_START_STAGE,

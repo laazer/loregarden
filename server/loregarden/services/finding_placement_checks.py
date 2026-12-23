@@ -16,18 +16,17 @@ work, or is dropped is a scope decision.
 
 from __future__ import annotations
 
-from loregarden.agents.registry import REPAIR_AGENT_ID
+from loregarden.agents.registry import REPAIR_AGENT_ID, TICKET_SCOPER_AGENT_ID
 from loregarden.models.domain import AgentRun, FindingDecision, Ticket, TicketDiscovery
 from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.invariants import Violation
-from loregarden.services.tickets.ticket_studio_service import TICKET_STUDIO_AGENT_ID
 from sqlalchemy import and_, func
 from sqlalchemy.orm import aliased
 from sqlmodel import Session, col, select
 
 #: Runs whose job is to put tickets under the one they run on: the scoper's
 #: decomposition and the repair agent's filings under a milestone.
-DECOMPOSING_AGENTS = (TICKET_STUDIO_AGENT_ID, REPAIR_AGENT_ID)
+DECOMPOSING_AGENTS = (TICKET_SCOPER_AGENT_ID, REPAIR_AGENT_ID)
 
 _OPEN = col(Ticket.state).not_in(CLOSED_TICKET_STATES)
 

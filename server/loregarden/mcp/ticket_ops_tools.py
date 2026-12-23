@@ -169,15 +169,7 @@ def _land_ticket(session: Session, svc, arguments: dict[str, Any]) -> str:
         raise ValueError(f"Ticket {ticket.external_id} has no workspace to land in")
     parked = parked_on_failed_landing(session, ticket)
     result = land_ticket(session, ticket, workspace)
-    payload: dict[str, Any] = {
-        "ok": result.ok,
-        "branch": result.branch,
-        "target": result.target,
-        "landed_sha": result.landed_sha,
-        "skipped": result.skipped.value if result.skipped else "",
-        "conflicted_files": list(result.conflicted_files),
-        "detail": result.detail,
-    }
+    payload = result.payload()
     if result.ok and parked:
         # The landing was all that stood between this ticket and done. Finish
         # through the workflow's own path, which re-lands (a no-op now) and

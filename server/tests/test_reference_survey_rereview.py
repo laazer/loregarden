@@ -142,6 +142,23 @@ def test_taking_a_source_out_withdraws_its_queued_rereview_and_it_is_never_due(c
     assert queue_due(session) is not None
 
 
+def test_putting_a_source_back_keeps_its_queued_rereview_and_dates_the_change(ctx):
+    session, world, tree = ctx
+    source = _reviewed(session, world, tree)
+    _turn_on(session)
+    queued = queue_due(session)
+    before = source.updated_at = utcnow() - timedelta(days=2)
+    session.add(source)
+    session.commit()
+
+    put_back = set_excluded(session, source.id, excluded=False)
+
+    session.refresh(queued)
+    assert queued.status is SurveyPassStatus.QUEUED
+    assert put_back.auto_rereview_excluded is False
+    assert put_back.updated_at.replace(tzinfo=None) > before.replace(tzinfo=None)
+
+
 def _gh(responses: dict[str, object]):
     def run(args, **_kwargs):
         path = args[1]

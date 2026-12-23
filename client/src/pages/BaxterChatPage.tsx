@@ -18,8 +18,7 @@ import {
 import { primitiveGallerySections } from "../components/chat/primitiveGallery";
 import { PendingApprovalsSection } from "../components/PendingApprovalsSection";
 import { Button } from "../components/ui/Button";
-import { ChatWaitStatus } from "../components/chat/ChatWaitStatus";
-import { ChatWaitLogButton } from "../components/chat/ChatWaitLogDialog";
+import { ChatWaitCard } from "../components/chat/ChatWaitCard";
 import { StudioChatComposer, StudioChatMessages } from "../components/studio/StudioChat";
 import { useApprovalResolution } from "../hooks/useApprovalResolution";
 import type { ChatArchive } from "../hooks/useActiveChatSession";
@@ -39,7 +38,13 @@ import { chatScopeLabel, useChatScope, type ChatScopeState } from "../hooks/useC
 import { useNewChatWorkspaces, type NewChatWorkspaces } from "../hooks/useNewChatWorkspaces";
 import { sameSelection } from "../lib/chatWorkspaces";
 import { chatScopeInitiativeId, chatScopeWorkspaceSlug, isGlobalChatScope } from "../lib/chatScope";
-import { sendCardAnswer, showsChatWalker } from "../lib/chatSession";
+import {
+  FILES_CANNOT_QUEUE,
+  canSendMessage,
+  isTurnInFlight,
+  sendCardAnswer,
+  showsChatWalker,
+} from "../lib/chatSession";
 import { TRIAGE_AGENT_NAME } from "../lib/triageAgent";
 import {
   BAXTER_RESEARCH,
@@ -52,6 +57,7 @@ import {
   takeHomeBaxterPrompt,
   takeHomeBaxterWorkspaces,
 } from "../lib/homeBaxter";
+import { useComposerQueueStore } from "../state/composerQueueStore";
 import { useUiStore } from "../state/uiStore";
 import { showChatMessage } from "../lib/chatJump";
 import { formatApprovalResolveError } from "../utils/approvalErrors";
@@ -150,7 +156,7 @@ function suggestionChips(approvals: Approval[], tickets: TicketSummary[]): strin
     MOST_VALUABLE_TICKET,
     "What should we ship today?",
     "Open the Console",
-    "Start a Ticket Studio session",
+    "Plan a ticket tree with me",
   ];
 }
 
@@ -163,13 +169,15 @@ function suggestionChips(approvals: Approval[], tickets: TicketSummary[]): strin
 function useBaxterComposer({
   commandOptions,
   onSend,
-  busy,
+  sendable,
+  turnInFlight,
   blocked,
   menu,
 }: {
   commandOptions: ComposerHostOptions;
   onSend: ComposerSend;
-  busy: boolean;
+  sendable: boolean;
+  turnInFlight: boolean;
   blocked: boolean;
   menu: ReactNode;
 }) {
@@ -181,10 +189,13 @@ function useBaxterComposer({
     onChange: setDraft,
   });
 
+  const filesMustWait = attachments.items.length > 0 && turnInFlight;
+  const canSubmit = sendable && !filesMustWait;
+
   const submit = () => {
     const text = draft.trim();
     const files = attachments.items.map((item) => item.file);
-    if ((!text && !files.length) || busy || blocked) return;
+    if ((!text && !files.length) || !canSubmit || blocked) return;
     setDraft("");
     attachments.clear();
     onSend(text, files);
@@ -196,6 +207,8 @@ function useBaxterComposer({
     onSubmit: submit,
     commands,
     canSendEmpty: attachments.items.length > 0,
+    sendsWhileBusy: canSubmit,
+    error: filesMustWait ? FILES_CANNOT_QUEUE : null,
     onFiles: attachments.add,
     accessory: <ComposerAttachmentTray items={attachments.items} onRemove={attachments.remove} />,
     // The paperclip is StudioChatComposer's own now, gated on the same
@@ -209,6 +222,8 @@ function BaxterHeroAsk({
   onSend,
   onStop,
   busy,
+  sendable,
+  turnInFlight,
   stopping = false,
   blocked = false,
   commandOptions,
@@ -219,6 +234,10 @@ function BaxterHeroAsk({
   onSend: ComposerSend;
   onStop?: () => void;
   busy: boolean;
+  /** A message typed now goes somewhere, busy or not (`canSendMessage`). */
+  sendable: boolean;
+  /** A turn holds the thread, so what is sent now waits for its end. */
+  turnInFlight: boolean;
   stopping?: boolean;
   /** No workspace resolved yet — nothing can answer the question. */
   blocked?: boolean;
@@ -227,7 +246,7 @@ function BaxterHeroAsk({
   prompts: ReactNode;
   placeholder?: string;
 }) {
-  const composer = useBaxterComposer({ commandOptions, onSend, busy, blocked, menu });
+  const composer = useBaxterComposer({ commandOptions, onSend, sendable, turnInFlight, blocked, menu });
 
   return (
     <BaxterHero>
@@ -252,6 +271,8 @@ function BaxterReplyDock({
   onSend,
   onStop,
   busy,
+  sendable,
+  turnInFlight,
   stopping = false,
   blocked = false,
   commandOptions,
@@ -261,6 +282,10 @@ function BaxterReplyDock({
   onSend: ComposerSend;
   onStop?: () => void;
   busy: boolean;
+  /** A message typed now goes somewhere, busy or not (`canSendMessage`). */
+  sendable: boolean;
+  /** A turn holds the thread, so what is sent now waits for its end. */
+  turnInFlight: boolean;
   stopping?: boolean;
   /** No workspace resolved yet — nothing can answer the question. */
   blocked?: boolean;
@@ -268,7 +293,7 @@ function BaxterReplyDock({
   menu: ReactNode;
   prompts: ReactNode;
 }) {
-  const composer = useBaxterComposer({ commandOptions, onSend, busy, blocked, menu });
+  const composer = useBaxterComposer({ commandOptions, onSend, sendable, turnInFlight, blocked, menu });
 
   return (
     <div className="baxter-chat-dock baxter-chat-dock--fade">
@@ -306,7 +331,7 @@ export function BaxterChatPage() {
 
 /**
  * The chat view, on whichever thread the caller binds: `/chat`'s own, or an
- * initiative's Drive tab (`InitiativeDrivePage`), which is this same page on
+ * initiative's Baxter tab (`InitiativeDrivePage`), which is this same page on
  * that initiative's own thread rather than a second chat to keep in step.
  */
 export function BaxterChatView({
@@ -321,7 +346,7 @@ export function BaxterChatView({
   chat: BaxterChatSessionBinding;
   /**
    * The composer's workspace picker for a chat not yet created; `/chat` only.
-   * A binding without one (an initiative's Drive tab) has its scope fixed.
+   * A binding without one (an initiative's Baxter tab) has its scope fixed.
    */
   newChatWorkspaces?: NewChatWorkspaces;
   /**
@@ -411,6 +436,9 @@ export function BaxterChatView({
   const inGallery = galleryTurns !== null;
   const turnApprovals = inGallery ? [] : chat.pendingApprovals;
   const busy = !inGallery && chat.isBusy;
+  // The real thread's, gallery or not: a send from the gallery goes into it.
+  const sendable = canSendMessage(chat);
+  const turnInFlight = isTurnInFlight(chat);
   const wait =
     !inGallery && chat.snapshot?.run_status === "waiting" ? chat.snapshot.wait ?? null : null;
   const hasThread = inGallery ? galleryTurns.length > 0 : chat.messages.length > 0;
@@ -441,16 +469,25 @@ export function BaxterChatView({
     return parts.join(" · ");
   }, [approvals.length, tickets]);
 
+  const queueKey = scope ? composerQueueKey("baxter-home", chat.sessionId, scope) : null;
+  const enqueueMessage = useComposerQueueStore((s) => s.enqueue);
+
   const respond = (prompt: string, skill = "", files: File[] = []) => {
     const content = prompt.trim();
-    if ((!content && !files.length) || busy || !scope) return;
+    if ((!content && !files.length) || !sendable || !scope) return;
+    // The server keeps plain text for the running turn's end, not a skill; the
+    // composer's own queue keeps both, and sends them once the thread is idle.
+    if (skill && turnInFlight && queueKey) {
+      enqueueMessage(queueKey, content, skill);
+      return;
+    }
     // Sending from the gallery leaves it: the canned thread is a reference, not
     // a conversation to continue.
     setGalleryTurns(null);
     // A new send supersedes the hand-off's outcome, so this failure gets the
     // plain line rather than the kept-message region.
     setHandOff(null);
-    void chat.send(content, { skill, files }).catch(() => {
+    void chat.send(content, { skill, files, queueIfBusy: chat.isBusy }).catch(() => {
       // silent-ok: `chat.error` renders the failure as `sendError` on this
       // page, and send carries meta.errorTitle so the global toast fires too.
     });
@@ -541,16 +578,9 @@ export function BaxterChatView({
 
   const commandOptions: ComposerHostOptions = {
     workspaceSlug: composerWorkspace,
-    queueKey: scope ? composerQueueKey("baxter-home", chat.sessionId, scope) : null,
+    queueKey,
     isBusy: busy,
     onSend: (content, skill) => respond(content, skill),
-    onSendInNewChat: (content) => {
-      setGalleryTurns(null);
-      void chat.sendInNewChat(content).catch(() => {
-        // silent-ok: sendInNewChat is a mutation with meta.errorTitle, so the
-        // global MutationCache toast already reported the failure.
-      });
-    },
     // This is the one thread whose turn carries a skill to the agent.
     skillsEnabled: true,
     actions: commandActions,
@@ -655,7 +685,7 @@ export function BaxterChatView({
     return withReplyPrompts(openers, chat.messages).slice(0, PROMPT_LIMIT);
   }, [galleryTurns, hasThread, onInitiative, approvals, tickets, chat.messages, chat.mode]);
 
-  const promptsDisabled = busy || !scope;
+  const promptsDisabled = turnInFlight || !scope;
   // One place at a time: the workbench while it is open, under the composer
   // while it is closed — so closing the workbench never takes the prompts away.
   const promptRow = (
@@ -700,7 +730,7 @@ export function BaxterChatView({
     newChatWorkspaces && !chat.sessionId ? (
       <ChatWorkspacePicker
         value={newChatWorkspaces.value}
-        fallbackLabel={chatScopeLabel(scope, initiatives) || "No workspace"}
+        fallbackLabel={chatScopeLabel(scope, initiatives)}
         onChange={newChatWorkspaces.apply}
         disabled={busy}
       />
@@ -786,6 +816,8 @@ export function BaxterChatView({
               onSend={(text, files) => respond(text, "", files)}
               onStop={handOffPending ? undefined : stopTurn}
               busy={busy}
+              sendable={sendable}
+              turnInFlight={turnInFlight}
               stopping={chat.isStopping}
               blocked={!scope}
               commandOptions={commandOptions}
@@ -813,7 +845,7 @@ export function BaxterChatView({
                 isThinking={
                   showsChatWalker(busy, chat.snapshot?.run_status) && turnApprovals.length === 0
                 }
-                trailingStatus={wait ? <ChatWaitStatus wait={wait} logAction={<ChatWaitLogButton wait={wait} />} /> : null}
+                trailingStatus={wait ? <ChatWaitCard wait={wait} scope={scope} /> : null}
                 activeTurnId={inGallery ? null : chat.activeTurnId}
                 thinkingMessage="Baxter is looking…"
                 thinkingSub="Fetching a reply from your workspace model"
@@ -892,6 +924,8 @@ export function BaxterChatView({
               onSend={(text, files) => respond(text, "", files)}
               onStop={handOffPending ? undefined : stopTurn}
               busy={busy}
+              sendable={sendable}
+              turnInFlight={turnInFlight}
               stopping={chat.isStopping}
               blocked={!scope}
               commandOptions={commandOptions}

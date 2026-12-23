@@ -38,7 +38,6 @@ from __future__ import annotations
 import logging
 import os
 import shlex
-import shutil
 import signal
 import subprocess
 from collections.abc import Callable, Iterator
@@ -61,6 +60,7 @@ from loregarden.services.capacity.capacity_line import OrchestrationLeaseKeepAli
 from loregarden.services.capacity.capacity_progress import PROGRESS_ENV, LeaseProgress, ProgressSync
 from loregarden.services.capacity.docker_capacity import CLASS_WEIGHTS, resolve_weights
 from loregarden.services.capacity.host_pressure import sample_host
+from loregarden.services.command_never_started import never_started
 from loregarden.services.fix_coverage_proof import coverage_check_command
 from loregarden.services.gates.gate_capacity import (
     GateCapacityUnavailable,
@@ -70,14 +70,13 @@ from loregarden.services.gates.gate_capacity import (
 from loregarden.services.gates.gate_runner import GATE_EX_UNAVAILABLE, strip_ansi
 from loregarden.services.git.git_automation_config import resolve_git_automation
 from loregarden.services.git.git_subprocess import run_git, scrubbed_git_env
-from loregarden.services.land_verify_checkouts import LAND_VERIFY_HOLDER_PREFIX, TREE_NAME
+from loregarden.services.land_verify_checkouts import LAND_VERIFY_HOLDER_PREFIX
+from loregarden.services.land_verify_inputs import InputParts, verification_inputs
 from loregarden.services.land_verify_label import LAND_VERIFY_TRANSITION
 from loregarden.services.target_branch import target_branch_name
-from loregarden.services.temp_holders import held_holder
-from loregarden.services.toolchain_links import link_ignored_toolchains
 from loregarden.services.tree_fix_section import ticket_fix_section
+from loregarden.services.tree_preparation import prepare_tree, throwaway_tree
 from loregarden.services.workspace_paths import resolve_workspace_root
-from loregarden.services.worktree_environment import provision_worktree
 from sqlmodel import Session, col, select
 
 logger = logging.getLogger(__name__)
@@ -195,6 +194,11 @@ class LandVerifier:
 
     note: str
     verify: Callable[[str], VerifyOutcome]
+    #: What the verdict depends on besides the tips (`land_verify_inputs`),
+    #: read when the verifier was built, before anything ran: the receipt files
+    #: it so a refusal stands only while these are unchanged. Empty when no
+    #: verification is configured, which never refuses.
+    inputs: InputParts = field(default_factory=dict, compare=False)
     #: Every (candidate, verdict) this verifier produced, in order. A list
     #: because the dataclass is frozen and the verdict is only known once
     #: `merge_tips` has written the candidate; `compare=False` so an accumulated
@@ -253,6 +257,13 @@ def land_verifier(
         title=f"{ticket.external_id}: {ticket.title}",
         body=ticket_fix_section(session, ticket) if fix_coverage is None else fix_coverage,
     )
+    inputs = verification_inputs(
+        workspace,
+        repo_root,
+        commands=automation.land_verify_commands,
+        footprint=str(automation.land_verify_capacity_footprint),
+        coverage_body=coverage.body,
+    )
 
     def verify(candidate: str) -> VerifyOutcome:
         outcome = _verify_candidate(
@@ -268,7 +279,26 @@ def land_verifier(
         )
         return outcome
 
-    return LandVerifier(note="", verify=verify)
+    return LandVerifier(note="", verify=verify, inputs=inputs)
+
+
+def current_inputs(session: Session, ticket: Ticket, workspace: Workspace) -> InputParts:
+    """What a landing of ``ticket`` would be verified against now, read without running it.
+
+    The same inputs `land_verifier` files on the receipt of a landing (whose
+    fix coverage is always the ticket's own); empty when the workspace verifies
+    nothing, where no refusal can exist to compare against.
+    """
+    automation = resolve_git_automation(workspace, ticket)
+    if not automation.land_verify_commands:
+        return {}
+    return verification_inputs(
+        workspace,
+        resolve_workspace_root(workspace),
+        commands=automation.land_verify_commands,
+        footprint=str(automation.land_verify_capacity_footprint),
+        coverage_body=ticket_fix_section(session, ticket),
+    )
 
 
 AMBIENT_SELECTION_OVERRIDES = ("LOREGARDEN_FULL_TESTS", "LOREGARDEN_CLI_ADAPTER")
@@ -401,6 +431,19 @@ def run_verify_command(
             exit_code=returncode,
             output=output,
             detail=f"exit {returncode}: a command it runs was not found or not executable",
+        )
+    missing = never_started(argv, output) if returncode != 0 else None
+    if missing is not None:
+        # The runner itself did not load, so no test ran: a fact about the
+        # install, routed to a person, never to the repair turn FAILED arms
+        # (lg-build-verification-2758 was "the tests failed" on a missing jest).
+        return VerifyOutcome(
+            ok=False,
+            outcome=GateOutcome.UNAVAILABLE,
+            command=command,
+            exit_code=returncode,
+            output=output,
+            detail=f"exit {returncode}: {missing}, so no test ran",
         )
     if returncode != 0:
         return _failed(command, returncode, output)
@@ -546,12 +589,25 @@ def _verify_candidate(
     removes the checkout leaves the lock free, and the reconcile pass reclaims
     the checkout and its registration by it (lg-workflow-integrity-3252).
     """
-    with held_holder(LAND_VERIFY_HOLDER_PREFIX) as holder:
+    # Prepared inside `_verify_in`, under the lease the suite holds, not here.
+    with throwaway_tree(
+        repo_root,
+        candidate,
+        prefix=LAND_VERIFY_HOLDER_PREFIX,
+        workspace=workspace,
+        prepare=False,
+    ) as cut:
+        if cut.path is None or cut.holder is None:
+            return _refusal(
+                VerifyOutcome(ok=False, outcome=GateOutcome.UNAVAILABLE, detail=cut.refusal),
+                lead=lead,
+            )
         return _verify_in(
             session,
             ticket,
             workspace,
-            holder=holder,
+            holder=cut.holder,
+            tree=cut.path,
             repo_root=repo_root,
             candidate=candidate,
             commands=commands,
@@ -567,6 +623,7 @@ def _verify_in(
     workspace: Workspace,
     *,
     holder: Path,
+    tree: Path,
     repo_root: Path,
     candidate: str,
     commands: list[str],
@@ -574,26 +631,7 @@ def _verify_in(
     lead: int,
     coverage: _Coverage,
 ) -> VerifyOutcome:
-    """`_verify_candidate` inside the holder it owns."""
-    tree = holder / TREE_NAME
-    added = run_git(
-        ["worktree", "add", "--detach", str(tree), candidate],
-        cwd=str(repo_root),
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    if added.returncode != 0:
-        shutil.rmtree(holder, ignore_errors=True)
-        words = (added.stderr or added.stdout or "git worktree add failed").strip()
-        return _refusal(
-            VerifyOutcome(ok=False, outcome=GateOutcome.UNAVAILABLE, detail=words), lead=lead
-        )
-
-    # The same toolchain a ticket worktree gets. Without it every suite that
-    # drives a client gate found no node_modules, and from 2026-11-02 every
-    # landing in loregarden was refused on `test_ts_org_gate_cache` (84 of 84).
-    link_ignored_toolchains(repo_root, tree)
+    """`_verify_candidate` in the tree it cut; `throwaway_tree` removes both."""
     try:
         # A passing verdict carries the last command it ran and the output of
         # every one of them. `VerifyOutcome(ok=True, outcome=PASSED)` on its own
@@ -624,11 +662,13 @@ def _verify_in(
             ) as lease,
             _syncing_progress(session, lease, progress),
         ):
-            # The environments a ticket tree gets, installed under the lease the
-            # suite holds. A suite run without them reports `No module named …`
-            # as a test failure, which is a refusal no agent can fix.
+            # What a ticket tree gets (`tree_preparation`), installed under the
+            # lease the suite holds. A suite run without it reports `No module
+            # named …` or a missing `node_modules` as a test failure, which is a
+            # refusal no agent can fix (84 of 84 loregarden landings from
+            # 2026-11-02, before the dependencies were linked here).
             _announce(progress, "installing the tree's environments")
-            environment = provision_worktree(workspace, repo_root, tree)
+            environment = prepare_tree(repo_root, tree, workspace)
             if not environment.ok:
                 return _refusal(
                     VerifyOutcome(
@@ -665,28 +705,6 @@ def _verify_in(
         return _refusal(
             VerifyOutcome(ok=False, outcome=GateOutcome.UNAVAILABLE, detail=str(exc)), lead=lead
         )
-    finally:
-        # In `finally` because a worktree left at a refused candidate is a ref
-        # nothing prunes, and refusals repeat. It must not raise over the verdict
-        # it is cleaning up after, so a failure is logged rather than returned —
-        # but it IS logged: a `worktree remove` that quietly does nothing leaks
-        # one tree per refusal, which is the thing this block exists to stop.
-        removed = run_git(
-            ["worktree", "remove", "--force", str(tree)],
-            cwd=str(repo_root),
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-        if removed.returncode != 0:
-            logger.warning(
-                "land verification could not remove its worktree at %s (%s); "
-                "`git worktree prune` in %s will clear it",
-                tree,
-                (removed.stderr or removed.stdout or "git gave no reason").strip(),
-                repo_root,
-            )
-        shutil.rmtree(holder, ignore_errors=True)
 
 
 @contextmanager
@@ -807,11 +825,14 @@ def _land_base(repo_root: Path, candidate: str) -> str:
     return parent.stdout.strip()
 
 
+def verdict_words(outcome: GateOutcome) -> str:
+    """A refusal's verdict in the operator's words: "never ran" or "failed"."""
+    return _UNAVAILABLE_VERDICT if outcome is GateOutcome.UNAVAILABLE else _FAILED_VERDICT
+
+
 def _refusal(outcome: VerifyOutcome, *, lead: int) -> VerifyOutcome:
     """The refusal with the operator's words on it, sized to the block message."""
-    verdict = (
-        _UNAVAILABLE_VERDICT if outcome.outcome is GateOutcome.UNAVAILABLE else _FAILED_VERDICT
-    )
+    verdict = verdict_words(outcome.outcome)
     return VerifyOutcome(
         ok=False,
         outcome=outcome.outcome,

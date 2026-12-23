@@ -74,9 +74,10 @@ class OrchestratorDecision(StrEnum):
     #: finish it was handed back to `finalize_workflow` (801). A landing that
     #: blocked and was then fixed by hand leaves exactly that residue.
     FINISHED_PARKED_TERMINAL_STAGE = "finished_parked_terminal_stage"
-    #: A ticket blocked on its terminal stage by its landing was finished
-    #: because the landing now succeeds: the conflict was resolved, or the work
-    #: was landed by hand (928). Selected only when git says so, read-only.
+    #: A ticket blocked on its terminal stage by its landing was handed back to
+    #: the finish because git, read-only, predicts the landing now succeeds: the
+    #: conflict was resolved, or the work was landed by hand (928). The finish
+    #: can still fail; the row's `state` and reason say how it ended.
     FINISHED_CLEARED_LANDING = "finished_cleared_landing"
     #: A landing conflicted on a ticket whose every stage passed, so one
     #: resolution turn was armed on the terminal stage rather than blocking
@@ -103,6 +104,13 @@ class OrchestratorDecision(StrEnum):
     ORDERED_AFTER_OVERLAPPING_SIBLING = "ordered_after_overlapping_sibling"
     #: A held or parked ticket's prerequisites all landed, so it was resumed.
     RELEASED_ON_PREREQUISITES = "released_on_prerequisites"
+    #: A parked ticket's dated wait came due, so it went back to the backlog.
+    #: Nothing was started: whatever picks up ready work finds it (lg-living-map-3461).
+    WOKE_ON_DATE = "woke_on_date"
+    #: A parked ticket's awaited ticket is done, so it went back to the backlog.
+    WOKE_ON_AWAITED_TICKET = "woke_on_awaited_ticket"
+    #: A person woke a parked ticket before its wait arrived (the Waiting page).
+    WOKEN_BY_PERSON = "woken_by_person"
     #: A blocked ticket was deferred: it stays blocked, and its dependents
     #: proceed without it (`ticket_deferral`).
     TICKET_DEFERRED = "ticket_deferred"

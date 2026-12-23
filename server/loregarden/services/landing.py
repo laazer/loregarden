@@ -430,13 +430,5 @@ def _publish(session: Session, ticket: Ticket, result: LandResult) -> None:
         EventType.TICKET_LANDED,
         workspace_id=ticket.workspace_id,
         ticket_id=ticket.id,
-        payload={
-            "ok": result.ok,
-            "branch": result.branch,
-            "target": result.target,
-            "landed_sha": result.landed_sha,
-            "skipped": result.skipped.value if result.skipped else "",
-            "conflicted_files": list(result.conflicted_files),
-            "detail": result.detail,
-        },
+        payload=result.payload(),
     )

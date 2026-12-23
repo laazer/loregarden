@@ -461,6 +461,71 @@ def test_a_diverged_branch_is_logged_once_and_named_every_pass(
     assert sum("has diverged" in r.getMessage() for r in caplog.records) == 1
 
 
+# ---- work the remote's base already holds -------------------------------------------
+
+
+def _squashed_onto_main(clone: Path) -> str:
+    """Two landings on BRANCH, squashed onto local main the way a publish does it."""
+    _git(clone, "checkout", "-q", "-b", BRANCH)
+    _commit(clone, "one.txt", "first child")
+    tip = _commit(clone, "two.txt", "second child")
+    _git(clone, "checkout", "-q", "main")
+    _git(clone, "merge", "-q", "--squash", BRANCH)
+    _git(clone, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "publish the tree")
+    return tip
+
+
+def test_a_branch_squashed_onto_the_remote_base_is_backed_up(
+    db_session: Session, clone: Path, workspace: Workspace
+) -> None:
+    """lor-shared-groundwork-52: on main as #80, reported as losing 78 commits for 18 days."""
+    tip = _squashed_onto_main(clone)
+    _git(clone, "push", "-q", "origin", "main")
+
+    assert remote_refs_containing(clone, tip) == []
+    assert landings_reach_a_remote(db_session) == []
+
+
+def test_a_squash_only_on_the_local_base_is_still_reported(
+    db_session: Session, clone: Path, workspace: Workspace
+) -> None:
+    """A main nobody pushed is on the same disk as the branch, so it backs up nothing."""
+    _squashed_onto_main(clone)
+
+    (violation,) = landings_reach_a_remote(db_session)
+    assert violation.subject_id == f"{workspace.slug}:{BRANCH}"
+
+
+def test_a_landing_after_the_publish_is_still_reported(
+    db_session: Session, clone: Path, workspace: Workspace
+) -> None:
+    """The base holds the tree as published, not what landed on the branch since."""
+    _squashed_onto_main(clone)
+    _git(clone, "push", "-q", "origin", "main")
+    _git(clone, "checkout", "-q", BRANCH)
+    _commit(clone, "three.txt", "landed after the publish")
+
+    (violation,) = landings_reach_a_remote(db_session)
+    assert violation.subject_id == f"{workspace.slug}:{BRANCH}"
+
+
+def test_a_branch_git_cannot_compare_with_the_base_stays_reported(
+    db_session: Session, clone: Path, workspace: Workspace, monkeypatch, caplog
+) -> None:
+    _squashed_onto_main(clone)
+    _git(clone, "push", "-q", "origin", "main")
+
+    def unreadable(*_args):
+        raise RuntimeError("fatal: bad object")
+
+    monkeypatch.setattr(landing_backup, "landing_commit", unreadable)
+    with caplog.at_level(logging.WARNING, logger=landing_backup.__name__):
+        (violation,) = landings_reach_a_remote(db_session)
+
+    assert violation.subject_id == f"{workspace.slug}:{BRANCH}"
+    assert any("fatal: bad object" in r.getMessage() for r in caplog.records)
+
+
 # ---- the hook tests the pushed tree, not the primary checkout ---------------------
 
 
@@ -510,3 +575,16 @@ def test_refusals_recorded_from_the_primary_checkout_are_dropped(clone: Path) ->
 
     assert refusal_at(clone, BRANCH, tip) is None
     assert not retired.exists()
+
+
+def test_a_refusal_with_no_repository_to_keep_it_in_is_reported_not_raised(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.WARNING):
+        record_refusal(tmp_path, "main", "abc123", "refused")
+
+    assert refusal_at(tmp_path, "main", "abc123") is None
+    assert any(
+        str(tmp_path) in record.getMessage() and "no git dir" in record.getMessage()
+        for record in caplog.records
+    )

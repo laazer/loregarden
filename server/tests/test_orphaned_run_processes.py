@@ -221,6 +221,15 @@ def test_a_session_whose_leader_is_alive_is_kept() -> None:
     assert not session_leader_gone(4242, session_of=lambda _pid: os.getpid())
 
 
+def test_a_leader_owned_by_another_user_is_alive() -> None:
+    """EPERM is the kernel saying the leader exists; its session is not a stray."""
+
+    def refused(_pid: int, _signal: int) -> None:
+        raise PermissionError
+
+    assert not session_leader_gone(4242, session_of=lambda _pid: 7, send_signal=refused)
+
+
 def test_a_process_that_exited_before_the_question_is_not_judged() -> None:
     def gone(_pid: int) -> int:
         raise ProcessLookupError

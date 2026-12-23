@@ -113,7 +113,9 @@ def test_an_unlocked_project_is_installed_only_where_the_parent_installed_it(tmp
     steps = detected_steps(repo, _tree(repo))
 
     assert steps == [
-        WorktreeSetupStep(dir="python", command=("uv", "venv", "--allow-existing", ".venv")),
+        WorktreeSetupStep(
+            dir="python", command=("uv", "venv", "--seed", "--allow-existing", ".venv")
+        ),
         WorktreeSetupStep(
             dir="python", command=("uv", "pip", "install", "--python", ".venv", "-e", ".[dev,sql]")
         ),
@@ -301,3 +303,91 @@ def test_provisioning_asks_git_nothing_the_links_did_not_already_ask(tmp_path):
 
     assert report.ok and len(_runs(log)) == 1
     assert detected == []  # unlocked, and the parent never made a .venv
+
+
+_NPM_CI = ("npm", "ci", "--prefer-offline", "--no-audit", "--no-fund")
+
+
+def _node_repo(tmp_path: Path, *, installed: bool = True) -> Path:
+    repo = make_repo(tmp_path)
+    _commit(repo, {"ts/package.json": '{"name": "p"}\n', "ts/package-lock.json": '{"v": 1}\n'})
+    if installed:
+        (repo / "ts" / "node_modules" / "dep").mkdir(parents=True)
+        (repo / "ts" / "node_modules" / ".package-lock.json").write_text("{}\n")
+    return repo
+
+
+def test_a_node_lockfile_the_parent_shares_installs_nothing_beyond_the_clone(tmp_path):
+    repo = _node_repo(tmp_path)
+
+    assert detected_steps(repo, _tree(repo)) == []
+
+
+def test_a_lockfile_that_lists_no_package_is_owed_no_install(tmp_path):
+    # npm installs nothing for one, not even an empty node_modules, so a check
+    # wanting the directory reported a missing install nobody could provide.
+    repo = make_repo(tmp_path)
+    nothing = '{"lockfileVersion": 3, "packages": {"": {"name": "p"}}}\n'
+    _commit(repo, {"ts/package.json": '{"name": "p"}\n', "ts/package-lock.json": nothing})
+    tree = _tree(repo)
+
+    report = provision_worktree(_workspace(repo), repo, tree)
+
+    assert detected_steps(repo, tree) == []
+    assert report.ok and report.missing == []
+
+
+def test_a_node_lockfile_that_differs_from_the_parents_is_installed_in_the_tree(tmp_path):
+    # lor-extract-lore-36 added tsup on its branch; the clone of main's
+    # node_modules lacked it, and its landing failed `tsup: command not found`.
+    repo = _node_repo(tmp_path)
+    tree = _tree(repo)
+    (tree / "ts" / "package-lock.json").write_text('{"v": 2, "tsup": true}\n')
+    git(tree, "commit", "-qam", "add a dependency")
+
+    assert detected_steps(repo, tree) == [WorktreeSetupStep(dir="ts", command=_NPM_CI)]
+
+
+def test_a_node_project_the_parent_never_installed_is_installed_from_its_own_lockfile(tmp_path):
+    # A lockfile is a declaration; whether the parent checkout happens to hold
+    # an install does not decide whether the tree gets one.
+    repo = _node_repo(tmp_path, installed=False)
+
+    assert detected_steps(repo, _tree(repo)) == [WorktreeSetupStep(dir="ts", command=_NPM_CI)]
+
+
+def test_a_moved_node_project_is_installed_at_its_new_path(tmp_path):
+    # lor-what-new-60 moved gates/ to gates/lore_eden_gates/; the parent had an
+    # install only at the old path, and the landing ran without a parser.
+    repo = _node_repo(tmp_path)
+    tree = _tree(repo)
+    git(tree, "mv", "ts", "moved")
+    git(tree, "commit", "-qm", "move the project")
+
+    assert detected_steps(repo, tree) == [WorktreeSetupStep(dir="moved", command=_NPM_CI)]
+
+
+def test_an_unlocked_projects_declared_build_requirements_go_into_its_venv(tmp_path):
+    # A `uv venv` has no setuptools; lor-what-new-60's wheel-build tests needed
+    # the `setuptools>=68` its pyproject declares.
+    repo = make_repo(tmp_path)
+    _commit(
+        repo,
+        {
+            "python/pyproject.toml": (
+                '[build-system]\nrequires = ["setuptools>=68", "wheel"]\n'
+                '[project]\nname = "p"\nversion = "0"\n'
+                "[project.optional-dependencies]\ndev = []\n"
+            )
+        },
+    )
+    (repo / "python" / ".venv").mkdir()
+
+    install = ("uv", "pip", "install", "--python", ".venv")
+    assert detected_steps(repo, _tree(repo)) == [
+        WorktreeSetupStep(
+            dir="python", command=("uv", "venv", "--seed", "--allow-existing", ".venv")
+        ),
+        WorktreeSetupStep(dir="python", command=(*install, "setuptools>=68", "wheel")),
+        WorktreeSetupStep(dir="python", command=(*install, "-e", ".[dev]")),
+    ]

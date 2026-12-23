@@ -13,7 +13,9 @@ Three steps, in an order that never strands anything:
    removal in the branch-move ledger).
 3. **The rows.** Every row that names the tickets, found by walking the schema's
    own foreign keys (`tickets.ticket_rows.purge_ticket_rows`, which
-   `TicketService.delete_ticket` uses too).
+   `TicketService.delete_ticket` uses too). A pending card on them (a block
+   decision, a rework pause, a gate) is closed first, as ignored with the
+   reason and announced, so the inbox drops it rather than losing it silently.
 
 A step that fails stops the purge before the rows go: deleting the ticket while
 its checkout is still on disk would orphan the checkout with no row naming it.
@@ -27,6 +29,8 @@ from dataclasses import dataclass
 
 from loregarden.models.domain import (
     AgentRun,
+    Approval,
+    ApprovalStatus,
     Ticket,
     Workspace,
     WorkspaceCanaryRun,
@@ -35,6 +39,7 @@ from loregarden.models.domain.status_groups import UNFINISHED_RUN_STATUSES
 from loregarden.services.branch_names import resolve_ticket_branch
 from loregarden.services.branch_triage_service import delete_branch
 from loregarden.services.git.git_subprocess import run_git
+from loregarden.services.stale_stage_cards import announce_closed, close_card
 from loregarden.services.target_branch import integration_branch_for
 from loregarden.services.tickets.ticket_rows import purge_ticket_rows
 from loregarden.services.workspace_paths import resolve_workspace_root
@@ -48,6 +53,16 @@ class PurgeOutcome:
     ok: bool
     #: Why it did not finish; empty when it did.
     detail: str = ""
+
+
+def unpurged_note(run: WorkspaceCanaryRun) -> str:
+    """Why a finished canary's tickets are still there, or "" when they are gone or going."""
+    if not run.purge_error:
+        return ""
+    return (
+        f" Its tickets are not removed yet: {run.purge_error}. The reconciliation pass "
+        "retries the removal."
+    )
 
 
 def canary_tickets(session: Session, run: WorkspaceCanaryRun) -> list[Ticket]:
@@ -124,8 +139,26 @@ def _remove_branches(
     return errors
 
 
+def _close_pending_cards(session: Session, run: WorkspaceCanaryRun, ticket_ids: list[str]) -> None:
+    pending = session.exec(
+        select(Approval).where(
+            col(Approval.ticket_id).in_(ticket_ids), Approval.status == ApprovalStatus.PENDING
+        )
+    ).all()
+    why = (
+        f"The {run.night} nightly canary's tickets were removed; nothing waits on this card. "
+        "What the canary found is on its row and in the doctor."
+    )
+    for card in pending:
+        close_card(session, card, why)
+    if pending:
+        session.commit()
+        for card in pending:
+            announce_closed(session, card)
+
+
 def purge_canary(session: Session, run: WorkspaceCanaryRun) -> PurgeOutcome:
-    """Remove a passed canary's checkouts, branches and ticket rows."""
+    """Remove a finished canary's checkouts, branches, pending cards and ticket rows."""
     workspace = session.get(Workspace, run.workspace_id)
     if workspace is None:
         return PurgeOutcome(False, f"workspace {run.workspace_id} no longer exists")
@@ -143,5 +176,6 @@ def purge_canary(session: Session, run: WorkspaceCanaryRun) -> PurgeOutcome:
         errors = _remove_branches(session, workspace, root, tickets)
     if errors:
         return PurgeOutcome(False, "; ".join(errors))
+    _close_pending_cards(session, run, ids)
     purge_ticket_rows(session, ids)
     return PurgeOutcome(True)

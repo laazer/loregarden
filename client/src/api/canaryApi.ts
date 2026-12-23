@@ -8,7 +8,7 @@
 import { request } from "./http";
 
 /** Mirrors `CanaryStatus`. */
-export type CanaryStatus = "running" | "passed" | "failed" | "missed";
+export type CanaryStatus = "running" | "passed" | "failed" | "missed" | "skipped" | "transient";
 
 /** Mirrors `CanaryFailurePoint`; "" when it did not fail. */
 export type CanaryFailurePoint = "" | "readiness" | "setup" | "dispatch" | "stage" | "timeout";

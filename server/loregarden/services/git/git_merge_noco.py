@@ -360,6 +360,40 @@ def _merge_tree(
     return "", (), (result.stderr or result.stdout or "git merge-tree failed").strip()
 
 
+def _merged_tree(
+    repo_root: Path, target: str, source: str, *, base: str = ""
+) -> tuple[str, MergeOutcome | None]:
+    """`_merge_tree`'s tree when the merge is clean, else ("", the refusal to return).
+
+    A conflict names its files; git failing outright names git's words. Every
+    caller that writes or previews a merge refuses the same two ways.
+    """
+    tree, conflicts, words = _merge_tree(repo_root, target, source, base=base)
+    if conflicts:
+        return "", MergeOutcome(ok=False, detail=words, conflicted_files=conflicts)
+    if not tree:
+        return "", MergeOutcome(ok=False, detail=words)
+    return tree, None
+
+
+def _commit_tree(repo_root: Path, tree: str, parents: Sequence[str], message: str) -> MergeOutcome:
+    """Write ``tree`` as a commit on ``parents``, signed where the repository signs. No ref moves.
+
+    One reading of `commit.gpgsign` decides the flag git gets and the answer
+    the caller is given; re-reading the commit back to check would be a second
+    git call on every landing, and would answer `N` on any checkout without
+    `gpg.ssh.allowedSignersFile`.
+    """
+    signing = signs_commits(repo_root)
+    sign = ["-S"] if signing else []
+    linked = [arg for parent in parents for arg in ("-p", parent)]
+    committed = _git(repo_root, "commit-tree", tree, *sign, *linked, "-m", message)
+    if committed.returncode != 0:
+        detail = (committed.stderr or committed.stdout or "git commit-tree failed").strip()
+        return MergeOutcome(ok=False, detail=detail)
+    return MergeOutcome(ok=True, sha=committed.stdout.strip(), signed=signing)
+
+
 @dataclass(frozen=True)
 class EmptyAgainstBase:
     """Whether merging a tip into a base tip would change nothing at all.
@@ -443,18 +477,10 @@ def squash_onto(
     ``replay_from`` merges only what the tip adds after that commit
     (`landed_prefix`): a stacked branch whose parent already landed.
     """
-    tree, conflicts, words = _merge_tree(repo_root, base_sha, tip_sha, base=replay_from)
-    if conflicts:
-        return MergeOutcome(ok=False, detail=words, conflicted_files=conflicts)
-    if not tree:
-        return MergeOutcome(ok=False, detail=words)
-    signing = signs_commits(repo_root)
-    sign = ["-S"] if signing else []
-    committed = _git(repo_root, "commit-tree", tree, *sign, "-p", base_sha, "-m", message)
-    if committed.returncode != 0:
-        detail = (committed.stderr or committed.stdout or "git commit-tree failed").strip()
-        return MergeOutcome(ok=False, detail=detail)
-    return MergeOutcome(ok=True, sha=committed.stdout.strip(), signed=signing)
+    tree, refused = _merged_tree(repo_root, base_sha, tip_sha, base=replay_from)
+    if refused is not None:
+        return refused
+    return _commit_tree(repo_root, tree, (base_sha,), message)
 
 
 def restack_onto(
@@ -491,12 +517,8 @@ def merge_preview(repo_root: Path, target_sha: str, source_sha: str) -> MergeOut
     """
     if source_sha == target_sha or is_ancestor(repo_root, source_sha, target_sha):
         return MergeOutcome(ok=True, sha=source_sha, already_contained=True)
-    tree, conflicts, words = _merge_tree(repo_root, target_sha, source_sha)
-    if conflicts:
-        return MergeOutcome(ok=False, detail=words, conflicted_files=conflicts)
-    if not tree:
-        return MergeOutcome(ok=False, detail=words)
-    return MergeOutcome(ok=True)
+    _, refused = _merged_tree(repo_root, target_sha, source_sha)
+    return refused or MergeOutcome(ok=True)
 
 
 def adds_nothing(repo_root: Path, base_sha: str, branch_sha: str) -> bool:
@@ -663,20 +685,14 @@ def record_merged(
     written with no checkout and moved by compare-and-swap. Only for a commit
     the branch already holds the content of; it is history, not a merge.
     """
-    signing = signs_commits(repo_root)
-    sign = ["-S"] if signing else []
     tree = _tree_of(repo_root, branch_sha)
-    committed = _git(
-        repo_root, "commit-tree", tree, *sign, "-p", branch_sha, "-p", merged_sha, "-m", subject
-    )
-    if committed.returncode != 0:
-        detail = (committed.stderr or committed.stdout or "git commit-tree failed").strip()
-        return MergeOutcome(ok=False, detail=detail)
-    merge_sha = committed.stdout.strip()
-    refused = _move(repo_root, branch, merge_sha, branch_sha, move)
+    committed = _commit_tree(repo_root, tree, (branch_sha, merged_sha), subject)
+    if not committed.ok:
+        return committed
+    refused = _move(repo_root, branch, committed.sha, branch_sha, move)
     if refused:
         return MergeOutcome(ok=False, detail=refused)
-    return MergeOutcome(ok=True, sha=merge_sha, signed=signing)
+    return committed
 
 
 def _tree_of(repo_root: Path, commit: str) -> str:
@@ -721,25 +737,10 @@ def merge_candidate(
     if source_sha == target_sha or is_ancestor(repo_root, source_sha, target_sha):
         return MergeOutcome(ok=True, sha=source_sha, already_contained=True)
 
-    tree, conflicts, words = _merge_tree(repo_root, target_sha, source_sha)
-    if conflicts:
-        return MergeOutcome(ok=False, detail=words, conflicted_files=conflicts)
-    if not tree:
-        return MergeOutcome(ok=False, detail=words)
-
-    # One reading of `commit.gpgsign` decides the flag git gets and the answer
-    # the caller is given; re-reading the commit back to check would be a second
-    # git call on every landing, and would answer `N` on any checkout without
-    # `gpg.ssh.allowedSignersFile`.
-    signing = signs_commits(repo_root)
-    sign = ["-S"] if signing else []
-    committed = _git(
-        repo_root, "commit-tree", tree, *sign, "-p", target_sha, "-p", source_sha, "-m", subject
-    )
-    if committed.returncode != 0:
-        detail = (committed.stderr or committed.stdout or "git commit-tree failed").strip()
-        return MergeOutcome(ok=False, detail=detail)
-    return MergeOutcome(ok=True, sha=committed.stdout.strip(), signed=signing)
+    tree, refused = _merged_tree(repo_root, target_sha, source_sha)
+    if refused is not None:
+        return refused
+    return _commit_tree(repo_root, tree, (target_sha, source_sha), subject)
 
 
 def merge_tips(

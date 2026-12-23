@@ -16,7 +16,7 @@ import { AppSidebar } from "../AppSidebar";
 import { api } from "../../api/client";
 import { versionApi, type RunningVersion } from "../../api/versionApi";
 import type { LibraryRow } from "../../api/referenceLibraryApi";
-import { machinePath, memoryAutoRereviewPath, studioTicketSessionNewPath } from "../../lib/appNavigation";
+import { machinePath, memoryAutoRereviewPath, studioPath } from "../../lib/appNavigation";
 import { fetchSidebarEntries, fetchViews } from "../../lib/viewsApi";
 
 jest.mock("../../api/client");
@@ -278,7 +278,7 @@ test("Work items offers its views, opening the list already filtered", async () 
   expect(screen.getByTestId("location")).toHaveTextContent("/work-items?view=blocked");
 });
 
-test("Studios offers New Agent in place and a new Ticket Studio session by link", async () => {
+test("Studios offers New Agent in place and Gate Studio by link", async () => {
   renderSidebar();
   const studios = await screen.findByRole("link", { name: "Studios" });
 
@@ -290,8 +290,9 @@ test("Studios offers New Agent in place and a new Ticket Studio session by link"
   await waitFor(() => expect(screen.queryByRole("dialog", { name: /agent/i })).not.toBeInTheDocument());
 
   fireEvent.contextMenu(studios, { clientX: 40, clientY: 200 });
-  fireEvent.click(screen.getByRole("menuitem", { name: "New Ticket Session" }));
-  expect(screen.getByTestId("location")).toHaveTextContent(studioTicketSessionNewPath());
+  expect(screen.queryByRole("menuitem", { name: /ticket session/i })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("menuitem", { name: "Gate Studio" }));
+  expect(screen.getByTestId("location")).toHaveTextContent(studioPath("gates"));
 });
 
 test("a workspace-scoped action still asks for a workspace when none is chosen", async () => {

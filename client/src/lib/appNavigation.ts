@@ -19,6 +19,8 @@ export type AppPage =
   | "machine"
   | "branch-triage"
   | "review"
+  /** What is scheduled and what is waiting, on what, and when to look again (lg-living-map-3462). */
+  | "schedule"
   | "mcp"
   | "memory"
   | "workspaces";
@@ -69,9 +71,9 @@ const RETIRED_ARTIFACT_TABS: Record<string, ArtifactTab> = {
   tests: "outputs",
 };
 
-export type StudioSection = "agents" | "workflows" | "tickets" | "gates";
+export type StudioSection = "agents" | "workflows" | "gates";
 
-export const STUDIO_SECTIONS: StudioSection[] = ["agents", "workflows", "tickets", "gates"];
+export const STUDIO_SECTIONS: StudioSection[] = ["agents", "workflows", "gates"];
 
 export const STUDIO_NEW_RESOURCE = "new";
 
@@ -87,6 +89,7 @@ const PAGE_PATHS: Record<AppPage, string> = {
   machine: "/machine",
   "branch-triage": "/branch-triage",
   review: "/review",
+  schedule: "/schedule",
   mcp: "/mcp",
   memory: "/memory",
   workspaces: "/workspaces",
@@ -97,7 +100,7 @@ export const APP_PAGES = Object.keys(PAGE_PATHS) as AppPage[];
 
 const TICKET_PATH_RE = /^\/tickets\/([^/]+)(?:\/([^/]+))?/;
 const VIEW_PATH_RE = /^\/view\/([^/]+)/;
-const STUDIO_RESOURCE_PATH_RE = /^\/studio\/(agents|workflows|tickets|gates)(?:\/([^/]+))?/;
+const STUDIO_RESOURCE_PATH_RE = /^\/studio\/(agents|workflows|gates)(?:\/([^/]+))?/;
 
 /**
  * A URL segment is whatever the address bar holds, and a bare `%` is not valid
@@ -183,14 +186,6 @@ export function studioWorkflowNewPath(): string {
   return studioResourcePath("workflows", STUDIO_NEW_RESOURCE);
 }
 
-export function studioTicketSessionPath(sessionId: string): string {
-  return studioResourcePath("tickets", sessionId);
-}
-
-export function studioTicketSessionNewPath(): string {
-  return studioResourcePath("tickets", STUDIO_NEW_RESOURCE);
-}
-
 export function studioResourceFromPath(pathname: string): string | null {
   const match = pathname.match(STUDIO_RESOURCE_PATH_RE);
   if (!match?.[2]) return null;
@@ -270,9 +265,6 @@ export function studioPath(section: StudioSection = "agents"): string {
 export function studioSectionFromPath(pathname: string): StudioSection {
   if (pathname === "/studio/workflows" || pathname.startsWith("/studio/workflows/")) {
     return "workflows";
-  }
-  if (pathname === "/studio/tickets" || pathname.startsWith("/studio/tickets/")) {
-    return "tickets";
   }
   if (pathname === "/studio/gates" || pathname.startsWith("/studio/gates/")) {
     return "gates";
@@ -456,6 +448,19 @@ export function workspaceSlugFromPath(pathname: string): string | null {
   return decodeSegment(match[1]);
 }
 
+const WORKSPACE_METRICS_PATH_RE = /^\/workspaces\/([^/]+)\/metrics\/?$/;
+
+/** One workspace's Metrics page: is its test suite getting slower, and where? */
+export function workspaceMetricsPath(slug: string): string {
+  return `${workspaceDashboardPath(slug)}/metrics`;
+}
+
+/** The workspace a Metrics path names, or null for any other Workspaces URL. */
+export function workspaceMetricsSlugFromPath(pathname: string): string | null {
+  const match = pathname.match(WORKSPACE_METRICS_PATH_RE);
+  return match ? decodeSegment(match[1]) : null;
+}
+
 export function pageFromPath(pathname: string): AppPage {
   if (pathname === "/" || pathname === "") return "home";
   if (pathname === "/chat" || pathname.startsWith("/chat/")) return "chat";
@@ -472,6 +477,7 @@ export function pageFromPath(pathname: string): AppPage {
     return "branch-triage";
   }
   if (pathname === "/review" || pathname.startsWith("/review/")) return "review";
+  if (pathname === "/schedule") return "schedule";
   if (pathname === "/mcp" || pathname.startsWith("/mcp/")) return "mcp";
   if (pathname === "/memory" || pathname.startsWith("/memory/")) return "memory";
   if (pathname === "/knowledge" || pathname.startsWith("/knowledge/")) return "memory";

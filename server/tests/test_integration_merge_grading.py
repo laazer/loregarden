@@ -12,8 +12,14 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from loregarden.models.domain import BlockKind
+from loregarden.services import integration_merge_agent
 from loregarden.services.integration_merge_agent import _grade
-from loregarden.services.organization_gate_service import OrganizationScope, check_repo
+from loregarden.services.organization_gate_service import (
+    CheckerResult,
+    OrganizationScope,
+    check_repo,
+)
 from tests.worktree_helpers import git, make_repo
 
 #: A finding `py_organization_check` reports on any line that adds it.
@@ -165,3 +171,32 @@ def test_check_repo_runs_the_gates_together_and_keeps_their_order(monkeypatch, t
     results = check_repo(tmp_path, OrganizationScope.WORKTREE)
 
     assert [r.checker for r in results] == gates
+
+
+def _gates_answering(monkeypatch, *, ok: bool, findings: list[str], message: str = "") -> None:
+    """Both gradings see the same one gate result."""
+    monkeypatch.setattr(
+        integration_merge_agent,
+        "check_repo",
+        lambda *_args, **_kwargs: [
+            CheckerResult(checker="py-organization", ok=ok, findings=findings, message=message)
+        ],
+    )
+
+
+def test_a_finding_from_both_tips_is_the_turns_to_fix(monkeypatch, tmp_path):
+    _gates_answering(monkeypatch, ok=False, findings=["x.py:1 isinstance"])
+
+    graded = _grade(tmp_path, base="main", base_sha="b", branch_sha="t")
+
+    assert (graded.ok, graded.kind) == (False, BlockKind.WORK)
+    assert "py-organization: x.py:1 isinstance" in graded.detail
+
+
+def test_a_gate_that_could_not_run_is_not_the_turns_fault(monkeypatch, tmp_path):
+    _gates_answering(monkeypatch, ok=False, findings=[], message="ruff is not installed")
+
+    graded = _grade(tmp_path, base="main", base_sha="b", branch_sha="t")
+
+    assert (graded.ok, graded.kind) == (False, BlockKind.HARNESS)
+    assert "py-organization: ruff is not installed" in graded.detail

@@ -8,7 +8,7 @@ import type { CanaryNight, CanarySwitch, WorkspaceCanaries } from "../api/canary
 export type CanaryTone = "ok" | "bad" | "warn" | "neutral";
 
 export interface CanaryOutcome {
-  /** "Passed", "Failed", "Timed out", "Running", "Missed". */
+  /** "Passed", "Failed", "Timed out", "Running", "Missed", "Skipped", "Not tested". */
   word: string;
   /** Where it stopped, "" when it did not: "at implement", "at the readiness check". */
   where: string;
@@ -29,6 +29,12 @@ export function canaryOutcome(night: CanaryNight): CanaryOutcome {
       return { word: "Running", where: "", tone: "neutral" };
     case "missed":
       return { word: "Missed", where: "", tone: "warn" };
+    case "skipped":
+      // Not run: its inputs matched a recent pass, so it reads as that pass did.
+      return { word: "Skipped", where: "", tone: "ok" };
+    // Infrastructure stopped it (a provider limit, the network): the pipeline went untested.
+    case "transient":
+      return { word: "Not tested", where: night.failed_stage ? `at ${night.failed_stage}` : "", tone: "warn" };
     case "failed": {
       if (night.failed_at === "timeout") return { word: "Timed out", where: `at ${night.failed_stage}`, tone: "bad" };
       if (night.failed_at === "stage") return { word: "Failed", where: `at ${night.failed_stage}`, tone: "bad" };
@@ -60,7 +66,7 @@ export function canaryStartTime(utcHour: number): string {
 export function canaryRank(history: WorkspaceCanaries | undefined): number {
   const latest = history?.nights[0];
   if (!latest) return 0;
-  return { failed: 4, missed: 3, running: 2, passed: 1 }[latest.status];
+  return { failed: 5, transient: 4, missed: 3, running: 2, passed: 1, skipped: 1 }[latest.status];
 }
 
 /** "12-09": the night without its year, as a column of recent nights reads it. */

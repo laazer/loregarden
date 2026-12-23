@@ -2,9 +2,8 @@
 
 The doctor and the inbox card say the last canary failed; this answers "which
 workspaces' canaries are failing, since when, and where do I look?" as rows.
-A night's ticket is linked only while it exists: a pass purges its own, and a
-failure's stays for diagnosis until someone clears it (on 2026-12-09 every
-failed night's had been).
+A night's ticket is linked only while it exists: every finished canary purges
+its own, a failure once its diagnosis is on the row.
 """
 
 from __future__ import annotations

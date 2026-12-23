@@ -178,7 +178,14 @@ def _record_base(link: GithubIssueLink, snapshot: IssueSnapshot, fields: set[Syn
         link.synced_closure = snapshot.closure
 
 
-def _pull(session: Session, ticket: Ticket, remote: IssueSnapshot, fields: set[SyncField]) -> None:
+def _pull(
+    session: Session,
+    ticket: Ticket,
+    remote: IssueSnapshot,
+    fields: set[SyncField],
+    *,
+    issue: str,
+) -> None:
     """Write the issue's side of `fields` into the ticket, through the edit path."""
     orch = OrchestrationService(session)
     target_state: TicketState | None = None
@@ -197,7 +204,13 @@ def _pull(session: Session, ticket: Ticket, remote: IssueSnapshot, fields: set[S
         description=remote.body if SyncField.BODY in fields else None,
         state=target_state,
     )
-    orch.update_ticket_manual(ticket, request)
+    orch.update_ticket_manual(
+        ticket,
+        request,
+        delivered_elsewhere=f"{issue} was closed as completed"
+        if target_state is TicketState.DONE
+        else "",
+    )
     ticket.last_updated_by = SYNC_ACTOR
     session.add(ticket)
     session.commit()
@@ -298,7 +311,7 @@ def sync_link(
 
     if pulls:
         with applying_remote_changes():
-            _pull(session, ticket, remote, pulls)
+            _pull(session, ticket, remote, pulls, issue=f"{link.repo}#{link.issue_number}")
         result.pulled = sorted(pulls)
     _record_base(link, remote, pulls | converged)
 

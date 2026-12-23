@@ -9,20 +9,15 @@ from __future__ import annotations
 from collections.abc import Sequence
 from datetime import date
 
-from loregarden.models.domain import InvariantReentry, Ticket
+from loregarden.models.domain import InvariantReentry
 from loregarden.services.dependency_release import releasable_tickets, release_tickets
-from loregarden.services.invariants import Invariant, Violation
+from loregarden.services.invariants import Invariant, Violation, violation_tickets
 from loregarden.services.tickets.ticket_dependencies import (
     ancestor_waits,
     drop_ancestor_waits,
     wait_loops,
 )
 from sqlmodel import Session
-
-
-def _tickets(session: Session, violations: Sequence[Violation]) -> list[Ticket]:
-    tickets = (session.get(Ticket, v.subject_id) for v in violations)
-    return [ticket for ticket in tickets if ticket is not None]
 
 
 def _releasable(session: Session) -> list[Violation]:
@@ -38,7 +33,7 @@ def _releasable(session: Session) -> list[Violation]:
 
 
 def _release(session: Session, violations: Sequence[Violation]) -> int:
-    return len(release_tickets(session, _tickets(session, violations)))
+    return len(release_tickets(session, violation_tickets(session, violations)))
 
 
 HELD_TICKETS_RESUME = Invariant(

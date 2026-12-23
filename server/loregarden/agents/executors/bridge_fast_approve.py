@@ -192,7 +192,7 @@ class FastApproveMixin(BridgeRunnerBase):
             # budget that stopped the caller). `mcp.tools.execute_tool` refuses
             # both again server-side; this is the early, attributable denial, not
             # the only one, since a direct `/mcp` POST never comes through here.
-            # Interactive contexts (Ticket Studio chat, a human's terminal session)
+            # Interactive contexts (an operator chat, a human's terminal session)
             # construct PermissionBridgeRunner with track_workflow_stage=False and
             # fall through to the normal approval gate below instead.
             return self._deny_orchestrated_tool(
@@ -285,28 +285,25 @@ class FastApproveMixin(BridgeRunnerBase):
         )
 
     def _approve_loregarden_mcp(self, ask: _Ask, bare_mcp: str) -> bool:
-        self._send_response(
-            ask.proc,
-            build_control_response(
-                request_id=ask.request_id, approved=True, updated_input=self._enriched_input(ask)
-            ),
+        return self._auto_approve(
+            ask, DECISION_ALLOWLIST, f"Auto-approved Loregarden MCP: {bare_mcp}"
         )
-        self._record(ask.ctx.agent_id, ask.scope, ask.run_id, ask.tool_name, DECISION_ALLOWLIST)
-        if ask.streamer:
-            ask.streamer.append("TOOL", f"Auto-approved Loregarden MCP: {bare_mcp}", force=True)
-            ask.streamer.set_live("Agent running…")
-        return True
 
     def _approve_for_run_auto(self, ask: _Ask) -> bool:
+        return self._auto_approve(ask, DECISION_RUN_AUTO, f"Auto-approved: {ask.tool_name}")
+
+    def _auto_approve(self, ask: _Ask, decision: str, shown: str) -> bool:
+        """Allow the call with its enriched input, record which rule allowed it, and
+        show the operator the approval in the run's stream."""
         self._send_response(
             ask.proc,
             build_control_response(
                 request_id=ask.request_id, approved=True, updated_input=self._enriched_input(ask)
             ),
         )
-        self._record(ask.ctx.agent_id, ask.scope, ask.run_id, ask.tool_name, DECISION_RUN_AUTO)
+        self._record(ask.ctx.agent_id, ask.scope, ask.run_id, ask.tool_name, decision)
         if ask.streamer:
-            ask.streamer.append("TOOL", f"Auto-approved: {ask.tool_name}", force=True)
+            ask.streamer.append("TOOL", shown, force=True)
             ask.streamer.set_live("Agent running…")
         return True
 

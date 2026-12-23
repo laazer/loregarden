@@ -39,10 +39,11 @@ from           to             writer (evidence)
 ``testing``    ``failed``     `_stop` (checks failed, none to verify, closed outside)
 ``testing``    ``timed_out``  `_stop` (``checks_timed_out``, budget spent)
 ``testing``    ``withdrawn``  `withdraw` (`Step.WAIT` is cancellable)
-``merging``    ``merging``    `_merge_refused`/`_confirm_merged`/`_resume_merging` (`_hold`)
+``merging``    ``merging``    `_merge_refused`/`_confirm_merged`/`_resume_merging` (`_hold`);
+                              `_merge_unanswered` before it asks again
 ``merging``    ``testing``    `_merge_refused`/`_resume_merging` hand it back to the wait
 ``merging``    ``merged``     `_confirm_merged`
-``merging``    ``failed``     `_stop` (tree mismatch, merge refused or unconfirmed)
+``merging``    ``failed``     `_stop` (tree mismatch, merge refused, unanswered, unconfirmed)
 ``failed``     ``failed``     `_conflicted` records the conflict's ticket (`artifact_ref`)
 ``failed``     ``queued``     `merge_queue.retry` (a person's retry)
 ``failed``     ``withdrawn``  `merge_queue_closed_prs.withdraw_stopped_entries`
@@ -59,7 +60,8 @@ What the table refuses, beyond "no writer does it":
 - **``merging`` to ``queued`` or ``withdrawn``.** GitHub has been asked to
   move the base. `withdraw` already refuses it (`Step.LAND` is not
   cancellable); the table makes the same true of `_retry_automatically`, which
-  would re-queue from ``merging`` the day a retryable stop reason is used there.
+  would re-queue from ``merging``. The one retryable stop reason used there,
+  ``merge_unanswered``, holds in ``merging`` instead (`_merge_unanswered`).
 - **Skipping a step:** ``queued`` straight to ``testing``, ``merging`` or a
   verdict, and ``staging`` straight to ``merging``. Each skip lands or judges a
   commit the queue did not stage or test.

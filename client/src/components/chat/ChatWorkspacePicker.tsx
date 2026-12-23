@@ -26,7 +26,10 @@ export function ChatWorkspacePicker({
   disabled = false,
 }: {
   value: ChatWorkspaceSelection;
-  /** The trigger's label while `value` is null (an initiative's chat). */
+  /**
+   * The trigger's label while `value` is null: an initiative's name. Empty while
+   * no scope has resolved yet, when the picker names what it is waiting on.
+   */
   fallbackLabel: string;
   /** `[]` is every workspace. */
   onChange: (slugs: string[]) => void;
@@ -58,7 +61,7 @@ export function ChatWorkspacePicker({
   const all = workspacesQ.data ?? [];
   const active = all.filter((w) => !w.archived_at);
   const picked = value ?? [];
-  const label = selectionLabel(value, fallbackLabel);
+  const label = selectionLabel(value, fallbackLabel || unresolvedLabel(workspacesQ, active.length));
 
   const toggle = (slug: string, on: boolean) => {
     onChange(on ? [...picked.filter((s) => s !== slug), slug] : picked.filter((s) => s !== slug));
@@ -160,4 +163,18 @@ export function ChatWorkspacePicker({
       ) : null}
     </div>
   );
+}
+
+/**
+ * What the trigger says before the chat scope resolves. The scope resolves from
+ * the workspace list, so until that list arrives the honest answer is that it
+ * is loading, not "No workspace"; it says so only when the list came back empty.
+ */
+function unresolvedLabel(
+  workspacesQ: { isPending: boolean; isError: boolean },
+  activeCount: number,
+): string {
+  if (workspacesQ.isError) return "Workspaces unavailable";
+  if (workspacesQ.isPending || activeCount > 0) return "Loading workspaces…";
+  return "No workspace";
 }

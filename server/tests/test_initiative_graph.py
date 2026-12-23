@@ -22,6 +22,7 @@ from loregarden.models.domain import (
     ScheduleMode,
     ScheduleStatus,
     ScheduleTargetInput,
+    StageStatus,
     StartWorkStatus,
     Ticket,
     TicketDependency,
@@ -274,6 +275,26 @@ def test_work_for_a_person_is_never_picked(db_session, workspaces, setup):
 
     assert _node(view, person).status == NodeStatus.NEEDS_PERSON
     assert person.id not in view.autopilot.next_up
+
+
+def test_work_parked_on_its_gate_waits_for_a_person_and_so_does_its_parent(db_session, workspaces):
+    """No run is live while a gate waits, so the ticket looks idle; it must not be
+    offered as ready to start again."""
+    here, _ = workspaces
+    initiative = _initiative(db_session)
+    m = _milestone(db_session, here, "M", initiative)
+    parent = _item(db_session, here, m, "parent")
+    parked = _item(db_session, here, parent, "at the gate")
+    parked.workflow_stage_status = StageStatus.AWAITING
+    db_session.add(parked)
+    db_session.commit()
+
+    view = plan_view(db_session, initiative.id, now=NOW)
+
+    assert _node(view, parked).status == NodeStatus.NEEDS_PERSON
+    assert _node(view, parent).status == NodeStatus.NEEDS_PERSON, "starting it reruns its child"
+    assert view.autopilot.next_up == []
+    assert view.autopilot.in_flight == 0, "it occupies no agent while it waits"
 
 
 def test_an_outside_prerequisite_is_scheduled_in_its_own_lane(db_session, workspaces):
@@ -759,6 +780,29 @@ def test_an_agent_may_not_turn_back_on_what_the_operator_turned_off(
     assert _queued(lanes) == []
     on = client.patch(f"/api/initiatives/{initiative.id}/autopilot", json={"enabled": True})
     assert on.status_code == 200 and on.json()["autopilot"]["enabled"] is True
+
+
+def test_an_agent_may_say_on_to_what_the_operator_turned_back_on(db_session, workspaces, queue):
+    """The operator's off counts only while it is off: once the operator turns it on
+    again, an agent repeating "on" is not undoing anything."""
+    initiative = _on_with_ready_work(db_session, workspaces[0])
+    set_autopilot(db_session, initiative.id, AutopilotUpdate(enabled=False), actor="human")
+    set_autopilot(db_session, initiative.id, AutopilotUpdate(enabled=True), actor="human")
+
+    assert _agent_turns_it_on(db_session, initiative)["enabled"] is True
+
+
+def test_an_agent_turning_it_off_leaves_the_operators_cap_alone(db_session, workspaces, queue):
+    initiative = _on_with_ready_work(db_session, workspaces[0])
+    set_autopilot(db_session, initiative.id, AutopilotUpdate(max_parallel=4), actor="human")
+
+    _call(
+        db_session,
+        "loregarden_set_initiative_autopilot",
+        {"initiative_id": initiative.external_id, "enabled": False},
+    )
+
+    assert db_session.get(InitiativePlan, initiative.id).max_parallel == 4
 
 
 def test_an_agent_may_not_turn_back_on_what_its_timer_stopped(db_session, workspaces, queue):

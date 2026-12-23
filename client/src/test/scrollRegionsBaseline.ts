@@ -506,6 +506,11 @@ export const BASELINE: readonly BaselineEntry[] = [
     note: "tab stop in the subtree: <button> components/chat/MarkdownContent.tsx:114",
   },
   {
+    selector: ".schedule-page",
+    reason: "focusable-descendant",
+    note: "tab stop in the subtree: <Link> components/TopbarPageSlot.tsx:78",
+  },
+  {
     selector: ".review-page",
     reason: "focusable-descendant",
     note: "tab stop in the subtree: <Link> components/TopbarPageSlot.tsx:78",
@@ -576,9 +581,9 @@ export const BASELINE: readonly BaselineEntry[] = [
     note: "tab stop in the subtree: <button> components/instances/WorkspaceIntegrationPanel.tsx:103 (gated on runtime state)",
   },
   {
-    selector: ".app-action-bar-notes",
+    selector: ".app-action-bar-strip",
     reason: "focusable-descendant",
-    note: "tab stop in the subtree: <button> components/chat/ComposerNotes.tsx:25",
+    note: "tab stop in the subtree: <Button> components/chat/ComposerStrip.tsx:23",
   },
   {
     selector: ".artifact-tab-body",
@@ -661,11 +666,6 @@ export const BASELINE: readonly BaselineEntry[] = [
     selector: ".tab-bar-scroll",
     reason: "focusable-descendant",
     note: "tab stop in the subtree: <Button> components/SettingsModal.tsx:171 (gated on runtime state)",
-  },
-  {
-    selector: ".ticket-studio-chat-body",
-    reason: "focusable-descendant",
-    note: "tab stop in the subtree: <Input> components/studio/TicketStudioPanel.tsx:750",
   },
   {
     selector: ".topbar-search-popover",

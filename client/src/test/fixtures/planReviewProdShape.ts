@@ -22,7 +22,7 @@
  * same DOM on every run, which is what lets a test assert what it drew.
  */
 
-import type { TicketStudioDraftItem } from "../../api/types";
+import type { TicketPlanDraftItem } from "../../api/types";
 
 export const PLAN_WORKSPACES = ["loregarden", "lore-eden", "loremaker", "tinkercg"] as const;
 
@@ -56,9 +56,9 @@ function criteria(count: number): string[] {
  */
 export function planReviewDraft(
   options: { unresolvableRefs?: number } = {},
-): TicketStudioDraftItem[] {
+): TicketPlanDraftItem[] {
   const unresolvable = options.unresolvableRefs ?? 0;
-  const items: TicketStudioDraftItem[] = [
+  const items: TicketPlanDraftItem[] = [
     {
       ref: "init",
       work_item_type: "initiative",

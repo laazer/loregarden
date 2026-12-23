@@ -45,6 +45,8 @@ from loregarden.models.domain import (
 )
 from loregarden.services.evidence import resolve_head_sha
 from loregarden.services.parallel_stage import latest_member_run, member_passed, member_skill_name
+from loregarden.services.recorded_paths import paths_changed_since
+from loregarden.services.review_dispatch import changed_paths_outside_stage, skip_reason
 from loregarden.services.stages.stage_readiness import record_carried_forward, unchanged_since
 from loregarden.services.workflow_service import resolve_ticket_stages
 from loregarden.services.workflow_state import parse_stage_map, set_stage_status
@@ -81,35 +83,19 @@ def _read_paths(run: AgentRun) -> set[str] | None:
     return set(json.loads(run.read_paths_json or "[]"))
 
 
-def _paths_changed_since(session: Session, ticket: Ticket, since: AgentRun) -> set[str] | None:
-    """Everything later runs on this ticket changed, or None if that is unknown.
-
-    A single later run with no changed-path record makes the whole diff unknown:
-    the files it touched could be exactly the ones a lens depended on, and
-    treating "we did not record it" as "it changed nothing" is how a lens gets
-    skipped for a change it needed to see.
-    """
-    later = session.exec(
-        select(AgentRun).where(
-            col(AgentRun.ticket_id) == ticket.id,
-            col(AgentRun.created_at) > since.created_at,
-        )
-    ).all()
-    changed: set[str] = set()
-    for run in later:
-        if run.changed_paths_recorded_at is None:
-            return None
-        changed.update(json.loads(run.changed_paths_json or "[]"))
-    return changed
-
-
 def _decide_one(
     session: Session,
     ticket: Ticket,
     stage_def: WorkflowStageDef,
     stage_key: str,
     spec: ParallelAgentSpec,
+    diff: set[str] | None,
 ) -> LensDecision:
+    # Before any history: a lens the diff does not call for has nothing to
+    # find, whether or not it ran before (lg-adopt-from-3448).
+    not_called_for = skip_reason(spec, diff)
+    if not_called_for:
+        return LensDecision(spec, False, not_called_for)
     previous = latest_member_run(session, ticket, stage_def, stage_key, spec)
     if previous is None:
         return LensDecision(spec, True, "has not run this stage before")
@@ -137,7 +123,7 @@ def _decide_one(
             spec, True, "read nothing in the repo last time, so its basis is unclear"
         )
 
-    changed = _paths_changed_since(session, ticket, previous)
+    changed = paths_changed_since(session, ticket, previous)
     if changed is None:
         return LensDecision(spec, True, "the rework diff since it passed is not fully recorded")
 
@@ -159,8 +145,13 @@ def decide_lenses(
     session: Session, ticket: Ticket, stage_def: WorkflowStageDef, stage_key: str
 ) -> list[LensDecision]:
     """One decision per member of this parallel stage, in declaration order."""
+    diff = (
+        changed_paths_outside_stage(session, ticket, stage_key)
+        if any(spec.dispatch_when_paths for spec in stage_def.parallel_agents)
+        else None
+    )
     return [
-        _decide_one(session, ticket, stage_def, stage_key, spec)
+        _decide_one(session, ticket, stage_def, stage_key, spec, diff)
         for spec in stage_def.parallel_agents
     ]
 
@@ -171,7 +162,7 @@ def relens_note(stage_def: WorkflowStageDef, decisions: list[LensDecision]) -> s
     for decision in decisions:
         skill = member_skill_name(stage_def, decision.spec)
         label = decision.spec.agent_id + (f"/{skill}" if skill else "")
-        verb = "re-ran" if decision.rerun else "skipped"
+        verb = "ran" if decision.rerun else "skipped"
         lines.append(f"{label}: {verb} — {decision.reason}")
     return "Review lenses this round:\n" + "\n".join(lines)
 

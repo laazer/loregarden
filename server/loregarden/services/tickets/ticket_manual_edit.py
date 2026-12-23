@@ -33,18 +33,21 @@ from loregarden.services.acceptance_criteria import (
     guard_criteria_growth,
     load_checked,
     load_criteria,
+    normalize_criteria,
     serialize_checked,
     serialize_criteria,
 )
 from loregarden.services.compatibility_posture import apply_compatibility_posture
+from loregarden.services.criterion_ids import carry_ids
 from loregarden.services.git.git_automation_config import serialize_override
 from loregarden.services.hierarchy_service import reparent_ticket
 from loregarden.services.piece_model import PIECE_FIELD_NAMES, piece_fields_of, resolve_piece_edit
 from loregarden.services.stages.stage_liveness import refuse_unrun_running
 from loregarden.services.tickets.ticket_growth_guard import guard_description_growth
 from loregarden.services.tickets.ticket_rollup import reconcile_ancestors, reconcile_lineage
-from loregarden.services.tickets.ticket_state_service import choose
+from loregarden.services.tickets.ticket_state_service import WaitRequired, choose
 from loregarden.services.tickets.ticket_tags import serialize_tags
+from loregarden.services.tickets.ticket_waits import replace_wait
 from loregarden.services.unasked_awaits import refuse_unasked_awaits
 from loregarden.services.workflow_service import WorkflowService
 from loregarden.services.workflow_state import (
@@ -144,6 +147,7 @@ def _apply_content_edits(ticket: Ticket, body: UpdateTicketRequest) -> bool:
         guard_criteria_growth(
             load_criteria(ticket.acceptance_criteria_json), body.acceptance_criteria
         )
+    carried = _carried_ids(body)
 
     before = _content_fields(ticket)
 
@@ -155,6 +159,7 @@ def _apply_content_edits(ticket: Ticket, body: UpdateTicketRequest) -> bool:
 
     if body.acceptance_criteria is not None:
         ticket.acceptance_criteria_json = serialize_criteria(body.acceptance_criteria)
+        carry_ids(ticket, carried)
 
     if body.out_of_scope is not None:
         # Same shape as the criteria, so the same normalizer.
@@ -167,6 +172,26 @@ def _apply_content_edits(ticket: Ticket, body: UpdateTicketRequest) -> bool:
         ticket.tags_json = serialize_tags(body.tags)
 
     return _content_fields(ticket) != before
+
+
+def _carried_ids(body: UpdateTicketRequest) -> list[str | None]:
+    """The ids the edit vouches for, checked against the criteria it sends; []
+    when it sends none, which vouches for nothing (each unchanged text keeps its id).
+
+    Aligned to the list as normalized (`collect_update_fields` pairs an
+    editor's raw rows), so here the counts must simply agree.
+    """
+    if body.acceptance_criterion_ids is None:
+        return []
+    if body.acceptance_criteria is None:
+        raise ValueError("acceptance_criterion_ids was given without acceptance_criteria")
+    criteria = normalize_criteria(body.acceptance_criteria)
+    if len(body.acceptance_criterion_ids) != len(criteria):
+        raise ValueError(
+            f"acceptance_criterion_ids has {len(body.acceptance_criterion_ids)} entries for "
+            f"{len(criteria)} acceptance criteria"
+        )
+    return list(body.acceptance_criterion_ids)
 
 
 def _apply_criteria_checks(ticket: Ticket, body: UpdateTicketRequest) -> None:
@@ -274,7 +299,11 @@ def _apply_workflow_template(
 
 
 def _apply_state_edit(
-    orch: OrchestrationService, ticket: Ticket, body: UpdateTicketRequest
+    orch: OrchestrationService,
+    ticket: Ticket,
+    body: UpdateTicketRequest,
+    *,
+    delivered_elsewhere: str,
 ) -> None:
     """Set the ticket's state, and decide whether that choice is pinned.
 
@@ -288,19 +317,68 @@ def _apply_state_edit(
     elif body.auto_state is False or body.state is not None:
         ticket.state_locked = True
 
+    if _edit_wait_in_place(orch, ticket, body):
+        return
     if body.state is None:
         return
     # The one writer that took any value from the API and wrote it unchecked.
     # `choose` validates it as a move somebody decided on.
-    choose(orch.session, ticket, body.state, actor="human", emit=False)
+    choose(
+        orch.session,
+        ticket,
+        body.state,
+        actor="human",
+        emit=False,
+        delivered_elsewhere=delivered_elsewhere,
+        wait=body.wait,
+    )
     if body.state == TicketState.WONT_DO:
         ticket.state_locked = True
 
 
-def update_ticket_manual(
+def _refuse_stray_wait(ticket: Ticket, body: UpdateTicketRequest) -> None:
+    """Refuse a wait that goes with neither a move to parked nor a ticket staying parked.
+
+    Such a wait would be dropped while the edit answered as if it had been kept.
+    A move to parked without one is refused here too, rather than by `choose`
+    after the other fields have moved.
+    """
+    if body.state is TicketState.PARKED:
+        if body.wait is None and ticket.state is not TicketState.PARKED:
+            raise WaitRequired(ticket)
+        return
+    if body.wait is None:
+        return
+    if ticket.state is TicketState.PARKED and body.state is None:
+        return
+    raise ValueError(
+        f"{ticket.external_id}: a wait goes with state 'parked', or on a ticket already "
+        f"parked; this edit leaves it {(body.state or ticket.state).value}"
+    )
+
+
+def _edit_wait_in_place(
     orch: OrchestrationService, ticket: Ticket, body: UpdateTicketRequest
+) -> bool:
+    """Replace a parked ticket's wait when the edit leaves it parked. True when it did."""
+    if body.wait is None or ticket.state is not TicketState.PARKED:
+        return False
+    replace_wait(orch.session, ticket, body.wait, actor="human")
+    return True
+
+
+def update_ticket_manual(
+    orch: OrchestrationService,
+    ticket: Ticket,
+    body: UpdateTicketRequest,
+    *,
+    delivered_elsewhere: str = "",
 ) -> Ticket:
+    """Apply ``body``. ``delivered_elsewhere`` says where the work went when it closes
+    the ticket as done with criteria unanswered (`ticket_state_service.choose`); only
+    in-process closers pass it, so the REST and MCP edit cannot waive."""
     # Before any field moves: a refusal must leave nothing half-applied.
+    _refuse_stray_wait(ticket, body)
     refuse_unasked_awaits(orch.session, ticket, _manual_targets(ticket, body, StageStatus.AWAITING))
     refuse_unrun_running(orch.session, ticket, _manual_targets(ticket, body, StageStatus.RUNNING))
     _apply_operator_edits(ticket, body)
@@ -308,7 +386,7 @@ def update_ticket_manual(
     _apply_workflow_template(orch, ticket, body)
 
     instance, stages = orch._resolve_stages(ticket)
-    _apply_state_edit(orch, ticket, body)
+    _apply_state_edit(orch, ticket, body, delivered_elsewhere=delivered_elsewhere)
 
     old_parent_id = ticket.parent_ticket_id
     if body.parent_ticket_id is not None:

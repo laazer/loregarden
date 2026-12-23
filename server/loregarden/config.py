@@ -1,4 +1,6 @@
 from pathlib import Path
+from typing import Literal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -40,6 +42,13 @@ FOLLOW_MAIN_DRAIN_AFTER_SECONDS = 7200
 FOLLOW_MAIN_DRAIN_SECONDS = 2700
 #: How long the server may run behind main before the doctor says so.
 FOLLOW_MAIN_BEHIND_WARN_SECONDS = 1800
+#: The longest a workspace's nightly canary is skipped for unchanged pipeline
+#: inputs: a night this many days after its last pass runs whatever the
+#: fingerprint says (`nightly_canary.skip_reason`).
+NIGHTLY_CANARY_MAX_SKIP_DAYS = 7
+#: How long a linked worktree nothing tracks must sit untouched before the idle
+#: worktree sweep asks whether it may go (`worktree_sweep`).
+WORKTREE_SWEEP_IDLE_HOURS = 72
 
 
 class Settings(BaseSettings):
@@ -103,10 +112,27 @@ class Settings(BaseSettings):
     #: A canary still unfinished this long after it started is failed, naming
     #: the stage it was on.
     nightly_canary_timeout_hours: float = Field(default=8.0, gt=0)
+    #: A night whose pipeline inputs (`canary_fingerprint`) match the workspace's
+    #: last passing canary is recorded as skipped instead of run, for at most
+    #: this many days after that pass. 1 runs every night.
+    nightly_canary_max_skip_days: int = Field(default=NIGHTLY_CANARY_MAX_SKIP_DAYS, ge=1)
+    #: The model and effort a canary's stages run on (`canary_runtime`), pinned
+    #: on the canary's own ticket so no real ticket is touched. A canary tests
+    #: the plumbing, not judgment. Sonnet, not haiku:
+    #: `cli_settings.WEAK_MCP_CLAUDE_MODELS` names haiku as too weak to drive the
+    #: `loregarden_*` tools every stage must call. "" inherits the workspace's.
+    nightly_canary_claude_model: str = "sonnet"
+    #: Applied to every adapter with an effort ladder; each has these three.
+    nightly_canary_effort: Literal["", "low", "medium", "high"] = "low"
     #: Host the network-wait probe connects to (port 443) to decide whether a
     #: ticket parked on an unreachable provider can resume. Empty disables
     #: network waits: an unreachable provider then spends its transient retries.
     network_probe_host: str = "api.anthropic.com"
+    #: How often the idle worktree sweep runs (`worktree_sweep`); 0 disables it.
+    worktree_sweep_interval_seconds: float = 6 * 3600.0
+    #: A linked worktree untouched this long is asked about; see
+    #: `WORKTREE_SWEEP_IDLE_HOURS`.
+    worktree_sweep_idle_hours: float = Field(default=WORKTREE_SWEEP_IDLE_HOURS, gt=0)
     # How often the GitHub issue scheduler looks for a workspace whose
     # background sync is due. Each workspace sets its own interval; this is
     # only the resolution. 0 disables the scheduler entirely.
@@ -276,7 +302,8 @@ class Settings(BaseSettings):
     # Restages one entry may take (base moved, push refused) before it fails.
     merge_queue_max_attempts: int = 6
     # Automatic retries one entry may spend on recoverable stops (checks timed
-    # out, a flaky check, a failed base fetch) before its card asks a person
+    # out, a flaky check, a failed base fetch, a merge call GitHub answered
+    # with a 5xx) before its card asks a person
     # (`merge_queue_stop_reasons`). 2 because, in the 30 days to 2026-12-04,
     # one PR's suite-time check failed twice on a tree that then landed.
     merge_queue_auto_retries: int = 2
@@ -395,6 +422,12 @@ class Settings(BaseSettings):
     # per-summary cap: a per-summary cut would be a second truncation with no
     # reporter.
     ancestor_documents_block_chars: int = 8000
+    #: The operator's time zone, as an IANA name (``America/Los_Angeles``). A
+    #: wait given a bare date wakes when that date begins here, not at UTC
+    #: midnight, which is the evening before for anyone west of UTC. Empty: the
+    #: zone of the machine the server runs on, which for this local control
+    #: plane is the operator's (`services.operator_clock`).
+    operator_timezone: str = ""
 
     @field_validator("repo_root")
     @classmethod
@@ -403,6 +436,20 @@ class Settings(BaseSettings):
         resolves those paths against its own cwd, not the server's: a relative
         root writes run output where the server never reads it."""
         return value.expanduser().resolve()
+
+    @field_validator("operator_timezone")
+    @classmethod
+    def _known_operator_zone(cls, value: str) -> str:
+        """An unknown name would otherwise fail on the first sweep, not at startup."""
+        name = value.strip()
+        if name:
+            try:
+                ZoneInfo(name)
+            except (ZoneInfoNotFoundError, ValueError) as exc:
+                raise ValueError(
+                    f"LOREGARDEN_OPERATOR_TIMEZONE: unknown time zone {name!r}"
+                ) from exc
+        return name
 
     @field_validator("database_url", "memory_sqlite_url", mode="before")
     @classmethod

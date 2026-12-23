@@ -69,6 +69,7 @@ from loregarden.services.reload_yield import (
     queue_continuation,
     yielded_to_reload,
 )
+from loregarden.services.review_dispatch import members_called_for
 from loregarden.services.review_relens import decide_lenses, record_relens_decisions
 from loregarden.services.runs.run_boundary import block_at_run_boundary
 from loregarden.services.runs.run_cancellation import (
@@ -369,7 +370,7 @@ class BuiltinOrchestrator:
         # them would create an unused ticket branch (ensure_ticket_branch
         # fires per stage agent) and sweep a parent commit onto whatever
         # branch is checked out — the last child's — and decomposition
-        # happens in Ticket Studio, before orchestration, not in a stage
+        # happens in a ticket plan, before orchestration, not in a stage
         # agent. Reaching here means every child is complete
         # (the pause above returns otherwise), so finalize the parent and stop.
         # Unless it ran its own stages through review before they were filed:
@@ -1058,10 +1059,12 @@ class BuiltinOrchestrator:
         an already-succeeded member here avoids redoing work a crash didn't touch,
         while whatever remains still runs concurrently via the normal parallel path.
         """
+        called_for = members_called_for(self.session, ticket, stage_def, stage_key)
         return [
             spec
             for spec in specs
-            if not member_passed(
+            if spec in called_for
+            and not member_passed(
                 latest_member_run(self.session, ticket, stage_def, stage_key, spec)
             )
         ]

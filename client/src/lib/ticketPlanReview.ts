@@ -11,7 +11,7 @@
  * nobody can read back against the criterion.
  */
 
-import type { TicketStudioCommitLedger, TicketStudioDraftItem } from "../api/types";
+import type { TicketPlanCommitLedger, TicketPlanDraftItem } from "../api/types";
 import { MAX_ACCEPTANCE_CRITERIA } from "./criterionDrafts";
 
 /** How many edge refs a table cell shows before it says how many are left. */
@@ -37,13 +37,13 @@ export function edgeResolves(target: string, draftRefs: ReadonlySet<string>): bo
 
 /** A draft item with the edges that resolve to nothing already picked out. */
 export interface PlanReviewRow {
-  item: TicketStudioDraftItem;
+  item: TicketPlanDraftItem;
   /** Dependency targets that name neither a draft ref nor an existing ticket. */
   unresolvedDependsOn: string[];
   unresolvedRelatedTo: string[];
 }
 
-export function planReviewRows(items: TicketStudioDraftItem[]): PlanReviewRow[] {
+export function planReviewRows(items: TicketPlanDraftItem[]): PlanReviewRow[] {
   const draftRefs = new Set(items.map((item) => item.ref));
   return items.map((item) => ({
     item,
@@ -189,10 +189,12 @@ export function edgeCell(refs: string[]): { shown: string[]; more: number } {
 }
 
 export function commitLabel(items: number, workspaces: number): string {
-  return `Create ${items} items across ${workspaces} workspaces`;
+  const itemNoun = items === 1 ? "item" : "items";
+  const workspaceNoun = workspaces === 1 ? "workspace" : "workspaces";
+  return `Create ${items} ${itemNoun} across ${workspaces} ${workspaceNoun}`;
 }
 
-function ledgerCounts(ledger: TicketStudioCommitLedger | null) {
+function ledgerCounts(ledger: TicketPlanCommitLedger | null) {
   return {
     items: Object.keys(ledger?.items ?? {}).length,
     totalItems: ledger?.total_items ?? 0,
@@ -202,13 +204,13 @@ function ledgerCounts(ledger: TicketStudioCommitLedger | null) {
 }
 
 /** UI-STATE-INFLIGHT, on the button. Counts, never a percentage. */
-export function inFlightLabel(ledger: TicketStudioCommitLedger | null): string {
+export function inFlightLabel(ledger: TicketPlanCommitLedger | null): string {
   const { items, totalItems } = ledgerCounts(ledger);
   return `Creating… ${items} / ${totalItems}`;
 }
 
 /** UI-STATE-INFLIGHT, in the persistent region. Verbatim. */
-export function inFlightCopy(ledger: TicketStudioCommitLedger | null): string {
+export function inFlightCopy(ledger: TicketPlanCommitLedger | null): string {
   const { items, totalItems, edges, totalEdges } = ledgerCounts(ledger);
   return (
     `Creating… ${items} / ${totalItems} items, ${edges} / ${totalEdges} edges. ` +
@@ -223,7 +225,7 @@ export function inFlightCopy(ledger: TicketStudioCommitLedger | null): string {
  * the ledger rather than written into the sentence: the criterion's 60 of 129
  * is its example, not its only case.
  */
-export function halfCommitCopy(ledger: TicketStudioCommitLedger | null): string {
+export function halfCommitCopy(ledger: TicketPlanCommitLedger | null): string {
   const { items, totalItems } = ledgerCounts(ledger);
   return (
     `Creating the plan stopped at item ${items + 1} of ${totalItems}. ${items} items exist. ` +
@@ -240,11 +242,11 @@ export function noMatchCopy(total: number): string {
 }
 
 /** The criteria this draft would actually save, counted the way the column holds them. */
-export function draftCriteriaCount(item: TicketStudioDraftItem): number {
+export function draftCriteriaCount(item: TicketPlanDraftItem): number {
   return (item.acceptance_criteria ?? []).filter((criterion) => criterion.trim().length > 0).length;
 }
 
-export function draftIsOverCap(item: TicketStudioDraftItem): boolean {
+export function draftIsOverCap(item: TicketPlanDraftItem): boolean {
   return draftCriteriaCount(item) > MAX_ACCEPTANCE_CRITERIA;
 }
 
@@ -258,7 +260,7 @@ export function draftIsOverCap(item: TicketStudioDraftItem): boolean {
  * seventh column. It is kept out of the title button's accessible name, which
  * `UI-STATE-KEYBOARD-AND-MOTION` fixes at `Open <title>`.
  */
-export function overCapMark(item: TicketStudioDraftItem): string | null {
+export function overCapMark(item: TicketPlanDraftItem): string | null {
   const count = draftCriteriaCount(item);
   if (count <= MAX_ACCEPTANCE_CRITERIA) return null;
   return `${count} AC — over the cap of ${MAX_ACCEPTANCE_CRITERIA}`;
@@ -270,7 +272,7 @@ export function overCapMark(item: TicketStudioDraftItem): string | null {
  * Named here rather than in the panel so the sentence the button's `title`
  * carries is the same one whatever renders the button.
  */
-export function overCapCommitTitle(items: TicketStudioDraftItem[]): string | undefined {
+export function overCapCommitTitle(items: TicketPlanDraftItem[]): string | undefined {
   const over = items.filter(draftIsOverCap);
   if (over.length === 0) return undefined;
   return `${over

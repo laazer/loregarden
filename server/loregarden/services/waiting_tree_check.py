@@ -42,8 +42,6 @@ from loregarden.core.event_bus import event_bus
 from loregarden.db.session import engine
 from loregarden.models.domain import (
     Approval,
-    ApprovalKind,
-    ApprovalStatus,
     Artifact,
     EventType,
     GateOutcome,
@@ -55,19 +53,16 @@ from loregarden.models.domain import (
     utcnow,
 )
 from loregarden.models.domain.merge_queue_enums import MERGE_QUEUE_TERMINAL_STATES
-from loregarden.services import approval_state
 from loregarden.services.active_workspaces import active_workspaces
 from loregarden.services.drain import is_draining, refuse_reason
-from loregarden.services.git.git_automation_config import base_branch, resolve_git_automation
+from loregarden.services.git.git_automation_config import resolve_git_automation
 from loregarden.services.git.git_merge_noco import is_ancestor, merge_candidate
-from loregarden.services.integration_branch_health import integration_tips, tree_roots
-from loregarden.services.integration_conflict_card import pending_cards
+from loregarden.services.integration_branch_health import live_trees
 from loregarden.services.integration_merge_agent import merge_base_by_agent
 from loregarden.services.land_verification import VerifyOutcome, land_verifier
 from loregarden.services.prepared_action import PreparedAction
-from loregarden.services.publish_ref import INTEGRATION_PREFIX
+from loregarden.services.root_cards import close_cards, file_card, pending_cards
 from loregarden.services.work_landed import work_is_on
-from loregarden.services.workspace_paths import resolve_workspace_root
 from sqlmodel import Session, col, select
 
 logger = logging.getLogger(__name__)
@@ -119,19 +114,13 @@ def _queued(session: Session, root: Ticket) -> bool:
 
 def waiting_trees(session: Session, workspace: Workspace) -> list[WaitingTree]:
     """The published trees in ``workspace`` the base has moved past, unqueued."""
-    repo_root = resolve_workspace_root(workspace)
-    if not (repo_root / ".git").exists():
+    live = live_trees(session, workspace)
+    if live is None:
         return []
-    base = base_branch(workspace)
-    tips = integration_tips(repo_root, base)
-    base_sha = tips.pop(base, "")
-    if not base_sha or not tips:
-        return []
-    roots = tree_roots(session, workspace, [b.removeprefix(INTEGRATION_PREFIX) for b in tips])
+    repo_root, base, base_sha = live.repo_root, live.base, live.base_sha
     found: list[WaitingTree] = []
-    for branch, branch_sha in sorted(tips.items()):
-        root = roots.get(branch.removeprefix(INTEGRATION_PREFIX))
-        if root is None or root.landed_branch != branch or root.landed_sha != branch_sha:
+    for branch, branch_sha, root in live.trees:
+        if root.landed_branch != branch or root.landed_sha != branch_sha:
             continue  # not published at this tip: the publish, not this check, is next
         if not resolve_git_automation(workspace, root).land_verify_commands:
             continue  # nothing to run; the landing says so on its own result
@@ -378,20 +367,7 @@ def report_card(
         attempted=f"Verified {tree.branch} merged with {tree.base}; {verdict.command} failed.",
         command=f"git worktree add {worktree} {tree.branch} && git -C {worktree} merge {tree.base}",
     )
-    card = Approval(
-        ticket_id=root.id,
-        workspace_id=root.workspace_id,
-        kind=ApprovalKind.HUMAN_ACTION,
-        title=title,
-        level="high",
-        impact=message,
-        tool_name=action.command,
-        tool_input_json=action.model_dump_json(),
-        status=ApprovalStatus.PENDING,
-    )
-    session.add(card)
-    session.commit()
-    session.refresh(card)
+    card = file_card(session, root, title=title, level="high", impact=message, action=action)
     logger.warning(
         "Waiting tree %s fails on %s and the merge turn did not fix it; filed card %s on %s",
         tree.branch,
@@ -411,22 +387,12 @@ def report_card(
 
 def clear_card(session: Session, root: Ticket, tree: WaitingTree) -> int:
     """Close the pending card for ``tree``, if any. Returns how many closed."""
-    cards = pending_cards(session, root, card_title(tree.branch, tree.base))
-    for card in cards:
-        approval_state.transition(
-            card, ApprovalStatus.APPROVED, caller="waiting_tree_check.clear_card"
-        )
-        card.resolved_by = "automation"
-        session.add(card)
-    if not cards:
-        return 0
-    session.commit()
-    for card in cards:
-        event_bus.publish(
-            session,
-            EventType.APPROVAL_RESOLVED,
-            workspace_id=root.workspace_id,
-            ticket_id=root.id,
-            payload={"approval_id": card.id, "branch": tree.branch, "base": tree.base},
-        )
-    return len(cards)
+    closed = close_cards(
+        session,
+        root,
+        card_title(tree.branch, tree.base),
+        caller="waiting_tree_check.clear_card",
+        resolved_by="automation",
+        payload={"branch": tree.branch, "base": tree.base},
+    )
+    return len(closed)

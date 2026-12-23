@@ -210,9 +210,12 @@ def test_parking_and_reparenting_work_through_mcp(client):
     other = _child_ticket(client, "Somewhere else", work_item_type="feature")
 
     body = call_mcp(
-        client, "loregarden_update_ticket", {"ticket_id": ticket["id"], "state": "parked"}
+        client,
+        "loregarden_update_ticket",
+        {"ticket_id": ticket["id"], "state": "parked", "wait_reason": "GPU timings need a person"},
     )
-    assert "error" not in body, body
+    # A refusal answers 200 with `result.isError`, never a top-level `error`.
+    assert "error" not in body and not body["result"].get("isError"), body
     assert client.get(f"/api/tickets/{ticket['id']}").json()["state"] == "parked"
 
     body = call_mcp(
@@ -229,7 +232,10 @@ def test_parking_and_reparenting_work_through_rest(client):
     ticket = _child_ticket(client, "REST parking target")
     other = _child_ticket(client, "REST destination", work_item_type="feature")
 
-    res = client.patch(f"/api/tickets/{ticket['id']}", json={"state": "parked"})
+    res = client.patch(
+        f"/api/tickets/{ticket['id']}",
+        json={"state": "parked", "wait_reason": "GPU timings need a person"},
+    )
     assert res.status_code == 200, res.text
     assert res.json()["state"] == "parked"
 

@@ -27,6 +27,8 @@ interface AddWorkspaceModalProps {
   open: boolean;
   templates: WorkflowTemplateSummary[];
   existingSlugs: string[];
+  /** Where the folder browser opens: beside the repositories already added. */
+  browseFrom?: string;
   isSaving: boolean;
   errorMessage?: string;
   onClose: () => void;
@@ -55,12 +57,14 @@ const PROBE_SUMMARY: Record<RepositoryState, string> = {
   inside_repository: "Cannot use this path.",
 };
 
+/** The last segment of an absolute path: "/w/docs/" → "docs". */
+const folderName = (path: string) => (isAbsolute(path) ? (path.trim().split("/").filter(Boolean).at(-1) ?? "") : "");
+
 const isAbsolute = (path: string) => path.startsWith("/");
 
 function RepoPathStatus({ path, probe }: { path: string; probe: ReturnType<typeof useRepositoryProbe> }) {
   if (!path) {
-    // Closed but mounted: the shell plays its exit with the last content it drew.
-    return <ModalShell open={false} onDismiss={undefined} labelledBy="add-workspace-title">{null}</ModalShell>;
+    return null;
   }
   if (!isAbsolute(path)) {
     return <p className="modal-hint" style={{ color: "var(--rdl)", marginTop: 6 }}>Enter an absolute path, starting with /.</p>;
@@ -99,6 +103,7 @@ export function AddWorkspaceModal({
   open,
   templates,
   existingSlugs,
+  browseFrom = ".",
   isSaving,
   errorMessage,
   onClose,
@@ -112,6 +117,7 @@ export function AddWorkspaceModal({
     orchestration_profile_slug: "",
   });
   const [slugTouched, setSlugTouched] = useState(false);
+  const [nameTouched, setNameTouched] = useState(false);
 
   // Reset on open only. Keyed on `templates` too, a list that arrived after the
   // operator started typing wiped the draft — and a caller passing `data ?? []`
@@ -126,6 +132,7 @@ export function AddWorkspaceModal({
       orchestration_profile_slug: "",
     });
     setSlugTouched(false);
+    setNameTouched(false);
   }, [open]);
 
   // Once the list is known, move off a template it does not offer; a choice it
@@ -142,6 +149,10 @@ export function AddWorkspaceModal({
           },
     );
   }, [templates]);
+
+  // The folder's own name until the operator types one: most workspaces are named for it.
+  const setRepoPath = (repo_path: string) =>
+    setDraft((d) => ({ ...d, repo_path, name: nameTouched ? d.name : folderName(repo_path) }));
 
   useEffect(() => {
     if (slugTouched) return;
@@ -203,7 +214,6 @@ export function AddWorkspaceModal({
           <h2 id="add-workspace-title" className="modal-title">
             Add workspace
           </h2>
-          <p className="modal-subtitle">Register a repository — or create one — and pick its workflow template</p>
         </div>
         <IconCloseButton disabled={isSaving} onClick={onClose} />
       </div>
@@ -216,6 +226,31 @@ export function AddWorkspaceModal({
         )}
 
         <div className="modal-field">
+          <div className="modal-field-label">Repo path</div>
+          <Input
+            className="btn-secondary filter-select"
+            style={{ width: "100%", fontSize: "var(--fs-small)", fontFamily: "var(--mono)" }}
+            value={draft.repo_path}
+            disabled={isSaving}
+            aria-label="Repo path"
+            placeholder="/Users/you/workspace/project"
+            autoFocus
+            onChange={(e) => setRepoPath(e.target.value)}
+          />
+          <div aria-live="polite">
+            <RepoPathStatus path={repoPath} probe={probe} />
+          </div>
+          <RepoPathExplorer
+            explorerKey="workspace-repo"
+            value={draft.repo_path}
+            startPath={draft.repo_path || browseFrom}
+            onChange={setRepoPath}
+            disabled={isSaving}
+            absolutePaths
+          />
+        </div>
+
+        <div className="modal-field">
           <div className="modal-field-label">Name</div>
           <Input
             className="btn-secondary filter-select"
@@ -224,8 +259,10 @@ export function AddWorkspaceModal({
             disabled={isSaving}
             aria-label="Name"
             placeholder="Blobert"
-            autoFocus
-            onChange={(e) => setDraft((d) => ({ ...d, name: e.target.value }))}
+            onChange={(e) => {
+              setNameTouched(true);
+              setDraft((d) => ({ ...d, name: e.target.value }));
+            }}
           />
         </div>
 
@@ -248,30 +285,6 @@ export function AddWorkspaceModal({
               A workspace with this slug already exists.
             </p>
           )}
-        </div>
-
-        <div className="modal-field">
-          <div className="modal-field-label">Repo path</div>
-          <Input
-            className="btn-secondary filter-select"
-            style={{ width: "100%", fontSize: "var(--fs-small)", fontFamily: "var(--mono)" }}
-            value={draft.repo_path}
-            disabled={isSaving}
-            aria-label="Repo path"
-            placeholder="/Users/you/workspace/project"
-            onChange={(e) => setDraft((d) => ({ ...d, repo_path: e.target.value }))}
-          />
-          <div aria-live="polite">
-            <RepoPathStatus path={repoPath} probe={probe} />
-          </div>
-          <RepoPathExplorer
-            explorerKey="workspace-repo"
-            value={draft.repo_path}
-            startPath={draft.repo_path || "."}
-            onChange={(repo_path) => setDraft((d) => ({ ...d, repo_path }))}
-            disabled={isSaving}
-            absolutePaths
-          />
         </div>
 
         {repoState !== undefined && !UNUSABLE.has(repoState) && (
@@ -329,6 +342,8 @@ export function AddWorkspaceModal({
           </Select>
         </div>
 
+        <details className="workspaces-archived">
+          <summary>Advanced</summary>
         <div className="modal-field">
           <div className="modal-field-label">Orchestration profile (optional)</div>
           <Input
@@ -346,6 +361,7 @@ export function AddWorkspaceModal({
             YAML stem under agent_context/orchestration. Leave blank to auto-resolve from slug.
           </p>
         </div>
+        </details>
       </div>
 
       <div className="modal-footer">

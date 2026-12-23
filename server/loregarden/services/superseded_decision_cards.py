@@ -35,7 +35,7 @@ from loregarden.models.domain import (
 )
 from loregarden.services.invariants import Invariant, Violation
 from loregarden.services.requeue import requeue_artifact_title
-from loregarden.services.stale_stage_cards import announce_closed, close_card
+from loregarden.services.stale_stage_cards import close_still_pending
 from sqlmodel import Session, col, select
 
 _CLOSED_BECAUSE = (
@@ -111,25 +111,14 @@ def decisions_raised_by_spent_reports(session: Session) -> list[Violation]:
 
 def close_spent_report_decisions(session: Session, violations: Sequence[Violation]) -> int:
     """Close each card that still qualifies; re-checks each one."""
-    closed: list[Approval] = []
-    for violation in violations:
-        approval = session.get(Approval, violation.subject_id)
-        if approval is None or approval.status is not ApprovalStatus.PENDING:
-            continue
+
+    def why(approval: Approval) -> str | None:
         run = _superseding_run(session, approval)
         if run is None:
-            continue
-        close_card(
-            session,
-            approval,
-            _CLOSED_BECAUSE.format(run=run.run_code, stage=approval.stage_key),
-        )
-        closed.append(approval)
-    if closed:
-        session.commit()
-        for approval in closed:
-            announce_closed(session, approval)
-    return len(closed)
+            return None
+        return _CLOSED_BECAUSE.format(run=run.run_code, stage=approval.stage_key)
+
+    return close_still_pending(session, (v.subject_id for v in violations), why)
 
 
 SPENT_REPORTS_RAISE_NO_OPEN_DECISION = Invariant(

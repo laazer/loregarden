@@ -1,9 +1,12 @@
 """Blocking a stage from a finished run: the recorded reason and the block's settlement.
 
-The two primitives every branch of run completion that blocks a stage goes
+The primitives every branch of run completion that blocks a stage goes
 through (`run_completion`, `run_provider_recovery`, `run_report_settlement`):
-the blocking text, recorded as an artifact, and `settle_block` with the run's
-parent orchestration and transitions supplied.
+`block_run_stage` records the blocking text as an artifact and marks the stage
+(and, when asked, the ticket) blocked; `settle_run_block` then runs
+`settle_block` with the run's parent orchestration and transitions supplied.
+Thirteen branches wrote the first three steps out by hand; what each does
+between them and the settlement (a wait record, a log line) stays its own.
 """
 
 from __future__ import annotations
@@ -14,7 +17,9 @@ from loregarden.models.domain import (
     AgentRun,
     BlockKind,
     OrchestrationRun,
+    StageStatus,
     Ticket,
+    TicketState,
     WorkflowInstance,
     WorkflowStageDef,
 )
@@ -22,6 +27,8 @@ from loregarden.services.artifact_service import (
     record_blocking_issue,
 )
 from loregarden.services.block_settlement import BlockSettlement, settle_block
+from loregarden.services.tickets.ticket_state_service import choose
+from loregarden.services.workflow_state import set_stage_status
 from sqlmodel import Session
 
 if TYPE_CHECKING:
@@ -32,6 +39,28 @@ def run_blocking_issue(session: Session, ticket: Ticket, run: AgentRun, message:
     return record_blocking_issue(
         session, ticket, run_id=run.id, stage_key=run.stage_key, message=message
     )
+
+
+def block_run_stage(
+    orch: OrchestrationService,
+    ticket: Ticket,
+    run: AgentRun,
+    instance: WorkflowInstance,
+    stages: list[WorkflowStageDef],
+    message: str,
+    *,
+    halt_ticket: bool,
+) -> None:
+    """Record ``message`` as the ticket's blocking issue and mark ``run``'s stage blocked.
+
+    ``halt_ticket`` also moves the ticket itself to BLOCKED (unemitted: the
+    caller's settlement publishes). The caller settles the block after this,
+    with `settle_run_block`.
+    """
+    ticket.blocking_issues = run_blocking_issue(orch.session, ticket, run, message)
+    set_stage_status(ticket, instance, stages, run.stage_key, StageStatus.BLOCKED)
+    if halt_ticket:
+        choose(orch.session, ticket, TicketState.BLOCKED, actor="orchestrator", emit=False)
 
 
 def settle_run_block(

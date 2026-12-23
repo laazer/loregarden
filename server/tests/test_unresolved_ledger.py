@@ -1937,7 +1937,8 @@ def test_the_source_walk_finds_every_known_settle_call_site():
 
     Weakness this kills: a walk that matched nothing would make every
     parametrised case below vacuous and the suite green with the bug intact.
-    The five sites are the four writers plus the parallel review lane; the
+    The three sites are complete_stage, the parallel review lane, and
+    `_settled_verdict`, which every run-report settlement path calls; the
     assertion is on the modules, not the count, so moving a call within a file
     does not fail it.
     """
@@ -1947,7 +1948,7 @@ def test_the_source_walk_finds_every_known_settle_call_site():
         "services/parallel_stage.py",
         "services/runs/run_report_settlement.py",
     }
-    assert len(_SETTLE_CALLS) >= 5
+    assert len(_SETTLE_CALLS) >= 3
 
 
 @pytest.mark.parametrize(

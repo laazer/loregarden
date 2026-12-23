@@ -77,7 +77,7 @@ export function TicketSideCards({
               onDrive(DRIVE_TICKET_TO_DONE_PROMPT);
             }}
           >
-            {busy ? "Baxter is working…" : "Drive to done"}
+            {busy ? "Baxter is working…" : "Ask Baxter to finish this"}
           </Button>
         </WorkbenchCard>
 

@@ -13,7 +13,9 @@ import ast
 import os
 import re
 import threading
+import time
 from pathlib import Path
+from unittest import mock
 from uuid import uuid4
 
 import pytest
@@ -33,6 +35,7 @@ from loregarden.services.worktree_invariants import (
 )
 from loregarden.services.worktree_service import WorktreeService
 from loregarden.services.worktree_state import transition
+from loregarden.services.worktree_sweep import sweep_idle_worktrees
 from sqlmodel import Session
 from tests import crashpoints
 from tests.worktree_helpers import git, make_repo
@@ -135,6 +138,15 @@ def _retire_missing(world: _World) -> None:
     world.service._retire_missing(world.row)  # noqa: SLF001
 
 
+def _sweep_idle(world: _World) -> None:
+    """The idle sweep reaches a row no live run holds: the checkout is still there."""
+    world.row.state = WorktreeState.MERGED
+    world.session.add(world.row)
+    world.session.commit()
+    with mock.patch("loregarden.services.disk_usage.safety.list_process_cwds", return_value=[]):
+        sweep_idle_worktrees(world.session, now=time.time() + 4 * 24 * 3600, idle_hours=72)
+
+
 def _forget(world: _World) -> None:
     world.park()
     disk_cleanup._forget_worktree(world.session, world.tree.resolve(), str(world.repo))  # noqa: SLF001
@@ -150,6 +162,7 @@ _WRITER_PATHS = {
     },
     "WorktreeService._retire_missing": {"_retire_missing": _retire_missing},
     "disk_usage.cleanup._forget_worktree": {"_forget_worktree": _forget},
+    "worktree_sweep._retire_rows": {"sweep_idle_worktrees": _sweep_idle},
 }
 
 

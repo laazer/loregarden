@@ -291,10 +291,14 @@ BLOCKING_ISSUES_WRITERS: dict[str, str] = {
     "services/runs/run_provider_recovery.py": "assigns",
     "services/runs/run_report_settlement.py": "assigns",
     "services/runs/run_service.py": "assigns, through record_blocking_issue",
+    "services/runs/run_stage_block.py": "assigns, through record_blocking_issue (block_run_stage)",
     "services/scope_round.py": "assigns",
     "services/subtree_auto_run.py": "assigns",
     "services/tickets/ticket_detail_view.py": "reads it into the detail view; stores nothing",
     "services/tickets/ticket_rollup.py": "assigns",
+    "services/tickets/ticket_state_service.py": (
+        "assigns: derive's note holding a ticket from done, quoting its criteria"
+    ),
     "services/unasked_awaits.py": "assigns",
     "services/unrun_gate_resume.py": "assigns: clears it as a parked gate is re-run",
     "services/workflow_routing.py": "assigns",

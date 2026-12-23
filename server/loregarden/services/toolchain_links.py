@@ -28,6 +28,7 @@ from pathlib import Path
 
 from loregarden.services.copy_on_write import clone_tree
 from loregarden.services.git.git_subprocess import run_git
+from pydantic import BaseModel, ConfigDict, ValidationError
 
 logger = logging.getLogger(__name__)
 
@@ -54,7 +55,19 @@ _ENV_FILE = ".env"
 #: cost; three separate listings broke the per-stage git ceiling
 #: (`test_stage_git_snapshot`).
 _PYTHON_MANIFESTS = ("pyproject.toml", "uv.lock", "poetry.lock", ".python-version")
-_TRACKED_NAMES = (_MANIFEST, *_ENV_TEMPLATES, *_PYTHON_MANIFESTS)
+#: Read by `worktree_environment`: a tree whose lockfile differs from the
+#: parent's needs its own install, not the parent's clone.
+NODE_LOCK = "package-lock.json"
+#: npm writes this into `node_modules` as the last step of an install, so a
+#: directory without it is an install that never finished. An interrupted
+#: `npm ci` left `client/node_modules` empty, it passed as installed, and the
+#: suite's "Cannot find module .../.bin/jest" was recorded as the tests failing
+#: (lg-build-verification-2758).
+NPM_INSTALL_RECORD = ".package-lock.json"
+#: A virtualenv's own marker, written when it is made; `uv sync` and poetry's
+#: in-project env both make one.
+VENV_RECORD = "pyvenv.cfg"
+_TRACKED_NAMES = (_MANIFEST, NODE_LOCK, *_ENV_TEMPLATES, *_PYTHON_MANIFESTS)
 
 #: That listing, by the commit the tree's HEAD names. Every read of a ticket tree
 #: asks which of its paths are loregarden's links, and every stage hands a tree
@@ -233,15 +246,21 @@ def _clone_dependencies(repo_path: Path, worktree_path: Path) -> None:
 
 
 def _to_clone(repo_path: Path, worktree_path: Path) -> list[tuple[str, Path, Path, bool]]:
-    """Each project the tree lacks (or has only loregarden's old link for) and the parent installed."""
+    """Each project the tree lacks (or has only loregarden's old link for) that a copy serves."""
     wanted: list[tuple[str, Path, Path, bool]] = []
     for relative in dependency_dirs(worktree_path):
         source = repo_path / relative
         target = worktree_path / relative
         old_link = os.path.islink(target) and _points_at(target, source)
-        if (os.path.lexists(target) and not old_link) or not source.is_dir():
+        if os.path.lexists(target) and not old_link:
             continue
-        if not any(os.scandir(source)):
+        project = Path(relative).parent
+        if parent_install_serves(project, repo_path, worktree_path):
+            wanted.append((relative, source, target, old_link))
+        elif not (worktree_path / project / NODE_LOCK).is_file() and source.is_dir():
+            # A locked project is installed from its own lockfile and checked
+            # afterwards (`worktree_environment`); an unlocked one has nothing
+            # else to say it is short.
             logger.warning(
                 "%s is empty in the parent checkout, so worktree %s gets no copy of it and "
                 "whatever needs it will fail; install it there (`npm ci` in %s)",
@@ -249,9 +268,70 @@ def _to_clone(repo_path: Path, worktree_path: Path) -> list[tuple[str, Path, Pat
                 worktree_path,
                 source.parent,
             )
-            continue
-        wanted.append((relative, source, target, old_link))
     return wanted
+
+
+class _NpmLock(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    packages: dict[str, object] | None = None
+
+
+def lock_declares_packages(lock: Path) -> bool:
+    """False only for an npm lockfile listing no package but the project itself.
+
+    npm installs nothing for one, not even an empty `node_modules`, so a check
+    that wanted the directory reported a missing install that was never owed.
+    A lockfile that cannot be read is taken to declare packages, so the check
+    after installing reports whatever is short.
+    """
+    try:
+        parsed = _NpmLock.model_validate_json(lock.read_bytes())
+    except (OSError, ValidationError):
+        # silent-ok: "declares packages" is the strict answer; the install and
+        # the completeness check after it report the unreadable lockfile.
+        return True
+    return parsed.packages is None or any(name for name in parsed.packages)
+
+
+def node_install_complete(project_dir: Path) -> bool:
+    """Whether ``project_dir``'s ``node_modules`` holds an install that finished.
+
+    With npm's lockfile that is npm's own record of finishing; a non-empty
+    directory is not, because an interrupted install leaves one. Without it the
+    installer may be yarn or pnpm, which keep other records, so anything
+    installed is the most this can tell.
+    """
+    modules = project_dir / _DEPENDENCY_DIR
+    if (project_dir / NODE_LOCK).is_file():
+        return (modules / NPM_INSTALL_RECORD).is_file()
+    return modules.is_dir() and any(os.scandir(modules))
+
+
+def parent_install_serves(project: Path, repo_path: Path, tree: Path) -> bool:
+    """Whether a copy of the parent's ``project/node_modules`` is the tree's install.
+
+    Only where the parent installed something, from the lockfile the tree has at
+    the same path. A lockfile the ticket changed, added or moved, or one the
+    parent never installed, is installed from the tree's own instead
+    (lor-extract-lore-36 changed one, lor-what-new-60 moved one). A project with
+    no lockfile has nothing to compare, so the parent's install is what it gets.
+    """
+    if not node_install_complete(repo_path / project):
+        return False
+    ours = tree / project / NODE_LOCK
+    if not ours.is_file():
+        return True
+    theirs = repo_path / project / NODE_LOCK
+    try:
+        return theirs.is_file() and ours.read_bytes() == theirs.read_bytes()
+    except OSError:
+        logger.warning(
+            "Could not compare %s with the parent's; installing from it to be sure",
+            ours,
+            exc_info=True,
+        )
+        return False
 
 
 def _cloned(source: Path, target: Path, relative: str, worktree_path: Path) -> bool:

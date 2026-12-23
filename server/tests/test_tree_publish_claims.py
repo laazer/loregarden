@@ -24,7 +24,7 @@ from loregarden import main
 from loregarden.models.domain import (
     TreePublishClaim,
 )
-from loregarden.services import tree_publish_scheduler
+from loregarden.services import tree_publish_claims, tree_publish_scheduler
 from loregarden.services.git import git_automation
 from loregarden.services.publish_tree import PublishOutcome
 from loregarden.services.self_improve_restart import evaluate_reload_readiness
@@ -202,3 +202,13 @@ def test_a_stop_with_a_publish_running_says_the_next_boot_resumes_it(
     [line] = [r for r in caplog.records if "tree publish" in r.getMessage()]
     assert ms.id in line.getMessage()
     assert "next boot" in line.getMessage()
+
+
+def test_a_claim_stolen_from_a_dead_server_is_gone_for_every_session(session, workspace, repo):
+    ms, _, _ = landed_tree(session, workspace, repo)
+    _left_by_a_dead_server(session, ms, workspace)
+
+    assert tree_publish_claims._holder_or_steal(session, ms.id) is None
+
+    with Session(session.get_bind()) as other:
+        assert other.get(TreePublishClaim, ms.id) is None

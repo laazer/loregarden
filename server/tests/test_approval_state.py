@@ -331,7 +331,6 @@ ROUTED_WRITERS = {
     "services/approval_ignore.py",
     "services/canary_findings.py",
     "services/exit_action_approvals.py",
-    "services/integration_conflict_card.py",
     "services/merge_queue_cards.py",
     "services/orchestration.py",
     "services/reference_survey/inbox.py",
@@ -339,8 +338,8 @@ ROUTED_WRITERS = {
     "services/runs/run_cancellation.py",
     "services/stale_stage_cards.py",
     "services/tree_publish_scheduler.py",
-    "services/tree_ux_section.py",
-    "services/waiting_tree_check.py",
+    # The conflict, waiting-tree and missing-UX cards close through `root_cards.close_cards`.
+    "services/root_cards.py",
 }
 
 

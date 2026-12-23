@@ -420,7 +420,7 @@ def loregarden_mcp_cli_config_json(
     `orchestrated` marks this config as belonging to a run Loregarden itself
     supervises (see `execute_tool`'s docstring in `mcp/tools.py`) — set it only for
     invocations built by `agents.cli_adapters.resolve_cli_invocation`, never for a
-    human terminal handoff or Ticket Studio chat. `run_id` names that run, so a
+    human terminal handoff or an operator chat. `run_id` names that run, so a
     memory the agent writes records it as its `origin_ref`.
 
     ``granted_servers`` restricts the registered servers to an agent's own grant.

@@ -41,7 +41,7 @@ import re
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 
-from loregarden.services.git.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import git_words, run_git
 from loregarden.services.own_tree_files import excluding_own_files
 
 #: How many of a checkout's own dirty paths a refusal names before it stops.
@@ -59,11 +59,9 @@ class CheckoutLookupError(RuntimeError):
 
 
 def _git(cwd: Path, *args: str):
+    # `git_in`'s shape, but through this module's own `run_git`: the listing,
+    # status and read-tree tests answer git by patching `git_checkouts.run_git`.
     return run_git(list(args), cwd=str(cwd), check=False, capture_output=True, text=True)
-
-
-def _words(result, fallback: str) -> str:
-    return (result.stderr or result.stdout or fallback).strip()
 
 
 #: git enumerating a worktree another `worktree add` is still filling in:
@@ -105,7 +103,7 @@ def checkouts_holding(repo_root: Path, branch: str) -> tuple[Path, ...]:
     if listed.returncode != 0 and _COMMONDIR_RACE.search(listed.stderr or ""):
         listed = _listing(repo_root)
     if listed.returncode != 0:
-        raise CheckoutLookupError(_words(listed, "git worktree list failed"))
+        raise CheckoutLookupError(git_words(listed, "git worktree list failed"))
     held = []
     for path, attributes in _records(listed.stdout):
         if f"branch refs/heads/{branch}" not in attributes:
@@ -168,7 +166,7 @@ def dirt_in(checkout: Path) -> tuple[str, ...]:
     except OSError as exc:
         raise CheckoutLookupError(f"cannot read the status of {checkout}: {exc}") from exc
     if status.returncode != 0:
-        raise CheckoutLookupError(_words(status, f"git status failed in {checkout}"))
+        raise CheckoutLookupError(git_words(status, f"git status failed in {checkout}"))
     return tuple(
         record for record in status.stdout.split("\0") if record and not record.startswith("?")
     )
@@ -205,7 +203,7 @@ def _read_tree(checkout: Path, *args: str) -> str:
         done = _git(checkout, "read-tree", *args)
     except OSError as exc:
         return f"cannot read {checkout}: {exc}"
-    return "" if done.returncode == 0 else _words(done, "git read-tree refused")
+    return "" if done.returncode == 0 else git_words(done, "git read-tree refused")
 
 
 def refuse_before_moving(checkouts: Iterable[Path], *, before: str, after: str) -> str:

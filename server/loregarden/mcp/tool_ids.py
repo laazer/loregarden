@@ -120,6 +120,7 @@ class McpTool(StrEnum):
     REGISTER_CHAT_WAIT = "loregarden_register_chat_wait"
     ASK_EARLIER_STAGE = "loregarden_ask_earlier_stage"
     LIST_BLOCKS = "loregarden_list_blocks"
+    FIND_CODE = "loregarden_find_code"
     RELEASE_TICKET_CHECKOUT = "loregarden_release_ticket_checkout"
     RECORD_FRICTION = "loregarden_record_friction"
     RECORD_WRONG_RESULT = "loregarden_record_wrong_result"
@@ -280,6 +281,8 @@ STAGE_DEFAULT_MCP_TOOLS: tuple[McpTool, ...] = (
     # The inventory is never rendered into a prompt, so this grant is the only
     # thing that tells an agent the catalog can be asked at all.
     McpTool.LIST_BLOCKS,
+    # The first hop to a file, and the run's budget of whole ones.
+    McpTool.FIND_CODE,
 )
 
 MEMORY_DEFAULT_MCP_TOOLS: tuple[McpTool, ...] = (
@@ -291,29 +294,11 @@ MEMORY_DEFAULT_MCP_TOOLS: tuple[McpTool, ...] = (
     McpTool.CREATE_MEMORY_RELATION,
 )
 
-TICKET_STUDIO_MCP_TOOLS: tuple[McpTool, ...] = (
-    McpTool.GET_TICKET,
-    McpTool.GET_TICKET_BY_EXTERNAL,
-    McpTool.LIST_TICKETS,
-    McpTool.CREATE_TICKET,
-    McpTool.UPDATE_TICKET,
-    McpTool.LINK_DEPENDENCY,
-    McpTool.UNLINK_DEPENDENCY,
-    McpTool.LINK_RELATION,
-    McpTool.UNLINK_RELATION,
-    McpTool.SEARCH_PRIOR_WORK,
-    McpTool.SUPERSEDE_TICKET,
-    # Scoping a brief produces the documents its tickets are planned against.
-    McpTool.WRITE_DOCUMENT,
-    McpTool.LIST_ARTIFACTS,
-    McpTool.READ_ARTIFACT,
-)
-
 #: The initiative planner: read the plan and the tickets behind it, file a
 #: schedule proposal, drive the work, and grow the initiative when the operator
 #: asks it to. Dates stay proposals; scope does not, because the operator asking
-#: in the initiative's own chat is the request (the same footing Ticket Studio
-#: creates tickets on). Without these the planner could only tell the operator
+#: in the initiative's own chat is the request (the same footing a Baxter
+#: chat's ticket plan is created on). Without these the planner could only tell the operator
 #: to go and cut the tickets somewhere else.
 INITIATIVE_PLANNER_MCP_TOOLS: tuple[McpTool, ...] = (
     McpTool.GET_INITIATIVE_PLAN,
@@ -406,6 +391,8 @@ CONTROL_PLANE_WRITE_MCP_TOOLS: frozenset[McpTool] = frozenset(
         # construction. Every filing waiting on a human click would spend an
         # unattended run's timeout on the record of what went wrong.
         McpTool.RECORD_WRONG_RESULT,
+        # Reads the index and the run's own checkout, and records what that cost.
+        McpTool.FIND_CODE,
         # A warning to siblings about the run's own ticket; it moves nothing.
         McpTool.CLAIM_PATHS,
         # Files an inbox card, or the decision block a stage would raise anyway;

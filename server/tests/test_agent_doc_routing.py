@@ -20,6 +20,7 @@ from loregarden.services.thresholds.documents import (
     SOURCE_DOCS,
     ConsumerKind,
     DocConsumer,
+    common_assets_without_a_reader,
     documents_consumers_name,
     routed_paths,
 )
@@ -262,3 +263,69 @@ def _profile_field_names(model: type) -> set[str]:
         if hasattr(annotation, "model_fields"):
             names |= set(annotation.model_fields)
     return names
+
+
+# --------------------------------------------------------------------------
+# A common asset nobody reads is reported
+# --------------------------------------------------------------------------
+
+
+def test_every_common_asset_has_a_reader():
+    """A new asset with no role file naming it and no module embedding it fails
+    here, by name: wire it to a reader or delete it."""
+    assert common_assets_without_a_reader(REPO) == []
+
+
+@pytest.fixture
+def asset_tree(tmp_path: Path) -> Path:
+    """A tree with both embedding modules and one role, none naming an asset yet."""
+    for rel in (
+        "server/loregarden/agents/mcp_context.py",
+        "server/loregarden/agents/registry.py",
+        "agent_context/agents/2_spec/spec_v1.md",
+        "agent_context/agents/readme.md",
+    ):
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("nothing here\n", encoding="utf-8")
+    common = tmp_path / "agent_context/agents/common_assets"
+    common.mkdir()
+    (common / "rules_v1.md").write_text("rules\n", encoding="utf-8")
+    return tmp_path
+
+
+UNREAD = ["agent_context/agents/common_assets/rules_v1.md"]
+
+
+def test_an_asset_only_the_human_index_names_is_reported(asset_tree: Path):
+    (asset_tree / "agent_context/agents/readme.md").write_text("rules_v1.md\n", encoding="utf-8")
+    assert common_assets_without_a_reader(asset_tree) == UNREAD
+
+
+@pytest.mark.parametrize(
+    "reader",
+    ["agent_context/agents/2_spec/spec_v1.md", "server/loregarden/agents/mcp_context.py"],
+)
+def test_a_role_file_or_an_embedding_module_is_a_reader(asset_tree: Path, reader: str):
+    (asset_tree / reader).write_text("read rules_v1.md\n", encoding="utf-8")
+    assert common_assets_without_a_reader(asset_tree) == []
+
+
+def test_two_unread_assets_naming_each_other_are_both_reported(asset_tree: Path):
+    common = asset_tree / "agent_context/agents/common_assets"
+    (common / "rules_v1.md").write_text("see more_v1.md\n", encoding="utf-8")
+    (common / "more_v1.md").write_text("see rules_v1.md\n", encoding="utf-8")
+    assert sorted(common_assets_without_a_reader(asset_tree)) == [
+        "agent_context/agents/common_assets/more_v1.md",
+        *UNREAD,
+    ]
+
+
+def test_an_asset_reached_through_a_read_one_has_a_reader(asset_tree: Path):
+    common = asset_tree / "agent_context/agents/common_assets"
+    (common / "rules_v1.md").write_text("see more_v1.md\n", encoding="utf-8")
+    (common / "more_v1.md").write_text("more\n", encoding="utf-8")
+    (asset_tree / "agent_context/agents/2_spec/spec_v1.md").write_text(
+        "read rules_v1.md\n", encoding="utf-8"
+    )
+    assert common_assets_without_a_reader(asset_tree) == []

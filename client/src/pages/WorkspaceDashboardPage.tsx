@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 
@@ -20,7 +20,8 @@ import { PullRequestsSection } from "../components/workspaceDashboard/PullReques
 import { WorkspaceHeader } from "../components/workspaceDashboard/WorkspaceHeader";
 import { Button } from "../components/ui/Button";
 import { INSTANCES_KEY } from "../hooks/useLocalInstances";
-import { workspacesPath } from "../lib/appNavigation";
+import { usePageRefresh } from "../hooks/usePageRefresh";
+import { workspaceMetricsPath, workspacesPath } from "../lib/appNavigation";
 import { beginVisit, resolveCatchUpWindow, type CatchUpSpan } from "../lib/catchUpWindow";
 import { blockedNeedingAction, indexTree } from "../lib/workspaceDashboard";
 import "./WorkspaceDashboardPage.css";
@@ -30,16 +31,16 @@ const PR_STALE_MS = 60_000;
 
 /** The prefixes Refresh invalidates: everything this page reads. */
 const PAGE_KEYS = [
-  "workspace-remote",
-  "workspace-pull-requests",
-  "workspace-activity",
-  "tickets",
-  "ticket-status-summary",
-  "ticket-tree",
-  "approvals",
-  "merge-queue",
-  "canaries",
-  INSTANCES_KEY[0],
+  ["workspace-remote"],
+  ["workspace-pull-requests"],
+  ["workspace-activity"],
+  ["tickets"],
+  ["ticket-status-summary"],
+  ["ticket-tree"],
+  ["approvals"],
+  ["merge-queue"],
+  ["canaries"],
+  INSTANCES_KEY,
 ];
 
 interface WorkspaceDashboardPageProps {
@@ -53,11 +54,11 @@ interface WorkspaceDashboardPageProps {
  * first?" in the order a person asks it: what only they can unblock, then the
  * PRs in review order, then what is moving, and on the side what happened
  * while they were away, how far each milestone has got, and what is running.
- * Each section reads its own endpoint, so a slow or failing GitHub leaves the
- * rest usable.
+ * Long lists open folded, so every section is within a few screens; what is
+ * landing and the nightly canary come last. Each section reads its own
+ * endpoint, so a slow or failing GitHub leaves the rest usable.
  */
 export function WorkspaceDashboardPage({ workspaceSlug }: WorkspaceDashboardPageProps) {
-  const queryClient = useQueryClient();
   // Taken once per mount: the anchor must not move while the page is open.
   const [visit] = useState(() => beginVisit(workspaceSlug, new Date()));
   const [now] = useState(() => new Date());
@@ -123,15 +124,7 @@ export function WorkspaceDashboardPage({ workspaceSlug }: WorkspaceDashboardPage
   });
   const ticketIndex = useMemo(() => indexTree(milestones.data ?? []), [milestones.data]);
 
-  // Its own state, not `useIsFetching`: approvals and instances poll every few
-  // seconds, which kept the button reading "Refreshing…" for good.
-  const [refreshing, setRefreshing] = useState(false);
-  const refresh = () => {
-    setRefreshing(true);
-    void Promise.allSettled(PAGE_KEYS.map((key) => queryClient.invalidateQueries({ queryKey: [key] }))).finally(() =>
-      setRefreshing(false),
-    );
-  };
+  const { refreshing, refresh } = usePageRefresh(PAGE_KEYS);
 
   if (workspaces.isSuccess && !workspace) {
     return (
@@ -149,9 +142,9 @@ export function WorkspaceDashboardPage({ workspaceSlug }: WorkspaceDashboardPage
 
   return (
     <div className="screen-view screen-view--workspace-dashboard">
-      <PageTopbar title="Workspace">
-        <Link to={workspacesPath("workspaces")} className="topbar-page-note">
-          All workspaces
+      <PageTopbar title={workspace?.name ?? workspaceSlug}>
+        <Link to={workspaceMetricsPath(workspaceSlug)} className="topbar-page-note">
+          Test times
         </Link>
         <Button
           variant="secondary"
@@ -167,11 +160,11 @@ export function WorkspaceDashboardPage({ workspaceSlug }: WorkspaceDashboardPage
       <div className="wsd-body">
         <WorkspaceHeader
           workspaceSlug={workspaceSlug}
-          name={workspace?.name ?? workspaceSlug}
           remote={remote}
           summary={summary}
           approvals={approvals}
           blockedNeedingAction={blockedNeedingAction(stuck.data)}
+          parked={stuck.data?.filter((ticket) => ticket.state === "parked").length}
           pullRequests={pullRequests}
         />
         <div className="wsd-columns">
@@ -195,8 +188,6 @@ export function WorkspaceDashboardPage({ workspaceSlug }: WorkspaceDashboardPage
           />
         </div>
         <PullRequestsSection query={pullRequests} now={now} />
-        <MergeQueueSection workspaceSlug={workspaceSlug} now={now} />
-        <CanarySection workspaceSlug={workspaceSlug} />
         <div className="wsd-columns">
           <ActiveTicketsSection query={active} />
           <div className="wsd-column">
@@ -204,6 +195,8 @@ export function WorkspaceDashboardPage({ workspaceSlug }: WorkspaceDashboardPage
             <InstancesSection workspaceSlug={workspaceSlug} now={now} />
           </div>
         </div>
+        <MergeQueueSection workspaceSlug={workspaceSlug} now={now} />
+        <CanarySection workspaceSlug={workspaceSlug} />
       </div>
     </div>
   );

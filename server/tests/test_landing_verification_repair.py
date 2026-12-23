@@ -22,6 +22,7 @@ from loregarden.models.domain import (
     DockerFootprint,
     GateOutcome,
     OrchestrationRunStatus,
+    RunStatus,
     StageStatus,
     Ticket,
     TicketState,
@@ -39,7 +40,7 @@ from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.target_branch import resolve_target_branch
 from loregarden.services.workflow_state import parse_stage_map
 from sqlmodel import Session, col, select
-from tests.factories import make_orchestration_run
+from tests.factories import make_agent_run, make_orchestration_run
 from tests.history_helpers import decision_kinds
 from tests.worktree_helpers import at_terminal_stage, blocking_text, commit_on, git, make_repo
 
@@ -252,6 +253,62 @@ def test_the_invariant_finds_a_fixable_failure_left_blocked(session, workspace, 
     assert FIXABLE_LAND_FAILURES_GET_A_REPAIR_TURN.detect(session)[0].ticket_id == ticket.id
 
 
+@pytest.fixture(name="blocked_after_its_turn")
+def blocked_after_its_turn_fixture(session, workspace, repo, milestone):
+    """A fixable refusal left blocked, with attempts left: the detector's state.
+
+    Built here, not in the test body, so broken setup fails as setup.
+    """
+    ticket = _ticket(
+        session, workspace, repo, milestone, command=LINT_FAILURE, auto_resolve_conflicts=False
+    )
+    _land(session, ticket)
+    ticket.git_automation_json = json.dumps({"land_verify_commands": [LINT_FAILURE]})
+    session.add(ticket)
+    session.commit()
+    assert [t.id for t in unrouted_land_failures(session)] == [ticket.id], "setup"
+    return ticket
+
+
+def test_a_repair_turn_that_took_the_refusal_and_reported_blocked_is_not_unrouted(
+    session, blocked_after_its_turn
+):
+    """lg-carry-product-3360 and 11 more in December: the turn was armed, ran on
+    the newest receipt, and its agent reported blocked (ENOSPC, a flake, a
+    failure already on the target). One turn spent of two is not "none armed"."""
+    ticket = blocked_after_its_turn
+    make_agent_run(
+        session,
+        workspace_id=ticket.workspace_id,
+        ticket_id=ticket.id,
+        run_code=f"run-repair-{uuid4().hex[:6]}",
+        stage_key=ticket.workflow_stage_key,
+        agent_id=REPAIR_AGENT_ID,
+        status=RunStatus.SUCCEEDED,
+    )
+
+    assert unrouted_land_failures(session) == []
+
+    # A landing that fails again writes a newer receipt: that refusal has had no turn.
+    receipt = session.exec(
+        select(Artifact)
+        .where(Artifact.ticket_id == ticket.id, Artifact.kind == ArtifactKind.LAND_VERIFICATION)
+        .order_by(col(Artifact.created_at).desc())
+    ).first()
+    session.add(
+        Artifact(
+            ticket_id=ticket.id,
+            kind=ArtifactKind.LAND_VERIFICATION,
+            title=receipt.title,
+            content_json=receipt.content_json,
+            created_at=receipt.created_at + timedelta(hours=1),
+        )
+    )
+    session.commit()
+
+    assert [t.id for t in unrouted_land_failures(session)] == [ticket.id]
+
+
 def test_the_invariant_ignores_a_missing_tool(session, workspace, repo, milestone):
     _land(session, _ticket(session, workspace, repo, milestone, command=TOOL_MISSING))
 
@@ -382,10 +439,17 @@ def test_a_rewritten_fix_coverage_record_clears_the_standing_refusal(
     the candidate tree, so correcting a prevention test name is the whole fix
     and moves no tip. Before the guard the refusal stood anyway, and the only
     advice `land_ticket` could give was to commit to a branch already right.
+
+    A bug, because only a bug's landing reads the record (`ticket_fix_section`):
+    a refusal is cleared by an input its verification read, not by any write
+    near it.
     """
     ticket = _ticket(
         session, workspace, repo, milestone, command=LINT_FAILURE, auto_resolve_conflicts=False
     )
+    ticket.work_item_type = WorkItemType.BUG
+    session.add(ticket)
+    session.commit()
     _land(session, ticket)
     assert ticket.state is TicketState.BLOCKED
     ran = _receipt_count(session, ticket)

@@ -18,6 +18,16 @@ class CanaryStatus(StrEnum):
     #: point between its start and the next night's (or the canary was off for
     #: the workspace then). Recorded when the next canary starts.
     MISSED = "missed"
+    #: Not run: the workspace's pipeline inputs (`canary_fingerprint`) are the
+    #: same as at its last passing canary, which is recent enough
+    #: (`nightly_canary_max_skip_days`). The night is accounted for at no cost;
+    #: `cause` names the pass it rests on.
+    SKIPPED = "skipped"
+    #: It stopped on infrastructure, not on the pipeline (a provider's usage
+    #: limit or error, the network, a server restart), and again after its one
+    #: retry (`canary_transient`). Not a failure card: the doctor reports one
+    #: finding per cause across every workspace it hit. `cause` names it.
+    TRANSIENT = "transient"
 
 
 class CanaryFailurePoint(StrEnum):

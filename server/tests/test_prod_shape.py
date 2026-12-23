@@ -72,6 +72,12 @@ def test_counts_match_the_calibration(prod_shape):
     assert prod_shape.memory_records == CALIBRATION.memory
 
 
+@pytest.mark.slow(
+    reason="the second build of the whole production-shaped scenario is what it tests; "
+    "2.3 s locally, 5.69 s on a CI runner in both attempts of merge-queue run "
+    "51154510689, over the per-test limit (5 s, scaled to 5.62 by load), and a "
+    "sample of the scenario would not prove the full build idempotent"
+)
 def test_building_twice_changes_nothing(prod_shape, isolated_db):
     with Session(isolated_db) as session:
         again = build_prod_shape(session, graph_path=AgentMemoryService.from_settings().graph_path)

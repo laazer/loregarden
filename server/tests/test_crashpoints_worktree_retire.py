@@ -117,6 +117,7 @@ class RetireWorld:
                 target="main",
                 candidate_sha=landed,
                 outcome=VerifyOutcome(ok=True, outcome=GateOutcome.PASSED, output="42 passed"),
+                inputs={},
             )
             ticket.state = TicketState.DONE
             ticket.resolved_at = utcnow()

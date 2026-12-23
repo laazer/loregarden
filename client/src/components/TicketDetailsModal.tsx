@@ -17,7 +17,13 @@ import { AddToTabMenu } from './AddToTabMenu';
 import { MarkdownContent } from './chat/MarkdownContent';
 import { CopyValueButton } from './CopyValueButton';
 import { TicketCriteriaEditor, TicketCriteriaView } from './TicketCriteriaChecklist';
-import { criteriaDrafts, draftChecked, draftCriteria, type CriterionDraft } from '../lib/criterionDrafts';
+import {
+  criteriaDrafts,
+  draftChecked,
+  draftCriteria,
+  draftCriterionIds,
+  type CriterionDraft,
+} from '../lib/criterionDrafts';
 import {
   parseTicketTags,
   ticketPatchKeys,
@@ -40,6 +46,8 @@ export interface TicketDetailsSaveDraft {
   title: string;
   description: string;
   acceptanceCriteria: string[];
+  /** Each criterion's id ("" for a new one), beside `acceptanceCriteria`. */
+  acceptanceCriterionIds: string[];
   /** The subset of `acceptanceCriteria` that is checked off. */
   checkedAcceptanceCriteria: string[];
   tags: string[];
@@ -144,7 +152,11 @@ function seedDraft(ticket: apiClient.TicketDetail): EditDraft {
   return {
     title: asDisplayString(ticket.title),
     description: asDisplayString(ticket.description),
-    criteria: criteriaDrafts(asStringArray(ticket.acceptance_criteria), asStringArray(ticket.checked_acceptance_criteria)),
+    criteria: criteriaDrafts(
+      asStringArray(ticket.acceptance_criteria),
+      asStringArray(ticket.checked_acceptance_criteria),
+      asStringArray(ticket.acceptance_criterion_ids),
+    ),
     tagsText: asStringArray(ticket.tags).join(', '),
     state: ticket.state,
     priority: ticket.priority,
@@ -304,6 +316,7 @@ export const TicketDetailsModal: React.FC<TicketDetailsModalProps> = ({
         title: draft.title.trim(),
         description: draft.description,
         acceptanceCriteria: draftCriteriaList,
+        acceptanceCriterionIds: draftCriterionIds(draft.criteria),
         checkedAcceptanceCriteria: draftChecks,
         tags: draftTags,
         state: draft.state,

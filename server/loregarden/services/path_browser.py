@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import logging
 import os
+from collections.abc import Callable
 from pathlib import Path
+from typing import NamedTuple
 
 from loregarden.config import settings
 from loregarden.services.path_resolve import expand_path
@@ -130,64 +132,26 @@ def parent_browse_path(path: Path) -> str | None:
     return str(parent)
 
 
-def list_browse(path: Path, *, repo_root: Path | None = None) -> dict:
-    root = (repo_root or settings.repo_root).resolve()
-    current = assert_browse_allowed(path)
-    if not current.is_dir():
-        raise ValueError("Not a directory")
+class BrowseEntry(NamedTuple):
+    """One entry a listing kept: its name, resolved path, and whether it is a directory."""
 
-    entries: list[dict[str, str]] = []
-    try:
-        with os.scandir(current) as scan:
-            for entry in scan:
-                if entry.name.startswith("."):
-                    continue
-                try:
-                    if not entry.is_dir(follow_symlinks=False):
-                        continue
-                except OSError as exc:
-                    logger.warning(
-                        "browse listing of %s is incomplete; %s could not be stat'd: %s",
-                        current,
-                        entry.path,
-                        exc,
-                        exc_info=True,
-                    )
-                    continue
-                child = Path(entry.path).resolve()
-                if not in_browse_scope(child):
-                    continue
-                entries.append(
-                    {
-                        "name": entry.name,
-                        "path": str(child),
-                        "repo_path": to_workspace_repo_path(child, repo_root=root),
-                    }
-                )
-    except PermissionError as exc:
-        raise ValueError(f"Permission denied: {current}") from exc
-
-    entries.sort(key=lambda item: item["name"].lower())
-    return {
-        "current_path": str(current),
-        "repo_path": to_workspace_repo_path(current, repo_root=root),
-        "parent_path": parent_browse_path(current),
-        "repo_root": str(root),
-        "entries": entries,
-    }
+    name: str
+    path: Path
+    is_dir: bool
 
 
-def _is_importable_file(name: str) -> bool:
-    return Path(name).suffix.lower() in IMPORTABLE_SUFFIXES
+def scan_entries(
+    current: Path, *, listing: str, keep: Callable[[str, bool, bool], bool]
+) -> list[BrowseEntry]:
+    """The visible entries of ``current`` that ``keep(name, is_dir, is_file)`` admits.
 
-
-def list_import_browse(path: Path, *, repo_root: Path | None = None) -> dict:
-    root = (repo_root or settings.repo_root).resolve()
-    current = assert_browse_allowed(path)
-    if not current.is_dir():
-        raise ValueError("Not a directory")
-
-    entries: list[dict[str, str]] = []
+    Dotfiles are never listed. An entry that cannot be stat'd is left out and
+    logged as making the ``listing`` incomplete, rather than failing the whole
+    listing; a directory that cannot be read at all is a ValueError the route
+    answers as a refusal. Scope is the caller's: the browser drops what is out
+    of scope, the editor refuses it.
+    """
+    found: list[BrowseEntry] = []
     try:
         with os.scandir(current) as scan:
             for entry in scan:
@@ -198,30 +162,48 @@ def list_import_browse(path: Path, *, repo_root: Path | None = None) -> dict:
                     is_file = entry.is_file(follow_symlinks=False)
                 except OSError as exc:
                     logger.warning(
-                        "browse listing of %s is incomplete; %s could not be stat'd: %s",
+                        "%s listing of %s is incomplete; %s could not be stat'd: %s",
+                        listing,
                         current,
                         entry.path,
                         exc,
                         exc_info=True,
                     )
                     continue
-                if not is_dir and not (is_file and _is_importable_file(entry.name)):
-                    continue
-                child = Path(entry.path).resolve()
-                if not in_browse_scope(child):
-                    continue
-                entries.append(
-                    {
-                        "name": entry.name,
-                        "path": str(child),
-                        "repo_path": to_workspace_repo_path(child, repo_root=root),
-                        "kind": "directory" if is_dir else "file",
-                    }
-                )
+                if keep(entry.name, is_dir, is_file):
+                    found.append(BrowseEntry(entry.name, Path(entry.path).resolve(), is_dir))
     except PermissionError as exc:
         raise ValueError(f"Permission denied: {current}") from exc
+    return found
 
-    entries.sort(key=lambda item: (item["kind"] != "directory", item["name"].lower()))
+
+def _browse(
+    path: Path, repo_root: Path | None, *, keep: Callable[[str, bool, bool], bool], kinds: bool
+) -> dict:
+    """List ``path`` for the browse routes: what ``keep`` admits and the scope allows.
+
+    ``kinds`` labels each entry directory or file and lists directories first;
+    without it every entry is a directory, sorted by name.
+    """
+    root = (repo_root or settings.repo_root).resolve()
+    current = assert_browse_allowed(path)
+    if not current.is_dir():
+        raise ValueError("Not a directory")
+    entries: list[dict[str, str]] = []
+    for entry in scan_entries(current, listing="browse", keep=keep):
+        if not in_browse_scope(entry.path):
+            continue
+        item = {
+            "name": entry.name,
+            "path": str(entry.path),
+            "repo_path": to_workspace_repo_path(entry.path, repo_root=root),
+        }
+        if kinds:
+            item["kind"] = "directory" if entry.is_dir else "file"
+        entries.append(item)
+    entries.sort(
+        key=lambda item: (item.get("kind", "directory") != "directory", item["name"].lower())
+    )
     return {
         "current_path": str(current),
         "repo_path": to_workspace_repo_path(current, repo_root=root),
@@ -229,6 +211,22 @@ def list_import_browse(path: Path, *, repo_root: Path | None = None) -> dict:
         "repo_root": str(root),
         "entries": entries,
     }
+
+
+def list_browse(path: Path, *, repo_root: Path | None = None) -> dict:
+    return _browse(path, repo_root, keep=lambda _name, is_dir, _is_file: is_dir, kinds=False)
+
+
+def _is_importable_file(name: str) -> bool:
+    return Path(name).suffix.lower() in IMPORTABLE_SUFFIXES
+
+
+def _importable(name: str, is_dir: bool, is_file: bool) -> bool:
+    return is_dir or (is_file and _is_importable_file(name))
+
+
+def list_import_browse(path: Path, *, repo_root: Path | None = None) -> dict:
+    return _browse(path, repo_root, keep=_importable, kinds=True)
 
 
 def import_display_path(path: str, *, browse_root: str) -> str:

@@ -1066,7 +1066,7 @@ describe("bounded scrolling regions, measured on both axes", () => {
     { frozen: "components/PreparedActionPanel.tsx:107", key: "components/PreparedActionPanel.tsx::<pre prepared-action-output>" },
     { frozen: "components/StageFanoutReview.tsx:170", key: "components/StageFanoutReview.tsx::<pre fanout-attempt__diff>" },
     { frozen: "components/UsageModal.tsx:160", key: "components/UsageModal.tsx::<div modal-body usage-modal-body>" },
-    { frozen: "components/chat/ComposerNotes.tsx:34", key: "components/chat/ComposerNotes.tsx::<ul lg-composer-help-list>" },
+    { frozen: "components/chat/ComposerStrip.tsx:32", key: "components/chat/ComposerStrip.tsx::<ul lg-composer-help-list>" },
     { frozen: "components/chat/LiveThinkingStream.tsx:75", key: "components/chat/LiveThinkingStream.tsx::<div lg-thinking-stream-body>" },
     { frozen: "components/chat/primitives/AgentPrimitive.tsx:86", key: "components/chat/primitives/AgentPrimitive.tsx::<pre lg-primitive-terminal-body>" },
     { frozen: "components/chat/primitives/TerminalPrimitive.tsx:36", key: "components/chat/primitives/TerminalPrimitive.tsx::<pre lg-primitive-terminal-body>" },

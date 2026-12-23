@@ -22,6 +22,9 @@ from loregarden.services.canary_guard import canary_run_for
 from loregarden.services.closed_sources import parents_closed_without_their_work
 from loregarden.services.delivered_by_trailer import all_deliveries_on_the_base, record_deliveries
 from loregarden.services.done_ticket_ship import (
+    unprobed_workspaces,
+)
+from loregarden.services.done_ticket_ship import (
     violations_for_invariant as _recorded_ship_violations,
 )
 from loregarden.services.invariants import Invariant, Violation
@@ -38,6 +41,9 @@ from loregarden.services.tickets.ticket_workspace_binding import workspace_for_t
 from loregarden.services.tree_publish_scheduler import (
     close_held_cards,
     published_cards_held,
+)
+from loregarden.services.unpublished_trees import (
+    hand_written_violations as _hand_written_tree_violations,
 )
 from loregarden.services.unpublished_trees import publish_trees as _publish_unpublished_trees
 from loregarden.services.unpublished_trees import violations as _unpublished_tree_violations
@@ -80,7 +86,7 @@ def _retried_refusals(session: Session) -> list[Violation]:
             detail=(
                 f"{item.ticket.external_id}'s landing was verified again at "
                 f"{item.retry.source_sha[:12]} onto {item.retry.target_sha[:12]} after a "
-                f"{item.first.outcome.value} refusal at the same tips"
+                f"{item.first.outcome.value} refusal at the same tips, against the same inputs"
             ),
         )
         for item in landings_retried_on_refused_tips(session)
@@ -353,6 +359,7 @@ DONE_TICKET_SHIP_IS_OBSERVABLE = Invariant(
     # per tick through `done_ticket_ship`, and a probe that could not ask
     # contributes nothing here rather than reading as every ship green.
     detect=_recorded_ship_violations,
+    undetermined_workspaces=unprobed_workspaces,
     repair=None,
     reentry=InvariantReentry.EXPECTED,
     since=date(2026, 10, 28),
@@ -370,6 +377,9 @@ DONE_TICKET_SHIP_IS_OBSERVABLE = Invariant(
 LANDED_WORK_REACHES_THE_BASE = Invariant(
     name="landed_work_reaches_the_base",
     ticket="lg-milestone-that-1995",
+    # Tips loregarden's own writers moved the branch to (the move ledger). A tip
+    # from outside is `HAND_WRITTEN_INTEGRATION_TIPS_ARE_PUBLISHED`'s: no guard of
+    # ours wrote it, so it cannot falsify one.
     statement=(
         "no integration branch holds landed work its base lacks with no publish running, "
         "none of its tip, and no publish card filed since its tip"
@@ -378,9 +388,31 @@ LANDED_WORK_REACHES_THE_BASE = Invariant(
     repair=_publish_unpublished_trees,
     reentry=InvariantReentry.DEFECT,
     since=date(2026, 11, 3),
+    # Every writer, not only the landing: refresh, repair and the merge turn
+    # re-entered it in December while the guard drove the landing alone.
     prevented_by=(
-        "server/tests/test_unpublished_trees.py"
-        "::test_every_way_a_landing_ends_leaves_its_tree_delivered_or_carded"
+        "server/tests/test_branch_movers_deliver.py"
+        "::test_every_branch_mover_leaves_its_tree_delivered_or_carded"
+    ),
+)
+
+
+HAND_WRITTEN_INTEGRATION_TIPS_ARE_PUBLISHED = Invariant(
+    name="hand_written_integration_tips_are_published",
+    ticket="lg-milestone-that-1995",
+    statement=(
+        "no integration branch whose tip came from outside loregarden holds landed work its "
+        "base lacks with no publish running, none of its tip, and no publish card filed since"
+    ),
+    detect=_hand_written_tree_violations,
+    repair=_publish_unpublished_trees,
+    reentry=InvariantReentry.EXPECTED,
+    since=date(2026, 12, 20),
+    expected_because=(
+        "people's own sessions commit to or update-ref an integration branch directly, which "
+        "is allowed; no loregarden writer moved the tip (no IntegrationBranchMove row ends at "
+        "it), so there is no publish hook to have run, and this pass is the publish. About 25 "
+        "of landed_work_reaches_the_base's December re-entry passes were these"
     ),
 )
 

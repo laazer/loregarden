@@ -1,7 +1,8 @@
 """Purge failed nightly canaries, as an operation (`services/canary_purge.py`).
 
-A passing canary purges itself; a failed one keeps its tickets so someone can
-read why it stopped. This is how that someone clears them once they have, with
+Every finished canary purges itself once its outcome (and, for a failure, its
+diagnosis) is recorded; the settle pass retries a purge that did not finish.
+This clears one by hand, for when a person will not wait for that pass, with
 the canary's own purge (checkouts, branches, then rows, in an order that never
 strands a checkout), rather than a one-off script against the database.
 """
@@ -14,11 +15,14 @@ from typing import Any
 from loregarden.models.domain import CanaryStatus, Workspace, WorkspaceCanaryRun
 from loregarden.models.domain.enums import utcnow
 from loregarden.services.canary_purge import canary_tickets
-from loregarden.services.nightly_canary import purge
+from loregarden.services.nightly_canary import purge_diagnosed
 from loregarden.services.operations.spec import Caller, Effect, Operation, OperationId, Transport
 from loregarden.services.organization_gate_service import workspace_for_slug
 from pydantic import BaseModel, ConfigDict, Field
 from sqlmodel import Session, col, select
+
+#: Canaries that stopped short, whose tickets this purges.
+_STOPPED = (CanaryStatus.FAILED, CanaryStatus.TRANSIENT)
 
 
 class NotAFailedCanary(ValueError):
@@ -57,7 +61,7 @@ def _targets(session: Session, args: CanaryPurge) -> list[tuple[Workspace, Works
     return [
         (workspace, run)
         for workspace, run in rows
-        if run.status is CanaryStatus.FAILED and run.purged_at is None
+        if run.status in _STOPPED and run.purged_at is None
     ]
 
 
@@ -70,7 +74,7 @@ def _refuse_a_named_night_that_cannot_be_purged(
         raise NotAFailedCanary(f"no canary ran on {args.night}{where}")
     if args.workspace_slug:
         [(_, run)] = rows
-        if run.status is not CanaryStatus.FAILED:
+        if run.status not in _STOPPED:
             raise NotAFailedCanary(
                 f"the {args.night} canary{where} is {run.status.value}, not failed: "
                 "a passed canary purges itself, and a running one is still in use"
@@ -85,7 +89,7 @@ def _purge(session: Session, args: CanaryPurge, _caller: Caller) -> dict[str, An
     for workspace, run in _targets(session, args):
         tickets = [ticket.external_id for ticket in canary_tickets(session, run)]
         slug, night, run_id = workspace.slug, run.night, run.id
-        purged = purge(session, run, now)
+        purged = purge_diagnosed(session, run, now)
         reread = session.get(WorkspaceCanaryRun, run_id)
         results.append(
             PurgedNight(

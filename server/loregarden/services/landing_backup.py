@@ -56,6 +56,13 @@ refusal record keeps the same ones from coming first every time.
 violation says so every pass; the warning repeated it 25 times in two hours
 (`lore-eden/integration/lor-shared-groundwork-52`, 2026-12-17).
 
+**A branch whose work is on the remote's base is backed up.** Publishing squashes
+the tree, so the base holds the work and no remote ref holds the commits.
+`lore-eden/integration/lor-shared-groundwork-52` was reported as about to lose 78
+commits for 18 days after lore-eden #80 put them on main. `landing_commit` answers
+it, as it does for the refresh that resets such a branch. Asked of `origin`'s base
+only: a local base nobody pushed is on this disk alone, like the branch.
+
 **A repository with no `origin` is reported, not pushed.** Its branches can
 reach no remote until a person adds one, so each push failed the same way every
 pass (lg898-canvas and lg898-canvas-2, four branches). The violation says so,
@@ -73,16 +80,19 @@ from pathlib import Path
 from loregarden.models.domain import InvariantReentry, Workspace
 from loregarden.services.active_workspaces import active_workspaces
 from loregarden.services.backup_push_record import clear_refusal, record_refusal, refusal_at
+from loregarden.services.git.git_automation_config import base_branch
+from loregarden.services.git.git_merge_noco import rev
 from loregarden.services.git.git_subprocess import run_git, run_git_to_deadline
+from loregarden.services.git.integration_tips import integration_tips
 from loregarden.services.git.remote_base import REMOTE, has_origin
 from loregarden.services.invariants import Invariant, Violation
-from loregarden.services.publish_ref import INTEGRATION_PREFIX
 from loregarden.services.push_checkout import (
     BACKUP_PUSH_CHECKOUT_DIR,
     PushCheckoutError,
     push_checkout,
 )
 from loregarden.services.push_refusal_reason import read_failed_push
+from loregarden.services.work_landed import landing_commit
 from loregarden.services.workspace_paths import resolve_workspace_root
 from sqlmodel import Session
 
@@ -100,31 +110,6 @@ PASS_PUSH_BUDGET_SECONDS = 900
 #: git's exit status for "fatal": here, the remote could not be reached or read,
 #: which happens before any hook runs.
 GIT_FATAL_EXIT = 128
-
-
-def integration_tips(repo_root: Path) -> dict[str, str]:
-    """Local `integration/*` branch → tip sha."""
-    result = run_git(
-        [
-            "for-each-ref",
-            "--format=%(refname:short) %(objectname)",
-            f"refs/heads/{INTEGRATION_PREFIX}",
-        ],
-        cwd=str(repo_root),
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    if result.returncode != 0:
-        raise RuntimeError(
-            f"git for-each-ref failed in {repo_root}: {(result.stderr or result.stdout).strip()}"
-        )
-    tips: dict[str, str] = {}
-    for line in result.stdout.splitlines():
-        name, _, sha = line.rpartition(" ")
-        if name:
-            tips[name] = sha
-    return tips
 
 
 def _no_origin_detail(slug: str) -> str:
@@ -209,14 +194,38 @@ def _ahead_count(repo_root: Path, branch: str) -> int:
     return int(result.stdout.strip() or 0)
 
 
+def _on_the_remote_base(repo_root: Path, branch: str, tip: str, base: str) -> bool:
+    """Whether ``origin``'s base already holds everything ``branch`` adds.
+
+    False when git cannot tell: the branch stays reported, which is the safe side.
+    """
+    base_sha = rev(repo_root, f"refs/remotes/{REMOTE}/{base}")
+    if not base_sha:
+        return False
+    try:
+        return bool(landing_commit(repo_root, tip, base_sha))
+    except RuntimeError as exc:
+        logger.warning(
+            "landing backup: cannot tell whether %s/%s holds %s; still reported: %s",
+            REMOTE,
+            base,
+            branch,
+            exc,
+        )
+        return False
+
+
 def _workspace_violations(session: Session, workspace: Workspace) -> list[Violation]:
     repo_root = resolve_workspace_root(workspace)
     if not (repo_root / ".git").exists():
         return []
     violations: list[Violation] = []
     remote = has_origin(repo_root)
+    base = base_branch(workspace) if remote else ""
     for branch, tip in sorted(integration_tips(repo_root).items()):
         if remote_refs_containing(repo_root, tip):
+            continue
+        if remote and _on_the_remote_base(repo_root, branch, tip, base):
             continue
         ahead = _ahead_count(repo_root, branch)
         diverged = diverged_remote_tip(repo_root, branch)
@@ -255,7 +264,7 @@ def _workspace_violations(session: Session, workspace: Workspace) -> list[Violat
 
 
 def landings_reach_a_remote(session: Session) -> list[Violation]:
-    """Integration branches carrying landed work no remote ref contains. Read-only."""
+    """Integration branches carrying landed work no remote holds. Read-only."""
     violations: list[Violation] = []
     for workspace in active_workspaces(session):
         try:

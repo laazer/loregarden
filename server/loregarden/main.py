@@ -28,7 +28,6 @@ from loregarden.api import (
     chat_waits,
     ci,
     claude_login,
-    composer_notes,
     diff_review,
     docker_capacity,
     done_ticket_ship,
@@ -69,11 +68,11 @@ from loregarden.api import (
     ticket_landing,
     ticket_plans,
     ticket_pull_request,
-    ticket_studio,
     tickets,
     ui_action_events,
     usage,
     views,
+    waits,
     workflow_monitor,
     workflows,
     workspace_dashboard,
@@ -125,11 +124,11 @@ from loregarden.services.sandbox_endpoint import (
     verify_this_instance,
 )
 from loregarden.services.seed import seed_database
-from loregarden.services.tickets.ticket_studio_run_service import fail_interrupted_studio_turns
 from loregarden.services.tree_publish_claims import claims_here
 from loregarden.services.tree_publish_scheduler import resume_interrupted_publishes
 from loregarden.services.triage_run_service import fail_interrupted_triage_turns
 from loregarden.services.worktree_lifecycle import reconcile_worktrees
+from loregarden.services.worktree_sweep import start_worktree_sweep_loop
 
 logger = logging.getLogger(__name__)
 
@@ -155,7 +154,6 @@ def _recover_previous_boot(session: Session, timer: BootTimer | None = None) -> 
     run("fail_interrupted_triage_turns", fail_interrupted_triage_turns)
     run("fail_interrupted_branch_triage_turns", fail_interrupted_branch_triage_turns)
     run("fail_interrupted_baxter_chat_turns", fail_interrupted_baxter_chat_turns)
-    run("fail_interrupted_studio_turns", fail_interrupted_studio_turns)
     run("fail_interrupted_planner_turns", fail_interrupted_planner_turns)
     # An aside has no run row of its own, so nothing above would ever reach it.
     run("fail_interrupted_asides", fail_interrupted_asides)
@@ -249,6 +247,9 @@ def _start_background_loops() -> list[asyncio.Task]:
         # A sandbox shares main's instance registry; two sweeps would race, and
         # the sandbox's snapshot cannot say which runs are live.
         start_instance_idle_loop(),
+        # The same reason: a sandbox shares main's repositories, so its sweep
+        # would remove the real worktrees on a picture of a database copy.
+        start_worktree_sweep_loop(),
     ]
     return [task for task in started if task is not None]
 
@@ -455,12 +456,12 @@ app.include_router(workspace_dashboard.router, prefix="/api")
 app.include_router(canaries.router, prefix="/api")
 app.include_router(canary_setting.router, prefix="/api")
 app.include_router(calendar_events.router, prefix="/api")
+app.include_router(waits.router, prefix="/api")
 app.include_router(editor.router, prefix="/api")
 app.include_router(branch_triage.router, prefix="/api")
 app.include_router(baxter_chat.router, prefix="/api")
 app.include_router(baxter_chat.global_router, prefix="/api")
 app.include_router(baxter_chat.lookup_router, prefix="/api")
-app.include_router(composer_notes.router, prefix="/api")
 app.include_router(views.router, prefix="/api")
 app.include_router(system.router, prefix="/api")
 app.include_router(inbox.router, prefix="/api")
@@ -481,7 +482,6 @@ app.include_router(orchestration.router, prefix="/api")
 app.include_router(workflow_monitor.router, prefix="/api")
 app.include_router(stage_fanout.router)
 app.include_router(studio.router, prefix="/api")
-app.include_router(ticket_studio.router, prefix="/api")
 app.include_router(reference_repos.router, prefix="/api")
 app.include_router(memory.router, prefix="/api")
 app.include_router(reference_library.router, prefix="/api")

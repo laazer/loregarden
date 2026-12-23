@@ -122,8 +122,7 @@ export function RepoPathExplorer({
       </div>
 
       <p className="modal-hint" style={{ marginTop: 6 }}>
-        Click a folder to open it, double-click to select, or use “Use this folder” for the current
-        directory. Stored path: <code>{storedPath || "."}</code>
+        Stored path: <code>{storedPath || "."}</code>
       </p>
     </div>
   );

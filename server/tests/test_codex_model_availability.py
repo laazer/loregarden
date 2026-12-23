@@ -112,15 +112,6 @@ def _triage(client: TestClient, session: Session) -> str:
     return _ticket(client, session).replace("/runtime", "/triage/runtime")
 
 
-def _studio(client: TestClient, _session: Session) -> str:
-    made = client.post(
-        "/api/ticket-studio/sessions",
-        json={"workspace_slug": "loregarden", "title": "Pin", "brief": "Pin a model"},
-    )
-    assert made.status_code == 200, made.text
-    return f"/api/ticket-studio/sessions/{made.json()['id']}/runtime"
-
-
 def _chat(client: TestClient, _session: Session) -> str:
     made = client.post("/api/workspaces/loregarden/baxter-chat/sessions", json={})
     assert made.status_code == 201, made.text
@@ -138,7 +129,6 @@ WRITERS: dict[str, Callable[[TestClient, Session], str]] = {
     "workspace": _workspace,
     "ticket": _ticket,
     "triage": _triage,
-    "ticket studio": _studio,
     "baxter chat": _chat,
     "initiative planner": _planner,
 }
@@ -238,3 +228,22 @@ def test_pins_are_not_judged_against_a_catalogue_that_could_not_be_read(
         assert _detect(db_session) == []
 
     assert "Cannot check 1 saved Codex model pin(s): Codex CLI not found." in caplog.text
+
+
+def test_no_saved_pin_asks_codex_nothing(db_session: Session):
+    with mock.patch.object(codex_pin_invariant, "list_codex_models") as listed:
+        assert NO_PIN_NAMES_AN_UNAVAILABLE_CODEX_MODEL.detect(db_session) == []
+    listed.assert_not_called()
+
+
+def test_a_probe_still_running_judges_no_pin_and_warns_of_nothing(
+    db_session: Session, caplog: pytest.LogCaptureFixture
+):
+    """It settles before the next pass; a warning is for a catalogue that cannot be read."""
+    _pin_workspace(db_session, "gpt-5.5")
+    probing = _answer(status=DiscoveryStatus.PROBING)
+
+    with mock.patch.object(codex_pin_invariant, "list_codex_models", return_value=probing):
+        assert _detect(db_session) == []
+
+    assert [r for r in caplog.records if r.name == codex_pin_invariant.__name__] == []

@@ -35,6 +35,7 @@ a dispatch or skip of its stage closes it, a requeue closes it, and the
 from __future__ import annotations
 
 import json
+from collections.abc import Callable, Iterable
 
 from loregarden.core.event_bus import event_bus
 from loregarden.models.domain import (
@@ -169,6 +170,34 @@ def close_card(session: Session, approval: Approval, why: str) -> None:
     approval.resolved_by = SUPERSEDED_BY
     approval.response_json = json.dumps({"ignored_reason": why})
     session.add(approval)
+
+
+def close_still_pending(
+    session: Session,
+    approval_ids: Iterable[str],
+    why: Callable[[Approval], str | None],
+) -> int:
+    """Close each card that is still pending and that `why` still has a reason for.
+
+    A repair acts on violations its detector read earlier, so each card is read
+    again and judged again: one a person answered in between, or whose reason
+    has gone, is left alone. Commits, then announces. Returns how many closed.
+    """
+    closed: list[Approval] = []
+    for approval_id in approval_ids:
+        approval = session.get(Approval, approval_id)
+        if approval is None or approval.status is not ApprovalStatus.PENDING:
+            continue
+        reason = why(approval)
+        if reason is None:
+            continue
+        close_card(session, approval, reason)
+        closed.append(approval)
+    if closed:
+        session.commit()
+        for approval in closed:
+            announce_closed(session, approval)
+    return len(closed)
 
 
 def announce_closed(session: Session, approval: Approval) -> None:

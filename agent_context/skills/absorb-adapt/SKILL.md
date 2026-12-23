@@ -13,6 +13,12 @@ guess** (§1); **the DB is what runs — files are seed material** (§3); and
 **output goes to `loregarden_create_ticket` / `attach_artifact` /
 `append_learning`, never to a findings `.md`** (§4).
 
+**A rule enters a rules file (`CLAUDE.md`, `AGENTS.md`, a role body) only when the
+same mistake repeats or a review catches it.** One session's lesson goes to
+`loregarden_append_learning`, `loregarden_append_checkpoint` or the commit message.
+A rule a gate asserts is a pointer to that gate, and `agent_rules_budget_check.py`
+refuses a rules file over its byte budget, so name what a new rule displaces.
+
 **When it is a family, not friction:** friction that comes back after its fix
 lands, fixes outnumbering features, a climbing invariant count, or a request for
 a blunt "is this good work, what would you delete?" — use `fix-churn`: an honest
@@ -40,6 +46,12 @@ repo root); query it with `sqlite3`.
   counts the passes. The same invariant on several tickets is a writer the guard
   does not cover. Also look for repairs with no invariant behind them: a
   `fix(...)` commit whose state has no entry in `invariant_registry.py`.
+- **`agent_runs.tree_scans_json`** — searches that covered at least half the
+  repository instead of using the index, each with its command and `files`.
+  Count only rows with `tree_scans_recorded_at` set; earlier runs were never
+  looked at. `run_retrievals` is the other side: index lookups (`step='index'`)
+  and whole files charged to the run (`documents_granted`, `documents_refused`).
+  A stage that scans and never looks up is not being told where code is.
 - **`auto_fix_attempts`** — `attempt_number` by gate. A gate needing several
   self-heal attempts is a gate whose failure text agents cannot act on.
 - **`approvals`** — where humans intervene, and on what. **Trap:** auto-approved
@@ -67,6 +79,7 @@ a proposal reviewable.
 | One agent fails the same way | Its role/skill omits a rule | `studio_agents.role_body` / skill body |
 | Every agent invents one assumption | Upstream stage under-specifies | Upstream skill, ticket template |
 | A stage reroutes in a loop | Routing or gate feedback unreadable | `stages_json`, gate detail text |
+| Runs repeat a mistake no rule names | A rule is missing | A rules file, if it passes section 6 |
 | A mechanical step is still prompted | It should be code | Hand to the `vulcan` skill |
 | An invariant keeps re-entering | Its guard misses a writer | The writer, plus a prevention test that enumerates writers |
 | The same bad state fixed twice | Fixed per instance, no invariant | `invariant_registry.py` (CLAUDE.md "Fixing a bad state") |

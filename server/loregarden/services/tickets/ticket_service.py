@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import functools
 import threading
 from collections.abc import Callable, Sequence
-from typing import Unpack
+from typing import ParamSpec, TypeVar, Unpack
 
 from loregarden.core.event_bus import event_bus
 from loregarden.mcp.shaped_errors import UnknownWorkspaceSlug
@@ -25,6 +26,7 @@ from loregarden.services.initiative_coverage import initiatives_tracking
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.piece_model import PieceFields, resolve_new_piece
 from loregarden.services.tickets.ticket_dependencies import (
+    LazyWaitGraph,
     TicketDependencyService,
     refuse_prerequisites_for_new_child,
 )
@@ -39,11 +41,30 @@ from sqlmodel import Session, col, select
 
 _create_ticket_lock = threading.Lock()
 
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+
+
+def _serialized_by_create_lock(method: Callable[_P, _R]) -> Callable[_P, _R]:
+    """Run ``method`` holding `_create_ticket_lock`.
+
+    A decorator rather than a locked wrapper around an ``_impl``, because that
+    wrapper had to repeat the whole keyword signature to forward it.
+    """
+
+    @functools.wraps(method)
+    def locked(*args: _P.args, **kwargs: _P.kwargs) -> _R:
+        with _create_ticket_lock:
+            return method(*args, **kwargs)
+
+    return locked
+
 
 class TicketService:
     def __init__(self, session: Session) -> None:
         self.session = session
 
+    @_serialized_by_create_lock
     def create_ticket(
         self,
         *,
@@ -75,23 +96,112 @@ class TicketService:
         before it says so. lg-milestone-that-1315 was filed with "blocked on
         1314" only in its prose, and spent five agent turns finding that out.
         """
-        with _create_ticket_lock:
-            return self._create_ticket_impl(
-                workspace_slug=workspace_slug,
-                title=title,
-                work_item_type=work_item_type,
-                parent_ticket_id=parent_ticket_id,
-                description=description,
-                acceptance_criteria=acceptance_criteria,
-                priority=priority,
-                milestone=milestone,
-                external_id=external_id,
-                is_integration_review=is_integration_review,
-                depends_on=depends_on,
-                created_by=created_by,
-                on_insert=on_insert,
-                **piece_fields,
+        title = title.strip()
+        if not title:
+            raise ValueError("Title is required")
+        piece = resolve_new_piece(work_item_type, piece_fields)
+
+        if priority < 1 or priority > 3:
+            raise ValueError("Priority must be between 1 and 3")
+        guard_criteria_growth([], acceptance_criteria)
+        guard_description_growth(None, description)
+
+        ws, workspace_id = self._resolve_create_workspace(
+            workspace_slug=workspace_slug,
+            work_item_type=work_item_type,
+        )
+
+        parent = self._validated_parent(
+            workspace_id=workspace_id,
+            work_item_type=work_item_type,
+            parent_ticket_id=parent_ticket_id,
+        )
+
+        inherited_milestone = milestone.strip() or (parent.milestone if parent else "")
+
+        ticket = Ticket(
+            external_id="",
+            workspace_id=workspace_id,
+            title=title,
+            description=description.strip(),
+            state=TicketState.BACKLOG,
+            priority=priority,
+            milestone=inherited_milestone,
+            work_item_type=work_item_type,
+            parent_ticket_id=parent_ticket_id,
+            acceptance_criteria_json=serialize_criteria(acceptance_criteria),
+            is_integration_review=is_integration_review,
+            last_updated_by=created_by,
+            **piece,
+        )
+
+        template, stages = self._assign_create_identity(
+            ticket,
+            ws=ws,
+            work_item_type=work_item_type,
+            external_id=external_id,
+            workspace_slug=workspace_slug,
+        )
+
+        # One wait graph for the whole create: the refusal below asks it once per
+        # prerequisite and the writer below asks it again per edge, which was two
+        # whole-database reads per prerequisite (lg-carry-product-3348 C11).
+        waits = LazyWaitGraph(self.session)
+        # Every refusal before the first commit, so a refused create leaves nothing.
+        refuse_prerequisites_for_new_child(self.session, parent_ticket_id, depends_on, waits=waits)
+        self.session.add(ticket)
+        if on_insert is not None:
+            try:
+                self.session.flush()
+                on_insert(ticket)
+            except Exception:
+                # Neither row is written: the caller's commit must not carry a half.
+                self.session.rollback()
+                raise
+        ticket_id = ticket.id
+        self.session.commit()
+        ticket = self.session.get(Ticket, ticket_id) or ticket
+
+        # A new ticket has no dependents yet, so no edge from it can close a cycle.
+        # The graph is the one `refuse_prerequisites_for_new_child` already asked,
+        # and it deliberately predates this row: the only loop an edge from a new
+        # ticket can close runs through its ancestors, and that is the stricter,
+        # earlier form of the same two checks, asked above before anything was
+        # written. Re-reading the database here would answer the same question a
+        # second time per prerequisite.
+        dependencies = TicketDependencyService(self.session)
+        for prerequisite in depends_on:
+            dependencies.add_dependency(
+                ticket.id, prerequisite.id, created_by=created_by, graph=waits.graph()
             )
+
+        if work_item_type in WORKFLOW_WORK_ITEM_TYPES and template and stages:
+            instance = WorkflowInstance(
+                ticket_id=ticket.id,
+                template_id=template.id,
+                template_version=template.version,
+                current_stage_key=ticket.workflow_stage_key,
+                stages_json=initial_stages_json(stages),
+            )
+            self.session.add(instance)
+            self.session.commit()
+            OrchestrationService(self.session).reconcile_ticket(ticket)
+
+        event_bus.publish(
+            self.session,
+            EventType.TICKET_CREATED,
+            workspace_id=workspace_id,
+            ticket_id=ticket.id,
+            payload={
+                "external_id": ticket.external_id,
+                "work_item_type": work_item_type.value,
+            },
+        )
+        ticket.updated_at = utcnow()
+        self.session.add(ticket)
+        ticket_id = ticket.id
+        self.session.commit()
+        return self.session.get(Ticket, ticket_id) or ticket
 
     def _validated_parent(
         self,
@@ -195,119 +305,6 @@ class TicketService:
             ticket.workflow_stage_key = first_stage.key
             ticket.workflow_stage_status = StageStatus.PENDING
         return template, stages
-
-    def _create_ticket_impl(
-        self,
-        *,
-        workspace_slug: str | None = None,
-        title: str,
-        work_item_type: WorkItemType,
-        parent_ticket_id: str | None = None,
-        description: str = "",
-        acceptance_criteria: list[str] | None = None,
-        priority: int = 3,
-        milestone: str = "",
-        external_id: str = "",
-        is_integration_review: bool = False,
-        depends_on: Sequence[Ticket] = (),
-        created_by: str = "user",
-        on_insert: Callable[[Ticket], object] | None = None,
-        **piece_fields: Unpack[PieceFields],
-    ) -> Ticket:
-        title = title.strip()
-        if not title:
-            raise ValueError("Title is required")
-        piece = resolve_new_piece(work_item_type, piece_fields)
-
-        if priority < 1 or priority > 3:
-            raise ValueError("Priority must be between 1 and 3")
-        guard_criteria_growth([], acceptance_criteria)
-        guard_description_growth(None, description)
-
-        ws, workspace_id = self._resolve_create_workspace(
-            workspace_slug=workspace_slug,
-            work_item_type=work_item_type,
-        )
-
-        parent = self._validated_parent(
-            workspace_id=workspace_id,
-            work_item_type=work_item_type,
-            parent_ticket_id=parent_ticket_id,
-        )
-
-        inherited_milestone = milestone.strip() or (parent.milestone if parent else "")
-
-        ticket = Ticket(
-            external_id="",
-            workspace_id=workspace_id,
-            title=title,
-            description=description.strip(),
-            state=TicketState.BACKLOG,
-            priority=priority,
-            milestone=inherited_milestone,
-            work_item_type=work_item_type,
-            parent_ticket_id=parent_ticket_id,
-            acceptance_criteria_json=serialize_criteria(acceptance_criteria),
-            is_integration_review=is_integration_review,
-            last_updated_by=created_by,
-            **piece,
-        )
-
-        template, stages = self._assign_create_identity(
-            ticket,
-            ws=ws,
-            work_item_type=work_item_type,
-            external_id=external_id,
-            workspace_slug=workspace_slug,
-        )
-
-        # Every refusal before the first commit, so a refused create leaves nothing.
-        refuse_prerequisites_for_new_child(self.session, parent_ticket_id, depends_on)
-        self.session.add(ticket)
-        if on_insert is not None:
-            try:
-                self.session.flush()
-                on_insert(ticket)
-            except Exception:
-                # Neither row is written: the caller's commit must not carry a half.
-                self.session.rollback()
-                raise
-        ticket_id = ticket.id
-        self.session.commit()
-        ticket = self.session.get(Ticket, ticket_id) or ticket
-
-        # A new ticket has no dependents yet, so no edge from it can close a cycle.
-        dependencies = TicketDependencyService(self.session)
-        for prerequisite in depends_on:
-            dependencies.add_dependency(ticket.id, prerequisite.id, created_by=created_by)
-
-        if work_item_type in WORKFLOW_WORK_ITEM_TYPES and template and stages:
-            instance = WorkflowInstance(
-                ticket_id=ticket.id,
-                template_id=template.id,
-                template_version=template.version,
-                current_stage_key=ticket.workflow_stage_key,
-                stages_json=initial_stages_json(stages),
-            )
-            self.session.add(instance)
-            self.session.commit()
-            OrchestrationService(self.session).reconcile_ticket(ticket)
-
-        event_bus.publish(
-            self.session,
-            EventType.TICKET_CREATED,
-            workspace_id=workspace_id,
-            ticket_id=ticket.id,
-            payload={
-                "external_id": ticket.external_id,
-                "work_item_type": work_item_type.value,
-            },
-        )
-        ticket.updated_at = utcnow()
-        self.session.add(ticket)
-        ticket_id = ticket.id
-        self.session.commit()
-        return self.session.get(Ticket, ticket_id) or ticket
 
     def delete_ticket(self, ticket_id: str) -> None:
         ticket = self.session.get(Ticket, ticket_id)

@@ -45,9 +45,9 @@ cycle.
 from __future__ import annotations
 
 import logging
-import threading
 import time
 from collections.abc import Callable, Iterable
+from typing import Self
 
 from loregarden.models.domain import (
     DockerGrantState,
@@ -68,6 +68,7 @@ from loregarden.services.capacity.docker_leases import (
 )
 from loregarden.services.capacity.docker_ledger import OCCUPYING, as_utc
 from loregarden.services.capacity.docker_poll_guard import note_poll
+from loregarden.services.capacity.periodic_renewal import PeriodicRenewal
 from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session, col, or_, select, update
 
@@ -310,7 +311,7 @@ def renew_orchestration_lease(session: Session, orchestration_run_id: str) -> No
 KEEP_ALIVE_INTERVAL_SECONDS = 60.0
 
 
-class OrchestrationLeaseKeepAlive:
+class OrchestrationLeaseKeepAlive(PeriodicRenewal):
     """Renew an orchestration's lease from a thread while its driver is busy.
 
     `renew_orchestration_lease` covers a driver *waiting in line*. A driver that
@@ -335,24 +336,18 @@ class OrchestrationLeaseKeepAlive:
         self._orchestration_run_id = orchestration_run_id
         # Read per instance, not bound at definition, so one setting moves every
         # keep-alive (and a test can shorten it without a parameter here).
-        self._interval = KEEP_ALIVE_INTERVAL_SECONDS if interval is None else interval
-        self._stop = threading.Event()
-        self._thread = threading.Thread(
-            target=self._run, name="orchestration-keep-alive", daemon=True
+        super().__init__(
+            interval=KEEP_ALIVE_INTERVAL_SECONDS if interval is None else interval,
+            name="orchestration-keep-alive",
         )
 
-    def __enter__(self) -> OrchestrationLeaseKeepAlive:
+    def __enter__(self) -> Self:
         self.renew()
-        self._thread.start()
-        return self
+        return super().__enter__()
 
-    def __exit__(self, *_exc: object) -> None:
-        self._stop.set()
-        self._thread.join(timeout=self._interval + 5)
-
-    def _run(self) -> None:
-        while not self._stop.wait(self._interval):
-            self.renew()
+    def _beat(self) -> bool:
+        self.renew()
+        return True
 
     def renew(self) -> None:
         """Stamp the run as alive now, committing so the sweep's session sees it."""

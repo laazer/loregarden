@@ -61,6 +61,8 @@ from loregarden.models.domain.provider_fallback_tables import *  # noqa: F401,F4
 from loregarden.models.domain.pull_request_enums import *  # noqa: F401,F403
 from loregarden.models.domain.queue_tables import *  # noqa: F401,F403
 from loregarden.models.domain.read_evidence_enums import *  # noqa: F401,F403
+from loregarden.models.domain.reference_repo_schemas import *  # noqa: F401,F403
+from loregarden.models.domain.retrieval_tables import *  # noqa: F401,F403
 from loregarden.models.domain.review_surface_enums import *  # noqa: F401,F403
 from loregarden.models.domain.schemas import *  # noqa: F401,F403
 from loregarden.models.domain.schemas_exit_actions import *  # noqa: F401,F403
@@ -77,11 +79,12 @@ from loregarden.models.domain.symbol_map_enums import *  # noqa: F401,F403
 from loregarden.models.domain.symbol_map_tables import *  # noqa: F401,F403
 from loregarden.models.domain.tables import *  # noqa: F401,F403
 from loregarden.models.domain.ticket_import_schemas import *  # noqa: F401,F403
+from loregarden.models.domain.ticket_plan_schemas import *  # noqa: F401,F403
 from loregarden.models.domain.ticket_plan_tables import *  # noqa: F401,F403
-from loregarden.models.domain.ticket_studio_schemas import *  # noqa: F401,F403
 from loregarden.models.domain.toolchain_enums import *  # noqa: F401,F403
 from loregarden.models.domain.tree_publish_tables import *  # noqa: F401,F403
 from loregarden.models.domain.view_save_enums import *  # noqa: F401,F403
+from loregarden.models.domain.wait_tables import *  # noqa: F401,F403
 from loregarden.models.domain.work_item_types import *  # noqa: F401,F403
 from loregarden.models.domain.work_kinds import *  # noqa: F401,F403
 from loregarden.models.domain.workspace_dashboard_enums import *  # noqa: F401,F403

@@ -120,19 +120,34 @@ def next_executable_stage(
     Returns ``None`` when nothing may run — every stage resolved, or one is
     BLOCKED, which stops the workflow rather than being skipped past.
     """
-    ordered = sorted(stages, key=lambda s: s.order)
-    keys = [s.key for s in ordered]
-
-    for status in (StageStatus.RUNNING, StageStatus.AWAITING, StageStatus.BLOCKED):
-        for key in keys:
-            if stage_map.get(key) == status:
-                if status == StageStatus.BLOCKED:
-                    return None
-                return key
+    keys = _keys_in_order(stages)
+    in_flight = _first_in_flight(stage_map, keys)
+    if in_flight is not None:
+        key, status = in_flight
+        return None if status == StageStatus.BLOCKED else key
 
     for key in keys:
         if stage_map.get(key) == StageStatus.PENDING:
             return key
+    return None
+
+
+def _keys_in_order(stages: list[WorkflowStageDef]) -> list[str]:
+    return [s.key for s in sorted(stages, key=lambda s: s.order)]
+
+
+def _first_in_flight(
+    stage_map: dict[str, StageStatus], keys: list[str]
+) -> tuple[str, StageStatus] | None:
+    """The stage a workflow is at while one is in flight, and its status.
+
+    Running outranks awaiting, which outranks blocked; within a status, the
+    earliest stage. None when no stage is in any of the three.
+    """
+    for status in (StageStatus.RUNNING, StageStatus.AWAITING, StageStatus.BLOCKED):
+        for key in keys:
+            if stage_map.get(key) == status:
+                return key, status
     return None
 
 
@@ -145,13 +160,10 @@ def _cursor_stage(
     stage_map: dict[str, StageStatus],
     stages: list[WorkflowStageDef],
 ) -> tuple[str, StageStatus]:
-    ordered = sorted(stages, key=lambda s: s.order)
-    keys = [s.key for s in ordered]
-
-    for status in (StageStatus.RUNNING, StageStatus.AWAITING, StageStatus.BLOCKED):
-        for key in keys:
-            if stage_map.get(key) == status:
-                return key, status
+    keys = _keys_in_order(stages)
+    in_flight = _first_in_flight(stage_map, keys)
+    if in_flight is not None:
+        return in_flight
 
     key = ticket.workflow_stage_key
     if key and key in stage_map:

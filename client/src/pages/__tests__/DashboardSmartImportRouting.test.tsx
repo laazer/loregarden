@@ -62,11 +62,9 @@ jest.mock("../../components/ImportTicketFileExplorer", () => {
   };
 });
 
-const navigateToStudioTicketSession = jest.fn();
 const navigateToChatSession = jest.fn();
 jest.mock("../../lib/useAppNavigation", () => ({
   ...jest.requireActual("../../lib/useAppNavigation"),
-  navigateToStudioTicketSession: (...args: unknown[]) => navigateToStudioTicketSession(...args),
   navigateToChatSession: (...args: unknown[]) => navigateToChatSession(...args),
 }));
 
@@ -199,11 +197,10 @@ describe("Dashboard - Smart Import Routing Integration Tests", () => {
         expect(navigateToChatSession).toHaveBeenCalledWith("chat-1");
       });
       expect(apiClient.api.createBaxterChatSession).toHaveBeenCalledWith("loregarden", "Imported Feature");
-      expect(apiClient.api.createTicketStudioSession).not.toHaveBeenCalled();
       expect(screen.queryByRole("dialog", { name: /import work items/i })).not.toBeInTheDocument();
     });
 
-    it("DI3/DI4: regular import shows the confirmation modal and does not navigate to Studio", async () => {
+    it("DI3/DI4: regular import shows the confirmation modal and does not open a chat", async () => {
       jest.mocked(apiClient.api.previewTicketImportPaths).mockResolvedValue(samplePreview());
 
       renderDashboard();
@@ -214,8 +211,8 @@ describe("Dashboard - Smart Import Routing Integration Tests", () => {
       await waitFor(() => {
         expect(screen.getByRole("button", { name: /^import 1 item$/i })).toBeInTheDocument();
       });
-      expect(apiClient.api.createTicketStudioSession).not.toHaveBeenCalled();
-      expect(navigateToStudioTicketSession).not.toHaveBeenCalled();
+      expect(apiClient.api.createBaxterChatSession).not.toHaveBeenCalled();
+      expect(navigateToChatSession).not.toHaveBeenCalled();
     });
   });
 

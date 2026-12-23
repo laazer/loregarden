@@ -28,15 +28,13 @@ import logging
 from loregarden.core.event_bus import event_bus
 from loregarden.models.domain import (
     Approval,
-    ApprovalKind,
-    ApprovalStatus,
     EventType,
     HumanActionTier,
     Ticket,
 )
-from loregarden.services import approval_state
 from loregarden.services.prepared_action import PreparedAction
-from sqlmodel import Session, select
+from loregarden.services.root_cards import close_cards, file_card, pending_cards
+from sqlmodel import Session
 
 logger = logging.getLogger(__name__)
 
@@ -79,20 +77,6 @@ def _command(branch: str, base: str) -> str:
     return f"git worktree add {worktree} {branch} && git -C {worktree} merge {base}"
 
 
-def pending_cards(session: Session, root: Ticket, title: str) -> list[Approval]:
-    """The pending human-action cards on ``root`` titled ``title``."""
-    return list(
-        session.exec(
-            select(Approval).where(
-                Approval.ticket_id == root.id,
-                Approval.kind == ApprovalKind.HUMAN_ACTION,
-                Approval.status == ApprovalStatus.PENDING,
-                Approval.title == title,
-            )
-        ).all()
-    )
-
-
 def report_integration_conflict(
     session: Session,
     root: Ticket,
@@ -125,20 +109,7 @@ def report_integration_conflict(
         attempted=f"Merged {base} into {branch} without a checkout; git reported conflicts.",
         command=_command(branch, base),
     )
-    card = Approval(
-        ticket_id=root.id,
-        workspace_id=root.workspace_id,
-        kind=ApprovalKind.HUMAN_ACTION,
-        title=title,
-        level="high",
-        impact=message,
-        tool_name=action.command,
-        tool_input_json=action.model_dump_json(),
-        status=ApprovalStatus.PENDING,
-    )
-    session.add(card)
-    session.commit()
-    session.refresh(card)
+    card = file_card(session, root, title=title, level="high", impact=message, action=action)
     logger.warning(
         "Integration branch %s cannot take %s (conflicts in %s); filed inbox card %s on %s",
         branch,
@@ -159,23 +130,14 @@ def report_integration_conflict(
 
 def clear_integration_conflict(session: Session, root: Ticket, *, branch: str, base: str) -> int:
     """Close the pending card for ``branch``, if any. Returns how many closed."""
-    cards = pending_cards(session, root, conflict_card_title(branch, base))
-    for card in cards:
-        approval_state.transition(
-            card, ApprovalStatus.APPROVED, caller="clear_integration_conflict"
-        )
-        card.resolved_by = RESOLVED_BY_SWEEP
-        session.add(card)
-    if not cards:
-        return 0
-    session.commit()
+    cards = close_cards(
+        session,
+        root,
+        conflict_card_title(branch, base),
+        caller="clear_integration_conflict",
+        resolved_by=RESOLVED_BY_SWEEP,
+        payload={"branch": branch, "base": base},
+    )
     for card in cards:
         logger.info("Integration branch %s takes %s again; closed card %s", branch, base, card.id)
-        event_bus.publish(
-            session,
-            EventType.APPROVAL_RESOLVED,
-            workspace_id=root.workspace_id,
-            ticket_id=root.id,
-            payload={"approval_id": card.id, "branch": branch, "base": base},
-        )
     return len(cards)

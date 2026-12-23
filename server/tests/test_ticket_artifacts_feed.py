@@ -318,6 +318,7 @@ def test_feed_row_content_is_bounded(db_session: Session):
             exit_code=1,
             output=_RED_SUITE_OUTPUT,
         ),
+        inputs={},
     )
 
     row = _only(list_ticket_artifacts(db_session, ticket.id))
@@ -352,6 +353,7 @@ def test_bounded_receipt_keeps_verdict_fields(db_session: Session):
             exit_code=1,
             output=_RED_SUITE_OUTPUT,
         ),
+        inputs={},
     )
 
     content = _only(list_ticket_artifacts(db_session, ticket.id))["content"]

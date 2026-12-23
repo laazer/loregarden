@@ -24,10 +24,13 @@ from loregarden.models.domain import (
 from loregarden.models.domain.chat_enums import FeatureLoopStatus
 from loregarden.services.acceptance_criteria import MAX_ACCEPTANCE_CRITERIA, load_criteria
 from loregarden.services.chat_feature_loop import (
+    FeatureLoopError,
     LoopAssessment,
     _assess_capacity,
     _capacity_message,
+    add_criterion,
     advance_feature_loops,
+    feature_prompt_lines,
 )
 from sqlalchemy import create_engine, text
 from sqlmodel import Session, select
@@ -706,3 +709,79 @@ def test_one_loop_that_cannot_advance_is_rolled_back_and_the_rest_still_advance(
     assert seen[0] in log.exception.call_args.args
     db_session.expire_all()
     assert db_session.get(BaxterChatSession, seen[0]).title != "half-written"
+
+
+def _chat(db_session: Session, loop: dict) -> BaxterChatSession:
+    chat = db_session.get(BaxterChatSession, loop["id"])
+    assert chat is not None
+    return chat
+
+
+def _rows(db_session: Session, loop: dict) -> list[tuple[str, str]]:
+    db_session.expire_all()
+    rows = db_session.exec(
+        select(FeatureCriterion).where(FeatureCriterion.session_id == loop["id"])
+    ).all()
+    return sorted((r.text, r.status.value) for r in rows)
+
+
+def test_a_typed_criterion_is_queued_stripped_and_returned_as_stored(
+    db_session: Session, loop: dict
+):
+    row = add_criterion(db_session, _chat(db_session, loop), "  Works offline  ")
+
+    assert (row.text, row.status) == ("Works offline", FeatureCriterionStatus.QUEUED)
+    assert db_session.get(FeatureCriterion, row.id) is row
+    assert _rows(db_session, loop) == [("Works offline", "queued")]
+
+
+@pytest.mark.parametrize("text", ["", "   "])
+def test_a_blank_typed_criterion_is_refused_and_adds_nothing(
+    db_session: Session, loop: dict, text: str
+):
+    with pytest.raises(FeatureLoopError, match="^A criterion needs some text.$"):
+        add_criterion(db_session, _chat(db_session, loop), text)
+
+    assert _rows(db_session, loop) == []
+
+
+def test_a_typed_criterion_already_in_the_loop_is_refused(db_session: Session, loop: dict):
+    _propose(db_session, loop["id"], ["Toggle persists"])
+
+    with pytest.raises(FeatureLoopError, match="^That criterion is already in this loop.$"):
+        add_criterion(db_session, _chat(db_session, loop), " Toggle persists ")
+
+    assert _rows(db_session, loop) == [("Toggle persists", "proposed")]
+
+
+def test_without_a_chat_or_a_loop_ticket_the_prompt_says_nothing(
+    client: TestClient, db_session: Session
+):
+    bare = db_session.get(BaxterChatSession, _new_chat(client))
+    assert bare is not None
+
+    assert feature_prompt_lines(db_session, None) == []
+    assert feature_prompt_lines(db_session, bare) == []
+
+
+def test_the_prompt_names_the_ticket_and_lists_only_open_criteria(
+    client: TestClient, db_session: Session, loop: dict
+):
+    proposed = _propose(db_session, loop["id"], ["Toggle persists", "Ugly idea"])["proposed"]
+    client.post(
+        f"{BASE}/{loop['id']}/feature/decisions",
+        json={"ids": [proposed[1]["id"]], "accept": False},
+    )
+    ticket = _ticket(db_session, loop)
+
+    lines = feature_prompt_lines(db_session, _chat(db_session, loop))
+
+    assert lines[:2] == ["", "## Feature loop"]
+    assert f"ticket {ticket.external_id} (id {ticket.id})" in lines[2]
+    assert lines[4:] == ["- [proposed] Toggle persists"]
+
+
+def test_a_loop_with_no_open_criteria_says_so_in_the_prompt(db_session: Session, loop: dict):
+    lines = feature_prompt_lines(db_session, _chat(db_session, loop))
+
+    assert lines[4:] == ["No criteria are open in this loop yet."]

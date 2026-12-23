@@ -33,7 +33,8 @@ from          to            writer (evidence)
                             (publish cards), `tree_ux_section.close_missing_ux_answers`,
                             `merge_queue_cards.close_card`,
                             `integration_conflict_card.clear_integration_conflict`,
-                            `waiting_tree_check.clear_card`,
+                            `waiting_tree_check.clear_card` (these three through
+                            `root_cards.close_cards`),
                             `canary_findings.close_failure_card`.
 ``pending``   ``rejected``  `ApprovalService.resolve` (inbox reject);
                             `run_approvals.close_waiting_approvals` (the run that would

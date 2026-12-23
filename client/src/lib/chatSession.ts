@@ -5,7 +5,6 @@ import type { ChatWait } from "./chatWait";
 export type ChatSessionKind =
   | "ticket-triage"
   | "branch-triage"
-  | "ticket-studio"
   | "baxter-home"
   | "initiative-planner";
 
@@ -43,6 +42,13 @@ export interface ChatSession {
    * composer with a stuck spinner or a falsely idle one.
    */
   isBusy: boolean;
+  /**
+   * This client's own send is on its way and the server has not answered it.
+   * Part of `isBusy`, and named apart from it because it is the one kind of
+   * busy a second message cannot be sent into: the thread it would join may
+   * not exist yet.
+   */
+  isSending?: boolean;
   /**
    * The turn in flight, or null when nothing is running.
    *
@@ -109,8 +115,9 @@ export interface ChatSession {
   stop: () => Promise<unknown>;
   isStopping: boolean;
   /**
-   * Snapshot `run_status`. `waiting` is busy (composer locked, Stop stays) but
-   * is not an in-flight turn — see `isChatThinking`.
+   * Snapshot `run_status`. `waiting` is busy (Stop stays) but is not an
+   * in-flight turn: the operator's message starts one at once — see
+   * `isTurnInFlight`.
    */
   runStatus?: string | null;
   /** Outstanding background wait, when `runStatus` is `waiting`. */
@@ -163,6 +170,32 @@ export function isRunStatusBusy(runStatus: string | undefined | null): boolean {
  */
 export function isChatThinking(runStatus: string | undefined | null): boolean {
   return runStatus === "running";
+}
+
+/** Why a draft with files stays put mid-turn: the server keeps text only (`chat_queue`). */
+export const FILES_CANNOT_QUEUE = "Files cannot wait for the running turn. Remove them, or send when Baxter finishes.";
+
+/** What the send rules below read off a session. */
+type SendState = Pick<ChatSession, "isBusy" | "isSending" | "runStatus" | "queuesWhileBusy">;
+
+/**
+ * Whether a turn holds the thread, so a new one cannot start until it ends.
+ *
+ * A background wait does not: the server starts the operator's turn beside it
+ * and holds the wait until that turn ends. Reading a wait as a turn locked a
+ * Drive thread's composer for as long as its poller ran (2026-12-22).
+ */
+export function isTurnInFlight(session: SendState): boolean {
+  return session.isBusy && (Boolean(session.isSending) || session.runStatus !== "waiting");
+}
+
+/**
+ * Whether a typed message can go now: into an idle or waiting thread as a turn,
+ * or into a running one for the server to keep until that turn ends.
+ */
+export function canSendMessage(session: SendState): boolean {
+  if (!session.isBusy) return true;
+  return !session.isSending && isRunStatusBusy(session.runStatus) && Boolean(session.queuesWhileBusy);
 }
 
 /**

@@ -1,5 +1,5 @@
 /** BaxterChatPage while a turn waits on background work it registered. */
-import { fireEvent, screen, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 
 import { DEFAULT_RUNTIME } from "../../lib/runtimeSettings";
 import { useUiStore } from "../../state/uiStore";
@@ -9,6 +9,7 @@ import {
   mockedApi,
   renderChat,
   resetBaxterChatPage,
+  seedThread,
 } from "./baxterChatPageHarness";
 
 jest.mock("../../api/client", () => {
@@ -101,9 +102,67 @@ describe("BaxterChatPage — a waiting turn", () => {
     const suggested = screen.queryByRole("group", { name: "Suggested prompts" });
     if (suggested) {
       for (const button of within(suggested).getAllByRole("button")) {
-        expect(button).toBeDisabled();
+        expect(button).toBeEnabled();
       }
     }
+  });
+
+  const WAIT = {
+    id: "wait-1",
+    command: "/tmp/poll.sh",
+    log_path: "/tmp/poll.log",
+    registered_at: "2026-10-27T21:00:00Z",
+    deadline: "2026-10-27T23:00:00Z",
+    log_line: "",
+    landing: null,
+  };
+  const SAID = [
+    { id: "m1", role: "user" as const, content: "watch it", created_at: "2026-10-27T21:00:00Z" },
+  ];
+
+  function openThread(run_status: "waiting" | "running") {
+    seedThread(fakeChatServer(), {
+      id: "s-busy",
+      messages: SAID,
+      run_status,
+      active_turn_id: run_status === "running" ? "m2" : null,
+      wait: run_status === "waiting" ? WAIT : null,
+    });
+    useUiStore.setState({ baxterChatSessionId: "s-busy" });
+    renderChat();
+  }
+
+  it.each(["waiting", "running"] as const)(
+    "sends what the operator types while the thread is %s, for the server to start or keep",
+    async (status) => {
+      openThread(status);
+      expect(await screen.findByRole("button", { name: "Stop" })).toBeEnabled();
+      const box = screen.getByPlaceholderText("Reply to Baxter…");
+
+      fireEvent.change(box, { target: { value: "this is stuck, look at it" } });
+      expect(screen.getByRole("button", { name: "Send" })).toBeEnabled();
+      fireEvent.keyDown(box, { key: "Enter" });
+
+      await waitFor(() => expect(mockedApi.sendBaxterChatMessage).toHaveBeenCalledTimes(1));
+      const [, id, content, , , , queueIfBusy] = mockedApi.sendBaxterChatMessage.mock.calls[0];
+      expect([id, content, queueIfBusy]).toEqual(["s-busy", "this is stuck, look at it", true]);
+      expect(mockedApi.stopBaxterChatTurn).not.toHaveBeenCalled();
+      expect(box).toHaveValue("");
+    },
+  );
+
+  it("keeps a draft with files in the box mid-turn and says why", async () => {
+    openThread("running");
+    const box = await screen.findByPlaceholderText("Reply to Baxter…");
+    await screen.findByRole("button", { name: "Stop" });
+
+    fireEvent.change(box, { target: { value: "see this" } });
+    fireEvent.paste(box, { clipboardData: { files: [new File(["x"], "log.txt")] } });
+    fireEvent.keyDown(box, { key: "Enter" });
+
+    expect(await screen.findByText(/Files cannot wait for the running turn/)).toBeInTheDocument();
+    expect(box).toHaveValue("see this");
+    expect(mockedApi.sendBaxterChatMessage).not.toHaveBeenCalled();
   });
 
   it("does not cancel a wait on Escape", async () => {

@@ -21,7 +21,7 @@ from loregarden.models.domain import (
     DockerLeaseEndReason,
     DockerLeaseStatus,
 )
-from loregarden.services.capacity import docker_leases, docker_reaper
+from loregarden.services.capacity import capacity_children, docker_leases, docker_reaper
 from loregarden.services.capacity.capacity_children import reserve_child
 from loregarden.services.capacity.capacity_run import CapacityRequest, acquire
 from loregarden.services.capacity.docker_leases import (
@@ -183,6 +183,81 @@ def test_a_child_of_an_ended_parent_is_refused(session, host) -> None:
     child = _child(session, parent.lease_id, "gate", cpus=1)
 
     assert child.error_kind == REJECT_PARENT_NOT_HELD
+
+
+def test_a_granted_child_is_stamped_renewed_when_granted(session, host) -> None:
+    parent = _top(session, "agent", cpus=4)
+
+    child = _lease(session, _child(session, parent.lease_id, "gate", cpus=1).lease_id)
+
+    assert child.last_renewed_at is not None
+    assert child.expires_at is not None
+
+
+def _children(session, parent_id: str) -> list[DockerLease]:
+    session.expire_all()
+    return list(session.exec(select(DockerLease).where(DockerLease.parent_lease_id == parent_id)))
+
+
+def test_a_child_that_keeps_losing_the_race_for_its_cover_is_refused_and_books_nothing(
+    session, host, monkeypatch
+) -> None:
+    parent = _top(session, "agent", cpus=4)
+    held = _host_held(session)
+    monkeypatch.setattr(capacity_children, "CLAIM_CONTENTION_BUDGET_SECONDS", 0)
+    monkeypatch.setattr(capacity_children, "_cover", lambda *_args: False)
+
+    child = _child(session, parent.lease_id, "gate", cpus=1)
+
+    assert (child.state, child.error_kind) == (
+        DockerGrantState.REJECTED,
+        REJECT_EXCEEDS_PARENT_GRANT,
+    )
+    assert "under contention" in child.message
+    assert _host_held(session) == held
+    assert _lease(session, parent.lease_id).child_covered_cpus == 0
+    assert _children(session, parent.lease_id) == []
+
+
+def test_an_excess_that_fits_but_keeps_losing_its_claim_is_refused_as_contention(
+    session, host, monkeypatch
+) -> None:
+    parent = _top(session, "agent", cpus=4)
+    held = _host_held(session)
+    monkeypatch.setattr(capacity_children, "CLAIM_CONTENTION_BUDGET_SECONDS", 0)
+    monkeypatch.setattr(capacity_children, "claim_pool_capacity", lambda *_args, **_kw: False)
+
+    child = _child(session, parent.lease_id, "gate", cpus=6)
+
+    assert (child.state, child.error_kind) == (
+        DockerGrantState.REJECTED,
+        REJECT_EXCEEDS_PARENT_GRANT,
+    )
+    assert "under contention" in child.message
+    assert _host_held(session) == held
+    assert _lease(session, parent.lease_id).child_covered_cpus == 0
+    assert _children(session, parent.lease_id) == []
+
+
+def test_a_parent_that_ends_while_its_child_is_granted_refuses_the_child(
+    session, host, monkeypatch
+) -> None:
+    parent = _top(session, "agent", cpus=4)
+    lost = []
+
+    def cover_lost_to_the_release(*_args) -> bool:
+        if not lost:
+            with Session(session.get_bind()) as other:
+                docker_leases.release_lease(other, parent.lease_id)
+            lost.append(True)
+        return False
+
+    monkeypatch.setattr(capacity_children, "_cover", cover_lost_to_the_release)
+
+    child = _child(session, parent.lease_id, "gate", cpus=1)
+
+    assert child.error_kind == REJECT_PARENT_NOT_HELD
+    assert _children(session, parent.lease_id) == []
 
 
 def test_a_child_lives_while_its_parent_does_and_ends_with_it(session, host) -> None:

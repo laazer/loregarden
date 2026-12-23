@@ -85,7 +85,7 @@ export function DashboardWorkspacesPane({
     <div className={`workspaces-pane ${fill ? "pane-fill" : ""}`.trim()}>
       <div className="pane-header">
         <span className="pane-title">Workspaces</span>
-        <span className="count-pill">{workspaces.length + 1}</span>
+        <span className="count-pill">{workspaces.length}</span>
         <div style={{ flex: 1 }} />
         <button type="button" className="btn-secondary btn-compact" onClick={onAdd} title="Add workspace">
           + Add
@@ -134,7 +134,12 @@ export function DashboardWorkspacesPane({
               </span>
             </span>
             {w.blocked_count > 0 ? (
-              <span style={{ width: 6, height: 6, borderRadius: "50%", background: "var(--red)", flex: "none" }} />
+              <span
+                role="img"
+                aria-label={`${w.blocked_count} blocked`}
+                title={`${w.blocked_count} blocked`}
+                style={{ width: 6, height: 6, borderRadius: "50%", background: "var(--red)", flex: "none" }}
+              />
             ) : null}
             <span className="count-pill">{w.ticket_count}</span>
           </button>

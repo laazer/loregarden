@@ -49,6 +49,7 @@ from collections.abc import Sequence
 from datetime import date, datetime, timezone
 
 from loregarden.models.domain import AgentRun, InvariantReentry, RunUsageStatus
+from loregarden.models.domain.status_groups import TERMINAL_RUN_STATUSES
 from loregarden.services.integration_merge_budget import INTEGRATION_MERGE_STAGE
 from loregarden.services.invariants import Invariant, Violation
 from sqlmodel import Session, col, or_, select
@@ -88,7 +89,12 @@ _UNRECORDED = (RunUsageStatus.UNKNOWN, RunUsageStatus.NOT_RUN)
 
 
 def merge_runs_that_recorded_no_usage(session: Session) -> Sequence[Violation]:
-    """Merge turns started on or after `MERGE_USAGE_SINCE` that priced nothing."""
+    """Ended merge turns started on or after `MERGE_USAGE_SINCE` that priced nothing.
+
+    Ended, because the usage sink fires when the CLI exits: a turn still working
+    has recorded nothing yet, and a pass that met one reported a re-entry about a
+    run that went on to record everything (run_ec8619, 2026-12-21).
+    """
     since = datetime(
         MERGE_USAGE_SINCE.year, MERGE_USAGE_SINCE.month, MERGE_USAGE_SINCE.day, tzinfo=timezone.utc
     )
@@ -96,6 +102,7 @@ def merge_runs_that_recorded_no_usage(session: Session) -> Sequence[Violation]:
         select(AgentRun)
         .where(
             AgentRun.stage_key == INTEGRATION_MERGE_STAGE,
+            col(AgentRun.status).in_(list(TERMINAL_RUN_STATUSES)),
             col(AgentRun.model).is_(None),
             or_(
                 col(AgentRun.usage_status).is_(None),

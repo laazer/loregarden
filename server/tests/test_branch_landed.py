@@ -205,3 +205,19 @@ def test_tips_reaching_names_only_the_tips_above_a_new_commit(repo: Path):
     pending, landed = _git(repo, "rev-parse", "pending"), _git(repo, "rev-parse", "landed")
     reached = branch_landed._tips_reaching(repo, [pending, landed], "main", {pending})
     assert reached == frozenset({pending})
+
+
+def test_a_diff_git_could_not_finish_is_asked_again_and_not_remembered(repo: Path):
+    """Memoizing it as "not landed" would keep a landed branch out for good."""
+    _commit(repo, "squash of landed", {"a.txt": "a1\n"})
+    real = branch_landed._git
+
+    def second_diff_fails(repo_root: Path, *args: str, **kwargs):
+        if "--quiet" in args:
+            return subprocess.CompletedProcess(args, 128, stdout="", stderr="fatal: index")
+        return real(repo_root, *args, **kwargs)
+
+    with patch.object(branch_landed, "_git", side_effect=second_diff_fails):
+        assert landed_branches(repo, "main", ["landed"]) == frozenset()
+
+    assert landed_branches(repo, "main", ["landed"]) == {"landed"}

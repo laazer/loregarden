@@ -24,7 +24,7 @@ logger = logging.getLogger(__name__)
 DEFAULT_BASE_URL = "http://127.0.0.1:1234/v1"
 DEFAULT_TIMEOUT_SECONDS = 600.0
 # Thinking models (Qwen3, etc.) spend most of the budget on reasoning_content.
-# LM Studio's default max_tokens is often too low for a real Ticket Studio scope
+# LM Studio's default max_tokens is often too low for a real scoping
 # reply, which then returns empty content and looks like "local models don't work".
 DEFAULT_MAX_TOKENS = int(os.environ.get("LOREGARDEN_LMSTUDIO_MAX_TOKENS") or "8192")
 

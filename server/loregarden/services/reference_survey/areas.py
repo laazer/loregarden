@@ -107,7 +107,8 @@ def list_areas(session: Session, *, include_archived: bool = False) -> list[Area
     return sorted(views, key=lambda v: (v.workspace_slug, v.slug))
 
 
-def _workspace(session: Session, slug: str) -> Workspace:
+def workspace_by_slug(session: Session, slug: str) -> Workspace:
+    """The workspace named `slug`, or `SurveyNotFound`, which the survey routes answer as 404."""
     workspace = session.exec(select(Workspace).where(Workspace.slug == slug)).first()
     if workspace is None:
         raise SurveyNotFound(f"No workspace {slug!r}")
@@ -126,7 +127,7 @@ def _home_id(session: Session, workspace: Workspace, external_id: str) -> str | 
 
 
 def create_area(session: Session, body: AreaIn) -> AreaView:
-    workspace = _workspace(session, body.workspace_slug)
+    workspace = workspace_by_slug(session, body.workspace_slug)
     clash = session.exec(
         select(SurveyArea).where(
             SurveyArea.workspace_id == workspace.id, SurveyArea.slug == body.slug

@@ -17,19 +17,18 @@ from __future__ import annotations
 
 import json
 
-from loregarden.core.event_bus import event_bus
 from loregarden.models.domain import (
     AgentRun,
     Approval,
     ApprovalKind,
     ApprovalStatus,
-    EventType,
     ExitActionGateLedger,
     RunStatus,
     StageStatus,
     Ticket,
     WorkflowStageDef,
 )
+from loregarden.services.approval_requests import raise_card
 from loregarden.services.criteria_sign_off import held_gate_note
 from loregarden.services.criterion_review import gate_criteria_lines
 from loregarden.services.exit_action_ledger import outstanding_exit_actions
@@ -123,16 +122,7 @@ def create_workflow_gate_approval(
         ).model_dump_json(),
         status=ApprovalStatus.PENDING,
     )
-    session.add(approval)
-    session.commit()
-    event_bus.publish(
-        session,
-        EventType.APPROVAL_REQUESTED,
-        workspace_id=ticket.workspace_id,
-        ticket_id=ticket.id,
-        payload={"approval_id": approval.id},
-    )
-    return approval
+    return raise_card(session, approval)
 
 
 #: Where an agent goes for what this tool is not: a person's go-ahead on an

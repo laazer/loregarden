@@ -491,8 +491,8 @@ def build_triage_invocation(
     # turns, which ran on the workspace's Opus with nothing recording it). A
     # one-shot turn has no stage and no ticket runtime, so those two tiers stay
     # empty BY CONSTRUCTION rather than by exemption — which is also what keeps
-    # the Ticket Studio scoper on the workspace model, since the pin aimed at
-    # its v3 lane lives on that template's stage.
+    # a one-shot `ticket_scoper` turn on the workspace model, since the pin aimed
+    # at its v3 lane lives on that template's stage.
     #
     # Gated the way `resolve_cli_invocation` gates it (`:1034`), with the same
     # `pin_adapter`: since lg-protocol-executors-1612 an agent declares no CLI,

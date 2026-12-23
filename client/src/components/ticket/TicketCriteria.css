@@ -68,6 +68,19 @@
   overflow-wrap: anywhere;
 }
 
+/* A criterion reworded since its proof: the new words, then what was proven. */
+.ticket-criteria-list > li.ticket-criteria-item--noted {
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ticket-criteria-earlier {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: var(--fs-micro);
+  color: var(--txm);
+}
+
 .ticket-criteria-tag {
   flex: none;
   font-family: var(--mono);

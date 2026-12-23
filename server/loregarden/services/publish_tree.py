@@ -87,6 +87,7 @@ from loregarden.services.git.git_merge_noco import (
     squash_onto,
 )
 from loregarden.services.git.git_subprocess import run_git
+from loregarden.services.git.remote_base import fetch_base
 from loregarden.services.integration_branch_moves import mover
 from loregarden.services.land_verification import VerifyOutcome, land_verifier
 from loregarden.services.landing_state import land
@@ -732,18 +733,10 @@ def publish_base(repo_root: Path, base_branch: str, config: GitAutomationConfig)
     """
     if "push" not in enabled_steps(config):
         return rev(repo_root, f"refs/heads/{base_branch}"), ""
-    tracking = f"refs/remotes/origin/{base_branch}"
-    fetched = run_git(
-        ["fetch", "--quiet", "origin", f"+refs/heads/{base_branch}:{tracking}"],
-        cwd=str(repo_root),
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    if fetched.returncode != 0:
-        reason = (fetched.stderr or fetched.stdout or "").strip()
-        return "", f"could not fetch {base_branch} from origin to cut the publish from: {reason}"
-    return rev(repo_root, tracking), ""
+    tip, failure = fetch_base(repo_root, base_branch)
+    if failure:
+        return "", f"cannot cut the publish: {failure}"
+    return tip, ""
 
 
 def read_publish_lease(repo_root: Path, branch: str) -> str | None:

@@ -61,6 +61,7 @@ from loregarden.services.stranded_resolver_pins import serve_stranded_resolver
 from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.workflow_service import resolve_ticket_stages
 from loregarden.services.workflow_state import parse_stage_map
+from sqlalchemy import ColumnElement
 from sqlmodel import Session, col, select
 
 logger = logging.getLogger(__name__)
@@ -89,6 +90,21 @@ def _has_children(session: Session, ticket: Ticket) -> bool:
     return has_owned_children(session, ticket.id)
 
 
+def _nothing_live_behind() -> tuple[ColumnElement[bool], ColumnElement[bool]]:
+    """Filters keeping out a ticket with a run or an orchestration still live.
+
+    Both sweeps act on a ticket nothing is working on; acting under a live run
+    would race it for the same stage.
+    """
+    live_run_tickets = select(AgentRun.ticket_id).where(
+        col(AgentRun.status).in_(UNFINISHED_RUN_STATUSES)
+    )
+    live_orch_tickets = select(OrchestrationRun.ticket_id).where(
+        col(OrchestrationRun.status).in_(LIVE_ORCHESTRATION_STATUSES)
+    )
+    return col(Ticket.id).not_in(live_run_tickets), col(Ticket.id).not_in(live_orch_tickets)
+
+
 def finish_parked_terminal_tickets(
     session: Session, *, ticket_id: str | None = None
 ) -> list[Ticket]:
@@ -97,12 +113,6 @@ def finish_parked_terminal_tickets(
     `ticket_id` narrows the sweep to one ticket, for a test or an operator
     asking about a specific one.
     """
-    live_run_tickets = select(AgentRun.ticket_id).where(
-        col(AgentRun.status).in_(UNFINISHED_RUN_STATUSES)
-    )
-    live_orch_tickets = select(OrchestrationRun.ticket_id).where(
-        col(OrchestrationRun.status).in_(LIVE_ORCHESTRATION_STATUSES)
-    )
     query = select(Ticket).where(
         Ticket.workflow_stage_status == StageStatus.PENDING,
         # A ticket in one of these has been decided; finishing it would overwrite the
@@ -112,8 +122,7 @@ def finish_parked_terminal_tickets(
         # An operator who set the state by hand has decided, and `state_locked`
         # is how that is recorded; finishing past it would overwrite them.
         col(Ticket.state_locked).is_(False),
-        col(Ticket.id).not_in(live_run_tickets),
-        col(Ticket.id).not_in(live_orch_tickets),
+        *_nothing_live_behind(),
         # A resolver pin is `stranded_resolver_pins`' to serve, not a landing to retry.
         Ticket.next_agent != REPAIR_AGENT_ID,
     )
@@ -193,19 +202,12 @@ def tickets_whose_landing_cleared(
 ) -> list[Ticket]:
     """Tickets blocked by their landing, with nothing live behind them, whose
     landing git now says would succeed. Read-only."""
-    live_run_tickets = select(AgentRun.ticket_id).where(
-        col(AgentRun.status).in_(UNFINISHED_RUN_STATUSES)
-    )
-    live_orch_tickets = select(OrchestrationRun.ticket_id).where(
-        col(OrchestrationRun.status).in_(LIVE_ORCHESTRATION_STATUSES)
-    )
     query = select(Ticket).where(
         Ticket.state == TicketState.BLOCKED,
         # An initiative has no workspace (ck_tickets_workspace_binding), so nothing to land.
         col(Ticket.workspace_id).is_not(None),
         col(Ticket.state_locked).is_(False),
-        col(Ticket.id).not_in(live_run_tickets),
-        col(Ticket.id).not_in(live_orch_tickets),
+        *_nothing_live_behind(),
     )
     if ticket_id:
         query = query.where(Ticket.id == ticket_id)
@@ -224,7 +226,13 @@ def tickets_whose_landing_cleared(
 
 
 def finish_cleared_landings(session: Session, tickets: list[Ticket]) -> list[Ticket]:
-    """Hand each of ``tickets`` to `finalize_workflow`. Returns the ones finished."""
+    """Hand each of ``tickets`` to `finalize_workflow`. Returns the ones that ended done.
+
+    Selection is git's read-only prediction that the landing would succeed; the
+    finish is what happened. The decision row says which: 160 of the first 195
+    rows said "the landing now succeeds" about a finish that blocked again, and
+    12 more about one that armed a resolver.
+    """
     orch = OrchestrationService(session)
     finished: list[Ticket] = []
     for ticket in tickets:
@@ -244,13 +252,11 @@ def finish_cleared_landings(session: Session, tickets: list[Ticket]) -> list[Tic
             ticket,
             decision=OrchestratorDecision.FINISHED_CLEARED_LANDING,
             stage_key=stage_key,
-            reason=(
-                f"Ticket was blocked on terminal stage '{stage_key}' by its landing, and the "
-                f"landing now succeeds; finished it, which ended {ticket.state.value}."
-            ),
+            reason=_cleared_landing_reason(stage_key, ticket.state),
             evidence={"state": ticket.state.value, "landed_sha": ticket.landed_sha},
         )
-        finished.append(ticket)
+        if ticket.state is TicketState.DONE:
+            finished.append(ticket)
     if finished:
         logger.warning(
             "Finished %d ticket(s) whose landing block had cleared: %s",
@@ -258,3 +264,14 @@ def finish_cleared_landings(session: Session, tickets: list[Ticket]) -> list[Tic
             ", ".join(t.external_id for t in finished),
         )
     return finished
+
+
+def _cleared_landing_reason(stage_key: str, state: TicketState) -> str:
+    """The history-rail sentence for one finish, by the state it actually reached."""
+    blocked = f"Ticket was blocked on terminal stage '{stage_key}' by its landing"
+    if state is TicketState.DONE:
+        return f"{blocked}, and the landing now succeeds; finished it, which ended done."
+    return (
+        f"{blocked}. Git said the landing would now succeed, so the finish was retried, "
+        f"but the landing did not complete: the ticket ended {state.value}."
+    )

@@ -11,7 +11,6 @@ from datetime import date
 
 from loregarden.models.domain import (
     InvariantReentry,
-    Ticket,
 )
 from loregarden.services.block_settlement import settle_unclassified_blocks, unclassified_blocks
 from loregarden.services.capacity_block_resume import (
@@ -23,7 +22,7 @@ from loregarden.services.capacity_blocks import (
     refile_capacity_violations,
 )
 from loregarden.services.gates.gate_parked_sweep import block_parked, parked_by_gate
-from loregarden.services.invariants import Invariant, Violation
+from loregarden.services.invariants import Invariant, Violation, violation_tickets
 from loregarden.services.live_run_refusal_blocks import tickets_blocked_by_a_live_run_refusal
 from loregarden.services.sibling_overlap_strands import (
     tickets_stranded_by_a_refused_overlap_wait,
@@ -33,11 +32,6 @@ from loregarden.services.unavailable_gate_blocks import (
     work_blocks_from_unavailable_gates,
 )
 from sqlmodel import Session
-
-
-def _tickets(session: Session, violations: Sequence[Violation]) -> list[Ticket]:
-    tickets = (session.get(Ticket, v.subject_id) for v in violations)
-    return [ticket for ticket in tickets if ticket is not None]
 
 
 def _unsettled_blocks(session: Session) -> list[Violation]:
@@ -55,7 +49,7 @@ def _unsettled_blocks(session: Session) -> list[Violation]:
 
 
 def _settle_blocks(session: Session, violations: Sequence[Violation]) -> int:
-    return settle_unclassified_blocks(session, _tickets(session, violations))
+    return settle_unclassified_blocks(session, violation_tickets(session, violations))
 
 
 def _gate_parked(session: Session) -> list[Violation]:

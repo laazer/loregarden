@@ -12,7 +12,6 @@ import {
   machinePath,
   memoryAutoRereviewPath,
   studioPath,
-  studioTicketSessionNewPath,
   type AppPage,
 } from "../lib/appNavigation";
 import type { WorkItemsView } from "../lib/workItemsTable";
@@ -61,7 +60,6 @@ export const SIDEBAR_QUICK_ACTIONS: Partial<Record<AppPage, readonly SidebarQuic
   studio: [
     { id: "studio.new-agent", label: "New Agent…", dialog: "new-agent" },
     { id: "studio.new-workflow", label: "New Workflow…", dialog: "new-workflow" },
-    { id: "studio.new-ticket-session", label: "New Ticket Session", to: studioTicketSessionNewPath() },
     { id: "studio.gates", label: "Gate Studio", to: studioPath("gates") },
   ],
   machine: [

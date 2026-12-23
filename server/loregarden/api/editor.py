@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException
+from loregarden.api.workspace_lookup import workspace_or_404
 from loregarden.db.session import get_session
-from loregarden.models.domain import Workspace
 from loregarden.services.editor_changes import (
     EditorChanges,
     EditorChangesError,
@@ -15,16 +15,9 @@ from loregarden.services.file_editor import (
 )
 from loregarden.services.path_search import DEFAULT_LIMIT, search_workspace_paths
 from pydantic import BaseModel
-from sqlmodel import Session, select
+from sqlmodel import Session
 
 router = APIRouter(prefix="/workspaces", tags=["editor"])
-
-
-def _workspace_or_404(session: Session, slug: str) -> Workspace:
-    ws = session.exec(select(Workspace).where(Workspace.slug == slug)).first()
-    if not ws:
-        raise HTTPException(404, "Workspace not found")
-    return ws
 
 
 class EditorCheckoutRequest(BaseModel):
@@ -42,7 +35,7 @@ class EditorWriteRequest(BaseModel):
 def editor_refs(
     slug: str, context_root: str | None = None, session: Session = Depends(get_session)
 ) -> dict:
-    ws = _workspace_or_404(session, slug)
+    ws = workspace_or_404(session, slug)
     try:
         return list_editor_refs(ws, context_root=context_root)
     except ValueError as exc:
@@ -55,7 +48,7 @@ def editor_checkout(
     body: EditorCheckoutRequest,
     session: Session = Depends(get_session),
 ) -> dict:
-    ws = _workspace_or_404(session, slug)
+    ws = workspace_or_404(session, slug)
     try:
         if body.worktree_path:
             return list_editor_refs(ws, context_root=body.worktree_path)
@@ -73,7 +66,7 @@ def editor_browse(
     context_root: str | None = None,
     session: Session = Depends(get_session),
 ) -> dict:
-    ws = _workspace_or_404(session, slug)
+    ws = workspace_or_404(session, slug)
     try:
         return list_editor_browse(ws, path, context_root=context_root)
     except ValueError as exc:
@@ -85,7 +78,7 @@ def editor_changes(
     slug: str, context_root: str | None = None, session: Session = Depends(get_session)
 ) -> EditorChanges:
     """Files the open branch or worktree changed since its merge-base, uncommitted edits included."""
-    ws = _workspace_or_404(session, slug)
+    ws = workspace_or_404(session, slug)
     try:
         return list_editor_changes(ws, context_root=context_root)
     except EditorChangesError as exc:
@@ -103,7 +96,7 @@ def editor_search(
     session: Session = Depends(get_session),
 ) -> list[dict]:
     """Rank workspace paths for the composer's `@` picker."""
-    ws = _workspace_or_404(session, slug)
+    ws = workspace_or_404(session, slug)
     try:
         return search_workspace_paths(ws, q, context_root=context_root, limit=limit)
     except ValueError as exc:
@@ -117,7 +110,7 @@ def editor_read_file(
     context_root: str | None = None,
     session: Session = Depends(get_session),
 ) -> dict:
-    ws = _workspace_or_404(session, slug)
+    ws = workspace_or_404(session, slug)
     try:
         return read_editor_file(ws, path, context_root=context_root)
     except ValueError as exc:
@@ -130,7 +123,7 @@ def editor_write_file(
     body: EditorWriteRequest,
     session: Session = Depends(get_session),
 ) -> dict:
-    ws = _workspace_or_404(session, slug)
+    ws = workspace_or_404(session, slug)
     try:
         return write_editor_file(ws, body.path, body.content, context_root=body.context_root)
     except ValueError as exc:

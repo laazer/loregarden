@@ -14,6 +14,7 @@ import { LegacyKnowledgeRedirect, MemoryPage } from "./pages/MemoryPage";
 import { BaxterChatPage } from "./pages/BaxterChatPage";
 import { BranchTriagePage } from "./pages/BranchTriagePage";
 import { ReviewPage } from "./pages/ReviewPage";
+import { SchedulePage } from "./pages/SchedulePage";
 import { Dashboard } from "./pages/Dashboard";
 import { TicketPage } from "./pages/TicketPage";
 import { EditorPage } from "./pages/EditorPage";
@@ -121,6 +122,8 @@ export function AppShell() {
               }
             />
             <Route path="/studio" element={<StudioSectionRedirect />} />
+            {/* Ticket Studio was retired: Baxter chat scopes a ticket tree as a plan now. */}
+            <Route path="/studio/tickets/*" element={<Navigate to="/chat" replace />} />
             <Route path="/studio/:studioSection/:resourceId/*" element={<StudioPage />} />
             <Route path="/studio/:studioSection/*" element={<StudioPage />} />
             <Route path="/editor/*" element={<EditorPage />} />
@@ -133,6 +136,7 @@ export function AppShell() {
             <Route path="/workspaces/*" element={<WorkspacesPage />} />
             <Route path="/instances/*" element={<LegacyInstancesRedirect />} />
             <Route path="/review" element={<ReviewPage />} />
+            <Route path="/schedule" element={<SchedulePage />} />
             <Route path="/branch-triage" element={<BranchTriagePage />} />
             <Route path="/branch-triage/*" element={<BranchTriagePage />} />
             {/* Before the catch-all, which would otherwise bounce every view
