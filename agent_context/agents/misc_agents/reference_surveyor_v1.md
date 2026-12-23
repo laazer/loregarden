@@ -74,8 +74,12 @@ Match the backlog first (`references/backlog-match.md`). Then
 `loregarden_survey_write` with the findings and either `ticket` (append) or
 `create`. The tool writes the criteria through the safe path, appends the block to
 the ticket's prior-art document, updates the pointer, reads all three back
-byte-exact, splits at the 12-criterion cap, and routes criteria away from a done
-ticket. If it refuses because similar tickets exist, append to one of them unless
+byte-exact, and refuses criteria the ticket should not take. Surveys may not write
+more of a ticket than its author did: no criteria on a bug or a done ticket, none
+past the 12-criterion cap, and never more from surveys than the ticket's own. A
+criterion belongs on a ticket only when that ticket's stated goal fails without it;
+anything else is a block without criteria, or its own ticket. Never add criteria
+with `loregarden_update_ticket` to get past a refusal. If it refuses because similar tickets exist, append to one of them unless
 none fits; then say why in `force_new_reason`.
 
 A finding worth adopting that no ticket owns (a component, a pattern we lack) is

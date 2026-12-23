@@ -104,6 +104,7 @@ def _with_criteria(session, ticket_id, n):
 
 def test_append_writes_criteria_document_and_pointer_and_reads_them_back(ctx):
     session, world, survey_pass, finding = ctx
+    _with_criteria(session, world.feature_id, 1)
     first = _write(
         session,
         survey_pass,
@@ -114,7 +115,8 @@ def test_append_writes_criteria_document_and_pointer_and_reads_them_back(ctx):
     assert first.action is SurveyTicketAction.APPENDED
     ticket = session.get(Ticket, world.feature_id)
     assert load_criteria(ticket.acceptance_criteria_json) == [
-        "The verdict is recomputed by the host."
+        "existing 0",
+        "The verdict is recomputed by the host.",
     ]
     body = _doc(session, ticket.id)
     assert body.startswith("## Prior art — widget (https://github.com/acme/widget, MIT, @abc1234d)")
@@ -140,6 +142,7 @@ def test_append_writes_criteria_document_and_pointer_and_reads_them_back(ctx):
 def test_criteria_dropped_by_the_write_path_are_caught_not_trusted(ctx):
     """The PATCH trap: a write that answers success and drops the criteria."""
     session, world, survey_pass, finding = ctx
+    _with_criteria(session, world.feature_id, 1)
     real = OrchestrationService.update_ticket_manual
 
     def drops_criteria(self, ticket, body: UpdateTicketRequest):

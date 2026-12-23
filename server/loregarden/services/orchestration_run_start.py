@@ -55,7 +55,7 @@ from loregarden.services.stages.stage_transient_retry import clear_transient_ret
 from loregarden.services.stale_stage_cards import (
     close_stale_stage_cards,
 )
-from loregarden.services.tickets.ticket_state_service import choose
+from loregarden.services.tickets.ticket_state_service import STARTABLE_STATES, choose
 from loregarden.services.workflow_state import (
     parse_stage_map,
     set_stage_status,
@@ -364,7 +364,7 @@ class RunStartMixin(WorkflowInstanceMixin):
                 ),
             )
 
-        if ticket.state == TicketState.BACKLOG:
+        if ticket.state in STARTABLE_STATES:
             self.start_ticket(ticket)
             self.session.refresh(ticket)
             instance = self.get_workflow_instance(ticket.id) or instance
