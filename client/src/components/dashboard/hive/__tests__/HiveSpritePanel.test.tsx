@@ -67,19 +67,23 @@ describe("HiveSpritePanel (R8 D2/D3/D7/D8/D10)", () => {
     expect(headers).toEqual(["Animation", "Direction", "Drawn as"]);
   });
 
-  it("exposes a keyboard-focusable scroll region and toggleable <summary> (D10)", () => {
+  // The region's tab stops are its <summary>s, so it carries no tabIndex of its own: a
+  // ring on a region whose subtree already holds a tab stop is a second, dead stop.
+  // (user-event's Tab skips <summary>, which browsers do stop on, so focus is placed directly.)
+  it("holds its tab stops in each <summary>, which toggles its table (D10)", () => {
     const raw = JSON.parse(fs.readFileSync(EXAMPLE_MANIFEST_PATH, "utf-8"));
     const bundle = parseSpriteBundle(raw, EXAMPLE_URLS);
 
     render(<HiveSpritePanel bundle={bundle} legacyCount={12} />);
 
     const section = screen.getByRole("region", { name: "Sprites" });
-    expect(section).toHaveAttribute("tabindex", "0");
-    expect(section.className).toContain("scroll-focus-ring");
+    expect(section).not.toHaveAttribute("tabindex");
 
     const summary = screen.getByText(/hero — 18 substitutions/);
+    expect(summary.tagName).toBe("SUMMARY");
     summary.focus();
     expect(document.activeElement).toBe(summary);
+    expect(section.contains(document.activeElement)).toBe(true);
     fireEvent.click(summary);
     expect(summary.closest("details")?.open).toBe(true);
   });

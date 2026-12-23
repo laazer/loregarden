@@ -354,10 +354,20 @@ def test_r9_export_officeplace_cast_deleted_and_unreferenced() -> None:
     deleted = REPO_ROOT / "scripts" / "hive" / "export_officeplace_cast.ts"
     assert not deleted.exists(), "scripts/hive/export_officeplace_cast.ts must be deleted"
 
+    # Tracked files only: untracked caches (.pytest_cache records this test's own name) are
+    # not the repository, and a walk over them can never pass after the first run.
+    tracked = (
+        subprocess.run(
+            ["git", "-C", str(REPO_ROOT), "ls-files", "-z"],
+            capture_output=True,
+            check=True,
+        )
+        .stdout.decode()
+        .split("\0")
+    )
     hits: list[str] = []
-    for path in REPO_ROOT.rglob("*"):
-        if ".git" in path.parts or "node_modules" in path.parts or ".venv" in path.parts:
-            continue
+    for rel in filter(None, tracked):
+        path = REPO_ROOT / rel
         if not path.is_file() or path == Path(__file__).resolve():
             continue
         try:

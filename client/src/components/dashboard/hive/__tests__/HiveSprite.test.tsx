@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 import { HiveSprite } from "../HiveSprite";
 import {
@@ -75,6 +75,57 @@ describe("HiveSprite (R4, R8 D1/D4/D5/D9)", () => {
     const sheet = container.querySelector("[data-sprite-kind='bundle']");
     expect(sheet).not.toBeNull();
     expect((sheet as HTMLElement).style.transform).toContain("scaleX(-1)");
+  });
+
+  describe("a bundle sheet that fails to load (R4 sheet path)", () => {
+    const RealImage = window.Image;
+    const bundleSprite = {
+      kind: "bundle" as const,
+      standing: {
+        sheetUrl: "/assets/hero/canonical.png",
+        rect: { x: 0, y: 168, w: 120, h: 168 },
+        footAnchor: { x: 60, y: 167 },
+        mirrored: false,
+      },
+      legacyUrl: "/assets/pam.png",
+    };
+
+    beforeEach(() => {
+      class FailingProbe {
+        onload: (() => void) | null = null;
+        onerror: (() => void) | null = null;
+        set src(_url: string) {
+          queueMicrotask(() => this.onerror?.());
+        }
+      }
+      window.Image = FailingProbe as unknown as typeof Image;
+    });
+
+    afterEach(() => {
+      window.Image = RealImage;
+    });
+
+    it("steps down to the legacy PNG in production and reports the sheet (D4)", async () => {
+      const { container } = render(
+        <HiveSprite spriteKey="pam" sprite={bundleSprite} fallbackText="PM" isDev={false} className="box" />,
+      );
+      await waitFor(() => expect(container.querySelector("img")).not.toBeNull());
+      const img = container.querySelector("img")!;
+      expect(img).toHaveAttribute("src", "/assets/pam.png");
+      expect(img).toHaveClass("box");
+      expect(container.querySelector("[data-sprite-kind='bundle']")).toBeNull();
+      expect(getSpriteLoadFailures()).toEqual([{ key: "pam", url: "/assets/hero/canonical.png" }]);
+    });
+
+    it("shows the magenta marker naming the sheet in development (D5)", async () => {
+      const { container } = render(
+        <HiveSprite spriteKey="pam" sprite={bundleSprite} fallbackText="PM" isDev={true} />,
+      );
+      const marker = await screen.findByRole("img", { name: "Missing sprite: pam" });
+      expect(marker).toHaveAttribute("title", "pam failed to load: /assets/hero/canonical.png");
+      expect(container.querySelector("img")).toBeNull();
+      expect(container.querySelector("[data-sprite-kind='bundle']")).toBeNull();
+    });
   });
 
   it("does not render a loading spinner or skeleton while loading (D9)", () => {

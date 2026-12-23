@@ -105,7 +105,9 @@ describe("HiveCssFloor — static residents", () => {
 });
 
 describe("HiveCssFloor — Alt+G Sprites panel (R8 D7/D10)", () => {
-  it("opens the Sprites panel as a sibling of aria-hidden .hive-debug and restores focus on close", () => {
+  // Focus restoration on close needs a tab stop inside the panel, which only a bundle
+  // with substitutions has: HiveCssFloorBundle.test.tsx holds that half of D10.
+  it("opens the Sprites panel as a sibling of aria-hidden .hive-debug, and Alt+G closes it", () => {
     const { container } = render(<HiveCssFloor model={officeplaceModel()} />);
 
     expect(screen.queryByRole("region", { name: "Sprites" })).toBeNull();
@@ -120,13 +122,7 @@ describe("HiveCssFloor — Alt+G Sprites panel (R8 D7/D10)", () => {
     expect(debugLayer).not.toBeNull();
     expect(debugLayer?.contains(panel)).toBe(false);
 
-    // Focus inside the panel, then close with Alt+G -> focus moves to .hive-css, never body.
-    panel.focus();
-    expect(document.activeElement).toBe(panel);
-
     fireEvent.keyDown(window, { key: "g", altKey: true });
     expect(screen.queryByRole("region", { name: "Sprites" })).toBeNull();
-    const floorRoot = container.querySelector(".hive-css");
-    expect(document.activeElement).toBe(floorRoot);
   });
 });

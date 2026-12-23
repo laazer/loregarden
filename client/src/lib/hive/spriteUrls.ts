@@ -7,6 +7,8 @@ import type { HiveArtifactKind, HiveEventKind, HiveSkinId, HiveStationId } from 
 import { HIVE_SKIN_IDS, HIVE_STATION_IDS } from "./skins";
 import { HIVE_MANIFESTS } from "./manifests";
 import { HIVE_SPRITE_URL_MAP } from "./spriteUrlMap";
+import { HIVE_SPRITE_BUNDLE, bundleCharacterFor } from "./spriteBundle";
+import { resolveAnimation } from "./spriteBundle/fallback";
 import type { SpritePoint, SpriteRect, SpriteBundle } from "./spriteBundle/types";
 
 /** A named character's sprite: a bundle standing pose, or its one-PNG legacy sprite. */
@@ -18,9 +20,18 @@ export type HiveCharacterSprite =
     }
   | { kind: "legacy"; url: string | null };
 
-export function characterSpriteUrl(sprite: HiveCharacterSprite | undefined): string | null {
-  if (!sprite) return null;
-  return sprite.kind === "legacy" ? sprite.url : sprite.legacyUrl;
+/** A character's sprite, or a skin's generic one where the character has no PNG of its own. */
+export function withGenericFallback(
+  sprite: HiveCharacterSprite | undefined,
+  genericUrl: string | null,
+): HiveCharacterSprite {
+  if (!sprite) return { kind: "legacy", url: genericUrl };
+  if (sprite.kind === "bundle") return { ...sprite, legacyUrl: sprite.legacyUrl ?? genericUrl };
+  return { kind: "legacy", url: sprite.url ?? genericUrl };
+}
+
+function isDrawable(sprite: HiveCharacterSprite): boolean {
+  return sprite.kind === "bundle" ? Boolean(sprite.standing.sheetUrl) : Boolean(sprite.url);
 }
 
 export interface HiveCssSpriteUrls {
@@ -40,7 +51,29 @@ function resolveAssetUrl(relativeFromHiveRoot: string): string | null {
   return HIVE_SPRITE_URL_MAP[relativeFromHiveRoot] ?? null;
 }
 
-export function resolveSkinSprites(skin: HiveSkinId, _bundle?: SpriteBundle): HiveCssSpriteUrls {
+/**
+ * A character the bundle draws with an idle pose gets its standing frame (idle, south, frame 0,
+ * through the stated direction fallback); every other one keeps exactly its legacy PNG.
+ */
+function characterSprite(id: HiveCharacterId, legacyPath: string | undefined, bundle: SpriteBundle): HiveCharacterSprite | null {
+  const legacyUrl = legacyPath ? resolveAssetUrl(legacyPath) : null;
+  const character = bundleCharacterFor(id, bundle);
+  const idle = character ? resolveAnimation(character, "idle", "south") : null;
+  if (character && idle && idle.animation === "idle") {
+    const { sheetUrl, frames, mirrored } = idle.direction;
+    return {
+      kind: "bundle",
+      standing: { sheetUrl, rect: frames[0].rect, footAnchor: character.footAnchor, mirrored },
+      legacyUrl,
+    };
+  }
+  return legacyPath ? { kind: "legacy", url: legacyUrl } : null;
+}
+
+export function resolveSkinSprites(
+  skin: HiveSkinId,
+  bundle: SpriteBundle = HIVE_SPRITE_BUNDLE,
+): HiveCssSpriteUrls {
   const manifest = HIVE_MANIFESTS[skin];
   const agent = {} as Record<HiveCastVariant, string | null>;
   for (const cast of CAST) {
@@ -51,9 +84,11 @@ export function resolveSkinSprites(skin: HiveSkinId, _bundle?: SpriteBundle): Hi
     station[id] = resolveAssetUrl(manifest.stations[id] ?? `${skin}/stations/${id}.png`);
   }
   const character: Partial<Record<HiveCharacterId, HiveCharacterSprite>> = {};
-  for (const id of HIVE_CHARACTER_IDS) {
-    const path = manifest.legacyCast?.[id];
-    if (path) character[id] = { kind: "legacy", url: resolveAssetUrl(path) };
+  // Only a skin that declares a named cast draws one; the others draw a worker per role.
+  const legacyCast = manifest.legacyCast;
+  for (const id of legacyCast ? HIVE_CHARACTER_IDS : []) {
+    const sprite = characterSprite(id, legacyCast?.[id], bundle);
+    if (sprite) character[id] = sprite;
   }
   return {
     floor: resolveAssetUrl(manifest.floor),
@@ -96,7 +131,7 @@ export function assertAllSkinSpritesResolve(): void {
     // A skin need not declare a cast, but anything it does declare must load —
     // otherwise a typo'd path degrades to an invisible agent at runtime.
     for (const [id, sprite] of Object.entries(sprites.character)) {
-      if (!characterSpriteUrl(sprite)) throw new Error(`missing character ${skin}/${id}`);
+      if (!sprite || !isDrawable(sprite)) throw new Error(`missing character ${skin}/${id}`);
     }
     if (!sprites.artifact.context || !sprites.artifact.diff) {
       throw new Error(`missing artifacts for ${skin}`);

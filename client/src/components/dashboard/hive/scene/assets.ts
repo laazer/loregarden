@@ -4,6 +4,8 @@ import type { HiveCastVariant } from "../../../../lib/hive/roleMap";
 import type { HiveArtifactKind, HiveEventKind, HiveSkinId, HiveStationId } from "../../../../lib/hive/skins";
 import { HIVE_STATION_IDS } from "../../../../lib/hive/skins";
 import { HIVE_MANIFESTS } from "../../../../lib/hive/manifests";
+import { reportSpriteLoadFailure } from "../../../../lib/hive/spriteLoadFailures";
+import { HIVE_SPRITE_URL_MAP } from "../../../../lib/hive/spriteUrlMap";
 
 export interface HiveSkinTextures {
   floor: Texture;
@@ -11,7 +13,7 @@ export interface HiveSkinTextures {
   station: Record<HiveStationId, Texture>;
   artifact: Record<HiveArtifactKind, Texture>;
   event: Record<HiveEventKind, Texture>;
-  /** URLs that failed to load. */
+  /** URLs that failed to load, or the asset path when it resolved to no URL at all. */
   failures: string[];
 }
 
@@ -20,61 +22,54 @@ const CAST: HiveCastVariant[] = ["worker", "planner", "implementer", "tester", "
 const textureCache = new Map<HiveSkinId, HiveSkinTextures>();
 const textureInflight = new Map<HiveSkinId, Promise<HiveSkinTextures>>();
 
-const PNG_URLS: Record<string, string> = import.meta.glob("../../../../assets/hive/**/*.png", {
-  eager: true,
-  import: "default",
-  query: "?url",
-}) as Record<string, string>;
-
-function resolveUrl(relativeFromHiveRoot: string): string | null {
-  const suffix = relativeFromHiveRoot.replace(/^\//, "");
-  for (const [path, url] of Object.entries(PNG_URLS)) {
-    const normalized = path.replace(/\\/g, "/");
-    if (normalized.endsWith(`/hive/${suffix}`) || normalized.endsWith(`/${suffix}`)) {
-      return url;
-    }
+/** A texture that failed is EMPTY (drawn as nothing), recorded and reported, never WHITE. */
+async function loadTexture(rel: string, failures: string[]): Promise<Texture> {
+  const url = HIVE_SPRITE_URL_MAP[rel];
+  if (!url) {
+    failures.push(rel);
+    reportSpriteLoadFailure(rel, rel);
+    return Texture.EMPTY;
   }
-  return null;
-}
-
-async function loadTexture(rel: string): Promise<Texture> {
-  const url = resolveUrl(rel);
-  if (!url) return Texture.WHITE;
   try {
     return await Assets.load<Texture>(url);
-  } catch {
-    return Texture.WHITE;
+  } catch (err) {
+    console.warn(`Hive sprite ${rel} failed to load from ${url}`, err);
+    failures.push(url);
+    reportSpriteLoadFailure(rel, url);
+    return Texture.EMPTY;
   }
 }
 
 async function loadSkinTexturesUncached(skin: HiveSkinId): Promise<HiveSkinTextures> {
   const manifest = HIVE_MANIFESTS[skin];
+  const failures: string[] = [];
+  const load = (rel: string) => loadTexture(rel, failures);
   const agentEntries = await Promise.all(
     CAST.map(async (cast) => {
       const rel = manifest.agents[cast] ?? `${skin}/agents/${cast}.png`;
-      return [cast, await loadTexture(rel)] as const;
+      return [cast, await load(rel)] as const;
     }),
   );
   const stationEntries = await Promise.all(
     HIVE_STATION_IDS.map(async (id) => {
       const rel = manifest.stations[id] ?? `${skin}/stations/${id}.png`;
-      return [id, await loadTexture(rel)] as const;
+      return [id, await load(rel)] as const;
     }),
   );
 
   return {
-    floor: await loadTexture(manifest.floor),
+    floor: await load(manifest.floor),
     agent: Object.fromEntries(agentEntries) as Record<HiveCastVariant, Texture>,
     station: Object.fromEntries(stationEntries) as Record<HiveStationId, Texture>,
     artifact: {
-      context: await loadTexture(manifest.artifacts.context),
-      diff: await loadTexture(manifest.artifacts.diff),
+      context: await load(manifest.artifacts.context),
+      diff: await load(manifest.artifacts.diff),
     },
     event: {
-      waiting: await loadTexture(manifest.events.waiting),
-      error: await loadTexture(manifest.events.error),
+      waiting: await load(manifest.events.waiting),
+      error: await load(manifest.events.error),
     },
-    failures: [],
+    failures,
   };
 }
 

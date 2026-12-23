@@ -43,12 +43,16 @@ export interface BundleCharacterSprites {
   frameSize: SpriteSize;
   animations: Record<string, BundleAnimation>;
   missing: string[];
+  /** Bundle paths of the sheets this character draws from. */
+  sheetFiles: string[];
 }
 
 export interface SpriteBundle {
   bundleVersion: string;
   characters: Record<string, BundleCharacterSprites>;
   requiredAnimations: string[];
+  /** Size in bytes of every file the manifest lists, by bundle path. */
+  fileBytes: Record<string, number>;
 }
 
 /** What `bundleData.ts` exports: the raw manifest and the URL of each file it lists. */

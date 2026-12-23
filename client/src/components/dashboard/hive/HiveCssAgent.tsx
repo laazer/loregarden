@@ -6,7 +6,9 @@ import { tilePercent } from "../../../lib/hive/coords";
 import type { HiveOfficeErrand } from "../../../lib/hive/layouts/officeplaceLayout";
 import { findPathTiles, type TilePoint, type WalkGrid } from "../../../lib/hive/pathfinding";
 import { HIVE_AGENT_MOTION_MS, hiveScaledMs, type HiveSpeedMultiplier } from "../../../lib/hive/speed";
+import type { HiveCharacterSprite } from "../../../lib/hive/spriteUrls";
 import type { HiveAgentState } from "../../../lib/hive/worldModel";
+import { HiveSprite } from "./HiveSprite";
 
 const TILE_SPEED = 4.5;
 const IDLE_BEFORE_ERRAND_MS = 4500;
@@ -20,7 +22,7 @@ interface HiveCssAgentProps {
   grid: WalkGrid;
   errands: HiveOfficeErrand[];
   speedMultiplier: HiveSpeedMultiplier;
-  avatarSrc: string | null;
+  avatar: HiveCharacterSprite;
   avatarFallback: string;
 }
 
@@ -32,34 +34,13 @@ function stableErrandIndex(agentId: string, count: number, salt: number): number
   return Math.abs(hash) % count;
 }
 
-function SpriteOrFallback({
-  src,
-  className,
-  alt,
-  fallback,
-}: {
-  src: string | null;
-  className: string;
-  alt: string;
-  fallback: string;
-}) {
-  if (src) {
-    return <img className={className} src={src} alt={alt} draggable={false} />;
-  }
-  return (
-    <div className={className} aria-hidden>
-      {fallback}
-    </div>
-  );
-}
-
 export function HiveCssAgent({
   agent,
   map,
   grid,
   errands,
   speedMultiplier,
-  avatarSrc,
+  avatar,
   avatarFallback,
 }: HiveCssAgentProps) {
   const rootRef = useRef<HTMLDivElement>(null);
@@ -249,11 +230,12 @@ export function HiveCssAgent({
           {agent.showTool ? <div className="hive-css__agent-skill">▸ {agent.skill}</div> : null}
         </div>
       ) : null}
-      <SpriteOrFallback
-        src={avatarSrc}
+      <HiveSprite
+        spriteKey={agent.character ?? agent.cast}
+        sprite={avatar}
+        fallbackText={avatarFallback}
         className="hive-css__agent-avatar"
         alt={agent.name}
-        fallback={avatarFallback}
       />
     </div>
   );

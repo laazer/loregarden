@@ -10,25 +10,25 @@ import { StationView } from "./Station";
 import { tileToWorld } from "./pathfinding";
 
 function placeholderTextures(): HiveSkinTextures {
-  const white = Texture.WHITE;
+  const empty = Texture.EMPTY;
   return {
-    floor: white,
+    floor: empty,
     agent: {
-      worker: white,
-      planner: white,
-      implementer: white,
-      tester: white,
-      reviewer: white,
+      worker: empty,
+      planner: empty,
+      implementer: empty,
+      tester: empty,
+      reviewer: empty,
     },
     station: {
-      planner_hq: white,
-      research: white,
-      coding: white,
-      testing: white,
-      deploy: white,
+      planner_hq: empty,
+      research: empty,
+      coding: empty,
+      testing: empty,
+      deploy: empty,
     },
-    artifact: { context: white, diff: white },
-    event: { waiting: white, error: white },
+    artifact: { context: empty, diff: empty },
+    event: { waiting: empty, error: empty },
     failures: [],
   };
 }

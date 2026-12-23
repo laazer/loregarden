@@ -1272,3 +1272,101 @@
 .hive-panel--officeplace .hive-panel__hint {
   color: var(--hive-ink-muted);
 }
+
+/* Focus lands on the floor root only when Alt+G closes the Sprites panel around it. */
+.hive-css:focus:not(:focus-visible) {
+  outline: none;
+}
+
+/* A bundle standing pose: the frame cell keeps its own aspect, bottom-centred in the
+   sprite box the same way a legacy PNG is (object-fit: contain; bottom). It must tie
+   `.hive-css__agent--success .hive-css__agent-avatar:not(img)` (0,2,1) and come after
+   it, or an agent's status colour fills the box behind the figure. */
+.hive-sprite.hive-sprite--sheet:not(img) {
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+}
+
+.hive-sprite__cell {
+  height: 100%;
+  max-width: 100%;
+  background-repeat: no-repeat;
+  image-rendering: pixelated;
+}
+
+/* Development-only marker for a sprite that failed to load (design D5): the
+   conventional missing-texture magenta, black text at 6.7:1. Never shipped. Same
+   specificity reasoning as the sheet rule above. */
+.hive-sprite.hive-sprite-missing:not(img) {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border: 2px dashed #000; /* theme-ok: dev-only missing-texture marker, black in every theme (D5) */
+  border-radius: 0;
+  background: #ff00ff; /* theme-ok: dev-only missing-texture magenta in every theme (D5) */
+  color: #000; /* theme-ok: dev-only missing-texture marker, 6.7:1 on #ff00ff (D5) */
+  font: 600 var(--fs-micro) / 1.1 monospace;
+}
+
+.hive-sprite-missing__key {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The Alt+G Sprites panel (design D7): a sibling of the aria-hidden .hive-debug
+   layer, so it is read aloud and takes the pointer where the HUD does not. */
+.hive-sprite-panel {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 41;
+  width: min(360px, 45%);
+  max-height: 50%;
+  overflow: auto;
+  pointer-events: auto;
+  padding: 6px 9px;
+  border-radius: 5px;
+  font-family: monospace;
+  font-size: var(--fs-micro);
+  color: var(--tx);
+  background: color-mix(in srgb, var(--bg0) 88%, transparent);
+}
+
+.hive-sprite-panel h3,
+.hive-sprite-panel h4 {
+  margin: 6px 0 2px;
+  font-size: inherit;
+  color: var(--tx);
+}
+
+.hive-sprite-panel p,
+.hive-sprite-panel ul {
+  margin: 0 0 4px;
+}
+
+.hive-sprite-panel ul {
+  padding-left: 14px;
+}
+
+.hive-sprite-panel summary {
+  cursor: pointer;
+}
+
+.hive-sprite-panel table {
+  border-collapse: collapse;
+  margin: 2px 0 6px;
+}
+
+.hive-sprite-panel th,
+.hive-sprite-panel td {
+  padding: 1px 6px 1px 0;
+  text-align: left;
+}
