@@ -45,6 +45,7 @@ from loregarden.models.domain import AgentSlot, QueuedRun, QueueEntryKind, Ticke
 from loregarden.services import queue_dispatch  # noqa: F401
 from loregarden.services.parallel_queue import claim_free_slot
 from loregarden.services.queue_lanes import QueueLaneService
+from loregarden.services.tickets.ticket_state_service import start_work
 from loregarden.websocket_events import emit_execution_update
 from sqlmodel import Session, col, select
 
@@ -312,6 +313,8 @@ class QueueAdmissionService:
             # so any that frees later may take this too (`lane_takeover`).
             lane_chosen=False,
         )
+        # Asked for and in line, so it no longer waits on a person.
+        start_work(self.session, ticket, actor="queue")
         position = result.get("position")
         logger.info(
             "Admission queued %s for ticket %s in lane %d at position %s",

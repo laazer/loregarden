@@ -63,6 +63,7 @@ from loregarden.services.orchestration_children import (
 from loregarden.services.orchestration_finality import driver_outlived
 from loregarden.services.path_claims import validate_plan_files
 from loregarden.services.person_gate import refuse_skipping_a_persons_gate
+from loregarden.services.plan_premises import validate_plan_premises, validate_survey_scope
 from loregarden.services.prepared_action import (
     PreparedAction,
     assess_handover,
@@ -104,7 +105,7 @@ from loregarden.services.studio_routing import (
 )
 from loregarden.services.tickets.ticket_discovery import looks_like_ticket_uuid
 from loregarden.services.tickets.ticket_ids import TicketNotFound, resolve_one
-from loregarden.services.tickets.ticket_state_service import choose
+from loregarden.services.tickets.ticket_state_service import STARTABLE_STATES, choose
 from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.unresolved_ledger import LedgerActor, settle_unresolved
 from loregarden.services.workflow_routing import apply_stage_route
@@ -452,7 +453,7 @@ class OrchestrationCallbackService:
             self.session.refresh(run)
             return run
 
-        if ticket.state == TicketState.BACKLOG:
+        if ticket.state in STARTABLE_STATES:
             self.orch.start_ticket(ticket)
             self.session.refresh(ticket)
 
@@ -502,7 +503,7 @@ class OrchestrationCallbackService:
         `auto_approve`, `stop_at_stage_key` and the timeout stay the claim's
         when already set: they were answered by whoever queued the ticket.
         """
-        if ticket.state == TicketState.BACKLOG:
+        if ticket.state in STARTABLE_STATES:
             self.orch.start_ticket(ticket)
             self.session.refresh(ticket)
 
@@ -1115,6 +1116,9 @@ class OrchestrationCallbackService:
             # A plan names its files, so a sibling planned beside it can be
             # warned and ordered before either writes (`services.path_claims`).
             validate_plan_files(content)
+            # And it checked the ticket it plans, before later stages build on it.
+            validate_plan_premises(ticket, content)
+            validate_survey_scope(self.session, ticket, content)
         artifact = write_artifact(
             self.session,
             ticket,

@@ -274,6 +274,25 @@ def choose(
     return True
 
 
+#: Where a start moves a ticket out of. Parked is one: whoever starts the work
+#: has answered what it waited for, and `derive` never leaves parked itself, so a
+#: run on a ticket left parked would read as waiting on a person throughout.
+STARTABLE_STATES = frozenset({TicketState.BACKLOG, TicketState.PARKED})
+
+
+def start_work(session: Session, ticket: Ticket, *, actor: str) -> bool:
+    """Move a ticket to in progress because its work is starting. False if it was not waiting.
+
+    Parking by hand pins the state. The pin goes with the park, or the workflow
+    could never settle the ticket the run is about to work on.
+    """
+    if ticket.state not in STARTABLE_STATES:
+        return False
+    if ticket.state is TicketState.PARKED:
+        ticket.state_locked = False
+    return choose(session, ticket, TicketState.IN_PROGRESS, actor=actor)
+
+
 def _parking_session(
     session: Session | None, ticket: Ticket, target: TicketState, wait: ParkWait | None
 ) -> OrmSession | None:

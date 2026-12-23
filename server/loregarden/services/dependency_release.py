@@ -52,6 +52,7 @@ from loregarden.services.orchestration_recovery import (
 )
 from loregarden.services.orchestrator_decisions import record_orchestrator_decision
 from loregarden.services.queue_history import LIVE_STATUSES
+from loregarden.services.rejected_gate_park import waits_on_rework
 from loregarden.services.requeue import requeue_stage
 from loregarden.services.runs.run_concurrency import (
     find_active_orchestration_run,
@@ -192,7 +193,9 @@ def mark_parked_waits(session: Session) -> int:
     """
     changed = 0
     for ticket in _parked_with_prerequisites(session):
-        if holding_prerequisites(session, ticket):
+        # A rejected gate waits for a person, whatever else it depends on: the tag
+        # would start its rework the moment the prerequisites landed.
+        if holding_prerequisites(session, ticket) and not waits_on_rework(session, ticket):
             changed += _set_waiting_tag(session, ticket, present=True)
     for ticket in _tagged_unparked(session):
         changed += _set_waiting_tag(session, ticket, present=False)
