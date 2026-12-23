@@ -4,6 +4,7 @@ import {
   DEFAULT_ARTIFACT_TAB,
   navigateToPage,
   navigateToReferenceSource,
+  navigateToReview,
   navigateToStudio,
   navigateToStudioAgent,
   navigateToStudioWorkflow,
@@ -69,6 +70,21 @@ function ResourceActionButton({
       <span className="lg-primitive-resource-btn-label">{children ?? label}</span>
       <ArrowIcon />
     </button>
+  );
+}
+
+/** The review page on one stage gate, with the build to run beside its criteria. */
+export function OpenReviewButton({
+  approval,
+}: {
+  approval: { id: string; workspace_slug: string; stage_key: string };
+}) {
+  return (
+    <ResourceActionButton
+      label={approval.stage_key === "playtest" ? "Playtest" : "Open in Review"}
+      onClick={() => navigateToReview(approval)}
+      compact
+    />
   );
 }
 

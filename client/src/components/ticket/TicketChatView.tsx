@@ -13,6 +13,7 @@ import { COMPOSER_PLACEHOLDER, TICKET_NOT_STARTED_PROMPTS } from "../../lib/dock
 import { TRIAGE_AGENT_NAME } from "../../lib/triageAgent";
 import { placeRunSteps } from "../../lib/ticketChatSteps";
 import type { TimelineVisit } from "../../lib/ticketTimeline";
+import { navigateToReview } from "../../lib/useAppNavigation";
 import { describeError } from "../../state/toastStore";
 import { formatApprovalResolveError } from "../../utils/approvalErrors";
 import { BaxterHero, BaxterWelcomeIntro } from "../chat/BaxterWelcome";
@@ -233,6 +234,7 @@ export function TicketChatView({
                     onRecheck={(approval, payload) => resolve.mutate({ id: approval.id, action: "recheck", ...payload })}
                     onReject={(approval, payload) => resolve.mutate({ id: approval.id, action: "reject", ...payload })}
                     onIgnore={(approval, reason) => resolve.mutate({ id: approval.id, action: "ignore", response: reason })}
+                    onOpenReview={navigateToReview}
                   />
                 ) : null
               }

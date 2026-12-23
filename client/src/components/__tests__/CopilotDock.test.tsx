@@ -7,6 +7,7 @@ import { api } from "../../api/client";
 import { CopilotDock } from "../CopilotDock";
 import { useActiveChatSession, type ChatAgents } from "../../hooks/useActiveChatSession";
 import { useTerminalTarget } from "../../hooks/useTerminalTarget";
+import { setRouterNavigate } from "../../lib/routerBridge";
 import { findUsabilityProblems } from "../../lib/usabilityCheck";
 import { useUiStore } from "../../state/uiStore";
 import { installPointerEvents } from "../../test/pointerEvents";
@@ -271,6 +272,32 @@ it("renders pending approvals as an in-thread agent ask, not dock chrome, off a 
   expect(document.querySelector(".pending-approvals--ask")).toBeTruthy();
   expect(screen.queryByRole("complementary", { name: /Waiting on you/ })).not.toBeInTheDocument();
   expect(screen.queryByText("Baxter is looking…")).not.toBeInTheDocument();
+});
+
+it.each([
+  ["bottom", false],
+  ["right", true],
+] as const)("opens a playtest gate on the review page from the %s dock", (edge, staysOpen) => {
+  const navigate = jest.fn();
+  setRouterNavigate(navigate as never);
+  const initial = useUiStore.getState();
+  const gate = { ...QUESTION_APPROVAL, id: "gate-1", kind: "workflow_gate", ticket_id: "t1", stage_key: "playtest", workspace_slug: "blobert", questions: [] };
+  mockResolver.mockReturnValue(
+    bind({ session: session(), label: "Ticket triage", pendingApprovals: [gate as typeof QUESTION_APPROVAL] }),
+  );
+  useUiStore.setState({ copilotOpen: true, screenDockEdge: null, utilityDockEdge: edge });
+  try {
+    render(<CopilotDock />, { wrapper: Providers });
+
+    fireEvent.click(screen.getByRole("button", { name: "Playtest" }));
+
+    expect(navigate).toHaveBeenCalledWith("/review?approval=gate-1&workspace=blobert");
+    // A bottom dock lies over the page it opened; a right one sits beside it.
+    expect(useUiStore.getState().copilotOpen).toBe(staysOpen);
+  } finally {
+    setRouterNavigate(null);
+    useUiStore.setState({ screenDockEdge: initial.screenDockEdge, utilityDockEdge: initial.utilityDockEdge });
+  }
 });
 
 it("pins a ticket's approvals above the thread, keeping the walker in it", () => {
