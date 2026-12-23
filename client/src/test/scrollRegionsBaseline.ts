@@ -532,7 +532,7 @@ export const BASELINE: readonly BaselineEntry[] = [
   {
     selector: ".hive-sprite-panel",
     reason: "focusable-descendant",
-    note: "tab stop in the subtree: <summary> components/dashboard/hive/HiveSpritePanel.tsx:53",
+    note: "tab stop in the subtree: <summary> components/dashboard/hive/HiveSpritePanel.tsx:36 (FailureList) and :57 (SubstitutionList)",
   },
   {
     selector: ".studio-record",

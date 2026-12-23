@@ -87,4 +87,25 @@ describe("HiveSpritePanel (R8 D2/D3/D7/D8/D10)", () => {
     fireEvent.click(summary);
     expect(summary.closest("details")?.open).toBe(true);
   });
+
+  // The shipped bundle is the --empty null module, so no <details> is ever rendered and the
+  // failures list is plain <li>: with the panel scrolling (measured live at 343px of content
+  // in a 301px box, max-height 50% / overflow auto), nothing in it is keyboard reachable.
+  // D10 asks the scroll region to be one Tab stop; the scrollRegionsBaseline waiver claims a
+  // <summary> in the subtree that this configuration never renders.
+  it("keeps the scroll region keyboard reachable with the shipped bundle (D10)", () => {
+    for (const name of ["mark", "helly", "irving", "dylan", "cobel", "michael", "jim", "pam"]) {
+      reportSpriteLoadFailure(name, `/src/assets/hive/officeplace/cast/${name}.png`);
+    }
+
+    render(<HiveSpritePanel bundle={HIVE_SPRITE_BUNDLE} legacyCount={13} />);
+
+    const section = screen.getByRole("region", { name: "Sprites" });
+    expect(section).toHaveTextContent("Failed to load (8)");
+    const focusable = section.querySelectorAll(
+      'a[href], button, input, select, textarea, summary, [tabindex]:not([tabindex="-1"])',
+    );
+    const selfIsTabStop = section.getAttribute("tabindex") === "0";
+    expect(selfIsTabStop || focusable.length > 0).toBe(true);
+  });
 });

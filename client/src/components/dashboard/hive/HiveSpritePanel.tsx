@@ -23,21 +23,25 @@ function BundleLine({ bundle }: { bundle: SpriteBundle }) {
 
 function FailureList() {
   const failures = useSpriteLoadFailures();
-  return (
-    <>
-      <h4>Failed to load ({failures.length})</h4>
-      {failures.length === 0 ? (
+  if (failures.length === 0) {
+    return (
+      <>
+        <h4>Failed to load (0)</h4>
         <p>No sprite failed to load.</p>
-      ) : (
-        <ul>
-          {failures.map((failure) => (
-            <li key={failure.url}>
-              {failure.key} — {failure.url}
-            </li>
-          ))}
-        </ul>
-      )}
-    </>
+      </>
+    );
+  }
+  return (
+    <details open>
+      <summary>Failed to load ({failures.length})</summary>
+      <ul>
+        {failures.map((failure) => (
+          <li key={failure.url}>
+            {failure.key} — {failure.url}
+          </li>
+        ))}
+      </ul>
+    </details>
   );
 }
 
