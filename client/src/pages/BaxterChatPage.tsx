@@ -17,6 +17,7 @@ import {
 } from "../components/chat/ComposerAttachments";
 import { primitiveGallerySections } from "../components/chat/primitiveGallery";
 import { PendingApprovalsSection } from "../components/PendingApprovalsSection";
+import { navigateToReview } from "../lib/useAppNavigation";
 import { Button } from "../components/ui/Button";
 import { ChatWaitCard } from "../components/chat/ChatWaitCard";
 import { StudioChatComposer, StudioChatMessages } from "../components/studio/StudioChat";
@@ -912,6 +913,7 @@ export function BaxterChatView({
                           ...payload,
                         })
                       }
+                      onOpenReview={navigateToReview}
                     />
                   ) : null
                 }

@@ -22,6 +22,7 @@ export function ApprovalRow({
   criteria,
   isSubmitting,
   onResolve,
+  onOpenReview,
 }: {
   approval: Approval;
   ticketId: string;
@@ -29,6 +30,8 @@ export function ApprovalRow({
   criteria: string[];
   isSubmitting: boolean;
   onResolve: (action: ApprovalResolutionAction, payload?: ApprovalResolvePayload) => void;
+  /** Opens the review page on this gate, with the build to play. */
+  onOpenReview: () => void;
 }) {
   const deduped = criteria.length > 0;
   return (
@@ -46,6 +49,7 @@ export function ApprovalRow({
         onApprove={(payload) => onResolve("approve", payload)}
         onRecheck={(payload) => onResolve("recheck", payload)}
         onReject={(payload) => onResolve("reject", payload)}
+        onOpenReview={onOpenReview}
         onIgnore={(reason) => onResolve("ignore", { response: reason })}
       />
     </div>
