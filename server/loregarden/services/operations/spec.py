@@ -228,6 +228,9 @@ class OperationId(StrEnum):
     VISUAL_QA_RESULT_RECORD = "visual_qa_result_record"
     UX_ANSWERS_RECORD = "ux_answers_record"
     FIX_COVERAGE_RECORD = "fix_coverage_record"
+    #: What the detached-start path is holding right now: runs, workers,
+    #: engines (`detached_orchestration_operations.py`).
+    DETACHED_ORCHESTRATIONS = "detached_orchestrations"
     FRICTION_RECORD = "friction_record"
     #: The correctness twin of `FRICTION_RECORD`: a defect in work the pipeline
     #: completed (`wrong_result_operations.py`). Two records, two tables, two
