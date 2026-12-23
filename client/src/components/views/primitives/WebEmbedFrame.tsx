@@ -45,7 +45,18 @@ const SANDBOX = "allow-scripts";
  * reads as a rendering fault rather than as a site declining. Declaring `dark`
  * gets the browser's own dark error page instead.
  */
-export function WebEmbedFrame({ src }: { src: string }) {
+export function WebEmbedFrame({
+  src,
+  sandbox = SANDBOX,
+}: {
+  src: string;
+  /**
+   * Overrides the default for a frame whose origin is already known not to be
+   * the app's — the dashboard preview of a workspace's own dev server, which
+   * needs its own origin to load its modules. `isAppItself` is that check.
+   */
+  sandbox?: string;
+}) {
   const [loaded, setLoaded] = useState(false);
 
   return (
@@ -82,7 +93,7 @@ export function WebEmbedFrame({ src }: { src: string }) {
       <iframe
         title={`Embedded page: ${src}`}
         src={src}
-        sandbox={SANDBOX}
+        sandbox={sandbox}
         allow=""
         referrerPolicy="no-referrer"
         onLoad={() => setLoaded(true)}

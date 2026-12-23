@@ -36,6 +36,7 @@ jest.mock("../../api/workspaceDashboardApi", () => ({
     remote: jest.fn(),
     pullRequests: jest.fn(),
     activity: jest.fn(),
+    preview: jest.fn(),
   },
 }));
 
@@ -226,6 +227,12 @@ beforeEach(() => {
     ],
   });
   mockDashboard.activity.mockResolvedValue(activity);
+  mockDashboard.preview.mockResolvedValue({
+    state: "unconfigured",
+    url: null,
+    config_path: ".loregarden/preview.yaml",
+    error: null,
+  });
 });
 
 describe("WorkspaceDashboardPage", () => {

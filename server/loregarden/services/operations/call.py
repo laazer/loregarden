@@ -79,6 +79,9 @@ from loregarden.services.operations.workspace_metrics_operations import (
     WORKSPACE_METRICS_OPERATIONS,
 )
 from loregarden.services.operations.workspace_operations import WORKSPACE_OPERATIONS
+from loregarden.services.operations.workspace_preview_operations import (
+    WORKSPACE_PREVIEW_OPERATIONS,
+)
 from loregarden.services.operations.worktree_setup_operations import WORKTREE_SETUP_OPERATIONS
 from loregarden.services.operations.wrong_result_operations import (
     WRONG_RESULT_OPERATIONS,
@@ -123,6 +126,7 @@ OPERATIONS: Mapping[OperationId, Operation] = {
         *CLAUDE_LOGIN_OPERATIONS,
         *CANARY_OPERATIONS,
         *WORKSPACE_METRICS_OPERATIONS,
+        *WORKSPACE_PREVIEW_OPERATIONS,
         *RETRIEVAL_OPERATIONS,
         *REVIEW_OPERATIONS,
         *WAIT_OPERATIONS,
