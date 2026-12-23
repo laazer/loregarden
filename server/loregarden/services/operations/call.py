@@ -23,6 +23,9 @@ from loregarden.services.operations.chat_wait_operations import CHAT_WAIT_OPERAT
 from loregarden.services.operations.claude_login_operations import CLAUDE_LOGIN_OPERATIONS
 from loregarden.services.operations.conceptual import CONCEPTUAL_OPERATIONS
 from loregarden.services.operations.delivery_operations import DELIVERY_OPERATIONS
+from loregarden.services.operations.detached_orchestration_operations import (
+    DETACHED_ORCHESTRATION_OPERATIONS,
+)
 from loregarden.services.operations.disk_operations import DISK_OPERATIONS
 from loregarden.services.operations.docker_capacity_operations import DOCKER_CAPACITY_OPERATIONS
 from loregarden.services.operations.fallback_chain_operations import FALLBACK_CHAIN_OPERATIONS
@@ -104,6 +107,7 @@ OPERATIONS: Mapping[OperationId, Operation] = {
         *RESEARCH_RECORD,
         *MEMORY_OPERATIONS,
         *DOCKER_CAPACITY_OPERATIONS,
+        *DETACHED_ORCHESTRATION_OPERATIONS,
         *PUSH_FOOTPRINT_OPERATIONS,
         *FALLBACK_CHAIN_OPERATIONS,
         *WORKTREE_SETUP_OPERATIONS,

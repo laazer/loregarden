@@ -42,6 +42,7 @@ from loregarden.services.dependency_hold import (
     DependencyHold,
     admit_named_start,
 )
+from loregarden.services.detached_orchestration import claim_for_start, start_detached
 from loregarden.services.hierarchy_service import build_tree
 from loregarden.services.initiative_coverage import covered_ticket_ids, members_among
 from loregarden.services.operations import OperationId
@@ -65,7 +66,6 @@ from loregarden.services.runs.run_ledger import (
 from loregarden.services.runs.run_service import (
     RunService,
     schedule_agent_run,
-    schedule_orchestration,
 )
 from loregarden.services.stages.stage_retry_budget import (
     StageRetryBudgetExceeded,
@@ -643,12 +643,13 @@ def orchestrate_ticket(
         detail.admission = reservation.as_dict()
         return detail
 
-    # Claimed before dispatch, not read back after. `schedule_orchestration`
-    # creates the row on a worker thread, so binding by re-reading the ticket's
-    # active run raced that thread and lost: the reservation never bound, and a
-    # slot naming nothing is a slot no release can ever find.
+    # Claimed before the hand-off, not read back after. The run row the worker
+    # adopts is this one, so a caller that dispatched and then re-read the
+    # ticket's active run raced that thread and lost: the reservation never
+    # bound, and a slot naming nothing is a slot no release can ever find.
     callbacks = OrchestrationCallbackService(session)
-    claim = callbacks.claim_orchestration_run(
+    claim = claim_for_start(
+        session,
         ticket,
         driver=body.driver,
         auto_approve=body.auto_approve,
@@ -660,10 +661,12 @@ def orchestrate_ticket(
     reservation.bind(orchestration_run_id=claim.id)
 
     try:
-        schedule_orchestration(
-            ticket.id,
-            max_stages=body.max_stages,
+        start_detached(
+            session,
+            ticket,
+            claim=claim,
             driver=body.driver,
+            max_stages=body.max_stages,
             stop_at_stage_key=body.stop_at_stage_key,
             auto_approve=body.auto_approve,
             approve_design_plans=body.approve_design_plans,
