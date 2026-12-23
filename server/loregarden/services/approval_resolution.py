@@ -30,6 +30,7 @@ from loregarden.models.domain import (
 )
 from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.rejected_gate_park import park_for_rework
+from loregarden.services.rework_feedback import GIVEN_BY_PERSON, record_rework_feedback
 from loregarden.services.rework_pause import pause_retry_stage
 from loregarden.services.sibling_overlap_resolution import (
     CHECK_UNAVAILABLE_HOLD,
@@ -182,6 +183,23 @@ def _retry_pause(
     )
 
 
+def _record_gate_note(session: Session, ticket: Ticket, approval: Approval, context: str) -> None:
+    """Keep what a person said at the gate where the stage it went back to reads it.
+
+    `blocking_issues` holds it too, but only until that stage starts:
+    `_prepare_stage_start` clears the column before the agent's prompt is built,
+    so the note reached nobody (blob-core-absorption-155). Commits.
+    """
+    record_rework_feedback(
+        session,
+        ticket,
+        target_stage=ticket.workflow_stage_key,
+        from_stage=approval.stage_key,
+        context=context,
+        given_by=GIVEN_BY_PERSON,
+    )
+
+
 def _send_back(
     session: Session,
     orchestration: OrchestrationService,
@@ -220,6 +238,10 @@ def _send_back(
         set_stage_status(ticket, instance, stages, approval.stage_key, StageStatus.BLOCKED)
     session.add(ticket)
     session.add(instance)
+    if response_text.strip():
+        _record_gate_note(
+            session, ticket, approval, f"A person rejected '{approval.stage_key}': {reject_message}"
+        )
     park_for_rework(session, ticket, approval)
 
 
@@ -252,6 +274,7 @@ def apply_gate_resolution(
             "Formalize the prototype changes made during this verification "
             "with production-quality implementation and tests."
         )
+        said = f"'{approval.stage_key}' gate approved with rework: {note}"
         transitions = orchestration._resolve_transitions(ticket)
         apply_stage_route(
             ticket,
@@ -261,8 +284,11 @@ def apply_gate_resolution(
             from_key=approval.stage_key,
             outcome="reject",
             next_stage_key=rework_route_key,
-            blocking_issues=f"'{approval.stage_key}' gate approved with rework: {note}",
+            blocking_issues=said,
         )
+        session.add(ticket)
+        session.add(instance)
+        _record_gate_note(session, ticket, approval, said)
     elif approved:
         if approval.kind is ApprovalKind.REWORK_PAUSE:
             # Cleared BEFORE the status write, not after: `set_stage_status`
