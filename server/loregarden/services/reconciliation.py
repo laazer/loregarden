@@ -139,6 +139,7 @@ from loregarden.services.invariant_registry import (
     NO_TICKET_DEPENDS_ON_AN_ANCESTOR,
     NO_TICKET_IS_BLOCKED_BY_A_LIVE_RUN,
     NO_TICKET_IS_BLOCKED_BY_A_REFUSED_LAUNCH,
+    NO_TICKET_IS_HELD_BY_A_REPLACED_PLAN,
     NO_TICKET_IS_STRANDED_BY_A_REFUSED_OVERLAP_WAIT,
     NO_TWO_PUSHES_OF_ONE_REF_RUN_TWO_SUITES,
     NO_WAIT_LOOP_THROUGH_A_PARENT,
@@ -579,6 +580,8 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # The mark comes first, so a park seen waiting in this pass is releasable in
     # a later one; last overall, so every settler and landing above has run.
     SweepStep("mark_parked_waits", mark_parked_waits),
+    # Before the resume: a ticket held only by the plan it is replacing.
+    _invariant(NO_TICKET_IS_HELD_BY_A_REPLACED_PLAN),
     _invariant(HELD_TICKETS_RESUME),
     _invariant(UNDECIDED_FINDINGS_DO_NOT_RUN),
     _invariant(CLOSED_TICKETS_TAKE_NO_ANSWERS),

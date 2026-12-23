@@ -58,6 +58,8 @@ from loregarden.services.path_claims import (
     SiblingOverlap,
     sibling_overlaps,
 )
+from loregarden.services.replaced_plan import plan_is_being_replaced
+from loregarden.services.sibling_order_edges import ORDER_CREATED_BY
 from loregarden.services.sibling_overlap_resolution import SiblingOverlapPark
 from loregarden.services.tickets.ticket_dependencies import (
     DependencyCycleError,
@@ -68,8 +70,6 @@ from sqlmodel import Session, col, select
 
 logger = logging.getLogger(__name__)
 
-#: `TicketDependency.created_by` on an edge this module linked.
-ORDER_CREATED_BY = "sibling_overlap_order"
 #: Paths named per sibling on the history rail; the rest are counted.
 MAX_PATHS_NAMED = 5
 
@@ -111,8 +111,8 @@ def unordered_overlaps(
 ) -> OverlapRead:
     """The in-flight siblings ``ticket`` overlaps and is not yet ordered with.
 
-    Nothing to order — ``ticket`` has already started writing, every overlap is
-    already ordered, or one was already answered "run anyway" — is **EMPTY**,
+    Nothing to order — ``ticket`` has already started writing, its plan is
+    being replaced (`replaced_plan`), every overlap is already ordered, or one was already answered "run anyway" — is **EMPTY**,
     by policy: those are answers, and a dispatch that parked on them would park
     every stage after a ticket's first run. UNAVAILABLE is kept for the one
     thing it means: the siblings could not be read, so nothing can say whether
@@ -124,6 +124,10 @@ def unordered_overlaps(
     if PathClaimSource.OBSERVED in read.ours.claims.values():
         # Ordering buys a clear lane before the first write; past it, waiting
         # for the sibling costs the conflict it was meant to avoid.
+        return read.nothing_to_order()
+    if plan_is_being_replaced(session, ticket):
+        # The plan that replaces this one is ordered when it is attached.
+        # Ordering on the old one parks the run that would replace it.
         return read.nothing_to_order()
     answered = _run_anyway_siblings(session, ticket)
     # One graph for every pair this read asks about, and none at all when there

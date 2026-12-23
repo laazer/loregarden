@@ -162,6 +162,8 @@ function tone(event: TicketHistoryEvent): HistoryLine["tone"] {
     // Waiting for a sibling that claimed the same files first is the same wait,
     // decided when the claim was made instead of asked of a person.
     decision === "ordered_after_overlapping_sibling" ||
+    // Those waits ending because the plan behind them is being rewritten.
+    decision === "dropped_replaced_plan_waits" ||
     // Splitting is the orchestrator shrinking the work, not trouble; running
     // oversized and unsplit is trouble and stays the "failed" default.
     decision === "split_oversized_ticket" ||
