@@ -29,6 +29,7 @@ from loregarden.models.domain import (
     WorkflowStageDef,
 )
 from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
+from loregarden.services.rejected_gate_park import park_for_rework
 from loregarden.services.rework_pause import pause_retry_stage
 from loregarden.services.sibling_overlap_resolution import (
     CHECK_UNAVAILABLE_HOLD,
@@ -181,6 +182,47 @@ def _retry_pause(
     )
 
 
+def _send_back(
+    session: Session,
+    orchestration: OrchestrationService,
+    ticket: Ticket,
+    instance: WorkflowInstance,
+    stages: list[WorkflowStageDef],
+    approval: Approval,
+    *,
+    rework_route_key: str,
+    response_text: str,
+) -> None:
+    """A rejected gate: route the work back, and park the ticket for a person to start it."""
+    reject_message = response_text.strip() or "Human rejected approval"
+    transitions = orchestration._resolve_transitions(ticket)
+    try:
+        apply_stage_route(
+            ticket,
+            instance,
+            stages,
+            transitions,
+            from_key=approval.stage_key,
+            outcome="reject",
+            next_stage_key=rework_route_key,
+            blocking_issues=reject_message,
+        )
+    except ValueError:
+        # No reject transition and no preceding stage to fall back to
+        # (already first-in-order) — hard-block in place.
+        logger.warning(
+            "No rework route from stage %s on ticket %s; blocking in place",
+            approval.stage_key,
+            ticket.external_id,
+            exc_info=True,
+        )
+        ticket.blocking_issues = reject_message
+        set_stage_status(ticket, instance, stages, approval.stage_key, StageStatus.BLOCKED)
+    session.add(ticket)
+    session.add(instance)
+    park_for_rework(session, ticket, approval)
+
+
 def apply_gate_resolution(
     session: Session,
     orchestration: OrchestrationService,
@@ -246,30 +288,16 @@ def apply_gate_resolution(
                 return True
         set_stage_status(ticket, instance, stages, approval.stage_key, StageStatus.DONE)
     else:
-        reject_message = response_text.strip() or "Human rejected approval"
-        transitions = orchestration._resolve_transitions(ticket)
-        try:
-            apply_stage_route(
-                ticket,
-                instance,
-                stages,
-                transitions,
-                from_key=approval.stage_key,
-                outcome="reject",
-                next_stage_key=rework_route_key,
-                blocking_issues=reject_message,
-            )
-        except ValueError:
-            # No reject transition and no preceding stage to fall back to
-            # (already first-in-order) — hard-block in place.
-            logger.warning(
-                "No rework route from stage %s on ticket %s; blocking in place",
-                approval.stage_key,
-                ticket.external_id,
-                exc_info=True,
-            )
-            ticket.blocking_issues = reject_message
-            set_stage_status(ticket, instance, stages, approval.stage_key, StageStatus.BLOCKED)
+        _send_back(
+            session,
+            orchestration,
+            ticket,
+            instance,
+            stages,
+            approval,
+            rework_route_key=rework_route_key,
+            response_text=response_text,
+        )
 
     session.add(ticket)
     session.add(instance)

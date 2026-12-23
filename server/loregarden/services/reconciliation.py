@@ -159,6 +159,7 @@ from loregarden.services.invariant_registry import (
     QUEUED_ENTRIES_NAME_THE_CURRENT_HEAD,
     QUEUED_OVERRIDES_APPLY,
     REFUSED_LANDINGS_WAIT_FOR_A_CHANGE,
+    REJECTED_GATES_WAIT_ON_A_PERSON,
     RELEASES_LEAVE_NO_PARKED_CHECKOUT,
     RELOAD_SENTINEL_STAYS_IN_LOREGARDEN,
     REQUEUED_BLOCKS_LEAVE_NO_DECISION_CARD,
@@ -459,6 +460,8 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # A parked ticket a build older than the wait guard parked, or a raw write,
     # gets a not-recorded wait, so the Waiting page lists it (lg-living-map-3460).
     _invariant(PARKED_TICKETS_HAVE_AN_OPEN_WAIT),
+    # A gate rejected under a drive that then ended: its rework waits on a person.
+    _invariant(REJECTED_GATES_WAIT_ON_A_PERSON),
     # A parked ticket whose wake date passed, or whose awaited ticket is done,
     # goes back to the backlog; it starts nothing (lg-living-map-3461).
     SweepStep("wake_due_waits", wake_due_waits),

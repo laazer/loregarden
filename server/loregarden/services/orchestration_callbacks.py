@@ -105,7 +105,7 @@ from loregarden.services.studio_routing import (
 )
 from loregarden.services.tickets.ticket_discovery import looks_like_ticket_uuid
 from loregarden.services.tickets.ticket_ids import TicketNotFound, resolve_one
-from loregarden.services.tickets.ticket_state_service import choose
+from loregarden.services.tickets.ticket_state_service import STARTABLE_STATES, choose
 from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.unresolved_ledger import LedgerActor, settle_unresolved
 from loregarden.services.workflow_routing import apply_stage_route
@@ -453,7 +453,7 @@ class OrchestrationCallbackService:
             self.session.refresh(run)
             return run
 
-        if ticket.state == TicketState.BACKLOG:
+        if ticket.state in STARTABLE_STATES:
             self.orch.start_ticket(ticket)
             self.session.refresh(ticket)
 
@@ -503,7 +503,7 @@ class OrchestrationCallbackService:
         `auto_approve`, `stop_at_stage_key` and the timeout stay the claim's
         when already set: they were answered by whoever queued the ticket.
         """
-        if ticket.state == TicketState.BACKLOG:
+        if ticket.state in STARTABLE_STATES:
             self.orch.start_ticket(ticket)
             self.session.refresh(ticket)
 
