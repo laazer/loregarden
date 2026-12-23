@@ -1,4 +1,4 @@
-import { render } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 
 import { buildHiveWorld } from "../../../../lib/hive/worldModel";
 import type { WorkflowStageView } from "../../../../api/client";
@@ -101,5 +101,32 @@ describe("HiveCssFloor — static residents", () => {
     // Pam doubles as coding crew, so a staffed coding agent pulls her off the desk.
     const { queryByTestId } = render(<HiveCssFloor model={officeplaceModel()} />);
     expect(queryByTestId("hive-receptionist")).toBeNull();
+  });
+});
+
+describe("HiveCssFloor — Alt+G Sprites panel (R8 D7/D10)", () => {
+  it("opens the Sprites panel as a sibling of aria-hidden .hive-debug and restores focus on close", () => {
+    const { container } = render(<HiveCssFloor model={officeplaceModel()} />);
+
+    expect(screen.queryByRole("region", { name: "Sprites" })).toBeNull();
+
+    // Alt+G toggles debug overlay + Sprites panel.
+    fireEvent.keyDown(window, { key: "g", altKey: true });
+
+    const panel = screen.getByRole("region", { name: "Sprites" });
+    expect(panel).toBeInTheDocument();
+    // Must NOT be inside the aria-hidden .hive-debug layer.
+    const debugLayer = container.querySelector(".hive-debug");
+    expect(debugLayer).not.toBeNull();
+    expect(debugLayer?.contains(panel)).toBe(false);
+
+    // Focus inside the panel, then close with Alt+G -> focus moves to .hive-css, never body.
+    panel.focus();
+    expect(document.activeElement).toBe(panel);
+
+    fireEvent.keyDown(window, { key: "g", altKey: true });
+    expect(screen.queryByRole("region", { name: "Sprites" })).toBeNull();
+    const floorRoot = container.querySelector(".hive-css");
+    expect(document.activeElement).toBe(floorRoot);
   });
 });
