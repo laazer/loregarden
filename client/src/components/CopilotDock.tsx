@@ -5,6 +5,7 @@ import { reviewApi } from "../api/reviewApi";
 
 import { useActiveChatSession } from "../hooks/useActiveChatSession";
 import { useApprovalResolution } from "../hooks/useApprovalResolution";
+import { navigateToReview } from "../lib/useAppNavigation";
 import { formatApprovalResolveError } from "../utils/approvalErrors";
 import { CopilotDockHeader } from "./CopilotDockHeader";
 import { DockResizeHandle } from "./DockResizeHandle";
@@ -40,6 +41,7 @@ export function CopilotDock() {
   const open = useUiStore((s) => s.copilotOpen);
   const height = useUiStore((s) => s.copilotHeight);
   const edge = useLayoutDockEdge();
+  const setCopilotOpen = useUiStore((s) => s.setCopilotOpen);
   const setDockPanelsVisible = useUiStore((s) => s.setDockPanelsVisible);
   const {
     session,
@@ -179,6 +181,11 @@ export function CopilotDock() {
           ...payload,
         })
       }
+      onOpenReview={(approval) => {
+        navigateToReview(approval);
+        // Along the bottom the dock lies over the page it just opened.
+        if (edge === "bottom") setCopilotOpen(false);
+      }}
     />
   ) : null;
 

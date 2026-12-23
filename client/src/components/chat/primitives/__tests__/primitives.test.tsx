@@ -20,6 +20,7 @@ import {
   OpenEditorFileButton,
   OpenGateStudioButton,
   OpenIdeButton,
+  OpenReviewButton,
   OpenTicketButton,
   OpenWorkflowStudioButton,
 } from "../ResourceActionButton";
@@ -219,6 +220,11 @@ describe("resource action buttons", () => {
       "/studio/workflows/feature%2Ftdd",
     ],
     ["Open Gate Studio", () => <OpenGateStudioButton />, "/studio/gates"],
+    [
+      "Playtest",
+      () => <OpenReviewButton approval={{ id: "a1", workspace_slug: "blobert", stage_key: "playtest" }} />,
+      "/review",
+    ],
     ["Open IDE", () => <OpenIdeButton />, "/editor"],
     [
       "Open agent_context/agents/1_planner/planner_v1.md in editor",
@@ -406,6 +412,7 @@ describe("Gate primitive", () => {
     expect(screen.getByText("CI green")).toBeInTheDocument();
     expect(screen.getByText("Approve quality gate")).toBeInTheDocument();
     expect(screen.getByText("Pending sign-off · 1")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Open in Review" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Open ticket" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Approve" })).toBeInTheDocument();
   });

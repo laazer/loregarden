@@ -7,7 +7,7 @@ import { CIApprovalGateCheck } from "../../CIApprovalGateCheck";
 import { useApprovalResolution } from "../../../hooks/useApprovalResolution";
 import type { GatePart } from "./types";
 import { PrimitiveCard } from "./PrimitiveCard";
-import { OpenGateStudioButton, OpenTicketButton } from "./ResourceActionButton";
+import { OpenGateStudioButton, OpenReviewButton, OpenTicketButton } from "./ResourceActionButton";
 import { ticketQueryRetry, ticketRefetchInterval } from "./ticketLiveQuery";
 import { stageStatusChip } from "../../../lib/ticketStates";
 import { describeError } from "../../../state/toastStore";
@@ -74,21 +74,23 @@ function GateApprovals({
         Pending sign-off · {approvals.length}
       </p>
       {approvals.map((approval) => (
-        <ApprovalCard
-          key={approval.id}
-          approval={approval}
-          compact
-          isSubmitting={resolve.isPending && resolve.variables?.id === approval.id}
-          onApprove={(payload?: ApprovalResolvePayload) =>
-            resolve.mutate({ id: approval.id, action: "approve", ...payload })
-          }
-          onRecheck={(payload?: ApprovalResolvePayload) =>
-            resolve.mutate({ id: approval.id, action: "recheck", ...payload })
-          }
-          onReject={(payload?: ApprovalResolvePayload) =>
-            resolve.mutate({ id: approval.id, action: "reject", ...payload })
-          }
-        />
+        <div key={approval.id}>
+          <OpenReviewButton approval={approval} />
+          <ApprovalCard
+            approval={approval}
+            compact
+            isSubmitting={resolve.isPending && resolve.variables?.id === approval.id}
+            onApprove={(payload?: ApprovalResolvePayload) =>
+              resolve.mutate({ id: approval.id, action: "approve", ...payload })
+            }
+            onRecheck={(payload?: ApprovalResolvePayload) =>
+              resolve.mutate({ id: approval.id, action: "recheck", ...payload })
+            }
+            onReject={(payload?: ApprovalResolvePayload) =>
+              resolve.mutate({ id: approval.id, action: "reject", ...payload })
+            }
+          />
+        </div>
       ))}
       {resolve.isError ? (
         <p className="lg-primitive-card-error" role="alert">

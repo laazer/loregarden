@@ -213,6 +213,7 @@ it("asks a posted question once: its card in the thread, not again in the traili
   const asking = await screen.findByRole("region", { name: "Agent is asking" });
   expect(within(asking).getByText("Gate — Implement")).toBeInTheDocument();
   expect(within(asking).queryByText("Assumed — Save button")).not.toBeInTheDocument();
+  expect(within(asking).getByRole("button", { name: "Open in Review" })).toBeInTheDocument();
 });
 
 it("sends a message typed while the thread waits on background work", async () => {
