@@ -18,7 +18,7 @@ from loregarden.services.parallel_queue import ParallelQueueService
 from sqlalchemy import text
 from sqlalchemy.exc import OperationalError
 from sqlmodel import Session, select
-from tests.factories import make_agent_run, queued_run
+from tests.factories import make_agent_run, make_ticket, make_workspace, queued_run
 
 
 @pytest.mark.asyncio
@@ -1073,3 +1073,97 @@ class TestOnRunCompleteFailureWiring:
         db_session.refresh(queued)
         assert queued.status == QueuePosition.PROMOTED
         assert queued.failure_reason == ""
+
+
+@pytest.mark.asyncio
+class TestQueuedOrchestrationIdentity:
+    """A queued orchestration is addressed by its entry id, because it has no run.
+
+    `QueuedRun.run_id` is null until a lane reaches an orchestration entry, and
+    the board's Promote sends the row's `run_id` — "" for every such entry — so
+    both the endpoint and the service looked up by a value no queued
+    orchestration carries, and every Promote and reorder on one answered 404
+    (lg-carry-product-3508).
+    """
+
+    @staticmethod
+    def _orchestration_entry(
+        session: Session, *, workspace_id: str, ticket_id: str, position: int
+    ) -> QueuedRun:
+        make_workspace(session, workspace_id=workspace_id, slug=workspace_id)
+        make_ticket(session, workspace_id=workspace_id, ticket_id=ticket_id)
+        entry = QueuedRun(
+            run_id=None,
+            ticket_id=ticket_id,
+            workspace_id=workspace_id,
+            position=position,
+            status=QueuePosition.QUEUED,
+        )
+        session.add(entry)
+        session.commit()
+        return entry
+
+    async def test_reorder_reaches_an_entry_with_no_run(self, db_session: Session):
+        from loregarden.api.queue_management import reorder_queued_run
+
+        head = self._orchestration_entry(
+            db_session, workspace_id="ws-entry-id", ticket_id="ticket-entry-head", position=1
+        )
+        target = self._orchestration_entry(
+            db_session, workspace_id="ws-entry-id", ticket_id="ticket-entry-target", position=2
+        )
+
+        result = reorder_queued_run(target.id, 1, db_session)
+
+        assert result["status"] == "reordered"
+        db_session.refresh(target)
+        db_session.refresh(head)
+        assert target.position == 1
+        assert head.position == 2
+
+    async def test_promote_puts_a_lane_entry_at_the_front_of_its_lane(self, db_session: Session):
+        """A lane entry cannot take a slot, so Promote means first in its lane.
+
+        `owned_by_shared_queue` refuses to promote an entry with no run — a slot
+        claimed for `run_id=None` dispatches nothing and strands the lane — and
+        `QueueLaneService.start_lane_head` starts whatever is at the lane's
+        front. Asking to promote one used to 404; now it reorders.
+        """
+        from loregarden.api.queue_management import promote_run
+
+        head = self._orchestration_entry(
+            db_session,
+            workspace_id="ws-entry-promote",
+            ticket_id="ticket-promote-head",
+            position=1,
+        )
+        middle = self._orchestration_entry(
+            db_session,
+            workspace_id="ws-entry-promote",
+            ticket_id="ticket-promote-middle",
+            position=2,
+        )
+        target = self._orchestration_entry(
+            db_session,
+            workspace_id="ws-entry-promote",
+            ticket_id="ticket-promote-target",
+            position=3,
+        )
+
+        result = promote_run(target.id, db_session)
+
+        assert result["status"] == "moved_to_front"
+        for entry in (head, middle, target):
+            db_session.refresh(entry)
+        assert target.position == 1
+        # The rest keep their order behind it, and none of them started.
+        assert [head.position, middle.position] == [2, 3]
+        assert {entry.status for entry in (head, middle, target)} == {QueuePosition.QUEUED}
+
+    async def test_an_unknown_id_is_still_a_404(self, db_session: Session):
+        from loregarden.api.queue_management import promote_run
+
+        with pytest.raises(HTTPException) as exc_info:
+            promote_run("", db_session)
+
+        assert exc_info.value.status_code == 404

@@ -46,6 +46,7 @@ const baseStatus: QueueStatusValue = {
   ],
   queuedRuns: [
     {
+      entry_id: 'entry-2',
       run_id: 'run-2',
       ticket_id: 'ticket-2',
       agent_id: 'test_designer',
@@ -54,6 +55,7 @@ const baseStatus: QueueStatusValue = {
       estimated_start_at: new Date('2026-07-30T10:00:00Z').toISOString(),
     },
     {
+      entry_id: 'entry-3',
       run_id: 'run-3',
       ticket_id: 'ticket-3',
       agent_id: 'test_designer',
