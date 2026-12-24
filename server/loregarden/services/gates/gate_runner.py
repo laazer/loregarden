@@ -30,6 +30,7 @@ from loregarden.services.gates.gate_evidence import gate_config_digest
 from loregarden.services.gates.gate_producer import operation_in_progress_at
 from loregarden.services.gates.gate_tree_guard import fingerprint, rewrite_message, rewritten
 from loregarden.services.gates.workflow_gates import workflow_gate_commands_for
+from loregarden.services.git.git_automation_config import base_branch
 from loregarden.services.git.git_subprocess import scrubbed_git_env
 from loregarden.services.handoff_store import HANDOFF_SCRATCH_SUBDIR, export_for_gate
 from loregarden.services.orchestration_profile import (
@@ -37,6 +38,7 @@ from loregarden.services.orchestration_profile import (
     GatesConfig,
     OrchestrationProfile,
 )
+from loregarden.services.target_branch import TargetBranchError, target_branch_name
 from loregarden.services.tickets.ticket_worktree import resolve_ticket_root
 from loregarden.services.verbatim_files import VerbatimUnreadable
 from loregarden.services.workspace_paths import resolve_workspace_root
@@ -107,6 +109,7 @@ def build_gate_context(
     from_stage: str,
     to_stage: str,
     repo_root: Path | None = None,
+    session: Session | None = None,
 ) -> dict[str, str]:
     # Defaults to the shared checkout for callers with no ticket tree in hand;
     # the orchestration paths pass the ticket's worktree, which is where the
@@ -118,7 +121,31 @@ def build_gate_context(
         from_stage=from_stage,
         to_stage=to_stage,
         repo_root=repo_root or resolve_workspace_root(workspace),
+        base_branch_name=_ticket_base_branch(session, ticket, workspace),
     )
+
+
+def _ticket_base_branch(session: Session | None, ticket: Ticket, workspace: Workspace) -> str:
+    """The branch `ticket` lands on, or the workspace base when it cannot be read.
+
+    Without a session there is no tree to walk, and `subtree_root` refuses an
+    initiative; either way the workspace's own base is the honest answer for a
+    `{base_branch}` placeholder, and a gate scoped to it grades at least as much
+    as it did before this existed. The fallback is logged rather than taken in
+    silence: it widens every gate's scope back to the whole branch.
+    """
+    if session is None:
+        return base_branch(workspace)
+    try:
+        return target_branch_name(session, ticket, workspace)
+    except TargetBranchError:
+        logger.warning(
+            "gate context: cannot name the branch %s lands on; scoping gates to %s",
+            ticket.external_id,
+            base_branch(workspace),
+            exc_info=True,
+        )
+        return base_branch(workspace)
 
 
 #: Stand-in ticket identity for a gate evaluated outside any run — the Studio
@@ -147,6 +174,7 @@ def sample_gate_context(
         from_stage=from_stage,
         to_stage=to_stage,
         repo_root=repo_root or resolve_workspace_root(workspace),
+        base_branch_name=base_branch(workspace),
     )
 
 
@@ -158,6 +186,7 @@ def _gate_context(
     from_stage: str,
     to_stage: str,
     repo_root: Path,
+    base_branch_name: str,
 ) -> dict[str, str]:
     transition = transition_name(from_stage, to_stage)
     return {
@@ -168,6 +197,13 @@ def _gate_context(
         "to_stage": to_stage,
         "workspace_root": str(repo_root),
         "workspace_slug": workspace.slug,
+        # What this ticket's branch was cut from, so a gate grades the stage's
+        # own changes. A ticket inside an orchestrated tree lands on its tree's
+        # integration branch, which carries every sibling's landed work: graded
+        # against `main` instead, a client-only ticket was refused for four
+        # sibling tickets' server tests (lg-hive-office-2872 at 166004c48d,
+        # lg-findings-triage-3517).
+        "base_branch": base_branch_name,
         # Loregarden's own checkout, so a profile can invoke a check that ships
         # here and runs against any workspace — one copy of the rules rather
         # than a copy per repo that drifts.
@@ -517,6 +553,7 @@ def run_transition_gates(
         from_stage=from_stage,
         to_stage=to_stage,
         repo_root=repo_root,
+        session=session,
     )
 
     script = _resolve_transition_script(profile.gates, repo_root)
@@ -787,6 +824,7 @@ def run_gate_autofix(
         from_stage=from_stage,
         to_stage=to_stage,
         repo_root=repo_root,
+        session=session,
     )
 
     # Byte-exact files (`.gitattributes` -text) are put back after the fixers.
