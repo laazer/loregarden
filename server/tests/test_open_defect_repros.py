@@ -1275,3 +1275,90 @@ def test_a_landed_file_renamed_on_its_branch_is_not_reported_lost(
 
     lost = landings_lost_from_their_branch(db_session)
     assert [v.detail for v in lost if v.subject_id == landing_renamed_on_its_branch.id] == []
+
+
+# --- break pass: mutants the three repros above would not have killed ----------
+# Each repro above asserts an absence (no gap, no reopen, nothing reported lost).
+# An absence is satisfied by a fix that reports nothing at all, so each needs a
+# companion pinning the report the fix must keep. Two of the three mutants die in
+# suites that already exist, and are recorded in the test-design artifact rather
+# than duplicated here:
+#   * "landings_lost_from_their_branch returns nothing" dies on
+#     test_landing_survival.py::test_the_invariant_reports_a_landing_whose_files_its_branch_deleted
+#   * "the sweep never reopens any bug" dies on
+#     test_escalation_lifecycle.py::test_a_report_only_bug_closes_when_clean_and_reopens_the_same_bug
+# The three below have no such owner.
+
+
+def test_a_done_parents_delegate_closed_wont_do_is_still_a_gap(
+    db_session: Session, done_parent_delegated_to_an_open_child: _DelegatedToChild
+) -> None:
+    """Kills the lg-monitor-escalations-3500 fix that silences gaps on a done parent.
+
+    Every existing delegation_gaps test runs against an open parent
+    (test_criterion_ledger.py's `ticket` fixture), so "return [] when the parent
+    is DONE" passes the repro above and the whole ledger suite.
+    """
+    from loregarden.services.criterion_ledger import GapKind, delegation_gaps
+
+    fixture = done_parent_delegated_to_an_open_child
+    fixture.child.state = TicketState.WONT_DO
+    db_session.add(fixture.child)
+    db_session.commit()
+    db_session.expire_all()
+
+    parent = db_session.get(Ticket, fixture.parent.id)
+    assert [gap.kind for gap in delegation_gaps(db_session, parent)] == [GapKind.DELEGATE_DROPPED]
+
+
+def test_a_delegate_that_drops_the_criterion_outright_is_still_a_gap(
+    db_session: Session, done_parent_delegated_to_an_open_child: _DelegatedToChild
+) -> None:
+    """Kills the 3500 fix that re-points the delegation row at whatever the child now carries.
+
+    The repro above rewords the criterion through the real writer, so a writer
+    that rewrites the row on *any* criteria edit passes it. This drives the same
+    writer with criteria that answer nothing, where the gap must survive. The
+    existing ledger test writes acceptance_criteria_json by hand and so never
+    reaches update_ticket_manual at all.
+    """
+    from loregarden.models.domain import UpdateTicketRequest
+    from loregarden.services.criterion_ledger import GapKind, delegation_gaps
+    from loregarden.services.orchestration import OrchestrationService
+
+    fixture = done_parent_delegated_to_an_open_child
+    OrchestrationService(db_session).update_ticket_manual(
+        fixture.child, UpdateTicketRequest(acceptance_criteria=["Something else entirely"])
+    )
+    db_session.expire_all()
+
+    parent = db_session.get(Ticket, fixture.parent.id)
+    assert [gap.kind for gap in delegation_gaps(db_session, parent)] == [GapKind.DELEGATE_LOST_IT]
+
+
+def test_the_newly_violating_workspace_gets_its_own_open_bug(
+    db_session: Session, sweep_closed_bug_in_a_quiet_workspace: _QuietWorkspaceBug
+) -> None:
+    """Kills the lg-monitor-escalations-3501 fix that scopes the reopen to the wrong workspace.
+
+    The repro above only asserts the quiet workspace's bug is left alone, which a
+    fix that stops opening bugs for the workspace that *is* violating also
+    satisfies. test_escalation_lifecycle covers reopening a workspace's own bug,
+    never opening a second workspace's first one.
+    """
+    from loregarden.services.invariants import run_invariant
+    from sqlmodel import col, select
+    from tests.test_invariants import _violation
+
+    fixture = sweep_closed_bug_in_a_quiet_workspace
+    fixture.rows.violations = [_violation(fixture.loud, days_after_since=3)]
+    run_invariant(db_session, fixture.invariant)
+
+    db_session.expire_all()
+    [bug] = db_session.exec(
+        select(Ticket).where(
+            Ticket.workspace_id == fixture.loud.workspace_id,
+            col(Ticket.legacy_external_id).startswith("monitor-escalation:"),
+        )
+    ).all()
+    assert bug.state is TicketState.BACKLOG
