@@ -315,12 +315,42 @@ up `local` where the real one ships `claude`. lg-carry-product-3384.
 """
 
 
+AMBIENT_PYTHON_ENV = ("VIRTUAL_ENV", "PYTHONHOME", "PYTHONPATH", "POETRY_ACTIVE")
+"""Names that bind a child to the interpreter loregarden itself runs in.
+
+The server, and every `loregarden-cli.sh` call, runs inside
+`loregarden/server/.venv`, so `VIRTUAL_ENV` is in the ambient environment of
+every land verification it starts — including another workspace's. Poetry
+honours an activated environment over the project's own, so loremaker's
+`poetry run python run_tests.py` ran under loregarden's Python 3.11 venv and
+died in `pytest_django._setup_django` before collecting a test, failing the
+landing of `lmkr-deployment-primitives-90` on exit 201 with nothing wrong in
+the tree. Each checkout resolves its own toolchain from its own root (
+loregarden's `resolve_server_runner`, loremaker's `hook-env.sh`), so dropping
+these leaves every gate command the environment it would have on a clean shell.
+"""
+
+
+def _without_venv_bin(path: str, venv: str | None) -> str:
+    """``path`` minus the active venv's ``bin``, so `python` is not that venv's either."""
+    if not venv:
+        return path
+    unwanted = {str(Path(venv) / "bin"), str(Path(venv) / "Scripts")}
+    return os.pathsep.join(part for part in path.split(os.pathsep) if part not in unwanted)
+
+
 def _verify_base_env() -> dict[str, str]:
-    """The ambient environment minus what names a checkout, or a run, other than this one."""
+    """The ambient environment minus what names a checkout, a run, or an interpreter
+    other than this one."""
     env = scrubbed_git_env()
     env.pop(REPO_ROOT_ENV, None)
     for name in AMBIENT_SELECTION_OVERRIDES:
         env.pop(name, None)
+    venv = env.get("VIRTUAL_ENV")
+    for name in AMBIENT_PYTHON_ENV:
+        env.pop(name, None)
+    if "PATH" in env:
+        env["PATH"] = _without_venv_bin(env["PATH"], venv)
     return env
 
 
