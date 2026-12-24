@@ -195,6 +195,11 @@ _OLD_NODES = sorted(Path.home().glob(".nvm/versions/node/v1[0-7].*/bin/node"))
 
 
 # An nvm Node below 18 is optional on a host; client/node_modules is not.
+# Outside LOREGARDEN_EXPECT_OPTIONAL_TOOLS deliberately: this gates on an nvm
+# Node <18 found by globbing ~/.nvm, which is not a command on PATH and is not
+# installable on ubuntu-latest. Demanding it would make expect mode permanently
+# red on the one context that sets the variable, and each red there pages a
+# person rather than an agent.
 @pytest.mark.skipif(not _OLD_NODES, reason="needs an nvm Node <18 installed")
 @pytest.mark.parametrize("gate", _GATES)
 def test_a_real_old_node_never_changes_the_verdict(gate, workspace):

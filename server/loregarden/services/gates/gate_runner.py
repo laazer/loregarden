@@ -8,8 +8,9 @@ import shlex
 import subprocess
 import sys
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
+from datetime import datetime
 from pathlib import Path
 
 from loregarden.config import settings
@@ -23,12 +24,20 @@ from loregarden.models.domain import (
     WorkflowStageDef,
     Workspace,
 )
+from loregarden.models.domain.enums import utcnow
 from loregarden.services import orchestration_capacity, verbatim_files
 from loregarden.services.gates.gate_capacity import GateCapacityUnavailable, acquire_gate_capacity
 from loregarden.services.gates.gate_dry_run_checkout import throwaway_checkout
 from loregarden.services.gates.gate_evidence import gate_config_digest
 from loregarden.services.gates.gate_producer import operation_in_progress_at
-from loregarden.services.gates.gate_tree_guard import fingerprint, rewrite_message, rewritten
+from loregarden.services.gates.gate_tree_guard import (
+    UNGUARDED_MESSAGE,
+    attributable,
+    contended_message,
+    fingerprint,
+    rewrite_message,
+    rewritten,
+)
 from loregarden.services.gates.workflow_gates import workflow_gate_commands_for
 from loregarden.services.git.git_subprocess import scrubbed_git_env
 from loregarden.services.handoff_store import HANDOFF_SCRATCH_SUBDIR, export_for_gate
@@ -37,6 +46,7 @@ from loregarden.services.orchestration_profile import (
     GatesConfig,
     OrchestrationProfile,
 )
+from loregarden.services.runs.run_concurrency import find_active_run, runs_writing_tree
 from loregarden.services.tickets.ticket_worktree import resolve_ticket_root
 from loregarden.services.verbatim_files import VerbatimUnreadable
 from loregarden.services.workspace_paths import resolve_workspace_root
@@ -45,6 +55,12 @@ from sqlmodel import Session
 logger = logging.getLogger(__name__)
 
 DEFAULT_TRANSITION_SCRIPT = "ci/scripts/run_workflow_transition_gates.py"
+
+#: "which agent runs wrote this tree between these two moments" — the
+#: attribution a gate needs to know whether a change in its window is its own.
+#: `run_transition_gates` binds it to `run_concurrency.runs_writing_tree`;
+#: a caller with no session passes None and gets the plain before/after guard.
+Writers = Callable[[datetime, datetime], Sequence[object]]
 
 #: How much of a timed-out command's output is kept on its result: the end,
 #: where a hung command's last words are.
@@ -575,10 +591,39 @@ def run_transition_gates(
             templates,
             env=lease.env,
             gates=profile.gates,
+            writers=_writers_of(session, workspace, ticket, repo_root),
         )
     finally:
         lease.release(session)
     return replace(result, commands=commands, config_digest=digest)
+
+
+def _writers_of(session: Session, workspace: Workspace, ticket: Ticket, repo_root: Path) -> Writers:
+    """Which agent runs wrote `repo_root` in a window, less the one being gated.
+
+    The stage's own run is still in flight while its transition gates run — the
+    orchestrator evaluates the edge before closing it — so counting it would
+    discard every result twice and report UNAVAILABLE forever. Resolved once,
+    here, rather than per command: a run that appears mid-evaluation is a
+    writer the next command's window will see anyway.
+    """
+    own = find_active_run(session, ticket.id)
+    own_id = own.id if own is not None else None
+
+    def writers(since: datetime, until: datetime) -> Sequence[object]:
+        return [
+            run.run_code
+            for run in runs_writing_tree(
+                session,
+                workspace_id=workspace.id,
+                repo_root=repo_root,
+                since=since,
+                until=until,
+                excluding_run_id=own_id,
+            )
+        ]
+
+    return writers
 
 
 def _lease_ttl(gates: GatesConfig, templates: list[str]) -> int:
@@ -631,22 +676,89 @@ def _naming_a_half_finished_operation(result: GateRunResult, repo_root: Path) ->
     return replace(result, message=f"{note}{result.message}")
 
 
-def _run_judging_an_unchanged_tree(
-    command: str, repo_root: Path, *, env: dict[str, str], timeout: int
-) -> GateRunResult:
-    """The command's verdict, unless it passed and rewrote an existing file (`gate_tree_guard`)."""
+@dataclass(frozen=True)
+class _Attempt:
+    """One run of a gate command: the verdict to keep, or why there is none."""
+
+    #: The verdict, or None when the tree moved under the command.
+    kept: GateRunResult | None
+    #: The agent runs that wrote the tree in the command's window.
+    contenders: tuple[str, ...] = ()
+    #: What changed in that window, for the operator — not for the verdict.
+    paths: tuple[str, ...] = ()
+
+
+def _one_guarded_attempt(
+    command: str, repo_root: Path, *, env: dict[str, str], timeout: int, writers: Writers | None
+) -> _Attempt:
+    """Run the command once and decide whether its verdict is about this tree."""
+    since = utcnow()
     before = fingerprint(repo_root)
     result = _run_once_more_on_timeout(command, repo_root, env=env, timeout=timeout)
+    contenders = tuple(str(run) for run in writers(since, utcnow())) if writers else ()
+    after = fingerprint(repo_root) if before is not None else None
+    guarded = before is not None and after is not None
+    # `attributable` is the one place WHO wrote is weighed against WHAT changed:
+    # None means no verdict over this tree may be kept, [] means nothing changed.
+    changed = (
+        attributable(before, after, agent_worked=bool(contenders))
+        if guarded
+        else (None if contenders else [])
+    )
+    if changed is None:
+        moved = tuple(rewritten(before, after)) if guarded else ()
+        logger.warning(
+            "gate %r judged a tree %s wrote; discarding its result", command, ", ".join(contenders)
+        )
+        return _Attempt(None, contenders=contenders, paths=moved)
     if not result.ok:
-        return _naming_a_half_finished_operation(result, repo_root)
-    if before is None:
-        return result
-    after = fingerprint(repo_root)
-    changed = rewritten(before, after) if after is not None else []
+        return _Attempt(_naming_a_half_finished_operation(result, repo_root))
+    if not guarded:
+        return _Attempt(replace(result, message=f"{UNGUARDED_MESSAGE} {result.message}".strip()))
     if not changed:
-        return result
+        return _Attempt(result)
     logger.warning("gate %r passed but rewrote %s", result.command, ", ".join(changed))
-    return replace(result, ok=False, outcome=GateOutcome.FAILED, message=rewrite_message(changed))
+    return _Attempt(
+        replace(result, ok=False, outcome=GateOutcome.FAILED, message=rewrite_message(changed))
+    )
+
+
+def _run_judging_an_unchanged_tree(
+    command: str,
+    repo_root: Path,
+    *,
+    env: dict[str, str],
+    timeout: int,
+    writers: Writers | None = None,
+) -> GateRunResult:
+    """The command's verdict, unless it rewrote an existing file, or an agent did.
+
+    A gate that passed while rewriting what it judged FAILS (`gate_tree_guard`).
+    A gate whose tree an agent run wrote during its window has no verdict at
+    all: the result is discarded and the command run again, once. `writers`
+    answers "which agent runs wrote this tree between these two moments"; with
+    no session to ask — `_dry_run_one`'s throwaway checkout of HEAD, with no
+    agent anywhere near it — it is None and the plain before/after guard
+    stands, which is the correct reading there.
+
+    One discard is silent: it costs a re-run and nothing a person must read. A
+    second consecutive one is UNAVAILABLE (never FAILED, which would route a
+    race to the stage's own agent) and says so.
+    """
+    first = _one_guarded_attempt(command, repo_root, env=env, timeout=timeout, writers=writers)
+    if first.kept is not None:
+        return first.kept
+    second = _one_guarded_attempt(command, repo_root, env=env, timeout=timeout, writers=writers)
+    if second.kept is not None:
+        return second.kept
+    runs = sorted({*first.contenders, *second.contenders})
+    paths = sorted({*first.paths, *second.paths})
+    return GateRunResult(
+        ok=False,
+        outcome=GateOutcome.UNAVAILABLE,
+        message=contended_message(runs, paths, command),
+        command=command,
+    )
 
 
 def _run_gate_commands(
@@ -659,6 +771,7 @@ def _run_gate_commands(
     *,
     env: dict[str, str],
     gates: GatesConfig,
+    writers: Writers | None = None,
 ) -> GateRunResult:
     """Run the transition script, then each configured command, stopping at the first failure."""
     ran = 0
@@ -684,7 +797,11 @@ def _run_gate_commands(
             context,
         )
         result = _run_judging_an_unchanged_tree(
-            script_command, repo_root, env=env, timeout=DEFAULT_GATE_TIMEOUT_SECONDS
+            script_command,
+            repo_root,
+            env=env,
+            timeout=DEFAULT_GATE_TIMEOUT_SECONDS,
+            writers=writers,
         )
         retried += result.timeout_retries
         if result.ok:
@@ -715,7 +832,7 @@ def _run_gate_commands(
     for template in templates:
         command = format_gate_command(template, context)
         result = _run_judging_an_unchanged_tree(
-            command, repo_root, env=env, timeout=gates.timeout_for(template)
+            command, repo_root, env=env, timeout=gates.timeout_for(template), writers=writers
         )
         retried += result.timeout_retries
         if not result.ok:

@@ -696,6 +696,9 @@ def test_both_suites_upload_their_timings_on_every_run(jobs):
         f".profile/{timing.SERVER_WALL}",
         f".profile/{timing.server_ceiling.SHARD_BENCH_FILE}",
         f".profile/{timing.server_ceiling.SHARD_MACHINE_FILE}",
+        # A glob, not the bare name: under xdist each worker writes its own
+        # could-not-run sidecar, and `suite_timing.py skips` reads all of them.
+        f".profile/{timing.SIDECAR_FILE.replace('.json', '*.json')}",
     ]
     names = [step.get("name") for step in jobs["server-tests"]["steps"]]
     assert names.index("Runner benchmark") < names.index("Pytest")

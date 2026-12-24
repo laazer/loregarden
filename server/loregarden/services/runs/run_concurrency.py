@@ -8,16 +8,21 @@ up" must not share an answer.
 
 from __future__ import annotations
 
+import os
 import secrets
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 from loregarden.models.domain import (
     AgentRun,
     BaxterChatMessage,
     OrchestrationRun,
     OrchestrationRunStatus,
+    RunStatus,
     Ticket,
+    Workspace,
 )
+from loregarden.models.domain.git_tables import Worktree
 from loregarden.models.domain.status_groups import IN_PROGRESS_RUN_STATUSES, UNFINISHED_RUN_STATUSES
 from loregarden.services import hierarchy_service
 from sqlmodel import Session, col, select
@@ -130,6 +135,88 @@ def find_active_run(
     if only_agent_id is not None:
         query = query.where(AgentRun.agent_id == only_agent_id)
     return session.exec(query).first()
+
+
+def runs_writing_tree(
+    session: Session,
+    *,
+    workspace_id: str,
+    repo_root: Path,
+    since: datetime,
+    until: datetime,
+    excluding_run_id: str | None = None,
+) -> list[AgentRun]:
+    """Agent runs that held a live CLI against ``repo_root`` at any point in the window.
+
+    The attribution `gate_tree_guard` needs. A gate fingerprints the worktree
+    before and after its command; without this, every change in that window is
+    charged to the gate, so an agent writing the same checkout concurrently
+    reads as the gate rewriting it. ``find_active_run``'s docstring is where
+    the hazard is written down: an in-flight run holds "a live CLI subprocess
+    against the workspace's on-disk checkout, which is not worktree-isolated on
+    the default execution path".
+
+    An OVERLAP, not a point sample: a run that started and finished entirely
+    inside the window wrote the tree just as much as one still going, and
+    either end sampled alone misses it.
+
+    ``QUEUED`` never counts — it has no supervisor yet, so nothing of it is
+    executing — but every other status does, judged on its window rather than
+    on being live now.
+
+    ``excluding_run_id`` is not optional in practice, and nothing works without
+    it: a transition gate runs at a stage boundary while that stage's OWN run
+    is still in flight, so a query counting every in-flight run in the
+    workspace counts the gate's own caller and discards every result it ever
+    computes. The caller passes the run the gate is running for.
+
+    Scoped to the tree each run actually writes: its own worktree when it has
+    one, and the workspace's shared checkout when it does not.
+    """
+    workspace = session.get(Workspace, workspace_id)
+    shared = _resolved(Path(workspace.repo_path)) if workspace is not None else None
+    target = _resolved(repo_root)
+    candidates = session.exec(
+        select(AgentRun).where(
+            AgentRun.workspace_id == workspace_id,
+            AgentRun.status != RunStatus.QUEUED,
+            col(AgentRun.started_at).is_not(None),
+        )
+    ).all()
+    trees = _trees_by_run(session, [run.id for run in candidates])
+    return [
+        run
+        for run in candidates
+        if run.id != excluding_run_id
+        and _overlaps(run, since=since, until=until)
+        and (trees.get(run.id) or shared) == target
+    ]
+
+
+def _trees_by_run(session: Session, run_ids: list[str]) -> dict[str, Path]:
+    """Each run's own worktree path, for the runs that cut one."""
+    if not run_ids:
+        return {}
+    rows = session.exec(
+        select(Worktree.agent_run_id, Worktree.worktree_path).where(
+            col(Worktree.agent_run_id).in_(run_ids)
+        )
+    ).all()
+    return {run_id: _resolved(Path(path)) for run_id, path in rows}
+
+
+def _resolved(path: Path) -> Path:
+    """Compared as an absolute path, without requiring the directory to exist."""
+    return Path(os.path.abspath(str(path)))
+
+
+def _overlaps(run: AgentRun, *, since: datetime, until: datetime) -> bool:
+    """Whether the run held a process at any point between ``since`` and ``until``."""
+    started = _as_utc(run.started_at)
+    if started is None or started > until:
+        return False
+    finished = _as_utc(run.finished_at)
+    return finished is None or finished >= since
 
 
 def find_active_stage_run(session: Session, ticket_id: str) -> AgentRun | None:

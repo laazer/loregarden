@@ -83,6 +83,16 @@ _RECEIPTS = importlib.util.spec_from_file_location(
 pass_receipt = importlib.util.module_from_spec(_RECEIPTS)
 _RECEIPTS.loader.exec_module(pass_receipt)
 
+# The optional-host-tool register: one fixture per tool (tmux, bash, ssh-keygen)
+# and the session hook that reports what could not run. Defined next door so
+# this file stays the wiring rather than the mechanism.
+from tests.unavailable_register import (  # noqa: E402,F401
+    needs_bash_fixture,
+    needs_ssh_keygen_fixture,
+    needs_tmux_fixture,
+    pytest_sessionfinish,
+)
+
 
 def pytest_configure(config):
     """Profile this run when `LORE_EDEN_PROFILE` names an output file; otherwise do nothing.

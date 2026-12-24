@@ -378,7 +378,7 @@ def test_a_run_that_started_and_finished_inside_the_window_contends(
     db_session, workspace, ticket, shared_repo
 ):
     """A4.5's overlap case: a point sample at either end misses it entirely."""
-    run = _run(db_session, workspace, ticket, status=RunStatus.COMPLETED, started=-40, finished=-20)
+    run = _run(db_session, workspace, ticket, status=RunStatus.SUCCEEDED, started=-40, finished=-20)
 
     assert [r.id for r in _asked(db_session, workspace, shared_repo)] == [run.id]
 
@@ -387,7 +387,7 @@ def test_a_run_that_finished_before_the_window_does_not_contend(
     db_session, workspace, ticket, shared_repo
 ):
     run_before = _run(
-        db_session, workspace, ticket, status=RunStatus.COMPLETED, started=-600, finished=-300
+        db_session, workspace, ticket, status=RunStatus.SUCCEEDED, started=-600, finished=-300
     )
 
     assert run_before.id not in [r.id for r in _asked(db_session, workspace, shared_repo)]
@@ -403,13 +403,13 @@ def test_a_run_in_another_workspace_does_not_contend(db_session, workspace, tick
     assert _asked(db_session, other, shared_repo) == []
 
 
-@pytest.mark.parametrize("status", [RunStatus.QUEUED, RunStatus.COMPLETED, RunStatus.FAILED])
+@pytest.mark.parametrize("status", [RunStatus.QUEUED, RunStatus.SUCCEEDED, RunStatus.FAILED])
 def test_a_run_that_holds_no_subprocess_in_the_window_does_not_contend(
     db_session, workspace, ticket, shared_repo, status
 ):
     """Only a live CLI writes the tree. A queued run has not started; a finished one stopped.
 
-    The COMPLETED and FAILED rows here finished before the window opened, which
+    The SUCCEEDED and FAILED rows here finished before the window opened, which
     is what separates them from the overlap case above.
     """
     _run(db_session, workspace, ticket, status=status, started=-600, finished=-300)

@@ -15,6 +15,15 @@ for the stage's own commit. Only files that already
 existed are judged: a tracked file, or an untracked one present before the
 command. A new untracked file is a report or a cache a gate wrote, and flagging
 it would block every workspace whose gates leave output behind.
+
+That guard charges every change in the window to the gate, which is only true
+when nothing else is writing the tree. An agent run on the default execution
+path holds a live CLI against the workspace's own checkout
+(`run_concurrency.runs_writing_tree`), so `attributable` below asks WHO wrote
+before it asks WHAT changed: with an agent at work, no file is the gate's and
+no verdict over that tree may be kept. The gate's own writes still feed the
+keep/discard decision only — a gate that rewrites a file with nothing else in
+flight still FAILS, with the message above, which is lg-milestone-that-2831.
 """
 
 from __future__ import annotations
@@ -123,6 +132,24 @@ def _content_hash(path: Path) -> str:
         return f"unreadable:{type(exc).__name__}"
 
 
+def attributable(
+    before: TreeFingerprint, after: TreeFingerprint, *, agent_worked: bool
+) -> list[str] | None:
+    """The files this command is answerable for, or None when it is answerable for none.
+
+    ``[]`` and ``None`` are different answers and the caller turns on the
+    difference: ``[]`` is "nothing changed, keep the verdict", ``None`` is "the
+    tree moved under this command, so there is no verdict to keep".
+
+    Conservative on purpose when an agent worked: an agent that wrote and
+    reverted inside the window leaves a fingerprint pair identical to one
+    nobody touched, so the file list cannot be used to rescue the result.
+    """
+    if agent_worked:
+        return None
+    return rewritten(before, after)
+
+
 #: How many rewritten paths the failure names before counting the rest.
 _NAMED = 12
 
@@ -136,4 +163,35 @@ def rewrite_message(paths: list[str]) -> str:
         "and leave it in the tree, where the stage's own commit takes it (do not commit "
         "it by hand), and make the gate fail when it fixes, e.g. "
         "ruff --exit-non-zero-on-fix."
+    )
+
+
+#: A window an agent wrote in, twice running. UNAVAILABLE and never FAILED
+#: (D3): FAILED routes the block to the stage's own agent, and no agent can
+#: stop another agent writing the checkout. The exhaustion lands in the
+#: machinery that already routes a reached-no-verdict outcome to a person.
+CONTENDED_MESSAGE = (
+    "This gate was discarded twice: an agent wrote the tree under it, so no "
+    "verdict was reached. Wait for {run}, then re-run.\n"
+    "Changed while it ran: {files}.\nThe command was: {command}"
+)
+#: git could not say what the tree held, so the guard above did not run at all.
+#: The command's own verdict stands — it is the only one that existed before
+#: this guard — and the result says it was not checked rather than implying it was.
+UNGUARDED_MESSAGE = (
+    "The tree guard could not run here: git status failed, so the verdict below "
+    "was not checked. Read it as unguarded."
+)
+
+
+def contended_message(runs: list[str], paths: list[str], command: str) -> str:
+    """The discarded-twice verdict, naming the runs, the files and the command.
+
+    Reuses `_NAMED` rather than arguing a second cap: a person reading a block
+    row can hold about a dozen paths, whichever message put them there.
+    """
+    named = ", ".join(paths[:_NAMED]) if paths else "nothing this guard could see"
+    more = f" and {len(paths) - _NAMED} more" if len(paths) > _NAMED else ""
+    return CONTENDED_MESSAGE.format(
+        run=", ".join(runs) or "the agent run", files=f"{named}{more}", command=command
     )

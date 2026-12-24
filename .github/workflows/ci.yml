@@ -158,6 +158,20 @@ jobs:
       # disagrees (server/tests/test_hang_ceiling_configured.py).
       # The shard's wall time is written whatever pytest exits with: the Suite time
       # check holds every shard, and all of them summed, to a 30-minute ceiling.
+      # Expect mode below turns an absent optional host tool into exit 69 at the
+      # END of the suite. This fails in seconds instead, naming the tool: without
+      # it the first run after the variable was switched on would red the whole
+      # server job twenty minutes in, on a line nobody can place.
+      - name: Optional host tools this job demands
+        run: |
+          for tool in tmux ssh-keygen bash; do
+            command -v "$tool" >/dev/null && continue
+            echo "::error title=Optional host tools::$tool is not on this runner,"\
+              " and this job demands it; install it in this step or drop"\
+              " LOREGARDEN_EXPECT_OPTIONAL_TOOLS from the Pytest step."
+            exit 1
+          done
+
       - name: Pytest
         run: |
           files=$(python3 ../.github/scripts/pytest_shard.py \
@@ -177,6 +191,17 @@ jobs:
           # Profiling rides on the run that was happening anyway; the artifact
           # names the slowest tests so a slower suite can be attributed.
           LORE_EDEN_PROFILE: ${{ github.workspace }}/.profile/server.json
+          # This is the one context that demands the optional host tools, because
+          # each red here pages a person rather than an agent. The preflight above
+          # is what keeps that honest.
+          LOREGARDEN_EXPECT_OPTIONAL_TOOLS: "1"
+          # The could-not-run record, counted by `suite_timing.py skips`. Written
+          # per xdist worker, so the glob below takes all of them.
+          LOREGARDEN_COULD_NOT_RUN: ${{ github.workspace }}/.profile/could-not-run.json
+          # Which shard of how many, so the skip report can tell a partition
+          # read in part from a suite that skipped less.
+          LOREGARDEN_TEST_SHARD: ${{ matrix.shard }}
+          LOREGARDEN_TEST_SHARDS: ${{ strategy.job-total }}
 
       - name: Upload the server suite's profile
         # `always()`: a run that failed part way is exactly when the timings of
@@ -190,6 +215,7 @@ jobs:
             .profile/server-wall.json
             .profile/server-runner.json
             .profile/server-machine.json
+            .profile/could-not-run*.json
           if-no-files-found: error
 
   # The check main's ruleset requires by name. `always()` with no `!cancelled()`:
@@ -378,6 +404,16 @@ jobs:
         run: >-
           uv run --project server python .github/scripts/suite_timing.py ceiling
           --profiles .profile --repo "$GITHUB_REPOSITORY" --work .timing/ceiling
+
+      # How many tests either suite skipped, which nothing else measures: the
+      # server total, the could-not-run subset, the remainder, and the client
+      # count — each naming how many files it was counted from, so a partial
+      # read cannot read as a smaller number.
+      - name: Suite skips (server + client)
+        if: ${{ !cancelled() }}
+        run: >-
+          uv run --project server python .github/scripts/suite_timing.py skips
+          --profiles .profile
 
   gates:
     name: Workspace gates (PR diff)
