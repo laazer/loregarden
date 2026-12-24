@@ -127,7 +127,7 @@ function clockMs(time: string): number {
  * A run with no `started_at` — 1,449 rows predate the column — anchors at the epoch, which
  * keeps every duration real even though the wall-clock date is unknown.
  */
-function absolutise(startedAt: string | null, times: readonly string[]): number[] {
+export function absoluteLogTimes(startedAt: string | null, times: readonly string[]): number[] {
   const started = startedAt === null ? Number.NaN : Date.parse(startedAt);
   const base = Number.isFinite(started) ? Math.floor(started / DAY_MS) * DAY_MS : 0;
   const out: number[] = [];
@@ -181,7 +181,7 @@ export function buildToolActs(
   // ExitPlanMode and EnterPlanMode are real calls that classify to the same Model place, and a
   // place filter swallowed all three (S9).
   const calls = runCalls(run, phase !== "ended").filter((call) => call.tool !== "model");
-  const times = absolutise(run.startedAt, calls.map((call) => call.time));
+  const times = absoluteLogTimes(run.startedAt, calls.map((call) => call.time));
 
   const acts: ToolAct[] = [];
   calls.forEach((call, index) => {
