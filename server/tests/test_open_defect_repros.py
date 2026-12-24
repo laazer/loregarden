@@ -1116,3 +1116,162 @@ def test_a_relanding_that_finds_its_work_contained_starts_its_tree_publish(
     fixture = tree_whose_landing_died_before_its_publish
     assert land_before_done(fixture.session, fixture.child, mock.Mock(), [], stage_key="done")
     _tree_is_owned(fixture)
+
+
+class _DelegatedToChild(NamedTuple):
+    parent: Ticket
+    child: Ticket
+    criterion: str
+
+
+@pytest.fixture
+def done_parent_delegated_to_an_open_child(db_session: Session) -> _DelegatedToChild:
+    """lmkr-execution-leaves-16: done, one criterion split onto -131, whose spec ran after."""
+    from loregarden.services.criterion_ledger import delegation_gaps, record_delegation
+    from loregarden.services.seed import seed_database
+    from tests.factories import make_workspace_ticket
+
+    seed_database(db_session)
+    criterion = "Exceeding the cap appends one visible marker line"
+    parent = make_workspace_ticket(db_session, "dr-parent", acceptance_criteria=[criterion])
+    child = make_workspace_ticket(db_session, "dr-child", acceptance_criteria=[criterion])
+    record_delegation(
+        db_session,
+        parent,
+        criterion,
+        target=child,
+        settled_by="control_plane",
+        reason="split",
+        by_split=True,
+    )
+    parent.state = TicketState.DONE
+    db_session.add(parent)
+    db_session.commit()
+    assert delegation_gaps(db_session, parent) == []
+    return _DelegatedToChild(parent, child, criterion)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="lg-monitor-escalations-3500 — open: an edit to a delegate's criteria drops the text a done "
+    "parent delegated to it, and delegation_gaps reports the parent unanswered",
+)
+def test_rewording_a_delegated_criterion_keeps_the_done_parent_answered(
+    db_session: Session, done_parent_delegated_to_an_open_child: _DelegatedToChild
+) -> None:
+    from loregarden.models.domain import UpdateTicketRequest
+    from loregarden.services.criterion_ledger import delegation_gaps
+    from loregarden.services.orchestration import OrchestrationService
+
+    fixture = done_parent_delegated_to_an_open_child
+    reworded = f"{fixture.criterion}, and the task is not failed by it"
+    try:
+        OrchestrationService(db_session).update_ticket_manual(
+            fixture.child, UpdateTicketRequest(acceptance_criteria=[reworded])
+        )
+    except ValueError:
+        return
+    db_session.expire_all()
+    parent = db_session.get(Ticket, fixture.parent.id)
+    assert delegation_gaps(db_session, parent) == []
+
+
+class _QuietWorkspaceBug(NamedTuple):
+    rows: object
+    invariant: object
+    loud: Ticket
+    bug_id: str
+    resolved_at: object
+
+
+@pytest.fixture
+def sweep_closed_bug_in_a_quiet_workspace(db_session: Session) -> _QuietWorkspaceBug:
+    """blob-monitor-escalations-208: blobert's finding stale, its bug closed by the sweep."""
+    from loregarden.services.escalation_lifecycle import SWEEP_ACTOR
+    from loregarden.services.invariants import run_invariant
+    from sqlmodel import col, select
+    from tests.factories import make_ticket, make_workspace, make_workspace_ticket
+    from tests.test_escalation_lifecycle import _report_only
+    from tests.test_invariants import _Rows, _violation
+
+    loud = make_workspace_ticket(db_session, "lg-probe-loud-1")
+    quiet_ws = make_workspace(db_session, slug="quiet-probe")
+    quiet = make_ticket(db_session, workspace_id=quiet_ws.id, external_id="qp-probe-1")
+    rows = _Rows([_violation(quiet, days_after_since=3)])
+    invariant = _report_only(rows)
+    run_invariant(db_session, invariant)
+    rows.violations = []
+    run_invariant(db_session, invariant)
+    [bug] = db_session.exec(
+        select(Ticket).where(
+            Ticket.workspace_id == quiet_ws.id,
+            col(Ticket.legacy_external_id).startswith("monitor-escalation:"),
+        )
+    ).all()
+    assert bug.state is TicketState.DONE and bug.last_updated_by == SWEEP_ACTOR
+    return _QuietWorkspaceBug(rows, invariant, loud, bug.id, bug.resolved_at)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="lg-monitor-escalations-3501 — open: a violation in one workspace reopens and re-closes the "
+    "sweep-closed escalation bug of every workspace holding a stale finding of that title",
+)
+def test_a_violation_elsewhere_leaves_a_quiet_workspaces_closed_bug_alone(
+    db_session: Session, sweep_closed_bug_in_a_quiet_workspace: _QuietWorkspaceBug
+) -> None:
+    from loregarden.services.escalation_lifecycle import RULE_REOPENED
+    from loregarden.services.invariants import run_invariant
+    from tests.test_escalation_lifecycle import _sweep_events
+    from tests.test_invariants import _violation
+
+    fixture = sweep_closed_bug_in_a_quiet_workspace
+    fixture.rows.violations = [_violation(fixture.loud, days_after_since=3)]
+    run_invariant(db_session, fixture.invariant)
+
+    db_session.expire_all()
+    bug = db_session.get(Ticket, fixture.bug_id)
+    rules = [event["rule"] for event in _sweep_events(db_session, bug)]
+    assert RULE_REOPENED not in rules, rules
+    assert bug.resolved_at == fixture.resolved_at
+
+
+@pytest.fixture
+def landing_renamed_on_its_branch(db_session: Session, tmp_path: Path):
+    """lor-shared-groundwork-137: 488a276 promoted its file to a new path on the branch."""
+    from tests.tree_publish_helpers import (
+        clear_process_state,
+        landed_tree,
+        make_workspace,
+        repo_with_remote,
+    )
+    from tests.worktree_helpers import git
+
+    clear_process_state()
+    repo = repo_with_remote(tmp_path)
+    workspace = make_workspace(db_session, repo, "renamed-landing")
+    _root, child, branch = landed_tree(db_session, workspace, repo)
+    child.state = TicketState.DONE
+    db_session.add(child)
+    db_session.commit()
+    tree = tmp_path / "rename-tree"
+    git(repo, "worktree", "add", "-q", str(tree), branch)
+    git(tree, "mv", "c1.txt", "c1_promoted.txt")
+    git(tree, "commit", "-q", "-m", "promote c1.txt")
+    git(repo, "worktree", "remove", "--force", str(tree))
+    yield child
+    clear_process_state()
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="lg-monitor-escalations-3502 — open: landings_survive_their_branch reports a landed file its "
+    "integration branch renamed as deleted; the doctor audit clears renames, the detector not",
+)
+def test_a_landed_file_renamed_on_its_branch_is_not_reported_lost(
+    db_session: Session, landing_renamed_on_its_branch: Ticket
+) -> None:
+    from loregarden.services.landing_survival_checks import landings_lost_from_their_branch
+
+    lost = landings_lost_from_their_branch(db_session)
+    assert [v.detail for v in lost if v.subject_id == landing_renamed_on_its_branch.id] == []
