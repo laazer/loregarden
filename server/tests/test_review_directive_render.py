@@ -193,6 +193,25 @@ def test_the_low_row_renders_its_rule_in_words_not_as_an_absence(blocks, lane):
     assert "not reported" in lowered or "do not report" in lowered
 
 
+@pytest.mark.parametrize("lane", LANES)
+def test_a_blocking_rows_shape_renders_test_or_judgment_not_both(blocks, lane):
+    """R3. The stage-report contract requires `trigger`, `path`, `impact` and
+    **one of** `test` or `judgment` — `judgment` is for the finding no test can
+    show. `_severity_table` joins `report_fields` with commas, so the blocking
+    rows render "with `trigger`, `path`, `impact`, `test`, `judgment`", which
+    reads as five required parts and disagrees with the table in
+    `code_review_rules_v1.md` the same migration points every reviewer at. Two
+    copies of one rule, differing: the defect this ticket exists to remove."""
+    table = blocks[lane].split(rnd.SEVERITY_HEADING, 1)[1]
+    table = re.split(r"\n#{2,4} ", table, maxsplit=1)[0]
+
+    for row in cat.SEVERITY_TABLE:
+        if not (row.blocking and {"test", "judgment"} <= set(row.report_fields)):
+            continue
+        line = next(line for line in table.splitlines() if line.startswith(f"| {row.repo_tier} "))
+        assert "`test` or `judgment`" in line, line
+
+
 # ---------------------------------------------------------------------------
 # R4 — both headings, always, worded apart.
 # ---------------------------------------------------------------------------
@@ -364,6 +383,34 @@ def test_each_lanes_block_is_under_four_thousand_characters(blocks, lane):
     surface: 35 gate rows carrying two sentences each cannot all render into one
     lane under 4,000 characters, so the per-lane split has to be real."""
     assert len(_resolved(blocks[lane])) < 4000, len(_resolved(blocks[lane]))
+
+
+#: What production actually hands the renderer: a diff, not an empty set.
+#: `review_dispatch.changed_paths_outside_stage` returns the paths a ticket's
+#: runs changed, or `None`; `set()` is the one case a real review round cannot
+#: produce once any stage has run.
+REAL_DIFFS = {
+    "one server path": {"server/loregarden/services/review_directive/render.py"},
+    "one client path": {"client/src/pages/Board.tsx"},
+    "unknown": None,
+}
+
+
+@pytest.mark.parametrize("lane", LANES)
+@pytest.mark.parametrize("diff", sorted(REAL_DIFFS), ids=sorted(REAL_DIFFS))
+def test_each_lanes_block_is_under_four_thousand_characters_on_a_real_diff(lane, diff):
+    """R9.d, on the input the lane is rendered for. The test above measures the
+    empty diff — the smallest block the renderer can produce and the one case
+    production never passes, because a matched risk class and its AGENTS.md rows
+    are what a real diff adds. A bound asserted only on the case that cannot
+    occur is a check that examined nothing."""
+    body, unresolved = resolve_placeholders(
+        review_directive_block(lane, REAL_DIFFS[diff], OWN_CHECKOUT_ROOT),
+        repo_root=OWN_CHECKOUT_ROOT,
+    )
+
+    assert not unresolved, [item.describe() for item in unresolved]
+    assert len(body) < 4000, (lane, diff, len(body))
 
 
 def test_an_empty_lane_still_renders_a_block_rather_than_an_empty_string():

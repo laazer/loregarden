@@ -14,8 +14,10 @@ walk, no `ast.parse`.
 from __future__ import annotations
 
 import dataclasses
+import re
 
 import pytest
+import yaml
 from loregarden.models.domain.threshold_enums import ProvenanceKind, ResolutionOutcome
 from loregarden.services.finding_bar import JUDGING_AGENTS
 from loregarden.services.review_directive import catalog as cat
@@ -73,6 +75,51 @@ def test_does_not_cover_is_not_a_placeholder_that_reads_as_an_answer(row):
 
     assert row.does_not_cover.strip().lower().rstrip(".") not in reads_as_empty
     assert len(row.does_not_cover.split()) >= 4, row.does_not_cover
+
+
+#: The word that states a gate's language limit in the only place a reviewer
+#: reads, the row itself. A `py_`-prefixed script name is a naming convention,
+#: not a coverage claim, and a path ending `.py` inside `covers` names the
+#: gate's own home rather than the files it opens.
+_LANGUAGE_LIMIT_WORD = "python"
+
+
+def _python_only_check_jobs() -> frozenset[str]:
+    """Pre-commit `checks` jobs whose glob can only ever select Python files.
+
+    Read from `lefthook.yml` rather than listed here, so a job that widens its
+    glob leaves this set by itself instead of leaving a stale exemption behind.
+    """
+    document = yaml.safe_load((OWN_CHECKOUT_ROOT / inv.LEFTHOOK).read_text(encoding="utf-8"))
+    names: set[str] = set()
+    for job in (document.get("pre-commit") or {}).get("jobs") or []:
+        if job.get("name") != "checks":
+            continue
+        for member in (job.get("group") or {}).get("jobs") or []:
+            patterns = [p.strip() for p in re.findall(r"[^{},]+", (member.get("glob") or ""))]
+            if patterns and all(p.endswith(".py") for p in patterns):
+                names.add(str(member.get("name")))
+    return frozenset(names)
+
+
+@pytest.mark.parametrize("row", cat.GATE_COVERAGE, ids=lambda row: row.gate_key)
+def test_a_python_only_gate_says_so_in_the_row_that_silences_a_lane(row):
+    """R6. A row rendered into a lane's COVERAGE section is read as "a
+    deterministic gate already asserts this". `py-git-subprocess` is glob-limited
+    to `*.py` and parses Python with `ast`, so the same `git` invocation in a
+    `.lefthook/scripts/*.sh` hook — where `GIT_DIR` is already bound — is invisible
+    to it. A row whose `covers` is language-neutral therefore silences the lane
+    about the surface the gate never opens. Only rows that reach a lane are
+    asserted: a `lanes=()` row renders into no directive and silences nobody."""
+    if not row.lanes or row.gate_key not in _python_only_check_jobs():
+        pytest.skip(f"{row.gate_key} is not a Python-only gate rendered into a lane")
+    text = (row.covers + " " + row.does_not_cover).lower()
+
+    assert _LANGUAGE_LIMIT_WORD in text, (
+        f"{row.gate_key} is rendered to {row.lanes} and its gate only ever opens "
+        f"Python files, but neither sentence says so: "
+        f"covers={row.covers!r} does_not_cover={row.does_not_cover!r}"
+    )
 
 
 def test_the_waiver_shape_gates_are_declared_and_are_all_in_the_catalog():

@@ -36,6 +36,11 @@ RISK_HEADING = "### Read these first — the risks this diff carries"
 
 _BUDGET_PLACEHOLDER = f"{PLACEHOLDER_PREFIX}REVIEW_FINDING_BUDGET_PER_LANE}}}}"
 
+#: How many AGENTS.md rows a block names before it says how many it left out.
+#: `routing._SHOWN_PATHS` bounds the paths inside one risk line for the same
+#: reason; this bounds the rows.
+_SHOWN_MAP_ROWS = 3
+
 _UNKNOWN_PATHS = (
     "This ticket's runs recorded no changed paths, so every risk class is listed "
     "unfiltered. Nothing was filtered out; nothing was known."
@@ -70,11 +75,12 @@ def _gate_rows(lane: str, origins) -> list[str]:
         "Each gate below already fails the commit on what it covers. What it does not "
         "is still yours."
     )
-    lines.append("")
-    lines += [
-        f"- `{row.script}` — asserts {row.covers}. Does not assert: {row.does_not_cover}."
-        for row in rows
-    ]
+    # A table, not a bullet per row. The bullet form repeated " — asserts " and
+    # ". Does not assert: " on every row, which on the fullest lane is eleven
+    # copies of framing that says nothing — and R9.d's budget is the whole
+    # block, so the framing was crowding out the rows themselves.
+    lines += ["", "| Gate | Asserts | Does not assert |", "|---|---|---|"]
+    lines += [f"| `{row.script}` | {row.covers} | {row.does_not_cover} |" for row in rows]
     return lines
 
 
@@ -92,14 +98,13 @@ def _scope_rows() -> list[str]:
 
 def _severity_table() -> list[str]:
     lines = [SEVERITY_HEADING, "", "| Tier | Reported as | Rule |", "|---|---|---|"]
+    # `describe_shape`, not a join over the field names: which fields are all
+    # required and which are one-of is carried on the row, because a renderer
+    # cannot read a relation off a flat tuple. Joining printed `test` and
+    # `judgment` as both required, where the contract and
+    # `code_review_rules_v1.md` say one or the other.
     for row in cat.SEVERITY_TABLE:
-        shape = (
-            f"`blocking: {str(row.blocking).lower()}` with "
-            + ", ".join(f"`{name}`" for name in row.report_fields)
-            if row.report_fields
-            else "**not reported at all**"
-        )
-        lines.append(f"| {row.repo_tier} | {shape} | {row.rule} |")
+        lines.append(f"| {row.repo_tier} | {row.describe_shape()} | {row.rule} |")
     return lines
 
 
@@ -108,24 +113,37 @@ def _risk_section(lane: str, changed_paths: set[str] | None, repo_root: Path) ->
     lines = [RISK_HEADING, ""]
     if routing.unknown:
         lines.append(_UNKNOWN_PATHS)
+    # Terse framing on purpose. Every word of "— read X first. A gate cannot see
+    # this: … In this diff: …" is repeated on every matched class, and R9.d's
+    # budget is the whole block: the framing was costing a lane more than the
+    # risks it frames.
     for risk in routing.matched:
         lines.append(
-            f"- **{risk.name}** — read `{risk.authority}` first. A gate cannot see this: "
-            f"{risk.why_a_machine_cannot_see_it}. In this diff: "
+            f"- **{risk.name}** → read `{risk.authority}`. No gate sees "
+            f"{risk.why_a_machine_cannot_see_it}. Touched: "
             f"{describe_touched(routing.touched[risk.name])}"
         )
     if routing.map_rows:
+        # Bounded, and honest about the bound. A wide diff touches many AGENTS.md
+        # rows, and an unbounded list is the one part of this block that grows
+        # without limit with the size of the diff — which is how the fullest lane
+        # walks past R9.d on exactly the diffs it matters on.
+        shown = routing.map_rows[:_SHOWN_MAP_ROWS]
         lines.append("")
         lines.append("AGENTS.md §WHERE TO LOOK, for the modules this diff touches:")
         lines += [
-            f"- {entry.task}: " + ", ".join(f"`{path}`" for path in entry.paths)
-            for entry in routing.map_rows
+            f"- {entry.task}: " + ", ".join(f"`{path}`" for path in entry.paths) for entry in shown
         ]
+        if len(routing.map_rows) > len(shown):
+            lines.append(
+                f"- (+{len(routing.map_rows) - len(shown)} more rows this diff touches; "
+                "read AGENTS.md §WHERE TO LOOK)"
+            )
     if routing.unmatched:
         lines.append("")
         lines.append(
-            "Declared for this lane, not matched by this diff (a trigger list is a "
-            "judgment call, so nothing is dropped): "
+            "Declared for this lane, not matched by this diff (triggers are a "
+            "judgment call; nothing is dropped): "
             + "; ".join(f"{risk.name} (`{risk.authority}`)" for risk in routing.unmatched)
         )
     return lines

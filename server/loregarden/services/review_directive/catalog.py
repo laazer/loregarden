@@ -24,7 +24,7 @@ Three rules this file is shaped around:
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import StrEnum
 
 #: Findings one review lane is asked to spend per round. Measured off
@@ -82,16 +82,47 @@ class GateCoverage:
 class SeverityRow:
     """One tier of `code_review_rules_v1.md`, mapped onto the report shape.
 
-    `blocking` and `report_fields` are `stage_report.Finding`'s own vocabulary.
+    `blocking` and the field names are `stage_report.Finding`'s own vocabulary.
     There is no third severity scale: `finding_bar.admitted()` arbitrates on
     `blocking`, and a rival enum would be a second answer to one question.
+
+    The RELATION between the fields is part of the row, not something a renderer
+    can read off a flat tuple. `trigger`, `path` and `impact` are all required;
+    `test` and `judgment` are one-of - `judgment` exists for the finding no test
+    can show, so demanding both demands the impossible half the time. A renderer
+    joining one tuple with commas prints five required parts, which is not what
+    `code_review_rules_v1.md`'s own table says.
     """
 
     repo_tier: str
     reported: bool
     blocking: bool
-    report_fields: tuple[str, ...]
+    #: Every one of these is required on a finding of this tier.
+    required_fields: tuple[str, ...]
     rule: str
+    #: Exactly one of these is required. Empty for a tier with no choice to make.
+    one_of_fields: tuple[str, ...] = ()
+
+    @property
+    def report_fields(self) -> tuple[str, ...]:
+        """Every `Finding` field this tier names, the relation discarded.
+
+        For the drift check that no tier names a field `Finding` does not have.
+        Do not render from this: the flattening is what the relation exists to
+        survive.
+        """
+        return self.required_fields + self.one_of_fields
+
+    def describe_shape(self) -> str:
+        """How this tier is reported, with the one-of relation kept."""
+        if not self.reported:
+            return "**not reported at all**"
+        parts = ", ".join(f"`{name}`" for name in self.required_fields)
+        if self.one_of_fields:
+            choice = " or ".join(f"`{name}`" for name in self.one_of_fields)
+            parts = f"{parts}, and {choice}" if parts else choice
+        shape = f"`blocking: {str(self.blocking).lower()}`"
+        return f"{shape} with {parts}" if parts else shape
 
 
 @dataclass(frozen=True)
@@ -123,7 +154,6 @@ class RiskClass:
     authority: str
     lanes: tuple[str, ...]
     why_a_machine_cannot_see_it: str
-    map_paths: tuple[str, ...] = field(default_factory=tuple)
 
 
 #: The one sentence every waiver-shape gate's `does_not_cover` ends with. A gate
@@ -136,6 +166,14 @@ _WAIVER_BLIND = "its marker's shape, never whether the reason is true (§Waivers
 #: exists because the drift check compares the whole inventory; it carries no
 #: lane, because the dispatcher row for the same checker already says what it
 #: asserts and two rows would spend the same characters twice.
+#: What a Python-only gate leaves untouched, in the row's own words. Five rows
+#: render into a lane from a `checks` job whose glob can only ever select
+#: `*.py`; a language-neutral sentence on one of them tells the lane a
+#: deterministic gate asserts a subject the gate never opens. Kept as a suffix
+#: rather than a separate field so `does_not_cover` stays the one sentence the
+#: renderer prints and R6's test keeps reading the text a reviewer sees.
+_PY_ONLY = "and nothing outside Python (the glob selects `*.py`)"
+
 _SAME_CHECKER_COVERS = "the dispatcher checker of the same name, on staged files"
 _SAME_CHECKER_BLIND = (
     "nothing the dispatcher row above does not already leave to a person; one checker, two "
@@ -278,7 +316,7 @@ GATE_COVERAGE: tuple[GateCoverage, ...] = (
         "py-complexity",
         "py-complexity.sh",
         "ruff C901 McCabe complexity",
-        "complexity spread across cooperating functions",
+        f"complexity spread across cooperating functions, {_PY_ONLY}",
         (ARCH,),
     ),
     _job(
@@ -291,7 +329,7 @@ GATE_COVERAGE: tuple[GateCoverage, ...] = (
         "py-defensive-normalization",
         "detect-defensive-normalization.sh",
         "re-normalizing a value already normalized at the boundary",
-        "whether the boundary normalizes it at all",
+        f"whether the boundary normalizes it at all, {_PY_ONLY}",
         (QA,),
     ),
     _job(
@@ -330,21 +368,25 @@ GATE_COVERAGE: tuple[GateCoverage, ...] = (
         "py-git-subprocess",
         "py_git_subprocess_check.py",
         "git invoked outside `services/git/git_subprocess.py`",
-        "untrusted input reaching an argv that routes correctly",
+        "untrusted input reaching an argv that routes correctly; a git call in a shell hook, "
+        "because the glob is Python and the checker parses with `ast`, so "
+        "`.lefthook/scripts/*.sh` — where `GIT_DIR` is already bound — is invisible to it; "
+        "and `env=os.environ`, which satisfies `_has_explicit_env` while keeping the very "
+        "binding `run_git` exists to scrub",
         (SEC,),
     ),
     _job(
         "py-ref-writers",
         "py_ref_writers_check.py",
         "a branch move outside `integration_branch_moves`",
-        "whether the move that module makes is the right one",
+        f"whether the move that module makes is the right one, {_PY_ONLY}",
         (SEC,),
     ),
     _job(
         "py-one-home",
         "py_one_home_check.py",
         "a copy of a shared mechanism outside its one home",
-        "a second mechanism for one idea, written differently",
+        f"a second mechanism for one idea, written differently, {_PY_ONLY}",
         (ARCH,),
     ),
     _job(
@@ -440,28 +482,34 @@ SEVERITY_TABLE: tuple[SeverityRow, ...] = (
         repo_tier="Critical",
         reported=True,
         blocking=True,
-        report_fields=("trigger", "path", "impact", "test", "judgment"),
+        required_fields=("trigger", "path", "impact"),
+        one_of_fields=("test", "judgment"),
         rule="rejects the stage; name the unmet criterion",
     ),
     SeverityRow(
         repo_tier="High",
         reported=True,
         blocking=True,
-        report_fields=("trigger", "path", "impact", "test", "judgment"),
-        rule="rejects the stage; the same parts are required",
+        required_fields=("trigger", "path", "impact"),
+        one_of_fields=("test", "judgment"),
+        rule="rejects the stage, on the same parts",
     ),
+    # `ticket` is not named here. It belongs to the one disposition that assigns
+    # one, not to every Medium, and `code_review_rules_v1.md` - the table this
+    # block points every reviewer at - says `disposition` alone. Two copies of
+    # one rule, differing, is the defect this ticket exists to remove.
     SeverityRow(
         repo_tier="Medium",
         reported=True,
         blocking=False,
-        report_fields=("disposition", "ticket"),
+        required_fields=("disposition",),
         rule="recorded with a disposition; never rejects",
     ),
     SeverityRow(
         repo_tier="Low",
         reported=False,
         blocking=False,
-        report_fields=(),
+        required_fields=(),
         rule=(
             "skip the whole item. Do not downgrade it, and do not report it under another wording"
         ),
@@ -518,7 +566,6 @@ RISK_CLASSES: tuple[RiskClass, ...] = (
         authority="server/loregarden/db/shared_database_guard.py",
         lanes=(ARCH,),
         why_a_machine_cannot_see_it="whether the guard a migration writes covers its own rows",
-        map_paths=("db/versions/",),
     ),
     RiskClass(
         name="agent prompt and tool exposure",
