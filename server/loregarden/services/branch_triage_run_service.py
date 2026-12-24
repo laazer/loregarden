@@ -10,10 +10,9 @@ the UI on a promise that never settles.
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timezone
+from collections.abc import Sequence
 
 from loregarden.agents.executors.permission_bridge import BRANCH_TRIAGE_STAGE_KEY
-from loregarden.agents.usage_absent import ensure_terminal_usage_status
 from loregarden.core.background import InlineSwitch, runs_inline, start_in_background
 from loregarden.db.session import engine
 from loregarden.models.domain import (
@@ -30,20 +29,27 @@ from loregarden.services.branch_triage_chat_service import (
     latest_pending_turn,
 )
 from loregarden.services.chat_primitives import EMPTY_PARTS_JSON, cli_card_corrector, settle_reply
+from loregarden.services.chat_queue import (
+    ChatThreadGoneError,
+    QueueSurface,
+    register_surface,
+    start_next_queued,
+)
 from loregarden.services.chat_run_cancel import request_chat_run_cancel
-from loregarden.services.chat_thinking import finish_chat_turn_thinking, with_thinking_part
+from loregarden.services.chat_thinking import finish_chat_turn_thinking
+from loregarden.services.chat_turn_run import TurnOutcome, settle_turn_reply, start_turn_run
+from loregarden.services.chat_turn_survival import turn_agent_is_gone
 from loregarden.services.chat_wait import (
     attach_continuation_run,
+    branch_thread_parts,
     cancel_wait,
-    continuation_blocks,
-    outstanding_for,
-    take_continuation,
+    continuation_prompt,
     thread_key,
 )
 from loregarden.services.cli_auth_errors import format_agent_unavailable
 from loregarden.services.interruption_messages import restart_interruption_message
-from loregarden.services.run_concurrency import new_run_code
-from loregarden.services.run_failure import fail_run_in_place, set_run_status
+from loregarden.services.runs import run_state
+from loregarden.services.runs.run_concurrency import new_run_code
 from loregarden.services.triage_service import TRIAGE_AGENT_ID, TRIAGE_AGENT_NAME
 from sqlmodel import Session, select
 
@@ -76,12 +82,9 @@ def start_branch_triage_run(
             f"{TRIAGE_AGENT_NAME} is still working on this branch — wait for the current "
             "turn to finish."
         )
-    wait_key = thread_key(ChatSurface.BRANCH_TRIAGE, workspace_slug=workspace.slug, branch=branch)
-    if outstanding_for(session, ChatSurface.BRANCH_TRIAGE, wait_key) is not None:
-        raise BranchTriageConflictError(
-            f"{TRIAGE_AGENT_NAME} is still working on this branch — wait for the current "
-            "turn to finish."
-        )
+    # An outstanding wait does not refuse the operator: the wait holds while
+    # their turn runs (`chat_wait_watch.held_by_a_turn_in_flight`). A card's
+    # answer sent while a turn runs is kept instead of refused (`chat_queue`).
 
     user_message = BranchTriageMessage(
         workspace_id=workspace.id,
@@ -116,7 +119,13 @@ def start_branch_triage_run(
 
 
 def start_branch_triage_continuation(
-    session: Session, workspace: Workspace, branch: str, *, origin: AgentRun, wait: ChatWait
+    session: Session,
+    workspace: Workspace,
+    branch: str,
+    *,
+    origin: AgentRun,
+    wait: ChatWait,
+    riders: Sequence[ChatWait] = (),
 ) -> AgentRun:
     """Mint a branch continuation run and pending assistant. No user row."""
     run = AgentRun(
@@ -142,7 +151,7 @@ def start_branch_triage_continuation(
     session.commit()
     session.refresh(run)
     session.refresh(assistant)
-    attach_continuation_run(session, wait, run.id)
+    attach_continuation_run(session, wait, run.id, riders)
     if not runs_inline(InlineSwitch.RUNS):
         schedule_branch_triage_turn(assistant.id)
     return run
@@ -153,7 +162,7 @@ def _settle(
     assistant_id: str,
     *,
     content: str,
-    status: str,
+    status: TurnOutcome,
     parts_json: str = EMPTY_PARTS_JSON,
 ) -> BranchTriageMessage | None:
     # Always taken, including on the failure paths: what the agent was working
@@ -163,25 +172,56 @@ def _settle(
     if not assistant:
         logger.error("Branch triage assistant message not found: %s", assistant_id)
         return None
-    assistant.content = content
-    assistant.status = status
-    assistant.parts_json = with_thinking_part(parts_json, thinking, content=content)
-    session.add(assistant)
-    if assistant.run_id:
-        run = session.get(AgentRun, assistant.run_id)
-        if run:
-            ensure_terminal_usage_status(session, run)
-            set_run_status(
-                run,
-                RunStatus.SUCCEEDED if status == "complete" else RunStatus.FAILED,
-                failure_text=content,
-            )
-            if status == "failed":
-                run.stderr = content[:4000]
-            run.finished_at = datetime.now(timezone.utc)
-            session.add(run)
+    if not settle_turn_reply(
+        session,
+        assistant,
+        content=content,
+        status=status,
+        parts_json=parts_json,
+        thinking=thinking,
+        turn_label="Branch triage turn",
+        caller="branch_triage_run_service._settle",
+    ):
+        session.commit()
+        return assistant
     session.commit()
+    _start_next_queued_for(session, assistant)
     return assistant
+
+
+def _start_next_queued_for(session: Session, assistant: BranchTriageMessage) -> None:
+    workspace = session.get(Workspace, assistant.workspace_id)
+    if workspace is None:
+        logger.warning(
+            "Branch chat %s names workspace %s which is gone; its queued messages stay",
+            assistant.branch,
+            assistant.workspace_id,
+        )
+        return
+    start_next_queued(
+        session,
+        ChatSurface.BRANCH_TRIAGE,
+        thread_key(
+            ChatSurface.BRANCH_TRIAGE, workspace_slug=workspace.slug, branch=assistant.branch
+        ),
+    )
+
+
+def _start_turn(session: Session, assistant: BranchTriageMessage) -> bool:
+    """Claim the turn's run ``queued -> running``; False when something ended it first.
+
+    A turn cancelled while queued is not started: its pending reply is settled
+    with the stop message instead, and the skip logged at warning.
+    """
+    if start_turn_run(
+        session,
+        assistant.run_id,
+        turn_label="Branch triage turn",
+        caller="branch_triage_run_service.execute_branch_triage_turn_background",
+    ):
+        return True
+    _settle(session, assistant.id, content=CANCELLED_TURN_MESSAGE, status="failed")
+    return False
 
 
 def execute_branch_triage_turn_background(assistant_id: str) -> None:
@@ -207,24 +247,9 @@ def execute_branch_triage_turn_background(assistant_id: str) -> None:
             try:
                 # The run row exists before the turn so its approvals have a
                 # parent; mark it running as the turn actually starts.
-                if assistant.run_id:
-                    run = session.get(AgentRun, assistant.run_id)
-                    if run:
-                        run.status = RunStatus.RUNNING
-                        run.started_at = datetime.now(timezone.utc)
-                        session.add(run)
-                        session.commit()
-                payload = take_continuation(session, assistant.run_id) if assistant.run_id else None
-                extra = (
-                    continuation_blocks(
-                        payload.exit_code,
-                        payload.log_tail,
-                        payload.command,
-                        payload.log_path,
-                    )
-                    if payload is not None
-                    else None
-                )
+                if not _start_turn(session, assistant):
+                    return
+                extra = continuation_prompt(session, assistant.run_id)
                 reply = invoke_branch_triage_model(
                     session,
                     workspace,
@@ -299,10 +324,16 @@ def schedule_branch_triage_turn(assistant_id: str) -> None:
 def fail_interrupted_branch_triage_turns(
     session: Session, *, message: str = INTERRUPTED_TURN_MESSAGE
 ) -> list[BranchTriageMessage]:
-    """Settle turns orphaned by a restart so no branch chat stays stuck working."""
-    orphaned = session.exec(
+    """Settle turns orphaned by a restart so no branch chat stays stuck working.
+
+    Same liveness test as the Home sweep, for the same reason and off the same
+    permission-bridge spawn: branch triage records its agent pid too, so a turn
+    still working through a restart keeps its row (lg-carry-product-3340).
+    """
+    pending = session.exec(
         select(BranchTriageMessage).where(BranchTriageMessage.status == "pending")
     ).all()
+    orphaned = [assistant for assistant in pending if turn_agent_is_gone(session, assistant.run_id)]
     settled: list[BranchTriageMessage] = []
     for assistant in orphaned:
         assistant.content = message
@@ -311,10 +342,17 @@ def fail_interrupted_branch_triage_turns(
         if assistant.run_id:
             run = session.get(AgentRun, assistant.run_id)
             if run:
-                fail_run_in_place(session, run, message)
+                run_state.fail_run_in_place(
+                    session,
+                    run,
+                    message,
+                    caller="branch_triage_run_service.fail_interrupted_branch_triage_turns",
+                )
         settled.append(assistant)
     if settled:
         session.commit()
+    for assistant in settled:
+        _start_next_queued_for(session, assistant)
     return settled
 
 
@@ -348,3 +386,28 @@ def cancel_branch_triage_turn(
         return None
 
     return _settle(session, pending.id, content=message, status="failed")
+
+
+def _workspace_branch(session: Session, key: str) -> tuple[Workspace, str]:
+    slug, branch = branch_thread_parts(key)
+    workspace = session.exec(select(Workspace).where(Workspace.slug == slug)).first()
+    if workspace is None:
+        raise ChatThreadGoneError(f"Workspace {slug} is gone")
+    return workspace, branch
+
+
+def _branch_busy(session: Session, key: str) -> bool:
+    workspace, branch = _workspace_branch(session, key)
+    return latest_pending_turn(session, workspace.id, branch) is not None
+
+
+def _start_queued_branch_turn(session: Session, key: str, content: str):
+    workspace, branch = _workspace_branch(session, key)
+    _user, assistant = start_branch_triage_run(session, workspace, branch, content)
+    return lambda: schedule_branch_triage_turn(assistant.id)
+
+
+register_surface(
+    ChatSurface.BRANCH_TRIAGE,
+    QueueSurface(busy=_branch_busy, start=_start_queued_branch_turn),
+)

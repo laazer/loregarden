@@ -29,9 +29,7 @@ import type {
   ClassifyRoute,
   ParallelAgentSpec,
   RuntimeOptions,
-  StudioExitAction,
   StudioExitActionRequirementCatalog,
-  StudioExitActionRequirement,
   StudioWorkflow,
   StudioWorkflowStage,
 } from "../../api/client";
@@ -40,10 +38,10 @@ import { Button } from "../ui/Button";
 import { Input } from "../ui/Input";
 import { Select } from "../ui/Select";
 import { SkillSelect } from "./SkillSelect";
+import { StageExitActionsEditor } from "./StageExitActionsEditor";
 import {
   claudePinModelOptions,
   emptyStage,
-  exitActionKeyFromLabel,
   STAGE_MODEL_EMPTY_LABEL,
   STAGE_MODEL_HINT,
   type StudioWorkflowDraft,
@@ -656,69 +654,16 @@ export function StudioStagesCard({
                       </div>
                     )}
 
-                    <label style={{ display: "flex", alignItems: "center", gap: 9, marginTop: 10, fontSize: "var(--fs-small)", color: "var(--txm)", cursor: "pointer", width: "fit-content" }}>
-                      <input
-                        type="checkbox"
-                        checked={Boolean(stage.exit_actions_enabled)}
-                        disabled={isWorkflowReadOnly}
-                        onChange={(e) =>
-                          updateStage(index, {
-                            exit_actions_enabled: e.target.checked,
-                            exit_actions: e.target.checked ? stage.exit_actions ?? [] : [],
-                          })
-                        }
-                        style={{ accentColor: "var(--ac)" }}
-                      />
-                      Resolve exit actions before leaving this stage
-                    </label>
-                    {stage.exit_actions_enabled && (
-                      <div style={{ marginTop: 10, display: "flex", flexDirection: "column", gap: 10 }}>
-                        <div style={{ fontSize: "var(--fs-micro)", color: "var(--txl)" }}>
-                          Available and permitted actions run with the responsible agent; only unmet
-                          requirements pause for an operator. Evaluated at run time.
-                        </div>
-                        {(stage.exit_actions ?? []).map((action, actionIndex) => (
-                          <ExitActionEditorRow
-                            key={actionIndex}
-                            action={action}
-                            index={actionIndex}
-                            readOnly={isWorkflowReadOnly}
-                            catalog={exitActionRequirements}
-                            onChange={(next) => {
-                              const actions = [...(stage.exit_actions ?? [])];
-                              actions[actionIndex] = next;
-                              updateStage(index, { exit_actions: actions });
-                            }}
-                            onRemove={() => {
-                              const actions = [...(stage.exit_actions ?? [])];
-                              actions.splice(actionIndex, 1);
-                              updateStage(index, { exit_actions: actions });
-                            }}
-                          />
-                        ))}
-                        {!isWorkflowReadOnly && (
-                          <Button
-                            variant="secondary"
-                            style={{ width: "fit-content", fontSize: "var(--fs-small)" }}
-                            onClick={() => {
-                              const actions = [...(stage.exit_actions ?? [])];
-                              const n = actions.length + 1;
-                              actions.push({
-                                key: `exit-action-${n}`,
-                                label: "",
-                                requirement: {
-                                  kind: "operator_judgment",
-                                  decision_prompt: "",
-                                },
-                              });
-                              updateStage(index, { exit_actions: actions });
-                            }}
-                          >
-                            Add exit action
-                          </Button>
-                        )}
-                      </div>
-                    )}
+                    <StageExitActionsEditor
+                      idPrefix={`${fieldId}-${index}`}
+                      enabled={Boolean(stage.exit_actions_enabled)}
+                      actions={stage.exit_actions ?? []}
+                      readOnly={isWorkflowReadOnly}
+                      catalog={exitActionRequirements}
+                      onChange={(enabled, actions) =>
+                        updateStage(index, { exit_actions_enabled: enabled, exit_actions: enabled ? actions : [] })
+                      }
+                    />
 
                     <label style={{ display: "flex", alignItems: "center", gap: 9, marginTop: 8, fontSize: "var(--fs-small)", color: "var(--txm)", cursor: "pointer", width: "fit-content" }}>
                       <input
@@ -753,232 +698,5 @@ export function StudioStagesCard({
               })}
             </div>
           </div>
-  );
-}
-
-function requirementLabel(kind: StudioExitActionRequirement["kind"]): string {
-  return kind
-    .split("_")
-    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
-    .join(" ");
-}
-
-function defaultRequirementFromCatalog(
-  kind: StudioExitActionRequirement["kind"],
-  catalog: StudioExitActionRequirementCatalog | undefined,
-): StudioExitActionRequirement {
-  if (kind === "runtime_capability") {
-    return { kind, capability_id: catalog?.capability_ids[0] ?? "" };
-  }
-  if (kind === "credential") {
-    return { kind, credential_key: catalog?.credential_keys[0] ?? "" };
-  }
-  if (kind === "authority") {
-    return { kind, authority_scope: catalog?.authority_scopes[0] ?? "" };
-  }
-  return { kind: "operator_judgment", decision_prompt: "" };
-}
-
-function ExitActionEditorRow({
-  action,
-  index,
-  readOnly,
-  catalog,
-  onChange,
-  onRemove,
-}: {
-  action: StudioExitAction;
-  index: number;
-  readOnly: boolean;
-  catalog: StudioExitActionRequirementCatalog | undefined;
-  onChange: (next: StudioExitAction) => void;
-  onRemove: () => void;
-}) {
-  const kind = action.requirement.kind;
-  const requirementKinds = catalog?.requirement_kinds ?? [kind];
-  const setLabel = (label: string) => {
-    onChange({
-      ...action,
-      label,
-      key: exitActionKeyFromLabel(label, index),
-    });
-  };
-  const setKind = (nextKind: StudioExitActionRequirement["kind"]) => {
-    onChange({ ...action, requirement: defaultRequirementFromCatalog(nextKind, catalog) });
-  };
-
-  return (
-    <div
-      role="group"
-      aria-label={`Exit action ${index + 1}`}
-      style={{
-        border: "1px solid var(--bd)",
-        borderRadius: 8,
-        padding: 10,
-        display: "flex",
-        flexDirection: "column",
-        gap: 8,
-        background: "var(--bg3)",
-      }}
-    >
-      <div className="studio-stage-fields">
-        <div>
-          <label className="studio-stage-field-label" htmlFor={`exit-action-label-${index}`}>
-            Action label
-          </label>
-          {readOnly ? (
-            <div style={{ fontSize: "var(--fs-small)" }}>{action.label}</div>
-          ) : (
-            <input
-              id={`exit-action-label-${index}`}
-              className="studio-stage-select"
-              value={action.label}
-              onChange={(e) => setLabel(e.target.value)}
-            />
-          )}
-        </div>
-        <div>
-          <label className="studio-stage-field-label" htmlFor={`exit-action-kind-${index}`}>
-            Requirement
-          </label>
-          {readOnly ? (
-            <div style={{ fontSize: "var(--fs-small)", color: "var(--txm)" }}>
-              {requirementLabel(kind)}
-            </div>
-          ) : (
-            <Select
-              id={`exit-action-kind-${index}`}
-              className="studio-stage-select"
-              value={kind}
-              onChange={(e) => setKind(e.target.value as StudioExitActionRequirement["kind"])}
-            >
-              {requirementKinds.map((requirementKind) => (
-                <option key={requirementKind} value={requirementKind}>
-                  {requirementLabel(requirementKind)}
-                </option>
-              ))}
-            </Select>
-          )}
-        </div>
-      </div>
-
-      {kind === "runtime_capability" && (
-        <div>
-          <label className="studio-stage-field-label" htmlFor={`exit-action-cap-${index}`}>
-            Capability
-          </label>
-          {readOnly ? (
-            <div style={{ fontSize: "var(--fs-small)" }}>{action.requirement.capability_id}</div>
-          ) : (
-            <Select
-              id={`exit-action-cap-${index}`}
-              className="studio-stage-select mono"
-              value={action.requirement.capability_id}
-              onChange={(e) =>
-                onChange({
-                  ...action,
-                  requirement: { kind: "runtime_capability", capability_id: e.target.value },
-                })
-              }
-            >
-              {(catalog?.capability_ids ?? []).map((id) => (
-                <option key={id} value={id}>
-                  {id}
-                </option>
-              ))}
-            </Select>
-          )}
-        </div>
-      )}
-      {kind === "credential" && (
-        <div>
-          <label className="studio-stage-field-label" htmlFor={`exit-action-cred-${index}`}>
-            Credential
-          </label>
-          {readOnly ? (
-            <div style={{ fontSize: "var(--fs-small)" }}>{action.requirement.credential_key}</div>
-          ) : (
-            <Select
-              id={`exit-action-cred-${index}`}
-              className="studio-stage-select mono"
-              value={action.requirement.credential_key}
-              onChange={(e) =>
-                onChange({
-                  ...action,
-                  requirement: { kind: "credential", credential_key: e.target.value },
-                })
-              }
-            >
-              {(catalog?.credential_keys ?? []).map((id) => (
-                <option key={id} value={id}>
-                  {id}
-                </option>
-              ))}
-            </Select>
-          )}
-        </div>
-      )}
-      {kind === "authority" && (
-        <div>
-          <label className="studio-stage-field-label" htmlFor={`exit-action-auth-${index}`}>
-            Authority
-          </label>
-          {readOnly ? (
-            <div style={{ fontSize: "var(--fs-small)" }}>{action.requirement.authority_scope}</div>
-          ) : (
-            <Select
-              id={`exit-action-auth-${index}`}
-              className="studio-stage-select mono"
-              value={action.requirement.authority_scope}
-              onChange={(e) =>
-                onChange({
-                  ...action,
-                  requirement: { kind: "authority", authority_scope: e.target.value },
-                })
-              }
-            >
-              {(catalog?.authority_scopes ?? []).map((id) => (
-                <option key={id} value={id}>
-                  {id}
-                </option>
-              ))}
-            </Select>
-          )}
-        </div>
-      )}
-      {kind === "operator_judgment" && (
-        <div>
-          <label className="studio-stage-field-label" htmlFor={`exit-action-prompt-${index}`}>
-            Decision prompt
-          </label>
-          {readOnly ? (
-            <div style={{ fontSize: "var(--fs-small)" }}>{action.requirement.decision_prompt}</div>
-          ) : (
-            <input
-              id={`exit-action-prompt-${index}`}
-              className="studio-stage-select"
-              value={action.requirement.decision_prompt}
-              onChange={(e) =>
-                onChange({
-                  ...action,
-                  requirement: { kind: "operator_judgment", decision_prompt: e.target.value },
-                })
-              }
-            />
-          )}
-        </div>
-      )}
-
-      {!readOnly && (
-        <Button
-          variant="secondary"
-          style={{ width: "fit-content", fontSize: "var(--fs-micro)" }}
-          aria-label={`Remove exit action ${index + 1}`}
-          onClick={onRemove}
-        >
-          Remove
-        </Button>
-      )}
-    </div>
   );
 }

@@ -24,6 +24,7 @@ from loregarden.services.operations.spec import (
     Transport,
 )
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
+from loregarden.services.tree_publish_scheduler import refresh_published_tree
 from loregarden.services.ux_answers import UxAnswers, next_ux_revision
 from sqlmodel import Session
 
@@ -61,6 +62,7 @@ def _record(session: Session, call: Call, _caller: Caller) -> dict[str, Any]:
         )
         | {"revision": next_ux_revision(session, ticket)},
     )
+    refresh_published_tree(session, ticket)
     return {"ok": True, "artifact_id": artifact.id, "ticket": ticket.external_id}
 
 

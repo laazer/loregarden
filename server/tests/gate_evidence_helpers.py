@@ -6,9 +6,9 @@ import subprocess
 from pathlib import Path
 
 from loregarden.models.domain import GateOutcome, Ticket, WorkItemType, Workspace
-from loregarden.services.gate_evidence import gate_config_digest
-from loregarden.services.gate_observability import record_gate_evaluation
-from loregarden.services.gate_runner import GateRunResult
+from loregarden.services.gates.gate_evidence import gate_config_digest
+from loregarden.services.gates.gate_observability import record_gate_evaluation
+from loregarden.services.gates.gate_runner import GateRunResult
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.orchestration_profile import GatesConfig
 from sqlmodel import Session, SQLModel, create_engine

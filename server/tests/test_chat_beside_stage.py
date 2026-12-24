@@ -28,7 +28,7 @@ from loregarden.services.chat_beside_stage import (
     deliver_to_running_stage,
 )
 from loregarden.services.chat_mode import stage_run_in_flight
-from loregarden.services.run_concurrency import TRIAGE_STAGE_KEY
+from loregarden.services.runs.run_concurrency import TRIAGE_STAGE_KEY
 from loregarden.services.triage_run_service import _intent_beside_stage
 from sqlmodel import Session, SQLModel, create_engine, select
 from sqlmodel.pool import StaticPool

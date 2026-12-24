@@ -21,18 +21,22 @@ import {
   runtimeSettingsEqual,
 } from "./WorkspaceRuntimeFields";
 import { describeError } from "../state/toastStore";
+import { CanarySettingsPanel } from "./CanarySettingsPanel";
+import { ClaudeLoginPanel } from "./ClaudeLoginPanel";
 import { FallbackChainFields } from "./FallbackChainFields";
 import { GithubSyncPanel } from "./GithubSyncPanel";
 import { Button } from "./ui/Button";
 import { ModalShell } from "./ui/ModalShell";
 import { Select } from "./ui/Select";
 
-type SettingsTab = "runtime" | "memory" | "github";
+type SettingsTab = "runtime" | "claude" | "memory" | "github" | "canaries";
 
 const TABS: { key: SettingsTab; label: string }[] = [
   { key: "runtime", label: "Agent runtime" },
+  { key: "claude", label: "Claude login" },
   { key: "memory", label: "Memory" },
   { key: "github", label: "GitHub" },
+  { key: "canaries", label: "Canaries" },
 ];
 
 const TAB_HEADINGS: Record<SettingsTab, { eyebrow: string; title: string; subtitle: string }> = {
@@ -40,6 +44,12 @@ const TAB_HEADINGS: Record<SettingsTab, { eyebrow: string; title: string; subtit
     eyebrow: "Workspace",
     title: "Agent runtime",
     subtitle: "Default provider and model for stage agent runs, and what they fall back to.",
+  },
+  claude: {
+    eyebrow: "Claude",
+    title: "Claude Code login",
+    subtitle:
+      "Sign in to Claude Code while the server runs, not only when task dev starts. The usage meters read this login.",
   },
   memory: {
     eyebrow: "Agent memory",
@@ -52,6 +62,12 @@ const TAB_HEADINGS: Record<SettingsTab, { eyebrow: string; title: string; subtit
     title: "Sync GitHub issues",
     subtitle:
       "Brings every linked ticket and its issue up to date: title, description and open/closed state move in whichever direction changed. One ticket syncs from its own header.",
+  },
+  canaries: {
+    eyebrow: "Server",
+    title: "Nightly canaries",
+    subtitle:
+      "Each night a throwaway ticket runs every workspace's whole workflow, to catch what broke before real work hits it. It spends a night's capacity per workspace.",
   },
 };
 
@@ -250,6 +266,10 @@ export function SettingsModal({
         </>
       ) : tab === "github" ? (
         <GithubSyncPanel onClose={close} />
+      ) : tab === "canaries" ? (
+        <CanarySettingsPanel onClose={close} />
+      ) : tab === "claude" ? (
+        <ClaudeLoginPanel onClose={close} />
       ) : (
         <>
           <div className="modal-body">

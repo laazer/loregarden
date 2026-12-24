@@ -3,6 +3,21 @@
 Navigational reference for agents working in **loregarden**. For operating rules (how to
 behave, what to ask, what not to do), read `CLAUDE.md`.
 
+## EDITING THIS FILE
+
+- Keep it at or under 26,000 bytes (`AGENTS_MD_BUDGET_BYTES`), and any nested one
+  at or under 5,000 bytes (`NESTED_RULES_BUDGET_BYTES`), because Codex stops reading project
+  instructions once root and nested files together reach its limit.
+  `agent_rules_budget_check.py` refuses more.
+- Add a rule only when the same mistake repeats or a review catches it. One session's lesson goes
+  to `loregarden_append_learning`, `loregarden_append_checkpoint` or the commit message.
+- Write one rule per bullet or row, imperative, with at most one because-clause naming the failure
+  it prevents.
+- Point at a check instead of restating what it asserts. The list is `CLAUDE.md` → *Rules a check
+  enforces*.
+- Put depth in the topic's owner, listed in `CLAUDE.md` → *Where the detail lives*, and name the
+  destination in the PR when you move a rule.
+
 ## OVERVIEW
 
 **loregarden** is an Agent SDLC IDE: a local control plane that orchestrates multi-agent
@@ -53,35 +68,29 @@ loregarden/
 | Lanes / repair holds | `services/queue_lanes.py`, `services/queue_repair.py` | A block with a live repair route keeps its lane instead of releasing it. `resolve_repair_route` decides, `_drive_repairing_entries` spends it |
 | Prompt assembly | `agents/executors/cli.py` | Builds the full agent prompt; embeds MCP + memory modules |
 | Injected run context | `agents/stage_context.py`, `agents/mcp_context.py` | Text every agent sees, before its role file |
-| Approvals / permissions | `agents/executors/permission_bridge.py`, `agents/executors/tool_auto_approve.py`, `mcp/tool_ids.py` | `AUTO_APPROVED_MCP_TOOLS`, agent scope check, auto_approve |
+| Approvals / permissions | `agents/executors/permission_bridge.py` (run loop), `agents/executors/bridge_fast_approve.py` (policy chain), `agents/executors/bridge_scope_reroute.py` (scope check), `agents/executors/bridge_cards.py` (inbox cards), `agents/executors/tool_auto_approve.py`, `mcp/tool_ids.py` | `AUTO_APPROVED_MCP_TOOLS`, agent scope check, auto_approve |
+| Finding code / read budget | `services/retrieval_budget.py`, `agents/executors/tree_scan.py` | `DOCUMENT_BUDGET` whole files per run, spent through the find-code tool; `extract_tree_scans` records a search of half the tree or more |
 | MCP tools | `mcp/tools.py`, `mcp/tool_ids.py` | `McpTool` names every tool; `TOOL_DEFINITIONS` holds the schemas, some appended from a tool's own `mcp/*_tool.py` module |
 | Agent → role file map | `agents/registry.py` | `role_file` is resolved against the workspace's `agent_context/` |
+| Thresholds an agent-facing document quotes | `services/thresholds/` | `THRESHOLDS` holds locators, never values; `resolve_locator` reads the live value textually, `scan_corpus` classifies every numeral in the corpus, `SOURCE_DOCS` says which document reaches which consumer, and `run_audit` counts it. Re-run `python scripts/generate_threshold_docs.py` after editing a row; `server/tests/test_threshold_docs.py::test_generated_block_is_current` fails otherwise, because a stale block tells an agent a number the code does not enforce |
 | Creating a workspace + bootstrapping its repository | `services/workspace_bootstrap.py`, `services/workspace_github.py`, `services/operations/workspace_operations.py` | `bootstrap_workspace` runs the rungs `LADDER` names, each observing whether it is already satisfied, so a re-run reports every rung as was-already-true and changes nothing; `BootstrapReport` is what an MCP/CLI caller reads. `GithubTarget` is the opt-in's named account, refused to orchestrated runs. The two routes the client calls stay in `api/workspaces.py` and reach neither the ladder nor GitHub |
 | Believed without proof (the debt class) | `services/asserted_not_proven/schemas.py`, `services/asserted_not_proven/record.py`, `services/asserted_not_proven/listing.py`, `mcp/asserted_not_proven_tools.py` | `parse_claim` refuses an owed artifact that is not a resolvable pointer; `register_claim` / `amend_claim` / `close_claim` are idempotent on (ticket, claim) and `amend_claim` RAISES on an unanswered dependent document; `open_claims` is the only operator-readable surface, merging recorded claims with `ceiling:` markers scanned out of the tree. A ceiling is not a waiver — `.lefthook/scripts/py_ceiling_marker_check.py` validates the markers |
-| Migrations | `db/versions/` | One module per migration: `@migration("YYYYMMDD_name", after="<newest id on main>")`. There is no shared list. `FROZEN_MIGRATIONS` and `SHIPPED_MIGRATION_IDS` are closed at 0151. If another branch merged with the same `after`, the suite reports a fork: repoint yours, never rename an id |
+| Migrations | `db/versions/` | One module per migration: `@migration("YYYYMMDD_name", after="<newest id on main>")`. There is no shared list. `FROZEN_MIGRATIONS` and `SHIPPED_MIGRATION_IDS` are closed at migration 0151. If another branch merged with the same `after`, the suite reports a fork: repoint yours, never rename an id |
 | Schema/stage defs | `models/domain/schemas.py`, `core/state_machine.py` | `WorkflowStageDef`, `ClassifyRoute` |
-| Docker + host capacity | `services/docker_leases.py`, `services/docker_ledger.py`, `services/host_capacity.py`, `services/capacity_run.py`, `services/capacity_children.py`, `services/run_capacity.py`, `services/gate_capacity.py` | `reserve` → bind → `release_lease`, shaped after queue admission. `drain_waiters` is the only granter: book capacity, then compare-and-set the row. Head-of-line; `capacity_passing.py` lets an agent's small standing claim pass a blocked head when that cannot delay it. Two nested pools: a docker claim is charged to the docker and host pools in one transaction, a host claim to the host pool only (`CHARGED_POOLS`). `capacity run` holds a host lease around a command; pre-push wraps its suites in it via `.lefthook/scripts/capacity-run.sh`. A child lease (`reserve_child`) draws on its parent's grant and never waits: excess is booked now or refused, so nesting cannot deadlock. Every agent run holds a slotless host lease sized by runtime (`RUNTIME_WEIGHTS`), nested under its stage's docker lease when it has one. A transition's gate commands hold a top-level host lease sized by `gates.capacity_footprint` |
-| Docker reaping / probes | `services/docker_reaper.py`, `services/docker_probe.py` | `reap_docker_leases` never frees what `probe_lease_liveness` could not verify, because docker ps prints nothing both when nothing matched and when it could not ask |
-| Docker waits / throttling | `services/docker_wait_estimate.py`, `services/hold_history.py`, `services/docker_poll_guard.py` | `estimate_waits` separates a forecast from a TTL bound and gives a range; holds are predicted from like-labelled work (`HoldStats`); `note_poll` refuses a fast poll without stamping the clock |
-| Is the ledger being used? | `services/docker_unaccounted.py` | `unaccounted_containers` is the only signal distinguishing an adopted ledger from an ignored one. Both otherwise read as capacity-free with nothing reaped |
-| Human gates / review | `services/gate_approvals.py`, `services/gate_checklist.py`, `services/approval_views.py`, `services/review_queue.py`, `services/review_config.py`, `services/review_launcher.py`, `services/review_kit.py`; client `hooks/useApprovalResolution.ts`, `hooks/useScreenTicket.ts`, `components/ApprovalCard.tsx`, `pages/ReviewPage.tsx`, `lib/homeNeedsYou.ts` | `create_workflow_gate_approval` raises a stage's workflow-gate approval; approving it marks the stage done. `expand_gate_checklist_for_ticket` fills the checklist (scenes from the landing merge). `approval_to_view` is what the inbox and Review page render; `useApprovalResolution` resolves one. `build_review_queue` groups pending gates by `Ticket.landed_branch`, set when a tree member lands on its root's integration branch (services/land_ticket.py). `.loregarden/review.yaml` names what a workspace can run and the paths each target shows; `services/review_config.py` offers a ticket the targets its changed files match, and `ReviewLauncher` runs one. `useScreenTicket` is the ticket the chat and terminal bars bind to, on a ticket page or the Review page; the attach-evidence MCP tool stores the review kit |
+| Docker + host capacity | `services/capacity/docker_leases.py`, `services/capacity/docker_ledger.py`, `services/capacity/host_capacity.py`, `services/capacity/capacity_run.py`, `services/capacity/capacity_children.py`, `services/runs/run_capacity.py`, `services/gates/gate_capacity.py` | `reserve` → bind → `release_lease`, shaped after queue admission. `drain_waiters` is the only granter: book capacity, then compare-and-set the row. Head-of-line; `capacity_passing.py` lets an agent's small standing claim pass a blocked head when that cannot delay it. Two nested pools: a docker claim is charged to the docker and host pools in one transaction, a host claim to the host pool only (`CHARGED_POOLS`). `capacity run` holds a host lease around a command; pre-push wraps its suites in it via `.lefthook/scripts/capacity-run.sh`. A child lease (`reserve_child`) draws on its parent's grant and never waits: excess is booked now or refused, so nesting cannot deadlock. Every agent run holds a slotless host lease sized by runtime (`RUNTIME_WEIGHTS`), nested under its stage's docker lease when it has one. A transition's gate commands hold a top-level host lease sized by `gates.capacity_footprint` |
+| Docker reaping / probes | `services/capacity/docker_reaper.py`, `services/capacity/docker_probe.py` | `reap_docker_leases` never frees what `probe_lease_liveness` could not verify, because docker ps prints nothing both when nothing matched and when it could not ask |
+| Docker waits / throttling | `services/capacity/docker_wait_estimate.py`, `services/capacity/hold_history.py`, `services/capacity/docker_poll_guard.py` | `estimate_waits` separates a forecast from a TTL bound and gives a range; holds are predicted from like-labelled work (`HoldStats`); `note_poll` refuses a fast poll without stamping the clock |
+| Is the ledger being used? | `services/capacity/docker_unaccounted.py` | `unaccounted_containers` is the only signal distinguishing an adopted ledger from an ignored one. Both otherwise read as capacity-free with nothing reaped |
+| Human gates / review | `services/gates/gate_approvals.py`, `services/gates/gate_checklist.py`, `services/approval_views.py`, `services/review_queue.py`, `services/review_config.py`, `services/review_launcher.py`, `services/review_kit.py`; client `hooks/useApprovalResolution.ts`, `hooks/useScreenTicket.ts`, `components/ApprovalCard.tsx`, `pages/ReviewPage.tsx`, `lib/homeNeedsYou.ts` | `create_workflow_gate_approval` raises a stage's workflow-gate approval; approving it marks the stage done. `expand_gate_checklist_for_ticket` fills the checklist (scenes from the landing merge). `approval_to_view` is what the inbox and Review page render; `useApprovalResolution` resolves one. `build_review_queue` groups pending gates by `Ticket.landed_branch`, set when a tree member lands on its root's integration branch (services/land_ticket.py). `.loregarden/review.yaml` names what a workspace can run and the paths each target shows; `services/review_config.py` offers a ticket the targets its changed files match, and `ReviewLauncher` runs one. `useScreenTicket` is the ticket the chat and terminal bars bind to, on a ticket page or the Review page; the attach-evidence MCP tool stores the review kit |
 | Local instances (branch servers/clients) | `services/local_instances.py`, `api/local_instances.py` | Templates only; launching, the registry (`~/.lore-eden/instances`) and the router are `lore_eden.instances`. A branch server boots with `LOREGARDEN_SANDBOX=1` on a DB snapshot (see `Settings.sandbox`). `python -m lore_eden.instances --project loregarden url main` finds main |
 
 ## THE DATABASE IS THE SOURCE OF TRUTH
 
-This is the single most important fact about this repo, and the one that most often misleads
-agents:
-
-- **Tickets** live in `tickets` (SQLite). There is no ticket markdown. Do not grep for one.
-- **Workflow templates** live in `workflow_templates.stages_json`. The YAML under
-  `agent_context/workflows/` is v1-era and is not what the current workflows use. Editing it
-  changes nothing.
-- **Learnings, memory, checkpoints, blog posts** live in the workspace's Obsidian vault + memory
-  SQLite, written only via MCP.
-- **Artifacts and run logs** live in `artifacts` / `agent_runs`.
-
-Reach all of it through the `loregarden_*` MCP tools. `agent_context/agents/common_assets/loregarden_mcp_v1.md`
-is the contract and is embedded into every run's prompt.
+The fact that most often misleads agents: tickets, workflow templates, artifacts and run logs are
+database rows (`tickets`, `workflow_templates.stages_json`, `artifacts`, `agent_runs`), and
+learnings, checkpoints and blog posts are in the workspace's vault. Reach all of it through the
+`loregarden_*` MCP tools; `CLAUDE.md` has the rules and
+`agent_context/agents/common_assets/loregarden_mcp_v1.md` the contract.
 
 ## COMMANDS
 
@@ -125,6 +134,7 @@ task workspace:hooks:pr [-- --gh-user <account>]                 # refresh every
 sqlite3 -readonly data/loregarden.db
 
 # The `loregarden` CLI — works against the DB with no server running
+# Reads work from any checkout; a write from the primary checkout is refused, naming three commands. A read from a worktree whose branch adds a migration main has not landed fails on the schema the live database lacks, and says so, naming the migrations and the remedy.
 task cli -- mcp list                                        # every MCP tool + description
 task cli -- mcp describe loregarden_get_ticket              # its JSON Schema
 task cli -- mcp call loregarden_get_ticket ticket_id=lg-verdict-outcome-137  # external id: a bare 137 is per-workspace and refused
@@ -185,31 +195,28 @@ jest file. Opt in only fast tests (seconds, no network, no full-volume DB).
 
 ## ANTI-PATTERNS (THIS PROJECT)
 
+A check already refuses these, and says what to do instead: report markdown and swallowed failures
+(`CLAUDE.md` → *Rules a check enforces*), ticket IDs in filenames (`ticket-ids-in-filenames` in
+`lefthook.yml`, at commit: rename the file), and a renamed migration id
+(`test_no_merged_id_has_been_renamed_or_removed`: change `after`, never the id).
+
 | Pattern | Why forbidden | Evidence |
 |---|---|---|
-| Writing a report/summary/findings `.md` | Loregarden reads none of them; the orchestrator sweeps them into unrelated commits. Use `loregarden_attach_artifact` | 40 stray files deleted; see `loregarden_mcp_v1.md` → *No markdown deliverables* |
-| Searching for a ticket markdown file | Tickets are DB rows. The prompts that implied otherwise are fixed | `agents/stage_context.py` |
+| Searching for a ticket markdown file | Tickets are DB rows | `agents/stage_context.py` |
 | Editing `agent_context/workflows/*.yaml` to change a workflow | v1-era; live templates are in `workflow_templates.stages_json` | `services/studio_service.py` |
 | Hand-editing files while an orchestration runs | It commits the whole working tree into whatever ticket is open | commit `49096a5` re-added 13 deleted files |
-| Renaming a migration id (renumbering, or to fix a fork) | The live database records the id; a new name runs the body again. Fix a fork by changing `after`, not the id | `migration_ledger.py` (`prune_renumbered`); `0138` left out of order in `FROZEN_MIGRATIONS` |
-| Ticket IDs in test/doc filenames | Produces the `TICKET_39_*` sprawl that was just deleted | `docs/AUDIT.md` → *Stray test-doc files* |
-| `str(...).strip().lower()` defensively | Redundant normalization; normalize at the source | `.lefthook/scripts/detect-defensive-normalization.sh` |
-| `run.status == "failed"`, `kind: str`, inline literal sets | Stringly-typed vocabularies. ~430 enum members already exist in `models/domain/enums.py` and `mcp/tool_ids.py`; use them, or add one | `.lefthook/scripts/py_string_vocab.py` |
-| `isinstance(payload, dict)` | A schema check by hand. Model it with Pydantic at the boundary; `isinstance` on a class wants polymorphism | 220 of 238 target builtins; `py_organization_check.py` → `isinstance_errors` |
-| `err instanceof Error ? err.message : "…"` | Copy-pasted 46× and drops the `ApiError` status; use `describeError(error, fallback)` | `.lefthook/scripts/ts_organization_check.cjs` |
-| Swallowing an exception (`except: pass`, `catch {}`, `.catch(() => {})`, a handler that only logs at `debug`) | A failure nobody sees. Log at warning+, return a failure-carrying result, rethrow, or waive with `# silent-ok: <reason>` / `// silent-ok: <reason>` | `.lefthook/scripts/py_silent_except_check.py` |
-| Returning `False`/`[]`/`{}`/`""` from a handler when the same function returns that on success | "It failed" and "there is nothing" become the same answer. This is how a crashed conflict check reported a clean merge | `services/conflict_detector.py` → `checked` |
-| A discarded `run_git(..., check=False)` / `subprocess.run` result | A non-zero exit passes unnoticed; a failed `fetch origin` makes every later merge-base stale with no error | `.lefthook/scripts/py_silent_except_check.py` |
-| Assuming `alwaysApply: true` in prompt frontmatter does anything | It is a Cursor convention loregarden does not honor. A common asset reaches an agent only if its `role_file` says to read it, or the executor embeds it | `agents/executors/cli.py` |
-| Backgrounding a synthetic CPU-load generator (`for i in 1..N; do (while :; do :; done) & done`) without `trap ... EXIT` + `timeout` guarding the whole thing | If the guarded command hangs or the session/terminal is torn down before the manual `kill $LOADPIDS` line runs, the loops reparent to `launchd` and pin every core indefinitely, since nothing else is watching them | orphaned load-test in worktree `chat-triage-prompts-accessibility-0d5aea` ran 3 days, ~90 processes, load avg ~200, until found and killed manually (2026-09-01) |
+| Assuming `alwaysApply: true` in prompt frontmatter does anything | A common asset reaches an agent only if its `role_file` says to read it, or the executor embeds it. `test_every_common_asset_has_a_reader` reports one nobody reads | `agents/executors/cli.py` |
+| Backgrounding a CPU-load generator without `trap … EXIT` and `timeout` around the whole thing | If the shell dies first, the loops reparent to `launchd` and pin every core until someone finds them | one ran 3 days, ~90 processes, until killed by hand (2026-09-01) |
 
 ## NOTES
 
-- **A synthetic CPU-load harness must clean up on its own, not at the end of the script.** Wrap it
-  as `timeout 300 bash -c 'trap "kill $(jobs -p) 2>/dev/null" EXIT; for i in $(seq 1 12); do
-  (while :; do :; done) & done; <the actual command under load>'`. `trap ... EXIT` fires on a normal
-  exit and also on a hang, a signal, or the shell being torn down, and `timeout` is the backstop
-  if even that doesn't fire. See the anti-pattern above for what skipping this costs.
+- **A synthetic CPU-load harness must clean up on its own.** The `trap` fires on an exit, a signal
+  or a torn-down shell; `timeout` is the backstop:
+
+  ```sh
+  timeout 300 bash -c 'trap "kill $(jobs -p) 2>/dev/null" EXIT; for i in $(seq 1 12); do
+  (while :; do :; done) & done; <the actual command under load>'
+  ```
 - **`agent_context/` is per-workspace.** `resolve_agent_context_dir` reads it from the ticket's
   workspace `repo_path`, so a run against another workspace loads that workspace's prompts, not
   these. Do not "fix" a loregarden prompt to satisfy another workspace's ticket.
@@ -220,7 +227,7 @@ jest file. Opt in only fast tests (seconds, no network, no full-volume DB).
 - **Complexity hotspots** (>1000 lines, measured 2026-10-12, migrations and model definitions
   left out): `permission_bridge.py` (1499), `mcp/tools.py` (1489), `memory_store.py` (1474),
   `studio_service.py` (1460), `orchestration.py` (1460), `usage_service.py` (1428),
-  `api/tickets.py` (1421), `ticket_studio_service.py` (1419), `artifact_service.py` (1261),
+  `api/tickets.py` (1421), `artifact_service.py` (1261),
   `parallel_queue.py` (1240), `queue_lanes.py` (1133), `cli_adapters.py` (1101),
   `builtin_orchestrator.py` (1076), `agents/executors/cli.py` (1063), `docker_leases.py` (1036).
   These are refactoring candidates.
@@ -234,3 +241,14 @@ jest file. Opt in only fast tests (seconds, no network, no full-volume DB).
   `data/.claude-session-key` (bare value, no `sessionKey=` prefix; the file is gitignored), or
   export `CLAUDE_SESSION_KEY`. Set `CLAUDE_ORG_UUID` to pin the organization when the account
   has more than one. See `services/claude_session_usage.py`.
+
+## Thresholds
+
+<!-- loregarden:thresholds:begin -->
+Thresholds this document quotes, from the registry (`python scripts/generate_threshold_docs.py` rewrites this; `server/tests/test_threshold_docs.py::test_generated_block_is_current` fails while it is stale):
+
+| Key | Quoted | Where it lives | Provenance |
+|---|---|---|---|
+| `AGENTS_MD_BUDGET_BYTES` | 26000 bytes | `.lefthook/scripts/agent_rules_budget_check.py:AGENTS_MD_BUDGET_BYTES` | reasoned — Codex stops adding project instructions at its project_doc_max_bytes, root and nested files together, so the root file leaves room for one nested file and a short global one |
+| `NESTED_RULES_BUDGET_BYTES` | 5000 bytes | `.lefthook/scripts/agent_rules_budget_check.py:NESTED_RULES_BUDGET_BYTES` | reasoned — what the root file's budget leaves of the same Codex limit |
+<!-- loregarden:thresholds:end -->

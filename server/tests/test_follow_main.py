@@ -10,24 +10,34 @@ from __future__ import annotations
 
 import os
 import subprocess
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
 import pytest
+from loregarden.agents.executors.approval_scope import HOME_CHAT_STAGE_KEY
+from loregarden.config import settings as real_settings
 from loregarden.dev_supervisor import STATE_DIR
 from loregarden.models.domain import (
     DoctorCheck,
     DoctorStatus,
+    ExternalHarness,
     FollowMainState,
+    OrchestrationDriver,
+    OrchestrationRunStatus,
     RunStatus,
+    StageStatus,
+    TicketState,
     Workspace,
 )
 from loregarden.services import doctor, follow_main, reload_hold
 from loregarden.services.doctor_dev_server import check_server_follows_main
-from loregarden.services.follow_main_status import read_follow_status
+from loregarden.services.follow_main_status import FollowStatus, read_follow_status
 from loregarden.services.self_improve_restart import RELOAD_SENTINEL
+from loregarden.services.tree_publish_claims import drop_claim, write_claim
+from loregarden.services.triage_service import TRIAGE_AGENT_ID
 from sqlmodel import Session
-from tests.factories import make_agent_run, make_workspace
+from tests.factories import make_agent_run, make_orchestration_run, make_ticket, make_workspace
 from tests.repo_templates import from_template
 
 _ENV = {k: v for k, v in os.environ.items() if k not in {"GIT_DIR", "GIT_WORK_TREE"}}
@@ -109,7 +119,14 @@ def workspace_fixture(db_session: Session, repos: Repos) -> Workspace:
 
 @pytest.fixture(autouse=True)
 def server_settings(repos: Repos):
-    fake = mock.Mock(repo_root=repos.server, follow_main=True, sandbox=False)
+    fake = mock.Mock(
+        repo_root=repos.server,
+        follow_main=True,
+        sandbox=False,
+        follow_main_drain_after_seconds=7200.0,
+        follow_main_drain_seconds=600.0,
+        follow_main_behind_warn_seconds=1800.0,
+    )
     with (
         mock.patch("loregarden.services.follow_main.settings", fake),
         mock.patch("loregarden.services.self_improve_restart.settings", fake),
@@ -200,6 +217,39 @@ def test_in_flight_work_holds_a_server_pull_until_it_finishes(
     assert repos.head() == landed
 
 
+def test_a_reload_that_waited_for_nothing_still_starts_nothing_before_it(
+    db_session: Session, workspace: Workspace, repos: Repos
+):
+    """An agent started in the seconds before the process goes is one the reload kills."""
+    repos.land("server/app.py", "VERSION = 2\n")
+
+    assert _tick(db_session, workspace).state is FollowMainState.RELOADING
+    assert reload_hold.holds_starts()
+
+
+def test_a_running_tree_publish_holds_a_server_pull_until_it_finishes(
+    db_session: Session, workspace: Workspace, repos: Repos
+):
+    """2026-12-18 00:08Z: a reload cut lg-carry-product-817's publish mid land-verify;
+    a publish has no run row, so nothing here saw it running."""
+    root = make_ticket(db_session, workspace_id=workspace.id, external_id="lg-tree-1")
+    write_claim(db_session, root.id, workspace.id)
+    before = repos.head()
+    landed = repos.land("server/app.py", "VERSION = 2\n")
+
+    held = _tick(db_session, workspace)
+
+    assert held.state is FollowMainState.WAITING_FOR_IDLE
+    assert "tree_publishes: lg-tree-1" in held.detail
+    assert repos.head() == before
+    assert not repos.sentinel.exists()
+
+    drop_claim(db_session, root.id)
+
+    assert _tick(db_session, workspace).state is FollowMainState.RELOADING
+    assert repos.head() == landed
+
+
 @pytest.fixture(name="held_run")
 def held_run_fixture(db_session: Session, workspace: Workspace, repos: Repos):
     """A landed change that has waited long enough for new work to be held."""
@@ -207,7 +257,7 @@ def held_run_fixture(db_session: Session, workspace: Workspace, repos: Repos):
     repos.land("server/app.py", "VERSION = 2\n")
     with mock.patch.object(reload_hold, "_now", return_value=1_000.0):
         assert _tick(db_session, workspace).state is FollowMainState.WAITING_FOR_IDLE
-    with mock.patch.object(reload_hold, "_now", return_value=5_000.0):
+    with mock.patch.object(reload_hold, "_now", return_value=8_200.0):
         status = _tick(db_session, workspace)
         assert status.state is FollowMainState.HOLDING
         assert reload_hold.holds_starts()
@@ -277,20 +327,6 @@ def test_a_failed_fetch_reports_the_fetch_and_reads_nothing_else(
     reads.assert_not_called()
 
 
-def test_a_prompt_waiting_on_a_person_ends_the_hold_and_says_so(
-    db_session: Session, workspace: Workspace, held_run
-):
-    held_run.status = RunStatus.AWAITING_PERMISSION
-    db_session.add(held_run)
-    db_session.commit()
-
-    status = _tick(db_session, workspace)
-
-    assert status.state is FollowMainState.WAITING_FOR_IDLE
-    assert held_run.run_code in status.detail
-    assert not reload_hold.holds_starts()
-
-
 def test_a_pulled_change_waiting_to_reload_is_held_for_too(
     db_session: Session, workspace: Workspace, repos: Repos
 ):
@@ -301,7 +337,7 @@ def test_a_pulled_change_waiting_to_reload_is_held_for_too(
     with mock.patch.object(reload_hold, "_now", return_value=1_000.0):
         _tick(db_session, workspace)
 
-    with mock.patch.object(reload_hold, "_now", return_value=5_000.0):
+    with mock.patch.object(reload_hold, "_now", return_value=8_200.0):
         assert _tick(db_session, workspace).state is FollowMainState.HOLDING
 
 
@@ -476,3 +512,316 @@ def test_a_checkout_with_no_client_is_not_judged(
     repos.land("docs/notes.md", "more notes\n")
 
     assert _tick(db_session, workspace).state is FollowMainState.PULLED
+
+
+def _outside_work(session: Session, workspace: Workspace, *, quiet_for: timedelta) -> None:
+    """An external Claude Code session holding a verify stage, last heard `quiet_for` ago.
+
+    The shape of orch_6868b8 on lg-milestone-that-776: an external_mcp
+    orchestration, its external-harness agent run, and the ticket's stage RUNNING.
+    """
+    heard = datetime.now(timezone.utc) - quiet_for
+    ticket = make_ticket(
+        session,
+        workspace_id=workspace.id,
+        external_id="lg-outside-1",
+        state=TicketState.IN_PROGRESS,
+    )
+    ticket.workflow_stage_key = "verify"
+    ticket.workflow_stage_status = StageStatus.RUNNING
+    orch = make_orchestration_run(
+        session, workspace_id=workspace.id, ticket_id=ticket.id, run_code="orch_outside"
+    )
+    orch.status = OrchestrationRunStatus.RUNNING
+    orch.driver = OrchestrationDriver.EXTERNAL_MCP
+    orch.external_harness = ExternalHarness.CLAUDE_CODE
+    orch.started_at = heard
+    orch.last_seen_at = heard
+    session.add_all([ticket, orch])
+    session.commit()
+    make_agent_run(
+        session,
+        workspace_id=workspace.id,
+        ticket_id=ticket.id,
+        run_code="run_outside",
+        orchestration_run_id=orch.id,
+        stage_key="verify",
+        status=RunStatus.RUNNING,
+        external_harness=ExternalHarness.CLAUDE_CODE,
+        started_at=heard,
+    )
+
+
+def test_outside_work_silent_past_the_lease_does_not_hold_the_reload(
+    db_session: Session, workspace: Workspace, repos: Repos, caplog
+):
+    """A restart cannot kill work in another process; once it has gone quiet the reload goes."""
+    _outside_work(db_session, workspace, quiet_for=timedelta(hours=9))
+    landed = repos.land("server/app.py", "VERSION = 2\n")
+
+    status = _tick(db_session, workspace)
+
+    assert status.state is FollowMainState.RELOADING
+    assert repos.head() == landed
+    assert repos.sentinel.exists()
+    said = caplog.text
+    assert "without waiting for" in said
+    assert "run_outside runs outside this server and has been silent since" in said
+    assert "orch_outside runs outside this server" in said
+
+
+def test_outside_work_heard_within_the_lease_still_holds_the_reload(
+    db_session: Session, workspace: Workspace, repos: Repos
+):
+    """An external stage between two of its calls is not interrupted by a reload."""
+    before = repos.head()
+    _outside_work(db_session, workspace, quiet_for=timedelta(minutes=5))
+    repos.land("server/app.py", "VERSION = 2\n")
+
+    status = _tick(db_session, workspace)
+
+    assert status.state is FollowMainState.WAITING_FOR_IDLE
+    assert "active_agent_runs" in status.detail
+    assert "active_orchestrations" in status.detail
+    assert "running_workflow_stages" in status.detail
+    assert repos.head() == before
+    assert not repos.sentinel.exists()
+
+
+def _stalled_builtin_work(
+    session: Session, workspace: Workspace, *, quiet_for: timedelta, with_agent: bool
+) -> None:
+    """A builtin orchestration last heard `quiet_for` ago, with or without a live agent.
+
+    The shape of orch_9b17fc on 2026-12-13: RUNNING with its stage already done,
+    `last_seen_at` never moved past `started_at`, and no agent beneath it.
+    """
+    heard = datetime.now(timezone.utc) - quiet_for
+    ticket = make_ticket(
+        session,
+        workspace_id=workspace.id,
+        external_id="lg-stalled-1",
+        state=TicketState.IN_PROGRESS,
+    )
+    orch = make_orchestration_run(
+        session, workspace_id=workspace.id, ticket_id=ticket.id, run_code="orch_stalled"
+    )
+    orch.status = OrchestrationRunStatus.RUNNING
+    orch.driver = OrchestrationDriver.BUILTIN_AUTOPILOT
+    orch.started_at = heard
+    orch.last_seen_at = heard
+    session.add_all([ticket, orch])
+    session.commit()
+    if with_agent:
+        make_agent_run(
+            session,
+            workspace_id=workspace.id,
+            ticket_id=ticket.id,
+            run_code="run_stalled",
+            orchestration_run_id=orch.id,
+            stage_key="implement",
+            status=RunStatus.RUNNING,
+            started_at=heard,
+        )
+
+
+def test_a_builtin_driver_that_stopped_advancing_does_not_hold_the_reload(
+    db_session: Session, workspace: Workspace, repos: Repos, caplog
+):
+    """The reload is what clears it, so waiting on it idles every lane for nothing."""
+    _stalled_builtin_work(db_session, workspace, quiet_for=timedelta(hours=1), with_agent=False)
+    landed = repos.land("server/app.py", "VERSION = 2\n")
+
+    status = _tick(db_session, workspace)
+
+    assert status.state is FollowMainState.RELOADING
+    assert repos.head() == landed
+    assert repos.sentinel.exists()
+    assert "orch_stalled its driver has stopped advancing it" in caplog.text
+
+
+def test_a_builtin_run_with_an_agent_working_under_it_still_holds_the_reload(
+    db_session: Session, workspace: Workspace, repos: Repos
+):
+    """A long stage renews nothing; its agent is the liveness, and a reload would kill it."""
+    before = repos.head()
+    _stalled_builtin_work(db_session, workspace, quiet_for=timedelta(hours=1), with_agent=True)
+    repos.land("server/app.py", "VERSION = 2\n")
+
+    status = _tick(db_session, workspace)
+
+    assert status.state is FollowMainState.WAITING_FOR_IDLE
+    assert "active_orchestrations" in status.detail
+    assert repos.head() == before
+    assert not repos.sentinel.exists()
+
+
+def test_silent_outside_work_does_not_excuse_work_this_server_runs(
+    db_session: Session, workspace: Workspace, repos: Repos
+):
+    _outside_work(db_session, workspace, quiet_for=timedelta(hours=9))
+    make_agent_run(
+        db_session, workspace_id=workspace.id, run_code="run_here", status=RunStatus.RUNNING
+    )
+    repos.land("server/app.py", "VERSION = 2\n")
+
+    status = _tick(db_session, workspace)
+
+    assert status.state is FollowMainState.WAITING_FOR_IDLE
+    assert "active_agent_runs" in status.detail
+    assert "active_orchestrations" not in status.detail
+    assert "running_workflow_stages" not in status.detail
+
+
+def test_a_wait_keeps_the_moment_it_began(db_session: Session, workspace: Workspace, repos: Repos):
+    run = make_agent_run(db_session, workspace_id=workspace.id, status=RunStatus.RUNNING)
+    repos.land("server/app.py", "VERSION = 2\n")
+    first = _tick(db_session, workspace)
+    assert first.state is FollowMainState.WAITING_FOR_IDLE
+    assert first.waiting_since == first.at
+
+    with mock.patch.object(
+        follow_main, "datetime", mock.Mock(now=lambda tz: datetime(2099, 1, 1, tzinfo=tz))
+    ):
+        second = _tick(db_session, workspace)
+
+    assert second.at == "2099-01-01T00:00:00Z"
+    assert second.waiting_since == first.waiting_since
+    assert read_follow_status(repos.server).waiting_since == first.waiting_since
+
+    _finish(db_session, run)
+    assert _tick(db_session, workspace).waiting_since == ""
+
+
+def _waited(hours: float) -> str:
+    since = datetime.now(timezone.utc) - timedelta(hours=hours)
+    return since.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+@pytest.mark.parametrize(
+    ("hours", "expected"), [(0.25, DoctorStatus.PASS), (21.0, DoctorStatus.WARN)]
+)
+def test_a_wait_longer_than_a_whole_hold_is_a_doctor_warning(
+    db_session: Session, workspace: Workspace, repos: Repos, hours, expected
+):
+    """Past `follow_main_behind_warn_seconds` (30 min) behind main, the doctor says so."""
+    follow_main._record(
+        repos.server,
+        FollowStatus(
+            FollowMainState.WAITING_FOR_IDLE,
+            "main moved to abc; waiting for in-flight work to finish (active_agent_runs)",
+            head="abc",
+            at=_waited(0),
+            waiting_since=_waited(hours),
+        ),
+    )
+
+    finding = check_server_follows_main(db_session, workspace, repos.server)
+
+    assert finding.status is expected
+    if expected is DoctorStatus.WARN:
+        assert "has waited 21h" in finding.finding
+        assert "active_agent_runs" in finding.finding
+        assert finding.remediation
+
+
+# ---- the bound: the server reaches main however busy the machine is -------
+
+#: Half an hour, not the CI poll's two minutes, to keep the test fast: the bound
+#: is clock time, and a slower tick can only make the reload later, never earlier.
+TICK = 1800.0
+
+
+def _chat_turn(session: Session, workspace: Workspace, n: int):
+    return make_agent_run(
+        session,
+        workspace_id=workspace.id,
+        ticket_id=None,
+        run_code=f"run_chat{n}",
+        agent_id=TRIAGE_AGENT_ID,
+        stage_key=HOME_CHAT_STAGE_KEY,
+        status=RunStatus.RUNNING,
+    )
+
+
+@pytest.mark.parametrize("drain_after", [7200.0, 0.0], ids=["bounded", "unbounded-control"])
+def test_follow_main_reloads_within_the_bound_while_work_is_continuously_in_flight(
+    db_session: Session, workspace: Workspace, repos: Repos, drain_after: float
+):
+    """The 2026-12-15 shape: a driven stage always running, and Drive chat turns
+    starting and ending between ticks, each one ending the hold. The server sat
+    14 hours behind main. With the bound it reloads within drain-after + drain +
+    one tick; the control (no drain) shows the same traffic never lets it reload.
+    """
+    _stalled_builtin_work(db_session, workspace, quiet_for=timedelta(0), with_agent=True)
+    landed = repos.land("server/app.py", "VERSION = 2\n")
+    start = 1_000.0
+    window = real_settings.follow_main_drain_seconds
+    now = start
+    chat = None
+    reloaded_at = None
+    # Past the bounded case's deadline: the control must still be waiting there.
+    horizon = start + real_settings.follow_main_drain_after_seconds + window + 2 * TICK
+    # Nothing lands during the loop, so one fetch answers every tick.
+    fetched = follow_main.fetch_base(repos.server, "main")
+    with (
+        mock.patch.object(real_settings, "follow_main_drain_after_seconds", drain_after),
+        mock.patch.object(follow_main, "fetch_base", return_value=fetched),
+    ):
+        while now <= horizon and reloaded_at is None:
+            if chat is None:
+                chat = _chat_turn(db_session, workspace, int(now))
+            else:
+                _finish(db_session, chat)
+                chat = None
+            with mock.patch.object(reload_hold, "_now", return_value=now):
+                status = _tick(db_session, workspace)
+                held = reload_hold.holds_starts()
+            if status.state is FollowMainState.RELOADING:
+                reloaded_at = now
+                assert held, "work started now would be killed by the reload"
+            elif drain_after and now >= start + drain_after:
+                assert status.state is FollowMainState.HOLDING
+                assert held, "a chat turn ended the drain's hold"
+                assert "run_stalled" in status.detail
+            now += TICK
+
+    if not drain_after:
+        assert reloaded_at is None
+        assert not repos.sentinel.exists()
+        return
+    assert reloaded_at is not None
+    assert start + drain_after + window <= reloaded_at <= start + drain_after + window + TICK
+    assert repos.head() == landed
+    assert repos.sentinel.exists()
+
+
+def test_a_wait_names_what_is_holding_it(db_session: Session, workspace: Workspace, repos: Repos):
+    _stalled_builtin_work(db_session, workspace, quiet_for=timedelta(0), with_agent=True)
+    repos.land("server/app.py", "VERSION = 2\n")
+
+    status = _tick(db_session, workspace)
+
+    assert status.state is FollowMainState.WAITING_FOR_IDLE
+    assert "active_agent_runs: run_stalled" in status.detail
+    assert "active_orchestrations: orch_stalled" in status.detail
+
+
+def test_a_server_behind_main_past_the_threshold_warns_naming_the_holder(
+    db_session: Session, workspace: Workspace, repos: Repos
+):
+    _stalled_builtin_work(db_session, workspace, quiet_for=timedelta(0), with_agent=True)
+    repos.land("server/app.py", "VERSION = 2\n")
+    _tick(db_session, workspace)
+    recorded = read_follow_status(repos.server)
+    follow_main._record(
+        repos.server,
+        FollowStatus(recorded.state, recorded.detail, recorded.head, recorded.at, _waited(0.75)),
+    )
+
+    finding = check_server_follows_main(db_session, workspace, repos.server)
+
+    assert finding.status is DoctorStatus.WARN
+    assert "has waited 0h 45m" in finding.finding
+    assert "run_stalled" in finding.finding
+    assert "2h behind main" in finding.remediation

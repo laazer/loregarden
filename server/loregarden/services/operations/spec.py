@@ -52,6 +52,8 @@ class OperationId(StrEnum):
     ARTIFACT_DETAIL = "artifact_detail"
     #: The screenshots agents attached as evidence on one ticket, for chat's Artifacts tab.
     TICKET_VISUALS = "ticket_visuals"
+    #: One ticket's criteria with how each was answered for, for its Criteria card.
+    TICKET_CRITERIA = "ticket_criteria"
     #: Start a ticket's orchestration on the profile's driver, admitted to a lane.
     ORCHESTRATION_START = "orchestration_start"
     #: The calls a run makes back as it works (`run_callbacks.py`).
@@ -87,7 +89,13 @@ class OperationId(StrEnum):
     PLAN_AUTOPILOT_SET = "plan_autopilot_set"
     #: The Initiatives page's switch, which takes an initiative and nothing else.
     INITIATIVE_AUTOPILOT_SET = "initiative_autopilot_set"
+    #: The Finish card's Drive switch: wake the triage thread when the initiative stalls.
+    INITIATIVE_DRIVE_SET = "initiative_drive_set"
     INITIATIVE_WORK_START = "initiative_work_start"
+    #: An initiative's structure archetype, re-chosen by an explicit action
+    #: (`archetype.py`). The choice is recorded so it does not flip as pieces
+    #: are added, which is why it is an operation and not a patch field.
+    INITIATIVE_ARCHETYPE_SET = "initiative_archetype_set"
     INITIATIVE_NEEDS_PERSON = "initiative_needs_person"
     #: Cycles spent, and the appetite the blueprint is shaped to
     #: (`lg-cycles-one-2852`). The read is offered to agents on the plan tool;
@@ -120,8 +128,14 @@ class OperationId(StrEnum):
     FALLBACK_CHAIN = "fallback_chain"
     FALLBACK_CHAIN_SET = "fallback_chain_set"
     PROVIDER_UNAVAILABILITY_CLEAR = "provider_unavailability_clear"
+    #: How a workspace's fresh worktrees are provisioned (`worktree_setup_operations.py`).
+    WORKTREE_SETUP = "worktree_setup"
+    WORKTREE_SETUP_SET = "worktree_setup_set"
     #: Clear failed nightly canaries' tickets (`canary_purge_operations.py`).
     CANARY_PURGE = "canary_purge"
+    #: Remove a closed ticket's unlanded checkout on demand
+    #: (`ticket_checkout_release_operations.py`).
+    TICKET_CHECKOUT_RELEASE = "ticket_checkout_release"
     #: An agent's one-call answer about disk use; may start a scan.
     DISK_USAGE = "disk_usage"
     DISK_OVERVIEW = "disk_overview"
@@ -129,11 +143,33 @@ class OperationId(StrEnum):
     DISK_TREE = "disk_tree"
     #: Operator interventions per finished ticket, by cause (`intervention_operations.py`).
     INTERVENTION_METRIC = "intervention_metric"
+    #: A chat wait's log, for its card's log modal (`chat_wait_operations.py`).
+    CHAT_WAIT_LOG = "chat_wait_log"
+    #: A Home chat thread's older messages, for "Load earlier" (`chat_history_operations.py`).
+    CHAT_MESSAGES_BEFORE = "chat_messages_before"
+    #: Which archive a Home chat thread lives in, for a `/chat/<id>` link (`chat_history_operations.py`).
+    CHAT_THREAD_SCOPE = "chat_thread_scope"
+    #: An image a Home chat turn stores to show, and the page reading it (`chat_capture_operations.py`).
+    CHAT_CAPTURE_STORE = "chat_capture_store"
+    CHAT_CAPTURE = "chat_capture"
     #: Which commit the server booted on and the page loaded (`version_operations.py`).
     RUNNING_VERSION = "running_version"
+    #: Claude Code's interactive login, from Settings (`claude_login_operations.py`).
+    CLAUDE_LOGIN = "claude_login"
+    CLAUDE_LOGIN_START = "claude_login_start"
+    CLAUDE_LOGIN_CODE = "claude_login_code"
+    CLAUDE_LOGIN_CANCEL = "claude_login_cancel"
     #: Nightly canary history for the Workspaces table and a dashboard (`canary_operations.py`).
     CANARIES = "canaries"
     WORKSPACE_CANARIES = "workspace_canaries"
+    #: The operator's switch for every workspace's canary, from Settings (`canary_operations.py`).
+    CANARY_SETTING = "canary_setting"
+    CANARY_SETTING_SET = "canary_setting_set"
+    #: A workspace's test-time trend, for its Metrics page (`workspace_metrics_operations.py`).
+    WORKSPACE_METRICS = "workspace_metrics"
+    #: Whether a workspace's own dev server answers, for its dashboard's Preview
+    #: section (`workspace_preview_operations.py`).
+    WORKSPACE_PREVIEW_STATUS = "workspace_preview_status"
     #: The `loregarden_sync_github_issues` tool, dispatching on its action.
     GITHUB_ISSUES = "github_issues"
     GITHUB_ISSUE_LINK = "github_issue_link"
@@ -158,6 +194,9 @@ class OperationId(StrEnum):
     #: Bringing a tree's integration branch up to its base on request
     #: (`integration_branch_repairs.py`): what a conflict card needs.
     INTEGRATION_BRANCH_REPAIR = "integration_branch_repair"
+    #: Recording the base commit that delivered a ticket closed as already
+    #: shipped under another ticket (`delivery_operations.py`).
+    DELIVERY_RECORD = "delivery_record"
     #: A workflow agent's question, carried on past with a default
     #: (`operator_questions.py`), and the list a ticket shows of them.
     OPERATOR_QUESTION_ASK = "operator_question_ask"
@@ -178,6 +217,10 @@ class OperationId(StrEnum):
     REVIEW_LAUNCH = "review_launch"
     REVIEW_LAUNCH_STOP = "review_launch_stop"
     REVIEW_TRY = "review_try"
+    #: The Schedule page's waits: the board, and waking a parked ticket now
+    #: (`wait_operations.py`).
+    WAITING_BOARD = "waiting_board"
+    WAIT_WAKE = "wait_wake"
     REVIEW_PREVIEW_STATUS = "review_preview_status"
     REVIEW_PREVIEW_START = "review_preview_start"
     REVIEW_CAPTURE_PAGES = "review_capture_pages"
@@ -188,6 +231,36 @@ class OperationId(StrEnum):
     VISUAL_QA_RESULT_RECORD = "visual_qa_result_record"
     UX_ANSWERS_RECORD = "ux_answers_record"
     FIX_COVERAGE_RECORD = "fix_coverage_record"
+    #: What the detached-start path is holding right now: runs, workers,
+    #: engines (`detached_orchestration_operations.py`).
+    DETACHED_ORCHESTRATIONS = "detached_orchestrations"
+    FRICTION_RECORD = "friction_record"
+    #: The correctness twin of `FRICTION_RECORD`: a defect in work the pipeline
+    #: completed (`wrong_result_operations.py`). Two records, two tables, two
+    #: queries — neither reading the other's rows.
+    WRONG_RESULT_RECORD = "wrong_result_record"
+    #: Which ticket a chat turn's work belongs to, so the commit the rail
+    #: publishes carries that ticket's trailer (`chat_ticket_operations.py`).
+    CHAT_TURN_TICKET_DECLARE = "chat_turn_ticket_declare"
+    FRICTION_EVIDENCE_READ = "friction_evidence_read"
+    #: A defect seen again, recorded on the open ticket it was filed as
+    #: (`finding_occurrence_operations.py`).
+    FINDING_OCCURRENCE_RECORD = "finding_occurrence_record"
+
+    #: What the shared UI library already provides, read at decision time rather
+    #: than rendered into every prompt (`block_catalog_operations.py`).
+    BLOCK_CATALOG_READ = "block_catalog_read"
+
+    #: A stage run finding code through the index and spending its document
+    #: budget (`retrieval_operations.py`).
+    CODE_RETRIEVE = "code_retrieve"
+
+    #: A ticket tree Baxter proposed in a chat, and the operator's review of it
+    #: (`ticket_plan_operations.py`): propose, read, edit, create.
+    TICKET_PLAN_PROPOSE = "ticket_plan_propose"
+    TICKET_PLAN_READ = "ticket_plan_read"
+    TICKET_PLAN_DRAFT_UPDATE = "ticket_plan_draft_update"
+    TICKET_PLAN_COMMIT = "ticket_plan_commit"
 
 
 @dataclass(frozen=True)

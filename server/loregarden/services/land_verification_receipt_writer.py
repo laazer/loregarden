@@ -2,7 +2,7 @@
 
 The receipt (`ArtifactKind.LAND_VERIFICATION`) is read as PROOF by three
 consumers that judge the agent whose landing it describes —
-`land_verification_coverage.covered_landings`, `landing_status._refusals` and
+`land_verification_invariant.covered_landings`, `landing_status._refusals` and
 `landing_refused.recent_refusals` — and none of them checks who wrote the row.
 `artifact_kind_owners.refuse_if_writer_owned` at the artifact doors is the
 prevention (lg-milestone-that-1423); this is the backstop that reports a row
@@ -120,7 +120,7 @@ def _receipts_no_service_wrote(session: Session) -> list[Violation]:
     discriminator itself, in the `where`.
 
     Named columns rather than whole `Artifact` entities, in the shape
-    `invariant_registry._landed_without_a_verified_suite` already uses for this
+    `land_verification_invariant._landed_without_a_verified_suite` already uses for this
     same kind and column: one violation is one ROW, and the only body this reads
     into Python belongs to a row it is about to report.
     """

@@ -3,9 +3,10 @@
 `AgentRun.failure_kind` arrived with one writer, the integration merge turn;
 426 of 509 failed runs on the live database (2026-11-18) carried none, so a
 usage limit, a checkout conflict and a broken test all read the same. These
-tests hold the seam that closes it: `set_run_status` is the only place a run's
-status becomes FAILED, and the enumeration below fails a writer that goes
-around it.
+tests hold the seam that closes it: `run_state` is the only place a run's
+status is written, and it stamps the kind with FAILED;
+`test_run_state.py::test_no_module_writes_run_status_directly` fails a writer
+that goes around it, and the writers below must keep reaching it.
 """
 
 from __future__ import annotations
@@ -15,10 +16,11 @@ import pathlib
 
 import pytest
 from loregarden.models.domain import AgentRun, BlockKind, RunStatus
-from loregarden.services import run_failure
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.pre_spawn_failure_invariant import PRE_SPAWN_FAILURES_ARE_NOT_WORK
-from loregarden.services.run_failure import (
+from loregarden.services.runs import run_failure, run_state
+from loregarden.services.runs.run_errors import RECOVERED_FROM_STDOUT_PREFIX
+from loregarden.services.runs.run_failure import (
     CHECKOUT_FAILED_PREFIX,
     PRE_SPAWN_FAILURE_PREFIXES,
     RUN_SETUP_FAILED_PREFIX,
@@ -27,9 +29,8 @@ from loregarden.services.run_failure import (
     UNKNOWN_WORKSPACE_PREFIX,
     WORKSPACE_MISSING_PREFIX,
     classify_run_failure,
-    set_run_status,
 )
-from loregarden.services.run_failure_invariant import (
+from loregarden.services.runs.run_failure_invariant import (
     FAILED_RUNS_HAVE_A_FAILURE_KIND,
     classify_failed_runs,
     failed_runs_without_a_kind,
@@ -39,21 +40,19 @@ from tests.factories import make_agent_run, make_workspace
 from tests.source_ast import parse_path, parse_source
 
 _SOURCE_ROOT = pathlib.Path(__file__).resolve().parents[1] / "loregarden"
-_HELPER = "services/run_failure.py"
 
 #: Every function that settles a run as FAILED itself (rather than handing a
-#: FAILED result to `complete_run`). Each must reach `set_run_status`.
+#: FAILED result to `complete_run`). Each must reach `run_state`. The permission
+#: bridge's rejection and scope denial hand theirs over now (lg-workflow-integrity-3266).
 _KNOWN_WRITERS = (
-    ("agents/executors/permission_bridge.py", "_fail_after_rejection"),
-    ("agents/executors/permission_bridge.py", "_scope_denial_result"),
     ("services/agent_turn_runner.py", "_finish_run"),
-    ("services/baxter_chat_run_service.py", "_settle"),
-    ("services/branch_triage_run_service.py", "_settle"),
+    # Home chat's and branch triage's `_settle` end their turn's run through this.
+    ("services/chat_turn_run.py", "settle_turn_run"),
     ("services/integration_merge_agent.py", "_finish_run"),
     ("services/orchestration.py", "complete_run"),
-    ("services/run_resupervise.py", "_complete"),
+    ("services/runs/run_resupervise.py", "_complete"),
     # The chat reapers and the triage cancel fail their runs through this.
-    ("services/run_failure.py", "fail_run_in_place"),
+    ("services/runs/run_state.py", "fail_run_in_place"),
     ("services/triage_run_service.py", "_finish"),
     ("services/triage_run_service.py", "execute_triage_turn_background"),
 )
@@ -69,102 +68,8 @@ def _mentions_failed(node: ast.AST) -> bool:
     )
 
 
-def _run_status_names(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
-    """Names in `fn` that may hold RunStatus.FAILED: RunStatus parameters, and
-    locals assigned from an expression naming FAILED."""
-    params = fn.args.args + fn.args.kwonlyargs + fn.args.posonlyargs
-    names = {
-        a.arg
-        for a in params
-        if a.annotation is not None and ast.unparse(a.annotation) == "RunStatus"
-    }
-    for node in ast.walk(fn):
-        if isinstance(node, ast.Assign) and _mentions_failed(node.value):
-            names |= {t.id for t in node.targets if isinstance(t, ast.Name)}
-    return names
-
-
-def failed_status_writes(tree: ast.Module) -> list[str]:
-    """Every place `tree` may write RunStatus.FAILED onto a row.
-
-    Four shapes: `x.status = <FAILED or a RunStatus variable>`,
-    `AgentRun(status=RunStatus.FAILED)`, and `.values(status=RunStatus.FAILED)`
-    on a bulk update. `complete_run(status=...)` and result objects carrying a
-    status are not writes; `complete_run` is, and is enumerated.
-    """
-    found: list[str] = []
-    for fn in ast.walk(tree):
-        if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            continue
-        variables = _run_status_names(fn)
-        for node in ast.walk(fn):
-            if isinstance(node, ast.Assign):
-                for target in node.targets:
-                    if not (isinstance(target, ast.Attribute) and target.attr == "status"):
-                        continue
-                    value = node.value
-                    if _mentions_failed(value) or (
-                        isinstance(value, ast.Name) and value.id in variables
-                    ):
-                        found.append(f"{fn.name}:{node.lineno}")
-            elif isinstance(node, ast.Call):
-                called = (
-                    node.func.attr
-                    if isinstance(node.func, ast.Attribute)
-                    else getattr(node.func, "id", "")
-                )
-                if called in {"AgentRun", "values"} and any(
-                    kw.arg == "status" and _mentions_failed(kw.value) for kw in node.keywords
-                ):
-                    found.append(f"{fn.name}:{node.lineno}")
-    return found
-
-
 def _parse(relative: str) -> ast.Module:
     return parse_path(_SOURCE_ROOT / relative)
-
-
-@pytest.fixture(name="trees", scope="module")
-def trees_fixture() -> dict[str, ast.Module]:
-    """Every server module, parsed once: the parse is most of this file's time."""
-    return {
-        path.relative_to(_SOURCE_ROOT).as_posix(): _parse(path.relative_to(_SOURCE_ROOT).as_posix())
-        for path in sorted(_SOURCE_ROOT.rglob("*.py"))
-    }
-
-
-def test_no_writer_sets_a_failed_status_around_set_run_status(trees: dict[str, ast.Module]):
-    offenders = {
-        relative: writes
-        for relative, tree in trees.items()
-        if relative != _HELPER and (writes := failed_status_writes(tree))
-    }
-    assert not offenders, (
-        "These write a FAILED status directly; route them through "
-        f"run_failure.set_run_status so the run gets its failure_kind: {offenders}"
-    )
-
-
-def test_the_scan_sees_the_helpers_own_write():
-    """A scan that finds nothing anywhere proves nothing; it must see this one."""
-    writes = failed_status_writes(_parse(_HELPER))
-    assert [w.split(":")[0] for w in writes] == ["set_run_status"], writes
-
-
-@pytest.mark.parametrize(
-    "source",
-    [
-        "def f(run):\n    run.status = RunStatus.FAILED\n",
-        "def f(run, ok):\n    run.status = RunStatus.SUCCEEDED if ok else RunStatus.FAILED\n",
-        "def f(run, status: RunStatus):\n    run.status = status\n",
-        "def f(run, code):\n    s = RunStatus.FAILED if code else RunStatus.SUCCEEDED\n"
-        "    run.status = s\n",
-        "def f():\n    return AgentRun(status=RunStatus.FAILED)\n",
-        "def f(q):\n    return q.values(status=RunStatus.FAILED)\n",
-    ],
-)
-def test_the_scan_catches_each_shape_of_direct_write(source: str):
-    assert failed_status_writes(parse_source(source)), source
 
 
 @pytest.mark.parametrize(("relative", "function"), _KNOWN_WRITERS)
@@ -180,7 +85,9 @@ def test_every_known_writer_goes_through_the_helper(relative: str, function: str
         for sub in ast.walk(fn)
         if isinstance(sub, ast.Call)
     }
-    assert "set_run_status" in called, f"{relative}::{function} no longer sets a run's status"
+    assert called & {"transition", "settle", "stamp_claimed", "fail_run_in_place"}, (
+        f"{relative}::{function} no longer sets a run's status"
+    )
 
 
 # Real failure text, as stored on the live database's failed runs.
@@ -253,15 +160,27 @@ def test_failure_text_classifies_by_who_failed(text: str, kind: BlockKind):
     assert classify_run_failure(text) is kind
 
 
-def test_set_run_status_clears_the_kind_off_a_non_failure():
-    run = AgentRun(run_code="r", workspace_id="w", agent_id="a", failure_kind=BlockKind.WORK)
-    set_run_status(run, RunStatus.SUCCEEDED, failure_text="usage limit")
+def test_a_transition_clears_the_kind_off_a_non_failure():
+    run = AgentRun(
+        run_code="r",
+        workspace_id="w",
+        agent_id="a",
+        status=RunStatus.RUNNING,
+        failure_kind=BlockKind.WORK,
+    )
+    run_state.transition(run, RunStatus.SUCCEEDED, caller="test", failure_text="usage limit")
     assert run.failure_kind is None
 
 
 def test_an_explicit_kind_wins_over_the_text():
-    run = AgentRun(run_code="r", workspace_id="w", agent_id="a")
-    set_run_status(run, RunStatus.FAILED, failure_text="usage limit", failure_kind=BlockKind.WORK)
+    run = AgentRun(run_code="r", workspace_id="w", agent_id="a", status=RunStatus.RUNNING)
+    run_state.transition(
+        run,
+        RunStatus.FAILED,
+        caller="test",
+        failure_text="usage limit",
+        failure_kind=BlockKind.WORK,
+    )
     assert run.failure_kind is BlockKind.WORK
 
 
@@ -299,6 +218,45 @@ def test_complete_run_classifies_the_recovered_reason(db_session: Session, runni
         advance_workflow=False,
     )
     assert db_session.get(AgentRun, running_run.id).failure_kind is BlockKind.HARNESS
+
+
+#: The Claude CLI's final stream-json line on all six 2026-12-14 canary runs,
+#: verbatim but for the session and uuid. Everything is zero and the refusal is
+#: the `result` field, after `usage` and `modelUsage`.
+CLAUDE_WEEKLY_LIMIT_RESULT = (
+    '{"is_error":true,"duration_api_ms":0,"num_turns":1,"stop_reason":"stop_sequence",'
+    '"session_id":"00000000-0000-0000-0000-000000000000","total_cost_usd":0,"usage":'
+    '{"output_tokens_details":{"thinking_tokens":0},"input_tokens":0,'
+    '"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":0,'
+    '"server_tool_use":{"web_search_requests":0,"web_fetch_requests":0},'
+    '"service_tier":"standard","cache_creation":{"ephemeral_1h_input_tokens":0,'
+    '"ephemeral_5m_input_tokens":0},"inference_geo":"","iterations":[],"speed":"standard"},'
+    '"modelUsage":{},"permission_denials":[],"terminal_reason":"api_error",'
+    '"fast_mode_state":"off","fast_mode_disabled_reason":"sdk_opt_in_required",'
+    '"subtype":"success","api_error_status":429,'
+    '"result":"You\'ve hit your weekly limit \u00b7 resets Dec 17 at 5pm (America/New_York)",'
+    '"type":"result","duration_ms":335,"uuid":"00000000-0000-0000-0000-000000000001"}'
+)
+
+
+def test_a_claude_weekly_limit_recovered_from_stdout_is_harness(db_session: Session, running_run):
+    """It read as WORK, so the fallback chain skipped it as not the provider's."""
+    OrchestrationService(db_session).complete_run(
+        running_run,
+        status=RunStatus.FAILED,
+        stdout=f'{{"type":"system"}}\n{CLAUDE_WEEKLY_LIMIT_RESULT}\n',
+        stderr="",
+        advance_workflow=False,
+    )
+    stored = db_session.get(AgentRun, running_run.id)
+    assert stored.stderr.startswith(RECOVERED_FROM_STDOUT_PREFIX)
+    assert stored.failure_kind is BlockKind.HARNESS
+
+
+def test_agent_prose_naming_a_limit_with_no_reset_stays_work():
+    """The recovered tail can be the agent's words; without a reset window it is not a refusal."""
+    text = f"{RECOVERED_FROM_STDOUT_PREFIX}I added handling for the weekly limit to the client."
+    assert classify_run_failure(text) is BlockKind.WORK
 
 
 def test_a_succeeded_run_has_no_kind(db_session: Session, running_run):
@@ -361,7 +319,7 @@ def test_the_repair_rechecks_a_run_that_moved_since_detection(db_session: Sessio
 
 def test_the_invariant_is_registered_as_a_defect():
     assert FAILED_RUNS_HAVE_A_FAILURE_KIND.prevented_by.endswith(
-        "::test_no_writer_sets_a_failed_status_around_set_run_status"
+        "::test_no_module_writes_run_status_directly"
     )
 
 

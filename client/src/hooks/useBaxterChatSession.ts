@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { replaceEqualDeep, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo } from "react";
 
 import { ApiError, api, type Approval, type BaxterChatSnapshot, type WorkspaceRuntimeSettings } from "../api/client";
@@ -9,6 +9,7 @@ import { isRunStatusBusy } from "../lib/chatSession";
 import { DEFAULT_RUNTIME } from "../lib/runtimeSettings";
 import { useUiStore } from "../state/uiStore";
 import { unpublishedCommitsRefusal, type ChatDeleteOutcome } from "../lib/chatDeleteRefusal";
+import { mergeChatSnapshot, prependEarlierPage } from "../lib/chatHistoryWindow";
 
 export interface BaxterChatSessionBinding extends ChatSession {
   /** The open thread's server id, or "" before the first message creates one. */
@@ -55,12 +56,25 @@ export interface BaxterChatSessionBinding extends ChatSession {
   isSettingMode: boolean;
 }
 
+/**
+ * Every write of a thread's snapshot goes through this, polls and mutation
+ * responses alike, so the older pages only the cache holds survive it. Then the
+ * usual structural sharing, so unchanged messages keep their identity.
+ */
+function keepEarlierPages(prev: unknown, next: unknown): unknown {
+  return replaceEqualDeep(
+    prev,
+    mergeChatSnapshot(prev as BaxterChatSnapshot | undefined, next as BaxterChatSnapshot),
+  );
+}
+
 /** What one turn carries: its text, an optional skill, its files, and what it answers. */
 interface TurnRequest {
   content: string;
   skill?: string;
   files?: File[];
   answersQuestion?: string;
+  queueIfBusy?: boolean;
 }
 
 /**
@@ -74,14 +88,14 @@ interface TurnRequest {
 async function postTurn(
   scope: string,
   sessionId: string,
-  { content, skill = "", files = [], answersQuestion }: TurnRequest,
+  { content, skill = "", files = [], answersQuestion, queueIfBusy = false }: TurnRequest,
 ) {
   const attachmentIds: string[] = [];
   for (const file of files) {
     const stored = await api.uploadBaxterChatAttachment(scope, sessionId, file);
     attachmentIds.push(stored.id);
   }
-  return api.sendBaxterChatMessage(scope, sessionId, content, skill, attachmentIds, answersQuestion);
+  return api.sendBaxterChatMessage(scope, sessionId, content, skill, attachmentIds, answersQuestion, queueIfBusy);
 }
 
 /** What one fork asks for: where to cut, and an optional first turn on the branch. */
@@ -91,6 +105,8 @@ interface ForkRequest {
 }
 
 /** Keyed by chat scope (`lib/chatScope`): each scope is its own archive. */
+const NO_SLUGS: readonly string[] = [];
+
 export function baxterChatSessionsKey(scope: string) {
   return ["baxter-chat-sessions", scope] as const;
 }
@@ -120,10 +136,22 @@ export function baxterChatSessionKey(scope: string, sessionId: string) {
  * switch the other's. Those callers use `useBaxterChatSessionAt` and hold the
  * id themselves.
  */
-export function useBaxterChatSession(scope: string): BaxterChatSessionBinding {
+export function useBaxterChatSession(
+  scope: string,
+  options: BaxterChatSessionOptions = {},
+): BaxterChatSessionBinding {
   const sessionId = useUiStore((s) => s.baxterChatSessionId);
   const setSessionId = useUiStore((s) => s.setBaxterChatSessionId);
-  return useBaxterChatSessionAt(scope, sessionId, setSessionId);
+  return useBaxterChatSessionAt(scope, sessionId, setSessionId, options);
+}
+
+export interface BaxterChatSessionOptions {
+  /**
+   * Workspaces a thread this hook creates is focused on, sent as
+   * `workspace_slugs` with the create (the composer's workspace picker).
+   * Empty creates the archive's plain thread.
+   */
+  newChatWorkspaceSlugs?: readonly string[];
 }
 
 /**
@@ -140,8 +168,15 @@ export function useBaxterChatSessionAt(
   scope: string,
   sessionId: string,
   setSessionId: (id: string) => void,
+  { newChatWorkspaceSlugs = NO_SLUGS }: BaxterChatSessionOptions = {},
 ): BaxterChatSessionBinding {
   const qc = useQueryClient();
+  // Every create goes through here, so no path can open a thread without the
+  // workspaces the operator picked for it.
+  const createThread = () =>
+    newChatWorkspaceSlugs.length
+      ? api.createBaxterChatSession(scope, "", [...newChatWorkspaceSlugs])
+      : api.createBaxterChatSession(scope);
 
   const enabled = Boolean(scope && sessionId);
   const queryKey = useMemo(
@@ -162,6 +197,7 @@ export function useBaxterChatSessionAt(
       return 10_000;
     },
     retry: false,
+    structuralSharing: keepEarlierPages,
   });
 
   // A thread deleted elsewhere (or a stale id from a previous database) must not
@@ -181,7 +217,7 @@ export function useBaxterChatSessionAt(
     mutationFn: async (turn: TurnRequest) => {
       let id = sessionId;
       if (!id) {
-        const created = await api.createBaxterChatSession(scope);
+        const created = await createThread();
         id = created.id;
         setSessionId(id);
       }
@@ -205,7 +241,7 @@ export function useBaxterChatSessionAt(
   const sendInNewChat = useMutation({
     meta: { errorTitle: "Send message" },
     mutationFn: async ({ content, files }: { content: string; files?: File[] }) => {
-      const created = await api.createBaxterChatSession(scope);
+      const created = await createThread();
       setSessionId(created.id);
       return postTurn(scope, created.id, { content, files });
     },
@@ -276,6 +312,20 @@ export function useBaxterChatSessionAt(
     },
   });
 
+  const loadEarlier = useMutation({
+    meta: { errorTitle: "Load earlier messages" },
+    mutationFn: async () => {
+      const before = qc.getQueryData<BaxterChatSnapshot>(queryKey)?.messages[0]?.id;
+      if (!before) throw new Error("No loaded messages to page back from");
+      return { before, page: await api.baxterChatMessagesBefore(scope, sessionId, before) };
+    },
+    onSuccess: ({ before, page }) => {
+      qc.setQueryData<BaxterChatSnapshot>(queryKey, (current) =>
+        prependEarlierPage(current, before, page),
+      );
+    },
+  });
+
   const stopTurn = useMutation({
     meta: { errorTitle: "Stop turn" },
     mutationFn: async () => {
@@ -296,7 +346,7 @@ export function useBaxterChatSessionAt(
     mutationFn: async (runtime: WorkspaceRuntimeSettings) => {
       let id = sessionId;
       if (!id) {
-        const created = await api.createBaxterChatSession(scope);
+        const created = await createThread();
         id = created.id;
         setSessionId(id);
         qc.setQueryData(baxterChatSessionKey(scope, id), created);
@@ -321,7 +371,7 @@ export function useBaxterChatSessionAt(
     mutationFn: async (mode: BaxterChatThreadMode) => {
       let id = sessionId;
       if (!id) {
-        const created = await api.createBaxterChatSession(scope);
+        const created = await createThread();
         id = created.id;
         setSessionId(id);
         invalidateArchive();
@@ -363,6 +413,7 @@ export function useBaxterChatSessionAt(
       isRunStatusBusy(snapshot.data?.run_status) ||
       sendMessage.isPending ||
       sendInNewChat.isPending,
+    isSending: sendMessage.isPending || sendInNewChat.isPending,
     runStatus: snapshot.data?.run_status,
     wait: snapshot.data?.wait ?? null,
     activeTurnId: snapshot.data?.active_turn_id ?? null,
@@ -383,7 +434,9 @@ export function useBaxterChatSessionAt(
         skill: options?.skill,
         files: options?.files,
         answersQuestion: options?.answersQuestion,
+        queueIfBusy: options?.queueIfBusy,
       }),
+    queuesWhileBusy: true,
     sendInNewChat: (content: string, options) =>
       sendInNewChat.mutateAsync({ content, files: options?.files }),
     forkSession: (body = "") => forkSession.mutateAsync({ body }),
@@ -405,5 +458,12 @@ export function useBaxterChatSessionAt(
     mode: snapshot.data?.mode ?? "general",
     setMode: (mode) => saveMode.mutateAsync(mode),
     isSettingMode: saveMode.isPending,
+    earlierHistory: snapshot.data?.earlier_count
+      ? {
+          count: snapshot.data.earlier_count,
+          loading: loadEarlier.isPending,
+          load: () => loadEarlier.mutate(),
+        }
+      : undefined,
   };
 }

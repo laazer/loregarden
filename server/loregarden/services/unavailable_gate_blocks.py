@@ -15,7 +15,6 @@ attempt, whose block is its own.
 
 from __future__ import annotations
 
-import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -30,11 +29,9 @@ from loregarden.models.domain import (
     Ticket,
     TicketState,
 )
-from loregarden.services.orchestrator_decisions import record_orchestrator_decision
+from loregarden.services.harness_refile import refile_work_blocks_as_harness
 from pydantic import BaseModel
 from sqlmodel import Session, col, select
-
-logger = logging.getLogger(__name__)
 
 
 class _GatePayload(BaseModel):
@@ -113,29 +110,10 @@ def work_blocks_from_unavailable_gates(session: Session) -> list[MisfiledBlock]:
 
 def refile_as_harness(session: Session, ticket_ids: Sequence[str]) -> int:
     """Re-file each still-misfiled block as HARNESS, saying so in its history."""
-    wanted = set(ticket_ids)
-    refiled = 0
-    for block in work_blocks_from_unavailable_gates(session):
-        if block.ticket.id not in wanted:
-            continue
-        block.ticket.block_kind = BlockKind.HARNESS
-        session.add(block.ticket)
-        record_orchestrator_decision(
-            session,
-            block.ticket,
-            decision=OrchestratorDecision.CLASSIFIED_BLOCK,
-            stage_key=block.stage_key,
-            reason=(
-                f"Block on '{block.stage_key}' re-filed as harness: the gate there never "
-                "ran, so it found nothing in the work."
-            ),
-            evidence={"block_kind": BlockKind.HARNESS.value, "was": BlockKind.WORK.value},
-        )
-        logger.warning(
-            "Re-filed %s's block on '%s' from work to harness: its gate never ran",
-            block.ticket.external_id or block.ticket.id,
-            block.stage_key,
-        )
-        refiled += 1
-    session.commit()
-    return refiled
+    return refile_work_blocks_as_harness(
+        session,
+        work_blocks_from_unavailable_gates(session),
+        ticket_ids,
+        because="the gate there never ran, so it found nothing in the work.",
+        log_cause="its gate never ran",
+    )

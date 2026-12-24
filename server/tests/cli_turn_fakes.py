@@ -9,7 +9,7 @@ caller module sits above it and would pass with the bug in place.
 
 `claude_stream` is the real shape, not an invented one: the event bodies were
 captured on 2026-11-12 from `claude -p --verbose --include-partial-messages
---output-format stream-json`, built by `_claude_triage_invocation` itself, and
+--output-format stream-json`, built by `claude_triage_invocation` itself, and
 `agents.run_usage.parse_run_usage` was run over that capture and returned
 model `claude-sonnet-5` with input/output/cache token counts (MEASURED). Only
 the reply text, the model id and the token figures are parameterised.

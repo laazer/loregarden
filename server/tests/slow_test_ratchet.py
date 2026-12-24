@@ -192,7 +192,6 @@ INHERITED: frozenset[str] = frozenset(
         "tests/test_reload_hold.py::test_the_server_is_idle_once_the_ticket_has_yielded",  # 3.22s
         "tests/test_run_failure_kind.py::test_every_known_writer_goes_through_the_helper[services/triage_run_service.py-_finish]",  # 4.53s
         "tests/test_run_failure_kind.py::test_every_known_writer_goes_through_the_helper[services/triage_run_service.py-cancel_triage_turn]",  # 5.89s
-        "tests/test_run_failure_kind.py::test_no_writer_sets_a_failed_status_around_set_run_status",  # 8.57s
         "tests/test_run_resupervise.py::test_a_reattached_run_records_its_git_evidence",  # 4.32s
         "tests/test_run_resupervise.py::test_an_unparseable_exit_code_fails_the_run_the_same_way",  # 3.57s
         "tests/test_run_supervision.py::test_no_module_enters_run_capacity_outside_supervised",  # 3.77s

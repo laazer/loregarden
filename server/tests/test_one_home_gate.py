@@ -207,7 +207,7 @@ def test_a_home_is_exempt_only_from_its_own_rule(tmp_path):
 def test_tests_are_not_graded():
     assert checker._is_test(Path("server/tests/test_anything.py"))
     assert checker._is_test(Path("server/conftest.py"))
-    assert not checker._is_test(Path("server/loregarden/services/run_service.py"))
+    assert not checker._is_test(Path("server/loregarden/services/runs/run_service.py"))
 
 
 def test_a_waiver_with_a_reason_passes(tmp_path):

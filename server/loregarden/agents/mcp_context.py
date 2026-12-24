@@ -420,7 +420,7 @@ def loregarden_mcp_cli_config_json(
     `orchestrated` marks this config as belonging to a run Loregarden itself
     supervises (see `execute_tool`'s docstring in `mcp/tools.py`) — set it only for
     invocations built by `agents.cli_adapters.resolve_cli_invocation`, never for a
-    human terminal handoff or Ticket Studio chat. `run_id` names that run, so a
+    human terminal handoff or an operator chat. `run_id` names that run, so a
     memory the agent writes records it as its `origin_ref`.
 
     ``granted_servers`` restricts the registered servers to an agent's own grant.
@@ -894,7 +894,7 @@ def build_mcp_run_context(
     """The control-plane block of a stage prompt, in ``adapter``'s call syntax.
 
     ``offer_stage_ask`` is False for a judging stage, which the ask tool refuses
-    (`services.stage_ask`): telling it about the tool would invite a refusal.
+    (`services.stages.stage_ask`): telling it about the tool would invite a refusal.
     """
     form = tool_call_form(transport, adapter)
     lines = [
@@ -945,6 +945,13 @@ def build_mcp_run_context(
             "the orchestrator / autopilot. To stop on something you cannot get past, "
             "report `blocked` with its `blocked_kind` in the stage report. Attach detail with "
             f"{tool_reference('loregarden_attach_artifact', form)} when needed.",
+            "",
+            "## Friction",
+            "Friction is something that keeps forcing a person to step in: a retry, a "
+            "force-release, a command substituted by hand, a re-queue the system should have "
+            "done. When you meet it, or stand in for that person, file it once with "
+            f"{tool_reference('loregarden_record_friction', form)}, naming the loop in one "
+            "sentence you would write the same way next time.",
             "",
             *_artifact_section_lines(workspace, form),
             "",

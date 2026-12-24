@@ -21,15 +21,15 @@ from loregarden.models.domain import (
     DockerLeaseEndReason,
     DockerLeaseStatus,
 )
-from loregarden.services import docker_leases, docker_reaper
-from loregarden.services.capacity_children import reserve_child
-from loregarden.services.capacity_run import CapacityRequest, acquire
-from loregarden.services.docker_leases import (
+from loregarden.services.capacity import capacity_children, docker_leases, docker_reaper
+from loregarden.services.capacity.capacity_children import reserve_child
+from loregarden.services.capacity.capacity_run import CapacityRequest, acquire
+from loregarden.services.capacity.docker_leases import (
     REJECT_EXCEEDS_PARENT_GRANT,
     REJECT_PARENT_NOT_HELD,
     REJECT_PARENT_POOL_MISMATCH,
 )
-from loregarden.services.docker_ledger import CHARGED_POOLS, OCCUPYING, booked, load_pool
+from loregarden.services.capacity.docker_ledger import CHARGED_POOLS, OCCUPYING, booked, load_pool
 from sqlmodel import Session, select
 from tests.test_capacity_host_pool import _reserve, _set_ceiling
 
@@ -183,6 +183,81 @@ def test_a_child_of_an_ended_parent_is_refused(session, host) -> None:
     child = _child(session, parent.lease_id, "gate", cpus=1)
 
     assert child.error_kind == REJECT_PARENT_NOT_HELD
+
+
+def test_a_granted_child_is_stamped_renewed_when_granted(session, host) -> None:
+    parent = _top(session, "agent", cpus=4)
+
+    child = _lease(session, _child(session, parent.lease_id, "gate", cpus=1).lease_id)
+
+    assert child.last_renewed_at is not None
+    assert child.expires_at is not None
+
+
+def _children(session, parent_id: str) -> list[DockerLease]:
+    session.expire_all()
+    return list(session.exec(select(DockerLease).where(DockerLease.parent_lease_id == parent_id)))
+
+
+def test_a_child_that_keeps_losing_the_race_for_its_cover_is_refused_and_books_nothing(
+    session, host, monkeypatch
+) -> None:
+    parent = _top(session, "agent", cpus=4)
+    held = _host_held(session)
+    monkeypatch.setattr(capacity_children, "CLAIM_CONTENTION_BUDGET_SECONDS", 0)
+    monkeypatch.setattr(capacity_children, "_cover", lambda *_args: False)
+
+    child = _child(session, parent.lease_id, "gate", cpus=1)
+
+    assert (child.state, child.error_kind) == (
+        DockerGrantState.REJECTED,
+        REJECT_EXCEEDS_PARENT_GRANT,
+    )
+    assert "under contention" in child.message
+    assert _host_held(session) == held
+    assert _lease(session, parent.lease_id).child_covered_cpus == 0
+    assert _children(session, parent.lease_id) == []
+
+
+def test_an_excess_that_fits_but_keeps_losing_its_claim_is_refused_as_contention(
+    session, host, monkeypatch
+) -> None:
+    parent = _top(session, "agent", cpus=4)
+    held = _host_held(session)
+    monkeypatch.setattr(capacity_children, "CLAIM_CONTENTION_BUDGET_SECONDS", 0)
+    monkeypatch.setattr(capacity_children, "claim_pool_capacity", lambda *_args, **_kw: False)
+
+    child = _child(session, parent.lease_id, "gate", cpus=6)
+
+    assert (child.state, child.error_kind) == (
+        DockerGrantState.REJECTED,
+        REJECT_EXCEEDS_PARENT_GRANT,
+    )
+    assert "under contention" in child.message
+    assert _host_held(session) == held
+    assert _lease(session, parent.lease_id).child_covered_cpus == 0
+    assert _children(session, parent.lease_id) == []
+
+
+def test_a_parent_that_ends_while_its_child_is_granted_refuses_the_child(
+    session, host, monkeypatch
+) -> None:
+    parent = _top(session, "agent", cpus=4)
+    lost = []
+
+    def cover_lost_to_the_release(*_args) -> bool:
+        if not lost:
+            with Session(session.get_bind()) as other:
+                docker_leases.release_lease(other, parent.lease_id)
+            lost.append(True)
+        return False
+
+    monkeypatch.setattr(capacity_children, "_cover", cover_lost_to_the_release)
+
+    child = _child(session, parent.lease_id, "gate", cpus=1)
+
+    assert child.error_kind == REJECT_PARENT_NOT_HELD
+    assert _children(session, parent.lease_id) == []
 
 
 def test_a_child_lives_while_its_parent_does_and_ends_with_it(session, host) -> None:
@@ -410,7 +485,7 @@ def test_an_agent_run_lease_is_not_reused_for_an_orchestration_claim(session, ho
     test is the one that says the conflation was the defect.
     """
     from loregarden.models.domain import DockerHolderKind
-    from loregarden.services.docker_leases import held_for_run, reserve
+    from loregarden.services.capacity.docker_leases import held_for_run, reserve
 
     # Real rows: `docker_leases.agent_run_id` carries a foreign key, so a
     # fabricated id fails at the insert and the lookup under test never runs.
@@ -481,3 +556,115 @@ def test_an_agent_run_lease_is_not_reused_for_an_orchestration_claim(session, ho
     )
     assert second.granted and second.reused is False
     assert second.lease_id not in {agent.lease_id, parent.lease_id}
+
+
+# ---- a capacity run inside an agent run -------------------------------------
+
+
+def _agent_lease(session, *, parent_lease_id: str | None = None):
+    """A held 0.25-cpu AGENT_RUN host lease on a real agent run, as `run_capacity` takes one."""
+    from loregarden.models.domain import DockerHolderKind
+    from loregarden.services.capacity.docker_leases import reserve
+
+    orchestration, (run,) = _runs(session, 1)
+    common = {
+        "holder_label": "agent run backend_implementer · stage implement",
+        "footprint": DockerFootprint.CUSTOM,
+        "cpus": 0.25,
+        "memory_mb": 768,
+        "holder_kind": DockerHolderKind.AGENT_RUN,
+        "agent_run_id": run.id,
+        "orchestration_run_id": orchestration.id,
+    }
+    if parent_lease_id:
+        lease = reserve_child(
+            session, parent_lease_id=parent_lease_id, pool=CapacityPool.HOST, **common
+        )
+    else:
+        lease = reserve(session, pool=CapacityPool.HOST, takes_slot=False, **common)
+    assert lease.granted
+    return run, lease
+
+
+def test_an_agent_runs_held_lease_is_found_by_its_run_id(session, host) -> None:
+    """The agent's shell carries its run id, never its lease id: this is the bridge."""
+    from loregarden.services.capacity.capacity_children import agent_run_lease_id
+
+    run, lease = _agent_lease(session)
+
+    assert agent_run_lease_id(session, run.id) == lease.lease_id
+
+
+def test_an_agent_lease_nested_under_its_orchestration_is_found_too(session, host) -> None:
+    """`held_for_run` skips child leases; most agent leases are children of their
+    orchestration's standing lease, so this lookup must not."""
+    from loregarden.services.capacity.capacity_children import agent_run_lease_id
+
+    orchestration_lease = _top(session, "run orch_x", cpus=2)
+    run, lease = _agent_lease(session, parent_lease_id=orchestration_lease.lease_id)
+
+    assert agent_run_lease_id(session, run.id) == lease.lease_id
+
+
+def test_a_run_whose_lease_ended_has_none_to_nest_under(session, host) -> None:
+    from loregarden.services.capacity.capacity_children import agent_run_lease_id
+
+    run, lease = _agent_lease(session)
+    docker_leases.release_lease(session, lease.lease_id)
+
+    assert agent_run_lease_id(session, run.id) is None
+
+
+def test_a_suite_inside_an_agent_run_nests_instead_of_queueing_behind_it(session, host) -> None:
+    """The deadlock: a wrapped suite from inside a stage queued top-level behind
+    the 4-cpu pre-push ahead and its own run's lease, and never moved."""
+    _, agent = _agent_lease(session)
+    _top(session, "pre-push", cpus=6)
+    assert _top(session, "next push", cpus=4).state is DockerGrantState.QUEUED
+
+    reservation = acquire(
+        session,
+        CapacityRequest(
+            label="agent suite",
+            cpus=1.5,
+            memory_mb=512,
+            parent_lease_id=agent.lease_id,
+            parent_derived=True,
+        ),
+        report=lambda _line: None,
+    )
+
+    assert reservation.granted
+    assert _lease(session, reservation.lease_id).parent_lease_id == agent.lease_id
+
+
+def test_a_derived_parent_that_cannot_cover_joins_the_line_rather_than_failing(
+    session, host
+) -> None:
+    """Named, a parent that cannot cover refuses at once; found from the run id, the
+    command joins the ordinary line as it did before the parent was found."""
+    from loregarden.services.capacity.capacity_run import (
+        CapacityNotGranted,
+        CapacityQueueStalled,
+    )
+
+    _, agent = _agent_lease(session)
+    _top(session, "pre-push", cpus=7.75)
+    said: list[str] = []
+    request = {"label": "agent suite", "cpus": 4, "memory_mb": 512, "stall_seconds": 0}
+
+    with pytest.raises(CapacityNotGranted) as named:
+        acquire(
+            session,
+            CapacityRequest(**request, parent_lease_id=agent.lease_id),
+            report=said.append,
+        )
+    with pytest.raises(CapacityQueueStalled):
+        acquire(
+            session,
+            CapacityRequest(**request, parent_lease_id=agent.lease_id, parent_derived=True),
+            report=said.append,
+        )
+
+    assert type(named.value) is CapacityNotGranted, "a named parent still refuses at once"
+    assert any("joining the ordinary line" in line for line in said)

@@ -73,6 +73,8 @@ def _file(session: Session, run: AgentRun, title: str, *, parent: Ticket) -> Tic
                     "title": title,
                     "work_item_type": "bug",
                     "parent": parent.id,
+                    # Observed: these tests are about placement beside the source.
+                    "observation": "seen live in the fixture's run",
                 },
             ),
             orchestrated=True,

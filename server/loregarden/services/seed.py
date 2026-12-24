@@ -15,8 +15,8 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.services.orchestration import OrchestrationService
-from loregarden.services.ticket_ids import assign_external_id
-from loregarden.services.ticket_ids import resolve as resolve_external_id
+from loregarden.services.tickets.ticket_ids import assign_external_id
+from loregarden.services.tickets.ticket_ids import resolve as resolve_external_id
 from loregarden.services.workflow_service import resolve_workspace_stages
 from loregarden.services.workflow_state import stages_up_to_done_json
 from sqlmodel import Session, select

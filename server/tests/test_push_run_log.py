@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import re
 import subprocess
@@ -155,3 +156,50 @@ def test_a_landing_is_not_recorded_as_a_push(repo: Path):
     result = _finish(repo, 10, LOREGARDEN_TESTS_BASE="origin/main")
     assert result.stdout == ""
     assert not (repo / ".git" / push_run_log.LOG).exists()
+
+
+def test_a_run_keeps_its_test_count_and_its_slowest_files_largest_first(tmp_path: Path):
+    durations = tmp_path / "file-durations.json"
+    files = {f"tests/test_{n}.py": float(n) for n in range(push_run_log.FILE_SECONDS_KEPT + 5)}
+    files["tests/test_quick.py"] = push_run_log.FILE_SECONDS_FLOOR / 2
+    durations.write_text(json.dumps({"files": files, "running": {}}), encoding="utf-8")
+    count = tmp_path / "test-count.json"
+    count.write_text(json.dumps({"count": 812}), encoding="utf-8")
+
+    found = push_run_log.measured(durations, count)
+
+    assert found["tests"] == 812
+    kept = found["file_seconds"]
+    assert len(kept) == push_run_log.FILE_SECONDS_KEPT
+    assert kept[0] == ["tests/test_104.py", 104.0]
+    assert [seconds for _, seconds in kept] == sorted((s for _, s in kept), reverse=True)
+    assert all(seconds >= push_run_log.FILE_SECONDS_FLOOR for _, seconds in kept)
+
+
+def test_a_run_pytest_never_reached_records_no_measurements(tmp_path: Path):
+    assert push_run_log.measured(tmp_path / "absent.json", None) == {}
+
+
+def test_an_unreadable_durations_file_is_said_and_the_run_still_recorded(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+):
+    durations = tmp_path / "file-durations.json"
+    durations.write_text("{not json", encoding="utf-8")
+    assert push_run_log.measured(durations, None) == {}
+    assert "could not read the per-file durations" in capsys.readouterr().err
+
+
+def test_push_run_finish_hands_pytests_measurements_to_the_log(repo: Path, tmp_path: Path):
+    durations = tmp_path / "file-durations.json"
+    durations.write_text(json.dumps({"files": {"tests/test_a.py": 3.0}}), encoding="utf-8")
+    count = tmp_path / "test-count.json"
+    count.write_text(json.dumps({"count": 7}), encoding="utf-8")
+    _finish(
+        repo,
+        5,
+        LOREGARDEN_FILE_DURATIONS_FILE=str(durations),
+        LOREGARDEN_TEST_COUNT_FILE=str(count),
+    )
+    (entry,) = push_run_log._entries(repo / ".git" / push_run_log.LOG)
+    assert entry["tests"] == 7
+    assert entry["file_seconds"] == [["tests/test_a.py", 3.0]]

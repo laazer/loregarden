@@ -22,8 +22,8 @@ from loregarden.services.orchestration_recovery import (
     resume_plan,
     schedule_interrupted_resumes,
 )
-from loregarden.services.run_interruption import INTERRUPTED_RUN_MESSAGE
-from loregarden.services.run_service import (
+from loregarden.services.runs.run_interruption import INTERRUPTED_RUN_MESSAGE
+from loregarden.services.runs.run_service import (
     fail_interrupted_orchestration_runs,
     fail_interrupted_runs,
     settle_stranded_stages,
@@ -232,7 +232,7 @@ def test_lifespan_scans_for_resumes_after_reconciliation(isolated_db):
             pass
 
     with (
-        patch("loregarden.main.init_db"),
+        patch("loregarden.main.open_db"),
         patch("loregarden.main.seed_database"),
         patch(
             "loregarden.main.fail_interrupted_runs",

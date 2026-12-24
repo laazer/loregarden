@@ -16,8 +16,8 @@ from __future__ import annotations
 from loregarden.models.domain import Ticket, WorkItemType, Workspace
 from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.models.domain.survey_tables import SurveySource
-from loregarden.services.ticket_service import TicketService
-from loregarden.services.ticket_tags import load_tags, serialize_tags
+from loregarden.services.tickets.ticket_service import TicketService
+from loregarden.services.tickets.ticket_tags import load_tags, serialize_tags
 from sqlmodel import Session, col, select
 
 #: The milestone every "Adopt from" feature in a workspace sits under.

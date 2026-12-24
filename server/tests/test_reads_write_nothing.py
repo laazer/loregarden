@@ -43,6 +43,7 @@ from loregarden.models.domain import (
     AgentRun,
     AgentSlot,
     Artifact,
+    BaxterChatMessage,
     InitiativeMember,
     MergeQueueEntry,
     Skill,
@@ -52,14 +53,21 @@ from loregarden.models.domain import (
     SurveyResearchQuestion,
     SurveySource,
     Ticket,
+    TicketPlanDraftItem,
     WorkflowTemplate,
     Workspace,
     Worktree,
 )
-from loregarden.models.domain.enums import utcnow
+from loregarden.models.domain.chat_wait_tables import ChatWait
+from loregarden.models.domain.enums import ChatSurface, utcnow
+from loregarden.models.domain.friction_enums import FrictionExit, FrictionRole
+from loregarden.services.friction import record_friction
+from loregarden.services.friction.rollup import plan_graph_ticket_ids
+from loregarden.services.friction.schemas import FrictionRecord
 from loregarden.services.operations import OPERATIONS, Effect, OperationId
 from loregarden.services.review_kit import captures_root
 from loregarden.services.slot_pool import fit_slot_pool, fitted_slot_numbers
+from loregarden.services.tickets.ticket_plans import propose_plan
 from loregarden.testing.prod_shape import prod_shape_id
 from sqlalchemy import event
 from sqlalchemy.engine import Engine
@@ -202,15 +210,19 @@ def _made_through_the_api(reader: TestClient, workspace: Workspace, run: AgentRu
             f"/api/baxter-chat/global/sessions/{global_chat['id']}/attachments", files=upload
         ).json(),
         "view": reader.post(f"{base}/views", json={"title": "v", "layout": layout}).json(),
-        "studio": reader.post(
-            "/api/ticket-studio/sessions", json={"workspace_slug": workspace.slug, "title": "t"}
-        ).json(),
         "graph": reader.get("/api/memory/graph", params={"workspace_slug": workspace.slug}).json(),
     }
 
 
 def _made_as_rows(
-    engine: Engine, run: AgentRun, ticket: Ticket, *, repo: str, branch: str, chat_id: str
+    engine: Engine,
+    run: AgentRun,
+    ticket: Ticket,
+    *,
+    repo: str,
+    branch: str,
+    chat_id: str,
+    global_chat_id: str,
 ) -> dict[str, str]:
     """The entities only an agent run makes, written as the rows that run would leave."""
     with Session(engine) as writer:
@@ -233,15 +245,70 @@ def _made_as_rows(
             workspace_id=ticket.workspace_id, thread_id=chat_id, question="why?", run_count=1
         )
         flow = StudioWorkflow(slug="reads-flow", name="r", published_template_id=template.id)
-        writer.add_all([attempt, question, flow])
+        # A wait whose command has not written yet: the log route still reads the row.
+        wait = ChatWait(
+            surface=ChatSurface.HOME,
+            thread_key=chat_id,
+            origin_run_id=run.id,
+            pid=1,
+            pid_identity="",
+            command="git push",
+            log_path=str(Path(repo) / ".no-such-wait.log"),
+            deadline=utcnow() + timedelta(hours=2),
+        )
+        # One settled turn per thread: "Load earlier" pages back from a message it holds.
+        said = BaxterChatMessage(session_id=chat_id, role="user", content="hello")
+        said_globally = BaxterChatMessage(session_id=global_chat_id, role="user", content="hi")
+        writer.add_all([attempt, question, flow, wait, said, said_globally])
         writer.commit()
         return {
+            "chat_message_id": said.id,
+            "global_chat_message_id": said_globally.id,
             "group_id": group.id,
             "attempt_id": attempt.id,
             "question_id": question.id,
+            "wait_id": wait.id,
             "template_slug": template.slug,
             "flow_slug": flow.slug,
         }
+
+
+def _a_filed_friction_loop(engine: Engine, initiative_id: str, *, run_id: str) -> str:
+    """One friction loop with evidence under ``initiative_id``, and its key.
+
+    The evidence route is scoped to the initiative exactly as `evidence_count`
+    is, and answers 404 for a loop with no evidence under it — so the row has to
+    be filed against a ticket the initiative holds, not just any ticket.
+    """
+    with Session(engine) as writer:
+        initiative = writer.get(Ticket, initiative_id)
+        assert initiative is not None
+        # The same plan the evidence route scopes itself by: a member row is not
+        # enough, because the route reads the plan graph, and this filing has to
+        # land inside it or the route answers 404 and the sweep reads it as
+        # unreachable.
+        in_plan = plan_graph_ticket_ids(writer, initiative, now=utcnow())
+        assert in_plan, "the scenario's initiative holds no ticket this test can file on"
+        piece = writer.get(Ticket, in_plan[0])
+        assert piece is not None
+        workspace = writer.get(Workspace, piece.workspace_id)
+        assert workspace is not None
+        filed = record_friction(
+            writer,
+            FrictionRecord(
+                loop="the GET-route sweep needs a loop that exists to read one back",
+                role=FrictionRole.RETRY,
+                what_was_manual="nothing: filed by the fixture so the evidence route has data",
+                should_the_system_have_handled_it=True,
+                proposed_exit=FrictionExit.MECHANICAL_CHECK,
+                proposed_owner_workspace=workspace.slug,
+                outside_judge="this test, which 404s when the loop is missing",
+                improvement_metric="GET routes this sweep cannot reach",
+            ),
+            ticket=piece,
+            run_id=run_id,
+        )
+    return str(filed["loop_key"])
 
 
 @pytest.fixture(name="world")
@@ -261,10 +328,21 @@ def world_fixture(prod_shape_session, isolated_db, reader, monkeypatch) -> World
     capture_id = "0" * 32 + ".png"
     (captures_root() / ticket.id).mkdir(parents=True, exist_ok=True)
     (captures_root() / ticket.id / capture_id).write_bytes(b"png")
+    # The same capture, shown in the global thread: a chat turn stores it with no ticket.
+    (captures_root() / "chat" / api["global_chat"]["id"]).mkdir(parents=True, exist_ok=True)
+    (captures_root() / "chat" / api["global_chat"]["id"] / capture_id).write_bytes(b"png")
     made = _made_as_rows(
-        isolated_db, run, ticket, repo=repo, branch=branch, chat_id=api["chat"]["id"]
+        isolated_db,
+        run,
+        ticket,
+        repo=repo,
+        branch=branch,
+        chat_id=api["chat"]["id"],
+        global_chat_id=api["global_chat"]["id"],
     )
     template_slug, flow_slug = made.pop("template_slug"), made.pop("flow_slug")
+    chat_message_id = made.pop("chat_message_id")
+    global_chat_message_id = made.pop("global_chat_message_id")
     with Session(isolated_db) as reading:
         initiative_id = reading.exec(select(InitiativeMember.initiative_id)).first()
         entry_id = reading.exec(select(MergeQueueEntry.id)).first()
@@ -276,6 +354,18 @@ def world_fixture(prod_shape_session, isolated_db, reader, monkeypatch) -> World
     assert initiative_id and entry_id and source and skill and artifact_id, (
         "the scenario lost a row this test needs"
     )
+
+    loop_key = _a_filed_friction_loop(isolated_db, initiative_id, run_id=run.id)
+    with Session(isolated_db) as writer:
+        plan_id = propose_plan(
+            writer,
+            chat_session_id=api["chat"]["id"],
+            title="A plan the GET route reads back",
+            brief="",
+            parent_ticket="",
+            items=[TicketPlanDraftItem(ref="m", work_item_type="milestone", title="Plan")],
+            documents=[],
+        ).plan.id
 
     return World(
         ids={
@@ -295,6 +385,8 @@ def world_fixture(prod_shape_session, isolated_db, reader, monkeypatch) -> World
             "capture_id": capture_id,
             "source_id": source.id,
             "instance_id": "no-such-instance",
+            "loop_key": loop_key,
+            "plan_id": plan_id,
             # A turn's thinking lives only while the turn runs, and answers empty after.
             "turn_id": "no-turn-running",
             **made,
@@ -311,7 +403,7 @@ def world_fixture(prod_shape_session, isolated_db, reader, monkeypatch) -> World
                 "session_id": api["global_chat"]["id"],
                 "attachment_id": api["global_file"]["id"],
             },
-            "/api/ticket-studio/": {"session_id": api["studio"]["id"]},
+            "/api/baxter-chat/threads/": {"session_id": api["global_chat"]["id"]},
         },
         query={
             "template_slug": template_slug,
@@ -337,6 +429,12 @@ def world_fixture(prod_shape_session, isolated_db, reader, monkeypatch) -> World
             "/api/review/preview/{workspace_slug}": {"ref": branch},
             "/api/memory/nodes/{node_id}": {"workspace_slug": workspace.slug},
             "/api/memory/nodes/{node_id}/lineage": {"workspace_slug": workspace.slug},
+            "/api/workspaces/{slug}/baxter-chat/sessions/{session_id}/messages": {
+                "before": chat_message_id
+            },
+            "/api/baxter-chat/global/sessions/{session_id}/messages": {
+                "before": global_chat_message_id
+            },
         },
     )
 

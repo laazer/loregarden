@@ -27,7 +27,7 @@ import {
   unknownActivity,
 } from "./hiveMapText";
 
-const POLL_MS = 2000;
+export const POLL_MS = 2000;
 const EMPTY_LINES: LogLine[] = [];
 /** How long one pulse takes to cross a spoke; matches `hive-map-pulse` in the CSS. */
 const PULSE_MS = 900;

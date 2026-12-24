@@ -14,10 +14,8 @@ can warn before the click.
 
 from __future__ import annotations
 
-import json
 import logging
 from collections.abc import Callable
-from datetime import datetime, timezone
 
 from loregarden.core.event_bus import event_bus
 from loregarden.models.domain import (
@@ -31,8 +29,10 @@ from loregarden.models.domain import (
     Ticket,
 )
 from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES, IN_PROGRESS_RUN_STATUSES
-from loregarden.services.run_approvals import AGENT_WAITER_KINDS
+from loregarden.services import approval_state
+from loregarden.services.runs.run_approvals import AGENT_WAITER_KINDS
 from loregarden.services.stale_stage_cards import is_stale_stage_card
+from pydantic import BaseModel, ConfigDict, ValidationError
 from sqlmodel import Session
 
 #: Kinds a ticket's stage is parked on until someone answers.
@@ -49,6 +49,38 @@ logger = logging.getLogger(__name__)
 
 #: The longest reason kept. A reason is a sentence, not a report.
 MAX_IGNORE_REASON = 500
+
+
+class ClosedReason(BaseModel):
+    """What a closed card's `response_json` holds, as far as the grounds go.
+
+    One declaration for a column four writers share (this module,
+    `stale_stage_cards.close_card`, `closed_workflow_guard`, the
+    reference-survey inbox) and nothing validates. `extra="ignore"` so a row
+    carrying a relay or an answer beside the reason still parses.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    ignored_reason: str = ""
+
+
+def ignored_reason(approval: Approval) -> str:
+    """Why a card was closed, or "" when nothing readable says.
+
+    The rows go back to before any writer wrote a reason, and the column takes
+    every shape JSON can: unset, `{}`, the key empty or null, a body that is not
+    JSON, JSON that is not an object, a reason that is not a string. Every one
+    of those is "no reason", not an error — a raise here would be the approval
+    history's error state for every ticket carrying one such row, not just that
+    row.
+    """
+    try:
+        return ClosedReason.model_validate_json(approval.response_json or "{}").ignored_reason
+    except ValidationError:
+        # silent-ok: a reason is optional on this column by design; "no readable
+        # reason" is the answer the caller renders, and it is not a failure.
+        return ""
 
 
 def ignore_effect(session: Session, approval: Approval) -> IgnoreEffect:
@@ -101,9 +133,8 @@ def ignore_approval(
         raise ValueError("Approval already resolved")
     effect = ignore_effect(session, approval)
 
-    approval.status = ApprovalStatus.IGNORED
-    approval.resolved_at = datetime.now(timezone.utc)
-    approval.response_json = json.dumps({"ignored_reason": cleaned})
+    approval_state.transition(approval, ApprovalStatus.IGNORED, caller="ignore_approval")
+    approval.response_json = ClosedReason(ignored_reason=cleaned).model_dump_json()
     session.add(approval)
     session.commit()
 
@@ -127,7 +158,7 @@ def ignore_approval(
 def denial_message(approval: Approval) -> str:
     """What a waiting agent is told when its prompt was rejected or ignored."""
     if approval.status is ApprovalStatus.IGNORED:
-        reason = json.loads(approval.response_json or "{}").get("ignored_reason", "")
+        reason = ignored_reason(approval)
         return (
             f"Ignored in Loregarden approval inbox: {reason}"
             if reason

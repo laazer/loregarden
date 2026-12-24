@@ -1,0 +1,163 @@
+{
+ "_about": "Findings filed by loregarden runs, as of 2026-12-17: each repeat's later copy, its earlier copy, and 24 other findings. Descriptions cut at 600 characters.",
+ "repeats": [
+  {
+   "earlier": {
+    "id": "lg-ux-enforcement-1659",
+    "title": "Two of the five orchestration gates examine zero files on a committed tree, and say nothing while doing it",
+    "description": "## What happens\n\n`.lefthook/scripts/workspace-gates.sh` lists five gates and is invoked at **every stage\ntransition in every workspace** as `workspace-gates.sh --repo <root> --scope worktree`\n(`agent_context/orchestration/default.yaml:17`). On a committed tree, two of those five\nexamine **nothing** and print **nothing**, and the dispatcher reports an all-clear.\n\nReproduced on a clean worktree of branch `track-d-verdict-integrity/lg-verdict-outcome-1654`\n(23 changed `.ts`/`.tsx` files relative to `main`):\n\n    $ .lefthook/scripts/workspace-gates.sh --repo \"$PWD\" --scope worktree\n    [loregarden"
+   },
+   "later": {
+    "id": "lg-gate-studio-1670",
+    "title": "Five frontend gates examine zero files under --scope worktree on a committed tree, and report nothing — ux-states, no-silent-failures, theme, motion and type go blind after the orchestrator commits",
+    "description": "Found by the **architecture review** of `lg-milestone-that-1424`, applying the *\"a check that examined\nnothing\"* step: establish whether a gate reporting no findings examined the work and found nothing, or\nexamined nothing. Five of them examined nothing, and said so by saying nothing.\n\n## The observation\n\nOn a clean worktree on branch `loregarden/lg-milestone-that-1424` (201 files changed vs `main`), the\norchestration dispatcher reports three gates and omits two:\n\n```\n$ .lefthook/scripts/workspace-gates.sh --scope worktree\n[loregarden gates] py_organization_check.py — passed\ngate: examined 148"
+   }
+  },
+  {
+   "earlier": {
+    "id": "lg-milestone-that-2257",
+    "title": "The monitor escalation sweep dies on a finding title the generated description cannot fit under the new description cap",
+    "description": "Found by the security review of lg-milestone-that-2250 at `3e393532b`. That ticket's A3 guarded `monitor_escalation._refresh_bug` against `DescriptionCapError` (log at `warning`, leave the description intact). `_create_bug` — the first-escalation path — was not guarded, and `_build_description`'s truncation does not bound its own header, so the raise it was told never to make through the background sweep is still reachable on the create leg.\n\n## The chain\n\n1. `_build_description` (`services/monitor_escalation.py:395`) budgets only the per-finding blocks. `lines[0]` is `f\"Recurring monitor find"
+   },
+   "later": {
+    "id": "lg-milestone-that-2259",
+    "title": "Monitor escalation's generated description can exceed MAX_DESCRIPTION_CHARS and abort the monitor sweep: only the source-ticket list is budgeted, not the header",
+    "description": "`services/monitor_escalation._build_description` (lg-milestone-that-2250, assumption A3) budgets only the **source-ticket list** against `MAX_DESCRIPTION_CHARS`. Its header line is built before the budget is consulted and is never measured:\n\n```\nlines = [f\"Recurring monitor finding `{title}` across {len(by_ticket)} tickets.\", \"\", \"Source tickets:\"]\nbudget = MAX_DESCRIPTION_CHARS - _OMITTED_FOOTER_BUDGET\nused = sum(len(line) + 1 for line in lines)   # never compared against budget\n```\n\n`title` is interpolated from `artifact.title` (`_current_groups`, `monitor_escalation.py:203`). A long title m"
+   }
+  },
+  {
+   "earlier": {
+    "id": "lg-reference-sources-2692",
+    "title": "A continuation pass is served the slice its predecessor recorded as exhausted, so the pass starts by having to overrule its own brief",
+    "description": "Observed on the irrigator source (`5176bcc4-eb1e-4d3d-8876-0c549f71284c`) on 2026-11-17, over four passes.\n\n**What happened.** Pass 1, 2 and 3 were each sliced `docs/.` (63 files at `97f04f4f13c2`). Pass 2 finished with \"docs/. is exhausted as a source for this question; the next pass should leave it\". Pass 3 finished with \"Stopped with docs/. genuinely exhausted this time, not declared so. Across the three passes every one of the 63 files has been opened or deliberately classified... Nothing further in docs/ is worth a fourth pass; a fourth pass must leave the slice\", and named two specific c"
+   },
+   "later": {
+    "id": "lg-reference-sources-2698",
+    "title": "A continuation survey pass is re-served its predecessor's spent slice, ignoring the unread_priority that pass wrote",
+    "description": "Filed by the irrigator reference survey (pass 5, `1a02b6a5-e522-4d5b-aad3-88b1ba00ab5e`), which met this three times in five passes. This is a defect in loregarden's own survey dispatch, not a pattern from the reference source.\n\nSource irrigator (`5176bcc4-eb1e-4d3d-8876-0c549f71284c`) was surveyed five times. Pass 3 read the last relevant file in `docs/.`, finished `partial`, and wrote in `stopped_at`: \"Nothing further in docs/ is worth a fourth pass; a fourth pass must leave the slice\", naming `internal/sizing` and `internal/session` as the leads. Pass 4 was issued the slice `[\"docs/.\"]`, re"
+   }
+  }
+ ],
+ "others": [
+  {
+   "id": "lg-milestone-that-1433",
+   "title": "An unreadable orchestration profile silently turns OFF handoff boundary enforcement for a workspace that opted in",
+   "description": "Filed by the `review` (security_reviewer) stage of lg-milestone-that-1216. No acceptance criterion of 1216 covers it: AC2 permits FALLBACK at this site and says nothing about the fallback's *direction*, so this is new scope, not a reject.\n\n## What\n\n`services/handoff_boundary.boundary_enforced` (handoff_boundary.py:171) gained a `ProfileUnreadableError` FALLBACK in 1216 that returns `False`:\n\n```python\nexcept ProfileUnreadableError as exc:\n    logger.warning(...)\n    return False\n```\n\nIts only caller is `agents/executors/cli.py:861`:\n\n```python\nif verdict_proceeds(verdict) or not boundary_enfor"
+  },
+  {
+   "id": "lg-code-knowledge-2701",
+   "title": "A code-site member's identity is a line number, so one marked site is counted twice after any edit above it",
+   "description": "Filed by the architecture review of lg-code-knowledge-1055 (run_fb14bd). Non-blocking there: AC12(b) chose `path/to/file.py:<line>` as the pointer form and AC12(g)'s idempotency clause is about retried MCP calls, not about drift between a stored row and the tree.\n\n## The defect\n\n`services/asserted_not_proven/listing.open_claims` merges stored rows with scanned `ceiling:` markers and de-duplicates on one key:\n\n```python\nfiled = {member.claim.owed_artifact for member in stored}\nmembers = [*stored, *(m for m in scanned if m.claim.owed_artifact not in filed)]\n```\n\nA stored CODE_SITE claim's `owed_"
+  },
+  {
+   "id": "lg-milestone-that-2590",
+   "title": "A finished ticket keeps its block_kind: 12 done/wont_do rows still carry one, and nothing clears it",
+   "description": "Filed from lg-milestone-that-1429's out-of-scope list, which names this shape and says \"every criterion here says 'blocked'. File it as a sibling.\"\n\n**Measured read-only 2026-11-12**, `sqlite3 \"file:data/loregarden.db?mode=ro\"`: 12 tickets in `done` or `wont_do` still carry a non-null `block_kind`. All 12 also carry a message, which is why 1429's own clear-side guard does not reach them — `db/block_reason_guard.clear_kind_with_its_reason` returns early on a non-blank `blocking_issues`, deliberately, so that a block whose reason is still there is never de-kinded.\n\n**The defect.** The terminal p"
+  },
+  {
+   "id": "lg-carry-product-3010",
+   "title": "Three other fields still teach `path::test_name` only, so an agent with a jest test writes a value they cannot accept",
+   "description": "Split out of `lg-carry-product-1384`, which fixed the same spelling for fix coverage's\n`prevention` field only. Sites across **two other fields** teach `path::test_name` as if it\nwere the only shape, so an agent holding a jest test is taught to write a value that reads\nas python-only.\n\n## Settled before this spec — do not re-derive\n\n**Can the criterion rerunner run a jest test? Yes, and the field already takes one.**\nTriage read `criterion_settle_check.py` and answered yes; plan corrected the answer's scope;\nthis spec confirmed it against the live database:\n\n- `OrchestrationProfile.criterion_t"
+  },
+  {
+   "id": "lg-carry-product-3169",
+   "title": "`owed_test_resolves` reads any file the server user can read, and the jest branch turns it into an arbitrary-substring oracle on `evidence`",
+   "description": "Found by the security review of `lg-carry-product-3010` (run_c5206d). Not an unmet criterion of\nthat ticket — no criterion of 3010 names path containment at this resolver — so it is filed\nrather than rejected. 3010's own *write* boundary is correctly guarded; this is the *use* boundary.\n\n## The defect\n\n`services/asserted_not_proven/listing.py:145 owed_test_resolves` joins a caller-supplied\npointer onto `repo_root` and reads the file, with **no containment check**. Its caller\n`services/operations/asserted_claims.py:247` feeds it `call.evidence` —\n`RecordAssertedNotProvenCall.evidence` (`asserte"
+  },
+  {
+   "id": "lg-work-model-3195",
+   "title": "services.gap_analysis cannot be imported first: a cycle through services.operations makes its import order-dependent",
+   "description": "Found at the verify stage of `lg-work-model-2859` (run_190340), on commit `0373cdd24`.\n\n## What is wrong\n\n`loregarden.services.gap_analysis` is the only service in its neighbourhood that cannot be imported on its own. Observed:\n\n```\n$ server/.venv/bin/python -c \"import loregarden.services.gap_analysis\"\n  File \".../loregarden/services/gap_analysis.py\", line 81, in <module>\n    from loregarden.services.operations.spec import OperationId\n  File \".../loregarden/services/operations/__init__.py\", line 4, in <module>\n    from loregarden.services.operations.call import (\n  File \".../loregarden/service"
+  },
+  {
+   "id": "lg-carry-product-3288",
+   "title": "The stage prompt's inherited learnings fan out across the initiative, labelled and never graded against this checkout",
+   "description": "Split off lg-carry-product-829 at spec time: its acceptance criteria reached the 12-criterion cap, and this is the half that was over. **Nothing is dropped** — the plan (artifact 385886bb-e98d-4c42-ab54-404cbe7b7dde, steps 4–6) decided both recall paths are in scope, and lg-carry-product-829 carries the derivation, the pull path and the pull-path grounding partition. This ticket carries the PUSH path.\n\n## Objective\nEvery stage prompt carries a \"Related learnings\" block built by `build_inherited_wisdom` (`agents/inherited_wisdom.py:368`) → `AgentMemoryService.recall_related` (`services/memory_s"
+  },
+  {
+   "id": "lg-milestone-that-2232",
+   "title": "The detector's inlined tabbability test diverges from tabbableWithin's, so a region whose only control sits in a disabled fieldset, [hidden] or [inert] is reported reachable when no key reaches it",
+   "description": "Found by the `review` (architecture_reviewer) lane of lg-milestone-that-1465. **New scope, not a reject:** AC4 prescribes the duplication and prescribes the filter in its own words — \"filter on `tabIndex >= 0` and not `disabled`\" — and that is exactly what landed. The gap is in the criterion, and the copy is the half of the house definition that happens to be reachable from a `disabled` property.\n\n## The defect\n\n`client/src/lib/usabilityCheck.ts`, as landed by `8b3d3eb2c`:\n\n```ts\nconst tabbable = (el: Element): boolean =>\n  el.matches(FOCUSABLE) &&\n  (el as HTMLElement).tabIndex >= 0 &&\n  !(el"
+  },
+  {
+   "id": "lg-carry-product-3026",
+   "title": "One historically-invalid ux_answers row permanently blocks four readers, and the remedy both held messages name cannot clear it",
+   "description": "Filed by the architecture review of lg-carry-product-2709 (`bc9a104e3`). Not a reject: R9 of 2709 *requires* the per-row raise, so no criterion of 2709 is made false. The consequence is new scope.\n\n## 1. Spec summary\n\n**Description.** `services/ux_answers.latest_ux_answers` validated EVERY stored `ux_answers`\nrow before picking the max:\n\n```python\nrecorded = [(_validated(ticket, artifact), artifact) for artifact in artifacts]\n```\n\nso one historically-invalid row raised `ValueError` even when a valid newer row existed. Make\nthe read lazy: rank the candidates by `(revision, created_at)` read fro"
+  },
+  {
+   "id": "lg-verdict-outcome-1672",
+   "title": "A sticky-true mergeable_now is invisible: nothing drives the merge button across a refetch that turns a mergeable PR blocked",
+   "description": "# Requirement LG-1672 — pin the retract direction of `mergeable_now` across a refetch\n\n> Specification. Produced by the spec stage at run `run_1962cb`. Everything below was read at\n> the live tree, not inferred: `git diff 6a48e830 HEAD -- client/src/components/dashboard/` is\n> EMPTY, so every line number cited here is live at both `6a48e830` and HEAD (`3f2e7a16`).\n\n## 1. Spec Summary\n\n**Description.** `MergeAndCleanUpButton` reads `pr.mergeable_now` at two independent sites —\nthe `useAgentAction` availability predicate (`MergeAndCleanUpButton.tsx:59`) and the render\nguard (`:64`). Nothing in t"
+  },
+  {
+   "id": "lg-code-knowledge-3039",
+   "title": "Agent-writable ticket text is spliced into another agent's prompt undelimited, so it can spoof a `## ` section",
+   "description": "Found by the security review of lg-code-knowledge-2653 (run_8467c1). **Pre-existing, not introduced by that diff** — filed because that diff is what put the surface under a reviewer's eye, and `prompt_blocks.py` is now the natural home for the fix. Parented here only because that is where it was found, exactly as 2653 and lg-code-knowledge-3035 were; it is a pipeline defect, not code-knowledge work, and should be re-parented if a better home exists.\n\n**Trigger.** An agent in any stage run calls `loregarden_update_ticket` with `no_diff_reason` (or `description`, `out_of_scope`, `acceptance_crit"
+  },
+  {
+   "id": "lg-carry-product-2952",
+   "title": "The sandbox snapshot lock can be reclaimed out from under a live holder, so two runs write 8.11 GB into one directory",
+   "description": "Found by the architecture review of `lg-carry-product-1375`, which added the lock. Not covered by any of that ticket's acceptance criteria: both of its lock criteria (refuse a live holder, reclaim a dead pid) hold and are tested. The spec itself recorded the lock as CUTTABLE.\n\n**The hole is the reclaim path, which is not atomic.** `sandbox_snapshot._claim_lock` (`server/loregarden/services/sandbox_snapshot.py:353-387`, reclaim unlink at `:379`) reclaims a stale lock by `lock.unlink()` followed by a separate `os.open(..., O_CREAT|O_EXCL)`. Read, decide and unlink are three steps over a shared p"
+  },
+  {
+   "id": "lg-carry-product-3278",
+   "title": "A failed permanent delete is silent when the operator dismisses ConfirmDialog mid-flight",
+   "description": "Found by the security review of lg-carry-product-826, which introduced the change this depends on. Not that ticket's work: none of its criteria covers these two dialogs, and criterion 16 explicitly asked for the change that makes this reachable.\n\n**What changed.** `client/src/components/ui/ConfirmDialog.tsx` used to disable both dismiss controls (`Cancel`, `IconCloseButton`) while `isSaving`. lg-carry-product-826 enabled them, to satisfy its criterion 16 (\"Cancel stays available\" in flight) and to align the two controls with the module docstring's stated contract (Escape and the backdrop, not "
+  },
+  {
+   "id": "lg-milestone-that-2628",
+   "title": "Nullable `workspace_id` columns outside `models/domain/tables.py` (DockerLease, AgentSlot) are invisible to the workspace census",
+   "description": "Found by the verify stage of `lg-milestone-that-1420`, which widened\n`server/tests/test_ticket_workspace_one_answer.py`'s ban from the hardcoded class `Ticket` to\nevery receiver whose `workspace_id` is declared nullable. **Nothing is broken today** — this is\nthe same shape of gap one level further out, and `lg-milestone-that-1420` could not close it\nbecause its AC1 scopes the derivation to a single module.\n\n## The gap\n\n`nullable_workspace_id_classes` is called on exactly one source, `TABLES_MODULE =\nmodels/domain/tables.py` (`:66`, read in the `package_scan` fixture `:825`). Measured at\n`07bee"
+  },
+  {
+   "id": "lg-milestone-that-2612",
+   "title": "A change to `land_verify_commands` turns every landing since `RECEIPT_BINDING_SINCE` into an unclearable `land_verification_ran` violation",
+   "description": "`land_receipt_detector` compares a receipt's covered set against the command set configured **now** (`_expected` → `resolve_git_automation(workspace, ticket).land_verify_commands`), with set equality in both directions (`land_receipt.judge_receipt`). The receipt records the commands that actually ran **at land time**. So the first edit to `land_verify_commands` after this change lands retroactively invalidates every receipt written since `RECEIPT_BINDING_SINCE`: each of those landings becomes a violation, `entered_at = resolved_at >= LAND_VERIFICATION_SINCE` makes every one a `DEFECT` re-entry"
+  },
+  {
+   "id": "lg-carry-product-3164",
+   "title": "`snapshot_captures` compares path strings, not file identity, so a case-variant `--into` deletes every live review screenshot and exits 0",
+   "description": "Filed by the security review lane of lg-carry-product-2953. **Pre-existing and out of that ticket's scope** — `services/review_kit.py` is unchanged by its diff, and its `out_of_scope` list fences the module explicitly, so this was not grounds to reject that work. Filed because the *reason* the exclusion gives is false on the filesystem this control plane runs on, and the loss is irrecoverable.\n\n## What lg-carry-product-2953 established\n\nThat ticket's second round found that `Path.resolve()` normalizes symlinks and `..` but **does not fold case**, while APFS/HFS+ does — so `<root>/DATA` and `<r"
+  },
+  {
+   "id": "lg-cycles-one-2966",
+   "title": "appetite_cycles on create_ticket is value-checked after the ticket is committed, so a refused create leaves an initiative behind",
+   "description": "Found by the security review of `lg-cycles-one-2852` (run `run_73b41e`), on commit `a74112ddd`. Not a security hole — no auth, injection or traversal path — but caller-supplied input that reaches a committed write and then fails, which is the \"told it failed, state changed\" shape.\n\n## What is wrong\n\n`services/operations/ticket_writes._create` runs the appetite passthrough in two halves:\n\n1. `refuse_appetite_on_non_initiative(work_item_type, args.appetite_cycles)` — before the create, with the comment *\"a 400 raised after the row exists leaves a ticket behind that the caller was told failed\"*;\n"
+  },
+  {
+   "id": "lg-carry-product-3281",
+   "title": "The import confirm step shows \"missing parent\" warnings only once they are false",
+   "description": "Found by visual_qa on lg-carry-product-827 (run run_a7f11f), driving the real 56-file TinkerCG corpus through the Console import flow on a snapshot sandbox.\n\n`ImportTicketsConfirmModal.tsx` renders the server preview's `warnings` under a `Notes` field, gated on `draftIssues.length === 0`. Those warnings are computed at preview time and never recomputed, so the gate makes them appear at exactly the moment they stop being true: while any parent is missing the field is hidden, and the instant the operator sets the last one — Import now enabled, `Import blockers` now empty — 56 rows appear reading"
+  },
+  {
+   "id": "lmkr-dockerbox-runs-129",
+   "title": "Container create() ignores validated cpu/memory_mb resource limits",
+   "description": "`run_container_task` (server/loremaker/loremaker/terminus/services/dockerbox/runtime.py:69) calls `docker_client.containers.create(image=image)` with no resource kwargs. `canonical_workflow.py`'s `_ContainerResources` (cpu, memory_mb) is parsed and validated at the config boundary (lmkr-dockerbox-runs-18) but `run_container_task` never reads `config[\"resources\"]` or passes `cpu_quota`/`cpu_period`/`mem_limit`/`nano_cpus` to docker-py's create().\n\nImpact: every container task runs unbounded on the single shared Docker daemon this workspace documents as serving every agent on the host (one daemo"
+  },
+  {
+   "id": "lg-milestone-that-2615",
+   "title": "A reserved-kind refusal reaches the operator's IDE from only one of the three doors that raise it",
+   "description": "## What is wrong\n\n`lg-milestone-that-1426` put the reserved-kind **policy** in one place\n(`RESERVED_ARTIFACT_KINDS` + `services/reserved_kind_refusal.reserved_kind_refusal`, raised by\n`OrchestrationCallbackService.attach_artifact` and `ticket_documents.write_document`) but left\nthe **reporting** half — the operator's `error`-kind row that the Outputs tab renders — at one\ncaller only. Three call sites can raise `ReservedKindRefused`; one records it where a person\ncan see it:\n\n| Door | Caller gets | Operator in the IDE |\n|---|---|---|\n| `mcp/artifact_tools.attach_artifact` | classified payload |"
+  },
+  {
+   "id": "lg-carry-product-3028",
+   "title": "Nineteen test modules assert about a migration-copied seed through agent_context_dir, so they are green only where LOREGARDEN_REPO_ROOT is not redirected",
+   "description": "`loregarden/db/migrations_role_refresh.py:77` — the code every `refresh_role_from_seed` migration runs — reads `settings.seed_context_dir`, the checkout the code ships from, which is never set from the environment (`config.py:141`). Nineteen of its test modules read `settings.agent_context_dir` instead, which is `repo_root / agent_context`, and `repo_root` IS overridden by `LOREGARDEN_REPO_ROOT` — the CLI points it at the PRIMARY checkout to reach the shared database (`config.py:355`).\n\n**Two defects in one.** (1) Wherever `repo_root` is redirected — which is exactly where a gate or a worktree"
+  },
+  {
+   "id": "lor-shared-groundwork-184",
+   "title": "health.py's stdio MCP health check hands a child the unsanitized ambient environment",
+   "description": "`_check_stdio` in `python/lore_eden/mcp/servers/health.py` builds `env = dict(os.environ)` at `:328` and hands it straight to `subprocess.Popen` at `:340`, with no boundary strip of any kind. It is the only spawn site in the package that sanitizes nothing.\n\n**Why it is a defect, not a style point.** The child inherits `LORE_EDEN_INSTANCE_ID`. `lore_eden/instances/registry.py:register_self` returns `None` when that variable is already set, on the premise that the launcher has already registered the child — so a stdio MCP server started by a health check silently declines to register itself and "
+  },
+  {
+   "id": "lg-carry-product-3366",
+   "title": "A derived WONT_DO can be written onto an open ticket, and nothing can move it back",
+   "description": "Filed by the review stage of lg-carry-product-3275, which landed the clause this is about. It does not unmeet any of that ticket's criteria (AC5 pins the one live writer and its test passes); it is the structural half that the per-writer fix leaves open.\n\nSince lg-carry-product-3275, `services.workflow_state._derive_ticket_state` returns `TicketState.WONT_DO` when every required stage is resolved and none is DONE. `reconcile_workflow_state` guards the *already-DONE* direction with `sticky_done`, and `tickets.ticket_state_service.derive` refuses to write over a `wont_do`, `parked` or `state_loc"
+  },
+  {
+   "id": "lg-code-knowledge-3064",
+   "title": "latest_plan accepts a write_document(kind=\"plan\") document as a ticket's plan, so a prose body zeroes its path claims",
+   "description": "Filed out of lg-code-knowledge-1342's plan (Step 8) and spec, which deliberately makes this **visible** without deciding it: after 1342, such a plan reports `UNAVAILABLE` with a drop reason instead of silently zeroing the ticket's claims. Choosing which artifact wins is a separate decision.\n\n`agents/plan_context.latest_plan` selects the newest `Artifact` of kind `PLAN` for a ticket, whatever wrote it. `loregarden_write_document(kind=\"plan\")` writes an artifact of that kind whose content is a markdown `body` with no `modules_touched`, and `latest_plan` happily returns it.\n\nMeasured 2026-11-24: "
+  }
+ ]
+}

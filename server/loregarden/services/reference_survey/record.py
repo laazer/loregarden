@@ -166,6 +166,21 @@ def finding_evidence(session: Session, finding_id: str) -> list[SurveyEvidence]:
     )
 
 
+def source_findings(session: Session, source_id: str) -> list[SurveyFinding]:
+    """Every finding on a source, oldest first, retracted ones included.
+
+    The library's detail page and the agent's report both list them in this
+    order, so one query keeps the two from drifting apart.
+    """
+    return list(
+        session.exec(
+            select(SurveyFinding)
+            .where(SurveyFinding.source_id == source_id)
+            .order_by(col(SurveyFinding.created_at))
+        )
+    )
+
+
 def _corpus_phrase(rows: list[SurveyEvidence]) -> str:
     paths = list(dict.fromkeys(p for r in rows for p in json.loads(r.corpus_json)))
     shown = ", ".join(f"`{p}`" for p in paths[:6]) + (

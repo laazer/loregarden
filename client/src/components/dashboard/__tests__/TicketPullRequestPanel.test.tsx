@@ -167,6 +167,7 @@ describe("TicketPullRequestPanel", () => {
           completed_at: "2026-10-12T10:00:00",
         },
       ],
+      auto_fix_withheld: null,
     });
 
     expect(await screen.findByText("the pull request's head moved")).toBeInTheDocument();

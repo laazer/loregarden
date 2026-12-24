@@ -18,10 +18,11 @@ On each CI poll tick, for the server's own checkout only, `follow_main`:
    first and keeps the old one serving if that fails, which the doctor's
    `dev_server_reload` check reports.
 
-A pull that changes `server/` and every reload wait until no agent run, stage
-or orchestration is in flight, so neither the venv nor the process changes under
-running work. One that has waited a while holds new work back, for a limited time,
-so that moment comes (`reload_hold`). Each outcome is written beside the supervisor's status and read
+A pull that changes `server/` and every reload wait until nothing is in flight that
+a restart would cut short (`reload_survivors`): an agent the next boot adopts is
+not waited for. Nothing is held back meanwhile. One that has waited past
+`follow_main_drain_after_seconds` drains and then reloads anyway (`reload_hold`), so
+the server reaches main within a bound however busy the machine is. Each outcome is written beside the supervisor's status and read
 by the doctor's `server_follows_main` check; a stuck one is also a tick error,
 which the CI poll logs when it starts and when it clears.
 
@@ -44,11 +45,13 @@ from loregarden.models.domain import FollowMainState, Workspace
 from loregarden.services import reload_hold
 from loregarden.services.follow_main_status import (
     FOLLOW_FILE,
+    WAITING_STATES,
     FollowStatus,
+    read_follow_status,
 )
-from loregarden.services.git_automation_config import base_branch
-from loregarden.services.git_subprocess import run_git
-from loregarden.services.merge_queue_loop import fetch_base
+from loregarden.services.git.git_automation_config import base_branch
+from loregarden.services.git.git_subprocess import run_git
+from loregarden.services.git.remote_base import fetch_base
 from loregarden.services.self_improve_restart import (
     SELF_IMPROVE_WORKSPACE,
     evaluate_reload_readiness,
@@ -129,11 +132,13 @@ def follow_main(session: Session, workspace: Workspace) -> FollowStatus:
     except _GitError as exc:
         status = FollowStatus(FollowMainState.GIT_FAILED, str(exc))
     _settle_hold(status, reload_requested=_running.reload_requested_for != asked_before)
+    at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     status = FollowStatus(
         status.state,
         status.detail,
         head=status.head,
-        at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        at=at,
+        waiting_since=_waiting_since(repo, status.state, at),
     )
     _record(repo, status)
     return status
@@ -240,6 +245,7 @@ def _reload_if_stale(
         session, workspace, f"the server runs {running[:12]}, not {head[:12]}", head
     ):
         return waiting
+    reload_hold.hold_through_reload()
     touch_reload_sentinel()
     _running.reload_requested_for = head
     logger.info("follow-main: reloading from %s onto %s", running[:12], head[:12])
@@ -250,14 +256,59 @@ def _waiting(session: Session, workspace: Workspace, what: str, head: str) -> Fo
     """What this tick waits for, starting or keeping a hold; None when nothing is in flight."""
     in_flight = evaluate_reload_readiness(session, workspace_slug=workspace.slug)
     if not in_flight["blockers"]:
+        if in_flight["not_waited_on"]:
+            logger.warning(
+                "follow-main: %s without waiting for %s",
+                what,
+                "; ".join(in_flight["not_waited_on"]),
+            )
         return None
-    hold = reload_hold.note_waiting(in_flight["cannot_yield"])
-    detail = f"{what}; waiting for in-flight work to finish ({', '.join(in_flight['blockers'])})"
+    holders = _holders(in_flight)
+    if in_flight["all_survive"]:
+        logger.info(
+            "follow-main: %s; not waiting for %s, which the next boot picks up", what, holders
+        )
+        return None
+    hold = reload_hold.note_waiting()
+    if hold.reload_now:
+        logger.warning(
+            "follow-main: %s; %s; cutting short %s, which the next boot's interruption "
+            "sweep settles",
+            what,
+            hold.detail,
+            holders,
+        )
+        return None
+    detail = f"{what}; waiting for in-flight work to finish ({holders})"
     return FollowStatus(
         FollowMainState.HOLDING if hold.holding else FollowMainState.WAITING_FOR_IDLE,
         f"{detail}; {hold.detail}" if hold.detail else detail,
         head,
     )
+
+
+#: How many of each kind of in-flight work a status names before it counts the rest.
+_NAMED_PER_KIND = 3
+
+
+def _holders(in_flight: dict) -> str:
+    """What is holding the reload, by kind and by name, for the status and the doctor."""
+    named = {
+        "active_agent_runs": [run["run_code"] for run in in_flight["active_agent_runs"]],
+        "active_orchestrations": [run["run_code"] for run in in_flight["active_orchestrations"]],
+        "running_workflow_stages": [
+            f"{ticket['external_id']} at {ticket['workflow_stage_key']}"
+            for ticket in in_flight["running_workflow_tickets"]
+        ],
+        "tree_publishes": [publish["external_id"] for publish in in_flight["tree_publishes"]],
+    }
+    parts = []
+    for kind in in_flight["blockers"]:
+        names = named.get(kind, [])
+        shown = ", ".join(names[:_NAMED_PER_KIND])
+        more = f" and {len(names) - _NAMED_PER_KIND} more" if len(names) > _NAMED_PER_KIND else ""
+        parts.append(f"{kind}: {shown}{more}" if shown else kind)
+    return "; ".join(parts)
 
 
 def _settle_hold(status: FollowStatus, *, reload_requested: bool) -> None:
@@ -307,6 +358,20 @@ def _git(repo: Path, *args: str) -> str:
     if result.returncode != 0:
         raise _GitError(f"git {' '.join(args)} failed: {result.stderr.strip()}")
     return result.stdout.strip()
+
+
+def _waiting_since(repo: Path, state: FollowMainState, at: str) -> str:
+    """When this run of waiting ticks began, so the doctor can tell a long wait from a new one."""
+    if state not in WAITING_STATES:
+        return ""
+    try:
+        previous = read_follow_status(repo)
+    except ValueError:
+        logger.warning("follow-main: the last status is unreadable; the wait is counted from now")
+        return at
+    if previous is None or previous.state not in WAITING_STATES:
+        return at
+    return previous.waiting_since or at
 
 
 def _record(repo: Path, status: FollowStatus) -> None:

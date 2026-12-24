@@ -46,6 +46,7 @@ from loregarden.models.domain.status_groups import (
     SETTLED_TICKET_STATES,
     UNFINISHED_RUN_STATUSES,
 )
+from loregarden.services.lane_takeover import take_waiting_entry
 from loregarden.services.parallel_queue import (
     LIVE_ORCHESTRATION_STATUSES,
     WAITING_STATUSES,
@@ -72,7 +73,7 @@ from loregarden.services.queue_repair import (
     resolve_repair_route,
 )
 from loregarden.services.queue_repair_settle import reblock_settled
-from loregarden.services.queue_slot_claims import claim_is_fresh, slot_is_busy_with_nothing
+from loregarden.services.queue_slot_claims import claim_left_busy_by
 from loregarden.services.queue_waiting import already_queued, reuse_entry
 from loregarden.services.slot_claim_healing import (
     claim_orphaned_orchestrations,
@@ -185,6 +186,7 @@ class QueueLaneService:
         timeout_seconds: int | None = None,
         force: bool = False,
         idempotency_key: str = "",
+        lane_chosen: bool = True,
     ) -> dict:
         """Put a ticket in a lane, starting it if the lane is idle.
 
@@ -197,6 +199,9 @@ class QueueLaneService:
         lane reaches this entry the request that made it is long gone, and an
         override dropped here is a different run from the one that was asked
         for — one that depends on how busy the box happened to be.
+
+        `lane_chosen` is False when the server picked the lane, so another lane
+        that comes free may take the entry (`lane_takeover`).
 
         Returns ``{"status": "started"|"queued", "position": int, ...}``.
         """
@@ -226,6 +231,7 @@ class QueueLaneService:
             workspace_id=ticket.workspace_id,
             ticket_id=ticket.id,
             slot_number=slot_number,
+            lane_chosen=lane_chosen,
             position=len(waiting) + 1,
             status=QueuePosition.QUEUED,
             # Carried on the entry so the lane honours them whenever it starts,
@@ -382,6 +388,22 @@ class QueueLaneService:
         )
         return head
 
+    def fill_lane(self, slot_number: int) -> QueuedRun | None:
+        """Start a free lane's own head or, when nothing waits in it, another lane's work."""
+        started = self.start_lane_head(slot_number)
+        if started is not None or self.waiting_in_lane(slot_number):
+            return started
+        if self.dispatcher is None or slot_number > self.max_concurrent or server_stopping_reason():
+            return None
+        slot = self._slot(slot_number)
+        if slot is None or not slot.is_available:
+            return None
+        left = take_waiting_entry(self.session, slot_number)
+        if left is None:
+            return None
+        self.renumber(left)
+        return self.start_lane_head(slot_number)
+
     def ensure_active_entry_for_orchestration(
         self, slot_number: int, orchestration_run_id: str
     ) -> QueuedRun | None:
@@ -447,7 +469,7 @@ class QueueLaneService:
         ).first()
         slot = held
         if held is None and entry is not None:
-            slot = self._slot_left_busy_by(entry)
+            slot = claim_left_busy_by(entry, self._slot(entry.slot_number))
 
         # Before the entry is settled: a block that may still resolve itself
         # keeps this lane rather than handing it to the next ticket. The hold is
@@ -484,60 +506,8 @@ class QueueLaneService:
         self.session.add(slot)
         self.session.commit()
 
-        self.start_lane_head(slot_number)
+        self.fill_lane(slot_number)
         emit_execution_update()
-
-    def _slot_left_busy_by(self, entry: QueuedRun) -> AgentSlot | None:
-        """The entry's slot, if it is busy with nothing in it and the claim is ours.
-
-        A slot with both ids null and `is_available=0` is either this entry's
-        own claim with the ids already cleared — release it — or a *fresh
-        reservation* by a later request, which claims with null ids until
-        `bind` and must be left alone. The two are told apart by when the slot
-        was claimed, which is `queue_slot_claims.claim_is_fresh`'s question and
-        not one this module answers for itself any more: a claim stamped after
-        this entry was promoted, or one with no time on it at all, is not this
-        entry's to release. Every other shape is logged and left, so a release
-        that finds nothing to release does not pass for one that succeeded.
-        """
-        slot = self._slot(entry.slot_number)
-        if slot is None:
-            logger.warning(
-                "Lane entry %s names slot %d, which no longer exists; nothing to release",
-                entry.id,
-                entry.slot_number,
-            )
-            return None
-        if slot.is_available:
-            return None
-        if not slot_is_busy_with_nothing(slot):
-            logger.warning(
-                "Lane entry %s names slot %d, but that slot is now held by %s; leaving it in place",
-                entry.id,
-                entry.slot_number,
-                slot.current_orchestration_run_id or slot.current_run_id,
-            )
-            return None
-        # No `now=`: the release asks only whether the claim is someone else's.
-        # Inheriting the sweep's grace would leave a lane added to and completed
-        # inside the minute unreleasable, which is the bug this fixed.
-        if claim_is_fresh(slot, not_claimed_after=entry.promoted_at):
-            logger.warning(
-                "Lane entry %s names slot %d, whose claim is not this entry's to release "
-                "(assigned %s, entry promoted %s); leaving it in place",
-                entry.id,
-                entry.slot_number,
-                slot.assigned_at,
-                entry.promoted_at,
-            )
-            return None
-        logger.warning(
-            "Lane entry %s names slot %d, which reads busy with no occupant; "
-            "releasing it by slot number",
-            entry.id,
-            entry.slot_number,
-        )
-        return slot
 
     def reconcile_lanes(self) -> list[int]:
         """Put stranded entries back in line, reclaim dead lanes, then drain them.
@@ -576,6 +546,9 @@ class QueueLaneService:
         for slot_number in sorted({*freed, *self._idle_lanes_with_work()}):
             # No-op unless something is actually waiting in that lane.
             self.start_lane_head(slot_number)
+        # Their own queues first, then what waits behind the busy ones.
+        for slot_number in self._available_lanes():
+            self.fill_lane(slot_number)
         # After draining: attach free capacity to live orchestrations that
         # never claimed a slot (old bypass residue). Waiting entries go first
         # so a reclaim does not hand the lane to an orphan ahead of its queue.
@@ -639,10 +612,17 @@ class QueueLaneService:
         and a refusal is none of them.
         """
         self.slots.initialize_slots()
-        available = self.session.exec(
-            select(AgentSlot).where(AgentSlot.is_available == True)  # noqa: E712
-        ).all()
-        return [slot.slot_number for slot in available if self.waiting_in_lane(slot.slot_number)]
+        return [number for number in self._available_lanes() if self.waiting_in_lane(number)]
+
+    def _available_lanes(self) -> list[int]:
+        return list(
+            self.session.exec(
+                select(AgentSlot.slot_number)
+                .where(AgentSlot.is_available == True)  # noqa: E712
+                .where(AgentSlot.slot_number <= self.max_concurrent)
+                .order_by(AgentSlot.slot_number)
+            ).all()
+        )
 
     def _requeue_stranded_entries(self) -> None:
         """Return lane entries that were started by nothing to their lane.
@@ -985,7 +965,7 @@ class QueueLaneService:
         if ticket is not None:
             reblock_settled(self.session, entry, ticket)
         if slot is not None:
-            self.start_lane_head(slot.slot_number)
+            self.fill_lane(slot.slot_number)
 
     def _slot_holding(self, entry: QueuedRun) -> AgentSlot | None:
         """The slot this entry occupies, by whichever column recorded the claim.
@@ -1030,6 +1010,7 @@ class QueueLaneService:
 
         from_lane = entry.slot_number
         entry.slot_number = slot_number
+        entry.lane_chosen = True
         # Out of the way first, so renumbering the target lane cannot collide
         # with the position this entry still holds.
         entry.position = 10_000 + max(0, position)

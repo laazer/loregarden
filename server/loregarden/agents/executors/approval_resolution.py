@@ -13,7 +13,7 @@ from loregarden.agents.executors.stream_json import parse_stored_tool_input
 from loregarden.db.session import engine
 from loregarden.models.domain import Approval, ApprovalKind, ApprovalStatus
 from loregarden.services.approval_ignore import denial_message
-from loregarden.services.run_approvals import RUN_ENDED
+from loregarden.services.runs.run_approvals import RUN_ENDED
 from pydantic import BaseModel
 from sqlmodel import Session
 

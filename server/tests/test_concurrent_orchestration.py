@@ -34,7 +34,7 @@ from loregarden.models.domain import (
 from loregarden.services.builtin_orchestrator import BuiltinOrchestrator
 from loregarden.services.orchestration_profile import OrchestrationProfile
 from loregarden.services.queue_admission import QueueAdmissionService
-from loregarden.services.ticket_worktree import resolve_execution_root
+from loregarden.services.tickets.ticket_worktree import resolve_execution_root
 from loregarden.services.workflow_state import initial_stages_json
 from sqlmodel import Session
 from tests.worktree_helpers import head_branch, make_repo

@@ -158,6 +158,40 @@ function plan(overrides: Partial<InitiativePlan> = {}): InitiativePlan {
       stops_at: null,
       next_start: null,
     },
+    done_ledger: {
+      on_base: [],
+      landed_not_on_base: [],
+      done_not_landed: [],
+      dropped: [],
+      open_by_status: {},
+      total: 0,
+      open_count: 0,
+      finished: false,
+    },
+    drive: { enabled: false, stopped_reason: "", has_thread: false, available: true, last_wake: null },
+    friction: { groups: [], incomplete: [], total_loops: 0 },
+    // lg-carry-product-896: the outcome roll-up is REQUIRED on the payload, so
+    // no caller can read the friction count without the reading beside it. The
+    // empty one is the real shipping state (0 wrong results in both windows).
+    outcome: {
+      groups: [],
+      total_results: 0,
+      uncovered_by_any_criterion: 0,
+      window_days: 21,
+      current: {
+        friction_records: 0,
+        wrong_results: 0,
+        uncovered_by_any_criterion: 0,
+        abandoned: 0,
+      },
+      previous: {
+        friction_records: 0,
+        wrong_results: 0,
+        uncovered_by_any_criterion: 0,
+        abandoned: 0,
+      },
+      reading: "not_enough_data",
+    },
     generated_at: "2026-10-01T12:00:00Z",
     ...overrides,
   };
@@ -209,6 +243,7 @@ function renderPage() {
           <TopbarPageSlot />
           <Routes>
             <Route path="/initiatives/:initiativeId" element={<InitiativePlanPage initiativeId="init1" />} />
+            <Route path="/initiatives/:initiativeId/drive" element={<p>the Baxter tab</p>} />
           </Routes>
         </TopbarPageSlotProvider>
       </MemoryRouter>
@@ -544,39 +579,36 @@ test("the autopilot panel says what waits on a person, what starts next, and wha
   const user = userEvent.setup();
   renderPage();
 
-  const panel = await screen.findByRole("region", { name: "Autopilot" });
-  expect(within(panel).getByText(/Waiting on a person \(1\)/)).toBeInTheDocument();
-  expect(within(panel).getByText(/starts with work outside this initiative/)).toBeInTheDocument();
+  expect(await screen.findByText(/Waiting on a person \(1\)/)).toBeInTheDocument();
+  expect(screen.getByText(/starts with work outside this initiative/)).toBeInTheDocument();
 
-  await user.click(within(panel).getByRole("button", { name: "Agent can do it" }));
+  await user.click(screen.getByRole("button", { name: "Agent can do it" }));
   await waitFor(() => expect(mockApi.markNeedsPerson).toHaveBeenCalledWith("init1", ["t0-0"], false));
 
-  await user.click(within(panel).getByRole("button", { name: "Turn on" }));
-  await waitFor(() => expect(mockApi.setAutopilot).toHaveBeenCalledWith("init1", { enabled: true, max_parallel: 3 }));
+  const panel = screen.getByRole("region", { name: "Keep going without me" });
+  await user.click(within(panel).getByRole("switch", { name: "Start ready tickets" }));
+  await waitFor(() => expect(mockApi.setAutopilot).toHaveBeenCalledWith("init1", { enabled: true }));
 });
 
-test("one switch: while off, the picked cap is sent with Turn on; while on, it reads Turn off", async () => {
-  const on = plan({ autopilot: { ...plan().autopilot, max_parallel: 1, enabled: true } });
-  mockApi.setAutopilot.mockResolvedValueOnce(on).mockResolvedValueOnce(plan());
+test("asking Baxter to finish it sends the message, then opens the thread it went to", async () => {
+  const thread = { id: "s1", messages: [], run_status: "running" } as unknown as Awaited<
+    ReturnType<typeof api.sendBaxterChatMessage>
+  >;
+  mockApi.createBaxterChatSession.mockResolvedValue(thread);
+  mockApi.baxterChatSession.mockResolvedValue(thread);
+  mockApi.sendBaxterChatMessage.mockResolvedValue(thread);
   const user = userEvent.setup();
   renderPage();
 
-  const panel = await screen.findByRole("region", { name: "Autopilot" });
-  expect(within(panel).getByText("Off")).toBeInTheDocument();
-  const select = within(panel).getByRole("combobox", { name: /Most tickets/ });
-  expect(within(panel).queryByRole("button", { name: "Turn off" })).not.toBeInTheDocument();
-  await user.selectOptions(select, "1");
+  await user.click(await screen.findByRole("button", { name: "Ask Baxter to finish this" }));
+  expect(await screen.findByText("the Baxter tab")).toBeInTheDocument();
+  expect(mockApi.sendBaxterChatMessage.mock.calls[0].slice(0, 3)).toEqual([
+    "@initiative:init1",
+    "s1",
+    "Drive this initiative to done",
+  ]);
+  expect(mockApi.setDrive).not.toHaveBeenCalled();
   expect(mockApi.setAutopilot).not.toHaveBeenCalled();
-
-  await user.click(within(panel).getByRole("button", { name: "Turn on" }));
-  await waitFor(() => expect(mockApi.setAutopilot).toHaveBeenCalledWith("init1", { enabled: true, max_parallel: 1 }));
-  const off = await within(panel).findByRole("button", { name: "Turn off" });
-  expect(within(panel).queryByRole("button", { name: "Turn on" })).not.toBeInTheDocument();
-  expect(within(panel).getByText("On")).toBeInTheDocument();
-  expect(select).toHaveValue("1");
-
-  await user.click(off);
-  await waitFor(() => expect(mockApi.setAutopilot).toHaveBeenLastCalledWith("init1", { enabled: false }));
 });
 
 test("a paused autopilot says why", async () => {
@@ -590,7 +622,7 @@ test("a paused autopilot says why", async () => {
   );
   renderPage();
 
-  expect(await screen.findByText(/Stopped itself: 3 tickets it started are blocked/)).toBeInTheDocument();
+  expect(await screen.findByText(/Autopilot stopped itself: 3 tickets it started are blocked/)).toBeInTheDocument();
 });
 
 test("the board acts on a selection from one toolbar, and caps long columns", async () => {

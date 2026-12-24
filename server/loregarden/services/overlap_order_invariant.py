@@ -25,7 +25,7 @@ from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.invariants import Invariant, Violation
 from loregarden.services.path_claims import sibling_overlaps
 from loregarden.services.sibling_overlap_order import ORDER_CREATED_BY
-from loregarden.services.ticket_dependencies import TicketDependencyService
+from loregarden.services.tickets.ticket_dependencies import TicketDependencyService
 from sqlmodel import Session, col, select
 
 logger = logging.getLogger(__name__)

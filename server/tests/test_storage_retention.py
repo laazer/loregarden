@@ -17,8 +17,8 @@ from loregarden.services.invariant_registry import (
     SETTLED_RUNS_LEAVE_NO_OUTPUT_FILES,
 )
 from loregarden.services.invariants import run_invariant
-from loregarden.services.run_output_files import RESUME_STEM_SUFFIX, run_file_stem
-from loregarden.services.run_output_sweep import (
+from loregarden.services.runs.run_output_files import RESUME_STEM_SUFFIX, run_file_stem
+from loregarden.services.runs.run_output_sweep import (
     ENV_GRACE,
     ORPHAN_GRACE,
     REPAIR_BATCH,
@@ -164,7 +164,7 @@ def test_a_resume_turns_files_follow_the_run_it_resumed(session, log_dir):
 
 
 def test_a_pass_removes_at_most_one_batch(session, log_dir, monkeypatch):
-    monkeypatch.setattr("loregarden.services.run_output_sweep.REPAIR_BATCH", 3)
+    monkeypatch.setattr("loregarden.services.runs.run_output_sweep.REPAIR_BATCH", 3)
     _files(log_dir, "run_111111-87654321", age=ORPHAN_GRACE * 2)
     _files(log_dir, "run_222222-87654321", age=ORPHAN_GRACE * 2)
 

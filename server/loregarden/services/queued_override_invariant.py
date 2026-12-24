@@ -16,7 +16,7 @@ from loregarden.services.invariants import Invariant, Violation
 from loregarden.services.operator_questions import apply_queued_overrides, queued_overrides
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_resume import resume_orchestration
-from loregarden.services.run_concurrency import find_active_stage_run
+from loregarden.services.runs.run_concurrency import find_active_stage_run
 from sqlmodel import Session
 
 

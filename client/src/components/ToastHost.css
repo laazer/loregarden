@@ -14,10 +14,9 @@
   display: flex;
   align-items: flex-start;
   gap: 10px;
-  padding: 12px 12px 12px 14px;
+  padding: 12px;
   background: var(--bg2);
   border: 1px solid var(--bd2);
-  border-left: 3px solid var(--txm);
   border-radius: 10px;
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
   font-family: var(--ui);
@@ -25,42 +24,41 @@
   pointer-events: auto;
 }
 
-.toast--error {
-  border-left-color: var(--red);
-}
-
-.toast--warning {
-  border-left-color: var(--amb);
-}
-
-.toast--success {
-  border-left-color: var(--grn);
-}
-
-.toast--info {
-  border-left-color: var(--blue);
-}
-
+/* The tone is the glyph's tinted chip, the same tint as the timeline's tags:
+   no coloured edge on the card. */
 .toast__glyph {
   flex: 0 0 auto;
-  font-size: var(--fs-body);
-  line-height: 1.35;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  font-size: var(--fs-small);
+  font-weight: 700;
+  line-height: 1;
+  color: var(--txm);
+  background: var(--bg3);
 }
 
 .toast--error .toast__glyph {
   color: var(--rdl);
+  background: color-mix(in srgb, var(--red) 16%, transparent);
 }
 
 .toast--warning .toast__glyph {
   color: var(--aml);
+  background: color-mix(in srgb, var(--amb) 16%, transparent);
 }
 
 .toast--success .toast__glyph {
   color: var(--grl);
+  background: color-mix(in srgb, var(--grn) 16%, transparent);
 }
 
 .toast--info .toast__glyph {
   color: var(--bll);
+  background: color-mix(in srgb, var(--blue) 16%, transparent);
 }
 
 .toast__body {

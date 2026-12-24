@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import pytest
 from loregarden.models.domain.memory_enums import RetrievalEmptiness
-from loregarden.services.memory_store import AgentMemoryService
+from loregarden.services.memory_service import AgentMemoryService
 
 
 def _verdict_mod():
@@ -186,6 +186,7 @@ def test_withheld_when_calibration_is_unfitted_declared():
         calibration=_unfitted_calibration(),
     )
     assert result.verdict.name == "WITHHELD"
+    assert result.diagnostic.reasons == (mod.VerdictReason.CALIBRATION_UNFITTED,)
 
 
 def test_withheld_when_statistic_is_ineligible():
@@ -199,6 +200,24 @@ def test_withheld_when_statistic_is_ineligible():
         statistic_eligible=False,
     )
     assert result.verdict.name == "WITHHELD"
+    assert result.diagnostic.reasons == (
+        mod.VerdictReason.STATISTIC_INELIGIBLE,
+        RetrievalEmptiness.NO_OVERLAP,
+    )
+
+
+def test_an_ineligible_statistic_over_a_real_match_is_not_called_no_overlap():
+    """Something matched, so "nothing overlapped" would be the wrong cause to report."""
+    mod = _verdict_mod()
+    result = mod.decide(
+        top=_ordering(99),
+        runner_up=None,
+        coverage=1.0,
+        calibration=_fitted_calibration(),
+        statistic_eligible=False,
+    )
+    assert result.verdict.name == "WITHHELD"
+    assert result.diagnostic.reasons == (mod.VerdictReason.STATISTIC_INELIGIBLE,)
 
 
 def test_inconclusive_when_floor_holds_but_margin_does_not():
@@ -426,7 +445,7 @@ def test_unconfigured_or_errored_leg_abstains_rather_than_answering_from_open_le
 def test_graph_rows_for_terms_emits_ordering_on_each_row(tmp_path):
     """AC1 — graph_rows_for_terms emits Ordering; terms_matched is not discarded silently."""
     from loregarden.services.memory_agent_search import graph_rows_for_terms
-    from loregarden.services.memory_store import AgentMemoryService
+    from loregarden.services.memory_service import AgentMemoryService
     from loregarden.services.term_overlap import select_terms
 
     base = tmp_path / "Loregarden" / "memory.db"

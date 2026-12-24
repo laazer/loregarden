@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from loregarden.config import settings
 from loregarden.models.domain.survey_enums import LicenceUse
 from loregarden.models.domain.survey_tables import SurveySource
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.reference_repo_service import clone_path_for, parse_repo_url
 from loregarden.services.reference_survey.coverage import map_tree, oversized_directory_leaves
 from loregarden.services.reference_survey.passes import coverage_rows, store_map

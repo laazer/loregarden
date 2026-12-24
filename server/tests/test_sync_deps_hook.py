@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 import yaml
-from loregarden.services.git_subprocess import SERVER_GIT_ENV, run_git
+from loregarden.services.git.git_subprocess import SERVER_GIT_ENV, run_git
 from tests.repo_paths import REPO_ROOT
 
 REPO = REPO_ROOT
@@ -189,6 +189,35 @@ def test_a_worktree_made_in_a_shell_installs_what_it_lacks(repo: Repo, worktree:
     assert "installing it in the background" in result.stdout
     assert "done" in _wait_for_bootstrap(worktree)
     assert sorted(repo.installs()) == ["npm", "uv"]
+
+
+@pytest.mark.parametrize("installer", ["merge", "bootstrap"])
+def test_an_install_removes_a_linked_node_modules_first(
+    repo: Repo, worktree: Path, tmp_path: Path, installer: str
+):
+    # `npm ci` empties node_modules through a link, which emptied the primary
+    # checkout's install from another ticket's tree.
+    shared = tmp_path / "primary_modules"
+    shared.mkdir()
+    (shared / "dep").write_text("installed", encoding="utf-8")
+    (worktree / "client" / "node_modules").symlink_to(shared)
+    npm = repo.bin_dir / "npm"
+    npm.write_text(
+        f'#!/bin/sh\necho npm >> "{repo.calls}"\nrm -rf node_modules/*\n', encoding="utf-8"
+    )
+    if installer == "merge":
+        linked = Repo(worktree, repo.calls, repo.bin_dir)
+        old = linked.git("rev-parse", "HEAD")
+        linked.commit("client/package-lock.json", '{"v": 2}\n')
+        linked.git("update-ref", "ORIG_HEAD", old)
+        result = repo.sync("merge", cwd=worktree)
+    else:
+        result = repo.sync("checkout", NULL_REV, "HEAD", "1", cwd=worktree)
+        _wait_for_bootstrap(worktree)
+
+    assert result.returncode == 0, result.stderr
+    assert "npm" in repo.installs()
+    assert (shared / "dep").exists()
 
 
 def test_a_worktree_the_server_made_is_left_to_the_server(repo: Repo, worktree: Path):

@@ -26,7 +26,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from loregarden.services.git_commit_push_service import commit_paths_in
+from loregarden.services.git.git_commit_push_service import commit_paths_in
 from loregarden.services.worktree_snapshot import TreeSnapshot, read_tree
 
 logger = logging.getLogger(__name__)

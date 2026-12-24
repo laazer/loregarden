@@ -18,7 +18,6 @@ import logging
 import re
 from datetime import datetime, timezone
 
-from loregarden.core.event_bus import event_bus
 from loregarden.models.domain import (
     Approval,
     ApprovalKind,
@@ -26,15 +25,16 @@ from loregarden.models.domain import (
     Artifact,
     ArtifactKind,
     BlockKind,
-    EventType,
     OrchestratorDecision,
     Ticket,
     TicketState,
     UpdateTicketRequest,
 )
 from loregarden.models.domain.block_kinds import is_block_pointer
+from loregarden.models.domain.wait_tables import ParkWait, WaitKind
 from loregarden.services import missing_input_decision
-from loregarden.services.capacity_errors import CAPACITY_UNAVAILABLE_PREFIX
+from loregarden.services.approval_requests import raise_card
+from loregarden.services.capacity.capacity_errors import CAPACITY_UNAVAILABLE_PREFIX
 from loregarden.services.decision_fold import fold_question_into_decision, pending_question_restated
 from loregarden.services.interruption_messages import (
     DISPATCH_REFUSED_TERMINAL_PARENT_PREFIX,
@@ -54,7 +54,7 @@ from loregarden.services.operation_criteria import (
 from loregarden.services.operator_relay_record import RelayRecord, relay_record
 from loregarden.services.orchestrator_decisions import record_orchestrator_decision
 from loregarden.services.requeue import requeue_stage
-from loregarden.services.ticket_stage_control import StageControl
+from loregarden.services.tickets.ticket_stage_control import StageControl
 from sqlmodel import Session, select
 
 logger = logging.getLogger(__name__)
@@ -236,17 +236,7 @@ def raise_decision(
         ),
         status=ApprovalStatus.PENDING,
     )
-    session.add(approval)
-    session.commit()
-    session.refresh(approval)
-    event_bus.publish(
-        session,
-        EventType.APPROVAL_REQUESTED,
-        workspace_id=ticket.workspace_id,
-        ticket_id=ticket.id,
-        payload={"approval_id": approval.id, "stage_key": stage_key},
-    )
-    return approval
+    return raise_card(session, approval, stage_key=stage_key)
 
 
 def _how_classified(declared: BlockKind | None, kind_as_written: str) -> str:
@@ -412,6 +402,15 @@ def record_decision_outcome(
     session.commit()
 
 
+def _decision_park_wait(approval: Approval) -> ParkWait:
+    """The wait a ticket parked at a block decision carries: the block a person still owes."""
+    owed = approval.impact.strip() or approval.title.strip()
+    return ParkWait(
+        kind=WaitKind.PERSON,
+        reason=f"A person chose to park it at the block on '{approval.stage_key}': {owed}",
+    )
+
+
 def resolve_block_decision(
     session: Session,
     orch: StageControl,
@@ -442,7 +441,10 @@ def resolve_block_decision(
             choice=choice,
             decision=OrchestratorDecision.PARKED_AFTER_DECISION,
         )
-        orch.update_ticket_manual(ticket, UpdateTicketRequest(state=TicketState.PARKED))
+        orch.update_ticket_manual(
+            ticket,
+            UpdateTicketRequest(state=TicketState.PARKED, wait=_decision_park_wait(approval)),
+        )
         return False
     if choice in OPERATION_DECISION_OPTIONS:
         _settle_operation_criteria(session, orch, ticket, approval, choice=choice)

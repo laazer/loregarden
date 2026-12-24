@@ -1,5 +1,5 @@
 import { QueryClientProvider } from "@tanstack/react-query";
-import { Component, type ErrorInfo, type ReactNode } from "react";
+import { Component, type ErrorInfo, type ReactNode, useEffect } from "react";
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from "react-router-dom";
 
 import { AppLayout } from "./components/AppLayout";
@@ -14,10 +14,12 @@ import { LegacyKnowledgeRedirect, MemoryPage } from "./pages/MemoryPage";
 import { BaxterChatPage } from "./pages/BaxterChatPage";
 import { BranchTriagePage } from "./pages/BranchTriagePage";
 import { ReviewPage } from "./pages/ReviewPage";
+import { SchedulePage } from "./pages/SchedulePage";
 import { Dashboard } from "./pages/Dashboard";
 import { TicketPage } from "./pages/TicketPage";
 import { EditorPage } from "./pages/EditorPage";
 import { HomePage } from "./pages/HomePage";
+import { InitiativeDriveRoute } from "./pages/InitiativeDrivePage";
 import { InitiativePlanRoute } from "./pages/InitiativePlanPage";
 import { WorkItemsPage } from "./pages/WorkItemsPage";
 import { InitiativesPage } from "./pages/InitiativesPage";
@@ -28,6 +30,7 @@ import { LegacyInstancesRedirect, WorkspacesPage } from "./pages/WorkspacesPage"
 import { ViewPage } from "./pages/ViewPage";
 import { viewIdFromPath } from "./lib/appNavigation";
 import { navigateToPage, pageFromPath } from "./lib/useAppNavigation";
+import { installBackgroundPolling } from "./api/backgroundPolling";
 import { createQueryClient } from "./api/queryClient";
 import { toastActionFailed } from "./state/toastStore";
 import { QueueStatusProvider } from "./state/QueueStatusContext";
@@ -101,12 +104,13 @@ export function AppShell() {
         <PageErrorBoundary resetKey={errorBoundaryKey}>
           <Routes>
             <Route path="/" element={<HomePage />} />
-            <Route path="/chat" element={<BaxterChatPage />} />
+            <Route path="/chat/:sessionId?" element={<BaxterChatPage />} />
             <Route path="/console" element={<Dashboard />} />
             <Route path="/work-items" element={<WorkItemsPage />} />
             <Route path="/initiatives" element={<InitiativesPage />} />
             <Route path="/initiatives/suggest" element={<InitiativeSuggestionsPage />} />
             <Route path="/initiatives/:initiativeId" element={<InitiativePlanRoute />} />
+            <Route path="/initiatives/:initiativeId/drive/:sessionId?" element={<InitiativeDriveRoute />} />
             <Route path="/tickets/:ticketId" element={<TicketTabRedirect />} />
             <Route
               path="/tickets/:ticketId/:artifactTab"
@@ -118,6 +122,8 @@ export function AppShell() {
               }
             />
             <Route path="/studio" element={<StudioSectionRedirect />} />
+            {/* Ticket Studio was retired: Baxter chat scopes a ticket tree as a plan now. */}
+            <Route path="/studio/tickets/*" element={<Navigate to="/chat" replace />} />
             <Route path="/studio/:studioSection/:resourceId/*" element={<StudioPage />} />
             <Route path="/studio/:studioSection/*" element={<StudioPage />} />
             <Route path="/editor/*" element={<EditorPage />} />
@@ -130,6 +136,7 @@ export function AppShell() {
             <Route path="/workspaces/*" element={<WorkspacesPage />} />
             <Route path="/instances/*" element={<LegacyInstancesRedirect />} />
             <Route path="/review" element={<ReviewPage />} />
+            <Route path="/schedule" element={<SchedulePage />} />
             <Route path="/branch-triage" element={<BranchTriagePage />} />
             <Route path="/branch-triage/*" element={<BranchTriagePage />} />
             {/* Before the catch-all, which would otherwise bounce every view
@@ -144,6 +151,8 @@ export function AppShell() {
 }
 
 export function App() {
+  // A window on screen but not in use polls once a minute, not every few seconds.
+  useEffect(() => installBackgroundPolling(queryClient), []);
   return (
     <QueryClientProvider client={queryClient}>
       <BrowserRouter>

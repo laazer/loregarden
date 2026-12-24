@@ -18,7 +18,7 @@ from loregarden.models.domain import (
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.seed import seed_database
-from loregarden.services.stage_retry_budget import count_stage_dispatches
+from loregarden.services.stages.stage_retry_budget import count_stage_dispatches
 from sqlmodel import Session, select
 
 STAGE = "testing"

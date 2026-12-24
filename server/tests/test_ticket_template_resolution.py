@@ -10,17 +10,22 @@ here are real: a primary checkout WITHOUT the file, and the ticket's tree
 from __future__ import annotations
 
 import json
+import logging
+import subprocess
 import sys
 import textwrap
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 from loregarden.mcp.local_instance_tools import launch_for_run, list_for_run
 from loregarden.models.domain import Ticket, WorkItemType, Workspace, Worktree
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.local_instances import get_instance_manager, get_template_source
+from loregarden.services.tickets import ticket_template_file
+from loregarden.services.tickets.ticket_template_file import TemplateFileCopy, _branch_copy
 from loregarden.services.visual_qa_result import resolves_for_workspace
 from loregarden.testing.factories import make_agent_run, make_ticket, make_workspace
 from sqlmodel import Session
@@ -168,6 +173,29 @@ def test_a_ticket_whose_tree_lacks_the_file_falls_back_to_the_primary_checkout(
     assert TEMPLATE in _names(db_session, tree.workspace, tree.child)
 
 
+@pytest.mark.parametrize("ref", ["refs/remotes/origin/main", "refs/heads/main"])
+def test_a_file_on_the_base_is_found_while_the_checkout_is_on_another_branch(
+    db_session: Session, tree: Tree, ref: str
+) -> None:
+    """lmkr-proof-three-33, 2026-12-23: the file was on the base, the checkout elsewhere."""
+    _git(tree.primary, "branch", INTEGRATION)  # the tree was cut before the file landed
+    _git(tree.primary, "checkout", "-q", "-b", "someones-feature")
+    _write_template(tree.primary)
+    _git(tree.primary, "add", "-A")
+    _git(tree.primary, "commit", "-q", "-m", "declare the editor instance")
+    _git(tree.primary, "update-ref", ref, "HEAD")
+    _git(tree.primary, "reset", "-q", "--hard", "HEAD~1")
+    assert not (tree.primary / ".loregarden" / "instances.yaml").exists()
+
+    with patch.object(ticket_template_file, "base_branch", return_value="main"):
+        for ticket in (tree.child, None):
+            assert TEMPLATE in _names(db_session, tree.workspace, ticket)
+        found = get_template_source().for_workspace(db_session, tree.workspace, tree.child)
+    name = ref.removeprefix("refs/remotes/").removeprefix("refs/heads/")
+    assert found.file_source == f"{name}:.loregarden/instances.yaml"
+    assert found.file_exists
+
+
 def test_a_runs_listing_and_launch_use_its_tickets_tree(
     db_session: Session, on_integration: Tree, stop_launched: None
 ) -> None:
@@ -190,3 +218,88 @@ def test_a_runs_listing_and_launch_use_its_tickets_tree(
     )
     assert launched["ok"], launched
     assert launched["instance"]["project"] == SLUG
+
+
+# _branch_copy, the branch half of the lookup: absent is None (the primary
+# checkout answers), present-but-unreadable is an error the caller shows.
+
+LOCATION = f"{INTEGRATION}:.loregarden/instances.yaml"
+
+
+def test_a_branch_copy_reads_the_committed_file(on_integration: Tree) -> None:
+    assert _branch_copy(on_integration.primary, INTEGRATION) == TemplateFileCopy(
+        location=LOCATION, text=TEMPLATE_TEXT
+    )
+
+
+def test_a_branch_that_is_not_there_has_no_copy_and_is_not_a_warning(
+    tree: Tree, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.WARNING, logger=ticket_template_file.__name__):
+        assert _branch_copy(tree.primary, INTEGRATION) is None
+    assert caplog.records == []
+
+
+def test_a_branch_without_the_file_has_no_copy(tree: Tree) -> None:
+    _git(tree.primary, "branch", INTEGRATION)
+    assert _branch_copy(tree.primary, INTEGRATION) is None
+
+
+def test_a_directory_that_is_no_repository_has_no_copy_and_says_why(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.WARNING, logger=ticket_template_file.__name__):
+        assert _branch_copy(tmp_path, INTEGRATION) is None
+    [said] = [record.getMessage() for record in caplog.records]
+    assert f"could not look for refs/heads/{INTEGRATION} in {tmp_path}" in said
+
+
+def _answers(*steps: object):
+    """A stand-in for git: each call returns (or raises) the next step."""
+    queue = list(steps)
+
+    def git(_repo: Path, *_args: str) -> subprocess.CompletedProcess[str]:
+        step = queue.pop(0)
+        if isinstance(step, Exception):
+            raise step
+        return step
+
+    return git
+
+
+def _done(returncode: int, stdout: str = "", stderr: str = "") -> subprocess.CompletedProcess[str]:
+    return subprocess.CompletedProcess(["git"], returncode, stdout=stdout, stderr=stderr)
+
+
+@pytest.mark.parametrize(
+    ("steps", "error"),
+    [
+        ([_done(0), _done(128, stderr="bad object")], f"cannot list {LOCATION}: bad object"),
+        (
+            [
+                _done(0),
+                _done(0, stdout=".loregarden/instances.yaml\n"),
+                _done(128, stderr="corrupt"),
+            ],
+            f"cannot read {LOCATION}: corrupt",
+        ),
+    ],
+)
+def test_a_committed_file_git_cannot_read_is_an_error_not_absent(
+    monkeypatch: pytest.MonkeyPatch, steps: list, error: str
+) -> None:
+    monkeypatch.setattr(ticket_template_file, "_git", _answers(*steps))
+    assert _branch_copy(Path("/repo"), INTEGRATION) == TemplateFileCopy(
+        location=LOCATION, error=error
+    )
+
+
+def test_git_that_will_not_start_has_no_copy_and_says_why(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(ticket_template_file, "_git", _answers(FileNotFoundError("git")))
+    with caplog.at_level(logging.WARNING, logger=ticket_template_file.__name__):
+        assert _branch_copy(Path("/repo"), INTEGRATION) is None
+    assert ["git could not run in /repo" in record.getMessage() for record in caplog.records] == [
+        True
+    ]

@@ -20,5 +20,9 @@ export interface TicketDependencyRef {
   overridden?: boolean;
 }
 
-/** Mirrors `UnmetReason` in `services.dependency_readiness`. */
-export type UnmetReason = "not_done" | "not_landed";
+/** Mirrors `UnmetReason` in `services.dependency_readiness`.
+ *
+ * `not_on_base` is a cross-workspace prerequisite that is satisfied and landed
+ * on its own tree's branch, which this repository's base does not hold yet: its
+ * output is not consumable from here, whatever its ticket says. */
+export type UnmetReason = "not_done" | "not_landed" | "not_on_base";

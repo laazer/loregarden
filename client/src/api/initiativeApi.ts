@@ -1,4 +1,5 @@
 import type { ChatMessageView } from "../components/chat/chatUtils";
+import type { DriveView } from "./driveTypes";
 import { request } from "./http";
 import type {
   StartHold,
@@ -310,6 +311,168 @@ export interface ScheduleProposal {
   created_at: string;
 }
 
+export interface LedgerItem {
+  id: string;
+  external_id: string;
+  title: string;
+}
+
+/**
+ * Whether the initiative is finished on main, apart from what ticket states say
+ * (`services/initiative_done_ledger.py`). Each work item is in exactly one bucket.
+ */
+export interface DoneLedger {
+  on_base: LedgerItem[];
+  /** Landed on its tree's branch; the tree is not on main yet. */
+  landed_not_on_base: LedgerItem[];
+  /** Done with no landing recorded: a question to check, not a verdict. */
+  done_not_landed: LedgerItem[];
+  dropped: LedgerItem[];
+  open_by_status: Partial<Record<NodeStatus, LedgerItem[]>>;
+  total: number;
+  open_count: number;
+  finished: boolean;
+}
+
+/**
+ * One friction loop under an initiative: a thing that keeps forcing a person to
+ * step in, however many runs filed it (`services/friction`). Identity is the
+ * loop, not the ticket and not the run, so `evidence_count` is how often it has
+ * been filed — scoped to the tickets in this initiative's own plan graph.
+ */
+export interface FrictionLoopRow {
+  loop_key: string;
+  loop: string;
+  /** The role a person was forced into (`FrictionRole`). */
+  role: string;
+  /** The cheapest exit in the ladder that could still close this loop. */
+  cheapest_exit: string;
+  /** The rest of the ladder behind it, cheapest first; shown muted. */
+  later_exits: string[];
+  evidence_count: number;
+  last_seen_at: string;
+}
+
+/** The loops one workspace owns the fix for. A workspace owning none has no group. */
+export interface FrictionGroup {
+  workspace_slug: string;
+  loop_count: number;
+  loops: FrictionLoopRow[];
+}
+
+/** A record that named neither an outside judge nor an improvement metric, or only one. */
+export interface FrictionIncompleteRow {
+  loop: string;
+  /** Which of `outside_judge` / `improvement_metric` the record did not name. */
+  missing: string[];
+  ticket_external_id: string;
+}
+
+/**
+ * Which loops under this initiative keep forcing a person to step in, how often,
+ * and which workspace owns the fix — the one sentence the Friction tab answers.
+ *
+ * Rides `InitiativePlanView` the way `done_ledger` and `drive` do, so the plan
+ * read already on screen is the only read this panel needs. Individual evidence
+ * records are NOT here: the plan is polled every 30 seconds and the largest
+ * initiative's subtree already holds 14,511 artifacts, so they are fetched per
+ * loop on expand (`frictionEvidence`).
+ */
+export interface FrictionRollUp {
+  /** By loop count descending, then slug ascending. */
+  groups: FrictionGroup[];
+  incomplete: FrictionIncompleteRow[];
+  /** The loop rows the panel renders, incomplete records excluded. */
+  total_loops: number;
+}
+
+/** One filing of a loop: the run and ticket it was filed on, and what was manual. */
+export interface FrictionEvidenceRecord {
+  ticket_id: string;
+  ticket_external_id: string;
+  ticket_title: string;
+  run_id: string;
+  what_was_manual: string;
+  should_the_system_have_handled_it: boolean;
+  /** A later filing whose role, exit or owner workspace differed from the loop's. */
+  disagreement: string;
+  created_at: string;
+}
+
+export interface FrictionEvidenceList {
+  loop_key: string;
+  loop: string;
+  evidence: FrictionEvidenceRecord[];
+}
+
+/**
+ * One wrong result under an initiative: a correctness defect in work the
+ * pipeline already COMPLETED (`services/wrong_result`). The twin of a friction
+ * record and never the same row — friction counts effort, this counts outcome,
+ * and the whole ticket exists because the first could not see the second.
+ *
+ * `criterion` is `""` when NO criterion covered the defect. That blank is the
+ * point, not missing data: it is the case the instrument was written for, and
+ * the panel renders it as "No criterion covered it" rather than as an empty cell.
+ */
+export interface WrongResultRow {
+  /** The defect's identity: the normalized statement, scoped to its ticket. */
+  result_key: string;
+  ticket_id: string;
+  ticket_external_id: string;
+  what_was_wrong: string;
+  /** The ticket's own criterion text, or `""` when none covered the defect. */
+  criterion: string;
+  /** `run:<run_code>` | `operator` | `control_plane` — `settled_by`'s spelling. */
+  completed_by: string;
+  /** How the defect was actually found (`DiscoveredBy`). */
+  discovered_by: string;
+  how_discovered: string;
+  /** Carried as its own answer, never encoded in `discovered_by`. */
+  could_a_check_have_caught_it: boolean;
+  first_seen_at: string;
+}
+
+/** The wrong results one workspace owns the fix for. */
+export interface WrongResultGroup {
+  workspace_slug: string;
+  result_count: number;
+  results: WrongResultRow[];
+}
+
+/** One window's counts. Both windows carry all four, and no zero is suppressed. */
+export interface OutcomeWindowCounts {
+  /** The EFFORT count, which AC6 forbids reporting on its own. */
+  friction_records: number;
+  wrong_results: number;
+  uncovered_by_any_criterion: number;
+  /** Tickets in the plan graph that entered `wont_do` or `parked` in the window. */
+  abandoned: number;
+}
+
+/**
+ * What this initiative completed that turned out to be wrong, and whether its
+ * falling friction count is progress or abandonment — the one sentence the
+ * Outcome tab answers.
+ *
+ * Rides `InitiativePlan` the way `friction` and `done_ledger` do, so the plan
+ * read already on screen is the only read the panel needs. `reading` is the
+ * SERVER's word and the client derives none of its own: a second derivation is
+ * a second answer to one number, and the two disagree the day the rule changes.
+ */
+export interface OutcomeRollUp {
+  /** By result count descending, then slug ascending. */
+  groups: WrongResultGroup[];
+  total_results: number;
+  uncovered_by_any_criterion: number;
+  /** 21, the same window the plan page already prints for pace. */
+  window_days: number;
+  current: OutcomeWindowCounts;
+  previous: OutcomeWindowCounts;
+  /** `progress` | `may_be_measuring_abandonment` | `not_enough_data`. No default. */
+  reading: string;
+}
+
 export interface InitiativePlan {
   id: string;
   external_id: string;
@@ -336,6 +499,14 @@ export interface InitiativePlan {
   cyclic: string[];
   lanes: string[];
   autopilot: AutopilotView;
+  done_ledger: DoneLedger;
+  /** Whether the triage thread wakes itself on a stall, and how its last wake went. */
+  drive: DriveView;
+  /** Which loops keep forcing a person to step in, and who owns the fix. */
+  friction: FrictionRollUp;
+  /** What this initiative completed that turned out to be wrong, and how to read
+   * its falling friction count. Always present, the empty state included. */
+  outcome: OutcomeRollUp;
   generated_at: string;
 }
 
@@ -400,6 +571,15 @@ export const initiativeApi = {
   initiativeAddableWork: (id: string, search: string) =>
     request<SuggestedItem[]>(`/api/initiatives/${id}/addable-work?search=${encodeURIComponent(search)}`),
   initiativePlan: (id: string) => request<InitiativePlan>(`/api/initiatives/${id}/plan`),
+  /**
+   * One friction loop's evidence records, scoped exactly as its `evidence_count`
+   * on the plan payload is — so `evidence.length` equals that count. A loop with
+   * no evidence under this initiative is a 404, not an empty list.
+   */
+  frictionEvidence: (id: string, loopKey: string) =>
+    request<FrictionEvidenceList>(
+      `/api/initiatives/${id}/friction/loops/${encodeURIComponent(loopKey)}/evidence`,
+    ),
   updateInitiativePlan: (
     id: string,
     body: { mode?: ScheduleMode; notes?: string; targets?: ScheduleTargetInput[] },
@@ -416,6 +596,12 @@ export const initiativeApi = {
     request<InitiativePlan>(`/api/initiatives/${id}/autopilot`, {
       method: "PATCH",
       body: JSON.stringify(body),
+    }),
+  /** Drive: the initiative's triage thread wakes itself when the initiative stalls. */
+  setDrive: (id: string, enabled: boolean) =>
+    request<InitiativePlan>(`/api/initiatives/${id}/drive`, {
+      method: "PATCH",
+      body: JSON.stringify({ enabled }),
     }),
   /** The autopilot of a milestone or parent ticket (an initiative's is on its plan). */
   ticketAutopilot: (id: string) => request<SubtreeAutopilot>(`/api/tickets/${id}/autopilot`),

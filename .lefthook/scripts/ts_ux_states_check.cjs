@@ -57,15 +57,14 @@
 const fs = require("fs");
 const path = require("path");
 
-const { parse } = require("./gate_client_modules.cjs");
+const { EX_UNAVAILABLE, parse } = require("./gate_client_modules.cjs");
 
 const {
-  untrackedPaths,
-  stagedAdditions,
   isTestFile,
   parseArgv,
-  filesToCheck,
-} = require("./ts_git_diff.cjs");
+  resolveGateScope,
+  runGate,
+} = require("./ts_gate_scope.cjs");
 const { waiversFor, spanTouched, shortWaiverErrors } = require("./gate_waivers.cjs");
 
 const ALLOW_MARKER = "ux-ok:";
@@ -870,64 +869,58 @@ function interactiveCanvasErrors(filePath, ast, lines, added, waivers, content) 
 }
 
 const invocation = parseArgv(process.argv.slice(2));
-const { repoRoot, diffScope, baseRef, label, scanAll } = invocation;
-const args = filesToCheck(invocation);
+const { label } = invocation;
 
-if (args.length === 0) {
-  process.exit(0);
-}
-
-const untracked = new Set(
-  diffScope === "worktree" ? untrackedPaths(repoRoot).map((p) => path.resolve(repoRoot, p)) : [],
-);
-
-for (const filePath of args) {
-  if (isTestFile(filePath)) continue;
-  const content = fs.readFileSync(filePath, "utf8");
-  const ast = parseFile(content);
-  if (!ast) continue;
-  const lines = content.split("\n");
-  const waivers = waiversFor(ALLOW_MARKER, lines);
-  const repoRel = path.relative(repoRoot, path.resolve(filePath));
-  // `--all` ignores diff scoping entirely: null means "every line counts".
-  const added = scanAll
-    ? null
-    : stagedAdditions(
-        repoRel,
-        repoRoot,
-        diffScope,
-        baseRef,
-        untracked.has(path.resolve(filePath)),
-        lines.length,
-      ).added;
-  errors.push(...unnamedControlErrors(filePath, ast, lines, added, waivers));
-  errors.push(...keyboardUnreachableErrors(filePath, ast, lines, added, waivers));
-  errors.push(...backdropWithoutEscapeErrors(filePath, ast, lines, added, waivers, content));
-  errors.push(...missingEmptyStateErrors(filePath, ast, lines, added, waivers, content));
-  errors.push(...unlabelledFieldErrors(filePath, ast, lines, added, waivers));
-  errors.push(...widgetStateErrors(filePath, ast, lines, added, waivers));
-  errors.push(...pointerOnlyErrors(filePath, ast, lines, added, waivers, content));
-  errors.push(...interactiveCanvasErrors(filePath, ast, lines, added, waivers, content));
-  errors.push(...inlineFormErrors(filePath, ast, lines, added, waivers, content));
-  errors.push(
-    ...shortWaiverErrors(
-      ALLOW_MARKER,
-      filePath,
-      lines,
-      added,
-      waivers,
-      "say why this is right for the person using it",
-    ),
-  );
-}
-
-if (errors.length > 0) {
-  console.error(`${label}: user-experience check failed:`);
-  for (const err of errors) {
-    console.error(` - ${err}`);
+async function run() {
+  const { files: args, touched } = await resolveGateScope(invocation);
+  if (args.length === 0) {
+    return 0;
   }
-  process.exit(1);
+
+  for (const filePath of args) {
+    if (isTestFile(filePath)) continue;
+    const content = fs.readFileSync(filePath, "utf8");
+    const ast = parseFile(content);
+    if (!ast) continue;
+    const lines = content.split("\n");
+    const waivers = waiversFor(ALLOW_MARKER, lines);
+    // The touched-line set comes from the scope that was RESOLVED, never from a
+    // fresh diff of this file against HEAD: on a clean tree that yields an empty
+    // added set, filters every finding out, and reproduces this bug behind a
+    // plausible file count (lg-carry-product-3279). `--all` answers `null`,
+    // which `spanTouched` reads as "every line counts".
+    const { added } = touched(filePath, lines.length);
+    errors.push(...unnamedControlErrors(filePath, ast, lines, added, waivers));
+    errors.push(...keyboardUnreachableErrors(filePath, ast, lines, added, waivers));
+    errors.push(...backdropWithoutEscapeErrors(filePath, ast, lines, added, waivers, content));
+    errors.push(...missingEmptyStateErrors(filePath, ast, lines, added, waivers, content));
+    errors.push(...unlabelledFieldErrors(filePath, ast, lines, added, waivers));
+    errors.push(...widgetStateErrors(filePath, ast, lines, added, waivers));
+    errors.push(...pointerOnlyErrors(filePath, ast, lines, added, waivers, content));
+    errors.push(...interactiveCanvasErrors(filePath, ast, lines, added, waivers, content));
+    errors.push(...inlineFormErrors(filePath, ast, lines, added, waivers, content));
+    errors.push(
+      ...shortWaiverErrors(
+        ALLOW_MARKER,
+        filePath,
+        lines,
+        added,
+        waivers,
+        "say why this is right for the person using it",
+      ),
+    );
+  }
+
+  if (errors.length > 0) {
+    console.error(`${label}: user-experience check failed:`);
+    for (const err of errors) {
+      console.error(` - ${err}`);
+    }
+    return 1;
+  }
+
+  console.log(`${label}: user-experience checks passed.`);
+  return 0;
 }
 
-console.log(`${label}: user-experience checks passed.`);
-process.exit(0);
+runGate(label, run, EX_UNAVAILABLE);

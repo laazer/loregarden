@@ -27,6 +27,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import Path
 
 from loregarden.models.domain import (
@@ -44,7 +45,8 @@ from loregarden.services.directory_release import (
     ReleaseDisposition,
     directory_state,
 )
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_merge_noco import is_ancestor
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.own_tree_files import excluding_own_files
 from loregarden.services.parent_ref import parent_comparison_ref
 from loregarden.services.process_identity import (
@@ -59,19 +61,24 @@ from loregarden.services.worktree_premises import (
     RemovalFailure,
     RetirementRefusal,
 )
-from loregarden.services.worktree_receipt import Receipt, resolve_receipt
+from loregarden.services.worktree_receipt import resolve_receipt
 from loregarden.services.worktree_service import CleanupRefusal, WorktreeService
 from sqlmodel import Session, select
 
 __all__ = [
     "ChatWorktreeHold",
     "KeepReason",
+    "NotAttempted",
+    "ReleaseAnswer",
     "RemovalFailure",
     "Retirement",
     "RetirementRefusal",
+    "TicketRelease",
+    "discarded_work_keep_reason",
     "finished_tree_keep_reason",
     "reconcile_worktrees",
     "release_chat_worktree",
+    "release_closed_ticket_checkout",
     "release_ticket_worktree",
     "retire_worktree",
 ]
@@ -253,8 +260,9 @@ class _ClaimUnreadable(RuntimeError):
 
 
 #: The premise gate `retire_worktree` asks, as a type both members satisfy.
-#: `_keep_reason` is the ticket's set and the default; `_chat_keep_reason` is
-#: the thread's. Named rather than written inline at three call sites so the
+#: `_keep_reason` is the ticket's set and the default;
+#: `discarded_work_keep_reason` is the set for a caller who has said the work
+#: is discarded. Named rather than written inline at the call sites so the
 #: session argument cannot drift out of one of them.
 KeepReasonGate = Callable[[Session, Worktree], KeepReason | None]
 
@@ -287,9 +295,9 @@ def _keep_reason(session: Session, worktree: Worktree) -> KeepReason | None:
     claimed = _claim_refusal(_claim_state(worktree))
     if claimed is not None:
         return claimed
-    receipt = resolve_receipt(session, worktree)
-    if not isinstance(receipt, Receipt):  # py-org: allow-isinstance - a two-member answer
-        return receipt.reason
+    kept = resolve_receipt(session, worktree).keep_reason
+    if kept is not None:
+        return kept
     loss = checkout_loss(path)
     if loss is not None:
         return loss
@@ -313,24 +321,33 @@ _CLAIM_REFUSAL: dict[ProcessState, KeepReason | None] = {
 }
 
 
-def _chat_keep_reason(session: Session, worktree: Worktree) -> KeepReason | None:
-    """`_keep_reason` without its TICKET questions, for a thread being deleted.
+def discarded_work_keep_reason(session: Session, worktree: Worktree) -> KeepReason | None:
+    """`_keep_reason` without its TICKET questions, for work the caller discarded.
 
-    A chat that only read code never commits, so "no commits beyond its base"
-    held every such thread's checkout forever and the delete reported it as
-    unpublished work. Deleting the thread is the operator's own decision, and
-    a clean checkout of an empty branch loses nothing when it goes.
+    Two callers, one question. A chat thread being deleted and a closed
+    ticket's checkout released on demand
+    (`operations/ticket_checkout_release_operations.py`) are both a caller
+    SAYING the work is discarded, and neither of the two premises this drops
+    can be answered for such a tree. A chat that only read code never commits,
+    so "no commits beyond its base" held every such thread's checkout forever
+    and the delete reported it as unpublished work; a ticket somebody closed by
+    hand has no landing for a receipt to record, so the receipt would refuse
+    every one. Deleting is the caller's own decision, and a clean checkout of
+    an empty branch loses nothing when it goes.
 
     The receipt is left out for the same reason, and it is the same question one
-    step up: "does a record say this tree's work landed?" is asked of a ticket,
-    and a thread has no ticket to land, so a receipt gate here would refuse
-    every chat checkout forever with `NO_RECEIPT` in place of the
-    `NOTHING_COMMITTED` this function was written to drop.
+    step up: "does a record say this tree's work landed?" is asked of a landing,
+    and neither caller here is waiting for one, so a receipt gate would refuse
+    forever with `NO_RECEIPT` in place of the `NOTHING_COMMITTED` this function
+    was written to drop.
 
-    What is NOT dropped is either premise that can lose something: a live
-    claimant still holds its tree against an operator's delete, because the
-    holder is another process and not this decision, and `checkout_loss` still
-    speaks for uncommitted changes and a stranded HEAD.
+    What is NOT dropped is any premise that can lose something: a live claimant
+    still holds its tree against the caller's delete, because the holder is
+    another process and not this decision, and `checkout_loss` still speaks for
+    uncommitted changes and a stranded HEAD. That is the whole difference from
+    `canary_keep_reason`, whose claimant-only bar is safe only because
+    `canary_guard` holds every landing writer to refusing a canary row — a
+    guard neither caller here has.
 
     `session` is unused and is in the signature because this and `_keep_reason`
     are the two members of one seam (`retire_worktree`'s `keep_reason`); two
@@ -353,6 +370,50 @@ def canary_keep_reason(session: Session, worktree: Worktree) -> KeepReason | Non
     """
     del session  # the seam's signature; this variant asks the row only
     return _claim_refusal(_claim_state(worktree))
+
+
+def fanout_attempt_keep_reason(session: Session, worktree: Worktree) -> KeepReason | None:
+    """`_keep_reason` for a settled fan-out attempt, which may commit nothing.
+
+    A ticket tree with nothing committed is kept, because from outside that is
+    what a crashed stage looks like. A fan-out attempt is different: its run
+    has settled before anything retires it, and an attempt at a stage that
+    writes no files (plan, review) or that lost with no commits commits
+    nothing by design. Its branch then names commits its parent branch already
+    reaches, so removing the checkout and the branch loses nothing, and
+    keeping them leaked one tree and one branch per such attempt.
+
+    An attempt WITH commits still answers every premise of `_keep_reason`,
+    the receipt included: work nobody chose keeps its only ref.
+    """
+    claimed = _claim_refusal(_claim_state(worktree))
+    if claimed is not None:
+        return claimed
+    path = Path(worktree.worktree_path)
+    loss = checkout_loss(path)
+    if loss is not None:
+        return loss
+    if _parent_reaches_branch(path, worktree):
+        return None
+    return _keep_reason(session, worktree)
+
+
+def _parent_reaches_branch(path: Path, worktree: Worktree) -> bool:
+    """True when the branch holds no commit its parent branch does not.
+
+    Asked of the local parent and of the comparison ref, since either one
+    keeps the commits reachable once the branch is gone. Unreadable answers
+    False: an unprovable premise is not a satisfied one.
+    """
+    tip = _rev(path, worktree.branch) if worktree.branch else ""
+    if not tip or not worktree.parent_branch:
+        return False
+    parents = {f"refs/heads/{worktree.parent_branch}", _base_ref(path, worktree.parent_branch)}
+    return any(
+        is_ancestor(path, tip, parent_tip)
+        for parent_tip in (_rev(path, ref) for ref in parents if ref)
+        if parent_tip
+    )
 
 
 def checkout_loss(path: Path) -> KeepReason | None:
@@ -545,6 +606,94 @@ class Retirement:
     #: and this is only how `delete_chat_session` picks a sentence for which of
     #: the two causes happened without parsing `detail`'s prose.
     cause: CleanupRefusal | None = None
+
+
+class ReleaseAnswer(StrEnum):
+    """What `release_ticket_worktree` did, as four answers nothing collapses.
+
+    The bool this replaced said "removed" or "not removed", and "not removed"
+    covered a premise that chose to keep the tree, a removal that was attempted
+    and failed, and a call that never looked at a tree at all. `NOT_ATTEMPTED`
+    is the one the old reading hurt most: a ticket with no worktree row is not
+    a ticket whose checkout is gone, and `release_finished_trees` counted both
+    as the same thing.
+    """
+
+    REMOVED = "removed"
+    REFUSED = "refused"
+    PARKED = "parked"
+    NOT_ATTEMPTED = "not_attempted"
+
+
+class NotAttempted(StrEnum):
+    """Why no premise was ever asked about this ticket's checkout.
+
+    Not a `KeepReason`: a premise refusal says something looked at this tree
+    and kept it, and every member here says nothing looked. Filing these under
+    `KeepReason` would group them with the premises in the boot summary and
+    report "an agent is still working in it" as though a tree had been judged.
+    """
+
+    #: Outside `CLOSED_TICKET_STATES`, so the tool has no business here.
+    TICKET_NOT_CLOSED = "ticket_not_closed"
+    #: The workspace is no longer on record, so the worktrees folder cannot be named.
+    WORKSPACE_GONE = "workspace_gone"
+    #: No ACTIVE `worktrees` row names this ticket; there is no checkout to act on.
+    NO_ACTIVE_CHECKOUT = "no_active_checkout"
+    #: A run on the ticket has not settled, so something may still be working
+    #: in the tree. The ticket-level counterpart of the claim gate, which
+    #: answers for the process holding the DIRECTORY.
+    LIVE_RUN = "live_run_holds_it"
+
+
+@dataclass(frozen=True)
+class TicketRelease:
+    """What happened to a closed ticket's checkout, with no truth value to read.
+
+    Deliberately NOT a bool, NOT an `Optional` and with no `__bool__`:
+    `release_finished_trees` logged "Released N" off `if
+    release_ticket_worktree(...)`, so a `Retirement | None` would make every
+    REFUSAL truthy and count it as a release. A caller reads `answer`, which
+    is one of four named members, or it reads nothing.
+
+    Frozen for `Retirement`'s reason: this travels to callers that decide
+    whether to report a tree gone, and a mutable answer is one an intermediate
+    layer can "normalize" into the success it exists to prevent.
+    """
+
+    #: Which of the four happened. The only discriminator.
+    answer: ReleaseAnswer
+    #: The premise that kept it (`KeepReason`) or the failure that could not
+    #: remove it (`RemovalFailure`); `None` on REMOVED and NOT_ATTEMPTED.
+    keep_reason: RetirementRefusal | None = None
+    #: The gate's own sentence, as written to `worktrees.unresolved_reason`.
+    detail: str = ""
+    #: Where a failed removal left the checkout, or "".
+    parked_path: str = ""
+    #: Why nothing was attempted; `None` unless `answer` is NOT_ATTEMPTED.
+    not_attempted: NotAttempted | None = None
+
+
+def _not_attempted(reason: NotAttempted) -> TicketRelease:
+    """One home for the answer that looked at no tree, so none can be spelled twice."""
+    return TicketRelease(answer=ReleaseAnswer.NOT_ATTEMPTED, not_attempted=reason)
+
+
+def _release_answer(outcome: Retirement) -> TicketRelease:
+    """One `Retirement`, in the shape a ticket's caller reads.
+
+    Branched on the refusal's own fields and never coerced: PARKED is decided
+    by `parked_path`, the same reading `checkout_release._as_removal` makes, so
+    the two surfaces cannot disagree about which checkout is still on disk.
+    """
+    if outcome.refusal is None:
+        return TicketRelease(answer=ReleaseAnswer.REMOVED)
+    return TicketRelease(
+        answer=ReleaseAnswer.PARKED if outcome.parked_path else ReleaseAnswer.REFUSED,
+        keep_reason=outcome.refusal,
+        detail=outcome.detail,
+        parked_path=outcome.parked_path,
+    )
 
 
 @dataclass(frozen=True)
@@ -895,28 +1044,58 @@ def finished_tree_keep_reason(session: Session, worktree: Worktree) -> KeepReaso
     return _premise_or_uncertainty(session, worktree, observed)
 
 
-def release_ticket_worktree(session: Session, ticket: Ticket) -> bool:
-    """Remove the worktree a finished ticket was using. Returns True if removed.
+def release_closed_ticket_checkout(
+    session: Session,
+    ticket: Ticket,
+    *,
+    keep_reason: KeepReasonGate | None = None,
+) -> TicketRelease:
+    """Remove a closed ticket's checkout under `keep_reason`'s premise set.
 
     The ticket's branch survives — its commits live in the shared repository's
     object store, so a PR opened later still has them. Only the checkout goes.
-    That holds exactly as far as `retire_worktree` proves it does: a tree with
-    local changes, a HEAD carrying a commit no ref reaches, or a branch carrying
-    no commits of its own, is kept instead. So is one whose removal was tried
-    and failed, which answers False here rather than claiming a checkout that
-    is still on disk is gone.
+    That holds exactly as far as `retire_worktree` proves it does.
+
+    The three states in which nothing is attempted are answered apart from the
+    refusals, because "nothing was attempted" is not "the checkout is gone":
+    a ticket that is not closed was never judged, a workspace that is gone
+    cannot have its worktrees folder named, and a ticket with no ACTIVE row has
+    no checkout to act on. The bool this replaced returned False for all three
+    and for every premise refusal alike.
+
+    `keep_reason` is the caller's premise set, passed through to
+    `retire_worktree`: `None` is `_keep_reason`'s receipt-first bar, which the
+    ordinary close keeps, and the on-demand removal of a disposable ticket
+    passes `discarded_work_keep_reason` (or, where the caller has said the
+    contents go too, `canary_keep_reason`).
     """
     if ticket.state not in CLOSED_TICKET_STATES:
-        return False
+        return _not_attempted(NotAttempted.TICKET_NOT_CLOSED)
 
     service = _service_for(session, ticket.workspace_id)
     if not service:
-        return False
+        return _not_attempted(NotAttempted.WORKSPACE_GONE)
 
     worktree = service.active_worktree_for_ticket(ticket.id)
     if not worktree:
-        return False
-    return retire_worktree(session, service, worktree).refusal is None
+        return _not_attempted(NotAttempted.NO_ACTIVE_CHECKOUT)
+    return _release_answer(retire_worktree(session, service, worktree, keep_reason=keep_reason))
+
+
+def release_ticket_worktree(session: Session, ticket: Ticket) -> TicketRelease:
+    """Remove the worktree a finished ticket was using, on the ordinary close.
+
+    `_keep_reason`'s receipt-first bar, unrelaxed: a tree with local changes, a
+    HEAD carrying a commit no ref reaches, a branch carrying no commits of its
+    own, or no record that its work landed, is kept instead. Closing a ticket
+    is not a statement that its work is discarded, so the fix this path gets is
+    that it REPORTS which premise kept the tree, not that it removes silently.
+
+    Returns a :class:`TicketRelease`, which has no truth value to read: callers
+    name a `ReleaseAnswer` member. `if release_ticket_worktree(...)` counted
+    every refusal as a release.
+    """
+    return release_closed_ticket_checkout(session, ticket)
 
 
 def release_chat_worktree(
@@ -938,7 +1117,7 @@ def release_chat_worktree(
     uncommitted changes, a HEAD holding a commit no ref reaches, or a claimant
     this machine can see is still live. Not the two refusals that ask a
     ticket's question — the empty branch and the receipt (see
-    `_chat_keep_reason`): a thread that never committed has nothing on its
+    `discarded_work_keep_reason`): a thread that never committed has nothing on its
     branch to lose, and it has no landing for a receipt to record. A removal
     that failed is returned here too — the thread still has a checkout, so the
     caller must not drop the row that owns it.
@@ -976,7 +1155,7 @@ def release_chat_worktree(
             ),
         )
 
-    outcome = retire_worktree(session, service, worktree, keep_reason=_chat_keep_reason)
+    outcome = retire_worktree(session, service, worktree, keep_reason=discarded_work_keep_reason)
     if outcome.refusal is None:
         return None
     return ChatWorktreeHold(worktree=worktree, outcome=outcome, cause=outcome.cause)

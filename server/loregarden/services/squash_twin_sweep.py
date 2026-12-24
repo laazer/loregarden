@@ -22,7 +22,7 @@ from loregarden.models.domain import AgentRun, OrchestrationRun, Ticket, Workspa
 from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES, UNFINISHED_RUN_STATUSES
 from loregarden.services.branch_names import resolve_ticket_branch
 from loregarden.services.branch_takes_target import record_twin
-from loregarden.services.git_merge_noco import SquashTwin, read_branch_tips, squash_twin
+from loregarden.services.git.git_merge_noco import SquashTwin, read_branch_tips, squash_twin
 from loregarden.services.parallel_queue import LIVE_ORCHESTRATION_STATUSES
 from loregarden.services.publish_ref import INTEGRATION_PREFIX
 from loregarden.services.target_branch import TargetBranchError, target_branch_name

@@ -36,7 +36,7 @@ from loregarden.services.initiative_service import (
     workspace_slugs,
 )
 from loregarden.services.sql_like import like_contains
-from loregarden.services.ticket_rollup import reconcile_lineage
+from loregarden.services.tickets.ticket_rollup import reconcile_lineage
 from sqlmodel import Session, col, select
 
 #: Most rows the "add a ticket" search returns.

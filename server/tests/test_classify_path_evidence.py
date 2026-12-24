@@ -15,7 +15,7 @@ import json
 import pytest
 from loregarden.models.domain import ClassifyRoute, Ticket, WorkflowStageDef
 from loregarden.services import studio_routing
-from loregarden.services.stage_shape import _route_label
+from loregarden.services.stages.stage_shape import _route_label
 from loregarden.services.studio_routing import resolve_classify_route
 
 #: loregarden's implement roster as `studio-loregarden-tdd-v3` declares it.

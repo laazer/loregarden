@@ -14,7 +14,7 @@ import pytest
 from loregarden.models.domain import StageStatus, Ticket
 from loregarden.services.criterion_check import CriteriaCheck, check_criteria
 from loregarden.services.criterion_gate import check_before_dispatch
-from loregarden.services.gate_dispatch_check import GateCriteriaUnanswered
+from loregarden.services.gates.gate_dispatch_check import GateCriteriaUnanswered
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.terminal_stage_sweep import finish_parked_terminal_tickets
 from loregarden.services.workflow_service import resolve_ticket_stages, workflow_instance_for
@@ -167,16 +167,16 @@ def test_the_terminal_sweep_does_not_finish_a_ticket_with_a_criterion_unanswered
 
 #: Every function that starts a stage and asks the check first.
 GUARDED_STARTERS = {
-    ("services/orchestration.py", "start_run"),
+    ("services/orchestration_run_start.py", "start_run"),
     ("services/orchestration_callbacks.py", "start_stage"),
-    ("services/stage_fanout_service.py", "launch_fanout"),
+    ("services/stages/stage_fanout_service.py", "launch_fanout"),
 }
 
 #: Every function that finishes a workflow (lands it and marks its terminal stage
 #: done) and asks the check first.
 GUARDED_FINISHERS = {
-    ("services/orchestration.py", "finalize_workflow"),
-    ("services/orchestration.py", "advance_stage"),
+    ("services/orchestration_stage_lifecycle.py", "finalize_workflow"),
+    ("services/orchestration_stage_lifecycle.py", "advance_stage"),
 }
 
 

@@ -5,6 +5,7 @@
 // field. Re-exported from `types.ts`, so importers are unaffected.
 
 import type { ChatBranch, ChatFocus, FeatureLoop } from "./chatWorkbenchTypes";
+import type { DriveWake } from "./driveTypes";
 import type { ChatPart } from "../components/chat/primitives/types";
 import type { TicketReviewKit } from "./reviewApi";
 import type { TicketState, WorkspaceRuntimeSettings } from "./types";
@@ -126,6 +127,12 @@ export interface Approval {
   survey_card?: SurveyCard | null;
   /** Approve and Reject would only close this card: nothing acts on either. */
   close_only?: boolean;
+  /** Ignore is this card's one answer (a stopped merge-queue entry): no other button. */
+  ignore_only?: boolean;
+  /** A publish card: Approve and Reject are refused until the base holds the work, which closes it; Dismiss always works. */
+  self_closing?: boolean;
+  /** A merge-queue stopped card whose PR later merged through the queue. */
+  merged_later?: boolean;
   status?: string;
   run_id: string;
   tool_name: string;
@@ -159,6 +166,10 @@ export interface ApprovalHistoryItem {
   ticket_external_id: string;
   /** Mirrors `RelayRecord`: present when an agent answered with the operator's words. */
   relay?: ApprovalRelay | null;
+  /** A merge-queue stopped card whose PR later merged through the queue. */
+  merged_later?: boolean;
+  /** `response_json.ignored_reason`: why it was closed, "" when no reason is readable. */
+  closed_reason: string;
 }
 
 /** The operator's words an agent answered an inbox item with (`services/operator_relay_record.py`). */
@@ -188,6 +199,10 @@ export interface TriageMessage {
   /** Home chat user turns only; absent on every other surface. */
   attachments?: ChatAttachment[];
   created_at: string;
+  /** Home chat: sent while a turn was running; it starts when that turn ends. */
+  queued?: boolean;
+  /** Set on a reply Drive woke the thread for; the thread draws it as an activity row. */
+  wake?: DriveWake | null;
 }
 
 /** One Home Baxter conversation, as the archive lists it. */
@@ -214,7 +229,13 @@ export interface BaxterChatSnapshot {
   title: string;
   /** `research` threads search and read other projects and record what they find; they never edit code. */
   mode: BaxterChatThreadMode;
+  /** The newest page of the thread, oldest of it first; older pages load on request. */
   messages: TriageMessage[];
+  /**
+   * Settled messages older than `messages`. Absent from a server that predates
+   * paging, which sends the whole thread.
+   */
+  earlier_count?: number;
   /** Home-chat permission/question cards for the in-flight turn (also on the board). */
   pending_approvals?: Approval[];
   runtime: WorkspaceRuntimeSettings;
@@ -235,12 +256,21 @@ export interface BaxterChatSnapshot {
   updated_at: string;
 }
 
+/** One older page of a Baxter thread (`GET …/sessions/{id}/messages?before=`). */
+export interface BaxterChatMessagePage {
+  messages: TriageMessage[];
+  /** Settled messages still older than this page. */
+  earlier_count: number;
+}
+
 export type TriageRunStatus = "idle" | "running" | "awaiting_input" | "waiting";
 
 /**
  * A registered chat wait, as snapshots publish it. Not an AgentRun status.
  */
 export interface ChatWait {
+  /** The wait's id: what its log is read by. */
+  id: string;
   command: string;
   log_path: string;
   registered_at: string;
@@ -333,6 +363,7 @@ export interface TriageSnapshot {
 
 export interface TriageSendResult {
   user_message: TriageMessage;
-  run_id: string;
-  status: "queued";
+  /** Null when the message was kept for the running turn (`status: "kept"`). */
+  run_id: string | null;
+  status: "queued" | "kept";
 }

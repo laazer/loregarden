@@ -81,7 +81,7 @@ from loregarden.services.ci_checks import (
     required_checks,
     required_rollup,
 )
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.github_pr_listing import (
     GhPage,
     GitHubReadError,
@@ -96,7 +96,7 @@ from loregarden.services.target_branch import (
     integration_branch_for,
     subtree_root,
 )
-from loregarden.services.ticket_pull_request import GhCheck, check_outcome
+from loregarden.services.tickets.ticket_pull_request import GhCheck, check_outcome
 from loregarden.services.workspace_paths import resolve_workspace_root
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 from sqlmodel import Session, col, desc, select
@@ -160,13 +160,21 @@ def carrying_candidates(session: Session, ticket: Ticket) -> list[str]:
 
 
 def _done_tickets(session: Session, workspace: Workspace) -> list[Ticket]:
-    """Every done ticket in ``workspace``. WONT_DO is not done; it never shipped."""
+    """Every done ticket in ``workspace`` whose work the base does not hold yet.
+
+    WONT_DO is not done; it never shipped. A ticket with `on_base_sha` shipped:
+    the base holds its work (`services.base_delivery`), so no later PR on its
+    tree owes it anything. A tree re-publishes once per landing, and without
+    this every ticket the tree ever delivered was charged to the newest red PR:
+    live 2026-12-18, 105 of 109 flagged tickets were already on main.
+    """
     return list(
         session.exec(
             select(Ticket).where(
                 col(Ticket.workspace_id) == workspace.id,
                 col(Ticket.state) == TicketState.DONE,
                 col(Ticket.work_item_type) != WorkItemType.INITIATIVE,
+                col(Ticket.on_base_sha) == "",
             )
         ).all()
     )
@@ -208,6 +216,26 @@ def _root_ci_status(session: Session, root: Ticket) -> CIStatus | None:
         .order_by(desc(col(CIRunResult.created_at)))
     ).first()
     return row.status if row is not None else None
+
+
+def _missing_remote(repo_root: Path, workspace: Workspace) -> str:
+    """Why GitHub cannot be asked about this checkout at all, or "" when it can.
+
+    `gh` refuses a repository with no remote as "error parsing owner value: no
+    git remotes found", which names nothing an operator can act on.
+    """
+    try:
+        proc = run_git(["remote"], cwd=repo_root, capture_output=True, text=True, check=False)
+    except OSError as exc:
+        return f"could not run git remote in {repo_root}: {exc}"
+    if proc.returncode != 0:
+        return (proc.stderr or proc.stdout or "").strip() or f"git remote exited {proc.returncode}"
+    if (proc.stdout or "").strip():
+        return ""
+    return (
+        f"{workspace.slug}'s repository {repo_root} has no git remote, so its done tickets "
+        "cannot be checked against GitHub; add a remote, or archive the workspace"
+    )
 
 
 def _remote_heads(repo_root: Path) -> frozenset[str]:
@@ -318,6 +346,7 @@ def _violation_for(
             check_names=_non_green_required_names(pr.checks),
             carrying_branch=branch,
             ci_run_result=_root_ci_status(session, root),
+            head_sha=pr.head_sha,
         )
     if any(branch in listed_branches for branch in candidates):
         # A pull request exists on a carrying branch and its required checks are
@@ -363,12 +392,15 @@ def _violation_for(
 
 def probe_workspace(session: Session, workspace: Workspace) -> WorkspaceProbe:
     """Ask GitHub about one workspace's done tickets. Never raises."""
+    if not _done_tickets(session, workspace):
+        # Violations are judged per done ticket, so a workspace with none has
+        # nothing that could have shipped: a complete answer, with no GitHub
+        # call. That covers a workspace still being planned (no checkout yet)
+        # and a local-only one (no remote to ask), which otherwise put gh's
+        # "no git remotes found" on Home every pass.
+        return WorkspaceProbe(PrListingState.COMPLETE, "", [])
     repo_root = resolve_workspace_root(workspace)
     if not repo_root.is_dir():
-        if not _done_tickets(session, workspace):
-            # A workspace still being planned (tickets, no checkout yet) has
-            # nothing that could have shipped: that is a complete answer.
-            return WorkspaceProbe(PrListingState.COMPLETE, "", [])
         # Done tickets with no checkout: `gh` would fail on the cwd with a
         # bare ENOENT that reads as "gh is not installed"; say what is wrong.
         error = (
@@ -377,6 +409,10 @@ def probe_workspace(session: Session, workspace: Workspace) -> WorkspaceProbe:
         )
         logger.warning("Ship probe skipped %s: %s", workspace.slug, error)
         return WorkspaceProbe(PrListingState.UNAVAILABLE, error, [])
+    missing_remote = _missing_remote(repo_root, workspace)
+    if missing_remote:
+        logger.warning("Ship probe skipped %s: %s", workspace.slug, missing_remote)
+        return WorkspaceProbe(PrListingState.UNAVAILABLE, missing_remote, [])
     try:
         open_listing = list_open_pull_requests(repo_root)
         all_listing = list_pull_requests(
@@ -538,6 +574,23 @@ def _probe_view(workspace_id: str, slug: str, row: ShipProbe | None) -> ShipProb
     )
 
 
+def failing_ships(session: Session, ticket_ids: set[str]) -> list[ShipViolation]:
+    """The recorded FAILING ships of ``ticket_ids``, from every workspace's probe.
+
+    A read of what the reconcile pass last recorded, never of GitHub: Drive asks
+    it on every tick. A probe GitHub could not answer keeps its previous
+    violations, which were true when recorded, so they are read too.
+    """
+    if not ticket_ids:
+        return []
+    return [
+        violation
+        for row in session.exec(select(ShipProbe)).all()
+        for violation in row.violations()
+        if violation.reason is ShipReason.FAILING and violation.ticket_id in ticket_ids
+    ]
+
+
 def load_probes(session: Session, *, workspace: str = "") -> list[ShipProbeView]:
     """Every active workspace's current probe, or just one named by slug."""
     workspaces = [ws for ws in active_workspaces(session) if not workspace or ws.slug == workspace]
@@ -568,6 +621,18 @@ def violations_for_invariant(session: Session) -> list[Violation]:
             for hit in row.violations()
         )
     return found
+
+
+def unprobed_workspaces(session: Session) -> frozenset[str]:
+    """Active workspaces with no COMPLETE probe: `violations_for_invariant` reads
+    nothing from them, so its silence there is an unanswered question, not a green one."""
+    workspaces = active_workspaces(session)
+    rows = _probe_rows(session, [ws.id for ws in workspaces])
+    return frozenset(
+        ws.id
+        for ws in workspaces
+        if (row := rows.get(ws.id)) is None or row.listing_state is not PrListingState.COMPLETE
+    )
 
 
 def retract_resolved_ships(session: Session) -> int:

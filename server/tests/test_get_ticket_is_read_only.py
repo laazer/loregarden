@@ -22,7 +22,7 @@ from loregarden.models.domain import DockerCapacityPool, WorkflowInstance
 from loregarden.services import artifact_service
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.piece_model import PIECE_FIELD_NAMES
-from loregarden.services.ticket_state_payload import ticket_state_payload
+from loregarden.services.tickets.ticket_state_payload import ticket_state_payload
 from sqlalchemy import event
 from sqlmodel import Session, select
 from tests.factories import make_workspace_ticket
@@ -117,6 +117,8 @@ def test_rest_and_mcp_return_one_payload(client, db_session):
         "title",
         "description",
         "acceptance_criteria",
+        # Beside the criteria, so an agent can send them back with a rewording.
+        "acceptance_criterion_ids",
         "out_of_scope",
         "no_diff_reason",
         "documents",
@@ -131,6 +133,8 @@ def test_rest_and_mcp_return_one_payload(client, db_session):
         # (lg-cycles-one-2852): the state payload answers "where am I now",
         # and a subtree aggregate is not part of that answer.
         "cycles",
+        # A defect's further sightings are evidence for the agent reading the brief.
+        "occurrences",
     }
 
 

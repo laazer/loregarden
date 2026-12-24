@@ -36,8 +36,8 @@ from loregarden.services.orchestration_recovery import (
     requeue_and_plan_resume,
     schedule_interrupted_resumes,
 )
-from loregarden.services.stage_retry_budget import resolve_stage_retry_budget
-from loregarden.services.stage_transient_retry import (
+from loregarden.services.stages.stage_retry_budget import resolve_stage_retry_budget
+from loregarden.services.stages.stage_transient_retry import (
     count_transient_retries,
     recharge_after_requeue,
 )

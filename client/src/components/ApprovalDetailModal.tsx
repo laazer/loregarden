@@ -20,6 +20,7 @@ export function ApprovalDetailModal({
   onIgnore,
   hasDuplicate,
   onOpenApprovalsTab,
+  onOpenReview,
 }: {
   open: boolean;
   approval: Approval | null;
@@ -31,6 +32,7 @@ export function ApprovalDetailModal({
   onIgnore?: (reason: string) => void;
   hasDuplicate?: boolean;
   onOpenApprovalsTab?: () => void;
+  onOpenReview?: () => void;
 }) {
 
   if (!open || !approval) {
@@ -62,6 +64,7 @@ export function ApprovalDetailModal({
           onIgnore={onIgnore}
           hasDuplicate={hasDuplicate}
           onInspect={onOpenApprovalsTab}
+          onOpenReview={onOpenReview}
           inspectLabel="Open Approvals tab"
         />
       </div>

@@ -110,6 +110,13 @@ def _memberships(session: Session, ticket_ids: set[str]) -> dict[str, set[str]]:
     return by_ticket
 
 
+def initiatives_covering(session: Session, ticket: Ticket) -> set[str]:
+    """Every initiative whose coverage holds ``ticket``: as an ancestor, or as a member."""
+    chains = _chains(session, [ticket])
+    memberships = _memberships(session, {t.id for t in chains[ticket.id]})
+    return _initiatives_over(chains, memberships)[ticket.id]
+
+
 def _autopilots(session: Session, initiative_ids: list[str]) -> set[str]:
     """Which of ``initiative_ids`` have their own plan's autopilot on."""
     if not initiative_ids:

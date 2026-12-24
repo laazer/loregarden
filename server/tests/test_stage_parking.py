@@ -21,7 +21,7 @@ from loregarden.models.domain import (
 )
 from loregarden.services.doctor import park_for_environment
 from loregarden.services.orchestration import ApprovalService, OrchestrationService
-from loregarden.services.stage_dispatch_prep import consume_dispatch_waiver
+from loregarden.services.stages.stage_dispatch_prep import consume_dispatch_waiver
 from loregarden.services.workflow_state import reconcile_workflow_state
 from sqlmodel import Session, select
 from tests.factories import make_orchestration_run

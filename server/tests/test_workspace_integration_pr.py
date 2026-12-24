@@ -15,7 +15,7 @@ import pytest
 from fastapi.testclient import TestClient
 from loregarden.models.domain import Workspace
 from loregarden.services import change_pr, workspace_integration
-from loregarden.services.git_subprocess import GhAccountUnavailable, scrubbed_git_env
+from loregarden.services.git.git_subprocess import GhAccountUnavailable, scrubbed_git_env
 from sqlmodel import Session, select
 
 PR_URL = "https://github.com/o/r/pull/9"

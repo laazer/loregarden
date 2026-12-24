@@ -40,8 +40,11 @@ from loregarden.models.domain import (
     utcnow,
 )
 from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
+from loregarden.services.friction import friction_rollup
 from loregarden.services.initiative_appetite import appetite_state
 from loregarden.services.initiative_autopilot import autopilot_view
+from loregarden.services.initiative_done_ledger import done_ledger
+from loregarden.services.initiative_drive_wakes import drive_view
 from loregarden.services.initiative_forecast import (
     WINDOW_DAYS,
     classify,
@@ -57,6 +60,7 @@ from loregarden.services.initiative_service import (
     load_targets,
     milestones_under,
 )
+from loregarden.services.wrong_result.rollup import outcome_rollup
 from pydantic import TypeAdapter
 from sqlmodel import Session, col, select
 
@@ -245,6 +249,20 @@ def plan_view(
         cycles_spent=appetite.cycles_spent,
         baseline=appetite.baseline,
         baseline_preview=appetite.baseline_preview,
+        done_ledger=done_ledger(session, ctx),
+        drive=drive_view(session, initiative, plan),
+        # The Friction tab rides this read, the way done_ledger and drive do,
+        # so GET /plan and loregarden_get_initiative_plan cannot return two
+        # answers and there is no second read tool. Always populated — empty
+        # groups and a zero total when nothing is filed — because the client
+        # treats `friction` as required.
+        friction=friction_rollup(session, ctx),
+        # The Outcome tab rides the same read, beside friction rather than
+        # inside it. REQUIRED on the view, so this line is what makes "every
+        # effort count travels with an outcome signal over the same window"
+        # structural: the friction count one argument up cannot be returned
+        # without it, by either transport.
+        outcome=outcome_rollup(session, ctx, now=now),
         generated_at=now,
     )
 

@@ -27,7 +27,7 @@ from loregarden.services.memory_errors import (
 )
 from loregarden.services.memory_graph_health import GraphHealthReading, GraphHealthReport
 from loregarden.services.memory_links import MemoryRelationError
-from loregarden.services.memory_store import AgentMemoryService
+from loregarden.services.memory_service import AgentMemoryService
 from loregarden.services.operations import OperationId
 from pydantic import BaseModel, ConfigDict, Field
 from sqlmodel import Session

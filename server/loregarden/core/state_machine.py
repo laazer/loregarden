@@ -2,6 +2,7 @@ import json
 from dataclasses import dataclass
 from typing import cast
 
+from loregarden.core.json_payload import objects_in
 from loregarden.models.domain import StageStatus, WorkflowStageDef
 
 
@@ -17,7 +18,7 @@ class StageRoutePlan:
 
 
 class StateMachine:
-    """Workflow stage routing. Ticket *state* is `services.ticket_state_service`.
+    """Workflow stage routing. Ticket *state* is `services.tickets.ticket_state_service`.
 
     This class once carried a ticket transition table too. It described moves
     the system does not make and forbade several it does, and it was consulted
@@ -33,8 +34,7 @@ class StateMachine:
 
     @staticmethod
     def parse_transitions(transitions_json: str) -> list[dict[str, str]]:
-        raw = json.loads(transitions_json or "[]")
-        return [item for item in raw if isinstance(item, dict)]
+        return objects_in(json.loads(transitions_json or "[]"))
 
     @staticmethod
     def _ordered_keys(stages: list[WorkflowStageDef]) -> list[str]:

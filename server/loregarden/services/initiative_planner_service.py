@@ -1,6 +1,6 @@
 """The initiative planner: a conversation, and a "draft the schedule" turn, per initiative.
 
-Same lifecycle as the Ticket Studio scoper (`ticket_studio_run_service`): a
+Same lifecycle as the other operator chats: a
 turn is a pending assistant row, executed on a background thread, settled to
 complete or failed — and a stop settles it first, so a late reply is discarded
 rather than reopening a turn the operator ended.
@@ -43,8 +43,7 @@ from loregarden.services.chat_primitives import (
 )
 from loregarden.services.chat_thinking import (
     ChatTurnThinkingSink,
-    finish_chat_turn_thinking,
-    with_thinking_part,
+    write_turn_reply,
 )
 from loregarden.services.cli_agent_runner import CliAgentProfile, run_cli_agent_turn, stub_response
 from loregarden.services.cli_settings import (
@@ -55,7 +54,7 @@ from loregarden.services.cli_settings import (
 from loregarden.services.initiative_plan_service import load_initiative, plan_row, plan_view
 from loregarden.services.initiative_service import milestones_under
 from loregarden.services.interruption_messages import restart_interruption_message
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.workspace_paths import workspace_repo_exists
 from pydantic import BaseModel
 from sqlmodel import Session, col, select
@@ -401,12 +400,8 @@ def _settle(
     status: PlannerTurnStatus,
     parts_json: str = EMPTY_PARTS_JSON,
 ) -> None:
-    thinking = finish_chat_turn_thinking(session, assistant.id)
-    assistant.content = content
     assistant.status = status
-    assistant.parts_json = with_thinking_part(parts_json, thinking, content=content)
-    session.add(assistant)
-    session.commit()
+    write_turn_reply(session, assistant, content=content, parts_json=parts_json)
 
 
 def _latest_user_content(session: Session, initiative_id: str) -> str:

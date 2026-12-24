@@ -29,7 +29,7 @@ from loregarden.services.builtin_orchestrator import BuiltinOrchestrator
 from loregarden.services.integration_merge_budget import INTEGRATION_MERGE_STAGE
 from loregarden.services.orchestration_profile import OrchestrationProfile
 from loregarden.services.queue_repair import resolve_repair_route
-from loregarden.services.ticket_merge_turn import ticket_merge_turn_refusal
+from loregarden.services.tickets.ticket_merge_turn import ticket_merge_turn_refusal
 from sqlmodel import Session
 from tests.history_helpers import decision_kinds, decision_payloads
 from tests.test_block_repair import (  # noqa: F401 - fixtures are used by name

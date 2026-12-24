@@ -36,6 +36,7 @@ def _load_script(name: str):
 
 checker = _load_script("py_silent_except_check")
 
+import precommit_git_diff  # noqa: E402 - loaded beside the checker, on its sys.path
 
 #: The label every unclassified finding opens with, from the criterion's own
 #: words ("unclassified construct at <file>:<line>"). Spelled literally here
@@ -124,7 +125,7 @@ def has_conflicts(repo) -> bool:
         return False
 """,
     "discarded_run_git": """
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 
 def sync(repo):
     run_git(["fetch", "origin"], cwd=repo, check=False)
@@ -302,14 +303,14 @@ def warm(path):
         pass
 """,
     "waiver_reason_may_sit_above": """
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 
 def sync(repo):
     # silent-ok: pruning is idempotent and best-effort; the next call prunes again
     run_git(["worktree", "prune"], cwd=repo, check=False)
 """,
     "process_result_kept": """
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 
 def sync(repo) -> bool:
     proc = run_git(["fetch", "origin"], cwd=repo, check=False)
@@ -433,14 +434,14 @@ def _commit_base(repo: Path) -> Path:
 
 
 def test_bare_file_list_is_precommit_mode():
-    inv = checker.parse_gate_argv(["src/pkg/mod.py"])
+    inv = precommit_git_diff.parse_gate_argv(["src/pkg/mod.py"])
     assert inv.diff_scope == "staged"
     assert inv.label == "pre-commit"
     assert [p.name for p in inv.files] == ["mod.py"]
 
 
 def test_repo_and_scope_flags_are_gate_mode():
-    inv = checker.parse_gate_argv(["--repo", "/tmp/ws", "--scope", "worktree"])
+    inv = precommit_git_diff.parse_gate_argv(["--repo", "/tmp/ws", "--scope", "worktree"])
     assert inv.diff_scope == "worktree"
     assert inv.label == "gate"
     assert inv.repo == Path("/tmp/ws").resolve()
@@ -449,7 +450,7 @@ def test_repo_and_scope_flags_are_gate_mode():
 
 def test_unknown_scope_is_carried_through_to_be_refused_not_coerced():
     """See the organization gate's twin: a coerced scope read the empty index."""
-    assert checker.parse_gate_argv(["--scope", "nonsense"]).diff_scope == "nonsense"
+    assert precommit_git_diff.parse_gate_argv(["--scope", "nonsense"]).diff_scope == "nonsense"
 
 
 # --------------------------------------------------------------------------- #

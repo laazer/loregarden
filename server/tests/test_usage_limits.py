@@ -1,10 +1,10 @@
 """Provider usage limits must read as usage limits, not as agent defects."""
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from loregarden.models.domain import RunStatus
 from loregarden.services.cli_auth_errors import format_agent_unavailable
-from loregarden.services.run_completion import run_usage_limit
+from loregarden.services.runs.run_completion import run_usage_limit
 from loregarden.services.usage_limits import (
     detect_usage_limit,
     format_usage_limit_hint,
@@ -169,7 +169,7 @@ def test_failed_run_reads_stderr_but_stdout_prose_needs_a_reset_window():
 
 def test_claude_window_wording_counts_as_a_transient_failure():
     """Otherwise a quota death is rerouted for rework as though the work was bad."""
-    from loregarden.services.stage_report import is_transient_failure
+    from loregarden.services.stages.stage_report import is_transient_failure
 
     assert is_transient_failure("API Error: You've hit your session limit · resets 3pm", "")
     assert is_transient_failure("", "You've hit your weekly limit · resets Sep 12")
@@ -201,6 +201,15 @@ def test_cursor_retry_after_metadata_is_a_reset():
     assert limit is not None
     assert limit.reset_at == datetime(2026, 8, 8, 12, 2, tzinfo=timezone.utc)
     assert limit.reset_text == "in 2 minutes"
+
+
+def test_a_retry_after_in_seconds_is_a_reset():
+    now = datetime(2026, 7, 13, 22, 0, tzinfo=timezone.utc)
+
+    limit = detect_usage_limit("Error: rate limit exceeded (retry-after: 120)", now=now)
+
+    assert limit is not None
+    assert limit.reset_at == now + timedelta(seconds=120)
 
 
 def test_cursor_spend_cap_is_not_described_as_something_waiting_fixes():

@@ -4,7 +4,6 @@ driver: external_mcp
 workflow_template: loregarden-tdd
 orchestrator:
   skill: autopilot
-  pipeline: agents/common_assets/pipeline_stages_v1.md
 gates:
   # What default.yaml runs, which is what loremaker ran before it had a profile.
   enabled: true

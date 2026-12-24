@@ -7,7 +7,7 @@ A higher-tier harness pin with no role/stage model is silent. The old trigger
 from unittest import mock
 
 import pytest
-from loregarden.agents.cli_adapters import CliInvocation
+from loregarden.agents.cli_invocation import CliInvocation
 from loregarden.agents.executors.dispatch_warnings import maybe_warn_adapter_override
 from loregarden.models.domain import AgentRun, Workspace
 from loregarden.services.cli_settings import adapter_override_warning, adapter_pin_source

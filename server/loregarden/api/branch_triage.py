@@ -3,8 +3,17 @@
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from loregarden.api.diff_comments import (
+    DiffCommentCreate,
+    DiffCommentSubmit,
+    comment_fields,
+    new_comment_fields,
+    review_message,
+    save_comment,
+)
+from loregarden.api.workspace_lookup import workspace_or_404
 from loregarden.db.session import get_session
-from loregarden.models.domain import BranchDiffComment, Ticket, Workspace
+from loregarden.models.domain import BranchDiffComment, ChatSurface, Ticket
 from loregarden.services.branch_triage_chat_service import branch_chat_snapshot
 from loregarden.services.branch_triage_run_service import (
     BranchTriageConflictError,
@@ -21,6 +30,8 @@ from loregarden.services.branch_triage_service import (
     delete_branch,
     remove_branch_worktree,
 )
+from loregarden.services.chat_queue import is_busy, queue_message, queued_view
+from loregarden.services.chat_wait import thread_key
 from loregarden.services.file_editor import checkout_editor_branch
 from loregarden.services.triage_service import send_triage_message
 from pydantic import BaseModel, Field
@@ -29,18 +40,12 @@ from sqlmodel import Session, select
 router = APIRouter(prefix="/workspaces", tags=["branch-triage"])
 
 
-class BranchDiffCommentCreate(BaseModel):
-    file_path: str
-    line_index: int = Field(ge=0)
-    line_kind: str = "c"
-    content: str = Field(min_length=1)
-    created_by: str = "reviewer"
+class BranchDiffCommentCreate(DiffCommentCreate):
+    """A ticket diff's comment, on a branch; its own class keeps its OpenAPI component."""
 
 
-class BranchDiffCommentSubmit(BaseModel):
-    instructions: str = ""
-    created_by: str = "reviewer"
-    include_resolved: bool = False
+class BranchDiffCommentSubmit(DiffCommentSubmit):
+    """A ticket diff's submit, on a branch; its own class keeps its OpenAPI component."""
 
 
 class BranchCheckoutRequest(BaseModel):
@@ -60,13 +65,10 @@ class BranchWorktreeRemoveRequest(BaseModel):
 
 class BranchChatMessageCreate(BaseModel):
     content: str = Field(min_length=1)
-
-
-def _workspace_or_404(session: Session, slug: str) -> Workspace:
-    ws = session.exec(select(Workspace).where(Workspace.slug == slug)).first()
-    if not ws:
-        raise HTTPException(404, "Workspace not found")
-    return ws
+    #: While a turn is running, keep the message and start it when that turn
+    #: ends instead of refusing it (`chat_queue`). A question card's answer
+    #: sends this; the composer does not.
+    queue_if_busy: bool = False
 
 
 def _serialize_comment(comment: BranchDiffComment) -> dict:
@@ -74,14 +76,7 @@ def _serialize_comment(comment: BranchDiffComment) -> dict:
         "id": comment.id,
         "workspace_id": comment.workspace_id,
         "branch": comment.branch,
-        "file_path": comment.file_path,
-        "line_index": comment.line_index,
-        "line_kind": comment.line_kind,
-        "content": comment.content,
-        "resolved": comment.resolved,
-        "created_at": comment.created_at.isoformat(),
-        "created_by": comment.created_by,
-        "updated_at": comment.updated_at.isoformat(),
+        **comment_fields(comment),
     }
 
 
@@ -96,14 +91,14 @@ def _linked_ticket_for_branch(session: Session, workspace_id: str, branch: str) 
 
 @router.get("/{slug}/branch-triage")
 def get_branch_triage(slug: str, session: Session = Depends(get_session)) -> dict:
-    ws = _workspace_or_404(session, slug)
+    ws = workspace_or_404(session, slug)
     return branch_triage_snapshot(session, ws)
 
 
 @router.get("/{slug}/branch-triage/pull-requests")
 def get_branch_pull_requests(slug: str, session: Session = Depends(get_session)) -> dict:
     """PR status for the branch list, fetched after it so GitHub never holds up first paint."""
-    ws = _workspace_or_404(session, slug)
+    ws = workspace_or_404(session, slug)
     # The listing can take up to PR_LISTING_TIMEOUT_SECONDS on GitHub and reads
     # nothing else from the database; holding a pooled connection across it is
     # how slow discovery once exhausted the pool (lg-bug-hole-689).
@@ -120,7 +115,7 @@ def get_branch_diff(
     file: str | None = Query(None, min_length=1),
     session: Session = Depends(get_session),
 ) -> dict:
-    ws = _workspace_or_404(session, slug)
+    ws = workspace_or_404(session, slug)
     try:
         diff = branch_diff_snapshot(ws, branch, base=base, mode=mode, file_path=file)
     except ValueError as exc:
@@ -137,7 +132,7 @@ def get_branch_activity(
     limit: int = Query(8, ge=1, le=50),
     session: Session = Depends(get_session),
 ) -> dict:
-    ws = _workspace_or_404(session, slug)
+    ws = workspace_or_404(session, slug)
     try:
         return branch_activity(ws, branch, limit=limit)
     except ValueError as exc:
@@ -155,7 +150,7 @@ def get_commit(
     ),
     session: Session = Depends(get_session),
 ) -> dict:
-    ws = _workspace_or_404(session, slug)
+    ws = workspace_or_404(session, slug)
     try:
         return commit_snapshot(ws, sha)
     except ValueError as exc:
@@ -168,7 +163,7 @@ def checkout_branch(
     body: BranchCheckoutRequest,
     session: Session = Depends(get_session),
 ) -> dict:
-    ws = _workspace_or_404(session, slug)
+    ws = workspace_or_404(session, slug)
     try:
         return checkout_editor_branch(ws, body.branch)
     except ValueError as exc:
@@ -182,7 +177,7 @@ def remove_branch(
     body: BranchDeleteRequest | None = None,
     session: Session = Depends(get_session),
 ) -> dict:
-    ws = _workspace_or_404(session, slug)
+    ws = workspace_or_404(session, slug)
     try:
         report = delete_branch(
             session,
@@ -208,7 +203,7 @@ def remove_worktree(
     branch: str = Query(..., min_length=1),
     session: Session = Depends(get_session),
 ) -> dict:
-    ws = _workspace_or_404(session, slug)
+    ws = workspace_or_404(session, slug)
     try:
         report = remove_branch_worktree(session, ws, branch, body.path)
     except ValueError as exc:
@@ -222,7 +217,7 @@ def get_branch_chat(
     branch: str = Query(..., min_length=1),
     session: Session = Depends(get_session),
 ) -> dict:
-    ws = _workspace_or_404(session, slug)
+    ws = workspace_or_404(session, slug)
     return branch_chat_snapshot(session, ws, branch)
 
 
@@ -233,7 +228,14 @@ def post_branch_chat_message(
     branch: str = Query(..., min_length=1),
     session: Session = Depends(get_session),
 ) -> dict:
-    ws = _workspace_or_404(session, slug)
+    ws = workspace_or_404(session, slug)
+    key = thread_key(ChatSurface.BRANCH_TRIAGE, workspace_slug=ws.slug, branch=branch)
+    if body.queue_if_busy and is_busy(session, ChatSurface.BRANCH_TRIAGE, key):
+        try:
+            row = queue_message(session, ChatSurface.BRANCH_TRIAGE, key, body.content)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return {"user_message": queued_view(row), "active_turn_id": None, "status": "kept"}
     try:
         user_message, assistant_message = start_branch_triage_run(session, ws, branch, body.content)
     except BranchTriageConflictError as exc:
@@ -265,7 +267,7 @@ def stop_branch_chat_turn(
     snapshot last said, so the recovery path has to be reachable from the state
     the operator is actually looking at.
     """
-    ws = _workspace_or_404(session, slug)
+    ws = workspace_or_404(session, slug)
     cancel_branch_triage_turn(session, ws, branch)
     return branch_chat_snapshot(session, ws, branch)
 
@@ -276,7 +278,7 @@ def list_branch_diff_comments(
     branch: str = Query(..., min_length=1),
     session: Session = Depends(get_session),
 ) -> dict:
-    ws = _workspace_or_404(session, slug)
+    ws = workspace_or_404(session, slug)
     comments = session.exec(
         select(BranchDiffComment)
         .where(BranchDiffComment.workspace_id == ws.id, BranchDiffComment.branch == branch)
@@ -301,20 +303,9 @@ def add_branch_diff_comment(
     branch: str = Query(..., min_length=1),
     session: Session = Depends(get_session),
 ) -> dict:
-    ws = _workspace_or_404(session, slug)
-    comment = BranchDiffComment(
-        workspace_id=ws.id,
-        branch=branch,
-        file_path=body.file_path,
-        line_index=body.line_index,
-        line_kind=body.line_kind,
-        content=body.content.strip(),
-        created_by=body.created_by,
-    )
-    session.add(comment)
-    session.commit()
-    session.refresh(comment)
-    return _serialize_comment(comment)
+    ws = workspace_or_404(session, slug)
+    comment = BranchDiffComment(workspace_id=ws.id, branch=branch, **new_comment_fields(body))
+    return _serialize_comment(save_comment(session, comment))
 
 
 @router.post("/{slug}/branch-triage/diff-comments/submit-to-agent")
@@ -324,7 +315,7 @@ def submit_branch_diff_to_agent(
     branch: str = Query(..., min_length=1),
     session: Session = Depends(get_session),
 ) -> dict:
-    ws = _workspace_or_404(session, slug)
+    ws = workspace_or_404(session, slug)
     stmt = select(BranchDiffComment).where(
         BranchDiffComment.workspace_id == ws.id,
         BranchDiffComment.branch == branch,
@@ -335,22 +326,8 @@ def submit_branch_diff_to_agent(
     if not comments and not body.instructions.strip():
         raise HTTPException(400, "No review comments to submit")
 
-    lines: list[str] = [f"## Inline code review — branch `{branch}`"]
-    by_file: dict[str, list[BranchDiffComment]] = {}
-    for comment in comments:
-        by_file.setdefault(comment.file_path, []).append(comment)
-
-    for file_path, file_comments in sorted(by_file.items()):
-        lines.append(f"\n### {file_path}")
-        for comment in sorted(file_comments, key=lambda c: c.line_index):
-            kind = comment.line_kind
-            prefix = "+" if kind == "a" else "−" if kind == "d" else " "
-            lines.append(f"- Line {comment.line_index + 1} ({prefix}): {comment.content}")
-
-    if body.instructions.strip():
-        lines.append(f"\n## Additional instructions\n{body.instructions.strip()}")
-
-    message = "\n".join(lines)
+    heading = f"## Inline code review — branch `{branch}`"
+    message = review_message(heading, comments, body.instructions)
     ticket = _linked_ticket_for_branch(session, ws.id, branch)
     triage = None
     if ticket:

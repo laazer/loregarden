@@ -26,10 +26,11 @@ import pytest
 from loregarden.models.domain import AgentRun, RunStatus, Ticket, Workspace
 from loregarden.models.domain.process_enums import DetachedStopOutcome
 from loregarden.services import process_identity
-from loregarden.services.run_detached_stop import stop_detached_process
-from loregarden.services.run_lease import agent_run_lease_expired
-from loregarden.services.run_reattach import reattach_surviving_runs, surviving_runs
-from loregarden.services.run_service import fail_interrupted_runs
+from loregarden.services.runs import run_detached_stop
+from loregarden.services.runs.run_detached_stop import stop_detached_process
+from loregarden.services.runs.run_lease import agent_run_lease_expired
+from loregarden.services.runs.run_reattach import reattach_surviving_runs, surviving_runs
+from loregarden.services.runs.run_service import fail_interrupted_runs
 from sqlmodel import Session
 from tests.process_probe import stamp_of
 
@@ -235,13 +236,11 @@ def test_renewal_stops_when_the_reattached_process_exits(session):
 
     proc.kill()
     proc.wait(timeout=5)
-    time.sleep(0.4)  # let the watcher observe the exit and leave its loop
-    session.refresh(run)
-    settled = run.last_seen_at
-
-    time.sleep(0.4)
-    session.refresh(run)
-    assert run.last_seen_at == settled, "renewal continued after the process exited"
+    # The renewer is the supervisor thread's loop, so it has stopped renewing
+    # exactly when the thread has finished: join it rather than sleep and look.
+    supervisor = next(t for t in threading.enumerate() if t.name == f"resupervise-{run.id[:8]}")
+    supervisor.join(timeout=_SUPERVISOR_EXIT_SECONDS)
+    assert not supervisor.is_alive(), "renewal continued after the process exited"
 
 
 # --- lg-run-durability-862: a `ps` that cannot answer is not a death ---------
@@ -273,7 +272,7 @@ def test_a_run_ps_cannot_answer_about_is_not_adopted_either(session, sleeper, ca
 
     with (
         mock.patch.object(process_identity.subprocess, "run", _ps_times_out),
-        caplog.at_level(logging.WARNING, logger="loregarden.services.run_reattach"),
+        caplog.at_level(logging.WARNING, logger="loregarden.services.runs.run_reattach"),
     ):
         adopted = reattach_surviving_runs(session, interval_seconds=0.05)
         fail_interrupted_runs(session)
@@ -299,11 +298,19 @@ def test_the_lease_reaper_does_not_take_unknown_as_alive(session, sleeper):
 
 
 def test_a_stop_cannot_vouch_for_a_pid_ps_cannot_answer_about(session, sleeper):
-    """Not ALREADY_GONE — the run did not finish — and nothing is signalled."""
+    """Not ALREADY_GONE — the run did not finish — and nothing is signalled.
+
+    Asked of `killpg` itself: a signal sent a moment ago need not have ended
+    the sleeper by the time `poll` looks, so `poll` alone could miss one.
+    """
     run = _run(session, pid=sleeper.pid, identity=stamp_of(sleeper.pid))
 
-    with mock.patch.object(process_identity.subprocess, "run", _ps_times_out):
-        outcome = stop_detached_process(run, grace_seconds=0.1)
+    with (
+        mock.patch.object(process_identity.subprocess, "run", _ps_times_out),
+        mock.patch.object(run_detached_stop.os, "killpg", wraps=os.killpg) as killpg,
+    ):
+        outcome = stop_detached_process(run)
 
     assert outcome is DetachedStopOutcome.NOT_OURS
+    killpg.assert_not_called()
     assert sleeper.poll() is None, "nothing may have been signalled"

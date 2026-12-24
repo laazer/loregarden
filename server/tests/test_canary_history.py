@@ -119,25 +119,28 @@ def test_nights_out_of_range_is_refused(client, nights):
     assert client.get("/api/canaries", params={"nights": nights}).status_code == 422
 
 
-def test_the_switch_names_what_keeps_a_canary_from_starting(monkeypatch, workspace):
-    on = OrchestrationProfile(slug="on")
-    off = OrchestrationProfile(slug="off")
-    off.canary.enabled = False
-    resolve = "loregarden.services.canary_history.resolve_orchestration_profile"
+def test_the_switch_names_what_keeps_a_canary_from_starting(monkeypatch, workspace, isolated_db):
+    with Session(isolated_db) as session:
+        on = OrchestrationProfile(slug="on")
+        off = OrchestrationProfile(slug="off")
+        off.canary.enabled = False
+        resolve = "loregarden.services.canary_history.resolve_orchestration_profile"
 
-    monkeypatch.setattr(settings, "sandbox", False)
-    monkeypatch.setattr(settings, "nightly_canary_enabled", True)
-    with patch(resolve, return_value=on):
-        assert canary_history.canary_switch(workspace) is CanarySwitch.ON
-    with patch(resolve, return_value=off):
-        assert canary_history.canary_switch(workspace) is CanarySwitch.OFF_FOR_WORKSPACE
-    # An unreadable profile does not stop the canary: it starts and fails at setup.
-    with patch(resolve, side_effect=ProfileUnreadableError(Path("profile.yaml"), "bad yaml")):
-        assert canary_history.canary_switch(workspace) is CanarySwitch.ON
+        monkeypatch.setattr(settings, "sandbox", False)
+        monkeypatch.setattr(settings, "nightly_canary_enabled", True)
+        with patch(resolve, return_value=on):
+            assert canary_history.canary_switch(session, workspace) is CanarySwitch.ON
+        with patch(resolve, return_value=off):
+            assert (
+                canary_history.canary_switch(session, workspace) is CanarySwitch.OFF_FOR_WORKSPACE
+            )
+        # An unreadable profile does not stop the canary: it starts and fails at setup.
+        with patch(resolve, side_effect=ProfileUnreadableError(Path("profile.yaml"), "bad yaml")):
+            assert canary_history.canary_switch(session, workspace) is CanarySwitch.ON
 
-    monkeypatch.setattr(settings, "nightly_canary_enabled", False)
-    with patch(resolve, return_value=on):
-        assert canary_history.canary_switch(workspace) is CanarySwitch.OFF_EVERYWHERE
+        monkeypatch.setattr(settings, "nightly_canary_enabled", False)
+        with patch(resolve, return_value=on):
+            assert canary_history.canary_switch(session, workspace) is CanarySwitch.OFF_EVERYWHERE
 
-    monkeypatch.setattr(settings, "sandbox", True)
-    assert canary_history.canary_switch(workspace) is CanarySwitch.SANDBOX
+        monkeypatch.setattr(settings, "sandbox", True)
+        assert canary_history.canary_switch(session, workspace) is CanarySwitch.SANDBOX

@@ -44,8 +44,9 @@ export function useBranchChatSession(
 
   const sendMessage = useMutation({
     meta: { errorTitle: "Send message" },
-    mutationFn: (content: string) => sendBranchChatMessage(workspaceSlug, branch, content),
-    onMutate: async (content) => {
+    mutationFn: ({ content, queueIfBusy }: { content: string; queueIfBusy: boolean }) =>
+      sendBranchChatMessage(workspaceSlug, branch, content, queueIfBusy),
+    onMutate: async ({ content }) => {
       await qc.cancelQueries({ queryKey: chatQueryKey });
       const previous = qc.getQueryData<BranchTriageChatSnapshot>(chatQueryKey);
       const optimisticMessage = {
@@ -112,6 +113,7 @@ export function useBranchChatSession(
     // The mutation's pending flag covers the gap between the POST resolving and
     // the next poll reporting "running"; without it the composer flickers idle.
     isBusy: isRunStatusBusy(chat.data?.run_status) || sendMessage.isPending,
+    isSending: sendMessage.isPending,
     runStatus: chat.data?.run_status,
     wait: chat.data?.wait ?? null,
     activeTurnId: chat.data?.active_turn_id ?? null,
@@ -122,7 +124,9 @@ export function useBranchChatSession(
     error: sendMessage.isError
       ? (sendMessage.error as Error)?.message || "Failed to send message"
       : null,
-    send: (content) => sendMessage.mutateAsync(content),
+    send: (content, options) =>
+      sendMessage.mutateAsync({ content, queueIfBusy: options?.queueIfBusy ?? false }),
+    queuesWhileBusy: true,
     // Without this the only exit from a turn whose CLI hangs is a server
     // restart: `isBusy` is server-derived, and the restart reaper that
     // settles orphaned turns runs at startup and nowhere else.

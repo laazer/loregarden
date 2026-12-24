@@ -9,7 +9,7 @@ one exited 0 having read nothing.
 
 The rule now: a missing path is a deletion only if HEAD tracks it. Anything else
 fails the run. Black-box over each gate's CLI, because the rule lives in two
-shared helpers (precommit_git_diff.py and ts_git_diff.cjs) and a gate that
+shared helper (precommit_git_diff.py, which every gate reaches) and a gate that
 bypasses them should fail here rather than quietly keep the old behaviour.
 """
 
@@ -53,6 +53,11 @@ GATES = [
     ),
     pytest.param([sys.executable, str(_SCRIPTS / "md_report_check.py")], "notes/m.md", id="md"),
     pytest.param(
+        [sys.executable, str(_SCRIPTS / "agent_rules_budget_check.py")],
+        "docs/AGENTS.md",
+        id="agent-rules",
+    ),
+    pytest.param(
         ["node", str(_SCRIPTS / "ts_organization_check.cjs")], "client/src/m.ts", id="ts-org"
     ),
     pytest.param(["node", str(_SCRIPTS / "ts_ux_states_check.cjs")], "client/src/m.ts", id="ts-ux"),
@@ -61,6 +66,11 @@ GATES = [
         ["node", str(_SCRIPTS / "ts_motion_check.cjs")], "client/src/m.css", id="ts-motion"
     ),
     pytest.param(["node", str(_SCRIPTS / "ts_type_check.cjs")], "client/src/m.css", id="ts-type"),
+    pytest.param(
+        ["node", str(_SCRIPTS / "ts_text_overflow_check.cjs")],
+        "client/src/m.css",
+        id="ts-text-overflow",
+    ),
     pytest.param(
         ["node", str(_SCRIPTS / "ts_no_silent_failures_check.cjs")],
         "client/src/m.ts",
@@ -73,6 +83,12 @@ def _env() -> dict[str, str]:
     # GIT_DIR/GIT_WORK_TREE beat cwd, and a run nested in a worktree's hook
     # inherits them pointing at the real repository.
     return {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE")}
+
+
+def _typo(relpath: str) -> str:
+    """A path beside `relpath` that no commit ever held."""
+    path = Path(relpath)
+    return path.with_name(f"typo{path.suffix}").as_posix()
 
 
 def _git(repo: Path, *args: str) -> None:
@@ -99,6 +115,8 @@ def _build_repo(root: Path) -> None:
     (root / "src" / "pkg" / "m.py").write_text(PY_BODY)
     (root / "notes").mkdir()
     (root / "notes" / "m.md").write_text("# Notes\n")
+    (root / "docs").mkdir()
+    (root / "docs" / "AGENTS.md").write_text("# Rules\n")
     (root / "client" / "src").mkdir(parents=True)
     (root / "client" / "src" / "m.ts").write_text(TS_BODY)
     (root / "client" / "src" / "m.css").write_text(CSS_BODY)
@@ -132,7 +150,7 @@ def test_an_existing_file_is_examined(repo: Path, gate: list[str], relpath: str)
 
 @pytest.mark.parametrize(("gate", "relpath"), GATES)
 def test_a_path_head_never_had_fails_the_run(repo: Path, gate: list[str], relpath: str) -> None:
-    missing = relpath.replace("m.", "typo.")
+    missing = _typo(relpath)
     result = _run(gate, repo, missing)
     assert result.returncode == 1, _out(result)
     assert "not deletions of a tracked file" in _out(result), _out(result)
@@ -156,7 +174,7 @@ def test_a_deleted_tracked_file_is_skipped_by_name(
     _git(repo, "rm", "-q", relpath)
     result = _run(gate, repo, relpath)
     assert result.returncode == 0, _out(result)
-    assert "skipping 1 deleted file(s): m." in _out(result), _out(result)
+    assert f"skipping 1 deleted file(s): {Path(relpath).name}" in _out(result), _out(result)
 
 
 @pytest.mark.parametrize(("gate", "relpath"), GATES)
@@ -164,5 +182,5 @@ def test_one_unknown_path_among_real_ones_still_fails(
     repo: Path, gate: list[str], relpath: str
 ) -> None:
     """A real file beside the bad one must not carry the run to a pass."""
-    result = _run(gate, repo, relpath, relpath.replace("m.", "typo."))
+    result = _run(gate, repo, relpath, _typo(relpath))
     assert result.returncode == 1, _out(result)

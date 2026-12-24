@@ -14,7 +14,7 @@ prose describes.
 
 from __future__ import annotations
 
-from loregarden.services.stage_report import StageReport
+from loregarden.services.stages.stage_report import StageReport
 
 
 def rework_context(reports: list[tuple[str, StageReport]], fallback: str) -> str:

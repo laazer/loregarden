@@ -500,11 +500,11 @@ def _read_lock_bytes(fd: int) -> bytes:
     `os.pread` rather than `os.read`, because the claim's own descriptor is
     positioned by whatever was written through it and neither the refusal's
     read nor the takeover's may disturb that.
+
+    Raises `OSError` when the file cannot be read: an unreadable record and an
+    empty one are different facts, and each caller says which it met.
     """
-    try:
-        return os.pread(fd, _LOCK_READ_LIMIT, 0)
-    except OSError:  # silent-ok: an unreadable note is one of this read's answers
-        return b""
+    return os.pread(fd, _LOCK_READ_LIMIT, 0)
 
 
 def _parse_record(payload: bytes) -> _LockRecord | None:
@@ -569,7 +569,10 @@ def _take_over_the_note(lock: Path, fd: int) -> str | None:
     claim that died before writing anything. Neither is a recovery, and a line
     on either would put a lock note on every `task sandbox`.
     """
-    payload = _read_lock_bytes(fd)
+    try:
+        payload = _read_lock_bytes(fd)
+    except OSError as exc:
+        raise _lock_failure("reading the record in", lock, exc) from exc
     try:
         os.ftruncate(fd, 0)
     except OSError as exc:
@@ -703,12 +706,16 @@ def _claim_lock(into: Path) -> _HeldLock:
                 # nothing on disk is touched, so the holder's lock is never
                 # even moved, and the record is read through the descriptor
                 # already open on its file.
-                record = _parse_record(_read_lock_bytes(fd))
-                who = (
-                    f"pid {record.pid} started at {record.started_at}"
-                    if record is not None
-                    else "an unnamed holder: it holds the lock but has not yet written its record"
-                )
+                try:
+                    record = _parse_record(_read_lock_bytes(fd))
+                    who = (
+                        f"pid {record.pid} started at {record.started_at}"
+                        if record is not None
+                        else "an unnamed holder: it holds the lock but has not yet written "
+                        "its record"
+                    )
+                except OSError as exc:
+                    who = f"a holder whose record could not be read ({exc})"
                 raise SandboxSnapshotError(
                     f"refusing to snapshot into {into}: another run is already writing "
                     f"there, {who}. Wait for it, or re-run with `{SANCTIONED_COMMANDS[1]}` "

@@ -374,6 +374,16 @@ def _sniff_image(data: bytes) -> tuple[str, str]:
 
 
 def _store_capture(ticket_id: str, source: Path) -> str:
+    return store_image_file(captures_root() / ticket_id, source)
+
+
+def store_image_file(target_dir: Path, source: Path) -> str:
+    """Copy one image into ``target_dir`` under a fresh capture id, and return the id.
+
+    The one set of rules every capture store follows: the file must exist, be
+    1..``MAX_CAPTURE_BYTES`` long and sniff as PNG, JPEG, GIF or WebP; its name
+    is never kept. Raises ``ReviewKitError`` naming what to fix.
+    """
     if not source.is_file():
         raise ReviewKitError(f"screenshot {source} does not exist or is not a file")
     size = source.stat().st_size
@@ -387,7 +397,6 @@ def _store_capture(ticket_id: str, source: Path) -> str:
     except ReviewKitError as exc:
         raise ReviewKitError(f"screenshot {source} {exc}") from exc
     capture_id = f"{uuid4().hex}{suffix}"
-    target_dir = captures_root() / ticket_id
     target_dir.mkdir(parents=True, exist_ok=True)
     (target_dir / capture_id).write_bytes(data)
     return capture_id
@@ -465,6 +474,14 @@ def capture_exists(ticket_id: str, capture_id: str) -> bool:
     built, which matters because callers pass ids straight from a record.
     """
     return capture_path(ticket_id, capture_id) is not None
+
+
+def is_capture_owner_id(value: str) -> bool:
+    """Whether `value` can name a capture directory: a ticket or chat session UUID.
+
+    Checked before any path is built from it, so a traversal is refused by shape.
+    """
+    return bool(_TICKET_ID.match(value))
 
 
 def capture_mime(capture_id: str) -> str:

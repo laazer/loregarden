@@ -11,7 +11,8 @@ from __future__ import annotations
 from pathlib import Path
 from unittest.mock import patch
 
-from loregarden.agents.cli_adapters import build_interactive_invocation, build_triage_invocation
+from loregarden.agents.cli_adapters import build_triage_invocation
+from loregarden.agents.cli_claude import build_interactive_invocation
 from loregarden.models.domain.enums import ChatSurface, CliTool, ToolPosture
 from loregarden.models.domain.schemas import StudioAgentToolGrants
 

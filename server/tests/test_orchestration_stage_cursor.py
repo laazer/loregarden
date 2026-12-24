@@ -14,6 +14,8 @@ import pytest
 from loregarden.agents.executors.cli import CliAgentExecutor
 from loregarden.models.domain import (
     AgentRun,
+    BlockKind,
+    BlockOrigin,
     OrchestrationDriver,
     OrchestrationRun,
     OrchestrationRunStatus,
@@ -21,6 +23,7 @@ from loregarden.models.domain import (
     Ticket,
 )
 from loregarden.models.domain.enums import utcnow
+from loregarden.services.block_settlement import RepairPolicy
 from loregarden.services.builtin_orchestrator import BuiltinOrchestrator
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.orchestration_stage_invariant import (
@@ -178,6 +181,44 @@ def test_the_invariant_leaves_an_orchestration_on_an_agentless_stage(
     ticket = _make_ticket(db_session, ws, external_id="stage-cursor-3", title="Gate")
     orch = _orchestration_with_run(db_session, ticket, cursor="work", run_stage="signoff")
     orch.current_stage_key = "review"
+    db_session.add(orch)
+    db_session.commit()
+
+    assert orchestrations_behind_their_runs(db_session) == []
+
+
+def test_the_invariant_leaves_an_orchestration_held_before_its_next_stage(
+    db_session: Session, tmp_path: Path
+):
+    """A readiness hold blocks the next stage before any run starts on it.
+
+    `block_ticket` stamps that stage; the repair used to point the
+    orchestration back at the previous stage's run.
+    """
+    ws = _make_workspace(db_session, tmp_path, "stage-cursor-held")
+    ticket = _make_ticket(db_session, ws, external_id="stage-cursor-4", title="Held")
+    orch = _orchestration_with_run(db_session, ticket, cursor="work", run_stage="work")
+    OrchestrationCallbackService(db_session).block_ticket(
+        orch,
+        ticket,
+        origin=BlockOrigin.CONTROL_PLANE,
+        repair=RepairPolicy.withheld("An agent turn on this stage cannot supply its own input."),
+        stage_key="signoff",
+        message="'signoff' was not started: missing diff",
+        declared=BlockKind.DECISION,
+    )
+    db_session.refresh(orch)
+    assert orch.current_stage_key == "signoff"
+
+    assert orchestrations_behind_their_runs(db_session) == []
+
+
+def test_the_invariant_leaves_a_held_stage_that_was_requeued(db_session: Session, tmp_path: Path):
+    """Requeueing the held stage clears the block; the orchestration is still there."""
+    ws = _make_workspace(db_session, tmp_path, "stage-cursor-requeued")
+    ticket = _make_ticket(db_session, ws, external_id="stage-cursor-5", title="Requeued")
+    orch = _orchestration_with_run(db_session, ticket, cursor="work", run_stage="work")
+    orch.current_stage_key = "signoff"
     db_session.add(orch)
     db_session.commit()
 

@@ -68,8 +68,8 @@ from loregarden.models.domain import (
     WorkflowInstance,
 )
 from loregarden.models.domain.block_kinds import is_block_pointer
-from loregarden.models.domain.enums import utcnow
 from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
+from loregarden.services import approval_state, stage_state
 from sqlalchemy import ColumnElement, and_, event, inspect, or_, select
 from sqlalchemy.orm import Session as OrmSession
 from sqlalchemy.orm import UOWTransaction
@@ -167,7 +167,9 @@ def settle_closed_workflow(ticket: Ticket, instance: WorkflowInstance) -> tuple[
     else:
         change = reopen_stage_rows(instance.stages_json)
     if change.keys:
-        instance.stages_json = change.stages_json
+        stage_state.rewrite_stages(
+            instance, change.stages_json, caller="db.closed_workflow_guard.settle_closed_workflow"
+        )
     if closed or change.keys:
         _follow_cursor(ticket, instance)
     return change.keys
@@ -210,8 +212,9 @@ def close_stale_card(approval: Approval, ticket: Ticket) -> bool:
         return False
     if not closes_with_ticket(approval):
         return False
-    approval.status = ApprovalStatus.IGNORED
-    approval.resolved_at = utcnow()
+    approval_state.transition(
+        approval, ApprovalStatus.IGNORED, caller="closed_workflow_guard.close_stale_card"
+    )
     approval.resolved_by = CARD_CLOSED_WITH_TICKET
     consequence = (
         f"so '{approval.stage_key}', which this hands work over to, will not run again."
@@ -280,10 +283,12 @@ def _settle_closed_workflows(session: OrmSession, _flush: UOWTransaction, _objec
     touched = [*session.new, *session.dirty]
     # session.new/dirty is SQLAlchemy's heterogeneous set of every mapped
     # object in the flush; there is no protocol to dispatch on, only the type.
+    # isinstance: SQLAlchemy session sets hold every mapped class
     tickets = [o for o in touched if isinstance(o, Ticket)]  # py-org: allow-isinstance
     instances = {
         o.ticket_id: o
         for o in touched
+        # isinstance: SQLAlchemy session sets hold every mapped class
         if isinstance(o, WorkflowInstance)  # py-org: allow-isinstance
     }
     if not tickets and not instances:

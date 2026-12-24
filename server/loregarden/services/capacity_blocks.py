@@ -14,7 +14,6 @@ fixed-budget waits used before they were removed.
 
 from __future__ import annotations
 
-import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -23,16 +22,13 @@ from loregarden.models.domain import (
     BlockKind,
     OrchestrationRun,
     OrchestrationRunStatus,
-    OrchestratorDecision,
     Ticket,
     TicketState,
 )
-from loregarden.services.capacity_errors import CAPACITY_UNAVAILABLE_PREFIX
+from loregarden.services.capacity.capacity_errors import CAPACITY_UNAVAILABLE_PREFIX
+from loregarden.services.harness_refile import refile_work_blocks_as_harness
 from loregarden.services.invariants import Violation
-from loregarden.services.orchestrator_decisions import record_orchestrator_decision
 from sqlmodel import Session, col, select
-
-logger = logging.getLogger(__name__)
 
 #: What a capacity wait's failure says: today's prefix, and the two messages the
 #: fixed-budget waits wrote before 2026-11-06, which rows on the live database
@@ -88,32 +84,16 @@ def work_blocks_from_capacity_waits(session: Session) -> list[CapacityWorkBlock]
 
 def refile_capacity_blocks(session: Session, ticket_ids: Sequence[str]) -> int:
     """Re-file each still-misfiled capacity block as HARNESS, saying so in its history."""
-    wanted = set(ticket_ids)
-    refiled = 0
-    for block in work_blocks_from_capacity_waits(session):
-        if block.ticket.id not in wanted:
-            continue
-        block.ticket.block_kind = BlockKind.HARNESS
-        session.add(block.ticket)
-        record_orchestrator_decision(
-            session,
-            block.ticket,
-            decision=OrchestratorDecision.CLASSIFIED_BLOCK,
-            stage_key=block.stage_key,
-            reason=(
-                f"Block on '{block.stage_key}' re-filed as harness: its run never got machine "
-                "capacity, so no agent looked at the work. Requeue it once the machine is free."
-            ),
-            evidence={"block_kind": BlockKind.HARNESS.value, "was": BlockKind.WORK.value},
-        )
-        logger.warning(
-            "Re-filed %s's block on '%s' from work to harness: its run never got capacity",
-            block.ticket.external_id or block.ticket.id,
-            block.stage_key,
-        )
-        refiled += 1
-    session.commit()
-    return refiled
+    return refile_work_blocks_as_harness(
+        session,
+        work_blocks_from_capacity_waits(session),
+        ticket_ids,
+        because=(
+            "its run never got machine capacity, so no agent looked at the work. "
+            "Requeue it once the machine is free."
+        ),
+        log_cause="its run never got capacity",
+    )
 
 
 def capacity_block_violations(session: Session) -> list[Violation]:

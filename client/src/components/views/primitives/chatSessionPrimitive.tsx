@@ -32,10 +32,17 @@
 import { useState } from "react";
 
 import { useBaxterChatSessionAt } from "../../../hooks/useBaxterChatSession";
-import { sendCardAnswer, showsChatWalker } from "../../../lib/chatSession";
+import {
+  FILES_CANNOT_QUEUE,
+  canSendMessage,
+  isTurnInFlight,
+  sendCardAnswer,
+  showsChatWalker,
+} from "../../../lib/chatSession";
 import { ChatWaitStatus } from "../../chat/ChatWaitStatus";
+import { ChatWaitLogButton } from "../../chat/ChatWaitLogDialog";
 import { useComposerAttachments } from "../../../hooks/useComposerAttachments";
-import { ComposerAttachButton, ComposerAttachmentTray } from "../../chat/ComposerAttachments";
+import { ComposerAttachmentTray } from "../../chat/ComposerAttachments";
 import { StudioChatComposer, StudioChatMessages } from "../../studio/StudioChat";
 import { usePaneSize } from "../paneSize";
 import { definePrimitive } from "./definePrimitive";
@@ -68,8 +75,9 @@ function ChatSessionPane({ workspaceSlug, sessionId }: ChatSessionSettings) {
     const files = attachments.items.map((item) => item.file);
     setDraft("");
     attachments.clear();
-    void chat.send(text, { files });
+    void chat.send(text, { files, queueIfBusy: chat.isBusy });
   };
+  const filesMustWait = attachments.items.length > 0 && isTurnInFlight(chat);
 
   if (chat.loadError) {
     return <Unconfigured>This conversation could not be loaded.</Unconfigured>;
@@ -80,10 +88,11 @@ function ChatSessionPane({ workspaceSlug, sessionId }: ChatSessionSettings) {
       <div className="chat-session-thread">
         <StudioChatMessages
           messages={chat.messages}
+          earlierHistory={chat.earlierHistory}
           isThinking={showsChatWalker(chat.isBusy, chat.runStatus)}
           trailingStatus={
             chat.runStatus === "waiting" && chat.wait ? (
-              <ChatWaitStatus wait={chat.wait} />
+              <ChatWaitStatus wait={chat.wait} logAction={<ChatWaitLogButton wait={chat.wait} />} />
             ) : null
           }
           activeTurnId={chat.activeTurnId}
@@ -109,16 +118,16 @@ function ChatSessionPane({ workspaceSlug, sessionId }: ChatSessionSettings) {
         placeholder="Reply to Baxter…"
         sendLabel="Send"
         isSending={chat.isBusy}
+        sendsWhileBusy={canSendMessage(chat) && !filesMustWait}
         isStopping={chat.isStopping}
         variant="dock"
         dense={tier === "compact"}
-        error={chat.error ?? undefined}
+        error={chat.error ?? (filesMustWait ? FILES_CANNOT_QUEUE : undefined)}
         canSendEmpty={attachments.items.length > 0}
         onFiles={attachments.add}
         accessory={
           <ComposerAttachmentTray items={attachments.items} onRemove={attachments.remove} />
         }
-        toolbar={<ComposerAttachButton onFiles={attachments.add} />}
       />
     </div>
   );

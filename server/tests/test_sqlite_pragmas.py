@@ -77,7 +77,7 @@ def test_the_path_comes_from_the_connection_not_the_module_engine():
 def test_a_small_log_persists_exactly_as_often_as_before():
     """The floor is the old behaviour. Early in a run the log is short, someone
     may be watching it land, and nothing about that was the problem."""
-    from loregarden.services.run_log_stream import RunLogStreamer
+    from loregarden.services.runs.run_log_stream import RunLogStreamer
 
     streamer = RunLogStreamer(run_id="r", ticket_id="t", run_code="c", agent_id="a", skill_name="")
     assert streamer._persist_interval() == RunLogStreamer.PERSIST_INTERVAL_SECONDS
@@ -89,7 +89,7 @@ def test_a_long_log_is_rewritten_less_often():
     """The log is one row rewritten in full, so the cost of a write grows with
     the run while the rate stayed fixed. A 320KB row at 2.5 writes a second is
     800KB/s of rewrite; that is the pressure a write lost a lock under."""
-    from loregarden.services.run_log_stream import RunLogStreamer
+    from loregarden.services.runs.run_log_stream import RunLogStreamer
 
     streamer = RunLogStreamer(run_id="r", ticket_id="t", run_code="c", agent_id="a", skill_name="")
     streamer._last_persist_bytes = 320_000
@@ -102,7 +102,7 @@ def test_a_long_log_is_rewritten_less_often():
 def test_the_write_budget_holds_as_the_log_grows():
     """The property, rather than three magic numbers: bytes per second stays
     bounded however long the run goes on."""
-    from loregarden.services.run_log_stream import RunLogStreamer
+    from loregarden.services.runs.run_log_stream import RunLogStreamer
 
     streamer = RunLogStreamer(run_id="r", ticket_id="t", run_code="c", agent_id="a", skill_name="")
     for size in (200_000, 500_000, 2_000_000):

@@ -81,7 +81,7 @@
 }
 
 .home-hero .lg-chat-composer-wrap,
-.home-hero .ticket-studio-composer-wrap {
+.home-hero .studio-chat-composer-wrap {
   margin: 0;
   padding: 0;
   border: none;
@@ -164,15 +164,18 @@
   gap: 8px;
 }
 
-/* Needs you and Running now on the left, the feed on the right. */
+/* Needs you over the feed on the right; running work, landings and capacity on
+   the left. The right column is the wider of the two because it carries the
+   page's lead question, and a Needs you row is a title plus three columns. */
 .home-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);
   gap: 28px;
   align-items: start;
 }
 
-.home-grid-main {
+.home-grid-main,
+.home-grid-side {
   display: flex;
   flex-direction: column;
   gap: 26px;
@@ -432,6 +435,11 @@
 @media (max-width: 1100px) {
   .home-grid {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* Stacked, Needs you still comes first: it is what the page is for. */
+  .home-grid-side {
+    order: -1;
   }
 }
 

@@ -43,13 +43,14 @@ from loregarden.services.preflight_ledger import PreflightLedger
 from loregarden.services.sibling_overlap_order import RefusedOrder, unordered_overlaps
 from loregarden.services.sibling_overlap_park import park_for_sibling_overlap
 from loregarden.services.sibling_overlap_resolution import (
+    CHECK_UNAVAILABLE_HOLD,
     WAIT_REFUSED_PREFIX,
     SiblingOverlapPark,
 )
 from loregarden.services.sibling_overlap_strands import (
     tickets_stranded_by_a_refused_overlap_wait,
 )
-from loregarden.services.ticket_dependencies import TicketDependencyService
+from loregarden.services.tickets.ticket_dependencies import TicketDependencyService
 from loregarden.services.workflow_state import set_stage_status
 from loregarden.services.worktree_snapshot import read_tree
 from loregarden.testing.factories import make_artifact, make_ticket, make_workspace_ticket
@@ -525,6 +526,32 @@ def test_a_parked_stage_approved_run_anyway_dispatches_next_time(db_session, dis
         "loregarden.services.path_claims.subtree_root", side_effect=RuntimeError("no root")
     ):
         assert check(waiver=approval.id) is None, "the waived dispatch must proceed"
+
+
+def test_leaving_an_unavailable_check_parked_holds_the_stage_instead_of_reparking(
+    db_session, dispatch
+):
+    """A park whose check could not run names no sibling, so its reject has
+    nothing to wait for. It used to link nothing and requeue the stage, which met
+    the same unreadable check and parked again within seconds: blob-mesh-surface-154
+    was rejected twice on 2026-12-22 and came straight back each time. Reject now
+    holds the stage blocked, saying how to release it, and dispatches nothing."""
+    ticket, check = dispatch
+    _plan_naming_no_file(db_session, ticket)
+    assert check() is not None
+    [approval] = _parks(db_session, ticket)
+    assert SiblingOverlapPark.model_validate_json(approval.tool_input_json).sibling_ids == []
+
+    with mock.patch("loregarden.services.orchestration_resume.schedule_orchestration") as scheduled:
+        ApprovalService(db_session).resolve(approval.id, approved=False)
+
+    db_session.refresh(ticket)
+    assert not scheduled.called, "a held stage must not be dispatched into the same park"
+    assert ticket.workflow_stage_status == StageStatus.BLOCKED
+    assert ticket.blocking_issues == CHECK_UNAVAILABLE_HOLD
+    assert "by hand" in ticket.blocking_issues
+    assert _edges(db_session, ticket) == set()
+    assert len(_parks(db_session, ticket)) == 1
 
 
 def test_pre_dispatch_checks_swallows_nothing_and_adds_no_waiver(db_session):

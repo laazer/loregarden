@@ -4,7 +4,7 @@
     loregarden eval gates --workspace blobert --since 2026-07-28
     loregarden eval gates --json [--episodes]      # the full scorecard (and episodes)
 
-Read-only and deterministic; see `services.gate_eval` for the definitions.
+Read-only and deterministic; see `services.gates.gate_eval` for the definitions.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from datetime import date, datetime, time, timezone
 
 from loregarden.cli.errors import UsageError
 from loregarden.db.session import engine
-from loregarden.services.gate_eval import GateScorecard, ScoreLine, gate_scorecard
+from loregarden.services.gates.gate_eval import GateScorecard, ScoreLine, gate_scorecard
 from sqlmodel import Session
 
 _COLUMNS = (

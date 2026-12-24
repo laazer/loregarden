@@ -23,7 +23,7 @@ from loregarden.models.domain import (
 from loregarden.services.acceptance_criteria import serialize_criteria
 from loregarden.services.block_settlement import AGENT_ASKED_FOR_A_PERSON
 from loregarden.services.queue_lanes import QueueLaneService
-from loregarden.services.ticket_service import TicketService
+from loregarden.services.tickets.ticket_service import TicketService
 from sqlmodel import Session, select
 from tests.factories import DEFAULT_CRITERIA
 
@@ -738,15 +738,22 @@ def test_a_restart_on_a_settled_entry_runs_inside_the_board(session, workspace):
     board showed one lane busy and nothing running.
 
     So the whole sequence runs here: **complete with the slot ids already
-    cleared**, then restart, then read the snapshot while the restart is in
-    flight. Splitting it in two (one test that pre-clears and never restarts,
-    one that restarts after an ordinary completion) is what let the halves pass
-    while the sequence that was actually observed went unrun.
+    cleared**, then restart, then read the snapshot.
 
-    `execute` is stood in for by something that does what the real one does
-    to the queue: it starts the orchestration run, then finishes it. The
-    snapshot is read *during* execution, because that is the whole life of a
-    builtin run as far as the caller is concerned.
+    REWRITTEN for lg-milestone-that-776, same subject, different observer. It
+    used to stand `BuiltinOrchestrator.execute` in for the real one and read
+    the snapshot *inside* it, because the whole life of a builtin run was the
+    life of the start call. Once the start detaches, `execute` is not reached
+    from here at all: the subject — a lane busy with the right occupant, for
+    the life of the run — is re-expressed against the CLAIM the start returns,
+    which is what `parallel_queue.LIVE_ORCHESTRATION_STATUSES` counts as
+    holding the lane from admission until the worker adopts it.
+
+    The scheduler is patched, not left to the autouse
+    `LOREGARDEN_SYNC_ORCHESTRATION` (`conftest.py:272`): under that switch the
+    whole pipeline runs inline inside the start, and the run would be finished
+    — and its lane released — before the snapshot is read, so the assertion
+    below would be about a different state than the one it names.
     """
     from unittest.mock import patch
 
@@ -776,36 +783,32 @@ def test_a_restart_on_a_settled_entry_runs_inside_the_board(session, workspace):
     session.refresh(slot)
     assert slot.is_available is True, "the completion left slot 1 busy with nothing"
 
-    seen: dict = {}
-
-    def _execute(self, ticket, profile, *, max_stages=None, **_):
-        run = self.callbacks.start_orchestration_run(
-            ticket, driver=OrchestrationDriver.BUILTIN_AUTOPILOT, profile_slug=profile.slug
-        )
-        seen["run_id"] = run.id
-        seen["snapshot"] = build_queue_status(session)
-        self.callbacks.complete_orchestration(run, ticket, status=OrchestrationRunStatus.SUCCEEDED)
-        return run
-
-    with patch("loregarden.services.builtin_orchestrator.BuiltinOrchestrator.execute", _execute):
+    with patch("loregarden.services.detached_orchestration.schedule_orchestration") as scheduled:
         reservation, run = start_orchestration_admitted(
             session,
             svc,
             OrchestrationStart(ticket_id=ticket.id, driver=OrchestrationDriver.BUILTIN_AUTOPILOT),
         )
+        # Read while the restart is in flight — which, detached, is the whole
+        # window between the claim and the worker adopting it.
+        snapshot = build_queue_status(session)
 
     assert reservation.admitted
-    assert run.id == seen["run_id"]
-    snapshot = seen["snapshot"]
+    assert scheduled.call_count == 1, "the restart must be handed to a worker, not run here"
+    assert run.status is OrchestrationRunStatus.QUEUED
     running = {r["orchestration_run_id"] for r in snapshot["active_runs"]}
-    assert seen["run_id"] in running, (
+    assert run.id in running, (
         f"the restart ran outside the board: active_runs={snapshot['active_runs']}"
     )
     busy = snapshot["total_slots"] - snapshot["available_slots"]
     assert busy == len(snapshot["active_runs"]), "a lane is busy with nothing running in it"
     assert busy == 1, "the restart must occupy exactly the lane its predecessor held"
 
-    # And afterwards: the lane is back, and nothing is left holding it.
+    # And afterwards: completing the claim gives the lane back, and nothing is
+    # left holding it. (The worker does this; here the test stands in for it,
+    # because the hand-off was patched.)
+    session.refresh(run)
+    svc.complete_orchestration(run, ticket, status=OrchestrationRunStatus.SUCCEEDED)
     session.refresh(slot)
     assert slot.is_available is True
     assert slot.current_orchestration_run_id is None

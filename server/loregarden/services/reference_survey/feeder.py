@@ -92,11 +92,11 @@ from loregarden.services.reference_survey.rereview import (
 )
 from loregarden.services.reference_survey.research_context import brief_lines, source_research
 from loregarden.services.reference_survey.upstream import UpstreamUnavailable, refresh_stale
-from loregarden.services.run_concurrency import ACTIVE_ORCHESTRATION_STATUSES
-from loregarden.services.ticket_growth_guard import MAX_DESCRIPTION_CHARS
-from loregarden.services.ticket_service import TicketService
-from loregarden.services.ticket_tags import load_tags
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.runs.run_concurrency import ACTIVE_ORCHESTRATION_STATUSES
+from loregarden.services.tickets.ticket_growth_guard import MAX_DESCRIPTION_CHARS
+from loregarden.services.tickets.ticket_service import TicketService
+from loregarden.services.tickets.ticket_tags import load_tags
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.workflow_service import WorkflowService
 from sqlmodel import Session, col, or_, select
 
@@ -469,6 +469,20 @@ def _widen_slice(
     return ""
 
 
+def queue_carrier(session: Session, carrier: Ticket) -> None:
+    """Queue a survey's carrier ticket on the least busy lane, unattended.
+
+    Raises `ValueError` when no lane takes it.
+    """
+    lanes = QueueLaneService(session)
+    lanes.add_to_lane(
+        ticket_id=carrier.id,
+        slot_number=least_busy_lane(lanes),
+        auto_approve=True,
+        lane_chosen=False,
+    )
+
+
 def _dispatch(
     session: Session, survey_pass: SurveyPass, source: SurveySource, result: FeedResult
 ) -> None:
@@ -600,11 +614,8 @@ def _dispatch(
     session.add(survey_pass)
     session.add(source)
     session.commit()
-    lanes = QueueLaneService(session)
     try:
-        lanes.add_to_lane(
-            ticket_id=carrier.id, slot_number=least_busy_lane(lanes), auto_approve=True
-        )
+        queue_carrier(session, carrier)
     except ValueError as exc:
         report_exception(
             session,

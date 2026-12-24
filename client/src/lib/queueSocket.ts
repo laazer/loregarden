@@ -33,7 +33,7 @@ export interface RunLabels {
   /**
    * Whether an agent is actually on the ticket. The queue knows who holds a
    * slot, not whether the work behind it is still moving — see
-   * services/ticket_activity.py.
+   * services/tickets/ticket_activity.py.
    */
   ticket_activity?: string;
   /**

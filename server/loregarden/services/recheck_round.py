@@ -20,8 +20,6 @@ reject's complete blocking findings, or a recheck's unresolved ones.
 
 from __future__ import annotations
 
-import json
-
 from loregarden.models.domain import (
     AgentRun,
     RecheckStatus,
@@ -39,7 +37,8 @@ from loregarden.services.finding_bar import (
     settle_review,
     settled_as_recorded,
 )
-from loregarden.services.stage_report import parse_stage_report
+from loregarden.services.recorded_paths import paths_changed_since
+from loregarden.services.stages.stage_report import parse_stage_report
 from loregarden.services.workflow_service import resolve_ticket_stages
 from sqlmodel import Session, col, select
 
@@ -112,18 +111,8 @@ def prior_findings(session: Session, ticket: Ticket, run: AgentRun) -> list[Prio
 
 def _changed_paths(session: Session, ticket: Ticket, since: AgentRun) -> list[str] | None:
     """What runs after `since` changed, or None when one of them recorded nothing."""
-    later = session.exec(
-        select(AgentRun).where(
-            col(AgentRun.ticket_id) == ticket.id,
-            col(AgentRun.created_at) > since.created_at,
-        )
-    ).all()
-    changed: set[str] = set()
-    for later_run in later:
-        if later_run.changed_paths_recorded_at is None:
-            return None
-        changed.update(json.loads(later_run.changed_paths_json or "[]"))
-    return sorted(changed)
+    changed = paths_changed_since(session, ticket, since)
+    return None if changed is None else sorted(changed)
 
 
 def recheck_context_lines(session: Session | None, ticket: Ticket, run: AgentRun) -> list[str]:

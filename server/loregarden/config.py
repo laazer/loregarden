@@ -1,4 +1,6 @@
 from pathlib import Path
+from typing import Literal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -6,6 +8,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from loregarden.models.domain.process_enums import AgentTransport
 from loregarden.services.claude_oauth_env import prime_claude_oauth_token_env
 from loregarden.services.gh_account_env import prime_gh_user_env
+from loregarden.services.locale_env import prime_locale_env
 from loregarden.services.path_resolve import (
     expand_path,
     resolve_icloud_root,
@@ -23,11 +26,36 @@ def _find_repo_root() -> Path:
     return here.parents[2]
 
 
+#: The control-plane database every entry point opens unless `LOREGARDEN_DATABASE_URL`
+#: says otherwise. Named once, because anything asking "is this target the live
+#: database?" has to resolve the same url `Settings.database_url` defaults to. A
+#: second spelling of this path agrees with this one right up until one of them
+#: changes, after which that question silently answers no — a failure with no
+#: symptom, which is why the name rather than the literal is what gets read.
+DEFAULT_DATABASE_URL = "sqlite:///data/loregarden.db"
+
+#: How long a landed server change may wait for in-flight work before follow-main
+#: stops waiting for a moment that cuts nothing short and drains toward a reload (`reload_hold`).
+FOLLOW_MAIN_DRAIN_AFTER_SECONDS = 7200
+#: How long that drain holds new work back before the reload goes ahead with
+#: whatever is still running, which the next boot's interruption sweep settles.
+FOLLOW_MAIN_DRAIN_SECONDS = 600
+#: How long the server may run behind main before the doctor says so.
+FOLLOW_MAIN_BEHIND_WARN_SECONDS = 1800
+#: The longest a workspace's nightly canary is skipped for unchanged pipeline
+#: inputs: a night this many days after its last pass runs whatever the
+#: fingerprint says (`nightly_canary.skip_reason`).
+NIGHTLY_CANARY_MAX_SKIP_DAYS = 7
+#: How long a linked worktree nothing tracks must sit untouched before the idle
+#: worktree sweep asks whether it may go (`worktree_sweep`).
+WORKTREE_SWEEP_IDLE_HOURS = 72
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="LOREGARDEN_")
 
     repo_root: Path = _find_repo_root()
-    database_url: str = "sqlite:///data/loregarden.db"
+    database_url: str = DEFAULT_DATABASE_URL
     #: Idle connections the database pool keeps, and how many more it may open
     #: (-1: no limit). A limit deadlocks. FastAPI runs a sync endpoint in AnyIO's
     #: forty threads, and one with a response model then queues for a *second*
@@ -62,10 +90,19 @@ class Settings(BaseSettings):
     #: (`services.orphaned_temp_processes`), on the reconciliation pass. A
     #: sandbox never runs it: the main server owns this machine's processes.
     orphaned_temp_process_sweep_enabled: bool = True
+    #: Removing a loregarden temp checkout whose owner file names a process
+    #: that is gone (`services.temp_holders`), on the reconciliation pass. A
+    #: sandbox never runs it, for the same reason as the process sweep.
+    orphaned_temp_holder_sweep_enabled: bool = True
     #: The nightly workspace canary (`services.nightly_canary`), started by the
     #: reconciliation pass. Off here turns it off everywhere; a workspace's
     #: profile (`canary.enabled`) turns it off for that workspace alone.
-    nightly_canary_enabled: bool = True
+    #: Off by default since 2026-12-19, by the operator's decision: the nightly
+    #: runs were spending capacity and filing work faster than it drained. Set
+    #: LOREGARDEN_NIGHTLY_CANARY_ENABLED=true to bring them back. This is only the
+    #: default: an operator's choice in Settings → Canaries, stored in the
+    #: database, wins over it (`services.canary_settings.canaries_enabled`).
+    nightly_canary_enabled: bool = False
     #: The UTC hour a night's canaries start (7 is 02:00 US Eastern). A night
     #: stays due until the next one starts, so a server that was down (or a
     #: machine asleep) at the hour starts that night's canary late when it is
@@ -75,10 +112,27 @@ class Settings(BaseSettings):
     #: A canary still unfinished this long after it started is failed, naming
     #: the stage it was on.
     nightly_canary_timeout_hours: float = Field(default=8.0, gt=0)
+    #: A night whose pipeline inputs (`canary_fingerprint`) match the workspace's
+    #: last passing canary is recorded as skipped instead of run, for at most
+    #: this many days after that pass. 1 runs every night.
+    nightly_canary_max_skip_days: int = Field(default=NIGHTLY_CANARY_MAX_SKIP_DAYS, ge=1)
+    #: The model and effort a canary's stages run on (`canary_runtime`), pinned
+    #: on the canary's own ticket so no real ticket is touched. A canary tests
+    #: the plumbing, not judgment. Sonnet, not haiku:
+    #: `cli_settings.WEAK_MCP_CLAUDE_MODELS` names haiku as too weak to drive the
+    #: `loregarden_*` tools every stage must call. "" inherits the workspace's.
+    nightly_canary_claude_model: str = "sonnet"
+    #: Applied to every adapter with an effort ladder; each has these three.
+    nightly_canary_effort: Literal["", "low", "medium", "high"] = "low"
     #: Host the network-wait probe connects to (port 443) to decide whether a
     #: ticket parked on an unreachable provider can resume. Empty disables
     #: network waits: an unreachable provider then spends its transient retries.
     network_probe_host: str = "api.anthropic.com"
+    #: How often the idle worktree sweep runs (`worktree_sweep`); 0 disables it.
+    worktree_sweep_interval_seconds: float = 6 * 3600.0
+    #: A linked worktree untouched this long is asked about; see
+    #: `WORKTREE_SWEEP_IDLE_HOURS`.
+    worktree_sweep_idle_hours: float = Field(default=WORKTREE_SWEEP_IDLE_HOURS, gt=0)
     # How often the GitHub issue scheduler looks for a workspace whose
     # background sync is due. Each workspace sets its own interval; this is
     # only the resolution. 0 disables the scheduler entirely.
@@ -109,13 +163,13 @@ class Settings(BaseSettings):
     #: shutdown is worse than the interruption it is trying to avoid. 0 disables
     #: the wait, restoring the pre-drain behaviour of exiting immediately.
     drain_timeout_seconds: float = 20.0
-    #: Reloading onto a landed change while tickets are running (`reload_hold`):
-    #: how long the change waits for the machine to fall idle on its own, how long
-    #: new work is then held back (0 never holds), and how long after a hold that
-    #: did not work before the next.
-    follow_main_hold_after_seconds: float = 600.0
-    follow_main_hold_seconds: float = 2700.0
-    follow_main_hold_cooldown_seconds: float = 7200.0
+    #: The bound on waiting to reload onto a landed change (`reload_hold`): past
+    #: `follow_main_drain_after_seconds` behind main new work is held whatever is
+    #: running, and `follow_main_drain_seconds` later the server reloads (0 never
+    #: drains). See the module constants above.
+    follow_main_drain_after_seconds: float = FOLLOW_MAIN_DRAIN_AFTER_SECONDS
+    follow_main_drain_seconds: float = FOLLOW_MAIN_DRAIN_SECONDS
+    follow_main_behind_warn_seconds: float = FOLLOW_MAIN_BEHIND_WARN_SECONDS
     #: Files attached to Home chat turns, one directory per conversation.
     #: Relative paths resolve against ``repo_root``, beside the database.
     chat_attachments_dir: Path = Path("data/chat-attachments")
@@ -242,7 +296,8 @@ class Settings(BaseSettings):
     # Restages one entry may take (base moved, push refused) before it fails.
     merge_queue_max_attempts: int = 6
     # Automatic retries one entry may spend on recoverable stops (checks timed
-    # out, a flaky check, a failed base fetch) before its card asks a person
+    # out, a flaky check, a failed base fetch, a merge call GitHub answered
+    # with a 5xx) before its card asks a person
     # (`merge_queue_stop_reasons`). 2 because, in the 30 days to 2026-12-04,
     # one PR's suite-time check failed twice on a tree that then landed.
     merge_queue_auto_retries: int = 2
@@ -288,7 +343,7 @@ class Settings(BaseSettings):
     docker_lease_inline_wait_max_seconds: float = 10.0
     # A stage that declared a footprint waits in line while it moves; when nothing
     # ahead has finished or been seen working for this long its run fails
-    # (services/capacity_line.py). The orchestrator is a background thread, so it
+    # (services/capacity/capacity_line.py). The orchestrator is a background thread, so it
     # may block where an MCP handler may not.
     docker_stage_wait_seconds: float = 300.0
     # Wait estimation and poll back-pressure. The estimate is what makes the
@@ -319,15 +374,19 @@ class Settings(BaseSettings):
     # ledger already holds something — GNU make's `-l` rule — for at most
     # `host_load_patience_seconds` of that claim's wait, after which it is judged
     # on the ceiling alone so a box that is always busy cannot starve the line.
-    # See services/host_capacity.py.
+    # See services/capacity/host_capacity.py.
     host_load_aware: bool = True
     host_load_gate_min_cpus: float = 1.0
     host_load_patience_seconds: float = 600.0
+    # ...scaled by how far past `host_pressure.LOAD_CEILING_PER_CPU` the load
+    # average is, up to this many times: 5 x 600s stays under the capacity
+    # wrapper's one-hour stall timeout.
+    host_load_patience_max_factor: float = 5.0
     host_load_max_age_seconds: float = 15.0
     # Every agent run holds a small host lease for its lifetime (see
-    # services/run_capacity.py). A run waits in line while it moves; when nothing
+    # services/runs/run_capacity.py). A run waits in line while it moves; when nothing
     # ahead has finished or been seen working for this long it fails naming who
-    # holds the line (services/capacity_line.py). It once failed after this long
+    # holds the line (services/capacity/capacity_line.py). It once failed after this long
     # however fast the line moved, which blocked a survey pass behind an orderly
     # queue of suites.
     agent_run_capacity_enabled: bool = True
@@ -335,8 +394,34 @@ class Settings(BaseSettings):
     # A transition's gate commands keep their place in line while it moves; when
     # nothing ahead has finished or been seen working for this long the gate
     # reports UNAVAILABLE naming who holds the line — never passes unexamined
-    # (services/capacity_line.py).
+    # (services/capacity/capacity_line.py).
     gate_capacity_wait_seconds: float = 1800.0
+    # The verified-locations brief injected into an implementer's prompt
+    # (agents/verified_locations_context.py). Fields rather than constants because
+    # the budgets are autodev-studio's starting point, to be tuned against this
+    # control plane's own measured spend; `verified_locations_enabled` is what
+    # makes a before/after measurement reproducible on one ticket and one tree.
+    verified_locations_enabled: bool = True
+    verified_locations_excerpt_total_chars: int = 9000
+    verified_locations_excerpt_per_file_chars: int = 4000
+    verified_locations_block_chars: int = 16000
+    # The ancestor-document index injected into every stage prompt
+    # (agents/ancestor_documents_context.py). Derived rather than guessed: 20
+    # documents × (105-char worst live title + 704-char worst live summary +
+    # ~60 chars of framing) ≈ 17 KB worst case, while at the measured mean
+    # summary of 38 chars a full 20-document block is under 3 KB. 8000 lets
+    # every realistic chain through whole and makes the pathological one cut at
+    # a `### ` document boundary, where the truncation notice and the
+    # unconsumed-context notice both name what it dropped. There is no
+    # per-summary cap: a per-summary cut would be a second truncation with no
+    # reporter.
+    ancestor_documents_block_chars: int = 8000
+    #: The operator's time zone, as an IANA name (``America/Los_Angeles``). A
+    #: wait given a bare date wakes when that date begins here, not at UTC
+    #: midnight, which is the evening before for anyone west of UTC. Empty: the
+    #: zone of the machine the server runs on, which for this local control
+    #: plane is the operator's (`services.operator_clock`).
+    operator_timezone: str = ""
 
     @field_validator("repo_root")
     @classmethod
@@ -346,10 +431,25 @@ class Settings(BaseSettings):
         root writes run output where the server never reads it."""
         return value.expanduser().resolve()
 
+    @field_validator("operator_timezone")
+    @classmethod
+    def _known_operator_zone(cls, value: str) -> str:
+        """An unknown name would otherwise fail on the first sweep, not at startup."""
+        name = value.strip()
+        if name:
+            try:
+                ZoneInfo(name)
+            except (ZoneInfoNotFoundError, ValueError) as exc:
+                raise ValueError(
+                    f"LOREGARDEN_OPERATOR_TIMEZONE: unknown time zone {name!r}"
+                ) from exc
+        return name
+
     @field_validator("database_url", "memory_sqlite_url", mode="before")
     @classmethod
     def _strip_sqlite_url(cls, value: object) -> object:
-        if isinstance(value, str):
+        # isinstance: pydantic before-validator receives raw input
+        if isinstance(value, str):  # py-org: allow-isinstance
             return value.strip()
         return value
 
@@ -378,6 +478,8 @@ _prime_cursor_api_key_env()
 # The `gh` account a publish acts as, for every launcher and not only
 # dev-server.sh in the primary checkout; see `gh_account_env`.
 prime_gh_user_env(repo_root=settings.repo_root)
+# The locale a shell would give every workspace command; see `locale_env`.
+prime_locale_env()
 
 from loregarden.services.memory_config import load_local_memory_config_into_settings  # noqa: E402
 from loregarden.services.memory_scope import graph_path_for_workspace  # noqa: E402

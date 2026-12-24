@@ -40,6 +40,8 @@ export const PRIMITIVE_HOME_IDS = [
   "queue_lane",
   "chat_ticket",
   "chat_ticket_workflow",
+  "chat_ticket_criteria",
+  "chat_ticket_done",
   "chat_parent_ticket",
   "chat_ticket_list",
   "chat_gate",
@@ -74,6 +76,8 @@ export const PRIMITIVE_HOMES: Record<HomedPrimitiveId, PrimitiveHome | null> = {
 
   chat_ticket: { path: "/", surface: "Ticket details" },
   chat_ticket_workflow: { path: "/", surface: "Ticket details" },
+  chat_ticket_criteria: { path: "/", surface: "Ticket details" },
+  chat_ticket_done: { path: "/", surface: "Ticket details" },
   chat_parent_ticket: { path: "/", surface: "Ticket details" },
   chat_ticket_list: { path: "/", surface: "Work items" },
   chat_gate: { path: "/", surface: "Ticket details" },

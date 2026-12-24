@@ -10,8 +10,9 @@ stage parks with the question and what is known:
 - **Run anyway** (approve) arms the park's one-shot waiver, as every park does.
 - **Wait** (reject) links the ticket to wait for each sibling that does not
   already wait for it (`sibling_overlap_resolution.wait_for_siblings`). An
-  unavailable check names no sibling, so there is nothing to wait for and the
-  way out is to order the siblings by hand, or to retry the check.
+  unavailable check names no sibling, so there is nothing to wait for: its
+  reject holds the stage blocked until a person orders the siblings by hand
+  and requeues it (`CHECK_UNAVAILABLE_HOLD`).
 """
 
 from __future__ import annotations
@@ -23,7 +24,7 @@ from loregarden.models.domain.path_claim_enums import ClaimDropReason, StagePark
 from loregarden.services.path_claims import SiblingOverlap, describe_drops
 from loregarden.services.sibling_overlap_order import RefusedOrder
 from loregarden.services.sibling_overlap_resolution import SiblingOverlapPark
-from loregarden.services.stage_parking import park_stage
+from loregarden.services.stages.stage_parking import park_stage
 from sqlmodel import Session
 
 #: Paths named per sibling in the inbox card; the rest are counted.
@@ -92,9 +93,10 @@ def _park_unavailable(
         "same files, and whichever of them lands second would conflict. An unread answer "
         "is not an empty one, which is why the stage is here rather than running.",
         "",
-        "Two ways out: order the siblings by hand (link this ticket to wait for them on "
-        "the ticket page) and release the stage, or retry the check — approve this to run "
-        "the stage anyway, and the check runs again on the next dispatch.",
+        "Two ways out. Run anyway: retry now; the stage runs, and the check runs again on "
+        "its next dispatch. Leave parked: the stage holds, blocked, until you order the "
+        "siblings by hand (link this ticket to wait for them on the ticket page) and "
+        "requeue it.",
     ]
     payload = SiblingOverlapPark(sibling_ids=[], sibling_external_ids=[])
     return park_stage(

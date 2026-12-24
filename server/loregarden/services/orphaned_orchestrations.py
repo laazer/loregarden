@@ -38,12 +38,12 @@ from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.invariants import Invariant, Violation
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.reload_yield import Continuation, queue_continuation
-from loregarden.services.run_concurrency import (
+from loregarden.services.runs.run_concurrency import (
     ACTIVE_ORCHESTRATION_STATUSES,
     orchestration_lease_expired,
     subtree_orchestration_ids,
 )
-from loregarden.services.run_interruption import blocked_by_interruption
+from loregarden.services.runs.run_interruption import blocked_by_interruption
 from sqlmodel import Session, col, select
 
 logger = logging.getLogger(__name__)

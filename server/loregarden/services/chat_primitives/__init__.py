@@ -12,6 +12,7 @@ from loregarden.services.chat_primitives.storage import (
     SettledReply,
     load_parts_json,
     settle_reply,
+    stored_message_view,
 )
 
 __all__ = [
@@ -24,4 +25,5 @@ __all__ = [
     "reply_preview",
     "resolve_parts",
     "settle_reply",
+    "stored_message_view",
 ]

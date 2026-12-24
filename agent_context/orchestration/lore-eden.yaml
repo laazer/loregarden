@@ -4,7 +4,6 @@ driver: external_mcp
 workflow_template: loregarden-tdd
 orchestrator:
   skill: autopilot
-  pipeline: agents/common_assets/pipeline_stages_v1.md
 gates:
   # lore-eden ships its own copies of the gates default.yaml runs (extracted
   # from here), plus CSS, shell, data-format and file-coverage gates. Its
@@ -46,9 +45,17 @@ gates:
   # a name that matched nothing, so the wrapper reads the JSON report and exits
   # 0 only if every named test ran and passed, 69 when vitest cannot run. In a
   # worktree with no ts/node_modules it links the primary checkout's.
+  #
+  # `env PYTHONPATH=python` for the python/ suite: the primary checkout's venv
+  # installs lore_eden editable, and its finder resolved `import lore_eden` to the
+  # PRIMARY checkout's python/lore_eden from any worktree, so a criterion check
+  # tested main's code rather than the ticket's (measured 2026-12-20: a test in a
+  # detached worktree printed the primary's __file__). A PYTHONPATH entry is
+  # searched before the editable finder. `env` because there is no shell. The
+  # gates/ suite needs nothing: its conftest puts its own directory first.
   criterion_test_commands:
     - prefix: python/
-      command: bash gates/scripts/gate-python.sh -m pytest -q -p no:cacheprovider --rootdir python -c python/pyproject.toml {tests}
+      command: env PYTHONPATH=python bash gates/scripts/gate-python.sh -m pytest -q -p no:cacheprovider --rootdir python -c python/pyproject.toml {tests}
       strip_prefix: false
     - prefix: gates/
       command: bash gates/scripts/gate-python.sh -m pytest -q -p no:cacheprovider --rootdir gates -c gates/pyproject.toml {tests}
@@ -79,3 +86,16 @@ git:
   # cannot require checks, which is why its stays off. Chat turns open a PR and
   # never auto-merge (`auto_merge` stays off).
   tree_auto_merge: true
+  # The suites, on the candidate merge, before its ref moves: until now a
+  # landing ran no test at all, and the first run on the merged tree was CI on
+  # the tree's PR. No shell (`run_verify_command` uses shlex), cwd at the root of
+  # a fresh detached worktree with no python/.venv: gate-python.sh falls back to
+  # the primary checkout's venv, and `link_ignored_toolchains` clones ts/ and
+  # gates/ node_modules into the tree. `env PYTHONPATH=python` for the reason
+  # given at `criterion_test_commands`. Cheapest first, since the first refusal
+  # decides; measured 2026-12-20 in a detached tree of 0d0b681: ts 7 s (585
+  # tests), python 79 s (943), gates 166 s (359).
+  land_verify_commands:
+    - npm --prefix ts test
+    - env PYTHONPATH=python bash gates/scripts/gate-python.sh -m pytest -q -p no:cacheprovider --rootdir python -c python/pyproject.toml python/tests
+    - bash gates/scripts/gate-python.sh -m pytest -q -p no:cacheprovider --rootdir gates -c gates/pyproject.toml gates/tests

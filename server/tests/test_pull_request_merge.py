@@ -24,11 +24,18 @@ from loregarden.models.domain import (
     Worktree,
     WorktreeState,
 )
-from loregarden.services import pull_request_merge, ticket_pull_request
+from loregarden.services import pull_request_merge
 from loregarden.services.branch_names import resolve_ticket_branch
 from loregarden.services.operations import OperationId
 from loregarden.services.publish_ref import publish_ref_for
-from loregarden.services.pull_request_merge import MergeFailed, MergeRefused, merge_and_clean_up
+from loregarden.services.pull_request_merge import (
+    MergeFailed,
+    MergeRefused,
+    MergeUnanswered,
+    merge_and_clean_up,
+    squash_merge,
+)
+from loregarden.services.tickets import ticket_pull_request
 from sqlmodel import Session, select
 from tests.worktree_helpers import git, grant_receipt, make_repo
 
@@ -220,6 +227,35 @@ def test_a_merge_gh_reports_but_github_does_not_show_is_a_failure(
     with pytest.raises(MergeFailed, match="'OPEN'"):
         merge_and_clean_up(session, ticket, workspace, number=7, head_sha=SHA)
     assert git(repo, "branch", "--list", BRANCH).stdout.strip(), "nothing cleaned up"
+
+
+@pytest.mark.parametrize(
+    ("answer", "unanswered"),
+    [
+        ("HTTP 502: 502 Bad Gateway (https://api.github.com/graphql)", True),
+        ("HTTP 503 (https://api.github.com/graphql)", True),
+        ("non-200 OK status code: 504 Gateway Timeout body: ", True),
+        ("error connecting to api.github.com\ncheck your internet connection", True),
+        ('Post "https://api.github.com/graphql": read: connection reset by peer', True),
+        (subprocess.TimeoutExpired("gh", 120), True),
+        (FileNotFoundError("gh"), False),
+        ("HTTP 403: Resource not accessible (https://api.github.com/graphql)", False),
+        ("GraphQL: Pull Request is not mergeable (mergePullRequest)", False),
+        ("X Pull request o/r#502 is not mergeable: the base branch policy prohibits it", False),
+        ("", False),
+    ],
+)
+def test_only_a_call_github_never_judged_is_unanswered(tmp_path, answer, unanswered):
+    if isinstance(answer, str):
+        run_gh = mock.Mock(return_value=subprocess.CompletedProcess([], 1, "", answer))
+    else:
+        run_gh = mock.Mock(side_effect=answer)
+    with (
+        mock.patch.object(pull_request_merge, "run_gh", run_gh),
+        pytest.raises(MergeFailed) as failed,
+    ):
+        squash_merge(tmp_path, 7, SHA)
+    assert isinstance(failed.value, MergeUnanswered) is unanswered
 
 
 def test_a_refused_merge_cleans_up_nothing(session, workspace, ticket, repo, github):

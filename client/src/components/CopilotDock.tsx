@@ -5,6 +5,7 @@ import { reviewApi } from "../api/reviewApi";
 
 import { useActiveChatSession } from "../hooks/useActiveChatSession";
 import { useApprovalResolution } from "../hooks/useApprovalResolution";
+import { navigateToReview } from "../lib/useAppNavigation";
 import { formatApprovalResolveError } from "../utils/approvalErrors";
 import { CopilotDockHeader } from "./CopilotDockHeader";
 import { DockResizeHandle } from "./DockResizeHandle";
@@ -15,7 +16,7 @@ import { DockHandoffs } from "./chat/DockHandoffs";
 import { DockChatWelcome } from "./chat/DockChatWelcome";
 import { GardenSky } from "./GardenSky";
 import { ChatHistoryRail } from "./chat/ChatHistoryRail";
-import { sendCardAnswer, showsChatWalker } from "../lib/chatSession";
+import { isTurnInFlight, sendCardAnswer, showsChatWalker } from "../lib/chatSession";
 import type { ThreadPrimitiveSubmit } from "./chat/primitives/types";
 import { primitiveHistory } from "./chat/primitiveHistory";
 import { Button } from "./ui/Button";
@@ -23,7 +24,7 @@ import { showChatMessage } from "../lib/chatJump";
 import { quickPrompts as promptsFor } from "../lib/dockChatPrompts";
 import { useTerminalTarget } from "../hooks/useTerminalTarget";
 import { useLayoutDockEdge, useUiStore } from "../state/uiStore";
-import { ChatWaitStatus } from "./chat/ChatWaitStatus";
+import { ChatWaitCard } from "./chat/ChatWaitCard";
 import { StudioChatMessages } from "./studio/StudioChat";
 import { TerminalWorkspace } from "./TerminalWorkspace";
 import "./CopilotDock.css";
@@ -40,6 +41,7 @@ export function CopilotDock() {
   const open = useUiStore((s) => s.copilotOpen);
   const height = useUiStore((s) => s.copilotHeight);
   const edge = useLayoutDockEdge();
+  const setCopilotOpen = useUiStore((s) => s.setCopilotOpen);
   const setDockPanelsVisible = useUiStore((s) => s.setDockPanelsVisible);
   const {
     session,
@@ -179,6 +181,11 @@ export function CopilotDock() {
           ...payload,
         })
       }
+      onOpenReview={(approval) => {
+        navigateToReview(approval);
+        // Along the bottom the dock lies over the page it just opened.
+        if (edge === "bottom") setCopilotOpen(false);
+      }}
     />
   ) : null;
 
@@ -193,7 +200,7 @@ export function CopilotDock() {
     !(approvalsInThread && pendingApprovals.length > 0);
 
   const sendQuick = (content: string) => {
-    if (!session || session.isBusy || session.loadError || composerBlocked) return;
+    if (!session || isTurnInFlight(session) || session.loadError || composerBlocked) return;
     void session.send(content, { autoApprove: false }).catch(() => {
       // silent-ok: send is a mutation carrying meta.errorTitle, so the global
       // MutationCache toast reports the failure and session.error renders it.
@@ -288,7 +295,7 @@ export function CopilotDock() {
                   context={label}
                   promptKind={promptKind}
                   prompts={openers}
-                  promptsDisabled={session.isBusy}
+                  promptsDisabled={isTurnInFlight(session)}
                   blocked={composerBlocked}
                   loadError={Boolean(session.loadError)}
                   onPick={sendQuick}
@@ -297,15 +304,11 @@ export function CopilotDock() {
               ) : (
               <StudioChatMessages
                 messages={session.messages}
+                earlierHistory={session.earlierHistory}
                 emptyMessage={session.isLoading ? "" : (composerBlocked ?? undefined)}
                 isThinking={
                   showsChatWalker(session.isBusy, session.runStatus) &&
                   !(approvalsInThread && approvals)
-                }
-                trailingStatus={
-                  session.runStatus === "waiting" && session.wait ? (
-                    <ChatWaitStatus wait={session.wait} />
-                  ) : null
                 }
                 thinkingMessage="Baxter is looking…"
                 activeTurnId={session.activeTurnId}
@@ -326,6 +329,14 @@ export function CopilotDock() {
                 trailingAsk={approvalsInThread ? approvals : null}
               />
               )}
+              {session.runStatus === "waiting" && session.wait ? (
+                // Pinned under the turns, not inside them: its Open log button
+                // would make the thread hold something focusable, and the
+                // thread is a tab stop only while it holds nothing.
+                <div className="copilot-dock-wait">
+                  <ChatWaitCard wait={session.wait} scope={archiveScope} />
+                </div>
+              ) : null}
             </div>
             {showHistory && archive && (
               // Beside the turns rather than over them: switching threads is a

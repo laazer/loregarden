@@ -60,6 +60,16 @@ export const CHAT_PRIMITIVE_VERDICTS: Record<PrimitiveKind, ChatPrimitiveAudit> 
     needs: "`ticket_id`; same fetch as `ticket`, plus the stage timeline off `data.stages`.",
     reason: "The timeline is drawn from the fetched ticket, so the setting is still one id.",
   },
+  ticket_criteria: {
+    verdict: "adaptable",
+    needs: "`ticket_id`; the body fetches the ticket's criteria and settlements itself.",
+    reason: "One id the operator already knows; the same body the ticket page shows.",
+  },
+  ticket_done: {
+    verdict: "adaptable",
+    needs: "`ticket_id`; the body fetches the ticket and its criteria itself.",
+    reason: "One id the operator already knows; the same body the ticket's Finish card shows.",
+  },
   parent_ticket: {
     verdict: "adaptable",
     needs: "`ticket_id`; fetches the ticket and `api.tickets({parent_ticket_id})`.",
@@ -233,9 +243,16 @@ export const CHAT_PRIMITIVE_VERDICTS: Record<PrimitiveKind, ChatPrimitiveAudit> 
       "Its Repair button asks the thread's agent to fix the failure, so it needs the thread; " +
       "the merge queue board is where a PR's place in line lives outside a conversation.",
   },
+  ticket_plan: {
+    verdict: "chat-bound",
+    needs: "the `plan_id` loregarden_propose_ticket_plan returned in this chat.",
+    reason:
+      "A plan is proposed, reviewed and created inside the conversation that asked for it; " +
+      "once created, its tickets live on the board like any other.",
+  },
   review_shots: {
     verdict: "chat-bound",
-    needs: "a ticket UUID and the capture ids of screenshots already stored for it.",
+    needs: "a ticket UUID or chat session id, and the capture ids of screenshots already stored for it.",
     reason:
       "It points at pictures while a conversation is about them; the review page and the " +
       "approval card already show a ticket's screenshots outside a thread.",

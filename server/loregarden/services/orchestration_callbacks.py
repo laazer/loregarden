@@ -49,17 +49,21 @@ from loregarden.services.criterion_settle_check import refuse_pass_with_unsettle
 from loregarden.services.dependency_hold import refuse_held_dispatch
 from loregarden.services.discovered_work import refuse_undecided
 from loregarden.services.finding_bar import refuse_unshown_reject, settle_stage_claim
-from loregarden.services.gate_approvals import (
+from loregarden.services.gates.gate_approvals import (
     gate_on_orchestrator_pass,
     request_exit_action_gate,
 )
-from loregarden.services.gate_dispatch_check import refuse_unchecked_gate
+from loregarden.services.gates.gate_dispatch_check import refuse_unchecked_gate
 from loregarden.services.hold_line import truncate_for_storage
 from loregarden.services.orchestration import OrchestrationService
-from loregarden.services.orchestration_children import fail_in_flight_children
+from loregarden.services.orchestration_children import (
+    fail_in_flight_children,
+    stop_children_of_cancelled,
+)
 from loregarden.services.orchestration_finality import driver_outlived
 from loregarden.services.path_claims import validate_plan_files
 from loregarden.services.person_gate import refuse_skipping_a_persons_gate
+from loregarden.services.plan_premises import validate_plan_premises, validate_survey_scope
 from loregarden.services.prepared_action import (
     PreparedAction,
     assess_handover,
@@ -67,22 +71,22 @@ from loregarden.services.prepared_action import (
 from loregarden.services.queue_lanes import QueueLaneService
 from loregarden.services.requeue import live_stage_run
 from loregarden.services.rework_pause import file_rework_pause
-from loregarden.services.run_concurrency import (
+from loregarden.services.runs.run_concurrency import (
     OrchestrationAlreadyRunning,
     find_active_orchestration_run,
     find_active_run,
 )
-from loregarden.services.run_interruption import (
+from loregarden.services.runs.run_interruption import (
     blocked_by_interruption,
 )
-from loregarden.services.run_worktree_commit import commit_succeeded_run_worktree
+from loregarden.services.runs.run_worktree_commit import commit_succeeded_run_worktree
 from loregarden.services.sibling_overlap_order import order_on_claim
-from loregarden.services.stage_report import Finding
-from loregarden.services.stage_retry_budget import (
+from loregarden.services.stages.stage_report import Finding
+from loregarden.services.stages.stage_retry_budget import (
     DispatchOrigin,
     guard_standalone_stage_dispatch,
 )
-from loregarden.services.stage_verdict import (
+from loregarden.services.stages.stage_verdict import (
     StageCompletion,
     StageVerdict,
     UnresolvedItem,
@@ -99,15 +103,42 @@ from loregarden.services.studio_routing import (
     is_prunable_stage,
     prunable_stage_keys,
 )
-from loregarden.services.ticket_discovery import looks_like_ticket_uuid
-from loregarden.services.ticket_ids import TicketNotFound, resolve_one
-from loregarden.services.ticket_state_service import choose
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_discovery import looks_like_ticket_uuid
+from loregarden.services.tickets.ticket_ids import TicketNotFound, resolve_one
+from loregarden.services.tickets.ticket_state_service import STARTABLE_STATES, choose
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.unresolved_ledger import LedgerActor, settle_unresolved
 from loregarden.services.workflow_routing import apply_stage_route
 from loregarden.services.workflow_state import parse_stage_map, set_stage_status
-from loregarden.services.worktree_lifecycle import release_ticket_worktree
+from loregarden.services.worktree_lifecycle import (
+    ReleaseAnswer,
+    TicketRelease,
+    release_ticket_worktree,
+)
 from sqlmodel import Session, select
+
+#: The two answers that leave a directory behind. NOT_ATTEMPTED is not one of
+#: them: a ticket with no active checkout row has nothing on disk to report.
+_CHECKOUT_STAYED = (ReleaseAnswer.REFUSED, ReleaseAnswer.PARKED)
+
+
+def _report_a_checkout_that_stayed(ticket: Ticket, release: TicketRelease) -> None:
+    """Say that a finished ticket's directory is still there, and why.
+
+    Read by its NAMED member, never the answer's truth value: a refusal and a
+    parked removal both leave the checkout on disk, and `if
+    release_ticket_worktree(...)` counted either as a removal.
+    `retire_worktree` already logs the WORKTREE's id; this names the TICKET,
+    which is what a person asking "why is this directory still here" has in
+    hand, and `loregarden_release_ticket_checkout` is how an agent clears it
+    once the work is known to be discarded.
+    """
+    if release.answer in _CHECKOUT_STAYED:
+        logger.warning(
+            "%s finished and its checkout stays on disk: %s",
+            ticket.external_id,
+            release.detail or release.answer.value,
+        )
 
 
 def _orch_code() -> str:
@@ -168,6 +199,9 @@ def _commit_before_pass(
     """
     if is_parallel_stage(stage) or claim_from_tool_outcome(outcome) is not StageReportStatus.PASS:
         return
+    # The commit's hooks take minutes. What is staged by now (`complete_stage`'s
+    # lease touch, nothing of the verdict) must not hold the write lock across them.
+    session.commit()
     commit = commit_succeeded_run_worktree(session, ticket, run)
     if commit.error:
         raise ValueError(
@@ -345,6 +379,7 @@ class OrchestrationCallbackService:
         run.finished_at = datetime.now(timezone.utc)
         self.session.add(run)
         self.session.commit()
+        stop_children_of_cancelled(self.session, run)
         fail_in_flight_children(self.session, self.orch, run)
         self._release_execution_lane(run)
 
@@ -418,7 +453,7 @@ class OrchestrationCallbackService:
             self.session.refresh(run)
             return run
 
-        if ticket.state == TicketState.BACKLOG:
+        if ticket.state in STARTABLE_STATES:
             self.orch.start_ticket(ticket)
             self.session.refresh(ticket)
 
@@ -468,7 +503,7 @@ class OrchestrationCallbackService:
         `auto_approve`, `stop_at_stage_key` and the timeout stay the claim's
         when already set: they were answered by whoever queued the ticket.
         """
-        if ticket.state == TicketState.BACKLOG:
+        if ticket.state in STARTABLE_STATES:
             self.orch.start_ticket(ticket)
             self.session.refresh(ticket)
 
@@ -1081,6 +1116,9 @@ class OrchestrationCallbackService:
             # A plan names its files, so a sibling planned beside it can be
             # warned and ordered before either writes (`services.path_claims`).
             validate_plan_files(content)
+            # And it checked the ticket it plans, before later stages build on it.
+            validate_plan_premises(ticket, content)
+            validate_survey_scope(self.session, ticket, content)
         artifact = write_artifact(
             self.session,
             ticket,
@@ -1179,7 +1217,9 @@ class OrchestrationCallbackService:
         self._finish_orchestration_run(orch_run, status=status, message=message)
         # A finished ticket's tree has nothing left to run in it, and leaving
         # it costs a directory and a branch checkout that blocks the next one.
-        release_ticket_worktree(self.session, ticket)
+        # The answer is read by its NAMED member: a refusal records its reason
+        # on the row, and a tree still on disk must not be logged as gone.
+        _report_a_checkout_that_stayed(ticket, release_ticket_worktree(self.session, ticket))
         event_bus.publish(
             self.session,
             EventType.ORCHESTRATION_RUN_COMPLETED,

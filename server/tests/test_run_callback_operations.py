@@ -17,18 +17,20 @@ import pytest
 from loregarden.mcp.tool_ids import McpTool
 from loregarden.mcp.tools import execute_tool
 from loregarden.models.domain import (
+    AgentSlot,
     Artifact,
     OrchestrationRun,
     OrchestratorDecision,
     StageReportStatus,
     Ticket,
+    TicketState,
 )
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.queue_admission import QueueAdmissionService, Reservation
-from loregarden.services.stage_verdict import StageCompletion, StageVerdict
-from loregarden.services.ticket_dependencies import TicketDependencyService
-from sqlmodel import Session
+from loregarden.services.stages.stage_verdict import StageCompletion, StageVerdict
+from loregarden.services.tickets.ticket_dependencies import TicketDependencyService
+from sqlmodel import Session, col, select
 from tests.factories import make_agent_run, make_orchestration_run, make_workspace_ticket
 from tests.history_helpers import decision_kinds, decision_payloads
 
@@ -56,6 +58,17 @@ def test_rest_start_stage_is_held_on_an_unfinished_prerequisite(client, db_sessi
 
     assert response.status_code == 409
     assert prerequisite.external_id in response.json()["detail"]
+
+
+def test_rest_start_stage_holds_its_lane_under_the_orchestration(client, db_session, run):
+    """An unbound slot stays claimed by nothing, and no finishing run releases it."""
+    response = _post(client, run.id, "start_stage", {"stage_key": "plan"})
+
+    assert response.status_code == 200, response.text
+    assert response.json()["ticket_state"] == TicketState.IN_PROGRESS.value
+    db_session.expire_all()
+    held = db_session.exec(select(AgentSlot).where(col(AgentSlot.is_available).is_(False))).all()
+    assert [slot.current_orchestration_run_id for slot in held] == [run.id]
 
 
 def test_rest_start_stage_waits_for_a_lane(client, run):

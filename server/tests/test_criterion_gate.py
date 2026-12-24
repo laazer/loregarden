@@ -36,7 +36,7 @@ from loregarden.models.domain import (
 from loregarden.services import criterion_split_creator  # noqa: F401 — installs the creator
 from loregarden.services.acceptance_criteria import load_criteria, serialize_criteria
 from loregarden.services.auto_decisions import auto_decisions_under
-from loregarden.services.capacity_errors import CAPACITY_UNAVAILABLE_PREFIX
+from loregarden.services.capacity.capacity_errors import CAPACITY_UNAVAILABLE_PREFIX
 from loregarden.services.criterion_gate import check_criteria_if_due
 from loregarden.services.criterion_gate_stages import check_due, gate_of
 from loregarden.services.criterion_ledger import (
@@ -44,7 +44,7 @@ from loregarden.services.criterion_ledger import (
     settle_met,
     settlements_of,
 )
-from loregarden.services.gate_capacity import GateCapacityUnavailable, GateLease
+from loregarden.services.gates.gate_capacity import GateCapacityUnavailable, GateLease
 from loregarden.services.named_tests import _render, _runner_for
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_profile import (
@@ -65,7 +65,7 @@ from loregarden.services.workflow_state import (
     set_stage_status,
 )
 from sqlmodel import Session, select
-from tests.factories import make_workspace_ticket
+from tests.factories import make_agent_run, make_workspace_ticket
 
 CRITERIA = ["Width is read on every arm", "Errors name the arm"]
 
@@ -575,3 +575,52 @@ def test_the_criteria_check_claims_under_its_runs_parent_lease(db_session, ticke
     acquire.assert_called_once()
     assert acquire.call_args.kwargs["parent_lease_id"] == parent.id
     assert acquire.call_args.kwargs["orchestration_run_id"] == run.id
+
+
+@pytest.fixture(name="settled_in_october")
+def settled_in_october_fixture(db_session, blobert_ticket):
+    """blob-core-absorption-132: `ac_gate` ran 2026-10-02, the ticket resumed at a
+    later stage on 2026-12-05 and finished there."""
+    _orch_run(db_session, blobert_ticket)
+    blobert_ticket.state = TicketState.DONE
+    db_session.add(blobert_ticket)
+    db_session.commit()
+    assert [v.ticket_id for v in done_tickets_with_unsettled_criteria(db_session)] == [
+        blobert_ticket.id
+    ], "setup: done, driven since, unsettled, no settler run yet"
+    gate_run = make_agent_run(
+        db_session,
+        workspace_id=blobert_ticket.workspace_id,
+        ticket_id=blobert_ticket.id,
+        run_code="run-ac-gate-october",
+        agent_id="ac_gatekeeper",
+        stage_key="ac_gate",
+    )
+    gate_run.created_at = datetime(2026, 10, 2, 0, 0)
+    db_session.add(gate_run)
+    db_session.commit()
+    return blobert_ticket, gate_run
+
+
+def test_a_ticket_whose_settling_stage_ran_only_before_the_check_is_backlog(
+    db_session, settled_in_october
+):
+    """Driven since the check is not checked since: no stage it guards was left."""
+    assert done_tickets_with_unsettled_criteria(db_session) == []
+
+
+def test_a_settling_stage_run_since_the_check_holds_it_again(db_session, settled_in_october):
+    ticket, _ = settled_in_october
+    rerun = make_agent_run(
+        db_session,
+        workspace_id=ticket.workspace_id,
+        ticket_id=ticket.id,
+        run_code="run-ac-gate-december",
+        agent_id="ac_gatekeeper",
+        stage_key="ac_gate",
+    )
+    rerun.created_at = datetime(2026, 12, 5, 14, 0)
+    db_session.add(rerun)
+    db_session.commit()
+
+    assert [v.ticket_id for v in done_tickets_with_unsettled_criteria(db_session)] == [ticket.id]

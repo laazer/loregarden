@@ -40,7 +40,7 @@ from loregarden.services.operations.spec import (
     Transport,
 )
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from pydantic import BaseModel, ConfigDict, Field
 from sqlmodel import Session, select
 

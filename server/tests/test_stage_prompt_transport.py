@@ -38,7 +38,7 @@ from loregarden.models.domain import (
 )
 from loregarden.services.code_map import MAP_FILENAME
 from loregarden.services.seed import seed_database
-from loregarden.services.ticket_worktree import resolve_ticket_root
+from loregarden.services.tickets.ticket_worktree import resolve_ticket_root
 from loregarden.services.workspace_paths import resolve_agent_context_dir, resolve_workspace_root
 from sqlmodel import Session, SQLModel, create_engine, select
 from sqlmodel.pool import StaticPool

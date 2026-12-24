@@ -19,6 +19,8 @@ export type AppPage =
   | "machine"
   | "branch-triage"
   | "review"
+  /** What is scheduled and what is waiting, on what, and when to look again (lg-living-map-3462). */
+  | "schedule"
   | "mcp"
   | "memory"
   | "workspaces";
@@ -34,6 +36,8 @@ export type ArtifactTab =
   | "pr"
   | "approvals"
   | "hive"
+  /** Baxter's thread on this ticket, beside its cards: where it is driven to done. */
+  | "chat"
   /**
    * The only pane that is not about the selected ticket: every workflow-monitor
    * finding across every ticket. It lives here rather than in its own page
@@ -44,7 +48,7 @@ export type ArtifactTab =
   | "monitor";
 
 /** Every routable ticket pane. */
-export const ARTIFACT_TABS: ArtifactTab[] = ["timeline", "map", "diff", "outputs", "pr", "approvals", "hive", "monitor"];
+export const ARTIFACT_TABS: ArtifactTab[] = ["timeline", "map", "diff", "outputs", "pr", "approvals", "hive", "chat", "monitor"];
 
 /** The tab strip; the rest sit behind "More". */
 export const PRIMARY_ARTIFACT_TABS: ArtifactTab[] = ["timeline", "map", "diff", "outputs", "pr", "approvals"];
@@ -67,9 +71,9 @@ const RETIRED_ARTIFACT_TABS: Record<string, ArtifactTab> = {
   tests: "outputs",
 };
 
-export type StudioSection = "agents" | "workflows" | "tickets" | "gates";
+export type StudioSection = "agents" | "workflows" | "gates";
 
-export const STUDIO_SECTIONS: StudioSection[] = ["agents", "workflows", "tickets", "gates"];
+export const STUDIO_SECTIONS: StudioSection[] = ["agents", "workflows", "gates"];
 
 export const STUDIO_NEW_RESOURCE = "new";
 
@@ -85,6 +89,7 @@ const PAGE_PATHS: Record<AppPage, string> = {
   machine: "/machine",
   "branch-triage": "/branch-triage",
   review: "/review",
+  schedule: "/schedule",
   mcp: "/mcp",
   memory: "/memory",
   workspaces: "/workspaces",
@@ -95,7 +100,7 @@ export const APP_PAGES = Object.keys(PAGE_PATHS) as AppPage[];
 
 const TICKET_PATH_RE = /^\/tickets\/([^/]+)(?:\/([^/]+))?/;
 const VIEW_PATH_RE = /^\/view\/([^/]+)/;
-const STUDIO_RESOURCE_PATH_RE = /^\/studio\/(agents|workflows|tickets|gates)(?:\/([^/]+))?/;
+const STUDIO_RESOURCE_PATH_RE = /^\/studio\/(agents|workflows|gates)(?:\/([^/]+))?/;
 
 /**
  * A URL segment is whatever the address bar holds, and a bare `%` is not valid
@@ -113,9 +118,10 @@ function decodeSegment(segment: string): string {
 
 // --- Gate Studio (lg-gate-studio-863) ---------------------------------------
 // Three levels, all in the URL so a deep link renders what a click would:
-// /studio/gates/:workspace, /studio/gates/:workspace/:workflow, and
+// /studio/gates/:workspace (the index), /studio/gates/:workspace/:workflow, and
 // /studio/gates/:workspace/:workflow/:controlId. The workflow segment `_` means
-// "workspace-wide" — the transition commands no single workflow owns.
+// "workspace-wide" — the transition commands no single workflow owns — and
+// /studio/gates/:workspace/_ is their editor.
 const GATE_STUDIO_PATH_RE = /^\/studio\/gates(?:\/([^/]+))?(?:\/([^/]+))?(?:\/([^/]+))?\/?$/;
 
 export const GATE_STUDIO_WORKSPACE_SCOPE = "_";
@@ -124,12 +130,14 @@ export interface GateStudioTarget {
   workspaceSlug: string | null;
   workflowSlug: string | null;
   controlId: string | null;
+  /** The workspace-wide editor rather than the index; meaningless with a workflow. */
+  workspaceWide?: boolean;
 }
 
 export function gateStudioPath(target: GateStudioTarget): string {
   if (!target.workspaceSlug) return "/studio/gates";
   const workspace = encodeURIComponent(target.workspaceSlug);
-  if (!target.workflowSlug && !target.controlId) return `/studio/gates/${workspace}`;
+  if (!target.workflowSlug && !target.controlId && !target.workspaceWide) return `/studio/gates/${workspace}`;
   const workflow = target.workflowSlug
     ? encodeURIComponent(target.workflowSlug)
     : GATE_STUDIO_WORKSPACE_SCOPE;
@@ -148,6 +156,9 @@ export function gateStudioTargetFromPath(pathname: string): GateStudioTarget {
     workspaceSlug: match[1] ? decodeSegment(match[1]) : null,
     workflowSlug: workflowSegment === GATE_STUDIO_WORKSPACE_SCOPE ? null : workflowSegment,
     controlId: match[3] ? decodeSegment(match[3]) : null,
+    // The editor is `_` alone; `_/<control>` is a control. Set only when true, so
+    // a target without it round-trips through the URL unchanged.
+    ...(workflowSegment === GATE_STUDIO_WORKSPACE_SCOPE && !match[3] ? { workspaceWide: true } : {}),
   };
 }
 
@@ -173,14 +184,6 @@ export function studioWorkflowPath(slug: string): string {
 
 export function studioWorkflowNewPath(): string {
   return studioResourcePath("workflows", STUDIO_NEW_RESOURCE);
-}
-
-export function studioTicketSessionPath(sessionId: string): string {
-  return studioResourcePath("tickets", sessionId);
-}
-
-export function studioTicketSessionNewPath(): string {
-  return studioResourcePath("tickets", STUDIO_NEW_RESOURCE);
 }
 
 export function studioResourceFromPath(pathname: string): string | null {
@@ -244,6 +247,11 @@ export function ticketUuidForRef(
   return uuidByRef[ref] ?? null;
 }
 
+/** Whether `pathname` is a ticket's Chat view, which composes its own thread. */
+export function isTicketChatPath(pathname: string): boolean {
+  return artifactTabFromPath(pathname) === "chat";
+}
+
 export function artifactTabFromPath(pathname: string): ArtifactTab | null {
   const match = pathname.match(TICKET_PATH_RE);
   if (!match?.[2]) return null;
@@ -257,9 +265,6 @@ export function studioPath(section: StudioSection = "agents"): string {
 export function studioSectionFromPath(pathname: string): StudioSection {
   if (pathname === "/studio/workflows" || pathname.startsWith("/studio/workflows/")) {
     return "workflows";
-  }
-  if (pathname === "/studio/tickets" || pathname.startsWith("/studio/tickets/")) {
-    return "tickets";
   }
   if (pathname === "/studio/gates" || pathname.startsWith("/studio/gates/")) {
     return "gates";
@@ -276,6 +281,26 @@ export const INITIATIVE_SUGGESTIONS_PATH = "/initiatives/suggest";
 export function initiativePath(initiativeId: string): string {
   const ref = useTicketRefStore.getState().refByUuid[initiativeId] ?? initiativeId;
   return `/initiatives/${encodeURIComponent(ref)}`;
+}
+
+/** An initiative's Drive view: Baxter finishing it, in the chat layout. */
+export function initiativeDrivePath(initiativeId: string): string {
+  return `${initiativePath(initiativeId)}/drive`;
+}
+
+/**
+ * One thread in an initiative's Drive view, as a shareable URL. The initiative
+ * is the thread's scope, so the path needs nothing else; an empty id is the
+ * Drive view itself.
+ */
+export function initiativeDriveSessionPath(initiativeId: string, sessionId: string): string {
+  const drive = initiativeDrivePath(initiativeId);
+  return sessionId ? `${drive}/${encodeURIComponent(sessionId)}` : drive;
+}
+
+/** Whether a path is an initiative's Drive view, which composes for its own thread. */
+export function isInitiativeDrivePath(pathname: string): boolean {
+  return /^\/initiatives\/[^/]+\/drive(\/[^/]+)?\/?$/.test(pathname);
 }
 
 /** The id a `/initiatives/:id` URL names — usually the shareable id, not the UUID — or null on the list, the suggestions and elsewhere. */
@@ -423,6 +448,19 @@ export function workspaceSlugFromPath(pathname: string): string | null {
   return decodeSegment(match[1]);
 }
 
+const WORKSPACE_METRICS_PATH_RE = /^\/workspaces\/([^/]+)\/metrics\/?$/;
+
+/** One workspace's Metrics page: is its test suite getting slower, and where? */
+export function workspaceMetricsPath(slug: string): string {
+  return `${workspaceDashboardPath(slug)}/metrics`;
+}
+
+/** The workspace a Metrics path names, or null for any other Workspaces URL. */
+export function workspaceMetricsSlugFromPath(pathname: string): string | null {
+  const match = pathname.match(WORKSPACE_METRICS_PATH_RE);
+  return match ? decodeSegment(match[1]) : null;
+}
+
 export function pageFromPath(pathname: string): AppPage {
   if (pathname === "/" || pathname === "") return "home";
   if (pathname === "/chat" || pathname.startsWith("/chat/")) return "chat";
@@ -439,6 +477,7 @@ export function pageFromPath(pathname: string): AppPage {
     return "branch-triage";
   }
   if (pathname === "/review" || pathname.startsWith("/review/")) return "review";
+  if (pathname === "/schedule") return "schedule";
   if (pathname === "/mcp" || pathname.startsWith("/mcp/")) return "mcp";
   if (pathname === "/memory" || pathname.startsWith("/memory/")) return "memory";
   if (pathname === "/knowledge" || pathname.startsWith("/knowledge/")) return "memory";

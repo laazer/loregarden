@@ -41,23 +41,26 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.models.domain.enums import utcnow
-from loregarden.services import gate_recovery
 from loregarden.services.builtin_orchestrator import BuiltinOrchestrator
 from loregarden.services.doctor_unrun_gates import check_unrun_gates
-from loregarden.services.gate_attribution import GATE_UNEXAMINABLE_MARKER, gate_could_not_examine
-from loregarden.services.gate_recovery import GATE_DID_NOT_RUN_REASON, GateDecision
-from loregarden.services.gate_runner import GATE_EX_UNAVAILABLE, GateRunResult
+from loregarden.services.gates import gate_recovery
+from loregarden.services.gates.gate_attribution import (
+    GATE_UNEXAMINABLE_MARKER,
+    gate_could_not_examine,
+)
+from loregarden.services.gates.gate_recovery import GATE_DID_NOT_RUN_REASON, GateDecision
+from loregarden.services.gates.gate_runner import GATE_EX_UNAVAILABLE, GateRunResult
 from loregarden.services.invariant_registry import INVARIANTS
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.orchestration_profile import GatesConfig, OrchestrationProfile
 from loregarden.services.orchestration_recovery import latest_orchestration_run
-from loregarden.services.stage_retry_budget import (
+from loregarden.services.stages.stage_retry_budget import (
     count_gate_fix_attempts,
     gate_failure_artifact_title,
     resolve_stage_retry_budget,
 )
-from loregarden.services.stage_transient_retry import (
+from loregarden.services.stages.stage_transient_retry import (
     count_transient_retries,
     record_transient_retry,
 )
@@ -377,7 +380,7 @@ def _seeded_gate_blocks(session: Session, result: GateRunResult) -> Ticket:
     from_stage = ticket.workflow_stage_key
     orch_run = make_orchestration_run(session, workspace_id=workspace.id, ticket_id=ticket.id)
     with mock.patch(
-        "loregarden.services.gate_recovery.run_transition_gates", return_value=result
+        "loregarden.services.gates.gate_recovery.run_transition_gates", return_value=result
     ) as gates:
         decision = BuiltinOrchestrator(session).gates.run_gates_with_autofix(
             ticket,

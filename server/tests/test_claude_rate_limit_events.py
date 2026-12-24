@@ -6,7 +6,7 @@ from unittest.mock import MagicMock
 
 import httpx
 from loregarden.agents import usage_record
-from loregarden.agents.cli_adapters import CliInvocation
+from loregarden.agents.cli_invocation import CliInvocation
 from loregarden.models.domain import AgentRun, CliAdapter
 from loregarden.services import claude_rate_limit_events as events
 from loregarden.services import usage_service

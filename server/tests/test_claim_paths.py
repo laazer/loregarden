@@ -32,7 +32,7 @@ from loregarden.services.path_claims import (
     ticket_claims,
     validate_plan_files,
 )
-from loregarden.services.ticket_dependencies import TicketDependencyService
+from loregarden.services.tickets.ticket_dependencies import TicketDependencyService
 from loregarden.testing.factories import make_artifact, make_ticket
 from sqlmodel import Session, select
 from tests.factories import make_agent_run
@@ -308,7 +308,14 @@ def test_attaching_a_plan_without_files_is_refused(db_session, pair):
         callbacks.attach_artifact(ticket, kind="plan", title="Plan", content={"approach": "x"})
 
     attached = callbacks.attach_artifact(
-        ticket, kind="plan", title="Plan", content={"approach": "x", "modules_touched": [LAND]}
+        ticket,
+        kind="plan",
+        title="Plan",
+        content={
+            "approach": "x",
+            "modules_touched": [LAND],
+            "premises_checked": [{"claim": "x", "checked": "x.py:1", "holds": True}],
+        },
     )
     assert attached.id
 

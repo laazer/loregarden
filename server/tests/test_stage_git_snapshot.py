@@ -45,10 +45,10 @@ from loregarden.models.domain import (
 )
 from loregarden.services import doctor, reconcile_timer
 from loregarden.services.doctor import preflight_run
-from loregarden.services.gate_producer import snapshot_worktree
-from loregarden.services.git_commit_push_service import commit_paths
+from loregarden.services.gates.gate_producer import snapshot_worktree
+from loregarden.services.git.git_commit_push_service import commit_paths
 from loregarden.services.preflight_ledger import PreflightLedger
-from loregarden.services.ticket_worktree import resolve_execution_root, resolve_ticket_root
+from loregarden.services.tickets.ticket_worktree import resolve_execution_root, resolve_ticket_root
 from sqlmodel import Session, col, select
 from tests.factories import make_workspace_ticket
 from tests.worktree_helpers import git, make_repo

@@ -35,7 +35,7 @@ from loregarden.models.domain import (
     Workspace,
     utcnow,
 )
-from loregarden.services import provider_fallback, provider_unavailability, run_completion
+from loregarden.services import provider_fallback, provider_unavailability
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.provider_fallback import (
     PROVIDER_ERROR_COOLDOWN,
@@ -52,12 +52,13 @@ from loregarden.services.provider_unavailability import (
     live_unavailability,
     mark_unavailable,
 )
-from loregarden.services.run_capacity import runtime_for_run
-from loregarden.services.run_completion import advance_stage_after_run
-from loregarden.services.run_failure import classify_run_failure
-from loregarden.services.run_ledger import ledger_payload
-from loregarden.services.stage_report import parse_stage_report
-from loregarden.services.stage_transient_retry import stage_rearmed_for_latest_run
+from loregarden.services.runs import run_provider_recovery
+from loregarden.services.runs.run_capacity import runtime_for_run
+from loregarden.services.runs.run_completion import advance_stage_after_run
+from loregarden.services.runs.run_failure import classify_run_failure
+from loregarden.services.runs.run_ledger import ledger_payload
+from loregarden.services.stages.stage_report import parse_stage_report
+from loregarden.services.stages.stage_transient_retry import stage_rearmed_for_latest_run
 from loregarden.services.usage_limit_wait import pending_usage_limit_waits, read_wait
 from loregarden.services.workflow_state import initial_stages_json
 from pydantic import ValidationError
@@ -630,7 +631,9 @@ def test_a_ticket_pinned_to_its_provider_parks_on_the_limit_as_before(
 
     assert ticket.workflow_stage_status is StageStatus.BLOCKED
     assert len(pending_usage_limit_waits(db_session)) == 1
-    assert live_unavailability(db_session, workspace.id) == {}
+    # A quota is the account's, pinned or not: marked, so the next dispatch onto
+    # it is held until the reset rather than spawned (lg-protocol-executors-3263).
+    assert set(live_unavailability(db_session, workspace.id)) == {"claude"}
 
 
 def test_spent_transient_retries_move_the_stage_without_marking_the_workspace(
@@ -641,7 +644,7 @@ def test_spent_transient_retries_move_the_stage_without_marking_the_workspace(
     orch = OrchestrationService(db_session)
     instance, stages = orch._resolve_stages(ticket)
 
-    settled = run_completion._settled_by_provider_fallback(
+    settled = run_provider_recovery.settled_by_provider_fallback(
         orch,
         ticket,
         run,

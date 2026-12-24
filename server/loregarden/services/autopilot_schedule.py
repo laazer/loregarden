@@ -1,4 +1,5 @@
-"""The autopilot's clock: each minute, apply schedules, then tick every plan that is on.
+"""The autopilot's clock: each minute, apply schedules, tick every plan that is on,
+then let Drive wake the triage thread of any initiative that stalled.
 
 A schedule turns a plan on (`AutopilotSchedule`): once at `start_at`, and each
 time its weekly `window` opens. It is edge-triggered, not level-triggered:
@@ -37,6 +38,7 @@ from loregarden.services.initiative_autopilot import (
     set_autopilot,
     stop_autopilot,
 )
+from loregarden.services.initiative_drive import drive_ids, run_drive
 from sqlmodel import Session, col, select
 
 logger = logging.getLogger(__name__)
@@ -135,9 +137,21 @@ def _enabled_ids() -> list[str]:
         )
 
 
+def _drive_tick() -> None:
+    """After the autopilot, so a breaker it tripped this minute wakes the thread this minute."""
+    with Session(engine) as session:
+        initiative_ids = drive_ids(session)
+    for initiative_id in initiative_ids:
+        try:
+            with Session(engine) as session:
+                run_drive(session, initiative_id)
+        except Exception:  # noqa: BLE001 — one initiative's failure must not stop the others
+            logger.exception("Drive tick failed for initiative %s; continuing", initiative_id)
+
+
 def _tick() -> int:
     """Schedules first, so a plan they turn on is ticked this minute; then every
-    plan with autopilot on, each in its own session. Returns tickets queued."""
+    plan with autopilot on, each in its own session; then Drive. Returns tickets queued."""
     now = utcnow()
     for initiative_id in _scheduled_ids():
         try:
@@ -152,6 +166,7 @@ def _tick() -> int:
                 total += run_autopilot(session, initiative_id)
         except Exception:  # noqa: BLE001 — one initiative's failure must not stop the others
             logger.exception("Autopilot tick failed for initiative %s; continuing", initiative_id)
+    _drive_tick()
     return total
 
 

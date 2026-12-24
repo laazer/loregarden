@@ -55,6 +55,12 @@ from loregarden.models.domain.workflow_monitor import (
     MonitorFindingView,
 )
 from loregarden.services.active_workspaces import active_workspaces
+from loregarden.services.escalation_lifecycle import (
+    ESCALATION_QUIET_DAYS,
+    close_settled,
+    recurring_settlements,
+)
+from loregarden.services.integration_merge_budget import INTEGRATION_MERGE_STAGE
 from loregarden.services.interruption_messages import CONTROL_PLANE_DEATH_MESSAGES
 from loregarden.services.monitor_escalation import escalate_recurring_findings
 from loregarden.services.monitor_harness_cluster import detect_harness_failure_clusters
@@ -63,16 +69,16 @@ from loregarden.services.orchestration_profile import (
     MonitorConfig,
     resolve_orchestration_profile,
 )
-from loregarden.services.run_duration_stats import (
+from loregarden.services.runs.run_duration_stats import (
     MIN_SAMPLES,
     DurationStats,
     cached_duration_stats,
     load_stage_duration_profiles,
 )
-from loregarden.services.stage_timeouts import STAGE_TIMEOUT_BUDGETS
+from loregarden.services.stages.stage_timeouts import STAGE_TIMEOUT_BUDGETS
 from loregarden.services.studio_drift import detect_all_drift
 from loregarden.services.studio_routing import SKIP_CONDITIONS
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.triage_service import TRIAGE_AGENT_ID
 from loregarden.services.workflow_state import parse_stage_map, set_stage_status
 from sqlalchemy.orm import load_only
@@ -121,7 +127,7 @@ def _runs(session: Session, ticket_id: str | None) -> list[AgentRun]:
     """Stage dispatches only.
 
     Two exclusions, both load-bearing. Rows with `agent_id == TRIAGE_AGENT_ID`
-    are Ticket Studio / Baxter chat turns built by hand in
+    are operator chat turns built by hand in
     `agent_turn_runner._start_run`; they never went through `start_run`, are not
     stage dispatches, and `RunService.list_runs` filters them out for the same
     reason. Counting them is precisely the wrong exhibit that made an earlier
@@ -163,17 +169,51 @@ def _runs(session: Session, ticket_id: str | None) -> list[AgentRun]:
     return list(session.exec(statement).all())
 
 
+def _runs_of_open_tickets(session: Session, runs: list[AgentRun]) -> list[AgentRun]:
+    """The runs whose ticket is still open.
+
+    Thrash and repeat counts are lifetime tallies, so a finished ticket that once
+    thrashed would hold its finding forever, and its escalation bug could never
+    read clear: 84 of the 111 findings on the live database (2026-12-22) were
+    on closed tickets, some done 105 days. Like the cursor, group and block
+    detectors, these report only work that can still go wrong.
+    """
+    closed = set(
+        session.exec(
+            select(Ticket.id).where(col(Ticket.state).in_(list(CLOSED_TICKET_STATES)))
+        ).all()
+    )
+    return [run for run in runs if run.ticket_id not in closed]
+
+
+def _orchestrations_active_since(runs: list[AgentRun], cutoff: datetime) -> set[str]:
+    """The orchestration runs with a dispatch at or after `cutoff`, or one not yet started."""
+    active: set[str] = set()
+    for run in runs:
+        started = _as_aware(run.started_at)
+        if run.orchestration_run_id and (started is None or started >= cutoff):
+            active.add(run.orchestration_run_id)
+    return active
+
+
 def _detect_stage_thrash(runs: list[AgentRun], stats: DurationStats) -> list[MonitorFinding]:
     """One agent attempted one stage of one orchestration run far more than the baseline.
 
     Counted per agent: a parallel stage dispatches each of its lanes once in the
     same second, and counting the lanes together called four reviewers running
     once each "Stage 'review' ran 4 times".
+
+    Only an orchestration run that dispatched within `ESCALATION_QUIET_DAYS` is
+    counted. A loop that ended is history, and the ticket it left open is the
+    idle and blocked detectors' to report: on the live database (2026-12-22)
+    every thrash finding was 8 to 96 days old, on tickets nothing was running,
+    so the escalation bugs they held could never close.
     """
     threshold = max(THRASH_FLOOR, round(stats.attempts_per_stage * 2))
+    recent = _orchestrations_active_since(runs, _utcnow() - timedelta(days=ESCALATION_QUIET_DAYS))
     attempts: dict[tuple[str, str, str, str], int] = defaultdict(int)
     for run in runs:
-        if not run.orchestration_run_id or not run.stage_key:
+        if run.orchestration_run_id not in recent or not run.stage_key:
             continue
         attempts[(run.ticket_id, run.orchestration_run_id, run.stage_key, run.agent_id)] += 1
 
@@ -204,10 +244,19 @@ def _detect_unbudgeted_repeats(runs: list[AgentRun]) -> list[MonitorFinding]:
 
     These are the runs the retry budget could not see before 560, which is how
     one ticket accumulated 28 attempts at a single stage across five days.
+
+    Integration merge turns are not counted: they never run inside an
+    orchestration, a milestone takes one per child that lands, and
+    `integration_merge_budget` already bounds the retries on one tip. Counting
+    them reported every milestone with three landings as a repeat.
     """
     attempts: dict[tuple[str, str], int] = defaultdict(int)
     for run in runs:
-        if run.orchestration_run_id or not run.stage_key:
+        if (
+            run.orchestration_run_id
+            or not run.stage_key
+            or run.stage_key == INTEGRATION_MERGE_STAGE
+        ):
             continue
         attempts[(run.ticket_id, run.stage_key)] += 1
 
@@ -327,6 +376,9 @@ def _detect_draft_drift(session: Session) -> list[MonitorFinding]:
                 "stages_added": ", ".join(drift.stages_added) or "-",
                 "stages_removed": ", ".join(drift.stages_removed) or "-",
                 "stages_changed": ", ".join(sorted(drift.stages_changed)) or "-",
+                "workflow_gates_changed": str(
+                    drift.draft_gate_commands != drift.template_gate_commands
+                ).lower(),
                 "stranded_tickets": str(drift.stranded.count),
             },
         )
@@ -617,10 +669,11 @@ def scan(session: Session, *, ticket_id: str | None = None) -> list[MonitorFindi
     """
     runs = _runs(session, ticket_id)
     stats = cached_duration_stats(session)
+    open_runs = _runs_of_open_tickets(session, runs)
 
     findings = [
-        *_detect_stage_thrash(runs, stats),
-        *_detect_unbudgeted_repeats(runs),
+        *_detect_stage_thrash(open_runs, stats),
+        *_detect_unbudgeted_repeats(open_runs),
         *_detect_stalled_runs(runs, stats),
         *_detect_stale_cursors(session, ticket_id),
         *_detect_emptied_groups(session, ticket_id),
@@ -756,6 +809,21 @@ def clear_resolved_findings(session: Session, findings: list[MonitorFinding]) ->
     return cleared
 
 
+def _held_titles(session: Session, findings: list[MonitorFinding]) -> set[tuple[str, str]]:
+    """``(workspace_id, title)`` for each swept condition some ticket holds this sweep."""
+    swept = [f for f in findings if f.condition in SWEPT_TICKET_CONDITIONS and f.ticket_id]
+    workspace_of = dict(
+        session.exec(
+            select(Ticket.id, Ticket.workspace_id).where(
+                col(Ticket.id).in_(list({f.ticket_id for f in swept}))
+            )
+        ).all()
+    )
+    return {
+        (workspace_of[f.ticket_id], _finding_title(f)) for f in swept if f.ticket_id in workspace_of
+    }
+
+
 def sweep(session: Session) -> int:
     """Scan, persist, escalate recurring titles, then repair whatever the config allows.
 
@@ -773,6 +841,14 @@ def sweep(session: Session) -> int:
     findings = scan(session)
     touched = record_findings(session, findings)
     escalate_recurring_findings(session, sweep_started_at=sweep_started_at)
+    close_settled(
+        session,
+        recurring_settlements(
+            session,
+            swept_conditions=[condition.value for condition in SWEPT_TICKET_CONDITIONS],
+            current=_held_titles(session, findings),
+        ),
+    )
     apply_autofixes(session, findings)
     clear_resolved_findings(session, findings)
     return touched

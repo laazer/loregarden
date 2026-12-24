@@ -45,6 +45,7 @@ Rules for this module:
 from __future__ import annotations
 
 import json
+import logging
 import os
 import subprocess
 import sys
@@ -65,14 +66,17 @@ from loregarden.models.domain import (
     TicketState,
     WorkItemType,
     Workspace,
+    Worktree,
+    WorktreeState,
 )
-from loregarden.services import run_resupervise
 from loregarden.services.artifact_service import list_ticket_artifacts
 from loregarden.services.block_classification import classify_block_message
-from loregarden.services.gate_runner import _run_command
+from loregarden.services.gates.gate_runner import _run_command
 from loregarden.services.process_identity import liveness, record_process_identity
-from loregarden.services.run_output_files import paths_for
-from loregarden.services.ticket_service import TicketService
+from loregarden.services.runs import run_resupervise
+from loregarden.services.runs.run_output_files import paths_for
+from loregarden.services.tickets.ticket_service import TicketService
+from loregarden.services.worktree_service import WorktreeService
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session
 from tests.repo_paths import REPO_ROOT
@@ -504,7 +508,7 @@ def oneshot_chat_turn_with_measured_envelope(
     chat_owner_run_ready: _ChatUsageFixture, monkeypatch
 ) -> _ChatUsageFixture:
     """Drive `_run_oneshot` with a Claude result envelope on stdout; setup in fixture."""
-    from loregarden.agents.cli_adapters import CliInvocation
+    from loregarden.agents.cli_invocation import CliInvocation
     from loregarden.services import agent_turn_runner, cli_agent_runner
     from loregarden.services.agent_turn_runner import AgentTurnRequest, _run_oneshot
     from loregarden.services.cli_agent_runner import CliAgentProfile
@@ -582,8 +586,8 @@ def permission_bridge_chat_turn_with_measured_envelope(
     """Drive `_run_permission_bridge` with a measured Claude envelope on BridgeResult."""
     from contextlib import nullcontext
 
-    from loregarden.agents.cli_adapters import CliInvocation
-    from loregarden.agents.executors.permission_bridge import BridgeResult
+    from loregarden.agents.cli_invocation import CliInvocation
+    from loregarden.agents.executors.bridge_state import BridgeResult
     from loregarden.services import agent_turn_runner
     from loregarden.services.agent_turn_runner import AgentTurnRequest, _run_permission_bridge
     from loregarden.services.cli_agent_runner import CliAgentProfile
@@ -773,7 +777,7 @@ def planted_terminal_unknown_run(db_session: Session) -> AgentRun:
     from datetime import datetime, timedelta, timezone
 
     from loregarden.models.domain import RunUsageStatus
-    from loregarden.services.run_usage_invariant import TERMINAL_RUNS_HAVE_A_USAGE_STATUS
+    from loregarden.services.runs.run_usage_invariant import TERMINAL_RUNS_HAVE_A_USAGE_STATUS
 
     since = TERMINAL_RUNS_HAVE_A_USAGE_STATUS.since
     created = datetime(since.year, since.month, since.day, tzinfo=timezone.utc) + timedelta(hours=1)
@@ -800,7 +804,7 @@ def test_usage_status_invariant_detects_a_planted_terminal_unknown(
     db_session: Session, planted_terminal_unknown_run: AgentRun
 ) -> None:
     """AC6/AC8: detector reports a terminal UNKNOWN row created at/after since."""
-    from loregarden.services.run_usage_invariant import terminal_runs_without_a_usage_status
+    from loregarden.services.runs.run_usage_invariant import terminal_runs_without_a_usage_status
 
     violations = terminal_runs_without_a_usage_status(db_session)
     assert any(v.subject_id == planted_terminal_unknown_run.id for v in violations)
@@ -814,7 +818,7 @@ def oneshot_recorder_raises(
     from contextlib import nullcontext
     from unittest.mock import MagicMock
 
-    from loregarden.agents.cli_adapters import CliInvocation
+    from loregarden.agents.cli_invocation import CliInvocation
     from loregarden.services import agent_turn_runner, cli_agent_runner
     from loregarden.services.agent_turn_runner import AgentTurnRequest, _run_oneshot
     from loregarden.services.cli_agent_runner import CliAgentProfile
@@ -907,3 +911,208 @@ def test_chat_usage_recorder_exception_does_not_become_the_turn_outcome(
     fixture, warnings = oneshot_recorder_raises
     assert fixture.run.status is RunStatus.SUCCEEDED
     assert any("boom" in w or "usage" in w.lower() for w in warnings)
+
+
+# ---- lg-workflow-integrity-3251 ------------------------------------------
+
+
+class _ParkedRow(NamedTuple):
+    session: Session
+    worktree: Worktree
+    parked: Path
+
+
+@pytest.fixture
+def ticket_tree_moved_aside_by_a_failed_release(db_session: Session, tmp_path: Path) -> _ParkedRow:
+    """An ACTIVE row whose checkout is gone and whose parked copy is still there.
+
+    The shape a release leaves when its delete failed and could not be undone:
+    `worktree_path` absent, `parked_at` naming the bytes.
+    """
+    ws = Workspace(slug="parked", name="parked", repo_path=str(tmp_path))
+    db_session.add(ws)
+    db_session.commit()
+    ticket = Ticket(external_id="P-1", workspace_id=ws.id, title="P-1")
+    db_session.add(ticket)
+    db_session.commit()
+    run = AgentRun(
+        run_code="run-P-1",
+        ticket_id=ticket.id,
+        workspace_id=ws.id,
+        agent_id="backend_implementer",
+        status=RunStatus.RUNNING,
+    )
+    db_session.add(run)
+    db_session.commit()
+    parked = tmp_path / ".parked" / "ticket-p-1"
+    parked.mkdir(parents=True)
+    row = Worktree(
+        workspace_id=ws.id,
+        agent_run_id=run.id,
+        ticket_id=ticket.id,
+        worktree_path=str(tmp_path / "gone" / "ticket-p-1"),
+        parked_at=str(parked),
+    )
+    db_session.add(row)
+    db_session.commit()
+    db_session.refresh(row)
+    return _ParkedRow(db_session, row, parked)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="lg-workflow-integrity-3251 — open: _retire_missing settles a row whose "
+    "parked copy is live, which reconcile_worktrees refuses (PARKED_CHECKOUT)",
+)
+def test_reusing_a_ticket_tree_keeps_a_row_whose_parked_copy_is_live(
+    ticket_tree_moved_aside_by_a_failed_release: _ParkedRow,
+) -> None:
+    fixture = ticket_tree_moved_aside_by_a_failed_release
+    service = WorktreeService.__new__(WorktreeService)
+    service.session = fixture.session
+    service.repo_path = fixture.parked.parent.parent
+    pruned = subprocess.CompletedProcess(["prune"], 0, "", "")
+
+    with patch("loregarden.services.worktree_service.run_git", return_value=pruned):
+        service._retire_missing(fixture.worktree)
+
+    fixture.session.refresh(fixture.worktree)
+    assert fixture.parked.is_dir()
+    assert fixture.worktree.state is WorktreeState.ACTIVE
+
+
+class _FinishedExternalRun(NamedTuple):
+    session: Session
+    run_id: str
+
+
+@pytest.fixture
+def external_run_that_committed_work(db_session: Session, tmp_path: Path) -> _FinishedExternalRun:
+    """A claude_code run on a cut tree holding one commit of its own, finished
+    without `changed_paths`: the shape of 25 of 25 such runs since 2026-12-15."""
+    from loregarden.models.domain import AgentRun, ExternalHarness, Workspace
+    from loregarden.services.external_harness import (
+        begin_external_stage,
+        finish_external_stage,
+        start_external_orchestration,
+    )
+    from tests.worktree_helpers import cut_ticket_worktree, make_agent_stage_ticket, make_repo
+
+    repo = make_repo(tmp_path / "harness", name="project")
+    workspace = Workspace(slug="harness-paths", name="Harness", repo_path=str(repo))
+    db_session.add(workspace)
+    db_session.commit()
+    ticket = make_agent_stage_ticket(
+        db_session, workspace, external_id="lg-harness-3410", stage_key="work"
+    )
+    cut_ticket_worktree(db_session, workspace, ticket, repo)
+    orch_run = start_external_orchestration(db_session, ticket, harness=ExternalHarness.CLAUDE_CODE)
+    run = begin_external_stage(db_session, orch_run).runs[0]
+    finish_external_stage(
+        db_session,
+        db_session.get(AgentRun, run.agent_run_id),
+        transcript='<<<LOREGARDEN_STAGE_REPORT>>>\n{"status": "pass"}\n<<<END_STAGE_REPORT>>>',
+    )
+    assert db_session.get(AgentRun, run.agent_run_id).status.value == "succeeded"
+    return _FinishedExternalRun(db_session, run.agent_run_id)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="lg-workflow-integrity-3410 — open: an external run records changed paths "
+    "only when the harness sends them",
+)
+def test_an_external_run_that_committed_work_records_what_it_changed(
+    external_run_that_committed_work: _FinishedExternalRun,
+) -> None:
+    from loregarden.models.domain import AgentRun
+
+    fixture = external_run_that_committed_work
+    run = fixture.session.get(AgentRun, fixture.run_id)
+    assert run is not None
+    assert run.changed_paths_recorded_at is not None
+    assert json.loads(run.changed_paths_json or "[]")
+
+
+class _TreeToLand(NamedTuple):
+    session: Session
+    workspace: Workspace
+    root: Ticket
+    child: Ticket
+
+
+@pytest.fixture
+def tree_with_a_child_to_land(db_session: Session, tmp_path: Path, monkeypatch):
+    """A milestone pushing to a bare origin, its child's commit not yet landed."""
+    from loregarden.services.git import git_automation
+    from tests.tree_publish_helpers import (
+        clear_process_state,
+        fake_gh,
+        make_workspace,
+        repo_with_remote,
+        tree_with_child_branch,
+    )
+
+    clear_process_state()
+    monkeypatch.setattr(git_automation, "_gh", fake_gh())
+    repo = repo_with_remote(tmp_path)
+    workspace = make_workspace(db_session, repo, "tree-to-land")
+    root, child, _ = tree_with_child_branch(db_session, workspace, repo)
+    yield _TreeToLand(db_session, workspace, root, child)
+    clear_process_state()
+
+
+@pytest.fixture
+def tree_whose_landing_died_before_its_publish(tree_with_a_child_to_land: _TreeToLand):
+    """`land_before_done`'s first pass, killed after the ref moved: landed, nothing scheduled."""
+    from loregarden.services.land_ticket import land_ticket
+
+    fixture = tree_with_a_child_to_land
+    assert land_ticket(fixture.session, fixture.child, fixture.workspace).ok
+    return fixture
+
+
+def _tree_is_owned(fixture: _TreeToLand) -> None:
+    """`tree_delivery`'s rule: after a landing, something is taking the tree to the base."""
+    from loregarden.services.tree_delivery import OWNED
+    from loregarden.services.unpublished_trees import tree_state
+
+    fixture.session.expire_all()
+    root = fixture.session.get(Ticket, fixture.root.id)
+    assert tree_state(fixture.session, fixture.workspace, root) in OWNED
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="lg-milestone-that-3436 — open: loregarden_land_ticket lands a child on its "
+    "integration branch and never starts the tree's publish (tree_delivery: landed)",
+)
+def test_a_child_landed_by_the_land_tool_starts_its_tree_publish(
+    tree_with_a_child_to_land: _TreeToLand,
+) -> None:
+    from types import SimpleNamespace
+
+    from loregarden.mcp.ticket_ops_tools import _land_ticket
+
+    fixture = tree_with_a_child_to_land
+    svc = SimpleNamespace(resolve_ticket=lambda ticket_id: fixture.child)
+    payload = json.loads(_land_ticket(fixture.session, svc, {"ticket_id": fixture.child.id}))
+    assert payload["ok"] and not payload["skipped"], payload
+    _tree_is_owned(fixture)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="lg-milestone-that-3437 — open: a re-landing that finds its work already on the "
+    "integration branch (ALREADY_LANDED) never starts the tree's publish",
+)
+def test_a_relanding_that_finds_its_work_contained_starts_its_tree_publish(
+    tree_whose_landing_died_before_its_publish: _TreeToLand,
+) -> None:
+    from unittest import mock
+
+    from loregarden.services.landing import land_before_done
+
+    fixture = tree_whose_landing_died_before_its_publish
+    assert land_before_done(fixture.session, fixture.child, mock.Mock(), [], stage_key="done")
+    _tree_is_owned(fixture)

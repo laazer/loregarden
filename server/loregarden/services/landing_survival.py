@@ -39,9 +39,9 @@ from pathlib import Path
 
 from loregarden.models.domain import Ticket, Workspace
 from loregarden.services.base_delivery import base_shas, held_landings
-from loregarden.services.git_automation_config import base_branch
-from loregarden.services.git_merge_noco import rev
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_automation_config import base_branch
+from loregarden.services.git.git_merge_noco import rev
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.publish_ref import INTEGRATION_PREFIX
 from loregarden.services.workspace_paths import resolve_workspace_root
 from sqlmodel import Session, col, select

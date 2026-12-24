@@ -116,7 +116,7 @@ describe("ApprovalInboxPanel inspect target", () => {
     );
   });
 
-  it("opens the clamped card in a modal", async () => {
+  it("opens the clamped card in a modal, which offers the playtest too", async () => {
     const descriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollHeight");
     Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
       configurable: true,
@@ -131,6 +131,11 @@ describe("ApprovalInboxPanel inspect target", () => {
       await waitFor(() =>
         expect(screen.getByRole("dialog", { name: /approval details/i })).toBeInTheDocument(),
       );
+
+      const dialog = screen.getByRole("dialog", { name: /approval details/i });
+      fireEvent.click(within(dialog).getByRole("button", { name: "Playtest" }));
+      expect(navigate).toHaveBeenCalledWith("/review?approval=appr_1&workspace=blobert-tdd");
+      expect(useUiStore.getState().inboxOpen).toBe(false);
     } finally {
       if (descriptor) Object.defineProperty(HTMLElement.prototype, "scrollHeight", descriptor);
     }

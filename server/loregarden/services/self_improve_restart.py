@@ -11,7 +11,6 @@ from loregarden.models.domain import (
     OrchestrationDriver,
     OrchestrationRun,
     OrchestrationRunStatus,
-    RunStatus,
     StageStatus,
     Ticket,
     Workspace,
@@ -20,9 +19,15 @@ from loregarden.models.domain.status_groups import IN_PROGRESS_RUN_STATUSES
 from loregarden.services.drain import begin_drain, end_drain, wait_for_quiescence
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.reload_sentinel import RELOAD_SENTINEL, SELF_IMPROVE_WORKSPACE
-from loregarden.services.run_lease import run_has_renewer
-from loregarden.services.run_service import fail_stale_handoff_runs
+from loregarden.services.reload_survivors import restart_cuts_nothing_short
+from loregarden.services.runs.run_concurrency import (
+    ORCHESTRATION_LEASE,
+    orchestration_lease_expired,
+)
+from loregarden.services.runs.run_lease import run_has_renewer
+from loregarden.services.runs.run_service import fail_stale_handoff_runs
 from loregarden.services.studio_routing import is_agentless_stage
+from loregarden.services.tree_publish_claims import claims_here
 from sqlmodel import Session, col, select
 
 
@@ -70,28 +75,103 @@ def _workspace_or_error(session: Session, workspace_slug: str) -> Workspace:
     return workspace
 
 
-def _cannot_yield(runs: list[AgentRun], orchestrations: list[OrchestrationRun]) -> list[str]:
-    """In-flight work that holding new work back would not bring to a stop.
+def _last_heard(row: AgentRun | OrchestrationRun) -> datetime | None:
+    """When this row last told the control plane anything; naive stamps are UTC."""
+    stamp = row.last_seen_at or row.started_at or row.created_at
+    if stamp is None:
+        return None
+    return stamp if stamp.tzinfo is not None else stamp.replace(tzinfo=timezone.utc)
 
-    A prompt waits on a person, and a terminal agent answers to its own session:
-    either can outlast any hold (`reload_hold`).
+
+def _silent_outside(
+    session: Session,
+    runs: list[AgentRun],
+    orchestrations: list[OrchestrationRun],
+    *,
+    now: datetime,
+) -> tuple[list[AgentRun], list[OrchestrationRun]]:
+    """In-flight work that has said nothing for longer than the lease.
+
+    A restart cannot kill it: it runs in another process, which is why the drain
+    a shutdown takes does not wait on it either (`run_is_locally_supervised`).
+    Waiting on it while it talks is still kept, so a reload never lands between
+    an external stage's calls. Waiting on it once it has gone quiet held a
+    follow-main reload for a day: orch_6868b8 (lg-milestone-that-776), whose
+    Claude Code session last spoke at a stage start and never again, while
+    nothing landed after it reached the server. Its run is not this function's
+    to reap (`run_has_renewer` fails closed); only the reload stops waiting.
+
+    `ORCHESTRATION_LEASE` is the silence after which a lane stops counting an
+    orchestration as alive; the same silence stops it holding the reload.
+
+    A *builtin* orchestration past that lease does not hold it either. Waiting
+    on one this server drives is normally right — the restart is what would kill
+    it — but a driver that has stopped advancing is already dead by the lane's
+    own reckoning, and the lease sweep is about to fail it. Waiting on it froze
+    all six lanes for the full hold: orch_9b17fc went RUNNING at 07:59 on
+    2026-12-13 with its plan stage done, never renewed, and started no agent,
+    while 17 entries sat queued behind five idle lanes and the reload it blocked
+    was the thing that would have cleared it. The lane's own predicate decides
+    it, not `quiet` alone: `orchestration_lease_expired` vetoes on a live agent
+    anywhere in the subtree and counts a just-finished child as activity, which
+    is what keeps a healthy run mid-handoff out of this list.
     """
-    reasons = [
-        f"{run.run_code} waits for a person's approval"
-        for run in runs
-        if run.status is RunStatus.AWAITING_PERMISSION
+
+    def quiet(row: AgentRun | OrchestrationRun) -> bool:
+        heard = _last_heard(row)
+        return heard is not None and now - heard > ORCHESTRATION_LEASE
+
+    by_id = {orch.id: orch for orch in orchestrations}
+
+    def silent_run(run: AgentRun) -> bool:
+        # A recorded handoff pid is this machine's own evidence; the stale-handoff
+        # reaper judges those, and one still alive is work in flight.
+        if run_has_renewer(run) or run.handoff_pid is not None or not quiet(run):
+            return False
+        parent = by_id.get(run.orchestration_run_id or "")
+        return parent is None or quiet(parent)
+
+    silent_runs = [run for run in runs if silent_run(run)]
+    silent_ids = {run.id for run in silent_runs}
+    live_parents = {run.orchestration_run_id for run in runs if run.id not in silent_ids}
+    silent_orchestrations = [
+        orch
+        for orch in orchestrations
+        if orch.id not in live_parents
+        and (
+            quiet(orch)
+            if orch.driver is not OrchestrationDriver.BUILTIN_AUTOPILOT
+            else orchestration_lease_expired(session, orch)
+        )
     ]
-    reasons += [
-        f"{run.run_code} runs outside this server"
-        for run in runs
-        if not run_has_renewer(run) or run.handoff_accepted_at is not None
+    return silent_runs, silent_orchestrations
+
+
+def _not_waited_on(runs: list[AgentRun], orchestrations: list[OrchestrationRun]) -> list[str]:
+    """Why each quiet row stopped holding the reload, for the follow-main status.
+
+    "outside this server" is the external case; a builtin orchestration lands
+    here because its own driver stopped advancing it, which reads differently to
+    an operator deciding whether the reload is safe.
+    """
+
+    def line(row: AgentRun | OrchestrationRun, where: str) -> str:
+        heard = _last_heard(row)
+        since = heard.strftime("%Y-%m-%d %H:%MZ") if heard else "never"
+        return f"{row.run_code} {where} and has been silent since {since}"
+
+    outside = "runs outside this server"
+    lines = [line(run, outside) for run in runs]
+    lines += [
+        line(
+            orch,
+            "its driver has stopped advancing it"
+            if orch.driver is OrchestrationDriver.BUILTIN_AUTOPILOT
+            else outside,
+        )
+        for orch in orchestrations
     ]
-    reasons += [
-        f"{run.run_code} is driven from outside this server ({run.driver.value})"
-        for run in orchestrations
-        if run.driver is not OrchestrationDriver.BUILTIN_AUTOPILOT
-    ]
-    return reasons
+    return lines
 
 
 def _in_flight_state(session: Session) -> dict:
@@ -128,6 +208,25 @@ def _in_flight_state(session: Session) -> dict:
         ).all()
     )
 
+    silent_runs, silent_orchestrations = _silent_outside(
+        session, active_agent_runs, active_orchestrations, now=datetime.now(timezone.utc)
+    )
+    quiet_ids = {run.id for run in [*silent_runs, *silent_orchestrations]}
+    active_agent_runs = [run for run in active_agent_runs if run.id not in quiet_ids]
+    active_orchestrations = [run for run in active_orchestrations if run.id not in quiet_ids]
+    # A ticket's running stage is that silent work's stage, unless live work holds it too.
+    live_tickets = {run.ticket_id for run in [*active_agent_runs, *active_orchestrations]}
+    silent_tickets = {
+        run.ticket_id for run in [*silent_runs, *silent_orchestrations]
+    } - live_tickets
+    running_workflow_tickets = [
+        ticket for ticket in running_workflow_tickets if ticket.id not in silent_tickets
+    ]
+
+    # A tree publish is a thread of this process, with no run row: before its
+    # claim was counted, a reload cut 817's land verification short unseen.
+    tree_publishes = _tree_publishes(session)
+
     blockers: list[str] = []
     if active_agent_runs:
         blockers.append("active_agent_runs")
@@ -135,10 +234,19 @@ def _in_flight_state(session: Session) -> dict:
         blockers.append("active_orchestrations")
     if running_workflow_tickets:
         blockers.append("running_workflow_stages")
+    if tree_publishes:
+        blockers.append("tree_publishes")
 
     return {
         "blockers": blockers,
-        "cannot_yield": _cannot_yield(active_agent_runs, active_orchestrations),
+        "all_survive": restart_cuts_nothing_short(
+            session,
+            runs=active_agent_runs,
+            orchestrations=active_orchestrations,
+            tickets=running_workflow_tickets,
+            tree_publishes=tree_publishes,
+        ),
+        "not_waited_on": _not_waited_on(silent_runs, silent_orchestrations),
         "active_agent_runs": [
             {
                 "id": run.id,
@@ -166,7 +274,23 @@ def _in_flight_state(session: Session) -> dict:
             }
             for ticket in running_workflow_tickets
         ],
+        "tree_publishes": tree_publishes,
     }
+
+
+def _tree_publishes(session: Session) -> list[dict]:
+    """The tree publishes running in this process, named by their root."""
+    publishes = []
+    for claim in claims_here(session):
+        root = session.get(Ticket, claim.root_id)
+        publishes.append(
+            {
+                "root_id": claim.root_id,
+                "external_id": root.external_id if root is not None else claim.root_id,
+                "started_at": claim.started_at.isoformat(),
+            }
+        )
+    return publishes
 
 
 def evaluate_self_improve_restart(
@@ -204,6 +328,7 @@ def evaluate_self_improve_restart(
         "active_agent_runs": state["active_agent_runs"],
         "active_orchestrations": state["active_orchestrations"],
         "running_workflow_tickets": state["running_workflow_tickets"],
+        "tree_publishes": state["tree_publishes"],
     }
 
 

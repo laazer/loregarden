@@ -90,7 +90,6 @@
   padding: 11px 12px;
   background: var(--bg2);
   border: 1px solid var(--bd);
-  border-left: 3px solid var(--bd2);
   border-radius: 11px;
   cursor: pointer;
   transition: border-color var(--t-med);
@@ -100,13 +99,13 @@
   border-color: var(--bd2);
 }
 
-/* v6 carries a record's status on the card's left edge. */
+/* A record's status is the bud on its ticket line (`.bud`), not a coloured edge. */
 .run-control-item.active {
-  border-left-color: var(--blue);
+  --bud: var(--blue);
 }
 
 .run-control-item.queued {
-  border-left-color: var(--amb);
+  --bud: var(--amb);
 }
 
 .run-control-item.selected {

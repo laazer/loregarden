@@ -51,7 +51,7 @@ from loregarden.services.criterion_gate import before_next_stage
 from loregarden.services.criterion_settle_check import refuse_pass_with_unsettled
 from loregarden.services.dependency_hold import DependencyHold, refuse_held_dispatch
 from loregarden.services.discovered_work import owned_children
-from loregarden.services.git_boundary import read_boundary, stamp_run_boundary
+from loregarden.services.git.git_boundary import read_boundary, stamp_run_boundary
 from loregarden.services.handoff_settle import (
     settle_failed_handoff,
     settle_failed_handoff_run,
@@ -77,21 +77,22 @@ from loregarden.services.parallel_stage import (
     reconcile_parallel_stage,
 )
 from loregarden.services.parent_own_work import owes_own_stages
+from loregarden.services.review_dispatch import members_called_for
 from loregarden.services.review_relens import (
     decide_lenses,
     record_relens_decisions,
     skipped_members,
 )
-from loregarden.services.run_concurrency import TRIAGE_STAGE_KEY
-from loregarden.services.run_interruption import SUPERSEDED_RUN_MESSAGE
-from loregarden.services.run_lease import agent_run_lease_expired
-from loregarden.services.run_service import RunService, fail_interrupted_runs
-from loregarden.services.stage_report import parse_stage_report
-from loregarden.services.stage_retry_budget import (
+from loregarden.services.runs.run_concurrency import TRIAGE_STAGE_KEY
+from loregarden.services.runs.run_interruption import SUPERSEDED_RUN_MESSAGE
+from loregarden.services.runs.run_lease import agent_run_lease_expired
+from loregarden.services.runs.run_service import RunService, fail_interrupted_runs
+from loregarden.services.stages.stage_report import parse_stage_report
+from loregarden.services.stages.stage_retry_budget import (
     refund_stage_dispatch_charged_since,
     stage_dispatch_marker_ids,
 )
-from loregarden.services.stage_shape import describe_stage_shape
+from loregarden.services.stages.stage_shape import describe_stage_shape
 from loregarden.services.start_keys import run_for_key
 from loregarden.services.studio_routing import is_parallel_stage, ticket_stage_definition
 from loregarden.services.subtree_auto_run import (
@@ -99,8 +100,8 @@ from loregarden.services.subtree_auto_run import (
     order_children_for_subtree,
     ticket_workflow_complete,
 )
-from loregarden.services.ticket_dependencies import TicketDependencyService
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_dependencies import TicketDependencyService
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.triage_service import TRIAGE_AGENT_ID
 from loregarden.services.workflow_service import resolve_ticket_stages
 from loregarden.services.workspace_paths import resolve_workspace_root
@@ -390,7 +391,9 @@ def _begin_parallel_stage(
     # prevent — so a render failure may only reap what this pass opened
     # (lg-milestone-that-974 AC13/AC14).
     stamped: list[AgentRun] = []
-    for spec in stage_def.parallel_agents:
+    # On a resume `decisions` is empty, so the diff is asked again here: a
+    # member it does not call for was never opened and must not be on resume.
+    for spec in members_called_for(session, ticket, stage_def, stage_key):
         if (spec.agent_id, member_skill_name(stage_def, spec)) in skipped:
             continue
         latest = (

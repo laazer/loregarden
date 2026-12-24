@@ -24,6 +24,7 @@ from loregarden.services.merge_queue_stop_reasons import (
     retries_left,
     stop_policy,
 )
+from tests.source_ast import parse_source
 
 SERVICES = pathlib.Path(merge_queue_loop.__file__).parent
 
@@ -32,13 +33,14 @@ SERVICES = pathlib.Path(merge_queue_loop.__file__).parent
 STOP_PATHS: frozenset[tuple[str, str]] = frozenset(
     {
         ("_begin_staging", "MergeQueueStopReason.ATTEMPTS_EXHAUSTED"),
-        ("_stage", "staged.reason"),
+        ("_unpushable", "staged.reason"),
         ("_conflicted", "MergeQueueStopReason.CONFLICT"),
         ("_wait", "MergeQueueStopReason.CHECKS_TIMED_OUT"),
         ("_wait", "MergeQueueStopReason.NO_CHECKS_TO_VERIFY"),
         ("_checks_failed", "failed_checks_reason([r.name for r in failing])"),
         ("_land", "MergeQueueStopReason.TREE_MISMATCH"),
         ("_merge_refused", "MergeQueueStopReason.MERGE_REFUSED"),
+        ("_merge_unanswered", "MergeQueueStopReason.MERGE_UNANSWERED"),
         ("_confirm_merged", "MergeQueueStopReason.MERGE_UNCONFIRMED"),
         ("_confirm_merged", "MergeQueueStopReason.LANDED_DIFFERENT_TREE"),
         ("_closed_outside", "MergeQueueStopReason.CLOSED_OUTSIDE_QUEUE"),
@@ -111,17 +113,27 @@ def test_the_listed_stop_paths_name_every_reason_there_is():
 
 
 def test_only_the_stop_writers_end_an_entry_and_each_records_its_reason():
-    """A transition into FAILED or TIMED_OUT anywhere else would skip the reason and card."""
+    """A transition into FAILED or TIMED_OUT anywhere else would skip the reason and card.
+
+    An offender names both `transition` and `MergeQueueState`, so a file without them
+    is not parsed: 8 of 961 have both, and parsing the rest took 4-7s on CI.
+    """
     offenders = []
+    writers_seen = set()
     for path in sorted(SERVICES.rglob("*.py")):
-        tree = ast.parse(path.read_text())
+        source = path.read_text()
+        if "transition" not in source or "MergeQueueState" not in source:
+            continue
+        tree = parse_source(source, str(path))
         for func in _functions(tree):
             for call in _calls(func, "transition"):
                 if _keyword(call, "state") not in _TERMINAL:
                     continue
+                writers_seen.add(func.name)
                 if func.name not in STOP_WRITERS or _keyword(call, "stop_reason") is None:
                     offenders.append(f"{path.name}:{func.name}:{call.lineno}")
     assert offenders == []
+    assert writers_seen, "the scan read no file that ends an entry, so it checked nothing"
 
 
 def test_every_reason_has_an_action_for_the_card():
@@ -139,6 +151,7 @@ def test_the_retryable_classes_are_exactly_the_ones_shown_to_recover():
         MergeQueueStopReason.CHECKS_TIMED_OUT,
         MergeQueueStopReason.FLAKY_CHECK_FAILED,
         MergeQueueStopReason.BASE_FETCH_FAILED,
+        MergeQueueStopReason.MERGE_UNANSWERED,
     }
 
 
@@ -162,6 +175,9 @@ def test_a_failure_is_flaky_only_when_every_failing_check_is_known_flaky(failing
         (MergeQueueStopReason.CHECKS_TIMED_OUT, 1, 1),
         (MergeQueueStopReason.CHECKS_TIMED_OUT, 2, 0),
         (MergeQueueStopReason.CHECKS_TIMED_OUT, 5, 0),
+        (MergeQueueStopReason.MERGE_UNANSWERED, 0, 2),
+        (MergeQueueStopReason.MERGE_UNANSWERED, 2, 0),
+        (MergeQueueStopReason.MERGE_REFUSED, 0, 0),
         (MergeQueueStopReason.CHECKS_FAILED, 0, 0),
         (MergeQueueStopReason.CONFLICT, 0, 0),
     ],

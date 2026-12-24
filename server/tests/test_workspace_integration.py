@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient
 from loregarden.config import settings
 from loregarden.models.domain import Workspace
 from loregarden.services import workspace_integration
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.workspace_integration import primary_checkout
 from sqlmodel import Session, select
 from tests.repo_paths import REPO_ROOT

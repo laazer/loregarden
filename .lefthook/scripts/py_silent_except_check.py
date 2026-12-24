@@ -47,7 +47,6 @@ from __future__ import annotations
 
 import ast
 import sys
-from collections.abc import Sequence
 from pathlib import Path
 
 _LEFTHOOK_SCRIPTS = Path(__file__).resolve().parent
@@ -62,21 +61,20 @@ from gate_python_guard import require_supported_python  # noqa: E402 - path set 
 
 require_supported_python(Path(__file__).name)
 
+from gate_entry import (  # noqa: E402 - same
+    LineGate,
+)
 from gate_unclassified import (  # noqa: E402 - sys.path is set up just above
     Outcome,
     Unclassified,
     unclassified_message,
 )
 from precommit_git_diff import (  # noqa: E402 - same
-    GateInvocation,
-    UnexaminableError,
     UnexaminableFileError,
-    parse_gate_argv,
     parse_python_source,
     read_source_text,
-    resolve_gate_scope,
 )
-from py_organization_check import python_files_in_scope  # noqa: E402 - same
+from py_organization_check import python_files_except  # noqa: E402 - same
 
 #: Where the handler-body walk this gate's classifier rides on is wired. The one
 #: field a producer cannot answer about itself, so it is written once, here,
@@ -766,63 +764,21 @@ def violations_in(path: Path, *, repo: Path | None) -> list[tuple[int, str]]:
     return sorted(found)
 
 
-def _graded_files(repo: Path | None, candidates: Sequence[Path], discovered: bool) -> list[Path]:
-    """The Python files in scope that this gate has an opinion about.
+_graded_files = python_files_except(_is_exempt)
 
-    The language and source-root filtering is shared with the organization
-    gate; the exemptions are this gate's own.
-    """
-    in_scope = python_files_in_scope(repo, candidates, discovered)
-    return [path for path in in_scope if not _is_exempt(path)]
+
+GATE = LineGate(
+    select=_graded_files,
+    located=lambda path, repo: ((n, n, caught) for n, caught in violations_in(path, repo=repo)),
+    passed="silent-exception check passed.",
+    headline="Silently caught exception:",
+    why="A broad catch with an inert body reports success the code never had.",
+    help_text=_HELP,
+)
 
 
 def main(argv: list[str]) -> int:
-    invocation = parse_gate_argv(argv)
-    try:
-        return _check(invocation)
-    except UnexaminableError as exc:
-        # One handler for the one invariant: a scope this run could not resolve,
-        # and a file it could not read, are both things it did not examine.
-        print(f"{invocation.label}: cannot determine what to examine: {exc}")
-        return 1
-
-
-def _check(invocation: GateInvocation) -> int:
-    run = resolve_gate_scope(
-        label=invocation.label,
-        repo=invocation.repo,
-        diff_scope=invocation.diff_scope,
-        base_ref=invocation.base_ref,
-        explicit_files=invocation.files,
-        select=_graded_files,
-    )
-    candidates = run.files
-    if not candidates:
-        return 0
-
-    failures: list[str] = []
-    for path in candidates:
-        touched = run.touched_lines(path)
-        for lineno, caught in violations_in(path, repo=run.repo):
-            if touched is not None and lineno not in touched:
-                continue
-            failures.append(f"   {path}:{lineno}: {caught}")
-
-    if not failures:
-        if invocation.label == "gate":
-            # A stage transition should log that the check ran, not just that it
-            # did not fail — a gate that prints nothing reads like a gate that
-            # never executed.
-            print("gate: silent-exception check passed.")
-        return 0
-
-    print(f"{invocation.label}: ❌ Silently caught exception:")
-    print("   A broad catch with an inert body reports success the code never had.")
-    print()
-    for failure in failures:
-        print(failure)
-    print(_HELP)
-    return 1
+    return GATE.main(argv)
 
 
 if __name__ == "__main__":

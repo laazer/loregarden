@@ -31,8 +31,8 @@
  * how that defect becomes invisible.
  *
  * No `height` anywhere: height never implies foundation unless it comes from
- * dependencies, which is lg-construction-view-2895's work. No pixel size, no
- * colour value, and no single combined completion percentage.
+ * dependencies, and -2895 stops at the layer — an archetype's identity is the
+ * 2D frame rules in `archetype.ts`. No pixel size, colour value or percentage.
  */
 export type {
   ConstructionPiece,
@@ -64,6 +64,8 @@ export {
   buildConstructionGrammar,
   resolutionOf,
 } from "./grammar";
+export type { ConstructionAnchor, ConstructionArchetype, ConstructionFrame } from "./archetype";
+export { childFrame } from "./archetype";
 export type { Box, PiecePlacement, ConstructionLayoutOptions, ConstructionLayoutResult } from "./layout";
 export { PLACEMENT_PROPERTY_KEYS, LAYOUT_RESULT_KEYS, layoutConstruction } from "./layout";
 export type {

@@ -43,7 +43,7 @@ from loregarden.models.domain import (
     WorkflowStageDef,
 )
 from loregarden.services.requeue import requeue_stage
-from loregarden.services.ticket_stage_control import StageControl
+from loregarden.services.tickets.ticket_stage_control import StageControl
 from sqlmodel import Session
 
 #: Both picks are matched by string equality below, so each has exactly one
@@ -134,7 +134,12 @@ def carry_out(
     `no_diff_reason` when they continue without a diff.
     """
     if choice == CLOSE_DONE_OPTION:
-        orch.update_ticket_manual(ticket, UpdateTicketRequest(state=TicketState.DONE))
+        orch.update_ticket_manual(
+            ticket,
+            UpdateTicketRequest(state=TicketState.DONE),
+            delivered_elsewhere="closed by the operator's pick at the missing-input "
+            f"question: {words.strip() or CLOSE_DONE_OPTION}",
+        )
         return False
     rerun = _RERUN_PATTERN.match(choice)
     if rerun is None:

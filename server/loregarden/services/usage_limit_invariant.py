@@ -1,6 +1,6 @@
 """Invariant: a stage blocked on a usage limit with a known reset is parked to resume.
 
-`run_completion._block_for_usage_limit` and `parallel_stage._park_on_usage_limit`
+`run_provider_recovery._block_for_usage_limit` and `parallel_stage._park_on_usage_limit`
 record a `USAGE_LIMIT_WAIT` marker whenever the provider names its reset, and
 `parked_stage_resume.resume_usage_limit_waits` resumes the stage once it has
 passed. A ticket blocked on such a limit with no marker waits for a person who

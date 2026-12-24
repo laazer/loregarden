@@ -86,14 +86,15 @@ from loregarden.services.artifact_kind_owners import (
     refuse_if_writer_owned,
 )
 from loregarden.services.invariant_registry import INVARIANTS, LAND_VERIFICATION_RAN
-from loregarden.services.land_verification import VerifyOutcome, record_land_verification
+from loregarden.services.land_verification import VerifyOutcome
 from loregarden.services.land_verification_receipt_writer import (
     LAND_VERIFICATION_RECEIPT_WRITER_SINCE,
 )
+from loregarden.services.landing_state import record_land_verification
 from loregarden.services.operations import Caller, OperationId, Transport, run_operation
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.reconciliation import PERIODIC_STEPS
-from loregarden.services.ticket_documents import write_document
+from loregarden.services.tickets.ticket_documents import write_document
 from loregarden.testing.factories import (
     make_agent_run,
     make_artifact,
@@ -148,6 +149,13 @@ OPEN_KINDS = (
     ArtifactKind.PR.value,
     ArtifactKind.WORKFLOW_GATE.value,
     ArtifactKind.HANDOFF_NOT_VALIDATED.value,
+    # lg-carry-product-3361 D9: the same reasoning one notice later. The row
+    # records that the component check examined NOTHING, so an agent filing one
+    # claims nothing and the kind is not reserved. Spelled as the literal string
+    # rather than `ArtifactKind.COMPONENT_SET_NOT_CHECKED.value` so this module
+    # still COLLECTS while that member is unwritten — a collection error here
+    # would take the 20 green guards below with it.
+    "component_set_not_checked",
     "source_analysis",
     "test_strategy",
     "spike",
@@ -289,7 +297,7 @@ def _door_two_the_http_callback(harness: _Harness, kind: str) -> str:
 
 
 def _door_three_write_document(harness: _Harness, kind: str) -> str:
-    """`services.ticket_documents.write_document` — a free-form `kind` param.
+    """`services.tickets.ticket_documents.write_document` — a free-form `kind` param.
 
     It constructs `Artifact(...)` directly, bypassing the service method
     entirely, which is why the guard cannot live there. Reached by an agent
@@ -314,7 +322,7 @@ def _door_three_write_document(harness: _Harness, kind: str) -> str:
 DOORS = (
     _Door("loregarden_attach_artifact (operations.artifact_attach)", _door_one_the_mcp_tool),
     _Door("POST /api/orchestration/runs/{run_id}/attach_artifact", _door_two_the_http_callback),
-    _Door("services.ticket_documents.write_document", _door_three_write_document),
+    _Door("services.tickets.ticket_documents.write_document", _door_three_write_document),
 )
 
 
@@ -448,7 +456,7 @@ _KIND_WRITERS = frozenset({"attach_artifact", "write_document", "Artifact", "mak
 #:   `arguments.get("kind") or DEFAULT_DOCUMENT_KIND`. It needs no guard of its
 #:   own because it funnels into door 3 below, which is guarded — but it is
 #:   named here rather than left for the next reader to rediscover.
-#: - `services/ticket_documents.py::write_document` — **door 3**. A free-form
+#: - `services/tickets/ticket_documents.py::write_document` — **door 3**. A free-form
 #:   `kind` param carrying a `# py-org: allow-string` waiver, constructing
 #:   `Artifact(...)` directly and bypassing the service method. GUARDED.
 #: - `services/orchestration_callbacks.py::attach_artifact` — the shared service
@@ -461,7 +469,7 @@ _KIND_WRITERS = frozenset({"attach_artifact", "write_document", "Artifact", "mak
 #:   caller and therefore wider than these doors.
 #: - `services/artifact_service.py::_upsert_artifact` — a private pass-through;
 #:   all five of its callers are in that module and pass their kind as code.
-#: - `services/run_completion.py::persist_run_artifacts` — `item.get("kind")`
+#: - `services/runs/run_completion.py::persist_run_artifacts` — `item.get("kind")`
 #:   over dicts built in code (`run_evidence.run_context_artifacts`, the failure
 #:   row, `_stage_report_artifact`). `artifacts` reaches `complete_run` only
 #:   from in-process executors; no API body and no MCP argument supplies it.
@@ -469,14 +477,24 @@ _KIND_WRITERS = frozenset({"attach_artifact", "write_document", "Artifact", "mak
 #:   plants the rows a guard exists to refuse (this module's own fixtures use it).
 #: - `testing/prod_shape.py::_add_worked_history` — the scenario builder, over a
 #:   `row["kind"]` from its own spec, writing a test database and never the live one.
+#: - `services/tickets/studio_plan_commit.py::write_documents` — a FIFTH way a
+#:   model-supplied kind reaches the column, through Ticket Studio's plan commit:
+#:   `parse_scope_documents` passes the scoper's own `kind` string through with no
+#:   allowed list. It needs no guard of its own because the kind is refused BEFORE
+#:   anything is created — `PlanCommit.refuse_invalid_draft` reports a
+#:   `WRITER_OWNED_KINDS` kind with every edge violation, which is what
+#:   PLAN-COMMIT-RESUMABLE (a) asks for; guarding it here instead would raise only
+#:   after every ticket and edge had landed, leaving a half-created plan that no
+#:   resume could finish. Door 3 below guards it again at the write.
 DATA_DRIVEN_KIND_WRITERS = frozenset(
     {
         ("loregarden/mcp/document_tools.py", "write_document_tool"),
+        ("loregarden/services/tickets/studio_plan_commit.py", "write_documents"),
         ("loregarden/services/operations/run_callbacks.py", "_attach_artifact"),
         ("loregarden/services/artifact_service.py", "_upsert_artifact"),
         ("loregarden/services/orchestration_callbacks.py", "attach_artifact"),
-        ("loregarden/services/run_completion.py", "persist_run_artifacts"),
-        ("loregarden/services/ticket_documents.py", "write_document"),
+        ("loregarden/services/runs/run_completion.py", "persist_run_artifacts"),
+        ("loregarden/services/tickets/ticket_documents.py", "write_document"),
         ("loregarden/testing/factories.py", "make_artifact"),
         ("loregarden/testing/prod_shape.py", "_add_worked_history"),
     }
@@ -686,6 +704,7 @@ def test_the_service_writer_still_writes_every_receipt_status(landed_ticket, res
         target="main",
         candidate_sha="dec0de" + "0" * 34,
         outcome=_outcome(result),
+        inputs={},
     )
 
     assert receipt.kind == ArtifactKind.LAND_VERIFICATION
@@ -709,6 +728,7 @@ def test_a_real_passing_receipt_still_clears_the_detector(landed_ticket):
         target="main",
         candidate_sha="dec0de" + "0" * 34,
         outcome=_outcome(GateOutcome.PASSED),
+        inputs={},
     )
 
     assert {v.subject_id for v in LAND_VERIFICATION_RAN.detect(session)} == set()
@@ -802,6 +822,7 @@ def test_a_receipt_the_owning_service_wrote_is_not_a_violation(landed_ticket):
         target="main",
         candidate_sha="dec0de" + "0" * 34,
         outcome=_outcome(GateOutcome.PASSED),
+        inputs={},
     )
 
     assert {v.subject_id for v in _invariant().detect(session)} == set()
@@ -823,6 +844,7 @@ def test_the_detectors_required_keys_are_the_ones_the_service_actually_writes(la
         target="main",
         candidate_sha="dec0de" + "0" * 34,
         outcome=_outcome(GateOutcome.PASSED),
+        inputs={},
     )
     body = json.loads(receipt.content_json)
 
@@ -864,6 +886,7 @@ def test_a_receipt_carrying_a_run_id_is_a_violation(landed_ticket):
         target="main",
         candidate_sha="dec0de" + "0" * 34,
         outcome=_outcome(GateOutcome.PASSED),
+        inputs={},
     )
     receipt.run_id = landed_ticket.run_id
     session.add(receipt)
@@ -881,6 +904,7 @@ def test_the_violation_names_the_ticket_and_what_a_person_should_look_at(landed_
         target="main",
         candidate_sha="dec0de" + "0" * 34,
         outcome=_outcome(GateOutcome.PASSED),
+        inputs={},
     )
     receipt.run_id = landed_ticket.run_id
     session.add(receipt)
@@ -920,6 +944,7 @@ def test_a_forgery_that_copies_every_key_and_sets_no_run_id_is_invisible_to_the_
         target="main",
         candidate_sha="dec0de" + "0" * 34,
         outcome=_outcome(GateOutcome.PASSED),
+        inputs={},
     )
     body = json.loads(real.content_json)
     session.delete(real)
@@ -1013,7 +1038,7 @@ def _attempt(harness: _Harness, door_name: str, kind: str) -> None:
     try:
         if door_name == "loregarden_attach_artifact (operations.artifact_attach)":
             _attach_artifact_over_mcp(harness, kind)
-        elif door_name == "services.ticket_documents.write_document":
+        elif door_name == "services.tickets.ticket_documents.write_document":
             write_document(
                 harness.session,
                 harness.ticket,
@@ -1054,7 +1079,7 @@ def test_no_door_can_store_a_row_whose_kind_is_writer_owned(harness: _Harness, s
     """
     doors = (
         "loregarden_attach_artifact (operations.artifact_attach)",
-        "services.ticket_documents.write_document",
+        "services.tickets.ticket_documents.write_document",
         "mcp.document_tools.write_document_tool",
     )
     for kind in sorted(WRITER_OWNED_KINDS):
@@ -1375,7 +1400,7 @@ def test_the_census_classifier_tells_a_coded_kind_from_one_that_arrives_as_data(
 _KIND_WRITER_SIGNATURES = (
     ("loregarden.models.domain", "Artifact"),
     ("loregarden.services.orchestration_callbacks", "OrchestrationCallbackService"),
-    ("loregarden.services.ticket_documents", "write_document"),
+    ("loregarden.services.tickets.ticket_documents", "write_document"),
     ("loregarden.testing.factories", "make_artifact"),
 )
 
@@ -1632,7 +1657,7 @@ def test_a_forged_passing_land_verification_receipt_is_refused(
     assert refusal is not None, "the forged receipt was accepted without a refusal"
     message = str(refusal)
     assert ArtifactKind.LAND_VERIFICATION.value in message, message
-    assert "loregarden.services.land_verification.record_land_verification" in message, message
+    assert "loregarden.services.landing_state.record_land_verification" in message, message
 
 
 # --------------------------------------------------------------------------- #
@@ -1821,6 +1846,7 @@ def _service_written_body(landing: _Landing) -> dict:
         target="main",
         candidate_sha="dec0de" + "0" * 34,
         outcome=_outcome(GateOutcome.PASSED),
+        inputs={},
     )
     body = json.loads(receipt.content_json)
     landing.session.delete(receipt)

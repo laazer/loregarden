@@ -25,6 +25,8 @@ from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
 import pytest
+from loregarden.agents.executors.prompt_reports import report_prompt_truncations
+from loregarden.agents.prompt_blocks import PromptTruncation
 from loregarden.config import settings
 from loregarden.models.domain import (
     AgentRun,
@@ -32,6 +34,7 @@ from loregarden.models.domain import (
     Approval,
     ApprovalKind,
     ApprovalStatus,
+    Artifact,
     BaxterChatScope,
     BaxterChatSession,
     CanaryFailurePoint,
@@ -55,12 +58,16 @@ from loregarden.models.domain import (
 from loregarden.services import (
     canary_findings,
     canary_guard,
+    canary_purge,
     landing,
     merge_queue,
     nightly_canary,
     workspace_readiness,
 )
-from loregarden.services.canary_purge import PurgeOutcome, purge_ticket_rows
+from loregarden.services.canary_marker import CANARY_FILE
+from loregarden.services.canary_purge import PurgeOutcome
+from loregarden.services.canary_settings import store_canaries_enabled
+from loregarden.services.git.git_ignore_rules import ignoring_rule
 from loregarden.services.github_pr_service import create_ticket_pull_request
 from loregarden.services.invariant_registry import LANDED_WORK_IS_COMMITTED
 from loregarden.services.land_ticket import land_ticket
@@ -73,6 +80,7 @@ from loregarden.services.operations.spec import Caller, Transport
 from loregarden.services.orchestration_profile import OrchestrationProfile, load_profile_from_path
 from loregarden.services.publish_tree import publish_tree
 from loregarden.services.reconciliation import PERIODIC_STEPS
+from loregarden.services.tickets.ticket_rows import purge_ticket_rows
 from loregarden.services.worktree_service import WorktreeService
 from loregarden.testing.factories import operator_judgment_gate_payload
 from sqlmodel import Session, select
@@ -304,17 +312,35 @@ def test_a_workspace_with_no_canary_yet_owes_no_missed_nights(
     assert [run.night for run in rows] == [NIGHT]
 
 
-@pytest.mark.parametrize("switch", ["global", "sandbox"])
+@pytest.mark.parametrize("switch", ["global", "stored_off", "sandbox", "sandbox_over_stored_on"])
 def test_the_global_switch_and_a_sandbox_start_nothing(
     db_session: Session, workspace: Workspace, profile, canary_on, monkeypatch, switch
 ):
+    """The environment, the operator's stored switch, and a sandbox each stop every canary.
+
+    A stored False wins over an environment that says on; a sandbox wins over a stored True.
+    """
     if switch == "global":
         monkeypatch.setattr(settings, "nightly_canary_enabled", False)
+    elif switch == "stored_off":
+        store_canaries_enabled(db_session, False)
     else:
         monkeypatch.setattr(settings, "sandbox", True)
+        if switch == "sandbox_over_stored_on":
+            store_canaries_enabled(db_session, True)
     dispatch = _Dispatch()
     assert nightly_canary.start_due_canaries(db_session, IN_WINDOW, dispatch=dispatch) == []
     assert dispatch.queued == []
+
+
+def test_a_stored_switch_on_starts_canaries_the_environment_turned_off(
+    db_session: Session, workspace: Workspace, profile, canary_on, monkeypatch
+):
+    monkeypatch.setattr(settings, "nightly_canary_enabled", False)
+    store_canaries_enabled(db_session, True)
+    dispatch = _Dispatch()
+    started = nightly_canary.start_due_canaries(db_session, IN_WINDOW, dispatch=dispatch)
+    assert workspace.id in [run.workspace_id for run in started]
 
 
 def test_the_default_dispatch_queues_the_whole_workflow_unattended_through_a_lane(
@@ -328,7 +354,9 @@ def test_the_default_dispatch_queues_the_whole_workflow_unattended_through_a_lan
         patch.object(nightly_canary, "least_busy_lane", return_value=2),
     ):
         nightly_canary.queue_canary(db_session, ticket)
-    lanes.add_to_lane.assert_called_once_with(ticket_id="t-1", slot_number=2, auto_approve=True)
+    lanes.add_to_lane.assert_called_once_with(
+        ticket_id="t-1", slot_number=2, auto_approve=True, lane_chosen=False
+    )
 
 
 def test_the_reconciliation_pass_settles_first_and_starts_later_and_not_at_boot():
@@ -351,6 +379,55 @@ def test_a_profile_without_worktrees_is_refused_at_setup(
     assert run.status is CanaryStatus.FAILED and run.failed_at is CanaryFailurePoint.SETUP
     assert "git.worktree: false" in run.cause
     assert dispatch.queued == [] and not run.canary_ticket_id
+
+
+def test_a_marker_git_ignores_is_refused_at_setup_naming_its_rule(
+    db_session: Session, workspace: Workspace, git_repo: Path, profile
+):
+    """blobert, 2026-12-16: its exclude ignored the marker, and the run failed at
+    `verify` as work not produced, 13 minutes and seven runs in."""
+    (git_repo / ".gitignore").write_text("*.txt\n", encoding="utf-8")
+    dispatch = _Dispatch()
+    run = _start(db_session, workspace, dispatch)
+
+    assert run.status is CanaryStatus.FAILED and run.failed_at is CanaryFailurePoint.SETUP
+    assert f"`{CANARY_FILE}` is ignored by .gitignore:1:*.txt" in run.cause
+    assert f"!{CANARY_FILE}" in run.cause, "it says how to re-include it"
+    assert dispatch.queued == [] and not run.canary_ticket_id
+
+
+def test_a_marker_re_included_after_its_rule_is_queued(
+    db_session: Session, workspace: Workspace, git_repo: Path, profile
+):
+    (git_repo / ".gitignore").write_text(f"*.txt\n!{CANARY_FILE}\n", encoding="utf-8")
+    dispatch = _Dispatch()
+    run = _start(db_session, workspace, dispatch)
+
+    assert run.status is CanaryStatus.RUNNING, run.cause
+    assert dispatch.queued == [run.canary_ticket_id]
+
+
+def test_the_marker_is_outside_the_directory_loregarden_keeps_local(git_repo: Path):
+    """The old marker, `.loregarden/canary.txt`, sat under loregarden's own
+    `.loregarden/*` rule; its canary passed only when the agent force-added it."""
+    (git_repo / ".gitignore").write_text(
+        ".loregarden/*\n!.loregarden/review.yaml\n!.loregarden/instances.yaml\n",
+        encoding="utf-8",
+    )
+    assert ignoring_rule(git_repo, ".loregarden/canary.txt") is not None, "the control"
+    assert ignoring_rule(git_repo, CANARY_FILE) is None
+
+
+def test_the_doctor_warns_before_the_night_a_marker_would_be_refused(
+    db_session: Session, workspace: Workspace, git_repo: Path, profile
+):
+    assert _doctor(db_session, workspace).status is DoctorStatus.PASS, "the control"
+    (git_repo / ".gitignore").write_text(f"{CANARY_FILE}\n", encoding="utf-8")
+
+    finding = _doctor(db_session, workspace)
+
+    assert finding.status is DoctorStatus.WARN
+    assert "will stop at setup" in finding.finding and ".gitignore:1:" in finding.finding
 
 
 # ---- AC1: no writer lands, publishes, or opens a PR for a canary ------------
@@ -436,7 +513,7 @@ def test_every_named_writer_refuses_a_canary_in_its_source():
 #: Functions that run `gh pr create` but cannot be reached with a canary's work,
 #: each with the reason. A new `gh pr create` site must be guarded or listed here.
 _PR_CREATORS_REACHED_ONLY_THROUGH_A_GUARD = {
-    "loregarden.services.git_automation._open_pr": (
+    "loregarden.services.git.git_automation._open_pr": (
         "ticket work reaches it only through publish_tree -> publish_branch (guarded); "
         "publish_run publishes chat turns, which are not tickets"
     ),
@@ -503,7 +580,7 @@ def test_a_done_canary_is_not_reported_as_a_ticket_that_landed_nothing(
                 workspace_id=workspace.id,
                 agent_id="backend_implementer",
                 status=RunStatus.SUCCEEDED,
-                changed_paths_json='[".loregarden/canary.txt"]',
+                changed_paths_json=json.dumps([CANARY_FILE]),
             )
         )
     db_session.commit()
@@ -534,6 +611,7 @@ def test_a_blocked_canary_names_its_stage_and_cause_in_the_doctor_and_the_inbox(
     db_session: Session, workspace: Workspace, canary: Ticket
 ):
     _block(db_session, canary, "implement", "instances.yaml is not on the base branch")
+    canary_id = canary.id
     nightly_canary.settle_canaries(db_session, IN_WINDOW)
 
     run = db_session.exec(select(WorkspaceCanaryRun)).all()[-1]
@@ -548,7 +626,9 @@ def test_a_blocked_canary_names_its_stage_and_cause_in_the_doctor_and_the_inbox(
     (card,) = _cards(db_session, workspace)
     assert card.ticket_id is None, "against the workspace, not the throwaway ticket"
     assert "`implement`" in card.impact and run.cause in card.impact
-    assert db_session.get(Ticket, canary.id) is not None, "a failed canary is kept to diagnose"
+    assert run.diagnosis in card.impact, "the card carries what the purged ticket showed"
+    assert db_session.get(Ticket, canary_id) is None, "nothing is left waiting on a person"
+    assert run.purged_at is not None and not run.purge_error
 
 
 def test_a_second_failure_refreshes_the_card_instead_of_stacking(
@@ -996,3 +1076,292 @@ def test_the_tool_narrows_to_one_workspace_and_never_repurges(
     first_row = db_session.get(WorkspaceCanaryRun, first_id)
     assert first_row is not None and first_row.purged_at == purged_at
     assert _purge_tool(db_session) == {"purged": 0, "failed": 0, "nights": []}
+
+
+# ---- a pass keeps what its prompts lost ------------------------------------
+
+
+def _cut(session: Session, ticket: Ticket, agent_id: str, stage: str, length: int) -> None:
+    """One run whose prompt lost its role's tail, reported the way the executor reports it."""
+    run = _run_with_tokens(session, ticket, 100)
+    run.agent_id, run.stage_key = agent_id, stage
+    session.add(run)
+    session.commit()
+    report_prompt_truncations(
+        session,
+        ticket,
+        run,
+        [PromptTruncation("## Agent Role", 12000, length, 11328)],
+    )
+
+
+def _done(session: Session, ticket: Ticket) -> None:
+    ticket.state = TicketState.DONE
+    session.add(ticket)
+    session.commit()
+
+
+def test_a_passing_canary_keeps_its_prompt_cuts_after_the_purge(
+    db_session: Session, canary: Ticket
+):
+    """On 2026-12-15 seven canaries passed in workspaces where `visual_qa`'s role
+    rendered past its cap; the purge deleted every "Prompt truncated" artifact
+    with the tickets, and only an untimestamped log line was left."""
+    _cut(db_session, canary, "visual_qa", "visual-qa", 12078)
+    _cut(db_session, canary, "visual_qa", "visual-qa", 12078)
+    _cut(db_session, canary, "spec", "spec", 12036)
+    _done(db_session, canary)
+    canary_id = canary.id
+
+    nightly_canary.settle_canaries(db_session, IN_WINDOW)
+
+    run = db_session.exec(select(WorkspaceCanaryRun)).all()[-1]
+    assert run.status is CanaryStatus.PASSED and run.purged_at is not None, run.purge_error
+    assert not db_session.exec(select(Artifact).where(Artifact.ticket_id == canary_id)).all()
+    assert "3 run(s)" in run.cause, run.cause
+    assert "visual-qa ×2: ## Agent Role: 12078 chars exceeds its 12000 cap" in run.cause
+    assert "spec ×1: ## Agent Role: 12036 chars exceeds its 12000 cap" in run.cause
+    assert "\n" not in run.cause, "the Canary section renders the cause as one paragraph"
+
+
+def test_a_canary_whose_prompts_lost_nothing_passes_with_no_note(
+    db_session: Session, canary: Ticket
+):
+    _done(db_session, canary)
+
+    nightly_canary.settle_canaries(db_session, IN_WINDOW)
+
+    run = db_session.exec(select(WorkspaceCanaryRun)).all()[-1]
+    assert run.status is CanaryStatus.PASSED and run.cause == ""
+
+
+def test_the_gate_note_and_the_prompt_cuts_are_both_kept(
+    db_session: Session, workspace: Workspace, canary: Ticket
+):
+    _cut(db_session, canary, "visual_qa", "visual-qa", 12078)
+    with patch.object(nightly_canary, "waits_on_a_persons_judgment", return_value=True):
+        nightly_canary.settle_canaries(db_session, IN_WINDOW)
+
+    run = db_session.exec(select(WorkspaceCanaryRun)).all()[-1]
+    assert "whose gate waits on a person's judgment" in run.cause
+    assert "## Agent Role: 12078 chars" in run.cause
+
+
+# ---- a pass closes what an earlier failed canary left open ---------------------
+
+
+EARLIER_NIGHT = "2026-12-04"
+
+
+def _decision(session: Session, workspace: Workspace, ticket_id: str) -> Approval:
+    card = Approval(
+        workspace_id=workspace.id,
+        ticket_id=ticket_id,
+        kind=ApprovalKind.BLOCK_DECISION,
+        stage_key="verify",
+        title="Decision needed — Canary: confirm the pipeline runs end to end",
+    )
+    session.add(card)
+    session.commit()
+    return card
+
+
+def _legacy_failure(session: Session, workspace: Workspace) -> WorkspaceCanaryRun:
+    """A failed canary as `fail` wrote one before failures were purged: tickets kept, blocked.
+
+    The live database held 21 such tickets on 2026-12-19 (nights 12-10 to 12-19).
+    """
+    run = nightly_canary.start_canary(session, workspace, EARLIER_NIGHT, dispatch=_Dispatch())
+    assert run is not None and run.canary_ticket_id
+    _block(session, session.get(Ticket, run.canary_ticket_id), "verify", "missing diff")
+    run.status = CanaryStatus.FAILED
+    run.failed_at = CanaryFailurePoint.STAGE
+    run.failed_stage = "verify"
+    run.cause = "missing diff"
+    session.add(run)
+    session.commit()
+    return run
+
+
+@pytest.fixture(name="failed_earlier")
+def failed_earlier_fixture(db_session: Session, workspace: Workspace, profile):
+    """blobert's 2026-12-16 canary: failed, kept, with a "Decision needed" card open."""
+    run = _legacy_failure(db_session, workspace)
+    return run, _decision(db_session, workspace, run.canary_ticket_id)
+
+
+def test_a_pass_closes_the_cards_an_earlier_failed_canary_left_open(
+    db_session: Session, failed_earlier, passed_canary
+):
+    failed_run, card = failed_earlier
+    card_id, ticket_id = card.id, failed_run.canary_ticket_id
+
+    nightly_canary.settle_canaries(db_session, IN_WINDOW)
+
+    closed = db_session.get(Approval, card_id)
+    if closed is not None:  # the purge below deletes it once closed
+        assert closed.status is ApprovalStatus.IGNORED, "nobody decided it"
+    assert db_session.get(Ticket, ticket_id) is None, "the settle pass purged the old failure"
+
+
+def test_the_settle_pass_purges_every_failed_canary_still_holding_tickets(
+    db_session: Session, git_repo: Path, workspace: Workspace, profile
+):
+    """The existing bad state: failed canaries' blocked tickets and pending cards, in any workspace."""
+    other = _workspace(db_session, str(git_repo))
+    runs = [_legacy_failure(db_session, ws) for ws in (workspace, other)]
+    cards = [
+        _decision(db_session, ws, run.canary_ticket_id) for ws, run in zip((workspace, other), runs)
+    ]
+    ids = [(run.id, run.canary_ticket_id, run.canary_root_ticket_id) for run in runs]
+    card_ids = sorted(card.id for card in cards)
+    closed: list[str] = []
+    real_announce = canary_purge.announce_closed
+
+    def announce(session: Session, card: Approval) -> None:
+        assert card.status is ApprovalStatus.IGNORED, "closed before its row goes"
+        closed.append(card.id)
+        real_announce(session, card)
+
+    with patch.object(canary_purge, "announce_closed", side_effect=announce):
+        nightly_canary.settle_canaries(db_session, IN_WINDOW)
+
+    assert sorted(closed) == card_ids, "each pending card is announced"
+    for run_id, feature_id, root_id in ids:
+        run = db_session.get(WorkspaceCanaryRun, run_id)
+        assert run.status is CanaryStatus.FAILED and run.purged_at is not None, run.purge_error
+        assert (
+            db_session.get(Ticket, feature_id) is None and db_session.get(Ticket, root_id) is None
+        )
+        assert "missing diff" in run.diagnosis and "Decision needed" in run.diagnosis
+        assert not db_session.exec(select(Approval).where(Approval.ticket_id == feature_id)).all()
+
+
+# ---- a stop on infrastructure is not a pipeline failure -------------------------
+
+#: A provider 5xx, the shape `provider_errors` reads as the provider's API failing.
+PROVIDER_5XX = "API Error: 529 Overloaded. This is a server-side issue, usually temporary"
+#: The Claude CLI's final line on all six 2026-12-14 canary runs (session ids blanked).
+CLAUDE_WEEKLY_LIMIT = (
+    '{"is_error":true,"duration_api_ms":0,"num_turns":1,"total_cost_usd":0,'
+    '"usage":{"input_tokens":0,"output_tokens":0},"modelUsage":{},'
+    '"terminal_reason":"api_error","subtype":"success","api_error_status":429,'
+    '"result":"You\'ve hit your weekly limit \\u00b7 resets Dec 17 at 5pm (America/New_York)",'
+    '"type":"result","duration_ms":335}'
+)
+
+
+def _failed_run(
+    session: Session, ticket: Ticket, *, stderr: str, stdout: str = "", stage: str = "triage"
+) -> AgentRun:
+    run = AgentRun(
+        run_code=f"R-{uuid4().hex[:6]}",
+        ticket_id=ticket.id,
+        workspace_id=ticket.workspace_id,
+        agent_id="ticket_scoper",
+        stage_key=stage,
+        status=RunStatus.FAILED,
+        stderr=stderr,
+        stdout=stdout,
+        finished_at=IN_WINDOW,
+    )
+    session.add(run)
+    session.commit()
+    return run
+
+
+def _stop_on(session: Session, ticket: Ticket, *, stderr: str, stdout: str = "") -> None:
+    _failed_run(session, ticket, stderr=stderr, stdout=stdout)
+    _block(session, ticket, "triage", stderr[:200])
+
+
+def test_a_transient_stop_is_restarted_once_and_files_no_card(
+    db_session: Session, workspace: Workspace, canary: Ticket
+):
+    old_id, old_root = canary.id, canary.parent_ticket_id
+    _stop_on(db_session, canary, stderr=PROVIDER_5XX)
+    dispatch = _Dispatch()
+
+    nightly_canary.settle_canaries(db_session, IN_WINDOW, dispatch=dispatch)
+
+    run = db_session.exec(select(WorkspaceCanaryRun)).all()[-1]
+    assert run.status is CanaryStatus.RUNNING and run.transient_retries == 1
+    assert run.canary_ticket_id and run.canary_ticket_id != old_id
+    assert dispatch.queued == [run.canary_ticket_id], "fresh tickets, queued once"
+    assert db_session.get(Ticket, old_id) is None and db_session.get(Ticket, old_root) is None
+    assert run.purged_at is None, "the retry's tickets are live"
+    assert "its API returned a server error" in run.cause
+    assert not _cards(db_session, workspace)
+
+
+def test_a_stop_still_transient_after_its_retry_is_recorded_as_transient_with_no_card(
+    db_session: Session, workspace: Workspace, canary: Ticket
+):
+    _stop_on(db_session, canary, stderr=PROVIDER_5XX)
+    nightly_canary.settle_canaries(db_session, IN_WINDOW, dispatch=_Dispatch())
+    run = db_session.exec(select(WorkspaceCanaryRun)).all()[-1]
+    retry_id = run.canary_ticket_id
+    _stop_on(db_session, db_session.get(Ticket, retry_id), stderr=PROVIDER_5XX)
+    dispatch = _Dispatch()
+
+    nightly_canary.settle_canaries(db_session, IN_WINDOW, dispatch=dispatch)
+
+    db_session.refresh(run)
+    assert run.status is CanaryStatus.TRANSIENT and run.transient_retries == 1
+    assert run.failed_stage == "triage" and "server error" in run.cause
+    assert dispatch.queued == [], "one retry a night"
+    assert db_session.get(Ticket, retry_id) is None and run.purged_at is not None
+    assert PROVIDER_5XX[:40] in run.diagnosis
+    assert not _cards(db_session, workspace), "not a pipeline failure"
+    finding = _doctor(db_session, workspace)
+    assert finding.status is DoctorStatus.WARN and run.cause in finding.finding
+
+
+def test_a_usage_limit_outlasting_the_night_is_not_retried_and_is_one_finding_across_workspaces(
+    db_session: Session, git_repo: Path, workspace: Workspace, profile
+):
+    """2026-12-14: six workspaces, one weekly limit, six cards; now one cause, no cards."""
+    other = _workspace(db_session, str(git_repo))
+    dispatch = _Dispatch()
+    for ws in (workspace, other):
+        run = nightly_canary.start_canary(db_session, ws, NIGHT, dispatch=dispatch)
+        feature = db_session.get(Ticket, run.canary_ticket_id)
+        _stop_on(
+            db_session,
+            feature,
+            stderr=f"Agent run failed with no error output. Last line of its output: {CLAUDE_WEEKLY_LIMIT}",
+            stdout=f'{{"type":"system"}}\n{CLAUDE_WEEKLY_LIMIT}\n',
+        )
+    queued_before = list(dispatch.queued)
+
+    nightly_canary.settle_canaries(db_session, IN_WINDOW, dispatch=dispatch)
+
+    runs = db_session.exec(select(WorkspaceCanaryRun)).all()
+    assert [r.status for r in runs] == [CanaryStatus.TRANSIENT] * 2
+    assert all(r.transient_retries == 0 for r in runs), "the reset is days away: no retry"
+    assert dispatch.queued == queued_before
+    assert len({r.cause for r in runs}) == 1 and "resets Dec 17 at 5pm" in runs[0].cause
+    assert not _cards(db_session, workspace) and not _cards(db_session, other)
+    for ws in (workspace, other):
+        finding = _doctor(db_session, ws)
+        assert finding.status is DoctorStatus.WARN
+        assert workspace.slug in finding.finding and other.slug in finding.finding
+
+
+def test_a_stop_on_the_work_is_a_failure_carded_then_purged_with_its_cards(
+    db_session: Session, workspace: Workspace, canary: Ticket
+):
+    canary_id = canary.id
+    _failed_run(db_session, canary, stderr="3 tests failed in test_canary.py", stage="implement")
+    _block(db_session, canary, "implement", "3 tests failed in test_canary.py")
+    decision_id = _decision(db_session, workspace, canary_id).id
+    dispatch = _Dispatch()
+
+    nightly_canary.settle_canaries(db_session, IN_WINDOW, dispatch=dispatch)
+
+    run = db_session.exec(select(WorkspaceCanaryRun)).all()[-1]
+    assert run.status is CanaryStatus.FAILED and dispatch.queued == []
+    (card,) = _cards(db_session, workspace)
+    assert "3 tests failed" in card.impact and "Decision needed" in card.impact
+    assert db_session.get(Ticket, canary_id) is None and run.purged_at is not None
+    assert db_session.get(Approval, decision_id) is None, "nothing waits on a person"

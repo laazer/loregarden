@@ -19,7 +19,8 @@ from loregarden.services.artifact_records import (
     run_log_artifact_title,
 )
 from loregarden.services.artifact_service import list_ticket_artifacts
-from loregarden.services.land_verification import VerifyOutcome, record_land_verification
+from loregarden.services.land_verification import VerifyOutcome
+from loregarden.services.landing_state import record_land_verification
 from sqlalchemy import event
 from sqlmodel import Session, select
 from tests.factories import make_agent_run
@@ -317,6 +318,7 @@ def test_feed_row_content_is_bounded(db_session: Session):
             exit_code=1,
             output=_RED_SUITE_OUTPUT,
         ),
+        inputs={},
     )
 
     row = _only(list_ticket_artifacts(db_session, ticket.id))
@@ -351,6 +353,7 @@ def test_bounded_receipt_keeps_verdict_fields(db_session: Session):
             exit_code=1,
             output=_RED_SUITE_OUTPUT,
         ),
+        inputs={},
     )
 
     content = _only(list_ticket_artifacts(db_session, ticket.id))["content"]

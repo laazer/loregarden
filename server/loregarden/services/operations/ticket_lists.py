@@ -12,8 +12,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from loregarden.models.domain import BlockedOn, TicketState, TicketSummary, WorkItemType
+from loregarden.models.domain import TicketState, TicketSummary, WorkItemType
 from loregarden.services.artifact_service import get_ticket_artifact, list_ticket_artifacts
+from loregarden.services.criterion_review import TicketCriteria, ticket_criteria
 from loregarden.services.operations.spec import (
     Caller,
     Effect,
@@ -24,9 +25,9 @@ from loregarden.services.operations.spec import (
 from loregarden.services.operations.ticket_reads import TicketKey
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.review_kit import TicketVisuals, ticket_visuals
-from loregarden.services.ticket_discovery import list_tickets_mcp
-from loregarden.services.ticket_documents import MAX_ARTIFACT_LIST_LIMIT, list_artifacts
-from loregarden.services.ticket_summaries import SummaryFilters, ticket_summaries
+from loregarden.services.tickets.ticket_discovery import list_tickets_mcp
+from loregarden.services.tickets.ticket_documents import MAX_ARTIFACT_LIST_LIMIT, list_artifacts
+from loregarden.services.tickets.ticket_summaries import SummaryFilters, ticket_summaries
 from pydantic import BaseModel, ConfigDict, Field
 from sqlmodel import Session
 
@@ -58,18 +59,10 @@ class TicketSearch(BaseModel):
     """Max results (default 50, max 100)."""
 
 
-class TicketSummaryQuery(BaseModel):
-    workspace: str | None = None
-    states: list[TicketState] | None = None
-    work_item_types: list[WorkItemType] | None = None
-    parent_ticket_id: str | None = None
-    ancestor_ticket_id: str | None = None
-    roots_only: bool = False
-    blocked_on: list[BlockedOn] | None = None
-    milestone: str | None = None
-    search: str | None = None
-    limit: int | None = Field(default=None, ge=1, le=500)
-    offset: int = Field(default=0, ge=0)
+class TicketSummaryQuery(SummaryFilters):
+    # The board's filters as they stand: a subclass only so the operation's
+    # arguments keep their own name.
+    pass
 
 
 class ArtifactIndexQuery(BaseModel):
@@ -117,7 +110,7 @@ def _search(session: Session, query: TicketSearch, _caller: Caller) -> dict[str,
 
 
 def _summaries(session: Session, query: TicketSummaryQuery, _caller: Caller) -> list[TicketSummary]:
-    return ticket_summaries(session, SummaryFilters(**query.model_dump()))
+    return ticket_summaries(session, query)
 
 
 def _index(session: Session, query: ArtifactIndexQuery, _caller: Caller) -> dict[str, Any]:
@@ -149,6 +142,10 @@ def _artifact(session: Session, query: ArtifactDetailQuery, _caller: Caller) -> 
 
 def _visuals(session: Session, key: TicketKey, _caller: Caller) -> TicketVisuals:
     return ticket_visuals(session, key.resolve(session).id)
+
+
+def _criteria(session: Session, key: TicketKey, _caller: Caller) -> TicketCriteria:
+    return ticket_criteria(session, key.resolve(session))
 
 
 TICKET_LISTS = (
@@ -207,6 +204,17 @@ TICKET_LISTS = (
         unavailable_on={
             Transport.MCP: "capture ids for the page to draw; an agent reads the same kits "
             "through artifact_index and cannot look at the pictures",
+            Transport.CLI: "the CLI runs MCP's tools, which do not offer it",
+        },
+    ),
+    Operation(
+        id=OperationId.TICKET_CRITERIA,
+        effect=Effect.READ,
+        args=TicketKey,
+        handler=_criteria,
+        unavailable_on={
+            Transport.MCP: "the page's criteria card; an agent reads the same settlements "
+            "in its triage prompt and settles them with settle_criterion",
             Transport.CLI: "the CLI runs MCP's tools, which do not offer it",
         },
     ),

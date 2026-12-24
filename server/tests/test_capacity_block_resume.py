@@ -7,6 +7,7 @@ line, and it sat blocked for a person who had nothing to decide.
 
 from __future__ import annotations
 
+import logging
 from unittest.mock import patch
 
 import pytest
@@ -27,20 +28,22 @@ from loregarden.services.capacity_block_resume import (
     cleared_capacity_violations,
     resume_cleared_capacity_blocks,
 )
-from loregarden.services.gate_capacity import GateCapacityUnavailable
+from loregarden.services.gates.gate_capacity import GateCapacityUnavailable
 from loregarden.services.invariant_registry import CAPACITY_BLOCKS_RESUME, INVARIANTS
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.seed import seed_database
-from loregarden.services.stage_retry_budget import resolve_stage_retry_budget
-from loregarden.services.stage_transient_retry import (
+from loregarden.services.stages.stage_retry_budget import resolve_stage_retry_budget
+from loregarden.services.stages.stage_transient_retry import (
     count_transient_retries,
     record_transient_retry,
 )
 from sqlmodel import Session, select
 
 STAGE = "testing"
-SCHEDULE = "loregarden.services.capacity_block_resume.schedule_interrupted_resumes"
+RESUME_MODULE = "loregarden.services.capacity_block_resume"
+RESUME_LOGGER = RESUME_MODULE
+SCHEDULE = f"{RESUME_MODULE}.schedule_interrupted_resumes"
 
 
 @pytest.fixture
@@ -172,3 +175,44 @@ def test_a_stage_blocked_on_capacity_every_time_is_charged_each_resume(session):
     assert cleared_capacity_violations(session) == []
     session.refresh(ticket)
     assert ticket.state is TicketState.BLOCKED
+
+
+def test_a_cleared_block_no_violation_names_is_left_alone(session, caplog):
+    ticket = _block(session, message=_capacity_message())
+    assert cleared_capacity_violations(session), "the fixture's premise"
+
+    with caplog.at_level(logging.WARNING), patch(SCHEDULE) as schedule:
+        assert resume_cleared_capacity_blocks(session, []) == 0
+
+    schedule.assert_called_once_with([])
+    session.refresh(ticket)
+    assert ticket.state is TicketState.BLOCKED
+    assert count_transient_retries(session, ticket.id, STAGE) == 0
+    assert [r for r in caplog.records if r.name == RESUME_LOGGER] == []
+
+
+def test_a_block_the_requeue_cannot_plan_is_neither_charged_nor_resumed(session, caplog):
+    ticket = _block(session, message=_capacity_message())
+
+    with (
+        caplog.at_level(logging.WARNING),
+        patch(f"{RESUME_MODULE}.requeue_and_plan_resume", return_value=None),
+        patch(SCHEDULE) as schedule,
+    ):
+        assert resume_cleared_capacity_blocks(session, cleared_capacity_violations(session)) == 0
+
+    schedule.assert_called_once_with([])
+    assert count_transient_retries(session, ticket.id, STAGE) == 0
+    assert [r for r in caplog.records if r.name == RESUME_LOGGER] == []
+
+
+def test_a_resume_is_announced_once_naming_the_ticket(session, caplog):
+    ticket = _block(session, message=_capacity_message())
+
+    with caplog.at_level(logging.WARNING):
+        assert _resume(session) == 1
+
+    [record] = [r for r in caplog.records if r.name == RESUME_LOGGER]
+    assert record.levelno == logging.WARNING
+    assert "resumed 1 ticket(s)" in record.getMessage()
+    assert record.getMessage().endswith(ticket.id)

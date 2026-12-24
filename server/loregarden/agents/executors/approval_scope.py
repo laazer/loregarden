@@ -12,6 +12,11 @@ from loregarden.models.domain import Ticket, Workspace
 HOME_CHAT_STAGE_KEY = "home-chat"
 BRANCH_TRIAGE_STAGE_KEY = "branch-triage"
 
+#: Every stage key that names a chat turn rather than a workflow stage. A run
+#: under one of these is driven by `PermissionBridgeRunner` over pipes the
+#: spawning server owns, so no later server can adopt it (`run_reattach`).
+CHAT_SURFACE_STAGE_KEYS = frozenset({HOME_CHAT_STAGE_KEY, BRANCH_TRIAGE_STAGE_KEY, "triage"})
+
 
 @dataclass(frozen=True)
 class ApprovalScope:

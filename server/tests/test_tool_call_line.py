@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 from loregarden.models.domain.enums import CliAdapter
-from loregarden.services.run_log_stream import TOOL_RESULT_BLOCK, format_stream_payload
+from loregarden.services.runs.run_log_stream import TOOL_RESULT_BLOCK, format_stream_payload
 from loregarden.services.tool_call_line import (
     CALL_LINE_ADAPTERS,
     RESULT_FAILED,

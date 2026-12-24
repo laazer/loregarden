@@ -293,6 +293,7 @@ describe("files attached on Home reach the new session (AC6)", () => {
       "",
       ["att-trace.log"],
       undefined,
+      false,
     );
   });
 
@@ -552,6 +553,7 @@ describe("a failed hand-off is reported, kept and retried once (AC11)", () => {
       "",
       ["att-trace.log"],
       undefined,
+      false,
     ]);
   });
 

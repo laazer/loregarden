@@ -97,7 +97,7 @@ export function SharedFilesCard({ ticket }: { ticket: TicketDetail }) {
            is role="status" and not the error branch's role="alert" — and it is
            ahead of `claimed_paths === 0`, which it would otherwise fall through
            to and be read as "no collision". */
-        <div className="tlk-empty sfc-unavailable" role="status">
+        <div className="tlk-empty sfc-unavailable bud" role="status">
           Could not check which siblings share this ticket&apos;s files:{" "}
           {describeCauses(claims.data.drops)}.{" "}
           {claims.data.drops.sibling_enumeration_failed && ticket.parent_ticket_id ? (

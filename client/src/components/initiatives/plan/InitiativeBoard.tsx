@@ -400,7 +400,7 @@ export function InitiativeBoard({
           <p>
             {filtered
               ? "Nothing matches these filters."
-              : "No work items under this initiative's milestones yet. Scope a milestone in Ticket Studio and its tickets appear here."}
+              : "No work items under this initiative's milestones yet. Ask Baxter to plan a milestone and its tickets appear here once you create the plan."}
           </p>
           {filtered ? (
             <Button

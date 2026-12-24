@@ -5,11 +5,10 @@ from __future__ import annotations
 import json
 
 import pytest
-from loregarden.config import settings
 from loregarden.core.workflow_loader import MAX_INTENT_CHARS, expand_gate_checklist
 from loregarden.db.migration_utils import table_columns, table_exists
+from loregarden.db.versions import person_judged_criteria, person_judgment_roles_again
 from loregarden.db.versions.person_judged_criteria import (
-    ROLES,
     SKILL_SECTION,
     SKILL_SLUG,
     m_person_judged_criteria,
@@ -31,20 +30,34 @@ from loregarden.services.autopilot_sign_off import signer_for_gate
 from loregarden.services.criterion_check import check_criteria
 from loregarden.services.criterion_ledger import settle_person, settlements_of, unsettled
 from loregarden.services.criterion_review import gate_criteria_lines
-from loregarden.services.gate_approvals import create_workflow_gate_approval
-from loregarden.services.gate_prep import missing_review_kit
+from loregarden.services.gates.gate_approvals import create_workflow_gate_approval
+from loregarden.services.gates.gate_prep import missing_review_kit
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.person_gate import is_a_persons_gate, ticket_person_gate
 from loregarden.services.person_judgment import fact_problem, reason_problem
 from loregarden.services.review_kit import ingest_review_kit
-from loregarden.services.stage_verdict import collect_signals
+from loregarden.services.stages.stage_verdict import collect_signals
 from loregarden.services.workflow_service import resolve_ticket_stages, workflow_instance_for
 from loregarden.services.workflow_state import set_stage_status
 from loregarden.testing.factories import make_artifact
 from sqlalchemy import create_engine
 from sqlmodel import Session, select
-from tests.role_refresh_helpers import strip_role_marker
+from tests.role_refresh_helpers import seed_body, seed_path, strip_role_marker
 from tests.test_criterion_gate import CRITERIA, _met, _orch_run, _ticket_on
+
+#: Read through the module, which is what makes this file the behavioural pair
+#: for both migrations that refresh this table: `person_judged_criteria` owns
+#: it, and `person_judgment_roles_again` re-exports it to run the refresh a
+#: second time.
+ROLES = person_judged_criteria.ROLES
+
+
+def _seed(role_file: str) -> str:
+    """Kept as `_seed` because the behavioural map in
+    `tests/test_migration_seed_dir.py` calls `module._seed`; the setting it
+    resolves under now lives in one place."""
+    return seed_body(role_file)
+
 
 SIGN_OFF = {
     "exit_actions_enabled": True,
@@ -383,21 +396,23 @@ def test_the_checklist_quotes_the_point_of_the_ticket_not_its_whole_spec(db_sess
 
 
 def test_the_seeds_carry_what_the_migration_looks_for():
-    for role_file, marker in ROLES.values():
-        assert marker in (settings.agent_context_dir / role_file).read_text(encoding="utf-8")
-    skill = settings.agent_context_dir / "skills" / SKILL_SLUG / "SKILL.md"
+    for row in ROLES.values():
+        assert row.marker in seed_body(row.role_file)
+    skill = seed_path("skills") / SKILL_SLUG / "SKILL.md"
     assert SKILL_SECTION.strip() in skill.read_text(encoding="utf-8")
 
 
 def test_the_roles_and_skill_are_refreshed_once(isolated_db):
     with Session(isolated_db) as session:
-        for slug, (_, marker) in ROLES.items():
-            strip_role_marker(session, slug, marker)
+        for slug, row in ROLES.items():
+            strip_role_marker(session, slug, row.marker)
         session.add(Skill(slug=SKILL_SLUG, name="n", body="Old body.", built_in=True))
         session.commit()
     with isolated_db.begin() as conn:
+        # The real sequence: 20261125 writes the table, then 20261126 runs the
+        # same refresh again. Once across both, not twice.
         m_person_judged_criteria(conn)
-        m_person_judged_criteria(conn)
+        person_judgment_roles_again.m_person_judgment_roles_again(conn)
         assert {"judges", "person_ask"} <= table_columns(conn, "criterion_settlements")
     with Session(isolated_db) as session:
         skill = session.exec(select(Skill).where(Skill.slug == SKILL_SLUG)).one()

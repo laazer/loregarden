@@ -30,6 +30,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from loregarden.config import settings
+from loregarden.core.process_liveness import SendSignal, pid_alive
 from sqlmodel import Session
 
 logger = logging.getLogger(__name__)
@@ -53,6 +54,8 @@ class ProcessRow:
     pid: int
     uid: int
     command: str
+    #: 1 once whatever started it has exited and launchd adopted it; 0 when unknown.
+    ppid: int = 0
 
 
 @dataclass(frozen=True)
@@ -80,7 +83,6 @@ class OrphanSweep:
 
 
 ListProcesses = Callable[[], list[ProcessRow]]
-SendSignal = Callable[[int, int], None]
 
 
 def list_processes() -> list[ProcessRow]:
@@ -90,7 +92,7 @@ def list_processes() -> list[ProcessRow]:
     the one tick nobody could look.
     """
     result = subprocess.run(  # noqa: S603 - fixed argv, no shell
-        ["ps", "axww", "-o", "pid=,uid=,command="],  # noqa: S607 - ps is on every POSIX PATH
+        ["ps", "axww", "-o", "pid=,ppid=,uid=,command="],  # noqa: S607 - ps is on every POSIX PATH
         capture_output=True,
         text=True,
         check=False,
@@ -100,9 +102,13 @@ def list_processes() -> list[ProcessRow]:
         raise RuntimeError(f"ps exited {result.returncode}: {result.stderr.strip()}")
     rows: list[ProcessRow] = []
     for line in result.stdout.splitlines():
-        parts = line.split(None, 2)
-        if len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit():
-            rows.append(ProcessRow(pid=int(parts[0]), uid=int(parts[1]), command=parts[2]))
+        parts = line.split(None, 3)
+        if len(parts) == 4 and all(part.isdigit() for part in parts[:3]):
+            rows.append(
+                ProcessRow(
+                    pid=int(parts[0]), ppid=int(parts[1]), uid=int(parts[2]), command=parts[3]
+                )
+            )
     return rows
 
 
@@ -138,9 +144,13 @@ def _running_paths(command: str) -> list[str]:
 def deleted_holder(command: str, roots: frozenset[str]) -> str:
     """The deleted ``loregarden-*`` temp directory ``command`` runs from, or ""."""
     for path in _running_paths(command):
-        # Every occurrence, not the first: a path can pass through another
-        # `loregarden-*` directory that is not under a temp root on its way to
-        # the holder (the pre-push hook's own `loregarden-pytest-*` run root).
+        # Every occurrence, not the first, and a live one does not end the scan:
+        # a path can pass through another `loregarden-*` directory on its way to
+        # the holder, and that outer one is often still there. The pre-push
+        # hook's run root is `$TMPDIR/loregarden-pytest-*`, so on macOS, where
+        # `$TMPDIR` is itself a temp root, every holder a test makes beneath it
+        # sits under a live `loregarden-*` directory. Stopping at the first one
+        # would leave exactly the leak this sweep exists for unjudged.
         for marker in re.finditer(re.escape(f"/{HOLDER_PREFIX}"), path):
             head = path[: marker.start()]
             if not _is_temp_root(head, roots):
@@ -149,27 +159,22 @@ def deleted_holder(command: str, roots: frozenset[str]) -> str:
             holder = f"{head}/{name}"
             if name != HOLDER_PREFIX and Path(head).is_dir() and not Path(holder).exists():
                 return holder
-            break
     return ""
 
 
-def _alive(pid: int, send_signal: SendSignal) -> bool:
-    try:
-        send_signal(pid, 0)
-    except (
-        ProcessLookupError
-    ):  # silent-ok: ESRCH is the probe's answer, "no such process", not a failure
-        return False
-    return True
-
-
-def _stop(
+def stop_processes(
     targets: Iterable[tuple[ProcessRow, str]],
     *,
     send_signal: SendSignal,
     grace_seconds: float,
     sweep: OrphanSweep,
 ) -> None:
+    """SIGTERM each target, SIGKILL whatever outlives the grace window; record both on ``sweep``.
+
+    ``holder`` is the evidence each target is judged on, named in the report:
+    a deleted temp checkout here, a worktree no run holds in
+    `orphaned_run_processes`.
+    """
     signalled: list[tuple[ProcessRow, str]] = []
     for row, holder in targets:
         try:
@@ -183,11 +188,11 @@ def _stop(
             continue
         signalled.append((row, holder))
     deadline = time.monotonic() + grace_seconds
-    while time.monotonic() < deadline and any(_alive(r.pid, send_signal) for r, _ in signalled):
+    while time.monotonic() < deadline and any(pid_alive(r.pid, send_signal) for r, _ in signalled):
         time.sleep(_POLL_SECONDS)
     for row, holder in signalled:
         killed = False
-        if _alive(row.pid, send_signal):
+        if pid_alive(row.pid, send_signal):
             try:
                 send_signal(row.pid, signal.SIGKILL)
                 killed = True
@@ -228,7 +233,7 @@ def reap_orphaned_temp_processes(
     ]
     if not targets:
         return sweep
-    _stop(targets, send_signal=send_signal, grace_seconds=grace_seconds, sweep=sweep)
+    stop_processes(targets, send_signal=send_signal, grace_seconds=grace_seconds, sweep=sweep)
     for stopped in sweep.stopped:
         logger.warning(
             "Stopped pid %s, left running from deleted %s%s: %s",

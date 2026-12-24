@@ -230,7 +230,7 @@ repo="$(basename "$(git rev-parse --show-toplevel 2>/dev/null || pwd)")"
 branch="$(git branch --show-current 2>/dev/null || true)"
 # Where it runs: the branch alone when the worktree is named after it (the
 # usual case — "lg-x-e33a13@claude/lg-x-e33a13" said one thing twice), else
-# worktree@branch. services/capacity_label.py reads both forms back.
+# worktree@branch. services/capacity/capacity_label.py reads both forms back.
 if [ -z "$branch" ]; then
   place="$repo"
 elif [ "${branch##*/}" = "$repo" ]; then

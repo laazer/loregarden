@@ -12,10 +12,10 @@ Three steps, in an order that never strands anything:
    commits are throwaway, and that function records an integration branch's
    removal in the branch-move ledger).
 3. **The rows.** Every row that names the tickets, found by walking the schema's
-   own foreign keys (`purge_ticket_rows`). `TicketService.delete_ticket` keeps
-   a hand list of owned tables, and a ticket that ran a whole workflow has rows
-   in a dozen tables that list does not name (worktrees, leases, criteria,
-   claims), so it would refuse on the first foreign key it missed.
+   own foreign keys (`tickets.ticket_rows.purge_ticket_rows`, which
+   `TicketService.delete_ticket` uses too). A pending card on them (a block
+   decision, a rework pause, a gate) is closed first, as ignored with the
+   reason and announced, so the inbox drops it rather than losing it silently.
 
 A step that fails stops the purge before the rows go: deleting the ticket while
 its checkout is still on disk would orphan the checkout with no row naming it.
@@ -25,13 +25,12 @@ next reconciliation pass tries again.
 
 from __future__ import annotations
 
-from collections import defaultdict, deque
-from collections.abc import Iterable
 from dataclasses import dataclass
 
-from loregarden.db.session import driver_transaction_open
 from loregarden.models.domain import (
     AgentRun,
+    Approval,
+    ApprovalStatus,
     Ticket,
     Workspace,
     WorkspaceCanaryRun,
@@ -39,21 +38,14 @@ from loregarden.models.domain import (
 from loregarden.models.domain.status_groups import UNFINISHED_RUN_STATUSES
 from loregarden.services.branch_names import resolve_ticket_branch
 from loregarden.services.branch_triage_service import delete_branch
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
+from loregarden.services.stale_stage_cards import announce_closed, close_card
 from loregarden.services.target_branch import integration_branch_for
+from loregarden.services.tickets.ticket_rows import purge_ticket_rows
 from loregarden.services.workspace_paths import resolve_workspace_root
 from loregarden.services.worktree_lifecycle import canary_keep_reason, retire_worktree
 from loregarden.services.worktree_service import WorktreeService
-from sqlalchemy import Column, ColumnClause, Integer, Table, literal_column, text, update
-from sqlalchemy import delete as sql_delete
-from sqlalchemy import select as sql_select
-from sqlmodel import Session, SQLModel, col, select
-
-#: Bound parameters per statement, well under SQLite's variable limit.
-_CHUNK = 500
-_TICKETS = "tickets"
-#: SQLite's implicit row id: one identity for every table, whatever its key.
-_ROWID: ColumnClause[int] = literal_column("rowid", Integer)
+from sqlmodel import Session, col, select
 
 
 @dataclass(frozen=True)
@@ -61,6 +53,16 @@ class PurgeOutcome:
     ok: bool
     #: Why it did not finish; empty when it did.
     detail: str = ""
+
+
+def unpurged_note(run: WorkspaceCanaryRun) -> str:
+    """Why a finished canary's tickets are still there, or "" when they are gone or going."""
+    if not run.purge_error:
+        return ""
+    return (
+        f" Its tickets are not removed yet: {run.purge_error}. The reconciliation pass "
+        "retries the removal."
+    )
 
 
 def canary_tickets(session: Session, run: WorkspaceCanaryRun) -> list[Ticket]:
@@ -137,8 +139,26 @@ def _remove_branches(
     return errors
 
 
+def _close_pending_cards(session: Session, run: WorkspaceCanaryRun, ticket_ids: list[str]) -> None:
+    pending = session.exec(
+        select(Approval).where(
+            col(Approval.ticket_id).in_(ticket_ids), Approval.status == ApprovalStatus.PENDING
+        )
+    ).all()
+    why = (
+        f"The {run.night} nightly canary's tickets were removed; nothing waits on this card. "
+        "What the canary found is on its row and in the doctor."
+    )
+    for card in pending:
+        close_card(session, card, why)
+    if pending:
+        session.commit()
+        for card in pending:
+            announce_closed(session, card)
+
+
 def purge_canary(session: Session, run: WorkspaceCanaryRun) -> PurgeOutcome:
-    """Remove a passed canary's checkouts, branches and ticket rows."""
+    """Remove a finished canary's checkouts, branches, pending cards and ticket rows."""
     workspace = session.get(Workspace, run.workspace_id)
     if workspace is None:
         return PurgeOutcome(False, f"workspace {run.workspace_id} no longer exists")
@@ -156,139 +176,6 @@ def purge_canary(session: Session, run: WorkspaceCanaryRun) -> PurgeOutcome:
         errors = _remove_branches(session, workspace, root, tickets)
     if errors:
         return PurgeOutcome(False, "; ".join(errors))
+    _close_pending_cards(session, run, ids)
     purge_ticket_rows(session, ids)
     return PurgeOutcome(True)
-
-
-# ---- rows ----------------------------------------------------------------
-
-
-def _references() -> dict[str, list[tuple[Table, Column, Column]]]:
-    """Referenced table name -> (referencing table, its column, the column it names)."""
-    refs: dict[str, list[tuple[Table, Column, Column]]] = defaultdict(list)
-    for table in SQLModel.metadata.sorted_tables:
-        for fk in table.foreign_keys:
-            refs[fk.column.table.name].append((table, fk.parent, fk.column))
-    return refs
-
-
-def _chunks(values: Iterable, size: int = _CHUNK) -> Iterable[list]:
-    batch: list = []
-    for value in values:
-        batch.append(value)
-        if len(batch) == size:
-            yield batch
-            batch = []
-    if batch:
-        yield batch
-
-
-def _values(session: Session, table: Table, column: Column, rowids: set[int]) -> set:
-    found: set = set()
-    for batch in _chunks(rowids):
-        found.update(
-            session.connection()
-            .execute(sql_select(table.c[column.name]).where(_ROWID.in_(batch)))
-            .scalars()
-        )
-    found.discard(None)
-    return found
-
-
-def _rowids(session: Session, table: Table, column: Column, values: set) -> set[int]:
-    found: set[int] = set()
-    for batch in _chunks(values):
-        found.update(
-            session.connection()
-            .execute(sql_select(_ROWID).select_from(table).where(table.c[column.name].in_(batch)))
-            .scalars()
-        )
-    return found
-
-
-@dataclass
-class _Plan:
-    deletes: dict[str, set[int]]
-    #: (table, column, values): references to null out instead of deleting.
-    nulls: list[tuple[Table, Column, set]]
-
-
-def _plan(session: Session, ticket_ids: list[str]) -> _Plan:
-    """Every row to delete, and every reference to clear, for ``ticket_ids``.
-
-    - A row naming a canary ticket in its ``ticket_id`` is the ticket's own:
-      deleted. `TicketService.delete_ticket` draws the same line.
-    - A row naming a deleted row through a NOT NULL column cannot outlive it: deleted.
-    - A row naming one through any other nullable column is somebody else's (a
-      lane's ``current_run_id``, a chat's ``feature_ticket_id``, a survey's
-      ``carrier_ticket_id``): the reference is cleared.
-    - Another *ticket* is never deleted: a ticket filed from a canary run keeps
-      its row with the reference cleared, and a NOT NULL one refuses the purge.
-    """
-    refs = _references()
-    tickets = SQLModel.metadata.tables[_TICKETS]
-    plan = _Plan(deletes=defaultdict(set), nulls=[])
-    queue: deque[tuple[Table, set[int]]] = deque(
-        [(tickets, _rowids(session, tickets, tickets.c.id, set(ticket_ids)))]
-    )
-    while queue:
-        table, rowids = queue.popleft()
-        new = rowids - plan.deletes[table.name]
-        if not new:
-            continue
-        plan.deletes[table.name] |= new
-        for child, column, referenced in refs[table.name]:
-            values = _values(session, table, referenced, new)
-            if not values:
-                continue
-            if child.name == _TICKETS:
-                if not column.nullable:
-                    raise ValueError(
-                        f"tickets.{column.name} names a canary row and cannot be cleared"
-                    )
-                plan.nulls.append((child, column, values))
-            elif not column.nullable or (table.name == _TICKETS and column.name == "ticket_id"):
-                queue.append((child, _rowids(session, child, column, values)))
-            else:
-                plan.nulls.append((child, column, values))
-    return plan
-
-
-def purge_ticket_rows(session: Session, ticket_ids: list[str]) -> None:
-    """Delete ``ticket_ids`` and every row the schema says belongs to them, atomically.
-
-    Foreign keys are deferred to the commit (``PRAGMA defer_foreign_keys``, which
-    SQLite resets at every commit or rollback), so the delete order inside the
-    transaction does not matter and a row the plan missed fails the commit
-    instead of being left dangling. Raises on that failure, rolled back.
-    """
-    if not ticket_ids:
-        return
-    session.flush()
-    try:
-        connection = session.connection()
-        # pysqlite opens its transaction lazily, at the first DML, and the pragma
-        # only lasts as long as the transaction it is set in: set outside one, it
-        # is gone before the first DELETE.
-        if not driver_transaction_open(connection):
-            connection.exec_driver_sql("BEGIN")
-        connection.execute(text("PRAGMA defer_foreign_keys = ON"))
-        plan = _plan(session, ticket_ids)
-        deleted = plan.deletes
-        tickets = SQLModel.metadata.tables[_TICKETS]
-        doomed_tickets = deleted.get(_TICKETS, set())
-        for table, column, values in plan.nulls:
-            for batch in _chunks(values):
-                statement = update(table).where(table.c[column.name].in_(batch))
-                if table is tickets:
-                    statement = statement.where(_ROWID.not_in(list(doomed_tickets)))
-                session.connection().execute(statement.values({column.name: None}))
-        for name, rowids in deleted.items():
-            table = SQLModel.metadata.tables[name]
-            for batch in _chunks(rowids):
-                session.connection().execute(sql_delete(table).where(_ROWID.in_(batch)))
-        session.commit()
-    except Exception:
-        session.rollback()
-        raise
-    session.expire_all()

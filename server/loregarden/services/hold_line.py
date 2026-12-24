@@ -250,13 +250,23 @@ def _clause_for(child: HeldChild, slugs: dict[str, str]) -> _Clause | None:
     )
 
 
+#: How actionable each reason is, lowest first (`_sort_key`).
+_RANK = {
+    UnmetReason.NOT_LANDED: 0,
+    UnmetReason.NOT_ON_BASE: 1,
+    UnmetReason.NOT_DONE: 2,
+}
+
+
 def _sort_key(entry: UnmetPrerequisite, slugs: dict[str, str]) -> tuple[int, str]:
     """Actionable first, then plain code-point order on the name as rendered.
 
     NOT_LANDED leads because an operator clears it with one command, while
-    NOT_DONE clears itself when ordering runs the prerequisite.
+    NOT_DONE clears itself when ordering runs the prerequisite. NOT_ON_BASE
+    sits between them (826): less actionable than a landing one command
+    clears, further along than a prerequisite nobody has started.
     """
-    actionable = 0 if entry.reason is UnmetReason.NOT_LANDED else 1
+    actionable = _RANK.get(entry.reason, len(_RANK))
     return actionable, _name(entry, slugs)
 
 
@@ -287,6 +297,16 @@ def _why(entry: UnmetPrerequisite) -> str:
         return (
             f"{entry.ticket.state.value}, not landed on {entry.target}; "
             f"land it: loregarden_land_ticket {entry.ticket.external_id}"
+        )
+    if entry.reason is UnmetReason.NOT_ON_BASE:
+        # No remedy rides along: `loregarden_land_ticket` does not publish to a
+        # base, and the publish sweep (`unpublished_trees`, a registered
+        # invariant with an automatic repair) clears this one by itself. Its
+        # cadence is deliberately not named — that would hardcode
+        # RETRY_AFTER_SECONDS in a string nothing pins to the constant.
+        return (
+            f"{entry.ticket.state.value}, landed on {entry.ticket.landed_branch}, "
+            f"not published to {entry.target}; its tree's publish is what delivers it"
         )
     return entry.ticket.state.value
 

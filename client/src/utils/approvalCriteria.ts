@@ -74,10 +74,28 @@ export function siblingOverlapWaitsOn(approval: Approval): string[] | null {
   }
 }
 
+/**
+ * Whether a sibling-overlap park was raised because the check could not run.
+ *
+ * Such a park names no sibling (`sibling_overlap_park._park_unavailable`), so
+ * there is nothing to wait for and rejecting it holds the stage blocked
+ * (`CHECK_UNAVAILABLE_HOLD`). An unreadable payload is not this: it says nothing.
+ */
+export function siblingOverlapCheckUnavailable(approval: Approval): boolean {
+  if (approval.kind !== "stage_park" || approval.tool_name !== "sibling_overlap") return false;
+  try {
+    const payload = JSON.parse(approval.tool_input_json || "{}") as { sibling_external_ids?: unknown };
+    return Array.isArray(payload.sibling_external_ids) && payload.sibling_external_ids.length === 0;
+  } catch {
+    // silent-ok: an unreadable payload keeps the Wait label, and the impact text says what the park is
+    return false;
+  }
+}
+
 /** What rejecting a park does, in the words its button uses. */
 export function parkRejectLabel(approval: Approval): string {
   const waitsOn = siblingOverlapWaitsOn(approval);
-  if (waitsOn === null) return "Leave parked";
+  if (waitsOn === null || siblingOverlapCheckUnavailable(approval)) return "Leave parked";
   if (waitsOn.length === 1) return `Wait for ${waitsOn[0]}`;
   return waitsOn.length > 1 ? `Wait for ${waitsOn.length} siblings` : "Wait for siblings";
 }

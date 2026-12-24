@@ -70,20 +70,17 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
+from loregarden.services import tree_delivery
 from loregarden.services.artifact_service import block_ticket_for_unresolved_blocker
 from loregarden.services.block_repair import repair_turns_spent
 from loregarden.services.canary_guard import canary_refusal
-from loregarden.services.git_automation_config import resolve_git_automation
+from loregarden.services.git.git_automation_config import resolve_git_automation
 from loregarden.services.land_ticket import LandResult, LandSkip, land_ticket
 from loregarden.services.land_verification import LAND_BLOCK_LEAD, VerifyOutcome
 from loregarden.services.orchestrator_decisions import record_orchestrator_decision
 from loregarden.services.repair_brief import arm_repair_turn
-from loregarden.services.target_branch import subtree_root
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
-from loregarden.services.tree_publish_scheduler import (
-    publish_and_settle,
-    schedule_tree_publish,
-)
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tree_publish_scheduler import publish_and_settle
 from loregarden.services.workflow_service import (
     resolve_ticket_stages,
     resolve_ticket_transitions,
@@ -157,9 +154,8 @@ def _land_unless_blocked(
             return False
         if result.skipped is None:
             # Work just landed on the tree's integration branch: publish the tree
-            # now rather than when its root completes (958). Off the landing's
-            # thread, since pushing runs the pre-push suite.
-            schedule_tree_publish(subtree_root(session, ticket).id, workspace.id)
+            # now rather than when its root completes (958).
+            tree_delivery.landed(session, ticket, workspace)
         return True
 
     refusal = None
@@ -434,13 +430,5 @@ def _publish(session: Session, ticket: Ticket, result: LandResult) -> None:
         EventType.TICKET_LANDED,
         workspace_id=ticket.workspace_id,
         ticket_id=ticket.id,
-        payload={
-            "ok": result.ok,
-            "branch": result.branch,
-            "target": result.target,
-            "landed_sha": result.landed_sha,
-            "skipped": result.skipped.value if result.skipped else "",
-            "conflicted_files": list(result.conflicted_files),
-            "detail": result.detail,
-        },
+        payload=result.payload(),
     )

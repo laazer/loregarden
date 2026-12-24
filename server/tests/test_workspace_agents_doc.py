@@ -13,6 +13,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from loregarden.cli.main import build_parser
 from loregarden.mcp.tool_ids import McpTool
 from tests.repo_paths import REPO_ROOT
 
@@ -210,7 +211,8 @@ def test_the_block_sends_merges_through_the_queue_with_the_workspaces_slug(tmp_p
     assert f"{cli} mcp call loregarden_enqueue_merge pr_number=<n> workspace_slug=blobert" in text
     assert f"{cli} merge-queue wait <entry-id>" in text
     # The wait it names is a real subcommand, not prose that drifted from the CLI.
-    result = subprocess.run(
-        [str(cli), "merge-queue", "wait", "--help"], capture_output=True, text=True, check=False
-    )
-    assert result.returncode == 0, result.stderr
+    # Parsed in-process: `loregarden-cli.sh` execs `uv run loregarden`, which is
+    # `build_parser`, and spawning it cost a cold import of the whole package
+    # (3.4 s on CI, 5.8 s on a loaded runner, past the per-test ceiling).
+    args = build_parser().parse_args(["merge-queue", "wait", "entry-id"])
+    assert args.run.__module__ == "loregarden.cli.merge_queue"

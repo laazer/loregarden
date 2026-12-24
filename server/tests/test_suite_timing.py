@@ -472,6 +472,193 @@ def test_a_run_with_no_server_shards_has_nothing_to_hold(tmp_path):
     assert timing.main(["ceiling", "--profiles", str(tmp_path)]) == 0
 
 
+# -- the ceiling at a fast runner's speed -------------------------------------------
+
+SHARDS = 4
+
+
+def _shard_files(shard: int, scale: float) -> dict[str, float]:
+    return {f"tests/test_s{shard}_{n}.py": 10.0 * (n + 1) * scale for n in range(12)}
+
+
+def _main_run(scale: float = 1.0, bench_ms: float | None = None) -> dict[str, dict]:
+    """A run of four server shards, every file `scale` times its fast-runner time."""
+    run = {}
+    for shard in range(1, SHARDS + 1):
+        profile = _profile(_shard_files(shard, scale))
+        if bench_ms is not None:
+            profile[timing.server_ceiling.SHARD_RUNNER] = {"version": 1, "ms": bench_ms}
+        run[f"server-{shard}.json"] = profile
+    run["client.json"] = _profile({f"src/{n}.test.ts": 5.0 * (n + 1) for n in range(12)}, "client")
+    return run
+
+
+def _store_main(github: FakeGitHub, tmp_path: Path, mains: list[dict[str, dict]]) -> dict:
+    """Store main's baseline from `mains`, oldest first, the last one this push's."""
+    for n, run in enumerate(mains[:-1]):
+        github.add(timing.PROFILES_ARTIFACT, "main", run, run_id=100 + n)
+    baseline = tmp_path / "baseline" / timing.BASELINE_FILE
+    current = str(_write(tmp_path / "m", mains[-1]))
+    argv = ["baseline", "--repo", REPO, "--run-id", "1", "--current", current]
+    with github.patched():
+        assert timing.main([*argv, "--work", str(tmp_path / "w1"), "--out", str(baseline)]) == 0
+    stored = json.loads(baseline.read_text())
+    github.add(timing.BASELINE_ARTIFACT, "main", {timing.BASELINE_FILE: stored})
+    return stored
+
+
+def _downloaded_shards(
+    root: Path, minutes: float, scale: float, bench_ms: float | None = None
+) -> Path:
+    """What the ceiling step downloads: each shard's profile, wall time and benchmark."""
+    for shard in range(1, SHARDS + 1):
+        directory = root / f"profile-server-{shard}"
+        directory.mkdir(parents=True)
+        profile = _profile(_shard_files(shard, scale))
+        (directory / timing.SERVER_PROFILE).write_text(json.dumps(profile))
+        (directory / timing.SERVER_WALL).write_text(json.dumps({"wall_seconds": minutes * 60}))
+        if bench_ms is not None:
+            bench = {"version": 1, "ms": bench_ms}
+            (directory / timing.server_ceiling.SHARD_BENCH_FILE).write_text(json.dumps(bench))
+    return root
+
+
+def _ceiling_at_fast_runner(github: FakeGitHub, tmp_path: Path, shards: Path) -> int:
+    argv = ["ceiling", "--profiles", str(shards), "--repo", REPO, "--work", str(tmp_path / "c")]
+    with github.patched():
+        return timing.main(argv)
+
+
+# Main's shards drew fast runners and slow ones (1.45x), six slow runs in ten.
+MIXED_MAIN = [_main_run(s) for s in (1.45, 1.0, 1.45, 1.45, 1.0, 1.45, 1.0, 1.45, 1.0, 1.45)]
+
+
+def test_the_baseline_keeps_each_file_s_time_on_a_fast_runner(tmp_path):
+    """Slow runners were most of main's draws; the median is theirs, the stored time is not."""
+    stored = _store_main(FakeGitHub(), tmp_path, MIXED_MAIN)
+    server = stored["suites"]["server"]
+    assert server["fast_files"] == {
+        path: seconds
+        for shard in range(1, SHARDS + 1)
+        for path, seconds in _shard_files(shard, 1.0).items()
+    }
+    assert server["files"]["tests/test_s1_0.py"] == pytest.approx(14.5)
+
+
+def test_a_suite_on_slow_runners_is_held_at_a_fast_runner_s_time(tmp_path, capsys):
+    """33 minutes as it ran, on four runners 1.45x slow: 22.8 at a fast runner's speed."""
+    github = FakeGitHub()
+    _store_main(github, tmp_path, MIXED_MAIN)
+    shards = _downloaded_shards(tmp_path / "dl", 8.25, 1.45)
+    assert _ceiling_at_fast_runner(github, tmp_path, shards) == 0
+    out = capsys.readouterr().out
+    assert "profile-server-1: 8.2 min as it ran, 5.7 at a fast runner (files took 1.45x" in out
+    assert "all 4 shards: 22.8 min at a fast runner (ceiling 30" in out
+
+
+def test_a_suite_that_grew_fails_the_ceiling_on_fast_runners(tmp_path, capsys):
+    github = FakeGitHub()
+    _store_main(github, tmp_path, MIXED_MAIN)
+    shards = _downloaded_shards(tmp_path / "dl", 8.0, 1.0)
+    assert _ceiling_at_fast_runner(github, tmp_path, shards) == 1
+    assert "the whole suite took 32.0 min over 4 shards at a fast runner" in capsys.readouterr().out
+
+
+def test_a_slowdown_past_every_runner_counts_as_growth(tmp_path, capsys):
+    """Every file 2x: past the slowest runner measured, so only 1.6x of it is the runner."""
+    github = FakeGitHub()
+    _store_main(github, tmp_path, MIXED_MAIN)
+    shards = _downloaded_shards(tmp_path / "dl", 13.0, 2.0)
+    assert _ceiling_at_fast_runner(github, tmp_path, shards) == 1
+    out = capsys.readouterr().out
+    assert "files took 2.00x a fast runner's time over 12 files (clamped" in out
+    assert "the whole suite took 32.5 min" in out
+
+
+def test_a_shard_is_never_read_as_faster_than_a_fast_runner(tmp_path, capsys):
+    github = FakeGitHub()
+    _store_main(github, tmp_path, MIXED_MAIN)
+    shards = _downloaded_shards(tmp_path / "dl", 7.0, 0.9)
+    assert _ceiling_at_fast_runner(github, tmp_path, shards) == 0
+    assert "7.0 min as it ran, 7.0 at a fast runner" in capsys.readouterr().out
+
+
+# Main's benchmark tracked its runners: 1000ms on fast ones, 1450ms on slow ones.
+BENCHED_MAIN = [_main_run(s, 1000 * s) for s in (1.45, 1.0, 1.45, 1.0, 1.45, 1.0, 1.45, 1.0)]
+
+
+def test_a_shard_slower_than_its_benchmark_allows_counts_the_rest_as_growth(tmp_path, capsys):
+    """Files 1.45x on a runner the benchmark reads as fast: the change, not the runner."""
+    github = FakeGitHub()
+    stored = _store_main(github, tmp_path, BENCHED_MAIN)
+    assert len(stored["suites"]["server"][timing.server_ceiling.SHARD_RUNNER]["ratios"]) == 32
+    shards = _downloaded_shards(tmp_path / "dl", 9.0, 1.45, bench_ms=1000)
+    assert _ceiling_at_fast_runner(github, tmp_path, shards) == 1
+    out = capsys.readouterr().out
+    assert "allows files up to 1.10x, and they took 1.45x, so the difference counts" in out
+    assert "the whole suite took 32.7 min over 4 shards at a fast runner" in out
+
+
+def test_a_slow_runner_its_benchmark_confirms_passes(tmp_path, capsys):
+    github = FakeGitHub()
+    _store_main(github, tmp_path, BENCHED_MAIN)
+    shards = _downloaded_shards(tmp_path / "dl", 8.25, 1.45, bench_ms=1450)
+    assert _ceiling_at_fast_runner(github, tmp_path, shards) == 0
+    # Main's benchmark median sits between its fast and slow runners.
+    assert "runner benchmark 1.18x main's agrees" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("stored_baseline", "said"),
+    [
+        (None, "main has stored no baseline yet"),
+        ({}, "main's stored baseline predates fast-runner times"),
+    ],
+)
+def test_without_fast_runner_times_the_walls_are_held_as_they_ran(
+    tmp_path, capsys, stored_baseline, said
+):
+    github = FakeGitHub()
+    if stored_baseline is not None:
+        stale = {"suites": {"server": {"files": {}, "runs": []}}}
+        github.add(timing.BASELINE_ARTIFACT, "main", {timing.BASELINE_FILE: stale})
+    shards = _downloaded_shards(tmp_path / "dl", 8.25, 1.45)
+    assert _ceiling_at_fast_runner(github, tmp_path, shards) == 1
+    out = capsys.readouterr().out
+    assert f"::warning title=Server wall time::held as they ran: {said}" in out
+    assert "the whole suite took 33.0 min over 4 shards as they ran" in out
+
+
+def test_github_not_answering_holds_the_walls_as_they_ran(tmp_path, capsys):
+    def refuse(path: str):
+        raise timing.CannotTell(f"gh api {path}: HTTP 502")
+
+    shards = _downloaded_shards(tmp_path / "dl", 8.25, 1.45)
+    argv = ["ceiling", "--profiles", str(shards), "--repo", REPO, "--work", str(tmp_path / "c")]
+    with mock.patch.object(timing, "read_api", refuse):
+        assert timing.main(argv) == 1
+    assert "held as they ran: could not read main's baseline: gh api" in capsys.readouterr().out
+
+
+def test_a_run_records_each_server_shard_s_benchmark_in_its_profile(tmp_path, capsys):
+    root = _downloaded(tmp_path / "dl")
+    bench = {"version": 1, "ms": 700, "rounds": [700], "workers": 3}
+    (root / "profile-server-1" / timing.server_ceiling.SHARD_BENCH_FILE).write_text(
+        json.dumps(bench)
+    )
+    out = tmp_path / "run"
+    argv = ["collect", "--profiles", str(root), "--client-root", "/w/client", "--out", str(out)]
+    assert timing.main(argv) == 0
+    first = json.loads((out / "server-1.json").read_text())
+    second = json.loads((out / "server-2.json").read_text())
+    assert first[timing.server_ceiling.SHARD_RUNNER] == {"version": 1, "ms": 700}
+    assert timing.server_ceiling.SHARD_RUNNER not in second
+    assert "::warning title=Server timing::profile-server-2: no runner benchmark" in (
+        capsys.readouterr().out
+    )
+    assert "runner" not in first
+
+
 # -- the workflow -------------------------------------------------------------------
 
 
@@ -507,7 +694,15 @@ def test_both_suites_upload_their_timings_on_every_run(jobs):
     assert server["with"]["path"].split() == [
         f".profile/{timing.SERVER_PROFILE}",
         f".profile/{timing.SERVER_WALL}",
+        f".profile/{timing.server_ceiling.SHARD_BENCH_FILE}",
+        f".profile/{timing.server_ceiling.SHARD_MACHINE_FILE}",
     ]
+    names = [step.get("name") for step in jobs["server-tests"]["steps"]]
+    assert names.index("Runner benchmark") < names.index("Pytest")
+    shard_bench = _step(jobs["server-tests"], "Runner benchmark")
+    assert shard_bench["continue-on-error"] is True
+    assert f"> ../.profile/{timing.server_ceiling.SHARD_BENCH_FILE}" in shard_bench["run"]
+    assert f"> ../.profile/{timing.server_ceiling.SHARD_MACHINE_FILE}" in shard_bench["run"]
     pytest_step = _step(jobs["server-tests"], "Pytest")["run"]
     assert f"> ../.profile/{timing.SERVER_WALL}" in pytest_step
     assert pytest_step.rstrip().endswith("exit $code")
@@ -531,6 +726,7 @@ def test_the_named_check_records_every_run_and_compares_only_pull_requests(jobs)
     ceiling = _step(job, "Server wall time (30-minute ceiling)")
     assert ceiling["if"] == "${{ !cancelled() }}"
     assert "suite_timing.py ceiling" in ceiling["run"]
+    assert '--repo "$GITHUB_REPOSITORY" --work .timing/ceiling' in ceiling["run"]
 
 
 # -- tests near the per-test ceiling -------------------------------------------------

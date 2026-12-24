@@ -51,7 +51,8 @@ import sys
 from unittest.mock import patch
 
 from loregarden.models.domain.enums import MemoryStoreKind, MemoryStoreState
-from loregarden.services.memory_store import AgentMemoryService, ObsidianMemoryStore
+from loregarden.services.memory_service import AgentMemoryService
+from loregarden.services.memory_store import ObsidianMemoryStore
 from loregarden.services.term_overlap import DEFAULT_FLOOR, select_terms, terms
 from tests.mcp_helpers import call_mcp
 from tests.test_memory_term_cap import HUGE, _cap, _query, _service
@@ -288,7 +289,7 @@ def test_a_vault_only_install_reports_the_same_reduction(tmp_path):
         ticket_id="t-1", workspace_slug="loregarden", title="wordaa00000 post", body="b"
     )
 
-    answer = service.search(_query(), workspace_slug="loregarden", limit=5)
+    answer = service.search(_query(), workspace_slugs=["loregarden"], limit=5)
 
     assert answer["basis"].legs[MemoryStoreKind.GRAPH.value] is MemoryStoreState.UNCONFIGURED
     assert answer["basis"].dropped_terms, (

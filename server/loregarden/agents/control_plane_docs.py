@@ -31,7 +31,7 @@ from functools import cache
 from pathlib import Path
 
 from loregarden.config import settings
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 
 logger = logging.getLogger(__name__)
 

@@ -366,6 +366,10 @@ test("the active-route marker is inside the list that now clips its overflow", a
 
 // AC6 — names stay in the accessibility tree, and no tab stop is added.
 
+// 80 sequential `user.tab()` presses are event-loop bound like the rest of
+// this file (see the file-level comment), but there are far more of them
+// here than in any other test in it, so the file's already-raised 20s budget
+// is not enough margin under a loaded machine. Its own explicit timeout.
 test("a scrolling list adds no tab stop and traps no focus", async () => {
   const user = userEvent.setup();
   const { nav } = await renderLoadedSidebar();
@@ -395,7 +399,7 @@ test("a scrolling list adds no tab stop and traps no focus", async () => {
   // wraps rather than leaving because the rail is the only thing rendered here.
   await user.tab();
   expect(document.activeElement).toBe(stops[0]);
-});
+}, 60_000);
 
 test("entry names inside a scrolling list are still text in the row", async () => {
   const { nav } = await renderLoadedSidebar();
