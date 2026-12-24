@@ -22,6 +22,8 @@ a wrong "it does not" costs a wait.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 from loregarden.models.domain import (
     AgentRun,
     OrchestrationDriver,
@@ -33,17 +35,28 @@ from loregarden.services.runs.run_reattach import surviving_runs
 from sqlmodel import Session
 
 
-def restart_cuts_nothing_short(
+@dataclass(frozen=True)
+class CutShort:
+    """The in-flight work a restart would end: what a landed change waits for."""
+
+    runs: list[AgentRun]
+    orchestrations: list[OrchestrationRun]
+    tickets: list[Ticket]
+    tree_publishes: list[dict]
+
+    def __bool__(self) -> bool:
+        return bool(self.runs or self.orchestrations or self.tickets or self.tree_publishes)
+
+
+def work_a_restart_cuts_short(
     session: Session,
     *,
     runs: list[AgentRun],
     orchestrations: list[OrchestrationRun],
     tickets: list[Ticket],
     tree_publishes: list[dict],
-) -> bool:
-    """Whether everything in flight outlives a restart and is picked up after it."""
-    if tree_publishes:
-        return False
+) -> CutShort:
+    """What in flight does not outlive a restart; falsy when all of it does."""
     adoptable = {run.id for run in surviving_runs(session)}
     survivors = [
         run
@@ -53,11 +66,16 @@ def restart_cuts_nothing_short(
         and run.status is RunStatus.RUNNING
         and run.handoff_accepted_at is None
     ]
-    if len(survivors) != len(runs):
-        return False
+    kept = {run.id for run in survivors}
     driven = {run.orchestration_run_id for run in survivors}
     staged = {run.ticket_id for run in survivors}
-    return all(
-        orch.driver is OrchestrationDriver.BUILTIN_AUTOPILOT and orch.id in driven
-        for orch in orchestrations
-    ) and all(ticket.id in staged for ticket in tickets)
+    return CutShort(
+        runs=[run for run in runs if run.id not in kept],
+        orchestrations=[
+            orch
+            for orch in orchestrations
+            if orch.driver is not OrchestrationDriver.BUILTIN_AUTOPILOT or orch.id not in driven
+        ],
+        tickets=[ticket for ticket in tickets if ticket.id not in staged],
+        tree_publishes=tree_publishes,
+    )
