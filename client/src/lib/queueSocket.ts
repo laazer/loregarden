@@ -122,6 +122,12 @@ export interface ActiveRun extends RunLabels, RunEstimates {
 }
 
 export interface QueuedRun extends RunLabels, RunEstimates {
+  /**
+   * The queue entry's own id, which it has from the moment it joins the line.
+   * `run_id` is "" until a lane reaches an orchestration entry, so this is the
+   * only identity every queued entry has (lg-carry-product-3508).
+   */
+  entry_id: string;
   run_id: string;
   ticket_id: string;
   position: number;
@@ -313,3 +319,7 @@ export class QueueSocket extends ReconnectingSocket<QueueSocketHandlers> {
     }
   }
 }
+
+/** How a queued entry is addressed: its run while it has one, else its own id. */
+export const queuedEntryId = (run: Pick<QueuedRun, 'run_id' | 'entry_id'>): string =>
+  run.run_id || run.entry_id;

@@ -11,6 +11,7 @@ from loregarden.websocket_events import (
     emit_error,
     emit_execution_update,
 )
+from sqlalchemy import or_
 from sqlmodel import Session, select
 
 logger = logging.getLogger(__name__)
@@ -18,10 +19,23 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/parallel/queue", tags=["queue"])
 
 
-def _waiting_run_or_raise(session: Session, run_id: str) -> QueuedRun:
-    """The run still waiting in line: 404 when there is no such entry, 400 when it
-    has already left the line, since only a waiting run can be moved or promoted."""
-    queued_run = session.exec(select(QueuedRun).where(QueuedRun.run_id == run_id)).first()
+def _waiting_run_or_raise(session: Session, entry_or_run_id: str) -> QueuedRun:
+    """The entry still waiting in line, by its own id or by the run it holds.
+
+    404 when there is no such entry, 400 when it has already left the line,
+    since only a waiting entry can be moved or promoted.
+
+    Both ids, because an orchestration entry has no ``run_id`` until a lane
+    reaches it — nothing runs on its behalf while it waits — so a lookup by run
+    alone could not reach a single queued orchestration, and the board's Promote
+    passes the row's `run_id`, which is "" for every one of them
+    (lg-carry-product-3508).
+    """
+    queued_run = session.exec(
+        select(QueuedRun).where(
+            or_(QueuedRun.id == entry_or_run_id, QueuedRun.run_id == entry_or_run_id)
+        )
+    ).first()
     if not queued_run:
         raise HTTPException(status_code=404, detail="Queued run not found")
     if queued_run.status != QueuePosition.QUEUED:
@@ -30,6 +44,31 @@ def _waiting_run_or_raise(session: Session, run_id: str) -> QueuedRun:
             detail=f"Run is not queued (status: {queued_run.status.value})",
         )
     return queued_run
+
+
+def _emit_entry_error(
+    session: Session,
+    entry_or_run_id: str,
+    *,
+    message: str,
+    code: str,
+    context: dict,
+) -> None:
+    """Tell the queue room an operation on this entry failed, if the entry is real.
+
+    Swallows its own failure at `warning`: notifying the UI must not mask the
+    original error, which every caller re-raises straight after this returns.
+    """
+    try:
+        queued_run = session.exec(
+            select(QueuedRun).where(
+                or_(QueuedRun.id == entry_or_run_id, QueuedRun.run_id == entry_or_run_id)
+            )
+        ).first()
+        if queued_run:
+            emit_error(target_room=QUEUE_TOPIC, message=message, code=code, context=context)
+    except Exception as emit_err:  # noqa: BLE001 - notifying the UI must not mask the original failure re-raised below
+        logger.warning(f"Failed to emit error: {emit_err}")
 
 
 @router.post("/{run_id}/reorder")
@@ -105,18 +144,13 @@ def reorder_queued_run(
     except Exception as e:
         logger.error(f"Error reordering queue: {e}", exc_info=True)
 
-        # Emit error event
-        try:
-            queued_run = session.exec(select(QueuedRun).where(QueuedRun.run_id == run_id)).first()
-            if queued_run:
-                emit_error(
-                    target_room=QUEUE_TOPIC,
-                    message=f"Failed to reorder run: {str(e)}",
-                    code="QUEUE_REORDER_ERROR",
-                    context={"run_id": run_id, "new_position": new_position},
-                )
-        except Exception as emit_err:  # noqa: BLE001 - notifying the UI must not mask the original failure re-raised below
-            logger.warning(f"Failed to emit error: {emit_err}")
+        _emit_entry_error(
+            session,
+            run_id,
+            message=f"Failed to reorder run: {str(e)}",
+            code="QUEUE_REORDER_ERROR",
+            context={"run_id": run_id, "new_position": new_position},
+        )
 
         raise HTTPException(status_code=500, detail=str(e)) from e
 
@@ -132,7 +166,7 @@ def _reorder_queue_internal(
 
     Args:
         session: Database session
-        run_id: Run ID to move
+        run_id: The entry's own id, or the id of the run it holds
         old_position: Current position
         new_position: Target position
     """
@@ -144,7 +178,10 @@ def _reorder_queue_internal(
     )
 
     queued_runs = session.exec(stmt).all()
-    queue_dict = {qr.run_id: qr for qr in queued_runs}
+    # Under both ids, because a queued orchestration has no run to be named by
+    # (lg-carry-product-3508) while the existing callers name runs.
+    queue_dict = {qr.id: qr for qr in queued_runs}
+    queue_dict.update({qr.run_id: qr for qr in queued_runs if qr.run_id})
 
     # Perform reorder logic
     if old_position < new_position:
@@ -219,6 +256,29 @@ def get_queue_info(
         raise HTTPException(status_code=500, detail=str(e)) from e
 
 
+def _move_to_lane_front(session: Session, entry: QueuedRun) -> int:
+    """Put ``entry`` first in its own lane, keeping the order of the rest.
+
+    Positions are ordered *within a lane* (`QueuedRun.position`), so this
+    renumbers that lane alone rather than going through the shared-queue
+    reorder, whose bounds are the whole line.
+    """
+    peers = session.exec(
+        select(QueuedRun)
+        .where(
+            QueuedRun.status == QueuePosition.QUEUED,
+            QueuedRun.slot_number == entry.slot_number,
+        )
+        .order_by(QueuedRun.position)
+    ).all()
+    ordered = [entry] + [peer for peer in peers if peer.id != entry.id]
+    for position, peer in enumerate(ordered, start=1):
+        peer.position = position
+        session.add(peer)
+    session.commit()
+    return entry.position
+
+
 @router.post("/{run_id}/promote")
 def promote_run(
     run_id: str = Path(...),
@@ -238,13 +298,40 @@ def promote_run(
         }
     """
     try:
-        _waiting_run_or_raise(session, run_id)
+        queued_run = _waiting_run_or_raise(session, run_id)
+
+        # A lane entry names a ticket and no run: `ParallelQueueService` must
+        # refuse to promote one into a slot (`owned_by_shared_queue` — claiming
+        # a slot for `run_id=None` dispatches nothing and strands the lane), and
+        # `QueueLaneService.start_lane_head` starts whatever is at the front of
+        # its lane. So "promote" means what the control says it means — move it
+        # to the front of its lane — and the lane starts it when it frees
+        # (lg-carry-product-3508).
+        if not queued_run.run_id:
+            position = _move_to_lane_front(session, queued_run)
+            logger.info(
+                "Moved lane entry %s to the front of lane %s",
+                queued_run.id,
+                queued_run.slot_number,
+            )
+            emit_execution_update()
+            return {
+                "status": "moved_to_front",
+                "message": (
+                    f"First in lane {queued_run.slot_number}; it starts when that lane frees"
+                ),
+                "promoted_run": {
+                    "entry_id": queued_run.id,
+                    "slot_number": queued_run.slot_number,
+                    "position": position,
+                },
+            }
 
         # Promote this specific run. Passing run_id matters: without it the
         # service promotes the head of the queue, which would start the wrong
         # run and still report failure back to the caller.
         queue_service = ParallelQueueService(session)
-        promoted = queue_service.promote_from_queue(run_id=run_id)
+        promoted = queue_service.promote_from_queue(run_id=queued_run.run_id)
 
         if not promoted:
             return {
@@ -265,16 +352,12 @@ def promote_run(
     except Exception as e:
         logger.error(f"Error promoting run: {e}", exc_info=True)
 
-        try:
-            queued_run = session.exec(select(QueuedRun).where(QueuedRun.run_id == run_id)).first()
-            if queued_run:
-                emit_error(
-                    target_room=QUEUE_TOPIC,
-                    message=f"Failed to promote run: {str(e)}",
-                    code="QUEUE_PROMOTION_ERROR",
-                    context={"run_id": run_id},
-                )
-        except Exception as emit_err:  # noqa: BLE001 - notifying the UI must not mask the original failure re-raised below
-            logger.warning(f"Failed to emit error: {emit_err}")
+        _emit_entry_error(
+            session,
+            run_id,
+            message=f"Failed to promote run: {str(e)}",
+            code="QUEUE_PROMOTION_ERROR",
+            context={"run_id": run_id},
+        )
 
         raise HTTPException(status_code=500, detail=str(e)) from e
