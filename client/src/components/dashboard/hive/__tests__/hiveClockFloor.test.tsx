@@ -45,6 +45,7 @@ function worldWithWalkAndFlight(): HiveWorldModel {
     ...base,
     flights: [
       {
+        id: "flight-1",
         triggerKey: "flight-1",
         kind: "diff",
         label: "Patch diff",

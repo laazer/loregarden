@@ -8,14 +8,10 @@ import {
   type AgentSegment,
 } from "../agentMotion";
 import type { HiveOfficeErrand } from "../layouts/officeplaceLayout";
-import type { WalkGrid } from "../pathfinding";
+import { createOpenWalkGrid, type WalkGrid } from "../pathfinding";
 
 function openGrid(width = 12, height = 12): WalkGrid {
-  return {
-    width,
-    height,
-    blocked: new Set<string>(),
-  };
+  return createOpenWalkGrid(width, height);
 }
 
 describe("agentMotion (R2, AC2)", () => {
@@ -65,8 +61,18 @@ describe("agentMotion (R2, AC2)", () => {
     const grid = openGrid();
     const desk = { x: 1, y: 1 };
     const errands: HiveOfficeErrand[] = [
-      { id: "coffee", label: "Coffee run", stand: { x: 5, y: 1 } },
-      { id: "printer", label: "Printer", stand: { x: 1, y: 5 } },
+      {
+        id: "coffee",
+        label: "Coffee run",
+        stand: { x: 5, y: 1 },
+        object: { id: "coffee-machine", label: "Coffee machine", tile: { x: 5, y: 0 } },
+      },
+      {
+        id: "printer",
+        label: "Printer",
+        stand: { x: 1, y: 5 },
+        object: { id: "printer", label: "Printer", tile: { x: 0, y: 5 } },
+      },
     ];
     const seg = retarget(null, desk, 0, grid, desk);
 
