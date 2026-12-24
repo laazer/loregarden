@@ -11,6 +11,7 @@ import {
 import { agentStatusSnapshot, buildHiveWorld } from "../../lib/hive/worldModel";
 import { useUiStore, type HiveView } from "../../state/uiStore";
 import { HiveAgentMap } from "./hive/HiveAgentMap";
+import { HiveClockProvider } from "./hive/HiveClock";
 import { HiveCssFloor } from "./hive/HiveCssFloor";
 import { HiveErrorBoundary } from "./hive/HiveErrorBoundary";
 import { Button } from "../ui/Button";
@@ -184,31 +185,34 @@ export function HiveSimulationPanel({ ticket }: { ticket: TicketDetail }) {
         )}
       </div>
 
-      {hiveView === "map" ? (
-        <div className="hive-panel__floor">
-          <HiveErrorBoundary>
-            <HiveAgentMap ticket={ticket} />
-          </HiveErrorBoundary>
-        </div>
-      ) : (
-        <div className="hive-panel__floor">
-          <HiveErrorBoundary>
-            <HiveCssFloor
-              key={`floor-${replayNonce}-${hiveSkin}`}
-              model={model}
-              speedMultiplier={speedMultiplier}
-            />
-          </HiveErrorBoundary>
-          {model.idle && !playing ? (
-            <div className="hive-panel__idle">
-              <div className="hive-panel__idle-title">The floor is quiet</div>
-              <div className="hive-panel__idle-copy">
-                No agents assigned yet — advance this ticket to staff the workflow.
+      {/* Above the view switch, so a floor remounted by switching views resumes its motion. */}
+      <HiveClockProvider speedMultiplier={speedMultiplier} timelineKey={`floor-${replayNonce}-${hiveSkin}`}>
+        {hiveView === "map" ? (
+          <div className="hive-panel__floor">
+            <HiveErrorBoundary>
+              <HiveAgentMap ticket={ticket} />
+            </HiveErrorBoundary>
+          </div>
+        ) : (
+          <div className="hive-panel__floor">
+            <HiveErrorBoundary>
+              <HiveCssFloor
+                key={`floor-${replayNonce}-${hiveSkin}`}
+                model={model}
+                speedMultiplier={speedMultiplier}
+              />
+            </HiveErrorBoundary>
+            {model.idle && !playing ? (
+              <div className="hive-panel__idle">
+                <div className="hive-panel__idle-title">The floor is quiet</div>
+                <div className="hive-panel__idle-copy">
+                  No agents assigned yet — advance this ticket to staff the workflow.
+                </div>
               </div>
-            </div>
-          ) : null}
-        </div>
-      )}
+            ) : null}
+          </div>
+        )}
+      </HiveClockProvider>
     </div>
   );
 }

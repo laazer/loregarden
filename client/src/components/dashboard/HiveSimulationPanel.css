@@ -1043,13 +1043,25 @@
   transform: translate(-50%, -50%);
   left: 0;
   top: 0;
-  transition:
-    translate var(--hive-flyer-ms) ease-in-out,
-    opacity var(--hive-flyer-ms) ease-in-out;
-  opacity: 1;
+  /* Started at the scene time the flight was first seen: a negative animation-delay
+     (set inline) draws it at the right frame whenever the element mounts. */
+  animation: hive-flyer var(--hive-flyer-ms) ease-in-out both;
+  translate: var(--hive-flyer-to);
+  opacity: 0;
   display: flex;
   align-items: center;
   justify-content: center;
+}
+
+@keyframes hive-flyer {
+  from {
+    translate: var(--hive-flyer-from);
+    opacity: 1;
+  }
+  to {
+    translate: var(--hive-flyer-to);
+    opacity: 0;
+  }
 }
 
 .hive-css__flyer-img {
@@ -1208,14 +1220,6 @@
 .hive-debug__key--reception { --hive-debug-swatch: #ff6fae; }
 
 .hive-debug__marker--zone { --hive-debug-dot: #ffffff; }
-
-/* The canvas host is the positioning context for `.hive-panel__idle`, which is
-   absolutely placed and would otherwise anchor to whichever ancestor happens to
-   be positioned. Sizing is deliberately left alone: HiveFloorScene currently has
-   no importer, so any box metrics here would be guesses nothing can exercise. */
-.hive-panel__canvas-host {
-  position: relative;
-}
 
 .hive-panel__view {
   display: inline-flex;

@@ -13,7 +13,8 @@ import {
   hiveScaledMs,
   type HiveSpeedMultiplier,
 } from "../../../lib/hive/speed";
-import type { HiveWorldModel } from "../../../lib/hive/worldModel";
+import type { HiveArtifactFlight, HiveWorldModel } from "../../../lib/hive/worldModel";
+import { useHiveClock, type HiveClockValue } from "./HiveClock";
 import { HiveCssAgent } from "./HiveCssAgent";
 import { HiveCssRooms } from "./HiveCssRooms";
 import { HiveDebugOverlay } from "./HiveDebugOverlay";
@@ -25,13 +26,32 @@ interface HiveCssFloorProps {
   speedMultiplier?: HiveSpeedMultiplier;
 }
 
+const FLYER_KEY_PREFIX = "flyer:";
+
+function flyerKey(flight: HiveArtifactFlight): string {
+  return `${FLYER_KEY_PREFIX}${flight.triggerKey}`;
+}
+
+/**
+ * Drop the first-seen time of every flight the model no longer carries, so a long-lived floor's
+ * ledger holds only live flights. Not on fade: a faded flight still in the model would be
+ * first seen again on the next render and fly twice.
+ */
+function forgetAbsentFlyers(clock: HiveClockValue, liveFlights: readonly HiveArtifactFlight[]): void {
+  const live = new Set(liveFlights.map(flyerKey));
+  for (const key of clock.ledgerKeys()) {
+    if (key.startsWith(FLYER_KEY_PREFIX) && !live.has(key)) clock.forget(key);
+  }
+}
+
 /**
  * DOM/CSS floor — no Pixi. Safe for Dashboard critical path.
- * Agents animate with CSS transitions when their target tiles change.
+ * Everything that moves is drawn from the injected clock (`HiveClockProvider`), so the floor
+ * at a given instant is a function of the model and that instant.
  */
 export function HiveCssFloor({ model, speedMultiplier = 1 }: HiveCssFloorProps) {
-  const flyerSeen = useRef(new Set<string>());
-  const flyersRef = useRef<HTMLDivElement>(null);
+  const clock = useHiveClock();
+  const [, setExpiryTick] = useState(0);
   const rootRef = useRef<HTMLDivElement>(null);
   // Characters currently on the floor as crew bodies; statics with the same
   // face step aside so the cast never appears twice at once.
@@ -100,37 +120,21 @@ export function HiveCssFloor({ model, speedMultiplier = 1 }: HiveCssFloorProps) 
     [flyerMotionMs, floorAspect, map.width, map.height],
   );
 
+  // A flight flies once, from the scene time it was first seen; the ledger outlives a remount.
+  const sceneNow = clock.sceneNow();
+  const liveFlights = hasScenery ? [] : model.flights;
+  forgetAbsentFlyers(clock, liveFlights);
+  const flyers = liveFlights.flatMap((flight) => {
+    const elapsedMs = (sceneNow - clock.firstSeen(flyerKey(flight), sceneNow)) / speedMultiplier;
+    return elapsedMs < flyerFadeMs ? [{ flight, elapsedMs }] : [];
+  });
+  const nextExpiryMs = flyers.length > 0 ? Math.min(...flyers.map((f) => flyerFadeMs - f.elapsedMs)) : null;
   useEffect(() => {
-    flyerSeen.current.clear();
-  }, [model.skin]);
-
-  useEffect(() => {
-    const host = flyersRef.current;
-    if (!host || hasScenery) return;
-    for (const flight of model.flights) {
-      if (flyerSeen.current.has(flight.triggerKey)) continue;
-      flyerSeen.current.add(flight.triggerKey);
-      const el = document.createElement("div");
-      el.className = `hive-css__flyer hive-css__flyer--${flight.kind}`;
-      el.title = flight.label;
-      const art = sprites.artifact[flight.kind];
-      if (art) {
-        const img = document.createElement("img");
-        img.src = art;
-        img.alt = flight.label;
-        img.draggable = false;
-        img.className = "hive-css__flyer-img";
-        el.appendChild(img);
-      }
-      el.style.translate = tileTranslate(flight.from, map);
-      host.appendChild(el);
-      requestAnimationFrame(() => {
-        el.style.translate = tileTranslate(flight.to, map);
-        el.style.opacity = "0";
-      });
-      window.setTimeout(() => el.remove(), flyerFadeMs);
-    }
-  }, [model.flights, sprites.artifact, flyerFadeMs, map, hasScenery]);
+    if (nextExpiryMs === null) return undefined;
+    // A scheduler, not a clock read: the re-render it causes asks the clock what has expired.
+    const timer = window.setTimeout(() => setExpiryTick((n) => n + 1), Math.max(16, Math.ceil(nextExpiryMs)));
+    return () => window.clearTimeout(timer);
+  });
 
   const hq = tilePercent(layout.stationPositions.planner_hq, map);
   const wait = tilePercent(layout.waitingPosition, map);
@@ -300,7 +304,28 @@ export function HiveCssFloor({ model, speedMultiplier = 1 }: HiveCssFloorProps) 
         />
       ))}
 
-      <div ref={flyersRef} className="hive-css__flyers" aria-hidden />
+      <div className="hive-css__flyers" aria-hidden>
+        {flyers.map(({ flight, elapsedMs }) => {
+          const art = sprites.artifact[flight.kind];
+          return (
+            <div
+              // A new delay is a new element: changing a running animation's delay would skip it ahead.
+              key={`${flight.triggerKey}@${elapsedMs}`}
+              className={`hive-css__flyer hive-css__flyer--${flight.kind}`}
+              title={flight.label}
+              style={
+                {
+                  "--hive-flyer-from": tileTranslate(flight.from, map),
+                  "--hive-flyer-to": tileTranslate(flight.to, map),
+                  animationDelay: `${-elapsedMs}ms`,
+                } as CSSProperties
+              }
+            >
+              {art ? <img className="hive-css__flyer-img" src={art} alt={flight.label} draggable={false} /> : null}
+            </div>
+          );
+        })}
+      </div>
 
       {debug ? <HiveDebugOverlay layout={layout} /> : null}
       {debug ? <HiveSpritePanel bundle={HIVE_SPRITE_BUNDLE} legacyCount={legacyCount} /> : null}

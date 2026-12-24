@@ -13,6 +13,7 @@ import type { RunLog, TicketDetail, TicketLedger } from "../../../../api/types";
 import { buildToolActs } from "../../../../lib/hive/toolActs";
 import { BUSIEST, BUSY, FAILED_CALL, FAILING, NO_CALLS, asActRun, asRunLog } from "../../../../test/hiveRunFixtures";
 import type { HiveRunFixture } from "../../../../test/hiveRunFixtures";
+import { HiveClockHarness } from "../../../../test/hiveClockHarness";
 import { HiveAgentMap, POLL_MS } from "../HiveAgentMap";
 
 jest.mock("../../../../api/client");
@@ -81,7 +82,9 @@ function renderMap() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
-      <HiveAgentMap ticket={ticket} />
+      <HiveClockHarness>
+        <HiveAgentMap ticket={ticket} />
+      </HiveClockHarness>
     </QueryClientProvider>,
   );
 }
