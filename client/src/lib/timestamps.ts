@@ -40,6 +40,11 @@ export function formatLocalTimestamp(value: string | null | undefined, fallback 
   });
 }
 
+/** "2:19 PM" — local clock time, for a moment within the next few hours. Empty if unparseable. */
+export function formatClockTime(value: string | null | undefined): string {
+  return parseTimestamp(value)?.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }) ?? "";
+}
+
 const ISO_UTC_IN_TEXT = /\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\b/g;
 
 /** Server prose that names a time writes it as ISO-8601 UTC (a provider's reset,

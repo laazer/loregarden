@@ -79,6 +79,19 @@ class FollowMainState(StrEnum):
     DEPS_FAILED = "deps_failed"
 
 
+class ServerUpdatePhase(StrEnum):
+    """Where the server is on the way to running what landed (`services.server_update`)."""
+
+    #: Nothing is on its way, or nothing this server follows.
+    NONE = "none"
+    #: A change landed and waits for work in flight. New work still starts.
+    WAITING = "waiting"
+    #: As above, and no new work starts until the restart.
+    PAUSED = "paused"
+    #: The restart has been asked for; new work is held until it is over.
+    RESTARTING = "restarting"
+
+
 class WorktreeSetupSource(StrEnum):
     """Where the steps that provisioned a worktree came from (`worktree_environment`)."""
 
@@ -95,5 +108,6 @@ __all__ = [
     "DirtyCheckoutCause",
     "FollowMainState",
     "PrimaryCheckoutUse",
+    "ServerUpdatePhase",
     "WorktreeSetupSource",
 ]

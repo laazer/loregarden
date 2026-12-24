@@ -60,6 +60,15 @@ class HoldTick:
     reload_now: bool = False
 
 
+@dataclass(frozen=True)
+class HoldView:
+    """The hold as a page shows it. Seconds from now; None when there is no such moment."""
+
+    holding: bool
+    drain_starts_in: float | None = None
+    drain_ends_in: float | None = None
+
+
 @dataclass
 class _Hold:
     #: When a landed change first had to wait, or None when nothing waits. Nothing
@@ -162,6 +171,19 @@ def holds_starts() -> bool:
     """Must a lane leave its next entry queued?"""
     with _lock:
         return _hold.yields > 0 or _is_holding(_now())
+
+
+def view() -> HoldView:
+    """Whether new work is held, and when the drain begins or its window closes."""
+    after = settings.follow_main_drain_after_seconds
+    with _lock:
+        now = _now()
+        starts_in = ends_in = None
+        if _hold.drain_ends is not None:
+            ends_in = max(0.0, _hold.drain_ends - now)
+        elif _hold.behind_since is not None and after > 0:
+            starts_in = max(0.0, _hold.behind_since + after - now)
+        return HoldView(_is_holding(now), starts_in, ends_in)
 
 
 @contextmanager

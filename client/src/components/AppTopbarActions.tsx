@@ -7,6 +7,7 @@ import { PANE_LABELS, PANE_ORDER } from "../lib/appTopbarConfig";
 import { useNotificationStore } from "../state/notificationStore";
 import { useUiStore } from "../state/uiStore";
 import { ApprovalInboxPanel } from "./ApprovalInboxPanel";
+import { ServerUpdateIndicator } from "./ServerUpdateIndicator";
 import {
   TopbarDropdown,
   TopbarDropdownPaneRow,
@@ -14,8 +15,8 @@ import {
 import { Button } from "./ui/Button";
 
 /**
- * The topbar's right end: the Console's pane picker there, and the Inbox on
- * every page. GitHub sync, Instances and Usage used to sit here on every page;
+ * The topbar's right end: the Console's pane picker there, the update indicator
+ * while the server is about to restart, and the Inbox on every page. GitHub sync, Instances and Usage used to sit here on every page;
  * they moved to Settings, each ticket's header and the Machine page.
  */
 export function AppTopbarActions() {
@@ -91,6 +92,7 @@ export function AppTopbarActions() {
           </div>
         ) : null}
         <div className="topbar-actions-core">
+          <ServerUpdateIndicator />
           <Button
             variant="secondary"
             className={`topbar-action-btn topbar-action-btn--strong topbar-action-btn--phone-icon${inboxNeedsAttention && !inboxOpen ? ` approvals-btn-pending approvals-btn-pending--${inboxTone}` : ""}`}

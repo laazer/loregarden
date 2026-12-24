@@ -372,7 +372,8 @@ def declare_paths(
     if len(cleaned) > MAX_DECLARED_PATHS:
         raise ValueError(
             f"claim_paths takes at most {MAX_DECLARED_PATHS} paths, got {len(cleaned)}; "
-            "claim the directory (a trailing /) instead of every file in it"
+            "name the files you will edit now, or claim the directory (a trailing /), which "
+            "warns siblings but orders nobody behind you"
         )
     held = _declared_paths(session, [ticket.id]).get(ticket.id, set())
     new = [p for p in dict.fromkeys(cleaned) if p not in held]
@@ -392,7 +393,8 @@ def validate_plan_files(content: dict) -> list[str]:
     raw = content.get("modules_touched")
     hint = (
         "a plan must list the files it will touch as modules_touched: a list of "
-        'repo-relative paths, e.g. ["server/loregarden/services/x.py", "client/src/lib/"]'
+        'repo-relative paths, e.g. ["server/loregarden/services/x.py", "client/src/lib/y.ts"]; '
+        "name files, because a folder warns a sibling but does not order the two"
     )
     try:
         entries = _PLANNED_FILES.validate_python(raw)

@@ -241,6 +241,9 @@ def test_a_running_tree_publish_holds_a_server_pull_until_it_finishes(
 
     assert held.state is FollowMainState.WAITING_FOR_IDLE
     assert "tree_publishes: lg-tree-1" in held.detail
+    recorded = read_follow_status(repos.server)
+    assert recorded is not None
+    assert [line["external_id"] for line in recorded.waiting_on] == ["lg-tree-1"]
     assert repos.head() == before
     assert not repos.sentinel.exists()
 

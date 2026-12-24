@@ -119,6 +119,7 @@ from loregarden.services.merge_turn_usage_record import (
 )
 from loregarden.services.orchestration_stage_invariant import ORCHESTRATIONS_NAME_THEIR_STAGE
 from loregarden.services.orphaned_orchestrations import ORCHESTRATIONS_OUTLIVE_NO_DRIVER
+from loregarden.services.overlap_holds import OVERLAP_WAITS_STAND_ON_A_SHARED_FILE
 from loregarden.services.overlap_order_invariant import NO_DIFF_TICKETS_WAIT_ON_NO_PLANNED_OVERLAP
 from loregarden.services.oversized_ticket_census import (
     TICKETS_ARE_CREATED_UNDER_THE_SIZE_CAPS,
@@ -375,6 +376,7 @@ INVARIANTS: tuple[Invariant, ...] = (
     INTEGRATION_MERGE_RUNS_RECORD_THEIR_USAGE,
     NO_DIFF_TICKETS_WAIT_ON_NO_PLANNED_OVERLAP,
     NO_TICKET_IS_HELD_BY_A_REPLACED_PLAN,
+    OVERLAP_WAITS_STAND_ON_A_SHARED_FILE,
     IDLE_SYMBOL_MAP_PARTITIONS_RETIRE,
     SETTLED_RUNS_LEAVE_NO_OUTPUT_FILES,
     STORED_TRANSCRIPTS_ARE_BOUNDED,

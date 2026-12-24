@@ -18,6 +18,7 @@ from loregarden.services.self_improve_restart import (
     evaluate_self_improve_restart,
     trigger_reload,
 )
+from loregarden.services.server_update import ServerUpdate
 from sqlmodel import Session
 
 router = APIRouter(prefix="/system", tags=["system"])
@@ -93,3 +94,9 @@ def version(
 ) -> RunningVersion:
     """Which commit the server booted on and the page loaded, each against main."""
     return run_rest_operation(session, OperationId.RUNNING_VERSION, query.model_dump())
+
+
+@router.get("/update")
+def update(session: Session = Depends(get_session)) -> ServerUpdate:
+    """Whether a landed change is about to restart the server, and what that pauses."""
+    return run_rest_operation(session, OperationId.SERVER_UPDATE, {})

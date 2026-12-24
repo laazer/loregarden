@@ -139,6 +139,7 @@ def follow_main(session: Session, workspace: Workspace) -> FollowStatus:
         head=status.head,
         at=at,
         waiting_since=_waiting_since(repo, status.state, at),
+        waiting_on=status.waiting_on,
     )
     _record(repo, status)
     return status
@@ -284,6 +285,7 @@ def _waiting(session: Session, workspace: Workspace, what: str, head: str) -> Fo
         FollowMainState.HOLDING if hold.holding else FollowMainState.WAITING_FOR_IDLE,
         f"{detail}; {hold.detail}" if hold.detail else detail,
         head,
+        waiting_on=in_flight["waiting_on"],
     )
 
 

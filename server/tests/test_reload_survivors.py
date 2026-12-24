@@ -167,6 +167,45 @@ def test_a_tree_publish_is_waited_for(db_session, driven):
     assert not _survives(db_session)
 
 
+def _waiting_on(session: Session) -> list[tuple[str, str]]:
+    lines = evaluate_reload_readiness(session)["waiting_on"]
+    return [(line["external_id"], line["doing"]) for line in lines]
+
+
+def test_a_wait_names_only_what_the_restart_would_cut_short(db_session, driven):
+    """The surviving agent is in flight too, and is not what the update waits for."""
+    ticket, _orch, _run = driven
+    assert _waiting_on(db_session) == []
+
+    other = make_ticket(db_session, workspace_id=ticket.workspace_id, external_id="lg-survivor-2")
+    other.workflow_stage_key = "verify"
+    other.workflow_stage_status = StageStatus.RUNNING
+    db_session.add(other)
+    for n in range(2):
+        make_agent_run(
+            db_session,
+            workspace_id=ticket.workspace_id,
+            run_code=f"run_chat_{n}",
+            stage_key="home-chat",
+            status=RunStatus.RUNNING,
+        )
+    db_session.commit()
+
+    assert _waiting_on(db_session) == [("lg-survivor-2", "at verify"), ("", "2 chat turns")]
+
+
+def test_a_ticket_waited_for_twice_over_is_named_once(db_session, driven):
+    """Its publish, stage, run and drive all count; the publish says most."""
+    ticket, _orch, run = driven
+    run.agent_transport = None
+    db_session.add(run)
+    db_session.commit()
+    assert _waiting_on(db_session) == [("lg-survivor-1", "at implement")]
+
+    write_claim(db_session, ticket.id, ticket.workspace_id)
+    assert _waiting_on(db_session) == [("lg-survivor-1", "publishing")]
+
+
 def test_follow_main_neither_waits_nor_holds_for_a_surviving_agent(db_session, driven):
     from loregarden.models.domain import Workspace
 
