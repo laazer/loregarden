@@ -743,6 +743,39 @@ def test_an_override_the_landing_passes_itself_still_reaches_the_command(detache
     assert launched["env"][AMBIENT_SELECTION_OVERRIDES[0]] == "yes"
 
 
+def test_the_verify_command_does_not_inherit_loregardens_virtualenv(detached, monkeypatch):
+    """Another workspace's suite must resolve its own interpreter.
+
+    loregarden runs inside `server/.venv`, so `VIRTUAL_ENV` and its `bin` on
+    PATH reach every verification it starts. Poetry prefers an activated
+    environment over the project's own, so loremaker's `poetry run python
+    run_tests.py` ran under loregarden's Python 3.11 and died in
+    `pytest_django._setup_django` before collecting anything — exit 201, a
+    failed landing of `lmkr-deployment-primitives-90`, and nothing wrong in the
+    tree it was verifying.
+    """
+    venv = "/tmp/some-other-checkout/.venv"
+    monkeypatch.setenv("VIRTUAL_ENV", venv)
+    monkeypatch.setenv("POETRY_ACTIVE", "1")
+    monkeypatch.setenv("PATH", f"{venv}/bin{os.pathsep}/usr/bin{os.pathsep}/bin")
+    launched: dict[str, object] = {}
+    real = subprocess.Popen
+
+    def capture(argv, **kwargs):
+        launched["env"] = kwargs.get("env") or {}
+        return real([sys.executable, "-c", "print('captured')"], **kwargs)
+
+    with mock.patch("loregarden.services.land_verification.subprocess.Popen", side_effect=capture):
+        outcome = run_verify_command(PYTEST_COMMAND, detached, footprint=DockerFootprint.NONE)
+
+    assert outcome.outcome is GateOutcome.PASSED, outcome
+    env = launched["env"]
+    assert "VIRTUAL_ENV" not in env, env.get("VIRTUAL_ENV")
+    assert "POETRY_ACTIVE" not in env, env.get("POETRY_ACTIVE")
+    assert f"{venv}/bin" not in env["PATH"].split(os.pathsep), env["PATH"]
+    assert "/usr/bin" in env["PATH"].split(os.pathsep), "the rest of PATH is left alone"
+
+
 NESTED_PYTEST_TIMEOUT_SECONDS = 600
 """The bound on the one test here that runs a real nested pytest.
 
