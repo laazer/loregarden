@@ -1022,6 +1022,12 @@ def external_run_that_committed_work(db_session: Session, tmp_path: Path) -> _Fi
     reason="lg-workflow-integrity-3410 — open: an external run records changed paths "
     "only when the harness sends them",
 )
+@pytest.mark.slow(
+    reason="the run has to have committed work in a tree the control plane actually cut, so "
+    "the fixture builds a real repo and calls cut_ticket_worktree; a git checkout is the "
+    "floor. The defect is that the recorded paths are empty, which a fixture that skipped "
+    "the worktree could not tell apart from having nothing to record.",
+)
 def test_an_external_run_that_committed_work_records_what_it_changed(
     external_run_that_committed_work: _FinishedExternalRun,
 ) -> None:
@@ -1087,6 +1093,12 @@ def _tree_is_owned(fixture: _TreeToLand) -> None:
     reason="lg-milestone-that-3436 — open: loregarden_land_ticket lands a child on its "
     "integration branch and never starts the tree's publish (tree_delivery: landed)",
 )
+@pytest.mark.slow(
+    reason="drives a real landing against a real git repo and bare origin. The repo/remote "
+    "pair already comes from the per-process template (tests/repo_templates.py), and that "
+    "copy alone measures ~0.46s; the rest is git's own merge and push to origin. Faking git "
+    "would void the repro, whose point is that the real writer leaves the tree unowned.",
+)
 def test_a_child_landed_by_the_land_tool_starts_its_tree_publish(
     tree_with_a_child_to_land: _TreeToLand,
 ) -> None:
@@ -1105,6 +1117,11 @@ def test_a_child_landed_by_the_land_tool_starts_its_tree_publish(
     strict=True,
     reason="lg-milestone-that-3437 — open: a re-landing that finds its work already on the "
     "integration branch (ALREADY_LANDED) never starts the tree's publish",
+)
+@pytest.mark.slow(
+    reason="lands twice against a real git repo and bare origin: its fixture performs the "
+    "first landing so the re-landing can meet ALREADY_LANDED. Same floor as the repro above "
+    "— a ~0.46s template copy plus git's own merge and push, twice over.",
 )
 def test_a_relanding_that_finds_its_work_contained_starts_its_tree_publish(
     tree_whose_landing_died_before_its_publish: _TreeToLand,
@@ -1267,6 +1284,12 @@ def landing_renamed_on_its_branch(db_session: Session, tmp_path: Path):
     strict=True,
     reason="lg-monitor-escalations-3502 — open: landings_survive_their_branch reports a landed file its "
     "integration branch renamed as deleted; the doctor audit clears renames, the detector not",
+)
+@pytest.mark.slow(
+    reason="the rename has to be a real git rename on the landed branch, so the fixture adds "
+    "a worktree, moves the file and commits before the detector reads it; the detector then "
+    "walks the branch's history with git. A ~0.46s template copy is the floor before any of "
+    "that, and a hand-written row would not reach the rename-detection path at all.",
 )
 def test_a_landed_file_renamed_on_its_branch_is_not_reported_lost(
     db_session: Session, landing_renamed_on_its_branch: Ticket
