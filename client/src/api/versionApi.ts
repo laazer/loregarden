@@ -44,7 +44,28 @@ export interface RunningVersion {
   follow_error: string;
 }
 
+/** Mirrors `ServerUpdatePhase` in `models/domain/checkout_enums.py`. */
+export type ServerUpdatePhase = "none" | "waiting" | "paused" | "restarting";
+
+/** Work the restart would cut short: a ticket, or chat turns (`ticket_id` is ""). */
+export interface WaitingOn {
+  ticket_id: string;
+  external_id: string;
+  doing: string;
+}
+
+/** Mirrors `ServerUpdate` in `services/server_update.py`. "" is an unknown time. */
+export interface ServerUpdate {
+  phase: ServerUpdatePhase;
+  waiting_since: string;
+  pauses_at: string;
+  restarts_by: string;
+  waiting_on: WaitingOn[];
+  error: string;
+}
+
 export const versionApi = {
+  update: (): Promise<ServerUpdate> => request<ServerUpdate>("/api/system/update"),
   running: (clientCommit: string): Promise<RunningVersion> =>
     request<RunningVersion>(
       `/api/system/version${clientCommit ? `?client=${encodeURIComponent(clientCommit)}` : ""}`,
