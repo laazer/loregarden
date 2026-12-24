@@ -1,3 +1,5 @@
+import ast
+import importlib
 import json
 import logging
 import os
@@ -15,6 +17,7 @@ from loregarden.services import (
     usage_service,
     usage_snapshot_cache,
 )
+from tests import source_ast
 
 
 class _FakeResponse:
@@ -1314,6 +1317,426 @@ def test_scan_claude_logs_drops_rows_that_fall_out_of_the_window(tmp_path):
 
     assert sorted(item.name for item in inside) == ["claude-opus-5", "claude-sonnet-5"]
     assert [(item.name, item.amount) for item in aged_out] == [("claude-sonnet-5", 50.0)]
+
+
+# --- Per-request de-duplication (lg-cycles-one-3033) -------------------------
+#
+# Claude Code writes one `type: "assistant"` row per CONTENT BLOCK of a single
+# API response (a text block and each tool_use block are separate rows), and all
+# of them carry the same `requestId`. Summing rows therefore counts one request
+# once per block: measured over the live 7-day window, 101,691 usage rows
+# collapse to 49,630 requests and the reported figure was 2.138x too high.
+#
+# Two decisions, not one, and each fails while producing a plausible number:
+#   WHICH ROWS ARE ONE UNIT — all rows sharing a key (requestId, else
+#     message.id, else the row uuid), collapsed across the WHOLE tree, because a
+#     resumed or forked session replays the earlier transcript's rows verbatim
+#     into a new file (2,883 of 49,630 requestIds span two files).
+#   WHICH ROW OF THAT UNIT IS COMPLETE — the LAST. input_tokens,
+#     cache_read_input_tokens and cache_creation_input_tokens are fixed when the
+#     request is issued and repeat verbatim, but output_tokens is a running
+#     total that only completes on the key's final row, so a first-row
+#     (`dict.setdefault`) rule matches three columns exactly and undercounts the
+#     fourth.
+#
+# The numbers below are chosen so the three candidate answers are distinct:
+# every fan-out row carries 1,200 input + 50,000 cache_read + 300 cache_creation
+# (51,500 fixed) and the response's output_tokens grows 10 -> 40 -> 95.
+
+#: The three blocks of one API response, as token totals per row.
+_FANOUT_FIXED = 1200 + 50_000 + 300
+_FANOUT_OUTPUTS = (10, 40, 95)
+#: What the fix must report for that response: the last row of the key.
+_FANOUT_DEDUPED = float(_FANOUT_FIXED + _FANOUT_OUTPUTS[-1])
+#: The wrong answers, written down so a regression names itself.
+_FANOUT_NAIVE_ROW_SUM = float(len(_FANOUT_OUTPUTS) * _FANOUT_FIXED + sum(_FANOUT_OUTPUTS))
+_FANOUT_FIRST_ROW = float(_FANOUT_FIXED + _FANOUT_OUTPUTS[0])
+
+
+def _usage_row(
+    *,
+    timestamp: str,
+    model: str = "claude-opus-5",
+    request_id: str | None = None,
+    message_id: str | None = None,
+    row_uuid: str | None = None,
+    input_tokens: int = 0,
+    output_tokens: int = 0,
+    cache_read: int = 0,
+    cache_creation: int = 0,
+) -> str:
+    """One assistant row, with the identity fields Claude Code actually writes.
+
+    `_transcript_line` above predates per-request de-duplication and writes none
+    of the three identity fields, so every row it writes is keyless — which is
+    exactly the case acceptance criterion 3 protects, and why those tests must
+    keep reporting the sum of all their rows.
+    """
+    message: dict = {
+        "model": model,
+        "usage": {
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+            "cache_read_input_tokens": cache_read,
+            "cache_creation_input_tokens": cache_creation,
+        },
+    }
+    if message_id is not None:
+        message["id"] = message_id
+    row: dict = {"type": "assistant", "timestamp": timestamp, "message": message}
+    if request_id is not None:
+        row["requestId"] = request_id
+    if row_uuid is not None:
+        row["uuid"] = row_uuid
+    return json.dumps(row)
+
+
+def _fanout_rows(
+    *,
+    timestamp: str,
+    request_id: str = "req_fanout",
+    model: str = "claude-opus-5",
+    outputs: tuple[int, ...] = _FANOUT_OUTPUTS,
+) -> list[str]:
+    """One API response's rows: a text block and two tool_use blocks, one key.
+
+    The rows are deliberately NOT one usage block repeated verbatim —
+    output_tokens grows across them as it does in the real transcripts — so a
+    first-row implementation cannot pass by accident.
+    """
+    return [
+        _usage_row(
+            timestamp=timestamp,
+            model=model,
+            request_id=request_id,
+            message_id="msg_fanout",
+            row_uuid=f"row-{index}",
+            input_tokens=1200,
+            output_tokens=output,
+            cache_read=50_000,
+            cache_creation=300,
+        )
+        for index, output in enumerate(outputs)
+    ]
+
+
+def _write_named_transcript(claude_home, name: str, lines: list[str]) -> Path:
+    """A transcript at a path of its own, for the cross-file cases."""
+    project_dir = claude_home / "projects" / "-Users-someone-repo"
+    project_dir.mkdir(parents=True, exist_ok=True)
+    path = project_dir / name
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path
+
+
+def _amounts(items) -> list[tuple[str, float]]:
+    return [(item.name, item.amount) for item in items]
+
+
+def test_scan_claude_logs_counts_one_api_response_once_across_its_blocks(tmp_path):
+    """AC4/AC5. One response fanned out into three assistant rows is one unit.
+
+    The three candidate answers are all plausible, positive and under the right
+    model, which is why each is written down here:
+      154,645 — the naive row-sum this ticket exists to correct;
+       51,510 — a `dict.setdefault`/first-row dedup, right on input, cache_read
+                and cache_creation and ~15% low on output_tokens;
+       51,595 — the last row of the key, the only complete one.
+    """
+    _write_transcript(tmp_path, _fanout_rows(timestamp=_recent(1)))
+
+    with patch.object(usage_service, "_claude_home", return_value=tmp_path):
+        items = usage_service._scan_claude_logs()
+
+    assert _amounts(items) == [("claude-opus-5", _FANOUT_DEDUPED)]
+    amount = items[0].amount
+    assert amount != _FANOUT_NAIVE_ROW_SUM, "every block of one response was counted again"
+    assert amount != _FANOUT_FIRST_ROW, (
+        "the first row of the key was kept; output_tokens only completes on the last"
+    )
+
+
+def test_scan_claude_logs_dedupes_a_request_replayed_into_a_forked_session_file(tmp_path):
+    """AC1. De-duplication is global, not per file.
+
+    A resumed or forked session copies the earlier transcript's rows verbatim
+    into its new `<uuid>.jsonl`, same requestId and all. Per-file-only
+    de-duplication still over-counted cache_read by 7.9% on the live tree, and
+    passes every single-file test above.
+    """
+    replayed = _fanout_rows(timestamp=_recent(1))
+    fresh = _usage_row(
+        timestamp=_recent(1),
+        request_id="req_after_the_fork",
+        input_tokens=7,
+        output_tokens=3,
+    )
+    _write_named_transcript(tmp_path, "original.jsonl", replayed)
+    _write_named_transcript(tmp_path, "resumed.jsonl", [*replayed, fresh])
+
+    with patch.object(usage_service, "_claude_home", return_value=tmp_path):
+        items = usage_service._scan_claude_logs()
+
+    assert _amounts(items) == [("claude-opus-5", _FANOUT_DEDUPED + 10.0)]
+    assert items[0].amount != _FANOUT_DEDUPED * 2 + 10.0, (
+        "the replayed request was counted once per file it appears in"
+    )
+
+
+def test_transcript_row_key_prefers_request_id_then_message_id_then_uuid():
+    """AC1. The derivation order, pinned where the caller computes it.
+
+    message.id and uuid are a safety net, not a live path: 101,691 of 101,691
+    in-window rows on this machine carried a requestId, so no measurement over
+    the real tree can exercise the fallbacks.
+    """
+    stamp = _recent(1)
+
+    def key_of(**fields) -> str:
+        row = usage_service._transcript_row(_usage_row(timestamp=stamp, output_tokens=5, **fields))
+        assert row is not None
+        return row.key
+
+    assert key_of(request_id="req_1", message_id="msg_1", row_uuid="uuid_1") == "req_1"
+    assert key_of(message_id="msg_1", row_uuid="uuid_1") == "msg_1"
+    assert key_of(row_uuid="uuid_1") == "uuid_1"
+    # Keyless: the caller cannot name this row, and says so rather than guessing
+    # an identity that would collapse it with another keyless row.
+    assert key_of() == ""
+
+
+def test_scan_claude_logs_counts_every_keyless_usage_row(tmp_path):
+    """AC3. De-duplication never silently drops usage it cannot key.
+
+    Four byte-identical keyless rows — no requestId, no message.id, no uuid —
+    across two files. A shared "" bucket would report one of them and lose the
+    other three, and would also break the six fixtures above, which write no
+    identity field at all.
+    """
+    keyless = _usage_row(timestamp=_recent(1), input_tokens=10, output_tokens=90)
+    _write_named_transcript(tmp_path, "a.jsonl", [keyless, keyless, keyless])
+    _write_named_transcript(tmp_path, "b.jsonl", [keyless])
+
+    with patch.object(usage_service, "_claude_home", return_value=tmp_path):
+        items = usage_service._scan_claude_logs()
+
+    assert _amounts(items) == [("claude-opus-5", 400.0)]
+    assert items[0].amount != 100.0, "keyless rows collapsed into one shared bucket"
+    assert items[0].amount != 300.0, "keyless rows in different files collided"
+
+
+def test_scan_claude_logs_counts_keyless_rows_appended_after_a_resume(tmp_path):
+    """AC2+AC3. A keyless row's synthetic identity must be unique across resumes.
+
+    Minting it from the row's position WITHIN THE APPENDED CHUNK (rather than
+    from its byte offset in the file) passes the cold-scan test above and then
+    silently overwrites the first chunk's rows on the next poll.
+    """
+    keyless = _usage_row(timestamp=_recent(1), input_tokens=10, output_tokens=90)
+    transcript = _write_named_transcript(tmp_path, "session.jsonl", [keyless, keyless])
+
+    with patch.object(usage_service, "_claude_home", return_value=tmp_path):
+        first = usage_service._scan_claude_logs()
+        with transcript.open("a", encoding="utf-8") as handle:
+            handle.write(keyless + "\n" + keyless + "\n")
+        grown = usage_service._scan_claude_logs()
+
+    assert _amounts(first) == [("claude-opus-5", 200.0)]
+    assert _amounts(grown) == [("claude-opus-5", 400.0)]
+
+
+def test_scan_claude_logs_resumed_in_two_chunks_equals_one_cold_scan(tmp_path):
+    """AC2. Incremental resume counts the same as a cold scan of the finished file.
+
+    The key's first two rows fall in the chunk the index already consumed and
+    its last row in the chunk appended after. The last row must REPLACE what the
+    earlier chunk stored — neither added to it (154,645) nor discarded (51,540).
+    """
+    stamp = _recent(1)
+    rows = _fanout_rows(timestamp=stamp)
+    tail = _usage_row(timestamp=stamp, request_id="req_second", input_tokens=7, output_tokens=3)
+
+    incremental_home = tmp_path / "incremental"
+    transcript = _write_named_transcript(incremental_home, "session.jsonl", rows[:2])
+    with patch.object(usage_service, "_claude_home", return_value=incremental_home):
+        usage_service._scan_claude_logs()
+        with transcript.open("a", encoding="utf-8") as handle:
+            handle.write(rows[2] + "\n" + tail + "\n")
+        resumed = usage_service._scan_claude_logs()
+
+    transcript_token_index.reset_index()
+    cold_home = tmp_path / "cold"
+    _write_named_transcript(cold_home, "session.jsonl", [*rows, tail])
+    with patch.object(usage_service, "_claude_home", return_value=cold_home):
+        cold = usage_service._scan_claude_logs()
+
+    assert _amounts(resumed) == _amounts(cold)
+    assert _amounts(resumed) == [("claude-opus-5", _FANOUT_DEDUPED + 10.0)]
+
+
+def test_scan_claude_logs_counts_a_key_once_when_its_rows_span_two_day_buckets(tmp_path):
+    """AC1/R7. The collapse runs across day buckets, and survives their pruning.
+
+    Totals are bucketed by UTC day so the rolling window can be re-applied
+    without re-reading. A key whose rows land in two buckets is still one
+    request: a per-bucket collapse reports it twice. The two rows here are 25
+    hours apart, so they are always different UTC days whatever time the suite
+    runs; narrowing the window to two days may or may not prune the older
+    bucket, and the answer is the same either way because the kept row is the
+    later, larger one.
+    """
+    rows = [
+        _usage_row(
+            timestamp=_recent(26),
+            request_id="req_straddling",
+            input_tokens=1200,
+            output_tokens=_FANOUT_OUTPUTS[0],
+            cache_read=50_000,
+            cache_creation=300,
+        ),
+        _usage_row(
+            timestamp=_recent(1),
+            request_id="req_straddling",
+            input_tokens=1200,
+            output_tokens=_FANOUT_OUTPUTS[-1],
+            cache_read=50_000,
+            cache_creation=300,
+        ),
+    ]
+    _write_transcript(tmp_path, rows)
+
+    with patch.object(usage_service, "_claude_home", return_value=tmp_path):
+        week = usage_service._scan_claude_logs(days_back=7)
+        narrowed = usage_service._scan_claude_logs(days_back=2)
+
+    assert _amounts(week) == [("claude-opus-5", _FANOUT_DEDUPED)]
+    assert _amounts(narrowed) == [("claude-opus-5", _FANOUT_DEDUPED)]
+
+
+def test_scan_claude_logs_keeps_two_distinct_requests_that_spent_the_same(tmp_path):
+    """AC1, the other direction. De-duplication must not over-collapse.
+
+    Two separate requests can carry byte-identical usage under one model at one
+    timestamp. A key derived from the row's CONTENT rather than its identity —
+    or a key that collapses to a constant — reports half the truth, and because
+    `UsageModal.tsx:114` hides an empty breakdown, the extreme of that bug shows
+    on screen as nothing at all rather than as a wrong number.
+    """
+    stamp = _recent(1)
+    rows = [
+        _usage_row(timestamp=stamp, request_id="req_a", input_tokens=10, output_tokens=90),
+        _usage_row(timestamp=stamp, request_id="req_b", input_tokens=10, output_tokens=90),
+    ]
+    _write_transcript(tmp_path, rows)
+
+    with patch.object(usage_service, "_claude_home", return_value=tmp_path):
+        items = usage_service._scan_claude_logs()
+
+    assert _amounts(items) == [("claude-opus-5", 200.0)]
+    assert items[0].amount != 100.0, "two distinct requests collapsed into one key"
+
+
+def test_usage_snapshot_claude_breakdown_counts_one_response_once(tmp_path, monkeypatch):
+    """AC1 end to end: the corrected figure reaches the shape the modal renders.
+
+    Nothing below `_scan_claude_logs` is stubbed — the provider fetch runs for
+    real against no credential, which is the branch that still carries the
+    transcript breakdown.
+    """
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    _write_transcript(tmp_path, _fanout_rows(timestamp=_recent(1)))
+
+    claude = usage_service._fetch_claude_usage(_FakeHttpClient()).as_dict()
+
+    assert claude["breakdown"], "an over-collapsing key empties the breakdown block entirely"
+    assert [(item["name"], item["amount"]) for item in claude["breakdown"]] == [
+        ("claude-opus-5", _FANOUT_DEDUPED)
+    ]
+
+
+# --- The class: every caller of the transcript scanner ----------------------
+
+#: The scanner every transcript token census goes through.
+_SCAN_FUNCTION = "scan_tokens_by_model"
+
+
+def _read_row_argument(call: ast.Call) -> str | None:
+    """The dotted name passed as ``read_row``, or ``None`` if it is not a name."""
+    for keyword in call.keywords:
+        if keyword.arg != "read_row":
+            continue
+        value = keyword.value
+        if isinstance(value, ast.Name):
+            return value.id
+        if isinstance(value, ast.Attribute):
+            return value.attr
+    return None
+
+
+@pytest.fixture(name="transcript_scan_callers", scope="module")
+def _transcript_scan_callers() -> list[tuple[Path, str | None]]:
+    """Every call to `scan_tokens_by_model` in the package, with its row reader.
+
+    The tree is read once as text and only the files that mention the scanner
+    are parsed, so a census of ~1,100 modules costs a read rather than a parse.
+    """
+    callers: list[tuple[Path, str | None]] = []
+    for path in sorted(source_ast.PACKAGE.rglob("*.py")):
+        text = path.read_text(encoding="utf-8", errors="ignore")
+        if _SCAN_FUNCTION not in text:
+            continue
+        for node in ast.walk(source_ast.parse_source(text, str(path))):
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+            if name == _SCAN_FUNCTION:
+                callers.append((path, _read_row_argument(node)))
+    return callers
+
+
+def _import_package_module(path: Path):
+    relative = path.relative_to(source_ast.PACKAGE.parent).with_suffix("")
+    return importlib.import_module(".".join(relative.parts))
+
+
+def test_every_transcript_scan_caller_keys_rows_per_request(transcript_scan_callers):
+    """AC1, proven for the class rather than for the one call site that has it.
+
+    A count of today's callers is evidence about today; an enumeration is
+    evidence about the next one. A new caller that hands the index rows with no
+    per-request identity fails here instead of quietly becoming a second
+    instance of this defect.
+    """
+    assert transcript_scan_callers, (
+        f"no caller of {_SCAN_FUNCTION} was found; the census matched nothing, "
+        "which is not the same as every caller passing"
+    )
+
+    stamp = _recent(1)
+    block_one, block_two = _fanout_rows(timestamp=stamp)[:2]
+    other = _usage_row(timestamp=stamp, request_id="req_other", output_tokens=5)
+
+    for path, read_row_name in transcript_scan_callers:
+        where = f"{path}:{_SCAN_FUNCTION}"
+        assert read_row_name, f"{where} passes no named read_row, so its rows cannot be checked"
+        read_row = getattr(_import_package_module(path), read_row_name, None)
+        assert callable(read_row), f"{where} names a read_row this census cannot resolve"
+
+        rows = [read_row(block_one), read_row(block_two), read_row(other)]
+        assert all(row is not None for row in rows), (
+            f"{where}'s read_row does not account a Claude assistant usage row; "
+            "if it reads another writer's format, give this census a sample of it"
+        )
+        first, second, unrelated = rows
+        assert first.key and first.key == second.key, (
+            f"{where}'s read_row gives two blocks of ONE API response different "
+            "identities, so that response is counted once per block"
+        )
+        assert unrelated.key != first.key, (
+            f"{where}'s read_row gives two DIFFERENT requests the same identity, "
+            "so one of them is dropped from the breakdown"
+        )
 
 
 # --- Snapshot cache ----------------------------------------------------------
