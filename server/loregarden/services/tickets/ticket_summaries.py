@@ -22,7 +22,7 @@ from loregarden.services.agent_retry import spent_agent_blocks
 from loregarden.services.blocked_on import StuckPage, blocked_on_clause
 from loregarden.services.hierarchy_service import child_counts
 from loregarden.services.initiative_coverage import covered_ticket_ids
-from loregarden.services.runnable_readiness import leaf_map
+from loregarden.services.runnable_readiness import owned_children_map
 from loregarden.services.sql_like import like_contains
 from loregarden.services.tickets.ticket_activity import classify_ticket_activity
 from loregarden.services.tickets.ticket_detail_view import latest_run_codes, ticket_summary
@@ -147,10 +147,11 @@ def _summaries(session: Session, tickets: list[Ticket]) -> list[TicketSummary]:
     run_codes = latest_run_codes(session, ticket_ids)
     children = child_counts(session, ticket_ids)
     # Two different facts: `children` counts every child (the tree pane's number),
-    # `leaves` is the owned-children predicate the start hold derives from, which
-    # excludes findings nobody has decided. Batched here so the board's fetch pays
-    # one query for the page instead of one per row.
-    leaves = leaf_map(session, ticket_ids)
+    # `owners` is whether the row OWNS children, which the start hold derives from
+    # and which excludes findings nobody has decided. `owned_children_map` is the
+    # negation of `leaf_map`'s `is_leaf`, so the flip is not written here. Batched
+    # so the board's fetch pays one query for the page instead of one per row.
+    owners = owned_children_map(session, ticket_ids)
     stuck = StuckPage.of(session, tickets)
     with stage_resolution_memo():
         prime_workflow_instances(session, ticket_ids)
@@ -162,7 +163,7 @@ def _summaries(session: Session, tickets: list[Ticket]) -> list[TicketSummary]:
                 run_code=run_codes.get(t.id, ""),
                 stuck=stuck,
                 children=children.get(t.id, 0),
-                owned_children=not leaves.get(t.id, True),
+                owned_children=owners[t.id],
             )
             for t in tickets
         ]

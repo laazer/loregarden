@@ -17,8 +17,11 @@ filter anywhere here is the census excluding INITIATIVE, which counts bricks.
 
 Four consumers share this module so they cannot drift: the hold every work driver
 reads, `TicketSummary`, `TicketDetail`, and the landing census. The list paths
-pass the leaf-ness they already batched (`owned_children=`), so a board fetch
-pays one query for the page rather than one per row.
+batch that answer with `owned_children_map` and pass it as `owned_children=`, so
+a board fetch pays one query for the page rather than one per row. That argument
+is the NEGATION of what `leaf_map` returns: `leaf_map` answers `is_leaf`, because
+the ledger and the census consume it as leaves, and `owned_children_map` flips it
+once here instead of at each call site (lg-work-model-3156).
 
 A hold is **a refusal plus a history record** — never a `TicketState.BLOCKED`,
 never a `BlockKind`, never a `WaitingOnRef`. `refuse_held_start` is the single
@@ -76,6 +79,23 @@ def leaf_map(session: Session, ticket_ids: list[str]) -> dict[str, bool]:
         ).all()
         owning.update(parent_id for parent_id in rows if parent_id)
     return {ticket_id: ticket_id not in owning for ticket_id in ticket_ids}
+
+
+def owned_children_map(session: Session, ticket_ids: list[str]) -> dict[str, bool]:
+    """The `owned_children=` argument for a whole page: the negation of `leaf_map`.
+
+    `leaf_map` answers `is_leaf` and keeps answering it — `initiative_done_ledger`
+    and `no_criteria_census` read it as leaves. `runnable_start_hold` and
+    `ticket_summary` want the opposite fact, so every batched caller used to
+    write `not leaves[id]` by hand and a reader who trusted the prose inverted it
+    (lg-work-model-3156). Built over `leaf_map`'s returned dict and not a second
+    select, so the held-out-findings filter stays in one place and the two maps
+    cannot disagree about a ticket whose only child is an undecided finding.
+
+    Every requested id gets a key, so a caller never needs a `.get` default whose
+    polarity is the whole defect.
+    """
+    return {ticket_id: not leaf for ticket_id, leaf in leaf_map(session, ticket_ids).items()}
 
 
 def codes_for(*, is_conceptual: bool, criteria_json: str) -> list[StartHoldCode]:
@@ -136,8 +156,9 @@ def runnable_start_hold(
     `None` for every non-leaf: an assembly's own hold is
     `child_readiness.subtree_start_hold`, a different fact with a different
     owner, and holding assemblies here would stop every parent run in the
-    installation. Pass `owned_children` from a batched `leaf_map` to skip the
-    per-row query.
+    installation. Pass `owned_children` from a batched `owned_children_map` to
+    skip the per-row query: it is the negation of `leaf_map`'s `is_leaf`, never
+    `is_leaf` itself.
 
     `None` for every CLOSED piece too, and here rather than in each reader, so
     all five inherit it from one edit: `ticket_detail_view`, `initiative_graph`

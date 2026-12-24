@@ -137,9 +137,11 @@ def ticket_summary(
     single-ticket callers let them resolve themselves.
 
     ``children`` counts EVERY child (the tree pane's number); ``owned_children``
-    is the leaf predicate the start hold is derived from, which excludes findings
-    nobody has decided. They are two facts and not one — see
-    `services.runnable_readiness`."""
+    is whether the ticket OWNS children, the fact the start hold is derived from,
+    which excludes findings nobody has decided. They are two facts and not one —
+    see `services.runnable_readiness`. Batched callers take it from
+    `owned_children_map`, which is the negation of `leaf_map`'s ``is_leaf``;
+    passing ``is_leaf`` here inverts every hold on the page."""
     stuck = stuck or StuckPage.of(session, [ticket])
     ws = workspace_for(session, ticket.workspace_id)
     orch = OrchestrationService(session)
