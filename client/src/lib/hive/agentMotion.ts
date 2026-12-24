@@ -6,6 +6,8 @@ import type { HiveAgentMotion } from "./worldModel";
 export const TILE_SPEED = 4.5;
 export const IDLE_BEFORE_ERRAND_MS = 4500;
 export const ERRAND_PAUSE_MS = 3000;
+/** Maximum errand cycles retained per segment schedule regardless of scene time. */
+export const MAX_RETAINED_ERRAND_CYCLES = 4;
 /** How near the desk a walk must end for an idle agent to start errands. */
 const AT_DESK_TILES = 0.2;
 
@@ -197,6 +199,11 @@ function errandPose(cycle: ErrandCycle, home: TilePoint, tau: number): AgentPose
     walkElapsedMs: t,
     errandLabel: cycle.label,
   };
+}
+
+/** Read-only introspection: number of errand cycles currently retained for `segment`. */
+export function retainedErrandCycles(segment: AgentSegment): number {
+  return errandSchedules.get(segment)?.cycles.length ?? 0;
 }
 
 /**

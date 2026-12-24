@@ -21,6 +21,8 @@ export interface HiveClockValue {
   /** The ledger entry for `key`, recording `init()` if there is none. */
   recall<T>(key: string, init: () => T): T;
   store<T>(key: string, value: T): void;
+  /** Read-only snapshot of keys currently held in the motion ledger. */
+  ledgerKeys(): string[];
 }
 
 const HiveClockContext = createContext<HiveClockValue | null>(null);
@@ -76,6 +78,7 @@ export function HiveClockProvider({
       store: (key, entry) => {
         ledgerRef.current.entries.set(key, entry);
       },
+      ledgerKeys: () => [...ledgerRef.current.entries.keys()],
     };
   }, []);
 
