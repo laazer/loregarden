@@ -31,7 +31,7 @@ import threading
 import pytest
 from loregarden.models.domain import Ticket, TicketState, UpdateTicketRequest
 from loregarden.services.orchestration import OrchestrationService
-from loregarden.services.ticket_revision_guard import (
+from loregarden.services.tickets.ticket_revision_guard import (
     TicketRevisionConflict,
     claim_ticket_revision,
     guard_ticket_revision,

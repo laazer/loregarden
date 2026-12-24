@@ -11,6 +11,8 @@ export const PRIMITIVE_SIZES: Record<PrimitiveKind, PrimitiveSize> = {
   thinking: "regular",
   ticket: "regular",
   ticket_workflow: "wide",
+  ticket_criteria: "regular",
+  ticket_done: "regular",
   parent_ticket: "wide",
   ticket_list: "wide",
   status_column: "regular",
@@ -37,6 +39,7 @@ export const PRIMITIVE_SIZES: Record<PrimitiveKind, PrimitiveSize> = {
   research_project: "wide",
   research_diff: "wide",
   pr_cycle: "regular",
+  ticket_plan: "wide",
 };
 
 const SIZE_RANK: Record<PrimitiveSize, number> = { regular: 0, wide: 1, full: 2 };

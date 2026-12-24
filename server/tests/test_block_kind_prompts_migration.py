@@ -18,16 +18,14 @@ from loregarden.models.domain import StudioAgent
 from loregarden.services.studio_service import seed_builtin_agents
 from sqlalchemy import text
 from sqlmodel import Session, select
+from tests.role_refresh_helpers import seed_body
 
 
 def test_every_seed_file_carries_the_sentence():
-    from loregarden.config import settings
-
     missing = [
         slug
         for slug, cfg in AGENTS.items()
-        if BLOCK_KIND_SENTENCE
-        not in (settings.agent_context_dir / cfg["role_file"]).read_text(encoding="utf-8")
+        if BLOCK_KIND_SENTENCE not in seed_body(cfg["role_file"])
     ]
     assert missing == [], f"role files whose outcome section does not name blocked_kind: {missing}"
 

@@ -26,7 +26,7 @@ from loregarden.services.orchestration_profile import (
 )
 from loregarden.services.orchestration_resume import resume_orchestration
 from loregarden.services.queue_dispatch import LaneDispatch
-from loregarden.services.run_service import RunService
+from loregarden.services.runs.run_service import RunService
 from loregarden.services.work_admission import OrchestrationStart, start_orchestration_admitted
 from sqlmodel import Session, select
 from tests.factories import make_ticket, make_workspace
@@ -96,14 +96,18 @@ def test_a_claim_naming_the_external_driver_keeps_it(db_session: Session, ticket
 
 def test_a_scheduled_start_runs_the_builtin_orchestrator(db_session: Session, ticket: Ticket):
     """What an approval's resume reaches on its background thread."""
-    with patch("loregarden.services.run_service.BuiltinOrchestrator") as builtin:
+    with patch("loregarden.services.runs.run_service.BuiltinOrchestrator") as builtin:
         RunService(db_session).orchestrate_ticket(ticket)
     builtin.return_value.execute.assert_called_once()
     assert _runs(db_session, ticket) == []
 
 
 def test_a_lane_drives_what_autopilot_queued(db_session: Session, ticket: Ticket):
-    with patch("loregarden.services.queue_dispatch.schedule_orchestration"):
+    """The hand-off is patched where it now lives: `detached_orchestration` is
+    the one module that turns a claim into a detached worker, so the lane no
+    longer holds a `schedule_orchestration` of its own to patch
+    (lg-milestone-that-776)."""
+    with patch("loregarden.services.detached_orchestration.schedule_orchestration"):
         run = LaneDispatch(db_session).dispatch_orchestration(
             ticket, auto_approve=True, stop_at_stage_key=None
         )
@@ -112,14 +116,28 @@ def test_a_lane_drives_what_autopilot_queued(db_session: Session, ticket: Ticket
 
 
 def test_an_admitted_start_naming_no_driver_is_builtin(db_session: Session, ticket: Ticket):
-    with patch("loregarden.services.work_admission.BuiltinOrchestrator") as builtin:
-        builtin.return_value.execute.side_effect = lambda *_a, **_k: _runs(db_session, ticket)[0]
+    """Rewritten for lg-milestone-that-776: the builtin branch no longer executes.
+
+    It patched `work_admission.BuiltinOrchestrator` and fed the stub the run it
+    was about to assert on. Once the start detaches, that patch covers a name
+    `work_admission` no longer calls — a dead patch the assertion would still
+    pass under, which is the whole failure mode the detach can hide behind. So
+    the scheduler is patched instead: nothing may run inside the call, and the
+    claim the start returns carries the resolved driver.
+
+    Patched rather than left to the autouse `LOREGARDEN_SYNC_ORCHESTRATION`
+    (`conftest.py:272`), which would run the entire pipeline inline inside the
+    start and let a start that never detached pass.
+    """
+    with patch("loregarden.services.detached_orchestration.schedule_orchestration") as scheduled:
         _, run = start_orchestration_admitted(
             db_session,
             OrchestrationCallbackService(db_session),
             OrchestrationStart(ticket_id=ticket.id),
         )
     assert run.driver is BUILTIN
+    assert run.status is OrchestrationRunStatus.QUEUED
+    assert scheduled.call_count == 1, "the pipeline must be handed off, not run here"
 
 
 def test_an_admitted_start_naming_the_external_driver_keeps_it(db_session: Session, ticket: Ticket):

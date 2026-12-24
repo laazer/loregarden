@@ -35,8 +35,9 @@ from loregarden.services.parallel_queue import claim_free_slot, release_slot
 from loregarden.services.queue_admission import QueueAdmissionService, Reservation
 from loregarden.services.queue_dispatch import LaneDispatch
 from loregarden.services.queue_lanes import QueueLaneService
-from loregarden.services.run_concurrency import ORCHESTRATION_LEASE
-from loregarden.services.run_service import (
+from loregarden.services.runs.run_concurrency import ORCHESTRATION_LEASE
+from loregarden.services.runs.run_service import (
+    execute_orchestration_background,
     fail_interrupted_orchestration_runs,
     settle_expired_orchestration_leases,
 )
@@ -51,6 +52,8 @@ from tests.source_ast import parse_path
 
 PACKAGE = Path(loregarden.__file__).parent
 EXECUTE = "loregarden.services.builtin_orchestrator.BuiltinOrchestrator.execute"
+#: The hand-off to the detached worker, patched where it is bound.
+SCHEDULE = "loregarden.services.detached_orchestration.schedule_orchestration"
 BUILTIN = OrchestrationDriver.BUILTIN_AUTOPILOT
 
 
@@ -135,14 +138,31 @@ def test_a_second_key_during_the_pipeline_is_still_refused(db_session: Session, 
 
 
 def test_a_pipeline_that_raised_after_adoption_keeps_its_key(db_session: Session, ticket: Ticket):
-    """Agents may have run. The retry gets that run, not a second set of agents."""
+    """Agents may have run. The retry gets that run, not a second set of agents.
+
+    The start no longer raises here (lg-milestone-that-776): the pipeline runs
+    on a detached worker, and `execute_orchestration_background` is the
+    background boundary — it logs the failure and the caller has long since been
+    answered with its claim. What the key must survive is therefore the worker
+    dying after adoption, which is what the recovery sweep below settles. The
+    pipeline still runs inside this call only because the suite's autouse
+    `LOREGARDEN_SYNC_ORCHESTRATION` runs the hand-off inline, on the worker's
+    own session; this test is about the row it leaves, not about where it ran.
+    """
 
     def _execute(self, ticket, profile, **_):
         _adopt(self, ticket, profile)
         raise RuntimeError("pipeline blew up")
 
-    with mock.patch(EXECUTE, _execute), pytest.raises(RuntimeError):
+    with mock.patch(SCHEDULE) as scheduled:
         _start(db_session, ticket, "raised-1")
+    assert scheduled.call_count == 1, "the pipeline must be handed off, not run in the start"
+
+    # The worker, driven here rather than left to the autouse inline switch: a
+    # pipeline running inside the start is the thing this change removed, and a
+    # test that let it would be pinning the window it is supposed to prove gone.
+    with mock.patch(EXECUTE, _execute):
+        execute_orchestration_background(ticket.id)
     fail_interrupted_orchestration_runs(db_session)
 
     _, retried = _start(db_session, ticket, "raised-1")
@@ -152,14 +172,20 @@ def test_a_pipeline_that_raised_after_adoption_keeps_its_key(db_session: Session
 
 
 def test_a_restart_mid_pipeline_keeps_the_key(db_session: Session, ticket: Ticket):
-    """A killed server unwinds nothing: the row is all that is left."""
+    """A killed server unwinds nothing: the row is all that is left.
+
+    The death happens on the worker, which is where the pipeline lives now
+    (lg-milestone-that-776); the start was answered with its claim long before.
+    """
 
     def _killed(self, ticket, profile, **_):
         _adopt(self, ticket, profile)
         raise SystemExit  # not an Exception, so no handler on the way out runs
 
-    with mock.patch(EXECUTE, _killed), pytest.raises(SystemExit):
+    with mock.patch(SCHEDULE):
         _start(db_session, ticket, "restart-1")
+    with mock.patch(EXECUTE, _killed), pytest.raises(SystemExit):
+        execute_orchestration_background(ticket.id)
     fail_interrupted_orchestration_runs(db_session)
 
     _, retried = _start(db_session, ticket, "restart-1")
@@ -167,7 +193,16 @@ def test_a_restart_mid_pipeline_keeps_the_key(db_session: Session, ticket: Ticke
 
 
 def test_a_start_that_raised_before_adoption_releases_its_key(db_session: Session, ticket: Ticket):
-    with mock.patch(EXECUTE, side_effect=RuntimeError("no worktree")):
+    """Failing *before* adoption is now the hand-off failing, not `execute`.
+
+    Rewritten for lg-milestone-that-776. It used to make `execute` raise, which
+    was then the start's own call; detached, a pipeline that dies before
+    adopting the claim is the worker's failure and the start was answered long
+    before. The start-side window it leaves is the hand-off itself — and that is
+    where the claim must be abandoned and the key given back, so the retry below
+    is a genuinely new start rather than a replay of a run that never began.
+    """
+    with mock.patch(SCHEDULE, side_effect=RuntimeError("no worktree")):
         with pytest.raises(RuntimeError):
             _start(db_session, ticket, "early-1")
     assert _busy_slots(db_session) == 0
@@ -333,7 +368,7 @@ def test_the_run_a_lane_starts_carries_the_parked_key(db_session: Session, ticke
     release_slot(db_session, lane)
     db_session.commit()
 
-    with mock.patch("loregarden.services.queue_dispatch.schedule_orchestration"):
+    with mock.patch("loregarden.services.detached_orchestration.schedule_orchestration"):
         QueueLaneService(db_session).start_lane_head(parked.slot_number)
     (run,) = _runs(db_session, ticket)
     assert run.idempotency_key == "parked-3"
@@ -357,7 +392,7 @@ def test_a_key_given_to_work_already_waiting_is_kept(db_session: Session, ticket
 
 
 def _dispatch(session: Session, ticket: Ticket, key: str) -> OrchestrationRun | None:
-    with mock.patch("loregarden.services.queue_dispatch.schedule_orchestration"):
+    with mock.patch("loregarden.services.detached_orchestration.schedule_orchestration"):
         return LaneDispatch(session).dispatch_orchestration(
             ticket, auto_approve=False, stop_at_stage_key=None, idempotency_key=key
         )

@@ -56,7 +56,7 @@ def test_a_plain_approval_carries_the_workflow_on(db_session, gated_ticket):
     just made.
     """
     ticket, approval, _, _ = gated_ticket
-    with patch("loregarden.services.run_service.schedule_orchestration") as scheduled:
+    with patch("loregarden.services.runs.run_service.schedule_orchestration") as scheduled:
         ApprovalService(db_session).resolve(approval.id, approved=True)
 
     scheduled.assert_called_once()
@@ -71,7 +71,7 @@ def test_a_rejection_does_not_carry_on(db_session, gated_ticket):
     tokens on the rework. Approving says "go"; rejecting does not.
     """
     _, approval, _, _ = gated_ticket
-    with patch("loregarden.services.run_service.schedule_orchestration") as scheduled:
+    with patch("loregarden.services.runs.run_service.schedule_orchestration") as scheduled:
         ApprovalService(db_session).resolve(
             approval.id, approved=False, response_text="not good enough"
         )
@@ -92,7 +92,7 @@ def test_a_live_orchestration_is_not_double_scheduled(db_session, gated_ticket):
     )
     db_session.commit()
 
-    with patch("loregarden.services.run_service.schedule_orchestration") as scheduled:
+    with patch("loregarden.services.runs.run_service.schedule_orchestration") as scheduled:
         ApprovalService(db_session).resolve(approval.id, approved=True)
 
     scheduled.assert_not_called()
@@ -113,7 +113,7 @@ def test_the_resumed_run_keeps_auto_approve(db_session, gated_ticket):
     )
     db_session.commit()
 
-    with patch("loregarden.services.run_service.schedule_orchestration") as scheduled:
+    with patch("loregarden.services.runs.run_service.schedule_orchestration") as scheduled:
         ApprovalService(db_session).resolve(approval.id, approved=True)
 
     assert scheduled.call_args.kwargs["auto_approve"] is True
@@ -132,7 +132,7 @@ def test_an_attended_run_is_not_silently_upgraded(db_session, gated_ticket):
     )
     db_session.commit()
 
-    with patch("loregarden.services.run_service.schedule_orchestration") as scheduled:
+    with patch("loregarden.services.runs.run_service.schedule_orchestration") as scheduled:
         ApprovalService(db_session).resolve(approval.id, approved=True)
 
     assert scheduled.call_args.kwargs["auto_approve"] is False

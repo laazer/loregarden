@@ -8,12 +8,13 @@ import signal
 import subprocess
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 import pytest
 from loregarden.models.domain import Workspace
 from loregarden.services import review_launcher as review_launcher_module
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.review_config import LaunchError, LaunchKind, config_status
 from loregarden.services.review_launcher import (
     LaunchPhase,
@@ -78,6 +79,30 @@ def _wait_for_pid(launcher: ReviewLauncher, slug: str) -> None:
             return
         time.sleep(0.05)
     raise AssertionError("the build never started")
+
+
+def _wait_for_file(path: Path) -> None:
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        if path.exists():
+            return
+        time.sleep(0.02)
+    raise AssertionError(f"{path.name} was never written")
+
+
+def _wait_for_prepare(launcher: ReviewLauncher, slug: str) -> None:
+    """Until the prepare process is the one a stop would signal.
+
+    `status` exposes no pid while preparing, and a stop that lands before the
+    process is recorded only flags the launch; the prepare then runs to its end.
+    """
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        launch = launcher._launches.get(slug)
+        if launch is not None and launch.process is not None:
+            return
+        time.sleep(0.02)
+    raise AssertionError("the prepare never started")
 
 
 def test_launch_checks_out_the_ref_runs_prepare_then_the_build(repo: Path):
@@ -207,9 +232,12 @@ def test_stop_returns_once_its_sigterm_has_ended_the_build(repo: Path, caplog):
     )
 
 
-def test_a_build_that_ignores_sigterm_is_killed(repo: Path, caplog, request):
+def test_a_build_that_ignores_sigterm_is_killed(repo: Path, tmp_path: Path, caplog, request):
+    trapped = tmp_path / "trapped"
     workspace = _workspace(
-        repo, 'launch:\n  command: ["sh", "-c", "trap \'\' TERM; while :; do sleep 0.1; done"]\n'
+        repo,
+        'launch:\n  command: ["sh", "-c", '
+        f"\"trap '' TERM; touch {trapped}; while :; do sleep 0.1; done\"]\n",
     )
     launcher = ReviewLauncher()
     launcher.launch(workspace, ref="main")
@@ -217,7 +245,9 @@ def test_a_build_that_ignores_sigterm_is_killed(repo: Path, caplog, request):
     pid = launcher.status("game").pid
     # A build that ignores SIGTERM outlives a failing run of this test; reap it.
     request.addfinalizer(lambda: _kill_group(pid))
-    time.sleep(0.2)  # let the shell install its trap
+    # The shell touches the marker only once its trap is set: a SIGTERM sent
+    # before that would end it, and the SIGKILL path would go untested.
+    _wait_for_file(trapped)
     real_wait = subprocess.Popen.wait
 
     def wait(self, timeout=None):
@@ -275,7 +305,7 @@ def test_stop_kills_a_running_prepare(repo: Path):
     )
     launcher = ReviewLauncher()
     launcher.launch(workspace, ref="main")
-    time.sleep(0.3)
+    _wait_for_prepare(launcher, "game")
 
     started = time.monotonic()
     launcher.stop("game")
@@ -284,6 +314,57 @@ def test_stop_kills_a_running_prepare(repo: Path):
     assert time.monotonic() - started < prepare_seconds
     assert state.phase is LaunchPhase.STOPPED
     assert "started" not in state.log_tail
+
+
+def _stop_lands_right_after_the_spawn(launcher: ReviewLauncher, slug: str, spawned: list[int]):
+    """`subprocess.Popen` for the launcher, with a stop landing in the spawn's window.
+
+    The process is real and started; the stop runs before `Popen` returns, so
+    before the launcher can record the process. That is the order a stop from
+    another request can take, forced here instead of hoped for.
+    """
+    real_popen = subprocess.Popen
+
+    def spawn(*args, **kwargs):
+        process = real_popen(*args, **kwargs)
+        spawned.append(process.pid)
+        launcher.stop(slug)
+        return process
+
+    faked = SimpleNamespace(**{**vars(subprocess), "Popen": spawn})
+    return mock.patch.object(review_launcher_module, "subprocess", faked)
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        pytest.param(
+            'launch:\n  prepare: ["sleep", "60"]\n  command: ["sh", "-c", "echo started"]\n',
+            id="prepare",
+        ),
+        pytest.param('launch:\n  command: ["sleep", "60"]\n', id="build"),
+    ],
+)
+def test_a_stop_in_the_spawns_window_still_ends_the_process(repo: Path, config: str):
+    """lg-build-verification-3409: a stop that found no process yet only set a flag.
+
+    The prepare then ran to its end, and a build ran until someone killed it by
+    hand, its launch reporting nothing of the stop that had already returned.
+    """
+    launcher = ReviewLauncher()
+    spawned: list[int] = []
+    try:
+        with _stop_lands_right_after_the_spawn(launcher, "game", spawned):
+            launcher.launch(_workspace(repo, config), ref="main")
+            state = _settle(launcher, "game", timeout=10)
+    finally:
+        for pid in spawned:
+            _kill_group(pid)
+
+    assert state.phase is LaunchPhase.STOPPED
+    assert "started" not in state.log_tail, "a stopped prepare starts no build"
+    assert len(spawned) == 1
+    assert _exited_now(spawned[0]), "the process the stop missed is gone"
 
 
 TWO_TARGETS = """

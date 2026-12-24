@@ -124,6 +124,8 @@ def record_tool_call(
     tool_name: str,
     decision: str,
     decision_ms: int = 0,
+    caller: str = "",
+    caller_ref: str = "",
 ) -> None:
     """Record one decision. Never raises.
 
@@ -148,6 +150,8 @@ def record_tool_call(
                 server_name=split[0] if split else "",
                 decision=decision,
                 decision_ms=max(0, int(decision_ms)),
+                caller=caller,
+                caller_ref=caller_ref,
             )
         )
         session.commit()
@@ -230,4 +234,6 @@ def server_activity(
 def _isoformat(value: datetime | str | None) -> str:
     if value is None:
         return ""
-    return value.isoformat() if isinstance(value, datetime) else str(value)
+    if isinstance(value, datetime):  # py-org: allow-isinstance - SQLite gives datetime or text
+        return value.isoformat()
+    return str(value)

@@ -183,6 +183,7 @@ describe("A worked ticket's history at the live p90 (33 runs, 172 rows)", () => 
   beforeEach(() => {
     mockApi.ticketArtifacts.mockResolvedValue(feed);
     mockApi.ticketLedger.mockResolvedValue(ledger);
+    mockApi.ticketHistory.mockResolvedValue([]);
     (stageFanoutApi.list as jest.Mock).mockResolvedValue({ groups: [], open_group_id: null });
   });
 
@@ -269,7 +270,7 @@ describe("Tickets waiting on other tickets, at production volume", () => {
     expect(screen.getByRole("heading", { name: /Waiting on other tickets/ })).toHaveTextContent(
       `${held.length} held by`,
     );
-    expect(screen.getByRole("button", { name: /^Show all \d+$/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Show \d+ more$/ })).toBeInTheDocument();
     expect(findUsabilityProblems(container)).toEqual([]);
   });
 });

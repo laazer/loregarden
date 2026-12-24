@@ -1,3 +1,5 @@
+import type { ReactNode } from "react";
+
 import type { ChatWait, ChatWaitLanding } from "../../lib/chatWait";
 import { formatWaitRemaining, waitCommandOneLine } from "../../lib/chatWait";
 import { StatusChip } from "../ui/StatusChip";
@@ -30,12 +32,24 @@ function LandingProgress({ landing }: { landing: ChatWaitLanding }) {
  * with a bar when its tests report a count, and the log's last line), and how
  * long until the ceiling ends the wait.
  *
- * It wears a chat card's anatomy (`PrimitiveCard`'s classes and kind icon) but
- * none of its controls. It is a live region, which should announce and hold
- * nothing to operate, and it renders inside the conversation scroller, whose
- * own tab stop exists for threads with nothing focusable in them.
+ * It wears a chat card's anatomy (`PrimitiveCard`'s classes and kind icon).
+ * Its one control, when the surface passes it, is `ChatWaitLogButton`: the
+ * whole log in a modal, since the last line alone rarely says why a push is
+ * still going. A surface passes it rather than the card always drawing it
+ * because the dock's thread is its own tab stop only while it holds nothing
+ * focusable, so the dock pins the card under its thread instead. The button's
+ * label never changes, so the live region never announces it.
  */
-export function ChatWaitStatus({ wait }: { wait: ChatWait }) {
+export function ChatWaitStatus({
+  wait,
+  logAction,
+  note,
+}: {
+  wait: ChatWait;
+  logAction?: ReactNode;
+  /** What a timeout leads to, where the surface knows (`ChatWaitCard`). */
+  note?: string;
+}) {
   const command = waitCommandOneLine(wait.command);
   return (
     <div className="lg-chat-wait" role="status" aria-live="polite">
@@ -67,8 +81,9 @@ export function ChatWaitStatus({ wait }: { wait: ChatWait }) {
         </div>
         <footer className="lg-primitive-card-actions">
           <span className="lg-primitive-card-hint">
-            {formatWaitRemaining(wait.deadline)} before this wait times out
+            {formatWaitRemaining(wait.deadline)} before this wait times out{note ? `. ${note}` : ""}
           </span>
+          {logAction}
         </footer>
       </article>
     </div>

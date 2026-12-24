@@ -1,4 +1,5 @@
 import type { Approval } from "../api/client";
+import type { ChatMessageView } from "../components/chat/chatUtils";
 
 /** What the agent said alongside an operator question (`tool_input_json.operator_question`). */
 export type OperatorQuestionMeta = {
@@ -94,4 +95,16 @@ export function stagedAnswers(
   return option
     ? { answers: { [question.question]: option.label }, custom: {} }
     : { answers: {}, custom: { [question.question]: text } };
+}
+
+/** The approval ids a thread already shows as operator-question cards. */
+export function postedQuestionIds(messages: readonly ChatMessageView[]): Set<string> {
+  const ids = new Set<string>();
+  for (const message of messages) {
+    for (const part of message.parts ?? []) {
+      const id = part.primitive === "operator_question" ? (part as { approval_id?: unknown }).approval_id : null;
+      if (typeof id === "string") ids.add(id);
+    }
+  }
+  return ids;
 }

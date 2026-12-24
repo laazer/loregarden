@@ -1,0 +1,8 @@
+/* Moved from the deleted QueueOperationReview.css, whose global rule this dialog
+   borrowed whenever the Machine page had loaded. */
+.modal-backdrop {
+  position: absolute;
+  inset: 0;
+  background: color-mix(in srgb, var(--shadow) 55%, transparent);
+  cursor: pointer;
+}

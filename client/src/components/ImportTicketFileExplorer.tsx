@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from "react";
+import { useCallback, useEffect, useMemo } from "react";
 
 import { api } from "../api/client";
 import { usePathBrowse } from "../hooks/usePathBrowse";
@@ -18,6 +18,13 @@ interface ImportTicketFileExplorerProps {
   startPath?: string;
   navigateTo?: string;
   explorerKey?: string;
+  /**
+   * The directory now being browsed, reported whenever it resolves.
+   *
+   * Nothing else knows it: the listing is fetched here, and the import request
+   * needs it as the root every displayed source path is relative to.
+   */
+  onCurrentPathChange?: (path: string) => void;
 }
 
 export function ImportTicketFileExplorer({
@@ -28,6 +35,7 @@ export function ImportTicketFileExplorer({
   startPath = ".",
   navigateTo = "",
   explorerKey = "import-tickets",
+  onCurrentPathChange,
 }: ImportTicketFileExplorerProps) {
   const fetchListing = useCallback(
     (seed: string) => api.browseImportDirectory(seed === "." ? undefined : seed),
@@ -41,6 +49,11 @@ export function ImportTicketFileExplorer({
     enabled: !disabled,
     fetchListing,
   });
+
+  const currentPath = data?.current_path;
+  useEffect(() => {
+    if (currentPath) onCurrentPathChange?.(currentPath);
+  }, [currentPath, onCurrentPathChange]);
 
   const directories = useMemo(
     () => (data?.entries ?? []).filter((entry) => entry.kind === "directory"),

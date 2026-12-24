@@ -27,8 +27,8 @@ from loregarden.services.evidence import (
     resolve_head_sha,
 )
 from loregarden.services.evidence_reuse import evidence_reuse
-from loregarden.services.gate_evidence import gate_config_digest
-from loregarden.services.gate_observability import run_and_record_gates
+from loregarden.services.gates.gate_evidence import gate_config_digest
+from loregarden.services.gates.gate_observability import run_and_record_gates
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.orchestration_profile import OrchestrationProfile
 from loregarden.services.worktree_snapshot import read_tree
@@ -129,7 +129,9 @@ def test_a_gate_that_raises_records_nothing(session_and_ticket, git_repo):
         raise RuntimeError("killed mid-run")
 
     with (
-        mock.patch("loregarden.services.gate_observability.run_transition_gates", side_effect=dies),
+        mock.patch(
+            "loregarden.services.gates.gate_observability.run_transition_gates", side_effect=dies
+        ),
         pytest.raises(RuntimeError),
     ):
         _run_gates(session, ticket, ["true"])

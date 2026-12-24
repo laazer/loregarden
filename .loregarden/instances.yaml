@@ -1,0 +1,17 @@
+# Instance templates loregarden commits, beside its two code templates
+# (`loregarden/server` and `loregarden/client`, in `services/local_instances.py`).
+version: 1
+templates:
+  - name: cli-terminal
+    kind: client
+    description: >-
+      The `mcp call` terminal surface: each scenario runs the real
+      ./scripts/loregarden-cli.sh in the chosen worktree and renders its stdout,
+      stderr and exit code verbatim in a page a browser can size and capture.
+      Declared so a review lane has a terminal surface to drive — some of this
+      control plane's surfaces are a process's streams rather than a pane, and
+      the lane can only record what it drove through a template.
+    command: ["python3", "scripts/cli_terminal_surface.py", "--port", "{port}", "--host", "{host}"]
+    cwd: "."
+    health_path: /health
+    ready_timeout_seconds: 30

@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import type { ApprovalHistoryItem, ApprovalRelay } from "../../api/chatTypes";
 import { api } from "../../api/client";
@@ -7,9 +7,13 @@ import { formatLocalTimestamp, formatRelativeAge } from "../../lib/timestamps";
 import { navigateToTicketTab } from "../../lib/useAppNavigation";
 import { describeError } from "../../state/toastStore";
 import { Button } from "../ui/Button";
+import { StatusChip } from "../ui/StatusChip";
 
 /** Rows shown before "Show all": enough for a typical ticket (most have under 10). */
 const VISIBLE_ROWS = 8;
+
+/** `stale_stage_cards.SUPERSEDED_BY` — the `resolved_by` a requeue writes. */
+const SUPERSEDED_BY = "superseded";
 
 /** The same question answered the same way, on the same ticket — one row with a count. */
 interface DecisionGroup {
@@ -44,10 +48,31 @@ function RelayNote({ relay }: { relay: ApprovalRelay }) {
   );
 }
 
+/**
+ * The requeue took this decision itself, rather than nobody answering it:
+ * `stale_stage_cards.SUPERSEDED_BY` closes the block's card when the stage it
+ * blocked is requeued.
+ */
+function isSuperseded(item: ApprovalHistoryItem): boolean {
+  return item.status === "ignored" && item.resolved_by === SUPERSEDED_BY;
+}
+
 function outcomeLabel(item: ApprovalHistoryItem): string {
   if (item.status === "rejected") return "Rejected";
-  if (item.status === "ignored") return "Ignored";
+  if (item.status === "ignored") {
+    if (isSuperseded(item)) return "Superseded";
+    return "Ignored";
+  }
   return item.resolved_by === "automation" ? "Auto-approved" : "Approved";
+}
+
+/** The grounds the requeue closed the card on — visible, so the row's accessible name carries it. */
+function ClosedReason({ reason }: { reason: string }) {
+  return (
+    <span className="approval-history-meta approval-history-reason" title={reason}>
+      {reason}
+    </span>
+  );
 }
 
 /**
@@ -56,23 +81,38 @@ function outcomeLabel(item: ApprovalHistoryItem): string {
  */
 export function ApprovalHistoryList({ ticketId }: { ticketId: string }) {
   const [showAll, setShowAll] = useState(false);
+  /** The last failure's words, which the query drops the moment a retry starts. */
+  const lastFailure = useRef("");
   const history = useQuery({
     queryKey: ["approval-history", ticketId],
     queryFn: () => api.approvalHistory(ticketId),
   });
 
-  if (history.isLoading) {
-    return <div className="approvals-view-note">Loading past decisions…</div>;
-  }
-  if (history.isError) {
+  // A refetch after a failure resets the query to pending with its error cleared
+  // (TanStack's `fetchState` does that whenever there is no data), so `isError`
+  // goes false mid-retry. The pane has to remember its own failure, or "Try again"
+  // blinks it back to the loading note — which reads as a fresh load of a ticket
+  // that has no decisions.
+  if (history.error) lastFailure.current = describeError(history.error, "the request failed");
+  const failed = history.errorUpdatedAt > history.dataUpdatedAt && history.data === undefined;
+
+  if (failed) {
     return (
       <div className="approvals-view-error" role="alert">
-        Could not load past decisions: {describeError(history.error, "the request failed")}.{" "}
-        <Button variant="plain" className="approval-inline-toggle" onClick={() => void history.refetch()}>
+        Could not load past decisions: {lastFailure.current}.{" "}
+        <Button
+          variant="plain"
+          className="approval-inline-toggle"
+          disabled={history.isFetching}
+          onClick={() => void history.refetch()}
+        >
           Try again
         </Button>
       </div>
     );
+  }
+  if (history.isLoading) {
+    return <div className="approvals-view-note">Loading past decisions…</div>;
   }
 
   const groups = groupDecisions(history.data ?? []);
@@ -92,17 +132,34 @@ export function ApprovalHistoryList({ ticketId }: { ticketId: string }) {
               title={`Open ${latest.ticket_external_id || "this ticket"}'s Timeline`}
               onClick={() => navigateToTicketTab(latest.ticket_id, "timeline")}
             >
-              <span className={`approval-history-outcome approval-history-outcome--${latest.status}`}>
+              {/* overflow-ok: one of five fixed outcome labels; its min-width is sized to the longest */}
+              <span
+                className={`approval-history-outcome approval-history-outcome--${
+                  isSuperseded(latest) ? SUPERSEDED_BY : latest.status
+                }`}
+              >
                 {outcomeLabel(latest)}
               </span>
-              <span className="approval-history-title">{latest.title}</span>
+              <span className="approval-history-title" title={latest.title}>
+                {latest.title}
+              </span>
+              {isSuperseded(latest) && latest.closed_reason ? (
+                <ClosedReason reason={latest.closed_reason} />
+              ) : null}
+              {latest.merged_later ? <StatusChip tone="done" label="Merged later" /> : null}
               {latest.relay ? <RelayNote relay={latest.relay} /> : null}
               {count > 1 ? <span className="approval-history-meta">×{count}</span> : null}
               {latest.ticket_id !== ticketId && latest.ticket_external_id ? (
-                <span className="approval-history-meta approval-history-scope">{latest.ticket_external_id}</span>
+                <span className="approval-history-meta approval-history-scope" title={latest.ticket_external_id}>
+                  {latest.ticket_external_id}
+                </span>
+              ) : null}
+              {latest.stage_name ? (
+                <span className="approval-history-meta approval-history-stage" title={latest.stage_name}>
+                  {latest.stage_name}
+                </span>
               ) : null}
               <span className="approval-history-when" title={formatLocalTimestamp(latest.resolved_at)}>
-                {latest.stage_name ? `${latest.stage_name} · ` : ""}
                 {formatRelativeAge(latest.resolved_at) || "—"}
               </span>
             </Button>

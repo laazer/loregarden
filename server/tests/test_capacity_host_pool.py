@@ -25,11 +25,11 @@ from loregarden.models.domain import (
     DockerLease,
     DockerLeaseStatus,
 )
-from loregarden.services import docker_leases
-from loregarden.services.docker_leases import REJECT_DOCKER_UNAVAILABLE
-from loregarden.services.docker_ledger import load_pool
-from loregarden.services.docker_wait_estimate import estimate_waits
-from loregarden.services.hold_history import HoldStats
+from loregarden.services.capacity import docker_leases
+from loregarden.services.capacity.docker_leases import REJECT_DOCKER_UNAVAILABLE
+from loregarden.services.capacity.docker_ledger import load_pool
+from loregarden.services.capacity.docker_wait_estimate import estimate_waits
+from loregarden.services.capacity.hold_history import HoldStats
 from sqlalchemy import text
 from sqlmodel import Session, select
 

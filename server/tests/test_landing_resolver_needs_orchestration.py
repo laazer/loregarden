@@ -32,7 +32,7 @@ from loregarden.services.stranded_resolver_pins import (
     stranded_resolver_tickets,
 )
 from loregarden.services.terminal_stage_sweep import finish_parked_terminal_tickets
-from sqlmodel import select
+from sqlmodel import Session, select
 from tests.factories import make_orchestration_run
 from tests.history_helpers import decision_payloads
 from tests.source_ast import parse_path
@@ -239,3 +239,28 @@ def test_the_block_names_why_it_could_not_start(session, conflicted, scheduled):
     assert conflicted.state is TicketState.BLOCKED
     assert "admitted no orchestration" in blocking_text(session, conflicted)
     assert conflicted.workflow_stage_status is not StageStatus.PENDING
+
+
+def test_a_started_resolver_is_committed_before_it_is_scheduled_and_recorded(
+    session, conflicted, scheduled
+):
+    """The scheduled resume starts in its own session, so what admission wrote must
+    already be committed when it is handed over; the dispatch is then recorded."""
+    _land(session, conflicted)
+    armed_by = session.exec(
+        select(OrchestrationRun).where(OrchestrationRun.ticket_id == conflicted.id)
+    ).one()
+    _ended(session, armed_by, worked=True)
+    dispatches = _resolver_dispatches(session, conflicted)
+    seen_by_another_session: list[int] = []
+
+    def schedule(_requests):
+        with Session(session.get_bind()) as other:
+            seen_by_another_session.append(len(_live_runs(other, conflicted)))
+
+    scheduled.side_effect = schedule
+
+    assert stranded_resolver_pins._start(session, conflicted) == ""
+
+    assert seen_by_another_session == [1]
+    assert _resolver_dispatches(session, conflicted) == dispatches + 1

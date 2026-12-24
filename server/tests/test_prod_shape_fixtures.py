@@ -24,6 +24,7 @@ from unittest import mock
 
 import pytest
 from fastapi.testclient import TestClient
+from loregarden.config import settings
 from loregarden.db.session import get_session
 from loregarden.main import app
 from loregarden.models.domain import AgentRun, Artifact, Ticket
@@ -123,6 +124,9 @@ ENDPOINTS = {
     "merge-queue-loregarden.json": ("/api/merge-queue/loregarden", {}),
     # Home and the Lanes page: every workspace's queue that has held an entry.
     "merge-queue-overview.json": ("/api/merge-queue", {}),
+    # The Workspaces table's Canary column, and loregarden's dashboard Canary section.
+    "canaries.json": ("/api/canaries", {}),
+    "canaries-loregarden.json": ("/api/canaries/loregarden", {}),
     # Agent Studio's Agents index: every agent, and the observed-outcome
     # posterior it is ranked by. Two reads, as the page makes them — the stats
     # are a second query so a failure there still leaves the editor one click
@@ -151,6 +155,10 @@ _CLOCKED = {"initiative-suggestions.json"}
 #: recorded against a fixed machine so CI and a laptop record the same file:
 #: LM Studio absent, Codex with no credential the probe can read.
 _PROBED = {"fallback-chain-loregarden.json"}
+
+#: Fixtures that report whether this server starts canaries, recorded as the
+#: live server is (on); the suite switches the canary off for every test.
+_CANARY_ON = {"canaries.json", "canaries-loregarden.json"}
 
 
 def _probed_credentials() -> dict[str, RuntimeAvailability]:
@@ -245,6 +253,9 @@ def test_fixture_matches_the_api(api, isolated_db, name):
             stack.enter_context(
                 mock.patch.object(initiative_suggestions, "clock", return_value=pinned)
             )
+        if name in _CANARY_ON:
+            stack.enter_context(mock.patch.object(settings, "nightly_canary_enabled", True))
+            stack.enter_context(mock.patch.object(settings, "sandbox", False))
         if name in _PROBED:
             stack.enter_context(
                 mock.patch.object(

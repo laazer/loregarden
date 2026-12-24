@@ -32,7 +32,8 @@ from fastapi.testclient import TestClient
 from loregarden.config import settings
 from loregarden.mcp.tools import execute_tool
 from loregarden.models.domain import Workspace
-from loregarden.services import git_subprocess, workspace_bootstrap, workspace_repository
+from loregarden.services import workspace_bootstrap, workspace_repository
+from loregarden.services.git import git_subprocess
 from loregarden.services.operations import Transport
 from sqlmodel import Session, select
 
@@ -835,3 +836,39 @@ def test_an_existing_repository_with_no_lefthook_yml_still_reaches_the_github_ru
     assert [states[step] for step in GITHUB_STEPS] == [DONE] * 3, report
     assert gh.of("repo", "create"), gh.calls()
     assert _git(root, "rev-parse", "main").strip() == _git(gh.remote, "rev-parse", "main").strip()
+
+
+# ---- the push rung's own refusals -------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("token", "remote", "has_main", "said"),
+    [
+        (("", "gh has no such account"), ("", ""), True, "gh has no such account"),
+        (("tok", ""), ("", ""), False, "no local `main`"),
+        (("tok", ""), ("", "could not read `origin`"), True, "could not read `origin`"),
+    ],
+    ids=["no-token", "no-local-main", "unreadable-origin"],
+)
+def test_a_push_that_cannot_be_judged_fails_with_the_reason_and_pushes_nothing(
+    tmp_path: Path, token: tuple[str, str], remote: tuple[str, str], has_main: bool, said: str
+) -> None:
+    root = tmp_path / "repo"
+    root.mkdir()
+    _git(root, "init", "-q", "-b", "main")
+    if has_main:
+        _git(root, "commit", "-q", "--allow-empty", "-m", "first")
+    github = workspace_bootstrap.github
+
+    with (
+        mock.patch.object(github, "account_token", return_value=token),
+        mock.patch.object(github, "remote_head", return_value=remote),
+        mock.patch.object(github, "push_main") as pushed,
+    ):
+        outcome = workspace_bootstrap._push(
+            root, workspace_bootstrap.GithubTarget(account=ACCOUNT, name="tinker")
+        )
+
+    assert outcome.state == FAILED
+    assert said in outcome.detail
+    pushed.assert_not_called()

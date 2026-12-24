@@ -31,6 +31,7 @@ from loregarden.models.domain import (
     WorkItemType,
     WorkKind,
 )
+from loregarden.models.domain.wait_tables import ParkWait, WaitKind
 from loregarden.services.acceptance_criteria import CRITERIA_MODES, load_criteria, merge_criteria
 from loregarden.services.agent_ticket_filing import (
     check_filing_budget,
@@ -38,7 +39,10 @@ from loregarden.services.agent_ticket_filing import (
     place_finding,
     record_filing,
 )
+from loregarden.services.criterion_ids import ids_for_normalized
 from loregarden.services.discovered_work import record_discovery
+from loregarden.services.finding_intake import Filing, intake_filing
+from loregarden.services.finding_triage import place_in_triage, refuse_agent_reparent
 from loregarden.services.initiative_appetite import (
     appetite_for_new_initiative,
     refuse_appetite_on_non_initiative,
@@ -60,12 +64,13 @@ from loregarden.services.operations.spec import (
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.piece_model import ESTIMATE_BOUNDS, PIECE_FIELD_NAMES, parse_kind
-from loregarden.services.ticket_dependencies import resolve_prerequisites
-from loregarden.services.ticket_detail_view import ticket_detail
-from loregarden.services.ticket_revision_guard import guard_ticket_revision
-from loregarden.services.ticket_service import TicketService
-from loregarden.services.ticket_state_payload import ticket_state_payload
-from loregarden.services.ticket_tags import normalize_tags
+from loregarden.services.tickets.ticket_dependencies import resolve_prerequisites
+from loregarden.services.tickets.ticket_detail_view import ticket_detail
+from loregarden.services.tickets.ticket_revision_guard import guard_ticket_revision
+from loregarden.services.tickets.ticket_service import TicketService
+from loregarden.services.tickets.ticket_state_payload import ticket_state_payload
+from loregarden.services.tickets.ticket_tags import normalize_tags
+from loregarden.services.tickets.ticket_waits import park_wait, parse_wait_kind
 from pydantic import BaseModel, ConfigDict, Field
 from sqlmodel import Session
 
@@ -140,6 +145,27 @@ class TicketCreateArgs(BaseModel):
     blueprint is shaped to it; this is how that is reachable in the same call. Refused
     on any other work_item_type. 1 or more.
     """
+    distinct_from: list[str] = []
+    """For a pipeline agent's finding: the open tickets the filing was refused as reading like,
+    when this is a different defect. Name every one the refusal listed. The same defect is
+    recorded on that ticket with loregarden_record_occurrence instead.
+    """
+    distinct_reason: str = ""
+    """With distinct_from: how this defect differs from the tickets it names."""
+    split_from_scope: str = ""
+    """For the role writing the scope of the ticket you are on (scoper, planner, spec,
+    ui-design), when that ticket cannot hold all of it (its criteria are at the cap, or it
+    is too broad for one pass): which of its scope this ticket carries. It is filed beside
+    that ticket and decided follow_up at once, so their parent waits for it. Leave empty
+    for a finding.
+    """
+    observation: str = ""
+    """Required for a pipeline agent's finding (not for split_from_scope): what shows the defect
+    is live, such as a run id, a row id, a PR, or a log line, or exactly 'reasoned, not
+    observed' if you reasoned it from code. A reasoned finding is filed in the workspace's
+    'Findings to triage' milestone, not beside your ticket, and only a person moves it into a
+    milestone.
+    """
 
 
 @dataclass(frozen=True)
@@ -147,6 +173,8 @@ class FiledTicket:
     ticket: Ticket
     #: Where a supervised run's filing was moved to, when it was ("" when not).
     placed: str = ""
+    #: For a run's finding: the files it names that its source ticket's runs changed.
+    own_work_paths: tuple[str, ...] = ()
 
 
 def _work_item_type(raw: str) -> WorkItemType:
@@ -196,10 +224,28 @@ def _create(session: Session, args: TicketCreateArgs, caller: Caller) -> FiledTi
     run = filing_run(session, caller.run_id) if caller.orchestrated else None
     placed = ""
     on_insert = None
+    intake = None
     if run is not None:
         check_filing_budget(session, run)
-        on_insert = partial(record_discovery, session, run)
-        placement = place_finding(session, run, parent_ticket_id, work_item_type)
+        intake = intake_filing(
+            session,
+            run,
+            Filing(
+                workspace_slug=args.workspace_slug,
+                title=args.title,
+                description=args.description,
+                distinct_from=args.distinct_from,
+                distinct_reason=args.distinct_reason,
+                split_from_scope=args.split_from_scope,
+                observation=args.observation,
+            ),
+        )
+        on_insert = partial(record_discovery, session, run, intake=intake)
+        placement = (
+            place_in_triage(session, args.workspace_slug, work_item_type)
+            if intake.observed is False
+            else place_finding(session, run, parent_ticket_id, work_item_type)
+        )
         parent_ticket_id, work_item_type, placed = (
             placement.parent_ticket_id,
             placement.work_item_type,
@@ -224,7 +270,11 @@ def _create(session: Session, args: TicketCreateArgs, caller: Caller) -> FiledTi
     appetite_for_new_initiative(session, ticket.id, args.appetite_cycles)
     if run is not None:
         record_filing(session, run, ticket)
-    return FiledTicket(ticket=ticket, placed=placed)
+    return FiledTicket(
+        ticket=ticket,
+        placed=placed,
+        own_work_paths=tuple(intake.own_work_paths) if intake else (),
+    )
 
 
 def _filed_reply(_session: Session, filed: FiledTicket) -> dict[str, Any]:
@@ -237,6 +287,17 @@ def _filed_reply(_session: Session, filed: FiledTicket) -> dict[str, Any]:
         "legacy_external_id": ticket.legacy_external_id,
         "title": ticket.title,
         **({"placed": filed.placed} if filed.placed else {}),
+        **(
+            {
+                "own_work_paths": list(filed.own_work_paths),
+                "own_work": (
+                    "This names files the ticket you are working on changed: it is that "
+                    "ticket's own work, and its spec will be asked to amend it."
+                ),
+            }
+            if filed.own_work_paths
+            else {}
+        ),
     }
 
 
@@ -272,6 +333,22 @@ class TicketUpdateArgs(BaseModel):
     true to release the pin (on its own, or beside a state that is where the ticket waits rather
     than where it ends up); false pins it without naming a new state.
     """
+    wait_reason: str | None = None
+    """What the ticket is waiting for, in a sentence. Required with state 'parked'; on a ticket
+    already parked, sent alone, it replaces the wait.
+    """
+    wake_at: str | None = None
+    """With wait_reason: the day to look at it again, as an ISO date (2027-01-18, start of that
+    day UTC) or date-time. Still ahead, or refused. Makes the wait a date wait.
+    """
+    waits_for: str | None = None
+    """With wait_reason: the ticket it is waiting for (UUID or external id). Makes the wait a
+    ticket wait.
+    """
+    wait_kind: str | None = Field(default=None, json_schema_extra=one_of(WaitKind))
+    """With wait_reason: what it waits for. Defaults from what you give: 'date' with wake_at,
+    'ticket' with waits_for, else 'person'. 'external' is something outside loregarden.
+    """
     title: str | None = None
     """New ticket title."""
     description: str | None = None
@@ -279,6 +356,12 @@ class TicketUpdateArgs(BaseModel):
     acceptance_criteria: list[str] | None = None
     """Acceptance criteria, one per entry. Combined with the stored list per 'mode'. Send [] with
     mode 'replace' to clear them.
+    """
+    acceptance_criterion_ids: list[str] | None = None
+    """The id each entry of acceptance_criteria was read with (from the ticket's
+    acceptance_criterion_ids), in the same order; "" for a new criterion. Send them when you
+    reword a criterion, so it keeps its id and any proof of the old wording shows as stale.
+    Only with mode 'replace'.
     """
     #: How ``acceptance_criteria`` combines with the stored list.
     mode: str | None = Field(default=None, json_schema_extra=one_of_values(CRITERIA_MODES))
@@ -398,12 +481,21 @@ def _criteria_fields(ticket: Ticket, args: TicketUpdateArgs) -> dict[str, Any]:
     if args.acceptance_criteria is None:
         if args.mode is not None:
             raise ValueError("mode was given without acceptance_criteria")
+        if args.acceptance_criterion_ids is not None:
+            raise ValueError("acceptance_criterion_ids was given without acceptance_criteria")
         return {}
-    return {
+    fields: dict[str, Any] = {
         "acceptance_criteria": merge_criteria(
             load_criteria(ticket.acceptance_criteria_json), args.acceptance_criteria, mode
         )
     }
+    if args.acceptance_criterion_ids is not None:
+        if mode != "replace":
+            raise ValueError("acceptance_criterion_ids goes only with mode 'replace'")
+        fields["acceptance_criterion_ids"] = ids_for_normalized(
+            args.acceptance_criteria, args.acceptance_criterion_ids
+        )
+    return fields
 
 
 def collect_update_fields(ticket: Ticket, args: TicketUpdateArgs) -> dict[str, Any]:
@@ -448,23 +540,50 @@ def _guard_if_unblocked(
         guard_cleared_block(session, ticket, blocked)
 
 
+def _requested_wait(
+    resolver: OrchestrationCallbackService, ticket: Ticket, args: TicketUpdateArgs
+) -> ParkWait | None:
+    """The wait an edit names, validated; None when it names none.
+
+    Any wait field without a reason is refused by `park_wait`, so a wake date
+    sent alone is an error rather than silently dropped.
+    """
+    named = (args.wait_reason, args.wake_at, args.waits_for, args.wait_kind)
+    if all(value is None for value in named):
+        return None
+    target = (args.waits_for or "").strip()
+    kind = (args.wait_kind or "").strip()
+    return park_wait(
+        reason=args.wait_reason,
+        kind=parse_wait_kind(kind) if kind else None,
+        wake_at=args.wake_at,
+        waits_for_ticket_id=resolver.resolve_ticket(ticket_id=target).id if target else None,
+        parking_ticket_id=ticket.id,
+    )
+
+
 def _update(session: Session, args: TicketUpdateArgs, caller: Caller) -> Ticket:
     resolver = OrchestrationCallbackService(session)
     ticket = resolver.resolve_ticket(ticket_id=args.ticket_id)
     fields = collect_update_fields(ticket, args)
+    wait = _requested_wait(resolver, ticket, args)
+    if wait is not None:
+        fields["wait"] = wait
     if args.parent is not None:
         # "" is a deliberate detach, so it must reach the applier, not be
         # dropped as falsy.
         parent = args.parent.strip()
         fields["parent_ticket_id"] = resolver.resolve_ticket(ticket_id=parent).id if parent else ""
+        if caller.orchestrated:
+            refuse_agent_reparent(session, ticket, fields["parent_ticket_id"])
     if not fields and caller.transport is not Transport.REST:
         # An agent told "done" for a call that changed nothing is the failure
         # this refusal exists for. The page's empty PATCH answers with the
         # ticket, as it always has.
         raise ValueError(
-            "Nothing to update — supply at least one of: state, auto_state, title, "
-            "description, priority, acceptance_criteria, out_of_scope, no_diff_reason, tags, "
-            "parent."
+            "Nothing to update — supply at least one of: state, auto_state, wait_reason, "
+            "title, description, priority, acceptance_criteria, out_of_scope, no_diff_reason, "
+            "tags, parent."
         )
     # After the fields guard, so a refused call does not claim the row. Not in
     # `update_ticket_manual`: its system writers must never fail on contention.

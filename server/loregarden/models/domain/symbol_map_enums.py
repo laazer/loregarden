@@ -1,7 +1,7 @@
 """Vocabulary for the per-workspace symbol map (lg-code-knowledge-281).
 
 Its own module rather than a corner of `enums`, following the
-`code_signal_enums` / `merge_queue_enums` precedent. Eight closed sets. The
+`merge_queue_enums` precedent. Eight closed sets. The
 five stored as TEXT are read by the consumer tickets (282, 283, 284, 300,
 304), so each member value is a wire format and not an implementation detail;
 the three that are never stored (`ChangedPathsOutcome` and `RefreshFailure`

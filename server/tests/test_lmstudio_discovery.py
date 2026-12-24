@@ -150,6 +150,9 @@ def test_list_lmstudio_chat_model_ids_skips_embeddings():
 def test_list_lmstudio_chat_models_falls_back_to_openai_compat():
     native = MagicMock()
     native.raise_for_status.side_effect = ConnectionError("no native")
+    # An older build answers the native path with an error body that parses: only
+    # the status says it is not a catalog.
+    native.json.return_value = {"error": "Unexpected endpoint or method."}
     openai = MagicMock()
     openai.raise_for_status = MagicMock()
     openai.json.return_value = {

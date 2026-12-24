@@ -13,8 +13,8 @@ operator can do.
 
 import pytest
 from loregarden.models.domain import AgentRun, RunStatus, Ticket, Workspace
-from loregarden.services.run_cancellation import request_cancel
-from loregarden.services.run_steering import queue_message, steer_refusal
+from loregarden.services.runs.run_cancellation import request_cancel
+from loregarden.services.runs.run_steering import queue_message, steer_refusal
 from sqlmodel import Session, select
 
 
@@ -91,7 +91,7 @@ def test_the_refusal_names_the_stop_rather_than_the_adapter(session, workspace):
 
 def test_a_second_stop_is_refused_rather_than_re_armed(session, workspace):
     """Pressing stop twice is not an error worth surfacing as a new request."""
-    from loregarden.services.run_cancellation import cancel_refusal
+    from loregarden.services.runs.run_cancellation import cancel_refusal
 
     run = _running_run(session, workspace)
     request_cancel(session, run)

@@ -50,12 +50,8 @@ from gate_python_guard import require_supported_python  # noqa: E402 - path set 
 
 require_supported_python(Path(__file__).name)
 
-from precommit_git_diff import (  # noqa: E402 - sys.path is set up just above
-    GateInvocation,
-    UnexaminableError,
-    parse_gate_argv,
-    repo_relative_posix,
-    resolve_gate_scope,
+from gate_entry import (  # noqa: E402 - sys.path is set up just above
+    LineGate,
 )
 from py_organization_check import python_files_in_scope  # noqa: E402 - path set above
 
@@ -329,52 +325,18 @@ def _graded_files(repo: Path | None, candidates, discovered: bool) -> list[Path]
     return python_files_in_scope(repo, candidates, discovered)
 
 
-def _check(invocation: GateInvocation) -> int:
-    run = resolve_gate_scope(
-        label=invocation.label,
-        repo=invocation.repo,
-        diff_scope=invocation.diff_scope,
-        base_ref=invocation.base_ref,
-        explicit_files=invocation.files,
-        select=_graded_files,
-    )
-    if not run.files:
-        # The count above already said zero; adding "check passed" to it would
-        # be a success claim about nothing examined.
-        return 0
-
-    failures: list[str] = []
-    for path in run.files:
-        touched = run.touched_lines(path)
-        relpath = repo_relative_posix(path, run.repo) if run.repo else str(path)
-        for lineno, why in violations_in(path, repo=run.repo):
-            # Diff-scoped: the rule is "don't add another", not "fix the tree
-            # on sight". A gate that blocks on debt the author never wrote
-            # teaches waiving by reflex, which is what a ceiling must not become.
-            if touched is not None and lineno not in touched:
-                continue
-            failures.append(f"   {relpath}:{lineno}: {why}")
-
-    if not failures:
-        print(f"{invocation.label}: {MARKER} marker check passed.")
-        return 0
-
-    print(f"❌ Malformed {MARKER} marker:")
-    print("   A ceiling names the quantity at which the code stops holding, and the way off it.")
-    print()
-    for failure in failures:
-        print(failure)
-    print(_HELP)
-    return 1
+GATE = LineGate(
+    select=_graded_files,
+    located=lambda path, repo: ((n, n, why) for n, why in violations_in(path, repo=repo)),
+    passed=f"{MARKER} marker check passed.",
+    headline=f"Malformed {MARKER} marker:",
+    why="A ceiling names the quantity at which the code stops holding, and the way off it.",
+    help_text=_HELP,
+)
 
 
 def main(argv: list[str]) -> int:
-    invocation = parse_gate_argv(argv)
-    try:
-        return _check(invocation)
-    except UnexaminableError as exc:
-        print(f"{invocation.label}: cannot determine what to examine: {exc}")
-        return 1
+    return GATE.main(argv)
 
 
 if __name__ == "__main__":

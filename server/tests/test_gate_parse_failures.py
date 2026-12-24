@@ -21,6 +21,7 @@ from tests.repo_templates import from_template
 from tests.test_gate_scope_visibility import (
     DIFF_FILTER_SCRIPTS,
     GIT_SUBPROCESS_GATE,
+    ONE_HOME_GATE,
     PY_ORGANIZATION_GATE,
     PY_SILENT_EXCEPT_GATE,
     REF_WRITERS_GATE,
@@ -38,6 +39,7 @@ PY_GATES = [
     pytest.param(PY_SILENT_EXCEPT_GATE, id="py-silent-except"),
     pytest.param(GIT_SUBPROCESS_GATE, id="py-git-subprocess"),
     pytest.param(REF_WRITERS_GATE, id="py-ref-writers"),
+    pytest.param(ONE_HOME_GATE, id="py-one-home"),
 ]
 
 #: The same gates by module, for driving `main` in-process under a patched parser.
@@ -46,6 +48,7 @@ PY_GATE_MODULES = [
     pytest.param("py_silent_except_check", id="py-silent-except"),
     pytest.param("py_git_subprocess_check", id="py-git-subprocess"),
     pytest.param("py_ref_writers_check", id="py-ref-writers"),
+    pytest.param("py_one_home_check", id="py-one-home"),
 ]
 
 RELPATH = "src/pkg/new_mod.py"

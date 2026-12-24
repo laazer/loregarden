@@ -19,7 +19,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from loregarden.models.domain import AgentRun, RunStatus, Ticket, WorkItemType, Workspace
-from loregarden.services.ticket_service import TicketService
+from loregarden.services.tickets.ticket_service import TicketService
 from sqlalchemy import event
 from sqlmodel import Session, select
 

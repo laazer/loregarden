@@ -26,7 +26,7 @@ from loregarden.models.domain import (
     TicketState,
 )
 from loregarden.services.invariants import Invariant, Violation
-from loregarden.services.run_failure import PRE_SPAWN_FAILURE_PREFIXES, classify_run_failure
+from loregarden.services.runs.run_failure import PRE_SPAWN_FAILURE_PREFIXES, classify_run_failure
 from sqlmodel import Session, col, or_, select
 
 #: The day after the guard was written: the live server keeps writing the old

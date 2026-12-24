@@ -14,6 +14,7 @@ refreshes it rather than stacking a second, and the next one to pass closes it
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 
 from loregarden.core.event_bus import event_bus
 from loregarden.models.domain import (
@@ -28,8 +29,11 @@ from loregarden.models.domain import (
     EventType,
     Workspace,
     WorkspaceCanaryRun,
-    utcnow,
 )
+from loregarden.services import approval_state
+from loregarden.services.canary_marker import MARKER_FIX, marker_ignored
+from loregarden.services.canary_purge import unpurged_note
+from loregarden.services.canary_transient import check_transient_canary
 from loregarden.services.orchestration_profile import resolve_orchestration_profile
 from sqlmodel import Session, col, select
 
@@ -75,12 +79,18 @@ def describe_cost(run: WorkspaceCanaryRun) -> str:
 
 
 def _impact(run: WorkspaceCanaryRun, workspace: Workspace) -> str:
-    ticket = (
-        f"Its ticket {run.canary_ticket_external_id} is left in place, with its runs, for "
-        "diagnosis; delete it once read."
-        if run.canary_ticket_external_id
-        else "No ticket was made."
-    )
+    if not run.canary_ticket_external_id:
+        ticket = "No ticket was made."
+    elif run.diagnosis:
+        ticket = (
+            f"Its ticket {run.canary_ticket_external_id} is removed now that this is recorded, "
+            f"with its checkout, branches and pending cards. What it showed:\n\n{run.diagnosis}"
+        )
+    else:
+        ticket = (
+            f"Its ticket {run.canary_ticket_external_id} is removed now that this is recorded, "
+            "with its checkout, branches and pending cards; it had no runs to quote."
+        )
     return (
         f"The nightly canary for {workspace.slug} ({run.night}) stopped at "
         f"{where_it_stopped(run)}:\n\n{run.cause}\n\n"
@@ -148,9 +158,10 @@ def close_failure_card(session: Session, workspace: Workspace) -> int:
     """Close the workspace's pending card, if any, because a canary passed."""
     cards = _pending_cards(session, workspace)
     for card in cards:
-        card.status = ApprovalStatus.APPROVED
+        approval_state.transition(
+            card, ApprovalStatus.APPROVED, caller="canary_findings.close_failure_card"
+        )
         card.resolved_by = RESOLVED_BY_CANARY
-        card.resolved_at = utcnow()
         session.add(card)
     if not cards:
         return 0
@@ -178,12 +189,33 @@ def latest_finished(session: Session, workspace_id: str) -> WorkspaceCanaryRun |
     ).first()
 
 
-def check_nightly_canary(session: Session, workspace: Workspace, _repo_root) -> DoctorFinding:
+def _marker_finding(workspace: Workspace, repo_root: Path) -> DoctorFinding | None:
+    """WARN when tonight's canary would stop at setup on an ignored marker, else None."""
+    try:
+        cause = marker_ignored(repo_root)
+    except ValueError as exc:
+        cause, fix = f"whether git ignores the canary's marker could not be asked: {exc}", ""
+    else:
+        fix = MARKER_FIX
+    if cause is None:
+        return None
+    return DoctorFinding(
+        check=DoctorCheck.NIGHTLY_CANARY,
+        status=DoctorStatus.WARN,
+        finding=f"The next canary for {workspace.slug} will stop at setup: {cause}",
+        remediation=fix or "Check that git runs in the workspace's repository.",
+    )
+
+
+def check_nightly_canary(session: Session, workspace: Workspace, repo_root: Path) -> DoctorFinding:
     """The doctor's half: the last finished canary, named by where it stopped and what it cost.
 
     FAIL when it failed (the same stage and cause the card carries), WARN when
-    its night was missed (no canary started, so the last pass is not current) or
-    it passed but its tickets could not be purged, PASS otherwise.
+    infrastructure stopped it (`canary_transient`: one finding naming every
+    workspace the same cause stopped), when its night was missed (no canary started, so the last pass is not current),
+    when git ignores the marker the next one asks for (`canary_marker`), or
+    when it passed but its tickets could not be purged, PASS otherwise (a
+    skipped night included: it rests on a recent pass with the same inputs).
     """
     profile = resolve_orchestration_profile(workspace)
     if not profile.canary.enabled:
@@ -193,7 +225,7 @@ def check_nightly_canary(session: Session, workspace: Workspace, _repo_root) -> 
         )
     run = latest_finished(session, workspace.id)
     if run is None:
-        return DoctorFinding(
+        return _marker_finding(workspace, repo_root) or DoctorFinding(
             check=DoctorCheck.NIGHTLY_CANARY,
             finding=f"No nightly canary has finished for {workspace.slug} yet.",
         )
@@ -207,18 +239,28 @@ def check_nightly_canary(session: Session, workspace: Workspace, _repo_root) -> 
                 "the server is back for starts late. This clears when the next canary finishes."
             ),
         )
+    if run.status is CanaryStatus.TRANSIENT:
+        return check_transient_canary(session, run, workspace)
     if run.status is CanaryStatus.FAILED:
         return DoctorFinding(
             check=DoctorCheck.NIGHTLY_CANARY,
             status=DoctorStatus.FAIL,
             finding=(
                 f"The {run.night} canary for {workspace.slug} stopped at {where_it_stopped(run)}: "
-                f"{run.cause} (cost: {describe_cost(run)})"
+                f"{run.cause} (cost: {describe_cost(run)}){unpurged_note(run)}"
             ),
             remediation=(
                 "Fix what stopped it before a real ticket meets it; the inbox card "
                 f"'{card_title(workspace)}' has the detail and closes when a canary passes."
             ),
+        )
+    marker = _marker_finding(workspace, repo_root)
+    if marker is not None:
+        return marker
+    if run.status is CanaryStatus.SKIPPED:
+        return DoctorFinding(
+            check=DoctorCheck.NIGHTLY_CANARY,
+            finding=f"The {run.night} canary for {workspace.slug} was skipped. {run.cause}",
         )
     if run.purge_error:
         return DoctorFinding(

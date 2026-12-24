@@ -211,8 +211,6 @@ export const KNOWN_DIVERGENT_POSTURES: Record<string, string> = {
     "pre-existing: a failed poll blanks the timeline and its feed; the next successful poll redraws the whole history. lg-milestone-that-2248.",
   "components/memory/ReferenceLibraryTab.tsx":
     "pre-existing: a failed 60s poll empties the reference library pane and toasts on every tick; the next poll restores the sources. Also filed as lg-milestone-that-2247.",
-  "components/studio/TicketStudioPanel.tsx":
-    "pre-existing: a failed session read drops the studio panel's session view; reselecting or the next poll restores it. lg-milestone-that-2248.",
   "pages/WorkItemsPage.tsx":
     "pre-existing: a failed 15s poll on the tree or the approvals read toasts and leaves the work-items view without its reason column; the next poll fills it back in. lg-milestone-that-2248.",
 };

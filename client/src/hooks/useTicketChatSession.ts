@@ -38,6 +38,7 @@ export function useTicketChatSession(ticketId: string | undefined): ChatSession 
       api.sendTriageMessage(ticketId!, content, {
         auto_approve: options?.autoApprove ?? false,
         answers_question: options?.answersQuestion,
+        queue_if_busy: options?.queueIfBusy ?? false,
       }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["triage", ticketId] });
@@ -50,6 +51,7 @@ export function useTicketChatSession(ticketId: string | undefined): ChatSession 
     messages: mergeByCreatedAt(triage.data?.messages ?? [], asideMessages),
     // Include the in-flight POST so the walker shows before run_status flips.
     isBusy: isBusy || sendMessage.isPending,
+    isSending: sendMessage.isPending,
     runStatus: triage.data?.run_status,
     wait: triage.data?.wait ?? null,
     // Ticket triage has no pending message row: the run is the turn.
@@ -65,6 +67,7 @@ export function useTicketChatSession(ticketId: string | undefined): ChatSession 
       ? (sendMessage.error as Error)?.message || "Failed to send message"
       : null,
     send: (content, options) => sendMessage.mutateAsync({ content, options }),
+    queuesWhileBusy: true,
     stop: () => stopTurn.mutateAsync(),
     isStopping: stopTurn.isPending,
   };

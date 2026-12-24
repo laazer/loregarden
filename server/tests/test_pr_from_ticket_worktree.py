@@ -11,9 +11,9 @@ from unittest import mock
 
 import pytest
 from loregarden.models.domain import AgentRun, RunStatus, Ticket, Workspace
-from loregarden.services.git_commit_push_service import commit_and_push_ticket_branch
+from loregarden.services.git.git_commit_push_service import commit_and_push_ticket_branch
 from loregarden.services.github_pr_service import create_ticket_pull_request
-from loregarden.services.ticket_worktree import resolve_execution_root
+from loregarden.services.tickets.ticket_worktree import resolve_execution_root
 from sqlmodel import Session
 
 BRANCH = "loregarden/lg-1-add-the-thing"

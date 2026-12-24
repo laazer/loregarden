@@ -83,6 +83,23 @@ class ToolUseBlock(BaseModel):
     input: dict[str, object] = Field(default_factory=dict)
 
 
+class _BlockKind(BaseModel):
+    """Just the `type` of a content block, to tell a malformed call from a non-call."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    type: str = ""
+
+
+def _claims_tool_use(raw: object) -> bool:
+    try:
+        return _BlockKind.model_validate(raw).type == TOOL_USE_BLOCK
+    except (
+        ValidationError
+    ):  # silent-ok: a non-object block carries no call; the text/thinking readers handle the rest
+        return False
+
+
 def _last_two(path: str) -> str:
     parts = [part for part in path.replace("\\", "/").split("/") if part]
     return "/".join(parts[-2:])
@@ -161,7 +178,11 @@ def tool_call_lines(content: object) -> list[LogLine]:
         try:
             block = ToolUseBlock.model_validate(raw)
         except ValidationError:
-            continue  # silent-ok: a non-object block carries no call; the text/thinking readers handle the rest
+            # A block that is not a tool call (text, thinking) is skipped quietly;
+            # one that says it is a tool call and still fails is a dropped call.
+            if _claims_tool_use(raw):
+                logger.warning("unreadable tool_use block dropped from the log", exc_info=True)
+            continue
         if block.type == TOOL_USE_BLOCK:
             lines.append(tool_call_line(block))
     return lines

@@ -11,9 +11,9 @@ from unittest import mock
 
 import pytest
 from loregarden.models.domain import AgentRun, RunStatus, Ticket, Workspace
-from loregarden.services import git_automation
-from loregarden.services.git_automation import PublishSubject, publish_run
-from loregarden.services.git_automation_config import (
+from loregarden.services.git import git_automation
+from loregarden.services.git.git_automation import PublishSubject, publish_run
+from loregarden.services.git.git_automation_config import (
     enabled_steps,
     parse_override,
     resolve_git_automation,
@@ -169,6 +169,101 @@ def test_an_empty_tree_is_not_a_failure(session, run, ticket):
     assert result.steps[0].detail == "nothing to commit"
 
 
+def test_a_tree_holding_only_loregardens_own_files_has_nothing_to_commit(
+    session, run, ticket, repo
+):
+    """`add -A` leaves loregarden's own files out, so nothing is staged and git
+    says "nothing *added* to commit". That wording once read as a failure, and a
+    Drive thread's three commits sat unpushed behind it."""
+    (repo / "node_modules").write_text("loregarden's own link stands in here\n")
+    own = ["--", ":/", ":(top,exclude,glob)[n]ode_modules"]
+
+    with mock.patch.object(git_automation, "excluding_own_files", return_value=own):
+        result = _publish(session, run, ticket, GitAutomationConfig(commit=True))
+
+    assert result.ok, result.as_dict()
+    assert result.steps[0].detail == "nothing to commit"
+
+
+def test_a_refused_commit_keeps_gits_own_reason_from_stdout():
+    """A commit's hooks write to stderr, git's own reason to stdout; stderr
+    alone told the operator only "summary: (done in 0.13 seconds)"."""
+    refused = subprocess.CompletedProcess(
+        args=["git", "commit"],
+        returncode=1,
+        stdout="On branch chat/x\nnothing added to commit but untracked files present\n",
+        stderr="summary: (done in 0.13 seconds)\n",
+    )
+
+    detail = git_automation._refusal(refused, "git commit failed", "git commit")
+
+    assert detail.startswith("summary: (done in 0.13 seconds)")
+    assert "nothing added to commit but untracked files present" in detail
+
+
+def _queued_then_refused_push() -> subprocess.CompletedProcess[str]:
+    """A pre-push that waited 33 minutes in the capacity queue, then failed a test.
+
+    The shape of the push behind init-tinkercg-build-1's 14:06 publish failure on
+    2026-12-13: stderr was a progress report every two minutes, and the failing
+    test was on stdout, which that publish never read.
+    """
+    progress = []
+    for waited in range(0, 33, 2):
+        progress += [
+            f"capacity: waiting for host capacity — 9 ahead, about 46m · waited {waited}m00s",
+            "capacity:   ahead: 'run orch_abffaf · loregarden · lg-carry-product-3281' held 1h38m",
+            "capacity:   … and 1 more holding",
+        ]
+    stderr = "\n".join(
+        [
+            *progress,
+            "capacity: holding 3 cpus / 8192 MB (e915a014) after waiting 33m19s",
+            "capacity: 'pre-push server-tests · x@fix/y' exited 2 after waiting 33m19s and running 1m18s",
+            "error: failed to push some refs to 'github.com:laazer/loregarden.git'",
+        ]
+    )
+    stdout = "\n".join(
+        [
+            "FAILED tests/test_question_default_scope.py::test_every_writer - AssertionError",
+            "1 failed, 384 passed, 4 warnings in 28.73s",
+            "summary: (done in 1824.22 seconds)",
+            "🥊 server-tests (1823.38 seconds)",
+        ]
+    )
+    return subprocess.CompletedProcess(["git", "push"], 1, stdout=stdout, stderr=stderr)
+
+
+def test_a_refused_push_names_the_failing_test_not_the_queue_it_waited_in(tmp_path):
+    with mock.patch.object(git_automation, "_git", return_value=_queued_then_refused_push()):
+        result = git_automation._push(tmp_path, "chat/x")
+
+    assert not result.ok
+    assert "waiting for host capacity" not in result.detail
+    assert "held 1h38m" not in result.detail
+    assert "exited 2 after waiting 33m19s" in result.detail
+    assert "error: failed to push some refs" in result.detail
+    assert "FAILED tests/test_question_default_scope.py::test_every_writer" in result.detail
+
+
+def test_a_refusal_keeps_the_end_of_a_long_hook_output():
+    """A pre-push run's whole jest output once made one chat message 1,979 lines."""
+    noisy = subprocess.CompletedProcess(
+        ["git", "push"],
+        1,
+        stdout="",
+        stderr="\n".join(
+            [*(f"console.error line {i}" for i in range(2000)), "error: failed to push"]
+        ),
+    )
+
+    lines = git_automation._fail_text(noisy, "git push failed").splitlines()
+
+    assert len(lines) == git_automation._STDERR_TAIL_LINES + 1
+    assert lines[0] == "… 1976 earlier lines omitted"
+    assert lines[-1] == "error: failed to push"
+
+
 def test_a_failed_push_stops_the_pipeline_before_the_pr(session, run, ticket, repo):
     (repo / "new.txt").write_text("work\n")
 
@@ -243,7 +338,7 @@ def test_the_run_commits_in_its_worktree_not_the_workspace(session, workspace, t
 def test_a_ticket_override_round_trips_through_the_patch_field(session, workspace, ticket):
     """The override is only useful if something can set it."""
     from loregarden.models.domain import UpdateTicketRequest
-    from loregarden.services.ticket_manual_edit import _apply_operator_edits
+    from loregarden.services.tickets.ticket_manual_edit import _apply_operator_edits
 
     _apply_operator_edits(ticket, UpdateTicketRequest(git_automation={"commit": True}))
     session.add(ticket)

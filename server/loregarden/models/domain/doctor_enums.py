@@ -32,6 +32,9 @@ class DoctorCheck(str, Enum):
     #: GIT_DIR / GIT_WORK_TREE in the ambient environment, where they beat `cwd`
     #: and point work at the wrong repository.
     GIT_ENV_LEAK = "git_env_leak"
+    #: An SSH remote with no keepalive, so a push whose pre-push hook outruns
+    #: GitHub's idle timeout dies with rc 141 after paying the whole suite.
+    GIT_SSH_KEEPALIVE = "git_ssh_keepalive"
     #: The database resolved relative to a worktree, which answers every ticket
     #: query with a silent zero instead of an error.
     DB_RESOLUTION = "db_resolution"
@@ -108,6 +111,9 @@ class DoctorCheck(str, Enum):
     NATIVE_GIT = "native_git"
     #: A module kept for a ticket (`kept-for:`) whose ticket is over or unknown.
     KEPT_CODE_TICKETS = "kept_code_tickets"
+    #: A number an agent-facing document quotes that the code does not enforce,
+    #: and how much of the corpus nothing checked (`services.thresholds.audit`).
+    THRESHOLD_AUDIT = "threshold_audit"
     #: A memory graph file that exists under the memory root and is not a SQLite
     #: database, so the next `task sandbox` dies on it after spending the ~4
     #: minutes the ticket-database copy takes. Reported before that is spent;
@@ -121,6 +127,12 @@ class DoctorCheck(str, Enum):
     #: How the workspace's last nightly canary ended: the stage and cause when
     #: it failed, and what it cost. See `services.canary_findings`.
     NIGHTLY_CANARY = "nightly_canary"
+    #: The primary checkout — the one that boots the live server — parked on a
+    #: branch carrying a migration origin/main does not ship, so the next boot
+    #: or CLI call from there refuses to migrate the live database. Answered
+    #: before anything is spent; see
+    #: `services.doctor_primary_checkout_migrations`.
+    PRIMARY_CHECKOUT_MIGRATIONS = "primary_checkout_migrations"
     #: A stage parked on a transition gate the environment would not let run:
     #: retrying by itself, or out of retries and waiting for a person
     #: (`services.doctor_unrun_gates`).

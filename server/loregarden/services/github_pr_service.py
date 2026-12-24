@@ -7,10 +7,11 @@ import json
 from loregarden.mcp.shaped_errors import UnknownWorkspaceSlug
 from loregarden.models.domain import Artifact, ArtifactKind, Ticket, Workspace
 from loregarden.services.canary_guard import canary_refusal
-from loregarden.services.git_subprocess import run_gh, run_git
+from loregarden.services.git.git_commit_push_service import push_branch
+from loregarden.services.git.git_subprocess import run_gh
 from loregarden.services.target_branch import landing_target
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
-from loregarden.services.ticket_worktree import resolve_ticket_root
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_worktree import resolve_ticket_root
 from loregarden.services.workspace_paths import resolve_workspace_root
 from sqlmodel import Session
 
@@ -81,14 +82,7 @@ def create_ticket_pull_request(session: Session, ticket: Ticket) -> dict:
     # else publishes whatever that other tree happens to hold.
     repo_root = resolve_ticket_root(session, ticket, workspace)
 
-    push = run_git(
-        ["push", "-u", "origin", branch],
-        cwd=repo_root,
-        capture_output=True,
-        text=True,
-    )
-    if push.returncode != 0:
-        raise ValueError((push.stderr or push.stdout or "git push failed").strip())
+    push_branch(repo_root, branch)
 
     title = f"{ticket.external_id}: {ticket.title}"
     body = _build_pr_body(ticket)

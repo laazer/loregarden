@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 
 from loregarden.core.agent_groups import group_span
 from loregarden.core.stage_groups import emptied_groups
+from loregarden.db.closed_workflow_guard import CLOSED_WITH_TICKET
 from loregarden.models.domain import (
     ParallelAgentSpec,
     StageStatus,
@@ -18,7 +19,9 @@ from loregarden.models.domain import (
     WorkflowStageDef,
     WorkflowStageView,
 )
-from loregarden.services.ticket_state_service import derive, record_derived_change
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
+from loregarden.services import stage_state
+from loregarden.services.tickets.ticket_state_service import derive, record_derived_change
 from sqlalchemy import inspect as sa_inspect
 from sqlmodel import SQLModel
 
@@ -117,19 +120,34 @@ def next_executable_stage(
     Returns ``None`` when nothing may run — every stage resolved, or one is
     BLOCKED, which stops the workflow rather than being skipped past.
     """
-    ordered = sorted(stages, key=lambda s: s.order)
-    keys = [s.key for s in ordered]
-
-    for status in (StageStatus.RUNNING, StageStatus.AWAITING, StageStatus.BLOCKED):
-        for key in keys:
-            if stage_map.get(key) == status:
-                if status == StageStatus.BLOCKED:
-                    return None
-                return key
+    keys = _keys_in_order(stages)
+    in_flight = _first_in_flight(stage_map, keys)
+    if in_flight is not None:
+        key, status = in_flight
+        return None if status == StageStatus.BLOCKED else key
 
     for key in keys:
         if stage_map.get(key) == StageStatus.PENDING:
             return key
+    return None
+
+
+def _keys_in_order(stages: list[WorkflowStageDef]) -> list[str]:
+    return [s.key for s in sorted(stages, key=lambda s: s.order)]
+
+
+def _first_in_flight(
+    stage_map: dict[str, StageStatus], keys: list[str]
+) -> tuple[str, StageStatus] | None:
+    """The stage a workflow is at while one is in flight, and its status.
+
+    Running outranks awaiting, which outranks blocked; within a status, the
+    earliest stage. None when no stage is in any of the three.
+    """
+    for status in (StageStatus.RUNNING, StageStatus.AWAITING, StageStatus.BLOCKED):
+        for key in keys:
+            if stage_map.get(key) == status:
+                return key, status
     return None
 
 
@@ -142,13 +160,10 @@ def _cursor_stage(
     stage_map: dict[str, StageStatus],
     stages: list[WorkflowStageDef],
 ) -> tuple[str, StageStatus]:
-    ordered = sorted(stages, key=lambda s: s.order)
-    keys = [s.key for s in ordered]
-
-    for status in (StageStatus.RUNNING, StageStatus.AWAITING, StageStatus.BLOCKED):
-        for key in keys:
-            if stage_map.get(key) == status:
-                return key, status
+    keys = _keys_in_order(stages)
+    in_flight = _first_in_flight(stage_map, keys)
+    if in_flight is not None:
+        return in_flight
 
     key = ticket.workflow_stage_key
     if key and key in stage_map:
@@ -193,6 +208,18 @@ def _derive_ticket_state(
         # refusal in `skip_stage` is where the decision belongs.
         and not emptied_groups(stages, stage_map)
     ):
+        # `_stage_resolved` answers "is this stage still owed work", where
+        # WONT_DO genuinely is settled — but this branch turns that set into the
+        # ticket's *outcome*, and a ticket every one of whose required stages
+        # was waived delivered nothing. `closed_workflow_guard.close_stage_rows`
+        # rewrites every open stage of a ticket closed WONT_DO, so a waived
+        # ticket's map is exactly this shape, and it used to derive DONE — which
+        # is why an initiative holding a waived leaf could never read FINISHED
+        # (lg-carry-product-3275). `required`, not every stage: an optional
+        # stage is prunable by design, and a DONE optional stage is not
+        # delivery of the work the required ones name.
+        if not any(stage_map.get(s.key) == StageStatus.DONE for s in required):
+            return TicketState.WONT_DO
         return TicketState.DONE
 
     # A stage re-armed with the note of what went wrong on it (a retry after a
@@ -303,11 +330,34 @@ def reconcile_workflow_state(
     # template change) must not silently un-finish a ticket. `derive` owns the
     # state_locked / wont_do guards and the revision bookkeeping.
     sticky_done = ticket.state == TicketState.DONE and ticket_state != TicketState.DONE
-    if owns_state and not sticky_done and derive(ticket, ticket_state, actor="workflow"):
+    # Never abandon a ticket from a tally. A derived WONT_DO (every required
+    # stage resolved, none DONE) is accepted only onto a ticket somebody already
+    # closed — the same reason `derive` refuses to LEAVE `wont_do` says it must
+    # not ENTER it here. `derive`'s refusals cover leaving that state, not
+    # reaching it, and `sticky_done` covers only the already-DONE direction, so
+    # on an open ticket neither fires and the write lands one-way: afterwards
+    # `derive` refuses every recomputation that would put the ticket back, and
+    # `workflow_invariants.WAIVED_TICKETS_READ_WONT_DO` cannot see it, because
+    # stages pruned by an ordinary writer carry no close note. The guard lives
+    # at this single write rather than at each writer that prunes stages on an
+    # open ticket — a per-writer rule is the hand-written protection
+    # lg-carry-product-3366 was filed against. Only the state write is refused;
+    # the stage bookkeeping below still runs (lg-carry-product-3275).
+    abandoning_an_open_ticket = (
+        ticket_state is TicketState.WONT_DO and ticket.state not in CLOSED_TICKET_STATES
+    )
+    if (
+        owns_state
+        and not sticky_done
+        and not abandoning_an_open_ticket
+        and derive(ticket, ticket_state, actor="workflow")
+    ):
         record_derived_change(ticket, actor="workflow")
 
     instance.current_stage_key = current_key
-    instance.stages_json = serialize_stage_map(stage_map, stages, notes=parse_stage_notes(instance))
+    stage_state.rewrite_stages(
+        instance, serialize_stage_map(stage_map, stages, notes=parse_stage_notes(instance))
+    )
 
     # Stamp only a row that really changed — here or by the caller before it
     # handed the row over (`set_stage_status` edits `stages_json` first). This
@@ -338,6 +388,26 @@ def reconcile_workflow_state(
     return stage_map
 
 
+#: What a caller-supplied note opening with the guard's reserved prefix is
+#: stored behind, so the readers that treat that prefix as the guard's own
+#: record see this instead and the words themselves still survive.
+CALLER_WROTE_IT = "Reported on the stage:"
+
+
+def _attribute_a_reserved_note(ticket: Ticket, stage_key: str, note: str | None) -> str | None:
+    """`note`, attributed if it opens with the prefix only the guard may claim."""
+    if note is None or not note.startswith(CLOSED_WITH_TICKET):
+        return note
+    logger.warning(
+        "Stage %r of %s was given a note opening with the reserved %r; storing it "
+        "attributed to its caller so no reader takes it for the guard's own record",
+        stage_key,
+        ticket.external_id or ticket.id,
+        CLOSED_WITH_TICKET,
+    )
+    return f"{CALLER_WROTE_IT} {note}"
+
+
 def set_stage_status(
     ticket: Ticket,
     instance: WorkflowInstance,
@@ -352,10 +422,28 @@ def set_stage_status(
     `note=None` leaves any existing note alone; a string replaces it, and `""`
     clears it. The note is what the workflow pane shows next to a pruned stage,
     so a WONT_DO written without one reads as an unexplained gap.
+
+    `closed_workflow_guard.CLOSED_WITH_TICKET` is reserved: that prefix is the
+    guard's own record of having closed a stage *with its ticket*, and two
+    readers take it as proof of authorship rather than as prose —
+    `reopen_stage_rows` restores exactly the stages carrying it, and
+    `workflow_invariants.WAIVED_TICKETS_READ_WONT_DO` reads it as "the guard
+    waived this ticket". A caller-supplied note opening with it is stored
+    attributed instead of refused: `skip_stage` passes an agent's free-text
+    `reason` straight through, every stage agent is told to give one, and losing
+    the skip over its opening words is worse than recording them plainly. The
+    attribution is what the readers above key off, so the note survives verbatim
+    behind it and no reader mistakes it for the guard's (lg-carry-product-3275).
+
+    This is the only writer of a caller-supplied note — every other
+    `rewrite_stages` caller carries existing notes forward, and the guard writes
+    the stored rows directly at flush — so reserving the prefix here reserves it
+    everywhere.
     """
     stage_map = parse_stage_map(instance, stages)
     if stage_key not in stage_map:
         raise ValueError(f"Unknown stage key: {stage_key}")
+    note = _attribute_a_reserved_note(ticket, stage_key, note)
     stage_map[stage_key] = status
     if status is not StageStatus.BLOCKED and stage_key == ticket.workflow_stage_key:
         # The kind describes a block; once the cursor's stage is anything else
@@ -367,7 +455,7 @@ def set_stage_status(
             notes[stage_key] = note
         else:
             notes.pop(stage_key, None)
-    instance.stages_json = serialize_stage_map(stage_map, stages, notes=notes)
+    stage_state.rewrite_stages(instance, serialize_stage_map(stage_map, stages, notes=notes))
     reconcile_workflow_state(ticket, instance, stages, persist=False)
     return stage_map
 

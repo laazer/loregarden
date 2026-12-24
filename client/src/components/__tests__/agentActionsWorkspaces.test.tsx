@@ -26,6 +26,10 @@ const api = {
 jest.mock("../../api/client", () => ({
   api: new Proxy({}, { get: (_t, name: string) => (...args: unknown[]) => api[name as keyof typeof api](...args) }),
 }));
+jest.mock("../../api/canaryApi", () => ({
+  ...jest.requireActual("../../api/canaryApi"),
+  canaryApi: { list: jest.fn().mockResolvedValue([]), workspace: jest.fn() },
+}));
 jest.mock("../../api/localInstancesApi", () => ({
   localInstancesApi: {
     workspaceTemplates: async () => [{ slug: "alpha", name: "Alpha", entries: [] }],

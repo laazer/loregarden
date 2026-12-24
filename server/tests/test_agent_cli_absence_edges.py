@@ -14,7 +14,8 @@ from pathlib import Path
 from unittest import mock
 
 import pytest
-from loregarden.agents.cli_adapters import CliInvocation, resolve_cli_invocation
+from loregarden.agents.cli_adapters import resolve_cli_invocation
+from loregarden.agents.cli_invocation import CliInvocation
 from loregarden.agents.executors.dispatch_warnings import (
     maybe_warn_adapter_override,
     maybe_warn_weak_mcp_model,
@@ -29,7 +30,6 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.models.domain.enums import CliAdapter
-from loregarden.services import cli_settings
 from loregarden.services.baxter_chat_service import home_chat_adapter
 from loregarden.services.cli_settings import adapter_model_pins_apply, adapter_override_warning
 from loregarden.services.studio_service import StudioService, seed_builtin_agents
@@ -115,29 +115,6 @@ def test_r1_a_migration_drops_studio_agents_adapter_via_the_helper():
 
 
 # --- R2 leftover role CLI must not steer the pipeline -------------------------
-
-
-def test_r2_leftover_role_cli_does_not_steer_unpinned_pipeline():
-    """Inherit + leftover AGENTS adapter=cursor still resolves local, not cursor.
-
-    # CHECKPOINT: ticket studio stays on the pipeline seam, so leftover claude
-    on the role must not keep inherit sessions off process-default local.
-    """
-    from loregarden.services.ticket_studio_service import (
-        _assert_adapter_can_read_extra_dirs,
-    )
-
-    # The shipped default is claude (2843); pin the process tier to local so a
-    # leftover cursor on the role would show up as a different adapter.
-    with (
-        mock.patch(
-            "loregarden.agents.registry.get_agent",
-            side_effect=_leftover_cursor,
-        ),
-        mock.patch.object(cli_settings.settings, "cli_adapter", "local"),
-    ):
-        with pytest.raises(ValueError, match="local"):
-            _assert_adapter_can_read_extra_dirs(_workspace(cli_adapter="default"))
 
 
 def test_r2_no_production_caller_passes_agent_adapter():
@@ -287,14 +264,6 @@ def test_r5_chat_callers_do_not_call_the_pipeline_resolver():
         assert "resolve_effective_adapter(" not in src, fn.__name__
 
 
-def test_r5_ticket_studio_stays_on_the_pipeline_resolver():
-    from loregarden.services import ticket_studio_service
-
-    src = inspect.getsource(ticket_studio_service)
-    assert "resolve_effective_adapter(" in src
-    assert "resolve_chat_adapter(" not in src
-
-
 # --- R6 / R8 / R10 client source mutations ------------------------------------
 
 
@@ -367,7 +336,7 @@ def test_r7_steer_prefers_dispatch_snapshot_over_leftover_role_and_drifted_works
         _leftover_cursor,
     )
     from loregarden.models.domain.enums import RunStatus
-    from loregarden.services.run_steering import steer_refusal
+    from loregarden.services.runs.run_steering import steer_refusal
 
     ticket = db_session.exec(select(Ticket)).first()
     workspace = db_session.get(Workspace, ticket.workspace_id)
@@ -395,7 +364,7 @@ def test_r7_reconstructed_invocation_prefers_dispatch_snapshot_when_workspace_dr
         "loregarden.agents.registry.get_agent",
         _leftover_cursor,
     )
-    from loregarden.services.run_resupervise import _reconstructed_invocation
+    from loregarden.services.runs.run_resupervise import _reconstructed_invocation
 
     ticket = db_session.exec(select(Ticket)).first()
     workspace = db_session.get(Workspace, ticket.workspace_id)
@@ -419,7 +388,7 @@ def test_r7_reconstructed_invocation_prefers_dispatch_snapshot_when_workspace_dr
 
 
 def test_r7_steer_refusal_does_not_read_get_agent_adapter():
-    from loregarden.services import run_steering
+    from loregarden.services.runs import run_steering
 
     src = inspect.getsource(run_steering.steer_refusal)
     assert 'get("adapter"' not in src
@@ -427,7 +396,7 @@ def test_r7_steer_refusal_does_not_read_get_agent_adapter():
 
 
 def test_r7_reconstructed_invocation_does_not_read_get_agent_adapter():
-    from loregarden.services import run_resupervise
+    from loregarden.services.runs import run_resupervise
 
     src = inspect.getsource(run_resupervise._reconstructed_invocation)
     assert "get_agent(" not in src

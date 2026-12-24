@@ -24,7 +24,7 @@ from loregarden.services.github_sync_scheduler import (
     start_github_sync_loop,
     update_sync_settings,
 )
-from loregarden.services.ticket_service import TicketService
+from loregarden.services.tickets.ticket_service import TicketService
 from sqlmodel import Session, select
 
 SYNC = "loregarden.services.github_sync_scheduler.sync_workspace"

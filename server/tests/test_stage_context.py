@@ -146,7 +146,8 @@ def test_inherited_context_section_reaches_the_stage_prompt(tmp_path, monkeypatc
     )
     SQLModel.metadata.create_all(engine)
 
-    from loregarden.services.memory_store import AgentMemoryService, ObsidianMemoryStore
+    from loregarden.services.memory_service import AgentMemoryService
+    from loregarden.services.memory_store import ObsidianMemoryStore
 
     memory = AgentMemoryService(obsidian=ObsidianMemoryStore(tmp_path), graph_sqlite_base=None)
 

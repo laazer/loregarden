@@ -43,7 +43,6 @@ from loregarden.db.versions.product_tdd_template import STAGES as PRODUCT_TDD_ST
 from loregarden.models.domain import (
     AgentRun,
     Artifact,
-    ArtifactKind,
     CriterionDisposition,
     CriterionSettlement,
     MemoryBriefingAssembly,
@@ -65,10 +64,10 @@ from loregarden.services.acceptance_criteria import serialize_criteria
 from loregarden.services.criterion_check import check_criteria
 from loregarden.services.criterion_gate import before_next_stage
 from loregarden.services.criterion_gate_stages import check_due, gate_of
-from loregarden.services.gate_approvals import gate_would_skip_work
-from loregarden.services.memory_store import AgentMemoryService, ObsidianMemoryStore
+from loregarden.services.gates.gate_approvals import gate_would_skip_work
+from loregarden.services.memory_service import AgentMemoryService
+from loregarden.services.memory_store import ObsidianMemoryStore
 from loregarden.services.orchestration import OrchestrationService
-from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.overlap_order_invariant import (
     remove_unfounded_overlap_orders,
     unfounded_overlap_orders,
@@ -76,13 +75,14 @@ from loregarden.services.overlap_order_invariant import (
 from loregarden.services.path_claims import sibling_overlaps, ticket_claims
 from loregarden.services.seed import seed_database
 from loregarden.services.sibling_overlap_order import ORDER_CREATED_BY
-from loregarden.services.stage_readiness import missing_inputs
-from loregarden.services.ticket_dependencies import TicketDependencyService
+from loregarden.services.stages.stage_readiness import missing_inputs
+from loregarden.services.tickets.ticket_dependencies import TicketDependencyService
 from loregarden.services.workflow_service import resolve_ticket_stages, workflow_instance_for
 from loregarden.services.workflow_state import parse_stage_map, set_stage_status
 from loregarden.services.workspace_paths import resolve_agent_context_dir
 from sqlmodel import Session, select
 from tests.factories import make_orchestration_run, make_ticket, make_workspace_ticket
+from tests.plan_claim_helpers import attach_plan
 
 #: The criterion a control-plane-only ticket settles against an artifact revision.
 CRITERION = "The revised workflow template is the one the artifact names"
@@ -560,15 +560,6 @@ def order_siblings_fixture(db_session: Session) -> tuple[Ticket, Ticket]:
     return first, second
 
 
-def _plan_of(session: Session, ticket: Ticket, files: list[str]) -> None:
-    OrchestrationCallbackService(session).attach_artifact(
-        ticket,
-        kind=ArtifactKind.PLAN,
-        title="Plan",
-        content={"approach": "x", "modules_touched": files},
-    )
-
-
 def test_a_control_plane_declaration_claims_no_planned_path_either(db_session, order_siblings):
     """R10 / criterion 12. `_planned_paths` keys on the field being set, not on
     the reason naming another repository: a control-plane declaration — whose
@@ -576,8 +567,8 @@ def test_a_control_plane_declaration_claims_no_planned_path_either(db_session, o
     neither sibling is ordered behind the other."""
     first, second = order_siblings
     assert "another repository" not in DECLARATION  # the mutant's hook, absent on purpose
-    _plan_of(db_session, first, [PLANNED_FILE])
-    _plan_of(db_session, second, ["server/loregarden/ — UNTOUCHED"])
+    attach_plan(db_session, first, [PLANNED_FILE])
+    attach_plan(db_session, second, ["server/loregarden/ — UNTOUCHED"])
 
     # A declared non-write is EMPTY, not UNAVAILABLE: the ticket claims nothing
     # here because it said so, which is an answer and not a failed read
@@ -595,10 +586,10 @@ def test_a_stale_ordering_edge_is_removed_for_a_control_plane_declaration_too(
     before the guard landed is unfounded whichever of the two cases the
     declaration names."""
     first, second = order_siblings
-    _plan_of(db_session, first, [PLANNED_FILE])
+    attach_plan(db_session, first, [PLANNED_FILE])
     # The 887 shape: the edge only ever existed because this prose was read as a
     # claim on every file beneath it, so the overlap stands unless the guard holds.
-    _plan_of(db_session, second, ["server/loregarden/ — UNTOUCHED"])
+    attach_plan(db_session, second, ["server/loregarden/ — UNTOUCHED"])
     TicketDependencyService(db_session).add_dependency(
         second.id, first.id, created_by=ORDER_CREATED_BY
     )

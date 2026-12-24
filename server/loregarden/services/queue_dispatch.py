@@ -37,6 +37,7 @@ from loregarden.models.domain import (
     QueuedRun,
     Ticket,
 )
+from loregarden.services.detached_orchestration import claim_for_start, start_detached
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.queue_lanes import set_lane_dispatcher_factory
@@ -45,7 +46,7 @@ from loregarden.services.queue_refusals import (
     live_external_orchestration,
     record_refusal,
 )
-from loregarden.services.run_service import schedule_agent_run, schedule_orchestration
+from loregarden.services.runs.run_service import schedule_agent_run
 from loregarden.services.start_keys import name_run
 from sqlmodel import Session
 
@@ -148,7 +149,8 @@ class LaneDispatch:
             )
             return None
 
-        claim = callbacks.claim_orchestration_run(
+        claim = claim_for_start(
+            self.session,
             ticket,
             driver=chosen_driver,
             auto_approve=auto_approve,
@@ -157,18 +159,20 @@ class LaneDispatch:
             stop_at_stage_key=stop_at_stage_key or "",
             timeout_override_seconds=timeout_seconds,
         )
-        # Named before the hand-off. Not when an earlier run of this entry holds
-        # the key already: a repair hold dispatches the same entry again.
-        name_run(self.session, claim, idempotency_key)
-        self.session.commit()
         try:
-            schedule_orchestration(
-                ticket.id,
+            # Names the claim with the entry's key and commits before the
+            # hand-off. Not when an earlier run of this entry holds the key
+            # already: a repair hold dispatches the same entry again.
+            start_detached(
+                self.session,
+                ticket,
+                claim=claim,
+                driver=chosen_driver,
+                idempotency_key=idempotency_key,
                 auto_approve=auto_approve,
                 approve_design_plans=approve_design_plans,
                 auto_repair=auto_repair,
                 stop_at_stage_key=stop_at_stage_key or None,
-                driver=chosen_driver,
                 max_stages=max_stages,
                 timeout_seconds=timeout_seconds,
             )

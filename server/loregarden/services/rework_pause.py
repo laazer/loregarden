@@ -29,16 +29,15 @@ from __future__ import annotations
 import json
 import logging
 
-from loregarden.core.event_bus import event_bus
 from loregarden.core.state_machine import StateMachine
 from loregarden.models.domain import (
     Approval,
     ApprovalKind,
     ApprovalStatus,
-    EventType,
     Ticket,
     WorkflowStageDef,
 )
+from loregarden.services.approval_requests import raise_card
 from loregarden.services.evidence import resolve_head_sha
 from loregarden.services.reject_tests import rejected_commit
 from loregarden.services.rework_feedback import render_rework_feedback
@@ -187,13 +186,4 @@ def file_rework_pause(
         ).model_dump_json(),
         status=ApprovalStatus.PENDING,
     )
-    session.add(approval)
-    session.commit()
-    event_bus.publish(
-        session,
-        EventType.APPROVAL_REQUESTED,
-        workspace_id=ticket.workspace_id,
-        ticket_id=ticket.id,
-        payload={"approval_id": approval.id, "stage_key": stage_key},
-    )
-    return approval
+    return raise_card(session, approval, stage_key=stage_key)

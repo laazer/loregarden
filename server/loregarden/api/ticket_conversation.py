@@ -19,6 +19,7 @@ from loregarden.db.session import get_session
 from loregarden.models.domain import (
     BtwExchange,
     BtwQuestionCreate,
+    ChatSurface,
     Ticket,
     TriageMessageCreate,
     WorkspaceRuntimeSettings,
@@ -26,7 +27,11 @@ from loregarden.models.domain import (
 )
 from loregarden.services import btw_service
 from loregarden.services.btw_run_service import schedule_btw_exchange
-from loregarden.services.chat_question_answer import QuestionAlreadyAnsweredError
+from loregarden.services.chat_question_answer import (
+    QuestionAlreadyAnsweredError,
+    ensure_triage_question_open,
+)
+from loregarden.services.chat_queue import is_busy, queue_message, queued_view
 from loregarden.services.cli_settings import set_ticket_orchestration_runtime
 from loregarden.services.triage_run_service import (
     TriageConflictError,
@@ -63,6 +68,19 @@ def stop_triage_turn(ticket_id: str, session: Session = Depends(get_session)) ->
     return triage_snapshot(session, ticket)
 
 
+def _queue_for_running_turn(session: Session, ticket: Ticket, body: TriageMessageCreate) -> dict:
+    """Keep the message for when the running turn ends (`chat_queue`)."""
+    try:
+        if body.answers_question:
+            ensure_triage_question_open(session, ticket.id, body.answers_question)
+        row = queue_message(session, ChatSurface.TICKET_TRIAGE, ticket.id, body.content)
+    except QuestionAlreadyAnsweredError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"user_message": queued_view(row), "run_id": None, "status": "kept"}
+
+
 @router.post("/{ticket_id}/triage/messages", status_code=202)
 def post_triage_message(
     ticket_id: str,
@@ -72,6 +90,8 @@ def post_triage_message(
     ticket = session.get(Ticket, ticket_id)
     if not ticket:
         raise HTTPException(404, "Ticket not found")
+    if body.queue_if_busy and is_busy(session, ChatSurface.TICKET_TRIAGE, ticket.id):
+        return _queue_for_running_turn(session, ticket, body)
     try:
         user_message, run = start_triage_run(
             session,

@@ -23,6 +23,8 @@ function drift(overrides: Partial<StudioWorkflowDrift> = {}): StudioWorkflowDrif
     stages_changed: {},
     draft_transition_count: 2,
     template_transition_count: 2,
+    draft_gate_commands: [],
+    template_gate_commands: [],
     template_version: 3,
     stranded: { count: 0, stage_keys: [], ticket_ids: [] },
     ungated_edges: [],

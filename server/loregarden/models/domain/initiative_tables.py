@@ -24,6 +24,8 @@ from loregarden.models.domain.enums import str_enum_column, utcnow
 from loregarden.models.domain.initiative_schemas import BaselinePiece
 from loregarden.models.domain.plan_enums import (
     AutopilotAction,
+    DriveTrigger,
+    DriveWakeOutcome,
     PlannerRole,
     PlannerTurnMode,
     PlannerTurnStatus,
@@ -89,6 +91,16 @@ class InitiativePlan(SQLModel, table=True):
     #: Provider/model override for the planner conversation, layered over the
     #: workspace it runs in (`cli_settings.apply_runtime_overrides`). `{}` is none.
     planner_runtime_json: str = "{}"
+    #: Wake the initiative's triage thread when the initiative stalls
+    #: (`services.initiative_drive`). Off until the operator turns it on.
+    drive: bool = False
+    #: When Drive was last turned on: its no-progress count starts here.
+    drive_since: datetime | None = None
+    #: Why Drive turned itself off; blank while it has not.
+    drive_stopped_reason: str = ""
+    #: The stall conditions present at the last drive tick, so each one wakes
+    #: the thread once when it appears rather than every tick while it holds.
+    drive_seen_json: str = "[]"
     updated_at: datetime = Field(default_factory=utcnow)
 
 
@@ -171,6 +183,46 @@ class AutopilotEvent(SQLModel, table=True):
     ticket_id: str | None = Field(default=None, foreign_key="tickets.id")
     detail: str = ""
     created_at: datetime = Field(default_factory=utcnow, index=True)
+
+
+class InitiativeDriveWake(SQLModel, table=True):
+    """One time Drive woke an initiative's triage thread, or turned itself off.
+
+    A wake with a turn links its pending assistant row and run; the thread
+    renders that reply as a compact activity row built from this one. The
+    ledger counts (`DriveLedgerCounts`) before and after are what the
+    no-progress stop compares.
+    """
+
+    __tablename__ = "initiative_drive_wakes"
+
+    id: str = Field(default_factory=lambda: str(uuid4()), primary_key=True)
+    initiative_id: str = Field(foreign_key="tickets.id", index=True)
+    chat_session_id: str | None = Field(default=None, foreign_key="baxter_chat_sessions.id")
+    #: The reply this wake's turn writes; null on a stop row.
+    assistant_message_id: str | None = Field(
+        default=None, foreign_key="baxter_chat_messages.id", index=True
+    )
+    run_id: str | None = Field(default=None, foreign_key="agent_runs.id")
+    #: The headline trigger; null on a stop row.
+    trigger: DriveTrigger | None = Field(
+        default=None, sa_column=str_enum_column(DriveTrigger, nullable=True)
+    )
+    #: `list[DriveCondition]`: every new stall condition this wake named.
+    conditions_json: str = "[]"
+    outcome: DriveWakeOutcome = Field(
+        default=DriveWakeOutcome.RUNNING,
+        sa_column=str_enum_column(DriveWakeOutcome, DriveWakeOutcome.RUNNING, index=True),
+    )
+    #: Write tool calls the turn made (`services.initiative_drive_wakes.moves_from`).
+    moves_json: str = "[]"
+    #: `DriveLedgerCounts` when the wake started, and when its turn settled.
+    ledger_before_json: str = "{}"
+    ledger_after_json: str = "{}"
+    #: What a stop row told the operator, or why a wake failed.
+    note: str = ""
+    created_at: datetime = Field(default_factory=utcnow, index=True)
+    settled_at: datetime | None = None
 
 
 class InitiativeMember(SQLModel, table=True):
@@ -270,4 +322,5 @@ __all__ = [
     "ScheduleProposal",
     "InitiativePlannerMessage",
     "AutopilotEvent",
+    "InitiativeDriveWake",
 ]

@@ -7,7 +7,6 @@ from unittest import mock
 
 import pytest
 from loregarden.agents.registry import AGENTS
-from loregarden.config import settings
 from loregarden.db.versions import type_checks_at_the_boundary
 from loregarden.db.versions.type_checks_at_the_boundary import (
     MARKER,
@@ -16,7 +15,15 @@ from loregarden.db.versions.type_checks_at_the_boundary import (
 )
 from loregarden.models.domain import StudioAgent
 from sqlmodel import Session, select
-from tests.role_refresh_helpers import strip_role_marker
+from tests.role_refresh_helpers import seed_body, strip_role_marker
+
+
+def _seed(role_file: str) -> str:
+    """Kept as `_seed` because the behavioural map in
+    `tests/test_migration_seed_dir.py` calls `module._seed`; the setting it
+    resolves under now lives in one place."""
+    return seed_body(role_file)
+
 
 #: What each role told an agent to run by hand, and must no longer say.
 REMOVED = {
@@ -31,9 +38,9 @@ def _agent(session: Session, slug: str) -> StudioAgent:
 
 @pytest.mark.parametrize("slug", sorted(ROLES))
 def test_the_seed_carries_the_marker_and_drops_the_hand_run_checks(slug: str) -> None:
-    role_file, _ = ROLES[slug]
+    role_file = ROLES[slug].role_file
     assert AGENTS[slug]["role_file"] == role_file
-    body = (settings.agent_context_dir / role_file).read_text(encoding="utf-8")
+    body = seed_body(role_file)
     assert MARKER in body
     for phrase in REMOVED[slug]:
         assert phrase not in body, phrase
@@ -69,9 +76,9 @@ def test_a_hand_edited_body_named_as_superseded_is_refreshed(isolated_db, slug: 
         strip_role_marker(session, slug, MARKER, edited_by="jacob")
         body = _agent(session, slug).role_body
     digest = hashlib.sha256(body.encode("utf-8")).hexdigest()
-    role_file, _ = ROLES[slug]
     with mock.patch.dict(
-        type_checks_at_the_boundary.ROLES, {slug: (role_file, frozenset({digest}))}
+        type_checks_at_the_boundary.ROLES,
+        {slug: ROLES[slug]._replace(superseded_bodies=frozenset({digest}))},
     ):
         with isolated_db.begin() as conn:
             m_type_checks_at_the_boundary(conn)

@@ -24,7 +24,11 @@ import logging
 from collections.abc import Callable
 
 from loregarden.models.domain import EvidenceKind, Ticket
-from loregarden.services.evidence import FULL_SUITE_EVIDENCE_KIND, STATIC_GATES_EVIDENCE_KIND
+from loregarden.services.evidence import (
+    FULL_SUITE_EVIDENCE_KIND,
+    FULL_SUITE_SKILL,
+    STATIC_GATES_EVIDENCE_KIND,
+)
 from loregarden.services.evidence_reuse import ReuseDecision, evidence_reuse, gates_in_force
 from loregarden.services.orchestration_profile import GatesConfig
 from loregarden.services.worktree_snapshot import TreeSnapshot
@@ -130,4 +134,22 @@ def ticket_evidence_ledger(
         return ""
     return build_evidence_ledger(
         session, ticket, tree, is_verify=False, gates_now=gates_in_force(session, ticket)
+    )
+
+
+def full_suite_producer_note(skill_name: str) -> str:
+    """Tell the stage that runs the full suite to record a green run as
+    reusable, commit-scoped evidence, or "" for any other stage.
+
+    The *consumer* side — a later stage reusing this instead of re-running —
+    is `ticket_evidence_ledger` above, not here.
+    """
+    if skill_name != FULL_SUITE_SKILL:
+        return ""
+    return (
+        "When the full suite passes, record it as reusable proof so a later stage "
+        "need not re-run it: call `loregarden_attach_evidence` with "
+        f"`evidence_kind: {FULL_SUITE_EVIDENCE_KIND}` (the commit is stamped "
+        "server-side). Do this only for a genuinely green full run — not a partial "
+        "or scoped one."
     )

@@ -10,7 +10,7 @@ import type {
   WorkspaceIntegration,
   WorkspaceTemplates,
 } from "../../api/localInstancesTypes";
-import type { WorkspaceSummary } from "../../api/types";
+import type { TicketStatusSummary, WorkspaceSummary } from "../../api/types";
 import type { RepositoryState } from "../../api/workspaceRepositoryTypes";
 import type { GatePresets } from "../../api/gatePresetTypes";
 import type { OrchestrationProfileView } from "../../api/gateTypes";
@@ -19,6 +19,10 @@ import { LegacyInstancesRedirect, WorkspacesPage } from "../WorkspacesPage";
 
 jest.mock("../../api/client");
 
+jest.mock("../../api/canaryApi", () => ({
+  ...jest.requireActual("../../api/canaryApi"),
+  canaryApi: { list: jest.fn().mockResolvedValue([]), workspace: jest.fn() },
+}));
 jest.mock("../../api/localInstancesApi", () => ({
   localInstancesApi: {
     list: jest.fn(),
@@ -72,7 +76,7 @@ const PRESETS: GatePresets = {
 /**
  * The presets as the server reports them for a profile running `commands`: a
  * preset runs when configured verbatim, or as the equivalent the server matched
- * it to (`services/gate_equivalence.py`), given here as preset → command.
+ * it to (`services/gates/gate_equivalence.py`), given here as preset → command.
  */
 const presetsRunning = (commands: string[], equivalents: Record<string, string> = {}): GatePresets => ({
   ...PRESETS,
@@ -134,6 +138,18 @@ const summary = (slug: string, name: string, overrides: Partial<WorkspaceSummary
   lmstudio_model: "",
   ...overrides,
 });
+
+const STATUS: TicketStatusSummary = {
+  backlog: 0,
+  in_progress: 0,
+  blocked: 0,
+  done: 0,
+  wont_do: 0,
+  running: 0,
+  awaiting: 0,
+  queued: 0,
+  idle: 0,
+};
 
 const instance = (overrides: Partial<LocalInstance> = {}): LocalInstance => ({
   id: "api-feat-a1",
@@ -209,6 +225,9 @@ beforeEach(() => {
   ]);
   mockApi.workspaceTemplates.mockResolvedValue([workspace(), workspace({ slug: "blog", name: "Blog", entries: [] })]);
   mockClient.workspaces.mockResolvedValue([summary("shop", "Shop"), summary("blog", "Blog")]);
+  mockClient.approvals.mockResolvedValue([]);
+  mockClient.tickets.mockResolvedValue([]);
+  mockClient.ticketStatusSummary.mockResolvedValue(STATUS);
   mockClient.workflowTemplates.mockResolvedValue([]);
   mockClient.gatePresetsForPath.mockResolvedValue(PRESETS);
   mockClient.gatePresetsForWorkspace.mockResolvedValue(PRESETS);
@@ -307,6 +326,49 @@ it("says so when no instance matches the filters", async () => {
   await screen.findByRole("heading", { name: "shop" });
   fireEvent.change(screen.getByLabelText("State"), { target: { value: "exited" } });
   expect(screen.getByText("No instance matches these filters.")).toBeInTheDocument();
+});
+
+describe("exited instances", () => {
+  const stopped = (id: string) =>
+    instance({
+      id,
+      name: id,
+      state: "exited",
+      last_error: "stopped after 11925 min with no activity (last used 2026-12-07T14:54:21+00:00)",
+      idle_stopped_at: "2026-12-15T21:40:08Z",
+    });
+
+  it("counts only what runs, and folds the exited ones away", async () => {
+    mockApi.list.mockResolvedValue({ instances: [instance(), stopped("old-1"), stopped("old-2")], unreadable: [] });
+    renderInstances();
+    await screen.findByText("api-feat");
+
+    expect(screen.getByRole("heading", { name: /^Running/ })).toHaveTextContent("Running 1");
+    const fold = screen.getByText("Exited", { selector: "summary" }).closest("details") as HTMLDetailsElement;
+    expect(fold.open).toBe(false);
+    expect(within(fold).getByText("old-1")).toBeInTheDocument();
+    expect(within(fold).queryByText("api-feat")).not.toBeInTheDocument();
+    // An idle stop is expected: no alert, and the sweep's raw minutes are not the message.
+    expect(within(fold).getAllByText(/for being idle/)).toHaveLength(2);
+    expect(within(fold).queryByRole("alert")).not.toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("State"), { target: { value: "exited" } });
+    expect(fold.open).toBe(true);
+  });
+
+  it("dismisses them together, only after confirming, and never what is running", async () => {
+    mockApi.list.mockResolvedValue({ instances: [instance(), stopped("old-1"), stopped("old-2")], unreadable: [] });
+    mockApi.stop.mockResolvedValue(undefined as never);
+    renderInstances();
+    const all = await screen.findByText("Dismiss all 2");
+
+    (window.confirm as jest.Mock).mockReturnValueOnce(false);
+    fireEvent.click(all);
+    expect(mockApi.stop).not.toHaveBeenCalled();
+
+    fireEvent.click(all);
+    await waitFor(() => expect(mockApi.stop.mock.calls.map(([id]) => id)).toEqual(["old-1", "old-2"]));
+  });
 });
 
 it("reports a broken repo file on its workspace", async () => {
@@ -496,8 +558,9 @@ describe("workspace setup", () => {
       expect(within(row).queryByRole("button")).not.toBeInTheDocument();
       expect(within(row).getByText("Built in").closest("td")).not.toHaveClass("instances-warning");
     }
-    // The table's row says so too, and asks nothing of it.
-    expect(screen.getAllByText("Gates: Built in").length).toBeGreaterThan(0);
+    // The table's row asks nothing of it.
+    const row = (await screen.findByRole("link", { name: "Shop", hidden: true })).closest("tr") as HTMLElement;
+    expect(within(row).getByText("Up to date")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /AGENTS.md in Shop/ })).not.toBeInTheDocument();
   });
 
@@ -698,13 +761,12 @@ describe("workspace list", () => {
 
   it("lists each workspace's tickets and a missing repo on its row", async () => {
     mockClient.workspaces.mockResolvedValue([
-      summary("shop", "Shop", { ticket_count: 5, blocked_count: 2 }),
+      summary("shop", "Shop", { ticket_count: 5 }),
       summary("blog", "Blog", { ticket_count: 1, repo_exists: false, repo_state: "missing" }),
     ]);
     renderPage();
     const shop = (await screen.findByRole("link", { name: "Shop" })).closest("tr") as HTMLElement;
     expect(within(shop).getByText("5", { selector: "td" })).toBeInTheDocument();
-    expect(within(shop).getByText("2", { selector: "td" })).toBeInTheDocument();
     const blog = screen.getByRole("link", { name: "Blog" }).closest("tr") as HTMLElement;
     expect(within(blog).getByText("1", { selector: "td" })).toBeInTheDocument();
     expect(within(blog).getByText("Repo missing")).toBeInTheDocument();
@@ -804,6 +866,25 @@ describe("workspace list", () => {
     );
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(await screen.findByRole("link", { name: "Docs" })).toBeInTheDocument();
+  });
+
+  it("names the workspace after its folder until a name is typed", async () => {
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "Add workspace…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Add workspace" });
+    const path = within(dialog).getByLabelText("Repo path");
+    const name = within(dialog).getByLabelText("Name");
+    expect(path).toHaveFocus();
+    // The browser opens beside the repositories already added, not inside loregarden's own.
+    await waitFor(() => expect(mockClient.browseDirectory).toHaveBeenCalledWith("/w"));
+
+    fireEvent.change(path, { target: { value: "/w/Card Shop/" } });
+    expect(name).toHaveValue("Card Shop");
+    await waitFor(() => expect(within(dialog).getByLabelText("Slug")).toHaveValue("card-shop"));
+
+    fireEvent.change(name, { target: { value: "Cards" } });
+    fireEvent.change(path, { target: { value: "/w/elsewhere" } });
+    expect(name).toHaveValue("Cards");
   });
 
   it("keeps the dialog open with the server's refusal", async () => {

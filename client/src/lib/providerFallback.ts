@@ -32,6 +32,7 @@ export const CAUSE_PHRASE: Record<ProviderUnavailableCause, string> = {
   transient_budget_exhausted: "still failing after retries",
   harness_blocked: "blocked by its environment",
   provider_error: "API or CLI broken",
+  model_unavailable: "model not on the plan",
 };
 
 /** At the start of a row in the Unavailable-now panel. */
@@ -42,6 +43,7 @@ export const CAUSE_LABEL: Record<ProviderUnavailableCause, string> = {
   transient_budget_exhausted: "Still failing after retries",
   harness_blocked: "Blocked by its environment",
   provider_error: "API or CLI broken",
+  model_unavailable: "Model not on the plan",
 };
 
 export function isUnavailableCause(value: string): value is ProviderUnavailableCause {

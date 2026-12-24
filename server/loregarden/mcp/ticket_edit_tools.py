@@ -9,7 +9,12 @@ from __future__ import annotations
 
 from typing import Any
 
-from loregarden.mcp.tool_args import coerce_optional_string, reject_truncated_call
+from loregarden.core.json_payload import as_list, as_text
+from loregarden.mcp.tool_args import (
+    coerce_optional_string,
+    json_string_list,
+    reject_truncated_call,
+)
 
 _WORK_MODEL_STRINGS = ("kind", "risk_cause", "risk_effect", "risk_impact")
 _WORK_MODEL_BOOLS = ("is_integration_point", "is_theme")
@@ -46,9 +51,31 @@ def normalize_work_model_args(
     for field in bools:
         if args.get(field) is not None:
             payload[field] = coerce_bool(args.get(field))
+    refuse_archetype_patch(args)
     if not creating:
         refuse_conceptual_patch(args)
     return payload
+
+
+def refuse_archetype_patch(args: dict[str, Any]) -> None:
+    """Refuse any ticket edit that names `archetype`, pointing at the tool that owns it.
+
+    UNCONDITIONAL, unlike `refuse_conceptual_patch`, which is skipped while
+    creating: `archetype` is not a create-time value either, because a new
+    initiative has no pieces and the choice is deferred until its first one.
+
+    Load-bearing rather than belt-and-braces. `TicketUpdateArgs` is
+    `extra="ignore"`, so absence alone silently DROPS the key and answers 200 to
+    a write it discarded — which is how the archetype would appear to flip on
+    an edit that never touched it.
+    """
+    if "archetype" in args:
+        raise ValueError(
+            "archetype cannot be set through a ticket edit: it is chosen from the "
+            "initiative's dependency shape the first time it holds a piece and then "
+            "frozen, so changing it is an explicit action with a record. Use "
+            "loregarden_set_initiative_archetype."
+        )
 
 
 def refuse_conceptual_patch(args: dict[str, Any]) -> None:
@@ -60,6 +87,22 @@ def refuse_conceptual_patch(args: dict[str, Any]) -> None:
             "estimate, and re-setting it needs a written reason. Use "
             "loregarden_set_ticket_conceptual."
         )
+
+
+def _coerce_paired_list(value: Any, *, field: str, coerce_string_list) -> list[str]:
+    """A list whose positions matter: blank and null entries stay, as `""`.
+
+    `acceptance_criterion_ids` pairs with `acceptance_criteria` by position, and a
+    blank id means a new criterion. Both lists keep their blanks until
+    `criterion_ids.ids_for_normalized` has paired them; dropping them from one
+    alone shifts or miscounts the other. Newline text has no reliable blank
+    entry, so it reads as every other list does.
+    """
+    text = (as_text(value) or "").strip()
+    items = json_string_list(text, field=field) if text.startswith("[") else as_list(value)
+    if items is None:
+        return coerce_string_list(value, field=field)
+    return [coerce_optional_string(item) for item in items]
 
 
 def normalize_update_ticket_args(
@@ -75,15 +118,34 @@ def normalize_update_ticket_args(
     payload: dict[str, Any] = {
         "ticket_id": coerce_string(args.get("ticket_id"), field="ticket_id"),
     }
-    for field in ("state", "title", "description", "mode", "parent", "no_diff_reason"):
+    for field in (
+        "state",
+        "title",
+        "description",
+        "mode",
+        "parent",
+        "no_diff_reason",
+        "wait_reason",
+        "wake_at",
+        "waits_for",
+        "wait_kind",
+    ):
         if args.get(field) is not None:
             payload[field] = coerce_string(args.get(field), field=field)
     if "description" in payload:
         # Checked after coercion so the message names the text that will be
         # stored, not the raw argument.
         reject_truncated_call(payload["description"], field="description")
-    for field in ("acceptance_criteria", "out_of_scope", "tags"):
-        if args.get(field) is not None:
+    paired = ("acceptance_criteria", "acceptance_criterion_ids")
+    ids_sent = args.get("acceptance_criterion_ids") is not None
+    for field in (*paired, "out_of_scope", "tags"):
+        if args.get(field) is None:
+            continue
+        if ids_sent and field in paired:
+            payload[field] = _coerce_paired_list(
+                args.get(field), field=field, coerce_string_list=coerce_string_list
+            )
+        else:
             payload[field] = coerce_string_list(args.get(field), field=field)
     if args.get("priority") is not None:
         payload["priority"] = coerce_int(args.get("priority"), field="priority")

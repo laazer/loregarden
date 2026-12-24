@@ -22,8 +22,8 @@ from loregarden.models.domain import (
     RunStatus,
     WorkItemType,
 )
-from loregarden.services.run_lease import AGENT_RUN_LEASE, agent_run_lease_expired
-from loregarden.services.ticket_service import TicketService
+from loregarden.services.runs.run_lease import AGENT_RUN_LEASE, agent_run_lease_expired
+from loregarden.services.tickets.ticket_service import TicketService
 from loregarden.services.triage_run_service import (
     TriageTurnExecutor,
     execute_triage_turn_background,

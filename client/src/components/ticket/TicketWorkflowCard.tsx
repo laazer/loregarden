@@ -10,20 +10,17 @@ import {
   isDoneStage,
   stageAgentMeta,
   stageKindLabel,
-  stageStatusMeta,
-  willRerunStageKeys,
 } from "../../lib/stageDisplay";
 import { canRunStage } from "../../lib/stageRunPolicy";
-import { stageRowMeta, stageRunSummaries } from "../../lib/stageSummary";
+import { stageRunSummaries } from "../../lib/stageSummary";
 import { copyStageTerminalHandoffCommand } from "../../lib/terminalCommands";
 import { buildTicketTimeline } from "../../lib/ticketTimeline";
-import { vineMark } from "../../lib/vine";
 import { isLanding } from "../../lib/workflowHelpers";
 import { stageRouteHints, stageRouteLabel } from "../../lib/workflowTransitions";
 import { StageOverflowMenu } from "../StageOverflowMenu";
 import { Button } from "../ui/Button";
-import { VineNode } from "../vine/VineNode";
 import { runtimeSummaryLabel } from "../WorkspaceRuntimeFields";
+import { StageVineList } from "./StageVineList";
 import { TicketLandingPanel } from "./TicketLandingPanel";
 import { WorkflowSettingsModal } from "./WorkflowSettingsModal";
 
@@ -59,7 +56,6 @@ export function TicketWorkflowCard({ ticket, work }: { ticket: TicketDetail; wor
   );
 
   const stages = ticket.stages;
-  const rerun = willRerunStageKeys(stages);
   const doneCount = stages.filter((s) => s.status === "done" || s.status === "wont_do").length;
   const current = stages.find((s) => s.key === ticket.workflow_stage_key);
   const requestStageRun = (stageKey: string) => work.setRunConfirmStageKey(stageKey);
@@ -98,22 +94,12 @@ export function TicketWorkflowCard({ ticket, work }: { ticket: TicketDetail; wor
           to give this ticket stages to run.
         </p>
       ) : (
-        <ol className="twf-stages" aria-label="Stages">
-          {stages.map((stage, index) => (
-            <StageRow
-              key={stage.key}
-              ticket={ticket}
-              work={work}
-              stage={stage}
-              index={index}
-              last={index === stages.length - 1}
-              meta={stageRowMeta(stage, summaries.get(stage.key))}
-              failing={summaries.get(stage.key)?.failing ?? false}
-              rerun={rerun.has(stage.key)}
-              onRun={requestStageRun}
-            />
-          ))}
-        </ol>
+        <StageVineList
+          stages={stages}
+          currentStageKey={ticket.workflow_stage_key}
+          summaries={summaries}
+          renderActions={(stage) => <StageMenu ticket={ticket} work={work} stage={stage} onRun={requestStageRun} />}
+        />
       )}
 
       {current ? (
@@ -140,79 +126,41 @@ export function TicketWorkflowCard({ ticket, work }: { ticket: TicketDetail; wor
   );
 }
 
-function StageRow({
+/** One stage's own menu: run it, copy its terminal handoff, move the cursor, route, set its status. */
+function StageMenu({
   ticket,
   work,
   stage,
-  index,
-  last,
-  meta,
-  failing,
-  rerun,
   onRun,
 }: {
   ticket: TicketDetail;
   work: TicketWork;
   stage: WorkflowStageView;
-  index: number;
-  last: boolean;
-  meta: string;
-  failing: boolean;
-  /** Done on an earlier pass; the run will visit it again. */
-  rerun: boolean;
   onRun: (stageKey: string) => void;
 }) {
-  const isCurrent = stage.key === ticket.workflow_stage_key;
-  const runCheck = canRunStage(ticket, stage);
-  const isRunning = work.isStageRunning(stage.key);
-  const kind = stageKindLabel(stage);
-  const className = [
-    "twf-stage",
-    `twf-stage--${stage.status}`,
-    isCurrent ? "is-current" : "",
-    failing ? "is-failing" : "",
-    rerun ? "is-rerun" : "",
-  ]
-    .filter(Boolean)
-    .join(" ");
-
   return (
-    <li className={className} aria-current={isCurrent ? "step" : undefined}>
-      <VineNode index={index} mark={vineMark(stage.status, isCurrent)} last={last} rerun={rerun} />
-      <span className="twf-name" title={kind ?? undefined}>
-        {stage.name}
-      </span>
-      {/* The vine mark is decoration; this is what it says. */}
-      <span className="twf-sr">
-        {failing ? "Failing" : stageStatusMeta(stage.status).label}
-        {isCurrent ? ", current stage" : ""}
-      </span>
-      {meta || rerun ? (
-        <span className="twf-meta">{rerun ? (meta ? `${meta} · runs again` : "runs again") : meta}</span>
-      ) : null}
-      <StageOverflowMenu
-        ticket={ticket}
-        stage={stage}
-        runCheck={runCheck}
-        isRunning={isRunning}
-        workflowBusy={work.workflowBusy || work.routeWorkflow.isPending || work.patchStageWorkflow.isPending}
-        onRun={onRun}
-        copyTerminalPending={work.copyTerminalStageKey !== null}
-        onCopyTerminal={() => {
-          if (work.copyTerminalStageKey) return;
-          work.setCopyTerminalStageKey(stage.key);
-          void copyStageTerminalHandoffCommand(ticket, stage).finally(() => work.setCopyTerminalStageKey(null));
-        }}
-        onSetCursor={(stageKey) =>
-          work.patchStageWorkflow.mutate({ workflow_stage_key: stageKey, workflow_stage_status: "pending" })
-        }
-        onRouteUpstream={(fromStageKey, toStageKey, nextAgent) =>
-          work.routeWorkflow.mutate({ from_stage_key: fromStageKey, next_stage_key: toStageKey, next_agent: nextAgent })
-        }
-        onStageStatus={(stageKey, status) => work.patchStageWorkflow.mutate({ stage_key: stageKey, stage_status: status })}
-        onEditState={() => work.setStateModalOpen(true)}
-      />
-    </li>
+    <StageOverflowMenu
+      ticket={ticket}
+      stage={stage}
+      runCheck={canRunStage(ticket, stage)}
+      isRunning={work.isStageRunning(stage.key)}
+      workflowBusy={work.workflowBusy || work.routeWorkflow.isPending || work.patchStageWorkflow.isPending}
+      onRun={onRun}
+      copyTerminalPending={work.copyTerminalStageKey !== null}
+      onCopyTerminal={() => {
+        if (work.copyTerminalStageKey) return;
+        work.setCopyTerminalStageKey(stage.key);
+        void copyStageTerminalHandoffCommand(ticket, stage).finally(() => work.setCopyTerminalStageKey(null));
+      }}
+      onSetCursor={(stageKey) =>
+        work.patchStageWorkflow.mutate({ workflow_stage_key: stageKey, workflow_stage_status: "pending" })
+      }
+      onRouteUpstream={(fromStageKey, toStageKey, nextAgent) =>
+        work.routeWorkflow.mutate({ from_stage_key: fromStageKey, next_stage_key: toStageKey, next_agent: nextAgent })
+      }
+      onStageStatus={(stageKey, status) => work.patchStageWorkflow.mutate({ stage_key: stageKey, stage_status: status })}
+      onEditState={() => work.setStateModalOpen(true)}
+    />
   );
 }
 

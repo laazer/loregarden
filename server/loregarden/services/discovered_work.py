@@ -16,8 +16,13 @@ The decision itself, and the round that asks for it, are `scope_round`'s.
 
 from __future__ import annotations
 
-from loregarden.core.state_machine import StateMachine
+import json
+from collections.abc import Iterator, Sequence
+
 from loregarden.models.domain import AgentRun, FindingDecision, Ticket, TicketDiscovery
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
+from loregarden.services.finding_intake import Intake
+from loregarden.services.finding_split import decide_split
 from sqlalchemy import or_
 from sqlmodel import Session, col, select
 
@@ -54,11 +59,58 @@ def held_out_ids():
     )
 
 
+#: Batched ``IN (...)`` reads chunk here. SQLite's bound-parameter limit is 999 and
+#: `workflow_service._ID_CHUNK` sets the precedent for staying well inside it; this
+#: sits lower still so a chunk of ids *plus* `held_out_ids`' own bound value fits
+#: inside the 400 one statement is budgeted (lg-carry-product-3348).
+ID_CHUNK = 300
+
+
+def in_chunks(ids: Sequence[str]) -> Iterator[list[str]]:
+    """``ids``, deduplicated and emptied of blanks, in :data:`ID_CHUNK` batches.
+
+    Yields nothing for no ids, so a caller cannot emit the ``IN ()`` no index serves.
+    """
+    unique = [value for value in dict.fromkeys(ids) if value]
+    for start in range(0, len(unique), ID_CHUNK):
+        yield unique[start : start + ID_CHUNK]
+
+
+def owned_children_of(parent_ids: Sequence[str]):
+    """The one where-clause: children of these parents, minus held-out findings.
+
+    :func:`owned_children` and :func:`owned_children_by_parent` both read it from
+    here rather than restating it, so "whose children are the parent's work" has
+    one definition and a grouped read cannot drift into waiting on an undecided
+    finding (lg-carry-product-3348).
+    """
+    return select(Ticket).where(
+        col(Ticket.parent_ticket_id).in_(list(parent_ids)),
+        col(Ticket.id).not_in(held_out_ids()),
+    )
+
+
 def owned_children(parent_id: str):
     """A ``select(Ticket)`` of the children that are the parent's work."""
-    return select(Ticket).where(
-        Ticket.parent_ticket_id == parent_id, col(Ticket.id).not_in(held_out_ids())
-    )
+    return owned_children_of([parent_id])
+
+
+def owned_children_by_parent(
+    session: Session, parent_ids: Sequence[str]
+) -> dict[str, list[Ticket]]:
+    """:func:`owned_children` for many parents at once, grouped by parent id.
+
+    One chunked read instead of one read per parent: the Ticket Studio commit's
+    review pass asked this of 121 candidates one at a time. Every id in
+    ``parent_ids`` gets an entry, so a parent with no owned children is an empty
+    list rather than a miss the caller re-queries.
+    """
+    grouped: dict[str, list[Ticket]] = {parent_id: [] for parent_id in parent_ids}
+    for chunk in in_chunks(parent_ids):
+        for child in session.exec(owned_children_of(chunk)).all():
+            if child.parent_ticket_id is not None:
+                grouped.setdefault(child.parent_ticket_id, []).append(child)
+    return grouped
 
 
 def has_owned_children(session: Session, parent_id: str) -> bool:
@@ -82,7 +134,7 @@ def undecided_findings_of(session: Session, source: Ticket) -> list[tuple[Ticket
         .join(Ticket, col(Ticket.id) == TicketDiscovery.filed_ticket_id)
         .where(TicketDiscovery.source_ticket_id == source.id)
         .where(col(TicketDiscovery.decision).is_(None))
-        .where(col(Ticket.state).not_in(StateMachine.TERMINAL_TICKET_STATES))
+        .where(col(Ticket.state).not_in(CLOSED_TICKET_STATES))
         .order_by(col(TicketDiscovery.filed_at))
     ).all()
     return [(row, ticket) for row, ticket in rows]
@@ -90,20 +142,36 @@ def undecided_findings_of(session: Session, source: Ticket) -> list[tuple[Ticket
 
 def refuse_undecided(session: Session, ticket: Ticket) -> None:
     """Refuse to start an undecided finding. A terminal one starts nothing anyway."""
-    if ticket.state in StateMachine.TERMINAL_TICKET_STATES:
+    if ticket.state in CLOSED_TICKET_STATES:
         return
     discovery = undecided(session, ticket.id)
     if discovery is not None:
         raise UndecidedFinding(ticket, discovery)
 
 
-def record_discovery(session: Session, run: AgentRun, filed: Ticket) -> TicketDiscovery:
-    """Record that ``run`` filed ``filed`` while working on its own ticket. Undecided."""
+def record_discovery(
+    session: Session, run: AgentRun, filed: Ticket, *, intake: Intake | None = None
+) -> TicketDiscovery:
+    """Record that ``run`` filed ``filed`` while working on its own ticket. Undecided.
+
+    ``intake`` is what the filing check found (`finding_intake`): the files of
+    the source ticket's own work it names, and the open tickets it was said to
+    differ from.
+    """
     row = TicketDiscovery(
         filed_ticket_id=filed.id,
         source_ticket_id=run.ticket_id,
         agent_run_id=run.id,
         orchestration_run_id=run.orchestration_run_id,
     )
+    if intake is not None:
+        row.own_work_paths_json = json.dumps(intake.own_work_paths)
+        row.distinct_from_json = json.dumps(intake.distinct_from)
+        row.distinct_reason = intake.distinct_reason
+        row.observed = intake.observed
+        row.observation = intake.observation
+        if intake.split_scope:
+            source = session.get(Ticket, run.ticket_id)
+            decide_split(row, run, intake.split_scope, source.external_id if source else "")
     session.add(row)
     return row

@@ -257,12 +257,96 @@ export function applyParentToTicket(
   return { ...ticket, parent_external_id: parent.external_id, parent_ticket_id: null };
 }
 
-export function validateImportDraft(tickets: TicketImportItem[]): string[] {
-  const issues: string[] = [];
+/**
+ * The one parent the whole batch falls back to, mirroring the server's
+ * `TicketImportRequest.parent_external_id` (R7): a default for items carrying
+ * no parent of their own, never an override of one that does.
+ *
+ * It carries its own `work_item_type` because one id cannot parent every type:
+ * a capability answers for a task and refuses a feature, and the server's
+ * `validate_parent_assignment` would refuse the batch mid-import otherwise.
+ */
+export interface ImportBatchParent {
+  external_id: string;
+  work_item_type: WorkItemType;
+  label: string;
+}
+
+/** One reason one item cannot be imported as it reads, with what to call it. */
+export interface ImportDraftIssue {
+  /** The source filename, or the title when a file gave none. */
+  label: string;
+  /** The sentence that says what is missing. */
+  reason: string;
+}
+
+/** Would the batch default answer this item's parent requirement? */
+export function importBatchParentSatisfies(
+  ticket: TicketImportItem,
+  batchParent: ImportBatchParent | null,
+): boolean {
+  if (!batchParent?.external_id.trim()) return false;
+  return importParentTypes(ticket.work_item_type).includes(batchParent.work_item_type);
+}
+
+/**
+ * The containers one id could stand in for, for the batch-level parent select.
+ *
+ * Keyed on the parent types this batch's items *require*, not on the ones they
+ * are still missing: a list that shrank as each parent was assigned would move
+ * the operator's selection out from under them halfway through 56 of them.
+ */
+export function buildImportBatchParentOptions(
+  existing: TicketSummary[],
+  batch: TicketImportItem[],
+): ImportBatchParent[] {
+  const needed = new Set<WorkItemType>();
+  for (const ticket of batch) {
+    if (!importTicketNeedsParent(ticket.work_item_type)) continue;
+    for (const type of importParentTypes(ticket.work_item_type)) needed.add(type);
+  }
+  if (needed.size === 0) return [];
+
+  const options: ImportBatchParent[] = [];
+  for (const ticket of existing) {
+    if (!needed.has(ticket.work_item_type)) continue;
+    options.push({
+      external_id: ticket.external_id,
+      work_item_type: ticket.work_item_type,
+      label: `${ticket.external_id} · ${ticket.title}`,
+    });
+  }
+  for (const ticket of batch) {
+    if (!ticket.external_id || !needed.has(ticket.work_item_type)) continue;
+    if (options.some((option) => option.external_id === ticket.external_id)) continue;
+    options.push({
+      external_id: ticket.external_id,
+      work_item_type: ticket.work_item_type,
+      label: `${ticket.external_id} · ${ticket.title}${
+        ticket.source_format === "quick" ? " (new)" : " (import)"
+      }`,
+    });
+  }
+  return options.sort((a, b) => a.label.localeCompare(b.label));
+}
+
+/**
+ * Every reason this batch cannot be imported as it reads — the one "cannot
+ * import as read" answer, which the filter, the expanded-regardless rule and
+ * the Import blockers all ask (X5).
+ *
+ * Structured rather than pre-formatted so the blockers list can group 56 copies
+ * of one sentence without parsing its own output back apart.
+ */
+export function importDraftIssues(
+  tickets: TicketImportItem[],
+  batchParent: ImportBatchParent | null = null,
+): ImportDraftIssue[] {
+  const issues: ImportDraftIssue[] = [];
   for (const ticket of tickets) {
     const label = ticket.source_label || ticket.title.trim() || "Ticket";
     if (!ticket.title.trim()) {
-      issues.push(`${label}: title is required`);
+      issues.push({ label, reason: "title is required" });
     }
     // Counted the way the column holds them, and checked before the parent
     // check's `continue`: a milestone needs no parent, so an over-cap milestone
@@ -272,17 +356,28 @@ export function validateImportDraft(tickets: TicketImportItem[]): string[] {
       (criterion) => criterion.trim().length > 0,
     ).length;
     if (criteriaCount > MAX_ACCEPTANCE_CRITERIA) {
-      issues.push(
-        `${label}: ${criteriaCount} acceptance criteria; the cap is ${MAX_ACCEPTANCE_CRITERIA} — ` +
+      issues.push({
+        label,
+        reason:
+          `${criteriaCount} acceptance criteria; the cap is ${MAX_ACCEPTANCE_CRITERIA} — ` +
           "move the extra onto a second ticket",
-      );
+      });
     }
     if (!importTicketNeedsParent(ticket.work_item_type)) continue;
-    if (!importTicketHasParent(ticket)) {
-      issues.push(`${label}: assign a parent work item before importing`);
-    }
+    if (importTicketHasParent(ticket)) continue;
+    if (importBatchParentSatisfies(ticket, batchParent)) continue;
+    issues.push({ label, reason: "assign a parent work item before importing" });
   }
   return issues;
+}
+
+export function validateImportDraft(
+  tickets: TicketImportItem[],
+  batchParent: ImportBatchParent | null = null,
+): string[] {
+  return importDraftIssues(tickets, batchParent).map(
+    (issue) => `${issue.label}: ${issue.reason}`,
+  );
 }
 
 export function formatAcceptanceCriteriaText(criteria: string[] | undefined): string {

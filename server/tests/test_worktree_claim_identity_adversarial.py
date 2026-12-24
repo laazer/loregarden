@@ -56,7 +56,7 @@ from loregarden.services.process_identity import (
     boot_identity,
     parse_claim,
 )
-from loregarden.services.ticket_worktree import resolve_execution_root
+from loregarden.services.tickets.ticket_worktree import resolve_execution_root
 from loregarden.services.worktree_lifecycle import KeepReason, retire_worktree
 from sqlmodel import Session, select
 from tests.worktree_helpers import git, grant_receipt, make_repo

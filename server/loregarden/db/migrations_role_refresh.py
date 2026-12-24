@@ -17,6 +17,7 @@ import hashlib
 import json
 import logging
 from datetime import datetime, timezone
+from typing import NamedTuple
 from uuid import uuid4
 
 from loregarden.config import settings
@@ -26,6 +27,27 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
 logger = logging.getLogger(__name__)
+
+
+class RoleRefresh(NamedTuple):
+    """What one migration refreshes for one slug, and from where.
+
+    The fields are exactly `refresh_role_from_seed`'s own keywords beyond the
+    two a row must not carry: `slug` is the key of the `ROLES` dict a row lives
+    in, and `migration_id` is the migration module's own constant. So a caller
+    passes a row straight through — `refresh_role_from_seed(conn,
+    migration_id=MIGRATION_ID, slug=slug, **row._asdict())` — and
+    `tests/test_role_refresh_row.py` reads the keywords off the signature to
+    hold the two together.
+
+    `superseded_bodies` is the sha256 set of person-edited bodies whose edits
+    the migration's author checked the seed already carries; empty means "do
+    not overwrite a person's edit", which is what almost every row wants.
+    """
+
+    role_file: str
+    marker: str
+    superseded_bodies: frozenset[str] = frozenset()
 
 
 def _editors(conn: Connection, agent_id: str) -> set[str]:

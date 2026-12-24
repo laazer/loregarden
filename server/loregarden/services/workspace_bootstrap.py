@@ -35,7 +35,7 @@ from typing import assert_never
 from loregarden.models.domain import Workspace, WorkspaceRootReason
 from loregarden.services import workspace_github as github
 from loregarden.services import workspace_integration as integration
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.organization_gate_service import HOOK_CONFIG_FILE, install_guarded
 from loregarden.services.primary_checkout import DirtyPrimaryCheckoutError
 from loregarden.services.workspace_github import GithubTarget

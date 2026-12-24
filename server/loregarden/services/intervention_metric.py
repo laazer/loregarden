@@ -17,8 +17,25 @@ Each is given one cause. Anything that maps to no cause is counted as
 UNCLASSIFIED and listed, never dropped: a total that silently shrinks would
 read as progress.
 
+**Only one of those two sources can tell a person from the harness, and the
+headline count is built from that one alone.** An approval NAMES its resolver,
+so an empty `resolved_by` really is a person in the inbox. A block episode names
+nothing of the kind: `actor` is the writing process, not whoever ended the
+block. Measured over all 4,946 `TicketStateChanged` events, the 595 non-rollup
+block episodes that ended carry actor `workflow` 455, empty 134, `agent` 3 and
+`merge_queue` 3 on the ENDING event — not one names a person. So block-sourced
+rows are UNATTRIBUTABLE (`InterventionAttribution`): they stay in the window,
+they are reported as their own number naming the record type they came from and
+why it cannot distinguish, and they are not summed into the headline. A caller
+asking for a count restricted to that source is REFUSED rather than handed a
+number with a caveat somewhere else. Measured over the 30 days to 2026-12-16,
+this is 442 attributable approvals against 231 unattributable block episodes, so
+the headline falls about a third — deliberately, and that fall is not the
+workspace improving.
+
 Read-only. The hand count of 2026-12-04 (30 days, ~300 finished tickets) that
-motivated it is recorded on lg-tickets-reach-2968.
+motivated it is recorded on lg-tickets-reach-2968; the attribution split is
+lg-carry-product-896.
 """
 
 from __future__ import annotations
@@ -36,6 +53,7 @@ from loregarden.models.domain import (
     BlockKind,
     DomainEvent,
     EventType,
+    InterventionAttribution,
     InterventionCause,
     InterventionSource,
     OrchestratorDecision,
@@ -59,9 +77,17 @@ from pydantic import BaseModel, ConfigDict
 from sqlmodel import Session, col, select
 
 #: A block cleared sooner than this was the control plane's own repair (a gate
-#: autofix, a retry), not a person's. Measured 2026-12-04 over 30 days: 196 of
-#: 360 non-rollup blocks cleared in under 10 minutes, every one by the workflow.
-# ceiling: a repair slower than 10 minutes counts as a person — upgrade: record who ended a block on the event that ends it
+#: autofix, a retry). Measured 2026-12-04 over 30 days: 196 of 360 non-rollup
+#: blocks cleared in under 10 minutes, every one by the workflow.
+#:
+#: It does NOT follow that a block standing longer was a person's. This line
+#: once promised "record who ended a block on the event that ends it" as the
+#: upgrade that would settle it; that upgrade is FALSIFIED, not pending — across
+#: all 595 non-rollup block episodes that ended, no ending event names a person,
+#: so a column for the ender would record nothing. Standing past the grace says
+#: the control plane did not clear it, and nothing more. That is why a
+#: block-sourced row is `UNATTRIBUTABLE` rather than counted as a person's.
+# ceiling: 10 minutes of wall clock standing in for "the control plane repaired it" — upgrade: have each self-repair path stamp the state change it writes, so a repair is read off its own record instead of off a duration
 REPAIR_GRACE = timedelta(minutes=10)
 
 #: An approval filed this close to a block is that block's card; the block is
@@ -133,6 +159,10 @@ class Intervention:
     at: datetime
     cause: InterventionCause
     source: InterventionSource
+    #: Whether the record it came from can tell a person from the harness. The
+    #: headline count is the `PERSON` rows; everything else is reported beside
+    #: it rather than dropped out of the window.
+    attribution: InterventionAttribution
     #: The approval or the state-change event it was read from.
     record_id: str
     detail: str
@@ -157,6 +187,20 @@ class TicketRow(BaseModel):
     by_cause: list[CauseCount]
 
 
+class UnattributableRow(BaseModel):
+    """One source whose records cannot tell a person from the harness, and its count.
+
+    Named and counted, never dropped and never summed into the headline: a count
+    that silently shrinks reads as progress, which is the failure shape this
+    whole change is about. The `reason` is the point of the row — a source
+    excluded with no stated reason reads as an oversight rather than a decision.
+    """
+
+    source: InterventionSource
+    count: int
+    reason: str
+
+
 class UnclassifiedRow(BaseModel):
     record_id: str
     source: InterventionSource
@@ -178,6 +222,9 @@ class InterventionReport(BaseModel):
     automatic_excluded: int
     #: Blocks the control plane cleared within REPAIR_GRACE, left out.
     blocks_self_repaired: int
+    #: Rows whose source cannot attribute them, by source, with why. Not part
+    #: of `interventions` and never silently absent from the report.
+    unattributable: list[UnattributableRow]
     daily: list[DayRow]
     top_tickets: list[TicketRow]
     unclassified: list[UnclassifiedRow]
@@ -214,6 +261,18 @@ def block_kind_cause(kind: BlockKind) -> InterventionCause | None:
 def resolved_by_a_person(approval: Approval) -> bool:
     """Whether a person settled it: in the inbox (no resolver named) or through the relay."""
     return not approval.resolved_by or approval.resolved_by == RESOLVED_BY_RELAY
+
+
+def attribute_approval(approval: Approval) -> InterventionAttribution:
+    """Who an approval row says acted. Never `UNATTRIBUTABLE`: the row names its resolver.
+
+    `resolved_by_a_person`'s answer, read as an attribution rather than as a
+    second rule beside it — one function decides, and the exclusion below is
+    that function's answer rather than a second spelling of it.
+    """
+    if resolved_by_a_person(approval):
+        return InterventionAttribution.PERSON
+    return InterventionAttribution.CONTROL_PLANE
 
 
 def _legacy_design_sign_offs(session: Session, approvals: list[Approval]) -> set[str]:
@@ -257,7 +316,14 @@ def _approval_interventions(
     found: list[Intervention] = []
     excluded = 0
     for approval in approvals:
-        if not resolved_by_a_person(approval) or approval.id in legacy:
+        # A legacy design-plan sign-off left `resolved_by` empty, so the row
+        # reads as a person's and is not one: the control plane settled it.
+        attribution = (
+            InterventionAttribution.CONTROL_PLANE
+            if approval.id in legacy
+            else attribute_approval(approval)
+        )
+        if attribution is not InterventionAttribution.PERSON:
             excluded += 1
             continue
         found.append(
@@ -266,6 +332,7 @@ def _approval_interventions(
                 at=as_utc(approval.created_at),
                 cause=classify_approval(approval),
                 source=InterventionSource.APPROVAL,
+                attribution=attribution,
                 record_id=approval.id,
                 detail=f"{approval.kind.value}: {approval.title}",
             )
@@ -363,6 +430,9 @@ def _block_interventions(
                 at=episode.entered,
                 cause=cause,
                 source=InterventionSource.BLOCK,
+                # However long it stood. `REPAIR_GRACE`'s comment has the
+                # measurement that falsified the alternative.
+                attribution=InterventionAttribution.UNATTRIBUTABLE,
                 record_id=episode.change.id,
                 detail=f"blocked ({kind.value if kind else 'kind unrecorded'})",
             )
@@ -447,12 +517,84 @@ def interventions_in_window(
     )
 
 
+#: Why each source that cannot attribute its rows cannot, in the report's own
+#: words. A source excluded with no stated reason reads as an oversight.
+_CANNOT_ATTRIBUTE: dict[InterventionSource, str] = {
+    InterventionSource.BLOCK: (
+        "a block state-change event names the writing process in `actor`, not whoever ended "
+        "the block: across all 595 non-rollup block episodes that ended, not one ending event "
+        "names a person, so these rows cannot tell a person's action from one the harness "
+        "performed or injected on their behalf"
+    ),
+}
+
+
+def _refuse_unattributable_source(source: InterventionSource) -> None:
+    """A count restricted to a source that cannot attribute its rows is refused.
+
+    Not returned with a caveat somewhere else: the headline count carried
+    exactly that caveat for a month and still read a third high, which is the
+    half of this criterion the first half already proved does not work. The
+    message names the source and why, because a caller handed a bare refusal
+    asks the same question a different way.
+    """
+    reason = _CANNOT_ATTRIBUTE.get(source)
+    if reason is None:
+        return
+    raise ValueError(
+        f"An intervention count cannot be restricted to source {source.value!r}: {reason}. "
+        "Read `unattributable` on the unrestricted report for that source's own number."
+    )
+
+
+def _unattributable_rows(interventions: Iterable[Intervention]) -> list[UnattributableRow]:
+    """The non-person rows by source, each naming why its source cannot attribute.
+
+    Counted and reported, never dropped. `CONTROL_PLANE` rows are not here:
+    those never enter the window at all and are `automatic_excluded`, which is
+    a different fact — the record answered, and the answer was not a person.
+    """
+    tally = Counter(
+        i.source for i in interventions if i.attribution is InterventionAttribution.UNATTRIBUTABLE
+    )
+    return [
+        UnattributableRow(source=source, count=count, reason=_CANNOT_ATTRIBUTE.get(source, ""))
+        for source, count in sorted(tally.items(), key=lambda item: item[0].value)
+    ]
+
+
 def intervention_report(
-    session: Session, *, workspace_slug: str = "", days: int = 30, top: int = 10
+    session: Session,
+    *,
+    workspace_slug: str = "",
+    days: int = 30,
+    top: int = 10,
+    source: InterventionSource | None = None,
 ) -> InterventionReport:
-    """Interventions per finished ticket over the last ``days``, for one workspace or all."""
+    """Interventions per finished ticket over the last ``days``, for one workspace or all.
+
+    The headline count, and every number derived from it, is the
+    APPROVAL-SOURCED PERSON count. `source` narrows it further to one record
+    type, and naming a type whose records cannot tell a person from the harness
+    is refused rather than answered.
+
+    `by_cause`, `daily`, `top_tickets` and `unclassified` are all computed from
+    the same `counted` rows as `interventions`. Narrowing the headline and not
+    the breakdown would leave a tally and the headline it sits under disagreeing
+    one line apart on the same page — two answers to one number, which is the
+    shape this repository keeps naming as the defect.
+    """
+    if source is not None:
+        _refuse_unattributable_source(source)
     window = interventions_in_window(session, workspace_slug=workspace_slug, days=days)
-    interventions, finished, tickets = window.interventions, window.finished, window.tickets
+    finished, tickets = window.finished, window.tickets
+    counted = [
+        i
+        for i in window.interventions
+        if i.attribution is InterventionAttribution.PERSON
+        and (source is None or i.source is source)
+    ]
+    interventions = counted
     return InterventionReport(
         workspace_slug=workspace_slug,
         days=days,
@@ -464,6 +606,7 @@ def intervention_report(
         by_cause=_counts(interventions),
         automatic_excluded=window.automatic_excluded,
         blocks_self_repaired=window.blocks_self_repaired,
+        unattributable=_unattributable_rows(window.interventions),
         daily=_daily(interventions, finished),
         top_tickets=_top_tickets(interventions, tickets, top),
         unclassified=[

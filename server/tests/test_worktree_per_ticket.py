@@ -23,7 +23,7 @@ from loregarden.models.domain import (
 )
 from loregarden.services.parallel_stage import prepare_tree_for_parallel_stage
 from loregarden.services.target_branch import resolve_target_branch
-from loregarden.services.ticket_worktree import resolve_execution_root
+from loregarden.services.tickets.ticket_worktree import resolve_execution_root
 from loregarden.services.worktree_service import WorktreeService
 from sqlmodel import Session
 from tests.worktree_helpers import (
@@ -163,8 +163,9 @@ def test_a_ticket_worktree_gets_the_parent_checkout_s_node_modules(
     re-running a stage that had already passed. No agent can install a toolchain
     it cannot see, so every ticket looped on every transition.
     """
-    # A project is a tracked package.json; its node_modules is what gets linked.
+    # A project is a tracked package.json; its ignored node_modules is what the tree gets.
     checked_out = git(Path(repo), "branch", "--show-current").stdout.strip()
+    commit_on(Path(repo), checked_out, ".gitignore", "node_modules/\n")
     commit_on(Path(repo), checked_out, "client/package.json", "{}\n")
     modules = Path(repo) / "client" / "node_modules"
     modules.mkdir(parents=True)
@@ -176,8 +177,9 @@ def test_a_ticket_worktree_gets_the_parent_checkout_s_node_modules(
     )
 
     assert worktree is not None
-    linked = Path(worktree.worktree_path) / "client" / "node_modules" / "marker.txt"
-    assert linked.exists(), "the gate's toolchain never reached the worktree"
+    copied = Path(worktree.worktree_path) / "client" / "node_modules"
+    assert (copied / "marker.txt").exists(), "the gate's toolchain never reached the worktree"
+    assert not copied.is_symlink(), "a link lets `npm ci` in the tree empty the parent's"
 
 
 def test_linking_is_best_effort_when_the_parent_has_nothing_installed(
@@ -247,7 +249,7 @@ def _sha(cwd, ref="HEAD") -> str:
 
 
 def _ancestor(cwd, ancestor: str, descendant: str) -> bool:
-    from loregarden.services.git_subprocess import scrubbed_git_env
+    from loregarden.services.git.git_subprocess import scrubbed_git_env
 
     return (
         subprocess.run(
@@ -1147,7 +1149,7 @@ def _resolution_spies():
 
     return calls, (
         patch("loregarden.agents.executors.cli.resolve_target_branch", spy),
-        patch("loregarden.services.ticket_worktree.resolve_target_branch", spy),
+        patch("loregarden.services.tickets.ticket_worktree.resolve_target_branch", spy),
     )
 
 
@@ -1495,7 +1497,7 @@ def _parallel_resolution_spies():
 
     return calls, (
         patch("loregarden.services.parallel_stage.resolve_target_branch", spy),
-        patch("loregarden.services.ticket_worktree.resolve_target_branch", spy),
+        patch("loregarden.services.tickets.ticket_worktree.resolve_target_branch", spy),
     )
 
 
@@ -2018,7 +2020,7 @@ def _ensure_branch_spy(start_points: list[str]):
     tree the handoff hands over — the point of AC2 is that the branch reported
     and the branch merged in are one answer, which a stub cannot show.
     """
-    from loregarden.services.git_branch import ensure_ticket_branch as real
+    from loregarden.services.git.git_branch import ensure_ticket_branch as real
 
     def spy(repo_root, ticket, *, session, start_point="", ignoring=(), seat=None):
         start_points.append(start_point)

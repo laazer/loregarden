@@ -51,7 +51,7 @@ from loregarden.agents.stage_report_criteria import unsettled_refusal
 from loregarden.agents.stage_report_reject import unshown_reject_refusal
 from loregarden.mcp.caller import GROUP_STAGE_KEYS_ENV, RUN_ID_ENV
 from loregarden.models.domain import StageReportStatus
-from loregarden.services.stage_report import (
+from loregarden.services.stages.stage_report import (
     REPORT_BLOCK_REMINDER,
     StageReport,
     parse_stage_report,

@@ -54,7 +54,7 @@ function Holes({ stats }: { stats: MemoryBriefingStats }) {
       className={`memory-holes${holes > 0 || verdict.tone === "dead" ? " memory-holes--bad" : ""}`}
       aria-labelledby="memory-holes-title"
     >
-      <h3 id="memory-holes-title" className="memory-section-title">
+      <h3 id="memory-holes-title" className="memory-section-title bud">
         Runs that recorded nothing
       </h3>
       <div className="memory-holes-figure">

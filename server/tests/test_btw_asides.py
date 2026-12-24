@@ -16,7 +16,7 @@ from loregarden.services.btw_run_service import (
     execute_btw_exchange_background,
     fail_interrupted_asides,
 )
-from loregarden.services.run_steering import pending_messages
+from loregarden.services.runs.run_steering import pending_messages
 from sqlmodel import Session
 from tests.factories import make_ticket, select
 

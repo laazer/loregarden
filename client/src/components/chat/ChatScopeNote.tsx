@@ -6,18 +6,22 @@ import { Button } from "../ui/Button";
 /**
  * What a global chat is answering about, under the greeting.
  *
- * A workspace chat needs no note: the topbar picker names the workspace, and
- * that is the whole of its scope. A global chat is easy to mistake for one, so
- * it says it spans every workspace, which checkout its turns run in once the
- * thread exists, and, when focused, which initiative, with the way to its plan.
+ * A workspace chat needs no note: the composer's workspace picker names the
+ * workspace, and that is the whole of its scope. A global chat is easy to
+ * mistake for one, so it says which workspaces it spans (every one, or those
+ * picked for it), which checkout its turns run in once the thread exists, and,
+ * when focused, which initiative, with the way to its plan.
  */
 export function ChatScopeNote({
   scope,
   initiatives,
   hostSlug,
+  workspaceSlugs = [],
 }: {
   scope: string;
   initiatives: readonly InitiativeView[];
+  /** The workspaces a new global chat is focused on; empty is every workspace. */
+  workspaceSlugs?: readonly string[];
   /** The thread's host workspace; null until the first message creates the thread. */
   hostSlug: string | null;
 }) {
@@ -44,7 +48,11 @@ export function ChatScopeNote({
           </Button>
         </>
       ) : (
-        <span>{`Answering across every workspace.${runsIn}`}</span>
+        <span>
+          {workspaceSlugs.length
+            ? `Answering across ${workspaceSlugs.join(", ")}.${runsIn}`
+            : `Answering across every workspace.${runsIn}`}
+        </span>
       )}
     </p>
   );

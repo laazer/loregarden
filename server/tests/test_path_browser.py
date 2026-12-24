@@ -145,6 +145,14 @@ def test_browse_import_lists_files_and_directories(tmp_path, monkeypatch):
 
 
 def test_read_import_files(tmp_path, monkeypatch):
+    """R4. The resolved absolute path travels beside the display name.
+
+    `read_import_files` returned the basename alone, so no path existed to
+    persist as provenance or to render as `Source file`. The name is NOT
+    overloaded with the path: one free-text field read two ways is the drift
+    the inherited learnings name, and `name` already feeds `source_label` and
+    the parser's format detection.
+    """
     repo = tmp_path / "loregarden"
     repo.mkdir()
     ticket = repo / "ticket.json"
@@ -152,7 +160,43 @@ def test_read_import_files(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "browse_root", str(tmp_path))
 
     files = read_import_files([str(ticket)])
-    assert files == [("ticket.json", '{"title":"Hello"}')]
+    assert files == [("ticket.json", '{"title":"Hello"}', str(ticket.resolve()))]
+
+
+def test_read_import_files_resolves_a_path_reached_through_a_symlink(tmp_path, monkeypatch):
+    """R4/R5. The path persisted as provenance is the resolved one.
+
+    Two spellings of one file would otherwise be two different `source_ref`
+    values, and `source_relative_path` would be computed against a root the
+    file is not actually under.
+    """
+    repo = tmp_path / "loregarden"
+    repo.mkdir()
+    ticket = repo / "ticket.json"
+    ticket.write_text('{"title":"Hello"}', encoding="utf-8")
+    link = tmp_path / "link.json"
+    try:
+        link.symlink_to(ticket)
+    except (OSError, NotImplementedError):  # pragma: no cover - platform without symlinks
+        pytest.skip("symlinks unavailable")
+    monkeypatch.setattr(settings, "browse_root", str(tmp_path))
+
+    assert read_import_files([str(link)])[0][2] == str(ticket.resolve())
+
+
+def test_read_import_files_keeps_the_display_name_a_basename(tmp_path, monkeypatch):
+    """R4. The name stays the basename, so `_detect_format` and `source_label`
+    keep reading what they always read."""
+    repo = tmp_path / "loregarden"
+    nested = repo / "backlog"
+    nested.mkdir(parents=True)
+    ticket = nested / "TC-1.1-card-model.md"
+    ticket.write_text("# Card Model\n", encoding="utf-8")
+    monkeypatch.setattr(settings, "browse_root", str(tmp_path))
+
+    name, _content, path = read_import_files([str(ticket)])[0]
+    assert name == "TC-1.1-card-model.md"
+    assert path == str(ticket.resolve())
 
 
 def test_normalize_browse_target_falls_back_for_sqlite_url(tmp_path):

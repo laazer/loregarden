@@ -35,6 +35,19 @@ export interface BranchTriageWorktree {
   label: string;
   dirty: boolean;
   is_primary: boolean;
+  /**
+   * Why this checkout is still on disk, as the writer's own sentence
+   * (`worktrees.unresolved_reason`), or `""` where no row owns the path — a
+   * path git knows and the table does not must not read as "kept for no
+   * reason". Rendered VERBATIM, prefix included: the machine-readable premise
+   * key is not stored on the row and must not be parsed back out of this.
+   */
+  unresolved_reason: string;
+  /**
+   * Where a failed removal left the checkout (`worktrees.parked_at`), or `""`.
+   * The only record of where the bytes went.
+   */
+  parked_at: string;
 }
 
 export interface BranchTriagePrStatus {
@@ -171,6 +184,8 @@ export interface BranchTriageChatMessage {
   /** Resolved at write time and stored, so cards survive a reload. */
   parts?: ChatPart[];
   created_at: string;
+  /** Kept for the running turn; starts when it ends (`chat_queue`). */
+  queued?: boolean;
 }
 
 export interface BranchTriageChatSnapshot {
@@ -376,14 +391,16 @@ export async function sendBranchChatMessage(
   slug: string,
   branch: string,
   content: string,
+  queueIfBusy = false,
 ): Promise<{
   user_message: BranchTriageChatMessage;
-  active_turn_id: string;
+  /** Null when the message was kept for the running turn (`status: "kept"`). */
+  active_turn_id: string | null;
   status: string;
 }> {
   return branchTriageRequest(branchQueryPath(slug, branch, "/chat/messages"), {
     method: "POST",
-    body: JSON.stringify({ content }),
+    body: JSON.stringify({ content, queue_if_busy: queueIfBusy }),
   });
 }
 

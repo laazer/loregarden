@@ -18,6 +18,16 @@ class CanaryStatus(StrEnum):
     #: point between its start and the next night's (or the canary was off for
     #: the workspace then). Recorded when the next canary starts.
     MISSED = "missed"
+    #: Not run: the workspace's pipeline inputs (`canary_fingerprint`) are the
+    #: same as at its last passing canary, which is recent enough
+    #: (`nightly_canary_max_skip_days`). The night is accounted for at no cost;
+    #: `cause` names the pass it rests on.
+    SKIPPED = "skipped"
+    #: It stopped on infrastructure, not on the pipeline (a provider's usage
+    #: limit or error, the network, a server restart), and again after its one
+    #: retry (`canary_transient`). Not a failure card: the doctor reports one
+    #: finding per cause across every workspace it hit. `cause` names it.
+    TRANSIENT = "transient"
 
 
 class CanaryFailurePoint(StrEnum):
@@ -39,4 +49,26 @@ class CanaryFailurePoint(StrEnum):
     TIMEOUT = "timeout"
 
 
-__all__ = ["CanaryFailurePoint", "CanaryStatus"]
+class CanarySwitch(StrEnum):
+    """Whether this server starts a workspace's nightly canary, and if not, which switch says so."""
+
+    ON = "on"
+    #: The server-wide switch is off (`services.canary_settings`): no workspace gets one.
+    OFF_EVERYWHERE = "off_everywhere"
+    #: The workspace's orchestration profile sets `canary.enabled: false`.
+    OFF_FOR_WORKSPACE = "off_for_workspace"
+    #: A sandbox server never starts one: it runs on a copy of the database,
+    #: but a queued run would work in the real repositories.
+    SANDBOX = "sandbox"
+
+
+class CanarySwitchSource(StrEnum):
+    """Where the server-wide canary switch's value came from (`services.canary_settings`)."""
+
+    #: An operator set it in Settings; the `canary_settings` row holds it.
+    STORED = "stored"
+    #: Nobody has; `settings.nightly_canary_enabled` (the environment) decides.
+    SERVER_DEFAULT = "server_default"
+
+
+__all__ = ["CanaryFailurePoint", "CanaryStatus", "CanarySwitch", "CanarySwitchSource"]

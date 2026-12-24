@@ -11,7 +11,7 @@ import json
 from unittest.mock import patch
 
 from loregarden.mcp import tools as mcp_tools
-from loregarden.services.memory_store import AgentMemoryService
+from loregarden.services.memory_service import AgentMemoryService
 from tests.mcp_helpers import call_mcp
 
 TERM = "retrievalterm"
@@ -82,7 +82,7 @@ def test_recall_related_never_gains_a_verdict_diagnostic(tmp_path):
     Weakness killed: leaking the MCP diagnostic into briefing recall rows.
     """
     service = _service(tmp_path)
-    rows = service.recall_related(TERM, workspace_slug="loregarden")
+    rows = service.recall_related(TERM, workspace_slugs=["loregarden"])
     assert isinstance(rows, list)
     assert rows, "fixture must produce at least one recall hit"
     for row in rows:

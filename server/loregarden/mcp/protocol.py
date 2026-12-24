@@ -8,7 +8,7 @@ from typing import Any
 
 from sqlmodel import Session
 
-from loregarden.mcp.caller import chat_turn_caller
+from loregarden.mcp.caller import chat_turn_caller, mcp_client
 from loregarden.mcp.shaped_errors import shape
 from loregarden.mcp.tools import TOOL_DEFINITIONS, execute_tool
 from loregarden.services.tool_call_ledger import record_dispatch
@@ -120,13 +120,17 @@ def handle_message(
     orchestrated: bool = False,
     run_id: str = "",
     chat_run_id: str = "",
+    client: str = "",
+    client_ref: str = "",
 ) -> Any:
     """Accept a single JSON-RPC object or a batch array.
 
     ``chat_run_id`` names the chat turn making the call (`mcp.caller`); it is
     exposed to tools for the length of this call through `current_chat_run_id`.
+    ``client`` names the transport's client and ``client_ref`` its session
+    (`mcp_client`), both recorded with each call.
     """
-    with chat_turn_caller("" if orchestrated else chat_run_id):
+    with chat_turn_caller("" if orchestrated else chat_run_id), mcp_client(client, client_ref):
         return _handle_message(session, body, orchestrated=orchestrated, run_id=run_id)
 
 

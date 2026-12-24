@@ -33,11 +33,11 @@ from loregarden.core.workflow_terminal import is_terminal_stage
 from loregarden.models.domain import StageStatus, Ticket, WorkItemType
 from loregarden.models.domain.stage_types import StageType
 from loregarden.services.branch_names import resolve_ticket_branch
-from loregarden.services.git_automation_config import base_branch
-from loregarden.services.git_merge_noco import rev
+from loregarden.services.git.git_automation_config import base_branch
+from loregarden.services.git.git_merge_noco import rev
 from loregarden.services.landing_carried_work import carries_own_work
 from loregarden.services.target_branch import integration_branch_for, target_branch_name
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.tree_root import subtree_root
 from loregarden.services.work_landed import landing_commit
 from loregarden.services.workflow_service import resolve_ticket_stages, workflow_instance_for

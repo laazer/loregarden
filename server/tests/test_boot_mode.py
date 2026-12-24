@@ -20,7 +20,6 @@ RECOVERY_STEPS = (
     "fail_interrupted_triage_turns",
     "fail_interrupted_branch_triage_turns",
     "fail_interrupted_baxter_chat_turns",
-    "fail_interrupted_studio_turns",
     "fail_interrupted_planner_turns",
     "fail_interrupted_asides",
     "resume_chat_waits",
@@ -34,7 +33,10 @@ RECOVERY_STEPS = (
 )
 #: What the full boot does around recovery, in order.
 BOOT_STEPS = (
-    "init_db",
+    # `open_db`, not `init_db`: boot routes through the guard's catching path so a
+    # refused migration from a parked primary checkout is logged rather than raised
+    # (lg-carry-product-824, R6).
+    "open_db",
     "drop_retired_tables",
     "seed_database",
     *RECOVERY_STEPS,

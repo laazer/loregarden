@@ -35,9 +35,9 @@ from loregarden.models.domain import (
     StageFanoutGroup,
     StudioWorkflow,
     Ticket,
-    TicketState,
     WorkflowTemplate,
 )
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
 from sqlmodel import Field, Session, SQLModel, select
 
@@ -47,9 +47,6 @@ logger = logging.getLogger(__name__)
 #: carries ~76 blocking identifiers and 491 agent runs on the live database, and
 #: the whole list in a nine-second toast is the failure AC8 names.
 MAX_REPORTED_IDS = 10
-
-#: Ticket states whose agent pin routes nothing, so it cannot block (A9).
-TERMINAL_TICKET_STATES = (TicketState.DONE, TicketState.WONT_DO)
 
 
 class AgentReferenceKind(str, Enum):
@@ -213,7 +210,8 @@ def _live_tickets_pinning(session: Session, column, agent_id: str) -> set[str]:
     (K5, A2, A9).
     """
     rows = session.exec(
-        select(Ticket).where(column == agent_id, Ticket.state.notin_(TERMINAL_TICKET_STATES))
+        # Ticket states whose agent pin routes nothing, so it cannot block (A9).
+        select(Ticket).where(column == agent_id, Ticket.state.notin_(CLOSED_TICKET_STATES))
     ).all()
     return {ticket.external_id for ticket in rows}
 

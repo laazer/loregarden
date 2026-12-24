@@ -1,4 +1,15 @@
+"""Deleting a ticket removes every row that names it.
+
+The delete once swept 17 tables listed by hand while 40 more columns point at
+`tickets.id`, so a ticket with filed friction (or a path claim, a criterion, a
+schedule target) was refused by the first foreign key the list missed. It now
+walks the schema (`tickets.ticket_rows.purge_ticket_rows`), as the canary purge does.
+"""
+
+import json
+
 from fastapi.testclient import TestClient
+from loregarden.mcp.tools import execute_tool
 from loregarden.models.domain import (
     AgentRun,
     Artifact,
@@ -9,10 +20,21 @@ from loregarden.models.domain import (
     Ticket,
     TicketDependency,
     TicketRelation,
-    TicketStudioSession,
 )
+from loregarden.models.domain.friction_tables import FrictionEvidence, FrictionLoop
+from loregarden.services.friction.orphans import FRICTION_LOOPS_KEEP_THEIR_EVIDENCE
+from loregarden.services.tickets.ticket_service import TicketService
 from sqlalchemy import text
-from sqlmodel import Session
+from sqlmodel import Session, select
+from tests.friction_helpers import (  # noqa: F401 - fixtures by name
+    RECORD_TOOL,
+    initiative_fixture,
+    milestone_fixture,
+    outside_ticket_fixture,
+    record_values,
+    ticket_fixture,
+    workspace_fixture,
+)
 
 
 def _create(client: TestClient, **overrides) -> dict:
@@ -71,15 +93,9 @@ def test_delete_ticket_missing_returns_404(client: TestClient):
 
 
 def test_delete_ticket_leaves_no_row_pointing_at_it(client: TestClient, isolated_db):
-    """Every table referencing a ticket has to be swept, in an order SQLite would
-    accept with foreign keys enforced.
-
-    The sweep is by hand — SQLite does not enforce these references at runtime,
-    so a table left out of it goes unnoticed until something reads a row whose
-    ticket is gone. Two ways to miss one: never listing the table, and listing it
-    but matching only on `ticket_id` when the edge points inbound
-    (`depends_on_ticket_id`, `related_ticket_id`).
-    """
+    """Every table referencing a ticket is swept, inbound edges included
+    (`depends_on_ticket_id`, `related_ticket_id`), and rows hanging off the
+    ticket's own rows (a fanout attempt off its group) go too."""
     milestone_id = next(
         t["id"]
         for t in client.get("/api/tickets?workspace=loregarden").json()
@@ -119,7 +135,6 @@ def test_delete_ticket_leaves_no_row_pointing_at_it(client: TestClient, isolated
                 TicketDependency(ticket_id=neighbour["id"], depends_on_ticket_id=ticket.id),
                 TicketRelation(ticket_id=ticket.id, related_ticket_id=neighbour["id"]),
                 TicketRelation(ticket_id=neighbour["id"], related_ticket_id=ticket.id),
-                TicketStudioSession(workspace_id=ticket.workspace_id, parent_ticket_id=ticket.id),
             ]
         )
         session.commit()
@@ -132,3 +147,25 @@ def test_delete_ticket_leaves_no_row_pointing_at_it(client: TestClient, isolated
         # The neighbour is untouched — the sweep removes edges to the deleted
         # ticket, not the tickets on the other end of them.
         assert session.get(Ticket, neighbour["id"]) is not None
+
+
+def _file(session: Session, ticket: Ticket, loop: str) -> str:
+    values = record_values(ticket_id=ticket.external_id, loop=loop)
+    return json.loads(execute_tool(session, RECORD_TOOL, values))["loop_key"]
+
+
+def test_deleting_a_ticket_with_filed_friction_drops_its_filings_and_their_lone_loops(
+    db_session: Session, ticket: Ticket, outside_ticket: Ticket
+):
+    _file(db_session, outside_ticket, "Only the deleted ticket hit this loop.")
+    shared = _file(db_session, outside_ticket, "Both tickets hit this loop.")
+    assert _file(db_session, ticket, "Both tickets hit this loop.") == shared
+    deleted_id = outside_ticket.id
+
+    TicketService(db_session).delete_ticket(deleted_id)
+
+    assert db_session.get(Ticket, deleted_id) is None
+    assert set(db_session.exec(select(FrictionLoop.loop_key)).all()) == {shared}
+    evidence = db_session.exec(select(FrictionEvidence)).all()
+    assert [row.ticket_id for row in evidence] == [ticket.id]
+    assert FRICTION_LOOPS_KEEP_THEIR_EVIDENCE.detect(db_session) == []

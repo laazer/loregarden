@@ -20,7 +20,7 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.services.builtin_orchestrator import BuiltinOrchestrator
-from loregarden.services.run_service import INTERRUPTED_RUN_MESSAGE, fail_interrupted_runs
+from loregarden.services.runs.run_service import INTERRUPTED_RUN_MESSAGE, fail_interrupted_runs
 from loregarden.services.workflow_state import initial_stages_json, parse_stage_map
 from sqlmodel import Session, select
 

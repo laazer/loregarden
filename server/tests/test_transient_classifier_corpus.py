@@ -29,7 +29,7 @@ match a signature is a tautology, which is how three of the four drifts survived
 """
 
 import pytest
-from loregarden.services.stage_report import is_transient_failure, structured_terminal_reason
+from loregarden.services.stages.stage_report import is_transient_failure, structured_terminal_reason
 
 # --------------------------------------------------------------------------- #
 # Transient: the run never reached an opinion about the work                    #

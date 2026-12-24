@@ -20,13 +20,40 @@ def ticket_recorded_paths(session: Session, ticket: Ticket) -> set[str]:
     The same source `gate_recovery._ticket_changed_paths` reads. Usually
     empty, which is why it is never the only basis.
     """
+    return {path for path in all_recorded_paths(session, ticket) if path}
+
+
+def all_recorded_paths(session: Session, ticket: Ticket) -> set[str]:
+    """The union of every run's recorded paths, as written, empty entries included."""
     rows = session.exec(
         select(AgentRun.changed_paths_json).where(AgentRun.ticket_id == ticket.id)
     ).all()
     paths: set[str] = set()
     for raw in rows:
         paths.update(json.loads(raw or "[]"))
-    return {path for path in paths if path}
+    return paths
+
+
+def paths_changed_since(session: Session, ticket: Ticket, since: AgentRun) -> set[str] | None:
+    """Everything later runs on this ticket changed, or None if that is unknown.
+
+    A single later run with no changed-path record makes the whole diff unknown:
+    the files it touched could be exactly the ones a review lens or a recheck
+    depended on, and treating "we did not record it" as "it changed nothing" is
+    how a lens gets skipped for a change it needed to see.
+    """
+    later = session.exec(
+        select(AgentRun).where(
+            col(AgentRun.ticket_id) == ticket.id,
+            col(AgentRun.created_at) > since.created_at,
+        )
+    ).all()
+    changed: set[str] = set()
+    for run in later:
+        if run.changed_paths_recorded_at is None:
+            return None
+        changed.update(json.loads(run.changed_paths_json or "[]"))
+    return changed
 
 
 def tickets_that_recorded_writing_nothing(session: Session, ticket_ids: list[str]) -> set[str]:

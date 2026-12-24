@@ -32,7 +32,7 @@ from pathlib import Path
 
 from loregarden.config import settings
 from loregarden.models.domain import Workspace
-from loregarden.services.git_trees import main_working_tree
+from loregarden.services.git.git_trees import main_working_tree
 from sqlalchemy import event, inspect
 from sqlalchemy.engine import Connection
 from sqlalchemy.orm import Mapper

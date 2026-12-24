@@ -61,3 +61,15 @@ def tree_fix_section(session: Session, root: Ticket, *, branch: str) -> str:
     for ticket in bugs:
         lines += _block(session, ticket)
     return "\n".join(lines)
+
+
+def ticket_fix_section(session: Session, ticket: Ticket) -> str:
+    """The section for ``ticket`` alone, as its landing proves it; "" for a non-bug.
+
+    The same block the tree's PR will carry for it, so a landing proves the
+    answers the PR check will read, against the tree that lands them, while the
+    ticket's own repair turn can still fix them.
+    """
+    if not needs_fix_coverage(ticket):
+        return ""
+    return "\n".join(["", SECTION_HEADING, "", *_block(session, ticket)])

@@ -38,7 +38,7 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.models.domain.studio_drift import UngatedEdge, UngatedEdgeReason
-from loregarden.services.gate_runner import resolved_transition_script
+from loregarden.services.gates.gate_runner import resolved_transition_script
 from loregarden.services.orchestration_profile import (
     ProfileUnreadableError,
     resolve_orchestration_profile,

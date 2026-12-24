@@ -6,7 +6,7 @@ import pytest
 from loregarden.models.domain import LearningApplication, MemoryRelationType, RunStatus
 from loregarden.services import memory_curation as curation
 from loregarden.services.memory_curation import MergeConflictError, ProposalKind
-from loregarden.services.memory_store import AgentMemoryService
+from loregarden.services.memory_service import AgentMemoryService
 from sqlmodel import select
 from tests.factories import make_agent_run, make_workspace
 from tests.memory_helpers import frozen_clock
@@ -142,7 +142,7 @@ def test_merge_keeps_every_claim_and_name_and_carries_the_evidence(db_session, m
     ).all()
     assert application.node_id == survivor
     # Withdrawn from recall; the survivor answers for both names.
-    titles = [r["title"] for r in memory.recall_related("retry safety", workspace_slug=WS)]
+    titles = [r["title"] for r in memory.recall_related("retry safety", workspace_slugs=[WS])]
     assert titles == ["Idempotent retries"]
 
 

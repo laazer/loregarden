@@ -24,7 +24,7 @@ from loregarden.services.acceptance_criteria import load_checked, load_criteria
 from loregarden.services.approval_views import approval_views
 from loregarden.services.branch_names import resolve_ticket_branch
 from loregarden.services.criterion_review import ReviewCriterion, review_criteria
-from loregarden.services.gate_checklist import resolve_review_files, review_scenes
+from loregarden.services.gates.gate_checklist import resolve_review_files, review_scenes
 from loregarden.services.review_config import (
     LaunchOffer,
     ReviewConfig,

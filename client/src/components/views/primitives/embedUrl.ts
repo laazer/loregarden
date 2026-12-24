@@ -45,7 +45,7 @@ const ALLOWED_PROTOCOLS = new Set(["http:", "https:"]);
  * `URL` lower-cases the host and keeps an IPv6 literal in its brackets, so
  * these are compared against `hostname` exactly as the parser produces it.
  */
-const LOOPBACK_HOSTS = new Set(["127.0.0.1", "[::1]", "localhost"]);
+export const LOOPBACK_HOSTS: ReadonlySet<string> = new Set(["127.0.0.1", "[::1]", "localhost"]);
 
 /**
  * The URL to hand an iframe, or `null` if it must not be loaded.

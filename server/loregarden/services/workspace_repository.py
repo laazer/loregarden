@@ -25,7 +25,7 @@ from pathlib import Path
 
 from loregarden.models.domain import Workspace
 from loregarden.services import workspace_integration
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.workspace_integration import Installer
 from loregarden.services.workspace_paths import resolve_repo_path, resolve_workspace_root
 

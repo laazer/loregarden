@@ -17,7 +17,7 @@ and `tests/test_docker_lease_concurrency.py` recorded what happens when only
 the weaker test exists.
 
 **The arithmetic test is load-bearing.** The CAS owns one bump and the in-body
-bumps in `services/ticket_manual_edit.py` are left alone, which is only safe
+bumps in `services/tickets/ticket_manual_edit.py` are left alone, which is only safe
 because `revision` stays clean in memory on the path that matters — SQLAlchemy
 flushes dirty attributes, so a value nobody assigned is never written back over
 the claim. `test_revision_arithmetic_returned_value_is_reusable` and
@@ -38,7 +38,7 @@ import threading
 import pytest
 from loregarden.models.domain import Ticket, UpdateTicketRequest
 from loregarden.services.orchestration import OrchestrationService
-from loregarden.services.ticket_revision_guard import (
+from loregarden.services.tickets.ticket_revision_guard import (
     TicketRevisionConflict,
     claim_ticket_revision,
     guard_ticket_revision,

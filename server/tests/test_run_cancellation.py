@@ -20,9 +20,9 @@ from loregarden.models.domain import (
     Ticket,
 )
 from loregarden.models.domain.process_enums import DetachedStopOutcome
-from loregarden.services import run_cancellation
 from loregarden.services.orchestration import OrchestrationService
-from loregarden.services.run_cancellation import (
+from loregarden.services.runs import run_cancellation
+from loregarden.services.runs.run_cancellation import (
     cancel_refusal,
     cancel_requested,
     request_cancel,
@@ -242,7 +242,7 @@ def test_cancel_requested_uses_its_own_session(db_session: Session):
     run = _run(db_session, ticket)
     request_cancel(db_session, run)
 
-    with patch("loregarden.services.run_cancellation.Session") as mock_session_cls:
+    with patch("loregarden.services.runs.run_cancellation.Session") as mock_session_cls:
         mock_session_cls.return_value.__enter__.return_value.get.return_value = run
         assert cancel_requested(run.id) is True
         mock_session_cls.assert_called()

@@ -38,8 +38,8 @@ from typing import Protocol
 from loregarden.models.domain import AgentRun, Ticket
 from loregarden.models.domain.enums import DispatchSurface
 from loregarden.models.domain.orchestrator_decisions import OrchestratorDecision
+from loregarden.models.domain.status_groups import UNFINISHED_RUN_STATUSES
 from loregarden.services.orchestrator_decisions import record_orchestrator_decision
-from loregarden.services.run_lease import IN_FLIGHT
 from sqlalchemy import func, update
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, col, select
@@ -71,7 +71,7 @@ def dispatch_key(
         select(func.count()).where(
             AgentRun.ticket_id == ticket.id,
             func.substr(AgentRun.dispatch_key, 1, len(prefix)) == prefix,
-            col(AgentRun.status).not_in(IN_FLIGHT),
+            col(AgentRun.status).not_in(UNFINISHED_RUN_STATUSES),
         )
     ).one()
     return f"{prefix}{settled + 1}"

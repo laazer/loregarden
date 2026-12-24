@@ -13,6 +13,11 @@ Two rules this rests on: **read the DB bodies, not the `agent_context/` files �
 the DB is what runs** (§1); and **each accepted extraction becomes a
 `loregarden_create_ticket`, never a findings `.md`** (§5).
 
+**Where candidates come from:** `absorb-adapt` (friction that repeats) and
+`fix-churn` (its audit's cut, or a defect family whose lever is code) hand you
+steps. Measure a landed
+extraction the way `fix-churn` does: the same query before and after.
+
 ## 1. Where the mechanical work hides here
 
 Read what agents are actually instructed to do, not the workflow diagram:
@@ -63,7 +68,7 @@ validates, and rolls back with violations on failure makes that impossible
 rather than merely discouraged.
 
 Two non-negotiables: anything shelling out to `git` or `gh` goes through
-`loregarden.services.git_subprocess.run_git` (`GIT_DIR` beats `cwd`; the
+`loregarden.services.git.git_subprocess.run_git` (`GIT_DIR` beats `cwd`; the
 `py-git-subprocess` gate enforces it), and a new gate must run in CI as well as
 lefthook — `LEFTHOOK=0` makes a lefthook-only gate advisory.
 

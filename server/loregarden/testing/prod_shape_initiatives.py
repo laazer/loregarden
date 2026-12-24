@@ -33,8 +33,8 @@ from loregarden.models.domain import (
     TicketState,
     WorkItemType,
 )
-from loregarden.services.ticket_ids import assign_initiative_external_id
-from loregarden.services.ticket_rollup import reconcile_parent
+from loregarden.services.tickets.ticket_ids import assign_initiative_external_id
+from loregarden.services.tickets.ticket_rollup import reconcile_parent
 from loregarden.testing.factories import make_ticket
 
 #: The kinds live tracks by membership: 124 of its 132 members are features or bugs.

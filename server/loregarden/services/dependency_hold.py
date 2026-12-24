@@ -43,11 +43,12 @@ from loregarden.services.dependency_readiness import (
     unmet_prerequisites_for_start,
 )
 from loregarden.services.orchestrator_decisions import record_orchestrator_decision
-from loregarden.services.ticket_dependencies import (
+from loregarden.services.tickets.ticket_dependencies import (
+    LazyWaitGraph,
     TicketDependencyService,
     resolve_prerequisites,
 )
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from sqlalchemy import func
 from sqlmodel import Session, col, select
 
@@ -73,6 +74,13 @@ def describe_unmet(entry: UnmetPrerequisite) -> str:
     if entry.reason is UnmetReason.NOT_LANDED:
         where = f" on {entry.target}" if entry.target else ""
         return f"{entry.ticket.external_id} (done, not landed{where})"
+    if entry.reason is UnmetReason.NOT_ON_BASE:
+        # Its own clause, not the "(done)" fallthrough: "held because it is
+        # done" is wrong on the history rail and in the `override_prerequisites`
+        # decision record. Landed is not published, and the two holds have
+        # different remedies, so this does not share the branch above.
+        where = f" to {entry.target}" if entry.target else ""
+        return f"{entry.ticket.external_id} (landed, not published{where})"
     return f"{entry.ticket.external_id} ({entry.ticket.state.value.replace('_', ' ')})"
 
 
@@ -198,10 +206,15 @@ def link_reported_prerequisites(session: Session, ticket: Ticket, refs: Sequence
     could not be linked, one line each; empty when every ref was linked."""
     problems: list[str] = []
     dependencies = TicketDependencyService(session)
+    # One graph for the call, folded per accepted edge, so two refs that close a
+    # loop only between them are still refused (lg-carry-product-3348 C11).
+    waits = LazyWaitGraph(session)
     for ref in refs:
         try:
             (prerequisite,) = resolve_prerequisites(session, [ref])
-            dependencies.add_dependency(ticket.id, prerequisite.id, created_by="agent")
+            dependencies.add_dependency(
+                ticket.id, prerequisite.id, created_by="agent", graph=waits.graph()
+            )
         except ValueError as exc:
             problems.append(f"{ref}: {exc}")
     return problems

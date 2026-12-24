@@ -3,10 +3,17 @@ import { useLocation } from "react-router-dom";
 
 import { api, type Approval } from "../api/client";
 import type { TicketDetail, TicketSummary, WorkspaceRuntimeSettings } from "../api/client";
-import { initiativeIdFromPath, ticketUuidForRef } from "../lib/appNavigation";
+import {
+  initiativeDrivePath,
+  initiativeIdFromPath,
+  isInitiativeDrivePath,
+  isTicketChatPath,
+  ticketPath,
+  ticketUuidForRef,
+} from "../lib/appNavigation";
 import { chatScopeInitiativeId, chatScopeWorkspaceSlug, initiativeChatScope } from "../lib/chatScope";
 import type { ChatMessageView } from "../components/chat/chatUtils";
-import type { ChatSession } from "../lib/chatSession";
+import { isTurnInFlight, type ChatSession } from "../lib/chatSession";
 import { INITIATIVE_PLANNING, INITIATIVE_TRIAGE, workspaceThreadPromptKind } from "../lib/dockChatPrompts";
 import { chatPath } from "../lib/homeBaxter";
 import { isLanding } from "../lib/workflowHelpers";
@@ -140,10 +147,12 @@ export interface ActiveChatSession {
   assistantLabel: string;
   /**
    * Where this conversation opens full-page, or null when it has no page of its
-   * own. Only the workspace Baxter thread does: `/chat` shows the same thread,
-   * so maximising the dock is a navigation, not a copy.
+   * own. The workspace Baxter thread opens `/chat`; initiative triage opens the
+   * initiative's Drive view; a ticket's thread opens its Chat view. Each shows the same thread, so maximising is a
+   * navigation, not a copy.
    */
   maximisePath: string | null;
+
   /** Which openers apply: a `TRY_ASKING` key in `lib/dockChatPrompts`; "" for none. */
   promptKind: string;
   /**
@@ -204,6 +213,7 @@ export interface ScreenPrompts {
   /** Which openers apply: a `TRY_ASKING` key in `lib/dockChatPrompts`. */
   kind: string;
   messages: ChatMessageView[];
+  /** A turn holds the thread (`isTurnInFlight`); a background wait does not. */
   isBusy: boolean;
   /** A send would fail or go nowhere: the thread did not load, or there is nothing to plan. */
   unavailable: boolean;
@@ -248,8 +258,15 @@ export function useActiveChatSession(): ActiveChatSession {
   // `/chat` composes for this thread itself, and Home's hero is the way into
   // the same one; a second composer for the same conversation would only open
   // the dock on top of the page already showing it.
+  const onInitiativeDrive = isInitiativeDrivePath(pathname);
+  // A ticket's Chat view is that ticket's thread with its composer, as Drive is an initiative's.
+  const onTicketChat = isTicketChatPath(pathname);
   const composedOnScreen =
-    pathname === "/" || pathname === "/chat" || pathname.startsWith("/chat/");
+    pathname === "/" ||
+    pathname === "/chat" ||
+    pathname.startsWith("/chat/") ||
+    onInitiativeDrive ||
+    onTicketChat;
   // An initiative's plan page binds its own agents — the planner, or Baxter
   // focused on the initiative — not the workspace Baxter thread.
   const initiativeId = initiativeIdFromPath(pathname);
@@ -320,8 +337,9 @@ export function useActiveChatSession(): ActiveChatSession {
   });
   // Bound only while it is the agent shown; the planner's thread is per
   // initiative and needs no binding to keep.
+  // The Drive view is Baxter's whichever mode the dock was last in.
   const initiativeBaxter = useInitiativeBaxterSession(
-    initiativeAgent === "baxter" ? initiativeUuid ?? "" : "",
+    initiativeAgent === "baxter" || onInitiativeDrive ? initiativeUuid ?? "" : "",
   );
   const initiativeBaxterModel: ChatModelBinding = {
     assistant: "Baxter",
@@ -387,6 +405,52 @@ export function useActiveChatSession(): ActiveChatSession {
   // conversation, and it is right there on the page.
   // The archive and model still ride along: the bar owns the model picker
   // everywhere, so the chat page reads it from here rather than drawing its own.
+  // An initiative's Drive view composes for that initiative's own thread: the
+  // bar carries its archive and model, as it does `/chat`'s.
+  if (onInitiativeDrive) {
+    return {
+      ...none,
+      composedOnScreen: true,
+      archive: initiativeBaxterArchive,
+      model: initiativeBaxterModel,
+      screenPrompts: initiativeUuid
+        ? {
+            kind: INITIATIVE_TRIAGE,
+            messages: initiativeBaxter.messages,
+            isBusy: isTurnInFlight(initiativeBaxter),
+            unavailable: initiativeBaxter.loadError,
+            replyPath: initiativeDrivePath(initiativeUuid),
+            send: (prompt) => {
+              initiativeBaxter.send(prompt).catch(() => {
+                // silent-ok: send is a mutation carrying meta.errorTitle, so the global
+                // MutationCache toast fires and the Drive view renders session.error.
+              });
+            },
+          }
+        : null,
+    };
+  }
+  if (onTicketChat) {
+    return {
+      ...none,
+      composedOnScreen: true,
+      screenPrompts: ticketId
+        ? {
+            kind: ticketSession.kind,
+            messages: ticketSession.messages,
+            isBusy: isTurnInFlight(ticketSession),
+            unavailable: Boolean(ticketSession.loadError),
+            replyPath: ticketPath(ticketId, "chat"),
+            send: (prompt) => {
+              ticketSession.send(prompt).catch(() => {
+                // silent-ok: send is a mutation carrying meta.errorTitle, so the global
+                // MutationCache toast fires and the Chat view renders session.error.
+              });
+            },
+          }
+        : null,
+    };
+  }
   if (composedOnScreen) {
     return {
       ...none,
@@ -397,7 +461,7 @@ export function useActiveChatSession(): ActiveChatSession {
         ? {
             kind: baxterSession.kind,
             messages: baxterSession.messages,
-            isBusy: baxterSession.isBusy,
+            isBusy: isTurnInFlight(baxterSession),
             unavailable: baxterSession.loadError,
             replyPath: chatPath(),
             send: (prompt) => {
@@ -426,6 +490,9 @@ export function useActiveChatSession(): ActiveChatSession {
         model: initiativeBaxterModel,
         agents: initiativeAgents,
         promptKind: INITIATIVE_TRIAGE,
+        // Full-page, triage is the initiative's Drive view: this thread in the
+        // chat layout, with the workbench and its Finish card beside it.
+        maximisePath: initiativeUuid ? initiativeDrivePath(initiativeUuid) : null,
       };
     }
     return {
@@ -461,6 +528,8 @@ export function useActiveChatSession(): ActiveChatSession {
       pendingApprovals: pending,
       branch: ticket?.ships_with ? null : ticket?.branch || null,
       promptKind: ticketSession.kind,
+      // Full-page, a ticket's thread is its Chat view, with the ticket's cards beside it.
+      maximisePath: ticketPath(ticketId, "chat"),
     };
   }
   if (screenTicket.resolving) {

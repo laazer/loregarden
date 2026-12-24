@@ -30,9 +30,9 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.services.builtin_orchestrator import BuiltinOrchestrator
-from loregarden.services.stage_docker_capacity import group_docker_def
-from loregarden.services.stage_fanout_service import launch_fanout
-from loregarden.services.stage_retry_budget import count_stage_dispatches
+from loregarden.services.stages.stage_docker_capacity import group_docker_def
+from loregarden.services.stages.stage_fanout_service import launch_fanout
+from loregarden.services.stages.stage_retry_budget import count_stage_dispatches
 from loregarden.services.workspace_paths import resolve_agent_context_dir
 from sqlmodel import Session, select
 from tests.agent_group_harness import (

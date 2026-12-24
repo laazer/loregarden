@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import subprocess
 from pathlib import Path
 
@@ -30,10 +31,10 @@ from loregarden.services.branch_triage_service import (
     remove_branch_worktree,
     worktree_paths_for_branch,
 )
-from loregarden.services.git_automation_config import base_branch
-from loregarden.services.git_subprocess import run_gh
+from loregarden.services.git.git_automation_config import base_branch
+from loregarden.services.git.git_subprocess import run_gh
 from loregarden.services.publish_ref import branch_for_pr_head
-from loregarden.services.ticket_pull_request import PullRequestStatus, ticket_pull_request
+from loregarden.services.tickets.ticket_pull_request import PullRequestStatus, ticket_pull_request
 from loregarden.services.workspace_paths import resolve_workspace_root
 from pydantic import BaseModel
 from sqlmodel import Session
@@ -42,6 +43,17 @@ logger = logging.getLogger(__name__)
 
 GH_MERGE_TIMEOUT_SECONDS = 120
 
+#: How `gh` words a call GitHub never judged: a 5xx, its own "error connecting
+#: to", or Go's `url.Error` (`Post "https://…": EOF`), which wraps every request
+#: that got no response at all. A refusal arrives as a 4xx or a GraphQL error.
+_UNANSWERED = re.compile(
+    r"\bHTTP 5\d\d\b"
+    r"|\b5\d\d (?:Internal Server Error|Bad Gateway|Service Unavailable|Gateway Time-?out)\b"
+    r"|\berror connecting to \S"
+    r'|\b(?:Get|Post|Put|Patch) "https?://[^"]+": ',
+    re.IGNORECASE,
+)
+
 
 class MergeRefused(ValueError):
     """The PR is not in a state to merge: nothing was attempted."""
@@ -49,6 +61,22 @@ class MergeRefused(ValueError):
 
 class MergeFailed(RuntimeError):
     """GitHub was asked to merge and did not, or would not say that it had."""
+
+    #: False when GitHub never judged the PR, so asking again may well succeed.
+    judged = True
+
+
+class MergeUnanswered(MergeFailed):
+    """GitHub errored or could not be reached, so nothing about the PR was judged."""
+
+    judged = False
+
+
+def merge_failure(detail: str) -> MergeFailed:
+    """The failure ``detail`` describes: `MergeUnanswered` for a 5xx or a lost connection."""
+    if _UNANSWERED.search(detail):
+        return MergeUnanswered(detail)
+    return MergeFailed(detail)
 
 
 class MergeStep(BaseModel):
@@ -117,18 +145,21 @@ def _mergeable(
 def squash_merge(repo_root: Path, number: int, head_sha: str) -> str:
     """Squash-merge PR ``number`` pinned to ``head_sha``; GitHub's merge commit oid.
 
-    Raises `MergeFailed` unless GitHub itself then reports the PR merged. The
+    Raises `MergeFailed` unless GitHub itself then reports the PR merged, as
+    `MergeUnanswered` when GitHub never judged the call. The
     merge queue lands through this too, so the queue and the PR tab cannot
     disagree about what "merged" means.
     """
     args = ["pr", "merge", str(number), "--squash", "--match-head-commit", head_sha]
     try:
         proc = run_gh(args, cwd=repo_root, timeout=GH_MERGE_TIMEOUT_SECONDS)
-    except (OSError, subprocess.TimeoutExpired) as exc:
+    except subprocess.TimeoutExpired as exc:
+        raise MergeUnanswered(f"gh pr merge got no answer: {exc}") from exc
+    except OSError as exc:
         raise MergeFailed(f"gh pr merge did not run: {exc}") from exc
     if proc.returncode != 0:
         detail = (proc.stderr or proc.stdout or "").strip()
-        raise MergeFailed(detail or f"gh pr merge exited {proc.returncode}")
+        raise merge_failure(detail or f"gh pr merge exited {proc.returncode}")
 
     # `gh pr merge` prints little and has reported success for work it had not
     # finished; GitHub's own state is the answer.
@@ -138,7 +169,7 @@ def squash_merge(repo_root: Path, number: int, head_sha: str) -> str:
         timeout=30,
     )
     if view.returncode != 0:
-        raise MergeFailed(f"merged, but could not confirm it: {(view.stderr or '').strip()}")
+        raise merge_failure(f"merged, but could not confirm it: {(view.stderr or '').strip()}")
     payload = json.loads(view.stdout or "{}")
     if payload.get("state") != "MERGED":  # py-org: allow-string
         raise MergeFailed(f"gh reported success but #{number} is {payload.get('state')!r}")

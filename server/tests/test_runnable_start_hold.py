@@ -29,7 +29,6 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from loregarden.core.state_machine import StateMachine
 from loregarden.models.domain import (
     WORKFLOW_WORK_ITEM_TYPES,
     AgentRun,
@@ -44,6 +43,7 @@ from loregarden.models.domain import (
     TicketState,
     WorkItemType,
 )
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services import runnable_readiness
 from loregarden.services.acceptance_criteria import serialize_criteria
 from loregarden.services.runnable_readiness import (
@@ -53,10 +53,10 @@ from loregarden.services.runnable_readiness import (
     runnable_start_hold,
 )
 from loregarden.services.seed import seed_database
-from loregarden.services.ticket_dependencies import TicketDependencyService
-from loregarden.services.ticket_detail_view import ticket_detail, ticket_summary
-from loregarden.services.ticket_service import TicketService
-from loregarden.services.ticket_summaries import SummaryFilters, ticket_summaries
+from loregarden.services.tickets.ticket_dependencies import TicketDependencyService
+from loregarden.services.tickets.ticket_detail_view import ticket_detail, ticket_summary
+from loregarden.services.tickets.ticket_service import TicketService
+from loregarden.services.tickets.ticket_summaries import SummaryFilters, ticket_summaries
 from sqlmodel import Session
 from tests.factories import make_workspace_ticket
 
@@ -717,9 +717,7 @@ def test_the_landing_census_has_exactly_one_answer_and_no_production_caller():
 # ---- a terminal piece carries no hold (AC5, second half) -------------------
 
 
-@pytest.mark.parametrize(
-    "state", sorted(StateMachine.TERMINAL_TICKET_STATES, key=lambda s: s.value)
-)
+@pytest.mark.parametrize("state", sorted(CLOSED_TICKET_STATES, key=lambda s: s.value))
 def test_a_closed_piece_carries_no_hold_on_either_read_model(
     db_session: Session, state: TicketState
 ):
@@ -728,7 +726,7 @@ def test_a_closed_piece_carries_no_hold_on_either_read_model(
     so a done ticket shows no 'Needs attention' row and no board hint while the
     open population and the AC6 census stay in agreement."
 
-    The census already excludes `StateMachine.TERMINAL_TICKET_STATES`, so a
+    The census already excludes `CLOSED_TICKET_STATES`, so a
     closed criteria-less brick is outside the AC6 figure while both read models
     still publish a `no_criteria` hold for it — the two populations disagree,
     and the ticket page renders "Needs attention: No criteria" on finished work

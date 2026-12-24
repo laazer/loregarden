@@ -213,7 +213,7 @@ def _question(session: Session, ticket: Ticket) -> Approval | None:
 
 def _answer(session: Session, approval: Approval, choice: str) -> bool:
     question = json.loads(approval.tool_input_json)["questions"][0]["question"]
-    with patch("loregarden.services.run_service.schedule_orchestration") as scheduled:
+    with patch("loregarden.services.runs.run_service.schedule_orchestration") as scheduled:
         ApprovalService(session).resolve(approval.id, approved=True, answers={question: choice})
     return scheduled.called
 

@@ -11,7 +11,7 @@ primary key on any initiative-reachable path, and SQLAlchemy answers that with
 64 sites in the package re-derived that rule locally: 49 bare, 8 spelled as a
 truthiness ternary (one of which guards the wrong operand), 7 carrying the correct
 inline `is not None` guard. The fix is one read-side accessor,
-`services.ticket_workspace_binding.workspace_for_ticket`, and this census.
+`services.tickets.ticket_workspace_binding.workspace_for_ticket`, and this census.
 
 Why a shape-spelled AST walk and not a grep. The ticket's own verification grep is
 spelled against the variable name `ticket`, and 8 of the 64 sites name their receiver
@@ -50,14 +50,14 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import NamedTuple
 
+import loregarden
 import pytest
-from loregarden.services import ticket_workspace_binding as binding_module
 from tests.source_ast import parse_path, parse_source
 
 #: The module that owns the answer, and so the one place allowed the raw lookup.
 #: The allowlist holds the accessor module alone: leaving the canonical idiom
 #: inlined anywhere else leaves a template for the next copy.
-ACCESSOR_MODULE = Path("services/ticket_workspace_binding.py")
+ACCESSOR_MODULE = Path("services/tickets/ticket_workspace_binding.py")
 ACCESSOR_NAME = "workspace_for_ticket"
 
 #: The row type the accessor answers for, and so the one this census can name a
@@ -146,8 +146,91 @@ MIN_FILES_SCANNED = 500
 #: `models/domain/tables.py`, not nullable), read by the delete check and the
 #: Changes card for the thread's base branch and slug. The other 40 are unchanged,
 #: so this is package growth, not reach.
+#: 40 on `refactor/one-home-copied-helpers` (2026-12-10): one site removed. The two
+#: identical `_selected_adapter` copies (`run_steering`, `run_resupervise`), each an
+#: `AgentRun` receiver (not nullable), became one `selected_run_adapter` in
+#: `services/exit_action_ledger.py`. The other 39 are unchanged, so this is package
+#: shrinkage, not reach.
+#: 41 on `worktree-agent-a16448ac20978f776` (2026-12-10): one site added,
+#: `services/fanout_attempt_invariant.remove_spare_attempt_trees`'s
+#: `session.get(Workspace, group.workspace_id)` on a `StageFanoutGroup` receiver
+#: (`workspace_id: str`, `models/domain/tables.py`, not nullable), the invariant
+#: repair reopening the group's repository to remove a spare attempt tree. The
+#: other 40 are unchanged, so this is package growth, not reach.
+#: 42 on `integration/lg-milestone-that-491` (2026-12-12): one site added,
+#: `services/stale_ticket_checkouts.stale_ticket_checkouts`'s `session.get(Workspace,
+#: row.workspace_id)` on a `Worktree` receiver (`workspace_id: str`,
+#: `models/domain/git_tables.py`, not nullable), the lg-milestone-that-3250 detector
+#: reopening a live worktree's repository to judge its checkout. The other 41 are
+#: unchanged (diffed against main `ee03e929`), so this is package growth, not reach.
+#: 43 on `claude/publish-failure-visible` (2026-12-12): one site added,
+#: `services/chat_publish.unpushed_thread_work`'s `session.get(Workspace,
+#: chat_session.workspace_id)` on a `BaxterChatSession` receiver (`workspace_id: str`,
+#: not nullable), Drive asking whether a thread left commits no remote has. Main
+#: `c06fa7c9` measures 42 with the same walk, so this is package growth, not reach.
+#: 44 on `claude/drive-stranded-work` (2026-12-13): one site added,
+#: `services/drive_thread_work.unlanded_thread_work`'s `session.get(Workspace,
+#: thread.workspace_id)` on a `BaxterChatSession` receiver (`workspace_id: str`,
+#: not nullable), Drive asking whether a thread's pushed work is landing. Main
+#: `ddaa65e7` measures 43 with the same walk and the other 43 sites are identical,
+#: so this is package growth, not reach.
+#: 45 on `claude/queued-chat-answer` (2026-12-15): one site added,
+#: `services/branch_triage_run_service._start_next_queued_for`'s
+#: `session.get(Workspace, assistant.workspace_id)` on a `BranchTriageMessage`
+#: receiver (`workspace_id: str`, not nullable), a branch turn's end finding its
+#: thread's key to start the operator's kept message. Main `cdaf2e3bf5` measures
+#: 44 and the diff against it adds this one lookup and no other, so this is
+#: package growth, not reach.
+#: 46 adds `services/empty_staging_invariant._workspace_root`'s
+#: `session.get(Workspace, entry.workspace_id)` on a `MergeQueueEntry` receiver
+#: (`workspace_id: str`, not nullable), the empty-staging detector reading each
+#: live entry's checkout root. Main `9c9d31a56e` measures 45 and the diff
+#: against it adds this one lookup and no other, so this is package growth, not
+#: reach.
+#: 47 adds `services/stale_chat_checkouts.find_stale_chat_checkouts`'s
+#: `session.get(Workspace, row.workspace_id)` on a `Worktree` receiver
+#: (`workspace_id: str`, not nullable), the chat-checkout drift detector reading
+#: each live chat tree's base branch. Main `3c8f17212b` measures 46 and the diff
+#: against it adds this one lookup and no other, so this is package growth, not
+#: reach.
+#: 48 adds `services/tree_publish_scheduler.resume_interrupted_publishes`'s
+#: `session.get(Workspace, claim.workspace_id)` on a `TreePublishClaim` receiver
+#: (`workspace_id: str`, not nullable), the boot resuming a publish a restart
+#: cut short. Main `0e18522130` measures 47 and the diff against it adds this
+#: one lookup and no other, so this is package growth, not reach.
+#: 52 adds four in `services/tickets/ticket_plans.py`: three on a `TicketPlan`
+#: receiver (`workspace_id: str`, the plan's home) in `view_plan`,
+#: `update_plan_draft` and `commit_ticket_plan`, and one on a `BaxterChatSession`
+#: (`workspace_id: str`, the chat's host) in `_home_workspace`. Main `91464d78ea`
+#: measures 48 and the diff adds these four and no other: package growth, not reach.
+#: 53 adds `services/operations/chat_history_operations._thread_scope`'s
+#: `session.get(Workspace, chat_session.workspace_id)` on a `BaxterChatSession`
+#: receiver (`workspace_id: str`, the chat's host), the chat page looking up a
+#: thread's archive from its id. Main `66ca798105` measures 52 and the diff adds
+#: this one lookup and no other: package growth, not reach.
+#: 54 adds `services/superseded_publish_invariant._superseded_claim`'s
+#: `session.get(Workspace, claim.workspace_id)` on a `TreePublishClaim` receiver
+#: (`workspace_id: str`, not nullable), the superseded-landing detector reading
+#: each claim's checkout root. Main `1f4a4d4582` measures 53 with the same walk
+#: and the site lists differ by this one lookup and no other: package growth, not reach.
+#: 55 adds `services/nightly_canary._retry_transient`'s
+#: `session.get(Workspace, run.workspace_id)` on a `WorkspaceCanaryRun` receiver
+#: (`workspace_id: str`, not nullable), a transient canary's retry creating its
+#: fresh tickets in the run's workspace. Main `7f9826c092` measures 54 and the
+#: diff adds this one lookup and no other: package growth, not reach.
+#: 56 adds `services/operations/retrieval_operations`'s
+#: `session.get(Workspace, run.workspace_id)` on an `AgentRun` receiver
+#: (`workspace_id: str`, not nullable), the find-code tool resolving the calling
+#: run's workspace. Main `14e2031d04` measures 55 and the diff adds this one
+#: lookup and no other: package growth, not reach.
+#: 51 removes five on a `TicketStudioSession` receiver (`workspace_id: str`, the
+#: studio session's home) when Ticket Studio was deleted: two module-level reads
+#: and two `TicketStudioService` methods in `services/tickets/ticket_studio_service.py`
+#: and one in `ticket_studio_run_service.py`'s interrupted-turn sweep. Main
+#: `62229d6e9a` measures 56 and the diff removes these five and adds none:
+#: package shrinkage, not reach.
 #: Move this number only with that distinction measured and written down.
-NON_NULLABLE_RECEIVER_LOOKUPS = 41
+NON_NULLABLE_RECEIVER_LOOKUPS = 51
 
 #: Receiver prefixes the walk must see through, because real sites use them.
 #: Spelled as a comment rather than a list: `self.ticket`, `orch.ticket` and
@@ -870,7 +953,7 @@ def _scopes(tree: ast.Module) -> list[tuple[ast.AST, str]]:
 
 
 def _package_root() -> Path:
-    return Path(binding_module.__file__).resolve().parent.parent
+    return Path(loregarden.__file__).resolve().parent
 
 
 def _package_sources() -> list[tuple[Path, str]]:
@@ -1160,7 +1243,7 @@ def test_the_model_package_declares_exactly_the_known_nullable_workspace_id_clas
         f"Boundary: the derivation reads {MODEL_PACKAGE} and nothing outside it. A "
         "nullable `workspace_id` declared elsewhere in the package is out of reach of "
         "this census. When that boundary was drawn the only two were the service-layer "
-        "value objects `CapacityRequest` (services/capacity_run.py) and `TrendFilter` "
+        "value objects `CapacityRequest` (services/capacity/capacity_run.py) and `TrendFilter` "
         "(services/token_usage_trend.py), neither a row type and neither keying a "
         "lookup; a row type declared outside this directory would need the boundary "
         "widened, not a name added to a list.\n"
@@ -1229,7 +1312,7 @@ def test_no_lookup_is_keyed_on_a_nullable_receiver_declared_outside_the_model_pa
     class and never reads a Workspace by it.
 
     Measured by injecting one such class plus its lookup into
-    `services/capacity_run.py`: the suite reds only on
+    `services/capacity/capacity_run.py`: the suite reds only on
     `test_the_non_nullable_receiver_denominator_is_unchanged`, at 33 lookups
     against the pinned 32, telling the author the package gained a lookup on a
     *non-nullable* receiver and to re-pin the constant. The receiver is nullable

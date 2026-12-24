@@ -32,7 +32,7 @@ from loregarden.models.domain import (
     ReferenceRepoView,
     Workspace,
 )
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 from sqlmodel import Session, select
 
 # Hosts are matched loosely (any git host works), but each path segment must be a

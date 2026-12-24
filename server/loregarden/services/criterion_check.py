@@ -34,11 +34,11 @@ from loregarden.services.criterion_ledger import (
     settlements_of,
     test_ids,
 )
-from loregarden.services.git_subprocess import run_git
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.named_tests import named_test_exists, run_named_tests
 from loregarden.services.reject_tests import reject_tests_by_criterion
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
-from loregarden.services.ticket_worktree import resolve_ticket_root
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_worktree import resolve_ticket_root
 from sqlmodel import Session
 
 

@@ -29,8 +29,8 @@ from loregarden.models.domain import (
 )
 from loregarden.services import workflow_routing
 from loregarden.services.orchestration import OrchestrationService
-from loregarden.services.stage_dispatch_prep import consume_scope_reroute_pin
-from loregarden.services.stage_report import parse_stage_report
+from loregarden.services.stages.stage_dispatch_prep import consume_scope_reroute_pin
+from loregarden.services.stages.stage_report import parse_stage_report
 from loregarden.services.studio_routing import resolve_stage_execution
 from loregarden.services.workflow_routing import apply_stage_route
 from loregarden.services.workflow_state import stages_up_to_done_json
@@ -107,7 +107,7 @@ def _reject_from_implement(db_session: Session, ticket: Ticket, stdout: str) -> 
         agent_id=FRONTEND,
         skill_name="",
         stage_key="implement",
-        status=RunStatus.QUEUED,
+        status=RunStatus.RUNNING,
     )
     db_session.add(run)
     db_session.commit()

@@ -99,6 +99,7 @@ def test_enqueue_status_and_dequeue_over_mcp(client, tree):
         mock.patch.object(merge_queue_requests, "GhQueueGitHub") as gh,
     ):
         gh.return_value.open_pull_request.return_value = (3, "https://github.com/o/r/pull/3")
+        gh.return_value.read_pull_request.return_value.head_sha = "f" * 40
         enqueued = json.loads(_text(_call(client, McpTool.ENQUEUE_MERGE, {"ticket_id": tree})))
 
     assert enqueued["outcome"] == "admitted"

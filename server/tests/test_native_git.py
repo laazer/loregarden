@@ -1,6 +1,6 @@
 """Which git runs: a native one on Apple silicon when PATH's is translated.
 
-One rule, two implementations: `services/native_git.py` for the server's
+One rule, two implementations: `services/git/native_git.py` for the server's
 `run_git`, `.lefthook/scripts/native-git.sh` for the hooks and every test run
 they start. Stub gits stand in for real ones; which of them counts as native is
 decided by the test (the probes are patched), so the rule runs on Linux CI too.
@@ -18,8 +18,8 @@ from unittest import mock
 
 import pytest
 from loregarden.models.domain import BinaryArch
-from loregarden.services import git_subprocess, native_git
-from loregarden.services.native_git import (
+from loregarden.services.git import git_subprocess, native_git
+from loregarden.services.git.native_git import (
     GitChoice,
     has_arm64_slice,
     inspect_binary,

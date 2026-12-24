@@ -44,11 +44,12 @@ from loregarden.models.domain import (
     WorkItemType,
     Workspace,
 )
-from loregarden.services import external_harness, run_reattach, run_resupervise
-from loregarden.services.git_subprocess import run_git
+from loregarden.services import external_harness
+from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.orchestration import OrchestrationService
-from loregarden.services.run_output_files import paths_for
-from loregarden.services.run_resupervise import resupervise
+from loregarden.services.runs import run_reattach, run_resupervise
+from loregarden.services.runs.run_output_files import paths_for
+from loregarden.services.runs.run_resupervise import resupervise
 from loregarden.services.workflow_state import initial_stages_json, set_stage_status
 from sqlmodel import Session, select
 
@@ -632,7 +633,7 @@ def test_the_lease_exemption_is_logged_rather_than_silent(db_session: Session, a
     _write_output(adopted, out="done\n" + _report("pass"), rc="0")
 
     with (
-        caplog.at_level(logging.INFO, logger="loregarden.services.run_resupervise"),
+        caplog.at_level(logging.INFO, logger="loregarden.services.runs.run_resupervise"),
         mock.patch.object(run_resupervise, "liveness", _gone),
     ):
         resupervise(adopted.id, interval_seconds=0)
@@ -648,7 +649,7 @@ def test_an_adopted_run_does_not_re_acquire_the_host_capacity_lease(db_session: 
     with (
         mock.patch.object(run_resupervise, "liveness", _gone),
         mock.patch(
-            "loregarden.services.capacity_run.acquire", side_effect=AssertionError
+            "loregarden.services.capacity.capacity_run.acquire", side_effect=AssertionError
         ) as reserved,
     ):
         resupervise(adopted.id, interval_seconds=0)
@@ -760,7 +761,7 @@ def test_the_live_path_keeps_the_same_partial(db_session: Session, adopted):
     This is the live shape: one streamer, fed by the loop and finalized by
     `cli.py`. GREEN at 39abcc99.
     """
-    from loregarden.services.run_log_stream import RunLogStreamer
+    from loregarden.services.runs.run_log_stream import RunLogStreamer
 
     streamer = RunLogStreamer(
         run_id=adopted.id,
@@ -845,3 +846,25 @@ def test_a_cursor_run_adopted_after_a_restart_logs_sentences_not_words(
     texts = _log_lines(db_session, adopted)
     assert sentence in texts
     assert "walk." not in texts, "a token delta was written as its own line"
+
+
+def test_boot_keeps_the_stage_an_agent_finished_while_the_server_was_down(
+    db_session: Session, adopted, monkeypatch
+):
+    """The whole boot recovery: the run passed, so its stage did, and nothing re-runs it."""
+    from loregarden import main
+
+    _write_output(adopted, out="work happened\n" + _report("pass"), rc="0")
+    monkeypatch.setattr(run_reattach, "liveness", _gone)
+    monkeypatch.setattr(run_resupervise, "liveness", _gone)
+
+    main._recover_previous_boot(db_session)
+
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        db_session.expire_all()
+        if _stage_status(db_session, adopted.ticket_id) is StageStatus.DONE:
+            break
+        time.sleep(0.05)
+    assert db_session.get(AgentRun, adopted.id).status is RunStatus.SUCCEEDED
+    assert _stage_status(db_session, adopted.ticket_id) is StageStatus.DONE

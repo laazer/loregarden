@@ -8,7 +8,9 @@ the queue history and the landing check all read that field.
 
 The stage it is on is the stage of its latest agent run (or one of a group
 run's covered steps), unless the driver has since moved to an agentless stage
-(a human gate or the terminal landing), which the driver stamps itself. Scoped
+(a human gate or the terminal landing), or stopped on its next stage before
+dispatching it (`block_ticket`): a stage none of its runs started on is one the
+driver stamped itself, never one it was left behind on. Scoped
 to the builtin driver: an external harness may skip a stage, which names a
 stage no run started on.
 """
@@ -68,12 +70,35 @@ def _agentless_keys(session: Session, ticket_id: str) -> frozenset[str]:
     return frozenset(stage.key for stage in stages if is_agentless_stage(stage))
 
 
+def _never_ran_there(session: Session, orch: OrchestrationRun) -> bool:
+    """The orchestration names a stage none of its runs started on.
+
+    The defect this invariant exists for is a cursor left *behind*, on a stage
+    the driver already ran (`orch_8168ae` said `spec` while implement ran). A
+    stage no run of it ever started on is one the driver stamped itself:
+    `block_ticket` stamps the stage a readiness or missing-input hold stopped
+    before dispatching, and the orchestration stays there when that stage is
+    requeued. Pointing it back at the previous stage's run rewound a held
+    orchestration (lg-workflow-integrity-3267, found by
+    `test_stage_machine_properties.py`).
+    """
+    ran_there = session.exec(
+        select(AgentRun.id)
+        .where(AgentRun.orchestration_run_id == orch.id)
+        .where(AgentRun.stage_key == orch.current_stage_key)
+        .limit(1)
+    ).first()
+    return ran_there is None
+
+
 def _behind(session: Session) -> list[tuple[OrchestrationRun, AgentRun]]:
     behind = []
     for orch, run in _latest_runs(session):
         if orch.current_stage_key in run_covered_keys(run):
             continue
         if orch.current_stage_key in _agentless_keys(session, orch.ticket_id):
+            continue
+        if _never_ran_there(session, orch):
             continue
         behind.append((orch, run))
     return behind
@@ -114,7 +139,7 @@ ORCHESTRATIONS_NAME_THEIR_STAGE = Invariant(
     ticket="lg-workflow-integrity-3072",
     statement=(
         "a builtin orchestration's current_stage_key is its latest run's stage, "
-        "or an agentless stage it moved to"
+        "or a stage it moved to without running there (agentless, or held before dispatch)"
     ),
     detect=orchestrations_behind_their_runs,
     repair=follow_the_latest_run,

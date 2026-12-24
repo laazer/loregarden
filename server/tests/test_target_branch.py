@@ -17,7 +17,7 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.services import integration_merge_agent
-from loregarden.services.git_subprocess import scrubbed_git_env
+from loregarden.services.git.git_subprocess import scrubbed_git_env
 from loregarden.services.hierarchy_service import reparent_ticket
 from loregarden.services.integration_branch_moves import mover
 from loregarden.services.integration_conflict_card import report_integration_conflict

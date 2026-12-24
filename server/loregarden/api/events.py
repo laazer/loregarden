@@ -5,7 +5,7 @@ from loregarden.core.event_bus import event_bus
 from loregarden.db.session import get_session
 from loregarden.models.domain import EventType, EventView, Ticket
 from loregarden.services.auto_decisions import AutoDecisionView, auto_decisions_under
-from loregarden.services.ticket_ids import resolve as resolve_external_id
+from loregarden.services.tickets.ticket_ids import resolve as resolve_external_id
 from sqlmodel import Session
 
 router = APIRouter(prefix="/events", tags=["events"])

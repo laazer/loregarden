@@ -8,7 +8,7 @@ import { PlayButton, StopButton } from "./RunControlButton";
 import { TicketCardBody, TicketFacts, TicketPriorityBadge, stageProgressSegments } from "./TicketCardMeta";
 import { ticketStateChip } from "../../../lib/ticketStates";
 import { ticketQueryRetry, ticketRefetchInterval } from "./ticketLiveQuery";
-import { ticketIsRunning, useRunControls } from "./useRunControls";
+import { ticketIsRunning, useTicketRunControls } from "../../../hooks/useTicketRunControls";
 
 export function TicketPrimitive({ part }: { part: TicketPart }) {
   const { data, isLoading, error } = useQuery({
@@ -17,7 +17,7 @@ export function TicketPrimitive({ part }: { part: TicketPart }) {
     retry: ticketQueryRetry,
     refetchInterval: ticketRefetchInterval,
   });
-  const controls = useRunControls(part.ticket_id);
+  const controls = useTicketRunControls(part.ticket_id);
   const running = ticketIsRunning(data?.workflow_stage_status);
   const progress = stageProgressSegments(data?.stages);
   const title = data?.title ?? part.title ?? part.ticket_id;

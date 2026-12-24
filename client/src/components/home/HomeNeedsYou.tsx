@@ -10,7 +10,8 @@ const VISIBLE_ROWS = 10;
 
 function countLine(rows: readonly NeedsYouRow[]): string {
   const approvals = rows.reduce((n, row) => n + (row.kind === "approval" ? row.count : 0), 0);
-  const ships = rows.reduce((n, row) => n + (row.kind === "ship" ? row.count : 0), 0);
+  // A ship row is one PR to fix, however many done tickets it carries.
+  const ships = rows.filter((row) => row.kind === "ship").length;
   const failed = rows.reduce((n, row) => n + (row.kind === "failed" ? row.count : 0), 0);
   const people = rows.filter((row) => row.kind === "person").length;
   const parts = [
@@ -94,7 +95,7 @@ export function HomeNeedsYou({
                 <StatusChip {...row.chip} />
                 <span className="home-needs-title">
                   {row.title}
-                  {row.kind !== "person" && row.count > 1 ? (
+                  {(row.kind === "approval" || row.kind === "failed") && row.count > 1 ? (
                     <span className="home-needs-count">×{row.count}</span>
                   ) : null}
                 </span>

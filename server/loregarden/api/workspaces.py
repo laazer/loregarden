@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException
 from loregarden.api.operation_inputs import OperationBody
 from loregarden.api.operation_routes import run_rest_operation
+from loregarden.api.workspace_lookup import workspace_or_404
 from loregarden.db.session import get_session
 from loregarden.models.domain import (
     Ticket,
@@ -19,9 +20,10 @@ from loregarden.services.cli_settings import (
     workspace_cli_settings,
 )
 from loregarden.services.codex_model_availability import require_available_codex_model
+from loregarden.services.dev_preview import PreviewStatus
 from loregarden.services.operations import OperationId
 from loregarden.services.runtime_options import runtime_options_payload
-from loregarden.services.ticket_workspace_binding import workspace_for_ticket
+from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.workflow_service import WorkflowService, resolve_workspace_stages
 from loregarden.services.workspace_paths import (
     resolve_workspace_root,
@@ -63,13 +65,6 @@ def _summary(session: Session, ws: Workspace) -> dict:
     }
 
 
-def _workspace_or_404(session: Session, slug: str) -> Workspace:
-    ws = session.exec(select(Workspace).where(Workspace.slug == slug)).first()
-    if not ws:
-        raise HTTPException(404, "Workspace not found")
-    return ws
-
-
 @router.get("")
 def list_workspaces(session: Session = Depends(get_session)) -> list[dict]:
     return [_summary(session, ws) for ws in session.exec(select(Workspace)).all()]
@@ -94,7 +89,7 @@ def create_workspace_repository(slug: str, session: Session = Depends(get_sessio
     keeps getting the 409 with what is actually at the path. The re-runnable
     report is `loregarden_bootstrap_workspace`'s answer to its MCP/CLI caller.
     """
-    ws = _workspace_or_404(session, slug)
+    ws = workspace_or_404(session, slug)
     created = run_rest_operation(
         session, OperationId.WORKSPACE_REPOSITORY_CREATE, {"workspace_slug": slug}
     )
@@ -104,7 +99,7 @@ def create_workspace_repository(slug: str, session: Session = Depends(get_sessio
 @router.post("/{slug}/archive")
 def archive_workspace(slug: str, session: Session = Depends(get_session)) -> dict:
     """List the workspace apart from the active ones. Idempotent; keeps the first date."""
-    ws = _workspace_or_404(session, slug)
+    ws = workspace_or_404(session, slug)
     if ws.archived_at is None:
         ws.archived_at = utcnow()
         session.add(ws)
@@ -116,13 +111,21 @@ def archive_workspace(slug: str, session: Session = Depends(get_session)) -> dic
 @router.post("/{slug}/restore")
 def restore_workspace(slug: str, session: Session = Depends(get_session)) -> dict:
     """Return an archived workspace to the active list. Idempotent."""
-    ws = _workspace_or_404(session, slug)
+    ws = workspace_or_404(session, slug)
     if ws.archived_at is not None:
         ws.archived_at = None
         session.add(ws)
         session.commit()
         session.refresh(ws)
     return _summary(session, ws)
+
+
+@router.get("/{slug}/preview")
+def get_workspace_preview(slug: str, session: Session = Depends(get_session)) -> PreviewStatus:
+    """Whether the workspace's own dev server, named in its preview.yaml, answers."""
+    return run_rest_operation(
+        session, OperationId.WORKSPACE_PREVIEW_STATUS, {"workspace_slug": slug}
+    )
 
 
 @router.get("/runtime-options")
@@ -177,9 +180,7 @@ def get_runtime_options(
 def get_workspace_runtime(
     slug: str, session: Session = Depends(get_session)
 ) -> WorkspaceRuntimeSettings:
-    ws = session.exec(select(Workspace).where(Workspace.slug == slug)).first()
-    if not ws:
-        raise HTTPException(404, "Workspace not found")
+    ws = workspace_or_404(session, slug)
     return WorkspaceRuntimeSettings(**workspace_cli_settings(ws).__dict__)
 
 
@@ -189,9 +190,7 @@ def update_workspace_runtime(
     body: WorkspaceRuntimeUpdate,
     session: Session = Depends(get_session),
 ) -> WorkspaceRuntimeSettings:
-    ws = session.exec(select(Workspace).where(Workspace.slug == slug)).first()
-    if not ws:
-        raise HTTPException(404, "Workspace not found")
+    ws = workspace_or_404(session, slug)
     if body.cli_adapter not in VALID_CLI_ADAPTERS:
         raise HTTPException(400, f"Invalid cli_adapter: {body.cli_adapter}")
     try:
@@ -254,9 +253,7 @@ def update_workspace_workflow(
 
 @router.get("/{slug}/workflow")
 def get_workspace_workflow(slug: str, session: Session = Depends(get_session)) -> dict:
-    ws = session.exec(select(Workspace).where(Workspace.slug == slug)).first()
-    if not ws:
-        raise HTTPException(404, "Workspace not found")
+    ws = workspace_or_404(session, slug)
     template, stages = resolve_workspace_stages(session, ws)
     if not template:
         return {"stages": [], "template_slug": "", "template_name": "", "transitions": []}

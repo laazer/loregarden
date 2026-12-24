@@ -1,11 +1,13 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
+import { useNavigate } from "react-router-dom";
 
+import { ticketPath } from "../lib/appNavigation";
 import { removeBranchWorktree, type BranchTriageEntry } from "../lib/branchTriageApi";
 import { useRestoreFocusOnSettle } from "../hooks/useRestoreFocusOnSettle";
 import { describeError, pushToast } from "../state/toastStore";
 import { removalNotice, type BranchRemovalNotice } from "../lib/branchRemovalNotices";
-import { BranchNoticeRow, BranchRefusalBlock } from "./BranchRemovalNotices";
+import { BranchNoticeRow, BranchRefusalBlock, WRITE_A_RECEIPT } from "./BranchRemovalNotices";
 import { IconCloseButton } from "./IconCloseButton";
 import { Button } from "./ui/Button";
 import { ModalShell } from "./ui/ModalShell";
@@ -22,6 +24,7 @@ export function BranchWorktreesModal({
   onClose: () => void;
 }) {
   const qc = useQueryClient();
+  const navigate = useNavigate();
   // The gate can refuse this removal, and a refusal is not a failure: it means
   // nothing was lost. The two are carried apart so they can be styled apart.
   const [refusals, setRefusals] = useState<BranchRemovalNotice[]>([]);
@@ -56,6 +59,11 @@ export function BranchWorktreesModal({
   }
 
   const worktrees = branch.worktrees;
+  // A reason the snapshot already carries, as opposed to one this session's
+  // delete produced: it decides the list's single ending, and it is read off
+  // the refreshed snapshot so a refusal never blanks it.
+  const standingReason = worktrees.some((wt) => wt.unresolved_reason);
+  const linkedTicket = branch.linked_tickets[0] ?? null;
 
   return (
     <ModalShell open onDismiss={onClose} labelledBy="branch-worktrees-title">
@@ -84,13 +92,35 @@ export function BranchWorktreesModal({
                 <div
                   className="branch-worktrees-info scroll-focus-ring"
                   role="group"
-                  aria-label={`Path and state of the worktree at ${wt.path}`}
+                  // One stop reads the path, the dirty/clean chip and why the
+                  // checkout is still on disk, so the label names all three.
+                  aria-label={`Path, state and why the worktree at ${wt.path} is still on disk`}
                   tabIndex={0}
                 >
-                  <code>{wt.path}</code>
-                  <span className={`branch-worktrees-status ${wt.dirty ? "dirty" : "clean"}`}>
-                    {wt.dirty ? "dirty" : "clean"}
-                  </span>
+                  <div className="branch-worktrees-info-head">
+                    <code>{wt.path}</code>
+                    <span className={`branch-worktrees-status ${wt.dirty ? "dirty" : "clean"}`}>
+                      {wt.dirty ? "dirty" : "clean"}
+                    </span>
+                  </div>
+                  {/* Where a removal failed, the only record of where the bytes
+                      went — so it is read before why the checkout was kept. */}
+                  {wt.parked_at ? (
+                    <div className="branch-worktrees-info-head">
+                      <span className="branch-cleanup-refusal-parked-label">parked at</span>
+                      <code>{wt.parked_at}</code>
+                    </div>
+                  ) : null}
+                  {/* The writer's own stored sentence, VERBATIM — duplicated
+                      path prefix included. No premise key is stored on the
+                      `worktrees` row, and parsing one back out of this would be
+                      a second parser for the writer's vocabulary. An empty
+                      reason renders nothing: 98% of live rows carry none, so a
+                      placeholder would be the normal state and read as a
+                      defect. */}
+                  {wt.unresolved_reason ? (
+                    <span className="branch-cleanup-refusal-detail">{wt.unresolved_reason}</span>
+                  ) : null}
                 </div>
                 <Button
                   variant="secondary" compact
@@ -117,6 +147,25 @@ export function BranchWorktreesModal({
             ))}
           </ul>
         )}
+
+        {/* One ending for the whole list, never a second button on a row:
+            landing the branch or publishing the tree is what writes the receipt
+            the delete is missing, and the ticket is where both are done. */}
+        {standingReason ? (
+          linkedTicket ? (
+            <div className="branch-worktrees-receipt">
+              <Button
+                variant="secondary"
+                compact
+                onClick={() => navigate(ticketPath(linkedTicket.id))}
+              >
+                Open {linkedTicket.external_id}
+              </Button>
+            </div>
+          ) : (
+            <p className="branch-worktrees-receipt">{WRITE_A_RECEIPT}</p>
+          )
+        ) : null}
 
         {remove.error || parked ? (
           <div className="branch-triage-delete-error branch-cleanup-failures" style={{ marginTop: 12 }}>

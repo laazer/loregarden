@@ -5,7 +5,7 @@ from existing APIs; this layer only checks the ref resolves and fills a
 display title so a broken link can degrade gracefully.
 
 Resolution is confined to the chat's workspace. `external_id` numbers from 1
-within each workspace (see `services.ticket_ids`), so an unscoped lookup would
+within each workspace (see `services.tickets.ticket_ids`), so an unscoped lookup would
 resolve a colliding ref to an arbitrary workspace. A global chat passes
 ``workspace_id=None``: a ticket UUID then resolves in any workspace, and an
 external id resolves nowhere rather than to whichever workspace matched first.
@@ -20,14 +20,12 @@ from loregarden.models.domain.chat_primitives import (
     FilterableKanbanPart,
     GatePart,
     KanbanPart,
-    ParentTicketPart,
     StatusColumnPart,
     TicketListPart,
-    TicketPart,
-    TicketWorkflowPart,
+    TicketRefPart,
     WorkflowPart,
 )
-from loregarden.services.ticket_ids import resolve as resolve_external_id
+from loregarden.services.tickets.ticket_ids import resolve as resolve_external_id
 from sqlmodel import Session
 
 
@@ -45,19 +43,28 @@ def _resolve_ticket_id(
     return ticket.id, ticket.title or ticket.external_id or ticket.id
 
 
+def _single_ticket_ref(part: ChatPart) -> TicketRefPart | None:
+    """The part when it is a card about exactly one ticket (ticket, workflow, criteria, …)."""
+    match part:
+        case TicketRefPart():
+            return part
+        case _:
+            return None
+
+
 def resolve_parts(
     session: Session, parts: list[ChatPart], *, workspace_id: str | None
 ) -> list[ChatPart]:
     """Return a new list with refs canonicalized and titles filled where possible."""
     resolved: list[ChatPart] = []
     for part in parts:
-        if isinstance(part, (TicketPart, TicketWorkflowPart, ParentTicketPart)):
-            canonical, title = _resolve_ticket_id(session, part.ticket_id, workspace_id)
+        if (ref := _single_ticket_ref(part)) is not None:
+            canonical, title = _resolve_ticket_id(session, ref.ticket_id, workspace_id)
             resolved.append(
-                part.model_copy(
+                ref.model_copy(
                     update={
                         "ticket_id": canonical,
-                        "title": part.title or title,
+                        "title": ref.title or title,
                     }
                 )
             )

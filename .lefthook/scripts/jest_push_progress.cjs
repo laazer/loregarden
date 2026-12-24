@@ -11,7 +11,7 @@
  *
  * client-tests.sh adds it beside jest's default reporter. When the run is held
  * under `loregarden capacity run`, $LOREGARDEN_PROGRESS_FILE names a file the
- * holder copies onto the lease (server/loregarden/services/capacity_progress.py),
+ * holder copies onto the lease (server/loregarden/services/capacity/capacity_progress.py),
  * so the queue board and every push waiting behind this one read "38/412"
  * instead of "holding". Without that variable it does nothing.
  *

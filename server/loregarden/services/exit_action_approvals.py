@@ -18,8 +18,6 @@ attests it.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
-
 from loregarden.core.event_bus import event_bus
 from loregarden.models.domain import (
     AgentRun,
@@ -42,6 +40,7 @@ from loregarden.models.domain import (
     WorkflowStageDef,
     Workspace,
 )
+from loregarden.services import approval_state
 from loregarden.services.exit_action_dispatch import driver_for_run, observe_runtime_snapshot
 from loregarden.services.exit_action_ledger import (
     read_gate_ledger,
@@ -176,8 +175,9 @@ class ExitActionApprovalMixin:
         )
         ledger.continuation_action_keys = list(newly_executable)
         write_gate_ledger(approval, ledger)
-        approval.status = ApprovalStatus.APPROVED
-        approval.resolved_at = datetime.now(timezone.utc)
+        approval_state.transition(
+            approval, ApprovalStatus.APPROVED, caller="ExitActionApprovalMixin._clear_gate"
+        )
         self.session.add(approval)
         self.session.commit()
 

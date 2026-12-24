@@ -156,7 +156,7 @@ def test_a_clean_exit_with_no_stage_report_is_settled_without_advancing_the_stag
     is the stage reaching DONE on a report nobody produced.
     """
     from loregarden.services.orchestration import OrchestrationService
-    from loregarden.services.run_completion import advance_stage_after_run
+    from loregarden.services.runs.run_completion import advance_stage_after_run
 
     ticket, orch_run, _ = review_ticket
     orch = OrchestrationService(db_session)
@@ -197,7 +197,7 @@ def test_the_repair_turn_is_told_what_the_failed_run_said_last(db_session: Sessi
     carries them, with the run that said them.
     """
     from loregarden.services.orchestration import OrchestrationService
-    from loregarden.services.run_completion import advance_stage_after_run
+    from loregarden.services.runs.run_completion import advance_stage_after_run
 
     ticket, orch_run, _ = review_ticket
     last_words = "Full server suite is running under a capacity lease; I'll report once it lands."
@@ -287,7 +287,12 @@ def test_a_settled_block_that_gets_no_repair_records_a_reason_worth_reading(
 #: fails and its author has to state which of the three this is — which is the
 #: only reason 749/750 ever covered three sites out of twenty-five.
 BLOCK_WRITERS: dict[str, str] = {
-    "agents/executors/permission_bridge.py:_mark_stage_blocked": (
+    "services/runs/run_stage_block.py:block_run_stage": (
+        "exempt: the first half of a run-completion block, never a block on its own; the "
+        "scan counts a call to it as a block, so every caller is listed here and settles "
+        "with settle_run_block"
+    ),
+    "agents/executors/bridge_cards.py:_mark_stage_blocked": (
         "delegates: run_completion.advance_stage_after_run — the bridge blocks the stage mid-"
         "dispatch (a denied permission, a scope denial) and the run it is inside then finishes "
         "through complete_run, which settles the block with the run's own message"
@@ -300,7 +305,7 @@ BLOCK_WRITERS: dict[str, str] = {
         "inbox item that is still in front of them — there is nothing to classify for them and "
         "no agent turn that could overrule it"
     ),
-    "services/approval_resolution.py:apply_gate_resolution": (
+    "services/approval_resolution.py:_send_back": (
         "exempt: same — a person rejected the gate and no rework route existed, so the block is "
         "the decision they just made rather than a fault anything can repair"
     ),
@@ -308,7 +313,9 @@ BLOCK_WRITERS: dict[str, str] = {
     "services/ci_autofix_dispatch.py:block_for_ci": (
         "delegates: artifact_service.block_ticket_for_unresolved_blocker"
     ),
-    "services/builtin_orchestrator.py:execute": ("delegates: orchestration_callbacks.block_ticket"),
+    "services/runs/run_boundary.py:block_at_run_boundary": (
+        "delegates: orchestration_callbacks.block_ticket"
+    ),
     "services/builtin_orchestrator.py:_run_parallel_stage_or_stop": (
         "delegates: orchestration_callbacks.block_ticket"
     ),
@@ -319,13 +326,13 @@ BLOCK_WRITERS: dict[str, str] = {
     "services/orchestration_callbacks.py:block_ticket": "settles",
     # A derived BLOCKED verdict: the stage map says blocked, settled as a decision.
     "services/orchestration_callbacks.py:complete_stage": "settles",
-    "services/gate_recovery.py:_block_after_gate_failure": (
+    "services/gates/gate_recovery.py:_block_after_gate_failure": (
         "delegates: orchestration_callbacks.block_ticket"
     ),
-    "services/gate_recovery.py:_park_on_unrun_gate": (
+    "services/gates/gate_recovery.py:_park_on_unrun_gate": (
         "delegates: orchestration_callbacks.block_ticket"
     ),
-    "services/gate_parked_sweep.py:block_parked": "settles",
+    "services/gates/gate_parked_sweep.py:block_parked": "settles",
     "services/parent_gate_budget.py:block_spent": "settles",
     "services/unasked_awaits.py:block_unasked_awaits": "settles",
     "services/orchestration_callbacks.py:pause_for_rework_decision": (
@@ -338,20 +345,25 @@ BLOCK_WRITERS: dict[str, str] = {
     "services/parallel_stage.py:_park_on_usage_limit": (
         "delegates: orchestration_callbacks.block_ticket"
     ),
+    "services/parallel_provider_refusal.py:block_on_refused_model": (
+        "delegates: orchestration_callbacks.block_ticket"
+    ),
     "services/parallel_stage.py:_route_parallel_stage_failures": "settles",
     "services/parallel_stage.py:reconcile_parallel_stage": "settles",
-    "services/run_completion.py:_reroute_or_block_for_rework": "settles",
-    "services/run_completion.py:settle_stage_after_failed_completion": "settles",
-    "services/run_completion.py:_block_for_usage_limit": "settles",
-    "services/run_completion.py:_parked_for_network": "settles",
-    "services/run_completion.py:_settled_by_provider_fallback": "settles",
-    "services/run_completion.py:_advance_clean_exit": "settles",
-    "services/run_completion.py:_held_for_operation_criteria": "settles",
-    "services/run_completion.py:_rearmed_for_transient_retry": "settles",
-    "services/run_completion.py:advance_stage_after_run": "settles",
-    "services/run_completion.py:_block_on_report": "settles",
-    "services/run_service.py:settle_stranded_stages": "settles",
-    "services/run_service.py:_hold_idle_ticket": "delegates: orchestration_callbacks.block_ticket",
+    "services/runs/run_report_settlement.py:_reroute_or_block_for_rework": "settles",
+    "services/runs/run_completion.py:settle_stage_after_failed_completion": "settles",
+    "services/runs/run_provider_recovery.py:_block_for_usage_limit": "settles",
+    "services/runs/run_provider_recovery.py:_parked_for_network": "settles",
+    "services/runs/run_provider_recovery.py:_block_for_refused_model": "settles",
+    "services/runs/provider_dispatch_hold.py:held_for_unavailable_provider": "settles",
+    "services/runs/run_provider_recovery.py:settled_by_provider_fallback": "settles",
+    "services/runs/run_completion.py:_advance_clean_exit": "settles",
+    "services/runs/run_report_settlement.py:_held_for_operation_criteria": "settles",
+    "services/runs/run_provider_recovery.py:rearmed_for_transient_retry": "settles",
+    "services/runs/run_completion.py:advance_stage_after_run": "settles",
+    "services/runs/run_report_settlement.py:_block_on_report": "settles",
+    "services/runs/run_service.py:settle_stranded_stages": "settles",
+    "services/runs/run_service.py:_hold_idle_ticket": "delegates: orchestration_callbacks.block_ticket",
     "services/queue_repair_settle.py:reblock_settled": (
         "exempt: it restores a block that was already settled when it first blocked, with the "
         "kind recorded then; the lane hold that re-armed it was that settlement's repair, and "
@@ -366,7 +378,7 @@ BLOCK_WRITERS: dict[str, str] = {
     "services/readiness_gate.py:_hold_for_answers": (
         "delegates: orchestration_callbacks.block_ticket"
     ),
-    "services/stage_retry_budget.py:enforce_stage_retry_budget": (
+    "services/stages/stage_retry_budget.py:enforce_stage_retry_budget": (
         "delegates: orchestration_callbacks.block_ticket"
     ),
 }
@@ -376,6 +388,10 @@ _SOURCE_ROOT = pathlib.Path(__file__).resolve().parents[1] / "loregarden"
 #: Calls that leave a ticket or its stage blocked. `block_ticket` is the funnel;
 #: the other three are the raw writes that reach BLOCKED without it.
 _STAGE_WRITERS = frozenset({"set_stage_status", "finalize_stage", "_set_stage_status"})
+#: Funnels: a call to one blocks, whatever its arguments. `block_run_stage` is
+#: the run-completion branches' first half (issue, stage, ticket), so each
+#: branch that calls it is still found here and still has to settle.
+_BLOCKING_FUNNELS = frozenset({"block_ticket", "block_run_stage"})
 
 
 def _writes_a_block(node: ast.AST) -> bool:
@@ -385,7 +401,7 @@ def _writes_a_block(node: ast.AST) -> bool:
         called = (
             sub.func.attr if isinstance(sub.func, ast.Attribute) else getattr(sub.func, "id", "")
         )
-        if called == "block_ticket":
+        if called in _BLOCKING_FUNNELS:
             return True
         arguments = list(sub.args) + [kw.value for kw in sub.keywords]
         blocked = any(isinstance(a, ast.Attribute) and a.attr == "BLOCKED" for a in arguments)
@@ -403,14 +419,14 @@ def _called_names(node: ast.AST) -> set[str]:
 
 
 def _settling_names(tree: ast.Module) -> set[str]:
-    """`settle_block`, plus this module's own wrappers around it.
+    """`settle_block`, `settle_run_block`, plus this module's own wrappers around them.
 
-    `run_completion` reaches the helper through a private `_settle_block` that
-    supplies the run's parent orchestration and transitions, which is the right
+    The run-completion modules reach the helper through `run_stage_block.settle_run_block`,
+    which supplies the run's parent orchestration and transitions, which is the right
     shape — the scan follows it rather than demanding every branch repeat that
     plumbing. Resolved to a fixed point so a wrapper around a wrapper counts.
     """
-    settling = {"settle_block"}
+    settling = {"settle_block", "settle_run_block"}
     functions = {
         node.name: node
         for node in ast.walk(tree)
@@ -458,7 +474,7 @@ def _trees_mentioning(*needles: str) -> list[tuple[str, ast.Module]]:
 def _discovered_block_writers() -> dict[str, bool]:
     """Every function that blocks, mapped to whether it settles the block itself."""
     found: dict[str, bool] = {}
-    for relative, tree in _trees_mentioning("block_ticket", "BLOCKED"):
+    for relative, tree in _trees_mentioning(*_BLOCKING_FUNNELS, "BLOCKED"):
         settling = _settling_names(tree)
         for node in ast.walk(tree):
             if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):

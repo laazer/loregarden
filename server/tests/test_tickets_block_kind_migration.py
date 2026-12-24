@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 from loregarden.agents.registry import AGENTS
-from loregarden.config import settings
 from loregarden.db.versions import tickets_block_kind_in_roles as migration
 from loregarden.models.domain import StudioAgent
 from loregarden.services.studio_service import seed_builtin_agents
 from sqlmodel import Session, select
+from tests.role_refresh_helpers import seed_body
 
 
 def test_every_seed_that_lists_the_kinds_names_tickets():
@@ -16,8 +16,7 @@ def test_every_seed_that_lists_the_kinds_names_tickets():
     stale = [
         slug
         for slug, cfg in AGENTS.items()
-        if migration.OLD_SENTENCE
-        in (settings.agent_context_dir / cfg["role_file"]).read_text(encoding="utf-8")
+        if migration.OLD_SENTENCE in seed_body(cfg["role_file"])
     ]
     assert stale == []
 

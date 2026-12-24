@@ -29,12 +29,12 @@ from datetime import datetime
 from typing import Any
 
 from loregarden.models.domain import AgentRun, OutcomeRung, RunStatus
+from loregarden.models.domain.status_groups import TERMINAL_RUN_STATUSES
 from loregarden.services.beta_interval import credible_interval
 from pydantic import BaseModel
 from sqlalchemy import case, func
 from sqlmodel import Session, col, select
 
-FINISHED = (RunStatus.SUCCEEDED, RunStatus.FAILED, RunStatus.CANCELLED)
 #: The three rungs that are not a clean pass, worst first. The dominant-rung
 #: column names where an agent goes wrong, so a tie goes to the worse rung —
 #: a block needed a person, a reroute did not.
@@ -73,7 +73,7 @@ class AgentRunStats(BaseModel):
 
 def agent_run_stats(session: Session) -> list[AgentRunStats]:
     """Every agent id that has run, finished or not. Runs with no agent id are left out."""
-    finished = col(AgentRun.status).in_(FINISHED)
+    finished = col(AgentRun.status).in_(TERMINAL_RUN_STATUSES)
     # agent id, finished runs, one conditional sum per rung, latest run. Built
     # as a list because the rung columns are generated from the enum: the
     # posterior must not query per agent, so every tally is in this one scan.

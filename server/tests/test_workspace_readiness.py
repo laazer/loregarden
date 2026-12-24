@@ -10,6 +10,7 @@ would be an outage.
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import textwrap
 from pathlib import Path
@@ -21,8 +22,10 @@ from loregarden.agents.registry import VISUAL_QA_AGENT_ID
 from loregarden.config import settings
 from loregarden.mcp.tools import execute_tool
 from loregarden.models.domain import (
+    AgentRun,
     Approval,
     ApprovalKind,
+    ApprovalStatus,
     BlockKind,
     DoctorCheck,
     DoctorFinding,
@@ -30,6 +33,7 @@ from loregarden.models.domain import (
     OrchestrationRun,
     OrchestrationRunStatus,
     ParallelAgentSpec,
+    RunStatus,
     StageStatus,
     Ticket,
     TicketState,
@@ -38,14 +42,21 @@ from loregarden.models.domain import (
     WorkflowTemplate,
     Workspace,
 )
-from loregarden.services import workspace_readiness
+from loregarden.models.domain.enums import utcnow
+from loregarden.services import workspace_hold_invariant, workspace_readiness
+from loregarden.services.autopilot_retry import retry_reason
 from loregarden.services.doctor import CHECKS, run_checks
 from loregarden.services.invariant_registry import INVARIANTS
+from loregarden.services.invariants import run_invariant
 from loregarden.services.orchestration_profile import GatesConfig, OrchestrationProfile
+from loregarden.services.queue_repair import resolve_repair_route
 from loregarden.services.readiness_gate import block_if_unready
+from loregarden.services.runs.run_failure import WORKSPACE_MISSING_PREFIX
 from loregarden.services.workflow_state import initial_stages_json
 from loregarden.services.workspace_hold_invariant import (
+    NO_STAGE_IS_REDISPATCHED_INTO_A_MISSING_REPO,
     WORKSPACE_HOLDS_NAME_A_LIVE_GAP,
+    redispatched_into_missing_repos,
     stale_workspace_holds,
 )
 from loregarden.services.workspace_paths import resolve_workspace_root
@@ -335,7 +346,7 @@ def test_an_instance_with_no_review_runner_satisfies_the_visual_check(
     assert _cards(db_session, ticket) == []
 
 
-def test_repo_and_gate_commands_are_asked_before_the_first_stage_only(
+def test_gate_commands_are_asked_before_the_first_stage_only(
     db_session: Session, tmp_path: Path, gates
 ):
     """Nothing a stage does changes them, and the dispatch preflight covers the
@@ -345,6 +356,35 @@ def test_repo_and_gate_commands_are_asked_before_the_first_stage_only(
     ticket = _ticket(db_session, _workspace(db_session, str(repo)), done=("ui-design",))
 
     assert _hold(db_session, ticket) is False
+
+
+def test_a_repo_path_that_vanishes_mid_ticket_holds_the_next_stage_once(
+    db_session: Session, tmp_path: Path, gates
+):
+    """tin-slice-card-6/7/51: the checkout went missing after the ticket started,
+    and each re-dispatch created a run the executor failed before spawning (29
+    runs). The repo is asked before every stage, so the next stage is held,
+    unspawned, on one card naming the path, and no retry route re-runs it."""
+    repo = _git_init(tmp_path / "repo")
+    ticket = _ticket(db_session, _workspace(db_session, str(repo)), done=("ui-design",))
+    shutil.rmtree(repo)
+
+    assert _hold(db_session, ticket) is True
+    _assert_held_once(db_session, ticket, str(repo), "does not exist", "workspace settings")
+    assert retry_reason(db_session, ticket) is None
+    assert resolve_repair_route(db_session, ticket) is None
+    assert db_session.exec(select(AgentRun).where(AgentRun.ticket_id == ticket.id)).all() == []
+
+
+def test_a_repo_path_that_stops_being_a_repository_mid_ticket_holds_the_next_stage(
+    db_session: Session, tmp_path: Path, gates
+):
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    ticket = _ticket(db_session, _workspace(db_session, str(plain)), done=("ui-design",))
+
+    assert _hold(db_session, ticket) is True
+    _assert_held_once(db_session, ticket, str(plain), "not a git repository")
 
 
 def test_every_missing_piece_lands_on_one_card(db_session: Session, tmp_path: Path, gates):
@@ -427,6 +467,33 @@ def test_the_doctor_passes_a_ready_workspace(db_session: Session, tmp_path: Path
     finding = _finding(db_session, _workspace(db_session, str(repo)), repo)
 
     assert finding.status is DoctorStatus.PASS, finding.finding
+
+
+@pytest.mark.parametrize(
+    ("rules", "ignored"),
+    [
+        (".loregarden/\n", True),
+        (".loregarden/*\n!.loregarden/review.yaml\n!.loregarden/instances.yaml\n", False),
+    ],
+    ids=["blobert-whole-directory", "loregarden-local-state-only"],
+)
+def test_the_doctor_warns_when_git_ignores_the_declaration_files(
+    db_session: Session, tmp_path: Path, gates, rules: str, ignored: bool
+):
+    """blobert excluded `.loregarden/` whole, so a new instances.yaml could never be
+    committed; loregarden ignores only its local state there and passes."""
+    repo = _git_init(tmp_path / "repo")
+    _declare_both(repo)
+    (repo / ".git" / "info" / "exclude").write_text(rules, encoding="utf-8")
+
+    finding = _finding(db_session, _workspace(db_session, str(repo)), repo)
+
+    if ignored:
+        assert finding.status is DoctorStatus.WARN
+        assert ".loregarden/instances.yaml by .git/info/exclude:1:.loregarden/" in finding.finding
+        assert "`.loregarden/*`" in finding.remediation
+    else:
+        assert finding.status is DoctorStatus.PASS, finding.finding
 
 
 # ---- lg-carry-product-822 criteria 8 and 9: the doctor on a workspace whose
@@ -679,6 +746,126 @@ def test_a_block_that_is_not_a_workspace_hold_is_not_reported(
     assert stale_workspace_holds(db_session) == []
 
 
-def test_the_stale_hold_invariant_is_registered_report_only():
+def _held_then_declared(session: Session, tmp_path: Path) -> Ticket:
+    """A ticket the real writer held for a missing instance file, which then arrives."""
+    repo = _git_init(tmp_path / "repo")
+    ticket = _ticket(session, _workspace(session, str(repo)), done=("ui-design",))
+    assert _hold(session, ticket) is True
+    assert _cards(session, ticket)[0].status is ApprovalStatus.PENDING
+    _declare_instance(repo)
+    return ticket
+
+
+@pytest.fixture(name="surface_named")
+def surface_named_fixture():
+    with patch.object(workspace_readiness, "latest_ux_answers") as answers:
+        answers.return_value.no_change_reason = ""
+        yield
+
+
+@pytest.fixture(name="scheduled")
+def scheduled_fixture():
+    """The drives a repair would start, recorded instead of run."""
+    with patch.object(workspace_hold_invariant, "schedule_interrupted_resumes") as schedule:
+        yield schedule
+
+
+def test_a_hold_whose_gap_closes_resumes_the_drive_it_interrupted(
+    db_session: Session, tmp_path: Path, gates, surface_named, scheduled
+):
+    """lmkr-muse-build-93, 2026-12-23: its file landed three minutes after the hold."""
+    ticket = _held_then_declared(db_session, tmp_path)
+
+    check = run_invariant(db_session, WORKSPACE_HOLDS_NAME_A_LIVE_GAP)
+
+    assert (check.found, check.repaired) == (1, 1)
+    db_session.refresh(ticket)
+    assert ticket.state is TicketState.IN_PROGRESS
+    assert ticket.blocking_issues == ""
+    (card,) = _cards(db_session, ticket)
+    db_session.refresh(card)
+    assert card.status is not ApprovalStatus.PENDING
+    (requests,) = scheduled.call_args.args
+    assert [request.ticket_id for request in requests] == [ticket.id]
+    assert run_invariant(db_session, WORKSPACE_HOLDS_NAME_A_LIVE_GAP).found == 0
+
+
+def test_a_held_ticket_whose_drive_a_person_cancelled_is_left_blocked(
+    db_session: Session, tmp_path: Path, gates, surface_named, scheduled
+):
+    ticket = _held_then_declared(db_session, tmp_path)
+    run = db_session.exec(
+        select(OrchestrationRun).where(OrchestrationRun.ticket_id == ticket.id)
+    ).one()
+    run.cancel_requested_at = utcnow()
+    db_session.add(run)
+    db_session.commit()
+
+    assert run_invariant(db_session, WORKSPACE_HOLDS_NAME_A_LIVE_GAP).found == 0
+
+    db_session.refresh(ticket)
+    assert ticket.state is TicketState.BLOCKED
+    scheduled.assert_not_called()
+
+
+def test_the_stale_hold_invariant_is_registered_with_its_repair():
     assert WORKSPACE_HOLDS_NAME_A_LIVE_GAP in INVARIANTS
-    assert WORKSPACE_HOLDS_NAME_A_LIVE_GAP.repair is None
+    assert WORKSPACE_HOLDS_NAME_A_LIVE_GAP.repair is not None
+
+
+# ---- lg-workflow-integrity-3261: a stage dispatched again into a missing repo ------
+
+
+def _failed_on_missing_repo(session: Session, ticket: Ticket, missing: Path) -> None:
+    session.add(
+        AgentRun(
+            run_code=f"run_{uuid4().hex[:6]}",
+            ticket_id=ticket.id,
+            workspace_id=ticket.workspace_id,
+            agent_id="planner",
+            skill_name="plan",
+            stage_key=ticket.workflow_stage_key,
+            status=RunStatus.FAILED,
+            command="",
+            stdout="",
+            stderr=f"{WORKSPACE_MISSING_PREFIX}{missing}",
+        )
+    )
+    session.commit()
+
+
+def test_a_stage_dispatched_again_into_a_missing_repo_is_reported(
+    db_session: Session, tmp_path: Path
+):
+    """The 29-run shape, as tin-slice-card-51 left it: one failed run is the race
+    the hold cannot close; a second on the same stage went past the hold."""
+    missing = tmp_path / "gone"
+    ticket = _ticket(db_session, _workspace(db_session, str(missing)))
+    _failed_on_missing_repo(db_session, ticket, missing)
+    assert redispatched_into_missing_repos(db_session) == []
+
+    _failed_on_missing_repo(db_session, ticket, missing)
+    (violation,) = redispatched_into_missing_repos(db_session)
+
+    assert violation.ticket_id == ticket.id
+    assert str(missing) in violation.detail
+    assert "2 times" in violation.detail
+
+
+def test_a_closed_ticket_with_old_missing_repo_runs_is_not_reported(
+    db_session: Session, tmp_path: Path
+):
+    missing = tmp_path / "gone"
+    ticket = _ticket(db_session, _workspace(db_session, str(missing)))
+    _failed_on_missing_repo(db_session, ticket, missing)
+    _failed_on_missing_repo(db_session, ticket, missing)
+    ticket.state = TicketState.DONE
+    db_session.add(ticket)
+    db_session.commit()
+
+    assert redispatched_into_missing_repos(db_session) == []
+
+
+def test_the_missing_repo_redispatch_invariant_is_registered_report_only():
+    assert NO_STAGE_IS_REDISPATCHED_INTO_A_MISSING_REPO in INVARIANTS
+    assert NO_STAGE_IS_REDISPATCHED_INTO_A_MISSING_REPO.repair is None

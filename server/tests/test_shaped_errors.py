@@ -191,7 +191,7 @@ def _unpatched_call(session: Session, tool: str, arguments: dict) -> dict:
 def test_a_bad_ticket_id_from_a_real_tool_call_is_shaped_not_an_is_error(client, isolated_db, tool):
     """The live raise for AC3's unknown-ticket condition, through the boundary.
 
-    `services/ticket_ids.resolve_one` raises `TicketNotFound`, which is the
+    `services/tickets/ticket_ids.resolve_one` raises `TicketNotFound`, which is the
     only thing in this tree that means "unknown ticket external id". Until it
     became a `RecoverableToolCondition` an agent that mistyped an id — or
     passed one belonging to another workspace — met `isError` with nothing to
@@ -221,7 +221,7 @@ def test_the_unknown_ticket_condition_is_what_the_resolver_actually_raises():
     asserted here rather than left to the integration test above, because a
     second class covering the same condition is the way that comes back.
     """
-    from loregarden.services.ticket_ids import TicketNotFound
+    from loregarden.services.tickets.ticket_ids import TicketNotFound
 
     assert issubclass(TicketNotFound, UnknownTicketExternalId)
     assert shape(TicketNotFound("lg-nope-9999"))["shaped"] is True
@@ -236,14 +236,14 @@ def test_the_store_unconfigured_condition_is_what_the_memory_service_raises():
     `AgentMemoryService.require_graph` and the two durable writers beside it
     are what "the store is not configured" means in this tree.
     """
-    from loregarden.services.memory_store import AgentMemoryService
+    from loregarden.services.memory_service import AgentMemoryService
 
     # `graph_sqlite_base=None` falls back to the resolved setting, which is
     # configured on a developer machine — the unconfigured case has to be the
     # resolver answering None, which is what it does with no setting at all.
     service = AgentMemoryService(obsidian=None, graph_sqlite_base=None)
     with (
-        patch("loregarden.services.memory_store.resolved_memory_sqlite_path", return_value=None),
+        patch("loregarden.services.memory_service.resolved_memory_sqlite_path", return_value=None),
         pytest.raises(StoreUnconfigured) as raised,
     ):
         service.require_graph("ws")
@@ -396,7 +396,7 @@ def test_a_tool_argument_quoting_a_marker_still_comes_back_as_is_error(isolated_
 
 
 def test_this_repos_live_example_of_the_hazard_is_a_sentinel_in_caller_text():
-    """`services/stage_report.py` runs a `findall` over caller text.
+    """`services/stages/stage_report.py` runs a `findall` over caller text.
 
     A ticket description quoting the stage-report sentinel is the forgery this
     repo has actually met. It must not be able to reach the shield either.

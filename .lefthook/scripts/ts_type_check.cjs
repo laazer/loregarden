@@ -30,16 +30,15 @@
 const fs = require("fs");
 const path = require("path");
 
-const { requireClientModule } = require("./gate_client_modules.cjs");
+const { EX_UNAVAILABLE, requireClientModule } = require("./gate_client_modules.cjs");
 const { parseFile, walk, literalText, propertyKey } = require("./gate_jsx.cjs");
 const {
-  untrackedPaths,
-  stagedAdditions,
   isTestFile,
   parseArgv,
-  filesToCheck,
+  resolveGateScope,
+  runGate,
   tsSourceRoot,
-} = require("./ts_git_diff.cjs");
+} = require("./ts_gate_scope.cjs");
 const { waiversFor, spanTouched, shortWaiverErrors } = require("./gate_waivers.cjs");
 
 const ALLOW_MARKER = "type-ok:";
@@ -161,56 +160,55 @@ function codeErrors(filePath, ast, added, waivers) {
 // --------------------------------------------------------------------------- //
 
 const invocation = parseArgv(process.argv.slice(2), SOURCE);
-const { repoRoot, diffScope, baseRef, label, scanAll } = invocation;
-const args = filesToCheck(invocation);
+const { label } = invocation;
 
-if (args.length === 0) {
-  process.exit(0);
-}
-// Load the toolchain before deciding there is nothing to check, so a missing one
-// reports itself as unavailable (exit 69) instead of reading as a pass.
-requireClientModule("postcss");
-// Asking for var(--fs-body) in a repo that defines no scale would be a finding with no fix.
-if (!rootDefinesScale(repoRoot)) {
-  process.exit(0);
-}
-
-const untracked = new Set(
-  diffScope === "worktree" ? untrackedPaths(repoRoot).map((p) => path.resolve(repoRoot, p)) : [],
-);
-
-for (const filePath of args) {
-  if (isTestFile(filePath)) continue;
-  const content = fs.readFileSync(filePath, "utf8");
-  const lines = content.split("\n");
-  const waivers = waiversFor(ALLOW_MARKER, lines);
-  const absolute = path.resolve(filePath);
-  const repoRel = path.relative(repoRoot, absolute);
-  // `--all` ignores diff scoping entirely: null means "every line counts".
-  const added = scanAll
-    ? null
-    : stagedAdditions(repoRel, repoRoot, diffScope, baseRef, untracked.has(absolute), lines.length)
-        .added;
-
-  if (filePath.endsWith(".css")) {
-    errors.push(...cssErrors(filePath, content, added, waivers));
-  } else {
-    const ast = parseFile(content);
-    if (!ast) continue;
-    errors.push(...codeErrors(filePath, ast, added, waivers));
+async function run() {
+  const { files: args, touched, repoRoot } = await resolveGateScope(invocation);
+  if (args.length === 0) {
+    return 0;
   }
-  errors.push(
-    ...shortWaiverErrors(ALLOW_MARKER, filePath, lines, added, waivers, "say why this size is off the scale"),
-  );
-}
-
-if (errors.length > 0) {
-  console.error(`${label}: type scale check failed:`);
-  for (const err of errors) {
-    console.error(` - ${err}`);
+  // Load the toolchain before deciding there is nothing to check, so a missing one
+  // reports itself as unavailable (exit 69) instead of reading as a pass.
+  requireClientModule("postcss");
+  // Asking for var(--fs-body) in a repo that defines no scale would be a finding with no fix.
+  if (!rootDefinesScale(repoRoot)) {
+    return 0;
   }
-  process.exit(1);
+
+  for (const filePath of args) {
+    if (isTestFile(filePath)) continue;
+    const content = fs.readFileSync(filePath, "utf8");
+    const lines = content.split("\n");
+    const waivers = waiversFor(ALLOW_MARKER, lines);
+    // The touched-line set comes from the scope that was RESOLVED, never from a
+    // fresh diff of this file against HEAD: on a clean tree that yields an empty
+    // added set, filters every finding out, and reproduces this bug behind a
+    // plausible file count (lg-carry-product-3279). `--all` answers `null`,
+    // which `spanTouched` reads as "every line counts".
+    const { added } = touched(filePath, lines.length);
+
+    if (filePath.endsWith(".css")) {
+      errors.push(...cssErrors(filePath, content, added, waivers));
+    } else {
+      const ast = parseFile(content);
+      if (!ast) continue;
+      errors.push(...codeErrors(filePath, ast, added, waivers));
+    }
+    errors.push(
+      ...shortWaiverErrors(ALLOW_MARKER, filePath, lines, added, waivers, "say why this size is off the scale"),
+    );
+  }
+
+  if (errors.length > 0) {
+    console.error(`${label}: type scale check failed:`);
+    for (const err of errors) {
+      console.error(` - ${err}`);
+    }
+    return 1;
+  }
+
+  console.log(`${label}: type scale checks passed.`);
+  return 0;
 }
 
-console.log(`${label}: type scale checks passed.`);
-process.exit(0);
+runGate(label, run, EX_UNAVAILABLE);

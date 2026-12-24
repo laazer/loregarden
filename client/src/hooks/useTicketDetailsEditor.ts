@@ -167,6 +167,7 @@ export function useTicketDetailsEditor(ticketId: string | null, enabled: boolean
         title: draft.title,
         description: draft.description,
         acceptanceCriteria: draft.acceptanceCriteria,
+        acceptanceCriterionIds: draft.acceptanceCriterionIds,
         checkedAcceptanceCriteria: draft.checkedAcceptanceCriteria,
         tags: draft.tags,
         state: draft.state,

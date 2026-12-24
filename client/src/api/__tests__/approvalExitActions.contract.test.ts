@@ -96,6 +96,7 @@ describe("StudioWorkflowStage exit-action TypeScript contract (AC-1/AC-11)", () 
       classify_routes: [] as StudioWorkflowStage["classify_routes"],
       parallel_agents: [] as StudioWorkflowStage["parallel_agents"],
       model: "",
+      gate_commands: [] as string[],
     } satisfies Omit<StudioWorkflowStage, "gate_required"> & {
       exit_actions_enabled: boolean;
       exit_actions: StudioExitAction[];

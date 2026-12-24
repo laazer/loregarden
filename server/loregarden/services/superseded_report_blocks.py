@@ -15,7 +15,7 @@ from datetime import date
 from loregarden.models.domain import AgentRun, InvariantReentry, Ticket, TicketState
 from loregarden.services.invariants import Invariant, Violation
 from loregarden.services.requeue import live_stage_run
-from loregarden.services.stage_verdict import REPORT_CLAIM_PREFIX
+from loregarden.services.stages.stage_verdict import REPORT_CLAIM_PREFIX
 from sqlmodel import Session, col, select
 
 

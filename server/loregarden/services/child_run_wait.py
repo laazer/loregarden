@@ -20,8 +20,8 @@ import time
 
 from loregarden.models.domain import OrchestrationRun
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
-from loregarden.services.run_cancellation import orchestration_cancel_requested
-from loregarden.services.run_concurrency import (
+from loregarden.services.runs.run_cancellation import orchestration_cancel_requested
+from loregarden.services.runs.run_concurrency import (
     ACTIVE_ORCHESTRATION_STATUSES,
     OrchestrationAlreadyRunning,
 )

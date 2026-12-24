@@ -21,8 +21,10 @@ import { ReviewShotsPrimitive } from "./ReviewShotsPrimitive";
 import { TerminalPrimitive } from "./TerminalPrimitive";
 import { ThinkingPrimitive } from "./ThinkingPrimitive";
 import { TicketListPrimitive } from "./TicketListPrimitive";
+import { TicketPlanPrimitive } from "./TicketPlanPrimitive";
 import { TicketPrimitive } from "./TicketPrimitive";
 import { TicketWorkflowPrimitive } from "./TicketWorkflowPrimitive";
+import { TicketCriteriaPrimitive, TicketDonePrimitive } from "./TicketSectionPrimitives";
 import { TodoListPrimitive } from "./TodoListPrimitive";
 import type { ChatPart, LaterUserReply, PrimitiveKind, PrimitiveSubmit, UnknownPart } from "./types";
 import { WorkflowPrimitive } from "./WorkflowPrimitive";
@@ -57,6 +59,8 @@ export const PRIMITIVE_RENDERERS: Record<PrimitiveKind, Renderer> = {
   thinking: ThinkingPrimitive as Renderer,
   ticket: TicketPrimitive as Renderer,
   ticket_workflow: TicketWorkflowPrimitive as Renderer,
+  ticket_criteria: TicketCriteriaPrimitive as Renderer,
+  ticket_done: TicketDonePrimitive as Renderer,
   parent_ticket: ParentTicketPrimitive as Renderer,
   ticket_list: TicketListPrimitive as Renderer,
   status_column: StatusColumnPrimitive as Renderer,
@@ -83,6 +87,7 @@ export const PRIMITIVE_RENDERERS: Record<PrimitiveKind, Renderer> = {
   research_project: ResearchProjectPrimitive as Renderer,
   research_diff: ResearchDiffPrimitive as Renderer,
   pr_cycle: PrCyclePrimitive as Renderer,
+  ticket_plan: TicketPlanPrimitive as Renderer,
 };
 
 /**

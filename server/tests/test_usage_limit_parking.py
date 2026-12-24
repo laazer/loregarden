@@ -33,13 +33,13 @@ from loregarden.models.domain import (
     Workspace,
     utcnow,
 )
-from loregarden.services import run_completion
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.parallel_stage import ParallelMemberResult, member_result
 from loregarden.services.parked_stage_resume import resume_usage_limit_waits
 from loregarden.services.rework_feedback import rework_reroute_count
-from loregarden.services.run_completion import advance_stage_after_run
-from loregarden.services.stage_report import StageReport
+from loregarden.services.runs import run_provider_recovery
+from loregarden.services.runs.run_completion import advance_stage_after_run
+from loregarden.services.stages.stage_report import StageReport
 from loregarden.services.usage_limit_invariant import (
     USAGE_LIMIT_BLOCKS_ARE_PARKED,
     park_unparked_usage_limit_blocks,
@@ -258,7 +258,7 @@ def _single_stage_block(session: Session, ticket: Ticket, limit: UsageLimit) -> 
     run.status = RunStatus.FAILED
     session.add(run)
     session.commit()
-    with patch.object(run_completion, "run_usage_limit", return_value=limit):
+    with patch.object(run_provider_recovery, "run_usage_limit", return_value=limit):
         advance_stage_after_run(
             OrchestrationService(session), ticket, run, None, RunStatus.FAILED, WEEKLY
         )

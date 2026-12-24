@@ -52,7 +52,7 @@ def _closed_state(github: QueueGitHub, entry: MergeQueueEntry) -> PullRequestSta
     try:
         state = github.read_pull_request(entry.pr_number).state
     except GitHubReadError as exc:
-        # silent-ok: retryable; the entry is unchanged and the next pass asks again
+        # retryable; the entry is unchanged and the next pass asks again
         logger.warning(
             "Merge queue: could not read PR #%s for stopped entry %s: %s",
             entry.pr_number,
@@ -69,7 +69,7 @@ def stopped_entries_with_closed_prs(session: Session) -> list[Violation]:
     for entry in _waiting_entries(session):
         workspace = session.get(Workspace, entry.workspace_id)
         if workspace is None:
-            continue  # silent-ok: workspace FK; a deleted workspace takes its entries with it
+            continue  # workspace FK; a deleted workspace takes its entries with it
         github = githubs.setdefault(workspace.id, github_for(workspace))
         state = _closed_state(github, entry)
         if state is None:
@@ -91,7 +91,7 @@ def withdraw_stopped_entries(session: Session, violations: Sequence[Violation]) 
     for violation in violations:
         entry = session.get(MergeQueueEntry, violation.subject_id)
         if entry is None or entry.state not in _WAITING:
-            continue  # silent-ok: retried or withdrawn since detection; nothing waits on it now
+            continue  # retried or withdrawn since detection; nothing waits on it now
         if not transition(
             session,
             entry,
@@ -99,7 +99,7 @@ def withdraw_stopped_entries(session: Session, violations: Sequence[Violation]) 
             state=MergeQueueState.WITHDRAWN,
             detail=f"withdrawn: {violation.detail}",
         ):
-            continue  # silent-ok: someone moved it first; the next pass re-detects if still waiting
+            continue  # someone moved it first; the next pass re-detects if still waiting
         session.refresh(entry)
         close_card(session, entry, reason=f"PR #{entry.pr_number} closed; entry withdrawn")
         settled += 1

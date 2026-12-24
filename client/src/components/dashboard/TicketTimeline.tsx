@@ -10,12 +10,15 @@ import { duration } from "../../lib/duration";
 import { ACTIVE_LEDGER_STATUSES } from "../../lib/ledgerStatus";
 import { attemptRows, ticketFailure, type AttemptRow as AttemptRowModel } from "../../lib/ticketFailure";
 import { buildTicketTimeline, isErrorOutput, isFailedStatus, type TimelineVisit } from "../../lib/ticketTimeline";
+import { weaveHistory } from "../../lib/ticketTimelineHistory";
 import { formatLocalTimestamp } from "../../lib/timestamps";
+import type { HistoryLine } from "../../utils/ticketHistory";
 import { navigateToTicketTab } from "../../lib/useAppNavigation";
 import { describeError } from "../../state/toastStore";
 import { LaneLogView } from "../logs/LaneLogView";
 import { StageFanoutPanel } from "../StageFanoutPanel";
 import { ChildStageBoard } from "./ChildStageBoard";
+import { BetweenVisits, useTicketHistoryLines, VisitHistory } from "./TimelineHistory";
 import { Button } from "../ui/Button";
 import { PaneSkeleton } from "../ui/PaneSkeleton";
 import { formatShortTime, openOutput, outputTitle } from "../../lib/ticketOutputs";
@@ -96,6 +99,30 @@ function VisitWait({ seconds, afterPark }: { seconds: number | null | undefined;
  * one row. Automatic retries and approvals waiting come first, and only when
  * there are some.
  */
+/**
+ * A ticket's run ledger and what each stage produced, as one timeline. Polled
+ * every two seconds while a run is live. The Timeline tab and the ticket's
+ * chat thread read the same queries, so the two never disagree.
+ */
+export function useTicketTimeline(ticketId: string, isActive: boolean) {
+  const ledger = useQuery({
+    queryKey: ["ticket-ledger", ticketId],
+    queryFn: () => api.ticketLedger(ticketId),
+    refetchInterval: isActive ? 2000 : false,
+  });
+  // Same key as the Dashboard's feed query, so this reuses that fetch.
+  const feed = useQuery({
+    queryKey: ["ticket-artifacts", ticketId],
+    queryFn: () => api.ticketArtifacts(ticketId),
+    refetchInterval: isActive ? 2000 : false,
+  });
+  const timeline = useMemo(
+    () => buildTicketTimeline(ledger.data?.visits ?? [], feed.data?.items ?? []),
+    [ledger.data?.visits, feed.data?.items],
+  );
+  return { ledger, feed, timeline };
+}
+
 export function TicketTimeline({
   ticket,
   isActive,
@@ -112,22 +139,9 @@ export function TicketTimeline({
   onOpenRunLog: (runId: string) => void;
   onOpenTicket: (ticketId: string) => void;
 }) {
-  const ledger = useQuery({
-    queryKey: ["ticket-ledger", ticket.id],
-    queryFn: () => api.ticketLedger(ticket.id),
-    refetchInterval: isActive ? 2000 : false,
-  });
-  // Same key as the Dashboard's feed query, so this reuses that fetch.
-  const feed = useQuery({
-    queryKey: ["ticket-artifacts", ticket.id],
-    queryFn: () => api.ticketArtifacts(ticket.id),
-    refetchInterval: isActive ? 2000 : false,
-  });
-
-  const timeline = useMemo(
-    () => buildTicketTimeline(ledger.data?.visits ?? [], feed.data?.items ?? []),
-    [ledger.data?.visits, feed.data?.items],
-  );
+  const { ledger, feed, timeline } = useTicketTimeline(ticket.id, isActive);
+  const { history, lines } = useTicketHistoryLines(ticket.id, isActive);
+  const entries = useMemo(() => weaveHistory(timeline.visits, lines), [timeline.visits, lines]);
 
   // The stages come from the ledger alone; the feed only hangs outputs on them.
   // The feed is the heavier read, so a done ticket's stages are not held behind
@@ -177,6 +191,17 @@ export function TicketTimeline({
         </div>
       ) : null}
 
+      {history.isError ? (
+        <div className="tl-feed-note" role="alert">
+          <span>
+            Could not load this ticket&rsquo;s history: {describeError(history.error, "The request failed.")}
+          </span>
+          <Button variant="secondary" compact onClick={() => void history.refetch()} disabled={history.isFetching}>
+            Try again
+          </Button>
+        </div>
+      ) : null}
+
       {onlyChildren ? (
         <>
           <ChildStageBoard
@@ -186,19 +211,27 @@ export function TicketTimeline({
             onOpenTicket={onOpenTicket}
             onOpenRunLog={onOpenRunLog}
           />
-          {timeline.beforeFirstRun.length > 0 ? (
+          {timeline.beforeFirstRun.length > 0 || lines.length > 0 ? (
             <ol className="tl-list">
+              <BetweenOnly entries={entries} />
               <BeforeFirstRun outputs={timeline.beforeFirstRun} ticketId={ticket.id} />
             </ol>
           ) : null}
         </>
       ) : nothingYet ? (
-        <div className="ap-state">
-          <div className="ap-state-title">Nothing has run for this ticket yet</div>
-          <div className="ap-state-body">
-            Start a run from the workflow pane. Each stage appears here as it runs, with what it produced.
+        <>
+          <div className="ap-state">
+            <div className="ap-state-title">Nothing has run for this ticket yet</div>
+            <div className="ap-state-body">
+              Start a run from the workflow pane. Each stage appears here as it runs, with what it produced.
+            </div>
           </div>
-        </div>
+          {lines.length > 0 ? (
+            <ol className="tl-list">
+              <BetweenOnly entries={entries} />
+            </ol>
+          ) : null}
+        </>
       ) : (
         <>
           {ticket.child_count > 0 ? (
@@ -231,20 +264,29 @@ export function TicketTimeline({
             ) : null}
           </div>
 
+          {/* The stage visits with the history woven in: what the control
+              plane decided about a stage inside its visit, what happened to
+              the ticket between visits where it happened. */}
           <ol className="tl-list">
-            {newestFirst.map((visit, index) => (
-              <VisitItem
-                key={visit.key}
-                visit={visit}
-                stageName={stageNames.get(visit.visit.stage_key) ?? visit.visit.stage_key}
-                ticketId={ticket.id}
-                isLatest={index === 0}
-                shownAbove={shownAbove}
-                onOpenRunLog={onOpenRunLog}
-              />
-            ))}
+            {entries.map((entry) =>
+              entry.kind === "visit" ? (
+                <VisitItem
+                  key={entry.visit.key}
+                  visit={entry.visit}
+                  stageName={stageNames.get(entry.visit.visit.stage_key) ?? entry.visit.visit.stage_key}
+                  ticketId={ticket.id}
+                  isLatest={entry.visit === newestFirst[0]}
+                  shownAbove={shownAbove}
+                  onOpenRunLog={onOpenRunLog}
+                  history={entry.lines}
+                />
+              ) : (
+                <BetweenVisits key={entry.key} lines={entry.lines} />
+              ),
+            )}
             <BeforeFirstRun outputs={timeline.beforeFirstRun} ticketId={ticket.id} />
           </ol>
+
         </>
       )}
 
@@ -258,6 +300,15 @@ export function TicketTimeline({
         </details>
       ) : null}
     </div>
+  );
+}
+
+/** The history of a ticket with no stage visits of its own: every line falls between. */
+function BetweenOnly({ entries }: { entries: ReturnType<typeof weaveHistory> }) {
+  return (
+    <>
+      {entries.map((entry) => (entry.kind === "between" ? <BetweenVisits key={entry.key} lines={entry.lines} /> : null))}
+    </>
   );
 }
 
@@ -311,13 +362,20 @@ function ordinal(n: number): string {
   return `${n}${suffix} pass`;
 }
 
-function VisitItem({
+/**
+ * One stage visit: its head line, and on opening its attempts and outputs.
+ * The Timeline tab lists them; a ticket's chat thread places each where it
+ * ended (`lib/ticketChatSteps.ts`).
+ */
+export function VisitItem({
   visit,
   stageName,
   ticketId,
   isLatest,
   shownAbove,
   onOpenRunLog,
+  openFailed = true,
+  history = [],
 }: {
   visit: TimelineVisit;
   stageName: string;
@@ -325,13 +383,21 @@ function VisitItem({
   isLatest: boolean;
   shownAbove: string | null;
   onOpenRunLog: (runId: string) => void;
+  /**
+   * Whether a failed visit opens on its own. The tab opens every failure; a
+   * thread opens only the newest step and the live one, or a long history of
+   * failed passes would bury the conversation.
+   */
+  openFailed?: boolean;
+  /** What the control plane decided about this visit: gates, holds, repairs. */
+  history?: readonly HistoryLine[];
 }) {
   const bodyId = useId();
   const tone = visitTone(visit);
   // Open by default where there is something to act on: what is running now,
   // what failed, and the most recent stage. Everything else is history.
   const [toggled, setToggled] = useState<boolean | null>(null);
-  const open = toggled ?? (isLatest || visit.active || tone === "bad");
+  const open = toggled ?? (isLatest || visit.active || (openFailed && tone === "bad"));
   const failedRuns = visit.failedAttempts.length;
   const extra = attemptsLabel(visit);
   // One live log per stage: a five-lane fan-out tailing five logs at once is
@@ -407,6 +473,7 @@ function VisitItem({
               ),
             )}
           </ul>
+          <VisitHistory lines={history} />
           {visit.outputs.length > 0 ? (
             <OutputList outputs={visit.outputs} ticketId={ticketId} stageName={stageName} />
           ) : (
@@ -586,7 +653,7 @@ function Attention({ ticket, pendingApprovals }: { ticket: TicketDetail; pending
       {pendingApprovals > 0 ? (
         <section className="tl-callout tl-callout--warn" aria-label="Approvals waiting">
           <div className="tl-callout-head">
-            <span className="tl-callout-title">
+            <span className="tl-callout-title bud">
               {pendingApprovals} approval{pendingApprovals === 1 ? "" : "s"} waiting on you
             </span>
             <Button variant="secondary" compact onClick={() => navigateToTicketTab(ticket.id, "approvals")}>
@@ -615,7 +682,7 @@ function RetryCallout({ notices }: { notices: readonly TransientRetryNotice[] })
   return (
     <section className="tl-callout tl-callout--warn" aria-label="Automatic retries">
       <div className="tl-callout-head">
-        <span className="tl-callout-title">Automatic retries</span>
+        <span className="tl-callout-title bud">Automatic retries</span>
       </div>
       {[...byStage.entries()].map(([stageKey, forStage]) => {
         const latest = forStage[forStage.length - 1];

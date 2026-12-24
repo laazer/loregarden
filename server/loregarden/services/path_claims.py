@@ -34,7 +34,6 @@ from loregarden.models.domain import (
     AgentRun,
     DeclaredPathClaim,
     Ticket,
-    TicketState,
     WorkItemType,
 )
 from loregarden.models.domain.path_claim_enums import (
@@ -42,6 +41,7 @@ from loregarden.models.domain.path_claim_enums import (
     ClaimOutcome,
     PathClaimSource,
 )
+from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.services.hierarchy_service import descendants_by_root
 from loregarden.services.tree_root import subtree_root
 from pydantic import TypeAdapter, ValidationError
@@ -50,8 +50,6 @@ from sqlmodel import Session, col, select
 logger = logging.getLogger(__name__)
 
 _CHANGED_PATHS = TypeAdapter(list[str])
-#: States in which a ticket will never land again, so it claims nothing.
-_CLOSED_STATES = frozenset({TicketState.DONE, TicketState.WONT_DO})
 #: The leading path-shaped token of a `modules_touched` entry. Planners annotate
 #: entries ("client/src/lib/approvals.ts — the grouping logic", "x.py (new)"),
 #: so only the first token is the path.
@@ -374,7 +372,8 @@ def declare_paths(
     if len(cleaned) > MAX_DECLARED_PATHS:
         raise ValueError(
             f"claim_paths takes at most {MAX_DECLARED_PATHS} paths, got {len(cleaned)}; "
-            "claim the directory (a trailing /) instead of every file in it"
+            "name the files you will edit now, or claim the directory (a trailing /), which "
+            "warns siblings but orders nobody behind you"
         )
     held = _declared_paths(session, [ticket.id]).get(ticket.id, set())
     new = [p for p in dict.fromkeys(cleaned) if p not in held]
@@ -394,7 +393,8 @@ def validate_plan_files(content: dict) -> list[str]:
     raw = content.get("modules_touched")
     hint = (
         "a plan must list the files it will touch as modules_touched: a list of "
-        'repo-relative paths, e.g. ["server/loregarden/services/x.py", "client/src/lib/"]'
+        'repo-relative paths, e.g. ["server/loregarden/services/x.py", "client/src/lib/y.ts"]; '
+        "name files, because a folder warns a sibling but does not order the two"
     )
     try:
         entries = _PLANNED_FILES.validate_python(raw)
@@ -463,7 +463,8 @@ def _open_siblings(session: Session, ticket: Ticket) -> list[Ticket]:
             if t.id not in related
             and t.id not in split
             and ticket.id not in _ancestor_ids(t.id, parent_of)
-            and t.state not in _CLOSED_STATES
+            # States in which a ticket will never land again, so it claims nothing.
+            and t.state not in CLOSED_TICKET_STATES
             and not t.landed_sha
         ),
         key=lambda t: t.external_id,

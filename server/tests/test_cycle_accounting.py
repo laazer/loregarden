@@ -35,7 +35,7 @@ from loregarden.services.cycle_accounting import (
     subtree_cycles,
 )
 from loregarden.services.initiative_membership import add_member
-from loregarden.services.ticket_service import TicketService
+from loregarden.services.tickets.ticket_service import TicketService
 from sqlmodel import Session, select
 from tests.cycle_fixtures import (
     DONE_STAGE,

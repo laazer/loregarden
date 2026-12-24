@@ -5,7 +5,7 @@ the live database are that feature being used, and `ArtifactKind`'s own
 docstring keeps the column open rather than closing a real capability to tidy
 it. But one TIER of those kinds is read **as proof** by consumers that judge the
 agent writing them, and nothing checked that the agent was not the writer.
-`land_verification_coverage.covered_landings` clears a landing when any
+`land_verification_invariant.covered_landings` clears a landing when any
 `land_verification` artifact on the ticket says `status == "passed"`, checking
 nothing about `run_id`, `commit_sha`, or whether `candidate_sha` relates to
 `ticket.landed_sha` — so the agent whose landing the detector judges could mint
@@ -62,7 +62,7 @@ from loregarden.models.domain.enums import (
 WRITER_OWNED_KINDS: Mapping[str, str] = MappingProxyType(
     {
         ArtifactKind.LAND_VERIFICATION.value: (
-            "loregarden.services.land_verification.record_land_verification"
+            "loregarden.services.landing_state.record_land_verification"
         ),
         # The dedicated tool stamps `commit_sha` server-side, because an agent
         # choosing its own sha can claim proof against a commit its work

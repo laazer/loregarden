@@ -1,4 +1,4 @@
-import { render } from "@testing-library/react";
+import { act, fireEvent, render } from "@testing-library/react";
 import { useRef } from "react";
 
 import { useStickToBottom } from "../useStickToBottom";
@@ -158,5 +158,78 @@ describe("useStickToBottom", () => {
       delete (Element.prototype as Partial<Element>).scrollIntoView;
       delete (Element.prototype as Partial<Element>).scrollTo;
     }
+  });
+});
+
+/**
+ * A thread with real rows, for the paging behaviour: `heads` are the rendered
+ * message ids, oldest first, and each row reports its own top within the list.
+ */
+function PagedThread({ ids, tops, onAway }: { ids: string[]; tops: Record<string, number>; onAway?: (away: boolean) => void }) {
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const bottomRef = useRef<HTMLDivElement | null>(null);
+  const { awayFromBottom } = useStickToBottom(listRef, bottomRef, true, [ids[ids.length - 1]], ids[0] ?? null);
+  onAway?.(awayFromBottom);
+  return (
+    <div data-testid="scroller" style={{ overflowY: "auto" }}>
+      <div ref={listRef}>
+        {ids.map((id) => (
+          <div
+            key={id}
+            data-message-id={id}
+            ref={(node) => {
+              if (node) node.getBoundingClientRect = () => ({ top: tops[id] ?? 0 }) as DOMRect;
+            }}
+          />
+        ))}
+        <div ref={bottomRef} />
+      </div>
+    </div>
+  );
+}
+
+describe("useStickToBottom with paged history", () => {
+  it("keeps the turn being read in place when older history is put above it", () => {
+    const { getByTestId, rerender } = render(<PagedThread ids={["m3", "m4"]} tops={{ m3: 0, m4: 300 }} />);
+    const scroller = getByTestId("scroller");
+    measure(scroller, { scrollHeight: 1000, scrollTop: 40 });
+    fireEvent.scroll(scroller);
+
+    // Two older turns land above m3 and push it 700px down the list.
+    measure(scroller, { scrollHeight: 1700, scrollTop: 40 });
+    rerender(<PagedThread ids={["m1", "m2", "m3", "m4"]} tops={{ m1: 0, m2: 350, m3: 700, m4: 1000 }} />);
+
+    expect(scroller.scrollTop).toBe(740);
+    // And the taller thread is not then mistaken for one sitting at its bottom.
+    FakeResizeObserver.grow();
+    expect(scroller.scrollTop).toBe(740);
+  });
+
+  it("does not jump to the bottom when older history raises the message count", () => {
+    const scrollTo = jest.fn();
+    Element.prototype.scrollTo = scrollTo as unknown as Element["scrollTo"];
+    try {
+      const { rerender } = render(<PagedThread ids={["m3", "m4"]} tops={{}} />);
+      scrollTo.mockClear();
+      rerender(<PagedThread ids={["m1", "m2", "m3", "m4"]} tops={{}} />);
+      expect(scrollTo).not.toHaveBeenCalled();
+    } finally {
+      delete (Element.prototype as Partial<Element>).scrollTo;
+    }
+  });
+
+  it("says the operator is away from the newest turn only past half a screen", () => {
+    let away = false;
+    const { getByTestId } = render(<PagedThread ids={["m1"]} tops={{}} onAway={(a) => (away = a)} />);
+    const scroller = getByTestId("scroller");
+
+    // 1000 - 400 - 400 = 200px below the fold: under half of a 400px screen.
+    measure(scroller, { scrollHeight: 1000, clientHeight: 400, scrollTop: 400 });
+    act(() => void fireEvent.scroll(scroller));
+    expect(away).toBe(false);
+
+    measure(scroller, { scrollHeight: 1000, clientHeight: 400, scrollTop: 100 });
+    act(() => void fireEvent.scroll(scroller));
+    expect(away).toBe(true);
   });
 });

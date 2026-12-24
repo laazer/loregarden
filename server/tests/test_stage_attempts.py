@@ -35,7 +35,7 @@ from loregarden.models.domain import (
     WorkflowTemplate,
     Workspace,
 )
-from loregarden.services.stage_attempts import AttemptExclusion, stage_attempts
+from loregarden.services.stages.stage_attempts import AttemptExclusion, stage_attempts
 from sqlmodel import Session, select
 from tests.cycle_fixtures import (
     DONE_STAGE,

@@ -169,7 +169,7 @@ def _ask_blocking(session: Session, ticket: Ticket, run: AgentRun) -> Approval:
 
 def _answer(session: Session, approval: Approval) -> None:
     text = json.loads(approval.tool_input_json)["questions"][0]["question"]
-    with patch("loregarden.services.run_service.schedule_orchestration"):
+    with patch("loregarden.services.runs.run_service.schedule_orchestration"):
         ApprovalService(session).resolve(approval.id, approved=True, answers={text: OPTIONS[0]})
 
 

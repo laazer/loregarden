@@ -6,7 +6,7 @@ the ambient environment through therefore operates on whatever repository the
 parent was bound to — not `repo`. That is not hypothetical: it was the root
 cause of the pre-push worktree failures, and seven services carried the defect.
 
-`loregarden.services.git_subprocess.run_git` scrubs the repo-binding variables
+`loregarden.services.git.git_subprocess.run_git` scrubs the repo-binding variables
 and is the one place allowed to build a raw git argv. This gate keeps it that
 way, because the invariant is otherwise invisible — the broken call looks
 exactly like the correct one at the call site.
@@ -24,7 +24,6 @@ Usage: py_git_subprocess_check.py [staged files...]
 
 import ast
 import sys
-from collections.abc import Sequence
 from pathlib import Path
 from typing import Optional
 
@@ -40,16 +39,17 @@ from gate_python_guard import require_supported_python  # noqa: E402 - path set 
 
 require_supported_python(Path(__file__).name)
 
+from gate_entry import (  # noqa: E402 - sys.path is set up just above
+    report_findings,
+    run_gate,
+)
 from precommit_git_diff import (  # noqa: E402 - sys.path is set up just above
     GateInvocation,
-    UnexaminableError,
     UnexaminableFileError,
-    parse_gate_argv,
     parse_python_source,
     read_source_text,
-    resolve_gate_scope,
 )
-from py_organization_check import python_files_in_scope  # noqa: E402 - path set above
+from py_organization_check import python_files_except  # noqa: E402 - path set above
 
 # Commands that resolve a repository through git's environment.
 _GUARDED_COMMANDS: frozenset[str] = frozenset({"git", "gh"})
@@ -68,12 +68,12 @@ _SPAWN_FUNCTIONS: frozenset[str] = frozenset(
 )
 
 # The helper itself must build a raw git argv — it is the chokepoint.
-_HELPER_SUFFIX = ("loregarden", "services", "git_subprocess.py")
+_HELPER_SUFFIX = ("loregarden", "services", "git", "git_subprocess.py")
 
 _HELP = """
 💡 Fix: route it through the shared helper.
 
-    from loregarden.services.git_subprocess import run_git
+    from loregarden.services.git.git_subprocess import run_git
 
     run_git(["status", "--porcelain"], cwd=repo, capture_output=True, text=True)
 
@@ -96,7 +96,7 @@ def _is_exempt(path: Path) -> bool:
     parts = path.parts
     if "tests" in parts or path.name.startswith("test_"):
         return True
-    return parts[-3:] == _HELPER_SUFFIX
+    return parts[-len(_HELPER_SUFFIX) :] == _HELPER_SUFFIX
 
 
 def _spawn_call_name(func: ast.expr) -> str | None:
@@ -170,20 +170,10 @@ def violations_in(path: Path, *, repo: Optional[Path]) -> list[tuple[int, str, s
 
 
 def main(argv: list[str]) -> int:
-    invocation = parse_gate_argv(argv)
-    try:
-        return _check(invocation)
-    except UnexaminableError as exc:
-        # One handler for the one invariant: a scope this run could not resolve,
-        # and a file it could not read, are both things it did not examine.
-        print(f"{invocation.label}: cannot determine what to examine: {exc}")
-        return 1
+    return run_gate(argv, _check)
 
 
-def _graded_files(repo: Optional[Path], candidates: Sequence[Path], discovered: bool) -> list[Path]:
-    """The Python files in scope this gate has an opinion about."""
-    in_scope = python_files_in_scope(repo, candidates, discovered)
-    return [path for path in in_scope if not _is_exempt(path)]
+_graded_files = python_files_except(_is_exempt)
 
 
 def _check(invocation: GateInvocation) -> int:
@@ -193,14 +183,7 @@ def _check(invocation: GateInvocation) -> int:
     # an orchestration-style invocation graded zero files and exited 0 in
     # silence — indistinguishable from a gate that read everything and found
     # nothing, which is the shape 546 removed everywhere else (595).
-    run = resolve_gate_scope(
-        label=invocation.label,
-        repo=invocation.repo,
-        diff_scope=invocation.diff_scope,
-        base_ref=invocation.base_ref,
-        explicit_files=invocation.files,
-        select=_graded_files,
-    )
+    run = invocation.scope(_graded_files)
 
     if not run.files:
         # The count above already said zero. Adding "check passed" to it would
@@ -219,17 +202,14 @@ def _check(invocation: GateInvocation) -> int:
         for lineno, command, spawn in violations_in(path, repo=run.repo):
             failures.append(f"   {path}:{lineno}: subprocess.{spawn}([{command!r}, ...]) — no env=")
 
-    if not failures:
-        print(f"{invocation.label}: git subprocess check passed.")
-        return 0
-
-    print("❌ Unscrubbed git subprocess call (inherits GIT_DIR):")
-    print("   GIT_DIR overrides cwd, so this can operate on the wrong repository.")
-    print()
-    for failure in failures:
-        print(failure)
-    print(_HELP)
-    return 1
+    return report_findings(
+        invocation.label,
+        failures,
+        passed="git subprocess check passed.",
+        headline="Unscrubbed git subprocess call (inherits GIT_DIR):",
+        why="GIT_DIR overrides cwd, so this can operate on the wrong repository.",
+        help_text=_HELP,
+    )
 
 
 if __name__ == "__main__":

@@ -5,7 +5,7 @@
                              [--repo R --sha SHA --event E --ref REF]
     suite_timing.py baseline --repo R --run-id ID --current DIR --work DIR --out FILE
     suite_timing.py check    --repo R --current DIR --work DIR [--summary FILE]
-    suite_timing.py ceiling  --profiles DIR [--minutes N]
+    suite_timing.py ceiling  --profiles DIR [--minutes N] [--repo R --work DIR]
 
 Run under server/'s environment: the measuring, the median and the comparison are
 `lore_eden.testing.profile_delta`, next to the `pytest_profile` plugin that writes
@@ -36,7 +36,7 @@ ceiling (near_ceiling.py), as warnings, before one fails a pull request.
 
 `ceiling` is a hard limit rather than a trend: each server shard's pytest wall
 time, and all shards summed (about what one runner would take), must stay within
-`CEILING_MINUTES`. Per-test seconds cannot say this: under xdist they add up to
+`CEILING_MINUTES`, each read at a fast runner's speed (server_ceiling.py). Per-test seconds cannot say this: under xdist they add up to
 several times the wall clock, so each shard writes its own (`server-wall.json`).
 """
 
@@ -52,8 +52,9 @@ import subprocess
 import sys
 import time
 import zipfile
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from lore_eden.testing import profile_delta
 
@@ -74,9 +75,9 @@ SUITES = ("server", "client")
 #: The runner speeds main's own runs showed, widened: measured 2026-11-28 over 20
 #: runs as 0.79-1.37 (client and server). A run outside it is clamped, so a
 #: slowdown no runner explains still counts as growth. Within it, a slower runner
-#: and code that slowed every file alike read the same: on the server the
-#: 30-minute `ceiling` holds the second, and on the client the runner benchmark
-#: does, once main's runs show it tracking the runner (runner_calibration.py).
+#: and code that slowed every file alike read the same: the runner benchmark
+#: holds the second, on the client here and on each server shard in the 30-minute
+#: `ceiling`, once main's runs show it tracking the runner (runner_calibration.py).
 RUNNER_SPEED = (0.75, 1.5)
 #: The server suite's tests, whose ceiling and exemptions `near_ceiling` reads.
 SERVER_TESTS = Path(__file__).resolve().parents[2] / "server" / "tests"
@@ -95,6 +96,7 @@ def _sibling(name: str) -> Any:
 tested_tree = _sibling("tested_tree")
 calibration = _sibling("runner_calibration")
 near_ceiling = _sibling("near_ceiling")
+server_ceiling = _sibling("server_ceiling")
 CannotTell = tested_tree.CannotTell
 read_api = tested_tree.read_api
 
@@ -173,6 +175,17 @@ def tested_server(
     return [], f"no complete server profiles recorded for #{number} at {head[:12]}"
 
 
+def record_shard_bench(shard: Path, profile_at: Path) -> None:
+    """Put the shard's runner benchmark into its collected profile, or say why not."""
+    reading = calibration.reading(shard / server_ceiling.SHARD_BENCH_FILE)
+    if type(reading) is not dict:
+        print(f"::warning title=Server timing::{shard.name}: {reading}")
+        return
+    profile = json.loads(profile_at.read_text(encoding="utf-8"))
+    profile[server_ceiling.SHARD_RUNNER] = reading
+    profile_at.write_text(json.dumps(profile, indent=2) + "\n", encoding="utf-8")
+
+
 def _collect(args: argparse.Namespace) -> int:
     args.out.mkdir(parents=True, exist_ok=True)
     shards = sorted(args.profiles.glob(f"profile-server-*/{SERVER_PROFILE}"))
@@ -184,8 +197,11 @@ def _collect(args: argparse.Namespace) -> int:
         print(f"::notice title=Server timing::{why}")
     elif not shards:
         print(f"::warning title=Server timing::no server profiles under {args.profiles}")
+    fresh = shards and shards[0].is_relative_to(args.profiles)
     for n, shard in enumerate(shards, start=1):
         shutil.copyfile(shard, args.out / f"server-{n}.json")
+        if fresh:
+            record_shard_bench(shard.parent, args.out / f"server-{n}.json")
     jest = args.profiles / "profile-client" / JEST_RESULTS
     if jest.is_file():
         results = json.loads(jest.read_text(encoding="utf-8"))
@@ -248,6 +264,7 @@ def _baseline(args: argparse.Namespace) -> int:
         by_name = {run.name: run for run in runs}
         calibrate(args.out, by_name)
         record_near_ceiling(args.out, by_name)
+        record_fast_files(args.out, by_name)
     return code
 
 
@@ -261,6 +278,24 @@ def record_near_ceiling(stored_at: Path, runs: dict[str, Path]) -> None:
     found = near_ceiling.near(times, near_ceiling.ceiling_seconds(SERVER_TESTS))
     server["near_ceiling"] = found
     print(f"server: {len(found)} tests at {near_ceiling.NEAR:.0%} of the per-test ceiling or more")
+    stored_at.write_text(json.dumps(stored, indent=2) + "\n", encoding="utf-8")
+
+
+def record_fast_files(stored_at: Path, runs: dict[str, Path]) -> None:
+    """Add to the stored baseline each server file's fast-runner time, and the shards' benchmark."""
+    stored = json.loads(stored_at.read_text(encoding="utf-8"))
+    server = stored["suites"].get("server")
+    if server is None:
+        return
+    profiles = [profile_delta.load_run(runs[label]) for label in server["runs"]]
+    server["fast_files"] = server_ceiling.fast_files(profiles)
+    found = calibration.calibrate(server["fast_files"], server_ceiling.shard_readings(profiles))
+    if found is not None:
+        server[server_ceiling.SHARD_RUNNER] = found
+    print(
+        f"server: fast-runner time for {len(server['fast_files'])} files; "
+        f"{len(found['ratios']) if found else 0} shards' benchmark calibrated"
+    )
     stored_at.write_text(json.dumps(stored, indent=2) + "\n", encoding="utf-8")
 
 
@@ -411,31 +446,80 @@ def _check(args: argparse.Namespace) -> int:
 # -- the wall-time ceiling ---------------------------------------------------------
 
 
-def _ceiling(args: argparse.Namespace) -> int:
-    shards = sorted(args.profiles.glob("profile-server-*"))
-    if not shards:
-        print("::notice title=Server wall time::no server shard ran here (a reused tree)")
-        return 0
+def _walls(shards: list[Path]) -> tuple[dict[str, float], str]:
+    """Each shard's pytest wall seconds, and why one cannot be read ("" when all can)."""
     walls: dict[str, float] = {}
     for shard in shards:
         path = shard / SERVER_WALL
         try:
             walls[shard.name] = float(json.loads(path.read_text(encoding="utf-8"))["wall_seconds"])
         except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
-            print(
-                f"::error title=Server wall time::{shard.name} has no readable {SERVER_WALL}: {exc}"
-            )
-            return 1
+            return walls, f"{shard.name} has no readable {SERVER_WALL}: {exc}"
+    return walls, ""
+
+
+def _server_baseline(repo: str, work: Path | None) -> tuple[dict | None, str]:
+    """Main's stored server baseline with fast-runner times, or None and why there is none."""
+    if not repo or work is None:
+        return None, "no repository given to read main's baseline from"
+    try:
+        stored = main_artifacts(repo, BASELINE_ARTIFACT, read_api)
+        if not stored:
+            return None, "main has stored no baseline yet"
+        extract(fetch_zip(repo, stored[0]["id"]), work / "baseline")
+        base = json.loads((work / "baseline" / BASELINE_FILE).read_text(encoding="utf-8"))
+    except (CannotTell, profile_delta.ProfileError, OSError, json.JSONDecodeError) as exc:
+        return None, f"could not read main's baseline: {exc}"
+    try:
+        server = base["suites"]["server"]
+        server["fast_files"]
+    except (KeyError, TypeError):
+        return None, "main's stored baseline predates fast-runner times"
+    return server, ""
+
+
+def _at_fast_runner(
+    shards: list[Path], walls: dict[str, float], server: dict | None, why: str
+) -> dict[str, float]:
+    """Each shard's wall time at a fast runner's speed, printing how each was read."""
+    if server is None:
+        print(f"::warning title=Server wall time::held as they ran: {why}")
+        return dict(walls)
+    adjusted = {}
+    for shard in shards:
+        files, bench, missing = server_ceiling.shard_inputs(shard, calibration.reading)
+        if missing is not None:
+            speed, note = 1.0, f"held as it ran: {missing}"
+        else:
+            speed, note = server_ceiling.shard_speed(calibration, server, files, bench)
+        adjusted[shard.name] = walls[shard.name] / speed
+        print(
+            f"{shard.name}: {walls[shard.name] / 60:.1f} min as it ran, "
+            f"{adjusted[shard.name] / 60:.1f} at a fast runner ({note})"
+        )
+    return adjusted
+
+
+def _ceiling(args: argparse.Namespace) -> int:
+    shards = sorted(args.profiles.glob("profile-server-*"))
+    if not shards:
+        print("::notice title=Server wall time::no server shard ran here (a reused tree)")
+        return 0
+    walls, unreadable = _walls(shards)
+    if unreadable:
+        print(f"::error title=Server wall time::{unreadable}")
+        return 1
+    server, why = _server_baseline(args.repo, args.work)
+    held = _at_fast_runner(shards, walls, server, why)
     limit = args.minutes * 60
-    total = sum(walls.values())
-    for name, seconds in walls.items():
-        print(f"{name}: {seconds / 60:.1f} min")
-    print(f"all {len(walls)} shards: {total / 60:.1f} min (ceiling {args.minutes} min)")
-    over = [f"{name} took {s / 60:.1f} min" for name, s in walls.items() if s > limit]
+    total = sum(held.values())
+    label = "at a fast runner" if server is not None else "as they ran"
+    print(f"all {len(held)} shards: {total / 60:.1f} min {label} (ceiling {args.minutes} min)")
+    over = [f"{name} took {s / 60:.1f} min" for name, s in held.items() if s > limit]
     if total > limit:
-        over.append(f"the whole suite took {total / 60:.1f} min over {len(walls)} shards")
+        over.append(f"the whole suite took {total / 60:.1f} min over {len(held)} shards")
     if over:
-        print(f"::error title=Server wall time::{'; '.join(over)}: over {args.minutes} min")
+        print(f"::error title=Server wall time::{'; '.join(over)} {label}: over {args.minutes} min")
         return 1
     return 0
 
@@ -472,6 +556,8 @@ def main(argv: list[str] | None = None) -> int:
     ceiling = commands.add_parser("ceiling")
     ceiling.add_argument("--profiles", type=Path, required=True)
     ceiling.add_argument("--minutes", type=float, default=CEILING_MINUTES)
+    ceiling.add_argument("--repo", default="")
+    ceiling.add_argument("--work", type=Path)
     ceiling.set_defaults(handler=_ceiling)
 
     args = parser.parse_args(argv)

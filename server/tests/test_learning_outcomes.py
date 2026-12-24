@@ -42,7 +42,7 @@ from loregarden.services.learning_ledger_invariants import (
     LINKED_SINCE,
 )
 from loregarden.services.memory_briefing_telemetry import record_briefing
-from loregarden.services.memory_store import AgentMemoryService
+from loregarden.services.memory_service import AgentMemoryService
 from loregarden.services.rework_feedback import (
     REWORK_FEEDBACK_KIND,
     rework_feedback_artifact_title,
@@ -524,7 +524,7 @@ def test_briefing_orders_by_confidence_and_annotates_it(graph_memory):
 
     result = build_inherited_wisdom(
         briefing_ticket(),
-        "lg",
+        ["lg"],
         memory=memory,
         confidence_lookup=lambda node_ids: {ids["strong"]: _trusted()},
     )
@@ -543,7 +543,7 @@ def test_a_failed_confidence_lookup_degrades_visibly(graph_memory):
         raise RuntimeError("db gone")
 
     result = build_inherited_wisdom(
-        briefing_ticket(), "lg", memory=memory, confidence_lookup=broken
+        briefing_ticket(), ["lg"], memory=memory, confidence_lookup=broken
     )
 
     assert result.confidence_unavailable is True

@@ -375,6 +375,76 @@ def test_an_expected_report_only_invariant_files_findings_and_no_bug(
     assert _escalations(db_session) == []
 
 
+def _report_only(rows: _Rows, *, clears_resolved: bool = True) -> Invariant:
+    return Invariant(
+        **{
+            **_invariant(InvariantReentry.DEFECT, rows=rows).__dict__,
+            "repair": None,
+            "unrepaired_action": "Close it by hand.",
+            "clears_resolved": clears_resolved,
+        }
+    )
+
+
+def test_a_report_only_finding_is_written_once_while_its_violation_stands(
+    db_session: Session, probe_tickets
+):
+    """Nothing repairs these, so every pass finds the same rows: rewriting each
+    finding per pass reached 6.37M occurrences on 383 `land_verification_ran`
+    findings. The second pass writes nothing and escalates nothing new."""
+    _, new = probe_tickets
+    invariant = _report_only(_Rows([_violation(new, days_after_since=3)]))
+    run_invariant(db_session, invariant)
+    before = [(f.id, f.content_json) for f in _findings(db_session)]
+
+    check = run_invariant(db_session, invariant)
+
+    assert (check.found, check.reentered) == (1, 1)
+    assert [(f.id, f.content_json) for f in _findings(db_session)] == before
+    assert json.loads(before[0][1])["occurrences"] == 1
+
+
+def test_a_report_only_finding_is_cleared_once_its_violation_is_gone(
+    db_session: Session, probe_tickets
+):
+    """A person resolved it, or the detector stopped misreading it: a finding left
+    behind reads as a live violation on the ticket page for ever."""
+    old, new = probe_tickets
+    rows = _Rows([_violation(old, days_after_since=-10), _violation(new, days_after_since=3)])
+    invariant = _report_only(rows)
+    run_invariant(db_session, invariant)
+    assert len(_findings(db_session)) + len(_unrepaired(db_session)) == 2
+
+    rows.violations = [_violation(new, days_after_since=3)]
+    run_invariant(db_session, invariant)
+
+    assert [f.ticket_id for f in _findings(db_session)] == [new.id]
+    assert _unrepaired(db_session) == []
+
+
+def test_a_detector_that_may_not_answer_keeps_its_findings(db_session: Session, probe_tickets):
+    """An empty answer from a probe that could not ask is not "resolved"."""
+    _, new = probe_tickets
+    rows = _Rows([_violation(new, days_after_since=3)])
+    invariant = _report_only(rows, clears_resolved=False)
+    run_invariant(db_session, invariant)
+
+    rows.violations = []
+    run_invariant(db_session, invariant)
+
+    assert [f.ticket_id for f in _findings(db_session)] == [new.id]
+
+
+def _unrepaired(session: Session) -> list[Artifact]:
+    return list(
+        session.exec(
+            select(Artifact).where(
+                col(Artifact.title).startswith(MonitorCondition.INVARIANT_UNREPAIRED.value)
+            )
+        ).all()
+    )
+
+
 def test_a_block_written_around_settle_block_is_reported_as_a_missed_writer(
     db_session: Session, probe_tickets
 ):
@@ -805,7 +875,7 @@ def test_the_parent_lease_invariant_detects_and_releases_a_terminal_runs_hold(
         DockerLease,
         DockerLeaseStatus,
     )
-    from loregarden.services.docker_leases import reserve
+    from loregarden.services.capacity.docker_leases import reserve
     from loregarden.testing.factories import make_workspace
     from tests.test_capacity_host_pool import _set_ceiling
 
