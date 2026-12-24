@@ -1,0 +1,94 @@
+/* The month grid the chat calendar and the Waiting page share (MonthGrid.tsx).
+   Moved here from PrimitiveCard.css; the card's own size overrides stay there. */
+.lg-primitive-calendar-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.lg-primitive-calendar-cell {
+  min-height: 54px;
+  padding: 4px;
+  border-radius: 8px;
+  background: var(--bg0);
+  border: 1px solid var(--bd);
+  font-size: var(--fs-micro);
+}
+
+.lg-primitive-calendar-cell--muted {
+  opacity: 0.45;
+}
+
+.lg-primitive-calendar-cell--today {
+  border-color: color-mix(in srgb, var(--ac) 55%, var(--bd));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ac) 25%, transparent);
+}
+
+.lg-primitive-calendar-daynum {
+  font-weight: 650;
+  color: var(--txm);
+  margin-bottom: 2px;
+}
+
+.lg-primitive-calendar-event {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  margin-top: 2px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--ac) 22%, transparent);
+  color: var(--ac);
+  overflow: hidden;
+}
+
+.lg-primitive-calendar-event > span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lg-primitive-calendar-event--run {
+  background: color-mix(in srgb, var(--blue) 22%, transparent);
+  color: var(--blue);
+}
+
+.lg-primitive-calendar-event--scheduled,
+.lg-primitive-calendar-event--cron {
+  background: color-mix(in srgb, var(--amb) 22%, transparent);
+  color: var(--amb);
+}
+
+.lg-primitive-calendar-event--plan {
+  background: color-mix(in srgb, var(--ac) 22%, transparent);
+  color: var(--ac);
+}
+
+.lg-primitive-calendar-event--wake {
+  background: color-mix(in srgb, var(--leaf) 22%, transparent);
+  color: var(--leaf);
+}
+
+.lg-primitive-calendar-more {
+  display: block;
+  margin-top: 3px;
+  font-size: var(--fs-micro);
+  color: var(--txl);
+}
+
+/* A week is an ARIA row; its days stay cells of the one seven-column grid. */
+.lg-calendar-week-row {
+  display: contents;
+}
+
+.lg-primitive-calendar-cell:focus-visible {
+  outline: 2px solid var(--ac);
+  outline-offset: 1px;
+}
+
+.lg-primitive-calendar-cell--selected {
+  border-color: var(--ac);
+  background: color-mix(in srgb, var(--ac) 10%, var(--bg0));
+}

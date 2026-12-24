@@ -308,7 +308,14 @@ def test_attaching_a_plan_without_files_is_refused(db_session, pair):
         callbacks.attach_artifact(ticket, kind="plan", title="Plan", content={"approach": "x"})
 
     attached = callbacks.attach_artifact(
-        ticket, kind="plan", title="Plan", content={"approach": "x", "modules_touched": [LAND]}
+        ticket,
+        kind="plan",
+        title="Plan",
+        content={
+            "approach": "x",
+            "modules_touched": [LAND],
+            "premises_checked": [{"claim": "x", "checked": "x.py:1", "holds": True}],
+        },
     )
     assert attached.id
 

@@ -51,7 +51,7 @@ describe("DriveActivityRow", () => {
       <DriveActivityRow wake={wake()} content="164 of 395 settled on main." messageId="a1" />,
     );
     const summary = summaryOf(container);
-    expect(summary).toHaveTextContent("Drive woke");
+    expect(summary).toHaveTextContent("Baxter woke");
     expect(summary).toHaveTextContent("Autopilot breaker tripped");
     expect(summary).toHaveTextContent("2 moves");
     expect(summary).toHaveTextContent("162 → 164 of 395 on main");

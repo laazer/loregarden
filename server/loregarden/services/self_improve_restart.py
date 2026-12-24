@@ -11,7 +11,6 @@ from loregarden.models.domain import (
     OrchestrationDriver,
     OrchestrationRun,
     OrchestrationRunStatus,
-    RunStatus,
     StageStatus,
     Ticket,
     Workspace,
@@ -20,6 +19,7 @@ from loregarden.models.domain.status_groups import IN_PROGRESS_RUN_STATUSES
 from loregarden.services.drain import begin_drain, end_drain, wait_for_quiescence
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.reload_sentinel import RELOAD_SENTINEL, SELF_IMPROVE_WORKSPACE
+from loregarden.services.reload_survivors import CutShort, work_a_restart_cuts_short
 from loregarden.services.runs.run_concurrency import (
     ORCHESTRATION_LEASE,
     orchestration_lease_expired,
@@ -28,7 +28,6 @@ from loregarden.services.runs.run_lease import run_has_renewer
 from loregarden.services.runs.run_service import fail_stale_handoff_runs
 from loregarden.services.studio_routing import is_agentless_stage
 from loregarden.services.tree_publish_claims import claims_here
-from loregarden.services.triage_service import TRIAGE_AGENT_ID
 from sqlmodel import Session, col, select
 
 
@@ -74,43 +73,6 @@ def _workspace_or_error(session: Session, workspace_slug: str) -> Workspace:
     if not workspace:
         raise UnknownWorkspaceSlug(workspace_slug)
     return workspace
-
-
-def _cannot_yield(runs: list[AgentRun], orchestrations: list[OrchestrationRun]) -> list[str]:
-    """In-flight work that holding new work back would not bring to a stop.
-
-    A prompt waits on a person, and a terminal agent answers to its own session:
-    either can outlast any hold (`reload_hold`).
-
-    An interactive chat turn is the third, and the one that deadlocked the
-    lanes: a hold reaches lane entries and driven tickets, and a chat turn is
-    neither. On 2026-12-13 a Drive turn of init-tinkercg-build-1 was the only
-    in-flight work the watcher could see for 40 minutes; it held every lane
-    behind `RELOAD_HOLD_REASON` while the Drive thread -- woken by the stall it
-    was itself causing -- started another turn, and another. Holding for a turn
-    no hold stops idles the lanes for nothing.
-    """
-    reasons = [
-        f"{run.run_code} waits for a person's approval"
-        for run in runs
-        if run.status is RunStatus.AWAITING_PERMISSION
-    ]
-    reasons += [
-        f"{run.run_code} is an interactive chat turn"
-        for run in runs
-        if run.agent_id == TRIAGE_AGENT_ID
-    ]
-    reasons += [
-        f"{run.run_code} runs outside this server"
-        for run in runs
-        if not run_has_renewer(run) or run.handoff_accepted_at is not None
-    ]
-    reasons += [
-        f"{run.run_code} is driven from outside this server ({run.driver.value})"
-        for run in orchestrations
-        if run.driver is not OrchestrationDriver.BUILTIN_AUTOPILOT
-    ]
-    return reasons
 
 
 def _last_heard(row: AgentRun | OrchestrationRun) -> datetime | None:
@@ -275,9 +237,17 @@ def _in_flight_state(session: Session) -> dict:
     if tree_publishes:
         blockers.append("tree_publishes")
 
+    cut_short = work_a_restart_cuts_short(
+        session,
+        runs=active_agent_runs,
+        orchestrations=active_orchestrations,
+        tickets=running_workflow_tickets,
+        tree_publishes=tree_publishes,
+    )
     return {
         "blockers": blockers,
-        "cannot_yield": _cannot_yield(active_agent_runs, active_orchestrations),
+        "all_survive": not cut_short,
+        "waiting_on": _waiting_on(session, cut_short),
         "not_waited_on": _not_waited_on(silent_runs, silent_orchestrations),
         "active_agent_runs": [
             {
@@ -308,6 +278,34 @@ def _in_flight_state(session: Session) -> dict:
         ],
         "tree_publishes": tree_publishes,
     }
+
+
+def _waiting_on(session: Session, cut_short: CutShort) -> list[dict]:
+    """That work as a person names it: one line per ticket, and one for chat turns.
+
+    A ticket's publish outranks its stage, and its stage outranks a bare run or
+    driver: the first is the most exact thing to say about it.
+    """
+    doing: dict[str, str] = {}
+    for publish in cut_short.tree_publishes:
+        doing.setdefault(publish["root_id"], "publishing")
+    for ticket in cut_short.tickets:
+        doing.setdefault(ticket.id, f"at {ticket.workflow_stage_key}")
+    for run in cut_short.runs:
+        if run.ticket_id:
+            doing.setdefault(run.ticket_id, f"at {run.stage_key}" if run.stage_key else "running")
+    for orch in cut_short.orchestrations:
+        if orch.ticket_id:
+            doing.setdefault(orch.ticket_id, "between stages")
+    lines = []
+    for ticket_id, what in doing.items():
+        ticket = session.get(Ticket, ticket_id)
+        name = ticket.external_id if ticket is not None else ticket_id
+        lines.append({"ticket_id": ticket_id, "external_id": name, "doing": what})
+    if loose := sum(1 for run in cut_short.runs if not run.ticket_id):
+        turns = "a chat turn" if loose == 1 else f"{loose} chat turns"
+        lines.append({"ticket_id": "", "external_id": "", "doing": turns})
+    return lines
 
 
 def _tree_publishes(session: Session) -> list[dict]:

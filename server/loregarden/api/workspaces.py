@@ -20,6 +20,7 @@ from loregarden.services.cli_settings import (
     workspace_cli_settings,
 )
 from loregarden.services.codex_model_availability import require_available_codex_model
+from loregarden.services.dev_preview import PreviewStatus
 from loregarden.services.operations import OperationId
 from loregarden.services.runtime_options import runtime_options_payload
 from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
@@ -117,6 +118,14 @@ def restore_workspace(slug: str, session: Session = Depends(get_session)) -> dic
         session.commit()
         session.refresh(ws)
     return _summary(session, ws)
+
+
+@router.get("/{slug}/preview")
+def get_workspace_preview(slug: str, session: Session = Depends(get_session)) -> PreviewStatus:
+    """Whether the workspace's own dev server, named in its preview.yaml, answers."""
+    return run_rest_operation(
+        session, OperationId.WORKSPACE_PREVIEW_STATUS, {"workspace_slug": slug}
+    )
 
 
 @router.get("/runtime-options")

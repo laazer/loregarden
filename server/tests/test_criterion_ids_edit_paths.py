@@ -8,11 +8,13 @@ reads as "reworded since proven" instead of disappearing into "no proof".
 
 from __future__ import annotations
 
+import json
+
 import pytest
 from loregarden.api.tickets import TicketPatchRequest
 from loregarden.mcp.ticket_edit_tools import normalize_update_ticket_args
 from loregarden.mcp.tool_args import coerce_optional_bool
-from loregarden.mcp.tools import TOOL_DEFINITIONS
+from loregarden.mcp.tools import TOOL_DEFINITIONS, execute_tool
 from loregarden.models.domain import Ticket, UpdateTicketRequest
 from loregarden.services.acceptance_criteria import load_criteria
 from loregarden.services.criterion_ids import load_ids
@@ -110,6 +112,57 @@ def test_a_blank_row_drops_its_id_with_it(db_session, ticket):
 
     assert load_criteria(ticket.acceptance_criteria_json) == [B, REWORDED]
     assert _ids(db_session, ticket) == [b_id, a_id]
+
+
+def _mcp_edit(session: Session, ticket: Ticket, **args) -> None:
+    """The real MCP path, argument normalisation included."""
+    execute_tool(session, "loregarden_update_ticket", {"ticket_id": ticket.id, **args})
+
+
+@pytest.mark.parametrize("encode", [list, json.dumps], ids=["list", "json-string"])
+@pytest.mark.parametrize("new_id", ["", None], ids=["blank", "null"])
+def test_mcp_keeps_a_reworded_criterion_s_id_and_gives_a_blank_one_a_fresh_id(
+    db_session, ticket, encode, new_id
+):
+    a_id, b_id = _ids(db_session, ticket)
+
+    _mcp_edit(
+        db_session,
+        ticket,
+        acceptance_criteria=encode([REWORDED, "A third criterion", B]),
+        acceptance_criterion_ids=encode([a_id, new_id, b_id]),
+    )
+
+    first, fresh, last = _ids(db_session, ticket)
+    assert (first, last) == (a_id, b_id)
+    assert fresh and fresh not in (a_id, b_id)
+    assert load_criteria(ticket.acceptance_criteria_json) == [REWORDED, "A third criterion", B]
+
+
+@pytest.mark.parametrize("encode", [list, json.dumps], ids=["list", "json-string"])
+@pytest.mark.parametrize("blank_row_id", ["", "keeps-its-own"], ids=["no-id", "with-id"])
+def test_mcp_drops_a_blank_criterion_together_with_its_id(db_session, ticket, encode, blank_row_id):
+    a_id, b_id = _ids(db_session, ticket)
+
+    _mcp_edit(
+        db_session,
+        ticket,
+        acceptance_criteria=encode(["  ", B, REWORDED]),
+        acceptance_criterion_ids=encode([blank_row_id, b_id, a_id]),
+    )
+
+    assert load_criteria(ticket.acceptance_criteria_json) == [B, REWORDED]
+    assert _ids(db_session, ticket) == [b_id, a_id]
+
+
+def test_mcp_still_drops_blanks_from_the_other_lists(db_session, ticket):
+    _mcp_edit(
+        db_session, ticket, acceptance_criteria=[A, "", B], out_of_scope=["", "Dark mode — later"]
+    )
+
+    db_session.refresh(ticket)
+    assert load_criteria(ticket.acceptance_criteria_json) == [A, B]
+    assert json.loads(ticket.out_of_scope_json) == ["Dark mode — later"]
 
 
 @pytest.mark.parametrize(

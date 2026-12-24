@@ -25,6 +25,7 @@ from loregarden.models.domain import (
     AgentRun,
     Approval,
     ApprovalKind,
+    ApprovalStatus,
     BlockKind,
     DoctorCheck,
     DoctorFinding,
@@ -41,10 +42,12 @@ from loregarden.models.domain import (
     WorkflowTemplate,
     Workspace,
 )
-from loregarden.services import workspace_readiness
+from loregarden.models.domain.enums import utcnow
+from loregarden.services import workspace_hold_invariant, workspace_readiness
 from loregarden.services.autopilot_retry import retry_reason
 from loregarden.services.doctor import CHECKS, run_checks
 from loregarden.services.invariant_registry import INVARIANTS
+from loregarden.services.invariants import run_invariant
 from loregarden.services.orchestration_profile import GatesConfig, OrchestrationProfile
 from loregarden.services.queue_repair import resolve_repair_route
 from loregarden.services.readiness_gate import block_if_unready
@@ -743,9 +746,71 @@ def test_a_block_that_is_not_a_workspace_hold_is_not_reported(
     assert stale_workspace_holds(db_session) == []
 
 
-def test_the_stale_hold_invariant_is_registered_report_only():
+def _held_then_declared(session: Session, tmp_path: Path) -> Ticket:
+    """A ticket the real writer held for a missing instance file, which then arrives."""
+    repo = _git_init(tmp_path / "repo")
+    ticket = _ticket(session, _workspace(session, str(repo)), done=("ui-design",))
+    assert _hold(session, ticket) is True
+    assert _cards(session, ticket)[0].status is ApprovalStatus.PENDING
+    _declare_instance(repo)
+    return ticket
+
+
+@pytest.fixture(name="surface_named")
+def surface_named_fixture():
+    with patch.object(workspace_readiness, "latest_ux_answers") as answers:
+        answers.return_value.no_change_reason = ""
+        yield
+
+
+@pytest.fixture(name="scheduled")
+def scheduled_fixture():
+    """The drives a repair would start, recorded instead of run."""
+    with patch.object(workspace_hold_invariant, "schedule_interrupted_resumes") as schedule:
+        yield schedule
+
+
+def test_a_hold_whose_gap_closes_resumes_the_drive_it_interrupted(
+    db_session: Session, tmp_path: Path, gates, surface_named, scheduled
+):
+    """lmkr-muse-build-93, 2026-12-23: its file landed three minutes after the hold."""
+    ticket = _held_then_declared(db_session, tmp_path)
+
+    check = run_invariant(db_session, WORKSPACE_HOLDS_NAME_A_LIVE_GAP)
+
+    assert (check.found, check.repaired) == (1, 1)
+    db_session.refresh(ticket)
+    assert ticket.state is TicketState.IN_PROGRESS
+    assert ticket.blocking_issues == ""
+    (card,) = _cards(db_session, ticket)
+    db_session.refresh(card)
+    assert card.status is not ApprovalStatus.PENDING
+    (requests,) = scheduled.call_args.args
+    assert [request.ticket_id for request in requests] == [ticket.id]
+    assert run_invariant(db_session, WORKSPACE_HOLDS_NAME_A_LIVE_GAP).found == 0
+
+
+def test_a_held_ticket_whose_drive_a_person_cancelled_is_left_blocked(
+    db_session: Session, tmp_path: Path, gates, surface_named, scheduled
+):
+    ticket = _held_then_declared(db_session, tmp_path)
+    run = db_session.exec(
+        select(OrchestrationRun).where(OrchestrationRun.ticket_id == ticket.id)
+    ).one()
+    run.cancel_requested_at = utcnow()
+    db_session.add(run)
+    db_session.commit()
+
+    assert run_invariant(db_session, WORKSPACE_HOLDS_NAME_A_LIVE_GAP).found == 0
+
+    db_session.refresh(ticket)
+    assert ticket.state is TicketState.BLOCKED
+    scheduled.assert_not_called()
+
+
+def test_the_stale_hold_invariant_is_registered_with_its_repair():
     assert WORKSPACE_HOLDS_NAME_A_LIVE_GAP in INVARIANTS
-    assert WORKSPACE_HOLDS_NAME_A_LIVE_GAP.repair is None
+    assert WORKSPACE_HOLDS_NAME_A_LIVE_GAP.repair is not None
 
 
 # ---- lg-workflow-integrity-3261: a stage dispatched again into a missing repo ------

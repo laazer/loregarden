@@ -21,6 +21,8 @@ from unittest import mock
 import pytest
 from loregarden.models.domain import OrchestrationRun, OrchestrationRunStatus
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
+from loregarden.services.runs.run_concurrency import find_active_orchestration_run
+from loregarden.services.start_keys import run_for_key
 from loregarden.services.work_admission import OrchestrationStart, start_orchestration_admitted
 from sqlmodel import Session, col, select
 from tests.factories import make_workspace_ticket
@@ -136,3 +138,59 @@ def test_a_start_that_raised_holds_no_key(db_session: Session):
     # The claim the start was made for is abandoned, not left QUEUED — a live
     # claim would block every later start of this ticket.
     assert [r.status for r in _runs(db_session, ticket.id)] == [OrchestrationRunStatus.FAILED]
+
+
+def _start_builtin(session: Session, ticket_id: str, key: str):
+    """A builtin start, with the hand-off to the detached worker patched out.
+
+    Every test above passes `driver="external_mcp"`, which returns a RUNNING
+    run synchronously and never reaches the detached path. This one is the
+    builtin driver on purpose (lg-milestone-that-776 criterion 4): after the
+    detach, a builtin start returns a QUEUED claim, and the keys and lookups a
+    disconnected caller has left to find it again must work on that claim —
+    before any worker has adopted it.
+
+    The scheduler is patched rather than left to the autouse
+    `LOREGARDEN_SYNC_ORCHESTRATION` (`conftest.py:272`), which would run the
+    whole pipeline inline inside the start: the run would be SUCCEEDED by the
+    time it is asserted on, and the window this test is about would never
+    exist.
+    """
+    svc = OrchestrationCallbackService(session)
+    with mock.patch("loregarden.services.detached_orchestration.schedule_orchestration"):
+        return start_orchestration_admitted(
+            session,
+            svc,
+            OrchestrationStart.model_validate(
+                {
+                    "ticket_id": ticket_id,
+                    "driver": "builtin_autopilot",
+                    "idempotency_key": key,
+                }
+            ),
+        )
+
+
+def test_a_detached_builtin_start_is_findable_and_replays_while_still_queued(db_session: Session):
+    """AC4 for the builtin driver: a client that timed out loses nothing.
+
+    The three ways back to the run, all exercised while it is still QUEUED and
+    `started_at` is unset — which is the entire window the old inline start did
+    not have, because it only returned once the pipeline was over.
+    """
+    ticket = make_workspace_ticket(db_session, "idem-detached-1")
+
+    _, first = _start_builtin(db_session, ticket.id, "k")
+    assert first.status is OrchestrationRunStatus.QUEUED
+    assert first.started_at is None
+
+    assert run_for_key(db_session, ticket.id, "k") is not None
+    assert run_for_key(db_session, ticket.id, "k").id == first.id
+    active = find_active_orchestration_run(db_session, ticket.id)
+    assert active is not None and active.id == first.id
+
+    # A second start with the same key replays, rather than claiming a second
+    # lane for a ticket that already holds one.
+    _, second = _start_builtin(db_session, ticket.id, "k")
+    assert second.id == first.id
+    assert len(_runs(db_session, ticket.id)) == 1

@@ -1,5 +1,6 @@
 from pathlib import Path
 from typing import Literal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -34,11 +35,11 @@ def _find_repo_root() -> Path:
 DEFAULT_DATABASE_URL = "sqlite:///data/loregarden.db"
 
 #: How long a landed server change may wait for in-flight work before follow-main
-#: stops waiting for an idle moment and drains toward a reload (`reload_hold`).
+#: stops waiting for a moment that cuts nothing short and drains toward a reload (`reload_hold`).
 FOLLOW_MAIN_DRAIN_AFTER_SECONDS = 7200
 #: How long that drain holds new work back before the reload goes ahead with
 #: whatever is still running, which the next boot's interruption sweep settles.
-FOLLOW_MAIN_DRAIN_SECONDS = 2700
+FOLLOW_MAIN_DRAIN_SECONDS = 600
 #: How long the server may run behind main before the doctor says so.
 FOLLOW_MAIN_BEHIND_WARN_SECONDS = 1800
 #: The longest a workspace's nightly canary is skipped for unchanged pipeline
@@ -162,16 +163,10 @@ class Settings(BaseSettings):
     #: shutdown is worse than the interruption it is trying to avoid. 0 disables
     #: the wait, restoring the pre-drain behaviour of exiting immediately.
     drain_timeout_seconds: float = 20.0
-    #: Reloading onto a landed change while tickets are running (`reload_hold`):
-    #: how long the change waits for the machine to fall idle on its own, how long
-    #: new work is then held back (0 never holds), and how long after a hold that
-    #: did not work before the next.
-    follow_main_hold_after_seconds: float = 600.0
-    follow_main_hold_seconds: float = 2700.0
-    follow_main_hold_cooldown_seconds: float = 7200.0
-    #: The bound on all of that: past `follow_main_drain_after_seconds` behind main
-    #: new work is held whatever is running, and `follow_main_drain_seconds` later
-    #: the server reloads (0 never drains). See the module constants above.
+    #: The bound on waiting to reload onto a landed change (`reload_hold`): past
+    #: `follow_main_drain_after_seconds` behind main new work is held whatever is
+    #: running, and `follow_main_drain_seconds` later the server reloads (0 never
+    #: drains). See the module constants above.
     follow_main_drain_after_seconds: float = FOLLOW_MAIN_DRAIN_AFTER_SECONDS
     follow_main_drain_seconds: float = FOLLOW_MAIN_DRAIN_SECONDS
     follow_main_behind_warn_seconds: float = FOLLOW_MAIN_BEHIND_WARN_SECONDS
@@ -421,6 +416,12 @@ class Settings(BaseSettings):
     # per-summary cap: a per-summary cut would be a second truncation with no
     # reporter.
     ancestor_documents_block_chars: int = 8000
+    #: The operator's time zone, as an IANA name (``America/Los_Angeles``). A
+    #: wait given a bare date wakes when that date begins here, not at UTC
+    #: midnight, which is the evening before for anyone west of UTC. Empty: the
+    #: zone of the machine the server runs on, which for this local control
+    #: plane is the operator's (`services.operator_clock`).
+    operator_timezone: str = ""
 
     @field_validator("repo_root")
     @classmethod
@@ -429,6 +430,20 @@ class Settings(BaseSettings):
         resolves those paths against its own cwd, not the server's: a relative
         root writes run output where the server never reads it."""
         return value.expanduser().resolve()
+
+    @field_validator("operator_timezone")
+    @classmethod
+    def _known_operator_zone(cls, value: str) -> str:
+        """An unknown name would otherwise fail on the first sweep, not at startup."""
+        name = value.strip()
+        if name:
+            try:
+                ZoneInfo(name)
+            except (ZoneInfoNotFoundError, ValueError) as exc:
+                raise ValueError(
+                    f"LOREGARDEN_OPERATOR_TIMEZONE: unknown time zone {name!r}"
+                ) from exc
+        return name
 
     @field_validator("database_url", "memory_sqlite_url", mode="before")
     @classmethod

@@ -1,14 +1,15 @@
 import { useQuery } from "@tanstack/react-query";
+import { useLocation } from "react-router-dom";
 
 import type { DoneLedger, LedgerItem, NodeStatus } from "../../../api/initiativeApi";
 import { api } from "../../../api/client";
 import { planQueryKey } from "../../../hooks/useInitiativePlanner";
+import { isInitiativeDrivePath } from "../../../lib/appNavigation";
 import { DRIVE_TO_DONE_PROMPT } from "../../../lib/dockChatPrompts";
 import { navigateToTicket } from "../../../lib/useAppNavigation";
 import { describeError } from "../../../state/toastStore";
+import { KeepGoing } from "../../initiatives/keepGoing/KeepGoing";
 import { Button } from "../../ui/Button";
-import { DriveControl } from "./DriveControl";
-import { ParallelCapControl } from "./ParallelCapControl";
 import { WorkbenchCard } from "./WorkbenchCard";
 
 /** Tickets named per group before "and N more": a group is a pointer, not a list to read. */
@@ -80,7 +81,15 @@ function LedgerGroups({ ledger }: { ledger: DoneLedger }) {
   );
 }
 
-function InitiativeLedger({ initiativeId, title }: { initiativeId: string; title: string }) {
+function InitiativeLedger({
+  initiativeId,
+  title,
+  showSwitches,
+}: {
+  initiativeId: string;
+  title: string;
+  showSwitches: boolean;
+}) {
   const plan = useQuery({
     queryKey: planQueryKey(initiativeId),
     queryFn: () => api.initiativePlan(initiativeId),
@@ -99,7 +108,6 @@ function InitiativeLedger({ initiativeId, title }: { initiativeId: string; title
     );
   }
   const ledger = plan.data.done_ledger;
-  const autopilot = plan.data.autopilot;
   if (ledger.total === 0) {
     return (
       <p className="chat-side-card-empty">
@@ -123,12 +131,7 @@ function InitiativeLedger({ initiativeId, title }: { initiativeId: string; title
         max={ledger.total}
         aria-label={`${settled(ledger)} of ${ledger.total} work items settled on main`}
       />
-      <p className="chat-wb-note">
-        Autopilot {autopilot.enabled ? "on" : "off"}
-        {autopilot.paused_reason ? ` · paused: ${autopilot.paused_reason}` : ""}
-      </p>
-      <ParallelCapControl initiativeId={initiativeId} autopilot={autopilot} />
-      <DriveControl initiativeId={initiativeId} drive={plan.data.drive} />
+      {showSwitches ? <KeepGoing initiativeId={initiativeId} plan={plan.data} layout="stack" /> : null}
       <LedgerGroups ledger={ledger} />
     </div>
   );
@@ -138,7 +141,8 @@ function InitiativeLedger({ initiativeId, title }: { initiativeId: string; title
  * "How close is this initiative to finished, and what is in the way?" Shown
  * while the chat is focused on one or more initiatives. Finished means on main:
  * a ticket marked done whose work never landed is counted as a gap here, not
- * as progress. Drive to done is the card's one action.
+ * as progress. Asking Baxter to finish it, and the switches for unattended work,
+ * are here too, except on the initiative's Baxter tab, which has its own.
  */
 export function FinishCard({
   initiatives,
@@ -150,6 +154,9 @@ export function FinishCard({
   busy: boolean;
   onDrive: (prompt: string) => void;
 }) {
+  // That page has the switches and the ask above the thread, always in view;
+  // a second set in this panel would only repeat them.
+  const onPage = isInitiativeDrivePath(useLocation().pathname);
   if (!initiatives.length) return null;
   return (
     <WorkbenchCard
@@ -157,16 +164,23 @@ export function FinishCard({
       meta={initiatives.length > 1 ? `${initiatives.length} initiatives` : undefined}
     >
       {initiatives.map((initiative) => (
-        <InitiativeLedger key={initiative.id} initiativeId={initiative.id} title={initiative.title} />
+        <InitiativeLedger
+          key={initiative.id}
+          initiativeId={initiative.id}
+          title={initiative.title}
+          showSwitches={!onPage}
+        />
       ))}
-      <Button
-        variant="primary"
-        disabled={busy}
-        title={busy ? "Baxter is working; this is available when the turn ends" : undefined}
-        onClick={() => onDrive(DRIVE_TO_DONE_PROMPT)}
-      >
-        {busy ? "Baxter is working…" : "Drive to done"}
-      </Button>
+      {onPage ? null : (
+        <Button
+          variant="primary"
+          disabled={busy}
+          title={busy ? "Baxter is working; this is available when the turn ends" : undefined}
+          onClick={() => onDrive(DRIVE_TO_DONE_PROMPT)}
+        >
+          {busy ? "Baxter is working…" : "Ask Baxter to finish this"}
+        </Button>
+      )}
     </WorkbenchCard>
   );
 }

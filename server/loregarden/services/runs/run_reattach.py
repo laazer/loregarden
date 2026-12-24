@@ -27,6 +27,7 @@ from loregarden.models.domain import AgentRun, ProcessState
 from loregarden.models.domain.status_groups import IN_PROGRESS_RUN_STATUSES
 from loregarden.services.process_identity import liveness
 from loregarden.services.runs.run_lease import RENEWAL_INTERVAL_SECONDS, renew_agent_run_lease
+from loregarden.services.runs.run_output_files import paths_for, recorded_exit_status
 from sqlmodel import Session, col, select
 
 logger = logging.getLogger(__name__)
@@ -64,8 +65,31 @@ def surviving_runs(session: Session) -> list[AgentRun]:
     return _in_flight_by_state(session)[ProcessState.ALIVE]
 
 
+def _finished_while_down(run: AgentRun) -> bool:
+    """Whether ``run``'s agent ended with nothing here to read how, and said how.
+
+    Its wrapper wrote the exit code. `finished_at` is a settlement's claim
+    (`run_resupervise._claim_settlement`): one already claimed cannot be claimed
+    again, so sparing it would leave it RUNNING for good.
+    """
+    return (
+        run.agent_transport is not None
+        and run.finished_at is None
+        and recorded_exit_status(paths_for(run.run_code, run.id).rc) is not None
+    )
+
+
+def runs_finished_while_down(session: Session) -> list[AgentRun]:
+    """In-flight runs whose agent finished, and recorded it, with no server to settle it."""
+    gone = _in_flight_by_state(session)[ProcessState.GONE]
+    return [run for run in gone if _finished_while_down(run)]
+
+
 def runs_to_spare(session: Session) -> list[AgentRun]:
-    """In-flight runs a boot reaper must not fail: alive, or not knowably dead.
+    """In-flight runs a boot reaper must not fail: alive, finished, or not knowably dead.
+
+    Finished is `runs_finished_while_down`: failing it would throw away a stage
+    that passed in the minute the server took to come back.
 
     A run whose `ps` could not answer is neither adopted — nothing vouches for
     the process — nor failed, which would be the reaper killing a working
@@ -81,7 +105,8 @@ def runs_to_spare(session: Session) -> list[AgentRun]:
             run.ticket_id,
             run.agent_pid,
         )
-    return grouped[ProcessState.ALIVE] + grouped[ProcessState.UNKNOWN]
+    finished = [run for run in grouped[ProcessState.GONE] if _finished_while_down(run)]
+    return grouped[ProcessState.ALIVE] + grouped[ProcessState.UNKNOWN] + finished
 
 
 def _supervise(run_id: str, interval_seconds: float) -> None:
@@ -110,6 +135,35 @@ def _supervise(run_id: str, interval_seconds: float) -> None:
         )
 
 
+def _start_supervising(run: AgentRun, interval_seconds: float) -> None:
+    threading.Thread(
+        target=_supervise,
+        args=(run.id, interval_seconds),
+        name=f"resupervise-{run.id[:8]}",
+        daemon=True,
+    ).start()
+
+
+def settle_runs_finished_while_down(
+    session: Session, *, interval_seconds: float = RENEWAL_INTERVAL_SECONDS
+) -> list[AgentRun]:
+    """Settle each run that finished during the restart from what it recorded.
+
+    The last step of boot, not the first: settling moves the run and then its
+    stage, and a boot sweep reading between the two would take the stage for
+    stranded. Until then the run is in flight, and `runs_to_spare` keeps it.
+    """
+    finished = runs_finished_while_down(session)
+    for run in finished:
+        logger.warning(
+            "Run %s (ticket %s) finished while the server was restarting; settling it now",
+            run.run_code,
+            run.ticket_id,
+        )
+        _start_supervising(run, interval_seconds)
+    return finished
+
+
 def reattach_surviving_runs(
     session: Session, *, interval_seconds: float = RENEWAL_INTERVAL_SECONDS
 ) -> list[AgentRun]:
@@ -123,14 +177,11 @@ def reattach_surviving_runs(
     un-supervised, so the stage never completed, committed or routed.
     """
     adopted = surviving_runs(session)
+    for run in runs_finished_while_down(session):
+        renew_agent_run_lease(run.id)  # settled at the end of boot; no sweep may expire it first
     for run in adopted:
         renew_agent_run_lease(run.id)
-        threading.Thread(
-            target=_supervise,
-            args=(run.id, interval_seconds),
-            name=f"resupervise-{run.id[:8]}",
-            daemon=True,
-        ).start()
+        _start_supervising(run, interval_seconds)
         logger.info(
             "Reattached run %s (ticket %s, pid %s): its agent outlived the restart",
             run.run_code,

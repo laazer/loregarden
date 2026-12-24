@@ -19,6 +19,8 @@
 import fs from "fs";
 import path from "path";
 
+import { LOOPBACK_HOSTS } from "../primitives/embedUrl";
+
 const CONFIG_PATH = path.resolve(__dirname, "../../../../..", "src-tauri/tauri.conf.json");
 
 function directives(): Map<string, string[]> {
@@ -63,5 +65,23 @@ describe("the desktop shell's CSP admits the web embed", () => {
     // The frame is allowed by naming `frame-src`, never by widening the
     // fallback every other resource type also reads.
     expect(directives().get("default-src")).toEqual(["'self'"]);
+  });
+
+  it("admits http on every loopback host exported by embedUrl.ts (R5)", () => {
+    // Both sides must agree: adding a host to LOOPBACK_HOSTS without adding
+    // `http://<host>:*` to `frame-src` (or vice versa) fails this test.
+    const sources = directives().get("frame-src") ?? [];
+    expect(LOOPBACK_HOSTS.size).toBeGreaterThan(0);
+    for (const host of LOOPBACK_HOSTS) {
+      expect(sources).toContain(`http://${host}:*`);
+    }
+  });
+
+  it("does not widen connect-src for client-side probing (R5 break pass)", () => {
+    // Reachability is probed on the server; connect-src must stay scoped to 'self' and 127.0.0.1.
+    const sources = directives().get("connect-src") ?? [];
+    expect(sources).not.toContain("*");
+    expect(sources).not.toContain("http:");
+    expect(sources).not.toContain("https:");
   });
 });

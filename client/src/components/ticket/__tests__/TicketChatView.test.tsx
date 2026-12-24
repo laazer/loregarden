@@ -151,7 +151,7 @@ it("floats the ticket's own cards beside its thread, Finish first", async () => 
 it("sends the drive go-ahead to this ticket's own thread", async () => {
   renderView();
 
-  fireEvent.click(await screen.findByRole("button", { name: "Drive to done" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Ask Baxter to finish this" }));
 
   await waitFor(() =>
     expect(mockApi.sendTriageMessage).toHaveBeenCalledWith("t1", DRIVE_TICKET_TO_DONE_PROMPT, expect.anything()),
@@ -213,4 +213,27 @@ it("asks a posted question once: its card in the thread, not again in the traili
   const asking = await screen.findByRole("region", { name: "Agent is asking" });
   expect(within(asking).getByText("Gate — Implement")).toBeInTheDocument();
   expect(within(asking).queryByText("Assumed — Save button")).not.toBeInTheDocument();
+  expect(within(asking).getByRole("button", { name: "Open in Review" })).toBeInTheDocument();
+});
+
+it("sends a message typed while the thread waits on background work", async () => {
+  mockApi.triage.mockResolvedValue({
+    messages: [{ id: "m1", role: "user", content: "push it", created_at: "2026-12-01T00:00:00Z" }],
+    run_status: "waiting",
+    wait: null,
+  } as never);
+  renderView();
+  await screen.findByRole("button", { name: "Stop" });
+
+  const box = screen.getByRole("textbox");
+  fireEvent.change(box, { target: { value: "is this stuck?" } });
+  fireEvent.keyDown(box, { key: "Enter" });
+
+  await waitFor(() =>
+    expect(mockApi.sendTriageMessage).toHaveBeenCalledWith(
+      "t1",
+      "is this stuck?",
+      expect.objectContaining({ queue_if_busy: true }),
+    ),
+  );
 });

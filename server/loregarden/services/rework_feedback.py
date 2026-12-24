@@ -66,6 +66,10 @@ REWORK_BUDGET_RESET_KIND = ReworkArtifactKind.BUDGET_RESET
 MAX_REWORK_REROUTES = 3
 
 
+#: `given_by` on a round a person wrote while resolving a gate.
+GIVEN_BY_PERSON = "person"
+
+
 def rework_feedback_artifact_title(target_stage: str) -> str:
     """Deterministic title so the ledger for one target is countable and
     distinct from unrelated ``context`` artifacts.
@@ -115,8 +119,13 @@ def record_rework_feedback(
     context: str,
     run_id: str | None = None,
     handoff_to: str = "",
+    given_by: str = "",
 ) -> None:
     """Append one round of rework feedback for ``target_stage``.
+
+    ``given_by`` is `GIVEN_BY_PERSON` for a note typed at a gate. The re-run
+    agent reads it like any other round; the budget does not charge it, because
+    the cap bounds agents bouncing work between themselves.
 
     ``handoff_to`` marks the round as a hand-off to a sibling agent of the same
     stage rather than a rejection; `rework_reroute_count` does not charge it to
@@ -143,6 +152,7 @@ def record_rework_feedback(
             content_json=json.dumps(
                 {"from_stage": from_stage, "target_stage": target_stage, "context": context}
                 | ({"handoff_to": handoff_to} if handoff_to else {})
+                | ({"given_by": given_by} if given_by else {})
             ),
         )
     )
@@ -167,8 +177,13 @@ def _handoff_to(artifact: Artifact) -> str:
     return _field(artifact, "handoff_to")
 
 
+def given_by_person(artifact: Artifact) -> bool:
+    """Whether a rework round is a person's own note, which no budget charges."""
+    return artifact.kind == REWORK_FEEDBACK_KIND and _field(artifact, "given_by") == GIVEN_BY_PERSON
+
+
 def _charged(entries: list[Artifact]) -> list[Artifact]:
-    """The rounds that count against the budget: all but the free hand-offs.
+    """The rounds that count against the budget: all but a person's and the free hand-offs.
 
     A hand-off is free when it is the first since the budget began, or the tree
     moved since the hand-off before it. A full-stack ticket goes frontend →
@@ -181,6 +196,8 @@ def _charged(entries: list[Artifact]) -> list[Artifact]:
     charged: list[Artifact] = []
     last_handoff_sha: str | None = None
     for entry in entries:
+        if given_by_person(entry):
+            continue
         if _handoff_to(entry):
             free = last_handoff_sha is None or (
                 bool(entry.commit_sha) and entry.commit_sha != last_handoff_sha

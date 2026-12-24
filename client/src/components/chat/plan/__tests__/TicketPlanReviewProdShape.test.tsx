@@ -42,6 +42,16 @@ function renderAtVolume(items = planReviewDraft()) {
   );
 }
 
+/**
+ * The workspace filter, found by role. `getByLabelText` reads `.labels` on every
+ * labelable element in the document, and jsdom answers each read by walking the
+ * whole tree: with 334 row checkboxes that is quadratic, 1.4 s on an idle
+ * machine and past the 20 s test timeout on a loaded one. By role it is 65 ms.
+ */
+function workspaceFilter(): HTMLElement {
+  return screen.getByRole("combobox", { name: /^Workspace/i });
+}
+
 describe("the scenario the pane is rendered over", () => {
   const items = planReviewDraft();
 
@@ -134,7 +144,7 @@ describe("the pane at that volume", () => {
     const user = userEvent.setup();
     const { container } = renderAtVolume();
 
-    await user.selectOptions(screen.getByLabelText(/Workspace/i), "tinkercg");
+    await user.selectOptions(workspaceFilter(), "tinkercg");
 
     expect(container.querySelectorAll("tbody tr[data-ref]").length).toBe(
       MEASURED.byWorkspace.tinkercg,
@@ -147,7 +157,7 @@ describe("the pane at that volume", () => {
     const user = userEvent.setup();
     const { container } = renderAtVolume();
 
-    await user.selectOptions(screen.getByLabelText(/Workspace/i), "tinkercg");
+    await user.selectOptions(workspaceFilter(), "tinkercg");
 
     expect(findUsabilityProblems(container)).toEqual([]);
   });

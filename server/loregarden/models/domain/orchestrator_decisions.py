@@ -102,13 +102,22 @@ class OrchestratorDecision(StrEnum):
     #: before writing any, so it was linked to wait for that sibling rather
     #: than parked for a person (`sibling_overlap_order`).
     ORDERED_AFTER_OVERLAPPING_SIBLING = "ordered_after_overlapping_sibling"
-    #: A held or parked ticket's prerequisites all landed, so it was resumed.
+    #: A ticket sent back to planning stopped waiting for the siblings only its
+    #: last plan overlapped; the new plan orders it afresh (`replaced_plan`).
+    DROPPED_REPLACED_PLAN_WAITS = "dropped_replaced_plan_waits"
+    #: A ticket stopped waiting for siblings it shares no named file with, or
+    #: that are blocked or parked (`overlap_holds`).
+    DROPPED_OVERLAP_WAITS = "dropped_overlap_waits"
+    #: Nothing a held or parked ticket waited on holds it any more, so it was
+    #: resumed: its prerequisites landed, or the waits were dropped.
     RELEASED_ON_PREREQUISITES = "released_on_prerequisites"
     #: A parked ticket's dated wait came due, so it went back to the backlog.
     #: Nothing was started: whatever picks up ready work finds it (lg-living-map-3461).
     WOKE_ON_DATE = "woke_on_date"
     #: A parked ticket's awaited ticket is done, so it went back to the backlog.
     WOKE_ON_AWAITED_TICKET = "woke_on_awaited_ticket"
+    #: A person woke a parked ticket before its wait arrived (the Waiting page).
+    WOKEN_BY_PERSON = "woken_by_person"
     #: A blocked ticket was deferred: it stays blocked, and its dependents
     #: proceed without it (`ticket_deferral`).
     TICKET_DEFERRED = "ticket_deferred"

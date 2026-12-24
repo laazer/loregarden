@@ -413,6 +413,7 @@ export function useBaxterChatSessionAt(
       isRunStatusBusy(snapshot.data?.run_status) ||
       sendMessage.isPending ||
       sendInNewChat.isPending,
+    isSending: sendMessage.isPending || sendInNewChat.isPending,
     runStatus: snapshot.data?.run_status,
     wait: snapshot.data?.wait ?? null,
     activeTurnId: snapshot.data?.active_turn_id ?? null,

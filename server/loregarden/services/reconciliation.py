@@ -139,6 +139,7 @@ from loregarden.services.invariant_registry import (
     NO_TICKET_DEPENDS_ON_AN_ANCESTOR,
     NO_TICKET_IS_BLOCKED_BY_A_LIVE_RUN,
     NO_TICKET_IS_BLOCKED_BY_A_REFUSED_LAUNCH,
+    NO_TICKET_IS_HELD_BY_A_REPLACED_PLAN,
     NO_TICKET_IS_STRANDED_BY_A_REFUSED_OVERLAP_WAIT,
     NO_TWO_PUSHES_OF_ONE_REF_RUN_TWO_SUITES,
     NO_WAIT_LOOP_THROUGH_A_PARENT,
@@ -146,6 +147,7 @@ from loregarden.services.invariant_registry import (
     ONE_WAITING_ENTRY_PER_TICKET,
     ORCHESTRATIONS_NAME_THEIR_STAGE,
     ORPHANED_SYMBOL_MAP_PARTITION,
+    OVERLAP_WAITS_STAND_ON_A_SHARED_FILE,
     PARENTS_CLOSE_WITH_THEIR_OWN_WORK,
     PARENTS_RUN_THEIR_OWED_GATE,
     PARKED_GATES_ARE_SIGNED_WHEN_THE_RULE_ALLOWS,
@@ -159,6 +161,7 @@ from loregarden.services.invariant_registry import (
     QUEUED_ENTRIES_NAME_THE_CURRENT_HEAD,
     QUEUED_OVERRIDES_APPLY,
     REFUSED_LANDINGS_WAIT_FOR_A_CHANGE,
+    REJECTED_GATES_WAIT_ON_A_PERSON,
     RELEASES_LEAVE_NO_PARKED_CHECKOUT,
     RELOAD_SENTINEL_STAYS_IN_LOREGARDEN,
     REQUEUED_BLOCKS_LEAVE_NO_DECISION_CARD,
@@ -459,6 +462,8 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # A parked ticket a build older than the wait guard parked, or a raw write,
     # gets a not-recorded wait, so the Waiting page lists it (lg-living-map-3460).
     _invariant(PARKED_TICKETS_HAVE_AN_OPEN_WAIT),
+    # A gate rejected under a drive that then ended: its rework waits on a person.
+    _invariant(REJECTED_GATES_WAIT_ON_A_PERSON),
     # A parked ticket whose wake date passed, or whose awaited ticket is done,
     # goes back to the backlog; it starts nothing (lg-living-map-3461).
     SweepStep("wake_due_waits", wake_due_waits),
@@ -576,6 +581,10 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # The mark comes first, so a park seen waiting in this pass is releasable in
     # a later one; last overall, so every settler and landing above has run.
     SweepStep("mark_parked_waits", mark_parked_waits),
+    # Before the resume: a ticket held only by the plan it is replacing.
+    _invariant(NO_TICKET_IS_HELD_BY_A_REPLACED_PLAN),
+    # And one held over a folder, or by a sibling that has since stopped.
+    _invariant(OVERLAP_WAITS_STAND_ON_A_SHARED_FILE),
     _invariant(HELD_TICKETS_RESUME),
     _invariant(UNDECIDED_FINDINGS_DO_NOT_RUN),
     _invariant(CLOSED_TICKETS_TAKE_NO_ANSWERS),
@@ -759,8 +768,9 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # multi-megabyte transcripts, 50 rows a pass (lg-workflow-integrity-3066).
     _invariant(STORED_TRANSCRIPTS_ARE_BOUNDED, at_startup=False),
     # A ticket the workspace readiness check holds for a gap it no longer finds:
-    # nothing re-asks once the file lands (lg-intervention-guards-3027). Report-only.
-    _invariant(WORKSPACE_HOLDS_NAME_A_LIVE_GAP),
+    # nothing re-asks once the file lands, so it is resumed here
+    # (lg-intervention-guards-3027). Not at startup: it may fetch the base.
+    _invariant(WORKSPACE_HOLDS_NAME_A_LIVE_GAP, at_startup=False),
     # A stage dispatched again into a missing repo path: the hold above it should
     # have refused it (lg-workflow-integrity-3261). Report-only.
     _invariant(NO_STAGE_IS_REDISPATCHED_INTO_A_MISSING_REPO),

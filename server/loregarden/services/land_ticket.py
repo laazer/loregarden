@@ -26,7 +26,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
-from loregarden.models.domain import Ticket, Workspace
+from loregarden.models.domain import GateOutcome, Ticket, Workspace
 from loregarden.services.branch_names import resolve_ticket_branch
 from loregarden.services.canary_guard import canary_refusal
 from loregarden.services.git.git_automation_config import (
@@ -52,6 +52,7 @@ from loregarden.services.land_verification import (
     VerifyOutcome,
     current_inputs,
     land_verifier,
+    verdict_words,
 )
 from loregarden.services.landing_carried_work import empty_landing
 from loregarden.services.landing_race import (
@@ -457,18 +458,27 @@ def _refusal_standing(
     )
     if standing is None:
         return None
+    # The verdict leads: the teaser shows the first line, and "never ran" and
+    # "failed" go to different people (lg-build-verification-2758).
+    verdict = verdict_words(standing.outcome).capitalize()
+    remedy = (
+        "Fix what kept the suite from running (its output says what); the landing is "
+        "retried once any of those changes, or after the unavailable window."
+        if standing.outcome is GateOutcome.UNAVAILABLE
+        else "Commit a fix to the branch (or change whichever of those was wrong) and land "
+        "again; re-running the suite on the same inputs cannot answer differently."
+    )
     return LandResult(
         ok=False,
         branch=branch,
         target=target,
         detail=(
-            f"Land verification already refused {branch} at {source_sha[:12]} onto {target} at "
-            f"{target_sha[:12]}, and nothing it ran on has changed since: neither tip, nor the "
-            "verify commands, the fix-coverage record, the worktree setup, loregarden's tree "
-            "preparation, the primary checkout's installs or the machine's tools. Its output is "
-            "the latest Land verification receipt on the Outputs tab. Commit a fix to the "
-            "branch (or change whichever of those was wrong) and land again; re-running the "
-            "suite on the same inputs cannot answer differently."
+            f"{verdict}: land verification already refused {branch} at {source_sha[:12]} onto "
+            f"{target} at {target_sha[:12]}, and nothing it ran on has changed since: neither "
+            "tip, nor the verify commands, the fix-coverage record, the worktree setup, "
+            "loregarden's tree preparation, the primary checkout's installs or the machine's "
+            "tools. Its output is the latest Land verification receipt on the Outputs tab. "
+            f"{remedy}"
         ),
         verification_refusal=_standing_verdict(standing),
     )

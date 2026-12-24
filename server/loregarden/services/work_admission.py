@@ -5,8 +5,8 @@ same three beats — reserve a slot, start the work, bind the slot to it or give
 it back — and inlining that twice pushed `tools.py` past the organization
 gate's line cap and its own statement cap. They differ in one place: a stage
 binds to what `start` produced, an orchestration claims its run and binds to
-it before `start`, because the builtin driver does not return until the run
-is over.
+it before `start`, because the work is handed to a detached worker and there is
+nothing to read back when the start returns (`services.detached_orchestration`).
 
 See `services.queue_admission` for why the gate exists: these tools used to
 reach the orchestrator directly, so an agent with MCP access could start
@@ -26,7 +26,7 @@ from loregarden.models.domain import (
     OrchestrationRunStatus,
     Ticket,
 )
-from loregarden.services.builtin_orchestrator import BuiltinOrchestrator
+from loregarden.services.detached_orchestration import claim_for_start, start_detached
 from loregarden.services.orchestration_profile import resolve_orchestration_profile
 from loregarden.services.queue_admission import QueueAdmissionService, Reservation
 from loregarden.services.queue_waiting import place_in_line
@@ -248,24 +248,25 @@ def start_orchestration_admitted(
         return reservation, None
 
     # Claimed and bound *before* the work starts, not after it returns. The
-    # builtin driver runs the whole pipeline inside `execute`, so binding on
+    # builtin driver once ran the whole pipeline inside `execute`, so binding on
     # return bound to a finished run: for the life of the orchestration the
     # slot named nothing, the board drew a lane busy with nothing in it, and
     # the reclaim sweep would have handed the lane to a second ticket (775).
-    # `start_orchestration_run` adopts the claim on either driver.
+    # Detached, there is nothing to read back at all — the worker adopts this
+    # claim through `start_orchestration_run`, on either driver.
     claim_options = {
         **run_options,
         "stop_at_stage_key": start.stop_at_stage_key or "",
         "timeout_override_seconds": start.timeout_seconds,
-        # With the claim, not once the start returns: the builtin driver returns
-        # when the pipeline is over, and until then a retry could not find the
-        # run it was retrying (lg-workflow-integrity-2797). A claim that fails
+        # With the claim, not once the start returns: the start returns before
+        # the pipeline has begun, and a retry must find the run it is retrying
+        # from the claim on (lg-workflow-integrity-2797). A claim that fails
         # unstarted gives the key back (`start_keys.release_unstarted`).
         "idempotency_key": idempotency_key,
     }
     try:
-        claim = svc.claim_orchestration_run(
-            ticket, driver=driver, profile_slug=profile.slug, **claim_options
+        claim = claim_for_start(
+            session, ticket, driver=driver, profile_slug=profile.slug, **claim_options
         )
     except (OrchestrationAlreadyRunning, IntegrityError):
         # Another start of this ticket claimed since the lookups above: the same
@@ -280,9 +281,18 @@ def start_orchestration_admitted(
 
     def _start() -> OrchestrationRun:
         if driver == OrchestrationDriver.BUILTIN_AUTOPILOT:
-            return BuiltinOrchestrator(session).execute(
+            # The claim goes to a detached worker and comes straight back. The
+            # builtin driver used to run the whole pipeline here, so this call
+            # did not return until the orchestration was over — hours on a
+            # request handler, with the caller's own timeout as the only
+            # boundary. `start_orchestration_run` adopts the claim on the
+            # worker; until it does the claim stays QUEUED, holding its lane.
+            return start_detached(
+                session,
                 ticket,
-                profile,
+                claim=claim,
+                driver=driver,
+                idempotency_key=idempotency_key,
                 max_stages=start.max_stages,
                 stop_at_stage_key=start.stop_at_stage_key,
                 timeout_seconds=start.timeout_seconds,

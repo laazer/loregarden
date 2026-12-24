@@ -19,6 +19,8 @@ export type AppPage =
   | "machine"
   | "branch-triage"
   | "review"
+  /** What is scheduled and what is waiting, on what, and when to look again (lg-living-map-3462). */
+  | "schedule"
   | "mcp"
   | "memory"
   | "workspaces";
@@ -87,6 +89,7 @@ const PAGE_PATHS: Record<AppPage, string> = {
   machine: "/machine",
   "branch-triage": "/branch-triage",
   review: "/review",
+  schedule: "/schedule",
   mcp: "/mcp",
   memory: "/memory",
   workspaces: "/workspaces",
@@ -474,6 +477,7 @@ export function pageFromPath(pathname: string): AppPage {
     return "branch-triage";
   }
   if (pathname === "/review" || pathname.startsWith("/review/")) return "review";
+  if (pathname === "/schedule") return "schedule";
   if (pathname === "/mcp" || pathname.startsWith("/mcp/")) return "mcp";
   if (pathname === "/memory" || pathname.startsWith("/memory/")) return "memory";
   if (pathname === "/knowledge" || pathname.startsWith("/knowledge/")) return "memory";

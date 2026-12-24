@@ -18,12 +18,11 @@ On each CI poll tick, for the server's own checkout only, `follow_main`:
    first and keeps the old one serving if that fails, which the doctor's
    `dev_server_reload` check reports.
 
-A pull that changes `server/` and every reload wait until no agent run, stage
-or orchestration is in flight, so neither the venv nor the process changes under
-running work. One that has waited a while holds new work back, for a limited time,
-so that moment comes (`reload_hold`); one that has waited past
-`follow_main_drain_after_seconds` drains and then reloads anyway, so the server
-reaches main within a bound however busy the machine is. Each outcome is written beside the supervisor's status and read
+A pull that changes `server/` and every reload wait until nothing is in flight that
+a restart would cut short (`reload_survivors`): an agent the next boot adopts is
+not waited for. Nothing is held back meanwhile. One that has waited past
+`follow_main_drain_after_seconds` drains and then reloads anyway (`reload_hold`), so
+the server reaches main within a bound however busy the machine is. Each outcome is written beside the supervisor's status and read
 by the doctor's `server_follows_main` check; a stuck one is also a tick error,
 which the CI poll logs when it starts and when it clears.
 
@@ -140,6 +139,7 @@ def follow_main(session: Session, workspace: Workspace) -> FollowStatus:
         head=status.head,
         at=at,
         waiting_since=_waiting_since(repo, status.state, at),
+        waiting_on=status.waiting_on,
     )
     _record(repo, status)
     return status
@@ -246,6 +246,7 @@ def _reload_if_stale(
         session, workspace, f"the server runs {running[:12]}, not {head[:12]}", head
     ):
         return waiting
+    reload_hold.hold_through_reload()
     touch_reload_sentinel()
     _running.reload_requested_for = head
     logger.info("follow-main: reloading from %s onto %s", running[:12], head[:12])
@@ -263,8 +264,13 @@ def _waiting(session: Session, workspace: Workspace, what: str, head: str) -> Fo
                 "; ".join(in_flight["not_waited_on"]),
             )
         return None
-    hold = reload_hold.note_waiting(in_flight["cannot_yield"])
     holders = _holders(in_flight)
+    if in_flight["all_survive"]:
+        logger.info(
+            "follow-main: %s; not waiting for %s, which the next boot picks up", what, holders
+        )
+        return None
+    hold = reload_hold.note_waiting()
     if hold.reload_now:
         logger.warning(
             "follow-main: %s; %s; cutting short %s, which the next boot's interruption "
@@ -279,6 +285,7 @@ def _waiting(session: Session, workspace: Workspace, what: str, head: str) -> Fo
         FollowMainState.HOLDING if hold.holding else FollowMainState.WAITING_FOR_IDLE,
         f"{detail}; {hold.detail}" if hold.detail else detail,
         head,
+        waiting_on=in_flight["waiting_on"],
     )
 
 

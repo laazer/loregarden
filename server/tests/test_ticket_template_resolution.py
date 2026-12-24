@@ -17,6 +17,7 @@ import textwrap
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 from loregarden.mcp.local_instance_tools import launch_for_run, list_for_run
@@ -170,6 +171,29 @@ def test_a_ticket_whose_tree_lacks_the_file_falls_back_to_the_primary_checkout(
     assert TEMPLATE not in _names(db_session, tree.workspace, tree.child)
     _write_template(tree.primary)
     assert TEMPLATE in _names(db_session, tree.workspace, tree.child)
+
+
+@pytest.mark.parametrize("ref", ["refs/remotes/origin/main", "refs/heads/main"])
+def test_a_file_on_the_base_is_found_while_the_checkout_is_on_another_branch(
+    db_session: Session, tree: Tree, ref: str
+) -> None:
+    """lmkr-proof-three-33, 2026-12-23: the file was on the base, the checkout elsewhere."""
+    _git(tree.primary, "branch", INTEGRATION)  # the tree was cut before the file landed
+    _git(tree.primary, "checkout", "-q", "-b", "someones-feature")
+    _write_template(tree.primary)
+    _git(tree.primary, "add", "-A")
+    _git(tree.primary, "commit", "-q", "-m", "declare the editor instance")
+    _git(tree.primary, "update-ref", ref, "HEAD")
+    _git(tree.primary, "reset", "-q", "--hard", "HEAD~1")
+    assert not (tree.primary / ".loregarden" / "instances.yaml").exists()
+
+    with patch.object(ticket_template_file, "base_branch", return_value="main"):
+        for ticket in (tree.child, None):
+            assert TEMPLATE in _names(db_session, tree.workspace, ticket)
+        found = get_template_source().for_workspace(db_session, tree.workspace, tree.child)
+    name = ref.removeprefix("refs/remotes/").removeprefix("refs/heads/")
+    assert found.file_source == f"{name}:.loregarden/instances.yaml"
+    assert found.file_exists
 
 
 def test_a_runs_listing_and_launch_use_its_tickets_tree(

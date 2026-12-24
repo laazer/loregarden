@@ -123,7 +123,7 @@ export interface CalendarEventView {
   title: string;
   starts_at: string;
   ends_at: string | null;
-  kind: "cron" | "scheduled" | "one_time" | "plan" | "run";
+  kind: "cron" | "scheduled" | "one_time" | "plan" | "run" | "wake";
   ticket_id: string | null;
   description: string | null;
 }

@@ -72,8 +72,8 @@ def _start(session, world, **kw):
         **({"topic": SurveyTopic.MEMORY_LAYER, "workspace_slugs": [world.workspace_slug]} | kw)
     )
     with (
-        mock.patch.object(discovery_module, "QueueLaneService") as lanes,
-        mock.patch.object(discovery_module, "least_busy_lane", return_value=2),
+        mock.patch.object(discovery_module.feeder, "QueueLaneService") as lanes,
+        mock.patch.object(discovery_module.feeder, "least_busy_lane", return_value=2),
     ):
         view = start_discovery(session, body)
     return view, lanes
@@ -99,7 +99,7 @@ def test_a_discovery_run_is_a_carrier_ticket_queued_in_a_lane_with_its_brief(ctx
     assert "Narrowed to: graph-backed." in carrier.description
     assert f"workspace_slugs=[{world.workspace_slug}, {other.slug}]" in carrier.description
     lanes.return_value.add_to_lane.assert_called_once_with(
-        ticket_id=carrier.id, slot_number=2, auto_approve=True
+        ticket_id=carrier.id, slot_number=2, auto_approve=True, lane_chosen=False
     )
     assert (view.found, view.workspaces) == (0, [world.workspace_slug, other.slug])
 

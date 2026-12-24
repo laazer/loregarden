@@ -5,6 +5,7 @@ import { useNavigate } from "react-router-dom";
 import { api, type WorkspaceRuntimeSettings } from "../api/client";
 import { ticketPath } from "../lib/appNavigation";
 import { useAgentAction } from "../lib/agentActions/useAgentAction";
+import { isTurnInFlight } from "../lib/chatSession";
 import { DEFAULT_RUNTIME } from "../lib/runtimeSettings";
 import { TRIAGE_AGENT_NAME } from "../lib/triageAgent";
 import {
@@ -16,6 +17,7 @@ import { useBranchChatSession } from "../hooks/useBranchChatSession";
 import { useUiStore } from "../state/uiStore";
 import { BranchTriageCurrentTag } from "./BranchTriageCurrentTag";
 import { TriageModelModal } from "./TriageModelModal";
+import { Button } from "./ui/Button";
 import { runtimeSummaryLabel } from "./WorkspaceRuntimeFields";
 import { useRuntimeOptionsQuery } from "../hooks/useRuntimeOptionsQuery";
 
@@ -235,17 +237,17 @@ export function BranchTriageOverviewPanel({
             </p>
           </div>
           <div className="branch-triage-copilot-actions">
-            <button
-              type="button"
-              className="btn-primary btn-compact"
+            <Button
+              variant="primary"
+              compact
               onClick={() => setCopilotOpen(true)}
             >
               Ask in chat
-            </button>
-            <button
-              type="button"
-              className="btn-secondary btn-compact"
-              disabled={session.isBusy || session.loadError}
+            </Button>
+            <Button
+              variant="secondary"
+              compact
+              disabled={isTurnInFlight(session) || session.loadError}
               onClick={() => {
                 setCopilotOpen(true);
                 void session.send("commit and push").catch(() => {
@@ -254,16 +256,16 @@ export function BranchTriageOverviewPanel({
                 });
               }}
             >
-              {session.isBusy ? "Sending…" : "Commit & push"}
-            </button>
-            <button
-              type="button"
-              className="btn-secondary btn-compact"
+              {isTurnInFlight(session) ? "Sending…" : "Commit & push"}
+            </Button>
+            <Button
+              variant="secondary"
+              compact
               disabled={!runtimeOptions.data || session.isLoading}
               onClick={() => setModelModalOpen(true)}
             >
               Model · {runtimeSummaryLabel(savedRuntime, runtimeOptions.data)}
-            </button>
+            </Button>
           </div>
         </section>
 

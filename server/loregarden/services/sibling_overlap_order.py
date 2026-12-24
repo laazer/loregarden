@@ -15,6 +15,9 @@ person gives five times in six is now given when the claim is made:
 - **Who goes first.** The sibling already in flight. The ticket making the new
   claim is the newcomer, so it waits: the same direction a person's Wait
   linked, and the one that never stops work already running.
+- **What is worth a wait.** A file both name, claimed by a sibling still at
+  work. Sharing a folder, or a file with a blocked sibling, is warned about and
+  not waited for (`overlap_holds`).
 - **What the operator sees.** An `ORDERED_AFTER_OVERLAPPING_SIBLING` line on
   the ticket's history rail naming each sibling and the files they share, and
   then the dependency hold's own line while it waits.
@@ -53,11 +56,14 @@ from loregarden.models.domain.path_claim_enums import (
     StageParkReason,
 )
 from loregarden.services.orchestrator_decisions import record_orchestrator_decision
+from loregarden.services.overlap_holds import overlap_to_wait_for
 from loregarden.services.path_claims import (
     OverlapRead,
     SiblingOverlap,
     sibling_overlaps,
 )
+from loregarden.services.replaced_plan import plan_is_being_replaced
+from loregarden.services.sibling_order_edges import ORDER_CREATED_BY
 from loregarden.services.sibling_overlap_resolution import SiblingOverlapPark
 from loregarden.services.tickets.ticket_dependencies import (
     DependencyCycleError,
@@ -68,8 +74,6 @@ from sqlmodel import Session, col, select
 
 logger = logging.getLogger(__name__)
 
-#: `TicketDependency.created_by` on an edge this module linked.
-ORDER_CREATED_BY = "sibling_overlap_order"
 #: Paths named per sibling on the history rail; the rest are counted.
 MAX_PATHS_NAMED = 5
 
@@ -111,9 +115,10 @@ def unordered_overlaps(
 ) -> OverlapRead:
     """The in-flight siblings ``ticket`` overlaps and is not yet ordered with.
 
-    Nothing to order — ``ticket`` has already started writing, every overlap is
-    already ordered, or one was already answered "run anyway" — is **EMPTY**,
-    by policy: those are answers, and a dispatch that parked on them would park
+    Nothing to order — ``ticket`` has already started writing, its plan is
+    being replaced (`replaced_plan`), every overlap is already ordered or is not
+    worth a wait (`overlap_holds`), or one was already answered "run anyway" — is
+    **EMPTY**, by policy: those are answers, and a dispatch that parked on them would park
     every stage after a ticket's first run. UNAVAILABLE is kept for the one
     thing it means: the siblings could not be read, so nothing can say whether
     there was anything to order.
@@ -125,15 +130,20 @@ def unordered_overlaps(
         # Ordering buys a clear lane before the first write; past it, waiting
         # for the sibling costs the conflict it was meant to avoid.
         return read.nothing_to_order()
+    if plan_is_being_replaced(session, ticket):
+        # The plan that replaces this one is ordered when it is attached.
+        # Ordering on the old one parks the run that would replace it.
+        return read.nothing_to_order()
     answered = _run_anyway_siblings(session, ticket)
     # One graph for every pair this read asks about, and none at all when there
     # is nothing to ask: a view over zero overlaps pays no read.
     waits = waits or LazyWaitGraph(session)
     offered = tuple(
-        overlap
+        worth_a_wait
         for overlap in read.overlaps
         if overlap.sibling.state is not TicketState.BACKLOG
         and overlap.sibling.id not in answered
+        and (worth_a_wait := overlap_to_wait_for(read.ours.claims, overlap)) is not None
         and not already_ordered(session, ticket.id, overlap.sibling.id, waits=waits)
     )
     if not offered:

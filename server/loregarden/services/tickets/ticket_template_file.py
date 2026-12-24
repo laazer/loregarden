@@ -12,7 +12,10 @@ templates are therefore read from the ticket's own tree first, in this order:
    which holds every sibling's landed work.
 
 None of them having the file is not an error: the caller falls back to the
-primary checkout, which is also what a ticket with no tree of its own gets.
+primary checkout, which is also what a ticket with no tree of its own gets, and
+then to the base branch as landed (`landed_copy`). The checkout alone is not
+enough: loremaker's sat on a feature branch while the file was on `master`, so
+lmkr-proof-three-33 was held for a file that had landed (2026-12-23).
 A copy that exists but cannot be read is an error, carried on the copy and
 reported where the template set is shown, never swapped for another copy.
 """
@@ -30,8 +33,10 @@ from lore_eden.instances import (
     load_template_file,
     parse_template_file,
 )
-from loregarden.models.domain import Ticket, WorkItemType
+from loregarden.models.domain import Ticket, WorkItemType, Workspace
+from loregarden.services.git.git_automation_config import base_branch
 from loregarden.services.git.git_subprocess import run_git
+from loregarden.services.git.remote_base import REMOTE
 from loregarden.services.target_branch import integration_branch_for
 from loregarden.services.tree_root import TargetBranchError, subtree_root
 from loregarden.services.worktree_service import WorktreeService
@@ -71,6 +76,18 @@ def primary_copy(repo_root: Path) -> TemplateFileCopy:
     return TemplateFileCopy(location=str(path), path=path)
 
 
+def landed_copy(workspace: Workspace, repo_root: Path) -> TemplateFileCopy | None:
+    """The file on the workspace's base branch, origin's before the local one.
+
+    Origin's as last fetched: nothing is fetched here, since this is read on
+    every launch and listing.
+    """
+    base = base_branch(workspace)
+    return _ref_copy(repo_root, f"refs/remotes/{REMOTE}/{base}", f"{REMOTE}/{base}") or _ref_copy(
+        repo_root, f"refs/heads/{base}", base
+    )
+
+
 def ticket_copy(session: Session, ticket: Ticket, repo_root: Path) -> TemplateFileCopy | None:
     """The ticket's own copy of the file, or None when no tree of the ticket commits it."""
     worktree = WorktreeService(session, str(repo_root)).active_worktree_for_ticket(ticket.id)
@@ -108,9 +125,13 @@ def _integration_branch(session: Session, ticket: Ticket) -> str:
 
 def _branch_copy(repo_root: Path, branch: str) -> TemplateFileCopy | None:
     """The file as committed on local ``branch``, or None when the branch or the file is absent."""
-    ref = f"refs/heads/{branch}"
+    return _ref_copy(repo_root, f"refs/heads/{branch}", branch)
+
+
+def _ref_copy(repo_root: Path, ref: str, name: str) -> TemplateFileCopy | None:
+    """The file as committed at ``ref``, called ``name`` where a person reads it."""
     blob = f"{ref}:{TEMPLATE_FILE.as_posix()}"
-    location = f"{branch}:{TEMPLATE_FILE.as_posix()}"
+    location = f"{name}:{TEMPLATE_FILE.as_posix()}"
     try:
         exists = _git(repo_root, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")
         if exists.returncode == _NO_SUCH_REF:

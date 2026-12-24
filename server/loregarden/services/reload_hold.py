@@ -1,33 +1,31 @@
-"""Holding new work back, for a limited time, so the server can reload.
+"""Holding new work back while the server reloads, and only then.
 
-`follow_main` reloads only when nothing is in flight, and with several tickets
-being driven that moment may not come for hours: of 136 landings to 2026-11-24
-the machine was next idle 5 hours later at the 90th percentile, while the agent
-runs going at the landing had all ended within 44 minutes. What kept it busy was
-the next stage of each ticket, and the next ticket of each lane.
+`follow_main` reloads at the first tick where a restart would cut nothing short
+(`reload_survivors`). Until then nothing is held: agents outlive a reload, so work
+started while a change waits does not put that moment off.
 
-So once a landed change has waited `follow_main_hold_after_seconds`:
+It used to be. A restart killed running agents, so a landed change that had waited
+10 minutes stopped every lane and every driven ticket for up to 45 while the
+slowest agent finished. Once agents survived, that hold only idled the machine: in
+the five days to 2026-12-23, 27 stretches of work would have kept a landing waiting
+long enough to start it.
 
-- no lane starts an entry (`QueueLaneService.start_lane_head`), and
-- a ticket being driven stops at its next stage boundary and goes back to the
-  front of its lane (`reload_yield`),
+New work is held for two things:
 
-for at most `follow_main_hold_seconds`. Nothing running is interrupted. A hold
-that ends without a reload is not tried again for
-`follow_main_hold_cooldown_seconds`, so work that will not finish cannot keep the
-lanes idle. It is not `drain`, which drops a dispatch because the process is
-going away; this process may well stay up.
+- **the reload itself** (`hold_through_reload`): an agent still being started when
+  the process goes is one no later server can adopt;
+- **the drain**, the bound on the wait. Some traffic never leaves a moment with
+  nothing to cut short: on 2026-12-15 Drive chat turns kept the server 14 hours
+  behind main, past fixes the Drive thread needed. So past
+  `follow_main_drain_after_seconds` new work is held whatever is running, and
+  `follow_main_drain_seconds` later the reload goes ahead regardless. The next
+  boot's interruption sweep (`fail_interrupted_*`, `resume_interrupted_orchestrations`,
+  `resume_chat_waits`) settles what it cuts short, as on every restart.
 
-That alone is not a bound. A hold ends early whenever something it cannot stop
-is running, and on 2026-12-15 Drive chat turns ended every hold within minutes
-for 14 hours while main moved past fixes the Drive thread needed. So once a
-landed change has waited `follow_main_drain_after_seconds` in all, whatever is
-running, the server drains: new work is held as above, nothing ends that hold
-early, and after `follow_main_drain_seconds` the reload goes ahead with what is
-still running. It does not refuse a person's chat turn the way `drain` does; the
-reload's own shutdown drain and the next boot's interruption sweep
-(`fail_interrupted_*`, `resume_interrupted_orchestrations`, `resume_chat_waits`)
-settle what it cuts short, as they do for every restart.
+While work is held, no lane starts an entry (`QueueLaneService.start_lane_head`),
+and a ticket being driven stops at its next stage boundary and goes back to the
+front of its lane (`reload_yield`). It is not `drain`, which refuses a person's chat
+turn too, because the process is going away.
 
 Process-wide and in memory: a reload is what ends it, and a new process has
 nothing to hold for. Every reader checks the deadline, so a tick that never comes
@@ -62,21 +60,26 @@ class HoldTick:
     reload_now: bool = False
 
 
+@dataclass(frozen=True)
+class HoldView:
+    """The hold as a page shows it. Seconds from now; None when there is no such moment."""
+
+    holding: bool
+    drain_starts_in: float | None = None
+    drain_ends_in: float | None = None
+
+
 @dataclass
 class _Hold:
-    #: When the landed change first had to wait, or None when nothing waits.
-    waiting_since: float | None = None
+    #: When a landed change first had to wait, or None when nothing waits. Nothing
+    #: that runs meanwhile restarts it: it is what the drain is measured from.
+    behind_since: float | None = None
     #: When the hold ends, or None when there is none.
     until: float | None = None
-    #: No hold starts before this: the cooldown after one that did not work.
-    not_before: float = 0.0
-    #: Tickets stepping out of their lane right now (see `yielding`).
-    yields: int = 0
-    #: When a landed change first had to wait. Unlike `waiting_since`, work that
-    #: cannot yield does not restart it: it is what the drain is measured from.
-    behind_since: float | None = None
     #: When the drain's window closes, or None when it has not begun.
     drain_ends: float | None = None
+    #: Tickets stepping out of their lane right now (see `yielding`).
+    yields: int = 0
 
 
 _hold = _Hold()
@@ -91,88 +94,58 @@ def _is_holding(now: float) -> bool:
     return _hold.until is not None and now < _hold.until
 
 
-def note_waiting(cannot_yield: list[str]) -> HoldTick:
-    """A tick that wanted to reload and found work in flight: start, keep or end the hold.
+def note_waiting() -> HoldTick:
+    """A tick that wanted to reload and found work a restart would cut short.
 
-    `cannot_yield` names what is running that no hold would bring to a stop (a
-    person's approval, a terminal agent). Holding the lanes for it would idle
-    them for nothing, so there is no hold while there is any, and the wait starts
-    again: otherwise a prompt answered and asked again would start and stop the
-    lanes with it.
+    Holds nothing until the wait has lasted `follow_main_drain_after_seconds`, then
+    drains: hold, and reload when the window closes.
     """
-    now = _now()
-    with _lock:
-        if _hold.waiting_since is None:
-            _hold.waiting_since = now
-        if _hold.behind_since is None:
-            _hold.behind_since = now
-        if (drained := _drain(now)) is not None:
-            return drained
-        if _hold.until is not None and now >= _hold.until:
-            _hold.until = None
-            _hold.not_before = now + settings.follow_main_hold_cooldown_seconds
-            logger.warning(
-                "Reload hold: ended with work still running; new work starts again, and the "
-                "next hold waits at least %.0f min",
-                settings.follow_main_hold_cooldown_seconds / 60,
-            )
-        if cannot_yield:
-            if _hold.until is not None:
-                logger.warning("Reload hold: ended early; %s", "; ".join(cannot_yield))
-            _hold.until = None
-            _hold.waiting_since = now
-            return HoldTick(False, f"new work is not held: {'; '.join(cannot_yield)}")
-        if (
-            _hold.until is None
-            and settings.follow_main_hold_seconds > 0
-            and now >= _hold.not_before
-            and now - _hold.waiting_since >= settings.follow_main_hold_after_seconds
-        ):
-            _hold.until = now + settings.follow_main_hold_seconds
-            logger.warning(
-                "Reload hold: no lane starts work and driven tickets pause at their next stage, "
-                "for at most %.0f min",
-                settings.follow_main_hold_seconds / 60,
-            )
-        if _hold.until is None:
-            return HoldTick(False)
-        return HoldTick(
-            True, f"new work is held for at most {(_hold.until - now) / 60:.0f} more min"
-        )
-
-
-def _drain(now: float) -> HoldTick | None:
-    """The bound on the wait: hold whatever runs, then reload. None before it applies."""
     after = settings.follow_main_drain_after_seconds
     window = settings.follow_main_drain_seconds
-    if _hold.drain_ends is None:
-        if after <= 0 or _hold.behind_since is None or now - _hold.behind_since < after:
-            return None
-        _hold.drain_ends = now + window
-        _hold.until = _hold.drain_ends
-        logger.warning(
-            "Reload drain: behind main for %.0f min; no lane starts work and driven tickets "
-            "pause at their next stage until in-flight work finishes, or for at most %.0f min, "
-            "then the server reloads anyway",
-            (now - _hold.behind_since) / 60,
-            window / 60,
-        )
-    if now < _hold.drain_ends:
+    now = _now()
+    with _lock:
+        if _hold.behind_since is None:
+            _hold.behind_since = now
+        behind = now - _hold.behind_since
+        if _hold.drain_ends is None:
+            if after <= 0 or behind < after:
+                return HoldTick(False)
+            _hold.drain_ends = _hold.until = now + window
+            logger.warning(
+                "Reload drain: behind main for %.0f min; no lane starts work and driven tickets "
+                "pause at their next stage for at most %.0f min, then the server reloads anyway",
+                behind / 60,
+                window / 60,
+            )
+        if now < _hold.drain_ends:
+            return HoldTick(
+                True,
+                f"behind main for {behind / 60:.0f} min, so new work is held whatever is "
+                f"running; it reloads in at most {(_hold.drain_ends - now) / 60:.0f} more min, "
+                "cutting short what is still running",
+            )
+        # Hold through the reload; if no tick ever comes back, the lanes still free
+        # themselves one window later.
+        _hold.until = now + window
         return HoldTick(
             True,
-            f"behind main for {(now - _hold.behind_since) / 60:.0f} min, so new work is held "
-            f"whatever is running; it reloads in at most {(_hold.drain_ends - now) / 60:.0f} "
-            "more min, cutting short what is still running",
+            f"behind main for {behind / 60:.0f} min and drained for {window / 60:.0f} min; "
+            "reloading with work still in flight",
+            reload_now=True,
         )
-    # Hold through the reload; if no tick ever comes back, the lanes still free
-    # themselves one window later.
-    _hold.until = now + window
-    return HoldTick(
-        True,
-        f"behind main for {(now - _hold.behind_since) / 60:.0f} min and drained for "
-        f"{window / 60:.0f} min; reloading with work still in flight",
-        reload_now=True,
-    )
+
+
+def hold_through_reload() -> None:
+    """A reload is being asked for: start nothing in the seconds before the process goes.
+
+    An agent already running outlives the reload; one still being started does not.
+    A hold already on is kept. `follow_main` ends this one on the tick that finds
+    the supervisor refused the build.
+    """
+    with _lock:
+        now = _now()
+        if not _is_holding(now):
+            _hold.until = now + settings.follow_main_drain_seconds
 
 
 def note_settled() -> None:
@@ -181,7 +154,6 @@ def note_settled() -> None:
         if _hold.until is not None:
             logger.warning("Reload hold: ended; nothing is waiting to reload")
         _hold.until = None
-        _hold.waiting_since = None
         _hold.behind_since = None
         _hold.drain_ends = None
 
@@ -189,9 +161,7 @@ def note_settled() -> None:
 def reset() -> None:
     """Forget everything, for a process that boots more than one app (tests)."""
     with _lock:
-        _hold.waiting_since = None
         _hold.until = None
-        _hold.not_before = 0.0
         _hold.yields = 0
         _hold.behind_since = None
         _hold.drain_ends = None
@@ -201,6 +171,19 @@ def holds_starts() -> bool:
     """Must a lane leave its next entry queued?"""
     with _lock:
         return _hold.yields > 0 or _is_holding(_now())
+
+
+def view() -> HoldView:
+    """Whether new work is held, and when the drain begins or its window closes."""
+    after = settings.follow_main_drain_after_seconds
+    with _lock:
+        now = _now()
+        starts_in = ends_in = None
+        if _hold.drain_ends is not None:
+            ends_in = max(0.0, _hold.drain_ends - now)
+        elif _hold.behind_since is not None and after > 0:
+            starts_in = max(0.0, _hold.behind_since + after - now)
+        return HoldView(_is_holding(now), starts_in, ends_in)
 
 
 @contextmanager

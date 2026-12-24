@@ -18,6 +18,7 @@ from loregarden.services.operations.spec import (
 )
 from loregarden.services.running_version import RunningVersion, running_version
 from loregarden.services.self_improve_restart import SELF_IMPROVE_WORKSPACE
+from loregarden.services.server_update import ServerUpdate, server_update
 from pydantic import BaseModel, Field
 from sqlmodel import Session, select
 
@@ -36,6 +37,14 @@ def _running_version(session: Session, args: VersionQuery, _caller: Caller) -> R
     return running_version(settings.repo_root, base, args.client)
 
 
+class NoArgs(BaseModel):
+    """The question takes none: there is one server."""
+
+
+def _server_update(_session: Session, _args: NoArgs, _caller: Caller) -> ServerUpdate:
+    return server_update(settings.repo_root)
+
+
 VERSION_OPERATIONS = (
     Operation(
         id=OperationId.RUNNING_VERSION,
@@ -45,6 +54,17 @@ VERSION_OPERATIONS = (
         unavailable_on={
             Transport.MCP: "the page's question about itself; agents read loregarden_doctor, "
             "whose server_follows_main and dev_server_reload checks carry the server half",
+            Transport.CLI: "the CLI runs MCP's tools, which do not offer it",
+        },
+    ),
+    Operation(
+        id=OperationId.SERVER_UPDATE,
+        effect=Effect.READ,
+        args=NoArgs,
+        handler=_server_update,
+        unavailable_on={
+            Transport.MCP: "the top bar's indicator; agents read loregarden_doctor, whose "
+            "server_follows_main check says what the server waits for",
             Transport.CLI: "the CLI runs MCP's tools, which do not offer it",
         },
     ),
