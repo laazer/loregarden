@@ -49,6 +49,11 @@ OMIT_LOW_PHRASINGS = (
 INCLUDE_ALL = "do not omit anything"
 
 
+def _seed(role_file: str) -> str:
+    """Kept as `_seed`: `tests/test_migration_seed_dir.py` calls `module._seed`."""
+    return seed_body(role_file)
+
+
 def _role_bodies(session: Session) -> dict[str, str]:
     rows = session.exec(select(StudioAgent).where(col(StudioAgent.slug).in_(SLUGS))).all()
     return {row.slug: row.role_body or "" for row in rows}
@@ -145,7 +150,7 @@ def test_static_qa_no_longer_orders_the_opposite_of_the_table(migrated):
 def test_the_seed_file_and_the_database_row_say_the_same_thing(migrated, slug):
     """The lockstep the plan promises. A `.md` left behind is what the next
     person reads and edits, and it reaches nobody."""
-    assert migrated[slug] == seed_body(mig.ROLES[slug].role_file)
+    assert migrated[slug] == _seed(mig.ROLES[slug].role_file)
 
 
 @pytest.mark.parametrize("slug", SLUGS)
@@ -153,7 +158,7 @@ def test_the_seed_file_itself_no_longer_carries_the_old_order(slug):
     """Catches the migration that rewrites the database from a seed that still
     carries the sentence — which the DB test above cannot see, because it
     compares the row against that same seed."""
-    body = seed_body(mig.ROLES[slug].role_file)
+    body = _seed(mig.ROLES[slug].role_file)
 
     for phrasing in OMIT_LOW_PHRASINGS:
         assert phrasing not in body, f"{mig.ROLES[slug].role_file} still says: {phrasing}"

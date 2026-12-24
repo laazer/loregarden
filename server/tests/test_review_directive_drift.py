@@ -17,13 +17,9 @@ from loregarden.services.review_directive import catalog as cat
 from loregarden.services.review_directive import inventory as inv
 from tests.repo_paths import REPO_ROOT
 
-# This module does NOT yet opt into the `registry` pytest marker (module-level
-# `pytestmark`). `registry-checks.sh` selects every module that carries it and
-# runs them on pre-commit, which would make this suite's red commit impossible
-# before `loregarden/services/review_directive/{catalog,inventory}.py` exist —
-# `test_started_brick_children.py` deferred its own marker for the same reason.
-# The implementer adds it with the package; the last test in this file fails
-# until they do.
+# This module's fixture is the source tree, so pre-commit's registry checks are
+# where it belongs: a catalog/gate drift fails at the commit that introduces it.
+pytestmark = pytest.mark.registry
 
 REGISTRY_CHECKS = ".lefthook/scripts/registry-checks.sh"
 LEFTHOOK = "lefthook.yml"
@@ -203,16 +199,9 @@ def test_this_file_is_the_registry_test_the_routing_exists_for(registry_checks_t
 def test_module_is_marked_for_registry_checks(request: pytest.FixtureRequest):
     """R1/R7: this drift check belongs in pre-commit's registry checks — a
     catalog/gate drift should fail at the commit that introduces it, not two
-    stages later.
-
-    Deferred during test-design on purpose (see the note at the top of this
-    module): `registry-checks.sh` runs every marked module on every commit, so
-    marking it before `review_directive/{catalog,inventory}.py` exist would
-    block the red commit these tests are written for.
-    """
+    stages later. `registry-checks.sh` selects a module by the marker it
+    carries, so the marker is the opt-in and this asserts it is still there."""
     assert request.node.get_closest_marker("registry") is not None, (
-        "Opt this module into the `registry` pytest marker (a module-level "
-        "`pytestmark`) once "
-        "loregarden/services/review_directive/{catalog,inventory}.py exist, "
-        "and delete the note at the top explaining why it was deferred."
+        "Opt this module back into the `registry` marker with a module-level "
+        "`pytestmark`; without it the drift check runs only in the full suite."
     )
