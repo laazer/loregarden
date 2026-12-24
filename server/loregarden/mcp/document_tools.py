@@ -20,8 +20,13 @@ from typing import Any
 from sqlmodel import Session
 
 from loregarden.mcp.tool_ids import McpTool
-from loregarden.mcp.tool_schemas import string_prop, tool_schema
+from loregarden.mcp.tool_schemas import boolean_prop, enum_string_prop, string_prop, tool_schema
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
+from loregarden.services.tickets.document_delivery import (
+    DeliveryFrequency,
+    DeliveryMode,
+    DeliveryPatch,
+)
 from loregarden.services.tickets.ticket_documents import (
     DEFAULT_DOCUMENT_KIND,
     MAX_DOCUMENT_CHARS,
@@ -57,6 +62,24 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                     f"(default {DEFAULT_DOCUMENT_KIND})."
                 ),
                 "summary": string_prop("One line shown in listings, so a reader can choose."),
+                "critical": boolean_prop(
+                    "Whether the document stays in force for a whole stage run: its section "
+                    "in the stage prompt tells the agent to re-read it after a context "
+                    "compaction. Left out, the previous version's value is kept (false "
+                    "for a new document)."
+                ),
+                "delivery_frequency": enum_string_prop(
+                    "first_turn_only: only the fresh stage prompt carries it. every_turn: "
+                    "every resumed turn's message restates it too. Left out, the previous "
+                    "version's value is kept (first_turn_only for a new document).",
+                    [member.value for member in DeliveryFrequency],
+                ),
+                "delivery_mode": enum_string_prop(
+                    "inline: the stage prompt carries the whole body. pointer: its title, "
+                    "summary and artifact_id. omit: nothing. Left out, the previous "
+                    "version's value is kept (pointer for a new document).",
+                    [member.value for member in DeliveryMode],
+                ),
             },
             required=["ticket_id", "title", "body"],
         ),
@@ -101,6 +124,11 @@ def write_document_tool(session: Session, arguments: dict[str, Any]) -> str:
         body=arguments["body"],
         kind=arguments.get("kind") or DEFAULT_DOCUMENT_KIND,
         summary=arguments.get("summary") or "",
+        delivery=DeliveryPatch(
+            critical=arguments.get("critical"),
+            frequency=arguments.get("delivery_frequency"),
+            mode=arguments.get("delivery_mode"),
+        ),
     )
     return json.dumps(
         {
@@ -111,6 +139,7 @@ def write_document_tool(session: Session, arguments: dict[str, Any]) -> str:
             "title": written.artifact.title,
             "version": written.version,
             "supersedes": written.supersedes,
+            "delivery": json.loads(written.artifact.content_json)["delivery"],
         },
         indent=2,
     )
