@@ -38,6 +38,7 @@ interface Polyline {
 interface ErrandCycle {
   label: string;
   /** Scene ms after desk arrival at which each phase of this cycle begins. */
+  startAt: number;
   toAt: number;
   pauseAt: number;
   backAt: number;
@@ -50,6 +51,9 @@ interface ErrandSchedule {
   agentId: string;
   errands: readonly HiveOfficeErrand[];
   grid: WalkGrid;
+  /** Absolute index (0 = first cycle after arrival) of `cycles[0]`. */
+  base: number;
+  /** The most recent cycles, at most `MAX_RETAINED_ERRAND_CYCLES`. */
   cycles: ErrandCycle[];
 }
 
@@ -130,32 +134,41 @@ function scheduleFor(
   if (cached && cached.agentId === agentId && cached.errands === errands && cached.grid === grid) {
     return cached;
   }
-  const fresh: ErrandSchedule = { agentId, errands, grid, cycles: [] };
+  const fresh: ErrandSchedule = { agentId, errands, grid, base: 0, cycles: [] };
   errandSchedules.set(segment, fresh);
   return fresh;
 }
 
-/** Extend `schedule` until a cycle covers `tau`, then return that cycle. Each cycle is at least idle + pause long, so this terminates. */
+function buildCycle(schedule: ErrandSchedule, home: TilePoint, index: number, startAt: number): ErrandCycle {
+  const { errands, agentId, grid } = schedule;
+  const spot = errands[stableErrandIndex(agentId, errands.length, index + 1)]!;
+  const to = polyline(home, cachedPath(home, spot.stand, grid));
+  const spotEnd = lastPoint(to);
+  const back = polyline(spotEnd, cachedPath(spotEnd, home, grid));
+  const toAt = startAt + IDLE_BEFORE_ERRAND_MS;
+  const pauseAt = toAt + to.durationMs;
+  const backAt = pauseAt + ERRAND_PAUSE_MS;
+  return { label: spot.label, startAt, toAt, pauseAt, backAt, endAt: backAt + back.durationMs, to, back };
+}
+
+/**
+ * Extend `schedule` until a cycle covers `tau`, then return that cycle. Each cycle is at least
+ * idle + pause long, so this terminates. Only the newest cycles are kept; a `tau` before them
+ * replays the schedule from arrival, which is deterministic, so it draws the same cycle.
+ */
 function cycleAt(schedule: ErrandSchedule, home: TilePoint, tau: number): ErrandCycle {
-  const { cycles, errands, agentId, grid } = schedule;
+  if (schedule.cycles.length > 0 && tau < schedule.cycles[0]!.startAt) {
+    schedule.base = 0;
+    schedule.cycles = [];
+  }
+  const { cycles } = schedule;
   while (cycles.length === 0 || cycles[cycles.length - 1]!.endAt <= tau) {
     const startAt = cycles.length === 0 ? 0 : cycles[cycles.length - 1]!.endAt;
-    const spot = errands[stableErrandIndex(agentId, errands.length, cycles.length + 1)]!;
-    const to = polyline(home, cachedPath(home, spot.stand, grid));
-    const spotEnd = lastPoint(to);
-    const back = polyline(spotEnd, cachedPath(spotEnd, home, grid));
-    const toAt = startAt + IDLE_BEFORE_ERRAND_MS;
-    const pauseAt = toAt + to.durationMs;
-    const backAt = pauseAt + ERRAND_PAUSE_MS;
-    cycles.push({
-      label: spot.label,
-      toAt,
-      pauseAt,
-      backAt,
-      endAt: backAt + back.durationMs,
-      to,
-      back,
-    });
+    cycles.push(buildCycle(schedule, home, schedule.base + cycles.length, startAt));
+    if (cycles.length > MAX_RETAINED_ERRAND_CYCLES) {
+      cycles.shift();
+      schedule.base += 1;
+    }
   }
   let lo = 0;
   let hi = cycles.length - 1;

@@ -14,7 +14,7 @@ import {
   type HiveSpeedMultiplier,
 } from "../../../lib/hive/speed";
 import type { HiveArtifactFlight, HiveWorldModel } from "../../../lib/hive/worldModel";
-import { useHiveClock } from "./HiveClock";
+import { useHiveClock, type HiveClockValue } from "./HiveClock";
 import { HiveCssAgent } from "./HiveCssAgent";
 import { HiveCssRooms } from "./HiveCssRooms";
 import { HiveDebugOverlay } from "./HiveDebugOverlay";
@@ -24,6 +24,24 @@ import { HiveSpritePanel } from "./HiveSpritePanel";
 interface HiveCssFloorProps {
   model: HiveWorldModel;
   speedMultiplier?: HiveSpeedMultiplier;
+}
+
+const FLYER_KEY_PREFIX = "flyer:";
+
+function flyerKey(flight: HiveArtifactFlight): string {
+  return `${FLYER_KEY_PREFIX}${flight.triggerKey}`;
+}
+
+/**
+ * Drop the first-seen time of every flight the model no longer carries, so a long-lived floor's
+ * ledger holds only live flights. Not on fade: a faded flight still in the model would be
+ * first seen again on the next render and fly twice.
+ */
+function forgetAbsentFlyers(clock: HiveClockValue, liveFlights: readonly HiveArtifactFlight[]): void {
+  const live = new Set(liveFlights.map(flyerKey));
+  for (const key of clock.ledgerKeys()) {
+    if (key.startsWith(FLYER_KEY_PREFIX) && !live.has(key)) clock.forget(key);
+  }
 }
 
 /**
@@ -104,12 +122,12 @@ export function HiveCssFloor({ model, speedMultiplier = 1 }: HiveCssFloorProps) 
 
   // A flight flies once, from the scene time it was first seen; the ledger outlives a remount.
   const sceneNow = clock.sceneNow();
-  const flyers: { flight: HiveArtifactFlight; elapsedMs: number }[] = hasScenery
-    ? []
-    : model.flights.flatMap((flight) => {
-        const elapsedMs = (sceneNow - clock.firstSeen(`flyer:${flight.triggerKey}`, sceneNow)) / speedMultiplier;
-        return elapsedMs < flyerFadeMs ? [{ flight, elapsedMs }] : [];
-      });
+  const liveFlights = hasScenery ? [] : model.flights;
+  forgetAbsentFlyers(clock, liveFlights);
+  const flyers = liveFlights.flatMap((flight) => {
+    const elapsedMs = (sceneNow - clock.firstSeen(flyerKey(flight), sceneNow)) / speedMultiplier;
+    return elapsedMs < flyerFadeMs ? [{ flight, elapsedMs }] : [];
+  });
   const nextExpiryMs = flyers.length > 0 ? Math.min(...flyers.map((f) => flyerFadeMs - f.elapsedMs)) : null;
   useEffect(() => {
     if (nextExpiryMs === null) return undefined;
