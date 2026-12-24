@@ -6,7 +6,10 @@ from collections.abc import Callable
 from pathlib import Path
 
 from loregarden.agents.ancestor_documents_context import HEADING as ANCESTOR_DOCUMENTS_HEADING
-from loregarden.agents.ancestor_documents_context import build_ancestor_documents_context
+from loregarden.agents.ancestor_documents_context import (
+    build_ancestor_documents_context,
+    build_every_turn_documents_context,
+)
 from loregarden.agents.cli_adapters import (
     resolve_cli_invocation,
     resolve_terminal_handoff_invocation,
@@ -392,8 +395,15 @@ class CliAgentExecutor:
                     run,
                     adapter=invocation.adapter,
                     repo_root=repo_root,
-                    turn_context=lambda: "\n".join(
-                        turn_context_lines(self.session, ticket, run, stage_def)
+                    # Only here, not in turn_context_lines: those also feed the
+                    # fresh prompt, which already carries every document once.
+                    turn_context=lambda: "\n\n".join(
+                        part
+                        for part in (
+                            "\n".join(turn_context_lines(self.session, ticket, run, stage_def)),
+                            build_every_turn_documents_context(self.session, ticket),
+                        )
+                        if part
                     ),
                 ),
                 invocation,
