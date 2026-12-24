@@ -28,6 +28,11 @@ from typing import Any
 from loregarden.core.event_bus import event_bus
 from loregarden.models.domain import Artifact, EventType, Ticket
 from loregarden.services.artifact_kind_owners import refuse_if_writer_owned
+from loregarden.services.tickets.document_delivery import (
+    DeliveryPatch,
+    DocumentDelivery,
+    delivery_of,
+)
 from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from pydantic import BaseModel, ConfigDict, ValidationError
 from sqlmodel import Session, col, select
@@ -64,8 +69,16 @@ def write_document(
     body: str,
     kind: str = DEFAULT_DOCUMENT_KIND,  # py-org: allow-string - artifact kinds are agent-supplied and open-ended (see ArtifactKind)
     summary: str = "",
+    delivery: DocumentDelivery | DeliveryPatch | None = None,
 ) -> DocumentWrite:
-    """Store a new version of the (ticket, kind, title) document."""
+    """Store a new version of the (ticket, kind, title) document.
+
+    *delivery* is the version's whole policy, or a patch over the previous
+    version's, or None to keep the previous version's unchanged. Inheriting
+    lives here rather than in each caller because `studio_plan_commit` and the
+    reference survey's ticket writer rewrite documents naming no policy: a
+    caller-side merge would silently un-critical a document on their next write.
+    """
     title = title.strip()
     kind = kind.strip() or DEFAULT_DOCUMENT_KIND
     # Asked AFTER the normalization above, not before it: the guard decides on
@@ -92,6 +105,7 @@ def write_document(
         "summary": summary.strip(),
         "version": version,
         "supersedes": supersedes,
+        "delivery": _version_delivery(previous, delivery).stored(),
     }
     artifact = Artifact(
         ticket_id=ticket.id,
@@ -114,6 +128,17 @@ def write_document(
         payload={"kind": kind},
     )
     return DocumentWrite(artifact=artifact, version=version, supersedes=supersedes)
+
+
+def _version_delivery(
+    previous: list[Artifact], delivery: DocumentDelivery | DeliveryPatch | None
+) -> DocumentDelivery:
+    inherited = (
+        delivery_of({"delivery": _fields(previous[0]).delivery}, artifact_id=previous[0].id)
+        if previous
+        else DocumentDelivery()
+    )
+    return (delivery or DeliveryPatch()).over(inherited)
 
 
 def _versions(
@@ -152,16 +177,18 @@ def ancestor_chain(session: Session, ticket: Ticket) -> list[Ticket]:
 
 
 class _DocumentFields(BaseModel):
-    """The two fields a listing reads out of any artifact's content.
+    """The fields a listing reads out of any artifact's content.
 
     Run artifacts carry arbitrary JSON, so anything that is not an object with
     these keys reads as their defaults rather than failing the listing.
+    `delivery` stays raw here: only a document's is parsed, by `delivery_of`.
     """
 
     model_config = ConfigDict(extra="ignore")
 
     format: str = ""
     summary: str = ""
+    delivery: Any = None
 
 
 def _fields(artifact: Artifact) -> _DocumentFields:
@@ -238,6 +265,7 @@ def list_artifacts(
                 continue
             emitted.add(key)
             fields = _fields(row)
+            is_document = _is_document(row, fields)
             items.append(
                 {
                     "artifact_id": row.id,
@@ -250,7 +278,12 @@ def list_artifacts(
                     "content_bytes": len((row.content_json or "").encode("utf-8")),
                     "summary": fields.summary,
                     "versions": counts[key],
-                    "is_document": _is_document(row, fields),
+                    "is_document": is_document,
+                    "delivery": (
+                        delivery_of({"delivery": fields.delivery}, artifact_id=row.id).stored()
+                        if is_document
+                        else None
+                    ),
                 }
             )
     total = len(items)
@@ -263,14 +296,20 @@ def list_artifacts(
     }
 
 
-def document_index(session: Session, ticket: Ticket, *, limit: int = 20) -> list[dict[str, Any]]:
+def document_index(
+    session: Session, ticket: Ticket, *, limit: int | None = 20
+) -> list[dict[str, Any]]:
     """The documents on ``ticket`` and its ancestors, as `get_ticket` reports them.
 
-    Compact on purpose — id, where it sits, what it is — because `get_ticket` is
-    read on every stage. The listing tool carries the rest.
+    Compact on purpose — id, where it sits, what it is, how it is delivered —
+    because `get_ticket` is read on every stage. The listing tool carries the rest.
+
+    ``limit=None`` returns every document the scan reached: the stage prompt
+    applies its own limit after reading each document's policy, because a
+    critical or every_turn document is exempt from it wherever it sits.
     """
     listed = list_artifacts(session, ticket, limit=_MAX_INDEX_SCAN)
-    return [
+    documents = [
         {
             "artifact_id": item["artifact_id"],
             "external_id": item["external_id"],
@@ -278,10 +317,30 @@ def document_index(session: Session, ticket: Ticket, *, limit: int = 20) -> list
             "kind": item["kind"],
             "title": item["title"],
             "summary": item["summary"],
+            "delivery": item["delivery"],
         }
         for item in listed["items"]
         if item["is_document"]
-    ][:limit]
+    ]
+    return documents if limit is None else documents[:limit]
+
+
+class _DocumentBody(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    body: str = ""
+
+
+def document_body(session: Session, artifact_id: str) -> str:
+    """The markdown body of the document *artifact_id*, or "" when it has none."""
+    artifact = session.get(Artifact, artifact_id)
+    if artifact is None:
+        return ""
+    try:
+        return _DocumentBody.model_validate_json(artifact.content_json or "{}").body
+    except ValidationError:
+        # silent-ok: the caller renders a body-less document as a pointer and logs that at warning
+        return ""
 
 
 def read_artifact(session: Session, artifact_id: str) -> dict[str, Any]:
