@@ -1533,6 +1533,13 @@ def test_every_seed_reading_migration_is_covered_by_the_map_or_the_census():
 # ---- the two tests this module started as -------------------------------------------
 
 
+@pytest.mark.slow(
+    reason="same shape and same cost as the census test above: both settings are "
+    "resolved at import (config.py:464-467), so only a fresh interpreter started "
+    "under the override can observe them, and that subprocess pays loregarden's "
+    "whole import cost (sqlalchemy and models.domain, ~1s idle and several under "
+    "load) before it prints the two paths this asserts on"
+)
 def test_seeds_come_from_the_running_code_not_repo_root(tmp_path):
     env = os.environ | {"LOREGARDEN_REPO_ROOT": str(tmp_path)}
     out = subprocess.run(

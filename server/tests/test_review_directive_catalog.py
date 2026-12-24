@@ -22,7 +22,16 @@ from loregarden.services.review_directive import catalog as cat
 from loregarden.services.review_directive import inventory as inv
 from loregarden.services.stages.stage_report import Finding
 from loregarden.services.thresholds.registry import live_value, threshold_by_key
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT
+
+# OWN_CHECKOUT_ROOT, not REPO_ROOT: every repo file read here — the catalog's
+# threshold locator, `lefthook.yml`, `.lefthook/scripts/registry-checks.sh`,
+# `code_review_rules_v1.md`, `CLAUDE.md` — is one THIS BRANCH adds or edits.
+# Through REPO_ROOT a run that inherits `LOREGARDEN_REPO_ROOT` naming the
+# primary checkout (the stage gates do, with cwd in the ticket's worktree)
+# reads a tree without those edits, and the assertions fail on files that are
+# present and correct beside them. See tests/repo_paths.py.
+
 
 BUDGET_KEY = "REVIEW_FINDING_BUDGET_PER_LANE"
 
@@ -38,7 +47,7 @@ WAIVERS_SECTION = "Waivers are claims"
 
 @pytest.fixture(scope="module")
 def rules_text() -> str:
-    return (REPO_ROOT / RULES_DOC).read_text(encoding="utf-8")
+    return (OWN_CHECKOUT_ROOT / RULES_DOC).read_text(encoding="utf-8")
 
 
 # ---------------------------------------------------------------------------
@@ -110,14 +119,16 @@ def test_a_dispatcher_that_cannot_say_which_gates_exist_raises_rather_than_retur
     monkeypatch.setattr(gates, "list_gates", boom)
 
     with pytest.raises((inv.GateInventoryError, gates.GateListError)):
-        inv.gate_inventory(REPO_ROOT)
+        inv.gate_inventory(OWN_CHECKOUT_ROOT)
 
 
 def test_an_empty_inventory_is_drift_against_every_catalog_row_not_an_empty_answer():
     """R1.d. The mutation: comparing two sets and returning the symmetric
     difference reads as `[]` when the left side is empty, so a parse failure
     passes. An empty inventory must be LOUD."""
-    drift = inv.catalog_drift(REPO_ROOT, inventory=inv.GateInventory(dispatcher=(), jobs=()))
+    drift = inv.catalog_drift(
+        OWN_CHECKOUT_ROOT, inventory=inv.GateInventory(dispatcher=(), jobs=())
+    )
 
     assert drift, "an empty gate inventory produced no drift"
 
@@ -236,7 +247,7 @@ def test_every_risk_classs_authority_document_exists_in_this_tree(risk):
     """R5.d. The `services/git/git_subprocess.py` rename is why: an authority doc
     that moved leaves the class pointing a reviewer at nothing, and a reviewer
     told to "read these first" reads nothing and reports nothing."""
-    assert (REPO_ROOT / risk.authority).exists(), f"{risk.name} -> {risk.authority}"
+    assert (OWN_CHECKOUT_ROOT / risk.authority).exists(), f"{risk.name} -> {risk.authority}"
 
 
 @pytest.mark.parametrize("risk", cat.RISK_CLASSES, ids=lambda risk: risk.name)
@@ -289,7 +300,7 @@ def test_the_budget_is_a_registered_threshold_measured_against_this_tree():
 def test_the_registered_locator_resolves_to_the_constant_the_catalog_holds():
     """R2.c's other half: a row whose locator stops resolving is the drift this
     mechanism exists to catch, and `live_value` is where it shows."""
-    resolved = live_value(REPO_ROOT, BUDGET_KEY)
+    resolved = live_value(OWN_CHECKOUT_ROOT, BUDGET_KEY)
 
     assert resolved is not None
     assert resolved.outcome is ResolutionOutcome.RESOLVED, resolved.reason

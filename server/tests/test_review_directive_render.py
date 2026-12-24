@@ -20,7 +20,16 @@ from loregarden.services.thresholds.interpolate import (
     resolve_placeholders,
     unresolved_marker,
 )
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT
+
+# OWN_CHECKOUT_ROOT, not REPO_ROOT: every repo file read here — the catalog's
+# threshold locator, `lefthook.yml`, `.lefthook/scripts/registry-checks.sh`,
+# `code_review_rules_v1.md`, `CLAUDE.md` — is one THIS BRANCH adds or edits.
+# Through REPO_ROOT a run that inherits `LOREGARDEN_REPO_ROOT` naming the
+# primary checkout (the stage gates do, with cwd in the ticket's worktree)
+# reads a tree without those edits, and the assertions fail on files that are
+# present and correct beside them. See tests/repo_paths.py.
+
 
 LANES = ("architecture_reviewer", "security_reviewer", "static_qa", "visual_qa")
 
@@ -37,11 +46,11 @@ MIGRATION_PATH = "server/loregarden/db/versions/review_directive_in_roles.py"
 def blocks() -> dict[str, str]:
     """Every lane's block, rendered once. `changed_paths` is empty — a known,
     genuinely empty diff, which R5.c keeps distinct from `None`."""
-    return {lane: review_directive_block(lane, set(), REPO_ROOT) for lane in LANES}
+    return {lane: review_directive_block(lane, set(), OWN_CHECKOUT_ROOT) for lane in LANES}
 
 
 def _resolved(body: str) -> str:
-    text, unresolved = resolve_placeholders(body, repo_root=REPO_ROOT)
+    text, unresolved = resolve_placeholders(body, repo_root=OWN_CHECKOUT_ROOT)
     assert not unresolved, [item.describe() for item in unresolved]
     return text
 
@@ -96,7 +105,7 @@ def test_rendering_a_block_never_shells_out_to_the_gate_dispatcher(monkeypatch):
 
     monkeypatch.setattr(gates, "list_gates", boom)
 
-    body = review_directive_block("architecture_reviewer", set(), REPO_ROOT)
+    body = review_directive_block("architecture_reviewer", set(), OWN_CHECKOUT_ROOT)
 
     assert body.strip()
 
@@ -206,7 +215,7 @@ def test_both_headings_render_for_every_lane(blocks, lane):
     """R4.b/d. Parameterised over a lane the catalog declares nothing for: a
     renderer that drops an empty section passes for all four real lanes and
     produces, for the fifth, a block whose silence reads as "nothing is gated"."""
-    body = blocks.get(lane) or review_directive_block(lane, set(), REPO_ROOT)
+    body = blocks.get(lane) or review_directive_block(lane, set(), OWN_CHECKOUT_ROOT)
 
     assert rnd.COVERAGE_HEADING in body
     assert rnd.SCOPE_HEADING in body
@@ -216,7 +225,7 @@ def test_a_lane_with_no_gate_rows_still_says_the_list_is_empty_for_it():
     """R4.d. An empty section with a heading and nothing under it is read as a
     rendering bug; a line that says the list is empty for THIS LANE is read as an
     answer. The distinction is the criterion."""
-    body = review_directive_block(UNCLAIMED_LANE, set(), REPO_ROOT)
+    body = review_directive_block(UNCLAIMED_LANE, set(), OWN_CHECKOUT_ROOT)
     section = body.split(rnd.COVERAGE_HEADING, 1)[1].split(rnd.SCOPE_HEADING, 1)[0]
 
     assert section.strip(), "the COVERAGE heading rendered with nothing under it"
@@ -247,7 +256,7 @@ def test_a_diff_touching_the_migrations_directory_matches_that_class_first():
         risk for risk in cat.RISK_CLASSES if any("db/versions" in t for t in risk.triggers)
     )
 
-    body = review_directive_block("architecture_reviewer", {MIGRATION_PATH}, REPO_ROOT)
+    body = review_directive_block("architecture_reviewer", {MIGRATION_PATH}, OWN_CHECKOUT_ROOT)
 
     assert rnd.RISK_HEADING in body
     assert migrations.name in body
@@ -257,7 +266,7 @@ def test_a_diff_touching_the_migrations_directory_matches_that_class_first():
 def test_a_matched_class_is_rendered_ahead_of_the_unmatched_index():
     """R5's "matched classes with their authority first". Rendering the index
     first buries the one class the diff actually calls for."""
-    body = review_directive_block("architecture_reviewer", {MIGRATION_PATH}, REPO_ROOT)
+    body = review_directive_block("architecture_reviewer", {MIGRATION_PATH}, OWN_CHECKOUT_ROOT)
     migrations = next(
         risk for risk in cat.RISK_CLASSES if any("db/versions" in t for t in risk.triggers)
     )
@@ -275,7 +284,7 @@ def test_a_diff_that_matches_nothing_still_renders_every_class_as_an_index():
     """R5.b, and the "route, but never drop" rule. A trigger list is a judgment
     call, so a class whose triggers are too narrow must stay visible rather than
     vanish."""
-    body = review_directive_block("architecture_reviewer", {"README.md"}, REPO_ROOT)
+    body = review_directive_block("architecture_reviewer", {"README.md"}, OWN_CHECKOUT_ROOT)
 
     for risk in cat.RISK_CLASSES:
         if "architecture_reviewer" in risk.lanes:
@@ -287,8 +296,8 @@ def test_unknown_changed_paths_and_a_known_empty_diff_render_differently():
     `set()` for empty on purpose; collapsing them with `or set()` is one
     character and tells a reviewer every class was filtered out when in fact
     nothing was known."""
-    unknown = review_directive_block("architecture_reviewer", None, REPO_ROOT)
-    empty = review_directive_block("architecture_reviewer", set(), REPO_ROOT)
+    unknown = review_directive_block("architecture_reviewer", None, OWN_CHECKOUT_ROOT)
+    empty = review_directive_block("architecture_reviewer", set(), OWN_CHECKOUT_ROOT)
 
     assert unknown != empty
 
@@ -296,7 +305,7 @@ def test_unknown_changed_paths_and_a_known_empty_diff_render_differently():
 def test_unknown_changed_paths_say_so_in_words_and_list_every_class():
     """R5.c's explicit line. Silence here reads as "this diff touches nothing
     risky", which is the opposite of what `None` means."""
-    body = review_directive_block("architecture_reviewer", None, REPO_ROOT)
+    body = review_directive_block("architecture_reviewer", None, OWN_CHECKOUT_ROOT)
     lowered = body.lower()
 
     assert "no changed paths" in lowered or "unfiltered" in lowered, body[:600]
@@ -308,7 +317,7 @@ def test_unknown_changed_paths_say_so_in_words_and_list_every_class():
 def test_the_agents_md_row_for_the_touched_module_is_rendered():
     """R5's `map_rows`. `code_map.lookup_entries` is the index — no second one —
     and the row is what points a reviewer at the file rather than the directory."""
-    body = review_directive_block("architecture_reviewer", {MIGRATION_PATH}, REPO_ROOT)
+    body = review_directive_block("architecture_reviewer", {MIGRATION_PATH}, OWN_CHECKOUT_ROOT)
 
     assert "db/versions/" in body
 
@@ -319,8 +328,8 @@ def test_rendering_is_deterministic_for_the_same_inputs():
     disagree and nothing says why."""
     paths = {MIGRATION_PATH, "client/src/pages/Tickets.tsx", "AGENTS.md"}
 
-    first = review_directive_block("architecture_reviewer", set(paths), REPO_ROOT)
-    second = review_directive_block("architecture_reviewer", set(paths), REPO_ROOT)
+    first = review_directive_block("architecture_reviewer", set(paths), OWN_CHECKOUT_ROOT)
+    second = review_directive_block("architecture_reviewer", set(paths), OWN_CHECKOUT_ROOT)
 
     assert first == second
 
@@ -361,7 +370,7 @@ def test_an_empty_lane_still_renders_a_block_rather_than_an_empty_string():
     """`titled_block` drops a block whose body is empty, so returning "" for a
     lane with no gate rows removes the severity table and the risk index too —
     silently, with no heading to notice the absence by."""
-    body = review_directive_block(UNCLAIMED_LANE, set(), REPO_ROOT)
+    body = review_directive_block(UNCLAIMED_LANE, set(), OWN_CHECKOUT_ROOT)
 
     assert body.strip()
     assert all(row.repo_tier in body for row in cat.SEVERITY_TABLE)

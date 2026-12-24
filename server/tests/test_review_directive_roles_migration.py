@@ -19,8 +19,16 @@ from loregarden.db.versions import review_directive_in_roles as mig
 from loregarden.models.domain import StudioAgent
 from loregarden.services.thresholds.registry import live_value
 from sqlmodel import Session, col, select
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 from tests.role_refresh_helpers import seed_body, strip_role_marker
+
+# OWN_CHECKOUT_ROOT, not REPO_ROOT: every repo file read here — the catalog's
+# threshold locator, `lefthook.yml`, `.lefthook/scripts/registry-checks.sh`,
+# `code_review_rules_v1.md`, `CLAUDE.md` — is one THIS BRANCH adds or edits.
+# Through REPO_ROOT a run that inherits `LOREGARDEN_REPO_ROOT` naming the
+# primary checkout (the stage gates do, with cwd in the ticket's worktree)
+# reads a tree without those edits, and the assertions fail on files that are
+# present and correct beside them. See tests/repo_paths.py.
 
 #: The six reviewer slugs R8 names. `python_reviewer` and `gdscript_reviewer` are
 #: here because the omit-Low order lives in their bodies too — the plan found it
@@ -107,9 +115,9 @@ def test_the_pointer_is_one_sentence_naming_the_declared_table():
 def test_the_cited_section_exists_and_carries_the_four_row_table():
     """A pointer at a section that does not exist is worse than the sentence it
     replaced. Read from the tree, which is the migration's source."""
-    rules = (REPO_ROOT / "agent_context/agents/common_assets/code_review_rules_v1.md").read_text(
-        encoding="utf-8"
-    )
+    rules = (
+        OWN_CHECKOUT_ROOT / "agent_context/agents/common_assets/code_review_rules_v1.md"
+    ).read_text(encoding="utf-8")
 
     assert "## Order and severity" in rules
     section = rules.split("## Order and severity", 1)[1].split("\n## ", 1)[0]
@@ -169,6 +177,21 @@ def test_the_seed_file_itself_no_longer_carries_the_old_order(slug):
 # ---------------------------------------------------------------------------
 
 
+#: A sentence no seed carries, appended to the row this test edits.
+#:
+#: The edit has to be VISIBLE in the body, not just recorded as a version. The
+#: body `strip_role_marker` leaves behind is whatever the BOOT SEEDER loaded
+#: (`seed_builtin_agents`, so `settings.agent_context_dir`) minus the marker,
+#: while the migration compares a sha against `SUPERSEDED_STATIC_QA` — the sha
+#: of static_qa's PRE-CHANGE seed. Wherever `LOREGARDEN_REPO_ROOT` redirects
+#: the root at a checkout without this branch's edits (the stage gates do), the
+#: two coincide exactly and the migration correctly refreshes a body it declares
+#: superseded, so the setup asserted the opposite of what it had built. Adding a
+#: sentence makes the row what the docstring says it is in either tree: an edit
+#: no row declares superseded.
+PERSON_EDIT = "\n\nAlso: jacob's own note, which no seed file carries.\n"
+
+
 @pytest.mark.parametrize("slug", SLUGS)
 def test_a_person_edited_role_row_is_left_alone(isolated_db, slug):
     """R8.c. `refresh_role_from_seed` leaves an edited body alone unless its
@@ -176,11 +199,18 @@ def test_a_person_edited_role_row_is_left_alone(isolated_db, slug):
     destroys an operator's edit and says nothing."""
     with Session(isolated_db) as session:
         strip_role_marker(session, slug, mig.ROLES[slug].marker, edited_by="jacob")
+        row = session.exec(select(StudioAgent).where(StudioAgent.slug == slug)).one()
+        row.role_body = (row.role_body or "") + PERSON_EDIT
+        session.add(row)
+        session.commit()
     with isolated_db.begin() as conn:
         mig.m_review_directive_in_roles(conn)
 
     with Session(isolated_db) as session:
-        assert mig.ROLES[slug].marker not in _role_bodies(session)[slug]
+        body = _role_bodies(session)[slug]
+
+    assert mig.ROLES[slug].marker not in body
+    assert PERSON_EDIT in body, "the person's edit was overwritten"
 
 
 @pytest.mark.parametrize("slug", SLUGS)
@@ -194,9 +224,9 @@ def test_each_refreshed_role_body_fits_the_cap_the_prompt_applies(migrated, slug
 def test_claude_md_stays_within_its_byte_budget():
     """R8.d's other half. `CLAUDE.md:162` carries the same pointer, and every
     Claude run pays for the file before its task."""
-    budget = live_value(REPO_ROOT, "CLAUDE_MD_BUDGET_BYTES")
+    budget = live_value(OWN_CHECKOUT_ROOT, "CLAUDE_MD_BUDGET_BYTES")
     assert budget is not None and budget.value, "the budget threshold stopped resolving"
-    size = (REPO_ROOT / "CLAUDE.md").stat().st_size
+    size = (OWN_CHECKOUT_ROOT / "CLAUDE.md").stat().st_size
 
     assert size <= budget.value, size
 
@@ -204,7 +234,7 @@ def test_claude_md_stays_within_its_byte_budget():
 def test_claude_md_points_at_the_declared_table_too():
     """The sixth place the plan found the sentence in. Left as it is, the repo's
     own operating manual contradicts the role bodies the migration just fixed."""
-    text = (REPO_ROOT / "CLAUDE.md").read_text(encoding="utf-8")
+    text = (OWN_CHECKOUT_ROOT / "CLAUDE.md").read_text(encoding="utf-8")
 
     assert "omit Low" not in text
     assert "Order and severity" in text

@@ -15,7 +15,16 @@ from __future__ import annotations
 import pytest
 from loregarden.services.review_directive import catalog as cat
 from loregarden.services.review_directive import inventory as inv
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT
+
+# OWN_CHECKOUT_ROOT, not REPO_ROOT: every repo file read here — the catalog's
+# threshold locator, `lefthook.yml`, `.lefthook/scripts/registry-checks.sh`,
+# `code_review_rules_v1.md`, `CLAUDE.md` — is one THIS BRANCH adds or edits.
+# Through REPO_ROOT a run that inherits `LOREGARDEN_REPO_ROOT` naming the
+# primary checkout (the stage gates do, with cwd in the ticket's worktree)
+# reads a tree without those edits, and the assertions fail on files that are
+# present and correct beside them. See tests/repo_paths.py.
+
 
 # This module's fixture is the source tree, so pre-commit's registry checks are
 # where it belongs: a catalog/gate drift fails at the commit that introduces it.
@@ -31,17 +40,17 @@ R7_PATTERNS = ("lefthook.yml", ".lefthook/scripts/")
 
 @pytest.fixture(scope="module")
 def registry_checks_text() -> str:
-    return (REPO_ROOT / REGISTRY_CHECKS).read_text(encoding="utf-8")
+    return (OWN_CHECKOUT_ROOT / REGISTRY_CHECKS).read_text(encoding="utf-8")
 
 
 @pytest.fixture(scope="module")
 def lefthook_text() -> str:
-    return (REPO_ROOT / LEFTHOOK).read_text(encoding="utf-8")
+    return (OWN_CHECKOUT_ROOT / LEFTHOOK).read_text(encoding="utf-8")
 
 
 @pytest.fixture(scope="module")
 def inventory() -> inv.GateInventory:
-    return inv.gate_inventory(REPO_ROOT)
+    return inv.gate_inventory(OWN_CHECKOUT_ROOT)
 
 
 # ---------------------------------------------------------------------------
@@ -70,7 +79,7 @@ def test_the_inventory_names_the_gates_this_tree_actually_ships(inventory):
 def test_the_catalog_and_the_tree_do_not_drift(inventory):
     """R1.b. The list this guards grew by two rows in the 17 days between this
     ticket's two plans, so the drift it exists to stop has already happened."""
-    assert inv.catalog_drift(REPO_ROOT, inventory=inventory) == []
+    assert inv.catalog_drift(OWN_CHECKOUT_ROOT, inventory=inventory) == []
 
 
 def test_a_gate_the_catalog_does_not_name_is_reported(inventory):
@@ -80,7 +89,7 @@ def test_a_gate_the_catalog_does_not_name_is_reported(inventory):
         dispatcher=(*inventory.dispatcher, "py_fake_check.py"), jobs=inventory.jobs
     )
 
-    drift = inv.catalog_drift(REPO_ROOT, inventory=extra)
+    drift = inv.catalog_drift(OWN_CHECKOUT_ROOT, inventory=extra)
 
     assert any("py_fake_check.py" in line for line in drift), drift
 
@@ -95,7 +104,7 @@ def test_a_catalog_row_naming_no_real_gate_is_reported(inventory):
         jobs=tuple(j for j in inventory.jobs if j != dropped),
     )
 
-    drift = inv.catalog_drift(REPO_ROOT, inventory=thinned)
+    drift = inv.catalog_drift(OWN_CHECKOUT_ROOT, inventory=thinned)
 
     assert any(dropped in line for line in drift), drift
 
@@ -108,8 +117,8 @@ def test_drift_lines_say_which_direction_each_one_is(inventory):
     )
     thinned = inv.GateInventory(dispatcher=(), jobs=inventory.jobs)
 
-    assert inv.catalog_drift(REPO_ROOT, inventory=extra) != inv.catalog_drift(
-        REPO_ROOT, inventory=thinned
+    assert inv.catalog_drift(OWN_CHECKOUT_ROOT, inventory=extra) != inv.catalog_drift(
+        OWN_CHECKOUT_ROOT, inventory=thinned
     )
 
 
