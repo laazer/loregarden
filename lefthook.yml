@@ -106,7 +106,12 @@ pre-commit:
             # "A new X must be registered in Y" rules: tests that walk the tree, so
             # neither the import graph nor `jest --changedSince` selects them from the
             # file you changed. Tests opt in where they are written; see the script.
-            glob: "{AGENTS.md,server/loregarden/**/*.py,server/tests/**/*.py,client/src/**/*.{ts,tsx,css,json}}"
+            # lefthook.yml and .lefthook/scripts/* are here because the registry
+            # tests grade THEM: a gate added to workspace-gates.sh or a job added
+            # here must appear in the review directive's catalog. Without these
+            # two patterns the drift check never runs on the one commit it exists
+            # for, and a gate that examined nothing exits 0.
+            glob: "{AGENTS.md,lefthook.yml,.lefthook/scripts/*,server/loregarden/**/*.py,server/tests/**/*.py,client/src/**/*.{ts,tsx,css,json}}"
             run: bash .lefthook/scripts/registry-checks.sh {staged_files}
           - name: py-review
             # Python (Ruff, server/pyproject.toml)
