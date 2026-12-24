@@ -7,9 +7,9 @@ import { HIVE_FLYER_FADE_MS, hiveScaledMs } from "../../../../lib/hive/speed";
 import { buildHiveWorld, type HiveAgentState, type HiveWorldModel } from "../../../../lib/hive/worldModel";
 import { wallClock, type Clock } from "../../../../lib/wallClock";
 import { HiveSimulationPanel } from "../../HiveSimulationPanel";
-import { POLL_MS } from "../HiveAgentMap";
 import { HiveClockProvider, useHiveClock } from "../HiveClock";
 import { HiveCssFloor } from "../HiveCssFloor";
+import { POLL_MS } from "../hiveMapText";
 
 function makeFakeClock(initialMs: number): Clock & { set(ms: number): void; advance(deltaMs: number): void } {
   let current = initialMs;

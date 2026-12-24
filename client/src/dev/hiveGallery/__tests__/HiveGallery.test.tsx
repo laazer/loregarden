@@ -199,7 +199,8 @@ describe("HiveGallery (R-F, D1–D12)", () => {
 
     const section = sectionFor("failure-dwell");
     const feed = within(section).getByText("Latest calls").closest("section") as HTMLElement;
-    fireEvent.click(within(feed).getAllByRole("button")[0]);
+    // The feed's first button is the live view's "Failed only" toggle, since this case has a failure.
+    fireEvent.click(within(feed).getAllByRole("button", { name: /Open its log$/ })[0]);
 
     expect(openSpy).toHaveBeenCalledWith(
       "/src/test/fixtures/hive-runs/failed-call.json",

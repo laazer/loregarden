@@ -8,7 +8,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import { POLL_MS } from "../../../components/dashboard/hive/HiveAgentMap";
+import { POLL_MS } from "../../../components/dashboard/hive/hiveMapText";
 import { ACT_DWELL_MS, absoluteLogTimes, buildToolActs, type ToolActsModel } from "../../../lib/hive/toolActs";
 import { FAILED_CALL, HIVE_RUN_FIXTURES, MIDNIGHT, NO_CALLS, asActRun } from "../../../test/hiveRunFixtures";
 import { GALLERY_CASES, type GalleryCase } from "../cases";
@@ -244,9 +244,12 @@ describe("R-D: generated final-frame assertions over GALLERY_CASES (D1)", () => 
       expect(final.acts[0].callsInLog).toBe(1);
       expect(final.acts[0].time).toBe("23:58:47");
       expect(final.acts[1].place).toBe("files");
-      expect(final.acts[1].callsInLog).toBe(2);
+      // Lines 87-100 are seven consecutive files calls (cat ×3, grep ×2, sed ×2), so R1 folds them
+      // into one act, and the classifier labels a call by its description, not its `sed:` prefix.
+      // Spec 123ee12e's "×2" and "sed: …" were written before midnight.json was recorded.
+      expect(final.acts[1].callsInLog).toBe(7);
       expect(final.acts[1].time).toBe("00:00:00");
-      expect(final.acts[1].label).toBe("sed: Read file_store head");
+      expect(final.acts[1].label).toBe("Read file_store head");
       expect(final.acts[1].firstAtMs).toBeGreaterThan(final.acts[0].firstAtMs);
       expect(final.shown?.id).toBe(final.acts[1].id);
     },

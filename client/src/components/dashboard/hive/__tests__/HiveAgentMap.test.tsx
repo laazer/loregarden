@@ -14,7 +14,8 @@ import { buildToolActs } from "../../../../lib/hive/toolActs";
 import { BUSIEST, BUSY, FAILED_CALL, FAILING, NO_CALLS, asActRun, asRunLog } from "../../../../test/hiveRunFixtures";
 import type { HiveRunFixture } from "../../../../test/hiveRunFixtures";
 import { HiveClockHarness } from "../../../../test/hiveClockHarness";
-import { HiveAgentMap, POLL_MS } from "../HiveAgentMap";
+import { HiveAgentMap } from "../HiveAgentMap";
+import { POLL_MS } from "../hiveMapText";
 
 jest.mock("../../../../api/client");
 
