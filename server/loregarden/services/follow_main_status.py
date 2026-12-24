@@ -8,7 +8,7 @@ machinery that module reaches (`self_improve_restart` → `run_service` →
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from loregarden.dev_supervisor import STATE_DIR
@@ -39,6 +39,8 @@ class FollowStatus:
     at: str = ""
     #: When the ticks that are still waiting began; "" when this one is not waiting.
     waiting_since: str = ""
+    #: What a waiting tick waits for (`self_improve_restart._waiting_on`), by ticket.
+    waiting_on: list[dict[str, str]] = field(default_factory=list)
 
 
 def read_follow_status(repo_root: Path) -> FollowStatus | None:
@@ -59,6 +61,7 @@ def read_follow_status(repo_root: Path) -> FollowStatus | None:
             head=data.get("head", ""),
             at=data.get("at", ""),
             waiting_since=data.get("waiting_since", ""),
+            waiting_on=data.get("waiting_on", []),
         )
     except (json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
         raise ValueError(f"{path} is not a follow-main status: {exc}") from exc

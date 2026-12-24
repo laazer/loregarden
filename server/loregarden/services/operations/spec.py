@@ -154,6 +154,8 @@ class OperationId(StrEnum):
     CHAT_CAPTURE = "chat_capture"
     #: Which commit the server booted on and the page loaded (`version_operations.py`).
     RUNNING_VERSION = "running_version"
+    #: Whether an update is on its way and holds new work, for the top bar (`version_operations.py`).
+    SERVER_UPDATE = "server_update"
     #: Claude Code's interactive login, from Settings (`claude_login_operations.py`).
     CLAUDE_LOGIN = "claude_login"
     CLAUDE_LOGIN_START = "claude_login_start"
