@@ -16,7 +16,8 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Callable
-from typing import Any
+from enum import StrEnum
+from typing import Any, TypeVar
 
 from pydantic import TypeAdapter, ValidationError
 
@@ -32,12 +33,19 @@ from loregarden.core.json_payload import (
 from loregarden.mcp.tool_ids import McpTool
 from loregarden.models.domain import FindingDisposition
 from loregarden.services.named_tests import TEST_ID_SHAPE
+from loregarden.services.tickets.document_delivery import (
+    DeliveryFrequency,
+    DeliveryMode,
+    parse_enum,
+)
 from loregarden.services.tickets.ticket_documents import (
     DEFAULT_DOCUMENT_KIND,
     MAX_ARTIFACT_LIST_LIMIT,
 )
 
 logger = logging.getLogger(__name__)
+
+_E = TypeVar("_E", bound=StrEnum)
 
 
 def coerce_mapping(raw: Any) -> dict[str, Any]:
@@ -381,7 +389,25 @@ def normalize_write_document(args: dict[str, Any]) -> dict[str, Any]:
         "body": coerce_string(args.get("body"), field="body"),
         "kind": coerce_optional_string(args.get("kind")) or DEFAULT_DOCUMENT_KIND,
         "summary": coerce_optional_string(args.get("summary")),
+        # None means "keep the previous version's value", so an omitted field
+        # must stay None rather than coerce to False or "".
+        "critical": (
+            None if args.get("critical") in (None, "") else coerce_optional_bool(args["critical"])
+        ),
+        "delivery_frequency": _optional_enum(
+            DeliveryFrequency, args.get("delivery_frequency"), field="delivery_frequency"
+        ),
+        "delivery_mode": _optional_enum(
+            DeliveryMode, args.get("delivery_mode"), field="delivery_mode"
+        ),
     }
+
+
+def _optional_enum(enum: type[_E], value: Any, *, field: str) -> _E | None:
+    """*value* as a member of *enum*; None when omitted; `ValueError` naming the
+    allowed values when it is none of them, before anything is written."""
+    text = coerce_optional_string(value)
+    return parse_enum(enum, text, field=field) if text else None
 
 
 def normalize_list_artifacts(args: dict[str, Any]) -> dict[str, Any]:

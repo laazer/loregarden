@@ -302,5 +302,6 @@ def test_get_ticket_indexes_ancestor_documents_but_not_run_output(db_session):
             "kind": "document",
             "title": "Architecture",
             "summary": "model",
+            "delivery": {"critical": False, "frequency": "first_turn_only", "mode": "pointer"},
         }
     ]
