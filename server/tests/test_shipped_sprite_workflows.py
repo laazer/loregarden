@@ -7,7 +7,6 @@ from unittest.mock import patch
 
 import pytest
 from loregarden.agents.registry import AGENTS
-from loregarden.config import settings
 from loregarden.core.workflow_loader import get_template_stages
 from loregarden.models.domain import (
     AgentRun,
@@ -30,6 +29,7 @@ from loregarden.services.agent_group_validation import validate_agent_groups
 from loregarden.services.exit_actions import validate_against_catalog
 from loregarden.services.orchestration import ApprovalService, OrchestrationService
 from loregarden.services.seed import seed_database
+from loregarden.services.studio_agent_config import load_role_body
 from loregarden.services.studio_service import _studio_stage_from
 from loregarden.services.studio_workflow_validation import (
     validate_alternative_groups,
@@ -452,7 +452,7 @@ def test_publish_validator_scan_catches_planted_unknown_agent_and_dangling_trans
             _validate_template_graph(session, bad_stages, transitions)
 
         bad_transitions = list(transitions) + [
-            {"from": "approval", "to": "dangling-planted-stage", "on": "pass"}
+            {"from": "approval", "to": "dangling-planted-stage", "when": "pass"}
         ]
         with pytest.raises(ValueError, match="dangling-planted-stage"):
             _validate_template_graph(session, stages_raw, bad_transitions)
@@ -497,17 +497,22 @@ def test_approving_sprite_batch_approval_gate_advances_to_export(isolated_db):
         ticket, instance, stages, approvals = _setup_sprite_batch_at_approval(session)
         assert len(approvals) == 1
 
-        with patch("loregarden.services.runs.run_service.schedule_orchestration"):
+        with patch("loregarden.services.runs.run_service.schedule_orchestration") as resume:
             ApprovalService(session).resolve(approvals[0].id, approved=True)
+        resume.assert_called_once()
 
         session.refresh(ticket)
         session.refresh(instance)
         session.refresh(approvals[0])
-        stage_map = parse_stage_map(instance, stages)
-
         assert approvals[0].status == ApprovalStatus.APPROVED
-        assert stage_map["approval"] == StageStatus.DONE
+        assert parse_stage_map(instance, stages)["approval"] == StageStatus.DONE
+
+        # The resumed orchestration takes the stage's pass route from here.
+        OrchestrationService(session).advance_stage(ticket)
+        session.refresh(ticket)
+        session.refresh(instance)
         assert ticket.workflow_stage_key == "export"
+        assert parse_stage_map(instance, stages)["export"] == StageStatus.PENDING
 
 
 def test_rejecting_sprite_batch_approval_gate_reroutes_to_generate(isolated_db):
@@ -553,7 +558,7 @@ def test_shipped_templates_match_live_census(isolated_db):
             EXPECTED_SPRITE_BATCH_STAGES
         )
         assert [
-            (t["from"], t["to"], t.get("on", "")) for t in sprite_transitions
+            (t["from"], t["to"], t.get("when", "")) for t in sprite_transitions
         ] == EXPECTED_SPRITE_BATCH_TRANSITIONS
 
         by_key = {s["key"]: s for s in sprite_stages}
@@ -562,7 +567,7 @@ def test_shipped_templates_match_live_census(isolated_db):
         assert approval_stage.get("exit_actions_enabled") is True
         exit_actions = approval_stage.get("exit_actions") or []
         assert len(exit_actions) == 1
-        assert exit_actions[0].get("kind") == "operator_judgment"
+        assert exit_actions[0]["requirement"]["kind"] == "operator_judgment"
 
         visual_stage = by_key["visual-review"]
         assert visual_stage.get("review_surface") == "rendered_asset"
@@ -578,7 +583,7 @@ def test_shipped_templates_match_live_census(isolated_db):
             EXPECTED_EDITOR_TDD_STAGES
         )
         assert [
-            (t["from"], t["to"], t.get("on", "")) for t in editor_transitions
+            (t["from"], t["to"], t.get("when", "")) for t in editor_transitions
         ] == EXPECTED_EDITOR_TDD_TRANSITIONS
 
         editor_by_key = {s["key"]: s for s in editor_stages}
@@ -612,9 +617,10 @@ def test_sprite_artist_registry_entry_and_role_file_contract():
     assert "cli" not in cfg
     assert not cfg.get("model")
 
-    role_path = settings.agent_context_dir / cfg["role_file"]
-    assert role_path.is_file(), f"Missing role file: {role_path}"
-    text = role_path.read_text(encoding="utf-8")
+    text, description = load_role_body(cfg["role_file"])
+    assert text.strip(), f"Missing or empty role file: {cfg['role_file']}"
+    assert description
+    assert "You are the Sprite Artist." in text
     assert "memory_protocol_v1.md" in text
     assert "blocked_kind" in text
     h1_lines = [line for line in text.splitlines() if line.startswith("# ")]
