@@ -527,6 +527,28 @@ def _row_model(row: dict[str, Any]) -> str:
     return str(model or "unknown").strip() or "unknown"
 
 
+def _row_key(row: dict[str, Any]) -> str:
+    """The identity of the API request a transcript row belongs to.
+
+    Claude Code writes one ``assistant`` row per content block of a single
+    response and stamps every one of them with the same ``requestId``, so that
+    is the unit the breakdown counts. ``message.id`` and the row's own ``uuid``
+    are fallbacks for writers that omit it; a row carrying none of the three is
+    returned keyless, and the index gives it an identity of its own rather than
+    letting it collapse with another unnamed row.
+    """
+    message = row.get("message")
+    # The envelope is another tool's payload, not our schema, and `_transcript_row`
+    # waives the same check one frame up for the same reason: a row that is not
+    # an object is not ours to model, it is one we decline to name.
+    nested = message if isinstance(message, dict) else {}  # py-org: allow-isinstance
+    for candidate in (row.get("requestId"), nested.get("id"), row.get("uuid")):
+        named = str(candidate or "").strip()
+        if named:
+            return named
+    return ""
+
+
 def _transcript_row(line: str) -> TranscriptRow | None:
     """One transcript line as an accounted row, or ``None`` if it spends nothing."""
     if '"usage"' not in line:
@@ -557,6 +579,7 @@ def _transcript_row(line: str) -> TranscriptRow | None:
         timestamp=_row_timestamp(row),
         model=_row_model(row),
         tokens=tokens,
+        key=_row_key(row),
     )
 
 
