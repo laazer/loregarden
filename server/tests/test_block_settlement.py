@@ -305,7 +305,7 @@ BLOCK_WRITERS: dict[str, str] = {
         "inbox item that is still in front of them — there is nothing to classify for them and "
         "no agent turn that could overrule it"
     ),
-    "services/approval_resolution.py:apply_gate_resolution": (
+    "services/approval_resolution.py:_send_back": (
         "exempt: same — a person rejected the gate and no rework route existed, so the block is "
         "the decision they just made rather than a fault anything can repair"
     ),

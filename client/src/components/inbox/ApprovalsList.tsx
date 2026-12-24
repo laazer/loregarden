@@ -289,6 +289,11 @@ export function ApprovalsList({
             ? () => inspect(expandedApproval)
             : undefined
         }
+        onOpenReview={
+          onOpenReview !== undefined && expandedApproval
+            ? () => openReview(expandedApproval)
+            : undefined
+        }
       />
     </>
   );

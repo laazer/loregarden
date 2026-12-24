@@ -281,6 +281,7 @@ class SurveyPassTicket(SQLModel, table=True):
     finding_id: str | None = Field(default=None, foreign_key="survey_findings.id")
     #: The ticket the finding was aimed at, when a split or a done ticket moved it.
     aimed_at_ticket_id: str | None = Field(default=None, foreign_key="tickets.id")
+    #: Criteria this pass has added to this ticket so far, on each finding's row.
     criteria_added: int = 0
     #: Read back after the write and found byte-exact.
     verified: bool = False

@@ -58,6 +58,7 @@ from loregarden.models.domain import Workspace
 from loregarden.services.git.native_git import git_binary
 from loregarden.services.toolchain_links import (
     NODE_LOCK,
+    NPM_INSTALL_RECORD,
     ManifestListingFailed,
     env_files,
     tracked_manifests,
@@ -69,6 +70,7 @@ logger = logging.getLogger(__name__)
 #: environment its commands run in.
 ENVIRONMENT_MODULES: tuple[str, ...] = (
     "loregarden.services.land_verification",
+    "loregarden.services.command_never_started",
     "loregarden.services.tree_preparation",
     "loregarden.services.toolchain_links",
     "loregarden.services.worktree_environment",
@@ -85,7 +87,6 @@ ENVIRONMENT_MODULES: tuple[str, ...] = (
 TOOLS: tuple[str, ...] = ("bash", "git", "node", "npm", "npx", "python3", "uv", "poetry")
 
 #: npm's record of what an install holds, written into every `node_modules`.
-_NPM_INSTALLED = ".package-lock.json"
 _NODE_MODULES = "node_modules"
 
 InputParts = dict[str, str]
@@ -161,7 +162,7 @@ def _parent_installs(repo_root: Path) -> str:
     chunks: list[bytes] = []
     for lock in sorted(path for path in manifests if Path(path).name == NODE_LOCK):
         project = repo_root / Path(lock).parent
-        installed = project / _NODE_MODULES / _NPM_INSTALLED
+        installed = project / _NODE_MODULES / NPM_INSTALL_RECORD
         chunks.extend((lock.encode(), _file_state(project / NODE_LOCK)))
         chunks.extend((f"{lock}:installed".encode(), _file_state(installed)))
     try:

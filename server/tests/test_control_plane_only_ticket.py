@@ -566,7 +566,11 @@ def _plan_of(session: Session, ticket: Ticket, files: list[str]) -> None:
         ticket,
         kind=ArtifactKind.PLAN,
         title="Plan",
-        content={"approach": "x", "modules_touched": files},
+        content={
+            "approach": "x",
+            "modules_touched": files,
+            "premises_checked": [{"claim": "x", "checked": "x.py:1", "holds": True}],
+        },
     )
 
 

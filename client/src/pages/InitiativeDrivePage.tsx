@@ -4,6 +4,7 @@ import { useParams } from "react-router-dom";
 
 import { api } from "../api/client";
 import { InitiativeViewSwitch } from "../components/initiatives/InitiativeViewSwitch";
+import { KeepGoingStrip } from "../components/initiatives/keepGoing/KeepGoingStrip";
 import { PageTopbar } from "../components/TopbarPageSlot";
 import { TicketRouteResolver } from "../components/TicketRouteResolver";
 import { useInitiativeBaxterSession } from "../hooks/useInitiativeBaxterSession";
@@ -28,8 +29,8 @@ export function InitiativeDriveRoute() {
  * "Is this initiative finished on main, and what is Baxter doing about it?"
  *
  * The chat page's layout, on the initiative's own Baxter thread: the thread
- * in the middle and the workbench beside it, led by the Finish card and its
- * Drive to done. It lives on the initiative, not in `/chat`, and it is the
+ * in the middle, the switches for unattended work above it, and the workbench
+ * beside it, led by the Finish card. It lives on the initiative, not in `/chat`, and it is the
  * same thread the dock's Triage mode shows, so the two never disagree.
  */
 export function InitiativeDrivePage({ initiativeId }: { initiativeId: string }) {
@@ -45,6 +46,7 @@ export function InitiativeDrivePage({ initiativeId }: { initiativeId: string }) 
       <PageTopbar title={<span title={title}>{title ?? "Initiative"}</span>}>
         <InitiativeViewSwitch initiativeId={initiativeId} current="drive" />
       </PageTopbar>
+      <KeepGoingStrip initiativeId={initiativeId} chat={chat} />
       <BaxterChatView scope={initiativeChatScope(initiativeId)} initiatives={initiatives} chat={chat} />
     </>
   );

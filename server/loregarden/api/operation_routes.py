@@ -49,6 +49,7 @@ from loregarden.services.tickets.ticket_plans import (
     TicketPlanNotFound,
 )
 from loregarden.services.tickets.ticket_revision_guard import TicketRevisionConflict
+from loregarden.services.wait_wake import WaitNotOpen
 from loregarden.services.work_admission import WorkQueued
 from loregarden.services.workspace_integration import InstallerError
 from loregarden.services.workspace_repository import RepositoryInitError
@@ -106,6 +107,8 @@ _STATUSES: Mapping[type[Exception], _Status] = {
     RepositoryInitError: _Status(409),
     DiskScanUnreadable: _Status(500),
     WaitNotFound: _Status(404),
+    # A ticket wait that is settled, or whose ticket is no longer parked.
+    WaitNotOpen: _Status(409, prefix="Nothing to wake: "),
     # A Home chat page: a thread, or a cursor message in it, that is not there.
     ChatSessionNotFound: _Status(404),
     UnknownCursorError: _Status(404),

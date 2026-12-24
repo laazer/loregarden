@@ -2,6 +2,7 @@ import { QueryClient } from "@tanstack/react-query";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 
 import { api, type Approval, type TicketDetail } from "../../../api/client";
+import { setRouterNavigate } from "../../../lib/routerBridge";
 import { renderWithRouter } from "../../../test/renderWithRouter";
 import { ApprovalsView } from "../ApprovalsView";
 
@@ -142,6 +143,21 @@ describe("ApprovalsView", () => {
     await waitFor(() =>
       expect(mockApi.resolveApproval).toHaveBeenCalledWith("appr_1", { action: "approve" }),
     );
+  });
+
+  it("opens a playtest gate on the review page", async () => {
+    const navigate = jest.fn();
+    setRouterNavigate(navigate as never);
+    try {
+      mockApi.approvals.mockResolvedValue([approval()]);
+      renderView();
+
+      fireEvent.click(await screen.findByRole("button", { name: "Playtest" }));
+
+      expect(navigate).toHaveBeenCalledWith("/review?approval=appr_1&workspace=blobert-tdd");
+    } finally {
+      setRouterNavigate(null);
+    }
   });
 
   it("folds the criteria behind their count", async () => {

@@ -49,10 +49,6 @@ ci.py::receive_ci_webhook
 ci.py::get_ci_status
 ci.py::skip_ci_check
 ci.py::trigger_manual_auto_fix
-composer_notes.py::get_composer_notes
-composer_notes.py::post_composer_note
-composer_notes.py::patch_composer_note
-composer_notes.py::remove_composer_note
 diff_review.py::list_diff_comments
 diff_review.py::add_diff_comment
 diff_review.py::submit_diff_comments_to_agent

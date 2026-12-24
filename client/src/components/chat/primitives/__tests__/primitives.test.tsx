@@ -7,7 +7,6 @@ import { ApiError, api } from "../../../../api/client";
 import type { Approval, TicketDetail } from "../../../../api/types";
 import { RouterBridgeSync } from "../../../RouterBridgeSync";
 import { StudioChatMessages } from "../../../studio/StudioChat";
-import { CalendarPrimitive } from "../CalendarPrimitive";
 import { EditPrimitive } from "../EditPrimitive";
 import { GatePrimitive } from "../GatePrimitive";
 import { KanbanColumns, KanbanPrimitive } from "../KanbanPrimitive";
@@ -21,6 +20,7 @@ import {
   OpenEditorFileButton,
   OpenGateStudioButton,
   OpenIdeButton,
+  OpenReviewButton,
   OpenTicketButton,
   OpenWorkflowStudioButton,
 } from "../ResourceActionButton";
@@ -220,6 +220,11 @@ describe("resource action buttons", () => {
       "/studio/workflows/feature%2Ftdd",
     ],
     ["Open Gate Studio", () => <OpenGateStudioButton />, "/studio/gates"],
+    [
+      "Playtest",
+      () => <OpenReviewButton approval={{ id: "a1", workspace_slug: "blobert", stage_key: "playtest" }} />,
+      "/review",
+    ],
     ["Open IDE", () => <OpenIdeButton />, "/editor"],
     [
       "Open agent_context/agents/1_planner/planner_v1.md in editor",
@@ -407,6 +412,7 @@ describe("Gate primitive", () => {
     expect(screen.getByText("CI green")).toBeInTheDocument();
     expect(screen.getByText("Approve quality gate")).toBeInTheDocument();
     expect(screen.getByText("Pending sign-off · 1")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Open in Review" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Open ticket" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Approve" })).toBeInTheDocument();
   });
@@ -988,96 +994,6 @@ describe("PrimitiveParts in StudioChatMessages", () => {
     expect(screen.getByText("secret plan")).toBeInTheDocument();
   });
 });
-
-describe("Calendar day agenda", () => {
-  it("renders a readable agenda for the day view", () => {
-    wrap(
-      <CalendarPrimitive
-        part={{
-          primitive: "calendar",
-          view: "day",
-          focus_date: "2026-07-29T12:00:00-04:00",
-          title: "Today",
-          events: [
-            {
-              id: "1",
-              title: "MCP Gateway completion",
-              starts_at: "2026-07-29T09:00:00-04:00",
-              ends_at: "2026-07-29T09:45:00-04:00",
-              kind: "run",
-              ticket_id: "f1c1a0cc-9641-4e88-9b3b-7e3b474958db",
-              description: "in progress · implement",
-            },
-            {
-              id: "2",
-              title: "Planner review",
-              starts_at: "2026-07-29T14:30:00-04:00",
-              kind: "plan",
-            },
-          ],
-        }}
-      />,
-    );
-    expect(screen.getByText("Wednesday")).toBeInTheDocument();
-    expect(screen.getByText("July 29, 2026")).toBeInTheDocument();
-    expect(screen.getByText("2 events")).toBeInTheDocument();
-    expect(screen.getByText("MCP Gateway completion")).toBeInTheDocument();
-    expect(screen.getByText("in progress · implement")).toBeInTheDocument();
-    expect(screen.getByText("run")).toBeInTheDocument();
-    expect(screen.getByText("45m")).toBeInTheDocument();
-  });
-
-  it("reads a bare focus_date as a local calendar day, not UTC midnight", () => {
-    wrap(
-      <CalendarPrimitive
-        part={{
-          primitive: "calendar",
-          view: "day",
-          focus_date: "2026-07-29",
-          events: [],
-        }}
-      />,
-    );
-    expect(screen.getByText("July 29, 2026")).toBeInTheDocument();
-  });
-});
-
-describe("Calendar week schedule", () => {
-  it("groups timed events into readable day lanes", () => {
-    wrap(
-      <CalendarPrimitive
-        part={{
-          primitive: "calendar",
-          view: "week",
-          focus_date: "2026-07-29",
-          title: "This week",
-          events: [
-            {
-              id: "mon",
-              title: "Implementation run",
-              starts_at: "2026-07-27T09:00:00-04:00",
-              kind: "run",
-              description: "frontend · implement",
-            },
-            {
-              id: "wed",
-              title: "Quality gate",
-              starts_at: "2026-07-29T14:30:00-04:00",
-              kind: "scheduled",
-            },
-          ],
-        }}
-      />,
-    );
-
-    expect(screen.getByLabelText("Week schedule")).toBeInTheDocument();
-    expect(screen.getByText("Implementation run")).toBeInTheDocument();
-    expect(screen.getByText("Quality gate")).toBeInTheDocument();
-    expect(screen.getByText("frontend · implement")).toBeInTheDocument();
-    expect(screen.getAllByText("Open")).toHaveLength(5);
-  });
-});
-
 
 describe("PrimitiveParts component", () => {
   it("skips empty text parts", () => {

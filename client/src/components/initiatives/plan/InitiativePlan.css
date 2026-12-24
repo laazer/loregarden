@@ -428,46 +428,6 @@
   gap: 12px;
 }
 
-.plan-pilot-head {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 4px 12px;
-}
-
-.plan-pilot-heading {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.plan-pilot-status {
-  grid-column: 1 / -1;
-  margin: 0;
-  max-width: 80ch;
-  font-size: var(--fs-small);
-  color: var(--txm);
-}
-
-.plan-pilot-state {
-  padding: 1px 9px;
-  border-radius: 999px;
-  font-size: var(--fs-micro);
-  font-weight: 600;
-  color: var(--txm);
-  background: var(--bg3);
-}
-
-.plan-pilot-state--on {
-  color: var(--grl);
-  background: color-mix(in srgb, var(--grn) 18%, transparent);
-}
-
-.plan-pilot-state--stopped {
-  color: var(--rdl);
-  background: color-mix(in srgb, var(--red) 18%, transparent);
-}
-
 /* Now gets the room: its cards carry the live run. */
 .plan-pilot-flow {
   display: grid;
@@ -573,23 +533,6 @@
   .plan-pilot-flow {
     grid-template-columns: minmax(0, 1fr);
   }
-}
-
-.plan-autopilot-controls {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.plan-parallel-select,
-.plan-autopilot-controls > button {
-  height: var(--plan-control-h);
-  box-sizing: border-box;
-}
-
-.plan-parallel-select {
-  font-size: var(--fs-small);
-  padding: 0 6px;
 }
 
 .plan-subtitle {

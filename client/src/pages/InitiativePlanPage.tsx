@@ -1,12 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import type { KeyboardEvent } from "react";
-import { useParams } from "react-router-dom";
+import { useNavigate, useParams } from "react-router-dom";
 
 import { api } from "../api/client";
 import { ApiError } from "../api/http";
-import type { AutopilotChange, InitiativePlan, MilestoneSchedule, ScheduleTargetInput } from "../api/initiativeApi";
+import type { InitiativePlan, MilestoneSchedule, ScheduleTargetInput } from "../api/initiativeApi";
 import { InitiativeViewSwitch } from "../components/initiatives/InitiativeViewSwitch";
+import { AskBaxterToFinish } from "../components/initiatives/keepGoing/AskBaxterToFinish";
 import { InitiativeAutopilot } from "../components/initiatives/plan/InitiativeAutopilot";
 import { InitiativeBoard } from "../components/initiatives/plan/InitiativeBoard";
 import { InitiativeFriction } from "../components/initiatives/plan/InitiativeFriction";
@@ -22,9 +23,11 @@ import { PageTopbar } from "../components/TopbarPageSlot";
 import { TicketRouteResolver } from "../components/TicketRouteResolver";
 import { Button } from "../components/ui/Button";
 import { StaleReadNotice } from "../components/ui/StaleReadNotice";
+import { useInitiativeBaxterSession } from "../hooks/useInitiativeBaxterSession";
 import { planQueryKey, useInitiativePlanner } from "../hooks/useInitiativePlanner";
 import { useMediaQuery } from "../hooks/useMediaQuery";
 import { usePolledReadFailure } from "../hooks/usePolledReadFailure";
+import { initiativeDrivePath } from "../lib/appNavigation";
 import { boardQueryKey } from "../lib/initiativeBoard";
 import { navigateToPage, ticketUuidForRef } from "../lib/useAppNavigation";
 import { scheduleToReplace } from "../lib/scheduleFormat";
@@ -114,6 +117,9 @@ export function InitiativePlanPage({ initiativeId }: { initiativeId: string }) {
   const [confirmingDraft, setConfirmingDraft] = useState(false);
   // Same query key the omnibar binds, so the Draft button costs no request.
   const planner = useInitiativePlanner(initiativeId);
+  // The thread the Baxter tab shows, so a message sent from here is waiting there.
+  const baxter = useInitiativeBaxterSession(initiativeId);
+  const navigate = useNavigate();
 
   // The omnibar is this page's agent panel: open it on arrival, on the right
   // where the panel was. The edge is the screen's, not the operator's saved
@@ -183,12 +189,6 @@ export function InitiativePlanPage({ initiativeId }: { initiativeId: string }) {
     onError: () => void qc.invalidateQueries({ queryKey: planQueryKey(initiativeId) }),
   });
 
-  const autopilot = useMutation({
-    meta: { errorTitle: "Change the autopilot" },
-    mutationFn: (change: AutopilotChange) => api.setAutopilot(initiativeId, change),
-    onSuccess: applyPlan,
-  });
-
   const needsPerson = useMutation({
     meta: { errorTitle: "Mark work for a person" },
     mutationFn: ({ ids, value }: { ids: string[]; value: boolean }) =>
@@ -202,7 +202,7 @@ export function InitiativePlanPage({ initiativeId }: { initiativeId: string }) {
     onSettled: () => void qc.invalidateQueries({ queryKey: planQueryKey(initiativeId) }),
   });
 
-  const busy = edit.isPending || resolve.isPending || autopilot.isPending || needsPerson.isPending || untrack.isPending;
+  const busy = edit.isPending || resolve.isPending || needsPerson.isPending || untrack.isPending;
   const data = plan.data;
 
   const draftSchedule = () => {
@@ -335,8 +335,9 @@ export function InitiativePlanPage({ initiativeId }: { initiativeId: string }) {
             <InitiativeAutopilot
               plan={data}
               busy={busy}
-              onAutopilot={(change) => autopilot.mutate(change)}
-              onAutopilotTiming={(change) => autopilot.mutateAsync(change)}
+              action={
+                <AskBaxterToFinish chat={baxter} onSent={() => navigate(initiativeDrivePath(initiativeId))} />
+              }
               onNeedsPerson={(ids, value) => needsPerson.mutate({ ids, value })}
             />
 

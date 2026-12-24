@@ -70,9 +70,10 @@ def test_lane_dispatch_passes_timeout_into_orchestration(db_session):
     db_session.add(slot)
     db_session.commit()
 
-    # Patched where it is used: lane dispatch lives in `queue_dispatch` now and
-    # binds this name at import, so patching run_service leaves it untouched.
-    with patch("loregarden.services.queue_dispatch.schedule_orchestration") as schedule:
+    # Patched where it is used: the hand-off lives in `detached_orchestration`,
+    # the one module that turns a claim into a detached worker, and binds this
+    # name at import — so patching run_service leaves it untouched.
+    with patch("loregarden.services.detached_orchestration.schedule_orchestration") as schedule:
         lanes.start_lane_head(1)
 
     assert schedule.called

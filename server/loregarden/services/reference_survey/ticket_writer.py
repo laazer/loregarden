@@ -14,6 +14,8 @@ wrong by hand:
   ticket, are refused before anything is written: never a 13th criterion, a
   rewrite, or a "— continued" sibling (`_refuse_criteria`). The block alone
   still lands.
+- Surveys never write more of a ticket than its author did, and never a bug's
+  criteria (`scope_share`).
 - Hierarchy is checked before creating, and creating while a similar open ticket
   exists needs a stated reason: appending beats creating about half the time.
 - Each block names what it rests on, rendered so observed, inferred, absent and
@@ -66,6 +68,7 @@ from loregarden.services.reference_survey.initiatives import follow_new_tickets
 from loregarden.services.reference_survey.queue import target_workspaces
 from loregarden.services.reference_survey.record import finding_evidence, render_finding
 from loregarden.services.reference_survey.schemas import NewTicketIn, TicketWriteIn
+from loregarden.services.reference_survey.scope_share import added_by_pass, why_no_criteria
 from loregarden.services.tickets.ticket_documents import write_document
 from loregarden.services.tickets.ticket_growth_guard import would_grow_past
 from loregarden.services.tickets.ticket_ids import TicketNotFound, resolve_one
@@ -435,6 +438,8 @@ def _choose_target(
             f"holds {len(stored)} acceptance criteria and this would take it past the cap "
             f"of {MAX_ACCEPTANCE_CRITERIA}",
         )
+    if why := why_no_criteria(session, target, len(merged) - len(stored)):
+        raise _refuse_criteria(target, why)
     return target, SurveyTicketAction.APPENDED, None, notes
 
 
@@ -470,6 +475,8 @@ def write_findings_to_ticket(session: Session, body: TicketWriteIn) -> TicketWri
             detail=f"{exc}\n\nSource {source.url}, pass {survey_pass.ordinal}. Nothing was retried.",
         )
         raise
+    # The pass's running total for this ticket, not this write's: see `survey_share`.
+    pass_total = added_by_pass(session, ticket.id, survey_pass.id) + len(added)
     for finding in findings:
         session.add(
             SurveyPassTicket(
@@ -478,7 +485,7 @@ def write_findings_to_ticket(session: Session, body: TicketWriteIn) -> TicketWri
                 action=action,
                 finding_id=finding.id,
                 aimed_at_ticket_id=aimed_at.id if aimed_at else None,
-                criteria_added=len(added),
+                criteria_added=pass_total,
                 verified=True,
             )
         )

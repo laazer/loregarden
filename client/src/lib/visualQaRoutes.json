@@ -23,5 +23,6 @@
   { "name": "machine-tokens", "path": "/machine/tokens" },
   { "name": "branch-triage", "path": "/branch-triage" },
   { "name": "review", "path": "/review" },
+  { "name": "schedule", "path": "/schedule" },
   { "name": "editor", "path": "/editor" }
 ]

@@ -74,7 +74,7 @@ export function DriveActivityRow({
   content: string;
   messageId: string;
 }) {
-  const trigger = wake.trigger ? DRIVE_TRIGGER_LABEL[wake.trigger] : "Drive";
+  const trigger = wake.trigger ? DRIVE_TRIGGER_LABEL[wake.trigger] : "Work stalled";
   const moves = wake.moves;
   const changes = otherChanges(wake.ledger_before, wake.ledger_after);
   const failed = wake.outcome === "failed";
@@ -82,7 +82,7 @@ export function DriveActivityRow({
     <div className="lg-chat-turn lg-drive-row" data-message-id={messageId}>
       <details className="lg-drive-row-details" open={failed || undefined}>
         <summary className="lg-drive-row-summary">
-          <span className="lg-drive-row-kicker">Drive woke</span>
+          <span className="lg-drive-row-kicker">Baxter woke</span>
           <span className="lg-drive-row-trigger">{trigger}</span>
           <span className="lg-drive-row-moves">
             {moves.length ? `${moves.length} move${moves.length === 1 ? "" : "s"}` : "no moves"}

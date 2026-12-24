@@ -96,10 +96,14 @@ def _run(root: Path, *, grouped: bool, args: tuple[str, ...]) -> tuple[Path, str
     return out, run.stdout + run.stderr, run.returncode
 
 
-@pytest.fixture(scope="module")
-def grouped(tmp_path_factory) -> tuple[Path, str, int]:
-    root = tmp_path_factory.mktemp("grouped")
-    return _run(root, grouped=True, args=("-n", "2", str(root)))
+#: ``load`` is what a local run uses; ``loadgroup`` is what CI's shards run.
+DIST_MODES = ("load", "loadgroup")
+
+
+@pytest.fixture(scope="module", params=DIST_MODES)
+def grouped(request, tmp_path_factory) -> tuple[Path, str, int]:
+    root = tmp_path_factory.mktemp(f"grouped-{request.param}")
+    return _run(root, grouped=True, args=("-n", "2", "--dist", request.param, str(root)))
 
 
 def test_a_listed_file_is_built_once_and_runs_on_one_worker(grouped):
@@ -112,10 +116,13 @@ def test_a_listed_file_is_built_once_and_runs_on_one_worker(grouped):
     assert len(workers) == 1 and workers != {"none"}, workers
 
 
-def test_an_unlisted_file_is_handed_out_test_by_test(tmp_path):
+@pytest.mark.parametrize("dist", DIST_MODES)
+def test_an_unlisted_file_is_handed_out_test_by_test(tmp_path, dist):
     """The control: without the group the same file is built on both workers,
     so the test above is measuring the scheduler and not a lucky hand-out."""
-    out, output, code = _run(tmp_path, grouped=False, args=("-n", "2", str(tmp_path)))
+    out, output, code = _run(
+        tmp_path, grouped=False, args=("-n", "2", "--dist", dist, str(tmp_path))
+    )
 
     assert code == 0, output
     assert len(list(out.glob("build-*"))) == 2, output

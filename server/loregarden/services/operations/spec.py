@@ -167,6 +167,9 @@ class OperationId(StrEnum):
     CANARY_SETTING_SET = "canary_setting_set"
     #: A workspace's test-time trend, for its Metrics page (`workspace_metrics_operations.py`).
     WORKSPACE_METRICS = "workspace_metrics"
+    #: Whether a workspace's own dev server answers, for its dashboard's Preview
+    #: section (`workspace_preview_operations.py`).
+    WORKSPACE_PREVIEW_STATUS = "workspace_preview_status"
     #: The `loregarden_sync_github_issues` tool, dispatching on its action.
     GITHUB_ISSUES = "github_issues"
     GITHUB_ISSUE_LINK = "github_issue_link"
@@ -214,6 +217,10 @@ class OperationId(StrEnum):
     REVIEW_LAUNCH = "review_launch"
     REVIEW_LAUNCH_STOP = "review_launch_stop"
     REVIEW_TRY = "review_try"
+    #: The Schedule page's waits: the board, and waking a parked ticket now
+    #: (`wait_operations.py`).
+    WAITING_BOARD = "waiting_board"
+    WAIT_WAKE = "wait_wake"
     REVIEW_PREVIEW_STATUS = "review_preview_status"
     REVIEW_PREVIEW_START = "review_preview_start"
     REVIEW_CAPTURE_PAGES = "review_capture_pages"
@@ -224,6 +231,9 @@ class OperationId(StrEnum):
     VISUAL_QA_RESULT_RECORD = "visual_qa_result_record"
     UX_ANSWERS_RECORD = "ux_answers_record"
     FIX_COVERAGE_RECORD = "fix_coverage_record"
+    #: What the detached-start path is holding right now: runs, workers,
+    #: engines (`detached_orchestration_operations.py`).
+    DETACHED_ORCHESTRATIONS = "detached_orchestrations"
     FRICTION_RECORD = "friction_record"
     #: The correctness twin of `FRICTION_RECORD`: a defect in work the pipeline
     #: completed (`wrong_result_operations.py`). Two records, two tables, two

@@ -1,4 +1,4 @@
-"""Composer `/` commands: persisted post-it notes, and `/skill` on a chat turn."""
+"""Composer `/` commands: `/skill` on a chat turn."""
 
 from fastapi.testclient import TestClient
 from loregarden.models.domain import Workspace
@@ -11,67 +11,6 @@ def _new_chat(client: TestClient) -> str:
     res = client.post("/api/workspaces/loregarden/baxter-chat/sessions", json={})
     assert res.status_code == 201
     return res.json()["id"]
-
-
-def test_note_round_trips_and_survives_a_fresh_read(client: TestClient):
-    created = client.post(
-        "/api/workspaces/loregarden/composer-notes", json={"body": "check the queue estimates"}
-    )
-    assert created.status_code == 201
-    note = created.json()
-    assert note["sent_at"] is None
-
-    listed = client.get("/api/workspaces/loregarden/composer-notes").json()
-    assert [item["id"] for item in listed] == [note["id"]]
-    assert listed[0]["body"] == "check the queue estimates"
-
-
-def test_sending_a_note_stamps_it_without_deleting_it(client: TestClient):
-    note = client.post(
-        "/api/workspaces/loregarden/composer-notes", json={"body": "ask about the lane"}
-    ).json()
-
-    sent = client.patch(
-        f"/api/workspaces/loregarden/composer-notes/{note['id']}", json={"mark_sent": True}
-    ).json()
-    assert sent["sent_at"] is not None
-
-    # A note is a draft you may send twice — sending must not remove it.
-    assert len(client.get("/api/workspaces/loregarden/composer-notes").json()) == 1
-
-
-def test_note_body_can_be_edited(client: TestClient):
-    note = client.post("/api/workspaces/loregarden/composer-notes", json={"body": "first"}).json()
-    updated = client.patch(
-        f"/api/workspaces/loregarden/composer-notes/{note['id']}", json={"body": "second"}
-    ).json()
-    assert updated["body"] == "second"
-
-
-def test_blank_note_is_rejected(client: TestClient):
-    assert (
-        client.post("/api/workspaces/loregarden/composer-notes", json={"body": "   "}).status_code
-        == 400
-    )
-
-
-def test_note_is_scoped_to_its_workspace(client: TestClient, db_session: Session):
-    db_session.add(Workspace(slug="other", name="Other", repo_path="."))
-    db_session.commit()
-    note = client.post(
-        "/api/workspaces/loregarden/composer-notes", json={"body": "loregarden only"}
-    ).json()
-
-    assert client.get("/api/workspaces/other/composer-notes").json() == []
-    assert client.delete(f"/api/workspaces/other/composer-notes/{note['id']}").status_code == 404
-
-
-def test_note_deletion_removes_it(client: TestClient):
-    note = client.post("/api/workspaces/loregarden/composer-notes", json={"body": "x"}).json()
-    assert (
-        client.delete(f"/api/workspaces/loregarden/composer-notes/{note['id']}").status_code == 200
-    )
-    assert client.get("/api/workspaces/loregarden/composer-notes").json() == []
 
 
 def test_chat_turn_records_the_chosen_skill(client: TestClient, monkeypatch):

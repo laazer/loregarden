@@ -16,6 +16,7 @@ import { InstancesSection } from "../components/workspaceDashboard/InstancesSect
 import { MergeQueueSection } from "../components/workspaceDashboard/MergeQueueSection";
 import { MilestonesSection } from "../components/workspaceDashboard/MilestonesSection";
 import { NeedsYouSection } from "../components/workspaceDashboard/NeedsYouSection";
+import { PreviewSection } from "../components/workspaceDashboard/PreviewSection";
 import { PullRequestsSection } from "../components/workspaceDashboard/PullRequestsSection";
 import { WorkspaceHeader } from "../components/workspaceDashboard/WorkspaceHeader";
 import { Button } from "../components/ui/Button";
@@ -40,6 +41,7 @@ const PAGE_KEYS = [
   ["approvals"],
   ["merge-queue"],
   ["canaries"],
+  ["workspace-preview"],
   INSTANCES_KEY,
 ];
 
@@ -197,6 +199,7 @@ export function WorkspaceDashboardPage({ workspaceSlug }: WorkspaceDashboardPage
         </div>
         <MergeQueueSection workspaceSlug={workspaceSlug} now={now} />
         <CanarySection workspaceSlug={workspaceSlug} />
+        <PreviewSection workspaceSlug={workspaceSlug} />
       </div>
     </div>
   );

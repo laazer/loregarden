@@ -5986,9 +5986,9 @@ button.send-leaf:hover:not(:disabled) {
   color: var(--txl);
 }
 
-/* `/note` post-its float above the bar rather than widening it: the bar is one
-   row by design, and a note is a card. */
-.app-action-bar-notes {
+/* The `/help` list and `/queue` chips float above the bar rather than widening
+   it: the bar is one row by design. */
+.app-action-bar-strip {
   position: absolute;
   bottom: calc(100% + 8px);
   left: 16px;

@@ -7,10 +7,12 @@ lor-what-new-60 moved one, and the parent had nothing at the new path to copy.
 Both were cases the copy-or-install decision did not list. So this generates
 the layouts instead of listing them: a node project at the root or nested,
 whose lockfile the tree shares with the parent, changed, added, moved away from
-the parent's path, or that the parent never installed or holds empty; with and
-without steps the workspace stores. In every one, a prepared tree has a
-`node_modules` for every tracked lockfile, and a tree where the install fails
-is reported not ok, naming the path, instead of handed to a suite.
+the parent's path, or that the parent never installed, holds empty, or holds
+part of (an install interrupted before npm recorded it finished, which
+lg-build-verification-2758 met); with and without steps the workspace stores.
+In every one, a prepared tree has a finished install for every tracked
+lockfile, and a tree where the install fails, or ends without finishing, is
+reported not ok, naming the path, instead of handed to a suite.
 """
 
 from __future__ import annotations
@@ -29,7 +31,24 @@ from tests.worktree_helpers import git, make_repo
 
 LOCK = "package-lock.json"
 #: How the tree's project relates to the parent checkout's.
-RELATIONS = ("shared", "changed", "added", "moved", "never_installed", "installed_empty")
+RELATIONS = (
+    "shared",
+    "changed",
+    "added",
+    "moved",
+    "never_installed",
+    "installed_empty",
+    "installed_partly",
+)
+#: npm's own record that an install finished (`toolchain_links.NPM_INSTALL_RECORD`).
+RECORD = ".package-lock.json"
+#: How the fake npm ends: it installs, fails, or exits 0 having installed part.
+NPM_ENDINGS = {
+    "installs": "os.makedirs('node_modules/dep', exist_ok=True)\n"
+    f"open('node_modules/{RECORD}', 'w').write('{{}}')\n",
+    "fails": "sys.exit(1)\n",
+    "interrupted": "os.makedirs('node_modules/dep', exist_ok=True)\n",
+}
 WHERE = ("", "gates/pkg")
 
 
@@ -40,8 +59,8 @@ def _write(root: Path, files: dict[str, str]) -> None:
         path.write_text(text)
 
 
-def _fake_npm(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, fails: bool) -> Path:
-    """An `npm` that installs one package where it runs, or fails, and logs each call."""
+def _fake_npm(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, ending: str) -> Path:
+    """An `npm` that ends as `NPM_ENDINGS[ending]` where it runs, and logs each call."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     log = tmp_path / "npm.log"
@@ -49,8 +68,7 @@ def _fake_npm(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, fails: bool) -
     body = (
         f"#!{sys.executable}\n"
         "import os, sys\n"
-        f"open({str(log)!r}, 'a').write(os.getcwd() + '\\n')\n"
-        + ("sys.exit(1)\n" if fails else "os.makedirs('node_modules/dep', exist_ok=True)\n")
+        f"open({str(log)!r}, 'a').write(os.getcwd() + '\\n')\n" + NPM_ENDINGS[ending]
     )
     script.write_text(body)
     script.chmod(script.stat().st_mode | stat.S_IEXEC)
@@ -72,6 +90,8 @@ def _layout(tmp_path: Path, where: str, relation: str) -> tuple[Path, Path, str]
         installed.mkdir(parents=True)
         if relation != "installed_empty":
             (installed / "dep").mkdir()
+        if relation not in ("installed_empty", "installed_partly"):
+            (installed / RECORD).write_text("{}")
     tree = tmp_path / "tree"
     git(repo, "worktree", "add", "-q", "--detach", str(tree))
     in_tree = project
@@ -103,13 +123,13 @@ def _workspace(repo: Path, stored: bool) -> Workspace:
 def test_every_tracked_lockfile_has_its_node_modules_once_prepared(
     tmp_path, monkeypatch, where, relation, stored
 ):
-    log = _fake_npm(tmp_path, monkeypatch, fails=False)
+    log = _fake_npm(tmp_path, monkeypatch, ending="installs")
     repo, tree, project = _layout(tmp_path, where, relation)
 
     report = prepare_tree(repo, tree, _workspace(repo, stored))
 
     assert report.ok, report.describe_failure()
-    assert any((tree / project / "node_modules").iterdir())
+    assert (tree / project / "node_modules" / RECORD).is_file()
     # Control: the copy serves only where the parent installed the same lockfile
     # at the same path; every other layout ran an install, and in the project.
     installs = log.read_text().splitlines() if log.exists() else []
@@ -119,11 +139,14 @@ def test_every_tracked_lockfile_has_its_node_modules_once_prepared(
         assert [Path(cwd).resolve() for cwd in installs] == [(tree / project).resolve()]
 
 
-@pytest.mark.parametrize("relation", [r for r in RELATIONS if r != "shared"])
+@pytest.mark.parametrize(
+    ("relation", "ending"),
+    list(itertools.product([r for r in RELATIONS if r != "shared"], ("fails", "interrupted"))),
+)
 def test_a_tree_whose_install_fails_is_not_ready_and_says_what_it_lacks(
-    tmp_path, monkeypatch, relation
+    tmp_path, monkeypatch, relation, ending
 ):
-    _fake_npm(tmp_path, monkeypatch, fails=True)
+    _fake_npm(tmp_path, monkeypatch, ending=ending)
     repo, tree, project = _layout(tmp_path, "gates/pkg", relation)
 
     report = prepare_tree(repo, tree, _workspace(repo, stored=False))
@@ -135,7 +158,7 @@ def test_a_tree_whose_install_fails_is_not_ready_and_says_what_it_lacks(
 def test_a_tree_the_copy_could_not_reach_is_reported_by_path(tmp_path, monkeypatch):
     # Nothing installs and nothing copies (git would commit the copy): the
     # check after preparation is what reports it, whatever the steps said.
-    _fake_npm(tmp_path, monkeypatch, fails=False)
+    _fake_npm(tmp_path, monkeypatch, ending="installs")
     repo, tree, project = _layout(tmp_path, "gates/pkg", "shared")
     _write(tree, {".gitignore": ""})
     git(tree, "commit", "-qam", "stop ignoring node_modules")

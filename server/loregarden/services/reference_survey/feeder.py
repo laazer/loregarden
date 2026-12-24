@@ -469,6 +469,20 @@ def _widen_slice(
     return ""
 
 
+def queue_carrier(session: Session, carrier: Ticket) -> None:
+    """Queue a survey's carrier ticket on the least busy lane, unattended.
+
+    Raises `ValueError` when no lane takes it.
+    """
+    lanes = QueueLaneService(session)
+    lanes.add_to_lane(
+        ticket_id=carrier.id,
+        slot_number=least_busy_lane(lanes),
+        auto_approve=True,
+        lane_chosen=False,
+    )
+
+
 def _dispatch(
     session: Session, survey_pass: SurveyPass, source: SurveySource, result: FeedResult
 ) -> None:
@@ -600,11 +614,8 @@ def _dispatch(
     session.add(survey_pass)
     session.add(source)
     session.commit()
-    lanes = QueueLaneService(session)
     try:
-        lanes.add_to_lane(
-            ticket_id=carrier.id, slot_number=least_busy_lane(lanes), auto_approve=True
-        )
+        queue_carrier(session, carrier)
     except ValueError as exc:
         report_exception(
             session,

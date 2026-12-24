@@ -71,6 +71,9 @@ class QueuedRun(SQLModel, table=True):
     )
     #: Which lane this entry waits in. Each slot is its own serial pipeline.
     slot_number: int = Field(default=1, index=True)
+    #: Whether a person put this entry in this lane. False for one the server
+    #: placed, which a free empty lane may take (`lane_takeover`).
+    lane_chosen: bool = True
     #: Order *within the lane*, not across the board.
     position: int = 0
     #: Answers from the dialog that queued this, honoured whenever the lane

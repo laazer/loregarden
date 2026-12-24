@@ -473,7 +473,7 @@ export const TicketDetailsModal: React.FC<TicketDetailsModalProps> = ({
                 </div>
               </div>
 
-              <TicketModalApprovals ticket={ticket} criteria={criteria} />
+              <TicketModalApprovals ticket={ticket} criteria={criteria} onClose={onClose} />
               <TicketAssumptions ticketId={ticket.id} />
 
               <div className="state-card">

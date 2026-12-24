@@ -416,6 +416,18 @@ def no_configured_gh_user(monkeypatch):
     monkeypatch.setattr(git_subprocess, "_gh_tokens", {})
 
 
+@pytest.fixture(autouse=True)
+def operator_in_utc(monkeypatch):
+    """Every test's operator is in UTC unless it says otherwise.
+
+    A bare wake date arrives at the operator's midnight, and an unset zone is
+    the host's (`services.operator_clock`), so without this a test of "the
+    date has not come yet" would pass in one developer's zone and fail in
+    another's. A test of a zone sets `settings.operator_timezone` itself.
+    """
+    monkeypatch.setattr(settings, "operator_timezone", "UTC")
+
+
 class _RefusingHttpx:
     """`httpx` with a Client that cannot reach the network.
 

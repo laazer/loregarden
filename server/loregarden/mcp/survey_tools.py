@@ -227,7 +227,8 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "criteria through the safe path, appends the block (with its licence line and what it "
             "rests on) to the ticket's 'Prior art — reference survey' document, keeps one pointer "
             "in the description, and reads all of it back byte-exact. Criteria that would take the "
-            "ticket past 12, or are aimed at a done ticket, are refused and nothing is written: "
+            "ticket past 12, are aimed at a bug or a done ticket, or would leave surveys with more "
+            "criteria on it than its own, are refused and nothing is written: "
             "send the finding without criteria, aim at an unstarted child, or create. Creating while similar open tickets exist is refused unless "
             "force_new_reason says why none fits. self_defect files a defect in our own tooling."
         ),

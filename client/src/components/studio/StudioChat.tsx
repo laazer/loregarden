@@ -10,16 +10,18 @@ import {
 } from "../chat/ChatMessageActions";
 import { ComposerAttachButton } from "../chat/ComposerAttachments";
 import { ComposerCommandMenu } from "../chat/ComposerCommandMenu";
-import { ComposerNotes } from "../chat/ComposerNotes";
+import { ComposerStrip } from "../chat/ComposerStrip";
 import { DriveActivityRow } from "../chat/DriveActivityRow";
 import { GardenBed } from "../chat/GardenBed";
 import { LiveThinkingStream } from "../chat/LiveThinkingStream";
 import { MarkdownContent } from "../chat/MarkdownContent";
 import { NoticeRun } from "../chat/NoticeRun";
 import { groupNoticeRuns } from "../chat/noticeRuns";
+import { SendIcon } from "../chat/SendIcon";
 import { StreamingReply } from "../chat/StreamingReply";
 import { PrimitiveParts } from "../chat/primitives/PrimitiveParts";
 import { Button } from "../ui/Button";
+import { joinClasses } from "../ui/classNames";
 import {
   agentPlanIdentity,
   agentPlanPartKey,
@@ -597,6 +599,7 @@ export function StudioChatComposer({
   accessory,
   onFiles,
   canSendEmpty = false,
+  sendsWhileBusy = false,
 }: {
   value: string;
   onChange: (value: string) => void;
@@ -641,6 +644,12 @@ export function StudioChatComposer({
   onFiles?: (files: File[]) => void;
   /** Allow sending with no text — when files are attached, say. */
   canSendEmpty?: boolean;
+  /**
+   * The conversation takes a message while it is busy (`canSendMessage`): Send
+   * stands beside Stop, and Enter on a draft sends it. Without this a draft
+   * typed mid-turn stays in the box.
+   */
+  sendsWhileBusy?: boolean;
 }) {
   const [dropActive, setDropActive] = useState(false);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -654,11 +663,12 @@ export function StudioChatComposer({
     input.style.height = `${Math.min(input.scrollHeight, DENSE_MAX_INPUT_PX)}px`;
   }, [dense, value]);
   const canStop = Boolean(isSending && onStop) && !isStopping && !disabled;
-  const canSend = (value.trim().length > 0 || canSendEmpty) && !isSending && !disabled;
+  const canSend = (value.trim().length > 0 || canSendEmpty) && (!isSending || sendsWhileBusy) && !disabled;
   const showStop = Boolean(isSending && onStop);
   // Round icon-only is fine for Send; Stop must read as Stop — a square swap
   // on the same accent chip is too easy to miss mid-stream.
-  const roundSend = (iconOnlySend ?? variant === "dock") && !showStop;
+  const iconSend = iconOnlySend ?? variant === "dock";
+  const roundSend = iconSend && !showStop;
 
   const submit = () => {
     // `/stop`, `/queue`, `/help` and friends must work while a turn is in
@@ -684,7 +694,7 @@ export function StudioChatComposer({
         .filter((name) => name !== "")
         .join(" ")}
     >
-      {commands ? <ComposerNotes commands={commands} /> : null}
+      {commands ? <ComposerStrip commands={commands} /> : null}
       {/*
         ux-ok: the drop path below is paired with a keyboard-reachable picker —
         ComposerAttachButton (client/src/components/chat/ComposerAttachments.tsx),
@@ -765,7 +775,7 @@ export function StudioChatComposer({
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
                 if (value.trim().startsWith("/") && commands?.submit()) return;
-                if (showStop) {
+                if (showStop && !canSend) {
                   // Enter aborts the turn only on an empty draft. The textarea
                   // stays live mid-turn so `/stop` can be typed at all, which
                   // newly exposes this path to someone typing their next
@@ -790,6 +800,21 @@ export function StudioChatComposer({
             <span className="lg-chat-composer-shortcut" aria-hidden>
               ⌘J
             </span>
+          ) : null}
+          {showStop && sendsWhileBusy ? (
+            <Button
+              variant="plain"
+              className={joinClasses(
+                "lg-chat-composer-send send-leaf",
+                !iconSend && "lg-chat-composer-send--labeled",
+              )}
+              disabled={!canSend}
+              onClick={submit}
+              aria-label={sendLabel}
+            >
+              {iconSend ? null : sendLabel}
+              <SendIcon />
+            </Button>
           ) : null}
           <Button
             variant="plain"
@@ -830,9 +855,7 @@ export function StudioChatComposer({
                 <rect x="6" y="6" width="12" height="12" rx="1.5" />
               </svg>
             ) : (
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" aria-hidden>
-                <path d="M22 2 11 13M22 2l-7 20-4-9-9-4z" />
-              </svg>
+              <SendIcon />
             )}
           </Button>
         </div>

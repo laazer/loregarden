@@ -52,6 +52,7 @@ from loregarden.services.orchestration_recovery import (
 )
 from loregarden.services.orchestrator_decisions import record_orchestrator_decision
 from loregarden.services.queue_history import LIVE_STATUSES
+from loregarden.services.rejected_gate_park import waits_on_rework
 from loregarden.services.requeue import requeue_stage
 from loregarden.services.runs.run_concurrency import (
     find_active_orchestration_run,
@@ -70,7 +71,8 @@ WAITING_TAG = "waiting-on-prerequisites"
 
 _HELD_STATES = (TicketState.BACKLOG, TicketState.IN_PROGRESS)
 
-RELEASE_REASON = "Every prerequisite it waited on is done and landed."
+#: Not "they all landed": a wait can also be removed (`replaced_plan`, or by hand).
+RELEASE_REASON = "Nothing it waited on holds it any more."
 
 
 def _held_candidates(session: Session) -> list[Ticket]:
@@ -139,7 +141,7 @@ def _ever_ran(session: Session, ticket_id: str) -> bool:
     )
 
 
-def _stopped_by_a_person(session: Session, ticket: Ticket) -> bool:
+def stopped_by_a_person(session: Session, ticket: Ticket) -> bool:
     """Its last drive was cancelled: resuming it would undo the stop."""
     previous = latest_orchestration_run(session, ticket)
     return previous is not None and (
@@ -192,7 +194,9 @@ def mark_parked_waits(session: Session) -> int:
     """
     changed = 0
     for ticket in _parked_with_prerequisites(session):
-        if holding_prerequisites(session, ticket):
+        # A rejected gate waits for a person, whatever else it depends on: the tag
+        # would start its rework the moment the prerequisites landed.
+        if holding_prerequisites(session, ticket) and not waits_on_rework(session, ticket):
             changed += _set_waiting_tag(session, ticket, present=True)
     for ticket in _tagged_unparked(session):
         changed += _set_waiting_tag(session, ticket, present=False)
@@ -235,7 +239,7 @@ def _held_and_releasable(session: Session, ticket: Ticket) -> bool:
         # loser's refusal blocked lg-milestone-that-1216 for a person. A later
         # pass releases it if that drive ends without running it.
         return False
-    return not _stopped_by_a_person(session, ticket) and not holding_prerequisites(session, ticket)
+    return not stopped_by_a_person(session, ticket) and not holding_prerequisites(session, ticket)
 
 
 def _parked_and_releasable(session: Session, ticket: Ticket) -> bool:
@@ -275,6 +279,8 @@ def release_tickets(session: Session, tickets: list[Ticket]) -> list[str]:
     schedule_interrupted_resumes(requests)
     if released:
         logger.warning(
-            "Prerequisites landed; released %d ticket(s): %s", len(released), ", ".join(released)
+            "Nothing holds them any more; released %d ticket(s): %s",
+            len(released),
+            ", ".join(released),
         )
     return released

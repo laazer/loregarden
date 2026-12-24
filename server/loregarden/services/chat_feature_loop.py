@@ -53,11 +53,11 @@ from loregarden.services.acceptance_criteria import (
     merge_criteria,
     normalize_criteria,
 )
+from loregarden.services.detached_orchestration import claim_for_start, start_detached
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.queue_admission import QueueAdmissionService
 from loregarden.services.requeue import requeue_stage
-from loregarden.services.runs.run_service import schedule_orchestration
 from loregarden.services.tickets.ticket_activity import activity_for
 from loregarden.services.tickets.ticket_growth_guard import would_grow_past
 from loregarden.services.tickets.ticket_ids import resolve
@@ -361,7 +361,8 @@ def _start_workflow(session: Session, ticket: Ticket) -> None:
     if not reservation.admitted:
         return
     callbacks = OrchestrationCallbackService(session)
-    claim = callbacks.claim_orchestration_run(
+    claim = claim_for_start(
+        session,
         ticket,
         driver=None,
         auto_approve=False,
@@ -372,10 +373,12 @@ def _start_workflow(session: Session, ticket: Ticket) -> None:
     )
     reservation.bind(orchestration_run_id=claim.id)
     try:
-        schedule_orchestration(
-            ticket.id,
-            max_stages=None,
+        start_detached(
+            session,
+            ticket,
+            claim=claim,
             driver=None,
+            max_stages=None,
             stop_at_stage_key=None,
             auto_approve=False,
             approve_design_plans=True,

@@ -14,7 +14,6 @@ from loregarden.models.domain import (
     WORKFLOW_WORK_ITEM_TYPES,
     StageStatus,
     Ticket,
-    TicketState,
     WorkflowInstance,
     WorkflowStageDef,
     WorkflowStageView,
@@ -26,7 +25,7 @@ from loregarden.services.tickets.ticket_rollup import (
     reconcile_ancestors,
     reconcile_parent,
 )
-from loregarden.services.tickets.ticket_state_service import choose
+from loregarden.services.tickets.ticket_state_service import start_work
 from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from loregarden.services.workflow_service import (
     UNREAD_INSTANCE,
@@ -335,12 +334,12 @@ class WorkflowInstanceMixin:
         return views
 
     def start_ticket(self, ticket: Ticket) -> Ticket:
-        # Every caller is an orchestration starting a backlog ticket: a run
+        # Every caller is an orchestration starting a waiting ticket: a run
         # opening, a claim turning into a run, a stage dispatch, a gate parking.
         # This said "human", so every child a parent's run or the autopilot
         # started read as a person's doing (lg-milestone-that-2196's siblings).
         # Who started the orchestration is on its OrchestrationRunStarted.
-        choose(self.session, ticket, TicketState.IN_PROGRESS, actor="orchestrator")
+        start_work(self.session, ticket, actor="orchestrator")
         ticket.updated_at = datetime.now(timezone.utc)
         self.session.add(ticket)
         self.session.commit()

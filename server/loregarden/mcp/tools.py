@@ -522,7 +522,11 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": McpTool.ATTACH_ARTIFACT,
-        "description": "Attach an artifact (log, diff, test output) to a ticket.",
+        "description": (
+            "Attach an artifact (log, diff, test output, plan) to a ticket. A plan's content must "
+            "carry modules_touched (the files it changes) and premises_checked (the ticket's "
+            "claims it checked against the code: claim, checked, holds, correction)."
+        ),
     },
     {
         "name": McpTool.CLAIM_PATHS,

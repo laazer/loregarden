@@ -123,11 +123,8 @@ def server_settings(repos: Repos):
         repo_root=repos.server,
         follow_main=True,
         sandbox=False,
-        follow_main_hold_after_seconds=600.0,
-        follow_main_hold_seconds=2700.0,
-        follow_main_hold_cooldown_seconds=7200.0,
         follow_main_drain_after_seconds=7200.0,
-        follow_main_drain_seconds=2700.0,
+        follow_main_drain_seconds=600.0,
         follow_main_behind_warn_seconds=1800.0,
     )
     with (
@@ -220,6 +217,16 @@ def test_in_flight_work_holds_a_server_pull_until_it_finishes(
     assert repos.head() == landed
 
 
+def test_a_reload_that_waited_for_nothing_still_starts_nothing_before_it(
+    db_session: Session, workspace: Workspace, repos: Repos
+):
+    """An agent started in the seconds before the process goes is one the reload kills."""
+    repos.land("server/app.py", "VERSION = 2\n")
+
+    assert _tick(db_session, workspace).state is FollowMainState.RELOADING
+    assert reload_hold.holds_starts()
+
+
 def test_a_running_tree_publish_holds_a_server_pull_until_it_finishes(
     db_session: Session, workspace: Workspace, repos: Repos
 ):
@@ -250,7 +257,7 @@ def held_run_fixture(db_session: Session, workspace: Workspace, repos: Repos):
     repos.land("server/app.py", "VERSION = 2\n")
     with mock.patch.object(reload_hold, "_now", return_value=1_000.0):
         assert _tick(db_session, workspace).state is FollowMainState.WAITING_FOR_IDLE
-    with mock.patch.object(reload_hold, "_now", return_value=5_000.0):
+    with mock.patch.object(reload_hold, "_now", return_value=8_200.0):
         status = _tick(db_session, workspace)
         assert status.state is FollowMainState.HOLDING
         assert reload_hold.holds_starts()
@@ -320,20 +327,6 @@ def test_a_failed_fetch_reports_the_fetch_and_reads_nothing_else(
     reads.assert_not_called()
 
 
-def test_a_prompt_waiting_on_a_person_ends_the_hold_and_says_so(
-    db_session: Session, workspace: Workspace, held_run
-):
-    held_run.status = RunStatus.AWAITING_PERMISSION
-    db_session.add(held_run)
-    db_session.commit()
-
-    status = _tick(db_session, workspace)
-
-    assert status.state is FollowMainState.WAITING_FOR_IDLE
-    assert held_run.run_code in status.detail
-    assert not reload_hold.holds_starts()
-
-
 def test_a_pulled_change_waiting_to_reload_is_held_for_too(
     db_session: Session, workspace: Workspace, repos: Repos
 ):
@@ -344,7 +337,7 @@ def test_a_pulled_change_waiting_to_reload_is_held_for_too(
     with mock.patch.object(reload_hold, "_now", return_value=1_000.0):
         _tick(db_session, workspace)
 
-    with mock.patch.object(reload_hold, "_now", return_value=5_000.0):
+    with mock.patch.object(reload_hold, "_now", return_value=8_200.0):
         assert _tick(db_session, workspace).state is FollowMainState.HOLDING
 
 

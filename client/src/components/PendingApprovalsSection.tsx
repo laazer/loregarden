@@ -32,6 +32,7 @@ export function PendingApprovalsSection({
   onRecheck,
   onReject,
   onIgnore,
+  onOpenReview,
   variant = "strip",
 }: {
   approvals: Approval[];
@@ -43,6 +44,8 @@ export function PendingApprovalsSection({
   onReject: (approval: Approval, payload?: ApprovalResolvePayload) => void;
   /** Closes a card whose one answer is Ignore (`ignore_only`); other cards keep their own buttons. */
   onIgnore?: (approval: Approval, reason: string) => void;
+  /** Opens the review page on a stage gate. Omitted in a pane, which has no route to leave by. */
+  onOpenReview?: (approval: Approval) => void;
   variant?: "strip" | "ask";
 }) {
   if (approvals.length === 0) return null;
@@ -74,6 +77,7 @@ export function PendingApprovalsSection({
               onRecheck ? (payload) => onRecheck(approval, payload) : undefined
             }
             onReject={(payload) => onReject(approval, payload)}
+            onOpenReview={onOpenReview ? () => onOpenReview(approval) : undefined}
             onIgnore={
               onIgnore && approval.ignore_only ? (reason) => onIgnore(approval, reason) : undefined
             }

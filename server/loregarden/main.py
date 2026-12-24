@@ -28,7 +28,6 @@ from loregarden.api import (
     chat_waits,
     ci,
     claude_login,
-    composer_notes,
     diff_review,
     docker_capacity,
     done_ticket_ship,
@@ -73,6 +72,7 @@ from loregarden.api import (
     ui_action_events,
     usage,
     views,
+    waits,
     workflow_monitor,
     workflows,
     workspace_dashboard,
@@ -111,7 +111,10 @@ from loregarden.services.reconcile_timer import start_reconcile_loop
 from loregarden.services.reconciliation import reconcile_once
 from loregarden.services.reference_survey.feeder import start_survey_loop
 from loregarden.services.reference_survey.research_scheduler import start_research_schedule_loop
-from loregarden.services.runs.run_reattach import reattach_surviving_runs
+from loregarden.services.runs.run_reattach import (
+    reattach_surviving_runs,
+    settle_runs_finished_while_down,
+)
 from loregarden.services.runs.run_service import (
     fail_interrupted_orchestration_runs,
     fail_interrupted_runs,
@@ -199,6 +202,8 @@ def _recover_previous_boot(session: Session, timer: BootTimer | None = None) -> 
     # Resume only after every orphan row and stranded stage has been made
     # durable. Recovery adds a fresh run; the failed rows remain the audit trail.
     run("resume_interrupted_orchestrations", resume_interrupted_orchestrations)
+    # After every sweep above, none of which may see a stage half settled.
+    run("settle_runs_finished_while_down", settle_runs_finished_while_down)
 
 
 def _start_sandbox_endpoint_check() -> asyncio.Task[None]:
@@ -456,12 +461,12 @@ app.include_router(workspace_dashboard.router, prefix="/api")
 app.include_router(canaries.router, prefix="/api")
 app.include_router(canary_setting.router, prefix="/api")
 app.include_router(calendar_events.router, prefix="/api")
+app.include_router(waits.router, prefix="/api")
 app.include_router(editor.router, prefix="/api")
 app.include_router(branch_triage.router, prefix="/api")
 app.include_router(baxter_chat.router, prefix="/api")
 app.include_router(baxter_chat.global_router, prefix="/api")
 app.include_router(baxter_chat.lookup_router, prefix="/api")
-app.include_router(composer_notes.router, prefix="/api")
 app.include_router(views.router, prefix="/api")
 app.include_router(system.router, prefix="/api")
 app.include_router(inbox.router, prefix="/api")

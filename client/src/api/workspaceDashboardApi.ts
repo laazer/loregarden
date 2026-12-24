@@ -92,6 +92,17 @@ export interface WorkspaceActivity {
   events_truncated: boolean;
 }
 
+/** Mirrors `PreviewState` in `services/dev_preview.py`. */
+export type WorkspacePreviewState = "unconfigured" | "invalid" | "unreachable" | "reachable";
+
+/** Mirrors `PreviewStatus` in `services/dev_preview.py`. */
+export interface WorkspacePreviewStatus {
+  state: WorkspacePreviewState;
+  url: string | null;
+  config_path: string;
+  error: string | null;
+}
+
 const slugPath = (slug: string) => `/api/workspaces/${encodeURIComponent(slug)}`;
 
 export const workspaceDashboardKeys = {
@@ -100,6 +111,7 @@ export const workspaceDashboardKeys = {
   pullRequests: (slug: string) => ["workspace-pull-requests", slug] as const,
   activity: (slug: string, since: string, kinds: readonly ActivityHighlightKind[]) =>
     ["workspace-activity", slug, since, [...kinds]] as const,
+  preview: (slug: string) => ["workspace-preview", slug] as const,
 };
 
 export const workspaceDashboardApi = {
@@ -110,4 +122,5 @@ export const workspaceDashboardApi = {
     for (const kind of kinds) params.append("kind", kind);
     return request<WorkspaceActivity>(`${slugPath(slug)}/activity?${params.toString()}`);
   },
+  preview: (slug: string) => request<WorkspacePreviewStatus>(`${slugPath(slug)}/preview`),
 };

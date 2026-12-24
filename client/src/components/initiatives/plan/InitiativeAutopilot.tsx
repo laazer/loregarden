@@ -1,34 +1,14 @@
-import { useState } from "react";
+import type { ReactNode } from "react";
 
-import type { AutopilotChange, InitiativePlan, PlanNode } from "../../../api/initiativeApi";
-import { AUTOPILOT_ACTION_LABEL, AUTOPILOT_PARALLEL_CHOICES, formatWhen } from "../../../lib/scheduleFormat";
-import { AutopilotTimingButton, AutopilotTimingSummary } from "../../autopilot/AutopilotTiming";
+import type { InitiativePlan, PlanNode } from "../../../api/initiativeApi";
+import { AUTOPILOT_ACTION_LABEL, formatWhen } from "../../../lib/scheduleFormat";
 import { Button } from "../../ui/Button";
-import { Select } from "../../ui/Select";
+import { KeepGoing } from "../keepGoing/KeepGoing";
 import { InitiativeNow } from "./InitiativeNow";
 import { useInitiativeNow } from "./useInitiativeNow";
 import { PlanTicketLink } from "./PlanTicketLink";
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
-
-type PilotState = "on" | "off" | "stopped";
-const STATE_LABEL: Record<PilotState, string> = { on: "On", off: "Off", stopped: "Stopped itself" };
-
-function stateOf(plan: InitiativePlan): PilotState {
-  if (plan.autopilot.paused_reason) return "stopped";
-  return plan.autopilot.enabled ? "on" : "off";
-}
-
-/** The header's one sentence: what the autopilot is doing, from where the work stands. */
-function statusLine(plan: InitiativePlan): string {
-  const { autopilot } = plan;
-  const held = autopilot.in_flight;
-  if (autopilot.enabled) {
-    return `${autopilot.in_flight} of ${autopilot.max_parallel} lanes busy. It queues ready work every minute, critical path first.`;
-  }
-  const byHand = held > 0 ? `${plural(held, "ticket", "tickets")} started by hand ${held === 1 ? "is" : "are"} running. ` : "";
-  return `${byHand}Turn it on to queue ready work as prerequisites land — critical path first, never work marked for a person.`;
-}
 
 /**
  * Why nothing starts next, in the plan's own numbers. "Nothing is ready" read
@@ -44,7 +24,7 @@ function emptyNextReason(plan: InitiativePlan, ready: number): string {
 }
 
 /**
- * The initiative's work in motion, and the switch that drives it.
+ * The initiative's work in motion, and the switches that keep it moving.
  *
  * Answers "what is this initiative doing right now, what happens next, and
  * what needs me?" in that order, left to right: Now (tickets holding a lane,
@@ -54,22 +34,20 @@ function emptyNextReason(plan: InitiativePlan, ready: number): string {
  * that question at opposite ends of the page — "Running now" above the
  * schedule and "Autopilot" under a 60-row table at the bottom of one tab.
  *
- * The actions are the switch, the parallel cap (while off, a pick waits for
- * "Turn on", which sends it; while on, it saves at once), opening any ticket,
- * and "Agent can do it" to clear a ticket's mark for a person.
+ * The actions are the switches (`KeepGoing`, the same card the Baxter tab
+ * shows), opening any ticket, and "Agent can do it" to clear a ticket's mark
+ * for a person.
  */
 export function InitiativeAutopilot({
   plan,
   busy,
-  onAutopilot,
-  onAutopilotTiming,
+  action,
   onNeedsPerson,
 }: {
   plan: InitiativePlan;
   busy: boolean;
-  onAutopilot: (change: AutopilotChange) => void;
-  /** Saves the timer and schedule; rejects so the dialog can keep its fields and say why. */
-  onAutopilotTiming: (change: AutopilotChange) => Promise<unknown>;
+  /** The one-off alternative to the switches. */
+  action: ReactNode;
   onNeedsPerson: (ticketIds: string[], needsPerson: boolean) => void;
 }) {
   const { autopilot } = plan;
@@ -85,82 +63,10 @@ export function InitiativeAutopilot({
   const nowCount = now.slots.length + now.waiting.length;
   const needsCount = waitingOnYou.length + blocked.length;
 
-  // Off, a picked number waits for "Turn on", which sends it with the switch.
-  // Running, a pick saves at once. A draft kept while off and dropped by "Turn
-  // on" is what showed 1 while the autopilot ran 2.
-  const [draftParallel, setDraftParallel] = useState<number | null>(null);
-  const parallel = autopilot.enabled ? autopilot.max_parallel : (draftParallel ?? autopilot.max_parallel);
-  const unavailable = autopilot.available ? undefined : "The autopilot does not run on a sandbox server";
-  const state = stateOf(plan);
-
   return (
-    <section className="plan-pilot" aria-labelledby="plan-autopilot-title">
-      <header className="plan-pilot-head">
-        <div className="plan-pilot-heading">
-          <h2 id="plan-autopilot-title" className="plan-section-title">
-            Autopilot
-          </h2>
-          <span className={`plan-pilot-state plan-pilot-state--${state}`}>{STATE_LABEL[state]}</span>
-        </div>
-        <div className="plan-autopilot-controls">
-          <Select
-            aria-label="Most tickets the autopilot runs at once"
-            className="plan-parallel-select"
-            value={String(parallel)}
-            disabled={busy}
-            onChange={(e) => {
-              const picked = Number(e.target.value);
-              if (autopilot.enabled) onAutopilot({ max_parallel: picked });
-              else setDraftParallel(picked);
-            }}
-          >
-            {AUTOPILOT_PARALLEL_CHOICES.map((n) => (
-              <option key={n} value={n}>
-                {n} at once
-              </option>
-            ))}
-          </Select>
-          {autopilot.enabled ? (
-            <Button
-              variant="secondary"
-              compact
-              disabled={busy}
-              title="Finish what is running, then stop: queued tickets that have not started wait until it is turned back on"
-              onClick={() => {
-                setDraftParallel(null);
-                onAutopilot({ enabled: false });
-              }}
-            >
-              Turn off
-            </Button>
-          ) : (
-            <Button
-              variant="primary"
-              compact
-              disabled={busy || !autopilot.available}
-              title={unavailable ?? `Start ready work, up to ${parallel} at once`}
-              onClick={() => onAutopilot({ enabled: true, max_parallel: parallel })}
-            >
-              Turn on
-            </Button>
-          )}
-          <AutopilotTimingButton view={autopilot} busy={busy} onSave={onAutopilotTiming} />
-        </div>
-        <p className="plan-pilot-status">{statusLine(plan)}</p>
-        <AutopilotTimingSummary view={autopilot} className="plan-pilot-status" />
-      </header>
+    <div className="plan-pilot">
+      <KeepGoing initiativeId={plan.id} plan={plan} layout="card" action={action} />
 
-      {autopilot.available ? null : (
-        <p className="plan-hint">
-          This is a sandbox server: it runs on a copy of the database, so the autopilot is off and no agent runs are
-          started here.
-        </p>
-      )}
-      {autopilot.paused_reason ? (
-        <p className="plan-alert" role="alert">
-          Stopped itself: {autopilot.paused_reason}
-        </p>
-      ) : null}
       {plan.cyclic.length > 0 ? (
         <p className="plan-alert" role="alert">
           {plan.cyclic.length} tickets wait on each other in a loop and cannot be scheduled:{" "}
@@ -290,6 +196,6 @@ export function InitiativeAutopilot({
           ) : null}
         </div>
       ) : null}
-    </section>
+    </div>
   );
 }

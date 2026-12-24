@@ -10,9 +10,11 @@ import logging
 from dataclasses import asdict
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query
+from loregarden.api.operation_routes import run_rest_operation
 from loregarden.db.session import get_session
 from loregarden.services.lane_count import MAX_LANE_COUNT, MIN_LANE_COUNT, lane_count
 from loregarden.services.lane_resize import resize_lanes
+from loregarden.services.operations import OperationId
 from loregarden.services.queue_history import OUTCOMES, QueueHistoryService
 from loregarden.services.queue_lanes import QueueLaneService
 from loregarden.websocket_events import emit_execution_update
@@ -70,6 +72,25 @@ def set_lane_count(
         "retiring_lanes": result.retiring_lanes,
         "moved_entries": result.moved_entries,
     }
+
+
+@router.get("/detached")
+def get_detached_orchestrations(session: Session = Depends(get_session)):
+    """What the detached start path is holding right now: runs, workers, engines.
+
+    An instrument, not a surface. Its one consumer is the test that asserts the
+    count does not go up with N — one registry row per admission and ONE
+    engine, rather than an engine per run — so it owes no operator copy and
+    `client/src/lib/queueLanesApi.ts` is deliberately not extended. If the
+    count is ever wanted on the queue board, that is a separate ticket with its
+    own ui-design pass.
+
+    A read: no repair, no settle, no write. The handler itself takes no
+    session — the registry is process state, not a table — but every REST
+    route runs through an operation (`services/operations`), so the session
+    passes through unused.
+    """
+    return run_rest_operation(session, OperationId.DETACHED_ORCHESTRATIONS, {})
 
 
 @router.post("/{slot_number}/entries")

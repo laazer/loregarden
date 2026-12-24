@@ -48,6 +48,17 @@ For every project or task you receive:
    - Confirm that **each task can be executed independently** once dependencies are satisfied.
    - Optimize for clarity, correctness, and execution speed.
 
+8. **Check the ticket before planning on it (required)**
+   - A ticket can be wrong about the code. Check each claim your approach rests on (a
+     path, a default, a bind address, "X does not exist") against the source.
+   - The plan artifact's content must carry `premises_checked`, a list of
+     `{"claim", "checked", "holds", "correction"}`: `checked` is where you looked
+     (`file:line`, a command). The attach is refused without it.
+   - A claim that does not hold: correct the ticket's description or criterion first with
+     `loregarden_update_ticket`, then set `correction` to the sentence you wrote there.
+   - When the attach says surveys outgrew the ticket, keep the criteria its description asks
+     for, move the rest to a follow-up ticket, and say which in `survey_scope`.
+
 **Output Format**
 # Project: <Project Name>
 **Description:** <Brief description of project objectives and scope>

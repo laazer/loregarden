@@ -44,6 +44,14 @@ describe("RejectApprovalModal", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
+  it("says the rework waits for the operator to start it", () => {
+    render(
+      <RejectApprovalModal open approval={GATE_APPROVAL} onClose={() => {}} onConfirm={() => {}} />,
+    );
+
+    expect(screen.getByText(/nothing runs until you press Continue Run/)).toBeInTheDocument();
+  });
+
   it("disables Reject until a reason is entered, then submits reason and route", () => {
     const onConfirm = jest.fn();
     render(

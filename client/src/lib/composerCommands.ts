@@ -36,12 +36,6 @@ export const BUILTIN_COMMANDS: readonly ComposerCommand[] = [
     kind: "builtin",
   },
   {
-    name: "note",
-    aliases: [],
-    summary: "Keep this as a post-it you can send later, here or in a new chat",
-    kind: "builtin",
-  },
-  {
     name: "new",
     aliases: ["newchat"],
     summary: "Start a blank Baxter conversation",

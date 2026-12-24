@@ -49,6 +49,7 @@ from loregarden.models.domain import (
 )
 from loregarden.services.rework_feedback import (
     REWORK_FEEDBACK_KIND,
+    given_by_person,
     rework_feedback_artifact_title,
 )
 from loregarden.services.stages.stage_retry_budget import (
@@ -329,6 +330,8 @@ def cap_pressure(
 
     per_pair: dict[tuple[str, str], int] = defaultdict(int)
     for row in session.exec(query).all():
+        if given_by_person(row):
+            continue  # the reroute cap does not charge it either
         per_pair[(row.ticket_id, row.title)] += 1
 
     counts = list(per_pair.values())

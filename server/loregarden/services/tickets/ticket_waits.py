@@ -19,6 +19,7 @@ from datetime import date, datetime, time, timezone
 from loregarden.models.domain import Ticket, utcnow
 from loregarden.models.domain.enums import comparable_utc
 from loregarden.models.domain.wait_tables import ParkWait, TicketWait, WaitKind, WaitSettlement
+from loregarden.services.operator_clock import operator_today
 from sqlalchemy.orm import Session as OrmSession
 from sqlmodel import Session, col, select
 
@@ -38,12 +39,32 @@ def open_wait(session: Session, ticket_id: str) -> TicketWait | None:
     ).first()
 
 
-def parse_wake_at(value: str, *, now: datetime | None = None) -> datetime:
-    """An ISO date or date-time, as an aware UTC instant that has not passed yet.
+def bare_wake_date(wake_at: datetime) -> date | None:
+    """The date a wake date was given as, if it was given as a bare date.
 
-    A bare date is the start of that day in UTC. A wake date that has already
-    passed is refused, because a wait whose wake date is behind it is a mistake:
-    the ticket would come back on the next sweep.
+    A bare date is stored as that date at 00:00 UTC (`parse_wake_at`); it
+    means the whole day where the operator is, not that UTC instant.
+    """
+    moment = comparable_utc(wake_at)
+    return moment.date() if moment.time() == time(0) else None
+
+
+def wake_has_arrived(wake_at: datetime, now: datetime) -> bool:
+    """Whether a wake date has come: a bare date once that day has begun for
+    the operator, a date-time once its instant has passed."""
+    day = bare_wake_date(wake_at)
+    if day is not None:
+        return day <= operator_today(now)
+    return comparable_utc(wake_at) <= comparable_utc(now)
+
+
+def parse_wake_at(value: str, *, now: datetime | None = None) -> datetime:
+    """An ISO date or date-time, as an aware UTC instant that has not arrived yet.
+
+    A bare date is stored as that date at 00:00 UTC and means that day where
+    the operator is (`bare_wake_date`). A wake date that has already arrived
+    is refused, because a wait whose wake date is behind it is a mistake: the
+    ticket would come back on the next sweep.
     """
     text = value.strip()
     try:
@@ -55,7 +76,7 @@ def parse_wake_at(value: str, *, now: datetime | None = None) -> datetime:
         raise WaitRefused(
             f"wake_at {value!r} is not an ISO date (2027-01-18) or date-time (2027-01-18T09:00:00Z)"
         ) from exc
-    if parsed <= (now or utcnow()):
+    if wake_has_arrived(parsed, now or utcnow()):
         raise WaitRefused(f"wake_at {value!r} has already passed; give a date still ahead")
     return parsed
 

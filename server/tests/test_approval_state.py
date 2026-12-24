@@ -229,6 +229,9 @@ _UPDATE_SQL = re.compile(
     re.IGNORECASE,
 )
 _DEPENDENT = ("resolved_at",)
+#: Every offence below needs one of these words in the source, so a file with neither is
+#: not parsed. Parsing all ~1,360 modules took 7 s in CI, over the per-test ceiling.
+_NAMES_ONE = re.compile(r"approval|card", re.IGNORECASE)
 
 
 def _names_approval(node: ast.AST) -> bool:
@@ -293,6 +296,8 @@ def _node_offence(node: ast.AST) -> str | None:
 
 def approval_status_offences(source: str) -> list[tuple[int, str]]:
     """Every line in ``source`` that writes an approval's status other than via `transition`."""
+    if not _NAMES_ONE.search(source):
+        return []
     return [
         (node.lineno, offence)
         for node in ast.walk(ast.parse(source))

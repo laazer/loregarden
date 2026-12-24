@@ -31,6 +31,8 @@ from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
 from loregarden.models.domain.workflow_monitor import MonitorFinding
 from loregarden.services import workflow_monitor
 from loregarden.services.builtin_orchestrator import STAGE_TIMEOUT_BUDGETS
+from loregarden.services.escalation_lifecycle import ESCALATION_QUIET_DAYS
+from loregarden.services.integration_merge_budget import INTEGRATION_MERGE_STAGE
 from loregarden.services.runs.run_duration_stats import DEFAULT_LOOKBACK_DAYS, MIN_SAMPLES
 from loregarden.services.triage_service import TRIAGE_AGENT_ID
 from loregarden.services.workflow_monitor import (
@@ -194,6 +196,46 @@ def test_unbudgeted_repeats_are_reported_separately(db_session: Session):
     findings = [f for f in scan(db_session) if f.condition is MonitorCondition.UNBUDGETED_REPEAT]
     assert len(findings) == 1
     assert findings[0].evidence["attempts"] == "4"
+
+
+def test_integration_merge_turns_are_not_unbudgeted_repeats(db_session: Session):
+    """A milestone takes one merge turn per child that lands, never inside an
+    orchestration, and `integration_merge_budget` bounds the retries on a tip.
+    Counting them reported 15 milestones as repeats on the live database. The
+    sibling stage in the same ticket is the control: the detector still fires."""
+    ticket = make_workspace_ticket(db_session, "monitor-merge-turns")
+    for _ in range(7):
+        _run(db_session, ticket, stage_key=INTEGRATION_MERGE_STAGE, orch_id=None)
+    for _ in range(3):
+        _run(db_session, ticket, stage_key="triage-stage", orch_id=None)
+
+    repeats = [f for f in scan(db_session) if f.condition is MonitorCondition.UNBUDGETED_REPEAT]
+    assert [f.stage_key for f in repeats] == ["triage-stage"]
+
+
+@pytest.mark.parametrize(
+    ("days_ago", "thrashing"),
+    [(ESCALATION_QUIET_DAYS + 1, False), (ESCALATION_QUIET_DAYS - 1, True)],
+)
+def test_thrash_counts_only_an_orchestration_that_dispatched_inside_the_quiet_window(
+    db_session: Session, days_ago: int, thrashing: bool
+):
+    """A loop that ended is history: every live thrash finding was 8 to 96 days
+    old on a ticket nothing was running, so its escalation bug could never close.
+    One recent dispatch keeps the whole run's count, old attempts included."""
+    ticket = make_workspace_ticket(db_session, f"monitor-thrash-age-{days_ago}")
+    old = datetime.now(timezone.utc) - timedelta(days=ESCALATION_QUIET_DAYS + 30)
+    for _ in range(3):
+        _run(db_session, ticket, stage_key="implement", orch_id="orch-age", started_at=old)
+    _run(
+        db_session,
+        ticket,
+        stage_key="implement",
+        orch_id="orch-age",
+        started_at=datetime.now(timezone.utc) - timedelta(days=days_ago),
+    )
+
+    assert (MonitorCondition.STAGE_THRASH in _conditions(scan(db_session))) is thrashing
 
 
 @pytest.mark.parametrize("closed_as", sorted(CLOSED_TICKET_STATES, key=lambda s: s.value))

@@ -13,7 +13,7 @@ describe("InitiativeViewSwitch", () => {
   );
   afterEach(() => useTicketRefStore.setState({ uuidByRef: {}, refByUuid: {} }));
 
-  it("links Plan and Drive by the shareable id and marks the current one", () => {
+  it("links Plan and Baxter by the shareable id and marks the current one", () => {
     render(
       <MemoryRouter>
         <InitiativeViewSwitch initiativeId={UUID} current="drive" />
@@ -21,7 +21,7 @@ describe("InitiativeViewSwitch", () => {
     );
 
     expect(screen.getByRole("link", { name: "Plan" })).toHaveAttribute("href", "/initiatives/init-x-1");
-    const drive = screen.getByRole("link", { name: "Drive" });
+    const drive = screen.getByRole("link", { name: "Baxter" });
     expect(drive).toHaveAttribute("href", "/initiatives/init-x-1/drive");
     expect(drive).toHaveAttribute("aria-current", "page");
     expect(screen.getByRole("link", { name: "Plan" })).not.toHaveAttribute("aria-current");

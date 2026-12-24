@@ -36,6 +36,7 @@ from loregarden.services import (
 from loregarden.services.artifact_service import record_blocking_issue
 from loregarden.services.block_settlement import RepairPolicy, settle_block
 from loregarden.services.builtin_orchestrator import BuiltinOrchestrator
+from loregarden.services.detached_orchestration import forget_detached_for_ticket
 from loregarden.services.drain import DRAIN_REFUSED_REASON, is_draining
 from loregarden.services.idle_orchestrations import (
     IDLE_RUN_LIMIT,
@@ -722,6 +723,11 @@ def execute_orchestration_background(
             RunService(session).orchestrate_ticket(ticket, **options)
     except Exception:  # noqa: BLE001 - background boundary: a dead task must still be reported
         logger.exception("Background orchestration failed for ticket %s", ticket_id)
+    finally:
+        # This worker is leaving, whatever the run's status: a registry cleared
+        # only on success counts the dead ones for the life of the process,
+        # which is the leak `detached_snapshot` exists to make visible.
+        forget_detached_for_ticket(ticket_id)
 
 
 def schedule_orchestration(ticket_id: str, **options: Unpack[OrchestrationOptions]) -> None:

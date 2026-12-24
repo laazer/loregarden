@@ -16,7 +16,7 @@ from loregarden.mcp.tools import execute_tool
 from loregarden.models.domain import Ticket
 from loregarden.models.domain.survey_enums import LicenceUse, SurveyPassStatus, SurveySourceStatus
 from loregarden.models.domain.survey_tables import SurveyPass, SurveySource
-from loregarden.services.acceptance_criteria import load_criteria
+from loregarden.services.acceptance_criteria import load_criteria, serialize_criteria
 from loregarden.services.orchestration import ApprovalService
 from loregarden.services.reference_survey import feeder
 from loregarden.services.reference_survey.errors import SurveyError
@@ -98,6 +98,10 @@ def test_a_pass_from_the_queue_to_its_finish(isolated_db, tmp_path):
             claim="assertion", epistemic="observed", statement="Agent status is debounced by hysteresis.",
             evidence_ids=[evidence["evidence_id"]],
         )  # fmt: skip
+        target = session.get(Ticket, world.feature_id)
+        target.acceptance_criteria_json = serialize_criteria(["Its own."])
+        session.add(target)
+        session.commit()
         landed = _call(
             session, "loregarden_survey_write", pass_id=pass_id, finding_ids=[finding["finding_id"]],
             ticket=world.feature_ext, criteria=["A status change needs two consecutive matching probes."],
@@ -106,11 +110,12 @@ def test_a_pass_from_the_queue_to_its_finish(isolated_db, tmp_path):
         assert (landed["action"], landed["verified"], landed["criteria_total"]) == (
             "appended",
             True,
-            1,
+            2,
         )
         target = session.get(Ticket, world.feature_id)
         assert load_criteria(target.acceptance_criteria_json) == [
-            "A status change needs two consecutive matching probes."
+            "Its own.",
+            "A status change needs two consecutive matching probes.",
         ]
 
         finished = _call(

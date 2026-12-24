@@ -365,8 +365,8 @@ def chain_root(session: Session, run_id: str) -> str:
 
 def drive_off_copy(command: str, log_path: str) -> str:
     return (
-        f"Drive is off, so {command} finishing did not start another turn here "
-        f"— turn Drive on, or ask here. Its log is {log_path}."
+        f"“Wake Baxter when work stalls” is off, so {command} finishing did not start "
+        f"another turn here — turn it on, or ask here. Its log is {log_path}."
     )
 
 

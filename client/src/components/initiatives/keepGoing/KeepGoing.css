@@ -1,0 +1,175 @@
+/* "Keep going without me": the autopilot and wake switches (KeepGoing). */
+.keep-going {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.keep-going--strip {
+  flex: none;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--bd);
+  background: var(--bg1);
+}
+
+/* The loaded strip's height, so the thread under it does not jump. */
+.keep-going--loading {
+  min-height: 92px;
+  box-sizing: border-box;
+}
+
+.keep-going-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+}
+
+.keep-going-heading {
+  min-width: 0;
+  flex: 1 1 260px;
+}
+
+.keep-going--strip .keep-going-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 10px;
+}
+
+.keep-going-title {
+  margin: 0;
+  font-size: var(--fs-body);
+  font-weight: 600;
+  color: var(--tx);
+}
+
+.keep-going-summary {
+  margin: 0;
+  font-size: var(--fs-small);
+  color: var(--tx);
+}
+
+.keep-going-rows {
+  display: flex;
+  flex-direction: column;
+}
+
+.keep-going--strip .keep-going-rows {
+  flex-direction: row;
+  flex-wrap: wrap;
+  gap: 6px 24px;
+}
+
+.keep-going-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.keep-going--card .keep-going-row,
+.keep-going--stack .keep-going-row {
+  padding: 10px 0;
+  border-top: 1px solid var(--bd);
+}
+
+.keep-going--stack .keep-going-row,
+.keep-going--strip .keep-going-row {
+  flex-wrap: wrap;
+}
+
+/* As wide as its label, so the controls wrap under it on a phone, never over it. */
+.keep-going--strip .keep-going-text {
+  flex: 0 1 auto;
+}
+
+.keep-going-switch {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  width: 34px;
+  height: 20px;
+  padding: 2px;
+  box-sizing: border-box;
+  border: 1px solid var(--bd2);
+  border-radius: 999px;
+  background: var(--bg3);
+}
+
+.keep-going-switch[aria-checked="true"] {
+  justify-content: flex-end;
+  border-color: var(--grn);
+  background: color-mix(in srgb, var(--grn) 45%, var(--bg3));
+}
+
+.keep-going-switch:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+
+.keep-going-knob {
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  background: var(--txm);
+}
+
+.keep-going-switch[aria-checked="true"] .keep-going-knob {
+  background: var(--tx);
+}
+
+.keep-going-text {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.keep-going-label {
+  font-size: var(--fs-small);
+  font-weight: 600;
+  color: var(--tx);
+}
+
+.keep-going-hint,
+.keep-going-note {
+  margin: 0;
+  max-width: 80ch;
+  font-size: var(--fs-small);
+  color: var(--txm);
+}
+
+/* The strip has two lines: the hint is the switch's title and description there. */
+.keep-going--strip .keep-going-hint:not(.keep-going-hint--shown) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.keep-going-notes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 20px;
+}
+
+.keep-going-notes:empty {
+  display: none;
+}
+
+.keep-going-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.keep-going-alert {
+  margin: 0;
+  font-size: var(--fs-small);
+  color: var(--rdl);
+}

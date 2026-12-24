@@ -194,7 +194,8 @@ export interface CalendarEventItem {
   title: string;
   starts_at: string;
   ends_at?: string | null;
-  kind?: "cron" | "scheduled" | "one_time" | "plan" | "run";
+  /** `wake`: the day a parked ticket's dated wait wakes it (lg-living-map-3463). */
+  kind?: "cron" | "scheduled" | "one_time" | "plan" | "run" | "wake";
   ticket_id?: string | null;
   description?: string | null;
 }

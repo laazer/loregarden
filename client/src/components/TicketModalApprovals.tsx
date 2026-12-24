@@ -1,4 +1,5 @@
 import type { TicketDetail } from "../api/client";
+import { navigateToReview } from "../lib/useAppNavigation";
 import { describeError } from "../state/toastStore";
 import { formatApprovalResolveError } from "../utils/approvalErrors";
 import { useResolveApproval, useTicketApprovals } from "../hooks/useTicketApprovals";
@@ -13,7 +14,16 @@ import { ApprovalRow } from "./dashboard/ApprovalRow";
  * tickets have nothing pending; the section appears when there is something to
  * act on. A failed fetch is said out loud, never shown as "nothing pending".
  */
-export function TicketModalApprovals({ ticket, criteria }: { ticket: TicketDetail; criteria: string[] }) {
+export function TicketModalApprovals({
+  ticket,
+  criteria,
+  onClose,
+}: {
+  ticket: TicketDetail;
+  criteria: string[];
+  /** Closes the modal, which would otherwise cover the review page it opened. */
+  onClose: () => void;
+}) {
   const approvals = useTicketApprovals(ticket.id);
   const resolveApproval = useResolveApproval();
 
@@ -49,6 +59,10 @@ export function TicketModalApprovals({ ticket, criteria }: { ticket: TicketDetai
           criteria={criteria}
           isSubmitting={resolveApproval.isPending && resolveApproval.variables?.id === approval.id}
           onResolve={(action, payload) => resolveApproval.mutate({ id: approval.id, action, payload })}
+          onOpenReview={() => {
+            navigateToReview(approval);
+            onClose();
+          }}
         />
       ))}
     </section>

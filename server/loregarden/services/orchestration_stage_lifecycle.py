@@ -32,6 +32,7 @@ from loregarden.services.studio_routing import (
     is_terminal_stage,
     resolve_stage_execution,
 )
+from loregarden.services.tickets.ticket_state_service import STARTABLE_STATES
 from loregarden.services.unresolved_ledger import visible_unresolved
 from loregarden.services.workflow_state import (
     parse_stage_map,
@@ -316,7 +317,7 @@ class StageLifecycleMixin(WorkflowInstanceMixin):
         # left over from a prior failure (see the matching comment in
         # start_run for why this must be unconditional, not just BLOCKED/DONE).
         ticket.blocking_issues = ""
-        if ticket.state == TicketState.BACKLOG:
+        if ticket.state in STARTABLE_STATES:
             self.start_ticket(ticket)
             self.session.refresh(ticket)
             instance = self.get_workflow_instance(ticket.id) or instance

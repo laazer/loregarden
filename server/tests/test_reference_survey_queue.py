@@ -426,7 +426,7 @@ def test_the_feeder_dispatches_the_head_as_a_carrier_on_the_survey_workflow(ctx)
     ).one()
     assert session.get(WorkflowTemplate, instance.template_id).slug == feeder.SURVEY_WORKFLOW_SLUG
     lanes.add_to_lane.assert_called_once_with(
-        ticket_id=carrier.id, slot_number=1, auto_approve=True
+        ticket_id=carrier.id, slot_number=1, auto_approve=True, lane_chosen=False
     )
     source = session.get(SurveySource, source.id)
     assert (source.licence_kind, source.licence_use, source.mapped_commit) == (

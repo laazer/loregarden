@@ -496,7 +496,7 @@ def _no_progress_message(
     title: str, counts: DriveLedgerCounts, pending: list[DriveCondition]
 ) -> str:
     lines = [
-        f"Drive stopped for {title}: the last {DRIVE_NO_PROGRESS_WAKES} times it woke this "
+        f"I stopped waking for {title}: the last {DRIVE_NO_PROGRESS_WAKES} times I woke on this "
         "thread, nothing moved on the done ledger.",
         f"The ledger: {counts.settled} of {counts.total} settled on main; {counts.off_main} done "
         f"but not on main; {counts.stuck} blocked or waiting on you.",
@@ -508,8 +508,8 @@ def _no_progress_message(
             lines.append(f"- and {len(pending) - _STOP_NAMED} more")
     lines.append(
         "What I need from you: read the last few activity rows above for what was tried, clear "
-        "what only you can (a decision, a credential, a scope call), then turn Drive back on "
-        "in the Finish card."
+        "what only you can (a decision, a credential, a scope call), then turn “Wake Baxter when "
+        "work stalls” back on above."
     )
     return "\n".join(lines)
 
@@ -551,7 +551,7 @@ def _record_failed_start(
     exc: Exception,
 ) -> None:
     """A wake that could not start still counts toward the no-progress stop, and says so."""
-    note = f"Drive could not start a turn on this thread: {exc}"
+    note = f"Baxter could not wake on this thread: {exc}"
     session.add(
         InitiativeDriveWake(
             initiative_id=plan.initiative_id,
@@ -594,8 +594,8 @@ def run_drive(session: Session, initiative_id: str, *, now: datetime | None = No
             None,
             DriveWakeOutcome.STOPPED_NO_THREAD,
             "no triage thread to wake",
-            f"Drive stopped for {initiative.title}: no chat is focused on it, so there is no "
-            "thread to wake. Open its Drive view and turn Drive back on there.",
+            f"Baxter stopped waking for {initiative.title}: no chat is focused on it, so there is "
+            "no thread to wake. Send a message on its Baxter tab, then turn waking back on there.",
             counts,
         )
     if ledger.finished:
@@ -606,7 +606,7 @@ def run_drive(session: Session, initiative_id: str, *, now: datetime | None = No
             DriveWakeOutcome.STOPPED_FINISHED,
             "finished",
             f"{initiative.title} is finished: all {counts.total} work items are settled on "
-            "main. Drive is off, and nothing is needed from you.",
+            "main. I have stopped waking for it, and nothing is needed from you.",
             counts,
         )
     present = drive_conditions(session, plan, ctx, ledger, now, thread)

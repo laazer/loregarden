@@ -55,7 +55,12 @@ from loregarden.models.domain.workflow_monitor import (
     MonitorFindingView,
 )
 from loregarden.services.active_workspaces import active_workspaces
-from loregarden.services.escalation_lifecycle import close_settled, recurring_settlements
+from loregarden.services.escalation_lifecycle import (
+    ESCALATION_QUIET_DAYS,
+    close_settled,
+    recurring_settlements,
+)
+from loregarden.services.integration_merge_budget import INTEGRATION_MERGE_STAGE
 from loregarden.services.interruption_messages import CONTROL_PLANE_DEATH_MESSAGES
 from loregarden.services.monitor_escalation import escalate_recurring_findings
 from loregarden.services.monitor_harness_cluster import detect_harness_failure_clusters
@@ -181,17 +186,34 @@ def _runs_of_open_tickets(session: Session, runs: list[AgentRun]) -> list[AgentR
     return [run for run in runs if run.ticket_id not in closed]
 
 
+def _orchestrations_active_since(runs: list[AgentRun], cutoff: datetime) -> set[str]:
+    """The orchestration runs with a dispatch at or after `cutoff`, or one not yet started."""
+    active: set[str] = set()
+    for run in runs:
+        started = _as_aware(run.started_at)
+        if run.orchestration_run_id and (started is None or started >= cutoff):
+            active.add(run.orchestration_run_id)
+    return active
+
+
 def _detect_stage_thrash(runs: list[AgentRun], stats: DurationStats) -> list[MonitorFinding]:
     """One agent attempted one stage of one orchestration run far more than the baseline.
 
     Counted per agent: a parallel stage dispatches each of its lanes once in the
     same second, and counting the lanes together called four reviewers running
     once each "Stage 'review' ran 4 times".
+
+    Only an orchestration run that dispatched within `ESCALATION_QUIET_DAYS` is
+    counted. A loop that ended is history, and the ticket it left open is the
+    idle and blocked detectors' to report: on the live database (2026-12-22)
+    every thrash finding was 8 to 96 days old, on tickets nothing was running,
+    so the escalation bugs they held could never close.
     """
     threshold = max(THRASH_FLOOR, round(stats.attempts_per_stage * 2))
+    recent = _orchestrations_active_since(runs, _utcnow() - timedelta(days=ESCALATION_QUIET_DAYS))
     attempts: dict[tuple[str, str, str, str], int] = defaultdict(int)
     for run in runs:
-        if not run.orchestration_run_id or not run.stage_key:
+        if run.orchestration_run_id not in recent or not run.stage_key:
             continue
         attempts[(run.ticket_id, run.orchestration_run_id, run.stage_key, run.agent_id)] += 1
 
@@ -222,10 +244,19 @@ def _detect_unbudgeted_repeats(runs: list[AgentRun]) -> list[MonitorFinding]:
 
     These are the runs the retry budget could not see before 560, which is how
     one ticket accumulated 28 attempts at a single stage across five days.
+
+    Integration merge turns are not counted: they never run inside an
+    orchestration, a milestone takes one per child that lands, and
+    `integration_merge_budget` already bounds the retries on one tip. Counting
+    them reported every milestone with three landings as a repeat.
     """
     attempts: dict[tuple[str, str], int] = defaultdict(int)
     for run in runs:
-        if run.orchestration_run_id or not run.stage_key:
+        if (
+            run.orchestration_run_id
+            or not run.stage_key
+            or run.stage_key == INTEGRATION_MERGE_STAGE
+        ):
             continue
         attempts[(run.ticket_id, run.stage_key)] += 1
 

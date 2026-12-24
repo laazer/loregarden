@@ -846,3 +846,25 @@ def test_a_cursor_run_adopted_after_a_restart_logs_sentences_not_words(
     texts = _log_lines(db_session, adopted)
     assert sentence in texts
     assert "walk." not in texts, "a token delta was written as its own line"
+
+
+def test_boot_keeps_the_stage_an_agent_finished_while_the_server_was_down(
+    db_session: Session, adopted, monkeypatch
+):
+    """The whole boot recovery: the run passed, so its stage did, and nothing re-runs it."""
+    from loregarden import main
+
+    _write_output(adopted, out="work happened\n" + _report("pass"), rc="0")
+    monkeypatch.setattr(run_reattach, "liveness", _gone)
+    monkeypatch.setattr(run_resupervise, "liveness", _gone)
+
+    main._recover_previous_boot(db_session)
+
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        db_session.expire_all()
+        if _stage_status(db_session, adopted.ticket_id) is StageStatus.DONE:
+            break
+        time.sleep(0.05)
+    assert db_session.get(AgentRun, adopted.id).status is RunStatus.SUCCEEDED
+    assert _stage_status(db_session, adopted.ticket_id) is StageStatus.DONE

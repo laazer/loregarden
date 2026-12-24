@@ -180,7 +180,7 @@ class CalendarEventItem(BaseModel):
     title: str
     starts_at: str
     ends_at: str | None = None
-    kind: Literal["cron", "scheduled", "one_time", "plan", "run"] = "one_time"
+    kind: Literal["cron", "scheduled", "one_time", "plan", "run", "wake"] = "one_time"
     ticket_id: str | None = None
     description: str | None = None
 

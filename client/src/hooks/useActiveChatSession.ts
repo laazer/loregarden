@@ -13,7 +13,7 @@ import {
 } from "../lib/appNavigation";
 import { chatScopeInitiativeId, chatScopeWorkspaceSlug, initiativeChatScope } from "../lib/chatScope";
 import type { ChatMessageView } from "../components/chat/chatUtils";
-import type { ChatSession } from "../lib/chatSession";
+import { isTurnInFlight, type ChatSession } from "../lib/chatSession";
 import { INITIATIVE_PLANNING, INITIATIVE_TRIAGE, workspaceThreadPromptKind } from "../lib/dockChatPrompts";
 import { chatPath } from "../lib/homeBaxter";
 import { isLanding } from "../lib/workflowHelpers";
@@ -213,6 +213,7 @@ export interface ScreenPrompts {
   /** Which openers apply: a `TRY_ASKING` key in `lib/dockChatPrompts`. */
   kind: string;
   messages: ChatMessageView[];
+  /** A turn holds the thread (`isTurnInFlight`); a background wait does not. */
   isBusy: boolean;
   /** A send would fail or go nowhere: the thread did not load, or there is nothing to plan. */
   unavailable: boolean;
@@ -416,7 +417,7 @@ export function useActiveChatSession(): ActiveChatSession {
         ? {
             kind: INITIATIVE_TRIAGE,
             messages: initiativeBaxter.messages,
-            isBusy: initiativeBaxter.isBusy,
+            isBusy: isTurnInFlight(initiativeBaxter),
             unavailable: initiativeBaxter.loadError,
             replyPath: initiativeDrivePath(initiativeUuid),
             send: (prompt) => {
@@ -437,7 +438,7 @@ export function useActiveChatSession(): ActiveChatSession {
         ? {
             kind: ticketSession.kind,
             messages: ticketSession.messages,
-            isBusy: ticketSession.isBusy,
+            isBusy: isTurnInFlight(ticketSession),
             unavailable: Boolean(ticketSession.loadError),
             replyPath: ticketPath(ticketId, "chat"),
             send: (prompt) => {
@@ -460,7 +461,7 @@ export function useActiveChatSession(): ActiveChatSession {
         ? {
             kind: baxterSession.kind,
             messages: baxterSession.messages,
-            isBusy: baxterSession.isBusy,
+            isBusy: isTurnInFlight(baxterSession),
             unavailable: baxterSession.loadError,
             replyPath: chatPath(),
             send: (prompt) => {
