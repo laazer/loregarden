@@ -61,7 +61,7 @@ from loregarden.services.initiative_forecast import (
     plan_sequence,
 )
 from loregarden.services.initiative_service import load_targets, workspace_slugs
-from loregarden.services.runnable_readiness import leaf_map, runnable_start_hold
+from loregarden.services.runnable_readiness import owned_children_map, runnable_start_hold
 from loregarden.services.runs.run_duration_stats import cached_duration_stats
 from loregarden.services.tickets.ticket_activity import classify_ticket_activity
 from loregarden.services.tickets.ticket_tags import load_tags
@@ -538,14 +538,12 @@ def build_plan(session: Session, initiative: Ticket, *, now: datetime) -> PlanCo
 
 
 def _apply_start_holds(session: Session, graph: PlanGraph) -> None:
-    """Derive each node's start hold, batching the leaf predicate over the plan.
+    """Derive each node's start hold, batching the owned-children answer over the plan.
 
     Here rather than in `_candidates` because that function takes no session and
     is also what the page's `next_up` renders: deriving the hold at build time is
     what lets the sort, the dispatch and the view answer from one fact.
     """
-    leaves = leaf_map(session, list(graph.nodes))
+    owners = owned_children_map(session, list(graph.nodes))
     for node in graph.nodes.values():
-        node.start_hold = runnable_start_hold(
-            session, node.ticket, owned_children=not leaves.get(node.id, True)
-        )
+        node.start_hold = runnable_start_hold(session, node.ticket, owned_children=owners[node.id])
