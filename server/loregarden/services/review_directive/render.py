@@ -119,7 +119,7 @@ def _risk_section(lane: str, changed_paths: set[str] | None, repo_root: Path) ->
     # risks it frames.
     for risk in routing.matched:
         lines.append(
-            f"- **{risk.name}** → read `{risk.authority}`. No gate sees "
+            f"- **{risk.name}** → read `{risk.authority}`. No gate sees this: "
             f"{risk.why_a_machine_cannot_see_it}. Touched: "
             f"{describe_touched(routing.touched[risk.name])}"
         )
