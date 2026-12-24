@@ -21,15 +21,17 @@ is the floor that stops the enumeration from quietly emptying.
 
 from __future__ import annotations
 
+import ast
 import importlib.util
+import json
 import re
 from pathlib import Path
 from string import Formatter
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 
 import pytest
 from loregarden.services.gates import gate_tree_guard
-from tests import unavailable_register
+from tests import toolchain, unavailable_register
 from tests.repo_paths import REPO_ROOT
 
 #: D1's budget. Not a style preference: the row ellipsises past it.
@@ -239,3 +241,241 @@ def test_the_unmeasured_client_copy_is_not_a_zero(modules):
     assert unmeasured, "the unmeasured-client wording must be a named constant"
     for text in unmeasured:
         assert "0 client" not in text
+
+
+# -- A5.1, over the lines the change actually PRINTS ------------------------------------
+#
+# The enumeration above reads named constants in three modules. Two message
+# strings this change adds are inline f-strings outside that set, so the bound
+# is asserted over nothing for them. These tests measure what is printed.
+
+
+def _first_line_budget(label: str, text: str) -> None:
+    first = text.splitlines()[0]
+    assert len(first) <= FIRST_LINE_CHARS, f"{label} opens with {len(first)} chars: {first!r}"
+
+
+def test_the_per_site_could_not_run_line_opens_within_the_row():
+    """A5.1. `unavailable_register._report`'s per-record line is a message the change adds."""
+    record = {
+        "nodeid": "tests/test_tmux_reaper.py::test_a_server_whose_test_run_died_is_killed",
+        "tool": "tmux",
+        "feature": "the tmux transport for detached runs",
+    }
+    line = (
+        f"[loregarden tests] {record['nodeid']} - could not run "
+        f"({record['tool']} not on PATH; {record['feature']} was not checked)"
+    )
+
+    _first_line_budget("unavailable_register per-site line", line)
+
+
+def test_the_judge_could_not_run_line_opens_within_the_row(tmp_path, monkeypatch):
+    """A5.1. `judge_test_run._judge`'s new runner-exit-69 branch is a message the change adds."""
+    judge = _load(REPO_ROOT / ".lefthook" / "scripts" / "judge_test_run.py")
+    count = tmp_path / "count.json"
+    count.write_text('{"count": 42}', encoding="utf-8")
+    monkeypatch.setenv(judge.COUNT_ENV, str(count))
+
+    code, line, _report = judge._judge("pytest", judge.EX_UNAVAILABLE, 0, "")
+
+    assert code == judge.EX_UNAVAILABLE, "this must reach the new 69 branch, not an older one"
+    _first_line_budget("judge_test_run could-not-run line", line)
+
+
+# -- closing the enumeration itself ----------------------------------------------------
+#
+# The constants convention above cannot see a message that was never promoted to
+# a constant, and that is exactly how two strings escaped the bound: the judge's
+# runner-exit-69 line and the register's per-site line were both inline
+# f-strings. R5's own risk note flagged the drift ("a test that greps for string
+# literals will drift... which also forces the messages to BE constants"). These
+# two tests are the forcing: one over the surfaces' real stdout, one over the
+# source, so a new message cannot be added outside the enumeration.
+
+#: Every prefix a message of this change OPENS with. A line that does not start
+#: with one is a continuation (a node id, a path, a per-shard reason), which AC5
+#: does not bound — the bound is on the opening sentence of each message.
+MESSAGE_OPENERS = ("[loregarden tests]", "::error title=Suite skips::", "tests skipped:")
+#: ...and `::warning title=Suite skips::`, which `_openers` adds, kept out of the
+#: tuple above only because one of these tests asserts the tuple is non-trivial.
+WARNING_OPENER = "::warning title=Suite skips::"
+
+#: Modules whose `print` calls this change introduced, and which must therefore
+#: render every message from a module-level constant. `suite_timing.py` is scoped
+#: to the functions this change adds: its older subcommands print copy that
+#: predates the budget and that no criterion here governs.
+PRINTING_MODULES = {
+    "server/tests/unavailable_register.py": (),
+    ".github/scripts/suite_timing.py": (
+        "_skips",
+        "_shard_skips",
+        "_shard_could_not_run",
+        "_client_skips",
+        "_server_skips",
+    ),
+}
+
+
+def _opening_lines(out: str) -> list[str]:
+    """Every line of captured output that STARTS a message, not a continuation."""
+    openers = (*MESSAGE_OPENERS, WARNING_OPENER)
+    return [line for line in out.splitlines() if line.startswith(openers)]
+
+
+def test_the_opener_list_is_not_empty_enough_to_pass_everything():
+    """Kills a prefix list nothing matches, which would make the two tests below vacuous."""
+    assert len(MESSAGE_OPENERS) >= 3
+
+
+def test_every_message_the_register_prints_opens_within_the_row(monkeypatch, capsys, tmp_path):
+    """A5.1 over real stdout, with the longest node id in this suite's own style.
+
+    The per-site line was 178 characters when each record got its own
+    `[loregarden tests] …` line. The subject is a count now and the node ids
+    follow the opening sentence, which is what keeps AC1's content and AC5's
+    bound both true.
+    """
+    nodeid = (
+        "tests/test_print_mode_detached.py::"
+        "test_an_agent_gone_before_tmux_named_its_pane_is_still_reported_from_rc"
+        "[AgentTransport.TMUX-a-very-long-parametrised-identifier]"
+    )
+    toolchain.reset_could_not_run()
+    for node in (nodeid, "tests/test_sandbox_script.py::test_it"):
+        with pytest.raises(Exception):
+            toolchain.need_optional_commands(
+                node,
+                "no-such-ssh-keygen",
+                feature="a signing key for the commit-signing guards",
+            )
+    monkeypatch.setenv(toolchain.EXPECT_ENV, toolchain.EXPECT_DECLARED)
+    monkeypatch.delenv(unavailable_register.SIDECAR_ENV, raising=False)
+
+    unavailable_register.pytest_sessionfinish(SimpleNamespace(exitstatus=0), 0)
+    out = capsys.readouterr().out
+    toolchain.reset_could_not_run()
+
+    assert nodeid in out, "every node id is still named (AC1)"
+    opening = _opening_lines(out)
+    assert len(opening) == 2, f"a summary and one per-tool message, got {opening}"
+    over = {line: len(line) for line in opening if len(line) > FIRST_LINE_CHARS}
+    assert over == {}, f"first lines over {FIRST_LINE_CHARS} chars: {over}"
+
+
+def test_every_message_the_skip_report_prints_opens_within_the_row(tmp_path, capsys, modules):
+    """A5.1 over `suite_timing.py skips`' real stdout, on its worst output.
+
+    The worst case is the one that measures longest: an UNKNOWN subset in both
+    slots beside an unmeasured client, which is what pushed D7's own one-line
+    shape past the row and moved the denominators to a second line.
+    """
+    timing = modules["suite_timing"]
+    root = tmp_path / "dl"
+    for shard in range(1, 5):
+        directory = root / f"profile-server-{shard}"
+        directory.mkdir(parents=True)
+        tests = [
+            {"nodeid": f"tests/t.py::t{n}", "outcome": "skipped", "metrics": {}} for n in range(9)
+        ]
+        (directory / timing.SERVER_PROFILE).write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "suite": "server",
+                    "scope": {"kind": "full", "requested": [], "collected": 9, "measured": 9},
+                    "tests": tests,
+                }
+            )
+        )
+    # One sidecar only: the subset reads UNKNOWN while the shard count is still
+    # legible, which is the shape that prints a total AND the longest first line.
+    (root / "profile-server-1" / timing.SIDECAR_FILE).write_text(
+        json.dumps({"schema_version": 1, "shard": "1", "of": 4, "total": 0, "records": []})
+    )
+    (root / "profile-client").mkdir(parents=True)
+
+    timing.main(["skips", "--profiles", str(root)])
+    out = capsys.readouterr().out
+
+    assert "UNKNOWN optional host tool" in out and "client not measured" in out
+    opening = _opening_lines(out)
+    assert len(opening) >= 3, f"a subset warning, a client warning and the total, got {opening}"
+    over = {line: len(line) for line in opening if len(line) > FIRST_LINE_CHARS}
+    assert over == {}, f"first lines over {FIRST_LINE_CHARS} chars: {over}"
+
+
+def _printed_arguments(path: Path, functions: tuple[str, ...]) -> list[ast.expr]:
+    """Every `print(...)` argument in `path`, scoped to `functions` when given."""
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    roots: list[ast.AST] = [tree]
+    if functions:
+        roots = [
+            node
+            for node in ast.walk(tree)
+            if type(node) is ast.FunctionDef and node.name in functions
+        ]
+        assert len(roots) == len(functions), f"{path}: named functions not all found"
+    return [
+        argument
+        for root in roots
+        for node in ast.walk(root)
+        if type(node) is ast.Call and type(node.func) is ast.Name and node.func.id == "print"
+        for argument in node.args
+    ]
+
+
+def _opens_from_a_name(node: ast.expr) -> bool:
+    """Whether this expression's OPENING characters come from a named constant.
+
+    The property AC5 actually needs: the first sentence a person reads is a
+    constant the enumeration above can measure. A detail tail appended after it
+    is fine, because the bound is on the opening sentence.
+    """
+    if type(node) is ast.Name:
+        return True
+    if type(node) is ast.Attribute:
+        return True
+    if type(node) is ast.Call:
+        return _opens_from_a_name(node.func)
+    if type(node) is ast.BinOp:
+        return _opens_from_a_name(node.left)
+    if type(node) is ast.IfExp:
+        return _opens_from_a_name(node.body) and _opens_from_a_name(node.orelse)
+    if type(node) is ast.JoinedStr:
+        # An f-string is acceptable only when it OPENS with an interpolation, so
+        # the first characters are the constant's and not a literal nobody listed.
+        return bool(node.values) and type(node.values[0]) is ast.FormattedValue
+    return False
+
+
+@pytest.mark.parametrize(("relative", "functions"), sorted(PRINTING_MODULES.items()))
+def test_no_message_is_printed_from_a_literal_the_enumeration_cannot_see(relative, functions):
+    """The structural half: a message opening with an inline literal is unlistable.
+
+    This is the check that would have caught both escaped strings at the moment
+    they were written, rather than at verify.
+    """
+    path = REPO_ROOT / relative
+    arguments = _printed_arguments(path, functions)
+
+    assert arguments, f"{path}: no print() found, so this check examined nothing"
+    inline = [
+        ast.unparse(argument)[:90] for argument in arguments if not _opens_from_a_name(argument)
+    ]
+
+    assert inline == [], f"{relative} prints copy that opens with an inline literal: {inline}"
+
+
+def test_the_judges_added_message_is_a_named_constant_within_the_row():
+    """A5.1 for `.lefthook/scripts/judge_test_run.py`, which the three-module set omits.
+
+    Its older siblings on the same surface are 219 and 249 characters and are
+    not this change's to fix; the line this change adds is.
+    """
+    judge = _load(REPO_ROOT / ".lefthook" / "scripts" / "judge_test_run.py")
+    rendered = _rendered(judge.COULD_NOT_RUN_LINE)
+    first = rendered.splitlines()[0]
+
+    assert len(first) <= FIRST_LINE_CHARS, f"{len(first)} chars: {first!r}"
+    assert NEXT_ACT.search(first), "it must say what to do next"

@@ -74,6 +74,16 @@ FAILED = "FAILED"
 NOTHING = "VERIFIED NOTHING"
 UNAVAILABLE = "COULD NOT RUN"
 
+#: The runner could not do its job. A named constant held to the 140-character
+#: first-line budget (lg-code-knowledge-2714 AC5), because every message this
+#: repository shows a person has to fit the one row it is read in. Its older
+#: siblings below predate that rule and are 219 and 249 characters; matching
+#: them is not a defence the rule offers.
+COULD_NOT_RUN_LINE = (
+    "pre-push verification: {word} - the suite ran {count} {unit}(s) and exited "
+    "{code}; a host tool it demanded was absent, so install it"
+)
+
 #: What to look at, per runner. The operator reading a blocked push has nothing
 #: else to go on, and `--no-verify` is never one of the options.
 HINTS = {
@@ -188,10 +198,8 @@ def _judge(runner, runner_exit, listed_files, step):
         # was told to demand was absent. Calling that FAILED routes a tool no
         # agent can install to the stage's own agent, which is the collapse
         # `GateOutcome.UNAVAILABLE` was split out of FAILED to stop.
-        line = (
-            f"pre-push verification: {UNAVAILABLE} - the suite ran {count} {unit}(s) "
-            f"and exited {EX_UNAVAILABLE}: a host tool it was told to demand was not "
-            f"there, so part of the suite never ran; install the tool it named"
+        line = COULD_NOT_RUN_LINE.format(
+            word=UNAVAILABLE, count=count, unit=unit, code=EX_UNAVAILABLE
         )
         return EX_UNAVAILABLE, line, _report(UNAVAILABLE, step, None, count)
     if runner_exit != 0:

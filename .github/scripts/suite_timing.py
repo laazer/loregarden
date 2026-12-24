@@ -110,6 +110,20 @@ UNKNOWN_SUBSET_WARNING = (
     "::warning title=Suite skips::{n} shard(s) recorded no sidecar, so the "
     "optional-tool subset is UNKNOWN; re-run them to count it."
 )
+#: Nothing to read is not a clean suite: a reused tree, or an upload that never
+#: happened, must be said rather than counted as zero.
+NO_SHARDS_MESSAGE = (
+    "::error title=Suite skips::no server profile shard was downloaded; re-run "
+    "the server suite before reading a skip count.\nLooked under {path}."
+)
+#: The report itself. The denominators go on the second line rather than the
+#: first: D7's own shape runs past the 140-character row with UNKNOWN in both
+#: slots, and AC5 says the budget wins over a decision's example.
+SKIPS_TOTAL_SUMMARY = (
+    "tests skipped: {total} server ({told} optional host tool, {other} other), "
+    "{client}; see what each number was counted from below.\n"
+    "Counted from {profiles} server profile(s) and {jest} jest result file(s)."
+)
 #: D8: 0 jest skips is the true figure today, so an unmeasured client suite must
 #: not print the same thing a measured zero does.
 UNMEASURED_CLIENT_WARNING = (
@@ -687,37 +701,40 @@ def _skips(args: argparse.Namespace) -> int:
     """Report what either suite skipped, or say why no figure can be printed."""
     directories = sorted(args.profiles.glob("profile-server-*"))
     if not directories:
-        print(
-            f"::error title=Suite skips::no server profile shard was downloaded under "
-            f"{args.profiles}; re-run the server suite before reading a skip count"
-        )
+        print(NO_SHARDS_MESSAGE.format(path=args.profiles))
         return 1
     skipped, subset, unknown, read, problems = _server_skips(directories)
     if unknown:
         print(
-            f"{UNKNOWN_SUBSET_WARNING.format(n=len(unknown))}\n"
-            f"Without a sidecar: {', '.join(unknown)}."
+            UNKNOWN_SUBSET_WARNING.format(n=len(unknown))
+            + f"\nWithout a sidecar: {', '.join(unknown)}."
         )
     client = _client_skips(args.profiles)
     if client is None:
         print(
-            f"{UNMEASURED_CLIENT_WARNING.format(file=JEST_RESULTS)}\n"
-            f"Looked in {args.profiles / 'profile-client' / JEST_RESULTS}."
+            UNMEASURED_CLIENT_WARNING.format(file=JEST_RESULTS)
+            + f"\nLooked in {args.profiles / 'profile-client' / JEST_RESULTS}."
         )
     if problems:
         # No total over a partition read in part: a sum of three of four shards
         # looks exactly like a smaller sum, which is the whole defect here.
-        print(PARTIAL_READ_MESSAGE.format(n=read, total=len(directories)))
-        for problem in problems:
-            print(f"  {problem}")
+        print(
+            PARTIAL_READ_MESSAGE.format(n=read, total=len(directories))
+            + "".join(f"\n  {problem}" for problem in problems)
+        )
         return 1
     told = UNKNOWN if unknown else str(subset)
     other = UNKNOWN if unknown else str(skipped - subset)
     counted = "client not measured" if client is None else f"{client[0]} client ({client[1]} todo)"
     print(
-        f"tests skipped: {skipped} server ({told} optional host tool, {other} other), "
-        f"{counted}, counted from {len(directories)} server profile(s) and "
-        f"{0 if client is None else 1} jest result file(s)"
+        SKIPS_TOTAL_SUMMARY.format(
+            total=skipped,
+            told=told,
+            other=other,
+            client=counted,
+            profiles=len(directories),
+            jest=0 if client is None else 1,
+        )
     )
     return 0
 

@@ -88,6 +88,15 @@ SIDECAR_WARNING = (
     "[loregarden tests] the could-not-run record was not written; re-run with a "
     "writable {var}, or unset it."
 )
+#: One group of sites that lost the same tool. The escalation line's shape
+#: (`workspace-gates.sh:137`) with a COUNT as its subject, not a node id: a node
+#: id is about 90 characters on its own, so a per-record line in this shape
+#: cannot open within the row. Every node id is still named, one per
+#: continuation line after the opening sentence.
+SITE_MESSAGE = (
+    "[loregarden tests] {n} test(s) - could not run ({tool} not on PATH; "
+    "install it for {feature}).\n{nodeids}"
+)
 #: A worker's sidecar the controller could not read: the union is short, and a
 #: short count that reads as complete is the failure this register exists to stop.
 PEER_WARNING = (
@@ -171,7 +180,9 @@ def pytest_sessionfinish(session: Any, exitstatus: int) -> None:
         return
     peers, unreadable = _peer_records()
     if unreadable:
-        print(f"{PEER_WARNING.format(n=len(unreadable))}\nCould not read: {', '.join(unreadable)}.")
+        print(
+            PEER_WARNING.format(n=len(unreadable)) + f"\nCould not read: {', '.join(unreadable)}."
+        )
         _escalate(session)
     everything = records + peers
     if not everything:
@@ -190,17 +201,31 @@ def _report(session: Any, records: list[dict[str, str]]) -> None:
     else:
         head = COULD_NOT_RUN_SUMMARY.format(n=len(records), var=toolchain.EXPECT_ENV)
     print(head)
-    for record in records:
-        # Composed per record rather than kept as one constant: a single line
-        # holding a node id, a tool and a feature cannot fit the 140-character
-        # first-line budget the summary above is held to, and the summary is
-        # the line a person reads in the row.
+    for (tool, feature), nodeids in _by_tool(records).items():
         print(
-            f"[loregarden tests] {record['nodeid']} - could not run "
-            f"({record['tool']} not on PATH; {record['feature']} was not checked)"
+            SITE_MESSAGE.format(
+                n=len(nodeids),
+                tool=tool,
+                feature=feature,
+                nodeids="\n".join(f"  {nodeid}" for nodeid in nodeids),
+            )
         )
     if expecting and not outranked:
         _escalate(session)
+
+
+def _by_tool(records: list[dict[str, str]]) -> dict[tuple[str, str], list[str]]:
+    """Node ids grouped by the tool and feature they lost, first seen first.
+
+    Grouped rather than one message per record because a node id is about 90
+    characters on its own: a per-record line in the shape above cannot open
+    within the 140-character row whatever the wording, while a per-TOOL line
+    can, and every node id is still named one per continuation line.
+    """
+    grouped: dict[tuple[str, str], list[str]] = {}
+    for record in records:
+        grouped.setdefault((record["tool"], record["feature"]), []).append(record["nodeid"])
+    return grouped
 
 
 # -- the three fixtures a site uses to demand its optional tool ----------------------
