@@ -11,8 +11,15 @@ it has already counted and reads only the bytes appended since. Totals are kept
 in day buckets so the rolling window can be re-applied without re-reading, which
 makes ``days_back`` day-granular: the boundary day is included whole.
 
+One API response is written as several rows, so the index counts REQUESTS, not
+rows: each row arrives with the identity of the request it belongs to, totals
+are stored per key rather than summed, and the keys are collapsed across the
+whole tree because a resumed session replays an earlier transcript's rows into
+its own file.
+
 Row semantics stay with the caller — this module never parses a transcript row,
-it only decides which bytes are new and which buckets survive the window.
+it only decides which bytes are new, which buckets survive the window, and which
+rows are the same request.
 """
 
 from __future__ import annotations
@@ -30,11 +37,21 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class TranscriptRow:
-    """One accounted transcript row: when it happened, and what it spent."""
+    """One accounted transcript row: when it happened, and what it spent.
+
+    ``key`` is the identity of the API request the row belongs to. One Claude
+    response is written as one row per content block, all of them carrying the
+    same request identity and a usage block whose ``output_tokens`` grows as the
+    response streams, so rows sharing a key are one counted thing and the last
+    of them is the complete one. An empty key means the caller could not name
+    the row; the index then mints an identity of its own rather than collapsing
+    it with every other unnamed row.
+    """
 
     timestamp: float | None
     model: str
     tokens: float
+    key: str
 
 
 ReadRow = Callable[[str], TranscriptRow | None]
@@ -46,8 +63,8 @@ class _FileState:
 
     mtime_ns: int = 0
     offset: int = 0
-    # day (YYYY-MM-DD, UTC) -> model -> tokens
-    days: dict[str, dict[str, float]] = field(default_factory=dict)
+    # day (YYYY-MM-DD, UTC) -> model -> request key -> tokens
+    days: dict[str, dict[str, dict[str, float]]] = field(default_factory=dict)
 
 
 _state: dict[str, _FileState] = {}
@@ -75,7 +92,10 @@ def scan_tokens_by_model(
         return {}
     since = datetime.now(tz=timezone.utc).timestamp() - days_back * 86400
     cutoff_day = _day_key(since) or ""
-    totals: dict[str, float] = {}
+    # model -> request key -> tokens, across every file: a resumed or forked
+    # session replays the earlier transcript's rows verbatim into its new file,
+    # so collapsing per file still counts those requests once per file.
+    by_key: dict[str, dict[str, float]] = {}
     seen: set[str] = set()
     with _lock:
         for path in root.rglob(pattern):
@@ -101,11 +121,25 @@ def scan_tokens_by_model(
                 _count_appended(path, state, read_row, fallback_day=_day_key(stat.st_mtime))
             state.mtime_ns = stat.st_mtime_ns
             _drop_days_before(state, cutoff_day)
-            for models in state.days.values():
-                for model, tokens in models.items():
-                    totals[model] = totals.get(model, 0.0) + tokens
+            _collapse_into(state, by_key)
         _forget_deleted(root, seen)
-    return totals
+    return {model: sum(keyed.values()) for model, keyed in by_key.items()}
+
+
+def _collapse_into(state: _FileState, by_key: dict[str, dict[str, float]]) -> None:
+    """Fold one transcript's per-key totals into the tree-wide map.
+
+    A request's rows can land in two day buckets and in two files, and neither
+    order is knowable here, so the largest reading of a key wins: the three
+    fixed token columns repeat verbatim across a request's rows and only
+    ``output_tokens`` grows, which makes the largest reading the completed one.
+    """
+    for models in state.days.values():
+        for model, keyed in models.items():
+            bucket = by_key.setdefault(model, {})
+            for key, tokens in keyed.items():
+                if tokens > bucket.get(key, 0.0):
+                    bucket[key] = tokens
 
 
 def _usable_state(key: str, size: int, mtime_ns: int) -> _FileState | None:
@@ -141,6 +175,7 @@ def _count_appended(
                     # A half-flushed final row: leave it unconsumed so the next
                     # pass reads it whole rather than splitting it in two.
                     break
+                offset = consumed
                 consumed += len(raw)
                 row = read_row(raw.decode("utf-8", errors="ignore"))
                 if row is None:
@@ -157,8 +192,14 @@ def _count_appended(
                         path,
                     )
                     continue
-                bucket = state.days.setdefault(day, {})
-                bucket[row.model] = bucket.get(row.model, 0.0) + row.tokens
+                # ASSIGN, not add: every row of one API response repeats that
+                # response's usage, and the last row is the complete one. A row
+                # the caller could not name gets an identity minted from where
+                # it sits in this file, so two unnamed rows never collapse and
+                # re-reading one never counts it twice.
+                key = row.key or f"\x00{path}:{offset}"
+                bucket = state.days.setdefault(day, {}).setdefault(row.model, {})
+                bucket[key] = row.tokens
     except OSError as exc:
         logger.warning(
             "could not read transcript %s; its turns are missing from the usage breakdown: %s",
