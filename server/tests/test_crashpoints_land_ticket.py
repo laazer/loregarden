@@ -45,6 +45,7 @@ from loregarden.models.domain import (
     Workspace,
     utcnow,
 )
+from loregarden.services.capacity import capacity_progress
 from loregarden.services.land_ticket import land_ticket
 from loregarden.services.landing_state import RECEIPT_PASSED
 from loregarden.services.target_branch import target_branch_name
@@ -210,6 +211,10 @@ def world_fixture(tmp_path, isolated_db, monkeypatch) -> LandWorld:
     scratch = tmp_path / "tmp"
     scratch.mkdir()
     monkeypatch.setattr(tempfile, "tempdir", str(scratch))
+    # The progress thread's wall-clock tick can copy the report before the
+    # holder's exit sync does, leaving that sync nothing to write: whether the
+    # pinned `record_progress#1` happens would then depend on how slow the suite ran.
+    monkeypatch.setattr(capacity_progress.ProgressSync, "_run", lambda _self: None)
     return LandWorld(isolated_db, tmp_path, "one")
 
 

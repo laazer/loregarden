@@ -147,6 +147,7 @@ from loregarden.services.invariant_registry import (
     ONE_WAITING_ENTRY_PER_TICKET,
     ORCHESTRATIONS_NAME_THEIR_STAGE,
     ORPHANED_SYMBOL_MAP_PARTITION,
+    OVERLAP_WAITS_STAND_ON_A_SHARED_FILE,
     PARENTS_CLOSE_WITH_THEIR_OWN_WORK,
     PARENTS_RUN_THEIR_OWED_GATE,
     PARKED_GATES_ARE_SIGNED_WHEN_THE_RULE_ALLOWS,
@@ -582,6 +583,8 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     SweepStep("mark_parked_waits", mark_parked_waits),
     # Before the resume: a ticket held only by the plan it is replacing.
     _invariant(NO_TICKET_IS_HELD_BY_A_REPLACED_PLAN),
+    # And one held over a folder, or by a sibling that has since stopped.
+    _invariant(OVERLAP_WAITS_STAND_ON_A_SHARED_FILE),
     _invariant(HELD_TICKETS_RESUME),
     _invariant(UNDECIDED_FINDINGS_DO_NOT_RUN),
     _invariant(CLOSED_TICKETS_TAKE_NO_ANSWERS),

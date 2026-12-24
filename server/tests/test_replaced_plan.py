@@ -8,7 +8,6 @@ from datetime import timedelta
 import pytest
 from loregarden.models.domain import (
     AgentRun,
-    ArtifactKind,
     OrchestratorDecision,
     RunStatus,
     StageStatus,
@@ -22,7 +21,6 @@ from loregarden.services.acceptance_criteria import load_criteria
 from loregarden.services.dependency_hold import holding_prerequisites, record_hold
 from loregarden.services.dependency_release import releasable_tickets
 from loregarden.services.orchestration import OrchestrationService
-from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.replaced_plan import (
     drop_replaced_plan_waits,
     plan_is_being_replaced,
@@ -35,6 +33,7 @@ from loregarden.services.tickets.ticket_dependencies import TicketDependencyServ
 from loregarden.testing.factories import make_ticket
 from sqlmodel import Session, select
 from tests.history_helpers import decision_kinds
+from tests.plan_claim_helpers import attach_plan
 
 SHARED = "server/loregarden/services/land_ticket.py"
 OLD, NEW = ["The old criterion"], ["A criterion the planner never saw"]
@@ -60,11 +59,11 @@ def planned_fixture(db_session: Session) -> tuple[Ticket, Ticket, AgentRun]:
         )
         for name in ("sibling", "ticket")
     )
-    _attach_plan(db_session, sibling, [SHARED], run=None)
+    attach_plan(db_session, sibling, [SHARED], run=None)
     OrchestrationService(db_session).ensure_workflow_instance(ticket)
     ticket.acceptance_criteria_json = json.dumps(OLD)
     run = _start_plan_run(db_session, ticket)
-    _attach_plan(db_session, ticket, [SHARED], run=run)
+    attach_plan(db_session, ticket, [SHARED], run=run)
     _finish(db_session, ticket, run, StageStatus.PENDING)
     assert _waits_on(db_session, ticket) == {sibling.id}
     return sibling, ticket, run
@@ -92,20 +91,6 @@ def _finish(session: Session, ticket: Ticket, run: AgentRun, stage: StageStatus)
     ticket.workflow_stage_status = stage
     session.add_all([ticket, run])
     session.commit()
-
-
-def _attach_plan(session: Session, ticket: Ticket, files: list[str], *, run: AgentRun | None):
-    OrchestrationCallbackService(session).attach_artifact(
-        ticket,
-        kind=ArtifactKind.PLAN,
-        title="Plan",
-        content={
-            "approach": "x",
-            "modules_touched": files,
-            "premises_checked": [{"claim": "x", "checked": "x.py:1", "holds": True}],
-        },
-        run_id=run.id if run else None,
-    )
 
 
 def _waits_on(session: Session, ticket: Ticket) -> set[str]:
@@ -159,7 +144,7 @@ def test_a_ticket_whose_criteria_changed_is_replanned_not_held_by_its_old_plan(d
     ordering = order_after_overlapping_siblings(db_session, ticket, stage_key="plan")
     assert ordering.ordered == () and _waits_on(db_session, ticket) == set()
 
-    _attach_plan(db_session, ticket, ["server/elsewhere.py"], run=replan)
+    attach_plan(db_session, ticket, ["server/elsewhere.py"], run=replan)
     _finish(db_session, ticket, replan, StageStatus.DONE)
     assert _waits_on(db_session, ticket) == set()
     assert tickets_held_by_a_replaced_plan(db_session) == []
@@ -171,7 +156,7 @@ def test_a_new_plan_that_still_overlaps_is_ordered_when_attached_and_stays_so(db
     _repair(db_session)
 
     replan = _start_plan_run(db_session, ticket)
-    _attach_plan(db_session, ticket, [SHARED], run=replan)
+    attach_plan(db_session, ticket, [SHARED], run=replan)
     _finish(db_session, ticket, replan, StageStatus.PENDING)
 
     assert _waits_on(db_session, ticket) == {sibling.id}
@@ -254,7 +239,7 @@ def test_a_plan_attached_after_criteria_moved_under_its_run_is_ordered(db_sessio
     db_session.add(ticket)
     db_session.commit()
 
-    _attach_plan(db_session, ticket, [SHARED], run=replan)
+    attach_plan(db_session, ticket, [SHARED], run=replan)
 
     assert _waits_on(db_session, ticket) == {sibling.id}
 
@@ -265,7 +250,7 @@ def test_a_requeue_is_spent_by_the_plan_it_asked_for(db_session, planned):
     _requeue(db_session, ticket, "human")
     _repair(db_session)
     replan = _start_plan_run(db_session, ticket)
-    _attach_plan(db_session, ticket, [SHARED], run=replan)
+    attach_plan(db_session, ticket, [SHARED], run=replan)
     _finish(db_session, ticket, replan, StageStatus.PENDING)
 
     assert _repair(db_session) == 0

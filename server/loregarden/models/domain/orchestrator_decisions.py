@@ -105,6 +105,9 @@ class OrchestratorDecision(StrEnum):
     #: A ticket sent back to planning stopped waiting for the siblings only its
     #: last plan overlapped; the new plan orders it afresh (`replaced_plan`).
     DROPPED_REPLACED_PLAN_WAITS = "dropped_replaced_plan_waits"
+    #: A ticket stopped waiting for siblings it shares no named file with, or
+    #: that are blocked or parked (`overlap_holds`).
+    DROPPED_OVERLAP_WAITS = "dropped_overlap_waits"
     #: Nothing a held or parked ticket waited on holds it any more, so it was
     #: resumed: its prerequisites landed, or the waits were dropped.
     RELEASED_ON_PREREQUISITES = "released_on_prerequisites"
