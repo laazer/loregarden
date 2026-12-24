@@ -6,9 +6,11 @@
 import { useState } from 'react';
 import { api } from '../api/client';
 import { useAgentAction } from '../lib/agentActions/useAgentAction';
+import { queuedEntryId } from '../lib/queueSocket';
 import { describeError } from '../state/toastStore';
 import type { ActiveRun, QueuedRun } from '../hooks/useParallelExecution';
 import { Button } from './ui/Button';
+import { Input } from './ui/Input';
 import './QueueAdvancedControls.css';
 
 export type { ActiveRun, QueuedRun };
@@ -32,14 +34,14 @@ export function QueueAdvancedControls({
   // A run leaves the queue while its box is ticked (it starts, or someone else
   // cancels it); only what is still queued is selected.
   const selectedRuns = new Set(
-    queuedRuns.map((run) => run.run_id).filter((runId) => checkedRuns.has(runId))
+    queuedRuns.map(queuedEntryId).filter((runId) => checkedRuns.has(runId))
   );
 
   // The same call the row's Promote / Cancel buttons make — not through
   // handleRunAction, which keeps a failure in local state and would tell the
   // agent it worked.
   const agentQueueAction = async (action: 'promote' | 'cancel', runId: string) => {
-    if (!queuedRuns.some((run) => run.run_id === runId)) {
+    if (!queuedRuns.some((run) => queuedEntryId(run) === runId)) {
       throw new Error(`run ${runId} is not in the queue`);
     }
     await (onRunControl ? onRunControl(action, runId) : api.queueRunAction(runId, action));
@@ -160,15 +162,15 @@ export function QueueAdvancedControls({
           <div className="runs-list">
             {queuedRuns.map((run) => (
               <div
-                key={run.run_id}
+                key={queuedEntryId(run)}
                 className={`run-control-item queued ${
-                  selectedRuns.has(run.run_id) ? 'selected' : ''
+                  selectedRuns.has(queuedEntryId(run)) ? 'selected' : ''
                 }`}
               >
-                <input
+                <Input
                   type="checkbox"
-                  checked={selectedRuns.has(run.run_id)}
-                  onChange={() => toggleRunSelection(run.run_id)}
+                  checked={selectedRuns.has(queuedEntryId(run))}
+                  onChange={() => toggleRunSelection(queuedEntryId(run))}
                   aria-label={`Select ${run.ticket_title || run.ticket_id}`}
                 />
 
@@ -179,39 +181,42 @@ export function QueueAdvancedControls({
                   </div>
                 </div>
 
-                <button
+                <Button
+                  variant="plain"
                   className="run-control-toggle"
                   onClick={() =>
                     setExpandedRun(
-                      expandedRun === run.run_id ? null : run.run_id
+                      expandedRun === queuedEntryId(run) ? null : queuedEntryId(run)
                     )
                   }
-                  aria-expanded={expandedRun === run.run_id}
+                  aria-expanded={expandedRun === queuedEntryId(run)}
                   aria-label="Toggle controls"
                 >
                   ⋯
-                </button>
+                </Button>
 
-                {expandedRun === run.run_id && (
+                {expandedRun === queuedEntryId(run) && (
                   <div className="run-actions">
-                    <button
+                    <Button
+                      variant="plain"
                       className="action-btn promote"
                       onClick={() =>
-                        handleRunAction('promote', run.run_id)
+                        handleRunAction('promote', queuedEntryId(run))
                       }
-                      disabled={isProcessing === run.run_id}
+                      disabled={isProcessing === queuedEntryId(run)}
                     >
-                      {isProcessing === run.run_id ? '⏳' : '⬆'} Promote
-                    </button>
-                    <button
+                      {isProcessing === queuedEntryId(run) ? '⏳' : '⬆'} Promote
+                    </Button>
+                    <Button
+                      variant="plain"
                       className="action-btn cancel"
                       onClick={() =>
-                        handleRunAction('cancel', run.run_id)
+                        handleRunAction('cancel', queuedEntryId(run))
                       }
-                      disabled={isProcessing === run.run_id}
+                      disabled={isProcessing === queuedEntryId(run)}
                     >
-                      {isProcessing === run.run_id ? '⏳' : '✕'} Cancel
-                    </button>
+                      {isProcessing === queuedEntryId(run) ? '⏳' : '✕'} Cancel
+                    </Button>
                   </div>
                 )}
               </div>
