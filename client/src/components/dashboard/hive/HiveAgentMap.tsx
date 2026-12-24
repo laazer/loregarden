@@ -16,6 +16,7 @@ import { RunLogModal } from "../../RunLogModal";
 import { Button } from "../../ui/Button";
 import { PaneSkeleton } from "../../ui/PaneSkeleton";
 import "./HiveAgentMap.css";
+import { useHiveClock } from "./HiveClock";
 import { HiveMapPicture } from "./HiveMapPicture";
 import {
   STATE_MARK,
@@ -46,6 +47,7 @@ const LOG_TAIL_LINES = 1000;
  * the places for the picture. Both read the same log lines through the same classifier.
  */
 export function HiveAgentMap({ ticket }: { ticket: TicketDetail }) {
+  const clock = useHiveClock();
   const [openRunId, setOpenRunId] = useState<string | null>(null);
   const [failedOnly, setFailedOnly] = useState(false);
   const ledger = useQuery({
@@ -55,7 +57,7 @@ export function HiveAgentMap({ ticket }: { ticket: TicketDetail }) {
     meta: { errorTitle: "Load this ticket's agent runs" },
   });
 
-  const attempts = useMemo(() => selectMapAttempts(ledger.data, Date.now()), [ledger.data]);
+  const attempts = useMemo(() => selectMapAttempts(ledger.data, clock.now()), [ledger.data, clock]);
 
   const logs = useQueries({
     queries: attempts.map((attempt) => ({
@@ -96,10 +98,10 @@ export function HiveAgentMap({ ticket }: { ticket: TicketDetail }) {
           adapter: run.adapter,
           logPending: logs.pending[i] ?? false,
           logFailed: logs.failed[i] ?? false,
-          acts: buildToolActs(run, Date.now(), shownRef.current[attempt.runId] ?? null),
+          acts: buildToolActs(run, clock.now(), shownRef.current[attempt.runId] ?? null),
         };
       }),
-    [attempts, logs.adapter, logs.expected, logs.failed, logs.lines, logs.pending, logs.startedAt],
+    [attempts, clock, logs.adapter, logs.expected, logs.failed, logs.lines, logs.pending, logs.startedAt],
   );
 
   // The act each run showed last poll, which is how the model measures a dwell without a clock.

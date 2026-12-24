@@ -1,13 +1,22 @@
-// kept-for: lg-hive-office-2869 - test-design typed stub; wired in implement stage
 /** Piecewise-linear scene time over wall time; continuous across rate changes. */
 export class SceneTimeline {
-  constructor(_startWallMs: number, _rate: number) {}
+  private anchorWallMs: number;
+  private anchorSceneMs = 0;
+  private rate: number;
 
-  setRate(_wallMs: number, _rate: number): void {
-    throw new Error("SceneTimeline.setRate: not implemented (lg-hive-office-2869)");
+  constructor(startWallMs: number, rate: number) {
+    this.anchorWallMs = startWallMs;
+    this.rate = rate;
   }
 
-  at(_wallMs: number): number {
-    throw new Error("SceneTimeline.at: not implemented (lg-hive-office-2869)");
+  /** From `wallMs` on, scene time advances `rate` scene ms per wall ms. */
+  setRate(wallMs: number, rate: number): void {
+    this.anchorSceneMs = this.at(wallMs);
+    this.anchorWallMs = wallMs;
+    this.rate = rate;
+  }
+
+  at(wallMs: number): number {
+    return this.anchorSceneMs + (wallMs - this.anchorWallMs) * this.rate;
   }
 }

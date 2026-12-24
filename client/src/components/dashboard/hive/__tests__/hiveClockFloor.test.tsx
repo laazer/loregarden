@@ -39,10 +39,12 @@ const runningStages = (): WorkflowStageView[] => [
 ];
 
 function worldWithWalkAndFlight(): HiveWorldModel {
-  // runeplace has no baked scenery, so flyers are rendered (hasScenery === false).
+  // buildHiveWorld resolves a disabled skin to officeplace, whose baked scenery hides flyers;
+  // runeplace's sprites have no scenery, so flyers are rendered (hasScenery === false).
   const base = buildHiveWorld(runningStages(), { skin: "runeplace" });
   return {
     ...base,
+    skin: "runeplace",
     flights: [
       {
         id: "flight-1",

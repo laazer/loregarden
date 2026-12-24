@@ -11,6 +11,8 @@ export interface HiveSpriteProps {
   isDev?: boolean;
   className?: string;
   alt?: string;
+  /** Applied to the outermost element, whichever form the sprite takes. */
+  style?: CSSProperties;
 }
 
 type Standing = Extract<HiveCharacterSprite, { kind: "bundle" }>["standing"];
@@ -42,12 +44,14 @@ function SheetSprite({
   standing,
   className,
   alt,
+  style,
   onError,
 }: {
   spriteKey: string;
   standing: Standing;
   className: string;
   alt: string;
+  style?: CSSProperties;
   onError: () => void;
 }) {
   const [sheet, setSheet] = useState<SheetSize | null>(null);
@@ -69,16 +73,33 @@ function SheetSprite({
     };
   }, [standing.sheetUrl]);
   return (
-    <div className={`${className} hive-sprite hive-sprite--sheet`} role="img" aria-label={alt} data-sprite-key={spriteKey}>
+    <div
+      className={`${className} hive-sprite hive-sprite--sheet`}
+      role="img"
+      aria-label={alt}
+      data-sprite-key={spriteKey}
+      style={style}
+    >
       <div className="hive-sprite__cell" data-sprite-kind="bundle" style={sheetStyle(standing, sheet)} />
     </div>
   );
 }
 
-function MissingMarker({ spriteKey, url, className }: { spriteKey: string; url: string; className: string }) {
+function MissingMarker({
+  spriteKey,
+  url,
+  className,
+  style,
+}: {
+  spriteKey: string;
+  url: string;
+  className: string;
+  style?: CSSProperties;
+}) {
   return (
     <div
       className={`${className} hive-sprite hive-sprite-missing`}
+      style={style}
       role="img"
       aria-label={`Missing sprite: ${spriteKey}`}
       data-sprite-key={spriteKey}
@@ -102,6 +123,7 @@ export function HiveSprite({
   isDev = IS_DEV,
   className = "",
   alt = spriteKey,
+  style,
 }: HiveSpriteProps): ReactNode {
   const [failed, setFailed] = useState<readonly string[]>([]);
   const sheetUrl = sprite.kind === "bundle" ? sprite.standing.sheetUrl : null;
@@ -113,17 +135,25 @@ export function HiveSprite({
   const failedHere = failed.filter((url) => url === sheetUrl || url === legacyUrl);
 
   if (isDev && failedHere.length > 0) {
-    return <MissingMarker spriteKey={spriteKey} url={failedHere[0]} className={className} />;
+    return <MissingMarker spriteKey={spriteKey} url={failedHere[0]} className={className} style={style} />;
   }
   if (sprite.kind === "bundle" && sheetUrl && !failedHere.includes(sheetUrl)) {
     return (
-      <SheetSprite spriteKey={spriteKey} standing={sprite.standing} className={className} alt={alt} onError={() => fail(sheetUrl)} />
+      <SheetSprite
+        spriteKey={spriteKey}
+        standing={sprite.standing}
+        className={className}
+        alt={alt}
+        style={style}
+        onError={() => fail(sheetUrl)}
+      />
     );
   }
   if (legacyUrl && !failedHere.includes(legacyUrl)) {
     return (
       <img
         className={className}
+        style={style}
         src={legacyUrl}
         alt={alt}
         draggable={false}
@@ -133,7 +163,7 @@ export function HiveSprite({
     );
   }
   return (
-    <div className={className} aria-hidden data-sprite-key={spriteKey}>
+    <div className={className} style={style} aria-hidden data-sprite-key={spriteKey}>
       {fallbackText}
     </div>
   );

@@ -1,11 +1,9 @@
-// kept-for: lg-hive-office-2869 - test-design typed stub; wired in implement stage
 /** Wall-clock source in epoch ms. The Hive floor reads time only through one of these. */
 export interface Clock {
   now(): number;
 }
 
+/** The production clock. It lives outside `lib/hive` so the Hive dirs never read the wall clock themselves. */
 export const wallClock: Clock = {
-  now: () => {
-    throw new Error("wallClock: not implemented (lg-hive-office-2869)");
-  },
+  now: () => Date.now(),
 };

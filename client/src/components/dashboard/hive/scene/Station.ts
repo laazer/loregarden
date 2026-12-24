@@ -1,3 +1,4 @@
+// kept-for: lg-hive-office-3496 - Pixi renderer unmounted since HiveFloorScene was deleted; removal is that ticket
 import { Container, Graphics, Sprite, Text, TextStyle } from "pixi.js";
 
 import type { HiveStationState } from "../../../../lib/hive/worldModel";

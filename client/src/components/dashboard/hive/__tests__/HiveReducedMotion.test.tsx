@@ -3,6 +3,7 @@ import { act, render } from "@testing-library/react";
 import type { WorkflowStageView } from "../../../../api/client";
 import { tilePercent } from "../../../../lib/hive/coords";
 import { buildHiveWorld, type HiveAgentState } from "../../../../lib/hive/worldModel";
+import { HiveClockHarness } from "../../../../test/hiveClockHarness";
 import { HiveCssFloor } from "../HiveCssFloor";
 
 const REDUCE = "(prefers-reduced-motion: reduce)";
@@ -69,7 +70,7 @@ it("walks an agent toward its target when motion is allowed", () => {
   mockReducedMotion(false);
   const world = model();
   const agent = travellingAgent(world);
-  const { container } = render(<HiveCssFloor model={world} />);
+  const { container } = render(<HiveCssFloor model={world} />, { wrapper: HiveClockHarness });
   const el = agentElement(container, agent);
   const start = { left: el.style.left, top: el.style.top };
 
@@ -85,7 +86,7 @@ it("stands an agent at its target, without walking, when reduced motion is on", 
   const world = model();
   const agent = travellingAgent(world);
   const target = tilePercent(agent.target, world.layout.map);
-  const { container } = render(<HiveCssFloor model={world} />);
+  const { container } = render(<HiveCssFloor model={world} />, { wrapper: HiveClockHarness });
   const el = agentElement(container, agent);
 
   expect({ left: el.style.left, top: el.style.top }).toEqual(target);
@@ -103,7 +104,7 @@ it("applies a change of the OS setting without a reload", () => {
   const world = model();
   const agent = travellingAgent(world);
   const target = tilePercent(agent.target, world.layout.map);
-  const { container } = render(<HiveCssFloor model={world} />);
+  const { container } = render(<HiveCssFloor model={world} />, { wrapper: HiveClockHarness });
   const el = agentElement(container, agent);
 
   setReduced(true);

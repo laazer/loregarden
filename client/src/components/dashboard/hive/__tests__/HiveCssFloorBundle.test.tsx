@@ -9,6 +9,7 @@ import {
   getSpriteLoadFailures,
 } from "../../../../lib/hive/spriteLoadFailures";
 import { useToastStore } from "../../../../state/toastStore";
+import { HiveClockHarness } from "../../../../test/hiveClockHarness";
 import { HiveCssFloor } from "../HiveCssFloor";
 
 // The shipped bundle is empty, so the floor is given blobert's example with its one
@@ -78,7 +79,7 @@ describe("HiveCssFloor with a bundle character (R6, R4, D1/D4)", () => {
   });
 
   it("draws pam from the bundle sheet and dwight from exactly today's legacy URL", () => {
-    const { container } = render(<HiveCssFloor model={crewModel()} />);
+    const { container } = render(<HiveCssFloor model={crewModel()} />, { wrapper: HiveClockHarness });
 
     expect(container.querySelector('[data-sprite-key="pam"] [data-sprite-kind="bundle"]')).not.toBeNull();
     expect(container.querySelector('img[data-sprite-key="pam"]')).toBeNull();
@@ -91,7 +92,7 @@ describe("HiveCssFloor with a bundle character (R6, R4, D1/D4)", () => {
 
   it("places the standing cell once the sheet loads: idle south frame 0 of a 240x504 sheet", async () => {
     stubSheetProbe("load");
-    const { container } = render(<HiveCssFloor model={crewModel()} />);
+    const { container } = render(<HiveCssFloor model={crewModel()} />, { wrapper: HiveClockHarness });
     const cell = container.querySelector<HTMLElement>('[data-sprite-key="pam"] [data-sprite-kind="bundle"]')!;
 
     await waitFor(() => expect(cell.style.backgroundImage).toContain("/assets/hero/canonical.png"));
@@ -102,7 +103,7 @@ describe("HiveCssFloor with a bundle character (R6, R4, D1/D4)", () => {
 
   it("steps a failed sheet down to the legacy PNG, then initials, keeping the figure and its card (D1/D4)", async () => {
     stubSheetProbe("error");
-    const { container } = render(<HiveCssFloor model={crewModel()} />);
+    const { container } = render(<HiveCssFloor model={crewModel()} />, { wrapper: HiveClockHarness });
     const agents = container.querySelectorAll(".hive-css__agent").length;
     const cards = container.querySelectorAll(".hive-css__agent-card").length;
 
@@ -129,7 +130,7 @@ describe("HiveCssFloor with a bundle character (R6, R4, D1/D4)", () => {
   });
 
   it("counts the characters still on legacy sprites in the Sprites panel", () => {
-    render(<HiveCssFloor model={crewModel()} />);
+    render(<HiveCssFloor model={crewModel()} />, { wrapper: HiveClockHarness });
     fireEvent.keyDown(window, { key: "g", altKey: true });
     const panel = screen.getByRole("region", { name: "Sprites" });
     expect(panel).toHaveTextContent("12 characters use their legacy sprite");
@@ -137,7 +138,7 @@ describe("HiveCssFloor with a bundle character (R6, R4, D1/D4)", () => {
   });
 
   it("moves focus to the floor, never <body>, when Alt+G closes the panel around it (D10)", () => {
-    const { container } = render(<HiveCssFloor model={crewModel()} />);
+    const { container } = render(<HiveCssFloor model={crewModel()} />, { wrapper: HiveClockHarness });
     fireEvent.keyDown(window, { key: "g", altKey: true });
     const summary = screen.getByText(/pam — 18 substitutions/);
     summary.focus();
