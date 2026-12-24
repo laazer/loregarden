@@ -391,12 +391,20 @@ export function runCalls(run: Pick<MapRunInput, "runId" | "agentId" | "lines">, 
     }
     inModel = false;
     if (event.kind === "result") {
-      if (cursor.open) cursor.open.state = event.failed ? "failed" : "done";
+      // `state` and `resultTime` are written on the SAME line, which is what lets a later
+      // reader treat done-or-failed and "a result time exists" as one fact (lg-hive-office-2872).
+      if (cursor.open) {
+        cursor.open.state = event.failed ? "failed" : "done";
+        cursor.open.resultTime = line.time;
+      }
       cursor.open = null;
     } else if (event.kind === "call") {
       // The call it supersedes did not succeed; the log simply never said what became of it.
       if (cursor.open) cursor.open.state = "unknown";
       const call = make(event, line.time, event.failed ? "failed" : "running");
+      // A call line that already states its own failure is its own result line: it closes
+      // nothing later, so its result time is the line that carried it.
+      if (event.failed) call.resultTime = line.time;
       cursor.open = event.failed ? null : call;
     }
   });

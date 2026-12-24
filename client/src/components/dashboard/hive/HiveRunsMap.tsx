@@ -1,12 +1,13 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 
 import type { LogLine } from "../../../api/runLogTypes";
+import { FLIGHT_MS, REACT_MS, shownBeats, type Beat } from "../../../lib/hive/actBeats";
 import { FEED_ROWS, agentDisplayName, buildAgentMap, type MapAttempt } from "../../../lib/hive/agentMap";
 import { buildToolActs, type ToolAct, type ToolActsModel } from "../../../lib/hive/toolActs";
 import { Button } from "../../ui/Button";
 import "./HiveAgentMap.css";
-import { useHiveClock } from "./HiveClock";
-import { HiveMapPicture } from "./HiveMapPicture";
+import { useHiveClock, type HiveClockValue } from "./HiveClock";
+import { HiveMapPicture, type MapPulse } from "./HiveMapPicture";
 import {
   STATE_MARK,
   STATUS_NOW_LINE,
@@ -18,8 +19,13 @@ import {
 } from "./hiveMapText";
 
 const EMPTY_LINES: readonly LogLine[] = [];
-/** How long one pulse takes to cross a spoke; matches `hive-map-pulse` in the CSS. */
-const PULSE_MS = 900;
+/** The ledger prefix every act's motion anchor is filed under, as flyers use `flyer:`. */
+const ANCHOR_PREFIX = "actbeat|";
+/**
+ * The anchor an act already in the log at mount is filed under: every elapsed time measured
+ * from it is infinite, so no window of its envelope is ever open. History, not news.
+ */
+const BEFORE_THE_MAP = Number.NEGATIVE_INFINITY;
 /** The tail the server keeps, which is what a collapsed act's count is a count of. */
 const LOG_TAIL_LINES = 1000;
 
@@ -145,7 +151,7 @@ export function HiveRunsMap({ runs, onOpenRun, onModels }: HiveRunsMapProps) {
     [views],
   );
   const failedActs = acts.filter((act) => act.state === "failed");
-  const pulses = usePulses(views);
+  const pulses = usePulses(views, clock);
   const failedLogs = views.filter((view) => view.logFailed);
   const unknownRuns = views.filter((view) => !view.logPending && view.acts.activity === "unknown");
 
@@ -227,43 +233,89 @@ interface RunView {
   acts: ToolActsModel;
 }
 
-/** Acts that appeared since the last poll, each kept for one flight across its spoke. */
-function usePulses(views: readonly RunView[]): ToolAct[] {
-  const seenRef = useRef<Set<string> | null>(null);
-  const timersRef = useRef<number[]>([]);
-  const [pulses, setPulses] = useState<ToolAct[]>([]);
-  // One pulse per act, never one per call: a 40-call burst at one place is one journey, and
-  // forty would be the picture claiming journeys the agent never made. A desk act flies
-  // nothing — the desk is where the agent already sits.
-  const flying = views.flatMap((view) => view.acts.acts.filter((act) => isRingPlace(act.place)));
+/**
+ * Which acts are mid-motion, read from their beats at the injected clock.
+ *
+ * A beat's `at` is in the act's own LOG-derived base — `HH:MM:SS` anchored on `started_at`'s
+ * midnight, or the epoch for the 1,449 runs that have no `started_at` — so it is never
+ * compared with the clock. The act is ANCHORED instead, at the scene time it was first seen,
+ * exactly as `HiveCssFloor` anchors a flyer, and what is drawn is a function of how far the
+ * scene has moved since. That is what makes a throttled tab self-correct: a clock that jumps
+ * past the whole envelope draws nothing, rather than draining a queue of stranded timers.
+ *
+ * An act already in the log when the map mounts is HISTORY: anchoring it at `sceneNow` would
+ * assert it is happening now. It is anchored BEFORE_THE_MAP instead, so its envelope has
+ * already passed — through the ledger, not a ref, because the ledger outlives a remount and a
+ * ref does not, and a remount mid-flight must resume rather than restart.
+ */
+function usePulses(views: readonly RunView[], clock: HiveClockValue): MapPulse[] {
+  const [, setFrame] = useState(0);
+  const mountedRef = useRef(false);
+  const sceneNow = clock.sceneNow();
 
+  // One act per run at most (toolActs R3), and one pulse per act — never one per call: a
+  // 40-call burst at one place is one journey. A desk act flies nothing; the desk is where
+  // the agent already sits.
+  const live = views.flatMap((view) => {
+    const shown = shownBeats(view.acts);
+    return shown === null || !isRingPlace(shown.act.place) ? [] : [shown];
+  });
+  forgetAbsentAnchors(clock, live.map((shown) => ANCHOR_PREFIX + shown.act.id));
+
+  const drawn: MapPulse[] = [];
+  const boundaries: number[] = [];
+  for (const shown of live) {
+    const anchor = clock.firstSeen(ANCHOR_PREFIX + shown.act.id, mountedRef.current ? sceneNow : BEFORE_THE_MAP);
+    const since = sceneNow - anchor;
+    const windows = presenceWindows(shown.beats);
+    for (const [from, until] of windows) if (since < until) boundaries.push(since < from ? from - since : until - since);
+    const flying = windows[0] !== undefined && since >= windows[0][0] && since < windows[0][1];
+    const reacting = windows[1] !== undefined && since >= windows[1][0] && since < windows[1][1];
+    if (flying || reacting) drawn.push({ act: shown.act, landed: reacting });
+  }
+  mountedRef.current = true;
+
+  // A scheduler, not a clock read: the re-render it causes asks the clock what is still drawn.
+  const nextMs = boundaries.length > 0 ? Math.min(...boundaries) : null;
   useEffect(() => {
-    const seen = seenRef.current;
-    if (seen === null) {
-      // The history already on screen is not news; only what arrives from now on flies.
-      seenRef.current = new Set(flying.map((act) => act.id));
-      return;
-    }
-    const fresh = flying.filter((act) => !seen.has(act.id));
-    if (fresh.length === 0) return;
-    for (const act of fresh) seen.add(act.id);
-    setPulses((current) => [...current, ...fresh]);
-    const freshIds = new Set(fresh.map((act) => act.id));
-    // Not this effect's cleanup: the next poll re-runs the effect long before a
-    // flight lands, and clearing the timer then would strand the pulse on screen.
-    timersRef.current.push(
-      window.setTimeout(() => {
-        setPulses((current) => current.filter((act) => !freshIds.has(act.id)));
-      }, PULSE_MS + 100),
-    );
-  }, [flying]);
+    if (nextMs === null) return undefined;
+    const timer = window.setTimeout(() => setFrame((n) => n + 1), Math.max(16, Math.ceil(nextMs)));
+    return () => window.clearTimeout(timer);
+  });
 
-  useEffect(() => {
-    const timers = timersRef.current;
-    return () => timers.forEach((t) => window.clearTimeout(t));
-  }, []);
+  return drawn;
+}
 
-  return pulses;
+/**
+ * The offsets from an act's `walk-in` over which something is on screen: the flight, from
+ * walk-in to arrive, and a failed act's landed tint, from its reaction for `REACT_MS`. The
+ * work phase draws nothing — the station's own busy ring already says a call is open, and it
+ * stays model-driven so a live call is never blinked dark (design D2, answer (a)).
+ */
+function presenceWindows(list: readonly Beat[]): [number, number][] {
+  const start = list[0];
+  if (start === undefined) return [];
+  const windows: [number, number][] = [];
+  if (list.some((beat) => beat.beat === "arrive")) windows.push([0, FLIGHT_MS]);
+  const react = list.find((beat) => beat.beat === "react");
+  if (react !== undefined) {
+    const at = react.at - start.at;
+    // Index 1 is always the reaction, so an act with no flight left to draw cannot shift it.
+    if (windows.length === 0) windows.push([0, 0]);
+    windows.push([at, at + REACT_MS]);
+  }
+  return windows;
+}
+
+/**
+ * Drop the anchor of every act no longer live, so the ledger holds only acts still on screen.
+ * Without it a run that goes quiet and comes back finds its old anchor and flies twice.
+ */
+function forgetAbsentAnchors(clock: HiveClockValue, liveKeys: readonly string[]): void {
+  const live = new Set(liveKeys);
+  for (const key of clock.ledgerKeys()) {
+    if (key.startsWith(ANCHOR_PREFIX) && !live.has(key)) clock.forget(key);
+  }
 }
 
 /**
