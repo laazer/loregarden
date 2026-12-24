@@ -6,7 +6,7 @@ module.exports = {
     renderer = { resize() {} };
   },
   Assets: { async load() { return {}; } },
-  Texture: { WHITE: {} },
+  Texture: { WHITE: {}, EMPTY: {} },
   Container: class Container {
     addChild() {}
     removeChildren() { return []; }

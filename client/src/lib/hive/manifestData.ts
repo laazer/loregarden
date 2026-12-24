@@ -5,8 +5,8 @@ export type HiveManifestJson = {
   floor: string;
   scenery?: string;
   agents: Record<string, string>;
-  /** Named characters, for skins that staff stations with a crew. */
-  cast?: Record<string, string>;
+  /** Named characters' one-PNG sprites, drawn when the sprite bundle has no such character. */
+  legacyCast?: Record<string, string>;
   stations: Record<string, string>;
   artifacts: Record<string, string>;
   events: Record<string, string>;
@@ -50,7 +50,7 @@ export const HIVE_MANIFEST_DATA: Record<HiveSkinId, HiveManifestJson> = {
       tester: "officeplace/agents/tester.png",
       reviewer: "officeplace/agents/reviewer.png",
     },
-    cast: {
+    legacyCast: {
       cobel: "officeplace/cast/cobel.png",
       michael: "officeplace/cast/michael.png",
       ms_casey: "officeplace/cast/ms_casey.png",

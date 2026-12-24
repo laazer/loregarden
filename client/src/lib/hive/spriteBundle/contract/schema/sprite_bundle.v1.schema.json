@@ -1,0 +1,472 @@
+{
+  "$defs": {
+    "BundleAnimation": {
+      "additionalProperties": false,
+      "properties": {
+        "directions": {
+          "items": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/BundleDrawnDirection"
+              },
+              {
+                "$ref": "#/$defs/BundleMirroredDirection"
+              }
+            ]
+          },
+          "title": "Directions",
+          "type": "array"
+        },
+        "loop": {
+          "title": "Loop",
+          "type": "boolean"
+        },
+        "name": {
+          "pattern": "^[a-z][a-z0-9_]{0,31}$",
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "loop",
+        "directions"
+      ],
+      "title": "BundleAnimation",
+      "type": "object"
+    },
+    "BundleCharacter": {
+      "additionalProperties": false,
+      "properties": {
+        "animations": {
+          "items": {
+            "$ref": "#/$defs/BundleAnimation"
+          },
+          "title": "Animations",
+          "type": "array"
+        },
+        "id": {
+          "pattern": "^[a-z][a-z0-9_]{0,31}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "licence": {
+          "title": "Licence",
+          "type": "string"
+        },
+        "missing": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Missing",
+          "type": "array"
+        },
+        "source": {
+          "title": "Source",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "licence",
+        "source",
+        "animations",
+        "missing"
+      ],
+      "title": "BundleCharacter",
+      "type": "object"
+    },
+    "BundleDrawnDirection": {
+      "additionalProperties": false,
+      "properties": {
+        "direction": {
+          "enum": [
+            "north",
+            "south",
+            "east",
+            "west"
+          ],
+          "title": "Direction",
+          "type": "string"
+        },
+        "file": {
+          "pattern": "^[a-z][a-z0-9_]{0,31}/[a-z][a-z0-9_]{0,31}\\.png$",
+          "title": "File",
+          "type": "string"
+        },
+        "frames": {
+          "items": {
+            "$ref": "#/$defs/BundleFrame"
+          },
+          "minItems": 1,
+          "title": "Frames",
+          "type": "array"
+        }
+      },
+      "required": [
+        "direction",
+        "file",
+        "frames"
+      ],
+      "title": "BundleDrawnDirection",
+      "type": "object"
+    },
+    "BundleFileEntry": {
+      "additionalProperties": false,
+      "properties": {
+        "bytes": {
+          "minimum": 0,
+          "title": "Bytes",
+          "type": "integer"
+        },
+        "path": {
+          "pattern": "^[a-z][a-z0-9_]{0,31}/[a-z][a-z0-9_]{0,31}\\.png$",
+          "title": "Path",
+          "type": "string"
+        },
+        "sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Sha256",
+          "type": "string"
+        },
+        "version": {
+          "pattern": "^v[0-9]{4}$",
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "version",
+        "bytes",
+        "sha256"
+      ],
+      "title": "BundleFileEntry",
+      "type": "object"
+    },
+    "BundleFrame": {
+      "additionalProperties": false,
+      "properties": {
+        "duration_ms": {
+          "maximum": 2000,
+          "minimum": 20,
+          "title": "Duration Ms",
+          "type": "integer"
+        },
+        "rect": {
+          "$ref": "#/$defs/BundleRect"
+        }
+      },
+      "required": [
+        "rect",
+        "duration_ms"
+      ],
+      "title": "BundleFrame",
+      "type": "object"
+    },
+    "BundleMirroredDirection": {
+      "additionalProperties": false,
+      "properties": {
+        "direction": {
+          "enum": [
+            "north",
+            "south",
+            "east",
+            "west"
+          ],
+          "title": "Direction",
+          "type": "string"
+        },
+        "mirror_of": {
+          "enum": [
+            "north",
+            "south",
+            "east",
+            "west"
+          ],
+          "title": "Mirror Of",
+          "type": "string"
+        }
+      },
+      "required": [
+        "direction",
+        "mirror_of"
+      ],
+      "title": "BundleMirroredDirection",
+      "type": "object"
+    },
+    "BundlePoint": {
+      "additionalProperties": false,
+      "properties": {
+        "x": {
+          "minimum": 0,
+          "title": "X",
+          "type": "integer"
+        },
+        "y": {
+          "minimum": 0,
+          "title": "Y",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "x",
+        "y"
+      ],
+      "title": "BundlePoint",
+      "type": "object"
+    },
+    "BundleProp": {
+      "additionalProperties": false,
+      "properties": {
+        "foot_anchor": {
+          "$ref": "#/$defs/BundlePoint"
+        },
+        "frame_size": {
+          "$ref": "#/$defs/BundleSize"
+        },
+        "id": {
+          "pattern": "^[a-z][a-z0-9_]{0,31}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "licence": {
+          "title": "Licence",
+          "type": "string"
+        },
+        "source": {
+          "title": "Source",
+          "type": "string"
+        },
+        "states": {
+          "items": {
+            "$ref": "#/$defs/BundlePropState"
+          },
+          "title": "States",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "licence",
+        "source",
+        "frame_size",
+        "foot_anchor",
+        "states"
+      ],
+      "title": "BundleProp",
+      "type": "object"
+    },
+    "BundlePropState": {
+      "additionalProperties": false,
+      "properties": {
+        "file": {
+          "pattern": "^[a-z][a-z0-9_]{0,31}/[a-z][a-z0-9_]{0,31}\\.png$",
+          "title": "File",
+          "type": "string"
+        },
+        "frames": {
+          "items": {
+            "$ref": "#/$defs/BundleFrame"
+          },
+          "minItems": 1,
+          "title": "Frames",
+          "type": "array"
+        },
+        "loop": {
+          "title": "Loop",
+          "type": "boolean"
+        },
+        "name": {
+          "pattern": "^[a-z][a-z0-9_]{0,31}$",
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "file",
+        "loop",
+        "frames"
+      ],
+      "title": "BundlePropState",
+      "type": "object"
+    },
+    "BundleRect": {
+      "additionalProperties": false,
+      "properties": {
+        "h": {
+          "minimum": 1,
+          "title": "H",
+          "type": "integer"
+        },
+        "w": {
+          "minimum": 1,
+          "title": "W",
+          "type": "integer"
+        },
+        "x": {
+          "minimum": 0,
+          "title": "X",
+          "type": "integer"
+        },
+        "y": {
+          "minimum": 0,
+          "title": "Y",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "w",
+        "h"
+      ],
+      "title": "BundleRect",
+      "type": "object"
+    },
+    "BundleSize": {
+      "additionalProperties": false,
+      "properties": {
+        "h": {
+          "maximum": 512,
+          "minimum": 1,
+          "title": "H",
+          "type": "integer"
+        },
+        "w": {
+          "maximum": 512,
+          "minimum": 1,
+          "title": "W",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "w",
+        "h"
+      ],
+      "title": "BundleSize",
+      "type": "object"
+    },
+    "BundleStyleRef": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "pattern": "^v[0-9]{4}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Sha256",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "sha256"
+      ],
+      "title": "BundleStyleRef",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Top-level ``exports/sprite_bundle/manifest.json`` contract (schema_version 1).",
+  "properties": {
+    "bundle_version": {
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Bundle Version",
+      "type": "string"
+    },
+    "characters": {
+      "items": {
+        "$ref": "#/$defs/BundleCharacter"
+      },
+      "title": "Characters",
+      "type": "array"
+    },
+    "directions": {
+      "const": [
+        "north",
+        "south",
+        "east",
+        "west"
+      ],
+      "items": {
+        "enum": [
+          "north",
+          "south",
+          "east",
+          "west"
+        ],
+        "type": "string"
+      },
+      "title": "Directions",
+      "type": "array"
+    },
+    "files": {
+      "items": {
+        "$ref": "#/$defs/BundleFileEntry"
+      },
+      "title": "Files",
+      "type": "array"
+    },
+    "foot_anchor": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/BundlePoint"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "frame_size": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/BundleSize"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "props": {
+      "items": {
+        "$ref": "#/$defs/BundleProp"
+      },
+      "title": "Props",
+      "type": "array"
+    },
+    "required_animations": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Required Animations",
+      "type": "array"
+    },
+    "schema_version": {
+      "const": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "style": {
+      "$ref": "#/$defs/BundleStyleRef"
+    }
+  },
+  "required": [
+    "schema_version",
+    "bundle_version",
+    "style",
+    "directions",
+    "frame_size",
+    "foot_anchor",
+    "required_animations",
+    "files",
+    "characters",
+    "props"
+  ],
+  "title": "SpriteBundleManifest",
+  "type": "object"
+}
