@@ -30,6 +30,8 @@ from __future__ import annotations
 
 import itertools
 import json
+import re
+from unittest import mock
 
 import pytest
 from loregarden.agents import ancestor_documents_context as adapter
@@ -63,11 +65,10 @@ from sqlmodel import select
 #: value rather than only which value.
 PRODUCER = "ancestor_documents"
 
-#: A cap no body can satisfy at a section boundary, so the block is reduced to
-#: (at most) its first character and EVERY document's token leaves the prompt.
-#: Used wherever a test needs "the agent received none of them" as a fact rather
-#: than as a tuning guess about how long the intro sentence happens to be.
-CAP_THAT_DROPS_EVERYTHING = 1
+#: Ceiling and step of the cap search below. The ceiling is the shipped default,
+#: so a search that reaches it has proved the builder does not budget at all.
+_CAP_SEARCH_CEILING = 8000
+_CAP_SEARCH_STEP = 50
 
 
 # --------------------------------------------------------------------------
@@ -201,19 +202,70 @@ def _patch_document_index(monkeypatch, replacement) -> None:
     monkeypatch.setattr(adapter, "document_index", replacement, raising=False)
 
 
-def _cap_keeping_one_document(session, ticket: Ticket) -> int:
-    """A cap that keeps exactly the first `### ` document and drops the rest.
+def _caps_tried() -> range:
+    return range(_CAP_SEARCH_STEP, _CAP_SEARCH_CEILING + 1, _CAP_SEARCH_STEP)
 
-    Derived from the block this implementation actually renders rather than
-    guessed: a hard-coded number is a bet on how long the intro sentence happens
-    to be, and when that bet is wrong the test passes vacuously — the cap either
-    keeps everything (nothing is reported) or drops everything (the "a kept
-    document is NOT named" half never runs).
+
+def _smallest_cap_where(session, ticket: Ticket, predicate, what: str) -> int:
+    """The smallest cap under which the BUILDER's own body satisfies *predicate*.
+
+    R7 moved the cap from `titled_block` into the builder, so a cap is no longer
+    a guess about how long the intro sentence happens to be: it is read back off
+    the block the builder actually renders at that cap. `len(body) <= cap` is
+    part of every predicate, so a builder that ignores the cap entirely never
+    satisfies one and the search says so instead of passing vacuously.
     """
-    section = _section(_prompt(session, ticket))
-    first = section.index("### ")
-    second = section.index("### ", first + 4)
-    return second + 5
+    for cap in _caps_tried():
+        with mock.patch.object(settings, "ancestor_documents_block_chars", cap):
+            body = adapter.build_ancestor_documents_context(session, ticket, [])
+        if len(body) <= cap and predicate(body):
+            return cap
+    raise AssertionError(
+        f"no cap at or below {_CAP_SEARCH_CEILING} renders {what}; the builder does not "
+        "fit its own output to settings.ancestor_documents_block_chars"
+    )
+
+
+def _cap_keeping_one_document(session, ticket: Ticket) -> int:
+    """A cap under which the builder keeps exactly one `### ` document."""
+    return _smallest_cap_where(
+        session, ticket, lambda body: body.count("### ") == 1, "exactly one document"
+    )
+
+
+def _cap_dropping_every_document(session, ticket: Ticket) -> int:
+    """A cap under which the builder keeps NO document but still renders its frame.
+
+    "The agent received none of them" as a fact about the builder's own output.
+    Deliberately not a cap of 1: R7 makes the builder fit its body to the cap, so
+    a cap below its own intro and completeness line would push the cut back into
+    `titled_block` — the very thing R7 exists to stop — and the test would be
+    measuring the backstop instead of the budget.
+    """
+    return _smallest_cap_where(
+        session,
+        ticket,
+        lambda body: "### " not in body and body.strip() != "",
+        "the block frame with no documents",
+    )
+
+
+def _completeness_line(section: str) -> str:
+    """The block's completeness line: the one before the first `### ` section.
+
+    Read by position rather than by searching for the word "subset" or
+    "complete": a check that searches for its own expected word finds the line
+    it wanted wherever it sits, and would pass a builder that put the sentence
+    at the BOTTOM of the block, after the documents it describes.
+    """
+    head = section.split("### ", 1)[0]
+    lines = [line for line in head.splitlines() if line.strip()]
+    assert len(lines) >= 2, f"the block carries no completeness line: {head!r}"
+    return lines[-1]
+
+
+def _numbers_in(line: str) -> set[int]:
+    return {int(match) for match in re.findall(r"\d+", line)}
 
 
 def _loss_rows(session, ticket: Ticket, prefix: str) -> list[Artifact]:
@@ -319,18 +371,20 @@ def test_the_cap_is_read_from_the_loregarden_env_prefix(monkeypatch):
     assert Settings().ancestor_documents_block_chars == 2048
 
 
-def test_an_overrun_cap_reports_a_truncation_naming_the_heading_and_cuts_at_a_document(
-    db_session, monkeypatch
-):
-    """R2. Two halves, because each alone passes a wrong implementation: a
-    `body[:cap]` of the builder's own satisfies the length assertion and reports
-    nothing, and a cap that reports but cuts mid-summary hands the agent half a
-    decision record while the notice calls the seam a section boundary.
+def test_an_overrun_cap_is_absorbed_by_the_builder_and_said_out_loud(db_session, monkeypatch):
+    """R2 as R7 rewrote it. Three halves, because each alone passes a wrong
+    implementation:
 
-    The boundary is asserted as an implication rather than on the last
-    character: every document whose TITLE survived must have its WHOLE summary
-    with it. A mid-summary cut keeps the title and part of the text, which is
-    precisely what reads as complete prose.
+    1. `body[:cap]` of the builder's own satisfies the length assertion and
+       hands the agent half a decision record, so the boundary is asserted as an
+       implication: every document whose TITLE survived has its WHOLE summary
+       with it.
+    2. Leaving the cut to `titled_block` satisfies BOTH of those and is the
+       defect R7 names — its cut leaves no mark in the kept text, so a
+       completeness line inside a block it then cuts lies. Hence: no
+       `Prompt truncated` row for this block.
+    3. A builder that budgets silently passes 1 and 2 while the agent is told
+       nothing. Hence the subset line, with both of AC3's counts in it.
     """
     grandparent, _, ticket = _chain(db_session, "ad-r2")
     summaries = {}
@@ -344,13 +398,48 @@ def test_an_overrun_cap_reports_a_truncation_naming_the_heading_and_cuts_at_a_do
     section = _section(_prompt(db_session, ticket))
 
     assert len(section) <= cap
-    rows = _loss_rows(db_session, ticket, TRUNCATED_TITLE)
-    assert len(rows) == 1, f"expected one truncation row, got {[row.title for row in rows]}"
-    assert HEADING in _message(rows[0]), "the truncation notice does not name the block it cut"
-    assert any(title in section for title in summaries), "the cap dropped everything"
-    for title, summary in summaries.items():
-        if title in section:
-            assert summary in section, f"{title!r} was cut mid-summary, not at its `### ` boundary"
+    assert _loss_rows(db_session, ticket, TRUNCATED_TITLE) == [], (
+        "titled_block cut a block the builder was supposed to have fitted itself"
+    )
+    kept = [title for title in summaries if title in section]
+    assert kept, "the cap dropped everything"
+    for title in kept:
+        assert summaries[title] in section, (
+            f"{title!r} was cut mid-summary, not at its `### ` boundary"
+        )
+
+    line = _completeness_line(section)
+    assert "subset" in line.lower(), "a block that dropped documents calls itself complete"
+    assert _numbers_in(line) >= {0, len(summaries) - len(kept)}, (
+        "the subset line does not carry both of AC3's counts "
+        f"(0 withheld by policy, {len(summaries) - len(kept)} dropped for space): {line!r}"
+    )
+    assert "loregarden_list_artifacts" in section
+
+
+def test_the_builder_keeps_titled_block_as_a_backstop_for_the_whole_prompt(db_session):
+    """R7's "titled_block stays the backstop". The builder budgeting its own body
+    is not a licence to remove the guard: a later block, or a role body, must
+    still be cut and reported. Asserted here as the pairing R7 names — this
+    block self-budgets AND the mechanism that would have cut it still exists and
+    still fires on something else.
+    """
+    _, _, ticket = _chain(db_session, "ad-r7-backstop")
+    _document(db_session, ticket, title="Fits fine")
+    workspace = _workspace(db_session)
+    run = _run(db_session, ticket, agent_id="backend_implementer", stage_key="implement")
+
+    CliAgentExecutor(db_session)._build_prompt(
+        ticket,
+        run,
+        {"role_body": "# Role\n\n" + ("role prose. " * 2000)},
+        resolve_agent_context_dir(workspace),
+        workspace,
+        _stage("backend_implementer"),
+        assembly_source=MemoryBriefingAssembly.DISPATCH,
+    )
+
+    assert len(_loss_rows(db_session, ticket, TRUNCATED_TITLE)) == 1
 
 
 # --------------------------------------------------------------------------
@@ -364,10 +453,11 @@ def test_the_item_limit_is_twenty(db_session):
     assert ANCESTOR_DOCUMENT_LIMIT == 20
 
 
-def test_the_reader_is_asked_for_one_more_than_the_limit(db_session, monkeypatch):
-    """R3's sentinel. `limit=ANCESTOR_DOCUMENT_LIMIT` returns 20 whether 20 or
-    103 documents exist, so the overflow line could never fire — and nothing
-    else observable distinguishes the two calls. The spy delegates to the real
+def test_the_reader_is_asked_for_every_document(db_session, monkeypatch):
+    """R3's sentinel, widened by AC9. `limit=ANCESTOR_DOCUMENT_LIMIT` returns 20
+    whether 20 or 103 documents exist, so the overflow line could never fire;
+    and a critical or every_turn document past the twentieth is exempt from the
+    limit, so the builder must read past it. The spy delegates to the real
     reader, so the rest of the path is unmocked."""
     grandparent, _, ticket = _chain(db_session, "ad-r3-limit")
     _document(db_session, grandparent, title="Only one")
@@ -383,7 +473,7 @@ def test_the_reader_is_asked_for_one_more_than_the_limit(db_session, monkeypatch
     _prompt(db_session, ticket)
 
     assert calls, "the builder never called document_index"
-    assert all(call.get("limit") == ANCESTOR_DOCUMENT_LIMIT + 1 for call in calls), calls
+    assert calls and all("limit" in call and call["limit"] is None for call in calls), calls
 
 
 def test_a_twenty_first_document_renders_an_uncounted_overflow_line(db_session):
@@ -501,7 +591,9 @@ def test_a_document_whose_title_is_also_in_the_description_still_reports_as_unco
         description=f'The prior-art blocks are the document "{quoted}" (kind `finding`).',
     )
     artifact_id = _document(db_session, grandparent, title=quoted)
-    monkeypatch.setattr(settings, "ancestor_documents_block_chars", CAP_THAT_DROPS_EVERYTHING)
+    monkeypatch.setattr(
+        settings, "ancestor_documents_block_chars", _cap_dropping_every_document(db_session, ticket)
+    )
 
     prompt = _prompt(db_session, ticket)
     rows = _loss_rows(db_session, ticket, UNCONSUMED_TITLE)
@@ -559,7 +651,9 @@ def test_several_unconsumed_values_write_exactly_one_row_listing_all_of_them(
     grandparent, _, ticket = _chain(db_session, "ad-r6")
     for index in range(5):
         _document(db_session, grandparent, title=f"Row {index}")
-    monkeypatch.setattr(settings, "ancestor_documents_block_chars", CAP_THAT_DROPS_EVERYTHING)
+    monkeypatch.setattr(
+        settings, "ancestor_documents_block_chars", _cap_dropping_every_document(db_session, ticket)
+    )
 
     _prompt(db_session, ticket)
     rows = _loss_rows(db_session, ticket, UNCONSUMED_TITLE)
@@ -575,7 +669,9 @@ def test_the_row_title_is_the_constant_plus_the_stage(db_session, monkeypatch):
     any of them makes the row unfindable or silently purged."""
     grandparent, _, ticket = _chain(db_session, "ad-r6-title")
     _document(db_session, grandparent, title="Titled")
-    monkeypatch.setattr(settings, "ancestor_documents_block_chars", CAP_THAT_DROPS_EVERYTHING)
+    monkeypatch.setattr(
+        settings, "ancestor_documents_block_chars", _cap_dropping_every_document(db_session, ticket)
+    )
 
     _prompt(db_session, ticket, agent_id="backend_implementer", stage_key="implement")
     rows = _loss_rows(db_session, ticket, UNCONSUMED_TITLE)
@@ -589,7 +685,9 @@ def test_a_run_with_no_stage_key_titles_the_row_with_its_agent_id(db_session, mo
     `_losses`, which partitions on that separator."""
     grandparent, _, ticket = _chain(db_session, "ad-r6-nostage")
     _document(db_session, grandparent, title="Stageless")
-    monkeypatch.setattr(settings, "ancestor_documents_block_chars", CAP_THAT_DROPS_EVERYTHING)
+    monkeypatch.setattr(
+        settings, "ancestor_documents_block_chars", _cap_dropping_every_document(db_session, ticket)
+    )
     run = _run(db_session, ticket, agent_id="backend_implementer", stage_key="")
 
     _prompt(db_session, ticket, run=run)
@@ -608,13 +706,32 @@ def test_both_loss_notices_on_one_run_cross_reference_each_other_by_title(db_ses
     truncation half is the one a test for the new reporter alone would miss: it
     is an edit to an EXISTING message, so the new row can be perfect while the
     operator reading only the truncation card never learns which documents the
-    cut actually removed."""
+    cut actually removed.
+
+    Since this ticket's R7 the ancestor block fits itself to the cap, so the two
+    notices no longer come from one cut: the documents go to the BUILDER's
+    budget and the truncation comes from an oversized role body. That is the
+    only shape in which both still fire on one run, and the cross-reference's
+    whole claim — "a sibling row exists" — is about the run, not about one block.
+    """
     grandparent, _, ticket = _chain(db_session, "ad-r7")
     for index in range(3):
         _document(db_session, grandparent, title=f"Both {index}", summary="z" * 300)
-    monkeypatch.setattr(settings, "ancestor_documents_block_chars", CAP_THAT_DROPS_EVERYTHING)
+    monkeypatch.setattr(
+        settings, "ancestor_documents_block_chars", _cap_dropping_every_document(db_session, ticket)
+    )
+    workspace = _workspace(db_session)
+    run = _run(db_session, ticket, agent_id="backend_implementer", stage_key="implement")
 
-    _prompt(db_session, ticket, stage_key="implement")
+    CliAgentExecutor(db_session)._build_prompt(
+        ticket,
+        run,
+        {"role_body": "# Role\n\n" + ("role prose. " * 2000)},
+        resolve_agent_context_dir(workspace),
+        workspace,
+        _stage("backend_implementer"),
+        assembly_source=MemoryBriefingAssembly.DISPATCH,
+    )
     truncated = _loss_rows(db_session, ticket, TRUNCATED_TITLE)
     unconsumed = _loss_rows(db_session, ticket, UNCONSUMED_TITLE)
 
@@ -634,7 +751,9 @@ def test_the_unconsumed_notice_says_the_loss_left_no_mark_in_the_prompt(db_sessi
     the producer and nothing else is a fact about the code."""
     grandparent, _, ticket = _chain(db_session, "ad-r7-copy")
     _document(db_session, grandparent, title="Unmarked")
-    monkeypatch.setattr(settings, "ancestor_documents_block_chars", CAP_THAT_DROPS_EVERYTHING)
+    monkeypatch.setattr(
+        settings, "ancestor_documents_block_chars", _cap_dropping_every_document(db_session, ticket)
+    )
 
     _prompt(db_session, ticket)
     message = _message(_loss_rows(db_session, ticket, UNCONSUMED_TITLE)[0])
@@ -688,7 +807,9 @@ def test_the_canary_note_quotes_an_unconsumed_row(db_session, monkeypatch):
 
     grandparent, _, ticket = _chain(db_session, "ad-r8")
     _document(db_session, grandparent, title="Carried")
-    monkeypatch.setattr(settings, "ancestor_documents_block_chars", CAP_THAT_DROPS_EVERYTHING)
+    monkeypatch.setattr(
+        settings, "ancestor_documents_block_chars", _cap_dropping_every_document(db_session, ticket)
+    )
     _prompt(db_session, ticket)
 
     note = prompt_losses_note(db_session, [ticket])
@@ -889,7 +1010,9 @@ def test_a_dropped_document_is_reported_whatever_the_ticket_quotes_about_it(
         parent=grandparent,
         description=_COLLISION_SOURCES[source](title, artifact_id),
     )
-    monkeypatch.setattr(settings, "ancestor_documents_block_chars", CAP_THAT_DROPS_EVERYTHING)
+    monkeypatch.setattr(
+        settings, "ancestor_documents_block_chars", _cap_dropping_every_document(db_session, ticket)
+    )
 
     prompt = _prompt(db_session, ticket)
     section = _section(prompt)
