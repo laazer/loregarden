@@ -303,6 +303,8 @@ export interface MapCall {
   label: string;
   time: string;
   state: MapCallState;
+  /** The clock string of the `result` line that closed this call, or null while none has. */
+  resultTime: string | null;
 }
 
 export interface MapAgent {
@@ -371,6 +373,7 @@ export function runCalls(run: Pick<MapRunInput, "runId" | "agentId" | "lines">, 
       label: event.label,
       time,
       state,
+      resultTime: null,
     };
     calls.push(call);
     return call;

@@ -85,6 +85,11 @@ export interface ToolAct {
   time: string;
   firstAtMs: number;
   lastAtMs: number;
+  /**
+   * The absolutised time of the `result` line that closed the act's most recent call, or null
+   * while no result line has closed it. Same log-derived base as `firstAtMs`/`lastAtMs`.
+   */
+  resultAtMs: number | null;
 }
 
 export interface ToolActsModel {
@@ -158,6 +163,7 @@ function startAct(call: MapCall, agentId: string, atMs: number): ToolAct {
     time: call.time,
     firstAtMs: atMs,
     lastAtMs: atMs,
+    resultAtMs: null,
   };
 }
 
