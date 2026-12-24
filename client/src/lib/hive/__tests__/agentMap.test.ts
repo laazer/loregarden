@@ -453,7 +453,7 @@ describe("the model a component actually reads", () => {
     readFileSync(join(__dirname, "..", name), "utf8");
 
   it("exposes only agents, places and anyActive", () => {
-    // `feed` and `calls` had no reader: `buildAgentMap` has one caller (`HiveAgentMap.tsx:114`),
+    // `feed` and `calls` had no reader: `buildAgentMap` has one caller (`HiveRunsMap.tsx`),
     // and between it and `HiveMapPicture.tsx` the model is read through these three fields alone.
     // A field only its own tests read is a second contract that drifts from the rendered one.
     expect(Object.keys(buildAgentMap([run([tool("call · Read · a.ts"), result()])])).sort()).toEqual([
@@ -495,7 +495,7 @@ describe("the model a component actually reads", () => {
   it("keeps FEED_ROWS, because the pane still caps its feed with it", () => {
     expect(FEED_ROWS).toBe(16);
     const pane = readFileSync(
-      join(__dirname, "..", "..", "..", "components", "dashboard", "hive", "HiveAgentMap.tsx"),
+      join(__dirname, "..", "..", "..", "components", "dashboard", "hive", "HiveRunsMap.tsx"),
       "utf8",
     );
     expect(pane).toMatch(/FEED_ROWS/);
