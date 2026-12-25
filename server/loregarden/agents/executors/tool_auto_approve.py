@@ -6,6 +6,7 @@ import shlex
 from pathlib import PurePath
 from typing import Any
 
+from loregarden.agents.broad_kill_guard import denial as broad_kill_denial
 from loregarden.agents.hook_bypass_guard import denial as hook_bypass_denial
 from loregarden.agents.shared_stash_guard import denial as shared_stash_denial
 from loregarden.agents.unleased_suite_guard import denial as unleased_suite_denial
@@ -128,6 +129,7 @@ def denied_cli_tool_message(tool_name: str, tool_input: dict[str, Any]) -> str:
         hook_bypass_denial(command)
         or shared_stash_denial(command, agent_run=True)
         or unleased_suite_denial(command)
+        or broad_kill_denial(command)
     )
 
 

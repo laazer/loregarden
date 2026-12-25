@@ -20,6 +20,7 @@ from pathlib import Path
 #: The hooks the plugin ships. A name outside this set is a broken hooks.json.
 PLUGIN_HOOKS = frozenset(
     {
+        "broad_kill_guard",
         "git_signing_guard",
         "hook_bypass_guard",
         "pr_duplicate_work_precheck",
