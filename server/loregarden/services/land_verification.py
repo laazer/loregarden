@@ -61,7 +61,11 @@ from loregarden.services.capacity.capacity_progress import PROGRESS_ENV, LeasePr
 from loregarden.services.capacity.docker_capacity import CLASS_WEIGHTS, resolve_weights
 from loregarden.services.capacity.host_pressure import sample_host
 from loregarden.services.command_never_started import never_started
-from loregarden.services.fix_coverage_proof import coverage_check_command
+from loregarden.services.fix_coverage_proof import (
+    blocking_issue_line,
+    coverage_check_command,
+    stale_records,
+)
 from loregarden.services.gates.gate_capacity import (
     GateCapacityUnavailable,
     GateLease,
@@ -74,7 +78,12 @@ from loregarden.services.land_verify_checkouts import LAND_VERIFY_HOLDER_PREFIX
 from loregarden.services.land_verify_inputs import InputParts, verification_inputs
 from loregarden.services.land_verify_label import LAND_VERIFY_TRANSITION
 from loregarden.services.target_branch import target_branch_name
-from loregarden.services.tree_fix_section import ticket_fix_section
+from loregarden.services.tree_fix_section import (
+    CandidateSection,
+    candidate_fix_section,
+    records_body,
+    ticket_fix_section,
+)
 from loregarden.services.tree_preparation import prepare_tree, throwaway_tree
 from loregarden.services.workspace_paths import resolve_workspace_root
 from sqlmodel import Session, col, select
@@ -154,6 +163,11 @@ class VerifyOutcome:
     output: str = ""
     #: The operator's words, sized for `ticket.blocking_issues`.
     detail: str = ""
+    #: Whether this verdict is about a command the verifier itself constructed as
+    #: deterministic — today only the fix-coverage proof. Carried so a reader can
+    #: ask "was this the proof?" of the flag rather than of the command's text
+    #: (`publish_refusal.refusal_from`).
+    deterministic: bool = False
 
     @property
     def agent_fixable(self) -> bool:
@@ -170,10 +184,19 @@ class VerifyOutcome:
 
 @dataclass(frozen=True)
 class _Coverage:
-    """The PR text a candidate must prove its fix coverage for, and the title it goes under."""
+    """The PR text a candidate must prove its fix coverage for, and the title it goes under.
+
+    ``widen`` is set for a landing, whose body is the ticket's own block and the
+    blocks of the done tickets whose records this candidate can break — a set
+    only the candidate's own diff answers, so it is assembled in the cut tree
+    (`tree_fix_section.candidate_fix_section`). A publish passes its whole PR
+    body through and widens nothing: that body already carries every bug in the
+    tree (`tree_fix_section.tree_fix_section`).
+    """
 
     title: str
     body: str
+    widen: bool = False
 
 
 @dataclass(frozen=True)
@@ -253,16 +276,20 @@ def land_verifier(
             ),
         )
 
+    own = ticket_fix_section(session, ticket)
     coverage = _Coverage(
         title=f"{ticket.external_id}: {ticket.title}",
-        body=ticket_fix_section(session, ticket) if fix_coverage is None else fix_coverage,
+        body=own if fix_coverage is None else fix_coverage,
+        widen=fix_coverage is None,
     )
     inputs = verification_inputs(
         workspace,
         repo_root,
         commands=automation.land_verify_commands,
         footprint=str(automation.land_verify_capacity_footprint),
-        coverage_body=coverage.body,
+        coverage_body=(
+            _coverage_inputs(session, ticket, workspace) if fix_coverage is None else fix_coverage
+        ),
     )
 
     def verify(candidate: str) -> VerifyOutcome:
@@ -297,8 +324,28 @@ def current_inputs(session: Session, ticket: Ticket, workspace: Workspace) -> In
         resolve_workspace_root(workspace),
         commands=automation.land_verify_commands,
         footprint=str(automation.land_verify_capacity_footprint),
-        coverage_body=ticket_fix_section(session, ticket),
+        coverage_body=_coverage_inputs(session, ticket, workspace),
     )
+
+
+def _coverage_inputs(session: Session, ticket: Ticket, workspace: Workspace) -> str:
+    """The fix-coverage text a refusal's digest covers, read without a candidate.
+
+    `land_verifier` and `current_inputs` are a MATCHED PAIR: a digest the two
+    compute differently makes every refusal clear itself on the next read and the
+    guard silently does nothing. So neither reads the candidate-narrowed body
+    that is actually proved (which needs a diff, and so a candidate): both read
+    the ticket's own block plus EVERY done bug's record in the workspace.
+
+    That is sound and complete for what the digest is for. Which records a
+    candidate can break is fixed while its tips are fixed, and the refusal is
+    already keyed on the tips; what can change underneath it is the records
+    themselves, and correcting any one of them moves this digest. It errs
+    towards clearing a refusal — a correction to an unrelated record earns the
+    landing another attempt — which is the safe direction: the alternative is a
+    tree frozen on a record nobody can clear.
+    """
+    return ticket_fix_section(session, ticket) + records_body(session, workspace)
 
 
 AMBIENT_SELECTION_OVERRIDES = ("LOREGARDEN_FULL_TESTS", "LOREGARDEN_CLI_ADAPTER")
@@ -360,6 +407,7 @@ def run_verify_command(
     *,
     footprint: DockerFootprint,
     extra_env: dict[str, str] | None = None,
+    deterministic: bool = False,
 ) -> VerifyOutcome:
     """Run one configured command in `cwd` and classify how it ended.
 
@@ -394,6 +442,16 @@ def run_verify_command(
     `extra_env` is what `_verify_candidate` adds for this landing: the diff
     base (`LAND_BASE_ENV`) and the progress file the lease copies
     (`PROGRESS_ENV`).
+
+    `deterministic` says this verifier built the command itself and knows its
+    red says something about the code whatever the host was doing — today only
+    the fix-coverage proof, a one-second stdlib script that reads files. It
+    defaults to OFF, so a configured suite keeps the host-pressure excuse
+    (`_failed`): a suite genuinely can be made red by a loaded host. The flag is
+    passed down beside the command rather than matched against its text, because
+    a guard keyed on how a fact was rendered is this ticket's own recurring
+    error — a configured suite whose argv happens to name the proof script is
+    still a suite (lg-carry-product-3506).
     """
     try:
         argv = shlex.split(command)
@@ -476,13 +534,20 @@ def run_verify_command(
             detail=f"exit {returncode}: {missing}, so no test ran",
         )
     if returncode != 0:
-        return _failed(command, returncode, output)
+        return _failed(command, returncode, output, deterministic=deterministic)
     return VerifyOutcome(
-        ok=True, outcome=GateOutcome.PASSED, command=command, exit_code=0, output=output
+        ok=True,
+        outcome=GateOutcome.PASSED,
+        command=command,
+        exit_code=0,
+        output=output,
+        deterministic=deterministic,
     )
 
 
-def _failed(command: str, returncode: int, output: str) -> VerifyOutcome:
+def _failed(
+    command: str, returncode: int, output: str, *, deterministic: bool = False
+) -> VerifyOutcome:
     """A red, FAILED unless the host was past its limit when it ended.
 
     `capacity run` already reads a red taken at the host's limit as the
@@ -492,9 +557,15 @@ def _failed(command: str, returncode: int, output: str) -> VerifyOutcome:
     (lg-carry-product-817). It still refuses — nothing unverified lands — but as
     UNAVAILABLE, which routes to a person rather than arming a repair turn
     against code that may be fine, and says what the host read.
+
+    `deterministic` turns the excuse off for a command this verifier itself
+    constructed as a file-reading script. At 14:20 on 2026-12-24 the blanket
+    reading turned cut 98586a06910a's fix-coverage refusal into UNAVAILABLE,
+    which strips `agent_fixable` and makes the failure unroutable to any repair
+    turn: one of the seven cuts escaped routing because the machine was busy.
     """
     reading = sample_host()
-    if reading.at_limit:
+    if reading.at_limit and not deterministic:
         return VerifyOutcome(
             ok=False,
             outcome=GateOutcome.UNAVAILABLE,
@@ -512,6 +583,7 @@ def _failed(command: str, returncode: int, output: str) -> VerifyOutcome:
         command=command,
         exit_code=returncode,
         output=output,
+        deterministic=deterministic,
     )
 
 
@@ -709,20 +781,49 @@ def _verify_in(
                     lead=lead,
                 )
             # The fix-coverage proof first: it reads files and takes a second,
-            # and its finding is the cheapest refusal to act on.
-            proof = coverage_check_command(tree, holder, title=coverage.title, body=coverage.body)
-            for index, command in enumerate([proof, *commands] if proof else commands, start=1):
+            # and its finding is the cheapest refusal to act on. Its body is the
+            # ticket's own block plus the done tickets' records THIS candidate
+            # can break, which needs the candidate's own diff and so is assembled
+            # here, in its cut tree, rather than in `land_verifier`.
+            section = _coverage_body(session, ticket, workspace, coverage, tree=tree, base=base)
+            if section.refusal:
+                return _refusal(
+                    VerifyOutcome(
+                        ok=False,
+                        outcome=GateOutcome.UNAVAILABLE,
+                        detail=section.refusal,
+                        output=section.refusal,
+                    ),
+                    lead=lead,
+                )
+            proof = coverage_check_command(tree, holder, title=coverage.title, body=section.body)
+            # (command, is the proof): the flag travels beside the command it was
+            # built with, never matched out of its text (`run_verify_command`).
+            planned = [
+                entry
+                for entry in [(proof, True), *((command, False) for command in commands)]
+                if entry[0]
+            ]
+            for index, (command, deterministic) in enumerate(planned, start=1):
                 # Ours first, so the lease names the command even when it never
                 # reports; a command that does (server-tests.sh) overwrites it.
-                _announce(progress, f"{command} ({index}/{len(commands) + bool(proof)})")
+                _announce(progress, f"{command} ({index}/{len(planned)})")
                 if not tree.is_dir():
                     # `_announce` above writes the holder, so the holder is
                     # there; the checkout under it is what a command runs in,
                     # and a command started in a directory that is gone reports
                     # a shell error that reads like a failing suite.
                     raise ScratchGone(holder)
+                # The flag is passed only when it is SET, so the one command this
+                # verifier built as deterministic is the only call that carries
+                # it and every other caller keeps the signature it always had.
+                # Not a compatibility shim: no verify command other than the
+                # proof is exempt from the host-pressure reading, by design
+                # ("Exempting any verify command other than the proof" is out of
+                # scope), so "the flag travels with the proof" IS the contract.
+                proof_flag = {"deterministic": True} if deterministic else {}
                 outcome = run_verify_command(
-                    command, tree, footprint=footprint, extra_env=extra_env
+                    command, tree, footprint=footprint, extra_env=extra_env, **proof_flag
                 )
                 said.append(outcome.output)
                 if not outcome.ok:
@@ -742,6 +843,21 @@ def _verify_in(
         return _refusal(
             VerifyOutcome(ok=False, outcome=GateOutcome.UNAVAILABLE, detail=str(exc)), lead=lead
         )
+
+
+def _coverage_body(
+    session: Session,
+    ticket: Ticket,
+    workspace: Workspace,
+    coverage: _Coverage,
+    *,
+    tree: Path,
+    base: str,
+) -> CandidateSection:
+    """The fix-coverage text this candidate proves, or why it could not be assembled."""
+    if not coverage.widen:
+        return CandidateSection(body=coverage.body)
+    return candidate_fix_section(session, ticket, workspace, tree=tree, base_sha=base)
 
 
 @contextmanager
@@ -908,8 +1024,39 @@ def verdict_words(outcome: GateOutcome) -> str:
     return _UNAVAILABLE_VERDICT if outcome is GateOutcome.UNAVAILABLE else _FAILED_VERDICT
 
 
+#: The verdict words for a refusal the fix-coverage proof decided. It is neither
+#: "the tests failed" nor "the tests never ran": no suite ran, a record is wrong,
+#: and the two route to different people.
+_STALE_VERDICT = "a fix-coverage record is stale"
+
+
 def _refusal(outcome: VerifyOutcome, *, lead: int) -> VerifyOutcome:
-    """The refusal with the operator's words on it, sized to the block message."""
+    """The refusal with the operator's words on it, sized to the block message.
+
+    A fix-coverage refusal spends the budget on the three facts a person acts on
+    — the ticket that owes the fix, the field and the unresolvable value — rather
+    than on the command and the tail of its output. Before this, a landing
+    refused by a stale record read "the tests failed / exited 1 · $ <180
+    characters of python invocation>", which named nobody.
+    """
+    stale = stale_records(outcome.output) if outcome.deterministic and not outcome.ok else None
+    if stale is not None and stale.records:
+        return VerifyOutcome(
+            ok=False,
+            outcome=outcome.outcome,
+            command=outcome.command,
+            exit_code=outcome.exit_code,
+            output=outcome.output,
+            deterministic=outcome.deterministic,
+            detail=_inline_block(
+                lead=lead,
+                verdict=_STALE_VERDICT,
+                command="",
+                exit_code=None,
+                reason=blocking_issue_line(stale),
+                output="",
+            ),
+        )
     verdict = verdict_words(outcome.outcome)
     return VerifyOutcome(
         ok=False,
@@ -917,6 +1064,7 @@ def _refusal(outcome: VerifyOutcome, *, lead: int) -> VerifyOutcome:
         command=outcome.command,
         exit_code=outcome.exit_code,
         output=outcome.output,
+        deterministic=outcome.deterministic,
         detail=_inline_block(
             lead=lead,
             verdict=verdict,

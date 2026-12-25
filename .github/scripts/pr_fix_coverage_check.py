@@ -167,15 +167,34 @@ def _imported_invariant_modules(root: Path, tree: ast.Module) -> list[Path]:
     return modules
 
 
-def registered_invariants(root: Path) -> set[str]:
-    """Every invariant the registry schedules, read without importing it."""
+def invariant_source_paths(root: Path) -> list[str]:
+    """Every file `registered_invariants` reads, repo-relative, registry first.
+
+    The selection answer, for whoever has to decide which changed files can
+    break a Re-entry reference: a rename in one of the imported modules
+    de-registers an invariant exactly as an edit to the registry does, and
+    `loregarden.services.fix_coverage_pointers` used to guess that set from the
+    file name — which exempted the 35 of ~95 live modules whose name carries no
+    `invariant` (`block_cause.py`, `stranded_resolver_pins.py`, ...).
+    """
     path = root / REGISTRY
     if not path.is_file():
-        return set()
+        return []
     tree = ast.parse(path.read_text(encoding="utf-8"))
-    names = _invariant_names(tree)
-    for module in _imported_invariant_modules(root / "server", tree):
-        names |= _invariant_names(ast.parse(module.read_text(encoding="utf-8")))
+    return [
+        REGISTRY.as_posix(),
+        *(
+            module.relative_to(root).as_posix()
+            for module in _imported_invariant_modules(root / "server", tree)
+        ),
+    ]
+
+
+def registered_invariants(root: Path) -> set[str]:
+    """Every invariant the registry schedules, read without importing it."""
+    names: set[str] = set()
+    for relpath in invariant_source_paths(root):
+        names |= _invariant_names(ast.parse((root / relpath).read_text(encoding="utf-8")))
     return names
 
 
