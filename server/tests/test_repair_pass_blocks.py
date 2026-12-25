@@ -400,6 +400,15 @@ ARMERS: dict[str, str] = {
         "server/tests/test_block_repair_clears_the_block.py"
         "::test_a_repair_pass_behind_no_block_settles_nothing"
     ),
+    # A fourth, added by lg-carry-product-3506: a tree publish refused for a
+    # stale fix-coverage pointer arms the owning ticket's terminal stage. A done
+    # ticket is settled, so `stranded_resolver_tickets` excludes it and the
+    # periodic sweep never serves the pin — the refusal starts or queues the
+    # orchestration itself, which is what the named test proves.
+    "services/publish_refusal.py::_arm": (
+        "server/tests/test_publish_refusal.py"
+        "::test_the_armed_turn_is_taken_up_rather_than_left_standing"
+    ),
 }
 
 

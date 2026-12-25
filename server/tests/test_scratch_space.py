@@ -20,6 +20,7 @@ import time
 from pathlib import Path
 
 from loregarden.services import scratch_space_invariant as inv
+from loregarden.services.gates.gate_runner import GATE_EX_UNAVAILABLE
 from tests.repo_paths import OWN_CHECKOUT_ROOT
 
 # The scripts under test are this branch's copies: a branch that changes either of
@@ -285,3 +286,22 @@ def test_a_stale_jest_cache_counts_and_a_fresh_one_does_not(tmp_path) -> None:
     os.utime(stale, (two_days_ago, two_days_ago))
 
     assert inv.abandoned_roots(str(volume), time.time()) == [stale]
+
+
+def test_the_hook_reports_a_full_volume_as_could_not_run_not_as_a_red() -> None:
+    """Exit 69, because no test ran: a 2 is a verdict on the code, and stands.
+
+    `land_verification.run_verify_command` reads `GATE_EX_UNAVAILABLE` as "the
+    command reported that it could not run" and 2 as a red, and
+    `landing_refused` stands a FAILED refusal until a tip moves. A full scratch
+    volume answering 2 therefore wedged every later landing of
+    lg-carry-product-3506 at the same tips: nothing a repair turn could fix,
+    and no re-run once the volume was freed.
+    """
+    body = SERVER_TESTS.read_text(encoding="utf-8")
+    preflight = body.split(
+        'if ! bash "$LEFTHOOK_SCRIPTS/server_python.sh" "$LEFTHOOK_SCRIPTS/scratch_space.py" check'
+    )[1].split("fi")[0]
+    assert "exit 69" in preflight
+    assert "exit 2" not in preflight
+    assert GATE_EX_UNAVAILABLE == 69

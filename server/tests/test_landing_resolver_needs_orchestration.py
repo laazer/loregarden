@@ -217,11 +217,17 @@ def test_every_writer_that_arms_a_repair_turn_has_a_loop_to_run_it():
     `block_repair` refuses a block recorded outside a run (`_run_refusal`),
     `ci_autofix_dispatch` starts its orchestration itself, and the landing
     resolver is served by the sweep at once and by the invariant otherwise.
+    `publish_refusal._arm` arms the ticket that OWNS a stale fix-coverage record
+    rather than the one in front of the refusal, and calls
+    `serve_stranded_resolver` itself (`_make_consumable`) because that ticket was
+    done: `stranded_resolver_tickets` excludes `SETTLED_TICKET_STATES`, so the
+    sweep would never have served it (lg-carry-product-3506).
     """
     assert _calls_by_function("arm_repair_turn") == {
         "block_repair.py::offer_repair",
         "ci_autofix_dispatch.py::dispatch_ci_fix",
         "landing.py::_offer_landing_repair",
+        "publish_refusal.py::_arm",
     }, "a new writer arms a repair turn: show what runs it, then add it here"
     assert "terminal_stage_sweep.py::finish_parked_terminal_tickets" in _calls_by_function(
         "serve_stranded_resolver"
