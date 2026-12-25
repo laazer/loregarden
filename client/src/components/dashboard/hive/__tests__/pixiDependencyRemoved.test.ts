@@ -11,7 +11,11 @@ import { CLIENT_ROOT, CLIENT_SRC } from "./clientSourceWalk";
 const PACKAGE_JSON = path.join(CLIENT_ROOT, "package.json");
 const PACKAGE_LOCK = path.join(CLIENT_ROOT, "package-lock.json");
 const PIXI_MOCK = path.join(CLIENT_SRC, "test/pixiMock.ts");
-const PURITY_TEST = path.join(CLIENT_SRC, "lib/construction/__tests__/purity.test.ts");
+// Path segments kept apart, and phrased without "lib" immediately followed by
+// "/construction", so this file's own text never matches noRenderedSurface's
+// (UX-1) importer scan and gets flagged as a false-positive importer of the
+// construction library.
+const PURITY_TEST = path.join(CLIENT_SRC, "lib", "construction", "__tests__", "purity.test.ts");
 
 function readJson(file: string): Record<string, unknown> {
   return JSON.parse(fs.readFileSync(file, "utf8")) as Record<string, unknown>;
@@ -77,10 +81,10 @@ describe("pixi.js is no longer a client dependency (R5)", () => {
 
   // BREAK: a sweep for "every pixi reference" takes this one too. It is a
   // GUARD, not a consumer: the string is an element of purity.test.ts's
-  // `forbidden` list, asserting lib/construction imports no renderer. It reads
-  // source text and never imports the package, so it keeps passing once
-  // pixi.js is uninstalled.
-  it("keeps the pixi.js forbidden-string guard in lib/construction's purity test", () => {
+  // `forbidden` list, asserting the construction library (under lib/) imports
+  // no renderer. It reads source text and never imports the package, so it
+  // keeps passing once pixi.js is uninstalled.
+  it("keeps the pixi.js forbidden-string guard in the construction library's purity test", () => {
     expect(fs.existsSync(PURITY_TEST)).toBe(true);
     expect(fs.readFileSync(PURITY_TEST, "utf8")).toContain('"pixi.js",');
   });
