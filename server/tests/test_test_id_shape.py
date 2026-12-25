@@ -42,7 +42,7 @@ from tests.id_shape_helpers import (
     missing_shapes,
     unconditional_jest_run_claims,
 )
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT, REPO_ROOT
 
 # The settler-stage fixture: a live V3 workflow whose verify stage is running with
 # its criteria unsettled. Imported rather than rebuilt so R3's message is produced
@@ -334,11 +334,11 @@ def test_named_tests_is_the_only_module_that_reads_the_test_id_shape_itself():
     unclosable. `listing.py` argues this in its own docstring — "Two readings
     of one string is the defect, so there is one".
     """
-    package = REPO_ROOT / "server" / "loregarden"
+    package = OWN_CHECKOUT_ROOT / "server" / "loregarden"
     offenders = sorted(
-        str(path.relative_to(REPO_ROOT))
+        str(path.relative_to(OWN_CHECKOUT_ROOT))
         for path in package.rglob("*.py")
-        if path.name != "named_tests.py" and _INLINE_SHAPE_READ.search(path.read_text())
+        if path.name != "named_test_ids.py" and _INLINE_SHAPE_READ.search(path.read_text())
     )
 
     assert offenders == [], (
