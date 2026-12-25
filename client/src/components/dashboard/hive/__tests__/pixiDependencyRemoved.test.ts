@@ -64,7 +64,7 @@ describe("pixi.js is no longer a client dependency (R5)", () => {
   // BREAK: leaving the mapper behind is invisible — and worse than noise. With
   // the package uninstalled, the mapper is what would let a reintroduced
   // `import "pixi.js"` resolve under jest while failing the real build.
-  it("maps no ^pixi\\.js$ module in client/jest.config.cjs", () => {
+  it("maps no pixi.js module in client/jest.config.cjs", () => {
     // require: jest.config.cjs is CommonJS.
     const config = require(path.join(CLIENT_ROOT, "jest.config.cjs")) as {
       moduleNameMapper?: Record<string, string>;
