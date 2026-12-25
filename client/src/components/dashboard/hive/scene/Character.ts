@@ -85,7 +85,7 @@ export class CharacterView extends Container {
       this.setTarget(agent.target, grid);
     }
 
-    if (agent.pulsing) {
+    if (agent.motion === "working") {
       this.body.tint = 0xffffff;
     } else if (agent.motion === "waiting") {
       this.body.tint = 0xffd27a;

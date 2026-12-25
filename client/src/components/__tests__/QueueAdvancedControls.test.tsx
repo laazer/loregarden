@@ -16,6 +16,8 @@ describe('QueueAdvancedControls', () => {
       elapsed_seconds: 60,
       status: 'running',
       agent_id: 'agent-1',
+      assigned_at: null,
+      last_seen_at: null,
     },
   ];
 

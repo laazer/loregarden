@@ -1,0 +1,1163 @@
+/**
+ * The DOM/CSS floor's own stylesheet.
+ *
+ * `lg-hive-workplace-900`: these rules lived in `HiveSimulationPanel.css`,
+ * whose panel is gone — the floor is the Machine Floor now, fed from live runs
+ * rather than one ticket's stages. Only the panel chrome was dropped; every
+ * `.hive-css*` and `.hive-debug*` rule moved here unchanged.
+ */
+
+
+/* ── CSS floor (no Pixi) ── */
+
+.hive-css {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  image-rendering: pixelated;
+  --hive-flyer-ms: 1050ms;
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  background:
+    radial-gradient(120% 90% at 50% 0%, rgba(111, 174, 143, 0.06), transparent 55%),
+    repeating-linear-gradient(
+      0deg,
+      transparent,
+      transparent 22px,
+      rgba(255, 255, 255, 0.03) 22px,
+      rgba(255, 255, 255, 0.03) 23px
+    ),
+    repeating-linear-gradient(
+      90deg,
+      transparent,
+      transparent 22px,
+      rgba(255, 255, 255, 0.03) 22px,
+      rgba(255, 255, 255, 0.03) 23px
+    ),
+    #141a14;
+}
+
+.hive-css--has-floor {
+  /* Display ~1.5–2× native asset size (32px agents, 48px stations) — not sheet slice size */
+  --hive-hq-sprite: 64px;
+  --hive-station-sprite: 56px;
+  --hive-agent-sprite: 48px;
+  --hive-prop-sprite: 40px;
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  background-color: #2f4624;
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  background-image:
+    linear-gradient(rgba(8, 12, 16, 0.06), rgba(8, 12, 16, 0.14)),
+    var(--hive-floor-url);
+  background-size: auto, 64px 64px;
+  background-repeat: no-repeat, repeat;
+  background-position: center, 0 0;
+}
+
+.hive-css--scenery {
+  --hive-hq-sprite: 40px;
+  --hive-station-sprite: 36px;
+  --hive-agent-sprite: 44px;
+  --hive-prop-sprite: 32px;
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  background-color: #c8b99e;
+  background-image: var(--hive-scenery-url);
+  background-size: 100% 100%;
+  background-repeat: no-repeat;
+  background-position: center;
+  image-rendering: pixelated;
+}
+
+.hive-css--officeplace {
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  --hive-ink: #2a241c;
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  --hive-ink-muted: #5c5348;
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  --hive-paper: #f7f0e4;
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  --hive-paper-muted: #ebe2d2;
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  --hive-paper-edge: #d4c5ad;
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  --hive-paper-shadow: rgba(42, 36, 28, 0.22);
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  --hive-accent: #5a7ea8;
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  --hive-accent-soft: #8aa8c8;
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  --hive-accent-glow: rgba(90, 126, 168, 0.5);
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  --hive-warn: #b87828;
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  --hive-success: #5a8f52;
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  --hive-danger: #b4463c;
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  --hive-floor-bg: #c8b99e;
+}
+
+.hive-css--officeplace.hive-css--scenery {
+  background-color: var(--hive-floor-bg);
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  background-image:
+    radial-gradient(ellipse 90% 80% at 50% 45%, transparent 55%, rgba(42, 36, 28, 0.1) 100%),
+    var(--hive-scenery-url);
+}
+
+.hive-css--officeplace.hive-css--has-floor {
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  background-color: #d8ccb6;
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  background-image:
+    linear-gradient(rgba(247, 240, 228, 0.12), rgba(42, 36, 28, 0.06)),
+    var(--hive-floor-url);
+}
+
+/* Drawn floor plan replaces the baked bitmap. */
+.hive-css--rooms {
+  /* One tile, in px. The floor letterboxes, so this is the same on both axes and
+     everything below is expressed as a multiple of it — sprites then stay in
+     proportion to the furniture at any panel size. A tileset cell is 16px: a desk
+     is 3 tiles wide and a person ~1, so agents get ~1.6 tiles to stay legible
+     without towering over the desks. */
+  --hive-tile: min(100cqw / var(--hive-map-w), 100cqh / var(--hive-map-h));
+  --hive-hq-sprite: calc(var(--hive-tile) * 1.8);
+  --hive-station-sprite: calc(var(--hive-tile) * 1.6);
+  --hive-agent-sprite: calc(var(--hive-tile) * 1.6);
+  --hive-prop-sprite: calc(var(--hive-tile) * 1.4);
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  --hive-wall: #e6dcc4;
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  --hive-wall-edge: #6f6350;
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  --hive-room-fill: rgba(247, 240, 228, 0.3);
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  --hive-room-fill-alt: rgba(205, 190, 160, 0.34);
+
+  /* Letterbox to the map's aspect so tiles stay square and rooms keep their
+     proportions, whatever shape the panel is. Every tile overlay is positioned in
+     percentages of this box, so they scale with it. */
+  inset: auto;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: min(100cqw, calc(100cqh * var(--hive-map-aspect)));
+  height: min(100cqh, calc(100cqw / var(--hive-map-aspect)));
+}
+
+.hive-css--runeplace {
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  background-color: #2f4624;
+}
+
+.hive-css--netplace {
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  background-color: #120c1c;
+}
+
+.hive-css--starplace {
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  background-color: #1e221c;
+}
+
+.hive-css__god,
+.hive-css__station,
+.hive-css__waiting,
+.hive-css__receptionist {
+  position: absolute;
+  transform: translate(-50%, calc(var(--hive-station-sprite, 48px) * -1));
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  pointer-events: none;
+}
+
+/* Static placeholder residents (MDR QA staff). */
+.hive-css__resident {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  z-index: 4;
+  pointer-events: none;
+}
+
+.hive-css__resident-sprite {
+  width: var(--hive-agent-sprite, 32px);
+  height: var(--hive-agent-sprite, 32px);
+  object-fit: contain;
+  image-rendering: pixelated;
+}
+
+.hive-css__receptionist {
+  /* Pam sits on her own seat tile inside the wrap-around reception desk, so this
+     anchors on the tile centre rather than offsetting away from a shared station. */
+  transform: translate(-50%, -50%);
+  z-index: 4;
+}
+
+.hive-css__god {
+  z-index: 3;
+  transform: translate(-50%, calc(var(--hive-hq-sprite, 48px) * -1));
+}
+
+.hive-css__waiting {
+  z-index: 2;
+  transform: translate(-50%, calc(var(--hive-prop-sprite, 32px) * -1));
+}
+
+.hive-css__agent {
+  position: absolute;
+  transform: translate(-50%, calc(var(--hive-agent-sprite, 32px) * -1));
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  pointer-events: none;
+  width: 148px;
+}
+
+.hive-css__agent--walking .hive-css__agent-avatar {
+  animation: hive-bob 0.45s ease-in-out infinite alternate;
+}
+
+@keyframes hive-bob {
+  from {
+    transform: translateY(0);
+  }
+  to {
+    transform: translateY(-2px);
+  }
+}
+
+.hive-css__god-icon,
+.hive-css__station-sprite,
+.hive-css__waiting-sprite,
+.hive-css__agent-avatar,
+.hive-css__event-badge {
+  display: block;
+  flex: none;
+  object-fit: contain;
+  object-position: bottom center;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+  background: transparent;
+  border: none;
+}
+
+.hive-css--has-floor .hive-css__god-icon,
+.hive-css--has-floor .hive-css__station-sprite,
+.hive-css--has-floor .hive-css__waiting-sprite,
+.hive-css--has-floor .hive-css__agent-avatar {
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  filter: drop-shadow(0 3px 0 rgba(0, 0, 0, 0.45));
+}
+
+.hive-css--officeplace .hive-css__god-icon,
+.hive-css--officeplace .hive-css__station-sprite,
+.hive-css--officeplace .hive-css__waiting-sprite,
+.hive-css--officeplace .hive-css__agent-avatar {
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  filter: drop-shadow(0 2px 0 rgba(42, 36, 28, 0.35));
+}
+
+/* Officeplace casts full-body sprites rather than the single-tile figures the
+   other skins use, and a body loses far more to a small box than a blob does:
+   at 1.6 tiles the head lands around 8px and every dark suit reads alike.
+   Needs both classes to outrank .hive-css--rooms, which sets the shared value
+   later in the file. */
+.hive-css--rooms.hive-css--officeplace {
+  --hive-agent-sprite: calc(var(--hive-tile) * 2.6);
+}
+
+.hive-css--officeplace .hive-css__agent--working .hive-css__agent-avatar,
+.hive-css--officeplace .hive-css__agent--pulse .hive-css__agent-avatar {
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  filter: drop-shadow(0 2px 0 rgba(42, 36, 28, 0.35))
+    drop-shadow(0 0 6px rgba(184, 120, 40, 0.45));
+}
+
+.hive-css__god-icon,
+.hive-css__station-sprite {
+  width: var(--hive-station-sprite, 48px);
+  height: var(--hive-station-sprite, 48px);
+}
+
+.hive-css__god-icon {
+  width: var(--hive-hq-sprite, 48px);
+  height: var(--hive-hq-sprite, 48px);
+}
+
+.hive-css__waiting-sprite,
+.hive-css__agent-avatar {
+  width: var(--hive-agent-sprite, 32px);
+  height: var(--hive-agent-sprite, 32px);
+}
+
+.hive-css__waiting-sprite {
+  width: var(--hive-prop-sprite, 32px);
+  height: var(--hive-prop-sprite, 32px);
+}
+
+.hive-css__event-badge {
+  width: 20px;
+  height: 20px;
+  box-shadow: none;
+}
+
+.hive-css__god-icon:not(img),
+.hive-css__station-sprite:not(img),
+.hive-css__waiting-sprite:not(img),
+.hive-css__agent-avatar:not(img) {
+  border-radius: 8px;
+  border: 2px solid var(--bd2);
+  background: var(--bg3);
+}
+
+.hive-css__god-icon:not(img) {
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  background: linear-gradient(140deg, var(--ac), #4d8f6e);
+  border-color: transparent;
+}
+
+.hive-css__god--active .hive-css__god-icon {
+  animation: pulse 1.9s ease-in-out infinite;
+}
+
+/* With the station sprites hidden the HQ tile loses the figure that located it,
+   so the marker variant keeps a ring where the sprite used to stand. */
+.hive-css__god--marker {
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  outline: 2px dashed rgba(111, 174, 143, 0.55);
+  outline-offset: -3px;
+  border-radius: 6px;
+}
+
+.hive-css__god-label,
+.hive-css__station-label,
+.hive-css__waiting-label,
+.hive-css__receptionist-label {
+  margin-bottom: 2px;
+}
+
+.hive-css__nameplate {
+  position: relative;
+  z-index: 2;
+  font-family: var(--dp); /* type-ok: a character nameplate inside the Hive simulation */
+  font-size: var(--fs-micro);
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  color: #f3f6fa;
+  text-align: center;
+  max-width: 132px;
+  padding: 4px 9px;
+  border-radius: 6px;
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  background: rgba(6, 10, 14, 0.92);
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  box-shadow:
+    0 2px 10px rgba(0, 0, 0, 0.65),
+    0 0 0 1px rgba(0, 0, 0, 0.35);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.95);
+  backdrop-filter: blur(4px);
+}
+
+.hive-css--officeplace .hive-css__nameplate {
+  color: var(--hive-ink);
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  background: rgba(247, 240, 228, 0.95);
+  border: 1px solid var(--hive-paper-edge);
+  box-shadow: 0 2px 8px var(--hive-paper-shadow);
+  text-shadow: none;
+  backdrop-filter: none;
+}
+
+.hive-css--officeplace .hive-css__nameplate--muted {
+  color: var(--hive-ink-muted);
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  background: rgba(247, 240, 228, 0.72);
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  border-color: rgba(212, 197, 173, 0.85);
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  box-shadow: 0 1px 4px rgba(42, 36, 28, 0.12);
+}
+
+.hive-css--has-floor .hive-css__nameplate {
+  font-size: var(--fs-small);
+  max-width: 140px;
+}
+
+.hive-css--scenery .hive-css__nameplate {
+  font-size: var(--fs-micro);
+  max-width: 128px;
+}
+
+.hive-css__nameplate--muted {
+  font-size: var(--fs-micro);
+  font-weight: 600;
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  color: rgba(220, 228, 236, 0.82);
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  background: rgba(6, 10, 14, 0.55);
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  border-color: rgba(255, 255, 255, 0.08);
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.45);
+}
+
+.hive-css__zone {
+  position: absolute;
+  transform: translate(-50%, -100%);
+  z-index: 1;
+  pointer-events: none;
+}
+
+.hive-css__station-marker,
+.hive-css__god-marker {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--ac);
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  box-shadow: 0 0 8px rgba(111, 174, 143, 0.65);
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  border: 2px solid rgba(255, 255, 255, 0.35);
+}
+
+.hive-css--officeplace .hive-css__station-marker,
+.hive-css--officeplace .hive-css__god-marker {
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  border-color: rgba(247, 240, 228, 0.9);
+}
+
+.hive-css__station--marker .hive-css__station-marker {
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  background: rgba(180, 190, 200, 0.85);
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  box-shadow: 0 0 4px rgba(0, 0, 0, 0.45);
+}
+
+.hive-css--officeplace .hive-css__station--marker .hive-css__station-marker {
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  background: #a8998e;
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  box-shadow: 0 0 3px rgba(42, 36, 28, 0.25);
+}
+
+.hive-css__station--active.hive-css__station--marker .hive-css__station-marker {
+  background: var(--ac);
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  box-shadow: 0 0 10px rgba(111, 174, 143, 0.75);
+}
+
+.hive-css--officeplace .hive-css__station--active.hive-css__station--marker .hive-css__station-marker {
+  background: var(--hive-accent);
+  box-shadow: 0 0 8px var(--hive-accent-glow);
+}
+
+.hive-css__station--error.hive-css__station--marker .hive-css__station-marker {
+  background: var(--rdl);
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  box-shadow: 0 0 10px rgba(255, 106, 84, 0.75);
+}
+
+.hive-css--officeplace .hive-css__station--error.hive-css__station--marker .hive-css__station-marker {
+  background: var(--hive-danger);
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  box-shadow: 0 0 8px rgba(180, 70, 60, 0.55);
+}
+
+.hive-css__god-marker {
+  width: 12px;
+  height: 12px;
+  background: var(--amb);
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  box-shadow: 0 0 10px rgba(255, 196, 80, 0.7);
+}
+
+.hive-css--officeplace .hive-css__god-marker {
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  background: #c47a2a;
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  box-shadow: 0 0 8px rgba(196, 122, 42, 0.55);
+}
+
+.hive-css__receptionist-marker {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  background: #d16fa0;
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  box-shadow: 0 0 8px rgba(209, 111, 160, 0.65);
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  border: 2px solid rgba(255, 255, 255, 0.35);
+}
+
+.hive-css--officeplace .hive-css__receptionist-marker {
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  background: #b4507f;
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  box-shadow: 0 0 6px rgba(180, 80, 127, 0.5);
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  border-color: rgba(247, 240, 228, 0.9);
+}
+
+/* --- Drawn floor plan (officeplace) ------------------------------------- */
+
+.hive-css__rooms {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+}
+
+.hive-css__room {
+  position: absolute;
+  box-sizing: border-box;
+}
+
+/* Walled rooms: the border band IS the wall band the walk grid blocks — one tile
+   thick, so what you see is exactly what agents can't walk through. */
+.hive-css__room--office,
+.hive-css__room--service {
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  border: var(--hive-tile, 3px) solid var(--hive-wall, #e6dcc4);
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  background: var(--hive-room-fill, rgba(247, 240, 228, 0.3));
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  box-shadow:
+    inset 0 0 0 1px var(--hive-wall-edge, #6f6350),
+    0 0 0 1px var(--hive-wall-edge, #6f6350);
+}
+
+.hive-css__room--service {
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  background: var(--hive-room-fill-alt, rgba(200, 185, 158, 0.34));
+}
+
+/* A doorway: floor punched through the wall band, capped by the jambs either side. */
+.hive-css__door {
+  position: absolute;
+  z-index: 1;
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  background: var(--hive-floor-bg, #c8b99e);
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  box-shadow: inset 0 0 0 1px rgba(111, 99, 80, 0.35);
+}
+
+/* Nameplates are chrome, not furniture — at 60×50 the default 132px card is ten
+   tiles wide and buries the room it sits in. Scale them with the tile too. */
+.hive-css--rooms .hive-css__nameplate {
+  font-size: calc(var(--hive-tile) * 0.62);
+  max-width: calc(var(--hive-tile) * 8);
+  padding: calc(var(--hive-tile) * 0.14) calc(var(--hive-tile) * 0.34);
+  border-radius: calc(var(--hive-tile) * 0.3);
+  letter-spacing: 0;
+}
+
+.hive-css--rooms .hive-css__agent-status {
+  font-size: calc(var(--hive-tile) * 0.5);
+}
+
+.hive-css--rooms .hive-css__station-marker,
+.hive-css--rooms .hive-css__god-marker,
+.hive-css--rooms .hive-css__receptionist-marker {
+  width: calc(var(--hive-tile) * 0.7);
+  height: calc(var(--hive-tile) * 0.7);
+  border-width: 1px;
+}
+
+.hive-css--rooms .hive-css__room-name {
+  font-size: calc(var(--hive-tile) * 0.6);
+}
+
+/* Open areas (bullpen, hallway) have no walls — label only. */
+.hive-css__room--open {
+  border: none;
+  background: none;
+}
+
+.hive-css__room-name {
+  position: absolute;
+  top: 3px;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-micro);
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  color: var(--hive-ink-muted, #5c5348);
+  opacity: 0.85;
+}
+
+.hive-css__room--open > .hive-css__room-name {
+  top: 50%;
+  transform: translate(-50%, -50%);
+}
+
+/* Desks and furniture are the same thing: a tileset sprite on a tile rect. */
+.hive-css__prop {
+  position: absolute;
+  z-index: 2;
+  object-fit: contain;
+  image-rendering: pixelated;
+  pointer-events: none;
+}
+
+.hive-css__station--active .hive-css__station-label.hive-css__nameplate {
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  border-color: rgba(111, 174, 143, 0.45);
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  box-shadow:
+    0 2px 10px rgba(0, 0, 0, 0.65),
+    0 0 0 1px rgba(111, 174, 143, 0.25);
+}
+
+.hive-css--officeplace .hive-css__station--active .hive-css__station-label.hive-css__nameplate {
+  border-color: var(--hive-accent-soft);
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  box-shadow:
+    0 2px 8px var(--hive-paper-shadow),
+    0 0 0 1px rgba(90, 126, 168, 0.35);
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  color: #2e4058;
+}
+
+.hive-css__station--error .hive-css__station-label.hive-css__nameplate {
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  border-color: rgba(255, 106, 84, 0.5);
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  color: #ffd8d0;
+}
+
+.hive-css--officeplace .hive-css__station--error .hive-css__station-label.hive-css__nameplate {
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  border-color: rgba(180, 70, 60, 0.55);
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  color: #7a2e28;
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  background: #f5e4e2;
+}
+
+.hive-css__station--active .hive-css__station-sprite {
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  filter: drop-shadow(0 3px 0 rgba(0, 0, 0, 0.45))
+    drop-shadow(0 0 6px rgba(111, 174, 143, 0.55));
+}
+
+.hive-css__station--error .hive-css__station-sprite {
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  filter: drop-shadow(0 3px 0 rgba(0, 0, 0, 0.45))
+    drop-shadow(0 0 6px rgba(255, 106, 84, 0.65));
+}
+
+.hive-css__station-error {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 4px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  background: rgba(40, 8, 6, 0.88);
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  border: 1px solid rgba(255, 106, 84, 0.35);
+  font-size: var(--fs-micro);
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  color: #ffc4ba;
+  font-family: var(--mono);
+  font-weight: 600;
+}
+
+.hive-css--officeplace .hive-css__station-error {
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  background: #f5e4e2;
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  border-color: rgba(180, 70, 60, 0.45);
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  color: #7a2e28;
+}
+
+
+.hive-css__agent-avatar:not(img) {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  font-family: var(--dp); /* type-ok: an agent's initials inside the Hive simulation */
+  font-size: var(--fs-micro);
+  font-weight: 700;
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  color: #04140f;
+  background: var(--blue);
+}
+
+.hive-css__agent--working .hive-css__agent-avatar,
+.hive-css__agent--pulse .hive-css__agent-avatar {
+  animation: pulse 1.7s ease-in-out infinite;
+}
+
+.hive-css__agent--waiting .hive-css__agent-avatar:not(img) {
+  background: var(--amb);
+}
+
+.hive-css__agent--success .hive-css__agent-avatar:not(img) {
+  background: var(--grn);
+}
+
+.hive-css__agent--ghost {
+  opacity: 0.35;
+}
+
+.hive-css__agent-card {
+  position: relative;
+  z-index: 2;
+  width: 100%;
+  max-width: 136px;
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  background: rgba(6, 10, 14, 0.94);
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 8px;
+  padding: 6px 9px;
+  text-align: center;
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  box-shadow:
+    0 3px 12px rgba(0, 0, 0, 0.7),
+    0 0 0 1px rgba(0, 0, 0, 0.35);
+  backdrop-filter: blur(4px);
+}
+
+.hive-css--officeplace .hive-css__agent-card {
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  background: rgba(247, 240, 228, 0.96);
+  border: 1px solid var(--hive-paper-edge);
+  box-shadow: 0 2px 10px var(--hive-paper-shadow);
+  backdrop-filter: none;
+}
+
+.hive-css--has-floor .hive-css__agent-card {
+  max-width: 128px;
+  padding: 5px 8px;
+}
+
+.hive-css__agent-name {
+  font-size: var(--fs-small);
+  font-weight: 700;
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  color: #f3f6fa;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
+}
+
+.hive-css--officeplace .hive-css__agent-name {
+  color: var(--hive-ink);
+  text-shadow: none;
+}
+
+.hive-css--has-floor .hive-css__agent-name {
+  font-size: var(--fs-micro);
+}
+
+.hive-css__agent-status {
+  margin-top: 3px;
+  font-size: var(--fs-micro);
+  font-weight: 500;
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  color: rgba(230, 236, 244, 0.92);
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  text-shadow: 0 1px 1px rgba(0, 0, 0, 0.85);
+}
+
+.hive-css--officeplace .hive-css__agent-status {
+  /* The text also carries the list's `.floor-activity` chip, whose themed fill
+     is dark; the ink colours below are drawn for this card's paper. */
+  background: var(--hive-paper);
+  color: var(--hive-ink-muted);
+  text-shadow: none;
+}
+
+.hive-css--officeplace .hive-css__agent--working .hive-css__agent-status {
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  color: #6b5020;
+}
+
+.hive-css--officeplace .hive-css__agent--waiting .hive-css__agent-status,
+.hive-css--officeplace .hive-css__agent--pulse.hive-css__agent--waiting .hive-css__agent-status {
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  color: #8a5c18;
+}
+
+.hive-css--officeplace .hive-css__agent--success .hive-css__agent-status {
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  color: #3d6b38;
+}
+
+.hive-css--has-floor .hive-css__agent-status {
+  font-size: var(--fs-micro);
+}
+
+.hive-css__agent-skill {
+  margin-top: 5px;
+  font-family: var(--mono);
+  font-size: var(--fs-micro);
+  color: var(--bll);
+}
+
+.hive-css--officeplace .hive-css__agent-skill {
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  color: #4a6a8a;
+}
+
+.hive-css__flyers {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 6;
+  /* Flyers move with `translate` in cqw/cqh units: the floor's size, not the flyer's. */
+  container-type: size;
+}
+
+.hive-css__flyer {
+  position: absolute;
+  width: 16px;
+  height: 16px;
+  border-radius: 2px;
+  transform: translate(-50%, -50%);
+  left: 0;
+  top: 0;
+  transition:
+    translate var(--hive-flyer-ms) ease-in-out,
+    opacity var(--hive-flyer-ms) ease-in-out;
+  opacity: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.hive-css__flyer-img {
+  width: 20px;
+  height: 20px;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+  object-fit: contain;
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  filter: drop-shadow(0 0 4px rgba(255, 255, 255, 0.25));
+}
+
+.hive-css--has-floor .hive-css__flyer-img {
+  width: 28px;
+  height: 28px;
+}
+
+.hive-css__flyer--context:not(:has(img)) {
+  background: var(--ac);
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  box-shadow: 0 0 8px rgba(111, 174, 143, 0.6);
+}
+
+.hive-css--officeplace .hive-css__flyer--context:not(:has(img)) {
+  background: var(--hive-accent);
+  box-shadow: 0 0 8px var(--hive-accent-glow);
+}
+
+.hive-css__flyer--diff:not(:has(img)) {
+  background: var(--bll);
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  box-shadow: 0 0 8px rgba(75, 155, 255, 0.6);
+}
+
+.hive-css--officeplace .hive-css__flyer--diff:not(:has(img)) {
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  background: #8a6a48;
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  box-shadow: 0 0 8px rgba(138, 106, 72, 0.5);
+}
+
+.hive-css--officeplace .hive-css__flyer-img {
+  /* theme-ok: the office art's own palette, read off floor-bg.png's pixels — it is sprite art, not a UI surface the theme switches, and a token here would put scenery colours in the app's theme set. */
+  filter: drop-shadow(0 1px 2px rgba(42, 36, 28, 0.35));
+}
+
+/* ── Pathing calibration overlay (dev-only; ?hiveDebug or Alt+G) ──────────── */
+.hive-debug {
+  position: absolute;
+  inset: 0;
+  z-index: 40;
+  font-family: monospace;
+}
+
+/* One canvas pixel per tile, stretched over the letterboxed floor: cells land
+   exactly on the same tiles the agents walk, so drift from the image is visible. */
+.hive-debug__grid {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  image-rendering: pixelated;
+  pointer-events: none;
+  opacity: 0.85;
+}
+
+/* Transparent hit layer above the grid; owns hover/click for the tile readout. */
+.hive-debug__capture {
+  position: absolute;
+  inset: 0;
+  cursor: crosshair;
+}
+
+.hive-debug__marker {
+  position: absolute;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.hive-debug__marker::before {
+  content: "";
+  position: absolute;
+  left: -4px;
+  top: -4px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  /* theme-ok: the calibration overlay's legend — walkable green, blocked red and one fixed hue per marker kind must read the same under any theme, or the walk-grid map stops being readable against itself. */
+  border: 1px solid rgba(0, 0, 0, 0.6);
+  /* theme-ok: the calibration overlay's legend — walkable green, blocked red and one fixed hue per marker kind must read the same under any theme, or the walk-grid map stops being readable against itself. */
+  background: var(--hive-debug-dot, #fff);
+}
+
+.hive-debug__marker-label {
+  position: absolute;
+  left: 6px;
+  top: -7px;
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-micro);
+  line-height: 1;
+  padding: 1px 3px;
+  border-radius: 3px;
+  /* theme-ok: the calibration overlay's legend — walkable green, blocked red and one fixed hue per marker kind must read the same under any theme, or the walk-grid map stops being readable against itself. */
+  color: #fff;
+  /* theme-ok: the calibration overlay's legend — walkable green, blocked red and one fixed hue per marker kind must read the same under any theme, or the walk-grid map stops being readable against itself. */
+  background: rgba(0, 0, 0, 0.62);
+}
+
+/* theme-ok: the calibration overlay's legend — walkable green, blocked red and one fixed hue per marker kind must read the same under any theme, or the walk-grid map stops being readable against itself. */
+.hive-debug__marker--station { --hive-debug-dot: #4b9bff; }
+/* theme-ok: the calibration overlay's legend — walkable green, blocked red and one fixed hue per marker kind must read the same under any theme, or the walk-grid map stops being readable against itself. */
+.hive-debug__marker--desk { --hive-debug-dot: #ff9d3b; }
+/* theme-ok: the calibration overlay's legend — walkable green, blocked red and one fixed hue per marker kind must read the same under any theme, or the walk-grid map stops being readable against itself. */
+.hive-debug__marker--errand { --hive-debug-dot: #c77dff; }
+/* theme-ok: the calibration overlay's legend — walkable green, blocked red and one fixed hue per marker kind must read the same under any theme, or the walk-grid map stops being readable against itself. */
+.hive-debug__marker--waiting { --hive-debug-dot: #ffd84b; }
+/* theme-ok: the calibration overlay's legend — walkable green, blocked red and one fixed hue per marker kind must read the same under any theme, or the walk-grid map stops being readable against itself. */
+.hive-debug__marker--reception { --hive-debug-dot: #ff6fae; }
+/* theme-ok: the calibration overlay's legend — walkable green, blocked red and one fixed hue per marker kind must read the same under any theme, or the walk-grid map stops being readable against itself. */
+.hive-debug__marker--mdr { --hive-debug-dot: #3bd8c8; }
+
+.hive-debug__hud {
+  position: absolute;
+  left: 8px;
+  top: 8px;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  pointer-events: none;
+}
+
+.hive-debug__readout,
+.hive-debug__legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  width: fit-content;
+  font-size: var(--fs-micro);
+  /* theme-ok: the calibration overlay's legend — walkable green, blocked red and one fixed hue per marker kind must read the same under any theme, or the walk-grid map stops being readable against itself. */
+  color: #f2f4f8;
+  /* theme-ok: the calibration overlay's legend — walkable green, blocked red and one fixed hue per marker kind must read the same under any theme, or the walk-grid map stops being readable against itself. */
+  background: rgba(14, 18, 24, 0.82);
+  padding: 3px 7px;
+  border-radius: 5px;
+}
+
+/* theme-ok: the calibration overlay's legend — walkable green, blocked red and one fixed hue per marker kind must read the same under any theme, or the walk-grid map stops being readable against itself. */
+.hive-debug__readout strong { color: #fff; }
+/* theme-ok: the calibration overlay's legend — walkable green, blocked red and one fixed hue per marker kind must read the same under any theme, or the walk-grid map stops being readable against itself. */
+.hive-debug__readout em { color: #9aa4b2; font-style: normal; }
+/* theme-ok: the calibration overlay's legend — walkable green, blocked red and one fixed hue per marker kind must read the same under any theme, or the walk-grid map stops being readable against itself. */
+.hive-debug__ok { color: #6ff0a0; }
+/* theme-ok: the calibration overlay's legend — walkable green, blocked red and one fixed hue per marker kind must read the same under any theme, or the walk-grid map stops being readable against itself. */
+.hive-debug__no { color: #ff8a8a; }
+
+.hive-debug__key {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.hive-debug__key::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  /* theme-ok: the calibration overlay's legend — walkable green, blocked red and one fixed hue per marker kind must read the same under any theme, or the walk-grid map stops being readable against itself. */
+  background: var(--hive-debug-swatch, #fff);
+}
+
+/* theme-ok: the calibration overlay's legend — walkable green, blocked red and one fixed hue per marker kind must read the same under any theme, or the walk-grid map stops being readable against itself. */
+.hive-debug__key--walk { --hive-debug-swatch: rgba(64, 208, 120, 0.9); }
+/* theme-ok: the calibration overlay's legend — walkable green, blocked red and one fixed hue per marker kind must read the same under any theme, or the walk-grid map stops being readable against itself. */
+.hive-debug__key--block { --hive-debug-swatch: rgba(224, 64, 64, 0.9); }
+/* theme-ok: the calibration overlay's legend — walkable green, blocked red and one fixed hue per marker kind must read the same under any theme, or the walk-grid map stops being readable against itself. */
+.hive-debug__key--station { --hive-debug-swatch: #4b9bff; }
+/* theme-ok: the calibration overlay's legend — walkable green, blocked red and one fixed hue per marker kind must read the same under any theme, or the walk-grid map stops being readable against itself. */
+.hive-debug__key--desk { --hive-debug-swatch: #ff9d3b; }
+/* theme-ok: the calibration overlay's legend — walkable green, blocked red and one fixed hue per marker kind must read the same under any theme, or the walk-grid map stops being readable against itself. */
+.hive-debug__key--errand { --hive-debug-swatch: #c77dff; }
+/* theme-ok: the calibration overlay's legend — walkable green, blocked red and one fixed hue per marker kind must read the same under any theme, or the walk-grid map stops being readable against itself. */
+.hive-debug__key--reception { --hive-debug-swatch: #ff6fae; }
+
+/* theme-ok: the calibration overlay's legend — walkable green, blocked red and one fixed hue per marker kind must read the same under any theme, or the walk-grid map stops being readable against itself. */
+.hive-debug__marker--zone { --hive-debug-dot: #ffffff; }
+
+/* The canvas host is the positioning context for `.hive-panel__idle`, which is
+   absolutely placed and would otherwise anchor to whichever ancestor happens to
+   be positioned. Sizing is deliberately left alone: HiveFloorScene currently has
+   no importer, so any box metrics here would be guesses nothing can exercise. */
+.hive-panel__canvas-host {
+  position: relative;
+}
+
+.hive-panel__view {
+  display: inline-flex;
+  padding: 2px;
+  gap: 2px;
+  border: 1px solid var(--bd);
+  border-radius: 6px;
+  background: var(--bg0);
+}
+
+.hive-panel__view-btn {
+  padding: 3px 10px;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--txl);
+  font-size: var(--fs-small);
+  cursor: pointer;
+}
+
+.hive-panel__view-btn:hover {
+  color: var(--tx);
+}
+
+.hive-panel__view-btn.is-on {
+  background: var(--bg3);
+  color: var(--tx);
+  font-weight: 600;
+}
+
+.hive-panel__hint {
+  font-size: var(--fs-micro);
+  color: var(--txl);
+}
+
+.hive-panel--officeplace .hive-panel__view {
+  background: var(--hive-paper-muted);
+  border-color: var(--hive-paper-edge);
+}
+
+.hive-panel--officeplace .hive-panel__view-btn {
+  color: var(--hive-ink-muted);
+}
+
+.hive-panel--officeplace .hive-panel__view-btn:hover,
+.hive-panel--officeplace .hive-panel__view-btn.is-on {
+  color: var(--hive-ink);
+}
+
+.hive-panel--officeplace .hive-panel__view-btn.is-on {
+  background: var(--hive-paper);
+  box-shadow: 0 1px 2px var(--hive-paper-shadow);
+}
+
+.hive-panel--officeplace .hive-panel__hint {
+  color: var(--hive-ink-muted);
+}
+
+/* ── Stale: the read behind the floor failed and this is the last good answer ── */
+
+.hive-css--stale {
+  opacity: 0.55;
+  filter: saturate(0.5);
+}
+
+/* ── Walking in from the door, and out of it ── */
+
+.hive-css__agent--walk-in .hive-css__agent-avatar,
+.hive-css__agent--walk-out .hive-css__agent-avatar {
+  animation: hive-bob 0.5s ease-in-out infinite;
+}
+
+/* The feed carried no reading for this body at all (R21). */
+.hive-css__agent-unknown {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--bg2);
+  border: 1px solid var(--bd);
+  color: var(--txm);
+  font-size: var(--fs-micro);
+  line-height: 10px;
+  text-align: center;
+}
+
+/* ── The cost readings, behind ?hiveDebug / Alt+G ── */
+
+.hive-floor-readings {
+  position: absolute;
+  left: 8px;
+  bottom: 8px;
+  z-index: 40;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  padding: 6px 8px;
+  border: 1px solid var(--bd);
+  border-radius: 8px;
+  background: var(--bg2);
+}
+
+.hive-floor-readings__value {
+  font-family: var(--mono);
+  font-size: var(--fs-micro);
+  color: var(--txm);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

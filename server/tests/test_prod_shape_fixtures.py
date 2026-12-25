@@ -62,10 +62,41 @@ _VOLATILE = {
     "since",
     "enqueued_at",
     "state_changed_at",
+    # A lane's claim and a run's liveness stamp, both written at build time.
+    "assigned_at",
+    "last_seen_at",
+    # An agent's newest run, which a held lane's run (stamped at build time) can be.
+    "last_run_at",
     "recorded_at",
     "reset_at",
 }
-_PINNED = "2026-09-28T00:00:00Z"
+#: The offset form the feed actually emits. Not a bare `...T00:00:00` and not a
+#: `Z`: the server normalises its stamps through `comparable_utc`, whose
+#: `isoformat()` writes `+00:00`, and a pin that supplied an offset the wire did
+#: not would hide exactly the defect this records — an offsetless ISO date-time
+#: is not an instant, and a browser reads it as local time.
+_PINNED = "2026-09-28T00:00:00+00:00"
+
+#: Counted from *now* at request time rather than written into a row, so pinning
+#: them to a timestamp is not available: `_VOLATILE` substitutes a string, and
+#: these are numbers. Zeroed instead, which keeps the type and makes "check again
+#: tomorrow without re-recording" a meaningful check.
+#:
+#: The estimates are here because they are *derived* from the elapsed clock
+#: (`queue_status._attach_cost_estimates`: a lane's duration is elapsed plus
+#: what is left, and a stage's remaining is its median minus elapsed), so a
+#: recording that kept them would match only while the recorder's own
+#: sub-second remainder stayed on the same side of a whole second.
+_ZEROED = {
+    "elapsed_seconds",
+    "wait_seconds",
+    "estimated_duration_seconds",
+    "estimated_remaining_seconds",
+    "estimated_clear_seconds",
+    "estimated_wait_seconds",
+    "longest_wait_seconds",
+}
+_PINNED_NUMBER = 0
 
 #: Ids the scenario does not fix (`make_workspace` mints a fresh one per build),
 #: pinned in every fixture, stamped ones included: no page reads them.
@@ -133,6 +164,9 @@ ENDPOINTS = {
     # away (lg-verdict-outcome-137, U4).
     "studio-agents.json": ("/api/studio/agents", {}),
     "studio-agent-run-stats.json": ("/api/studio/agent-run-stats", {}),
+    # The Machine Floor and the Lanes board: the shared slot pool with two of
+    # its six lanes held (`loregarden.testing.prod_shape_lanes`).
+    "parallel-status.json": ("/api/parallel/status", {}),
 }
 
 #: Fixtures whose timestamps the scenario stamps itself, so they are reproducible
@@ -179,9 +213,17 @@ def _pin_ids(value):
     return value
 
 
+def _pin_field(key, value):
+    if key in _VOLATILE and value:
+        return _PINNED
+    if key in _ZEROED and value:
+        return _PINNED_NUMBER
+    return _pin(value)
+
+
 def _pin(value):
     if isinstance(value, dict):  # py-org: allow-isinstance
-        return {k: (_PINNED if k in _VOLATILE and v else _pin(v)) for k, v in value.items()}
+        return {k: _pin_field(k, v) for k, v in value.items()}
     if isinstance(value, list):  # py-org: allow-isinstance
         return [_pin(v) for v in value]
     return value

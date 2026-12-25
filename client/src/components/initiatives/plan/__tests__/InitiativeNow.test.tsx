@@ -41,6 +41,8 @@ const run = (ticketId: string, extra: Partial<ActiveRun> = {}): ActiveRun => ({
   slot_number: 0,
   elapsed_seconds: 90,
   status: "running",
+  assigned_at: null,
+  last_seen_at: null,
   ...extra,
 });
 

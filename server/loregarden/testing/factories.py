@@ -29,6 +29,7 @@ from loregarden.models.domain import (
     ExitActionResolution,
     OperatorJudgmentRequirement,
     OrchestrationRun,
+    OrchestrationRunStatus,
     QueuedRun,
     StageReportStatus,
     Ticket,
@@ -307,12 +308,24 @@ def make_orchestration_run(
     ticket_id: str,
     orchestration_run_id: str | None = None,
     run_code: str = "ORCH-1",
+    status: OrchestrationRunStatus = OrchestrationRunStatus.QUEUED,
 ) -> OrchestrationRun:
+    """An orchestration run on an existing ticket.
+
+    `status` is a constructor argument rather than something the caller assigns
+    afterwards, because `tests/test_orchestration_start_keys.py` holds a
+    repo-wide invariant that exactly one module assigns an
+    `OrchestrationRunStatus` to a `.status` attribute — the single writer that
+    releases the lane. A scenario that wants a run already RUNNING says so
+    here; it must not become a second apparent writer of that status.
+    """
     if orchestration_run_id:
         existing = session.get(OrchestrationRun, orchestration_run_id)
         if existing:
             return existing
-    run = OrchestrationRun(workspace_id=workspace_id, ticket_id=ticket_id, run_code=run_code)
+    run = OrchestrationRun(
+        workspace_id=workspace_id, ticket_id=ticket_id, run_code=run_code, status=status
+    )
     if orchestration_run_id:
         run.id = orchestration_run_id
     session.add(run)
