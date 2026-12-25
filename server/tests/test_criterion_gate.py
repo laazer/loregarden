@@ -8,6 +8,7 @@ was not rerun is never reported as one that was.
 from __future__ import annotations
 
 import json
+import os
 import shlex
 import subprocess
 import sys
@@ -16,6 +17,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from loregarden.config import settings
 from loregarden.models.domain import (
     BlockKind,
     CriterionDisposition,
@@ -37,15 +39,23 @@ from loregarden.services import criterion_split_creator  # noqa: F401 — instal
 from loregarden.services.acceptance_criteria import load_criteria, serialize_criteria
 from loregarden.services.auto_decisions import auto_decisions_under
 from loregarden.services.capacity.capacity_errors import CAPACITY_UNAVAILABLE_PREFIX
+from loregarden.services.criterion_check import check_criteria
 from loregarden.services.criterion_gate import check_criteria_if_due
 from loregarden.services.criterion_gate_stages import check_due, gate_of
 from loregarden.services.criterion_ledger import (
+    GapKind,
     record_delegation,
     settle_met,
     settlements_of,
 )
 from loregarden.services.gates.gate_capacity import GateCapacityUnavailable, GateLease
-from loregarden.services.named_tests import _render, _runner_for
+from loregarden.services.named_tests import (
+    _render,
+    _runner_for,
+    files_of,
+    unrerun_lines,
+    unrerun_note,
+)
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_profile import (
     CriterionTestCommand,
@@ -66,6 +76,7 @@ from loregarden.services.workflow_state import (
 )
 from sqlmodel import Session, select
 from tests.factories import make_agent_run, make_workspace_ticket
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 
 CRITERIA = ["Width is read on every arm", "Errors name the arm"]
 
@@ -124,6 +135,10 @@ PYTEST = CriterionTestCommand(
 def env_fixture(checkout: Path):
     """Point the check at the throwaway checkout and a pytest runner."""
     with (
+        # The rerun is a real child pytest, and autoloading this venv's plugins
+        # (xdist, hypothesis, rerunfailures, timeout, anyio, asyncio) was most
+        # of its cost; the throwaway checkout's tests need none of them.
+        patch.dict(os.environ, {"PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"}),
         patch("loregarden.services.criterion_check.resolve_ticket_root", return_value=checkout),
         patch(
             "loregarden.services.named_tests.resolve_orchestration_profile",
@@ -496,17 +511,41 @@ def test_the_detector_covers_a_blobert_ticket_done_with_a_criterion_unanswered(
     ]
 
 
+ASSET_BACKEND_PREFIX = "asset_generation/web/backend/tests/"
+
+
+#: The profiles of the checkout these tests ship in. NOT `orchestration_dir()`,
+#: which is `settings.repo_root / agent_context / orchestration`: the CLI and the
+#: dev server point `repo_root` at the primary checkout to reach the shared
+#: database, and the criteria check reruns a branch's named tests under that same
+#: setting, so an assertion about a file this branch edited must not read it
+#: through `repo_root`. Production code is right to use `orchestration_dir()`:
+#: it wants the primary checkout's profile on purpose.
+CHECKOUT_ROOT = OWN_CHECKOUT_ROOT
+CHECKOUT_ORCHESTRATION_DIR = CHECKOUT_ROOT / "agent_context" / "orchestration"
+
+
 def test_blobert_reruns_a_criterions_python_tests_through_its_asset_environment():
-    commands = load_profile_from_path(orchestration_dir() / "blobert.yaml").gates
-    by_prefix = {c.prefix: c for c in commands.criterion_test_commands}
+    """AC1/AC3: every blobert prefix routes, and the asset-editor backend one renders bare.
+
+    The backend entry is the one blob-sprite-studio-181's 162 named tests fell
+    through: they matched no prefix, so the gate reported them as only checked
+    to exist. AC1 is that the id reaches a runner; AC2's failure mechanism is
+    `test_a_failing_rerun_is_a_tests_failed_gap`, which this routing feeds.
+    """
+    commands = load_profile_from_path(CHECKOUT_ORCHESTRATION_DIR / "blobert.yaml").gates
+    entries = commands.criterion_test_commands
+    by_prefix = {c.prefix: c for c in entries}
     asset = "asset_generation/python/tests/test_cage.py::test_counts"
     ci = "tests/ci/test_gates.py::test_blocks"
+    backend = f"{ASSET_BACKEND_PREFIX}test_sprite_source_codex.py::test_x"
 
     assert (
         _runner_for(asset, commands.criterion_test_commands)
         is by_prefix["asset_generation/python/"]
     )
     assert _runner_for(ci, commands.criterion_test_commands) is by_prefix["tests/ci/"]
+    assert _runner_for(backend, entries) is by_prefix[ASSET_BACKEND_PREFIX]
     assert shlex.split(_render(by_prefix["asset_generation/python/"], [asset]))[-1] == asset
     assert shlex.split(_render(by_prefix["tests/ci/"], [ci]))[-1] == ci
     # Godot tests have no per-test runner: they are only checked to exist.
@@ -515,9 +554,58 @@ def test_blobert_reruns_a_criterions_python_tests_through_its_asset_environment(
         is None
     )
 
+    argv = shlex.split(_render(by_prefix[ASSET_BACKEND_PREFIX], [backend]))
+    assert argv[-1] == backend
+    # `-c asset_generation/python/pyproject.toml` would inject python/'s regular
+    # `tests` package and shadow the backend namespace package its conftest pins;
+    # `cd`/`bash -c` would be re-split by run_verify_command after _render quoted
+    # each id. Measured at blobert main 2026-11-26: the bare form passes.
+    assert "-c" not in argv
+    assert "--rootdir" not in argv
+    assert "cd" not in argv
+    assert argv[0] == "bash" and argv[1] == "ci/scripts/asset_python.sh"
+
+
+def test_the_backend_prefix_is_last_and_overlaps_neither_existing_blobert_prefix():
+    """AC3: `_runner_for` takes the FIRST match, so a new prefix that shadows one is a regression."""
+    entries = load_profile_from_path(CHECKOUT_ORCHESTRATION_DIR / "blobert.yaml").gates
+    prefixes = [c.prefix for c in entries.criterion_test_commands]
+
+    assert prefixes[-1] == ASSET_BACKEND_PREFIX
+    assert prefixes[:2] == ["asset_generation/python/", "tests/ci/"]
+    for other in prefixes[:-1]:
+        assert not ASSET_BACKEND_PREFIX.startswith(other)
+        assert not other.startswith(ASSET_BACKEND_PREFIX)
+
+
+def test_no_profile_has_two_identical_criterion_test_commands():
+    """AC3: `_plan` groups by `commands.index(runner)`, which collapses two equal entries into one.
+
+    blobert's new command string is byte-identical to its `tests/ci/` one, so
+    only the prefix keeps `.index()` unambiguous. An entry equal in every field
+    would silently merge two groups and attribute one group's failure to both.
+    """
+    profiles = sorted(CHECKOUT_ORCHESTRATION_DIR.glob("*.yaml"))
+    assert profiles, "no orchestration profiles found to check"
+    seen_multi = False
+    for path in profiles:
+        entries = load_profile_from_path(path).gates.criterion_test_commands
+        seen_multi = seen_multi or len(entries) > 1
+        for index, entry in enumerate(entries):
+            later = entries[index + 1 :]
+            assert entry not in later, f"{path.name}: duplicate criterion_test_commands entry"
+            assert [c.prefix for c in later].count(entry.prefix) == 0
+    assert seen_multi, "every profile had at most one entry: the duplicate check proved nothing"
+    # The pair this ticket creates: same command string, different prefix.
+    blobert = load_profile_from_path(CHECKOUT_ORCHESTRATION_DIR / "blobert.yaml")
+    commands = blobert.gates.criterion_test_commands
+    by_prefix = {c.prefix: c for c in commands}
+    assert by_prefix["tests/ci/"].command == by_prefix[ASSET_BACKEND_PREFIX].command
+    assert commands.index(by_prefix["tests/ci/"]) != commands.index(by_prefix[ASSET_BACKEND_PREFIX])
+
 
 def test_loregarden_reruns_a_criterions_jest_tests_through_the_client_runner():
-    profile = load_profile_from_path(orchestration_dir() / "loregarden.yaml")
+    profile = load_profile_from_path(CHECKOUT_ORCHESTRATION_DIR / "loregarden.yaml")
     commands = profile.gates.criterion_test_commands
     test_id = 'client/src/lib/__tests__/criterionJest.test.ts::"refuses an id with no test name"'
 
@@ -526,11 +614,11 @@ def test_loregarden_reruns_a_criterions_jest_tests_through_the_client_runner():
     assert runner is not None and runner.prefix == "client/"
     argv = shlex.split(_render(runner, [test_id]))
     assert argv == ["node", "client/scripts/criterion-jest.cjs", test_id]
-    assert (orchestration_dir().parents[1] / argv[1]).is_file()
+    assert (CHECKOUT_ROOT / argv[1]).is_file()
 
 
 def test_loremaker_reruns_a_criterions_server_tests_by_id():
-    commands = load_profile_from_path(orchestration_dir() / "loremaker.yaml").gates
+    commands = load_profile_from_path(CHECKOUT_ORCHESTRATION_DIR / "loremaker.yaml").gates
     test_id = "server/loremaker/loremaker/terminus/tests/unit/test_ledger.py::test_appends"
 
     runner = _runner_for(test_id, commands.criterion_test_commands)
@@ -575,6 +663,309 @@ def test_the_criteria_check_claims_under_its_runs_parent_lease(db_session, ticke
     acquire.assert_called_once()
     assert acquire.call_args.kwargs["parent_lease_id"] == parent.id
     assert acquire.call_args.kwargs["orchestration_run_id"] == run.id
+
+
+# --- The unrerun report: ids named by file, not counted (AC4-AC12) ----------
+
+
+def test_files_of_is_empty_and_says_nothing_for_no_ids():
+    """AC11: the common case (28 of 35 live events). An empty list must read as no gap at all."""
+    assert files_of([]) == []
+    assert unrerun_note([]) == ""
+    assert unrerun_lines([]) == []
+
+
+def test_files_of_counts_ids_as_given_and_orders_by_count_then_path():
+    """AC7/AC12: count descending, then path ascending; duplicates counted, nothing dropped.
+
+    `z/` carries the most tests and sorts last alphabetically, so a path-only
+    sort fails here; `a/` before `b/` fails a count-only sort. The repeated id
+    is the live shape: two criteria naming the same test (162 ids / 97 unique,
+    2026-11-24).
+    """
+    ids = [
+        "z/test_many.py::t1",
+        "b/test_two.py::t",
+        "z/test_many.py::t2",
+        "a/test_one.py::t",
+        "z/test_many.py::t2",
+    ]
+
+    # `z/` sorts last alphabetically and carries the most tests, so a path-only
+    # order fails; `b/` is inserted before `a/` and ties with it on count, so a
+    # count-only order (a stable sort keeping insertion order) fails too.
+    assert files_of(ids) == [("z/test_many.py", 3), ("a/test_one.py", 1), ("b/test_two.py", 1)]
+    assert sum(n for _, n in files_of(ids)) == len(ids)
+
+
+def test_files_of_keeps_an_id_with_no_test_name_as_its_own_file():
+    """AC12: a bare path or a Godot entry is one file with one test, never an empty bucket."""
+    assert files_of(["tests/movement/test_dash.gd"]) == [("tests/movement/test_dash.gd", 1)]
+    assert unrerun_lines(["tests/movement/test_dash.gd"]) == [
+        "- tests/movement/test_dash.gd — 1 test"
+    ]
+    # `split_test_id` gives this one an empty path; `or id` keeps it visible
+    # rather than merging every such id into one "" bucket.
+    assert files_of(["::test_orphan"]) == [("::test_orphan", 1)]
+    assert all(path for path, _ in files_of(["::test_orphan", "tests/a.gd"]))
+
+
+def test_the_note_names_the_test_count_and_the_file_count():
+    """AC5: a bare test count is the defect; the sentence carries both numbers."""
+    two_files = ["a/test_one.py::t", "b/test_two.py::t"]
+
+    assert unrerun_note(two_files) == (
+        "2 tests across 2 files were only checked to exist: no command reruns them."
+    )
+    # `file` is singular at one file, and `tests` only at one test: operator
+    # question 389d5034 overrode AC5's original literal ("1 tests across 1
+    # file") in favour of singularizing both, and AC5 now says so.
+    assert unrerun_note(["a/test_one.py::t", "a/test_one.py::u"]) == (
+        "2 tests across 1 file were only checked to exist: no command reruns them."
+    )
+    assert unrerun_note(["a/test_one.py::t"]) == (
+        "1 test across 1 file were only checked to exist: no command reruns them."
+    )
+    # Weakness this kills: a singular word chosen from the FILE count rather
+    # than the test count renders both of the above correctly only if it reads
+    # `len(ids)`. The 2-tests-in-1-file case above fails a files-driven branch
+    # ("2 test across 1 file"); this one fails a files-driven branch that is
+    # right by coincidence only when the two counts agree.
+    assert unrerun_note(["a/t.py::x", "b/t.py::y"]).startswith("2 tests across 2 files")
+
+
+def test_the_live_2026_11_26_event_renders_its_measured_sentence():
+    """AC5: the measured case the spec pins — 95 ids over 7 files."""
+    ids = [f"dir{i % 7}/test_x.py::test_{i}" for i in range(95)]
+
+    assert unrerun_note(ids) == (
+        "95 tests across 7 files were only checked to exist: no command reruns them."
+    )
+
+
+def test_each_file_is_one_bulleted_line_naming_the_path_and_its_count():
+    """AC8: a markdown list, one name and one count per line — not a table, not a sentence."""
+    ids = ["a/test_one.py::t", "a/test_one.py::u", "b/test_two.py::t"]
+
+    assert unrerun_lines(ids) == ["- a/test_one.py — 2 tests", "- b/test_two.py — 1 test"]
+    # A table would be the wrong layout for one name and one count (AC8), and a
+    # comma-joined sentence would not be a list at all.
+    assert "|" not in "".join(unrerun_lines(ids))
+    assert all(line.startswith("- ") for line in unrerun_lines(ids))
+    # The lines take `files_of`'s order, not an order of their own.
+    unordered = ["z/t.py::a", "b/t.py::a", "z/t.py::b", "a/t.py::a"]
+    assert unrerun_lines(unordered) == [
+        "- z/t.py — 2 tests",
+        "- a/t.py — 1 test",
+        "- b/t.py — 1 test",
+    ]
+
+
+def test_the_file_list_is_uncapped_and_never_truncated():
+    """AC7: a silent cap here would reproduce the bug being fixed."""
+    ids = [f"dir{i:03d}/test_x.py::test_x" for i in range(60)]
+
+    lines = unrerun_lines(ids)
+
+    assert len(lines) == 60
+    assert len(files_of(ids)) == 60
+    joined = "\n".join(lines)
+    for giveaway in ("...", "…", "more", "and 1", "truncat"):
+        assert giveaway not in joined
+    assert lines[0] == "- dir000/test_x.py — 1 test"
+    assert lines[-1] == "- dir059/test_x.py — 1 test"
+
+
+def test_the_report_helpers_are_deterministic():
+    """Same ids, same report: nothing here may depend on dict or set iteration order."""
+    ids = ["b/test_two.py::t", "a/test_one.py::t", "a/test_one.py::u", "c/test_three.py::t"]
+
+    # The order is total (count descending, then path ascending), so reversing
+    # the input may not change the report: a tie broken by insertion order would.
+    assert files_of(ids) == files_of(list(reversed(ids)))
+    assert unrerun_lines(ids) == unrerun_lines(list(reversed(ids)))
+    assert unrerun_note(ids) == unrerun_note(list(reversed(ids)))
+    assert files_of(ids) == [("a/test_one.py", 2), ("b/test_two.py", 1), ("c/test_three.py", 1)]
+
+
+def _payload(session, ticket: Ticket, decision: str) -> dict:
+    """The newest decision payload of one kind, as the dict the client reads."""
+    payloads = [json.loads(p) for p in _decisions(session, ticket)]
+    return next(p for p in payloads if p.get("decision") == decision)
+
+
+def test_the_criteria_checked_line_names_tests_and_files_and_lists_them_in_detail(
+    db_session, ticket, env
+):
+    """AC5/AC9/AC12: one sentence with both counts; the per-file list rides `detail`.
+
+    Both criteria are settled on tests in the same file and nothing runs them,
+    so this is also the live duplicate shape: 2 ids, 1 file.
+    """
+    env.return_value = _profile([])
+    _met(db_session, ticket, CRITERIA[0], "server/tests/test_arms.py::test_reads_width")
+    _met(db_session, ticket, CRITERIA[1], "server/tests/test_arms.py::test_names_the_arm")
+
+    assert not check_criteria_if_due(db_session, _orch_run(db_session, ticket), ticket)
+
+    payload = _payload(db_session, ticket, "criteria_checked")
+    assert payload["reason"] == (
+        "Every acceptance criterion is answered for; 0 tests passed a rerun at HEAD. "
+        "2 tests across 1 file were only checked to exist: no command reruns them."
+    )
+    assert payload["detail"] == "- server/tests/test_arms.py — 2 tests"
+    # `decisionDetail` (client/src/utils/ticketHistory.ts) reads `files_read`
+    # first and would shadow the list; the raw ids stay as the evidence.
+    assert "files_read" not in payload
+    assert sorted(payload["not_rerun"]) == [
+        "server/tests/test_arms.py::test_names_the_arm",
+        "server/tests/test_arms.py::test_reads_width",
+    ]
+    assert payload["rerun"] == []
+
+
+def test_the_criteria_checked_line_adds_nothing_when_every_test_was_rerun(db_session, ticket, env):
+    """AC11: the suffix-free sentence stays byte-identical, and `detail` is ABSENT, not "".
+
+    An empty `detail` would still reach `decisionDetail` and open a disclosure
+    showing nothing, so a report of no gap would look like a gap report.
+    """
+    _met(db_session, ticket, CRITERIA[0], "server/tests/test_arms.py::test_reads_width")
+    _met(db_session, ticket, CRITERIA[1], "server/tests/test_arms.py::test_reads_width")
+
+    assert not check_criteria_if_due(db_session, _orch_run(db_session, ticket), ticket)
+
+    payload = _payload(db_session, ticket, "criteria_checked")
+    assert payload["reason"] == (
+        "Every acceptance criterion is answered for; 1 tests passed a rerun at HEAD."
+    )
+    assert "detail" not in payload
+    assert payload["not_rerun"] == []
+
+
+def test_a_single_unrerun_test_is_named_in_the_singular_end_to_end(
+    db_session, ticket, env, checkout: Path
+):
+    """AC5/AC12 at M == 1, the case operator question 389d5034 settled.
+
+    One criterion is met by a test a command reruns, the other by a test that
+    exists and that nothing runs, so this is the smallest real gap: 1 test, 1
+    file. Both singular words have to come out at once, and the per-file line
+    agrees with the sentence.
+
+    Weakness this exposes: the unit test for `unrerun_note` can be satisfied
+    while the sentence `_record_checked` actually records is assembled from a
+    different (older, count-only) string. This asserts the recorded reason.
+    """
+    (checkout / "client" / "src").mkdir(parents=True)
+    (checkout / "client" / "src" / "thing.test.ts").write_text("it('renders', () => {});\n")
+    _met(db_session, ticket, CRITERIA[0], "server/tests/test_arms.py::test_reads_width")
+    _met(db_session, ticket, CRITERIA[1], "client/src/thing.test.ts::renders")
+
+    assert not check_criteria_if_due(db_session, _orch_run(db_session, ticket), ticket)
+
+    payload = _payload(db_session, ticket, "criteria_checked")
+    assert payload["reason"] == (
+        "Every acceptance criterion is answered for; 1 tests passed a rerun at HEAD. "
+        "1 test across 1 file were only checked to exist: no command reruns them."
+    )
+    assert payload["detail"] == "- client/src/thing.test.ts — 1 test"
+    assert payload["not_rerun"] == ["client/src/thing.test.ts::renders"]
+    assert payload["rerun"] == ["server/tests/test_arms.py::test_reads_width"]
+
+
+@pytest.mark.slow(
+    reason="runs the criteria check twice, once for the gap and once through the gate, "
+    "and each spawns a real child pytest per criterion: a real non-zero exit is what AC2 proves"
+)
+def test_a_failing_rerun_is_a_tests_failed_gap(db_session, ticket, env):
+    """AC2: a routed group whose command exits non-zero is a gap, so the gate is not entered.
+
+    Measured once against blobert's real suite at main, 2026-11-26: a temporary
+    failing test under asset_generation/web/backend/tests/ returned `1 failed`,
+    exit 1. AC1's routing test is what gets that folder to this mechanism.
+    """
+    _met(db_session, ticket, CRITERIA[0], "server/tests/test_arms.py::test_names_the_arm")
+    _met(db_session, ticket, CRITERIA[1], "server/tests/test_arms.py::test_reads_width")
+
+    check = check_criteria(db_session, ticket)
+
+    assert not check.passed
+    assert [(g.criterion, g.kind) for g in check.gaps] == [(CRITERIA[0], GapKind.TESTS_FAILED)]
+    assert check.not_rerun == []
+    assert check_criteria_if_due(db_session, _orch_run(db_session, ticket), ticket) is False
+    assert _next(db_session, ticket) == "verify"
+
+
+def test_two_unrerun_files_are_two_lines_and_a_plural_file_count(
+    db_session, ticket, env, checkout: Path
+):
+    """AC8/AC9: `detail` is newline-joined, not comma-joined — with one file the two agree.
+
+    Also the only place the note's plural `files` is exercised end to end.
+    """
+    env.return_value = _profile([])
+    (checkout / "server" / "tests" / "test_legs.py").write_text("def test_strides():\n    pass\n")
+    _met(db_session, ticket, CRITERIA[0], "server/tests/test_arms.py::test_reads_width")
+    _met(db_session, ticket, CRITERIA[1], "server/tests/test_legs.py::test_strides")
+
+    assert not check_criteria_if_due(db_session, _orch_run(db_session, ticket), ticket)
+
+    payload = _payload(db_session, ticket, "criteria_checked")
+    assert payload["reason"].endswith(
+        "2 tests across 2 files were only checked to exist: no command reruns them."
+    )
+    assert (
+        payload["detail"]
+        == "- server/tests/test_arms.py — 1 test\n- server/tests/test_legs.py — 1 test"
+    )
+    assert payload["detail"].count("\n") == 1
+    assert ", " not in payload["detail"]
+
+
+#: blobert.yaml's new entry, as the three profile assertions above expect it.
+BACKEND_ENTRY_BLOCK = (
+    "    - prefix: asset_generation/web/backend/tests/\n"
+    "      command: bash ci/scripts/asset_python.sh -m pytest -q -p no:cacheprovider {tests}\n"
+    "      strip_prefix: false\n"
+)
+
+
+def _orchestration_as_main_has_it(root: Path) -> None:
+    """Copy agent_context/orchestration into `root`, minus this branch's new entry.
+
+    That is what `settings.repo_root` points at during the criteria check's own
+    rerun: the gate runs a branch's tests with LOREGARDEN_REPO_ROOT set to the
+    PRIMARY checkout, which is on main and has no backend entry yet.
+    """
+    dest = root / "agent_context" / "orchestration"
+    dest.mkdir(parents=True)
+    for path in sorted(orchestration_dir().glob("*.yaml")):
+        (dest / path.name).write_text(path.read_text().replace(BACKEND_ENTRY_BLOCK, ""))
+
+
+def test_the_profile_assertions_read_the_checkout_the_tests_ship_in(tmp_path: Path):
+    """A test asserting on a repo file must read THIS checkout's copy of it.
+
+    `orchestration_dir()` is `settings.repo_root / agent_context / orchestration`,
+    and `repo_root` is not the checkout a test ships in: the CLI and the dev
+    server point it at the primary checkout to reach the shared database, and
+    the criteria check reruns a branch's named tests under that same setting. So
+    the three assertions over blobert.yaml above read a file this branch has not
+    edited, and the gate's own rerun failed all three with
+    `KeyError: 'asset_generation/web/backend/tests/'` while they passed when run
+    by hand. A test that cannot certify its own change is not proof of it.
+
+    The pattern, not the one site: every profile assertion in this module must
+    survive `repo_root` pointing somewhere else.
+    """
+    _orchestration_as_main_has_it(tmp_path)
+
+    with patch.object(settings, "repo_root", tmp_path):
+        test_blobert_reruns_a_criterions_python_tests_through_its_asset_environment()
+        test_the_backend_prefix_is_last_and_overlaps_neither_existing_blobert_prefix()
+        test_no_profile_has_two_identical_criterion_test_commands()
+        test_loregarden_reruns_a_criterions_jest_tests_through_the_client_runner()
 
 
 @pytest.fixture(name="settled_in_october")
