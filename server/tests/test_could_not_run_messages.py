@@ -256,18 +256,33 @@ def _first_line_budget(label: str, text: str) -> None:
 
 
 def test_the_per_site_could_not_run_line_opens_within_the_row():
-    """A5.1. `unavailable_register._report`'s per-record line is a message the change adds."""
+    """A5.1. The per-site message `unavailable_register._report` emits, read from its owner.
+
+    Rewritten (verify round 2): this first measured a copy of the string the
+    implementation used to emit, so it proved nothing about the shipped copy
+    and could not pass once the copy changed. It now reads `SITE_MESSAGE` from
+    the module that owns it, as its sibling below reads the judge's own return.
+
+    The subject is a COUNT, not a node id — a node id is about 90 characters on
+    its own, so a per-record line in this shape cannot open within the row
+    (unavailable_register.py:91-95). AC1's content survives on the continuation
+    lines, which the last assertion holds the message to.
+    """
     record = {
         "nodeid": "tests/test_tmux_reaper.py::test_a_server_whose_test_run_died_is_killed",
         "tool": "tmux",
         "feature": "the tmux transport for detached runs",
     }
-    line = (
-        f"[loregarden tests] {record['nodeid']} - could not run "
-        f"({record['tool']} not on PATH; {record['feature']} was not checked)"
+    message = unavailable_register.SITE_MESSAGE.format(
+        n=1, tool=record["tool"], feature=record["feature"], nodeids=f"  {record['nodeid']}"
     )
 
-    _first_line_budget("unavailable_register per-site line", line)
+    _first_line_budget("unavailable_register per-site line", message)
+    first = message.splitlines()[0]
+    assert first.startswith("[loregarden tests] ") and " - could not run (" in first
+    assert record["tool"] in first and record["feature"] in first
+    assert record["nodeid"] in message, "every node id is still named (AC1)"
+    assert record["nodeid"] not in first, "...after the opening sentence, not inside it"
 
 
 def test_the_judge_could_not_run_line_opens_within_the_row(tmp_path, monkeypatch):
