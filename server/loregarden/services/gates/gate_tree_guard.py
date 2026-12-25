@@ -168,14 +168,21 @@ def rewrite_message(paths: list[str]) -> str:
 #: (D3): FAILED routes the block to the stage's own agent, and no agent can
 #: stop another agent writing the checkout. The exhaustion lands in the
 #: machinery that already routes a reached-no-verdict outcome to a person.
-#: The opening sentence is held to 118 characters, not D1's 140: a message over
+#: The opening sentence is held to 109 characters, not D1's 140: a message over
 #: `artifact_service.BLOCKING_ISSUE_INLINE_LIMIT` keeps only its opening plus a
-#: pointer naming the stage, and that pointer costs 75-82 characters — 82 at
-#: `test-design`, the longest live stage key. At 125 the next act ("then
-#: re-run.") was cut off the row the operator reads it in.
+#: pointer naming the stage, and that pointer is as long as the key inside it.
+#: The longest live key is `domain_consultation` (19 characters, a timeout floor
+#: in `stage_timeouts.STAGE_TIMEOUT_BUDGETS`, a branch in `gate_eval_classify`
+#: and a stage three workflow templates route through), where the pointer costs
+#: 90 and leaves the opening 110 — and the cut falls back to a word boundary, so
+#: a first line of exactly 110 loses its last word. An earlier bound of 118 read
+#: `test-design` as the longest key; at 125, and again at 111, the next act
+#: ("then re-run.") was cut off the row the operator reads it in.
+#: The subject is bounded at `_RUN_CODE_CHARS`, so the sentence fits whatever
+#: `_subject` names: 90 characters at a real run code, 104 at the cap.
 CONTENDED_MESSAGE = (
-    "Discarded twice: an agent wrote the tree under it, so no verdict was "
-    "reached. Wait for {run}, then re-run.\n"
+    "Discarded twice: an agent wrote the tree, so no verdict. "
+    "Wait for {run}, then re-run.\n"
     "Held by: {runs}.\nChanged while it ran: {files}.\nThe command was: {command}"
 )
 #: git could not say what the tree held, so the guard above did not run at all.

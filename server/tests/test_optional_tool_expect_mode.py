@@ -370,6 +370,36 @@ def test_the_predicate_reads_the_process_environment_by_default(monkeypatch):
     assert toolchain.expect_optional_tools() is True
 
 
+@pytest.mark.parametrize("value", ["true", "yes", "TRUE", "0", "on"])
+def test_a_value_the_run_cannot_read_is_refused_on_a_run_that_could_run_everything(
+    monkeypatch, value
+):
+    """A1.8 reaches the run, not only the helper.
+
+    `test_any_other_value_raises_rather_than_reading_as_off` calls
+    `expect_optional_tools` directly, so it proves the predicate is right and
+    nothing about whether a session ever asks it. Today the only caller is
+    `unavailable_register._report`, which `pytest_sessionfinish` reaches only
+    when at least one site could not run — so on every green run, which is
+    nearly all of them, an unreadable value is accepted in silence and expect
+    mode is simply off. That is the shape this ticket exists to close one layer
+    down: a gate that examined nothing reads exactly like a gate that passed.
+
+    Asserted on the session hook because that is the only hook the plugin
+    contributes today; validating at `pytest_configure` instead is the better
+    place (a misread variable is worth hearing before the suite runs) and this
+    stays true as long as the finished session still refuses the value.
+    """
+    monkeypatch.setenv(toolchain.EXPECT_ENV, value)
+    toolchain.reset_could_not_run()
+    session = _session(0)
+
+    with pytest.raises(ValueError) as raised:
+        unavailable_register.pytest_sessionfinish(session, 0)
+
+    assert toolchain.EXPECT_ENV in str(raised.value)
+
+
 def test_the_variable_is_named_as_the_spec_settled_it():
     """Q1 of the spec: the name is binding, not a placeholder, because CI and the copy use it."""
     assert toolchain.EXPECT_ENV == "LOREGARDEN_EXPECT_OPTIONAL_TOOLS"

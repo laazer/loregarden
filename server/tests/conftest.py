@@ -91,6 +91,7 @@ from tests.unavailable_register import (  # noqa: E402,F401
     needs_ssh_keygen_fixture,
     needs_tmux_fixture,
     pytest_sessionfinish,
+    register_expect_mode,
 )
 
 
@@ -100,6 +101,9 @@ def pytest_configure(config):
     `task test:profile` sets it. The plugin records per-test setup/call/teardown
     seconds and prints the slowest; under xdist only the controller writes.
     """
+    # Before anything runs: a value expect mode cannot read is refused here
+    # rather than at the end of a session that already decided it was off.
+    register_expect_mode(config)
     pytest_profile.register(config, suite="server")
     register_slow_test_ceiling(config, INHERITED_SLOW_TESTS)
     # Names a cluster of timeout failures as one stalled runner rather than as N

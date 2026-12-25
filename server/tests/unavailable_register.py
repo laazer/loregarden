@@ -168,8 +168,36 @@ def _escalate(session: Any) -> None:
         session.exitstatus = EX_UNAVAILABLE
 
 
+def register_expect_mode(config: Any) -> None:
+    """Refuse a value this cannot read before the suite runs, not after.
+
+    `expect_optional_tools` raises on any value but ``1``, and its only other
+    caller is `_report`, which `pytest_sessionfinish` reaches only when at
+    least one site could not run. So on a green run — nearly every run — an
+    unreadable value (`=true` is the obvious way in from YAML) was accepted in
+    silence and expect mode was simply off, which is this ticket's own shape
+    one layer down: a gate that examined nothing reads like a gate that
+    passed. Asked here as well, a misread variable fails before the suite
+    spends an hour on a run whose expect mode was off.
+
+    Re-raised as `pytest.UsageError` because that is how pytest says a run was
+    configured wrongly: one line naming the variable and the value it takes,
+    and exit 4. A bare `ValueError` out of a configure hook is an
+    INTERNALERROR with a traceback, which reads as a broken harness rather
+    than as a variable the operator set.
+    """
+    try:
+        toolchain.expect_optional_tools()
+    except ValueError as exc:
+        raise pytest.UsageError(str(exc)) from exc
+
+
 def pytest_sessionfinish(session: Any, exitstatus: int) -> None:
     """Record what could not run, then escalate it only if this run demands the tools."""
+    # Asked unconditionally, not only on the could-not-run path below: a
+    # finished session must refuse a value it cannot read whether or not
+    # anything was skipped. `pytest_configure` asks the same question first.
+    expecting = toolchain.expect_optional_tools()
     records = [dict(record, outcome=COULD_NOT_RUN) for record in toolchain.could_not_run_records()]
     problem = _write_sidecar(records)
     if problem is not None:
@@ -187,12 +215,11 @@ def pytest_sessionfinish(session: Any, exitstatus: int) -> None:
     everything = records + peers
     if not everything:
         return
-    _report(session, everything)
+    _report(session, everything, expecting=expecting)
 
 
-def _report(session: Any, records: list[dict[str, str]]) -> None:
+def _report(session: Any, records: list[dict[str, str]], *, expecting: bool) -> None:
     """Print the summary and one line per site, then escalate if expect mode is on."""
-    expecting = toolchain.expect_optional_tools()
     outranked = expecting and getattr(session, "exitstatus", 0) not in (0, EX_UNAVAILABLE)
     if outranked:
         head = OUTRANKED_SUMMARY.format(n=len(records))

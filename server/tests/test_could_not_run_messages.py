@@ -31,6 +31,7 @@ from types import ModuleType, SimpleNamespace
 
 import pytest
 from loregarden.services.gates import gate_tree_guard
+from loregarden.services.stages.stage_timeouts import STAGE_TIMEOUT_BUDGETS
 from tests import toolchain, unavailable_register
 from tests.repo_paths import OWN_CHECKOUT_ROOT
 
@@ -594,6 +595,50 @@ def test_a_block_row_message_keeps_its_opening_sentence_through_the_inline_cut(l
     Measured on the real surface at 18e4bbd310 + this branch, driving
     `loregarden/client` against a snapshot: `.attn-text` carried the 197-char
     cut form and showed 105 of it at 1440 CSS px and 7 at 390.
+    """
+    from loregarden.services.artifact_service import inline_block_reason
+
+    message = _block_row_messages()[label]
+    opening = message.splitlines()[0]
+
+    stored = inline_block_reason(message, stage_key)
+
+    assert opening in stored, (
+        f"{label} at stage {stage_key!r}: the row loses the end of its opening sentence.\n"
+        f"  wrote ({len(opening)} chars): {opening!r}\n"
+        f"  row shows:                   {stored!r}"
+    )
+    assert NEXT_ACT.search(stored.split(" … (")[0]), (
+        f"{label} at stage {stage_key!r}: the row no longer says what to do next"
+    )
+
+
+#: The same question asked of the field instead of a hand-kept list.
+#: `LIVE_STAGE_KEYS` above is nine names someone typed; every stage a run can
+#: actually be dispatched to carries a timeout floor, and that map is written
+#: from measured runs rather than from memory. The pointer `inline_block_reason`
+#: appends is as long as the stage key inside it, so the LONGEST live key is the
+#: only one whose verdict matters — and it is not in the typed list.
+FIELD_STAGE_KEYS = tuple(sorted(set(LIVE_STAGE_KEYS) | set(STAGE_TIMEOUT_BUDGETS)))
+
+
+@pytest.mark.parametrize("stage_key", FIELD_STAGE_KEYS)
+@pytest.mark.parametrize("label", sorted(_block_row_messages()))
+def test_a_block_row_message_keeps_its_next_act_at_every_live_stage_key(label, stage_key):
+    """The budget the opening is held to must come from the longest live key.
+
+    `gate_tree_guard`'s own comment derives its 118-character bound from
+    "82 at `test-design`, the longest live stage key". `test-design` is 11
+    characters; `domain_consultation` is 19 and is a stage three workflow
+    templates route through, with its own timeout floor
+    (`stage_timeouts.STAGE_TIMEOUT_BUDGETS`) and its own branch in
+    `gate_eval_classify`. At that key the pointer costs 90 characters, the
+    opening's budget falls to 110, and the contended verdict's next act —
+    "then re-run." — is cut off the one row `.attn-text` shows, which is the
+    exact failure D1 and the bound exist to prevent.
+
+    Parametrised over the field's whole key space rather than a sample, so a
+    stage key added later is asked the same question.
     """
     from loregarden.services.artifact_service import inline_block_reason
 
