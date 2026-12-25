@@ -15,16 +15,24 @@ gates:
     - bash {loregarden_root}/.lefthook/scripts/workspace-gates.sh --repo {workspace_root} --scope worktree
   # The criteria check after the AC gate reruns the tests each acceptance
   # criterion names (`criterion_gate`). No shell, cwd at the checkout root.
-  # Both pytest suites run through ci/scripts/asset_python.sh, the environment
-  # blobert's own hooks use (its .venv, else `uv run --project`). The asset
-  # suite's ids keep their prefix: `-c` points pytest at its pyproject, so
-  # `pythonpath` resolves there while the ids stay repo-relative. Godot tests
-  # (`tests/**/*.gd`) have no per-test runner, so they are only checked to exist.
+  # All three pytest suites run through ci/scripts/asset_python.sh, the
+  # environment blobert's own hooks use (its .venv, else `uv run --project`).
+  # Every suite's ids keep their prefix. Only the asset suite takes `-c`, which
+  # points pytest at its pyproject so `pythonpath` resolves there; the asset
+  # editor's backend must NOT, because that `pythonpath` injects python/'s
+  # regular `tests` package and shadows the backend namespace package its own
+  # conftest pins. That conftest is found by walking up from the test file, so
+  # the bare form runs from the checkout root with no `cd` and no `--rootdir`
+  # (measured at blobert main, 2026-11-26). Godot tests (`tests/**/*.gd`) have
+  # no per-test runner, so they are only checked to exist.
   criterion_test_commands:
     - prefix: asset_generation/python/
       command: bash ci/scripts/asset_python.sh -m pytest -q -p no:cacheprovider --rootdir asset_generation/python -c asset_generation/python/pyproject.toml {tests}
       strip_prefix: false
     - prefix: tests/ci/
+      command: bash ci/scripts/asset_python.sh -m pytest -q -p no:cacheprovider {tests}
+      strip_prefix: false
+    - prefix: asset_generation/web/backend/tests/
       command: bash ci/scripts/asset_python.sh -m pytest -q -p no:cacheprovider {tests}
       strip_prefix: false
 subagents:

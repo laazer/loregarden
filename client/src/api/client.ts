@@ -466,6 +466,9 @@ export const api = {
       wake_at?: string;
       /** With wait_reason: the ticket it waits for (UUID or external id). */
       waits_for?: string;
+      /** With wait_reason: the pull request whose merge ends the wait, in any repository
+       * (a URL, owner/repo#91, or owner/repo@branch before it is opened). */
+      waits_for_pr?: string;
       /** With wait_reason: date, ticket, person or external; defaults from the rest. */
       wait_kind?: "date" | "ticket" | "person" | "external";
       priority?: number;

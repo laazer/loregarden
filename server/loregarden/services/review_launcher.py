@@ -30,10 +30,12 @@ from collections import deque
 from datetime import datetime, timezone
 from enum import StrEnum
 from pathlib import Path
+from typing import IO
 
 from loregarden.config import settings
 from loregarden.models.domain import Workspace
 from loregarden.services.git.git_subprocess import run_git
+from loregarden.services.instance_launch_env import child_environment
 from loregarden.services.path_resolve import expand_path
 from loregarden.services.review_config import (
     CONFIG_FILE,
@@ -258,16 +260,11 @@ class ReviewLauncher:
             self._finish(launch, LaunchPhase.FAILED, error=str(exc))
 
     def _prepare(self, launch: _Launch, argv: list[str], cwd: Path) -> None:
-        # Popen rather than run: a stop (or a newer launch) must be able to kill
-        # a ten-minute import, not wait it out with the checkout half-moved.
         with launch.log_path.open("a", encoding="utf-8") as log:
             log.write(f"$ {' '.join(argv)}\n")
             log.flush()
             try:
-                process = subprocess.Popen(  # noqa: S603 - argv from the workspace's committed config
-                    argv, cwd=cwd, stdout=log, stderr=subprocess.STDOUT,
-                    start_new_session=True,
-                )  # fmt: skip
+                process = _spawn(argv, cwd, log)
             except FileNotFoundError as exc:
                 raise LaunchError(f"prepare command not found: {argv[0]}") from exc
             self._adopt(launch, process)
@@ -288,10 +285,7 @@ class ReviewLauncher:
         log.write(f"$ {' '.join(argv)}\n")
         log.flush()
         try:
-            process = subprocess.Popen(  # noqa: S603 - argv from the workspace's committed config
-                argv, cwd=cwd, stdout=log, stderr=subprocess.STDOUT,
-                start_new_session=True,
-            )  # fmt: skip
+            process = _spawn(argv, cwd, log)
         except FileNotFoundError as exc:
             log.close()
             raise LaunchError(f"launch command not found: {argv[0]}") from exc
@@ -324,6 +318,23 @@ class ReviewLauncher:
             launch.state.phase = phase
             launch.state.exit_code = exit_code
             launch.state.error = error
+
+
+def _spawn(argv: list[str], cwd: Path, log: IO[str]) -> subprocess.Popen:
+    """Start one review child, in its own group, with an explicit environment.
+
+    One function for both `_prepare` and `_start` so the environment they hand
+    a child cannot drift apart: a prepare that installed under the control
+    plane's venv and a start that ran without it would disagree about what is
+    installed (lg-carry-product-3529).
+
+    Popen rather than run: a stop (or a newer launch) must be able to kill a
+    ten-minute import, not wait it out with the checkout half-moved.
+    """
+    return subprocess.Popen(  # noqa: S603 - argv from the workspace's committed config
+        argv, cwd=cwd, stdout=log, stderr=subprocess.STDOUT,
+        env=child_environment(cwd), start_new_session=True,
+    )  # fmt: skip
 
 
 def _terminate(process: subprocess.Popen, workspace_slug: str) -> None:

@@ -1517,20 +1517,23 @@ def test_a_stranded_run_with_no_renewer_does_not_exempt_the_stage_either(
     """The same hole one layer down, for the run kind whose liveness nothing
     can disprove.
 
-    `agent_run_lease_expired` returns False for any run kind with no renewer
-    (`run_has_renewer`: an externally-harnessed run has none), which is the
-    right answer for *reaping* — silence from a thing never asked to speak is
-    not evidence, and reaping a live external stage would kill real work. It is
-    the wrong answer for grouping: `dispatch_pass_open` asked "is a pass in
-    flight?" and got back "not judgeable", which it read as yes. A stranded
-    `external_harness` run therefore held `dispatch_pass_open` True forever, and
+    `agent_run_lease_expired` used to return False for any run kind with no
+    renewer, which included every externally-harnessed run — the right answer for
+    *reaping* at the time, since silence from a thing never asked to speak is not
+    evidence. It was the wrong answer for grouping: `dispatch_pass_open` asked
+    "is a pass in flight?" and got back "not judgeable", which it read as yes. A
+    stranded `external_harness` run therefore held `dispatch_pass_open` True
+    forever, and
     every later dispatch of that stage was neither checked nor counted — an
     unbounded, unaudited bypass on the two seams that do not reap first
     (`OrchestrationCallbackService.start_stage`, `LaneDispatch.dispatch_stage`).
 
     Grouping evidence has to be a run that is LIVE, not merely unjudgeable, so
-    the budget puts a staleness ceiling of its own on a no-renewer run rather
-    than inheriting `run_lease`'s fail-closed reaping policy.
+    the budget puts a staleness ceiling of its own on a run with no local
+    supervisor rather than inheriting `run_lease`'s reaping policy. The kind is
+    no longer exempt from that policy either (lg-carry-product-3507), so this
+    fixture's twelve-hour silence is now caught twice over; the ceiling is what
+    still answers for a kind that gets no lease of its own.
     """
     ticket = _build_ticket(db_session)
     orch_run = make_orchestration_run(

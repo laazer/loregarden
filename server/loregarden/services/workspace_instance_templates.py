@@ -34,6 +34,9 @@ from pathlib import Path
 from lore_eden.instances import (
     FileInstanceRegistry,
     InstanceTemplate,
+    LaunchContext,
+    LaunchRequest,
+    LaunchSpec,
     SpecTemplate,
     TemplateFileError,
     TemplateInfo,
@@ -45,6 +48,7 @@ from lore_eden.instances import (
 from loregarden.db import session as db
 from loregarden.models.domain import InstanceTemplateRecord, Ticket, Workspace
 from loregarden.services.active_workspaces import active_workspaces
+from loregarden.services.instance_launch_env import without_control_plane_venv
 from loregarden.services.tickets.ticket_template_file import (
     TEMPLATE_FILE,
     TemplateFileCopy,
@@ -142,16 +146,37 @@ def _stored_entries(
     return entries
 
 
+class _DeactivatedVenv:
+    """A template whose built spec does not carry the control plane's venv.
+
+    Wraps every file and stored template — the ones that run another
+    workspace's toolchain — at the one place they are made, so a new caller
+    cannot get an un-wrapped one. loregarden's own code templates are not
+    built here and keep the activation they want (lg-carry-product-3529).
+    """
+
+    def __init__(self, inner: InstanceTemplate) -> None:
+        self._inner = inner
+
+    def describe(self) -> TemplateInfo:
+        return self._inner.describe()
+
+    def build(self, request: LaunchRequest, ctx: LaunchContext) -> LaunchSpec:
+        return without_control_plane_venv(self._inner.build(request, ctx))
+
+
 def _spec_maker(
     slug: str, repo: Path, registry: FileInstanceRegistry
 ) -> Callable[[TemplateSpec], InstanceTemplate]:
     def make(spec: TemplateSpec) -> InstanceTemplate:
-        return SpecTemplate(
-            spec,
-            name=qualified(slug, spec.name),
-            project=slug,
-            worktrees=lambda: list_worktrees(repo),
-            registry=registry,
+        return _DeactivatedVenv(
+            SpecTemplate(
+                spec,
+                name=qualified(slug, spec.name),
+                project=slug,
+                worktrees=lambda: list_worktrees(repo),
+                registry=registry,
+            )
         )
 
     return make

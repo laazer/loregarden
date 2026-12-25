@@ -347,7 +347,21 @@ def _latest_activity(
     runnable child inside one call and renews only at the top of its outer
     loop, so between child A finishing and child B's first run starting there
     is no in-flight descendant run and no parent renewal either.
+
+    **Not for an external-harness orchestration.** That window is a dispatch this
+    server is about to make, and there is no next dispatch coming for a harness:
+    its child finished because the lapse sweep or a Stop press ended it, and the
+    thing that would have asked for the next stage is the thing that stopped. The
+    credit there re-armed the lease the sweep was letting expire, so settling the
+    AgentRun held the lane for a further ORCHESTRATION_LEASE *after* the act meant
+    to free it — measured 15:10:13 → 15:36:25 on 2026-12-24, with four tickets
+    queued behind it. Narrowed to the driver rather than removed: without the
+    credit at all, orch_749069 dies again 345ms after its last reviewer passes
+    with every stage green.
     """
+    if run.external_harness is not None:
+        return _as_utc(run.last_seen_at or run.started_at or run.created_at)
+
     latest_child_finish = session.exec(
         select(AgentRun.finished_at)
         .where(col(AgentRun.orchestration_run_id).in_(orchestration_ids))

@@ -43,6 +43,7 @@ function wait(key: string, overdue: boolean, wakeOn: string | null): WaitingRow 
       wake_at: wakeOn ? `${wakeOn}T00:00:00+00:00` : null,
       wake_on: wakeOn,
       waits_for: null,
+    pull_request: null,
       created_at: "2026-12-22T00:00:00+00:00",
       overdue,
     },

@@ -5,6 +5,7 @@ import { api } from "../../api/client";
 import { wakeWait, type WaitDetail, type WaitingRow } from "../../api/waitingApi";
 import { reviewPathForApproval, ticketPath } from "../../lib/appNavigation";
 import {
+  PULL_REQUEST_PLACEHOLDER,
   editReasonPatch,
   moveDatePatch,
   reasonEditRefusal,
@@ -14,19 +15,20 @@ import { describeError, pushToast } from "../../state/toastStore";
 import { Button } from "../ui/Button";
 import { Input } from "../ui/Input";
 import { Textarea } from "../ui/Textarea";
+import { AwaitedPullRequestLine } from "./AwaitedPullRequestLine";
 
 type Action = "wake" | "date" | "reason";
 
 const IN_FLIGHT: Record<Action, string> = {
   wake: "waking…",
   date: "moving the date…",
-  reason: "saving the reason…",
+  reason: "saving the wait…",
 };
 
 const FAILED: Record<Action, string> = {
   wake: "Could not wake it",
   date: "Could not move the date",
-  reason: "Could not save the reason",
+  reason: "Could not save the wait",
 };
 
 function whenLabel(wait: WaitDetail): string | null {
@@ -55,6 +57,7 @@ function OwnWaitRow({
   const [editing, setEditing] = useState<"date" | "reason" | null>(null);
   const [day, setDay] = useState(wait.wake_on ?? "");
   const [reason, setReason] = useState(wait.reason);
+  const [pullRequest, setPullRequest] = useState(wait.pull_request?.ref ?? "");
   const [busy, setBusy] = useState<Action | null>(null);
   const [failed, setFailed] = useState<{ action: Action; message: string } | null>(null);
   const [woken, setWoken] = useState(false);
@@ -70,7 +73,7 @@ function OwnWaitRow({
         await api.updateTicket(row.ticket.id, moveDatePatch(wait, day));
         setEditing(null);
       } else {
-        await api.updateTicket(row.ticket.id, editReasonPatch(wait, reason));
+        await api.updateTicket(row.ticket.id, editReasonPatch(wait, reason, pullRequest));
         setEditing(null);
       }
       onChanged();
@@ -110,6 +113,7 @@ function OwnWaitRow({
           </>
         ) : null}
       </p>
+      {wait.pull_request ? <AwaitedPullRequestLine pr={wait.pull_request} /> : null}
 
       {editing === "date" ? (
         <div className="waiting-row-edit">
@@ -133,7 +137,7 @@ function OwnWaitRow({
       ) : null}
       {editing === "reason" ? (
         <div className="waiting-row-edit">
-          <label className="waiting-row-edit-label">
+          <label className="waiting-row-edit-label waiting-row-edit-label--row">
             What is it waiting for?
             <Textarea
               rows={2}
@@ -142,13 +146,24 @@ function OwnWaitRow({
               onChange={(e) => setReason(e.target.value)}
             />
           </label>
+          {wait.waits_for ? null : (
+            <label className="waiting-row-edit-label waiting-row-edit-label--row">
+              Until this pull request merges (optional)
+              <Input
+                value={pullRequest}
+                disabled={locked}
+                placeholder={PULL_REQUEST_PLACEHOLDER}
+                onChange={(e) => setPullRequest(e.target.value)}
+              />
+            </label>
+          )}
           <Button
             variant="primary"
             compact
             disabled={locked || !reason.trim()}
             onClick={() => run("reason")}
           >
-            Save reason
+            Save wait
           </Button>
           <Button variant="secondary" compact disabled={locked} onClick={() => setEditing(null)}>
             Cancel
@@ -178,7 +193,7 @@ function OwnWaitRow({
             aria-expanded={false}
             onClick={() => setEditing("reason")}
           >
-            Edit reason
+            Edit wait
           </Button>
         </div>
       ) : null}

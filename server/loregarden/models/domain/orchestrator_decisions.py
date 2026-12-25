@@ -116,6 +116,11 @@ class OrchestratorDecision(StrEnum):
     WOKE_ON_DATE = "woke_on_date"
     #: A parked ticket's awaited ticket is done, so it went back to the backlog.
     WOKE_ON_AWAITED_TICKET = "woke_on_awaited_ticket"
+    #: A stage reported that its ticket waits on a pull request loregarden does
+    #: not run, so it was parked on it rather than blocked (`awaited_pull_requests`).
+    PARKED_ON_PULL_REQUEST = "parked_on_pull_request"
+    #: That pull request merged, so the ticket was resumed where it stopped.
+    RELEASED_ON_PULL_REQUEST = "released_on_pull_request"
     #: A person woke a parked ticket before its wait arrived (the Waiting page).
     WOKEN_BY_PERSON = "woken_by_person"
     #: A blocked ticket was deferred: it stays blocked, and its dependents

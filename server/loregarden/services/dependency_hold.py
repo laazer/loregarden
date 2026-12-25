@@ -37,17 +37,21 @@ from loregarden.models.domain import (
     Ticket,
     TicketDependency,
 )
+from loregarden.models.domain.wait_tables import TicketWait
 from loregarden.services.dependency_readiness import (
     UnmetPrerequisite,
     UnmetReason,
     unmet_prerequisites_for_start,
 )
 from loregarden.services.orchestrator_decisions import record_orchestrator_decision
+from loregarden.services.tickets.pull_request_ref import names_pull_request
 from loregarden.services.tickets.ticket_dependencies import (
     LazyWaitGraph,
     TicketDependencyService,
     resolve_prerequisites,
 )
+from loregarden.services.tickets.ticket_state_service import start_work
+from loregarden.services.tickets.ticket_waits import awaited_pull_request
 from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from sqlalchemy import func
 from sqlmodel import Session, col, select
@@ -67,6 +71,26 @@ class DependencyHold(ValueError):
         super().__init__(hold_reason(ticket, unmet))
         self.ticket = ticket
         self.unmet = list(unmet)
+
+
+class PullRequestHold(DependencyHold):
+    """A dispatch refused because the ticket is parked on a pull request elsewhere.
+
+    A `DependencyHold`, so every dispatch path that already waits for one waits
+    for this too: a drive whose stage just parked the ticket stops at the next
+    boundary rather than running the stage straight back into the same wait.
+    Not recorded per refusal: the park is on the history, and the wait is on the
+    Waiting page.
+    """
+
+    def __init__(self, ticket: Ticket, wait: TicketWait) -> None:
+        ValueError.__init__(
+            self,
+            f"Held {ticket.external_id}: it waits for {wait.waits_for_pr} to merge. It starts "
+            "when that does; wake it from the Schedule page to go on without it.",
+        )
+        self.ticket = ticket
+        self.unmet = []
 
 
 def describe_unmet(entry: UnmetPrerequisite) -> str:
@@ -210,6 +234,8 @@ def link_reported_prerequisites(session: Session, ticket: Ticket, refs: Sequence
     # loop only between them are still refused (lg-carry-product-3348 C11).
     waits = LazyWaitGraph(session)
     for ref in refs:
+        if names_pull_request(ref):
+            continue  # not a ticket to link: `pull_request_park` parks on it
         try:
             (prerequisite,) = resolve_prerequisites(session, [ref])
             dependencies.add_dependency(
@@ -226,6 +252,13 @@ def refuse_held_dispatch(session: Session, ticket: Ticket, *, stage_key: str) ->
     The hold is recorded before the raise and committed, so the rollback a
     caller does on the way out cannot take the record with it.
     """
+    wait = awaited_pull_request(session, ticket)
+    if wait is not None:
+        raise PullRequestHold(ticket, wait)
+    _refuse_unmet(session, ticket, stage_key=stage_key)
+
+
+def _refuse_unmet(session: Session, ticket: Ticket, *, stage_key: str) -> None:
     unmet = holding_prerequisites(session, ticket)
     if not unmet:
         return
@@ -264,13 +297,24 @@ def admit_named_start(
     stage_key: str,
     ignore_prerequisites: bool,
     actor: str,
+    by_person: bool = False,
 ) -> None:
     """A start someone asked for by name: held like any other, unless they said
-    to start it anyway, which is recorded."""
+    to start it anyway, which is recorded.
+
+    ``by_person`` says a person pressed it. That answers what a parked ticket
+    waited for, whatever the wait (`ticket_state_service.STARTABLE_STATES`), so
+    a pull request does not hold it; its prerequisites still do.
+    """
     if ignore_prerequisites:
         override_prerequisites(session, ticket, stage_key=stage_key, actor=actor)
+    elif by_person:
+        _refuse_unmet(session, ticket, stage_key=stage_key)
+    else:
+        refuse_held_dispatch(session, ticket, stage_key=stage_key)
         return
-    refuse_held_dispatch(session, ticket, stage_key=stage_key)
+    if awaited_pull_request(session, ticket) is not None:
+        start_work(session, ticket, actor=actor)
 
 
 def latest_hold_at(session: Session, ticket_id: str) -> datetime | None:

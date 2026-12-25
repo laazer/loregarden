@@ -50,6 +50,7 @@ from loregarden.services.chat_thinking import (
     finish_chat_turn_thinking,
     with_thinking_part,
 )
+from loregarden.services.chat_turn_survival import turn_agent_is_gone
 from loregarden.services.chat_wait import (
     attach_continuation_run,
     cancel_wait,
@@ -489,13 +490,23 @@ def fail_interrupted_triage_turns(
     ``ticket_id``. Those surfaces have their own pending-message reapers; this
     path only writes ``triage_messages`` for ticket-scoped turns. Ticket-less
     orphans are still marked failed so they cannot hold the composer forever.
+
+    Orphaned, not merely unfinished: every chat surface shares this agent id, so
+    selecting on status alone failed turns whose CLI was alive — and this reaper
+    runs before the Home and branch ones, so their liveness test could never see
+    the run it had already failed. The turn then read as gone, and
+    `register_chat_wait` refused `no_in_flight_turn` for the rest of it, which is
+    how a thread driving an initiative lost every wake it registered
+    (lg-carry-product-3523). `turn_agent_is_gone` spares what it cannot prove is
+    dead; the chat-turn liveness invariant asks again each reconcile pass.
     """
-    orphaned = session.exec(
+    unfinished = session.exec(
         select(AgentRun).where(
             AgentRun.agent_id == TRIAGE_AGENT_ID,
             col(AgentRun.status).in_(UNFINISHED_RUN_STATUSES),
         )
     ).all()
+    orphaned = [run for run in unfinished if turn_agent_is_gone(session, run.id)]
     settled: list[AgentRun] = []
     for run in orphaned:
         run_state.fail_run_in_place(

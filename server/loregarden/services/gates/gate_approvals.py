@@ -29,7 +29,7 @@ from loregarden.models.domain import (
     WorkflowStageDef,
 )
 from loregarden.services.approval_requests import raise_card
-from loregarden.services.criteria_sign_off import held_gate_note
+from loregarden.services.criteria_sign_off import held_gate_note, latest_criteria_check
 from loregarden.services.criterion_review import gate_criteria_lines
 from loregarden.services.exit_action_ledger import outstanding_exit_actions
 from loregarden.services.exit_actions import (
@@ -37,25 +37,52 @@ from loregarden.services.exit_actions import (
     resolve_exit_actions,
 )
 from loregarden.services.gates.gate_checklist import expand_gate_checklist_for_ticket
+from loregarden.services.named_test_ids import unrerun_lines, unrerun_note
 from loregarden.services.studio_routing import is_agentless_stage, ticket_stage_definition
 from loregarden.services.workflow_service import resolve_ticket_stages, workflow_instance_for
 from loregarden.services.workflow_state import set_stage_status
 from sqlmodel import Session, col, select
 
 
-def build_gate_impact(session: Session, ticket: Ticket, stage_name: str) -> str:
+def build_gate_impact(session: Session, ticket: Ticket, stage_name: str, *, stage_key: str) -> str:
+    """The card a person signs this gate from.
+
+    Everything a person must read goes **above** `gate_criteria_lines`' output:
+    `impactWithoutCriteria` (client/src/utils/approvalCriteria.ts) cuts the
+    impact at the "Acceptance criteria:" heading for the Approvals tab, which
+    is the surface the gate is signed from, so a block appended after it is
+    invisible on exactly the surface it is for. That is why the unrerun gap and
+    the held-gate note both come first.
+    """
     lines = [f"Stage '{stage_name}' requires human sign-off before completion."]
     lines.append(f"What's being tested: {ticket.title}")
     if ticket.description.strip():
         lines.append(ticket.description.strip())
+    lines.extend(_unrerun_block(session, ticket, stage_key))
+    lines.extend(_held_note_block(session, ticket))
     lines.extend(gate_criteria_lines(session, ticket))
     return "\n".join(lines)
 
 
-def _with_held_note(session: Session, ticket: Ticket, impact: str) -> str:
-    """The impact, followed by the decisions that kept this gate from signing itself."""
+def _unrerun_block(session: Session, ticket: Ticket, stage_key: str) -> list[str]:
+    """The tests this stage's criteria check never reran, named by file, or nothing.
+
+    Read straight off the newest `CRITERIA_CHECKED` decision rather than
+    through `criteria_basis`, which returns None in precisely the cases a
+    *person* signs the gate (see `latest_criteria_check`). Nothing at all when
+    the check left nothing unrerun, and nothing for a gate stage that has no
+    check of its own: a report of no gap must not read as a gap report.
+    """
+    basis = latest_criteria_check(session, ticket, stage_key)
+    if basis is None or not basis.not_rerun_ids:
+        return []
+    return ["", unrerun_note(basis.not_rerun_ids), "", *unrerun_lines(basis.not_rerun_ids)]
+
+
+def _held_note_block(session: Session, ticket: Ticket) -> list[str]:
+    """The decisions that kept this gate from signing itself, or nothing."""
     note = held_gate_note(session, ticket)
-    return f"{impact}\n\n{note}" if note else impact
+    return ["", note] if note else []
 
 
 def create_workflow_gate_approval(
@@ -106,8 +133,7 @@ def create_workflow_gate_approval(
         title=title or f"Resolve {stage_name} exit actions",
         level="high" if ticket.priority == 1 else "medium",
         stage_key=stage_key,
-        impact=impact
-        or _with_held_note(session, ticket, build_gate_impact(session, ticket, stage_name)),
+        impact=impact or build_gate_impact(session, ticket, stage_name, stage_key=stage_key),
         checklist_json=json.dumps(checklist),
         tool_input_json=json.dumps(
             {

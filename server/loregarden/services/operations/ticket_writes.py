@@ -345,9 +345,15 @@ class TicketUpdateArgs(BaseModel):
     """With wait_reason: the ticket it is waiting for (UUID or external id). Makes the wait a
     ticket wait.
     """
+    waits_for_pr: str | None = None
+    """With wait_reason: the pull request it is waiting for, in any GitHub repository: its URL,
+    'owner/repo#91', or 'owner/repo@branch' when it is not open yet. Loregarden checks it, and
+    resumes the ticket when it merges. Makes the wait an external wait.
+    """
     wait_kind: str | None = Field(default=None, json_schema_extra=one_of(WaitKind))
     """With wait_reason: what it waits for. Defaults from what you give: 'date' with wake_at,
-    'ticket' with waits_for, else 'person'. 'external' is something outside loregarden.
+    'ticket' with waits_for, 'external' with waits_for_pr, else 'person'. 'external' is something
+    outside loregarden.
     """
     title: str | None = None
     """New ticket title."""
@@ -548,7 +554,7 @@ def _requested_wait(
     Any wait field without a reason is refused by `park_wait`, so a wake date
     sent alone is an error rather than silently dropped.
     """
-    named = (args.wait_reason, args.wake_at, args.waits_for, args.wait_kind)
+    named = (args.wait_reason, args.wake_at, args.waits_for, args.waits_for_pr, args.wait_kind)
     if all(value is None for value in named):
         return None
     target = (args.waits_for or "").strip()
@@ -558,6 +564,7 @@ def _requested_wait(
         kind=parse_wait_kind(kind) if kind else None,
         wake_at=args.wake_at,
         waits_for_ticket_id=resolver.resolve_ticket(ticket_id=target).id if target else None,
+        waits_for_pr=args.waits_for_pr,
         parking_ticket_id=ticket.id,
     )
 

@@ -1,3 +1,4 @@
+from datetime import timedelta
 from unittest import mock
 
 from loregarden.models.domain import (
@@ -10,8 +11,10 @@ from loregarden.models.domain import (
     Ticket,
     TicketState,
 )
+from loregarden.models.domain.enums import utcnow
 from loregarden.services.block_settlement import AGENT_ASKED_FOR_A_PERSON
 from loregarden.services.builtin_orchestrator import BuiltinOrchestrator
+from loregarden.services.chat_turn_survival import PID_RECORD_WINDOW_SECONDS
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.orchestration_profile import OrchestrationProfile
@@ -101,6 +104,10 @@ def test_interrupted_triage_turn_replies_instead_of_blocking_the_ticket(isolated
 
         user_message, run = start_triage_run(session, ticket, "what is the state here?")
         run.status = RunStatus.RUNNING
+        # A restart leaves the turn with no agent and older than the spawn
+        # window; inside it an absent pid is not evidence of death, and the
+        # reaper spares the turn (lg-carry-product-3523).
+        run.started_at = utcnow() - timedelta(seconds=PID_RECORD_WINDOW_SECONDS + 1)
         session.add(run)
         session.commit()
 
@@ -147,7 +154,9 @@ def test_interrupted_home_chat_triage_run_fails_without_triage_message(isolated_
             agent_id=TRIAGE_AGENT_ID,
             stage_key=HOME_CHAT_STAGE_KEY,
             status=RunStatus.RUNNING,
-            started_at=datetime.now(timezone.utc),
+            started_at=(
+                datetime.now(timezone.utc) - timedelta(seconds=PID_RECORD_WINDOW_SECONDS + 1)
+            ),
         )
         session.add(stuck)
         session.commit()

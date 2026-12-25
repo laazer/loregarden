@@ -28,6 +28,7 @@ function dated(id: string, wakeOn: string | null, wakeAt: string): WaitingRow {
       wake_at: wakeAt,
       wake_on: wakeOn,
       waits_for: null,
+      pull_request: null,
       created_at: "2026-12-22T00:00:00+00:00",
       overdue: false,
     },

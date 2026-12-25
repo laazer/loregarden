@@ -592,6 +592,7 @@ def _admit_named_start(
             stage_key=stage_key or ticket.workflow_stage_key,
             ignore_prerequisites=ignore_prerequisites,
             actor="operator",
+            by_person=True,
         )
     except DependencyHold as hold:
         # 409, as for the retry budget: the identical request with

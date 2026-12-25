@@ -251,7 +251,13 @@ EXIT_USAGE=2
 started_file="${TMPDIR:-/tmp}/lg-capacity-$$-started"
 trap 'rm -f "$started_file"' EXIT
 
-at_terminal() { [ -t 0 ]; }
+# A person is here only when they can both answer the prompt and read it. git and
+# lefthook attach /dev/tty to a hook's stdin whenever the session has a controlling
+# terminal — including an agent's `git push`, whose output goes to a pipe nobody is
+# watching. Checking stdin alone made such a push block on an unanswerable prompt
+# until it was killed: 13h on two pushes before anyone looked. stderr carries the
+# prompt, so requiring it too is the same question as "can they see what I asked?".
+at_terminal() { [ -t 0 ] && [ -t 2 ]; }
 
 # When the current run of ledger failures began; empty while there is none.
 failing_since=""

@@ -112,6 +112,12 @@ CENSUS: dict[str, Writer] = {
         StageStatus.PENDING,
         "a blocked_kind=tickets hold clears blocking_issues and block_kind, stage PENDING",
     ),
+    "services/pull_request_park.py::park_on_reported_pull_requests": Writer(
+        REENTERED,
+        1,
+        StageStatus.PENDING,
+        "a blocked_kind=tickets wait on a pull request clears both, stage PENDING, ticket PARKED",
+    ),
     "services/requeue.py::requeue_stage": Writer(
         CLOSES_THE_CARD,
         1,
@@ -264,10 +270,10 @@ def test_every_blocking_issues_writer_is_classified():
 
 
 def test_the_census_counts_what_the_grep_counts():
-    """Twenty-nine sites, so a reader can check this against the artifact and
+    """Thirty sites, so a reader can check this against the artifact and
     against `grep -rn 'blocking_issues *= *\"\"' server/loregarden` by hand."""
-    assert sum(writers_in(SOURCE_ROOT).values()) == 29
-    assert sum(w.count for w in CENSUS.values()) == 29
+    assert sum(writers_in(SOURCE_ROOT).values()) == 30
+    assert sum(w.count for w in CENSUS.values()) == 30
 
 
 def test_the_two_writers_ac11_names_are_the_detector_s_to_catch():
