@@ -128,6 +128,7 @@ def normalize_update_ticket_args(
         "wait_reason",
         "wake_at",
         "waits_for",
+        "waits_for_pr",
         "wait_kind",
     ):
         if args.get(field) is not None:
