@@ -55,6 +55,12 @@ from tests.worktree_helpers import git
 #: A pid no process of this test run has: the server that was mid-publish.
 DEAD_PID = 2**22 + 17
 
+#: A pid that is alive and is not this process's. A fabricated row carrying
+#: *our own* pid is the wedged row `tree_publish_claims` now steals — this
+#: process knows it is publishing nothing — so a test that means "another live
+#: process holds it" has to say so with a pid that is really another process's.
+LIVE_OTHER_PID = os.getppid()
+
 #: Push only. The PR and merge steps need `gh` and the queue, and neither is
 #: what the lock is about.
 PUSH_ONLY = {"commit": True, "push": True, "open_pr": False}
@@ -199,7 +205,7 @@ def test_two_concurrent_landings_for_one_ticket_cut_one_publish_commit(
 def test_the_refusal_names_the_holder_and_when_it_started(session, workspace, repo, tree):
     """AC1. The two facts a person needs to tell a wedged claim from a live one."""
     ms, _, _ = tree
-    held = TreePublishClaim(root_id=ms.id, workspace_id=workspace.id, server_pid=os.getpid())
+    held = TreePublishClaim(root_id=ms.id, workspace_id=workspace.id, server_pid=LIVE_OTHER_PID)
     session.add(held)
     session.commit()
     session.refresh(held)
@@ -207,7 +213,7 @@ def test_the_refusal_names_the_holder_and_when_it_started(session, workspace, re
     outcome = publish_and_settle(session, ms, workspace)
 
     assert outcome.ok and outcome.skipped
-    assert str(os.getpid()) in outcome.detail
+    assert str(LIVE_OTHER_PID) in outcome.detail
     assert _names_started_at(outcome.detail, held.started_at), outcome.detail
 
 
@@ -305,13 +311,15 @@ def test_a_claim_whose_pid_is_alive_is_never_stolen(session, workspace, tree):
     steal test above and reopens the whole defect.
     """
     ms, _, _ = tree
-    session.add(TreePublishClaim(root_id=ms.id, workspace_id=workspace.id, server_pid=os.getpid()))
+    session.add(
+        TreePublishClaim(root_id=ms.id, workspace_id=workspace.id, server_pid=LIVE_OTHER_PID)
+    )
     session.commit()
 
     refused = write_claim(session, ms.id, workspace.id)
 
     assert refused is not None, "a live holder's claim was taken anyway"
-    assert refused.pid == os.getpid()
+    assert refused.pid == LIVE_OTHER_PID
     assert len(_claims(session)) == 1, "the live holder's row was replaced"
 
 
@@ -340,7 +348,7 @@ def test_a_refused_take_writes_nothing(session, workspace, tree):
     that refuses *after* touching `started_at` reports zero seconds every time.
     """
     ms, _, _ = tree
-    held = TreePublishClaim(root_id=ms.id, workspace_id=workspace.id, server_pid=os.getpid())
+    held = TreePublishClaim(root_id=ms.id, workspace_id=workspace.id, server_pid=LIVE_OTHER_PID)
     session.add(held)
     session.commit()
     session.refresh(held)
@@ -350,7 +358,7 @@ def test_a_refused_take_writes_nothing(session, workspace, tree):
 
     [row] = _claims(session)
     assert row.started_at == before
-    assert row.server_pid == os.getpid()
+    assert row.server_pid == LIVE_OTHER_PID
 
 
 def test_a_take_that_loses_the_insert_race_is_refused_not_raised(session, workspace, tree, repo):
@@ -371,13 +379,20 @@ def test_a_take_that_loses_the_insert_race_is_refused_not_raised(session, worksp
     other_pid = os.getpid()
 
     def competing_take():
-        """The other landing's take lands between our read and our insert."""
-        with Session(session.get_bind()) as other:
+        """The other landing's take lands between our read and our insert.
+
+        It goes through `write_claim`, not a hand-built row: the take is also
+        what records the publish as running in this process, and a row planted
+        behind that record is the wedged row the steal is meant to clear.
+        `getpid` is restored for the inner take, which would otherwise re-enter
+        this side effect.
+        """
+        with (
+            mock.patch.object(tree_publish_claims_module.os, "getpid", return_value=other_pid),
+            Session(session.get_bind()) as other,
+        ):
             if other.get(TreePublishClaim, ms.id) is None:
-                other.add(
-                    TreePublishClaim(root_id=ms.id, workspace_id=workspace.id, server_pid=other_pid)
-                )
-                other.commit()
+                assert write_claim(other, ms.id, workspace.id) is None, "the winner was refused"
         return other_pid
 
     with mock.patch.object(tree_publish_claims_module.os, "getpid", side_effect=competing_take):

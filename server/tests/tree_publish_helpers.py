@@ -17,6 +17,7 @@ from loregarden.models.domain import (
 from loregarden.services import (
     base_delivery,
     publish_cards,
+    tree_publish_claims,
     tree_publish_scheduler,
     unpublished_trees,
 )
@@ -140,6 +141,7 @@ def clear_process_state() -> None:
     publish_cards._CARD_TIPS.clear()
     tree_publish_scheduler._IN_FLIGHT.clear()
     tree_publish_scheduler._AGAIN.clear()
+    tree_publish_claims._HELD_HERE.clear()
 
 
 def pending_publish_cards(session: Session, root: Ticket) -> list[Approval]:

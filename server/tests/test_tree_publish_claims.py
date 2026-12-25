@@ -212,3 +212,71 @@ def test_a_claim_stolen_from_a_dead_server_is_gone_for_every_session(session, wo
 
     with Session(session.get_bind()) as other:
         assert other.get(TreePublishClaim, ms.id) is None
+
+
+def test_a_claim_this_process_left_behind_is_stolen_rather_than_refusing_every_landing(
+    session, workspace, repo, caplog
+):
+    """2026-12-25: nine `lg-carry-product-817` landings in a row cut nothing.
+
+    Each was refused `ok=True, skipped=True` naming "pid 17754, started
+    14:11:16" — which was uvicorn, this server itself, hours older than the
+    time on the row. The publish that took the row had ended without dropping
+    it (`_release_the_tree`'s rollback arm, or a failure between the take and
+    the drop), and `pid_alive` on the *server's* pid can only ever say yes, so
+    the tree was wedged for the life of the process. Inside this process the
+    question is answerable, so it is asked.
+    """
+    ms, _, _ = landed_tree(session, workspace, repo)
+    session.add(TreePublishClaim(root_id=ms.id, workspace_id=workspace.id, server_pid=os.getpid()))
+    session.commit()
+    assert not tree_publish_claims.held_here(ms.id), "no publish of this tree runs here"
+
+    with caplog.at_level(logging.WARNING, logger=tree_publish_claims.__name__):
+        assert write_claim(session, ms.id, workspace.id) is None, "the stale row is not a holder"
+
+    [line] = [r for r in caplog.records if "outlived its publish" in r.getMessage()]
+    assert str(os.getpid()) in line.getMessage()
+    assert tree_publish_claims.held_here(ms.id), "the retake is this process's claim now"
+
+
+def test_a_publish_running_here_still_refuses_a_second_landing_of_the_same_tree(
+    session, workspace, repo
+):
+    """The steal above must not reopen the race the lock exists for (lg-milestone-that-3350)."""
+    ms, _, _ = landed_tree(session, workspace, repo)
+    assert write_claim(session, ms.id, workspace.id) is None
+
+    held = write_claim(session, ms.id, workspace.id)
+
+    assert held is not None
+    assert held.pid == os.getpid()
+    assert "already running under pid" in held.detail
+
+
+def test_a_drop_the_database_refuses_still_frees_the_tree_for_the_next_landing(
+    session, workspace, repo
+):
+    """The row may survive the drop; the refusal must not."""
+    ms, _, _ = landed_tree(session, workspace, repo)
+    assert write_claim(session, ms.id, workspace.id) is None
+
+    with mock.patch.object(session, "delete", side_effect=RuntimeError("database is locked")):
+        with pytest.raises(RuntimeError, match="database is locked"):
+            tree_publish_claims.drop_claim(session, ms.id)
+
+    assert not tree_publish_claims.held_here(ms.id)
+    assert write_claim(session, ms.id, workspace.id) is None, "the surviving row is stealable"
+
+
+def test_a_claim_a_finished_publish_left_does_not_hold_this_process_reload(
+    session, workspace, repo
+):
+    """The row's pid is this server's, so only the in-process record can tell it is stale."""
+    ms, _, _ = landed_tree(session, workspace, repo)
+    session.add(TreePublishClaim(root_id=ms.id, workspace_id=workspace.id, server_pid=os.getpid()))
+    session.commit()
+
+    assert claims_here(session) == []
+    readiness = evaluate_reload_readiness(session, workspace_slug=workspace.slug)
+    assert "tree_publishes" not in readiness["blockers"]
