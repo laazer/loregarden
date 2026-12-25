@@ -309,6 +309,24 @@ describe("Hive asset inventory — ATTRIBUTION.md, both directions (C1, C6, R1, 
     expect([...new Set(stale)].sort()).toEqual([]);
   });
 
+  it("states the real licence for officeplace/scenery.png — a LimeZu tile bake, not project art", () => {
+    // AC1 asks for "a source and a licence", which a WRONG row does not supply. scenery.png
+    // is written by `scripts/hive/bake_office_scenery.py`, which composites munder-difflin's
+    // `office-tileset.png` / `a5-office-floors-walls.png` / `interiors.png` — the same LimeZu
+    // tilesets, non-commercial only, whose 40 crops this ticket deleted. The image is a
+    // 544x352 = 34x22 bake at 16px tiles and visibly carries the deleted desk, chair,
+    // monitor, plant and vending props. Claiming it as "Generated for this project" asserts
+    // a licence this repository does not hold, in the public tree this ticket exists to clean.
+    const row = TREE.attribution
+      .split("\n")
+      .find((line) => line.includes("`scenery.png`") || line.includes("`officeplace/scenery.png`"));
+    expect(row).toBeDefined();
+    const text = (row as string).toLowerCase();
+    expect(text).toContain("limezu");
+    expect(text).toContain("non-commercial");
+    expect(text).not.toContain("generated for this project");
+  });
+
   it("states a licence for the third-party spritesheet, explicitly as unknown", () => {
     // AC1 permits "unknown" but not silence: the file is JPEG data under a .png name with
     // no recorded source, and an entry that omits the licence column reads as licensed.
