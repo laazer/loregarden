@@ -62,7 +62,10 @@ from loregarden.services.orchestration_profile import (
     RetryBudgetConfig,
     resolve_orchestration_profile,
 )
-from loregarden.services.runs.run_lease import agent_run_lease_expired, run_has_renewer
+from loregarden.services.runs.run_lease import (
+    agent_run_lease_expired,
+    run_has_local_supervisor,
+)
 from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
 from pydantic import BaseModel
 from sqlmodel import Session, select
@@ -130,14 +133,21 @@ class StageDispatchDecision(BaseModel):
 #: How long a RUNNING run whose kind has no lease renewer may go unheard from
 #: before it stops counting as evidence that a dispatch pass is in flight.
 #:
-#: `run_lease` deliberately never judges such a run — see `run_has_renewer` —
-#: and that is right for *reaping*, where a false expiry kills live work. It is
-#: wrong for grouping: an unjudgeable run held `dispatch_pass_open` True
-#: forever, so every dispatch of the stage it stranded was neither checked nor
-#: counted. The budget therefore asks a weaker question with a ceiling of its
-#: own. Generous against a real stage (hours, not the ten-minute lease), because
-#: overshooting only delays a refusal, while undershooting would charge each
-#: member of an externally-harnessed parallel pass separately.
+#: `run_lease` used to refuse to judge such a run at all, and that was right for
+#: *reaping*, where a false expiry kills live work. It was wrong for grouping: an
+#: unjudgeable run held `dispatch_pass_open` True forever, so every dispatch of
+#: the stage it stranded was neither checked nor counted. The budget therefore
+#: asks a weaker question with a ceiling of its own. Generous against a real
+#: stage (hours, not the ten-minute lease), because overshooting only delays a
+#: refusal, while undershooting would charge each member of an
+#: externally-harnessed parallel pass separately.
+#:
+#: Since lg-carry-product-3507 gave the externally-harnessed kind its own
+#: two-hour lease, this ceiling sits ABOVE it and is a backstop rather than the
+#: only answer: such a run is already judged non-live at two hours by the lease
+#: check below. It is kept, at this length, for the kind this question will meet
+#: next — any future run kind with no local supervisor and no lease of its own —
+#: rather than leaving the weaker question with no ceiling again.
 NO_RENEWER_DISPATCH_CEILING = timedelta(hours=6)
 
 
@@ -697,23 +707,25 @@ def _is_live_dispatch_evidence(session: Session, run: AgentRun) -> bool:
     """Whether this run is live enough to prove a dispatch pass is in flight.
 
     A stricter question than "should this run be reaped?", and deliberately not
-    the same one. `agent_run_lease_expired` fails closed for a kind with no
-    renewer (`run_lease.run_has_renewer`: an externally-harnessed run has none),
-    which is correct for reaping — a false expiry would kill work an agent is
-    still doing — but reading "not judgeable" as "in flight" made a stranded
-    external run an unbounded, uncounted bypass: `dispatch_pass_open` stayed
-    True forever, so every later dispatch of that stage was neither checked nor
+    the same one. `agent_run_lease_expired` used to fail closed for a kind with
+    no renewer — an externally-harnessed run had none — which was correct for
+    reaping, but reading "not judgeable" as "in flight" made a stranded external
+    run an unbounded, uncounted bypass: `dispatch_pass_open` stayed True
+    forever, so every later dispatch of that stage was neither checked nor
     recorded.
 
-    So the budget puts its own ceiling on the case `run_lease` will not judge,
-    rather than asking `run_lease` to change a policy that is right for it. A
-    recorded pid still settles the question outright, via the lease check, and
-    is not second-guessed here: a live process is evidence, however long it has
-    been quiet.
+    So the budget puts its own ceiling on a run with no local supervisor, rather
+    than asking `run_lease` to change a policy that is right for it.
+    lg-carry-product-3507 then gave the externally-harnessed kind a two-hour
+    lease, which the check below now applies — so for that kind this is a
+    backstop under a stricter answer, and `NO_RENEWER_DISPATCH_CEILING` says
+    why it stays. A recorded pid still settles the question outright, via the
+    lease check, and is not second-guessed here: a live process is evidence,
+    however long it has been quiet.
     """
     if agent_run_lease_expired(session, run):
         return False
-    if run_has_renewer(run) or run.handoff_pid is not None:
+    if run_has_local_supervisor(run) or run.handoff_pid is not None:
         return True
     stamp = run.last_seen_at or run.started_at or run.created_at
     if stamp is None:
