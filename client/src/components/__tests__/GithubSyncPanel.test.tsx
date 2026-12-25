@@ -168,7 +168,8 @@ it('shows the last background failure and prefills the saved import parent', asy
   renderModal();
 
   expect(await screen.findByText('Last background run failed: gh: not logged in')).toBeInTheDocument();
-  fireEvent.click(screen.getByRole('button', { name: 'Sync and import' }));
+  // The saved parent is applied by an effect after the settings render, so the label follows the error text.
+  fireEvent.click(await screen.findByRole('button', { name: 'Sync and import' }));
   await waitFor(() =>
     expect(mockedSync).toHaveBeenCalledWith('beta', { import_parent_ticket_id: 'saved-parent', import_label: '' }),
   );
