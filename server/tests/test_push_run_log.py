@@ -15,7 +15,10 @@ from tests.repo_paths import REPO_ROOT
 
 _SCRIPTS = REPO_ROOT / ".lefthook" / "scripts"
 _LOG_SCRIPT = _SCRIPTS / "push_run_log.py"
-_SCRUBBED_ENV = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE")}
+# LOREGARDEN_FULL_TESTS is scrubbed too: a full pre-push run sets it, and push_run_finish
+# reads it from the environment, so leaving it in would record every case as asked-for.
+_NOT_INHERITED = ("GIT_DIR", "GIT_WORK_TREE", "LOREGARDEN_FULL_TESTS")
+_SCRUBBED_ENV = {k: v for k, v in os.environ.items() if k not in _NOT_INHERITED}
 
 
 def _load():
