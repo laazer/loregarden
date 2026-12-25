@@ -30,10 +30,10 @@ from typing import Any
 import pytest
 import yaml
 from tests import toolchain, unavailable_register
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 
-TESTS = REPO_ROOT / "server" / "tests"
-CI = REPO_ROOT / ".github" / "workflows" / "ci.yml"
+TESTS = OWN_CHECKOUT_ROOT / "server" / "tests"
+CI = OWN_CHECKOUT_ROOT / ".github" / "workflows" / "ci.yml"
 
 #: The eight sites expect mode covers, by file and tool. Line numbers are
 #: deliberately absent: two of them drifted between the ticket's two plans, and

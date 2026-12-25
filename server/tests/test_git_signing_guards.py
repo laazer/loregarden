@@ -17,9 +17,9 @@ from unittest import mock
 import pytest
 from loregarden.services.git.git_subprocess import scrubbed_git_env
 from tests import toolchain
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 
-_ROOT = REPO_ROOT
+_ROOT = OWN_CHECKOUT_ROOT
 _GUARD = _ROOT / ".claude" / "hooks" / "git_signing_guard.py"
 _GATE = _ROOT / ".lefthook" / "scripts" / "signed-commits.sh"
 _spec = importlib.util.spec_from_file_location("git_signing_guard", _GUARD)

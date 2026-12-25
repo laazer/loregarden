@@ -32,7 +32,7 @@ from types import ModuleType, SimpleNamespace
 import pytest
 from loregarden.services.gates import gate_tree_guard
 from tests import toolchain, unavailable_register
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 
 #: D1's budget. Not a style preference: the row ellipsises past it.
 FIRST_LINE_CHARS = 140
@@ -75,7 +75,7 @@ NEXT_ACT = re.compile(
     r"\b(re-?run|install|unset|set|review|read|check|finish|abort|wait|leave|see)\b", re.I
 )
 
-SCRIPTS = REPO_ROOT / ".github" / "scripts"
+SCRIPTS = OWN_CHECKOUT_ROOT / ".github" / "scripts"
 
 
 def _load(path: Path) -> ModuleType:
@@ -234,7 +234,7 @@ def test_the_contended_verdict_opens_within_the_row_however_many_wrote_the_tree(
 def test_the_contended_verdict_names_no_more_files_than_the_guard_already_does():
     """D4 reuses `_NAMED = 12` rather than arguing a second number."""
     source = (
-        REPO_ROOT / "server" / "loregarden" / "services" / "gates" / "gate_tree_guard.py"
+        OWN_CHECKOUT_ROOT / "server" / "loregarden" / "services" / "gates" / "gate_tree_guard.py"
     ).read_text(encoding="utf-8")
 
     assert source.count("_NAMED") >= 2, "the contended path must reuse the existing cap"
@@ -312,7 +312,7 @@ def test_the_per_site_could_not_run_line_opens_within_the_row():
 
 def test_the_judge_could_not_run_line_opens_within_the_row(tmp_path, monkeypatch):
     """A5.1. `judge_test_run._judge`'s new runner-exit-69 branch is a message the change adds."""
-    judge = _load(REPO_ROOT / ".lefthook" / "scripts" / "judge_test_run.py")
+    judge = _load(OWN_CHECKOUT_ROOT / ".lefthook" / "scripts" / "judge_test_run.py")
     count = tmp_path / "count.json"
     count.write_text('{"count": 42}', encoding="utf-8")
     monkeypatch.setenv(judge.COUNT_ENV, str(count))
@@ -496,7 +496,7 @@ def test_no_message_is_printed_from_a_literal_the_enumeration_cannot_see(relativ
     This is the check that would have caught both escaped strings at the moment
     they were written, rather than at verify.
     """
-    path = REPO_ROOT / relative
+    path = OWN_CHECKOUT_ROOT / relative
     arguments = _printed_arguments(path, functions)
 
     assert arguments, f"{path}: no print() found, so this check examined nothing"
@@ -513,7 +513,7 @@ def test_the_judges_added_message_is_a_named_constant_within_the_row():
     Its older siblings on the same surface are 219 and 249 characters and are
     not this change's to fix; the line this change adds is.
     """
-    judge = _load(REPO_ROOT / ".lefthook" / "scripts" / "judge_test_run.py")
+    judge = _load(OWN_CHECKOUT_ROOT / ".lefthook" / "scripts" / "judge_test_run.py")
     rendered = _rendered(judge.COULD_NOT_RUN_LINE)
     first = rendered.splitlines()[0]
 

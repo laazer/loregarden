@@ -22,10 +22,10 @@ from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 
-CLIENT_MODULES = REPO_ROOT / "client" / "node_modules"
-DEV_VENV = REPO_ROOT / "server" / ".venv"
+CLIENT_MODULES = OWN_CHECKOUT_ROOT / "client" / "node_modules"
+DEV_VENV = OWN_CHECKOUT_ROOT / "server" / ".venv"
 
 NPM_CI = "run `npm ci` in client/"
 UV_SYNC = "run `uv sync --extra dev` in server/"

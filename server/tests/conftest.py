@@ -56,7 +56,7 @@ from tests.db_templates import (
 )
 from tests.memory_guard import forbidden_memory_roots, reject_if_forbidden
 from tests.prod_shape_templates import ProdShapeTemplate, build_prod_shape_template
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 from tests.repo_templates import from_template, set_template_root, settle_template
 from tests.shared_builds import register as register_shared_builds
 from tests.slow_test_ceiling import register as register_slow_test_ceiling
@@ -78,7 +78,7 @@ os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
 write_lock_hold.REFUSE_SLOW_WORK = True
 
 _RECEIPTS = importlib.util.spec_from_file_location(
-    "pass_receipt", REPO_ROOT / ".lefthook" / "scripts" / "pass_receipt.py"
+    "pass_receipt", OWN_CHECKOUT_ROOT / ".lefthook" / "scripts" / "pass_receipt.py"
 )
 pass_receipt = importlib.util.module_from_spec(_RECEIPTS)
 _RECEIPTS.loader.exec_module(pass_receipt)
@@ -112,7 +112,7 @@ def pytest_configure(config):
     # a full run that went on for another 28 minutes.
     os.environ.pop(PROGRESS_ENV, None)
     recorder = pass_receipt.recorder_for(
-        config, repo=REPO_ROOT, package=Path(loregarden.__file__).resolve()
+        config, repo=OWN_CHECKOUT_ROOT, package=Path(loregarden.__file__).resolve()
     )
     if recorder is not None:
         config.pluginmanager.register(recorder, "pass_receipt")

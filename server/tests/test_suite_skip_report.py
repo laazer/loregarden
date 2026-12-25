@@ -24,10 +24,10 @@ from types import ModuleType
 
 import pytest
 import yaml
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 
-SCRIPTS = REPO_ROOT / ".github" / "scripts"
-CI = REPO_ROOT / ".github" / "workflows" / "ci.yml"
+SCRIPTS = OWN_CHECKOUT_ROOT / ".github" / "scripts"
+CI = OWN_CHECKOUT_ROOT / ".github" / "workflows" / "ci.yml"
 SHARDS = 4
 
 
@@ -349,7 +349,7 @@ def test_ci_runs_the_skip_report(timing):
 def test_the_required_toolchain_check_says_it_is_not_the_whole_count():
     """A2.6. Two gates, one question: the narrow one must point at the one that answers it."""
     docstring = (
-        (REPO_ROOT / "server" / "tests" / "test_no_toolchain_skips.py")
+        (OWN_CHECKOUT_ROOT / "server" / "tests" / "test_no_toolchain_skips.py")
         .read_text(encoding="utf-8")
         .split('"""')[1]
     )

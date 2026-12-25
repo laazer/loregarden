@@ -24,10 +24,10 @@ from pathlib import Path
 from types import ModuleType
 
 import pytest
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 
-HOOKS = REPO_ROOT / ".lefthook" / "scripts"
-CI_SCRIPTS = REPO_ROOT / ".github" / "scripts"
+HOOKS = OWN_CHECKOUT_ROOT / ".lefthook" / "scripts"
+CI_SCRIPTS = OWN_CHECKOUT_ROOT / ".github" / "scripts"
 OUTCOME_SOURCE = HOOKS / "check_outcome.py"
 
 #: Every module expected to resolve the vocabulary from the one definition.
@@ -36,7 +36,7 @@ OUTCOME_SOURCE = HOOKS / "check_outcome.py"
 CONSUMERS = (
     HOOKS / "judge_test_run.py",
     CI_SCRIPTS / "suite_timing.py",
-    REPO_ROOT / "server" / "tests" / "unavailable_register.py",
+    OWN_CHECKOUT_ROOT / "server" / "tests" / "unavailable_register.py",
 )
 
 #: The four words, and no fifth. Spelled out here rather than read off the enum,
