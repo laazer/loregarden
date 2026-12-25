@@ -40,7 +40,7 @@ from loregarden.models.domain import (
 from loregarden.services import invariant_registry
 from loregarden.services.orchestrator_decisions import record_orchestrator_decision
 from sqlmodel import Session, select
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 from tests.source_ast import parse_path
 
 STAGE = "implement"
@@ -281,7 +281,7 @@ def test_the_invariant_names_a_guard_test_that_exists():
     this family named a test that was never written."""
     prevented_by = _invariant().prevented_by
     path, _, name = prevented_by.partition("::")
-    guard = REPO_ROOT / path
+    guard = OWN_CHECKOUT_ROOT / path
     assert guard.is_file(), prevented_by
     assert f"def {name}(" in guard.read_text(), prevented_by
 
@@ -336,7 +336,7 @@ def test_every_settlement_site_is_proven():
 
 
 def test_each_named_settlement_site_points_at_a_test_that_exists():
-    repo = REPO_ROOT
+    repo = OWN_CHECKOUT_ROOT
     for site, proof in SETTLEMENT_SITES.items():
         path, _, name = proof.partition("::")
         guard = repo / path
@@ -400,6 +400,15 @@ ARMERS: dict[str, str] = {
         "server/tests/test_block_repair_clears_the_block.py"
         "::test_a_repair_pass_behind_no_block_settles_nothing"
     ),
+    # A fourth, added by lg-carry-product-3506: a tree publish refused for a
+    # stale fix-coverage pointer arms the owning ticket's terminal stage. A done
+    # ticket is settled, so `stranded_resolver_tickets` excludes it and the
+    # periodic sweep never serves the pin — the refusal starts or queues the
+    # orchestration itself, which is what the named test proves.
+    "services/publish_refusal.py::_arm": (
+        "server/tests/test_publish_refusal.py"
+        "::test_the_armed_turn_is_taken_up_rather_than_left_standing"
+    ),
 }
 
 
@@ -421,7 +430,7 @@ def test_every_armer_of_a_repair_turn_is_proven():
 
 
 def test_each_named_armer_points_at_a_test_that_exists():
-    repo = REPO_ROOT
+    repo = OWN_CHECKOUT_ROOT
     for armer, proof in ARMERS.items():
         path, _, name = proof.partition("::")
         guard = repo / path
