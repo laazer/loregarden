@@ -18,6 +18,8 @@ export interface StatePatchDraft {
   waitReason: string;
   /** The day to look at it again, as yyyy-mm-dd, or "" for none. */
   wakeAt: string;
+  /** The pull request whose merge ends the wait, or "" for none. */
+  waitsForPr: string;
 }
 
 export interface StatePatch {
@@ -25,6 +27,7 @@ export interface StatePatch {
   auto_state?: boolean;
   wait_reason?: string;
   wake_at?: string;
+  waits_for_pr?: string;
   workflow_stage_key?: string;
   workflow_stage_status?: StageStatus;
   stage_updates?: Record<string, StageStatus>;
@@ -46,6 +49,7 @@ export function statePatch(draft: StatePatchDraft, original: StatePatchDraft): S
   if (isParking(draft, original)) {
     patch.wait_reason = draft.waitReason.trim();
     if (draft.wakeAt) patch.wake_at = draft.wakeAt;
+    if (draft.waitsForPr.trim()) patch.waits_for_pr = draft.waitsForPr.trim();
   }
   if (draft.workflowStageKey !== original.workflowStageKey) {
     patch.workflow_stage_key = draft.workflowStageKey;

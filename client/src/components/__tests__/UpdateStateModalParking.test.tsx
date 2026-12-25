@@ -95,11 +95,20 @@ describe("statePatch", () => {
     stageStatuses: {},
     waitReason: "",
     wakeAt: "",
+    waitsForPr: "",
   };
 
   it("leaves the wait out of a move to anything but parked", () => {
     const draft = { ...base, state: "in_progress" as const, waitReason: "stale text" };
     expect(statePatch(draft, base)).toEqual({ state: "in_progress", auto_state: false });
+  });
+
+  it("sends the pull request to wait for, and only when parking", () => {
+    const named = { ...base, waitReason: "Launcher fix", waitsForPr: " laazer/lore-eden#92 " };
+    expect(statePatch({ ...named, state: "parked" }, base)).toMatchObject({
+      waits_for_pr: "laazer/lore-eden#92",
+    });
+    expect(statePatch({ ...named, state: "in_progress" }, base)).not.toHaveProperty("waits_for_pr");
   });
 
   it("sends no wake date when none was picked", () => {

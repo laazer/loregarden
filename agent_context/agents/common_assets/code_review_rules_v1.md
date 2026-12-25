@@ -9,8 +9,22 @@ this file covers judgment and the reasons behind the rules.
 
 Review in a fixed order: **organization first** (boundaries, cohesion, DRY, does this
 belong here at all), **then best practices** (correctness, readability, naming, error
-handling, testability). Report **Critical → High → Medium**; omit Low. Flag tests that
-assert prose or logging text no spec requires, and require their removal.
+handling, testability). Flag tests that assert prose or logging text no spec requires,
+and require their removal.
+
+Four tiers, and what each is reported as. The right-hand columns are
+`stage_report.Finding`'s own fields; there is no separate severity field to set.
+
+| Tier | Reported as | Rule |
+|---|---|---|
+| Critical | `blocking: true` with `trigger`, `path`, `impact`, and `test` or `judgment` | rejects the stage; name the unmet criterion |
+| High | `blocking: true`, the same parts | rejects the stage |
+| Medium | `blocking: false` with a `disposition` | recorded; never rejects |
+| Low | **not reported at all** | skip the whole item. Do not downgrade it, and do not report it under another wording |
+
+The bottom row is the one that is read wrong: a Low re-framed as a Medium is a Low that
+cost a real finding and rejected nothing. Each review lane's prompt carries this table
+again, with that lane's finding budget and the gates whose coverage it must not re-report.
 
 A reject needs a named unmet acceptance criterion. A genuine defect no criterion covers
 is a new ticket, filed and named in a passing report.
@@ -91,9 +105,10 @@ Loregarden-only client gates:
   `var(--…)` or `color-mix(in srgb, var(--ac) 30%, transparent)`), no
   `prefers-color-scheme`. Waive with `theme-ok:`.
 - **`ts-motion`**: animate `transform` and `opacity`, never layout properties or
-  `transition: all`; UI durations of 400ms or less use `--t-fast`/`--t-med`/`--t-slow`/
-  `--t-stagger` and `--ease-out`. Motion in JS must check `prefers-reduced-motion` itself.
-  Waive with `motion-ok:`.
+  `transition: all`; a UI duration comes from `--t-fast`/`--t-med`/`--t-slow`/
+  `--t-stagger` with `--ease-out`, and the gate prints its own ceiling above which a
+  duration is an ambient loop rather than a UI transition. Motion in JS must check
+  `prefers-reduced-motion` itself. Waive with `motion-ok:`.
 - **`ts-text-overflow`**: data (`{ticket.title}`, a template, a call) never sits in a box
   that cannot shrink (`flex: none` in a row) or wrap (`nowrap`) unless it clips with
   `overflow: hidden` + `text-overflow: ellipsis` (and a `title`), scrolls, or has a width

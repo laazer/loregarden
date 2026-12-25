@@ -35,7 +35,7 @@ from loregarden.models.domain import Ticket, TicketDependency, TicketState, Work
 from loregarden.models.domain.block_kinds import BlockKind
 from loregarden.models.domain.enums import comparable_utc
 from loregarden.models.domain.status_groups import CLOSED_TICKET_STATES
-from loregarden.models.domain.wait_tables import TicketWait, WaitKind
+from loregarden.models.domain.wait_tables import AwaitedPullRequestState, TicketWait, WaitKind
 from loregarden.services.operator_questions import (
     open_workspace_questions,
     question_meta,
@@ -92,6 +92,28 @@ def wake_on(value: datetime) -> str | None:
     return day.isoformat() if day else None
 
 
+def _undated_group(wait: TicketWait) -> WaitingGroup:
+    """Who can move an undated wait. A pull request closed without merging will
+    not arrive, so it is the person's."""
+    if wait.pr_state is AwaitedPullRequestState.CLOSED:
+        return WaitingGroup.YOU
+    return _UNDATED_GROUP[wait.kind]
+
+
+def _pull_request(wait: TicketWait) -> dict[str, str | None] | None:
+    """The pull request a wait names and what GitHub last said of it; None for none."""
+    if not wait.waits_for_pr:
+        return None
+    return {
+        "ref": wait.waits_for_pr,
+        "state": wait.pr_state.value if wait.pr_state else None,
+        "url": wait.pr_url,
+        "title": wait.pr_title,
+        "detail": wait.pr_detail,
+        "checked_at": _instant(wait.pr_checked_at) if wait.pr_checked_at else None,
+    }
+
+
 def _wait_row(wait: TicketWait, ticket: Ticket, awaited: Ticket | None, now: datetime) -> dict:
     due = wait.wake_at is not None and wake_has_arrived(wait.wake_at, now)
     return {
@@ -106,6 +128,7 @@ def _wait_row(wait: TicketWait, ticket: Ticket, awaited: Ticket | None, now: dat
             "wake_at": _instant(wait.wake_at) if wait.wake_at else None,
             "wake_on": wake_on(wait.wake_at) if wait.wake_at else None,
             "waits_for": _ref(awaited) if awaited else None,
+            "pull_request": _pull_request(wait),
             "created_at": _instant(wait.created_at),
             "overdue": due,
         },
@@ -182,7 +205,7 @@ def waiting_board(
         if wait.wake_at is not None:
             dated.append(row)
         else:
-            groups[_UNDATED_GROUP[wait.kind]].append(row)
+            groups[_undated_group(wait)].append(row)
 
     for ticket in _blocked(session, workspace.id):
         if ticket.block_kind is None:  # the query selects only _BLOCK_GROUP's kinds

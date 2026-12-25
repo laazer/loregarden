@@ -46,7 +46,6 @@ integration branch first, so they are what gets pushed (`root_integration_sync`)
 
 from __future__ import annotations
 
-import json
 import logging
 import re
 from dataclasses import dataclass, replace
@@ -54,8 +53,6 @@ from pathlib import Path
 
 from loregarden.core.event_bus import event_bus
 from loregarden.models.domain import (
-    Artifact,
-    ArtifactKind,
     EventType,
     MergeQueueAdmission,
     Ticket,
@@ -93,6 +90,17 @@ from loregarden.services.land_verification import VerifyOutcome, land_verifier
 from loregarden.services.landing_state import land
 from loregarden.services.orchestration_profile import GitAutomationConfig
 from loregarden.services.publish_ref import publish_ref_for
+from loregarden.services.publish_refusal import (
+    FixCoverageRefusal,
+    StandingRefusal,
+    arm_record_turns,
+    coverage_inputs,
+    refusal_detail,
+    refusal_from,
+    remember_refusal,
+    standing_detail,
+    standing_refusal,
+)
 from loregarden.services.root_integration_sync import fold_root_branch
 from loregarden.services.target_branch import integration_branch_for, subtree_root
 from loregarden.services.tree_fix_section import tree_fix_section
@@ -125,6 +133,10 @@ class PublishOutcome:
     #: The chain step that failed (`push`, `open_pr`, `auto_merge`), or "" when
     #: the publish failed before the chain ran. Every step before it succeeded.
     failed_step: str = ""
+    #: Whose stale fix-coverage record refused this publish, when one did
+    #: (`publish_refusal`). The card is composed from this rather than from
+    #: `detail`, so it can name the ticket, the field and the value.
+    refusal: FixCoverageRefusal | None = None
 
 
 def publish_tree(session: Session, ticket: Ticket, workspace: Workspace) -> PublishOutcome:
@@ -197,6 +209,12 @@ def _publish(session: Session, ticket: Ticket, workspace: Workspace) -> PublishO
     )
     if nothing_new is not None:
         return nothing_new
+    inputs = coverage_inputs(session, ticket, workspace, branch=branch)
+    held = standing_refusal(
+        session, ticket, branch=branch, base_sha=base_sha, tip=tip, inputs=inputs
+    )
+    if held is not None:
+        return _refused_already(session, ticket, workspace, held, base=base)
     return _cut_and_publish(
         session,
         repo_root,
@@ -207,7 +225,41 @@ def _publish(session: Session, ticket: Ticket, workspace: Workspace) -> PublishO
         base=base,
         base_sha=base_sha,
         chain=chain,
+        inputs=inputs,
     )
+
+
+def _refused_already(
+    session: Session,
+    ticket: Ticket,
+    workspace: Workspace,
+    held: StandingRefusal,
+    *,
+    base: str,
+) -> PublishOutcome:
+    """Report a refusal that still stands, having cut nothing.
+
+    A failing fix-coverage check does not change its mind, so until one of
+    (base_sha, tip, inputs_digest) moves there is nothing a fresh candidate could
+    say that the last one did not. Seven cuts were taken on 2026-12-24 for one
+    answer. The turns are armed again, because the record is still unfixed and
+    the previous turn may have been spent or never consumed.
+    """
+    logger.info(
+        "Not cutting %s: its last cut %s was refused and nothing it depends on has moved",
+        held.branch,
+        held.tip[:12],
+    )
+    arm_record_turns(session, ticket, workspace, held.refusal, branch=held.branch)
+    failed = PublishOutcome(
+        ok=False,
+        branch=held.branch,
+        tip=held.tip,
+        detail=standing_detail(held),
+        refusal=held.refusal,
+    )
+    _emit(session, ticket, base, failed)
+    return failed
 
 
 def _cut_and_publish(
@@ -221,6 +273,7 @@ def _cut_and_publish(
     base: str,
     base_sha: str,
     chain: GitAutomationConfig,
+    inputs: str,
 ) -> PublishOutcome:
     """Cut the commit, verify it, and run the chain over it: the publish itself.
 
@@ -232,9 +285,19 @@ def _cut_and_publish(
     )
     record_cut(session, ticket.id, leased=prepared.leased, cut=prepared.subject.head)
     verdict = _verify_cut(session, ticket, workspace, prepared)
+    stale = _fix_coverage_refusal(
+        session,
+        ticket,
+        workspace,
+        verdict,
+        branch=branch,
+        base_sha=base_sha,
+        tip=tip,
+        inputs=inputs,
+    )
     refused = prepared.failure or _refusal(session, ticket, verdict, branch=branch)
     if refused:
-        failed = PublishOutcome(ok=False, branch=branch, tip=tip, detail=refused)
+        failed = PublishOutcome(ok=False, branch=branch, tip=tip, detail=refused, refusal=stale)
         _emit(session, ticket, base, failed)
         return failed
     superseded = _publish_ref_moved_past(
@@ -440,8 +503,26 @@ def _refresh_description(
     if "open_pr" not in enabled_steps(chain):
         return PublishOutcome(ok=True, branch=branch, tip=tip, skipped=True)
     base_sha, already_there, failure = _base_holding(repo_root, tip, base, chain)
-    if failure or already_there:
+    if failure:
         return PublishOutcome(ok=True, branch=branch, tip=tip, skipped=True, detail=failure)
+    if already_there:
+        # The same conclusion `_publish`'s own `already_there` arm reaches, and
+        # it owes the same record: the base has this tree's work, so its
+        # landings are written against the base commit carrying them. Returning
+        # a bare `skipped=True` here left every ticket in the tree reading
+        # "landed, not on main" with nothing that would ever change it —
+        # lor-what-new-65 sat there after its tree's publish merged as 786be473,
+        # because this arm, not the one below, is where a re-landed root lands
+        # once `landed_sha` already equals the tip (lg-carry-product-3394 again).
+        return _settled_on_base(
+            session,
+            ticket,
+            workspace,
+            branch=branch,
+            tip=tip,
+            base=base,
+            why=f"{base} already holds every commit of {branch}",
+        )
     prepared = _prepare(
         session, repo_root, ticket, branch=branch, base_sha=base_sha, tip=tip, config=chain
     )
@@ -558,66 +639,43 @@ def _refusal(
     if verdict is None or verdict[1].ok:
         return ""
     head, outcome = verdict
-    title = _file_verify_output(session, ticket, outcome, branch=branch, head=head)
-    failures = "".join(f"\n{line}" for line in _failure_lines(outcome.output))
-    return (
-        f"{branch} was not published: its cut {head[:12]} fails verification. {outcome.detail}"
-        f'{failures}\nFull output: the ticket\'s "{title}" artifact.'
-    )
+    return refusal_detail(session, ticket, outcome, branch=branch, head=head)
 
 
-#: A pytest summary line naming a test that failed or errored.
-_FAILURE_LINE = re.compile(r"^(FAILED|ERROR) \S")
-#: How many of them the card carries; the artifact has the rest.
-_CARD_FAILURE_LINES = 10
+def _fix_coverage_refusal(
+    session: Session,
+    ticket: Ticket,
+    workspace: Workspace,
+    verdict: tuple[str, VerifyOutcome] | None,
+    *,
+    branch: str,
+    base_sha: str,
+    tip: str,
+    inputs: str,
+) -> FixCoverageRefusal | None:
+    """Remember and route a refusal a done ticket's fix-coverage record caused.
 
-
-def _failure_lines(output: str) -> list[str]:
-    """The suite's FAILED/ERROR summary lines, which the card's excerpt never has.
-
-    `verdict.detail` is sized for a 200-character blocking issue and keeps the
-    output's tail only while it fits, so a suite whose last line is long (the
-    wall-time summary always is) leaves the card with the command and nothing
-    it said. The card has no such limit, and these lines are what a person acts on.
+    Recorded against (base_sha, tip, inputs_digest) so the next pass cuts
+    nothing while they hold, and routed to the ticket that owes each record —
+    both the things `publish_tree` did not do, and both already built for the
+    landing path (`publish_refusal`).
     """
-    stripped = (line.strip() for line in output.splitlines())
-    return [line for line in stripped if _FAILURE_LINE.match(line)][:_CARD_FAILURE_LINES]
-
-
-def _file_verify_output(
-    session: Session, ticket: Ticket, verdict: VerifyOutcome, *, branch: str, head: str
-) -> str:
-    """File the refused cut's full suite output on the root, and return its title.
-
-    The card carries `verdict.detail`, an excerpt sized for a blocking issue,
-    and on a long pytest run that excerpt can be the run's progress lines
-    rather than what failed. Before this, the output existed nowhere: the
-    land path files a receipt (`record_land_verification`) and this path filed
-    nothing, so `lg-carry-product-817`'s card said "the tests failed" six times
-    with no failing test to read. A `log`, not a `land_verification` receipt:
-    receipts are read as the ticket's LANDING verdicts (`landing_status`,
-    coverage), and a publish refusal is not a refused landing.
-    """
-    title = f"Publish verification output — {branch} @ {head[:12]}"
-    session.add(
-        Artifact(
-            ticket_id=ticket.id,
-            kind=ArtifactKind.LOG,
-            title=title,
-            content_json=json.dumps(
-                {
-                    "branch": branch,
-                    "candidate_sha": head,
-                    "outcome": verdict.outcome.value,
-                    "command": verdict.command,
-                    "exit_code": verdict.exit_code,
-                    "output": verdict.output,
-                }
-            ),
-        )
+    if verdict is None:
+        return None
+    stale = refusal_from(verdict[1])
+    if stale is None:
+        return None
+    remember_refusal(
+        session,
+        ticket,
+        branch=branch,
+        base_sha=base_sha,
+        tip=tip,
+        inputs=inputs,
+        refusal=stale,
     )
-    session.commit()
-    return title
+    arm_record_turns(session, ticket, workspace, stale, branch=branch)
+    return stale
 
 
 def _enqueue_into_queue(

@@ -22,6 +22,7 @@ from loregarden.models.domain.enums import utcnow
 from loregarden.models.domain.status_groups import IN_PROGRESS_RUN_STATUSES
 from loregarden.services.invariants import Invariant, Violation
 from loregarden.services.orchestration import OrchestrationService
+from loregarden.services.runs.external_lease import settle_external_run
 from loregarden.services.runs.run_detached_stop import stop_detached_process
 from sqlmodel import Session, col, select
 
@@ -85,7 +86,22 @@ def settle_stopped_runs(session: Session, violations: Sequence[Violation]) -> in
             continue
         # Never raises; refuses a pid it cannot vouch for.
         stop_detached_process(run)
-        orch.complete_run(run, status=RunStatus.CANCELLED, stderr=STOP_UNHONOURED_MESSAGE)
+        if run.external_harness is not None:
+            # A harness row reaches this repair whenever the settlement that set
+            # its cancel flag did not also settle it: `stop_with_orchestration`
+            # sets the flag first by design. Settling it bare would route its
+            # whole parallel stage off one lane, so it goes through the core.
+            # renew_lease=False: this repair exists because the run was asked to
+            # stop and did not, so nothing here vouches for its harness.
+            settle_external_run(
+                session,
+                run,
+                status=RunStatus.CANCELLED,
+                stderr=STOP_UNHONOURED_MESSAGE,
+                renew_lease=False,
+            )
+        else:
+            orch.complete_run(run, status=RunStatus.CANCELLED, stderr=STOP_UNHONOURED_MESSAGE)
         repaired += 1
     return repaired
 
