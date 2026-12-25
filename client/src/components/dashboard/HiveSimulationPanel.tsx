@@ -29,7 +29,7 @@ function FloorIcon() {
 /**
  * Hive tab panel.
  * Intentionally CSS-only (no Pixi) so the Dashboard critical path cannot hang
- * on WebGL init. Pixi scene code remains under hive/scene for a later opt-in.
+ * on WebGL init.
  */
 export function HiveSimulationPanel({ ticket }: { ticket: TicketDetail }) {
   const hiveSkin = resolveHiveSkinId(useUiStore((s) => s.hiveSkin));
