@@ -70,6 +70,11 @@ from loregarden.services.publish_cards import (
     pending_publish_cards,
     publish_card_title,
 )
+from loregarden.services.publish_refusal import (
+    clear_refusal,
+    count_refusal,
+    refusal_impact,
+)
 from loregarden.services.publish_tree import (
     PublishOutcome,
     publish_base,
@@ -309,6 +314,8 @@ def _publish_and_settle(session: Session, root: Ticket, workspace: Workspace) ->
     outcome = publish_tree(session, root, workspace)
     if outcome.ok:
         close_publish_card(session, root)
+        if outcome.branch:
+            clear_refusal(session, root, branch=outcome.branch)
         return outcome
     logger.warning(
         "Publishing %s for %s failed: %s", outcome.branch, root.external_id, outcome.detail
@@ -321,11 +328,7 @@ def report_publish_failure(session: Session, root: Ticket, outcome: PublishOutco
     """File the card, or refresh the pending one with the latest reason and action."""
     note_card_tip(root.id, outcome.tip)
     where, command = _what_failed(root, outcome)
-    impact = (
-        f"{where}\n\n{outcome.detail}\n\n"
-        "The next landing in this tree, or the root's completion, publishes again. This card "
-        "closes when one succeeds, or once the base holds the branch's work."
-    )
+    impact = _impact(session, root, outcome, where=where)
     action = PreparedAction(
         tier=HumanActionTier.MANUAL,
         attempted=f"Published {outcome.branch or 'the tree'} after a landing.",
@@ -334,8 +337,11 @@ def report_publish_failure(session: Session, root: Ticket, outcome: PublishOutco
     existing = pending_publish_cards(session, root)
     if existing:
         card = existing[0]
-        # The command follows the same outcome as the impact, so one check covers both.
-        if card.impact != impact:
+        # The command follows the same outcome as the impact, so one check covers
+        # both. A fix-coverage refusal always refreshes: its D4 count line changed
+        # by construction, and the ten cards of 2026-12-24 prove rendered-text
+        # equality never fires anyway — the cut sha and host reading vary.
+        if outcome.refusal is not None or card.impact != impact:
             card.impact = impact
             card.tool_name = command
             card.tool_input_json = action.model_dump_json()
@@ -364,6 +370,32 @@ def report_publish_failure(session: Session, root: Ticket, outcome: PublishOutco
         payload={"approval_id": card.id, "branch": outcome.branch},
     )
     return card
+
+
+def _impact(session: Session, root: Ticket, outcome: PublishOutcome, *, where: str) -> str:
+    """The card's body.
+
+    A fix-coverage refusal composes its own (`publish_refusal.refusal_impact`),
+    opening with the ticket that owes the fix, the field and the unresolvable
+    value — before the branch and the cut sha, which the operator already had.
+    Everything else keeps the chain-step wording it had.
+    """
+    if outcome.refusal is not None:
+        count, first_at = count_refusal(
+            session, root, branch=outcome.branch, refusal=outcome.refusal
+        )
+        return refusal_impact(
+            outcome.refusal,
+            branch=outcome.branch,
+            detail=outcome.detail,
+            count=count,
+            first_at=first_at,
+        )
+    return (
+        f"{where}\n\n{outcome.detail}\n\n"
+        "The next landing in this tree, or the root's completion, publishes again. This card "
+        "closes when one succeeds, or once the base holds the branch's work."
+    )
 
 
 def _what_failed(root: Ticket, outcome: PublishOutcome) -> tuple[str, str]:

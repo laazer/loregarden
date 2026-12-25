@@ -260,9 +260,14 @@ WALL_LIMIT=(python3 "$LEFTHOOK_SCRIPTS/wall_limit.py" --seconds "$TEST_WALL_LIMI
 # measured to need will fail, and it will fail inside whichever test was writing.
 # Say it here instead, with the volume, its free bytes and the reaper to run.
 # Unmeasured means no requirement, so this passes until a run has measured one.
+# Exits 69 (EX_UNAVAILABLE, gate_runner.GATE_EX_UNAVAILABLE), not 2: no test
+# ran, so this is a fact about the machine, not a verdict on the code. A 2 was
+# read as "the tests failed", and `landing_refused` stands a FAILED refusal
+# until a tip moves — so one full scratch volume wedged every later landing of
+# lg-carry-product-3506 at the same tips, with nothing a repair turn could fix.
 if ! bash "$LEFTHOOK_SCRIPTS/server_python.sh" "$LEFTHOOK_SCRIPTS/scratch_space.py" check \
   --repo "$ROOT" --path "${TMPDIR:-/tmp}"; then
-  exit 2
+  exit 69
 fi
 
 if [ -z "$TARGETS" ]; then
