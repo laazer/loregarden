@@ -13,13 +13,13 @@ const TAB_LABELS: Record<ArtifactTab, string> = {
   outputs: "Outputs",
   pr: "PR",
   approvals: "Approvals",
-  hive: "Hive",
+  agents: "Agents",
   chat: "Chat",
   monitor: "Monitor",
 };
 
 const MORE_HINTS: Partial<Record<ArtifactTab, string>> = {
-  hive: "The office floor, animated from this ticket's runs",
+  agents: "Every tool call this ticket's agents made, by station",
   monitor: "Workflow findings across every ticket",
 };
 
@@ -27,7 +27,7 @@ const MORE_HINTS: Partial<Record<ArtifactTab, string>> = {
  * The artifact pane's tab strip.
  *
  * Six tabs, each answering one question about the selected ticket; the two
- * views that are not about reading it (Hive, and the cross-ticket Monitor)
+ * views that are not about reading it (Agents, and the cross-ticket Monitor)
  * sit behind "More" so they stop competing with the ones that are. The More
  * menu lives outside the scrolling strip: an overflow container would clip it.
  *

@@ -269,7 +269,7 @@
     "title": "Retry stage timeout budgets"
    }
   ],
-  "agents_running": 1,
+  "agents_running": 2,
   "autopilot": true,
   "description": "Make the control plane safe to run a large multi-repo initiative, across every workspace that holds a piece of it.",
   "external_id": "init-make-control-2",

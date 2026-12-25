@@ -2,7 +2,7 @@
  "events_truncated": false,
  "kinds": [],
  "more_tickets": 0,
- "since": "2026-09-28T00:00:00Z",
+ "since": "2026-09-28T00:00:00+00:00",
  "tickets": [
   {
    "external_id": "blob-m10-31",
@@ -23,7 +23,7 @@
      "kind": "approval_requested"
     }
    ],
-   "last_event_at": "2026-09-28T00:00:00Z",
+   "last_event_at": "2026-09-28T00:00:00+00:00",
    "state": "backlog",
    "ticket_id": "06f4679f-0527-57ec-9a00-4ffb21c91930",
    "title": "Show gate outcomes on stage transitions"
@@ -47,7 +47,7 @@
      "kind": "approval_requested"
     }
    ],
-   "last_event_at": "2026-09-28T00:00:00Z",
+   "last_event_at": "2026-09-28T00:00:00+00:00",
    "state": "backlog",
    "ticket_id": "cd78bc74-c267-56c3-bacd-8041cbbf15ce",
    "title": "Show branch cleanup after a squash merge"
@@ -71,7 +71,7 @@
      "kind": "approval_requested"
     }
    ],
-   "last_event_at": "2026-09-28T00:00:00Z",
+   "last_event_at": "2026-09-28T00:00:00+00:00",
    "state": "backlog",
    "ticket_id": "4968cab2-9d56-5d50-a48f-631ecb8934d1",
    "title": "Retry docker capacity leases"
@@ -95,7 +95,7 @@
      "kind": "approval_requested"
     }
    ],
-   "last_event_at": "2026-09-28T00:00:00Z",
+   "last_event_at": "2026-09-28T00:00:00+00:00",
    "state": "done",
    "ticket_id": "b02569b7-f6d3-5541-a76a-73e6358214f5",
    "title": "Cache worktree isolation for chat turns"
@@ -119,7 +119,7 @@
      "kind": "approval_requested"
     }
    ],
-   "last_event_at": "2026-09-28T00:00:00Z",
+   "last_event_at": "2026-09-28T00:00:00+00:00",
    "state": "backlog",
    "ticket_id": "6aed74af-24d2-584b-866e-020e1b03db1f",
    "title": "Stop stage timeout budgets"
@@ -143,7 +143,7 @@
      "kind": "approval_requested"
     }
    ],
-   "last_event_at": "2026-09-28T00:00:00Z",
+   "last_event_at": "2026-09-28T00:00:00+00:00",
    "state": "done",
    "ticket_id": "ef6c60b0-d483-5361-875e-b584847debdc",
    "title": "Surface gate outcomes on stage transitions"
@@ -167,7 +167,7 @@
      "kind": "approval_requested"
     }
    ],
-   "last_event_at": "2026-09-28T00:00:00Z",
+   "last_event_at": "2026-09-28T00:00:00+00:00",
    "state": "done",
    "ticket_id": "7fd9def0-336b-5299-9c9e-127a4e37a477",
    "title": "Stop worktree isolation for chat turns"
@@ -186,7 +186,7 @@
      "kind": "approval_requested"
     }
    ],
-   "last_event_at": "2026-09-28T00:00:00Z",
+   "last_event_at": "2026-09-28T00:00:00+00:00",
    "state": "done",
    "ticket_id": "186e4304-1551-5b64-bca6-bd6cf2bf8aee",
    "title": "Make the queue board's stalled lane"
@@ -205,7 +205,7 @@
      "kind": "approval_requested"
     }
    ],
-   "last_event_at": "2026-09-28T00:00:00Z",
+   "last_event_at": "2026-09-28T00:00:00+00:00",
    "state": "backlog",
    "ticket_id": "2de340cb-70e3-5f5d-aefd-2adc4cd121ec",
    "title": "M10 \u2014 Split github issue two-way sync"
@@ -224,7 +224,7 @@
      "kind": "approval_requested"
     }
    ],
-   "last_event_at": "2026-09-28T00:00:00Z",
+   "last_event_at": "2026-09-28T00:00:00+00:00",
    "state": "done",
    "ticket_id": "5c924eaa-21e5-5b6e-ac56-1165b659e7c0",
    "title": "Fix docker capacity leases"
@@ -243,7 +243,7 @@
      "kind": "approval_requested"
     }
    ],
-   "last_event_at": "2026-09-28T00:00:00Z",
+   "last_event_at": "2026-09-28T00:00:00+00:00",
    "state": "done",
    "ticket_id": "ab3772ff-40bd-5e1b-bac3-0eb09bd813b0",
    "title": "Surface stage timeout budgets"
@@ -262,7 +262,7 @@
      "kind": "approval_requested"
     }
    ],
-   "last_event_at": "2026-09-28T00:00:00Z",
+   "last_event_at": "2026-09-28T00:00:00+00:00",
    "state": "backlog",
    "ticket_id": "e1010840-a0ff-585b-8c93-3b68431ed8b6",
    "title": "Cache memory recall ranking"
@@ -281,7 +281,7 @@
      "kind": "approval_requested"
     }
    ],
-   "last_event_at": "2026-09-28T00:00:00Z",
+   "last_event_at": "2026-09-28T00:00:00+00:00",
    "state": "backlog",
    "ticket_id": "96de7831-0577-5325-aa29-596a2ed50cce",
    "title": "Stop gate outcomes on stage transitions"

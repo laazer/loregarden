@@ -78,6 +78,16 @@ export interface ApprovalsListProps {
     isCollapsed: (workspaceSlug: string) => boolean;
     onToggle: (workspaceSlug: string) => void;
   };
+  /**
+   * Take focus on the card waiting on this ticket.
+   *
+   * For a caller that opened the list *about one run*: the Machine Floor's
+   * blocked and awaiting click-through, where an unfiltered drawer of 14
+   * pending approvals is not an action. A ticket id, not an approval id,
+   * because the Floor knows which run it clicked and not which card is
+   * holding it. Omitted elsewhere, which leaves focus where it was.
+   */
+  focusTicketId?: string | null;
 }
 
 /**
@@ -109,6 +119,7 @@ export function ApprovalsList({
   onInspect,
   onOpenReview,
   groupFolding,
+  focusTicketId = null,
 }: ApprovalsListProps) {
   const qc = useQueryClient();
   const [expandedApproval, setExpandedApproval] = useState<Approval | null>(null);
@@ -197,10 +208,21 @@ export function ApprovalsList({
   // One card, wherever it is rendered. Keyed by the approval's id and matched
   // to the in-flight mutation by the same id — never by position, which
   // grouping no longer agrees with.
+  // The one card the caller is asking for, if the server has one: the first on
+  // that ticket, by the ordering `lib/approvals` already decided. Never a
+  // fallback to the first card in the list — "here is your approval" over
+  // somebody else's is the defect the scoping exists to prevent.
+  const focusApprovalId =
+    focusTicketId === null || focusTicketId === ""
+      ? null
+      : (groups.flatMap((group) => group.approvals).find((a) => a.ticket_id === focusTicketId)
+          ?.id ?? null);
+
   const renderCard = (a: Approval) => (
     <ApprovalCard
       key={a.id}
       approval={a}
+      focusTitle={a.id === focusApprovalId}
       onApprove={(payload) => resolveApproval.mutate({ id: a.id, action: "approve", ...payload })}
       onRecheck={(payload) => resolveApproval.mutate({ id: a.id, action: "recheck", ...payload })}
       onReject={(payload) => resolveApproval.mutate({ id: a.id, action: "reject", ...payload })}
@@ -304,6 +326,14 @@ export interface PendingApprovalCount {
   /** How many are pending in scope. `0` during a cold failure: nothing is known to be waiting. */
   count: number;
   /**
+   * Whether the server has answered at all. `false` is "we have not asked yet",
+   * which is not the same as "nothing is waiting" — a caller that says "no
+   * approval is waiting for this run" has to wait for a real answer first.
+   */
+  answered: boolean;
+  /** The tickets with something pending, so a caller can ask about one run's. */
+  pendingTicketIds: string[];
+  /**
    * The query failed with nothing cached. A caller that treats `count === 0` as
    * "inbox zero" needs this, or a server that is down reads as an empty inbox.
    * The same predicate the list's error line is written on, so the drawer's
@@ -327,9 +357,13 @@ export function usePendingApprovalCount(
     refetchInterval: 5000,
     enabled: isActive,
   });
+  const inScope = (approvals.data ?? []).filter((approval) =>
+    inWorkspaceScope(approval, workspaceSlug),
+  );
   return {
-    count: (approvals.data ?? []).filter((approval) => inWorkspaceScope(approval, workspaceSlug))
-      .length,
+    count: inScope.length,
+    answered: approvals.data !== undefined,
+    pendingTicketIds: inScope.map((approval) => approval.ticket_id),
     coldFailure: isColdFailure(approvals),
   };
 }

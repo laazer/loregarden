@@ -1,6 +1,6 @@
 import type { HiveCharacterId } from "../cast";
 import type { HiveStationId } from "../skins";
-import { OFFICEPLACE_FLOOR } from "./officeplaceFloorPlan";
+import { OFFICEPLACE_FLOOR, OFFICEPLACE_FLOOR_DESKS } from "./officeplaceFloorPlan";
 
 /** Office grid — 60×50 tiles, matching the floor-bg.png office image. */
 export const OFFICEPLACE_MAP = OFFICEPLACE_FLOOR;
@@ -20,15 +20,31 @@ export const OFFICEPLACE_STATIONS: Record<HiveStationId, { x: number; y: number 
 
 export const OFFICEPLACE_WAITING = { x: 43, y: 9 }; // break room, by the coffee counter
 
-/** Agent stand spots — bullpen aisles flanking the desk pods (which are blocked). */
-export const OFFICEPLACE_DESKS = [
-  { x: 26, y: 18 },
-  { x: 30, y: 18 },
-  { x: 34, y: 18 },
-  { x: 26, y: 29 },
-  { x: 30, y: 29 },
-  { x: 34, y: 29 },
-] as const;
+/**
+ * Seats the floor plan draws but the walk grid cannot reach, by desk id.
+ *
+ * R7-c: the only sanctioned way to shrink the desk row is dropping a seat that
+ * is genuinely unreachable, with a comment naming what blocks it. Phyllis's
+ * seat is `(22, 28)`, and the image-aligned walk grid
+ * (`walkGrid.ts`'s `WALK_ROOMS`) covers the pink offices out to x=21 and the
+ * bullpen from x=23: column 22 is open floor only at the doorway rows
+ * `[22, 20]`–`[22, 21]`, so that tile is off the grid and a body sent there
+ * would stand inside the partition. Thirteen seats remain, which is above the
+ * lane ceiling, so nothing is lost by leaving it out.
+ */
+const UNREACHABLE_DESK_IDS = new Set(["phyllis"]);
+
+/**
+ * Where a body stands on this floor: the seat of every drawn desk, in
+ * declaration order, minus the unreachable ones.
+ *
+ * Derived rather than hand-placed. The six stand spots this replaces matched no
+ * drawn seat, which is why agents used to stand *beside* furniture.
+ */
+export const OFFICEPLACE_DESK_ROW: readonly { x: number; y: number }[] =
+  OFFICEPLACE_FLOOR_DESKS.filter((desk) => !UNREACHABLE_DESK_IDS.has(desk.id)).map((desk) => ({
+    ...desk.seat,
+  }));
 
 export interface HiveLayoutZone {
   id: string;
