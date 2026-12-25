@@ -83,6 +83,13 @@ from tests.symbol_map_repos import (  # noqa: F401 - fixtures resolved by name
 #: How long a blocked thread may hold this suite up before it is a failure
 #: rather than a slow machine. Generous: this box runs several suites at once.
 _JOIN_TIMEOUT_SECONDS = 120
+#: How long one writer waits for the other to reach its rendezvous point. Must
+#: stay strictly inside the join budget: when the two writers deadlock on the
+#: SQLite write lock (one holds it and waits for an event the other can only
+#: set past that lock), both waits expire, and a rendezvous budget equal to the
+#: join budget makes the late thread still alive at join time -- reporting a
+#: hung thread instead of the interleaving that never happened.
+_RENDEZVOUS_TIMEOUT_SECONDS = _JOIN_TIMEOUT_SECONDS // 2
 
 
 # --------------------------------------------------------------------------
@@ -727,7 +734,7 @@ def test_a_reader_entering_mid_refresh_is_told_building_and_never_sees_a_half_in
 
     def blocking(repo_root, path):
         reached_analysis.set()
-        may_continue.wait(timeout=_JOIN_TIMEOUT_SECONDS)
+        may_continue.wait(timeout=_RENDEZVOUS_TIMEOUT_SECONDS)
         return real(repo_root, path)
 
     def refresh() -> None:
@@ -743,7 +750,9 @@ def test_a_reader_entering_mid_refresh_is_told_building_and_never_sees_a_half_in
         writer = threading.Thread(target=refresh, name="mid-refresh-writer")
         writer.start()
         try:
-            assert reached_analysis.wait(timeout=_JOIN_TIMEOUT_SECONDS), "analysis never started"
+            assert reached_analysis.wait(timeout=_RENDEZVOUS_TIMEOUT_SECONDS), (
+                "analysis never started"
+            )
             with Session(isolated_db) as reader:
                 mid = map_status(reader, workspace_id, refresh_repo)
                 outline = outline_for(reader, workspace_id, refresh_repo, "pkg/beta.py")
@@ -1125,9 +1134,9 @@ def test_the_losing_writer_resolves_its_file_ids_inside_its_own_transaction(
             "insert into symbol_map_checkout_files"
         ):
             holding.set()
-            resolved.wait(timeout=_JOIN_TIMEOUT_SECONDS)
+            resolved.wait(timeout=_RENDEZVOUS_TIMEOUT_SECONDS)
         elif name == "writer-b" and not resolved.is_set():
-            holding.wait(timeout=_JOIN_TIMEOUT_SECONDS)
+            holding.wait(timeout=_RENDEZVOUS_TIMEOUT_SECONDS)
             resolved.set()
 
     def refresh() -> None:
@@ -1147,7 +1156,10 @@ def test_the_losing_writer_resolves_its_file_ids_inside_its_own_transaction(
     finally:
         event.remove(isolated_db, "before_cursor_execute", order_the_two_writers)
 
-    assert [thread.is_alive() for thread in threads] == [False, False]
+    assert [thread.is_alive() for thread in threads] == [False, False], (
+        "a writer outlived the join budget; the rendezvous waits expire first on purpose, "
+        "so this is a real hang rather than the two writers deadlocking on the write lock"
+    )
     assert holding.is_set() and resolved.is_set(), "the interleaving this test needs never happened"
     assert failures == [], [repr(exc) for exc in failures]
 
@@ -1157,3 +1169,15 @@ def test_the_losing_writer_resolves_its_file_ids_inside_its_own_transaction(
     assert _symbol_shape(session, partition.id) == expected_symbols
     assert _file_shape(session, partition.id) == expected_files
     assert partition.refresh_started_at is None
+
+
+def test_the_rendezvous_budget_expires_before_the_join_budget() -> None:
+    """A deadlocked pair must still be joinable, or the suite reports the wrong failure.
+
+    Both interleaving tests above park one writer on an event the other can only
+    set past the SQLite write lock. When the lock is taken in the other order the
+    pair deadlocks and both waits expire; if a wait could run as long as the join,
+    the late writer is still alive when join() returns and the suite reports a hung
+    thread instead of the interleaving that never happened.
+    """
+    assert _RENDEZVOUS_TIMEOUT_SECONDS < _JOIN_TIMEOUT_SECONDS
