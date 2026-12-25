@@ -37,7 +37,7 @@ from pathlib import Path
 if __package__:
     from loregarden.agents.shared_stash_guard import command_of, respond, shell_commands
 else:  # run as a hook script: its directory is on the path, the package is not
-    from shared_stash_guard import (  # type: ignore[no-redef]
+    from shared_stash_guard import (
         command_of,
         respond,
         shell_commands,
@@ -48,6 +48,7 @@ _CAPACITY_RUN = Path(__file__).resolve().parents[3] / ".lefthook" / "scripts" / 
 #: Programs that take a runner's name as text to look for or print, not to run.
 _READERS = frozenset(
     {"grep", "rg", "ag", "git", "echo", "printf", "cat", "sed", "awk", "which", "npm"}
+    | {"pkill", "pgrep", "killall"}
 )
 _WORKERS = re.compile(r"(?:-n|--numprocesses|-w|--maxWorkers)=?(.*)\Z")
 _JEST_NARROWS = re.compile(
