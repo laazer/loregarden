@@ -1,8 +1,8 @@
 """A parallel stage member's lease is renewed for as long as it is executing.
 
 The single-agent stage has been renewed since the lease existed; the parallel
-members were not, and `run_has_renewer` does not cover them — it asks whether
-the run is externally harnessed, and these runs are not, so
+members were not, and the no-local-supervisor arm does not cover them — these
+runs ARE supervised here, by the thread that was not renewing them, so
 `agent_run_lease_expired` judged them against `started_at` and never moved off
 it. Every review lens that outran AGENT_RUN_LEASE was reaped by the
 reconciliation sweep while its agent was still working, on an idle box: with

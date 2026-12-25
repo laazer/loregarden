@@ -104,6 +104,7 @@ from loregarden.mcp.wrong_result_tools import WRONG_RESULT_TOOL_DEFINITIONS
 from loregarden.services.evidence import EVIDENCE_KINDS
 from loregarden.services.operations import Caller, Transport
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
+from loregarden.services.runs.run_lease import renew_external_harness_lease
 from loregarden.services.runs.run_resolution import (
     TICKET_RUN_ID_DESCRIPTION,
     attributed_agent_run_id,
@@ -1038,6 +1039,20 @@ def execute_tool(
     pending a2-per-agent-server-policy's real per-agent x per-server policy table.
     """
     arguments = normalize_tool_arguments(name, arguments)
+    # The external-harness lease's one renewal point. Every transport's
+    # `tools/call` reaches dispatch, and the measured signal is ordinary
+    # mid-stage calls (artifacts, evidence, checkpoints, the handoff) rather than
+    # the two stage-boundary tools — so renewing inside handlers would renew at
+    # checkout and nothing after it. Before the called tool runs, so a tool that
+    # refuses still counts as the harness reporting. `run_id` here is the
+    # server-issued transport run — the header only loregarden's own invocation
+    # builders write — and a call that carries one renews only the run it names
+    # (AC9): the argument alone is the caller's own word for whose lane this is.
+    renew_external_harness_lease(
+        session,
+        str(arguments.get("run_id") or ""),
+        transport_run=run_id,
+    )
     reject_orchestrated_tool_denial(
         name,
         orchestrated=orchestrated,

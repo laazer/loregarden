@@ -262,11 +262,11 @@ def test_a_superseded_predecessor_is_not_blamed_on_a_server_reload(db_session: S
 def test_a_superseded_predecessor_is_still_settled(db_session: Session):
     """The trap in the obvious fix, pinned.
 
-    `run_has_renewer` is False for an external run, so `settle_expired_agent_runs`
-    never judges one and `complete_orchestration` does not settle child runs.
-    This reap is the only thing that terminates an abandoned external run:
-    deleting it to silence the false label would strand the row at RUNNING
-    forever, holding every future drain open and reading as a live agent.
+    `complete_orchestration` does not settle child runs, and the lapse sweep
+    only reaches this row once its two-hour lease is up — so deleting this reap
+    to silence the false label would hold the lane and every future drain open
+    for that long, reading as a live agent throughout. A re-checkout knows the
+    predecessor is finished with now; it must not leave the row saying otherwise.
     """
     ticket, orch_run, predecessor = _checked_out_external_run(db_session)
     _park_stage(db_session, ticket, predecessor.stage_key, StageStatus.BLOCKED)
@@ -275,8 +275,8 @@ def test_a_superseded_predecessor_is_still_settled(db_session: Session):
 
     db_session.refresh(predecessor)
     assert predecessor.status not in (RunStatus.RUNNING, RunStatus.AWAITING_PERMISSION), (
-        "the superseded run was left in flight — nothing else will ever settle an "
-        "external-harness run"
+        "the superseded run was left in flight — nothing settles an external-harness "
+        "run until its two-hour lease lapses"
     )
     assert predecessor.finished_at is not None
 
@@ -317,9 +317,10 @@ def test_a_resume_never_adopts_a_run_this_process_supervises(db_session: Session
 
     Stamping `external_harness` onto a supervised run double-books it: the
     control plane's own thread is still working it, while the harness has been
-    handed the same run to work as well. It also strands it — `run_has_renewer`
-    flips to False, so `settle_expired_agent_runs` stops judging it, and with no
-    `handoff_pid` the drain filter stops counting it too.
+    handed the same run to work as well. It also swaps its lease — the thread
+    renewing it every 120 seconds no longer counts, the run is judged against the
+    two-hour external lease nothing here renews, and with no `handoff_pid` the
+    drain filter stops counting it too.
     """
     ticket = _ticket(db_session)
     supervised = OrchestrationService(db_session).start_run(ticket)
@@ -333,8 +334,8 @@ def test_a_resume_never_adopts_a_run_this_process_supervises(db_session: Session
 
     db_session.refresh(supervised)
     assert supervised.external_harness is None, (
-        "a resume claimed a run this process supervises; nothing settles a run "
-        "once it reads as externally harnessed"
+        "a resume claimed a run this process supervises; the thread renewing it "
+        "stops counting once the row reads as externally harnessed"
     )
     assert [r.agent_run_id for r in view.runs] != [supervised.id], (
         "the harness was handed the run the control plane is already working"
@@ -347,9 +348,9 @@ def test_a_resume_never_adopts_a_run_this_process_supervises(db_session: Session
 def test_a_resume_leaves_no_sibling_run_in_flight(db_session: Session):
     """Whatever a resume does not adopt has to be settled.
 
-    Nothing else ever settles an external run: the unscoped sweep exempts them,
-    `run_has_renewer` is False, and with no `handoff_pid` the lease never
-    expires. A sibling left RUNNING by a resume is stuck at RUNNING forever.
+    The unscoped restart sweep exempts an external run, and with no
+    `handoff_pid` the only thing left to settle a sibling is its own two-hour
+    lease. A sibling left RUNNING by a resume holds its stage for that long.
     """
     ticket, orch_run, first = _checked_out_external_run(db_session)
     sibling = AgentRun(
@@ -377,10 +378,9 @@ def test_a_resume_leaves_no_sibling_run_in_flight(db_session: Session):
     ]
     assert not left_running, (
         "a resume left an in-flight run on a single-agent stage; a run it did "
-        "not adopt has no path to settlement — the unscoped sweep exempts "
-        "external runs, run_has_renewer is False for them, and with no pid the "
-        "lease never expires. Ambiguity must settle every candidate, not all "
-        "but one."
+        "not adopt is left to its own two-hour lease — the unscoped sweep exempts "
+        "external runs and with no pid nothing else judges one sooner. Ambiguity "
+        "must settle every candidate, not all but one."
     )
 
 
@@ -633,6 +633,17 @@ def test_a_stale_tree_tells_the_harness_in_the_prompt_as_well_as_the_view(
     )
 
 
+@pytest.mark.slow(
+    reason=(
+        "the conflict it drives is a real one: the harness fixtures build a repository and "
+        "a linked worktree, the test commits divergent history on both sides, and "
+        "`_checked_out_run_view` then runs a real merge and aborts it — about 1.8s of call "
+        "against a 2s stage budget with no load factor, and 2.8s on a loaded runner. The "
+        "same ~35 service-side git calls per phase the sibling conflict test was marked for "
+        "(486eb2007d); nothing in the body is shared-able, since the one assertion is about "
+        "the text the MCP boundary carries out of that merge"
+    )
+)
 def test_a_conflicting_refresh_reaches_the_harness_as_a_tool_error(
     db_session: Session, harness_workspace, harness_ticket, harness_worktree, harness_repo
 ):
@@ -818,6 +829,15 @@ def _resolve_the_conflict(worktree, target: str) -> None:
     )
 
 
+@pytest.mark.slow(
+    reason=(
+        "the same real conflicting merge as the test above, and it must be its own: that one "
+        "asserts the sentence the harness is told, this one the four rows left behind "
+        "(run FAILED, stage PENDING, dispatch refunded, decision recorded), and a shared "
+        "checkout cannot produce both failures. Measured 2.0s of call on a quiet machine, "
+        "2.3s under load, against a 2s budget with no load factor"
+    )
+)
 def test_a_conflicting_refresh_over_mcp_leaves_nothing_of_the_stage_it_opened(
     db_session: Session, harness_workspace, harness_ticket, harness_worktree, harness_repo
 ):
@@ -879,6 +899,17 @@ def test_a_conflicting_refresh_over_mcp_leaves_nothing_of_the_stage_it_opened(
     )
 
 
+@pytest.mark.slow(
+    reason=(
+        "its three phases are three real `begin_external_stage` calls over a real "
+        "worktree, and the conflict and its resolution are real git merges: 150 git "
+        "processes, measured 4.0s of call on main before this branch touched the file "
+        "and 4.7s on it. Each phase asserts a different thing (the settle, that a "
+        "second begin opens its own run rather than re-serving the settled one, and "
+        "that the stage was never spent), so there is no phase to drop and nothing "
+        "left to share -- the one checkout is already shared"
+    )
+)
 def test_a_settled_conflict_leaves_the_stage_retryable_rather_than_wedged(
     db_session: Session, harness_workspace, harness_ticket, harness_worktree, harness_repo
 ):
