@@ -85,6 +85,25 @@ def _load(path: Path) -> ModuleType:
     return module
 
 
+@pytest.fixture(autouse=True)
+def controller_identity(monkeypatch) -> None:
+    """Drive the session hook as the CONTROLLER, whatever process this test is in.
+
+    `unavailable_register.pytest_sessionfinish` returns before it prints or
+    escalates when `PYTEST_XDIST_WORKER` is set, because the controller reports
+    for the whole run; `_write_sidecar` suffixes its path per worker for the
+    same reason. CI runs this shard as `pytest -n auto --dist loadgroup`
+    (`.github/workflows/ci.yml:183`), so under CI every test body here runs
+    inside a worker and would inherit that identity while asserting the
+    controller's behaviour — green serially, red the one way CI invokes it.
+
+    The product branch is right; the ambient variable is what these tests must
+    not pick up by accident. A case that is genuinely about worker behaviour
+    sets the variable itself, deliberately.
+    """
+    monkeypatch.delenv(unavailable_register.WORKER_ENV, raising=False)
+
+
 @pytest.fixture(name="modules", scope="module")
 def modules_fixture() -> dict[str, ModuleType]:
     return {
