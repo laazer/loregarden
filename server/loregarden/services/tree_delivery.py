@@ -59,6 +59,10 @@ deletion starts nothing. `test_branch_movers_deliver` drives every writer.
 "Owned" (`OWNED`) is every state but ``unpublished`` and ``publishing``. A
 publish started on a tip already published or held pushes nothing and ends
 where it began (``publish_refreshed``, the ``publishing`` interlude collapsed).
+That covers a tip the queue already merged: `publish_tree._settled_on_base`
+runs there too — every *re*-landing of an already-published root reaches it —
+and writes the holdings, but the merged entry still names the tip, so the
+reading stays ``merged``. ``publish_held`` is the hold on a tip no entry owns.
 
 What the table refuses, and the writer that refuses it: closing a card while
 the base lacks the work (`card_closed` has no edge;

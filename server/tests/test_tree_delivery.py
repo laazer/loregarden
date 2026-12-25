@@ -188,7 +188,14 @@ class TreeWalk(RuleBasedStateMachine):
         elif not outcome.skipped:
             self._move(_E.PUBLISH_ENQUEUED)
         elif "recorded on the base" in outcome.detail:
-            self._move(_E.PUBLISH_HELD)
+            if started is _T.MERGED:
+                # The queue already took this tip to the base, so the hold writes
+                # the holdings and leaves the merged reading standing: the
+                # docstring's collapsed interlude, not a move to ``settled``.
+                self.state = started
+                self._move(_E.PUBLISH_REFRESHED)
+            else:
+                self._move(_E.PUBLISH_HELD)
         else:
             # Nothing new to publish: it ends where it began.
             self.state = started
