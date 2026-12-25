@@ -441,3 +441,32 @@ def test_the_run_the_gate_is_running_for_is_not_its_own_contention(
     )
 
     assert found == []
+
+
+def test_a_later_run_reusing_its_tickets_worktree_contends_that_worktree(
+    db_session, workspace, ticket, tmp_path, shared_repo
+):
+    """A4.1 on the live execution path, where a ticket's stages SHARE one tree.
+
+    `Worktree.agent_run_id` is provenance for whichever run cut the tree, and
+    `Worktree.ticket_id` is the reuse key every other reader of this table uses
+    (`worktree_service.active_worktree_for_ticket`, which is what
+    `resolve_ticket_root` — the gate's own `repo_root` — resolves through). A
+    ticket's second and later runs therefore have NO row of their own, so a
+    lookup keyed on `agent_run_id` resolves them to the shared checkout: the
+    concurrent writer the guard exists to see is invisible at the tree it is
+    actually writing, and is counted against a checkout it is nowhere near.
+    """
+    tree = tmp_path / "ticket-tree"
+    cutter = _run(
+        db_session, workspace, ticket, worktree_path=str(tree), started=-600, finished=-300
+    )
+    reuser = _run(db_session, workspace, ticket, worktree_path=None)
+
+    contending = [r.id for r in _asked(db_session, workspace, tree)]
+
+    assert reuser.id in contending, "a run reusing its ticket's worktree writes that worktree"
+    assert cutter.id not in contending, "the cutter finished before the window"
+    assert reuser.id not in [r.id for r in _asked(db_session, workspace, shared_repo)], (
+        "it is not writing the shared checkout"
+    )

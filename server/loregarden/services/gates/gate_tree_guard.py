@@ -168,9 +168,14 @@ def rewrite_message(paths: list[str]) -> str:
 #: (D3): FAILED routes the block to the stage's own agent, and no agent can
 #: stop another agent writing the checkout. The exhaustion lands in the
 #: machinery that already routes a reached-no-verdict outcome to a person.
+#: The opening sentence is held to 118 characters, not D1's 140: a message over
+#: `artifact_service.BLOCKING_ISSUE_INLINE_LIMIT` keeps only its opening plus a
+#: pointer naming the stage, and that pointer costs 75-82 characters — 82 at
+#: `test-design`, the longest live stage key. At 125 the next act ("then
+#: re-run.") was cut off the row the operator reads it in.
 CONTENDED_MESSAGE = (
-    "This gate was discarded twice: an agent wrote the tree under it, so no "
-    "verdict was reached. Wait for {run}, then re-run.\n"
+    "Discarded twice: an agent wrote the tree under it, so no verdict was "
+    "reached. Wait for {run}, then re-run.\n"
     "Held by: {runs}.\nChanged while it ran: {files}.\nThe command was: {command}"
 )
 #: git could not say what the tree held, so the guard above did not run at all.

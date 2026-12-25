@@ -22,7 +22,7 @@ from loregarden.models.domain import (
     Ticket,
     Workspace,
 )
-from loregarden.models.domain.git_tables import Worktree
+from loregarden.models.domain.git_tables import Worktree, WorktreeState
 from loregarden.models.domain.status_groups import IN_PROGRESS_RUN_STATUSES, UNFINISHED_RUN_STATUSES
 from loregarden.services import hierarchy_service
 from sqlmodel import Session, col, select
@@ -183,7 +183,7 @@ def runs_writing_tree(
             col(AgentRun.started_at).is_not(None),
         )
     ).all()
-    trees = _trees_by_run(session, [run.id for run in candidates])
+    trees = _trees_by_run(session, candidates)
     return [
         run
         for run in candidates
@@ -193,16 +193,53 @@ def runs_writing_tree(
     ]
 
 
-def _trees_by_run(session: Session, run_ids: list[str]) -> dict[str, Path]:
-    """Each run's own worktree path, for the runs that cut one."""
-    if not run_ids:
+def _trees_by_run(session: Session, runs: list[AgentRun]) -> dict[str, Path]:
+    """The tree each run is writing, for the runs that are not in the shared checkout.
+
+    Resolved the way every other reader of this table resolves it, because a
+    lookup keyed on `agent_run_id` alone is inert on the live path. That column
+    is provenance for whichever run CUT the tree (`git_tables.py:80-85`); the
+    REUSE key is `ticket_id`, which is what `worktree_service.active_worktree_for_ticket`
+    matches on and therefore what the gate's own `repo_root` resolves through
+    (`resolve_ticket_root`). A ticket's stages share one tree, so every run
+    after the cutter has no row of its own — on this ticket, 20-odd agent runs
+    and exactly one `worktrees` row — and keying on the cutter resolved all of
+    them to `workspace.repo_path`: the concurrent writer this guard exists to
+    see was invisible at the tree it was writing, and was counted against a
+    checkout it was nowhere near.
+
+    So: the ticket's active tree first, then a row the run owns outright (the
+    fan-out and parallel-queue runs, which genuinely do), then the caller's
+    fallback to the shared checkout. `ACTIVE` and newest-first mirror
+    `active_worktree_for_ticket` exactly, so the two cannot answer differently
+    about the same ticket.
+    """
+    if not runs:
         return {}
-    rows = session.exec(
+    ticket_ids = {run.ticket_id for run in runs if run.ticket_id}
+    by_ticket: dict[str, Path] = {}
+    if ticket_ids:
+        rows = session.exec(
+            select(Worktree.ticket_id, Worktree.worktree_path)
+            .where(col(Worktree.ticket_id).in_(ticket_ids))
+            .where(Worktree.state == WorktreeState.ACTIVE)
+            .order_by(col(Worktree.created_at).desc())
+        ).all()
+        # Newest first, so the first row for a ticket wins — the same one
+        # `active_worktree_for_ticket` would hand back.
+        for ticket_id, path in rows:
+            by_ticket.setdefault(ticket_id, _resolved(Path(path)))
+    own = session.exec(
         select(Worktree.agent_run_id, Worktree.worktree_path).where(
-            col(Worktree.agent_run_id).in_(run_ids)
+            col(Worktree.agent_run_id).in_([run.id for run in runs])
         )
     ).all()
-    return {run_id: _resolved(Path(path)) for run_id, path in rows}
+    by_run = {run_id: _resolved(Path(path)) for run_id, path in own}
+    return {
+        run.id: tree
+        for run in runs
+        if (tree := by_ticket.get(run.ticket_id or "") or by_run.get(run.id)) is not None
+    }
 
 
 def _resolved(path: Path) -> Path:

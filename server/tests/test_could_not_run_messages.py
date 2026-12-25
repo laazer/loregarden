@@ -519,3 +519,75 @@ def test_the_judges_added_message_is_a_named_constant_within_the_row():
 
     assert len(first) <= FIRST_LINE_CHARS, f"{len(first)} chars: {first!r}"
     assert NEXT_ACT.search(first), "it must say what to do next"
+
+
+#: The stage keys a live workflow routes through. `inline_block_reason` spends
+#: part of `BLOCKING_ISSUE_INLINE_LIMIT` on a pointer naming the stage, so the
+#: longest key leaves the opening sentence the least room.
+LIVE_STAGE_KEYS = (
+    "triage",
+    "plan",
+    "ui-design",
+    "spec",
+    "test-design",
+    "implement",
+    "verify",
+    "review",
+    "land",
+)
+
+
+def _block_row_messages() -> dict[str, str]:
+    """Every message this change writes into `ticket.blocking_issues`.
+
+    Both arities of the contended verdict, because `_subject` composes a
+    different opening for one run and for several, and the unguarded message,
+    which has no parameters.
+    """
+    return {
+        "contended_message(one run)": gate_tree_guard.contended_message(
+            ["run_84c347"],
+            ["server/loregarden/services/gates/gate_runner.py", "server/tests/conftest.py"],
+            "bash .lefthook/scripts/workspace-gates.sh --repo . --scope worktree",
+        ),
+        "contended_message(six runs)": gate_tree_guard.contended_message(
+            [f"run_abcde{index}" for index in range(6)],
+            ["server/tests/conftest.py"],
+            "uv run pytest -q",
+        ),
+        "UNGUARDED_MESSAGE": gate_tree_guard.UNGUARDED_MESSAGE,
+    }
+
+
+@pytest.mark.parametrize("stage_key", LIVE_STAGE_KEYS)
+@pytest.mark.parametrize("label", sorted(_block_row_messages()))
+def test_a_block_row_message_keeps_its_opening_sentence_through_the_inline_cut(label, stage_key):
+    """D1 is about the row, and `blocking_issues` is not what the gate wrote.
+
+    `artifact_service.record_blocking_issue` files a message longer than
+    `BLOCKING_ISSUE_INLINE_LIMIT` (200) as an artifact and keeps only its
+    opening plus a pointer naming the stage, and that pointer is 75-82
+    characters. So the opening sentence's real budget is 118-125, not 140, and
+    a first line measured at 140 is not the first line a person reads: the
+    contended verdict's "then re-run." — its next act — is cut off the row
+    while the constant still measures 125.
+
+    Measured on the real surface at 18e4bbd310 + this branch, driving
+    `loregarden/client` against a snapshot: `.attn-text` carried the 197-char
+    cut form and showed 105 of it at 1440 CSS px and 7 at 390.
+    """
+    from loregarden.services.artifact_service import inline_block_reason
+
+    message = _block_row_messages()[label]
+    opening = message.splitlines()[0]
+
+    stored = inline_block_reason(message, stage_key)
+
+    assert opening in stored, (
+        f"{label} at stage {stage_key!r}: the row loses the end of its opening sentence.\n"
+        f"  wrote ({len(opening)} chars): {opening!r}\n"
+        f"  row shows:                   {stored!r}"
+    )
+    assert NEXT_ACT.search(stored.split(" … (")[0]), (
+        f"{label} at stage {stage_key!r}: the row no longer says what to do next"
+    )
