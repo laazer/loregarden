@@ -63,10 +63,10 @@ foreground and only the ones your change reaches (`common_assets/test_selection_
 ```
 <<<LOREGARDEN_STAGE_REPORT>>>
 <!-- loregarden:audience=judging -->
-{"status": "pass|fail|needs_rework|blocked", "confidence": 0.0-1.0, "reroute_to_stage": "<stage_key>|null", "reroute_to_agent": "<agent_id>|null", "reroute_context": "<what the target stage needs to know it missed>", "unmet_criteria": ["<acceptance criterion this finding makes false>"], "waivers": [{"name": "<unresolved name>", "reason": "<written reason>"}], "blocked_kind": "harness|work|decision|human_action|tickets|null", "options": ["<choice a person can pick, when blocked_kind is decision>"], "waiting_on": ["<external id of a ticket this one waits for, when blocked_kind is tickets>"], "findings": [{"summary": "<the defect, one sentence>", "blocking": true, "trigger": "<how it is reached>", "path": "<what runs from there to the defect>", "impact": "<what a person using it meets>", "test": "<the test you wrote, failing now, as path::test_name (pytest) or path::\"exact name\" (jest)>", "judgment": "<only when no test can show it: why>"}, {"summary": "<a finding that does not block>", "blocking": false, "disposition": "documented_exception|assigned_ticket|out_of_scope", "ticket": "<external id, for assigned_ticket>"}], "rechecks": [{"id": "P1", "resolved": true, "note": "<what you checked>"}]}
+{"status": "pass|fail|needs_rework|blocked", "confidence": 0.0-1.0, "reroute_to_stage": "<stage_key>|null", "reroute_to_agent": "<agent_id>|null", "reroute_context": "<what the target stage needs to know it missed>", "unmet_criteria": ["<acceptance criterion this finding makes false>"], "waivers": [{"name": "<unresolved name>", "reason": "<written reason>"}], "blocked_kind": "harness|work|decision|human_action|tickets|null", "options": ["<choice a person can pick, when blocked_kind is decision>"], "waiting_on": ["<external id of a ticket, or a pull request, this one waits for, when blocked_kind is tickets>"], "findings": [{"summary": "<the defect, one sentence>", "blocking": true, "trigger": "<how it is reached>", "path": "<what runs from there to the defect>", "impact": "<what a person using it meets>", "test": "<the test you wrote, failing now, as path::test_name (pytest) or path::\"exact name\" (jest)>", "judgment": "<only when no test can show it: why>"}, {"summary": "<a finding that does not block>", "blocking": false, "disposition": "documented_exception|assigned_ticket|out_of_scope", "ticket": "<external id, for assigned_ticket>"}], "rechecks": [{"id": "P1", "resolved": true, "note": "<what you checked>"}]}
 <!-- /loregarden:audience -->
 <!-- loregarden:audience=other -->
-{"status": "pass|fail|needs_rework|blocked", "confidence": 0.0-1.0, "reroute_to_stage": "<stage_key>|null", "reroute_to_agent": "<agent_id>|null", "reroute_context": "<what the target stage needs to know it missed>", "unmet_criteria": ["<acceptance criterion this finding makes false>"], "waivers": [{"name": "<unresolved name>", "reason": "<written reason>"}], "blocked_kind": "harness|work|decision|human_action|tickets|null", "options": ["<choice a person can pick, when blocked_kind is decision>"], "waiting_on": ["<external id of a ticket this one waits for, when blocked_kind is tickets>"], "notes_for_next_stage": "<where the code is and the traps, for the stages after you>"}
+{"status": "pass|fail|needs_rework|blocked", "confidence": 0.0-1.0, "reroute_to_stage": "<stage_key>|null", "reroute_to_agent": "<agent_id>|null", "reroute_context": "<what the target stage needs to know it missed>", "unmet_criteria": ["<acceptance criterion this finding makes false>"], "waivers": [{"name": "<unresolved name>", "reason": "<written reason>"}], "blocked_kind": "harness|work|decision|human_action|tickets|null", "options": ["<choice a person can pick, when blocked_kind is decision>"], "waiting_on": ["<external id of a ticket, or a pull request, this one waits for, when blocked_kind is tickets>"], "notes_for_next_stage": "<where the code is and the traps, for the stages after you>"}
 <!-- /loregarden:audience -->
 <<<END_STAGE_REPORT>>>
 ```
@@ -161,7 +161,10 @@ Field rules:
   other tickets land (the code it builds on is not merged yet) — you MUST also give `waiting_on`,
   their external ids. The orchestrator links them as prerequisites and holds the ticket, with no
   repair turn and no person paged; the stage reruns by itself once they are done and landed.
-  Do not use `work` for this: a repair agent cannot make another ticket land. A `blocked` report with no kind is treated as
+  Use it too when what you wait for is a **pull request no ticket stands for** (a fix in another
+  repository, a branch someone pushed by hand): name it in `waiting_on` and the ticket is parked
+  until it merges. Do not use `work` for this: a repair agent cannot make another ticket land,
+  and do not report `needs_rework`: every round against the same wall counts toward the rework cap. A `blocked` report with no kind is treated as
   `work`, and the history says the agent did not say — earn the person's attention by naming it.
   **A `decision` is also the only way to get a person's go-ahead for an irreversible or outward
   action** (force-pushing or publishing a ref, opening or closing a pull request, re-cutting
@@ -185,7 +188,9 @@ Field rules:
 - `options`: only with `blocked_kind: decision`. Each is the answer itself ("Relax the bar to
   0.5", "Try approach B", "Accept and continue"), not a question.
 - `waiting_on`: only with `blocked_kind: tickets`. External ids (`lg-milestone-that-1314`), one
-  per ticket this one waits for. An id that does not resolve, or a ticket already done and
+  per ticket this one waits for, or a pull request as its URL, `owner/repo#91`, or
+  `owner/repo@branch` when it is not open yet. Name the one whose merge unblocks you: a fix to a
+  pinned dependency arrives with the pull request that moves the pin. An id that does not resolve, or a ticket already done and
   landed, turns the report into an ordinary block that says so.
 - `notes_for_next_stage`: optional, for planning, spec, test and implement stages. What the
   next stage would otherwise spend its first turns rediscovering: the files and symbols that

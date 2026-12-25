@@ -71,6 +71,7 @@ def test_a_merge_queue_error_reaches_the_log_through_the_tick(caplog):
             ci_poll_scheduler, "poll_workspace", side_effect=lambda _s, w: WorkspacePoll(w.slug)
         ),
         mock.patch.object(ci_poll_scheduler, "advance_workspace", return_value=cycle),
+        mock.patch.object(ci_poll_scheduler, "_check_awaited"),
         mock.patch.object(ci_poll_scheduler, "is_server_checkout", return_value=False),
         mock.patch.object(ci_poll_scheduler, "CIService"),
         caplog.at_level(logging.WARNING, logger=ci_poll_scheduler.__name__),

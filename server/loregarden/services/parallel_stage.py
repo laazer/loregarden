@@ -55,6 +55,10 @@ from loregarden.services.parallel_provider_refusal import (
 from loregarden.services.prepared_action import PreparedAction
 from loregarden.services.primary_checkout import DirtyPrimaryCheckoutError
 from loregarden.services.provider_errors import model_unavailable
+from loregarden.services.pull_request_park import (
+    park_on_reported_pull_requests,
+    reported_pull_requests,
+)
 from loregarden.services.recheck_round import prior_findings
 from loregarden.services.recorded_paths import ticket_recorded_paths
 from loregarden.services.review_dispatch import members_called_for
@@ -631,6 +635,47 @@ def _link_reported_waits(
     return "; ".join(problems)
 
 
+def _wait_as_reported(
+    session: Session, ticket: Ticket, stage_key: str, results: list[ParallelMemberResult]
+) -> tuple[bool, str]:
+    """Record what the lenses say the ticket waits for. Whether that parked it, and
+    what could not be waited for, ready to append to the stage's message.
+
+    A ticket waited for is linked, so the dispatch the routing leads to is held
+    until it lands; the routing still runs, because the other lenses' feedback is
+    the rework once it does. A pull request parks the ticket instead.
+    """
+    unlinked = _link_reported_waits(session, ticket, results)
+    said = f"; prerequisites that could not be linked: {unlinked}" if unlinked else ""
+    parked, refusal = _park_on_pull_request(session, ticket, stage_key, results)
+    return parked, f"{said}; {refusal}" if refusal else said
+
+
+def _park_on_pull_request(
+    session: Session, ticket: Ticket, stage_key: str, results: list[ParallelMemberResult]
+) -> tuple[bool, str]:
+    """Park the ticket on the pull request a lens waits for. Whether it did, and why not.
+
+    Not when another lens rejected the work or found the workspace missing a
+    file: that can be acted on now, and the wait is named again when the stage
+    next runs.
+    """
+    waiting = [result for result in results if reported_pull_requests(result.report)]
+    others = [result for result in results if result not in waiting]
+    if (
+        not waiting
+        or any(result.environment_fault for result in results)
+        or _genuinely_rejecting(others)
+    ):
+        return False, ""
+    report = waiting[0].report
+    if report is None:
+        return False, ""
+    refusal = park_on_reported_pull_requests(session, ticket, report, stage_key=stage_key)
+    session.refresh(ticket)
+    return not refusal, refusal
+
+
 def _unmet_named(results: list[ParallelMemberResult]) -> list[str]:
     """Every criterion any lens named unmet, once each, in the order first named."""
     named: list[str] = []
@@ -741,12 +786,10 @@ def _route_parallel_stage_failures(
     orch = OrchestrationService(session)
     callbacks = OrchestrationCallbackService(session)
     message = "; ".join(result.failure for result in results if result.failure)
-    # A lens that says the ticket waits on others has its wait linked, so the
-    # dispatch this routing leads to is held until they land. The routing below
-    # still runs: the other lenses' feedback is the rework once it does.
-    unlinked = _link_reported_waits(session, ticket, results)
-    if unlinked:
-        message = f"{message}; prerequisites that could not be linked: {unlinked}"
+    parked, unwaited = _wait_as_reported(session, ticket, stage_key, results)
+    if parked:
+        return True, message
+    message += unwaited
     held = _hold_without_rework(session, ticket, orch_run, stage_key, results, message)
     if held is not None:
         return held

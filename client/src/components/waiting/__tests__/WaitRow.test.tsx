@@ -3,7 +3,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { WaitRow } from "../WaitRow";
 import { api } from "../../../api/client";
-import { wakeWait, type WaitingRow } from "../../../api/waitingApi";
+import { wakeWait, type AwaitedPullRequest, type WaitingRow } from "../../../api/waitingApi";
 import { pushToast } from "../../../state/toastStore";
 
 /**
@@ -40,6 +40,7 @@ const ROW: WaitingRow = {
     wake_at: "2099-01-18T00:00:00+00:00",
     wake_on: "2099-01-18",
     waits_for: null,
+    pull_request: null,
     created_at: "2026-12-22T15:00:00+00:00",
     overdue: false,
   },
@@ -147,18 +148,18 @@ describe("Move date", () => {
   });
 });
 
-describe("Edit reason", () => {
+describe("Edit wait", () => {
   it("resends the wait whole with the new reason", async () => {
     mockUpdate.mockResolvedValue({});
     const { onChanged } = renderRow();
 
-    fireEvent.click(screen.getByRole("button", { name: "Edit reason" }));
+    fireEvent.click(screen.getByRole("button", { name: "Edit wait" }));
     fireEvent.change(screen.getByLabelText("What is it waiting for?"), {
       target: { value: "  The window and a sign-off  " },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Save reason" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save wait" }));
 
-    expect(screen.getByRole("status")).toHaveTextContent("saving the reason…");
+    expect(screen.getByRole("status")).toHaveTextContent("saving the wait…");
     await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1));
     expect(mockUpdate).toHaveBeenCalledWith("t1", {
       wait_reason: "The window and a sign-off",
@@ -171,13 +172,13 @@ describe("Edit reason", () => {
     mockUpdate.mockRejectedValue(new Error("revision conflict"));
     const { onChanged } = renderRow();
 
-    fireEvent.click(screen.getByRole("button", { name: "Edit reason" }));
-    fireEvent.click(screen.getByRole("button", { name: "Save reason" }));
+    fireEvent.click(screen.getByRole("button", { name: "Edit wait" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save wait" }));
 
     expect(await screen.findByRole("alert")).toHaveTextContent("revision conflict");
     expect(screen.getByRole("button", { name: "Retry" })).toBeEnabled();
     expect(mockToast).toHaveBeenCalledWith(
-      expect.objectContaining({ title: "Could not save the reason: lg-adopt-from-3458" }),
+      expect.objectContaining({ title: "Could not save the wait: lg-adopt-from-3458" }),
     );
     expect(onChanged).not.toHaveBeenCalled();
   });
@@ -185,7 +186,7 @@ describe("Edit reason", () => {
   it("is refused on a date wait whose day has passed, saying why", () => {
     renderRow({ ...ROW, wait: { ...ROW.wait!, overdue: true } });
 
-    const edit = screen.getByRole("button", { name: "Edit reason" });
+    const edit = screen.getByRole("button", { name: "Edit wait" });
     expect(edit).toBeDisabled();
     expect(edit).toHaveAttribute("title", "Its date has passed: move the date or wake it first");
   });
@@ -204,13 +205,81 @@ it("a ticket wait keeps the ticket it waits for when its reason changes", async 
     },
   });
 
-  fireEvent.click(screen.getByRole("button", { name: "Edit reason" }));
-  fireEvent.click(screen.getByRole("button", { name: "Save reason" }));
+  fireEvent.click(screen.getByRole("button", { name: "Edit wait" }));
+  fireEvent.click(screen.getByRole("button", { name: "Save wait" }));
 
   await waitFor(() => expect(mockUpdate).toHaveBeenCalled());
   expect(mockUpdate).toHaveBeenCalledWith("t1", {
     wait_reason: "The 30-day window closes",
     wait_kind: "ticket",
     waits_for: "t9",
+  });
+});
+
+describe("a wait on a pull request", () => {
+  const PR: AwaitedPullRequest = {
+    ref: "laazer/lore-eden#92",
+    state: "open",
+    url: "https://github.com/laazer/lore-eden/pull/92",
+    title: "Strip the activated venv",
+    detail: null,
+    checked_at: "2026-12-24T15:00:00+00:00",
+  };
+  const waitingOn = (pr: Partial<AwaitedPullRequest>, dated = false): WaitingRow => ({
+    ...ROW,
+    wait: {
+      ...ROW.wait!,
+      kind: "external",
+      wake_at: dated ? ROW.wait!.wake_at : null,
+      wake_on: dated ? ROW.wait!.wake_on : null,
+      pull_request: { ...PR, ...pr },
+    },
+  });
+
+  it("links it and says what its merge does", () => {
+    renderRow(waitingOn({}));
+    expect(screen.getByRole("link", { name: "laazer/lore-eden#92" })).toHaveAttribute("href", PR.url);
+    expect(screen.getByText(/open: the ticket resumes when it merges/)).toBeInTheDocument();
+  });
+
+  it.each([
+    [{ state: null, url: null, checked_at: null }, /not checked yet/],
+    [{ state: "not_opened", url: null, detail: "a/b#80 had already merged" }, /not opened yet \(a\/b#80/],
+    [{ state: "closed" }, /closed without merging: wake the ticket or name another/],
+    [{ state: "unreadable", detail: "no access" }, /could not be read \(no access\)/],
+  ] as [Partial<AwaitedPullRequest>, RegExp][])("says how it stands: %j", (pr, said) => {
+    renderRow(waitingOn(pr));
+    expect(screen.getByText(said)).toBeInTheDocument();
+  });
+
+  it("is kept when the date moves, which would otherwise end the wait on it", async () => {
+    mockUpdate.mockResolvedValue({});
+    renderRow(waitingOn({}, true));
+    fireEvent.click(screen.getByRole("button", { name: "Move date" }));
+    fireEvent.change(screen.getByLabelText("Wake on"), { target: { value: "2099-02-01" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save date" }));
+    await waitFor(() => expect(mockUpdate).toHaveBeenCalled());
+    expect(mockUpdate).toHaveBeenCalledWith("t1", {
+      wait_reason: "The 30-day window closes",
+      wait_kind: "external",
+      wake_at: "2099-02-01",
+      waits_for_pr: "laazer/lore-eden#92",
+    });
+  });
+
+  it("can be named on a ticket already parked", async () => {
+    mockUpdate.mockResolvedValue({});
+    renderRow({ ...ROW, wait: { ...ROW.wait!, kind: "person", wake_at: null, wake_on: null } });
+    fireEvent.click(screen.getByRole("button", { name: "Edit wait" }));
+    fireEvent.change(screen.getByLabelText("Until this pull request merges (optional)"), {
+      target: { value: ` ${PR.url} ` },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save wait" }));
+    await waitFor(() => expect(mockUpdate).toHaveBeenCalled());
+    expect(mockUpdate).toHaveBeenCalledWith("t1", {
+      wait_reason: "The 30-day window closes",
+      wait_kind: "external",
+      waits_for_pr: PR.url,
+    });
   });
 });
