@@ -1,0 +1,32 @@
+/**
+ * The centred notice a Hive surface shows instead of a floor.
+ *
+ * `lg-hive-workplace-900`: these rules were `.hive-panel__idle*` in
+ * `HiveSimulationPanel.css`, and the two components that still draw them —
+ * the error boundary and the Pixi floor's boot states — outlived the panel.
+ * Renamed for what they are and imported by the boundary, so a notice is
+ * styled wherever it is mounted rather than only inside the panel that is gone.
+ */
+
+.hive-notice {
+  position: absolute;
+  left: 50%;
+  top: 60%;
+  transform: translate(-50%, -50%);
+  text-align: center;
+  color: var(--txl);
+  pointer-events: none;
+  z-index: 3;
+}
+
+.hive-notice__title {
+  font-family: var(--ui);
+  font-size: var(--fs-body);
+  color: var(--txm);
+  margin-bottom: 5px;
+  font-weight: 600;
+}
+
+.hive-notice__copy {
+  font-size: var(--fs-small);
+}

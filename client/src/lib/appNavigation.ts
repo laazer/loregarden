@@ -35,7 +35,8 @@ export type ArtifactTab =
   | "outputs"
   | "pr"
   | "approvals"
-  | "hive"
+  /** This ticket's own tool-call ledger, as a station map. Not the Machine Floor. */
+  | "agents"
   /** Baxter's thread on this ticket, beside its cards: where it is driven to done. */
   | "chat"
   /**
@@ -48,14 +49,14 @@ export type ArtifactTab =
   | "monitor";
 
 /** Every routable ticket pane. */
-export const ARTIFACT_TABS: ArtifactTab[] = ["timeline", "map", "diff", "outputs", "pr", "approvals", "hive", "chat", "monitor"];
+export const ARTIFACT_TABS: ArtifactTab[] = ["timeline", "map", "diff", "outputs", "pr", "approvals", "agents", "chat", "monitor"];
 
 /** The tab strip; the rest sit behind "More". */
 export const PRIMARY_ARTIFACT_TABS: ArtifactTab[] = ["timeline", "map", "diff", "outputs", "pr", "approvals"];
 
 /** The tab a ticket opens on when the link names none: where it is, and what needs a person. */
 export const DEFAULT_ARTIFACT_TAB: ArtifactTab = "timeline";
-export const MORE_ARTIFACT_TABS: ArtifactTab[] = ["hive", "monitor"];
+export const MORE_ARTIFACT_TABS: ArtifactTab[] = ["agents", "monitor"];
 
 /**
  * Tabs that were folded into Timeline and Outputs, by where they live now.
@@ -69,6 +70,13 @@ const RETIRED_ARTIFACT_TABS: Record<string, ArtifactTab> = {
   ledger: "timeline",
   artifacts: "outputs",
   tests: "outputs",
+  /**
+   * The per-ticket Hive tab hosted two unrelated things: the stage-fed office
+   * floor, which `/machine/floor` replaces fed from live runs, and the ticket's
+   * own tool-call map, which is what `agents` is. A bookmarked `?tab=hive`
+   * opens the half that survived rather than 404ing.
+   */
+  hive: "agents",
 };
 
 export type StudioSection = "agents" | "workflows" | "gates";
@@ -398,12 +406,13 @@ export function memoryPathForLegacyKnowledge(pathname: string): string {
 
 /**
  * The Machine page's tabs: what the machine's CPU and memory are rationed to,
- * and what its disk holds. Capacity is the page's own root.
+ * who is working on it right now, and what its disk holds. Capacity is the
+ * page's own root.
  */
-export const MACHINE_TABS = ["capacity", "lanes", "disk", "tokens"] as const;
+export const MACHINE_TABS = ["capacity", "lanes", "floor", "disk", "tokens"] as const;
 export type MachineTab = (typeof MACHINE_TABS)[number];
 
-const MACHINE_TAB_PATH_RE = /^\/machine\/(lanes|disk|tokens)(?:\/|$)/;
+const MACHINE_TAB_PATH_RE = /^\/machine\/(lanes|floor|disk|tokens)(?:\/|$)/;
 
 export function machinePath(tab: MachineTab): string {
   return tab === "capacity" ? "/machine" : `/machine/${tab}`;

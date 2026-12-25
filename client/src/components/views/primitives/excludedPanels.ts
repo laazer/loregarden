@@ -35,11 +35,6 @@ export const EXCLUDED_PANELS: ExcludedPanel[] = [
       "Bound to the current route's chat session and to five uiStore singletons; embedding it in a container would move the session out from under the page that owns it.",
   },
   {
-    component: "HiveSimulationPanel",
-    reason:
-      "Needs a TicketDetail, and shares a global skin and speed setting, so two panes could not disagree about either.",
-  },
-  {
     component: "InlineCodeDiffReview",
     reason:
       "Takes a DiffArtifact object held by its caller; settings can carry an id, not an artifact.",

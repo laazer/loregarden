@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 
+import { usePrefersReducedMotion } from "../../../hooks/usePrefersReducedMotion";
+
 import { tilePercent, tileTranslate } from "../../../lib/hive/coords";
 import { floorBackgroundStyle, resolveSkinSprites } from "../../../lib/hive/spriteUrls";
 import {
@@ -9,13 +11,24 @@ import {
   type HiveSpeedMultiplier,
 } from "../../../lib/hive/speed";
 import type { HiveWorldModel } from "../../../lib/hive/worldModel";
+import type { HiveAgentState } from "../../../lib/hive/worldModel";
 import { HiveCssAgent } from "./HiveCssAgent";
 import { HiveCssRooms } from "./HiveCssRooms";
 import { HiveDebugOverlay } from "./HiveDebugOverlay";
+import { HiveFloorReadings } from "./HiveFloorReadings";
+import { useFloorMotion } from "./useFloorMotion";
+import "./HiveCssFloor.css";
 
 interface HiveCssFloorProps {
   model: HiveWorldModel;
   speedMultiplier?: HiveSpeedMultiplier;
+  /**
+   * The read behind this floor failed and what is drawn is the last good
+   * answer. Dims it, so a stalled feed cannot read as a busy office.
+   */
+  dimmed?: boolean;
+  /** What a character leads to. Omitted where the floor is not interactive. */
+  onActivateBody?: (agent: HiveAgentState) => void;
 }
 
 function SpriteOrFallback({
@@ -43,15 +56,14 @@ function SpriteOrFallback({
  * DOM/CSS floor — no Pixi. Safe for Dashboard critical path.
  * Agents animate with CSS transitions when their target tiles change.
  */
-export function HiveCssFloor({ model, speedMultiplier = 1 }: HiveCssFloorProps) {
+export function HiveCssFloor({
+  model,
+  speedMultiplier = 1,
+  dimmed = false,
+  onActivateBody,
+}: HiveCssFloorProps) {
   const flyerSeen = useRef(new Set<string>());
   const flyersRef = useRef<HTMLDivElement>(null);
-  // Characters currently on the floor as crew bodies; statics with the same
-  // face step aside so the cast never appears twice at once.
-  const charactersOnFloor = useMemo(
-    () => new Set(model.agents.map((a) => a.character).filter(Boolean)),
-    [model.agents],
-  );
   // Calibration overlay for the walk grid + hand-placed positions. Off by default;
   // enable with ?hiveDebug in the URL, or toggle with Alt+G (handy in the desktop app).
   const [debug, setDebug] = useState(
@@ -64,6 +76,13 @@ export function HiveCssFloor({ model, speedMultiplier = 1 }: HiveCssFloorProps) 
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
+  const reducedMotion = usePrefersReducedMotion();
+  const motion = useFloorMotion({
+    agents: model.agents,
+    layout: model.layout,
+    reducedMotion,
+    debug,
+  });
   const sprites = useMemo(() => resolveSkinSprites(model.skin), [model.skin]);
   const { layout } = model;
   const map = layout.map;
@@ -150,7 +169,10 @@ export function HiveCssFloor({ model, speedMultiplier = 1 }: HiveCssFloorProps) 
 
   return (
     <div
-      className={`hive-css hive-css--${model.skin}${hasScenery ? " hive-css--scenery" : sprites.floor ? " hive-css--has-floor" : ""}${hasRooms ? " hive-css--rooms" : ""}`}
+      ref={motion.registerScene}
+      data-testid="machine-floor-scene"
+      data-frame-samples={debug ? String(motion.readings?.frameP50 ?? "") : undefined}
+      className={`hive-css hive-css--${model.skin}${hasScenery ? " hive-css--scenery" : sprites.floor ? " hive-css--has-floor" : ""}${hasRooms ? " hive-css--rooms" : ""}${dimmed ? " hive-css--stale" : ""}`}
       style={floorStyle}
       aria-label={`${model.floorTitle} simulation`}
     >
@@ -232,7 +254,7 @@ export function HiveCssFloor({ model, speedMultiplier = 1 }: HiveCssFloorProps) 
         )}
       </div>
 
-      {model.receptionist && !charactersOnFloor.has(model.receptionist.character) ? (
+      {model.receptionist ? (
         <div
           className="hive-css__resident"
           data-testid="hive-receptionist"
@@ -248,10 +270,9 @@ export function HiveCssFloor({ model, speedMultiplier = 1 }: HiveCssFloorProps) 
         </div>
       ) : null}
 
-      {/* The MDR four at their desks. A static hides while its character is out
-          on the floor as a crew body, so the same face never appears twice. */}
+      {/* The MDR four at their desks. No body wears their faces now that crews
+          are not expanded, so none of them has to step aside. */}
       {layout.mdrStaff
-        .filter((staff) => !charactersOnFloor.has(staff.character))
         .map((staff) => (
           <div
             key={staff.id}
@@ -280,14 +301,13 @@ export function HiveCssFloor({ model, speedMultiplier = 1 }: HiveCssFloorProps) 
         </div>
       ) : null}
 
-      {model.agents.map((agent) => (
+      {[...model.agents, ...motion.departing].map((agent) => (
         <HiveCssAgent
           key={agent.id}
           agent={agent}
-          map={map}
-          grid={layout.walkGrid}
-          errands={layout.errands}
-          speedMultiplier={speedMultiplier}
+          phase={motion.phases[agent.id] ?? null}
+          onActivate={onActivateBody}
+          registerBody={motion.registerBody}
           avatarSrc={
             (agent.character ? sprites.character[agent.character] : null) ??
             sprites.agent[agent.cast]
@@ -299,6 +319,9 @@ export function HiveCssFloor({ model, speedMultiplier = 1 }: HiveCssFloorProps) 
       <div ref={flyersRef} className="hive-css__flyers" aria-hidden />
 
       {debug ? <HiveDebugOverlay layout={layout} /> : null}
+      {motion.readings ? (
+        <HiveFloorReadings readings={motion.readings} />
+      ) : null}
     </div>
   );
 }

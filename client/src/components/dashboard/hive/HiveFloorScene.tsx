@@ -216,9 +216,9 @@ function HiveFloorSceneCanvas({ model, skin }: HiveFloorSceneProps) {
 
   if (bootError) {
     return (
-      <div className="hive-panel__idle">
-        <div className="hive-panel__idle-title">Hive floor unavailable</div>
-        <div className="hive-panel__idle-copy">{bootError}</div>
+      <div className="hive-notice">
+        <div className="hive-notice__title">Hive floor unavailable</div>
+        <div className="hive-notice__copy">{bootError}</div>
       </div>
     );
   }
@@ -226,8 +226,8 @@ function HiveFloorSceneCanvas({ model, skin }: HiveFloorSceneProps) {
   return (
     <div ref={hostRef} className="hive-panel__canvas-host">
       {!ready ? (
-        <div className="hive-panel__idle">
-          <div className="hive-panel__idle-copy">Starting floor…</div>
+        <div className="hive-notice">
+          <div className="hive-notice__copy">Starting floor…</div>
         </div>
       ) : null}
     </div>

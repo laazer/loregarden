@@ -8,7 +8,23 @@ there picks which to build and layers the repair hold on top.
 from __future__ import annotations
 
 from loregarden.models.domain import AgentRun, OrchestrationRun
+from loregarden.models.domain.enums import comparable_utc
 from sqlmodel import Session, col, select
+
+
+def _stamp(run: AgentRun) -> str | None:
+    """A run's liveness stamp as an ISO instant, or None if never renewed.
+
+    Normalised through `comparable_utc` because the column reads back **naive**
+    from SQLite (`enums.utcnow`: the `DateTime` type drops tzinfo on write), and
+    a bare `isoformat()` of that is `"2026-11-27T11:59:30"` — an ISO date-time
+    with no offset, which ECMA-262 tells a browser to read as *local* time. The
+    Floor's `livenessAt` then shifts every age by the operator's own offset, so
+    east of UTC a run that renewed seconds ago renders stale and west of it a
+    run quiet for hours renders live. Same convention as every other server
+    reader of this column (`run_concurrency._as_utc`, `run_lease`).
+    """
+    return comparable_utc(run.last_seen_at).isoformat() if run.last_seen_at else None
 
 
 def orchestration_card(session: Session, orchestration_run_id: str) -> dict | None:
@@ -38,6 +54,11 @@ def orchestration_card(session: Session, orchestration_run_id: str) -> dict | No
         "agent_id": run.agent_id if run else "",
         "stage_key": run.stage_key if run else orch_run.current_stage_key,
         "status": orch_run.status.value,
+        # The stamp of the run this card *names*, not the lane's newest: a card
+        # reporting one run's id beside another's liveness contradicts itself.
+        # A lane claimed but not yet dispatched has no `AgentRun` at all, which
+        # is `None` rather than an error.
+        "last_seen_at": _stamp(run) if run else None,
     }
 
 
@@ -51,4 +72,8 @@ def run_card(run: AgentRun) -> dict:
         "agent_id": run.agent_id,
         "stage_key": run.stage_key,
         "status": run.status.value,
+        # Never coalesced to `assigned_at`, `now` or "": null means the feed has
+        # no reading, which the Floor renders as *unknown* rather than as a
+        # stale or idle run (2 of 561 live runs carry no stamp).
+        "last_seen_at": _stamp(run),
     }
