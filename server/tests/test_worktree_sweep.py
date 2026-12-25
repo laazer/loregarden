@@ -9,6 +9,7 @@ tests pin what the sweep adds: idleness, locks, the removal itself and its recor
 from __future__ import annotations
 
 import os
+import re
 import time
 from pathlib import Path
 from unittest import mock
@@ -24,6 +25,7 @@ from loregarden.models.domain import (
 )
 from loregarden.services import worktree_sweep
 from loregarden.services.git.git_subprocess import run_git
+from loregarden.services.landed_branch_sweep import BranchSweepReport
 from loregarden.services.worktree_sweep import (
     last_activity,
     start_worktree_sweep_loop,
@@ -123,6 +125,40 @@ def test_a_commit_in_the_tree_restarts_its_idle_clock(session, tree):
     assert last_activity(tree) > before
 
 
+def test_git_gc_does_not_restart_a_trees_idle_clock(session, repo, tree):
+    """gc rewrites every tree's reflog file at once, which used to read as work in all of them."""
+    git_dir = Path(_git(tree, "rev-parse", "--absolute-git-dir").strip())
+    log = git_dir / "logs" / "HEAD"
+    old = time.time() - LATER
+    log.write_text(re.sub(r"> \d+ ", f"> {int(old)} ", log.read_text()))
+    for touched in (tree, git_dir / "HEAD", git_dir / "index", log):
+        os.utime(touched, (old, old))
+
+    _git(repo, "gc", "-q")
+
+    assert log.stat().st_mtime > old + 3600, "gc no longer rewrites the reflog; this pins nothing"
+    assert _sweep(session, after=0).removed == [str(tree)]
+
+
+def test_a_move_only_the_reflog_records_counts_as_activity(session, tree):
+    git_dir = Path(_git(tree, "rev-parse", "--absolute-git-dir").strip())
+    old = time.time() - LATER
+    for touched in (tree, git_dir / "HEAD", git_dir / "index", git_dir / "logs" / "HEAD"):
+        os.utime(touched, (old, old))
+
+    assert _sweep(session, after=0).recent == 1
+    assert tree.exists()
+
+
+def test_a_tree_whose_reflog_cannot_be_read_is_kept(session, tree, caplog):
+    git_dir = Path(_git(tree, "rev-parse", "--absolute-git-dir").strip())
+    (git_dir / "logs" / "HEAD").write_text("not a reflog\n")
+
+    assert _sweep(session).kept == {"its activity cannot be read": 1}
+    assert tree.exists()
+    assert "Cannot read the reflog" in caplog.text
+
+
 def test_a_locked_tree_is_kept(session, repo, tree):
     _git(repo, "worktree", "lock", str(tree))
 
@@ -220,6 +256,52 @@ def test_the_main_checkout_is_never_a_candidate(session, repo):
 
 def test_a_zero_interval_starts_no_timer():
     assert start_worktree_sweep_loop(interval_seconds=0) is None
+
+
+@pytest.fixture(name="passes")
+def passes_fixture(isolated_db, tmp_path):
+    """The timer's tick with its sweeps mocked and its record kept in `tmp_path`."""
+    with (
+        mock.patch.object(worktree_sweep, "data_dir", return_value=tmp_path),
+        mock.patch.object(worktree_sweep, "engine", isolated_db),
+        mock.patch.object(worktree_sweep, "sweep_idle_worktrees") as trees,
+        mock.patch.object(worktree_sweep, "sweep_landed_branches") as branches,
+    ):
+        trees.return_value = worktree_sweep.SweepReport()
+        branches.return_value = BranchSweepReport()
+        yield mock.Mock(trees=trees, branches=branches, record=tmp_path / "worktree-sweep.last")
+
+
+def test_a_pass_is_due_by_when_the_last_one_finished_not_by_uptime(passes):
+    """A restart forgets how long the process ran, so the record is a file."""
+    worktree_sweep._tick(3600)
+    worktree_sweep._tick(3600)
+    assert (passes.trees.call_count, passes.branches.call_count) == (1, 1)
+
+    earlier = time.time() - 3601
+    os.utime(passes.record, (earlier, earlier))
+    worktree_sweep._tick(3600)
+    assert (passes.trees.call_count, passes.branches.call_count) == (2, 2)
+
+
+def test_a_pass_that_raised_is_still_due(passes):
+    passes.branches.side_effect = RuntimeError("git went away")
+
+    with pytest.raises(RuntimeError):
+        worktree_sweep._tick(3600)
+
+    assert worktree_sweep.pass_is_due(3600)
+
+
+def test_the_timer_asks_long_before_a_whole_interval_has_passed():
+    """Sleeping the interval first meant a server that reloads hourly never swept."""
+    with (
+        mock.patch.object(worktree_sweep, "run_every", new=mock.Mock()) as run_every,
+        mock.patch.object(worktree_sweep.asyncio, "create_task"),
+    ):
+        start_worktree_sweep_loop(interval_seconds=6 * 3600)
+
+    assert run_every.call_args.args[0] <= 900
 
 
 def test_a_change_made_after_the_safety_check_still_stops_the_removal(session, tree):

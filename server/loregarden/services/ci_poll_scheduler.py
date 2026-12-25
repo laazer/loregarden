@@ -40,6 +40,7 @@ from loregarden.core.periodic import run_every
 from loregarden.db.session import engine
 from loregarden.models.domain import MergeQueueState, PrListingState, Workspace
 from loregarden.services.active_workspaces import active_workspaces
+from loregarden.services.awaited_pull_requests import check_awaited_pull_requests
 from loregarden.services.ci_checks import list_open_pull_requests
 from loregarden.services.ci_service import CIService
 from loregarden.services.follow_main import follow_main, is_server_checkout
@@ -119,17 +120,31 @@ def poll_workspace(session: Session, workspace: Workspace) -> WorkspacePoll:
 
 
 def run_ci_poll(session: Session) -> list[WorkspacePoll]:
-    """One tick: every active workspace, its merge queue, then the log-retention prune."""
+    """One tick: every active workspace, its merge queue, the pull requests its parked
+    tickets wait for, then the log-retention prune."""
     polls: list[WorkspacePoll] = []
     for workspace in active_workspaces(session):
         poll = poll_workspace(session, workspace)
         advance_merge_queue_now(session, workspace, poll)
+        _check_awaited(session, workspace, poll)
         if is_server_checkout(workspace):
             _follow_main(session, workspace, poll)
         polls.append(poll)
     CIService(session).prune_logs()
     report_tick_errors(polls)
     return polls
+
+
+def _check_awaited(session: Session, workspace: Workspace, poll: WorkspacePoll) -> None:
+    """The pull requests elsewhere that parked tickets wait for (`awaited_pull_requests`)."""
+    try:
+        check = check_awaited_pull_requests(session, workspace, resolve_workspace_root(workspace))
+    except Exception as exc:  # noqa: BLE001 — one workspace's waits must not stop the tick; reported below
+        session.rollback()
+        logger.exception("Checking awaited pull requests for %s failed", workspace.slug)
+        poll.errors.append(f"awaited pull requests: {exc}")
+        return
+    poll.errors.extend(check.errors)
 
 
 def report_tick_errors(polls: list[WorkspacePoll]) -> None:

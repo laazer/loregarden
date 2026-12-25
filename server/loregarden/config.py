@@ -49,6 +49,9 @@ NIGHTLY_CANARY_MAX_SKIP_DAYS = 7
 #: How long a linked worktree nothing tracks must sit untouched before the idle
 #: worktree sweep asks whether it may go (`worktree_sweep`).
 WORKTREE_SWEEP_IDLE_HOURS = 72
+#: How long a local branch nothing tracks must go unmoved before the landed
+#: branch sweep may delete it (`landed_branch_sweep`).
+LANDED_BRANCH_SWEEP_IDLE_HOURS = 336
 
 
 class Settings(BaseSettings):
@@ -128,11 +131,14 @@ class Settings(BaseSettings):
     #: ticket parked on an unreachable provider can resume. Empty disables
     #: network waits: an unreachable provider then spends its transient retries.
     network_probe_host: str = "api.anthropic.com"
-    #: How often the idle worktree sweep runs (`worktree_sweep`); 0 disables it.
+    #: How often the idle worktree sweep runs, and the landed branch sweep with it
+    #: (`worktree_sweep`); 0 disables both.
     worktree_sweep_interval_seconds: float = 6 * 3600.0
     #: A linked worktree untouched this long is asked about; see
     #: `WORKTREE_SWEEP_IDLE_HOURS`.
     worktree_sweep_idle_hours: float = Field(default=WORKTREE_SWEEP_IDLE_HOURS, gt=0)
+    #: A landed branch unmoved this long goes; see `LANDED_BRANCH_SWEEP_IDLE_HOURS`.
+    landed_branch_sweep_idle_hours: float = Field(default=LANDED_BRANCH_SWEEP_IDLE_HOURS, gt=0)
     # How often the GitHub issue scheduler looks for a workspace whose
     # background sync is due. Each workspace sets its own interval; this is
     # only the resolution. 0 disables the scheduler entirely.
@@ -405,6 +411,12 @@ class Settings(BaseSettings):
     verified_locations_excerpt_total_chars: int = 9000
     verified_locations_excerpt_per_file_chars: int = 4000
     verified_locations_block_chars: int = 16000
+    # The per-lane review directive injected into a review lane's prompt
+    # (agents/review_directive_context.py). 6000 against a block R9.d bounds at
+    # 4,000 characters: the cap is a backstop for a catalog that grew, not the
+    # bound itself, and a cap below the block would truncate every round at a
+    # cost nobody chose. A cut is reported by `titled_block`, never silent.
+    review_directive_block_chars: int = 6000
     # The ancestor-document index injected into every stage prompt
     # (agents/ancestor_documents_context.py). Derived rather than guessed: 20
     # documents × (105-char worst live title + 704-char worst live summary +

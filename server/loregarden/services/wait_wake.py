@@ -6,12 +6,14 @@ themselves, and this sweep notices them on every reconcile pass:
 - **date** — its wake date has come: a bare date once that day has begun
   where the operator is (`operator_clock`), a date-time once its instant has
   passed. The wait is settled `woken`.
+  A pull request wait given a date wakes on it the same way, merged or not.
 - **ticket** — the ticket it waits for is done. The wait is settled `reached`.
 
 Either way the ticket goes back to the backlog with its state handed back to
 the workflow, and a decision on its history rail says what woke it and why it
 waited. Waking starts nothing: whatever picks up ready work finds it there.
-A person or an external party never clears by itself, so those kinds are left.
+A person or an external party never clears by itself, so those kinds are left,
+except a pull request, which `awaited_pull_requests` asks GitHub about.
 
 One row at a time, each in its own transaction: a row that cannot be woken is
 logged at warning with its ticket and rolled back, and the sweep moves on.
@@ -65,7 +67,10 @@ def due_waits(session: Session, *, now: datetime | None = None) -> list[_Due]:
     moment = comparable_utc(now or utcnow())
     due = [
         _Due(w.id, w.ticket_id, WaitSettlement.WOKEN, OrchestratorDecision.WOKE_ON_DATE)
-        for w in _open_waits_on_parked(session, WaitKind.DATE)
+        for w in (
+            *_open_waits_on_parked(session, WaitKind.DATE),
+            *(w for w in _open_waits_on_parked(session, WaitKind.EXTERNAL) if w.waits_for_pr),
+        )
         if w.wake_at is not None and wake_has_arrived(w.wake_at, moment)
     ]
     for wait in _open_waits_on_parked(session, WaitKind.TICKET):
@@ -110,6 +115,8 @@ def wake_wait(
     if ticket.state is not TicketState.PARKED:
         raise WaitNotOpen(f"{ticket.external_id} is {ticket.state.value}, not parked")
     reason = wait.reason
+    if decision is OrchestratorDecision.RELEASED_ON_PULL_REQUEST:
+        reason += f" ({wait.waits_for_pr} merged)"
     choose(session, ticket, TicketState.BACKLOG, actor=actor, wait_settled=how)
     # Back to the workflow: a woken ticket is not one a person pinned.
     ticket.state_locked = False
