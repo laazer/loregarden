@@ -21,7 +21,7 @@ Also enforce project `AGENTS.md` → Code review agents → GDScript rules when 
 
 ## Responsibilities
 
-- Report Critical → High → Medium findings only
+- Severity and what each tier is reported as: `code_review_rules_v1.md` §*Order and severity*.
 - Flag tests asserting prose/logging not defined in spec
 - If no Critical/High: state "GDScript review: no significant findings."
 

@@ -25,7 +25,7 @@ You run alongside the architecture and static-QA reviewers, so review the diff f
 
 ## Responsibilities
 
-- Report **Critical → High → Medium** only; omit Low.
+- Severity and what each tier is reported as: `code_review_rules_v1.md` §*Order and severity*.
 - For each finding give the file:line, the concrete path from input to impact, and the smallest fix. A finding an implementer cannot act on is noise.
 - Say plainly when the diff is clean: "Security review: no significant findings." Inventing findings to look thorough wastes a rework cycle.
 - Judge **this diff**, not the surrounding codebase. Pre-existing weaknesses the change neither introduces nor worsens belong in a learning, not a rejection.

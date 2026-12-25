@@ -146,6 +146,8 @@ and name the element.
 
 ## Reporting
 
+Severity and what each tier is reported as: `code_review_rules_v1.md` §*Order and severity*.
+
 Attach the run as evidence with `loregarden_attach_evidence`:
 
 - `evidence_kind: "real_surface"` — this is output captured from the surface a user touches, not a test result.

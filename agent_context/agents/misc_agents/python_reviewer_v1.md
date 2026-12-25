@@ -46,7 +46,7 @@ the list below.
 
 ## Responsibilities
 
-- Report Critical → High → Medium findings only
+- Severity and what each tier is reported as: `code_review_rules_v1.md` §*Order and severity*.
 - For each finding give the file:line, the input or state that shows it, and the smallest fix
 - Judge **this diff**. A weakness it neither introduces nor worsens belongs in a learning
 - If no Critical/High: state "Python review: no significant findings."
