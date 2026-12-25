@@ -20,10 +20,13 @@ import time
 from pathlib import Path
 
 from loregarden.services import scratch_space_invariant as inv
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 
-SCRATCH = REPO_ROOT / ".lefthook" / "scripts" / "scratch_space.py"
-SERVER_TESTS = REPO_ROOT / ".lefthook" / "scripts" / "server-tests.sh"
+# The scripts under test are this branch's copies: a branch that changes either of
+# them is asserting about its own change, and REPO_ROOT follows
+# LOREGARDEN_REPO_ROOT to the primary checkout, which would grade main's copy.
+SCRATCH = OWN_CHECKOUT_ROOT / ".lefthook" / "scripts" / "scratch_space.py"
+SERVER_TESTS = OWN_CHECKOUT_ROOT / ".lefthook" / "scripts" / "server-tests.sh"
 
 
 def _run(*args: str, repo: Path) -> subprocess.CompletedProcess[str]:
