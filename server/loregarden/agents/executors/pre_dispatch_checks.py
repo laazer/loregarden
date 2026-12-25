@@ -37,6 +37,12 @@ from loregarden.services.handoff_boundary import (
     verdict_proceeds,
     verify_run_boundary,
 )
+from loregarden.services.instruction_chain import (
+    format_instruction_chain,
+    make_git_tracker,
+    record_instruction_chain,
+    resolve_instruction_chain,
+)
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.preflight_ledger import PreflightLedger
 from loregarden.services.runs.provider_dispatch_hold import held_for_unavailable_provider
@@ -44,6 +50,7 @@ from loregarden.services.sibling_overlap_order import order_after_overlapping_si
 from loregarden.services.sibling_overlap_park import park_for_sibling_overlap
 from loregarden.services.stages.stage_retry_budget import refund_stage_dispatch_budget
 from loregarden.services.workflow_state import set_stage_status
+from loregarden.services.workspace_paths import resolve_agent_context_dir
 from loregarden.services.worktree_snapshot import TreeSnapshot
 from sqlmodel import Session
 
@@ -84,9 +91,23 @@ def park_unless_fit_to_run(
     # or under a leaked GIT_DIR, fails in ways that point at anything but the
     # cause. Recorded on the run whatever happens next.
     preflight = preflight_run(session, run, workspace, repo_root, ledger=ledger)
+    chain = resolve_instruction_chain(
+        repo_root,
+        tracked=make_git_tracker(repo_root, before),
+        agent_context_source=resolve_agent_context_dir(workspace),
+    )
+    record_instruction_chain(session, run, chain)
+    session.commit()
+
     if any(finding.status is DoctorStatus.FAIL for finding in preflight) and not waived:
         park_for_environment(session, run=run, ticket=ticket, summary=preflight_summary(preflight))
         return _cancel(orchestration, run, _awaiting("Environment preflight failed"))
+
+    if chain.verdict == "FAIL" and not waived:
+        park_for_environment(
+            session, run=run, ticket=ticket, summary=format_instruction_chain(chain)
+        )
+        return _cancel(orchestration, run, _awaiting("Instruction-file resolution failed"))
 
     verdict = verify_run_boundary(session, run, ticket)
     if not (verdict_proceeds(verdict) or not boundary_enforced(workspace) or waived):
