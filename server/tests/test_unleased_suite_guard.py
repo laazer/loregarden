@@ -67,6 +67,8 @@ ALLOWED = [
     "npx jest --listTests",
     "npm test",  # whatever the workspace's script runs
     "npm install jest",
+    "pkill -f worktrees/mine/client/node_modules/.bin/jest",
+    "pgrep -fl jest",
     "grep -n pytest server-tests.sh",
     "grep pytest -n 4 x",
     "git commit -m 'run pytest -n 4'",

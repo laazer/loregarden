@@ -18,8 +18,9 @@ anything: an uncommitted or untracked change, a commit only HEAD reaches, or an
 ignored file nothing regenerates (`checkout_guard`).
 
 What the sweep adds is idleness and locks: a tree is only asked about once
-nothing has touched its HEAD, index, reflog or top level for
-`worktree_sweep_idle_hours`, and never when someone ran `git worktree lock` on it.
+nothing has touched its HEAD, index or top level, and its reflog has recorded
+nothing, for `worktree_sweep_idle_hours`, and never when someone ran
+`git worktree lock` on it.
 
 The removal is `git worktree remove` without `--force`, so git refuses anything
 it considers changed, and the branch stays: every commit the tree held is still
@@ -27,6 +28,13 @@ reachable after it goes. Unlike Machine -> Disk this deletes rather than moving
 to the Trash, because the point is to give the disk back. Each removal is a
 `DiskCleanupEvent` (`/disk/cleanup/history`) and a warning in the server log, so
 a person whose tree is gone can find out why.
+
+The branches this keeps are `landed_branch_sweep`'s, which runs in the same pass.
+
+A pass is due `worktree_sweep_interval_seconds` after the last one finished, by a
+file in the data directory rather than by this process's uptime. The timer used
+to sleep the whole interval first, and a server that reloads on every landing
+rarely lived that long: 11 of 157 starts between 2026-12-09 and 2026-12-24 did.
 """
 
 from __future__ import annotations
@@ -51,14 +59,21 @@ from loregarden.models.domain import (
 )
 from loregarden.services.disk_usage.roots import WorktreeRef, scan_plan
 from loregarden.services.disk_usage.safety import assess, build_context
+from loregarden.services.disk_usage.store import data_dir
 from loregarden.services.git.git_subprocess import run_git
+from loregarden.services.git.reflog_time import last_entry_time
+from loregarden.services.landed_branch_sweep import sweep_landed_branches
 from loregarden.services.worktree_state import transition
 from sqlmodel import Session, select
 
 logger = logging.getLogger(__name__)
 
 #: The files in a worktree's git directory that move when anyone works in it.
-_ACTIVITY_FILES = ("HEAD", "index", "logs/HEAD")
+#: Its reflog is read by its entries instead: `git gc` rewrites the file.
+_ACTIVITY_FILES = ("HEAD", "index")
+
+#: How often the timer asks whether a pass is due.
+_DUE_CHECK_SECONDS = 600.0
 
 
 @dataclass
@@ -87,7 +102,7 @@ def _git_dir(tree: Path) -> Path | None:
 
 
 def last_activity(tree: Path) -> float | None:
-    """When anyone last moved this tree's HEAD, index, reflog or top level; None if unreadable.
+    """When anyone last moved this tree's HEAD, index or top level; None if unreadable.
 
     The top level is the tree's own directory, whose time moves when an entry is
     added or removed there. A file edited deeper down moves none of these, and
@@ -101,11 +116,20 @@ def last_activity(tree: Path) -> float | None:
     for candidate in (tree, *(git_dir / name for name in _ACTIVITY_FILES)):
         try:
             times.append(candidate.stat().st_mtime)
-        except FileNotFoundError:  # silent-ok: a tree with no commits yet has no logs/HEAD
+        except FileNotFoundError:  # silent-ok: a tree nothing was staged in has no index
             continue
         except OSError:
             logger.warning("Cannot read %s to judge whether %s is idle", candidate, tree)
             return None
+    try:
+        moved = last_entry_time(git_dir / "logs" / "HEAD")
+    except FileNotFoundError:  # silent-ok: git keeps no reflog here; the files above still answer
+        moved = None
+    except (OSError, ValueError) as exc:
+        logger.warning("Cannot read the reflog of %s to judge whether it is idle: %s", tree, exc)
+        return None
+    if moved is not None:
+        times.append(moved)
     return max(times) if times else None
 
 
@@ -218,15 +242,41 @@ def sweep_idle_worktrees(
     return report
 
 
-def _tick() -> None:
+def _last_pass_file() -> Path:
+    return data_dir() / "worktree-sweep.last"
+
+
+def pass_is_due(interval_seconds: float, *, now: float | None = None) -> bool:
+    """Whether the last finished pass, in this process or an earlier one, is that long ago."""
+    now = time.time() if now is None else now
+    try:
+        finished = _last_pass_file().stat().st_mtime
+    except FileNotFoundError:
+        return True
+    return now - finished >= interval_seconds
+
+
+def _tick(interval_seconds: float) -> None:
+    if not pass_is_due(interval_seconds):
+        return
     with Session(engine) as session:
         report = sweep_idle_worktrees(session)
+        # After the trees: a branch whose checkout just went can now be judged.
+        branches = sweep_landed_branches(session)
+    # Only a pass that finished counts, so one that raised is tried again.
+    _last_pass_file().touch()
     logger.info(
         "Idle worktree sweep: removed %d, failed %d, kept %d, recent %d",
         len(report.removed),
         len(report.failed),
         sum(report.kept.values()),
         report.recent,
+    )
+    logger.info(
+        "Landed branch sweep: deleted %d, failed %d, unreadable workspaces %d",
+        len(branches.deleted),
+        len(branches.failed),
+        len(branches.unreadable),
     )
 
 
@@ -243,5 +293,10 @@ def start_worktree_sweep_loop(interval_seconds: float | None = None) -> asyncio.
         logger.info("Idle worktree sweep disabled (interval=%s)", interval_seconds)
         return None
     return asyncio.create_task(
-        run_every(interval_seconds, _tick, logger=logger, what="Idle worktree sweep")
+        run_every(
+            min(interval_seconds, _DUE_CHECK_SECONDS),
+            lambda: _tick(interval_seconds),
+            logger=logger,
+            what="Idle worktree sweep",
+        )
     )
