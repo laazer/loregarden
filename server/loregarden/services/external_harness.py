@@ -13,8 +13,13 @@ Two rules separate this path from the built-in driver:
   spawns. An external harness spawns nothing here, so reserving a lane for it
   would idle a slot that could be running real work — and make the operator wait
   on capacity this run does not consume.
-- **No supervision.** There is no child process to orphan, so these runs are
-  exempt from the restart reapers (see ``fail_interrupted_runs``).
+- **No supervision.** There is no child process to orphan, so the restart
+  reapers have nothing to recognise here (see ``fail_interrupted_runs``). What
+  disproves a ``RUNNING`` row instead is a lease the harness renews by talking to
+  this control plane about its own run: ``EXTERNAL_HARNESS_LEASE``, two hours,
+  swept by ``settle_expired_agent_runs`` like every other kind. These runs used
+  to be exempt from that too, and the cost was run_a4eeaf holding an execution
+  slot for 17.6 hours with four tickets behind it (lg-carry-product-3507).
 """
 
 from __future__ import annotations
@@ -83,6 +88,7 @@ from loregarden.services.review_relens import (
     record_relens_decisions,
     skipped_members,
 )
+from loregarden.services.runs.external_lease import settle_external_run
 from loregarden.services.runs.run_concurrency import TRIAGE_STAGE_KEY
 from loregarden.services.runs.run_interruption import SUPERSEDED_RUN_MESSAGE
 from loregarden.services.runs.run_lease import agent_run_lease_expired
@@ -290,19 +296,21 @@ def _resumable_stage_run(session: Session, ticket: Ticket, stage_key: str) -> Ag
 
     **Only an externally-harnessed run may be adopted.** Checking a run out
     stamps ``external_harness`` on it (``_checked_out_run_view``), and that stamp
-    is not cosmetic: it flips ``run_has_renewer`` to False, so
-    ``settle_expired_agent_runs`` stops judging the run, and it is what the
-    unscoped restart sweep exempts. Writing it onto a run this control plane
-    supervises would hand the harness a run the built-in driver is still
-    working, and remove the only two things that would ever settle it. A run
+    is not cosmetic: it moves the run onto the harness's own lease, judged
+    against ``EXTERNAL_HARNESS_LEASE`` and renewed only by the harness's
+    run-attributed MCP calls, and it is what the unscoped restart sweep exempts.
+    Writing it onto a run this control plane supervises would hand the harness a
+    run the built-in driver is still working, and swap the lease its supervising
+    thread renews every 120 seconds for one nothing here renews at all. A run
     left RUNNING by an in-process driver is that driver's to finish or the boot
     sweep's to reap — never this path's to adopt.
 
     **Liveness is the codebase's existing question**, ``agent_run_lease_expired``:
-    a recorded pid that is gone settles it outright. For an external run with no
-    pid the answer is always "alive", which is the fail-closed policy that
-    predicate exists to apply — a harness reports at stage boundaries only, so
-    silence is not evidence.
+    a recorded pid that is gone settles it outright, and otherwise the run's own
+    kind's lease decides. For an external run that answer used to be "alive"
+    unconditionally; since lg-carry-product-3507 a run silent for two hours is
+    not resumable here either, and the caller reaps and starts fresh — which is
+    the same thing it does for any candidate this declines.
 
     **RUNNING only.** ``AWAITING_PERMISSION`` is deliberately absent rather than
     an unreachable arm: a permission pause writes ``StageStatus.AWAITING`` at the
@@ -846,51 +854,23 @@ def finish_external_stage(
 
     _record_external_usage(session, run, usage=usage, changed_paths=changed_paths)
 
-    # The other half of the renewal. Settling the stage ends the agent run whose
-    # liveness was covering this orchestration, and the harness is about to ask
-    # for the next stage — so the gap between the two is precisely where a sweep
-    # would otherwise reclaim the lane from a harness that is still working.
-    orch_run = (
-        session.get(OrchestrationRun, run.orchestration_run_id)
-        if run.orchestration_run_id
-        else None
-    )
-    if orch_run is not None:
-        OrchestrationCallbackService(session).touch_lease(orch_run)
-
-    ticket = session.get(Ticket, run.ticket_id)
-    if not ticket:
-        raise ValueError(f"Ticket not found: {run.ticket_id}")
-
-    orch = OrchestrationService(session)
-    stage_def = orch.stage_definition(ticket, run.stage_key)
-    parallel = stage_def is not None and is_parallel_stage(stage_def)
-
     started_at = _as_utc(run.started_at) or _as_utc(run.created_at)
-    run = orch.complete_run(
+    # `renew_lease=True`, and this is the only one of the three callers that
+    # passes it. Settling the stage ends the agent run whose liveness was
+    # covering this orchestration, and the harness is about to ask for the next
+    # stage — so the gap between the two is precisely where a sweep would
+    # otherwise reclaim the lane from a harness that is still working.
+    settlement = settle_external_run(
+        session,
         run,
         status=RunStatus.FAILED if failed else RunStatus.SUCCEEDED,
         stdout=transcript,
-        # One member's report must not route the whole stage. The stage settles
-        # once, below, from every member's report together.
-        advance_workflow=not parallel,
+        renew_lease=True,
     )
-    session.refresh(run)
-    session.refresh(ticket)
-
-    outstanding = 0
-    stage_finalized = True
-    if parallel:
-        outstanding, results = member_runs_and_results(session, ticket, stage_def, run.stage_key)
-        stage_finalized = outstanding == 0
-        if stage_finalized:
-            if orch_run is None:
-                raise ValueError(
-                    f"Run {run.run_code} has no orchestration run, so its parallel "
-                    "stage cannot be settled — re-check the stage out."
-                )
-            reconcile_parallel_stage(session, ticket, orch_run, run.stage_key, results)
-            session.refresh(ticket)
+    run = settlement.run
+    ticket = settlement.ticket
+    outstanding = settlement.outstanding
+    stage_finalized = settlement.stage_finalized
 
     finished_at = _as_utc(run.finished_at) or datetime.now(timezone.utc)
     duration = (finished_at - started_at).total_seconds() if started_at else 0.0

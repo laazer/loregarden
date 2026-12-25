@@ -476,8 +476,12 @@ def _fail_stamped_members(
     The members are stamped RUNNING and committed before the tree is prepared,
     so a failure there leaves one orphan run per member: a row that reads as a
     live agent with nothing behind it. The stage block is what an operator sees
-    and it says nothing about the runs, and nothing else settles an
-    external-harness run — they are exempt from the restart reapers by design.
+    and it says nothing about the runs. An external-harness member is now reaped
+    by the lapse sweep if nothing else gets there (lg-carry-product-3507 gave the
+    kind a two-hour lease), but two hours of a held lane is not the answer to a
+    failure this pass can settle in the same breath — and until that ticket the
+    kind was exempt outright, which is why settling here is the whole mechanism
+    and not a tidy-up.
 
     Called from the resolver handler and not from the dirty-checkout one above.
     That handler's stranding is older than this change and unchanged by it,

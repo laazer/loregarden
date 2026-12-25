@@ -715,6 +715,12 @@ def _verify_in(
                 # Ours first, so the lease names the command even when it never
                 # reports; a command that does (server-tests.sh) overwrites it.
                 _announce(progress, f"{command} ({index}/{len(commands) + bool(proof)})")
+                if not tree.is_dir():
+                    # `_announce` above writes the holder, so the holder is
+                    # there; the checkout under it is what a command runs in,
+                    # and a command started in a directory that is gone reports
+                    # a shell error that reads like a failing suite.
+                    raise ScratchGone(holder)
                 outcome = run_verify_command(
                     command, tree, footprint=footprint, extra_env=extra_env
                 )
@@ -729,9 +735,10 @@ def _verify_in(
             exit_code=0,
             output="".join(said),
         )
-    except GateCapacityUnavailable as exc:
-        # No agent can fix a busy machine, and a land nothing examined must not
-        # pass. UNAVAILABLE, and refused.
+    except (GateCapacityUnavailable, ScratchGone) as exc:
+        # No agent can fix a busy machine or a scratch volume that lost this
+        # verification's checkout, and a land nothing examined must not pass.
+        # UNAVAILABLE, and refused.
         return _refusal(
             VerifyOutcome(ok=False, outcome=GateOutcome.UNAVAILABLE, detail=str(exc)), lead=lead
         )
@@ -824,12 +831,53 @@ def _report_progress_problem(message: str) -> None:
     logger.warning("land verification: %s", message)
 
 
+class ScratchGone(RuntimeError):
+    """The verification's scratch holder was removed while it was still running.
+
+    A verification cuts its checkout, then waits in the capacity line, sometimes
+    for half an hour. Something deletes that holder during the wait (who, is
+    `lg-carry-product-3512`'s first job), and the first thing to touch it
+    afterwards used to be `_announce`, whose `FileNotFoundError` escaped
+    `publish_tree` through `tree_publish_scheduler._publish_once`: nine cuts of
+    `lg-carry-product-817` in a row ended with a traceback in the server log, no
+    verdict and no publish card, and the next landing repeated it.
+
+    Raised instead, and caught in `_verify_in`, so a vanished scratch is what it
+    is: a verification that could not run, UNAVAILABLE, naming the path that
+    went — a fact about this machine, never a claim about the merge.
+    """
+
+    def __init__(self, holder: Path) -> None:
+        super().__init__(
+            f"its scratch checkout {holder} was removed while the verification was running, "
+            "so nothing examined the cut"
+        )
+
+
 def _announce(path: Path, step: str) -> None:
-    """Write a progress report the way the commands do: whole file, by rename."""
+    """Write a progress report the way the commands do: whole file, by rename.
+
+    Progress is bookkeeping on the lease, never the work: a write that fails for
+    any reason of its own (a full volume, a permission) is logged and the
+    verification goes on. The one exception is the holder itself being gone,
+    which is not a bookkeeping failure but the end of the verification, and is
+    raised as `ScratchGone` for `_verify_in` to turn into a verdict.
+    """
     report = LeaseProgress(step=step)
     staging = path.with_suffix(".tmp")
-    staging.write_text(report.model_dump_json(exclude_none=True), encoding="utf-8")
-    staging.replace(path)
+    try:
+        staging.write_text(report.model_dump_json(exclude_none=True), encoding="utf-8")
+        staging.replace(path)
+    except OSError as exc:
+        if not path.parent.is_dir():
+            raise ScratchGone(path.parent) from exc
+        logger.warning(
+            "land verification: could not record progress %r in %s (%s); the verification "
+            "goes on, and its lease shows the step before this one",
+            step,
+            path,
+            exc,
+        )
 
 
 def _land_base(repo_root: Path, candidate: str) -> str:

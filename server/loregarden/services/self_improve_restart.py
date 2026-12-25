@@ -24,7 +24,7 @@ from loregarden.services.runs.run_concurrency import (
     ORCHESTRATION_LEASE,
     orchestration_lease_expired,
 )
-from loregarden.services.runs.run_lease import run_has_renewer
+from loregarden.services.runs.run_lease import run_has_local_supervisor
 from loregarden.services.runs.run_service import fail_stale_handoff_runs
 from loregarden.services.studio_routing import is_agentless_stage
 from loregarden.services.tree_publish_claims import claims_here
@@ -99,7 +99,7 @@ def _silent_outside(
     follow-main reload for a day: orch_6868b8 (lg-milestone-that-776), whose
     Claude Code session last spoke at a stage start and never again, while
     nothing landed after it reached the server. Its run is not this function's
-    to reap (`run_has_renewer` fails closed); only the reload stops waiting.
+    to reap (it has no local supervisor to have died); only the reload stops waiting.
 
     `ORCHESTRATION_LEASE` is the silence after which a lane stops counting an
     orchestration as alive; the same silence stops it holding the reload.
@@ -126,7 +126,7 @@ def _silent_outside(
     def silent_run(run: AgentRun) -> bool:
         # A recorded handoff pid is this machine's own evidence; the stale-handoff
         # reaper judges those, and one still alive is work in flight.
-        if run_has_renewer(run) or run.handoff_pid is not None or not quiet(run):
+        if run_has_local_supervisor(run) or run.handoff_pid is not None or not quiet(run):
             return False
         parent = by_id.get(run.orchestration_run_id or "")
         return parent is None or quiet(parent)
