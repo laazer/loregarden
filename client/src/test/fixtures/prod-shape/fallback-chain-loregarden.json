@@ -27,14 +27,14 @@
    "adapter": "codex",
    "cause": "usage_limit",
    "detail": "You've hit your usage limit.",
-   "recorded_at": "2026-09-28T00:00:00Z",
-   "reset_at": "2026-09-28T00:00:00Z"
+   "recorded_at": "2026-09-28T00:00:00+00:00",
+   "reset_at": "2026-09-28T00:00:00+00:00"
   },
   {
    "adapter": "cursor",
    "cause": "auth_failure",
    "detail": "Authentication required. Please run 'cursor-agent login' first.",
-   "recorded_at": "2026-09-28T00:00:00Z",
+   "recorded_at": "2026-09-28T00:00:00+00:00",
    "reset_at": null
   }
  ]

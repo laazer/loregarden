@@ -21,7 +21,7 @@
     "verdict": "pass"
    },
    "content_bytes": 4882,
-   "created_at": "2026-09-28T00:00:00Z",
+   "created_at": "2026-09-28T00:00:00+00:00",
    "evidence_kind": "",
    "id": "635a7dca-5422-5804-b731-64b2177acff9",
    "kind": "review",
@@ -51,7 +51,7 @@
     "ticket": "lg-m2-55"
    },
    "content_bytes": 7268,
-   "created_at": "2026-09-28T00:00:00Z",
+   "created_at": "2026-09-28T00:00:00+00:00",
    "evidence_kind": "",
    "id": "47185059-8974-559c-a959-f75c7dcd102d",
    "kind": "plan",
@@ -75,7 +75,7 @@
     "summary": "Stage 'spec' was attempted 10 times with no orchestration run."
    },
    "content_bytes": 288,
-   "created_at": "2026-09-28T00:00:00Z",
+   "created_at": "2026-09-28T00:00:00+00:00",
    "evidence_kind": "",
    "id": "ca53edbf-a03f-542b-a8ce-b929152ebcdc",
    "kind": "monitor_finding",
@@ -99,7 +99,7 @@
     "summary": "Stage 'script_review' ran 10 times in one orchestration run (baseline 1.58 attempts per stage)."
    },
    "content_bytes": 325,
-   "created_at": "2026-09-28T00:00:00Z",
+   "created_at": "2026-09-28T00:00:00+00:00",
    "evidence_kind": "",
    "id": "7427f753-dcf6-5010-876b-336b812ead05",
    "kind": "monitor_finding",
@@ -123,7 +123,7 @@
     "summary": "Stage 'review' ran 7 times in one orchestration run (baseline 1.58 attempts per stage)."
    },
    "content_bytes": 309,
-   "created_at": "2026-09-28T00:00:00Z",
+   "created_at": "2026-09-28T00:00:00+00:00",
    "evidence_kind": "",
    "id": "65fec289-dbef-58ca-8a3e-0649ba03b76f",
    "kind": "monitor_finding",
@@ -136,7 +136,7 @@
    "commit_sha": "",
    "content": {},
    "content_bytes": 2,
-   "created_at": "2026-09-28T00:00:00Z",
+   "created_at": "2026-09-28T00:00:00+00:00",
    "evidence_kind": "",
    "id": "835f2045-1aea-5259-b297-42ab4e5ca763",
    "kind": "rework_feedback",
@@ -149,7 +149,7 @@
    "commit_sha": "",
    "content": {},
    "content_bytes": 2,
-   "created_at": "2026-09-28T00:00:00Z",
+   "created_at": "2026-09-28T00:00:00+00:00",
    "evidence_kind": "",
    "id": "0d31596b-c709-5656-9fc1-ea2a9a822947",
    "kind": "rework_feedback",

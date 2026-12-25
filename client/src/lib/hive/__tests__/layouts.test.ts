@@ -1,4 +1,5 @@
 import { getHiveLayout } from "../layouts";
+import { MAX_LANE_COUNT } from "../laneCount";
 import {
   OFFICEPLACE_MAP,
   OFFICEPLACE_STATIONS,
@@ -12,7 +13,9 @@ describe("hive layouts", () => {
     expect(layout.stationPositions.planner_hq).toEqual(OFFICEPLACE_STATIONS.planner_hq);
     expect(layout.stationPositions.coding).toEqual(OFFICEPLACE_STATIONS.coding);
     expect(layout.waitingPosition).toEqual(OFFICEPLACE_WAITING);
-    expect(layout.deskRow).toHaveLength(6);
+    // Derived from the drawn seats, and at least the lane ceiling: raising
+    // `lane_count` from 6 to 12 must not start dropping runs (R7).
+    expect(layout.deskRow.length).toBeGreaterThanOrEqual(MAX_LANE_COUNT);
     expect(layout.errands.length).toBeGreaterThan(0);
     expect(layout.hideStationSprites).toBe(true);
   });
@@ -28,6 +31,7 @@ describe("hive layouts", () => {
   it("keeps generic layout for other skins", () => {
     const layout = getHiveLayout("runeplace");
     expect(layout.map.width).toBe(40);
+    expect(layout.deskRow.length).toBeGreaterThanOrEqual(MAX_LANE_COUNT);
     expect(layout.scenery).toBeUndefined();
     expect(layout.hideStationSprites).toBe(false);
   });

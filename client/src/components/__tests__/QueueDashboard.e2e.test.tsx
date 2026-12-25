@@ -42,6 +42,8 @@ const baseStatus: QueueStatusValue = {
       slot_number: 1,
       elapsed_seconds: 120,
       status: 'running',
+      assigned_at: null,
+      last_seen_at: null,
     },
   ],
   queuedRuns: [
