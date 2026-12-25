@@ -7,6 +7,20 @@ import { useSpriteLoadFailures } from "../../../lib/hive/spriteLoadFailures";
 export interface HiveSpritePanelProps {
   bundle: SpriteBundle;
   legacyCount: number;
+  /** This skin staffs its stations with named characters. */
+  hasNamedCast: boolean;
+}
+
+/**
+ * Why there are no named characters. Gated on the skin's own declaration, not on
+ * `legacyCount === 0`, which cannot tell "this skin has no named cast" from "the bundle
+ * covers every character" (D6).
+ */
+function CastLine({ legacyCount, hasNamedCast }: { legacyCount: number; hasNamedCast: boolean }) {
+  if (!hasNamedCast) {
+    return <p>This skin has no named cast — every agent is drawn as its role portrait.</p>;
+  }
+  return <p>{legacyCount} characters use their legacy sprite</p>;
 }
 
 function BundleLine({ bundle }: { bundle: SpriteBundle }) {
@@ -85,14 +99,18 @@ function SubstitutionList({ bundle }: { bundle: SpriteBundle }) {
  * The Alt+G Sprites panel: which sprite failed to load, and what each character is
  * substituting. A sibling of the aria-hidden `.hive-debug` layer so assistive tech reads it.
  */
-export function HiveSpritePanel({ bundle, legacyCount }: HiveSpritePanelProps): ReactNode {
+export function HiveSpritePanel({
+  bundle,
+  legacyCount,
+  hasNamedCast,
+}: HiveSpritePanelProps): ReactNode {
   return (
     <section className="hive-sprite-panel" aria-label="Sprites">
       <h3>Sprite bundle</h3>
       <BundleLine bundle={bundle} />
       <FailureList />
       <SubstitutionList bundle={bundle} />
-      <p>{legacyCount} characters use their legacy sprite</p>
+      <CastLine legacyCount={legacyCount} hasNamedCast={hasNamedCast} />
     </section>
   );
 }

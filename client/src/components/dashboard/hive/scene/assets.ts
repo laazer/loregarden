@@ -45,6 +45,18 @@ async function loadSkinTexturesUncached(skin: HiveSkinId): Promise<HiveSkinTextu
   const manifest = HIVE_MANIFESTS[skin];
   const failures: string[] = [];
   const load = (rel: string) => loadTexture(rel, failures);
+  /**
+   * A group the manifest does not declare draws as nothing and is NOT a failure: there is
+   * no path to load and none to guess, because the files went with the declaration
+   * (lg-hive-office-2786). Guessing one here would both invent a dangling path and fire a
+   * "Hive sprite failed to load" toast on every skin load.
+   */
+  const loadDeclared = async (
+    group: Record<string, string> | undefined,
+    conventionalPath: string,
+    key: string,
+  ): Promise<Texture> => (group ? load(group[key] ?? conventionalPath) : Texture.EMPTY);
+
   const agentEntries = await Promise.all(
     CAST.map(async (cast) => {
       const rel = manifest.agents[cast] ?? `${skin}/agents/${cast}.png`;
@@ -53,22 +65,22 @@ async function loadSkinTexturesUncached(skin: HiveSkinId): Promise<HiveSkinTextu
   );
   const stationEntries = await Promise.all(
     HIVE_STATION_IDS.map(async (id) => {
-      const rel = manifest.stations[id] ?? `${skin}/stations/${id}.png`;
-      return [id, await load(rel)] as const;
+      const texture = await loadDeclared(manifest.stations, `${skin}/stations/${id}.png`, id);
+      return [id, texture] as const;
     }),
   );
 
   return {
-    floor: await load(manifest.floor),
+    floor: manifest.floor ? await load(manifest.floor) : Texture.EMPTY,
     agent: Object.fromEntries(agentEntries) as Record<HiveCastVariant, Texture>,
     station: Object.fromEntries(stationEntries) as Record<HiveStationId, Texture>,
     artifact: {
-      context: await load(manifest.artifacts.context),
-      diff: await load(manifest.artifacts.diff),
+      context: await loadDeclared(manifest.artifacts, `${skin}/artifacts/context.png`, "context"),
+      diff: await loadDeclared(manifest.artifacts, `${skin}/artifacts/diff.png`, "diff"),
     },
     event: {
-      waiting: await load(manifest.events.waiting),
-      error: await load(manifest.events.error),
+      waiting: await loadDeclared(manifest.events, `${skin}/events/waiting.png`, "waiting"),
+      error: await loadDeclared(manifest.events, `${skin}/events/error.png`, "error"),
     },
     failures,
   };

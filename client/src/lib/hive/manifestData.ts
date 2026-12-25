@@ -1,15 +1,26 @@
 import type { HiveSkinId } from "./skins";
 
+/**
+ * What a skin declares. A group a skin omits is not drawn and is not a failure: officeplace
+ * renders from one scenery image and its five role portraits, and declares nothing else
+ * (lg-hive-office-2786 deleted the LimeZu crops and the 13 named cast likenesses).
+ */
 export type HiveManifestJson = {
   skin: string;
-  floor: string;
+  floor?: string;
   scenery?: string;
   agents: Record<string, string>;
+  /**
+   * This skin staffs its stations with named characters, drawn from the sprite bundle.
+   * Gating the named cast on this rather than on `legacyCast` is what keeps a bundle
+   * drawable for a skin that has no legacy PNG left to fall back to.
+   */
+  hasNamedCast?: boolean;
   /** Named characters' one-PNG sprites, drawn when the sprite bundle has no such character. */
   legacyCast?: Record<string, string>;
-  stations: Record<string, string>;
-  artifacts: Record<string, string>;
-  events: Record<string, string>;
+  stations?: Record<string, string>;
+  artifacts?: Record<string, string>;
+  events?: Record<string, string>;
 };
 
 export const HIVE_MANIFEST_DATA: Record<HiveSkinId, HiveManifestJson> = {
@@ -41,7 +52,6 @@ export const HIVE_MANIFEST_DATA: Record<HiveSkinId, HiveManifestJson> = {
   },
   officeplace: {
     skin: "officeplace",
-    floor: "officeplace/floor.png",
     scenery: "officeplace/floor-bg.png",
     agents: {
       worker: "officeplace/agents/worker.png",
@@ -50,36 +60,7 @@ export const HIVE_MANIFEST_DATA: Record<HiveSkinId, HiveManifestJson> = {
       tester: "officeplace/agents/tester.png",
       reviewer: "officeplace/agents/reviewer.png",
     },
-    legacyCast: {
-      cobel: "officeplace/cast/cobel.png",
-      michael: "officeplace/cast/michael.png",
-      ms_casey: "officeplace/cast/ms_casey.png",
-      oscar: "officeplace/cast/oscar.png",
-      jim: "officeplace/cast/jim.png",
-      pam: "officeplace/cast/pam.png",
-      dwight: "officeplace/cast/dwight.png",
-      mark: "officeplace/cast/mark.png",
-      helly: "officeplace/cast/helly.png",
-      irving: "officeplace/cast/irving.png",
-      dylan: "officeplace/cast/dylan.png",
-      milchick: "officeplace/cast/milchick.png",
-      burt: "officeplace/cast/burt.png",
-    },
-    stations: {
-      planner_hq: "officeplace/stations/planner_hq.png",
-      research: "officeplace/stations/research.png",
-      coding: "officeplace/stations/coding.png",
-      testing: "officeplace/stations/testing.png",
-      deploy: "officeplace/stations/deploy.png",
-    },
-    artifacts: {
-      context: "officeplace/artifacts/context.png",
-      diff: "officeplace/artifacts/diff.png",
-    },
-    events: {
-      waiting: "officeplace/events/waiting.png",
-      error: "officeplace/events/error.png",
-    },
+    hasNamedCast: true,
   },
   netplace: {
     skin: "netplace",

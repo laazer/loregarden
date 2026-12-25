@@ -77,6 +77,11 @@ export function HiveCssFloor({ model, speedMultiplier = 1 }: HiveCssFloorProps) 
   }, []);
   const sprites = useMemo(() => resolveSkinSprites(model.skin), [model.skin]);
   const legacyCount = Object.values(sprites.character).filter((s) => s?.kind === "legacy").length;
+  // What the Sprites panel reports (D6): this floor is drawing named characters. A skin that
+  // declares a cast but resolves none — officeplace, until blob-sprite-studio-227's bundle
+  // lands — draws every agent as its role portrait and the panel says so. Not gated on
+  // `legacyCount === 0`, which cannot tell that apart from "the bundle covers everyone".
+  const drawsNamedCast = sprites.hasNamedCast && Object.keys(sprites.character).length > 0;
   const { layout } = model;
   const map = layout.map;
   const hasRooms = layout.rooms.length > 0;
@@ -153,13 +158,7 @@ export function HiveCssFloor({ model, speedMultiplier = 1 }: HiveCssFloorProps) 
       aria-label={`${model.floorTitle} simulation`}
     >
       {drawFloorPlan ? (
-        <HiveCssRooms
-          rooms={layout.rooms}
-          desks={layout.floorDesks}
-          props={layout.floorProps}
-          doors={layout.doors}
-          map={map}
-        />
+        <HiveCssRooms rooms={layout.rooms} doors={layout.doors} map={map} />
       ) : null}
 
       {model.stations
@@ -190,13 +189,18 @@ export function HiveCssFloor({ model, speedMultiplier = 1 }: HiveCssFloorProps) 
               )}
               {errored ? (
                 <div className="hive-css__station-error">
-                  <HiveSprite
-                    spriteKey="event:error"
-                    sprite={{ kind: "legacy", url: sprites.event.error }}
-                    fallbackText=""
-                    className="hive-css__event-badge"
-                    alt={errorEvent.label}
-                  />
+                  {/* No icon, no element: HiveSprite's last branch would emit an empty
+                      20x20 badge div — a dead gap in the pill (D3). The label already
+                      carries what the icon's alt said. */}
+                  {sprites.event.error ? (
+                    <HiveSprite
+                      spriteKey="event:error"
+                      sprite={{ kind: "legacy", url: sprites.event.error }}
+                      fallbackText=""
+                      className="hive-css__event-badge"
+                      alt={errorEvent.label}
+                    />
+                  ) : null}
                   <span>{errorEvent.label}</span>
                 </div>
               ) : null}
@@ -328,7 +332,13 @@ export function HiveCssFloor({ model, speedMultiplier = 1 }: HiveCssFloorProps) 
       </div>
 
       {debug ? <HiveDebugOverlay layout={layout} /> : null}
-      {debug ? <HiveSpritePanel bundle={HIVE_SPRITE_BUNDLE} legacyCount={legacyCount} /> : null}
+      {debug ? (
+        <HiveSpritePanel
+          bundle={HIVE_SPRITE_BUNDLE}
+          legacyCount={legacyCount}
+          hasNamedCast={drawsNamedCast}
+        />
+      ) : null}
     </div>
   );
 }

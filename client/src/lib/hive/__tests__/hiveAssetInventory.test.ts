@@ -337,13 +337,17 @@ describe("Hive asset inventory — the manifest invariant has no copy officeplac
     const assertCoverage = api.assertManifestCoverage;
     if (typeof assertCoverage !== "function") return;
 
-    const manifest = HIVE_MANIFEST_DATA.runeplace;
-    const original = manifest.stations.coding;
-    delete (manifest.stations as Record<string, string>).coding;
+    // `stations` is optional on the type now (an omitted group is a declaration, not a
+    // gap); runeplace declares it, which is why the INCOMPLETE case is asserted there.
+    const stations = HIVE_MANIFEST_DATA.runeplace.stations;
+    expect(stations).toBeDefined();
+    const declared = stations as Record<string, string>;
+    const original = declared.coding;
+    delete declared.coding;
     try {
       expect(() => (assertCoverage as () => void)()).toThrow();
     } finally {
-      manifest.stations.coding = original;
+      declared.coding = original;
     }
     expect(() => (assertCoverage as () => void)()).not.toThrow();
   });

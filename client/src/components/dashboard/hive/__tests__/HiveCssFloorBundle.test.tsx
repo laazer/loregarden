@@ -13,7 +13,8 @@ import { HiveClockHarness } from "../../../../test/hiveClockHarness";
 import { HiveCssFloor } from "../HiveCssFloor";
 
 // The shipped bundle is empty, so the floor is given blobert's example with its one
-// character, `hero`, renamed to a cast id: pam draws from the bundle, dwight stays legacy.
+// character, `hero`, renamed to a cast id: pam draws from the bundle, and every other
+// character — their legacy PNGs deleted by lg-hive-office-2786 — draws its role portrait.
 jest.mock("../../../../lib/hive/spriteBundle", () => {
   const fs = jest.requireActual("node:fs");
   const path = jest.requireActual("node:path");
@@ -78,16 +79,19 @@ describe("HiveCssFloor with a bundle character (R6, R4, D1/D4)", () => {
     window.Image = RealImage;
   });
 
-  it("draws pam from the bundle sheet and dwight from exactly today's legacy URL", () => {
+  it("draws pam from the bundle sheet and dwight from its role portrait", () => {
     const { container } = render(<HiveCssFloor model={crewModel()} />, { wrapper: HiveClockHarness });
 
     expect(container.querySelector('[data-sprite-key="pam"] [data-sprite-kind="bundle"]')).not.toBeNull();
     expect(container.querySelector('img[data-sprite-key="pam"]')).toBeNull();
 
-    const legacy = resolveSkinSprites("officeplace", EMPTY_SPRITE_BUNDLE).character.dwight;
+    // dwight's legacy PNG is deleted, so no named sprite resolves for him at all and
+    // withGenericFallback hands back the skin's role portrait (D4).
+    const sprites = resolveSkinSprites("officeplace", EMPTY_SPRITE_BUNDLE);
+    expect(sprites.character.dwight).toBeUndefined();
     const dwight = container.querySelector('img[data-sprite-key="dwight"]');
-    expect(legacy?.kind).toBe("legacy");
-    expect(dwight?.getAttribute("src")).toBe(legacy?.kind === "legacy" ? legacy.url : undefined);
+    expect(dwight).not.toBeNull();
+    expect(Object.values(sprites.agent)).toContain(dwight?.getAttribute("src"));
   });
 
   it("places the standing cell once the sheet loads: idle south frame 0 of a 240x504 sheet", async () => {
@@ -133,7 +137,11 @@ describe("HiveCssFloor with a bundle character (R6, R4, D1/D4)", () => {
     render(<HiveCssFloor model={crewModel()} />, { wrapper: HiveClockHarness });
     fireEvent.keyDown(window, { key: "g", altKey: true });
     const panel = screen.getByRole("region", { name: "Sprites" });
-    expect(panel).toHaveTextContent("12 characters use their legacy sprite");
+    // Zero, and the sentence is still the legacy one rather than D6's: the bundle covers a
+    // character here, which is exactly the case `legacyCount === 0` cannot tell from
+    // "this skin has no named cast".
+    expect(panel).toHaveTextContent("0 characters use their legacy sprite");
+    expect(panel).not.toHaveTextContent("This skin has no named cast");
     expect(panel).toHaveTextContent("pam — 18 substitutions");
   });
 

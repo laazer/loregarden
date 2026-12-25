@@ -119,9 +119,11 @@ describe("Hive floor — the question it answers survives the removal (C7)", () 
 
   it("draws no sprite for a deleted artifact, event, station or cast asset", () => {
     // The blocked agent is what puts an error event in the model — without it the
-    // `event:` half of the assertion below has nothing to catch.
+    // `event:` half of the assertion below has nothing to catch. It goes FIRST: worldModel
+    // seats crew bodies in stage order and stops when `layout.deskRow` runs out at six, so
+    // a blocked stage listed fifth gets no body and `hasBlocked` is false.
     const model = buildHiveWorld(
-      [...FIVE_CONCURRENT_RUNS.slice(0, 4), stage({ key: "ship", name: "Review", agent_id: "gatekeeper", status: "blocked" })],
+      [stage({ key: "ship", name: "Review", agent_id: "gatekeeper", status: "blocked" }), ...FIVE_CONCURRENT_RUNS.slice(0, 4)],
       { skin: "officeplace" },
     );
     expect(model.events.some((e) => e.kind === "error")).toBe(true);
