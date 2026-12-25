@@ -155,10 +155,8 @@ _NAMED = 12
 
 
 def rewrite_message(paths: list[str]) -> str:
-    named = ", ".join(paths[:_NAMED])
-    more = f" and {len(paths) - _NAMED} more" if len(paths) > _NAMED else ""
     return (
-        f"the gate exited 0 but rewrote {len(paths)} file(s) it was judging: {named}{more}. "
+        f"the gate exited 0 but rewrote {len(paths)} file(s) it was judging: {_named(paths)}. "
         "It passed a tree that is not the one the stage will commit. Review the rewrite "
         "and leave it in the tree, where the stage's own commit takes it (do not commit "
         "it by hand), and make the gate fail when it fixes, e.g. "
@@ -173,7 +171,7 @@ def rewrite_message(paths: list[str]) -> str:
 CONTENDED_MESSAGE = (
     "This gate was discarded twice: an agent wrote the tree under it, so no "
     "verdict was reached. Wait for {run}, then re-run.\n"
-    "Changed while it ran: {files}.\nThe command was: {command}"
+    "Held by: {runs}.\nChanged while it ran: {files}.\nThe command was: {command}"
 )
 #: git could not say what the tree held, so the guard above did not run at all.
 #: The command's own verdict stands — it is the only one that existed before
@@ -184,14 +182,48 @@ UNGUARDED_MESSAGE = (
 )
 
 
-def contended_message(runs: list[str], paths: list[str], command: str) -> str:
-    """The discarded-twice verdict, naming the runs, the files and the command.
+#: Longest thing `_subject` will name outright. A run code is `run_` plus six
+#: hex digits (`run_concurrency.new_run_code`); anything longer is not one, and
+#: a count reads better than an identifier that does not fit the row either.
+_RUN_CODE_CHARS = 24
 
-    Reuses `_NAMED` rather than arguing a second cap: a person reading a block
-    row can hold about a dozen paths, whichever message put them there.
+
+def _named(items: list[str]) -> str:
+    """At most `_NAMED` of them, then a count of the rest; "" for none.
+
+    One cap for every list these messages carry, rather than a second number
+    per message: a person reading a block row can hold about a dozen.
     """
-    named = ", ".join(paths[:_NAMED]) if paths else "nothing this guard could see"
-    more = f" and {len(paths) - _NAMED} more" if len(paths) > _NAMED else ""
+    if not items:
+        return ""
+    more = f" and {len(items) - _NAMED} more" if len(items) > _NAMED else ""
+    return f"{', '.join(items[:_NAMED])}{more}"
+
+
+def _subject(runs: list[str]) -> str:
+    """Who the opening sentence says to wait for, bounded whatever the arity.
+
+    One run is named outright: that is the case an operator can act on. More
+    than one is a COUNT, because joining them ran the opening sentence past the
+    140-character row it is read in — 149 characters at three runs and 185 at
+    six — and more than one is reachable, since
+    `gate_runner._run_judging_an_unchanged_tree` unions two attempts'
+    contenders and `run_concurrency.runs_writing_tree` returns every run
+    holding the shared checkout. The full list is on the continuation line,
+    capped like every other list here.
+    """
+    if not runs:
+        return "the agent run"
+    if len(runs) == 1 and len(runs[0]) <= _RUN_CODE_CHARS:
+        return runs[0]
+    return f"{len(runs)} agent run(s)"
+
+
+def contended_message(runs: list[str], paths: list[str], command: str) -> str:
+    """The discarded-twice verdict, naming the runs, the files and the command."""
     return CONTENDED_MESSAGE.format(
-        run=", ".join(runs) or "the agent run", files=f"{named}{more}", command=command
+        run=_subject(runs),
+        runs=_named(runs) or "a run this guard could not name",
+        files=_named(paths) or "nothing this guard could see",
+        command=command,
     )

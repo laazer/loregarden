@@ -206,6 +206,31 @@ def test_the_contended_verdict_names_the_run_that_held_the_checkout(modules):
     assert "run_abc123" in text
 
 
+def test_the_contended_verdict_opens_within_the_row_however_many_wrote_the_tree():
+    """A5.1 over the BUILDER, not the template: a list-valued field grows the first line.
+
+    `contended_message` interpolates every contending run code into the opening
+    sentence uncapped, while the file list beside it is capped at `_NAMED`. Two
+    agent runs holding the workspace's shared checkout (which is what
+    `run_concurrency.runs_writing_tree` returns, and the union of two attempts'
+    contenders at that) already renders 137 characters; three renders 149 and
+    is ellipsised in the row it is read in.
+
+    Written over 1..6 runs rather than one count, so a cap cannot be tuned to
+    the one number a test names.
+    """
+    over = {}
+    for count in range(1, 7):
+        runs = [f"run_{index:06x}" for index in range(count)]
+        first = gate_tree_guard.contended_message(
+            runs, [FILLERS["paths"]], FILLERS["command"]
+        ).splitlines()[0]
+        if len(first) > FIRST_LINE_CHARS:
+            over[count] = (len(first), first)
+
+    assert over == {}, f"the opening sentence runs past {FIRST_LINE_CHARS} chars: {over}"
+
+
 def test_the_contended_verdict_names_no_more_files_than_the_guard_already_does():
     """D4 reuses `_NAMED = 12` rather than arguing a second number."""
     source = (
