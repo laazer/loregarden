@@ -115,7 +115,7 @@ def test_the_patch_model_adds_only_the_token() -> None:
     child = {field.alias or name for name, field in TicketPatchRequest.model_fields.items()}
     # `wait` is the parsed park wait (lg-living-map-3460): a caller reaches it through
     # these flat keys, which the operation turns into one `ParkWait`.
-    wait_keys = {"wait_reason", "wake_at", "waits_for", "wait_kind"}
+    wait_keys = {"wait_reason", "wake_at", "waits_for", "waits_for_pr", "wait_kind"}
     assert wait_keys <= child, "the page must be able to say what a parked ticket waits for"
     parent = (set(UpdateTicketRequest.model_fields) - {"wait"}) | wait_keys
 

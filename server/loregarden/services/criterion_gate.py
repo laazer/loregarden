@@ -37,6 +37,7 @@ from loregarden.services.criterion_ledger import unanswered_list
 from loregarden.services.criterion_split import SplitRefused, split_criteria
 from loregarden.services.evidence import resolve_head_sha
 from loregarden.services.gates.gate_dispatch_check import GateCriteriaUnanswered, set_gate_check
+from loregarden.services.named_test_ids import unrerun_lines, unrerun_note
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
 from loregarden.services.orchestrator_decisions import decisions_of, record_orchestrator_decision
 from loregarden.services.readiness_gate import block_if_unready
@@ -152,20 +153,27 @@ def _answer_gaps(
 def _record_checked(
     session: Session, ticket: Ticket, target: WorkflowStageDef, check: CriteriaCheck
 ) -> None:
-    unrerun = (
-        f" {len(check.not_rerun)} tests were only checked to exist: no command reruns them."
-        if check.not_rerun
-        else ""
-    )
+    note = unrerun_note(check.not_rerun)
+    # `detail` is the key `decisionDetail` (client/src/utils/ticketHistory.ts)
+    # already renders in this line's disclosure, so the per-file list reaches a
+    # person with no client change. It is ABSENT, not "", when nothing was left
+    # unrerun: an empty one would still open a disclosure showing nothing, and a
+    # report of no gap would read as a gap report. `files_read`, which that
+    # reader takes first and would shadow this with, is never added.
+    detail = {"detail": "\n".join(unrerun_lines(check.not_rerun))} if note else {}
     record_orchestrator_decision(
         session,
         ticket,
         decision=OrchestratorDecision.CRITERIA_CHECKED,
         stage_key=target.key,
-        reason=f"Every acceptance criterion is answered for; {len(check.rerun)} tests passed a rerun at HEAD.{unrerun}",
+        reason=(
+            f"Every acceptance criterion is answered for; "
+            f"{len(check.rerun)} tests passed a rerun at HEAD." + (f" {note}" if note else "")
+        ),
         evidence={
             "rerun": check.rerun,
             "not_rerun": check.not_rerun,
+            **detail,
             # The commit the check answered for; the gate is signed on it only
             # while the ticket is still there (`criteria_sign_off`).
             "commit_sha": resolve_head_sha(session, ticket),

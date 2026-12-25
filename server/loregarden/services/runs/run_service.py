@@ -52,6 +52,7 @@ from loregarden.services.orchestration_run_start import LIVE_ORCHESTRATION_STATU
 from loregarden.services.orchestrator_decisions import record_orchestrator_decision
 from loregarden.services.prepared_action import PreparedAction
 from loregarden.services.process_identity import liveness
+from loregarden.services.runs.external_lease import settle_external_run
 from loregarden.services.runs.run_cancellation import settle_stopped_before_start
 from loregarden.services.runs.run_capacity import run_capacity
 from loregarden.services.runs.run_concurrency import (
@@ -64,9 +65,9 @@ from loregarden.services.runs.run_interruption import (
     STRANDED_STAGE_MESSAGE,
 )
 from loregarden.services.runs.run_lease import (
-    AGENT_RUN_LEASE,
     RunStoppedBeforeStart,
     agent_run_lease_expired,
+    lease_for,
     supervised,
 )
 from loregarden.services.runs.run_reattach import runs_to_spare
@@ -249,7 +250,20 @@ def fail_interrupted_runs(
     failed: list[AgentRun] = []
     for run in session.exec(query).all():
         mark_interrupted_usage_if_cli_evidence(session, run)
-        orch.complete_run(run, status=RunStatus.FAILED, stderr=message)
+        if run.external_harness is not None:
+            # Reachable, and by the ordinary route: the ticket-scoped branch is
+            # what fires when a harness re-checks out a stage it abandoned, and
+            # it deliberately does not filter the kind out (the superset
+            # invariant above). A bare complete_run defaults to
+            # advance_workflow=True and would route a parallel stage off this one
+            # member, so the kind settles through the same core its own
+            # finish_external_stage uses. renew_lease=False: whoever held this
+            # row is being superseded, not vouched for.
+            settle_external_run(
+                session, run, status=RunStatus.FAILED, stderr=message, renew_lease=False
+            )
+        else:
+            orch.complete_run(run, status=RunStatus.FAILED, stderr=message)
         failed.append(run)
     return failed
 
@@ -502,6 +516,24 @@ AGENT_LEASE_EXPIRED_MESSAGE = (
     "supervising it is gone. Failed by the reconciliation sweep rather than by a restart."
 )
 
+#: What a reaped EXTERNAL-HARNESS run says instead, as the FIRST LINE of its
+#: stderr. An operator meets this sentence in "What stopped it", and it has to
+#: carry the whole explanation on its own: no notification, toast or inbox item
+#: is written for this reap, because a card in front of a person for a condition
+#: the sweep just handled is the inverse of the fix (D5/D6).
+#:
+#: The two kinds get different sentences deliberately. One message for both
+#: would tell an operator reading a reaped *supervised* run that a harness
+#: stopped reporting, which is a wrong diagnosis rather than a vague one.
+#:
+#: "after 2h" is `EXTERNAL_HARNESS_LEASE` written out, and the two change
+#: together or this sentence lies.
+EXTERNAL_LEASE_LAPSED_MESSAGE = (
+    "Harness stopped reporting. Its lease lapsed after 2h with no run-attributed call; "
+    "loregarden ended the run and returned the stage to pending. A harness that comes "
+    "back is refused as a late completion."
+)
+
 
 def settle_expired_agent_runs(
     session: Session, *, message: str = AGENT_LEASE_EXPIRED_MESSAGE
@@ -515,8 +547,22 @@ def settle_expired_agent_runs(
     call while other runs are genuinely live, which is what lets it run on a
     clock.
 
-    Fails closed twice over: `agent_run_lease_expired` spares any run kind with
-    no defined renewer, and this spares anything it cannot resolve a ticket for.
+    Fails closed on what it cannot resolve: a run whose lease has lapsed but
+    whose settlement raises is left for the next pass rather than half-settled.
+
+    Two kinds of run reach this, and they settle through different code because
+    settling means different things. A supervised run goes through
+    `complete_run` directly — this process owned the thread that died. An
+    externally-harnessed run goes through `settle_external_run`, the same core
+    its own `finish_external_stage` uses, so a reaped member of a parallel stage
+    routes its stage exactly as a hand finish on that member would: one extracted
+    function rather than a branch that is a faithful copy today and a divergence
+    after the next change to either.
+
+    `renew_lease=False` on that call is the difference between freeing a lane and
+    appearing to. Renewing the orchestration lease on behalf of the harness this
+    sweep has just judged dead holds the lane for a further ORCHESTRATION_LEASE
+    after the act meant to free it.
     """
     candidates = session.exec(
         select(AgentRun).where(col(AgentRun.status).in_(list(IN_PROGRESS_RUN_STATUSES)))
@@ -540,17 +586,20 @@ def settle_expired_agent_runs(
         # lease. Recording the inputs makes the row self-contained — and would
         # have shown immediately whether the run really looked unrenewed.
         mark_interrupted_usage_if_cli_evidence(session, run)
-        OrchestrationService(session).complete_run(
-            run,
-            status=RunStatus.FAILED,
-            stderr=(
-                f"{message}\n"
-                f"  last renewed: {stamp}\n"
-                f"  lease: {AGENT_RUN_LEASE}\n"
-                f"  external_harness: {run.external_harness.value if run.external_harness else 'none'}\n"
-                f"  handoff_pid: {run.handoff_pid if run.handoff_pid is not None else 'none'}"
-            ),
+        external = run.external_harness is not None
+        stderr = (
+            f"{EXTERNAL_LEASE_LAPSED_MESSAGE if external else message}\n"
+            f"  last renewed: {stamp}\n"
+            f"  lease: {lease_for(run)}\n"
+            f"  external_harness: {run.external_harness.value if run.external_harness else 'none'}\n"
+            f"  handoff_pid: {run.handoff_pid if run.handoff_pid is not None else 'none'}"
         )
+        if external:
+            settle_external_run(
+                session, run, status=RunStatus.FAILED, stderr=stderr, renew_lease=False
+            )
+        else:
+            OrchestrationService(session).complete_run(run, status=RunStatus.FAILED, stderr=stderr)
         settled.append(run)
     return settled
 
@@ -560,10 +609,14 @@ def settle_orphaned_agent_runs(
 ) -> list[AgentRun]:
     """Fail in-flight agent runs whose parent orchestration is already terminal.
 
-    External-harness children do not renew a lease, so ``settle_expired_agent_runs``
-    spares them forever. When the parent has already failed, succeeded, blocked,
-    or cancelled, those rows are not work in flight — they are the leftover
-    ``RUNNING`` that made a finished ticket look busy on the home board.
+    A different question from ``settle_expired_agent_runs``, and still its own
+    sweep now that the lease judges every kind: that one asks whether anything is
+    still working, this one needs no answer to that, because the parent is
+    already terminal. When it has failed, succeeded, blocked, or cancelled, those
+    rows are not work in flight — they are the leftover ``RUNNING`` that made a
+    finished ticket look busy on the home board. Its message stays its own, so an
+    operator can tell residue of a finished orchestration apart from a harness
+    that stopped reporting.
     ``advance_workflow=False``: the orchestration already made the ticket's
     decision; failing residue must not take a second pass at the stage.
     """

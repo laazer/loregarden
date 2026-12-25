@@ -44,6 +44,7 @@ from loregarden.services.chat_turn_survival import PID_RECORD_WINDOW_SECONDS
 from loregarden.services.chat_wait import _running_origin
 from loregarden.services.runs.run_reattach import surviving_runs
 from loregarden.services.tickets.ticket_service import TicketService
+from loregarden.services.triage_run_service import fail_interrupted_triage_turns
 from sqlmodel import Session
 from tests.process_probe import stamp_of
 
@@ -203,6 +204,33 @@ def test_the_window_does_not_spare_a_queued_run(isolated_db) -> None:
         _began(session, reply, seconds_ago=1)
 
         assert [m.id for m in fail_interrupted_baxter_chat_turns(session)] == [reply.id]
+
+
+def test_the_triage_reaper_spares_a_live_home_turns_run(live_home_turn) -> None:
+    """The hole the Home reaper's liveness test could not close (lg-carry-product-3523).
+
+    `fail_interrupted_triage_turns` selects every `agent_id=triage` run, Home
+    chat's included, and took no liveness test at all. At boot it ran first and
+    failed the live Home run outright; the Home reaper then read a FAILED run
+    with no pid, called the turn gone, and `register_chat_wait` refused
+    `no_in_flight_turn` for the rest of it — so nothing that turn started could
+    wake the thread.
+    """
+    session, reply = live_home_turn
+
+    assert fail_interrupted_triage_turns(session) == []
+    session.refresh(reply)
+    assert reply.status == "pending"
+    assert session.get(AgentRun, reply.run_id).status is RunStatus.RUNNING
+    assert fail_interrupted_baxter_chat_turns(session) == []
+    session.close()
+
+
+def test_the_triage_reaper_still_settles_a_home_turn_whose_agent_is_gone(isolated_db) -> None:
+    with Session(isolated_db) as session:
+        reply = _home_turn(session, pid=_DEAD_PID, identity="whoever held it")
+
+        assert [run.id for run in fail_interrupted_triage_turns(session)] == [reply.run_id]
 
 
 def test_the_branch_sweep_takes_the_same_liveness_test(isolated_db) -> None:

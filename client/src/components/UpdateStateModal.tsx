@@ -10,6 +10,7 @@ import { Input } from "./ui/Input";
 import { ModalShell } from "./ui/ModalShell";
 import { stageStatusChoices } from "../lib/stageStatusChoices";
 import { isParking, type StatePatchDraft } from "../lib/stateUpdatePatch";
+import { PULL_REQUEST_PLACEHOLDER } from "../lib/waitEdits";
 import { Textarea } from "./ui/Textarea";
 
 export const TICKET_STATES: TicketState[] = [
@@ -50,6 +51,7 @@ function draftFromTicket(ticket: TicketDetail): StateUpdateDraft {
     stageStatuses: Object.fromEntries(ticket.stages.map((s) => [s.key, s.status])),
     waitReason: "",
     wakeAt: "",
+    waitsForPr: "",
   };
 }
 
@@ -70,6 +72,7 @@ function draftsEqual(a: StateUpdateDraft, b: StateUpdateDraft): boolean {
     a.workflowStageStatus === b.workflowStageStatus &&
     a.waitReason === b.waitReason &&
     a.wakeAt === b.wakeAt &&
+    a.waitsForPr === b.waitsForPr &&
     JSON.stringify(a.stageStatuses) === JSON.stringify(b.stageStatuses)
   );
 }
@@ -247,6 +250,15 @@ export function UpdateStateModal({
                 />
               </label>
               <label className="modal-field">
+                <span className="modal-field-label">Until this pull request merges (optional)</span>
+                <Input
+                  value={draft.waitsForPr}
+                  disabled={isSaving}
+                  placeholder={PULL_REQUEST_PLACEHOLDER}
+                  onChange={(e) => setDraft((d) => d && { ...d, waitsForPr: e.target.value })}
+                />
+              </label>
+              <label className="modal-field">
                 <span className="modal-field-label">Look again on (optional)</span>
                 <Input
                   type="date"
@@ -258,7 +270,8 @@ export function UpdateStateModal({
               </label>
               <p id="park-wait-hint" className="modal-hint">
                 Parking keeps the rest of the subtree moving. Say what this ticket waits for, so
-                whoever looks next knows when it can move.
+                whoever looks next knows when it can move. Name a pull request in any repository and
+                the ticket resumes by itself when it merges.
               </p>
             </div>
           )}

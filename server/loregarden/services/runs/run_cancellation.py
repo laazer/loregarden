@@ -29,6 +29,7 @@ from loregarden.services import approval_state
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.process_identity import liveness
 from loregarden.services.runs import run_state
+from loregarden.services.runs.external_lease import settle_external_run
 from loregarden.services.runs.run_detached_stop import stop_detached_process
 from sqlmodel import Session, select
 
@@ -84,7 +85,15 @@ def orchestration_cancel_requested(orch_run_id: str) -> bool:
 
 
 def request_cancel(session: Session, run: AgentRun) -> AgentRun:
-    """Record a cancel request. Raises ValueError when the run cannot take one."""
+    """Record a cancel request. Raises ValueError when the run cannot take one.
+
+    Two kinds of run are settled inside this request rather than left to a
+    supervisor: a QUEUED row whose starter never ran, and an externally-harnessed
+    run. Both for the identical stated reason — nothing will poll the flag for
+    them — and for both the alternative is a row left in flight behind a request
+    nobody can acknowledge, which is what `RunSteerComposer` latches "Stopping…"
+    on until `isActive` goes false.
+    """
     refusal = cancel_refusal(run)
     if refusal:
         raise ValueError(refusal)
@@ -111,6 +120,27 @@ def request_cancel(session: Session, run: AgentRun) -> AgentRun:
 
     session.commit()
     session.refresh(run)
+
+    if run.external_harness is not None:
+        # The QUEUED arm's reason, for the same reason: nothing will poll this
+        # flag. A harness runs in someone else's terminal, so there is no cancel
+        # poll and no process here to signal — before this the press recorded a
+        # request that could never be acknowledged, and the next press answered
+        # "Cancel already requested." about it. The press is the only chance to
+        # settle it, so it settles it here, through the core
+        # `finish_external_stage` uses: a member of a parallel stage is ended
+        # without routing the stage off its one lane.
+        #
+        # `renew_lease=False`: the harness is what stopped, and renewing its
+        # orchestration lease would hold the lane for a further
+        # ORCHESTRATION_LEASE past the stop.
+        return settle_external_run(
+            session,
+            run,
+            status=RunStatus.CANCELLED,
+            stderr="Cancelled by operator",
+            renew_lease=False,
+        ).run
 
     # 471. The flag alone reaches only a supervisor that owns the pipe. Since
     # 317 the agent is in its own session, and since 470 it can outlive the
@@ -231,11 +261,29 @@ def stop_with_orchestration(
         return outcome
     session.refresh(run)
     if run.status in UNFINISHED_RUN_STATUSES:
-        OrchestrationService(session).complete_run(
-            run,
-            status=RunStatus.CANCELLED,
-            stderr=f"Cancelled with its orchestration {orch_run_code}",
-        )
+        stderr = f"Cancelled with its orchestration {orch_run_code}"
+        if run.external_harness is not None:
+            # This is the path a harness row actually takes here: it has no
+            # agent_pid, so the stop above answers ALREADY_GONE — a stopped
+            # outcome — and the settlement runs. A bare complete_run carries
+            # advance_workflow=True, which routes a parallel stage off this one
+            # lane's verdict and resets its siblings' committed work; the core
+            # is what holds that rule. renew_lease=False: the harness is what
+            # stopped, so renewing its orchestration lease would hold the lane
+            # for a further ORCHESTRATION_LEASE past the cancel.
+            settle_external_run(
+                session,
+                run,
+                status=RunStatus.CANCELLED,
+                stderr=stderr,
+                renew_lease=False,
+            )
+        else:
+            OrchestrationService(session).complete_run(
+                run,
+                status=RunStatus.CANCELLED,
+                stderr=stderr,
+            )
     return outcome
 
 
@@ -249,10 +297,22 @@ def settle_stopped_before_start(session: Session, run: AgentRun) -> AgentRun:
     session.refresh(run)
     if run.status not in UNFINISHED_RUN_STATUSES:
         return run
+    stderr = "Cancelled by operator while it waited for capacity; no agent was started"
+    if run.external_harness is not None:
+        # Whether a harness checkout can wait for capacity at all is not decided
+        # here, and is why this carries the kind's branch rather than leaving it
+        # out: if it can, settling it bare would route its whole parallel stage.
+        return settle_external_run(
+            session,
+            run,
+            status=RunStatus.CANCELLED,
+            stderr=stderr,
+            renew_lease=False,
+        ).run
     return OrchestrationService(session).complete_run(
         run,
         status=RunStatus.CANCELLED,
-        stderr="Cancelled by operator while it waited for capacity; no agent was started",
+        stderr=stderr,
     )
 
 

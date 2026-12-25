@@ -120,7 +120,8 @@ class WaitRequired(InvalidTicketTransition):
     def __init__(self, ticket: Ticket) -> None:
         super().__init__(
             f"{ticket.external_id} cannot be parked without a wait: pass wait_reason "
-            "(what it is waiting for), and wake_at for a date or waits_for for a ticket"
+            "(what it is waiting for), and wake_at for a date, waits_for for a ticket "
+            "or waits_for_pr for a pull request"
         )
 
 

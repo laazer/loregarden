@@ -1283,9 +1283,9 @@ def _run_and_collect_parallel_results(
             # `_run_sequential_stage` is: without it `last_seen_at` is never
             # stamped, `agent_run_lease_expired` falls back to `started_at`,
             # and the reconciliation sweep reaps a review lens that is still
-            # working the moment it outruns AGENT_RUN_LEASE. `run_has_renewer`
-            # is True for these runs (no external harness), so the fail-closed
-            # branch does not cover them.
+            # working the moment it outruns AGENT_RUN_LEASE. These runs are
+            # supervised here, so AGENT_RUN_LEASE is the lease they are judged
+            # by and this thread is the only thing that renews it.
             with supervised(run.id, host_capacity_for_run(session, run)):
                 completed = worker.execute(
                     run,

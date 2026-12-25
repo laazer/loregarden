@@ -11,6 +11,21 @@ export interface WaitTicketRef {
   title: string;
 }
 
+/** What GitHub last said of a pull request a ticket waits for. */
+export type AwaitedPullRequestState = "not_opened" | "open" | "merged" | "closed" | "unreadable";
+
+export interface AwaitedPullRequest {
+  /** `owner/repo#91`, or `owner/repo@branch` while it was named before it was opened. */
+  ref: string;
+  /** Null until the CI poll first asks. */
+  state: AwaitedPullRequestState | null;
+  url: string | null;
+  title: string | null;
+  /** Why it could not be read, or what to know about it. */
+  detail: string | null;
+  checked_at: string | null;
+}
+
 export interface WaitDetail {
   id: string;
   kind: WaitKind;
@@ -20,6 +35,8 @@ export interface WaitDetail {
   /** The bare `yyyy-mm-dd` it was given as, when it was given as one: that local day. */
   wake_on: string | null;
   waits_for: WaitTicketRef | null;
+  /** The pull request whose merge ends this wait. */
+  pull_request: AwaitedPullRequest | null;
   created_at: string;
   /** Its date has passed and the wake sweep has not woken it yet. */
   overdue: boolean;

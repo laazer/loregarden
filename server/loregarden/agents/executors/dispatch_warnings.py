@@ -22,6 +22,10 @@ from loregarden.services.cli_settings import (
     resolve_model_for_adapter,
     weak_mcp_model_warning,
 )
+from loregarden.services.instruction_chain import (
+    format_instruction_chain,
+    recorded_instruction_chain,
+)
 from loregarden.services.provider_fallback import RuntimeChoice, switch_note
 from loregarden.services.runs.run_log_stream import RunLogStreamer
 from loregarden.services.symbol_map import RefreshReport
@@ -52,6 +56,7 @@ def warn_before_run(
     maybe_warn_provider_switch(streamer=streamer, run=run, invocation=invocation)
     maybe_warn_symbol_map_refresh(streamer=streamer, run=run, refresh_report=refresh_report)
     maybe_warn_dispatch_waiver(streamer=streamer, run=run)
+    maybe_warn_instruction_chain(streamer=streamer, run=run, invocation=invocation)
     maybe_warn_adapter_override(
         streamer=streamer,
         run=run,
@@ -214,5 +219,17 @@ def maybe_warn_dispatch_waiver(*, streamer, run: AgentRun) -> None:
         f"{run.dispatch_waiver_approval_id}. The environment was NOT fixed — "
         "a failure here may be that, not the work."
     )
+    logger.warning("run %s (%s): %s", run.run_code, run.agent_id, message)
+    streamer.append("WARN", message, force=True)
+
+
+def maybe_warn_instruction_chain(
+    *, streamer: RunLogStreamer, run: AgentRun, invocation: CliInvocation
+) -> None:
+    """Disclose the resolved instruction-file chain filtered to `invocation.adapter`."""
+    chain = recorded_instruction_chain(run)
+    if chain is None:
+        return
+    message = format_instruction_chain(chain, adapter=invocation.adapter)
     logger.warning("run %s (%s): %s", run.run_code, run.agent_id, message)
     streamer.append("WARN", message, force=True)

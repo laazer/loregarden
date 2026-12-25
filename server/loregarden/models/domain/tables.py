@@ -627,6 +627,8 @@ class AgentRun(SQLModel, table=True):
     #: The spec this run was given, and its sha256; "" is no record (`spec_snapshot`).
     spec_snapshot_json: str = ""
     spec_hash: str = ""
+    #: Instruction-file chain resolved before dispatch; "" is no record (`instruction_chain`).
+    instruction_chain_json: str = ""
     #: Renewed by the thread supervising this run; see services/runs/run_lease.
     #: Null means never renewed, which reads as the run's start time.
     last_seen_at: datetime | None = None

@@ -283,6 +283,7 @@ BLOCKING_ISSUES_WRITERS: dict[str, str] = {
     "services/orchestration_stage_lifecycle.py": "assigns",
     "services/parallel_provider_refusal.py": "assigns",
     "services/parallel_stage.py": "passes on to the stage router",
+    "services/pull_request_park.py": "assigns: clears it as the ticket is parked on a PR",
     "services/queue_repair_settle.py": "assigns",
     "services/repair_brief.py": "passes on to the stage router",
     "services/requeue.py": "assigns",

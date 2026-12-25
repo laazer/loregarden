@@ -16,10 +16,14 @@ from __future__ import annotations
 import logging
 from datetime import date, datetime, time, timezone
 
-from loregarden.models.domain import Ticket, utcnow
+from loregarden.models.domain import Ticket, TicketState, utcnow
 from loregarden.models.domain.enums import comparable_utc
 from loregarden.models.domain.wait_tables import ParkWait, TicketWait, WaitKind, WaitSettlement
 from loregarden.services.operator_clock import operator_today
+from loregarden.services.tickets.pull_request_ref import (
+    PullRequestRefError,
+    parse_pull_request_ref,
+)
 from sqlalchemy.orm import Session as OrmSession
 from sqlmodel import Session, col, select
 
@@ -37,6 +41,14 @@ def open_wait(session: Session, ticket_id: str) -> TicketWait | None:
             TicketWait.ticket_id == ticket_id, col(TicketWait.settled_at).is_(None)
         )
     ).first()
+
+
+def awaited_pull_request(session: Session, ticket: Ticket) -> TicketWait | None:
+    """The open wait that parks ``ticket`` on a pull request, or None."""
+    if ticket.state is not TicketState.PARKED:
+        return None
+    wait = open_wait(session, ticket.id)
+    return wait if wait is not None and wait.waits_for_pr else None
 
 
 def bare_wake_date(wake_at: datetime) -> date | None:
@@ -96,14 +108,16 @@ def park_wait(
     kind: WaitKind | None = None,
     wake_at: str | None = None,
     waits_for_ticket_id: str | None = None,
+    waits_for_pr: str | None = None,
     parking_ticket_id: str = "",
     now: datetime | None = None,
 ) -> ParkWait:
     """Validate what a writer said about why it parks a ticket.
 
-    The kind defaults from what was given: a wake date makes it `date`, a
-    ticket makes it `ticket`, and neither makes it `person`. An explicit kind
-    must have what it needs: `date` a wake date, `ticket` a ticket.
+    The kind defaults from what was given: a pull request makes it `external`, a
+    wake date `date`, a ticket `ticket`, and none of them `person`. An explicit
+    kind must have what it needs: `date` a wake date, `ticket` a ticket. A pull
+    request goes with no kind but `external`, since only that one is checked.
     """
     text = (reason or "").strip()
     if not text:
@@ -115,8 +129,34 @@ def park_wait(
     target = (waits_for_ticket_id or "").strip() or None
     if target is not None and target == parking_ticket_id:
         raise WaitRefused("a ticket cannot wait for itself; waits_for names a different ticket")
+    pull_request = _named_pull_request(waits_for_pr)
+    if pull_request is not None:
+        if target is not None:
+            raise WaitRefused(
+                "a wait names a ticket or a pull request, not both; link the ticket as a "
+                "dependency instead"
+            )
+        if kind not in (None, WaitKind.EXTERNAL):
+            raise WaitRefused(f"a wait on a pull request is 'external', not {kind.value!r}")
+        kind = WaitKind.EXTERNAL
     resolved = _wait_kind(kind, when, target)
-    return ParkWait(kind=resolved, reason=text, wake_at=when, waits_for_ticket_id=target)
+    return ParkWait(
+        kind=resolved,
+        reason=text,
+        wake_at=when,
+        waits_for_ticket_id=target,
+        waits_for_pr=pull_request,
+    )
+
+
+def _named_pull_request(text: str | None) -> str | None:
+    """The canonical text of the pull request an edge named, or None for none."""
+    if text is None or not text.strip():
+        return None
+    try:
+        return str(parse_pull_request_ref(text))
+    except PullRequestRefError as exc:
+        raise WaitRefused(f"waits_for_pr: {exc}") from exc
 
 
 def _wait_kind(kind: WaitKind | None, when: datetime | None, target: str | None) -> WaitKind:
@@ -147,6 +187,7 @@ def start_wait(session: OrmSession, ticket: Ticket, wait: ParkWait, *, actor: st
         reason=wait.reason,
         wake_at=wait.wake_at,
         waits_for_ticket_id=wait.waits_for_ticket_id,
+        waits_for_pr=wait.waits_for_pr,
         created_by=actor,
     )
     session.add(row)
@@ -160,9 +201,19 @@ def replace_wait(session: Session, ticket: Ticket, wait: ParkWait, *, actor: str
     first parked for. Flushed between the two, because the partial unique index
     allows one open wait per ticket and SQLAlchemy may order the insert first.
     """
-    settle_open_wait(session, ticket, WaitSettlement.CLEARED)
+    before = settle_open_wait(session, ticket, WaitSettlement.CLEARED)
     session.flush()
-    return start_wait(session, ticket, wait, actor=actor)
+    row = start_wait(session, ticket, wait, actor=actor)
+    if before is not None and row.waits_for_pr and row.waits_for_pr == before.waits_for_pr:
+        # Still the same wait, reworded. Its start decides which of a branch's
+        # pull requests can end it, so a new one would miss a merge since.
+        row.created_at = before.created_at
+        row.pr_state = before.pr_state
+        row.pr_url = before.pr_url
+        row.pr_title = before.pr_title
+        row.pr_detail = before.pr_detail
+        row.pr_checked_at = before.pr_checked_at
+    return row
 
 
 def settle_open_wait(session: Session, ticket: Ticket, how: WaitSettlement) -> TicketWait | None:

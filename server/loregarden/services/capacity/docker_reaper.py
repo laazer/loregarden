@@ -109,7 +109,7 @@ class ReapReport:
 def _run_is_live(session: Session, lease: DockerLease) -> bool:
     """Whether the run behind this lease is still working.
 
-    Fails closed in the same direction `run_lease.run_has_renewer` does: a run
+    Fails closed in the same direction `run_lease.agent_run_lease_expired` does: a run
     row that exists and is in flight keeps its lease, and a run whose lease has
     itself expired does not get to vouch for anything.
     """
