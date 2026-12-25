@@ -79,9 +79,9 @@ from loregarden.services.tickets.ticket_service import TicketService
 from loregarden.services.worktree_service import WorktreeService
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 
-_SCRIPTS = REPO_ROOT / ".lefthook" / "scripts"
+_SCRIPTS = OWN_CHECKOUT_ROOT / ".lefthook" / "scripts"
 PY_ORGANIZATION_GATE = [sys.executable, str(_SCRIPTS / "py_organization_check.py")]
 
 
