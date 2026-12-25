@@ -20,12 +20,13 @@ that follows the override reads the wrong script and goes red.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
-from tests.repo_paths import OWN_CHECKOUT_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT, existing_base_ref
 
 #: The suite whose subject is a script this branch changed, so its result must
 #: not depend on which checkout `LOREGARDEN_REPO_ROOT` happens to name.
@@ -207,4 +208,51 @@ def test_the_slug_suites_ignore_the_repo_root_override(tmp_path: Path) -> None:
         "naming the PRIMARY checkout, which is where it reported them failing. "
         "Resolve a branch-owned path from tests.repo_paths.OWN_CHECKOUT_ROOT.\n"
         f"{result.stdout[-4000:]}\n{result.stderr[-2000:]}"
+    )
+
+
+def _changed_test_modules() -> list[str]:
+    """The test modules this branch changed, repo-relative."""
+    base = existing_base_ref(OWN_CHECKOUT_ROOT)
+    env = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE")}
+    # branch-rule: a test module a branch adds must read the branch's own checkout, so the
+    # modules a branch changed are the ones this rule grades; it holds for every branch.
+    proc = subprocess.run(
+        ["git", "diff", "--name-only", f"{base}...HEAD", "--", "server/tests"],
+        cwd=str(OWN_CHECKOUT_ROOT),
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    if proc.returncode != 0:
+        pytest.skip(f"cannot read this branch's changed tests: {proc.stderr.strip()}")
+    return [line for line in proc.stdout.split() if line.endswith(".py")]
+
+
+def test_a_changed_test_module_resolves_its_own_checkout_not_the_override() -> None:
+    """A test module this branch touched must not reach the tree through REPO_ROOT.
+
+    `REPO_ROOT` follows `LOREGARDEN_REPO_ROOT`, and both the pre-gate criteria check
+    and `stage_test_budget.py` (whose `scrubbed_git_env` drops only git's own
+    variables) hand that override through to pytest naming the PRIMARY checkout
+    while `cwd` is the ticket's worktree. A module this branch changed is asserting
+    about something this branch changed, which exists only in this branch's tree, so
+    following the override grades main's copy and the module goes red for a reason
+    that cannot be reproduced in the worktree.
+    """
+    offenders: list[str] = []
+    for rel in _changed_test_modules():
+        path = OWN_CHECKOUT_ROOT / rel
+        if not path.is_file():
+            continue
+        source = path.read_text(encoding="utf-8")
+        if re.search(r"\bREPO_ROOT\b", source) and "OWN_CHECKOUT_ROOT" not in source:
+            offenders.append(rel)
+
+    assert not offenders, (
+        "test module(s) this branch changed resolve the tree through "
+        "tests.repo_paths.REPO_ROOT, which honours LOREGARDEN_REPO_ROOT and so reads "
+        "whichever checkout the gate names rather than the one holding this branch's "
+        "change. Import OWN_CHECKOUT_ROOT and resolve branch-owned paths from it:\n  "
+        + "\n  ".join(offenders)
     )

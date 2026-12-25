@@ -793,13 +793,15 @@ def git_empty_tree(repo: Path) -> str:
     return _git(["hash-object", "-t", "tree", os.devnull], repo).strip()
 
 
-def git_merge_base(repo: Path, base_ref: str) -> str | None:
+def git_merge_base(repo: Path, base_ref: str, *also: str) -> str | None:
     """The commit this branch forked from, or None when there is no such commit.
 
-    None covers two cases the caller must tell apart — see `git_rev_exists`.
+    ``also`` names other copies of the base (``origin/main``); the newest fork
+    point from any of them wins. None covers two cases the caller must tell
+    apart — see `git_rev_exists`.
     """
     proc = subprocess.run(
-        ["git", "merge-base", _validated_ref(base_ref), "HEAD"],
+        ["git", "merge-base", "HEAD", *(_validated_ref(ref) for ref in (base_ref, *also))],
         cwd=repo,
         env=scrubbed_git_env(),
         capture_output=True,
@@ -893,7 +895,8 @@ def _resolve_scope(queries: _RunQueries, diff_scope: str, base_ref: str) -> Reso
     if diff_scope == WORKTREE:
         # Both questions this scope opens with, in one git call. A ref that reads
         # as an option is left to raise where it always has, at its first use.
-        queries.known_revs("HEAD", *([] if base_ref.startswith("-") else [_commit_rev(base_ref)]))
+        refs = [] if base_ref.startswith("-") else [base_ref, f"origin/{base_ref}"]
+        queries.known_revs("HEAD", *(_commit_rev(ref) for ref in refs))
     base_ref = _effective_base_ref(queries, base_ref)
     if diff_scope != WORKTREE:
         return ResolvedScope(
@@ -911,7 +914,11 @@ def _resolve_scope(queries: _RunQueries, diff_scope: str, base_ref: str) -> Reso
             queries.changed_paths(WORKTREE, base_ref),
             "worktree changes (no commits yet)",
         )
-    merge_base = git_merge_base(repo, base_ref)
+    # The dev server's checkout holds `main` and follows `origin/main` on its own
+    # schedule; a branch that already merged the newer remote trunk forked there.
+    remote = f"origin/{_validated_ref(base_ref)}"
+    also = [remote] if queries.rev_exists(base_ref) and queries.rev_exists(remote) else []
+    merge_base = git_merge_base(repo, base_ref, *also)
     if merge_base is None and queries.rev_exists(base_ref):
         # The ref resolves; the histories are disjoint (orphan branch,
         # re-initialised repo, shallow clone). There is no fork point to diff

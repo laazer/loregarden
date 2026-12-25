@@ -44,6 +44,11 @@ from loregarden.services.change_pr import (
     open_change_pr,
 )
 from loregarden.services.git.git_subprocess import run_git
+from loregarden.services.shared_file_lock import (
+    SharedFileBusy,
+    SharedFileUnavailable,
+    hold_shared_file,
+)
 from loregarden.services.workspace_paths import resolve_workspace_root
 
 logger = logging.getLogger(__name__)
@@ -224,9 +229,21 @@ def installer_status(workspace: Workspace, installer: Installer) -> InstallerSta
     return _run(installer, workspace, check=True)
 
 
+TARGET_FILE: dict[Installer, str] = {
+    Installer.HOOKS: "lefthook.yml",
+    Installer.DOCS: "AGENTS.md",
+}
+
+
 def install(workspace: Workspace, installer: Installer) -> InstallerStatus:
     """Write or refresh the block, then report what ``--check`` says now."""
-    result = _run(installer, workspace, check=False)
+    target = resolve_workspace_root(workspace) / TARGET_FILE[installer]
+    holder = f"workspace_integration.install:{installer.value}:{workspace.slug}"
+    try:
+        with hold_shared_file(target, holder=holder):
+            result = _run(installer, workspace, check=False)
+    except (SharedFileBusy, SharedFileUnavailable) as exc:
+        raise InstallerError(str(exc)) from exc
     if result.state in (InstallState.UNAVAILABLE, InstallState.BUILT_IN):
         raise InstallerError(result.detail)
     return installer_status(workspace, installer)
