@@ -337,7 +337,6 @@ def test_the_link_alone_does_not_keep_a_finished_tree(linked, tmp_path):
 #: A git read or sweep of a whole tree that does not need to pass over loregarden's own files
 #: (the link, and `test_own_tree_files`' handoff export).
 EXEMPT = {
-    "services/toolchain_links.py": "finds the links",
     "services/own_tree_files.py": "finds the handoff exports",
     "services/worktree_snapshot.py": "read_tree takes loregarden's own files out of what it parsed",
     "services/landing_uncommitted.py": "intersected with read_tree's dirty paths",
@@ -356,7 +355,14 @@ def _sweeps_a_tree(words: list[str]) -> bool:
         return any(word.startswith("--porcelain") for word in words)
     if "add" in words:
         return bool({"-A", "--all"} & set(words))
-    return "ls-files" in words and "--others" in words
+    if "ls-files" not in words or "--others" not in words:
+        return False
+    # A command whose arguments end at `--` asks about the pathspec the caller
+    # computes after it, so it answers for those paths and can never reach
+    # loregarden's own files. The helper's own arguments end in `--` too, and are
+    # recognised by name in `_unguarded_sweeps`. A pathspec spelled as a constant
+    # (`"."`, `":/"`) is still the whole tree, and still a sweep.
+    return words[-1] != "--"
 
 
 def _unguarded_sweeps(source: str) -> list[int]:
@@ -385,6 +391,26 @@ def test_every_reader_of_a_ticket_tree_passes_over_loregardens_own_files():
         "add `*excluding_own_files(tree)` to the command, or exempt the file with its reason"
     )
     assert set(EXEMPT) == set(unguarded), "an exemption nothing needs any more"
+
+
+def test_a_pathspec_scoped_read_is_not_a_tree_sweep():
+    """`ls-files --others -- <path>` answers for the path it names, not for the tree."""
+    scoped = """
+proc = git_reading(
+    ["ls-files", "--others", "--exclude-standard", "--", rel],
+    repo_root=repo_root,
+)
+"""
+    whole_tree = """
+proc = git_reading(["ls-files", "--others", "--exclude-standard", "--", ":/"])
+"""
+    bare = """
+proc = git_reading(["ls-files", "--others", "--exclude-standard"])
+"""
+
+    assert _unguarded_sweeps(scoped) == []
+    assert _unguarded_sweeps(whole_tree) != []
+    assert _unguarded_sweeps(bare) != []
 
 
 def _project_trees(
