@@ -26,7 +26,7 @@ import { useEffect } from "react";
 import type { LogLine } from "../../../../api/runLogTypes";
 import { FLIGHT_MS, REACT_MS, WORK_MS } from "../../../../lib/hive/actBeats";
 import { HiveClockHarness, manualClock } from "../../../../test/hiveClockHarness";
-import { useHiveClock, type HiveClockValue } from "../HiveClock";
+import { HiveClockProvider, useHiveClock, type HiveClockValue } from "../HiveClock";
 import { HiveRunsMap, type HiveRunInput } from "../HiveRunsMap";
 
 const T0 = Date.parse("2026-11-20T16:00:00Z");
@@ -100,6 +100,26 @@ describe("presence comes from the beats, read at the injected clock (AC5, R6)", 
     expect(pulses(container)).toHaveLength(0);
     // Suppressed through the ledger, not a ref: the anchor exists, it is simply already spent.
     expect(actbeatKeys().length).toBeGreaterThan(0);
+  });
+
+  it("draws nothing for a log tail that arrives after the map's first render (spec answer (b))", () => {
+    // The mount the APP actually performs. `HiveAgentMap` reads `r.data?.lines ?? EMPTY_LINES`
+    // while the run-log query is pending, so the first render carries no lines at all and the
+    // tail always lands on a later one. A guard keyed on the render count has already flipped
+    // to "everything from here is news" by then, and the whole tail flies as if it had just
+    // happened — which is what spec answer (b) exists to prevent.
+    const clock = manualClock(T0);
+    const { container, rerender } = render(tree([makeRun([], { logPending: true })], clock));
+    expect(pulses(container)).toHaveLength(0);
+
+    rerender(tree([makeRun(poll0)], clock));
+    expect(pulses(container)).toHaveLength(0);
+    // Suppressed through the ledger, not a ref: the anchor exists, it is simply already spent.
+    expect(actbeatKeys().length).toBeGreaterThan(0);
+
+    // And the guard is not a blanket one: the next act really does arrive, and really does fly.
+    rerender(tree([makeRun(poll1)], clock));
+    expect(pulses(container)).toHaveLength(1);
   });
 
   it("flies an act that arrives after mount, for exactly FLIGHT_MS and not a frame longer", () => {
@@ -367,6 +387,34 @@ describe("a clock jump self-corrects (AC9, R8, D6)", () => {
     expect(pulses(container)).toHaveLength(0);
   });
 
+  it("does not fly an act a second time when a run returns from awaiting_permission", () => {
+    // A run alternates between `running` and `awaiting_permission` at a person's pace
+    // (run_state.py:254), so a permission approval is routine. `shownBeats` returns null for
+    // any non-active phase, so an anchor forgotten whenever the act stops being the SHOWN act
+    // is re-recorded at the approval and the spent act crosses the spoke again.
+    const clock = manualClock(T0);
+    const { container, rerender } = render(tree([makeRun(poll0)], clock));
+    rerender(tree([makeRun(poll1)], clock));
+    expect(pulses(container)).toHaveLength(1);
+    const anchors = actbeatKeys();
+
+    // The flight finishes, and then the run stops for a person.
+    clock.advance(FLIGHT_MS + 1);
+    rerender(tree([makeRun(poll1)], clock));
+    expect(pulses(container)).toHaveLength(0);
+    rerender(tree([makeRun(poll1, { status: "awaiting_permission" })], clock));
+    expect(pulses(container)).toHaveLength(0);
+    // The run is paused, not over: its anchors are still spent, not forgotten.
+    expect(actbeatKeys()).toEqual(anchors);
+
+    // The person approves. Nothing new happened in the log, so nothing may fly.
+    rerender(tree([makeRun(poll1)], clock));
+    expect(pulses(container)).toHaveLength(0);
+    clock.advance(FLIGHT_MS / 2);
+    rerender(tree([makeRun(poll1)], clock));
+    expect(pulses(container)).toHaveLength(0);
+  });
+
   it("forgets the actbeat| anchor of an act no longer live, so nothing flies twice (R8-AC3)", () => {
     const clock = manualClock(T0);
     const { container, rerender } = render(tree([makeRun(poll0)], clock));
@@ -379,6 +427,90 @@ describe("a clock jump self-corrects (AC9, R8, D6)", () => {
     // The run ends: nothing on it is live any more (toolActs R4).
     rerender(tree([makeRun(poll1, { status: "succeeded" })], clock));
     expect(actbeatKeys()).toEqual([]);
+    expect(pulses(container)).toHaveLength(0);
+  });
+});
+
+describe("the drawn crossing lasts as long as the keyframe, at every simulation speed", () => {
+  /*
+   * The speed control (HiveSimulationPanel.tsx:116-137) is rendered only on the office floor,
+   * but `hiveSpeedIndex` is persisted (uiStore.ts:579) and the HiveClockProvider that carries it
+   * sits ABOVE the view switch (HiveSimulationPanel.tsx:189) -- so a map opened after the floor
+   * was left at 4x reads a scene clock running at 4x. `usePulses` measures `since` in SCENE ms
+   * and compares it with FLIGHT_MS, while the keyframe it must stay in step with runs for
+   * `--hive-map-pulse-ms: 900ms` of REAL time (HiveMapPicture.tsx:33). `HiveCssFloor.tsx:128`
+   * divides the elapsed scene time by the multiplier for exactly this reason; `usePulses` does
+   * not, so the line is pulled out of the DOM a quarter of the way across the spoke.
+   */
+  const poll0 = [callLine("Read", "a.ts", "10:00:01"), okLine("10:00:02")];
+  const poll1 = [...poll0, callLine("Bash", "npm test", "10:00:05")];
+
+  function speedTree(
+    runs: readonly HiveRunInput[],
+    clock: ReturnType<typeof manualClock>,
+    speedMultiplier: number,
+  ) {
+    return (
+      <HiveClockProvider clock={clock} speedMultiplier={speedMultiplier} timelineKey="speed">
+        <HiveRunsMap runs={runs} onOpenRun={jest.fn()} />
+      </HiveClockProvider>
+    );
+  }
+
+  it.each([0.5, 1, 2, 4])("holds the pulse for the keyframe's whole crossing at %sx", (speed) => {
+    const clock = manualClock(T0);
+    const { container, rerender } = render(speedTree([makeRun(poll0)], clock, speed));
+    rerender(speedTree([makeRun(poll1)], clock, speed));
+    expect(pulses(container)).toHaveLength(1);
+
+    // Half way through the 900 ms keyframe, in REAL time: the line is still crossing the spoke,
+    // so the picture must still be drawing it, whatever the scene speed.
+    clock.advance(FLIGHT_MS / 2);
+    rerender(speedTree([makeRun(poll1)], clock, speed));
+    expect(pulses(container)).toHaveLength(1);
+
+    // And it is gone once the keyframe has finished, rather than held on a settled spoke.
+    clock.advance(FLIGHT_MS / 2 + 1);
+    rerender(speedTree([makeRun(poll1)], clock, speed));
+    expect(pulses(container)).toHaveLength(0);
+  });
+});
+
+describe("a hidden tab does not hold a flight and replay it on return (AC9, D6)", () => {
+  /*
+   * AC9 and D6 name "a throttled or hidden tab" as the case that must self-correct. Every test
+   * above drives a MANUAL clock, which is spec A8's deliberate choice -- but it means none of
+   * them exercises what the real clock does when the tab goes away: `HiveClock.tsx:63-66`
+   * re-rates the SceneTimeline to 0 on `visibilitychange`, so scene time STOPS rather than
+   * jumping. The act's envelope therefore never advances while the operator is elsewhere, and
+   * the flight is still open when they come back -- so a call that finished ten minutes ago
+   * flies across the spoke as if it had just happened, which is the stranded pulse this ticket
+   * exists to remove.
+   */
+  const poll0 = [callLine("Read", "a.ts", "10:00:01"), okLine("10:00:02")];
+  const poll1 = [...poll0, callLine("Bash", "npm test", "10:00:05")];
+
+  function setHidden(hidden: boolean) {
+    Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
+    document.dispatchEvent(new Event("visibilitychange"));
+  }
+
+  afterEach(() => setHidden(false));
+
+  it("draws no pulse when the operator returns ten minutes into a 900 ms crossing", () => {
+    const clock = manualClock(T0);
+    const { container, rerender } = render(tree([makeRun(poll0)], clock));
+    rerender(tree([makeRun(poll1)], clock));
+    expect(pulses(container)).toHaveLength(1);
+
+    // 100 ms in, the operator switches to another tab for ten minutes.
+    clock.advance(100);
+    setHidden(true);
+    clock.advance(600_000);
+    setHidden(false);
+    rerender(tree([makeRun(poll1)], clock));
+
+    // The call is ten minutes old. Nothing of its envelope is still true.
     expect(pulses(container)).toHaveLength(0);
   });
 });

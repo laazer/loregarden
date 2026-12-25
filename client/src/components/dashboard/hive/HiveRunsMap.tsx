@@ -22,8 +22,14 @@ const EMPTY_LINES: readonly LogLine[] = [];
 /** The ledger prefix every act's motion anchor is filed under, as flyers use `flyer:`. */
 const ANCHOR_PREFIX = "actbeat|";
 /**
- * The anchor an act already in the log at mount is filed under: every elapsed time measured
- * from it is infinite, so no window of its envelope is ever open. History, not news.
+ * The ledger prefix a run's FIRST observed log tail is filed under: the ids of the acts that
+ * log already held. A deliberately different prefix, because it is not an anchor and AC9's
+ * "no `actbeat|` key for an act no longer live" is a statement about anchors alone.
+ */
+const HISTORY_PREFIX = "actseen|";
+/**
+ * The anchor an act the map arrived to is filed under: every elapsed time measured from it is
+ * infinite, so no window of its envelope is ever open. History, not news.
  */
 const BEFORE_THE_MAP = Number.NEGATIVE_INFINITY;
 /** The tail the server keeps, which is what a collapsed act's count is a count of. */
@@ -238,42 +244,51 @@ interface RunView {
  *
  * A beat's `at` is in the act's own LOG-derived base — `HH:MM:SS` anchored on `started_at`'s
  * midnight, or the epoch for the 1,449 runs that have no `started_at` — so it is never
- * compared with the clock. The act is ANCHORED instead, at the scene time it was first seen,
- * exactly as `HiveCssFloor` anchors a flyer, and what is drawn is a function of how far the
- * scene has moved since. That is what makes a throttled tab self-correct: a clock that jumps
- * past the whole envelope draws nothing, rather than draining a queue of stranded timers.
+ * compared with the clock. The act is ANCHORED instead, at the time it was first seen, and
+ * what is drawn is a function of how far the clock has moved since. That is what makes a
+ * throttled tab self-correct: a clock past the whole envelope draws nothing, rather than
+ * draining a queue of stranded timers.
  *
- * An act already in the log when the map mounts is HISTORY: anchoring it at `sceneNow` would
- * assert it is happening now. It is anchored BEFORE_THE_MAP instead, so its envelope has
- * already passed — through the ledger, not a ref, because the ledger outlives a remount and a
- * ref does not, and a remount mid-flight must resume rather than restart.
+ * The anchor is WALL time (`clock.now()`), not scene time, and this is the one place on the
+ * Hive that differs from the floor. What the presence windows gate is a CSS keyframe, and
+ * `--hive-map-pulse-ms` runs for 900 ms of REAL time whatever the scene speed; measuring the
+ * windows in scene ms would pull the line off the spoke a quarter of the way across at 4x,
+ * and the provider carrying that speed sits above the view switch, so a map opened after the
+ * office floor was left fast inherits it (HiveSimulationPanel.tsx:189, uiStore `hiveSpeedIndex`).
+ * Scene time also STOPS while the tab is hidden (HiveClock.tsx re-rates to 0), so a flight
+ * interrupted by switching tabs would still be open ten minutes later and replay on return —
+ * the stranded pulse this ticket exists to remove (AC9, D6). Real time is what both the
+ * keyframe and the operator are on. The map is not speed-scaled, and this keeps it that way.
  */
 function usePulses(views: readonly RunView[], clock: HiveClockValue): MapPulse[] {
   const [, setFrame] = useState(0);
-  const mountedRef = useRef(false);
-  const sceneNow = clock.sceneNow();
+  const now = clock.now();
+
+  forgetSpentKeys(clock, views);
+  // Every run's own history, recorded whether or not it has an act to draw this render: a run
+  // whose log has not arrived yet shows nothing, and that silence is exactly when the tail it
+  // is about to receive must be marked as history.
+  const history = recordArrivedTails(clock, views);
 
   // One act per run at most (toolActs R3), and one pulse per act — never one per call: a
   // 40-call burst at one place is one journey. A desk act flies nothing; the desk is where
   // the agent already sits.
   const live = views.flatMap((view) => {
     const shown = shownBeats(view.acts);
-    return shown === null || !isRingPlace(shown.act.place) ? [] : [shown];
+    return shown === null || !isRingPlace(shown.act.place) ? [] : [{ view, shown }];
   });
-  forgetAbsentAnchors(clock, live.map((shown) => ANCHOR_PREFIX + shown.act.id));
 
   const drawn: MapPulse[] = [];
   const boundaries: number[] = [];
-  for (const shown of live) {
-    const anchor = clock.firstSeen(ANCHOR_PREFIX + shown.act.id, mountedRef.current ? sceneNow : BEFORE_THE_MAP);
-    const since = sceneNow - anchor;
+  for (const { view, shown } of live) {
+    const init = history.get(view.runId)?.has(shown.act.id) ?? true ? BEFORE_THE_MAP : now;
+    const since = now - clock.firstSeen(ANCHOR_PREFIX + shown.act.id, init);
     const windows = presenceWindows(shown.beats);
     for (const [from, until] of windows) if (since < until) boundaries.push(since < from ? from - since : until - since);
     const flying = windows[0] !== undefined && since >= windows[0][0] && since < windows[0][1];
     const reacting = windows[1] !== undefined && since >= windows[1][0] && since < windows[1][1];
     if (flying || reacting) drawn.push({ act: shown.act, landed: reacting });
   }
-  mountedRef.current = true;
 
   // A scheduler, not a clock read: the re-render it causes asks the clock what is still drawn.
   const nextMs = boundaries.length > 0 ? Math.min(...boundaries) : null;
@@ -284,6 +299,26 @@ function usePulses(views: readonly RunView[], clock: HiveClockValue): MapPulse[]
   });
 
   return drawn;
+}
+
+/**
+ * Each run's history: the acts its FIRST non-pending log tail already held, which are not news
+ * however newly the view learned of them. A run still loading has no history yet and nothing
+ * of it is news either — the tail it is about to receive is the one being waited for.
+ *
+ * Keyed on the run's own log, never on a render count. The map's first render carries no lines
+ * at all — `HiveAgentMap` reads `r.data?.lines ?? EMPTY_LINES` while the run-log query is
+ * pending — so a render counter flips to "everything from here is news" before any tail has
+ * arrived, and the whole tail then flies as though it had just happened. Recorded in the
+ * ledger, which outlives a remount exactly as a flyer's first-seen time does.
+ */
+function recordArrivedTails(clock: HiveClockValue, views: readonly RunView[]): Map<string, Set<string>> {
+  const history = new Map<string, Set<string>>();
+  for (const view of views) {
+    if (view.logPending) continue;
+    history.set(view.runId, clock.recall(HISTORY_PREFIX + view.runId, () => new Set(view.acts.acts.map((a) => a.id))));
+  }
+  return history;
 }
 
 /**
@@ -308,13 +343,26 @@ function presenceWindows(list: readonly Beat[]): [number, number][] {
 }
 
 /**
- * Drop the anchor of every act no longer live, so the ledger holds only acts still on screen.
- * Without it a run that goes quiet and comes back finds its old anchor and flies twice.
+ * Drop every ledger key belonging to an act, or a run, the map no longer carries.
+ *
+ * An anchor is forgotten on the act's ABSENCE FROM THE RUN'S ACT LIST, as `HiveCssFloor`
+ * forgets a flyer absent from the model — never on "is it the shown act this instant". That
+ * distinction is the whole defect: `shownBeats` returns null for any non-active phase, and a
+ * run returning from `awaiting_permission` to `running` is routine (a person approves at their
+ * own pace), so forgetting on absence-from-shown would re-anchor a spent act at every approval
+ * and fly it again. An ENDED run is different: nothing on it is live, so its keys go (AC9).
  */
-function forgetAbsentAnchors(clock: HiveClockValue, liveKeys: readonly string[]): void {
-  const live = new Set(liveKeys);
+function forgetSpentKeys(clock: HiveClockValue, views: readonly RunView[]): void {
+  const liveActs = new Set<string>();
+  const liveRuns = new Set<string>();
+  for (const view of views) {
+    if (view.acts.phase === "ended") continue;
+    liveRuns.add(HISTORY_PREFIX + view.runId);
+    for (const act of view.acts.acts) liveActs.add(ANCHOR_PREFIX + act.id);
+  }
   for (const key of clock.ledgerKeys()) {
-    if (key.startsWith(ANCHOR_PREFIX) && !live.has(key)) clock.forget(key);
+    if (key.startsWith(ANCHOR_PREFIX) && !liveActs.has(key)) clock.forget(key);
+    if (key.startsWith(HISTORY_PREFIX) && !liveRuns.has(key)) clock.forget(key);
   }
 }
 
