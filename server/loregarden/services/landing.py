@@ -158,6 +158,7 @@ def _land_unless_blocked(
             tree_delivery.landed(session, ticket, workspace)
         return True
 
+    _arm_record_owners(session, ticket, workspace, result)
     refusal = None
     offer = _repair_offer(result)
     if offer is not None:
@@ -182,6 +183,47 @@ def _land_unless_blocked(
             )
     _block(session, ticket, instance, stages, stage_key, _block_message(result, refusal))
     return False
+
+
+def _arm_record_owners(
+    session: Session, ticket: Ticket, workspace: Workspace, result: LandResult
+) -> list[str]:
+    """Route a landing refused by ANOTHER done ticket's stale record to that ticket.
+
+    `_offer_landing_repair` below arms the ticket in front of us — the one whose
+    candidate BROKE the reference — and that is right for a suite it can fix.
+    It is not right here: re-pointing another ticket's record is what this
+    ticket's own scope rules out, so the armed agent has no sanctioned fix and
+    every retry meets the same record until the turns are spent and the ticket
+    blocks. That is the 2026-12-24 publish loop wearing the landing's hat.
+
+    So the same seam the publish uses (`publish_refusal.arm_record_turns`) is
+    called with the landing ticket as the root, which is exactly what makes it
+    skip the landing ticket's own records: those stay the landing repair turn's.
+
+    Imported inside: `publish_refusal` reaches `stranded_resolver_pins`, which
+    imports this module back.
+    """
+    refused = result.verification_refusal
+    if refused is None or not refused.deterministic:
+        # Only the proof this verifier built itself names records; a suite's red
+        # output is the landing ticket's own to fix.
+        return []
+    from loregarden.services.fix_coverage_proof import stale_records
+    from loregarden.services.publish_refusal import arm_record_turns
+
+    refusal = stale_records(refused.output)
+    if not refusal.named:
+        return []
+    armed = arm_record_turns(session, ticket, workspace, refusal, branch=result.branch)
+    if armed:
+        logger.warning(
+            "%s's landing was refused by %s's stale fix-coverage record; a repair turn was "
+            "armed on the ticket that owes it",
+            ticket.external_id,
+            ", ".join(armed),
+        )
+    return armed
 
 
 def parked_on_failed_landing(session: Session, ticket: Ticket) -> bool:
