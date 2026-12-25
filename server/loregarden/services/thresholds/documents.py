@@ -198,6 +198,33 @@ SOURCE_DOCS: tuple[SourceDoc, ...] = (
         ),
         keys=("CARDS_AT_MOST", "REPEATED", "LONG_LIST", "SKELETON_WAIT_MS"),
     ),
+    # Named by four role files and, since lg-code-knowledge-1684, by
+    # `services/review_directive/catalog.py`, which routes the waiver-truth risk
+    # class at it. It quotes no number: §*Order and severity* is a table of tiers,
+    # and the per-lane finding budget is quoted by the rendered directive through
+    # `REVIEW_FINDING_BUDGET_PER_LANE`, not written here.
+    SourceDoc(
+        path=f"{_COMMON}/code_review_rules_v1.md",
+        mode=ResolutionMode.PLACEHOLDER,
+        consumers=(
+            DocConsumer(
+                kind=ConsumerKind.ROLE_FILE,
+                locator="agent_context/agents/misc_agents/architecture_reviewer_v1.md",
+            ),
+            DocConsumer(
+                kind=ConsumerKind.ROLE_FILE,
+                locator="agent_context/agents/misc_agents/security_reviewer_v1.md",
+            ),
+            DocConsumer(
+                kind=ConsumerKind.ROLE_FILE,
+                locator="agent_context/agents/9_static_qa/static_qa_v1.md",
+            ),
+            DocConsumer(
+                kind=ConsumerKind.ROLE_FILE,
+                locator="agent_context/agents/5_backend_implementer/backend_implementer_v1.md",
+            ),
+        ),
+    ),
     SourceDoc(
         path=f"{_COMMON}/motion_v1.md",
         mode=ResolutionMode.STATED_PROVENANCE,

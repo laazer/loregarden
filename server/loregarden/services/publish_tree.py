@@ -440,8 +440,26 @@ def _refresh_description(
     if "open_pr" not in enabled_steps(chain):
         return PublishOutcome(ok=True, branch=branch, tip=tip, skipped=True)
     base_sha, already_there, failure = _base_holding(repo_root, tip, base, chain)
-    if failure or already_there:
+    if failure:
         return PublishOutcome(ok=True, branch=branch, tip=tip, skipped=True, detail=failure)
+    if already_there:
+        # The same conclusion `_publish`'s own `already_there` arm reaches, and
+        # it owes the same record: the base has this tree's work, so its
+        # landings are written against the base commit carrying them. Returning
+        # a bare `skipped=True` here left every ticket in the tree reading
+        # "landed, not on main" with nothing that would ever change it —
+        # lor-what-new-65 sat there after its tree's publish merged as 786be473,
+        # because this arm, not the one below, is where a re-landed root lands
+        # once `landed_sha` already equals the tip (lg-carry-product-3394 again).
+        return _settled_on_base(
+            session,
+            ticket,
+            workspace,
+            branch=branch,
+            tip=tip,
+            base=base,
+            why=f"{base} already holds every commit of {branch}",
+        )
     prepared = _prepare(
         session, repo_root, ticket, branch=branch, base_sha=base_sha, tip=tip, config=chain
     )

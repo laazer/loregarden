@@ -159,7 +159,7 @@ record it with `loregarden_append_checkpoint`. Never claim a green suite you did
 ## Code review agents
 
 Read `code_review_rules_v1.md` before reviewing, and before writing code you want to pass review.
-Review **organization first, then best practices**; report **Critical → High → Medium**, omit Low;
+Review **organization first, then best practices**; grade by its §*Order and severity* table;
 a reject names an unmet criterion. Every waiver on a changed line is a claim to verify. Return the
 review in your response or via `loregarden_attach_artifact`.
 
