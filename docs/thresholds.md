@@ -9,7 +9,7 @@ one home of the full table; a document that quotes a number carries a footnote f
 <!-- loregarden:thresholds:begin -->
 ### Thresholds, generated from the registry
 
-50 registered rows: 44 read their live value out of the code, 6 are enforced by no constant, 7 are not evaluated. Re-run `python scripts/generate_threshold_docs.py` after editing a threshold; `server/tests/test_threshold_docs.py::test_generated_block_is_current` fails otherwise, because a stale block tells an agent a number the code does not enforce.
+51 registered rows: 45 read their live value out of the code, 6 are enforced by no constant, 7 are not evaluated. Re-run `python scripts/generate_threshold_docs.py` after editing a threshold; `server/tests/test_threshold_docs.py::test_generated_block_is_current` fails otherwise, because a stale block tells an agent a number the code does not enforce.
 
 | Where it lives | Key | Value | Provenance | May change when | Re-run after | Cannot see |
 |---|---|---|---|---|---|---|
