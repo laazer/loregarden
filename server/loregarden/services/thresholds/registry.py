@@ -797,6 +797,26 @@ THRESHOLDS: tuple[ThresholdSpec, ...] = (
         rerun_after=_SCAN_TEST,
         cannot_see="which of git's failures produced it",
     ),
+    _row(
+        "REVIEW_FINDING_BUDGET_PER_LANE",
+        "python:server/loregarden/services/review_directive/catalog.py:FINDING_BUDGET",
+        unit="count",
+        value_display="5",
+        provenance_kind=ProvenanceKind.MEASURED,
+        reason="measured 2026-12-24 over 654 review-lane runs, from the `findings_recorded`"
+        " payload on `domain_events` where type='OrchestratorDecision' (finding_bar.py:434)"
+        " joined to agent_runs.agent_id: median/p90/max of 3/4/7 (architecture_reviewer,"
+        " n=194), 2/3/5 (security_reviewer, n=180), 2/3/7 (visual_qa, n=175) and 1/2/5"
+        " (static_qa, n=105), which puts five at or above p90 for every lane and binds 6 of"
+        " the 654 runs (0.9%)",
+        change_condition="raise it only against a measurement, taken the same way and dated,"
+        " whose p90 is above it; lower it only when no lane's p90 reaches it. The unit is per"
+        " lane per round, because review_relens re-runs a lens per round and a per-ticket"
+        " budget could not be attributed to a lane",
+        rerun_after="server/tests/test_review_directive_render.py::test_the_block_states_the_budget_as_a_number_once_resolved",
+        cannot_see="findings_recorded counts findings that were RECORDED, not every finding a"
+        " lane emitted — a lane that rejected outright is undercounted by this census",
+    ),
 )
 
 

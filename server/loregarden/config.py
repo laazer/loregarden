@@ -411,6 +411,12 @@ class Settings(BaseSettings):
     verified_locations_excerpt_total_chars: int = 9000
     verified_locations_excerpt_per_file_chars: int = 4000
     verified_locations_block_chars: int = 16000
+    # The per-lane review directive injected into a review lane's prompt
+    # (agents/review_directive_context.py). 6000 against a block R9.d bounds at
+    # 4,000 characters: the cap is a backstop for a catalog that grew, not the
+    # bound itself, and a cap below the block would truncate every round at a
+    # cost nobody chose. A cut is reported by `titled_block`, never silent.
+    review_directive_block_chars: int = 6000
     # The ancestor-document index injected into every stage prompt
     # (agents/ancestor_documents_context.py). Derived rather than guessed: 20
     # documents × (105-char worst live title + 704-char worst live summary +
