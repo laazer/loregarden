@@ -156,6 +156,67 @@ def find_active_run(
     return session.exec(query).first()
 
 
+def gated_run(
+    session: Session,
+    ticket_id: str,
+    *,
+    orchestration_run_id: str | None = None,
+    stage_key: str = "",
+) -> AgentRun | None:
+    """The in-flight run a gate is running FOR — what `excluding_run_id` wants.
+
+    `find_active_run` answers a different question: "is anything in flight for
+    this ticket", `.first()` with no ORDER BY, so on a ticket with more than
+    one in-flight run it returns an arbitrary row. A transition gate that
+    excluded an arbitrary run would count its own caller as a contender,
+    discard both guarded attempts and report UNAVAILABLE forever — the wedge
+    `runs_writing_tree`'s "the caller passes the run the gate is running for"
+    exists to stop. More than one is ordinary, not a corner: parallel review
+    lanes, fan-out groups and unreaped AWAITING_PERMISSION handoff runs (the
+    phantoms above) gave 3,950 overlapping run pairs across 399 tickets on the
+    live database.
+
+    So the run is IDENTIFIED rather than guessed, from what the orchestrator
+    already holds: its orchestration run, then the stage being left. Each
+    narrowing is applied only while it leaves a candidate, because a caller
+    with no orchestration (a land verification, a standalone transition) must
+    still get an answer.
+
+    The tiebreak when nothing identifies it is the most recently started
+    RUNNING row: a gate runs at the end of the run it belongs to, and a
+    phantom left behind by an earlier stage is both older and not RUNNING.
+    That is a heuristic and is the LAST resort, not the mechanism — widening
+    it to "every run of this ticket" is wrong, because a sibling run reusing
+    the ticket's tree genuinely is contention.
+    """
+    runs = session.exec(
+        select(AgentRun).where(
+            AgentRun.ticket_id == ticket_id,
+            col(AgentRun.status).in_(IN_PROGRESS_RUN_STATUSES),
+        )
+    ).all()
+    for narrowing in (
+        lambda run: (
+            orchestration_run_id is not None and run.orchestration_run_id == orchestration_run_id
+        ),
+        lambda run: bool(stage_key) and run.stage_key == stage_key,
+    ):
+        narrowed = [run for run in runs if narrowing(run)]
+        if narrowed:
+            runs = narrowed
+    return max(runs, key=_gate_run_recency, default=None)
+
+
+def _gate_run_recency(run: AgentRun) -> tuple[bool, float]:
+    """RUNNING before AWAITING_PERMISSION, then most recently started.
+
+    Ranked on a timestamp rather than on the datetime, so a row with no
+    `started_at` sorts last without putting a tz-aware sentinel next to
+    whatever awareness the driver handed back.
+    """
+    return (run.status == RunStatus.RUNNING, run.started_at.timestamp() if run.started_at else -1.0)
+
+
 def runs_writing_tree(
     session: Session,
     *,

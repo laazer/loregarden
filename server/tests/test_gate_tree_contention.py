@@ -470,3 +470,64 @@ def test_a_later_run_reusing_its_tickets_worktree_contends_that_worktree(
     assert reuser.id not in [r.id for r in _asked(db_session, workspace, shared_repo)], (
         "it is not writing the shared checkout"
     )
+
+
+# -- review (architecture_reviewer, run_a8eaef): the own-run exclusion, and the window's tail ----
+
+
+def test_the_gates_own_run_is_excluded_when_another_run_is_also_in_flight(
+    db_session, workspace, ticket, shared_repo
+):
+    """`_writers_of` must exclude the run the gate is running FOR, not an arbitrary one.
+
+    `runs_writing_tree`'s docstring states the contract: "The caller passes the
+    run the gate is running for." `_writers_of` instead asks
+    `find_active_run(session, ticket.id)`, which is `.first()` over every
+    in-flight run of the ticket with no ORDER BY — the OLDEST row. A ticket
+    routinely has more than one run in flight at once (parallel review lanes,
+    a fan-out group, an unreaped AWAITING_PERMISSION handoff run: 3,950
+    overlapping run pairs across 399 tickets on the live database). Whenever
+    there is a second one, the oldest is excluded and the gate's own caller is
+    counted as a contender, so both guarded attempts are discarded and every
+    transition gate for that ticket reports UNAVAILABLE forever — the wedge
+    `_writers_of`'s own docstring says must not happen.
+    """
+    older = _run(db_session, workspace, ticket, status=RunStatus.AWAITING_PERMISSION, started=-3600)
+    own = _run(db_session, workspace, ticket, started=-30)
+    since, until = _window()
+
+    contenders = gate_runner._writers_of(db_session, workspace, ticket, shared_repo)(since, until)
+
+    assert own.run_code not in contenders, (
+        f"the gate's own run contends with itself; excluded {older.run_code} instead"
+    )
+
+
+def test_the_attribution_window_covers_the_fingerprint_taken_after_the_command(repo, monkeypatch):
+    """Who-wrote must be asked over the whole interval what-changed is measured over.
+
+    `_one_guarded_attempt` asks `writers(since, utcnow())` BEFORE it takes the
+    after-fingerprint, so an agent run that starts while the tree is being
+    fingerprinted (a git status plus a content hash of every tracked file — not
+    instant on this repository) writes files the diff sees and the attribution
+    does not. That change is then charged to the gate and reported FAILED with
+    the rewrite message, which routes a race to the stage's own agent: the
+    collapse AC4's D3 exists to stop.
+    """
+    taken: list[object] = []
+    real = gate_runner.fingerprint
+
+    def timed(root):
+        result = real(root)
+        taken.append(utcnow())
+        return result
+
+    monkeypatch.setattr(gate_runner, "fingerprint", timed)
+    writers = _writers([])
+
+    _gate(repo, READS_ONLY, writers=writers)
+
+    _since, until = writers.calls[0]
+    assert until >= taken[-1], (
+        "the attribution window closed before the after-fingerprint was taken"
+    )

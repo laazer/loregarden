@@ -46,7 +46,7 @@ from loregarden.services.orchestration_profile import (
     GatesConfig,
     OrchestrationProfile,
 )
-from loregarden.services.runs.run_concurrency import find_active_run, runs_writing_tree
+from loregarden.services.runs.run_concurrency import gated_run, runs_writing_tree
 from loregarden.services.tickets.ticket_worktree import resolve_ticket_root
 from loregarden.services.verbatim_files import VerbatimUnreadable
 from loregarden.services.workspace_paths import resolve_workspace_root
@@ -591,14 +591,24 @@ def run_transition_gates(
             templates,
             env=lease.env,
             gates=profile.gates,
-            writers=_writers_of(session, workspace, ticket, repo_root),
+            writers=_writers_of(
+                session, workspace, ticket, repo_root, orch_run=orch_run, stage_key=from_stage
+            ),
         )
     finally:
         lease.release(session)
     return replace(result, commands=commands, config_digest=digest)
 
 
-def _writers_of(session: Session, workspace: Workspace, ticket: Ticket, repo_root: Path) -> Writers:
+def _writers_of(
+    session: Session,
+    workspace: Workspace,
+    ticket: Ticket,
+    repo_root: Path,
+    *,
+    orch_run: OrchestrationRun | None = None,
+    stage_key: str = "",
+) -> Writers:
     """Which agent runs wrote `repo_root` in a window, less the one being gated.
 
     The stage's own run is still in flight while its transition gates run — the
@@ -606,8 +616,20 @@ def _writers_of(session: Session, workspace: Workspace, ticket: Ticket, repo_roo
     discard every result twice and report UNAVAILABLE forever. Resolved once,
     here, rather than per command: a run that appears mid-evaluation is a
     writer the next command's window will see anyway.
+
+    WHICH in-flight run is excluded is the whole of it, and it is identified
+    rather than sampled: `run_concurrency.gated_run` is handed the
+    orchestration run and the stage being left, the two things
+    `run_transition_gates` already holds, because a ticket with a second run in
+    flight is ordinary. Excluding the wrong one is the same wedge as excluding
+    none, and it fails silently — the gate just reports UNAVAILABLE forever.
     """
-    own = find_active_run(session, ticket.id)
+    own = gated_run(
+        session,
+        ticket.id,
+        orchestration_run_id=orch_run.id if orch_run is not None else None,
+        stage_key=stage_key,
+    )
     own_id = own.id if own is not None else None
 
     def writers(since: datetime, until: datetime) -> Sequence[object]:
@@ -718,8 +740,15 @@ def _one_guarded_attempt(
     since = utcnow()
     before = fingerprint(repo_root)
     result = _run_once_more_on_timeout(command, repo_root, env=env, timeout=timeout)
-    contenders = tuple(str(run) for run in writers(since, utcnow())) if writers else ()
+    # The after-fingerprint FIRST, and only then who wrote: who-wrote must be
+    # asked over the whole interval what-changed is measured over. Fingerprinting
+    # is a git status plus a content hash of every tracked file, so a run that
+    # starts during it writes files the diff sees; asked over the shorter
+    # interval, attribution misses them and the gate is reported FAILED with the
+    # rewrite message — a race routed to the stage's own agent, which is the
+    # collapse D3 exists to stop.
     after = fingerprint(repo_root) if before is not None else None
+    contenders = tuple(str(run) for run in writers(since, utcnow())) if writers else ()
     guarded = before is not None and after is not None
     # `attributable` is the one place WHO wrote is weighed against WHAT changed:
     # None means no verdict over this tree may be kept, [] means nothing changed.
