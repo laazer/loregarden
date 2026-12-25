@@ -352,6 +352,20 @@ THRESHOLDS: tuple[ThresholdSpec, ...] = (
         cannot_see="whether a person means to return to a clean tree they have left",
     ),
     _row(
+        "LANDED_BRANCH_SWEEP_IDLE_HOURS",
+        "python:server/loregarden/config.py:LANDED_BRANCH_SWEEP_IDLE_HOURS",
+        unit="hours",
+        value_display="336",
+        provenance_kind=ProvenanceKind.REASONED,
+        reason="two weeks, longer than a worktree's window because the costs are reversed: a"
+        " branch takes no disk to speak of, and a session whose checkout the worktree sweep"
+        " removed needs its branch to resume",
+        change_condition="lower it when landed branches pile up faster than it clears them; raise"
+        " it if a session is found that could not resume because its branch was gone",
+        rerun_after="server/tests/test_landed_branch_sweep.py::test_a_branch_moved_inside_the_window_is_kept",
+        cannot_see="whether a session that has not run since means to resume on the branch",
+    ),
+    _row(
         "MAX_CRITERION_CHARS",
         "python:server/loregarden/services/acceptance_criteria.py:MAX_CRITERION_CHARS",
         unit="characters",

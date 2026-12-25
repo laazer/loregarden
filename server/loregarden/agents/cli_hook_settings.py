@@ -88,6 +88,7 @@ def _control_plane_http_hook() -> dict[str, object]:
 _STASH_GUARD = Path(__file__).with_name("shared_stash_guard.py")
 _SUITE_GUARD = Path(__file__).with_name("unleased_suite_guard.py")
 _HOOK_BYPASS_GUARD = Path(__file__).with_name("hook_bypass_guard.py")
+_BROAD_KILL_GUARD = Path(__file__).with_name("broad_kill_guard.py")
 
 #: The cursor plugin whose ``beforeShellExecution`` hooks run the shell guards.
 #: cursor-agent takes no settings flag; ``--plugin-dir`` is the one way to hand
@@ -99,9 +100,9 @@ CURSOR_GUARD_PLUGIN = Path(__file__).with_name("cursor_plugin")
 #: Why no hook keeps each adapter's shell off the shared stash stack, or "" when
 #: one does or the adapter has no shell. The same hooks carry every shell guard
 #: (`_shell_guard_hooks`), so an adapter named here also runs `git commit
-#: --no-verify` / `LEFTHOOK=0` and unleased parallel suites unrefused: its prompt
-#: is the only thing between it and them. `test_shared_stash_guard` fails when a
-#: new adapter declares neither.
+#: --no-verify` / `LEFTHOOK=0`, unleased parallel suites and a broad `pkill` unrefused:
+#: its prompt is the only thing between it and them. `test_shared_stash_guard`
+#: fails when a new adapter declares neither.
 STASH_GUARD_UNSUPPORTED: dict[CliAdapter, str] = {
     CliAdapter.CLAUDE: "",
     CliAdapter.CURSOR: "",
@@ -125,6 +126,7 @@ def _shell_guard_hooks() -> list[dict[str, object]]:
         f"{shlex.quote(sys.executable)} {shlex.quote(str(_STASH_GUARD))} --agent-run",
         f"{shlex.quote(sys.executable)} {shlex.quote(str(_SUITE_GUARD))}",
         f"{shlex.quote(sys.executable)} {shlex.quote(str(_HOOK_BYPASS_GUARD))}",
+        f"{shlex.quote(sys.executable)} {shlex.quote(str(_BROAD_KILL_GUARD))}",
     ]
     return [
         {"matcher": "Bash", "hooks": [{"type": "command", "command": command, "timeout": 10}]}
@@ -143,9 +145,10 @@ def stage_run_hook_settings(*, stage_report: bool) -> str:
     Every supervised run gets the ``PreToolUse`` hooks that keep its Bash off
     this control plane's HTTP API (``agents/control_plane_http_hook``), off the
     shared stash stack (``agents/shared_stash_guard``), from running a
-    parallel suite without a lease (``agents/unleased_suite_guard``), and from
-    skipping git hooks (``agents/hook_bypass_guard``); a stage run
-    also gets the stage-report ``Stop`` hook.
+    parallel suite without a lease (``agents/unleased_suite_guard``), from
+    skipping git hooks (``agents/hook_bypass_guard``), and from killing other
+    sessions' pushes (``agents/broad_kill_guard``); a stage run also gets the
+    stage-report ``Stop`` hook.
     """
     hooks: dict[str, list[dict[str, object]]] = {
         "PreToolUse": [_control_plane_http_hook(), *_shell_guard_hooks()]
