@@ -40,6 +40,10 @@ from loregarden.services.provider_fallback import (
     clear_tried,
     harness_refusal,
 )
+from loregarden.services.pull_request_park import (
+    park_on_reported_pull_requests,
+    reported_pull_requests,
+)
 from loregarden.services.requeue import superseded_by_requeue
 from loregarden.services.rework_brief import rework_context
 from loregarden.services.rework_feedback import (
@@ -355,7 +359,8 @@ def _block_on_report(
     fallback = "Agent reported this stage as blocked"
     message = report.reroute_context or stderr[:2000] or fallback
     if unlinked:
-        message = f"{message}\n\n{unlinked}"
+        # First, because the ticket shows only the start of a long note.
+        message = f"{unlinked}\n\n{message}"
     block_run_stage(orch, ticket, run, instance, stages, message, halt_ticket=False)
     # Who can unblock it — the agent's own word, or the message's (749). A
     # `decision` becomes an inbox question here rather than a dead ticket. A
@@ -400,6 +405,9 @@ def _hold_on_reported_prerequisites(
 ) -> None:
     """The agent says this ticket waits on others: link them and hold it.
 
+    A pull request loregarden does not run is not a ticket to link, so the
+    ticket is parked on it instead (`pull_request_park`).
+
     The stage goes back to PENDING rather than BLOCKED. Nothing on this ticket
     failed, no repair turn could shorten the wait, and `release_held_tickets`
     re-runs the stage when they land. lg-milestone-that-1315's triage reported
@@ -411,6 +419,13 @@ def _hold_on_reported_prerequisites(
     """
     session = orch.session
     problems = link_reported_prerequisites(session, ticket, report.waiting_on)
+    if not problems and reported_pull_requests(report):
+        refusal = park_on_reported_pull_requests(session, ticket, report, stage_key=run.stage_key)
+        if not refusal:
+            return
+        unlinked = f"It could not wait for a pull request: {refusal}."
+        _block_on_report(orch, ticket, run, instance, stages, report, stderr, unlinked=unlinked)
+        return
     unmet = [] if problems else holding_prerequisites(session, ticket)
     if not unmet:
         unlinked = (

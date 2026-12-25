@@ -168,6 +168,22 @@
   overflow-wrap: anywhere;
 }
 
+.waiting-row-pr {
+  margin: 0;
+  font-size: var(--fs-small);
+  color: var(--txm);
+  overflow-wrap: anywhere;
+}
+
+.waiting-row-pr--attention {
+  color: var(--amb);
+}
+
+.waiting-row-pr-checked {
+  display: block;
+  color: var(--txm);
+}
+
 .waiting-row-actions,
 .waiting-row-edit {
   display: flex;
@@ -183,6 +199,10 @@
   min-width: 180px;
   font-size: var(--fs-small);
   color: var(--txm);
+}
+
+.waiting-row-edit-label--row {
+  flex-basis: 100%;
 }
 
 .waiting-row-status {
