@@ -136,7 +136,7 @@ def test_the_lease_covers_every_execution_one_command_can_reach():
     the arithmetic with a second literal passes this and fails the drift test
     below.
     """
-    gates = GatesConfig(command_timeouts=TIMEOUTS)
+    gates = GatesConfig(commands=list(TIMEOUTS), command_timeouts=TIMEOUTS)
     templates = list(TIMEOUTS)
     worst = gate_runner.ATTEMPTS_PER_COMMAND * EXECUTIONS_PER_ATTEMPT
 
@@ -155,7 +155,7 @@ def test_the_lease_budget_follows_the_attempt_count_rather_than_a_literal(monkey
     the budget, or the next change to the policy falsifies the lease silently
     all over again.
     """
-    gates = GatesConfig(command_timeouts=TIMEOUTS)
+    gates = GatesConfig(commands=list(TIMEOUTS), command_timeouts=TIMEOUTS)
     templates = list(TIMEOUTS)
     before = gate_runner._lease_ttl(gates, templates)
 
@@ -283,7 +283,7 @@ def test_the_retry_of_a_discarded_attempt_reaches_the_runners_retried_counter(
         None,
         [command],
         env={},
-        gates=GatesConfig(command_timeouts={command: GATE_TIMEOUT_SECONDS}),
+        gates=GatesConfig(commands=[command], command_timeouts={command: GATE_TIMEOUT_SECONDS}),
         writers=_writers([CONTENDER]),
     )
 

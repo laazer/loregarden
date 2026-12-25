@@ -415,6 +415,15 @@ _AGENT_RUN_STDOUT = Column("stdout", CompactTranscript, nullable=False, default=
 class AgentRun(SQLModel, table=True):
     __tablename__ = "agent_runs"
     __mapper_args__ = {"properties": {"stdout": deferred(_AGENT_RUN_STDOUT)}}
+    __table_args__ = (
+        #: `runs_writing_tree` asks which runs held a process over a tree in a
+        #: window, twice per gate command. Without this the window predicate is
+        #: a full scan of a table that carries `stdout` inline, and pushing the
+        #: predicate into SQL without the index measured SLOWER than the scan
+        #: it replaced (431 ms against 12 ms). Leading `workspace_id` then
+        #: `started_at`, which is the order that predicate narrows in.
+        Index("ix_agent_runs_workspace_started", "workspace_id", "started_at"),
+    )
 
     id: str = Field(default_factory=lambda: str(uuid4()), primary_key=True)
     run_code: str = Field(index=True)

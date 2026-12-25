@@ -626,10 +626,28 @@ def _writers_of(session: Session, workspace: Workspace, ticket: Ticket, repo_roo
     return writers
 
 
+#: Guarded attempts one gate command gets: the first, and one re-run if the
+#: first was discarded because an agent wrote the tree under it
+#: (`_run_judging_an_unchanged_tree`). The retry policy and `_lease_ttl`'s
+#: budget BOTH read this, because sizing the lease for fewer attempts than the
+#: gate takes hands the machine to another holder while this gate is still
+#: using it, and nothing errors when it does (`gate_capacity.py:79`).
+ATTEMPTS_PER_COMMAND = 2
+
+
 def _lease_ttl(gates: GatesConfig, templates: list[str]) -> int:
-    """Seconds the gate lease must outlive: every command twice, plus the script twice."""
+    """Seconds the gate lease must outlive the worst case one gate run can reach.
+
+    Each command gets `ATTEMPTS_PER_COMMAND` guarded attempts, and every
+    attempt carries its own timeout retry (`_run_once_more_on_timeout`), so one
+    attempt can spend a command's whole timeout budget two times over. The
+    transition script is one more command on the same terms, and the trailing
+    budget is the gate's own setup and teardown.
+    """
     budget = sum(gates.timeout_for(template) for template in templates)
-    return 2 * (budget + DEFAULT_GATE_TIMEOUT_SECONDS) + DEFAULT_GATE_TIMEOUT_SECONDS
+    # 2: the one timeout retry each attempt carries.
+    executions = ATTEMPTS_PER_COMMAND * 2
+    return executions * (budget + DEFAULT_GATE_TIMEOUT_SECONDS) + DEFAULT_GATE_TIMEOUT_SECONDS
 
 
 def _run_once_more_on_timeout(
@@ -686,6 +704,11 @@ class _Attempt:
     contenders: tuple[str, ...] = ()
     #: What changed in that window, for the operator — not for the verdict.
     paths: tuple[str, ...] = ()
+    #: Commands this attempt re-ran after a timeout. Carried even when `kept` is
+    #: None: the retry was really spent, and the count a person reads is of what
+    #: the gate did, not of what it decided. The VERDICT of a discarded attempt
+    #: still goes nowhere — that is AC4, and the two travel separately.
+    retries: tuple[str, ...] = ()
 
 
 def _one_guarded_attempt(
@@ -710,7 +733,7 @@ def _one_guarded_attempt(
         logger.warning(
             "gate %r judged a tree %s wrote; discarding its result", command, ", ".join(contenders)
         )
-        return _Attempt(None, contenders=contenders, paths=moved)
+        return _Attempt(None, contenders=contenders, paths=moved, retries=result.timeout_retries)
     if not result.ok:
         return _Attempt(_naming_a_half_finished_operation(result, repo_root))
     if not guarded:
@@ -744,21 +767,43 @@ def _run_judging_an_unchanged_tree(
     One discard is silent: it costs a re-run and nothing a person must read. A
     second consecutive one is UNAVAILABLE (never FAILED, which would route a
     race to the stage's own agent) and says so.
+
+    A discarded attempt's timeout retry is carried into whatever verdict is
+    finally returned, because the retry was spent whether or not its verdict
+    survived; `retried` counts COMMANDS, so a command retried in more than one
+    attempt is still one entry.
     """
-    first = _one_guarded_attempt(command, repo_root, env=env, timeout=timeout, writers=writers)
-    if first.kept is not None:
-        return first.kept
-    second = _one_guarded_attempt(command, repo_root, env=env, timeout=timeout, writers=writers)
-    if second.kept is not None:
-        return second.kept
-    runs = sorted({*first.contenders, *second.contenders})
-    paths = sorted({*first.paths, *second.paths})
+    attempts: list[_Attempt] = []
+    for _ in range(ATTEMPTS_PER_COMMAND):
+        attempt = _one_guarded_attempt(
+            command, repo_root, env=env, timeout=timeout, writers=writers
+        )
+        attempts.append(attempt)
+        if attempt.kept is not None:
+            return replace(
+                attempt.kept,
+                timeout_retries=_commands_retried(attempts, attempt.kept.timeout_retries),
+            )
+    runs = sorted({run for attempt in attempts for run in attempt.contenders})
+    paths = sorted({path for attempt in attempts for path in attempt.paths})
     return GateRunResult(
         ok=False,
         outcome=GateOutcome.UNAVAILABLE,
         message=contended_message(runs, paths, command),
         command=command,
+        timeout_retries=_commands_retried(attempts, ()),
     )
+
+
+def _commands_retried(attempts: list[_Attempt], kept: tuple[str, ...]) -> tuple[str, ...]:
+    """Every command any attempt re-ran after a timeout, each named once.
+
+    `_run_gate_commands` reports `len(retried)` as "N passed only on a retry
+    after timing out", so the unit is the command. Order follows first use, so
+    the count a person reads does not depend on set iteration.
+    """
+    ordered = dict.fromkeys([name for attempt in attempts for name in attempt.retries] + list(kept))
+    return tuple(ordered)
 
 
 def _run_gate_commands(
