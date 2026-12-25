@@ -6,6 +6,13 @@ can. Both owe the same two things — the holdings written and a sentence saying
 so — but `already_there` used to return a bare ``skipped=True`` with no detail
 and no record. lg-carry-product-3358's tree published through that arm, said
 nothing, recorded nothing, and sat on the done ledger as "landed, not on main".
+
+There is a third arm, and it had the same hole. Once a root's `landed_sha`
+already equals the tip, `_publish` hands off to `_refresh_description` before
+it ever reaches `already_there` — which is the arm every *re*-landing of an
+already-published root takes. lor-what-new-65 sat on the done ledger reading
+"landed, not on main" after its tree merged as 786be473, and each landing of
+its root went down this arm and recorded nothing.
 """
 
 from __future__ import annotations
@@ -16,6 +23,7 @@ import pytest
 from loregarden.services.git import git_automation
 from loregarden.services.git.git_merge_noco import rev
 from loregarden.services.publish_tree import publish_tree
+from loregarden.services.target_branch import integration_branch_for
 from sqlmodel import Session
 from tests.tree_publish_helpers import (
     clear_process_state,
@@ -93,3 +101,45 @@ def test_the_already_there_arm_still_cuts_and_pushes_nothing(published):
 
     assert outcome.pr_url == ""
     gh.assert_not_called()
+
+
+@pytest.fixture(name="relanded")
+def relanded_fixture(session, workspace, repo):
+    """The root re-landed after its tree is already published at the same tip.
+
+    `_publish` short-circuits to `_refresh_description` on
+    ``landed_branch == branch and landed_sha == tip``, so this is the arm a
+    second landing of an unchanged, already-published root takes — not
+    `already_there`. Built in the fixture: a failure here is broken setup.
+    """
+    milestone, child, _target = landed_tree(session, workspace, repo, root_id="ms-relanded")
+    squash_onto_remote_main(repo)
+    git(repo, "fetch", "-q", "origin", "main")
+    branch = integration_branch_for(milestone)
+    milestone.landed_branch = branch
+    milestone.landed_sha = rev(repo, f"refs/heads/{branch}")
+    session.add(milestone)
+    session.commit()
+    with (
+        mock.patch.object(git_automation, "_gh", side_effect=fake_gh()) as gh,
+        mock.patch("loregarden.services.publish_tree.work_is_on", return_value=True),
+    ):
+        outcome = publish_tree(session, milestone, workspace)
+    return outcome, child, gh
+
+
+def test_a_relanded_root_records_the_holding(session, relanded, repo):
+    """The arm a re-landing takes writes the holding the ledger reads."""
+    _outcome, child, _gh = relanded
+
+    session.refresh(child)
+    assert child.on_base_sha == rev(repo, "refs/remotes/origin/main")
+
+
+def test_a_relanded_root_says_so_in_its_outcome(relanded):
+    """And says it, so the skip never reads as 'nothing happened'."""
+    outcome, _child, _gh = relanded
+
+    assert outcome.ok and outcome.skipped
+    assert "already holds" in outcome.detail
+    assert "landing(s) recorded on the base" in outcome.detail
