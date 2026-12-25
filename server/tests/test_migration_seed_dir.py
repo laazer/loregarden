@@ -546,17 +546,17 @@ RETIRED_ROLE_TABLE_NAMES = ("REFRESHES", "_ROLES")
 
 #: Floors, so a walk that silently matches nothing cannot pass. Measured at
 #: cdaf2e3bf plus `visual_qa_role_under_cap`, `verifier_settles_amended_only`,
-#: `criteria_one_per_class`, `ticket_scoper_rules_merged`, `edited_roles_restored` and
-#: `ticket_premises_and_survey_share`: 34
-#: seed-reading modules, 28 of them exporting a role table, and 28 modules calling
+#: `criteria_one_per_class`, `ticket_scoper_rules_merged`, `edited_roles_restored`,
+#: `ticket_premises_and_survey_share` and `review_directive_in_roles`: 35
+#: seed-reading modules, 29 of them exporting a role table, and 29 modules calling
 #: `refresh_role_from_seed`.
-SEED_READING_MIGRATION_FLOOR = 34
-ROLE_TABLE_MIGRATION_FLOOR = 28
+SEED_READING_MIGRATION_FLOOR = 35
+ROLE_TABLE_MIGRATION_FLOOR = 29
 
 #: How many modules call `refresh_role_from_seed`, measured as above. The
 #: caller set itself is derived by AST below; this is the floor-and-ceiling that
 #: makes a walk matching nothing, or matching a mention, fail.
-REFRESH_CALLER_COUNT = 28
+REFRESH_CALLER_COUNT = 29
 
 #: The module that DEFINES `refresh_role_from_seed`. It names the function on
 #: every line of its own body and must not count itself as a caller.
@@ -1533,6 +1533,13 @@ def test_every_seed_reading_migration_is_covered_by_the_map_or_the_census():
 # ---- the two tests this module started as -------------------------------------------
 
 
+@pytest.mark.slow(
+    reason="same shape and same cost as the census test above: both settings are "
+    "resolved at import (config.py:464-467), so only a fresh interpreter started "
+    "under the override can observe them, and that subprocess pays loregarden's "
+    "whole import cost (sqlalchemy and models.domain, ~1s idle and several under "
+    "load) before it prints the two paths this asserts on"
+)
 def test_seeds_come_from_the_running_code_not_repo_root(tmp_path):
     env = os.environ | {"LOREGARDEN_REPO_ROOT": str(tmp_path)}
     out = subprocess.run(

@@ -30,6 +30,7 @@ from loregarden.models.domain import (
 from loregarden.services.criterion_gate_stages import gate_of
 from loregarden.services.evidence import resolve_head_sha
 from loregarden.services.hierarchy_service import descendants_by_root
+from loregarden.services.named_test_ids import files_of
 from loregarden.services.orchestration_profile import resolve_orchestration_profile
 from loregarden.services.orchestrator_decisions import decisions_of, record_orchestrator_decision
 from loregarden.services.tickets.ticket_workspace_binding import workspace_for_ticket
@@ -55,7 +56,9 @@ class CriteriaBasis(BaseModel):
     event_id: str
     commit_sha: str
     rerun: int
-    not_rerun: int
+    #: The ids no configured command reruns, not a count: the gap's report names
+    #: the files they live in, and a count cannot name a file.
+    not_rerun_ids: list[str]
 
 
 def decided_in_a_persons_place(session: Session, ticket: Ticket) -> list[str]:
@@ -81,7 +84,15 @@ def held_gate_note(session: Session, ticket: Ticket) -> str:
     )
 
 
-def _latest_check(session: Session, ticket: Ticket, stage_key: str) -> CriteriaBasis | None:
+def latest_criteria_check(session: Session, ticket: Ticket, stage_key: str) -> CriteriaBasis | None:
+    """The newest criteria check recorded for ``stage_key``, whoever ends up signing.
+
+    Public because `gate_approvals` reads it to put the unrerun gap on the gate
+    card. It must NOT read `criteria_basis`, which returns None exactly when
+    self-sign is off, when the commit drifted, or when something was decided in
+    a person's place — the three cases in which a *person* signs, which are the
+    cases the card is for.
+    """
     for event, payload in decisions_of(session, [ticket.id]):
         if payload.get("decision") != OrchestratorDecision.CRITERIA_CHECKED.value:
             continue
@@ -91,7 +102,7 @@ def _latest_check(session: Session, ticket: Ticket, stage_key: str) -> CriteriaB
             event_id=event.id,
             commit_sha=payload.get("commit_sha") or "",
             rerun=len(payload.get("rerun") or []),
-            not_rerun=len(payload.get("not_rerun") or []),
+            not_rerun_ids=list(payload.get("not_rerun") or []),
         )
     return None
 
@@ -111,7 +122,7 @@ def criteria_basis(session: Session, ticket: Ticket, approval: Approval) -> Crit
         return None
     if _turned_off(session, ticket):
         return None
-    basis = _latest_check(session, ticket, gate.key)
+    basis = latest_criteria_check(session, ticket, gate.key)
     if basis is None or not basis.commit_sha:
         return None
     if basis.commit_sha != resolve_head_sha(session, ticket):
@@ -127,7 +138,11 @@ def record_criteria_sign_off(
     """Say on the ticket's history that its criteria check, not a person, signed the gate."""
     approval.resolved_by = RESOLVED_BY_CRITERIA
     session.add(approval)
-    unrerun = f", {basis.not_rerun} only checked to exist" if basis.not_rerun else ""
+    unrerun = ""
+    if basis.not_rerun_ids:
+        files = len(files_of(basis.not_rerun_ids))
+        word = "file" if files == 1 else "files"
+        unrerun = f", {len(basis.not_rerun_ids)} across {files} {word} only checked to exist"
     record_orchestrator_decision(
         session,
         ticket,

@@ -59,7 +59,7 @@ from loregarden.services.runs.run_concurrency import (
     find_driving_ancestor,
 )
 from loregarden.services.tickets.ticket_tags import load_tags, serialize_tags
-from loregarden.services.tickets.ticket_waits import settle_open_wait
+from loregarden.services.tickets.ticket_waits import awaited_pull_request, settle_open_wait
 from sqlalchemy import func
 from sqlmodel import Session, col, select
 
@@ -196,7 +196,13 @@ def mark_parked_waits(session: Session) -> int:
     for ticket in _parked_with_prerequisites(session):
         # A rejected gate waits for a person, whatever else it depends on: the tag
         # would start its rework the moment the prerequisites landed.
-        if holding_prerequisites(session, ticket) and not waits_on_rework(session, ticket):
+        # One parked on a pull request waits for that, and `awaited_pull_requests`
+        # releases it: its prerequisites landing first would end the wrong wait.
+        if (
+            holding_prerequisites(session, ticket)
+            and not waits_on_rework(session, ticket)
+            and awaited_pull_request(session, ticket) is None
+        ):
             changed += _set_waiting_tag(session, ticket, present=True)
     for ticket in _tagged_unparked(session):
         changed += _set_waiting_tag(session, ticket, present=False)
@@ -243,7 +249,11 @@ def _held_and_releasable(session: Session, ticket: Ticket) -> bool:
 
 
 def _parked_and_releasable(session: Session, ticket: Ticket) -> bool:
-    return WAITING_TAG in load_tags(ticket.tags_json) and not holding_prerequisites(session, ticket)
+    return (
+        WAITING_TAG in load_tags(ticket.tags_json)
+        and awaited_pull_request(session, ticket) is None
+        and not holding_prerequisites(session, ticket)
+    )
 
 
 def releasable_tickets(session: Session) -> list[Ticket]:

@@ -38,6 +38,11 @@ from loregarden.services import workspace_integration as integration
 from loregarden.services.git.git_subprocess import run_git
 from loregarden.services.organization_gate_service import HOOK_CONFIG_FILE, install_guarded
 from loregarden.services.primary_checkout import DirtyPrimaryCheckoutError
+from loregarden.services.shared_file_lock import (
+    SharedFileBusy,
+    SharedFileUnavailable,
+    hold_shared_file,
+)
 from loregarden.services.workspace_github import GithubTarget
 from loregarden.services.workspace_integration import Installer, InstallerError, InstallState
 from loregarden.services.workspace_paths import resolve_workspace_root_with_reason
@@ -211,7 +216,10 @@ def _blocks(workspace: Workspace, root: Path) -> _Outcome:
     that with `failed` reports this tool's own ordering as the workspace's
     problem — and skips every rung behind it, GitHub included.
     """
-    seeded = _seed_hook_config(root)
+    try:
+        seeded = _seed_hook_config(root)
+    except InstallerError as exc:
+        return _Outcome(StepState.FAILED, f"seeding {HOOK_CONFIG_FILE} failed: {exc}")
     statuses = [integration.installer_status(workspace, installer) for installer in Installer]
     outstanding = [status for status in statuses if status.state not in _SATISFIED]
     if not outstanding:
@@ -252,10 +260,14 @@ def _seed_hook_config(root: Path) -> tuple[str, ...]:
     is ours to overwrite.
     """
     config = root / HOOK_CONFIG_FILE
-    if config.exists():
-        return ()
-    config.write_text(SEED_LEFTHOOK, encoding="utf-8")
-    return (HOOK_CONFIG_FILE,)
+    try:
+        with hold_shared_file(config, holder="workspace_bootstrap._seed_hook_config"):
+            if config.exists():
+                return ()
+            config.write_text(SEED_LEFTHOOK, encoding="utf-8")
+            return (HOOK_CONFIG_FILE,)
+    except (SharedFileBusy, SharedFileUnavailable) as exc:
+        raise InstallerError(str(exc)) from exc
 
 
 def _unseed_hook_config(root: Path, seeded: tuple[str, ...]) -> None:
@@ -268,9 +280,10 @@ def _unseed_hook_config(root: Path, seeded: tuple[str, ...]) -> None:
     for name in seeded:
         path = root / name
         try:
-            if path.read_text(encoding="utf-8") == SEED_LEFTHOOK:
-                path.unlink()
-        except OSError as exc:
+            with hold_shared_file(path, holder="workspace_bootstrap._unseed_hook_config"):
+                if path.read_text(encoding="utf-8") == SEED_LEFTHOOK:
+                    path.unlink()
+        except (OSError, SharedFileBusy, SharedFileUnavailable) as exc:
             logger.warning("could not remove the unused %s seed in %s: %s", name, root, exc)
 
 

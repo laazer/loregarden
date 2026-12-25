@@ -48,10 +48,23 @@ class WaitSettlement(StrEnum):
 
     #: Its wake date passed and the sweep returned the ticket (lg-living-map-3461).
     WOKEN = "woken"
-    #: The ticket it waited for finished.
+    #: The ticket it waited for finished, or the pull request merged.
     REACHED = "reached"
     #: The ticket left `parked` some other way, or the wait was replaced.
     CLEARED = "cleared"
+
+
+class AwaitedPullRequestState(StrEnum):
+    """What GitHub last said of the pull request a wait names."""
+
+    #: The wait names a branch, and no pull request has been opened from it since.
+    NOT_OPENED = "not_opened"
+    OPEN = "open"
+    MERGED = "merged"
+    #: Closed without merging: it will not arrive, so a person has to decide.
+    CLOSED = "closed"
+    #: GitHub could not be asked; `pr_detail` says why.
+    UNREADABLE = "unreadable"
 
 
 class ParkWait(BaseModel):
@@ -67,6 +80,8 @@ class ParkWait(BaseModel):
     reason: str
     wake_at: datetime | None = None
     waits_for_ticket_id: str | None = None
+    #: Canonical text of a `PullRequestRef`: ``owner/repo#91`` or ``owner/repo@branch``.
+    waits_for_pr: str | None = None
 
 
 class TicketWait(SQLModel, table=True):
@@ -89,6 +104,16 @@ class TicketWait(SQLModel, table=True):
     reason: str
     wake_at: datetime | None = None
     waits_for_ticket_id: str | None = Field(default=None, foreign_key="tickets.id", index=True)
+    #: The pull request it waits for (`services.awaited_pull_requests`); the
+    #: `pr_` columns are what GitHub last said, null until it was first asked.
+    waits_for_pr: str | None = None
+    pr_state: AwaitedPullRequestState | None = Field(
+        default=None, sa_column=str_enum_column(AwaitedPullRequestState, nullable=True)
+    )
+    pr_url: str | None = None
+    pr_title: str | None = None
+    pr_detail: str | None = None
+    pr_checked_at: datetime | None = None
     created_by: str
     created_at: datetime = Field(default_factory=utcnow)
     settled_at: datetime | None = None
@@ -99,6 +124,7 @@ class TicketWait(SQLModel, table=True):
 
 __all__ = [
     "UNRECORDED_WAIT_REASON",
+    "AwaitedPullRequestState",
     "ParkWait",
     "TicketWait",
     "WaitKind",

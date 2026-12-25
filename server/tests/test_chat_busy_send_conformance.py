@@ -25,6 +25,7 @@ import ast
 import functools
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -42,6 +43,7 @@ from loregarden.models.domain import (
 from loregarden.models.domain.chat_queue_tables import ChatQueuedMessage
 from loregarden.models.domain.chat_wait_enums import ChatWaitStatus, ChatWaitUnknownPolicy
 from loregarden.models.domain.chat_wait_tables import ChatWait
+from loregarden.models.domain.enums import utcnow
 from loregarden.services import (
     baxter_chat_run_service,
     branch_triage_run_service,
@@ -54,6 +56,7 @@ from loregarden.services.chat_queue import (
     registered_surfaces,
     start_idle_queued,
 )
+from loregarden.services.chat_turn_survival import PID_RECORD_WINDOW_SECONDS
 from loregarden.services.chat_wait import register, thread_key
 from loregarden.services.chat_wait_watch import poll_chat_waits
 from sqlmodel import Session, col, select
@@ -289,6 +292,24 @@ def _ticket_triage(session: Session, _workspace: Workspace, ticket: Ticket) -> T
             origin, ticket, status=RunStatus.SUCCEEDED, reply="pushing", stderr=""
         )
 
+    def restart_reap() -> None:
+        """What a restart actually leaves: a turn whose agent did not survive it.
+
+        `_running_triage` stamps this pytest process as the agent, so the turn
+        is provably alive, and the reaper spares what it cannot prove is dead
+        (lg-carry-product-3523). Clearing the pid and ageing the run past the
+        spawn window is the state the reaper is there to settle.
+        """
+        for run_id in turns():
+            run = session.get(AgentRun, run_id)
+            assert run is not None
+            run.agent_pid = None
+            run.agent_pid_identity = ""
+            run.started_at = utcnow() - timedelta(seconds=PID_RECORD_WINDOW_SECONDS + 1)
+            session.add(run)
+        session.commit()
+        triage_run_service.fail_interrupted_triage_turns(session)
+
     def delete() -> None:
         # A ticket is not deleted in this product; a queued row whose ticket id
         # names nothing is what that would leave.
@@ -318,7 +339,7 @@ def _ticket_triage(session: Session, _workspace: Workspace, ticket: Ticket) -> T
             "reply": finish(RunStatus.SUCCEEDED, "done"),
             "failure": finish(RunStatus.FAILED, "broke"),
             "stop": lambda: triage_run_service.cancel_triage_turn(session, ticket.id),
-            "restart reap": lambda: triage_run_service.fail_interrupted_triage_turns(session),
+            "restart reap": restart_reap,
         },
         operator_send=lambda text: triage_run_service.start_triage_run(session, ticket, text),
         register_wait=register_wait,
