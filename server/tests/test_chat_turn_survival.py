@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import io
 import os
+import threading
 from datetime import timedelta
 from pathlib import Path
 
@@ -40,7 +41,11 @@ from loregarden.services.chat_turn_liveness_invariant import (
     pending_chat_turns_whose_agent_exited,
     settle_chat_turns_whose_agent_exited,
 )
-from loregarden.services.chat_turn_survival import PID_RECORD_WINDOW_SECONDS
+from loregarden.services.chat_turn_survival import (
+    PID_RECORD_WINDOW_SECONDS,
+    turn_agent_is_gone,
+    work_turn_here,
+)
 from loregarden.services.chat_wait import _running_origin
 from loregarden.services.runs.run_reattach import surviving_runs
 from loregarden.services.tickets.ticket_service import TicketService
@@ -193,17 +198,50 @@ def test_a_spared_mid_spawn_turn_can_still_register_a_wait(isolated_db) -> None:
         assert origin is not None and origin.id == reply.run_id
 
 
-def test_the_window_does_not_spare_a_queued_run(isolated_db) -> None:
-    """Only a RUNNING run is mid-spawn; a queued one has no CLI on the way."""
+def test_a_queued_turn_is_never_reaped(isolated_db) -> None:
+    """Nothing ran, so nothing was cut off: `start_queued` starts it instead.
+
+    run_2d1f2e (2026-12-25) was failed as "interrupted by a server restart" while
+    QUEUED, 1 ms before its thread claimed it. Its agent then worked, and the reply
+    was dropped as late.
+    """
     with Session(isolated_db) as session:
         reply = _home_turn(session, pid=None, identity="")
         run = session.get(AgentRun, reply.run_id)
         run.status = RunStatus.QUEUED
         session.add(run)
         session.commit()
-        _began(session, reply, seconds_ago=1)
+        _began(session, reply, seconds_ago=PID_RECORD_WINDOW_SECONDS + 1)
 
-        assert [m.id for m in fail_interrupted_baxter_chat_turns(session)] == [reply.id]
+        assert fail_interrupted_baxter_chat_turns(session) == []
+        assert fail_interrupted_triage_turns(session) == []
+
+
+def test_a_turn_a_thread_here_is_running_is_never_reaped(isolated_db) -> None:
+    """A one-shot records no pid, and a reply settles after its agent exits."""
+    with Session(isolated_db) as session:
+        reply = _home_turn(session, pid=_DEAD_PID, identity="whoever held it")
+        _began(session, reply, seconds_ago=PID_RECORD_WINDOW_SECONDS + 1)
+        release = threading.Event()
+        recorded = threading.Event()
+
+        def work() -> None:
+            work_turn_here(reply.run_id)
+            recorded.set()
+            release.wait(10)
+
+        worker = threading.Thread(target=work)
+        run_id = reply.run_id
+        worker.start()
+        try:
+            assert recorded.wait(10)
+            assert not turn_agent_is_gone(session, run_id)
+            assert fail_interrupted_baxter_chat_turns(session) == []
+        finally:
+            release.set()
+            worker.join(10)
+
+        assert turn_agent_is_gone(session, run_id)
 
 
 def test_the_triage_reaper_spares_a_live_home_turns_run(live_home_turn) -> None:

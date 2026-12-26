@@ -44,12 +44,18 @@ from typing import Any, Protocol
 
 from loregarden.core.json_payload import as_list, parse_object
 from loregarden.db.session import engine
-from loregarden.models.domain import ChatTurnThinking
+from loregarden.models.domain import (
+    AgentRun,
+    BaxterChatMessage,
+    BranchTriageMessage,
+    ChatTurnThinking,
+)
 from loregarden.models.domain.chat_primitives import TextPart, ThinkingPart, TodoListPart
+from loregarden.models.domain.status_groups import UNFINISHED_RUN_STATUSES
 from loregarden.services.chat_primitives.parser import parse_primitive_parts
 from loregarden.services.event_hub import event_hub
 from pydantic import BaseModel, ValidationError
-from sqlmodel import Session, select
+from sqlmodel import Session, col, select
 
 logger = logging.getLogger(__name__)
 
@@ -509,13 +515,24 @@ def _plans_missing_from(parts: list[Any], plans: tuple[TodoListPart, ...]) -> li
 
 
 def clear_orphaned_chat_turn_thinking(session: Session) -> int:
-    """Empty the table at startup. Returns how many rows went.
+    """Drop the rows of ended turns at startup. Returns how many rows went.
 
-    Every settle path deletes its own row, so anything still here belongs to a
-    turn the process died in the middle of — and the surfaces settle those same
-    messages as failed at startup, so nothing is left to watch for this text.
+    Every settle path deletes its own row, and the surfaces settle the turns the
+    process died in the middle of just before this, so what is left belongs to a
+    turn nothing will settle, or to one the reapers spared. The spared turn's row
+    stays: it is the record a turn picked up later is told from
+    (`chat_turn_resume`).
     """
-    orphaned = list(session.exec(select(ChatTurnThinking)).all())
+    unsettled: set[str] = set(
+        session.exec(
+            select(AgentRun.id).where(col(AgentRun.status).in_(UNFINISHED_RUN_STATUSES))
+        ).all()
+    )
+    for table in (BaxterChatMessage, BranchTriageMessage):
+        unsettled.update(session.exec(select(table.id).where(table.status == "pending")).all())
+    orphaned = [
+        row for row in session.exec(select(ChatTurnThinking)).all() if row.turn_id not in unsettled
+    ]
     for row in orphaned:
         session.delete(row)
     if orphaned:

@@ -48,7 +48,7 @@ from loregarden.services.capacity.docker_reaper import reap_docker_leases
 from loregarden.services.chat_feature_loop import advance_feature_loops
 from loregarden.services.chat_turn_liveness_invariant import PENDING_CHAT_TURNS_NAME_A_LIVE_AGENT
 from loregarden.services.chat_wait_invariant import OUTSTANDING_CHAT_WAITS_NAME_A_LIVE_CHILD
-from loregarden.services.chat_wait_watch import poll_chat_waits
+from loregarden.services.chat_wait_watch import poll_chat_waits, start_queued_chat_turns
 from loregarden.services.closed_ticket_orchestrations import (
     ORCHESTRATIONS_OUTLIVE_NO_CLOSED_TICKET,
 )
@@ -423,6 +423,10 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # Same liveness rule as docker reaping: identify() is a predicate, UNKNOWN
     # is never GONE, and a sweep during a pid-lookup failure is a skip rather
     # than a drop. resume_chat_waits stays boot-only.
+    # Before the waits: a turn a restart cut off holds its thread's waits until it
+    # ends. Not at startup: its agent calls this server's tools from the start,
+    # and boot runs before the server answers.
+    SweepStep("start_queued_chat_turns", start_queued_chat_turns, at_startup=False),
     SweepStep("poll_chat_waits", poll_chat_waits),
     # Report-only: this one observes and writes findings, it repairs nothing.
     # It rides the existing timer rather than adding a loop, and the wrapper

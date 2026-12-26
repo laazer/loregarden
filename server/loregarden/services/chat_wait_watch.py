@@ -12,10 +12,10 @@ from pathlib import Path
 
 from loregarden.models.domain import (
     AgentRun,
+    BaxterChatMessage,
     BaxterChatSession,
+    BranchTriageMessage,
     ChatSurface,
-    InitiativeDriveWake,
-    InitiativePlan,
     ProcessState,
     Ticket,
     Workspace,
@@ -27,9 +27,16 @@ from loregarden.models.domain.status_groups import (
     IN_PROGRESS_RUN_STATUSES,
     UNFINISHED_RUN_STATUSES,
 )
-from loregarden.services.baxter_chat_run_service import start_baxter_chat_continuation
-from loregarden.services.branch_triage_run_service import start_branch_triage_continuation
+from loregarden.services.baxter_chat_run_service import (
+    schedule_baxter_chat_turn,
+    start_baxter_chat_continuation,
+)
+from loregarden.services.branch_triage_run_service import (
+    schedule_branch_triage_turn,
+    start_branch_triage_continuation,
+)
 from loregarden.services.chat_queue import has_queued, is_busy, start_idle_queued
+from loregarden.services.chat_turn_resume import start_queued
 from loregarden.services.chat_wait import (
     MAX_CHAT_WAIT_CHAIN,
     boot_unknown_copy,
@@ -46,9 +53,10 @@ from loregarden.services.chat_wait import (
     superseded_copy,
     timeout_copy,
 )
+from loregarden.services.initiative_drive_wakes import drive_is_off_for
 from loregarden.services.process_identity import liveness
 from loregarden.services.runs.run_output_files import read_output_text
-from loregarden.services.triage_run_service import start_triage_continuation
+from loregarden.services.triage_run_service import schedule_triage_turn, start_triage_continuation
 from sqlmodel import Session, select
 
 logger = logging.getLogger(__name__)
@@ -142,14 +150,7 @@ def driven_while_off(session: Session, wait: ChatWait) -> bool:
     off, and on 2026-12-15 one of those turns read Drive off and turned it back
     on. A chain a person started is theirs, and continues whatever Drive is.
     """
-    root = chain_root(session, wait.origin_run_id)
-    wake = session.exec(
-        select(InitiativeDriveWake).where(InitiativeDriveWake.run_id == root)
-    ).first()
-    if wake is None:
-        return False
-    plan = session.get(InitiativePlan, wake.initiative_id)
-    return plan is None or not plan.drive
+    return drive_is_off_for(session, chain_root(session, wait.origin_run_id))
 
 
 def _fold_duplicate_siblings(session: Session, wait: ChatWait) -> int:
@@ -388,6 +389,31 @@ def poll_chat_waits(
     # died between a turn's settle and the start) starts here.
     start_idle_queued(session)
     return len(waits)
+
+
+def _start_queued_turn(session: Session, run: AgentRun) -> bool:
+    """Schedule one QUEUED chat turn on its own surface; False when its thread is gone."""
+    if run.ticket_id:
+        if session.get(Ticket, run.ticket_id) is None:
+            return False
+        schedule_triage_turn(run.id)
+        return True
+    for table, schedule in (
+        (BaxterChatMessage, schedule_baxter_chat_turn),
+        (BranchTriageMessage, schedule_branch_triage_turn),
+    ):
+        reply_id = session.exec(
+            select(table.id).where(table.run_id == run.id, table.status == "pending")
+        ).first()
+        if reply_id is not None:
+            schedule(reply_id)
+            return True
+    return False
+
+
+def start_queued_chat_turns(session: Session) -> int:
+    """Timer only: start the turns a restart cut off, now that this server answers."""
+    return start_queued(session, _start_queued_turn)
 
 
 def resume_chat_waits(
