@@ -1,6 +1,5 @@
 import { act, render } from "@testing-library/react";
 
-import type { WorkflowStageView } from "../../../../api/client";
 import {
   ERRAND_PAUSE_MS,
   IDLE_BEFORE_ERRAND_MS,
@@ -13,6 +12,7 @@ import {
 } from "../../../../lib/hive/agentMotion";
 import type { HiveOfficeErrand } from "../../../../lib/hive/layouts/officeplaceLayout";
 import { createOpenWalkGrid } from "../../../../lib/hive/pathfinding";
+import { runBody } from "../../../../test/hiveRunBodies";
 import { HIVE_FLYER_FADE_MS, hiveScaledMs } from "../../../../lib/hive/speed";
 import { buildHiveWorld, type HiveArtifactFlight, type HiveWorldModel } from "../../../../lib/hive/worldModel";
 import type { Clock } from "../../../../lib/wallClock";
@@ -29,19 +29,7 @@ function makeFakeClock(initialMs: number): Clock & { advance(deltaMs: number): v
   };
 }
 
-const runningStages = (): WorkflowStageView[] => [
-  {
-    key: "impl",
-    name: "Implementation",
-    agent_id: "backend_implementer",
-    status: "running",
-    skill_name: "apply_patch",
-    optional: false,
-    note: "",
-    stage_type: "agent",
-    agents: [],
-  },
-];
+const runningBodies = () => [runBody({ id: "run-impl", agentId: "backend_implementer" })];
 
 function makeFlight(index: number): HiveArtifactFlight {
   return {
@@ -56,7 +44,7 @@ function makeFlight(index: number): HiveArtifactFlight {
 
 function worldWithFlights(flights: HiveArtifactFlight[]): HiveWorldModel {
   // runeplace has no baked scenery, so flyers are rendered (hasScenery === false).
-  const base = buildHiveWorld(runningStages(), { skin: "runeplace" });
+  const base = buildHiveWorld(runningBodies(), { skin: "runeplace" });
   return { ...base, skin: "runeplace", flights };
 }
 

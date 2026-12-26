@@ -1,0 +1,199 @@
+/**
+ * The Machine Floor — the office, its question, and the list beside it.
+ *
+ * `lg-hive-workplace-900`. The row is a list item with a name and three short
+ * tags, never a table row: the elapsed time and the staleness are in its
+ * `aria-label`, and a fifth visible field would make it one.
+ */
+
+.machine-floor {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 20px 24px;
+  overflow: auto;
+}
+
+.machine-floor__head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.machine-floor__question {
+  margin: 0;
+  font-family: var(--ui);
+  font-size: var(--fs-lead);
+  font-weight: 600;
+  color: var(--tx);
+}
+
+.machine-floor__stale {
+  font-size: var(--fs-small);
+  color: var(--aml);
+}
+
+.machine-floor__cold {
+  margin: 0;
+  padding: 24px;
+  border: 1px solid var(--bd);
+  border-radius: 10px;
+  background: var(--bg2);
+  color: var(--rdl);
+  font-size: var(--fs-body);
+}
+
+.machine-floor__summary {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin: 0;
+  font-size: var(--fs-body);
+  color: var(--txm);
+}
+
+.machine-floor__count {
+  font-variant-numeric: tabular-nums;
+}
+
+.machine-floor__sep {
+  color: var(--txl);
+}
+
+.machine-floor__awaiting {
+  font-size: var(--fs-body);
+  color: var(--aml);
+  font-variant-numeric: tabular-nums;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.machine-floor__awaiting:disabled {
+  color: var(--txl);
+  text-decoration: none;
+}
+
+.machine-floor__surplus {
+  margin: 0;
+  font-size: var(--fs-small);
+  color: var(--aml);
+  font-variant-numeric: tabular-nums;
+}
+
+.machine-floor__empty {
+  margin: 0;
+  padding: 16px 0;
+  font-size: var(--fs-body);
+  color: var(--txm);
+}
+
+/*
+ * The office's host.
+ *
+ * `.hive-css` is `position: absolute; inset: 0` and sizes its sprites off
+ * `100cqw`/`100cqh`, so it needs a relatively-positioned container of a known
+ * size — the job `.hive-panel__floor` used to do before the per-ticket panel
+ * was retired.
+ */
+.machine-floor__office {
+  position: relative;
+  flex: none;
+  height: clamp(360px, 46vh, 620px);
+  min-height: 360px;
+  overflow: hidden;
+  border: 1px solid var(--bd);
+  border-radius: 10px;
+  background: var(--bg0);
+  container-type: size;
+}
+
+/* ── The list twin ── */
+
+.floor-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.floor-list__item {
+  margin: 0;
+}
+
+.floor-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--bd);
+  border-radius: 8px;
+  background: var(--bg2);
+  text-align: left;
+  font-size: var(--fs-body);
+  color: var(--tx);
+}
+
+.floor-row:hover:not(:disabled) {
+  border-color: var(--ac);
+}
+
+.floor-row:disabled {
+  color: var(--txm);
+}
+
+.floor-row__label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.floor-row__tag {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--bg3);
+  color: var(--txm);
+  font-size: var(--fs-micro);
+  font-family: var(--mono);
+  white-space: nowrap;
+}
+
+/* ── The three readings that are never each other (R21) ── */
+
+.floor-activity {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 6px;
+  font-size: var(--fs-micro);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.floor-activity--live {
+  background: var(--bg3);
+  color: var(--txm);
+  font-style: normal;
+}
+
+.floor-activity--stale {
+  background: transparent;
+  color: var(--txl);
+  font-style: normal;
+}
+
+/* The feed has no value: an em-dash in muted italic, never a zero. */
+.floor-activity--unknown {
+  background: transparent;
+  color: var(--txm);
+  font-style: italic;
+}

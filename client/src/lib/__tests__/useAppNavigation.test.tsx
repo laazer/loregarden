@@ -46,7 +46,7 @@ describe("useAppNavigation", () => {
 
   it("reads artifact tab from ticket routes", () => {
     render(
-      <MemoryRouter initialEntries={[ticketPath("ticket-42", "hive")]}>
+      <MemoryRouter initialEntries={[ticketPath("ticket-42", "agents")]}>
         <Routes>
           <Route path="/tickets/:ticketId/:artifactTab" element={<PageProbe />} />
         </Routes>
@@ -54,7 +54,7 @@ describe("useAppNavigation", () => {
     );
 
     expect(screen.getByTestId("page")).toHaveTextContent("dashboard");
-    expect(screen.getByTestId("artifact-tab")).toHaveTextContent("hive");
+    expect(screen.getByTestId("artifact-tab")).toHaveTextContent("agents");
   });
 
   it("treats / as home and /console as dashboard", () => {

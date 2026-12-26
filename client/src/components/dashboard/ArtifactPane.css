@@ -944,3 +944,18 @@
   padding: 14px 18px 18px;
   overflow: auto;
 }
+
+/*
+ * The agents tab: this ticket's own tool-call map.
+ *
+ * `lg-hive-workplace-900` — the pane `HiveAgentMap` re-homed into when the
+ * per-ticket Hive tab was retired. Padded and scrolling like the map pane
+ * beside it, and deliberately not height-bounded: a region with a declared
+ * height is one `scrollRegionsAreReachable` has to enumerate, and this one
+ * grows with the artifact body rather than boxing itself.
+ */
+.artifact-agents-pane {
+  position: relative;
+  padding: 14px 18px 18px;
+  overflow: auto;
+}

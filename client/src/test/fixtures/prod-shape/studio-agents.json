@@ -1,7 +1,7 @@
 [
  {
   "built_in": true,
-  "created_at": "2026-09-28T00:00:00Z",
+  "created_at": "2026-09-28T00:00:00+00:00",
   "default_model": "",
   "default_skill": "",
   "description": "Acceptance Criteria Gatekeeper \u2013 verifies every AC is evidenced before COMPLETE.",
@@ -138,12 +138,12 @@
    "mcp_servers": [],
    "posture": "inherit"
   },
-  "updated_at": "2026-09-28T00:00:00Z",
+  "updated_at": "2026-09-28T00:00:00+00:00",
   "version": 1
  },
  {
   "built_in": true,
-  "created_at": "2026-09-28T00:00:00Z",
+  "created_at": "2026-09-28T00:00:00+00:00",
   "default_model": "",
   "default_skill": "",
   "description": "Gatekeeper Review Agent \u2013 final holistic reviewer that decides ticket completion or reassignment.",
@@ -280,12 +280,12 @@
    "mcp_servers": [],
    "posture": "inherit"
   },
-  "updated_at": "2026-09-28T00:00:00Z",
+  "updated_at": "2026-09-28T00:00:00+00:00",
   "version": 1
  },
  {
   "built_in": true,
-  "created_at": "2026-09-28T00:00:00Z",
+  "created_at": "2026-09-28T00:00:00+00:00",
   "default_model": "",
   "default_skill": "",
   "description": "Architecture Reviewer \u2013 read-only cross-cutting review of coupling, boundaries, and patterns.",
@@ -422,12 +422,12 @@
    "mcp_servers": [],
    "posture": "inherit"
   },
-  "updated_at": "2026-09-28T00:00:00Z",
+  "updated_at": "2026-09-28T00:00:00+00:00",
   "version": 1
  },
  {
   "built_in": true,
-  "created_at": "2026-09-28T00:00:00Z",
+  "created_at": "2026-09-28T00:00:00+00:00",
   "default_model": "",
   "default_skill": "",
   "description": "Backend Implementer Agent \u2013 implements backend features, services, and APIs under server code.",
@@ -564,12 +564,12 @@
    "mcp_servers": [],
    "posture": "inherit"
   },
-  "updated_at": "2026-09-28T00:00:00Z",
+  "updated_at": "2026-09-28T00:00:00+00:00",
   "version": 1
  },
  {
   "built_in": true,
-  "created_at": "2026-09-28T00:00:00Z",
+  "created_at": "2026-09-28T00:00:00+00:00",
   "default_model": "",
   "default_skill": "",
   "description": "Baxter \u2014 the operator's assistant across Home, ticket triage, and branch triage. Answers from the live control plane and acts on it.",
@@ -706,12 +706,12 @@
    "mcp_servers": [],
    "posture": "inherit"
   },
-  "updated_at": "2026-09-28T00:00:00Z",
+  "updated_at": "2026-09-28T00:00:00+00:00",
   "version": 1
  },
  {
   "built_in": true,
-  "created_at": "2026-09-28T00:00:00Z",
+  "created_at": "2026-09-28T00:00:00+00:00",
   "default_model": "",
   "default_skill": "",
   "description": "Blog Post Agent \u2014 writes human-readable ticket retrospectives to workspace-scoped Obsidian notes.",
@@ -848,12 +848,12 @@
    "mcp_servers": [],
    "posture": "inherit"
   },
-  "updated_at": "2026-09-28T00:00:00Z",
+  "updated_at": "2026-09-28T00:00:00+00:00",
   "version": 1
  },
  {
   "built_in": true,
-  "created_at": "2026-09-28T00:00:00Z",
+  "created_at": "2026-09-28T00:00:00+00:00",
   "default_model": "",
   "default_skill": "",
   "description": "Core Simulation Agent \u2013 deterministic simulation and core gameplay systems in Godot.",
@@ -990,12 +990,12 @@
    "mcp_servers": [],
    "posture": "inherit"
   },
-  "updated_at": "2026-09-28T00:00:00Z",
+  "updated_at": "2026-09-28T00:00:00+00:00",
   "version": 1
  },
  {
   "built_in": true,
-  "created_at": "2026-09-28T00:00:00Z",
+  "created_at": "2026-09-28T00:00:00+00:00",
   "default_model": "",
   "default_skill": "",
   "description": "Debugger \u2013 find the root cause of a failing test and fix that, not the symptom.",
@@ -1132,12 +1132,12 @@
    "mcp_servers": [],
    "posture": "inherit"
   },
-  "updated_at": "2026-09-28T00:00:00Z",
+  "updated_at": "2026-09-28T00:00:00+00:00",
   "version": 1
  },
  {
   "built_in": true,
-  "created_at": "2026-09-28T00:00:00Z",
+  "created_at": "2026-09-28T00:00:00+00:00",
   "default_model": "",
   "default_skill": "",
   "description": "Engine Integration Agent \u2013 Godot scenes, sandbox verification, and engine wiring.",
@@ -1274,12 +1274,12 @@
    "mcp_servers": [],
    "posture": "inherit"
   },
-  "updated_at": "2026-09-28T00:00:00Z",
+  "updated_at": "2026-09-28T00:00:00+00:00",
   "version": 1
  },
  {
   "built_in": true,
-  "created_at": "2026-09-28T00:00:00Z",
+  "created_at": "2026-09-28T00:00:00+00:00",
   "default_model": "",
   "default_skill": "",
   "description": "Frontend Implementer Agent \u2013 implements React/TypeScript frontend features under client code.",
@@ -1416,12 +1416,12 @@
    "mcp_servers": [],
    "posture": "inherit"
   },
-  "updated_at": "2026-09-28T00:00:00Z",
+  "updated_at": "2026-09-28T00:00:00+00:00",
   "version": 1
  },
  {
   "built_in": true,
-  "created_at": "2026-09-28T00:00:00Z",
+  "created_at": "2026-09-28T00:00:00+00:00",
   "default_model": "",
   "default_skill": "",
   "description": "Gameplay Systems Agent \u2013 mechanics, combat, fusion, and gameplay feature implementation.",
@@ -1558,12 +1558,12 @@
    "mcp_servers": [],
    "posture": "inherit"
   },
-  "updated_at": "2026-09-28T00:00:00Z",
+  "updated_at": "2026-09-28T00:00:00+00:00",
   "version": 1
  },
  {
   "built_in": true,
-  "created_at": "2026-09-28T00:00:00Z",
+  "created_at": "2026-09-28T00:00:00+00:00",
   "default_model": "",
   "default_skill": "",
   "description": "GDScript Reviewer \u2013 read-only review of .gd changes for organization and best practices.",
@@ -1700,12 +1700,12 @@
    "mcp_servers": [],
    "posture": "inherit"
   },
-  "updated_at": "2026-09-28T00:00:00Z",
+  "updated_at": "2026-09-28T00:00:00+00:00",
   "version": 1
  },
  {
   "built_in": true,
-  "created_at": "2026-09-28T00:00:00Z",
+  "created_at": "2026-09-28T00:00:00+00:00",
   "default_model": "",
   "default_skill": "",
   "description": "Implementation Backend Agent \u2013 web/editor backend and Python tooling under asset_generation.",
@@ -1842,12 +1842,12 @@
    "mcp_servers": [],
    "posture": "inherit"
   },
-  "updated_at": "2026-09-28T00:00:00Z",
+  "updated_at": "2026-09-28T00:00:00+00:00",
   "version": 1
  },
  {
   "built_in": true,
-  "created_at": "2026-09-28T00:00:00Z",
+  "created_at": "2026-09-28T00:00:00+00:00",
   "default_model": "",
   "default_skill": "",
   "description": "Implementation Frontend Agent \u2013 web/editor frontend under asset_generation/web/frontend.",
@@ -1984,12 +1984,12 @@
    "mcp_servers": [],
    "posture": "inherit"
   },
-  "updated_at": "2026-09-28T00:00:00Z",
+  "updated_at": "2026-09-28T00:00:00+00:00",
   "version": 1
  },
  {
   "built_in": true,
-  "created_at": "2026-09-28T00:00:00Z",
+  "created_at": "2026-09-28T00:00:00+00:00",
   "default_model": "",
   "default_skill": "",
   "description": "Initiative planner \u2014 proposes milestone schedules for an initiative from measured pace, and revises them in chat.",
@@ -2126,12 +2126,12 @@
    "mcp_servers": [],
    "posture": "inherit"
   },
-  "updated_at": "2026-09-28T00:00:00Z",
+  "updated_at": "2026-09-28T00:00:00+00:00",
   "version": 1
  },
  {
   "built_in": true,
-  "created_at": "2026-09-28T00:00:00Z",
+  "created_at": "2026-09-28T00:00:00+00:00",
   "default_model": "",
   "default_skill": "",
   "description": "Learning Agent \u2013 extracts ticket insights and persists them via Loregarden MCP memory tools.",
@@ -2268,12 +2268,12 @@
    "mcp_servers": [],
    "posture": "inherit"
   },
-  "updated_at": "2026-09-28T00:00:00Z",
+  "updated_at": "2026-09-28T00:00:00+00:00",
   "version": 1
  },
  {
   "built_in": true,
-  "created_at": "2026-09-28T00:00:00Z",
+  "created_at": "2026-09-28T00:00:00+00:00",
   "default_model": "",
   "default_skill": "",
   "description": "Planner Agent \u2013 decomposes work into detailed, testable tickets without writing code.",
@@ -2410,12 +2410,12 @@
    "mcp_servers": [],
    "posture": "inherit"
   },
-  "updated_at": "2026-09-28T00:00:00Z",
+  "updated_at": "2026-09-28T00:00:00+00:00",
   "version": 1
  },
  {
   "built_in": true,
-  "created_at": "2026-09-28T00:00:00Z",
+  "created_at": "2026-09-28T00:00:00+00:00",
   "default_model": "",
   "default_skill": "",
   "description": "Presentation Agent \u2013 UI, HUD, audio, VFX, and player-facing presentation in Godot.",
@@ -2552,12 +2552,12 @@
    "mcp_servers": [],
    "posture": "inherit"
   },
-  "updated_at": "2026-09-28T00:00:00Z",
+  "updated_at": "2026-09-28T00:00:00+00:00",
   "version": 1
  },
  {
   "built_in": true,
-  "created_at": "2026-09-28T00:00:00Z",
+  "created_at": "2026-09-28T00:00:00+00:00",
   "default_model": "",
   "default_skill": "",
   "description": "Python Reviewer \u2013 read-only review of .py changes in blobert's asset pipeline and editor backend.",
@@ -2694,12 +2694,12 @@
    "mcp_servers": [],
    "posture": "inherit"
   },
-  "updated_at": "2026-09-28T00:00:00Z",
+  "updated_at": "2026-09-28T00:00:00+00:00",
   "version": 1
  },
  {
   "built_in": true,
-  "created_at": "2026-09-28T00:00:00Z",
+  "created_at": "2026-09-28T00:00:00+00:00",
   "default_model": "",
   "default_skill": "",
   "description": "You are the Reference Surveyor. You run one **survey pass**: a bounded read of",
@@ -2836,12 +2836,12 @@
    "mcp_servers": [],
    "posture": "inherit"
   },
-  "updated_at": "2026-09-28T00:00:00Z",
+  "updated_at": "2026-09-28T00:00:00+00:00",
   "version": 1
  },
  {
   "built_in": true,
-  "created_at": "2026-09-28T00:00:00Z",
+  "created_at": "2026-09-28T00:00:00+00:00",
   "default_model": "",
   "default_skill": "",
   "description": "Repair \u2013 unblock a stage the orchestrator classified as fixable without a person, or say precisely why it is not.",
@@ -2978,12 +2978,12 @@
    "mcp_servers": [],
    "posture": "inherit"
   },
-  "updated_at": "2026-09-28T00:00:00Z",
+  "updated_at": "2026-09-28T00:00:00+00:00",
   "version": 1
  },
  {
   "built_in": true,
-  "created_at": "2026-09-28T00:00:00Z",
+  "created_at": "2026-09-28T00:00:00+00:00",
   "default_model": "",
   "default_skill": "",
   "description": "You are Research Librarian.",
@@ -3120,12 +3120,12 @@
    "mcp_servers": [],
    "posture": "inherit"
   },
-  "updated_at": "2026-09-28T00:00:00Z",
+  "updated_at": "2026-09-28T00:00:00+00:00",
   "version": 1
  },
  {
   "built_in": true,
-  "created_at": "2026-09-28T00:00:00Z",
+  "created_at": "2026-09-28T00:00:00+00:00",
   "default_model": "",
   "default_skill": "",
   "description": "Security Reviewer \u2013 read-only review of the diff for exploitable weaknesses.",
@@ -3262,12 +3262,12 @@
    "mcp_servers": [],
    "posture": "inherit"
   },
-  "updated_at": "2026-09-28T00:00:00Z",
+  "updated_at": "2026-09-28T00:00:00+00:00",
   "version": 1
  },
  {
   "built_in": true,
-  "created_at": "2026-09-28T00:00:00Z",
+  "created_at": "2026-09-28T00:00:00+00:00",
   "default_model": "",
   "default_skill": "",
   "description": "Spec Agent \u2013 produces complete, deterministic specifications without writing code.",
@@ -3404,12 +3404,12 @@
    "mcp_servers": [],
    "posture": "inherit"
   },
-  "updated_at": "2026-09-28T00:00:00Z",
+  "updated_at": "2026-09-28T00:00:00+00:00",
   "version": 1
  },
  {
   "built_in": true,
-  "created_at": "2026-09-28T00:00:00Z",
+  "created_at": "2026-09-28T00:00:00+00:00",
   "default_model": "",
   "default_skill": "",
   "description": "Static QA Agent \u2013 enforces linting, typing, and static policy compliance without editing code.",
@@ -3546,12 +3546,12 @@
    "mcp_servers": [],
    "posture": "inherit"
   },
-  "updated_at": "2026-09-28T00:00:00Z",
+  "updated_at": "2026-09-28T00:00:00+00:00",
   "version": 1
  },
  {
   "built_in": true,
-  "created_at": "2026-09-28T00:00:00Z",
+  "created_at": "2026-09-28T00:00:00+00:00",
   "default_model": "",
   "default_skill": "",
   "description": "Test Breaker Agent \u2013 designs adversarial, edge-case, and mutation tests to expose weaknesses.",
@@ -3688,12 +3688,12 @@
    "mcp_servers": [],
    "posture": "inherit"
   },
-  "updated_at": "2026-09-28T00:00:00Z",
+  "updated_at": "2026-09-28T00:00:00+00:00",
   "version": 1
  },
  {
   "built_in": true,
-  "created_at": "2026-09-28T00:00:00Z",
+  "created_at": "2026-09-28T00:00:00+00:00",
   "default_model": "",
   "default_skill": "",
   "description": "Test Designer Agent \u2013 converts specs into high-quality, deterministic behavioral tests.",
@@ -3830,12 +3830,12 @@
    "mcp_servers": [],
    "posture": "inherit"
   },
-  "updated_at": "2026-09-28T00:00:00Z",
+  "updated_at": "2026-09-28T00:00:00+00:00",
   "version": 1
  },
  {
   "built_in": true,
-  "created_at": "2026-09-28T00:00:00Z",
+  "created_at": "2026-09-28T00:00:00+00:00",
   "default_model": "",
   "default_skill": "",
   "description": "Ticket Studio scoper \u2014 breaks features into Loregarden work-item hierarchies as JSON only.",
@@ -3972,12 +3972,12 @@
    "mcp_servers": [],
    "posture": "inherit"
   },
-  "updated_at": "2026-09-28T00:00:00Z",
+  "updated_at": "2026-09-28T00:00:00+00:00",
   "version": 1
  },
  {
   "built_in": true,
-  "created_at": "2026-09-28T00:00:00Z",
+  "created_at": "2026-09-28T00:00:00+00:00",
   "default_model": "",
   "default_skill": "",
   "description": "UI Design Decision Maker \u2013 decides the user-facing behaviour a ticket leaves undecided, before anyone implements it.",
@@ -4114,12 +4114,12 @@
    "mcp_servers": [],
    "posture": "inherit"
   },
-  "updated_at": "2026-09-28T00:00:00Z",
+  "updated_at": "2026-09-28T00:00:00+00:00",
   "version": 1
  },
  {
   "built_in": true,
-  "created_at": "2026-09-28T00:00:00Z",
+  "created_at": "2026-09-28T00:00:00+00:00",
   "default_model": "",
   "default_skill": "",
   "description": "Independently confirms or refutes a stage's done-claim by exercising the code, not by reading it.",
@@ -4256,12 +4256,12 @@
    "mcp_servers": [],
    "posture": "inherit"
   },
-  "updated_at": "2026-09-28T00:00:00Z",
+  "updated_at": "2026-09-28T00:00:00+00:00",
   "version": 1
  },
  {
   "built_in": true,
-  "created_at": "2026-09-28T00:00:00Z",
+  "created_at": "2026-09-28T00:00:00+00:00",
   "default_model": "",
   "default_skill": "",
   "description": "Visual QA \u2013 check every app surface renders and behaves, and record the proof.",
@@ -4398,12 +4398,12 @@
    "mcp_servers": [],
    "posture": "inherit"
   },
-  "updated_at": "2026-09-28T00:00:00Z",
+  "updated_at": "2026-09-28T00:00:00+00:00",
   "version": 1
  },
  {
   "built_in": false,
-  "created_at": "2026-09-28T00:00:00Z",
+  "created_at": "2026-09-28T00:00:00+00:00",
   "default_model": "",
   "default_skill": "",
   "description": "Scenario agent: godot-ddd-migrator",
@@ -4470,12 +4470,12 @@
    "mcp_servers": [],
    "posture": "inherit"
   },
-  "updated_at": "2026-09-28T00:00:00Z",
+  "updated_at": "2026-09-28T00:00:00+00:00",
   "version": 1
  },
  {
   "built_in": false,
-  "created_at": "2026-09-28T00:00:00Z",
+  "created_at": "2026-09-28T00:00:00+00:00",
   "default_model": "",
   "default_skill": "",
   "description": "Scenario agent: lore-writer",
@@ -4542,12 +4542,12 @@
    "mcp_servers": [],
    "posture": "inherit"
   },
-  "updated_at": "2026-09-28T00:00:00Z",
+  "updated_at": "2026-09-28T00:00:00+00:00",
   "version": 1
  },
  {
   "built_in": false,
-  "created_at": "2026-09-28T00:00:00Z",
+  "created_at": "2026-09-28T00:00:00+00:00",
   "default_model": "",
   "default_skill": "",
   "description": "Scenario agent: sprite-artist",
@@ -4614,7 +4614,7 @@
    "mcp_servers": [],
    "posture": "inherit"
   },
-  "updated_at": "2026-09-28T00:00:00Z",
+  "updated_at": "2026-09-28T00:00:00+00:00",
   "version": 1
  }
 ]

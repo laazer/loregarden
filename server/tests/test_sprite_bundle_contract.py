@@ -10,9 +10,9 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 
-CONTRACT_DIR = REPO_ROOT / "client" / "src" / "lib" / "hive" / "spriteBundle" / "contract"
+CONTRACT_DIR = OWN_CHECKOUT_ROOT / "client" / "src" / "lib" / "hive" / "spriteBundle" / "contract"
 EXPECTED_COMMIT = "a62daefaac80168b085710d6d2660751fab110d4"
 
 

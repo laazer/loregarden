@@ -16,6 +16,17 @@ from tests.repo_paths import REPO_ROOT
 _SCRIPTS = REPO_ROOT / ".lefthook" / "scripts"
 _LOG_SCRIPT = _SCRIPTS / "push_run_log.py"
 _SCRUBBED_ENV = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE")}
+# push_run_finish reads these from its environment, so a run started under any of them
+# (a `LOREGARDEN_FULL_TESTS=1` push grading itself) would otherwise colour its own result.
+_UNSET_BY_DEFAULT = dict.fromkeys(
+    (
+        "LOREGARDEN_TESTS_BASE",
+        "LOREGARDEN_FULL_TESTS",
+        "LOREGARDEN_FILE_DURATIONS_FILE",
+        "LOREGARDEN_TEST_COUNT_FILE",
+    ),
+    "",
+)
 
 
 def _load():
@@ -124,7 +135,7 @@ def _finish(repo: Path, elapsed: int, **env: str) -> subprocess.CompletedProcess
         ["bash", "-euc", script],
         capture_output=True,
         text=True,
-        env=_SCRUBBED_ENV | {"REPO": str(repo), "REASON": "", "LOREGARDEN_TESTS_BASE": ""} | env,
+        env=_SCRUBBED_ENV | {"REPO": str(repo), "REASON": ""} | _UNSET_BY_DEFAULT | env,
         check=True,
     )
 

@@ -19,6 +19,7 @@
   { "name": "studio-gates", "path": "/studio/gates" },
   { "name": "machine", "path": "/machine" },
   { "name": "machine-lanes", "path": "/machine/lanes" },
+  { "name": "machine-floor", "path": "/machine/floor" },
   { "name": "machine-disk", "path": "/machine/disk" },
   { "name": "machine-tokens", "path": "/machine/tokens" },
   { "name": "branch-triage", "path": "/branch-triage" },

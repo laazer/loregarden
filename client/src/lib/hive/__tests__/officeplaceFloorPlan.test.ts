@@ -8,7 +8,7 @@ import {
   isFloorBlocked,
 } from "../layouts/officeplaceFloorPlan";
 import {
-  OFFICEPLACE_DESKS,
+  OFFICEPLACE_DESK_ROW,
   OFFICEPLACE_ERRANDS,
   OFFICEPLACE_RECEPTIONIST,
   OFFICEPLACE_STATIONS,
@@ -128,7 +128,7 @@ describe("officeplace floor plan", () => {
     const reachable = reachableFrom(OFFICEPLACE_RECEPTIONIST, openGrid.isWalkable);
     const targets: Array<[string, Tile]> = [
       ...Object.entries(OFFICEPLACE_STATIONS).map(([id, t]): [string, Tile] => [`station:${id}`, t]),
-      ...OFFICEPLACE_DESKS.map((t, i): [string, Tile] => [`desk:${i}`, t]),
+      ...OFFICEPLACE_DESK_ROW.map((t, i): [string, Tile] => [`desk:${i}`, t]),
       ...OFFICEPLACE_ERRANDS.map((e): [string, Tile] => [`errand:${e.id}`, e.stand]),
       ["waiting", OFFICEPLACE_WAITING],
     ];

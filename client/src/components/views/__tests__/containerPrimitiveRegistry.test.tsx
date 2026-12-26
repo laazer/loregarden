@@ -339,12 +339,10 @@ describe("AC5 — panels ruled out are recorded with a reason and absent from th
    * that moved had to be deleted from here in the same change that registered
    * them, or the suite would have gone on asserting they were absent.
    */
-  const RULED_OUT = [
-    "CopilotDock",
-    "HiveSimulationPanel",
-    "InlineCodeDiffReview",
-    "QueueDashboard",
-  ];
+  // `HiveSimulationPanel` left this list with the panel itself
+  // (`lg-hive-workplace-900`): the office floor is machine-wide now and lives
+  // at `/machine/floor`, so there is no per-ticket panel to rule out.
+  const RULED_OUT = ["CopilotDock", "InlineCodeDiffReview", "QueueDashboard"];
 
   it("records every ruled-out panel with a non-empty reason", () => {
     const recorded = new Map(EXCLUDED_PANELS.map((p) => [p.component, p.reason]));

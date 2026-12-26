@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 import { buildHiveWorld } from "../../../../lib/hive/worldModel";
-import type { WorkflowStageView } from "../../../../api/client";
+import { runBody } from "../../../../test/hiveRunBodies";
 import { EMPTY_SPRITE_BUNDLE } from "../../../../lib/hive/spriteBundle";
 import { resolveSkinSprites } from "../../../../lib/hive/spriteUrls";
 import {
@@ -35,24 +35,11 @@ jest.mock("../../../../lib/hive/spriteBundle", () => {
   };
 });
 
-// backend_implementer puts jim, pam and dwight on the floor as one crew.
+// One live run is one body on the floor (lg-hive-workplace-900 R4).
 const crewModel = () =>
-  buildHiveWorld(
-    [
-      {
-        key: "impl",
-        name: "Implementation",
-        agent_id: "backend_implementer",
-        status: "running",
-        skill_name: "",
-        optional: false,
-        note: "",
-        stage_type: "agent",
-        agents: [],
-      } satisfies WorkflowStageView,
-    ],
-    { skin: "officeplace" },
-  );
+  buildHiveWorld([runBody({ id: "run-impl", agentId: "backend_implementer" })], {
+    skin: "officeplace",
+  });
 
 const RealImage = window.Image;
 
@@ -79,19 +66,19 @@ describe("HiveCssFloor with a bundle character (R6, R4, D1/D4)", () => {
     window.Image = RealImage;
   });
 
-  it("draws pam from the bundle sheet and dwight from its role portrait", () => {
+  it("draws pam from the bundle sheet and mark from its role portrait", () => {
     const { container } = render(<HiveCssFloor model={crewModel()} />, { wrapper: HiveClockHarness });
 
     expect(container.querySelector('[data-sprite-key="pam"] [data-sprite-kind="bundle"]')).not.toBeNull();
     expect(container.querySelector('img[data-sprite-key="pam"]')).toBeNull();
 
-    // dwight's legacy PNG is deleted, so no named sprite resolves for him at all and
-    // withGenericFallback hands back the skin's role portrait (D4).
+    // mark is an MDR static. His legacy PNG is deleted, so no named sprite resolves for
+    // him at all and withGenericFallback hands back the skin's role portrait (D4).
     const sprites = resolveSkinSprites("officeplace", EMPTY_SPRITE_BUNDLE);
-    expect(sprites.character.dwight).toBeUndefined();
-    const dwight = container.querySelector('img[data-sprite-key="dwight"]');
-    expect(dwight).not.toBeNull();
-    expect(Object.values(sprites.agent)).toContain(dwight?.getAttribute("src"));
+    expect(sprites.character.mark).toBeUndefined();
+    const mark = container.querySelector('img[data-sprite-key="mark"]');
+    expect(mark).not.toBeNull();
+    expect(Object.values(sprites.agent)).toContain(mark?.getAttribute("src"));
   });
 
   it("places the standing cell once the sheet loads: idle south frame 0 of a 240x504 sheet", async () => {
@@ -116,7 +103,7 @@ describe("HiveCssFloor with a bundle character (R6, R4, D1/D4)", () => {
       expect(img).not.toBeNull();
       return img!;
     });
-    expect(legacyImg.className).toBe("hive-css__agent-avatar");
+    expect(legacyImg.className).toBe("hive-css__resident-sprite");
     expect(getSpriteLoadFailures()).toEqual([{ key: "pam", url: "/assets/hero/canonical.png" }]);
 
     act(() => {
@@ -124,7 +111,7 @@ describe("HiveCssFloor with a bundle character (R6, R4, D1/D4)", () => {
     });
     const initials = container.querySelector('[data-sprite-key="pam"]');
     expect(initials?.tagName).toBe("DIV");
-    expect(initials?.className).toBe("hive-css__agent-avatar");
+    expect(initials?.className).toBe("hive-css__resident-sprite");
     expect(initials?.querySelector("img")).toBeNull();
     expect(container.querySelector(".hive-sprite-missing")).toBeNull();
 

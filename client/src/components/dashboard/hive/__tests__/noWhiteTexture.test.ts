@@ -1,8 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 
-// Kept apart from sceneAssets.test.tsx: this walk must run even when a scene
-// module cannot be loaded under jest, or a Texture.WHITE goes unseen.
+// A source walk, not a render: Texture.WHITE must stay absent from every hive
+// module whether or not that module can be loaded under jest.
 const HIVE_COMPONENTS_DIR = path.resolve(__dirname, "..");
 
 function walkSourceFiles(dir: string): string[] {
@@ -20,13 +20,14 @@ function walkSourceFiles(dir: string): string[] {
 }
 
 describe("components/dashboard/hive never draws Texture.WHITE (R4, D11)", () => {
-  it("walks real source files, scene/ included", () => {
+  it("walks real source files", () => {
     const files = walkSourceFiles(HIVE_COMPONENTS_DIR).map((f) =>
       path.relative(HIVE_COMPONENTS_DIR, f),
     );
-    // A walk that found nothing would pass the assertion below vacuously.
-    expect(files).toContain(path.join("scene", "assets.ts"));
-    expect(files).toContain(path.join("scene", "OfficeFloor.ts"));
+    // A walk that found nothing would pass the assertion below vacuously, so
+    // anchor on two files that survive: the shipped CSS renderer and its sprite.
+    expect(files).toContain("HiveCssFloor.tsx");
+    expect(files).toContain("HiveSprite.tsx");
   });
 
   it("contains zero occurrences of Texture.WHITE", () => {

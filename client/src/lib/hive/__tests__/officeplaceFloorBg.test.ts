@@ -41,12 +41,19 @@ const EXPECTED = { width: 998, height: 656 } as const;
 
 /**
  * The officeplace walk grid, station/desk/zone/errand/NPC coordinates and the receptionist,
- * as committed at 7df08c4630. Every one of them was hand-traced against this image, so the
- * sign edit must leave all of them byte-identical. A fingerprint rather than a hundred
- * assertions: a change anywhere in the collision or placement data fails here and names
- * itself in `officeplaceFloorPlan.test.ts`'s own geometry cases.
+ * as committed on the base this branch sits on. Every one of them was hand-traced against
+ * this image, so the sign edit must leave all of them byte-identical. A fingerprint rather
+ * than a hundred assertions: a change anywhere in the collision or placement data fails
+ * here and names itself in `officeplaceFloorPlan.test.ts`'s own geometry cases.
+ *
+ * Re-baselined from 7df08c4630's bdf93b17… when `integration/lg-hive-office-2778` was
+ * merged in: `lg-hive-workplace-71` (#1589) lengthened the desk row and dropped
+ * `OFFICEPLACE_FLOOR_DESKS`'s unreachable seats, which moves the base's own value. This
+ * branch's commits touch none of the modules the fingerprint reads — a doc comment in
+ * `officeplaceFloorPlan.ts` and the deletion of `officeplaceProps.ts`, which is not in it
+ * — so the value below is the base's, not a loosened guard.
  */
-const COLLISION_FINGERPRINT = "bdf93b17bfcbf85d99a7aa54cff0d0a72a16b7a6d224dce29ff02e26f6d12a35";
+const COLLISION_FINGERPRINT = "32ecc90db87d115aa2dfb2dae9e8b398d303c28a69c28c80a7583b737a498edc";
 
 function readPngHeader(file: string): { signatureOk: boolean; width: number; height: number; bitDepth: number; colorType: number } {
   const head = Buffer.alloc(26);

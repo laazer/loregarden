@@ -24,7 +24,7 @@
  */
 
 import type { LogLine } from "../../../api/runLogTypes";
-import { BUSIEST, BUSY, FAILED_CALL, FAILING, NO_CALLS, asActRun } from "../../../test/hiveRunFixtures";
+import { BUSIEST, BUSY, FAILED_CALL, FAILING, MIDNIGHT, NO_CALLS, asActRun } from "../../../test/hiveRunFixtures";
 import { MAP_PLACES, runCalls } from "../agentMap";
 import {
   ACT_DWELL_MS,
@@ -967,4 +967,153 @@ describe("collapsing, moved here from agentMap's feed", () => {
     expect(failures.map((a) => a.label)).toEqual(["b.ts", "d.ts"]);
     expect(model.acts).toHaveLength(4);
   });
+});
+
+// ---- AC4 / AC10: the act carries the call's result time, and nothing else moved -------------
+
+/**
+ * `ToolAct.resultAtMs` — lg-hive-office-2872, AC4 and AC10. The two things that can go wrong
+ * are a day and a drift: absolutising result times in a SECOND pass over result times alone
+ * rolls a day on the first one, and adding the field at all must not move which act is shown.
+ */
+describe("the act's result time (AC4, R2)", () => {
+  it("absolutises each result line against the same base as its call", () => {
+    const model = build(
+      run([
+        call("Read", "a.ts", "10:00:01"),
+        result("10:00:02"),
+        call("Bash", "npm test", "10:00:03"),
+        failedResult("10:00:09"),
+      ]),
+    );
+    const day = Math.floor(Date.parse(START) / 86_400_000) * 86_400_000;
+    expect(model.acts.map((a) => [a.firstAtMs - day, a.resultAtMs === null ? null : a.resultAtMs - day])).toEqual([
+      [36_001_000, 36_002_000],
+      [36_003_000, 36_009_000],
+    ]);
+  });
+
+  it("carries the MOST RECENT call's result time, as `state`, `time` and `lastAtMs` all do", () => {
+    // Three consecutive Reads are one act (R1). Its result time is the third call's, not the first's.
+    const model = build(
+      run([
+        call("Read", "a.ts", "10:00:01"),
+        result("10:00:01"),
+        call("Read", "b.ts", "10:00:02"),
+        result("10:00:02"),
+        call("Read", "c.ts", "10:00:03"),
+        result("10:00:07"),
+      ]),
+    );
+    expect(model.acts).toHaveLength(1);
+    const act = model.acts[0];
+    expect(act.callsInLog).toBe(3);
+    expect(act.resultAtMs! - act.lastAtMs).toBe(4000);
+  });
+
+  it("leaves an act with no result line null, for a superseded call and for an open one (R2-AC1)", () => {
+    const superseded = build(run([call("Read", "a.ts", "10:00:01"), call("Bash", "npm test", "10:00:02")]));
+    expect(superseded.acts.map((a) => [a.state, a.resultAtMs])).toEqual([
+      ["unknown", null],
+      ["running", null],
+    ]);
+    const openOnEnded = build(run([call("Read", "a.ts", "10:00:01")], { status: "succeeded" }));
+    expect(openOnEnded.acts[0]).toMatchObject({ state: "unknown", resultAtMs: null });
+  });
+
+  it("crosses exactly ONE day boundary over a midnight run (R2-AC2 — the second-pass killer)", () => {
+    // started_at 23:59:50; `call 23:59:55 / result 00:00:05 / call 00:00:10 / result 00:00:20`.
+    // Right: result[0] - call[0] === 10_000. A second `absoluteLogTimes` pass over result times
+    // alone anchors 00:00:05 on the START date, putting the result 86_390_000 ms BEFORE its call.
+    const model = build(
+      run(
+        [
+          call("Read", "a.ts", "23:59:55"),
+          result("00:00:05"),
+          call("Bash", "npm test", "00:00:10"),
+          result("00:00:20"),
+        ],
+        { startedAt: "2026-12-01T23:59:50Z" },
+      ),
+    );
+    const stamps = model.acts.flatMap((a) => [a.firstAtMs, a.resultAtMs!]);
+    expect(stamps[1] - stamps[0]).toBe(10_000);
+    expect(stamps[2] - stamps[1]).toBe(5_000);
+    expect(stamps[3] - stamps[2]).toBe(10_000);
+    // Strictly increasing, and exactly one day crossed across the whole interleaved sequence.
+    expect([...stamps].sort((a, b) => a - b)).toEqual(stamps);
+    expect(stamps[3] - stamps[0]).toBe(25_000);
+  });
+
+  it("does not roll a day when a result shares its call's second", () => {
+    // Break: an interleaved pass that emits the result BEFORE its own call would see the clock
+    // go backwards on every tidy log and add a day to everything after it.
+    const model = build(run([call("Read", "a.ts", "10:00:01"), result("10:00:01")]));
+    expect(model.acts[0].resultAtMs! - model.acts[0].firstAtMs).toBe(0);
+  });
+
+  it("holds A2's co-variance over the recorded fixtures: done-or-failed IFF a result time (R2-AC3)", () => {
+    for (const fixture of [BUSY, BUSIEST, FAILING, FAILED_CALL]) {
+      const model = build(fixtureRun(fixture));
+      expect(model.acts.length).toBeGreaterThan(0);
+      for (const act of model.acts) {
+        const closed = act.state === "done" || act.state === "failed";
+        expect({ id: act.id, closed, stamped: act.resultAtMs !== null }).toEqual({
+          id: act.id,
+          closed,
+          stamped: closed,
+        });
+      }
+    }
+    // Non-vacuous: at least one fixture act really is open, and at least one really is closed.
+    const all = [BUSY, BUSIEST, FAILING, FAILED_CALL].flatMap((f) => build(fixtureRun(f)).acts);
+    expect(all.some((a) => a.resultAtMs === null)).toBe(true);
+    expect(all.some((a) => a.resultAtMs !== null)).toBe(true);
+  });
+
+  it("never reports a result time earlier than its own act's first call", () => {
+    for (const fixture of [BUSY, BUSIEST, FAILING, FAILED_CALL, MIDNIGHT]) {
+      const offenders = build(fixtureRun(fixture))
+        .acts.filter((a) => a.resultAtMs !== null && a.resultAtMs < a.firstAtMs)
+        .map((a) => [fixture.run_code, a.id, a.firstAtMs, a.resultAtMs]);
+      expect(offenders).toEqual([]);
+    }
+  });
+});
+
+describe("adding the result time moved nothing else (AC10, R9-AC1)", () => {
+  // Recorded from the model BEFORE `resultAtMs` existed. A rebuild that changed which act is
+  // shown, how many acts there are, or the lag would be a rate-rule regression wearing a new
+  // field's clothes — and every one of these is what `ACT_LAG_BUDGET_MS` rests on.
+  const BASELINE: Record<string, { acts: number; calls: number; lagMs: number; failuresSkipped: number }> = {
+    BUSY: { acts: 65, calls: 117, lagMs: 0, failuresSkipped: 0 },
+    BUSIEST: { acts: 78, calls: 191, lagMs: 0, failuresSkipped: 0 },
+    FAILING: { acts: 27, calls: 82, lagMs: 0, failuresSkipped: 0 },
+    NO_CALLS: { acts: 0, calls: 0, lagMs: 0, failuresSkipped: 0 },
+    FAILED_CALL: { acts: 13, calls: 16, lagMs: 0, failuresSkipped: 0 },
+    MIDNIGHT: { acts: 81, calls: 150, lagMs: 0, failuresSkipped: 0 },
+  };
+  const SHOWN: Record<string, string | null> = {
+    BUSY: "act|5e46fc12-45e5-45a1-b6ab-a6b7f8b975e2|15:35:47|control|mcp__loregarden__loregarden_attach_artifact|attach artifact|0",
+    BUSIEST: "act|e38b0c24-93ee-4d6f-99fb-0f4a98d71b8b|03:01:29|control|mcp__loregarden__loregarden_attach_artifact|attach artifact|0",
+    FAILING: "act|fcc2a8a7-9235-4c08-a5a6-da1a678845f4|13:57:58|files|Bash|Final staging check|0",
+    NO_CALLS: null,
+    FAILED_CALL: "act|75d1f3ff-0000-4000-8000-2cd98e210000|16:00:28|control|mcp__loregarden__loregarden_attach_evidence|attach evidence|0",
+    MIDNIGHT: "act|c2113a06-c352-4172-b75d-28e5baf5d112|00:32:06|memory|mcp__loregarden__loregarden_append_learning|append learning|0",
+  };
+
+  it.each(Object.entries({ BUSY, BUSIEST, FAILING, NO_CALLS, FAILED_CALL, MIDNIGHT }))(
+    "%s keeps its act count, call total, shown act, lag and skipped failures",
+    (name, fixture) => {
+      const model = build(fixtureRun(fixture));
+      expect({
+        acts: model.acts.length,
+        calls: model.acts.reduce((total, act) => total + act.callsInLog, 0),
+        lagMs: model.lagMs,
+        failuresSkipped: model.failuresSkipped,
+      }).toEqual(BASELINE[name]);
+      expect(model.shown === null ? null : model.shown.id).toBe(SHOWN[name]);
+      expect(model.lagMs).toBeLessThanOrEqual(ACT_LAG_BUDGET_MS);
+    },
+  );
 });

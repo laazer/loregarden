@@ -1,7 +1,5 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 
-import type { WorkflowStageView } from "../../../../api/client";
-import { crewForStation } from "../../../../lib/hive/cast";
 import { getHiveLayout } from "../../../../lib/hive/layouts";
 import { HIVE_STATION_IDS } from "../../../../lib/hive/skins";
 import {
@@ -10,6 +8,7 @@ import {
 } from "../../../../lib/hive/spriteLoadFailures";
 import { resolveSkinSprites } from "../../../../lib/hive/spriteUrls";
 import { buildHiveWorld } from "../../../../lib/hive/worldModel";
+import { runBody } from "../../../../test/hiveRunBodies";
 import { useToastStore } from "../../../../state/toastStore";
 import { HiveClockHarness } from "../../../../test/hiveClockHarness";
 import { HiveCssFloor } from "../HiveCssFloor";
@@ -23,26 +22,32 @@ import { HiveCssFloor } from "../HiveCssFloor";
  * text rather than by a face, and that no reference to a deleted asset is left behind.
  */
 
-const stage = (
-  overrides: Partial<WorkflowStageView> & Pick<WorkflowStageView, "key" | "name" | "agent_id">,
-): WorkflowStageView => ({
-  status: "running",
-  skill_name: "apply_patch",
-  optional: false,
-  note: "",
-  stage_type: "agent",
-  agents: [],
-  ...overrides,
-});
+/**
+ * `lg-hive-workplace-900` made one live run one body, so the world model takes
+ * `HiveRunBody[]` rather than one ticket's `WorkflowStageView[]`. The stage the
+ * nameplate shows is `stageKey`, and nobody brings crew.
+ */
+const STATION_AGENTS = [
+  "planner",
+  "research_librarian",
+  "backend_implementer",
+  "static_qa",
+  "gatekeeper",
+] as const;
+
+/** `count` running bodies, one per station round-robin. */
+const runsAcrossStations = (count: number) =>
+  Array.from({ length: count }, (_, n) =>
+    runBody({
+      id: `run-${n}`,
+      ticketId: `ticket-${n}`,
+      agentId: STATION_AGENTS[n % STATION_AGENTS.length],
+      stageKey: "Implementation",
+    }),
+  );
 
 /** One agent per station, all running — the live maximum concurrency (5 runs). */
-const FIVE_CONCURRENT_RUNS: WorkflowStageView[] = [
-  stage({ key: "plan", name: "Plan", agent_id: "planner" }),
-  stage({ key: "res", name: "Research", agent_id: "research_librarian" }),
-  stage({ key: "impl", name: "Implementation", agent_id: "backend_implementer" }),
-  stage({ key: "test", name: "Testing", agent_id: "static_qa" }),
-  stage({ key: "ship", name: "Review", agent_id: "gatekeeper" }),
-];
+const FIVE_CONCURRENT_RUNS = runsAcrossStations(5);
 
 const OFFICEPLACE_LAYOUT = getHiveLayout("officeplace");
 
@@ -72,21 +77,26 @@ describe("Hive floor — the question it answers survives the removal (C7)", () 
   it("names the running agent, its status and its stage, and labels the failed station", () => {
     const model = buildHiveWorld(
       [
-        stage({ key: "impl", name: "Implementation", agent_id: "backend_implementer" }),
-        stage({ key: "ship", name: "Review", agent_id: "gatekeeper", status: "blocked" }),
+        runBody({ id: "run-impl", agentId: "backend_implementer", stageKey: "Implementation" }),
+        runBody({ id: "run-ship", agentId: "gatekeeper", stageKey: "Review", status: "blocked" }),
       ],
       { skin: "officeplace" },
     );
     const { container } = render(<HiveCssFloor model={model} />, { wrapper: HiveClockHarness });
 
-    // The running agent's nameplate: who, what state, which stage. With the named faces
-    // gone this card is the only thing that distinguishes one body from another.
+    // The running agent's nameplate: who, and what state. With the named faces gone this
+    // is the only thing that distinguishes one body from another, so it is read from the
+    // DOM rather than inferred. `lg-hive-workplace-900` moved the stage off the card and
+    // into the body's accessible name, where the keyboard twin reads it too, so the stage
+    // half of C7 is asserted there.
     const cards = [...container.querySelectorAll(".hive-css__agent-card")];
     const implCard = cards.find((card) => card.textContent?.includes("Backend Implementer"));
     expect(implCard).toBeDefined();
     expect(implCard).toHaveTextContent("Backend Implementer");
-    expect(implCard).toHaveTextContent("Running");
-    expect(implCard).toHaveTextContent("Implementation");
+    expect(implCard).toHaveTextContent("running");
+
+    const implBody = container.querySelector('[data-run-id="run-impl"]');
+    expect(implBody?.getAttribute("aria-label")).toContain("on Implementation");
 
     // Which station failed, in text. The icon is gone; the label is what carried the
     // meaning all along (D3), and the station nameplate turns red beside it.
@@ -104,7 +114,7 @@ describe("Hive floor — the question it answers survives the removal (C7)", () 
     // <div class="hive-css__event-badge"> which CSS sizes 20x20 — a dead gap in the pill,
     // invisible to a "the pill still reads HR Meeting" assertion.
     const model = buildHiveWorld(
-      [stage({ key: "ship", name: "Review", agent_id: "gatekeeper", status: "blocked" })],
+      [runBody({ id: "run-ship", agentId: "gatekeeper", stageKey: "Review", status: "blocked" })],
       { skin: "officeplace" },
     );
     const { container } = render(<HiveCssFloor model={model} />, { wrapper: HiveClockHarness });
@@ -119,11 +129,12 @@ describe("Hive floor — the question it answers survives the removal (C7)", () 
 
   it("draws no sprite for a deleted artifact, event, station or cast asset", () => {
     // The blocked agent is what puts an error event in the model — without it the
-    // `event:` half of the assertion below has nothing to catch. It goes FIRST: worldModel
-    // seats crew bodies in stage order and stops when `layout.deskRow` runs out at six, so
-    // a blocked stage listed fifth gets no body and `hasBlocked` is false.
+    // `event:` half of the assertion below has nothing to catch.
     const model = buildHiveWorld(
-      [stage({ key: "ship", name: "Review", agent_id: "gatekeeper", status: "blocked" }), ...FIVE_CONCURRENT_RUNS.slice(0, 4)],
+      [
+        runBody({ id: "run-ship", agentId: "gatekeeper", stageKey: "Review", status: "blocked" }),
+        ...FIVE_CONCURRENT_RUNS.slice(0, 4),
+      ],
       { skin: "officeplace" },
     );
     expect(model.events.some((e) => e.kind === "error")).toBe(true);
@@ -150,25 +161,26 @@ describe("Hive floor at the measured volume (C9, D4, D7)", () => {
   beforeEach(resetObservables);
 
   /**
-   * CORRECTION to C9 and to the design artifact's "13 bodies".
+   * CORRECTION to C9 and to the design artifact's "13 bodies", twice over.
    *
-   * The crew demand IS 13 — `OFFICEPLACE_CREW` sums to 2+2+3+4+2 across the five stations,
-   * and five concurrent runs ask for all of them. But `worldModel` seats a body only while
-   * `layout.deskRow` lasts, and `OFFICEPLACE_DESKS` holds SIX desks, so the floor draws six
-   * agent bodies and stops. ui-design recorded the two ceilings as coincident at 13; they
-   * are not, and the smaller one is the floor's. Asserted from the layout rather than from
-   * the number, so lg-hive-floor-2922 lengthening the desk row does not falsify this file.
+   * C9 read 13 off `OFFICEPLACE_CREW` (2+2+3+4+2 across the five stations), on the model
+   * where one running stage brought a crew. `lg-hive-workplace-900` deleted crew: one live
+   * run is one body and nobody brings colleagues, so the floor's volume is the number of
+   * live runs, which the live database peaked at 8. Every body is drawn whether or not a
+   * desk is free — past `layout.deskRow` a body stands at `waitingPosition` rather than
+   * being dropped — so 13 is still the right volume to draw this art at, and it is reached
+   * by 13 runs rather than by 5. Asserted from the layout rather than from the number, so
+   * lg-hive-floor-2922 lengthening the desk row does not falsify this file.
    */
-  it("asks for 13 crew bodies and seats every desk the layout has", () => {
-    const demanded = HIVE_STATION_IDS.reduce(
-      (sum, id) => sum + (crewForStation("officeplace", id)?.length ?? 0),
-      0,
-    );
-    expect(demanded).toBe(13);
+  it("draws one body per live run and seats them while the desk row lasts", () => {
     expect(OFFICEPLACE_LAYOUT.deskRow.length).toBeGreaterThan(0);
 
-    const model = buildHiveWorld(FIVE_CONCURRENT_RUNS, { skin: "officeplace" });
-    expect(model.agents).toHaveLength(Math.min(demanded, OFFICEPLACE_LAYOUT.deskRow.length));
+    const model = buildHiveWorld(runsAcrossStations(13), { skin: "officeplace" });
+
+    expect(model.agents).toHaveLength(13);
+    expect(model.agents.filter((agent) => agent.hasDesk)).toHaveLength(
+      Math.min(13, OFFICEPLACE_LAYOUT.deskRow.length),
+    );
   });
 
   it("draws a role portrait for every body and every static on the floor", () => {
@@ -204,9 +216,8 @@ describe("Hive floor at the measured volume (C9, D4, D7)", () => {
       expect(portraitUrls.has(resident.getAttribute("src"))).toBe(true);
     }
     // Weakness this kills: an empty floor passes "every body has a portrait" vacuously.
-    expect(bodies.length + residents.length).toBeGreaterThanOrEqual(
-      OFFICEPLACE_LAYOUT.deskRow.length,
-    );
+    expect(bodies).toHaveLength(FIVE_CONCURRENT_RUNS.length);
+    expect(residents.length).toBeGreaterThan(0);
   });
 
   it("falls back to no initials marker and no missing marker anywhere", () => {

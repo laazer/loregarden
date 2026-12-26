@@ -1,4 +1,6 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+
+import { usePrefersReducedMotion } from "../../../hooks/usePrefersReducedMotion";
 
 import { tilePercent, tileTranslate } from "../../../lib/hive/coords";
 import { HIVE_SPRITE_BUNDLE } from "../../../lib/hive/spriteBundle";
@@ -13,17 +15,31 @@ import {
   hiveScaledMs,
   type HiveSpeedMultiplier,
 } from "../../../lib/hive/speed";
-import type { HiveArtifactFlight, HiveWorldModel } from "../../../lib/hive/worldModel";
+import type {
+  HiveAgentState,
+  HiveArtifactFlight,
+  HiveWorldModel,
+} from "../../../lib/hive/worldModel";
 import { useHiveClock, type HiveClockValue } from "./HiveClock";
 import { HiveCssAgent } from "./HiveCssAgent";
 import { HiveCssRooms } from "./HiveCssRooms";
 import { HiveDebugOverlay } from "./HiveDebugOverlay";
+import { HiveFloorReadings } from "./HiveFloorReadings";
 import { HiveSprite } from "./HiveSprite";
 import { HiveSpritePanel } from "./HiveSpritePanel";
+import { useFloorMotion } from "./useFloorMotion";
+import "./HiveCssFloor.css";
 
 interface HiveCssFloorProps {
   model: HiveWorldModel;
   speedMultiplier?: HiveSpeedMultiplier;
+  /**
+   * The read behind this floor failed and what is drawn is the last good
+   * answer. Dims it, so a stalled feed cannot read as a busy office.
+   */
+  dimmed?: boolean;
+  /** What a character leads to. Omitted where the floor is not interactive. */
+  onActivateBody?: (agent: HiveAgentState) => void;
 }
 
 const FLYER_KEY_PREFIX = "flyer:";
@@ -45,11 +61,19 @@ function forgetAbsentFlyers(clock: HiveClockValue, liveFlights: readonly HiveArt
 }
 
 /**
- * DOM/CSS floor — no Pixi. Safe for Dashboard critical path.
+ * The office floor: CSS-only, so no WebGL context is created on the critical
+ * path and a failed or slow GPU init cannot hang the page. (The claim moved
+ * here from the per-ticket panel `lg-hive-workplace-900` deleted.)
+ *
  * Everything that moves is drawn from the injected clock (`HiveClockProvider`), so the floor
  * at a given instant is a function of the model and that instant.
  */
-export function HiveCssFloor({ model, speedMultiplier = 1 }: HiveCssFloorProps) {
+export function HiveCssFloor({
+  model,
+  speedMultiplier = 1,
+  dimmed = false,
+  onActivateBody,
+}: HiveCssFloorProps) {
   const clock = useHiveClock();
   const [, setExpiryTick] = useState(0);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -75,6 +99,22 @@ export function HiveCssFloor({ model, speedMultiplier = 1 }: HiveCssFloorProps) 
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
+  const reducedMotion = usePrefersReducedMotion();
+  const motion = useFloorMotion({
+    agents: model.agents,
+    layout: model.layout,
+    reducedMotion,
+    debug,
+  });
+  // One node, two readers: the motion loop writes body positions into it, and
+  // Alt+G returns focus to it when the Sprites panel closes (D10).
+  const registerScene = useCallback(
+    (element: HTMLDivElement | null) => {
+      rootRef.current = element;
+      motion.registerScene(element);
+    },
+    [motion.registerScene],
+  );
   const sprites = useMemo(() => resolveSkinSprites(model.skin), [model.skin]);
   const legacyCount = Object.values(sprites.character).filter((s) => s?.kind === "legacy").length;
   // What the Sprites panel reports (D6): this floor is drawing named characters. A skin that
@@ -151,9 +191,11 @@ export function HiveCssFloor({ model, speedMultiplier = 1 }: HiveCssFloorProps) 
 
   return (
     <div
-      ref={rootRef}
+      ref={registerScene}
       tabIndex={-1}
-      className={`hive-css hive-css--${model.skin}${hasScenery ? " hive-css--scenery" : sprites.floor ? " hive-css--has-floor" : ""}${hasRooms ? " hive-css--rooms" : ""}`}
+      data-testid="machine-floor-scene"
+      data-frame-samples={debug ? String(motion.readings?.frameP50 ?? "") : undefined}
+      className={`hive-css hive-css--${model.skin}${hasScenery ? " hive-css--scenery" : sprites.floor ? " hive-css--has-floor" : ""}${hasRooms ? " hive-css--rooms" : ""}${dimmed ? " hive-css--stale" : ""}`}
       style={floorStyle}
       aria-label={`${model.floorTitle} simulation`}
     >
@@ -292,14 +334,13 @@ export function HiveCssFloor({ model, speedMultiplier = 1 }: HiveCssFloorProps) 
         </div>
       ) : null}
 
-      {model.agents.map((agent) => (
+      {[...model.agents, ...motion.departing].map((agent) => (
         <HiveCssAgent
           key={agent.id}
           agent={agent}
-          map={map}
-          grid={layout.walkGrid}
-          errands={layout.errands}
-          speedMultiplier={speedMultiplier}
+          phase={motion.phases[agent.id] ?? null}
+          onActivate={onActivateBody}
+          registerBody={motion.registerBody}
           avatar={withGenericFallback(
             agent.character ? sprites.character[agent.character] : undefined,
             sprites.agent[agent.cast],
@@ -339,6 +380,7 @@ export function HiveCssFloor({ model, speedMultiplier = 1 }: HiveCssFloorProps) 
           drawsNamedCast={drawsNamedCast}
         />
       ) : null}
+      {motion.readings ? <HiveFloorReadings readings={motion.readings} /> : null}
     </div>
   );
 }
