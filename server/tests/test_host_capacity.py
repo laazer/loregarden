@@ -42,6 +42,9 @@ def test_physical_memory_is_read_without_spawning_a_process() -> None:
     assert probe.mem_total_bytes > 0
 
 
+# Outside LOREGARDEN_EXPECT_OPTIONAL_TOOLS deliberately: this gates on a
+# platform, not a tool, and a platform cannot be installed on a runner that
+# does not have it.
 @pytest.mark.skipif(sys.platform != "darwin", reason="hw.memsize is a macOS sysctl")
 def test_the_in_process_read_agrees_with_sysctl() -> None:
     reported = subprocess.run(

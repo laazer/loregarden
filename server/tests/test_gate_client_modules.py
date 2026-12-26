@@ -21,10 +21,10 @@ from pathlib import Path
 
 import pytest
 from loregarden.services.gates.gate_runner import GATE_EX_UNAVAILABLE
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 from tests.toolchain import require_client_modules, require_commands
 
-_ROOT = REPO_ROOT
+_ROOT = OWN_CHECKOUT_ROOT
 _SCRIPTS = _ROOT / ".lefthook" / "scripts"
 _NODE_MODULES = _ROOT / "client" / "node_modules"
 _GATES = sorted(p.name for p in _SCRIPTS.glob("ts_*_check.cjs"))
@@ -195,6 +195,16 @@ _OLD_NODES = sorted(Path.home().glob(".nvm/versions/node/v1[0-7].*/bin/node"))
 
 
 # An nvm Node below 18 is optional on a host; client/node_modules is not.
+# Outside LOREGARDEN_EXPECT_OPTIONAL_TOOLS deliberately: this gates on an nvm
+# Node <18 found by globbing ~/.nvm, which is not a command on PATH and is not
+# installable on ubuntu-latest. Demanding it would make expect mode permanently
+# red on the one context that sets the variable, and each red there pages a
+# person rather than an agent.
+@pytest.mark.slow(
+    reason="it runs each gate twice as a real node subprocess, once under an nvm "
+    "Node <18 and once under the current one; comparing the two verdicts is the "
+    "test, so neither run can be dropped"
+)
 @pytest.mark.skipif(not _OLD_NODES, reason="needs an nvm Node <18 installed")
 @pytest.mark.parametrize("gate", _GATES)
 def test_a_real_old_node_never_changes_the_verdict(gate, workspace):

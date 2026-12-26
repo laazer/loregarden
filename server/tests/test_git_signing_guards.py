@@ -10,16 +10,16 @@ from __future__ import annotations
 
 import importlib.util
 import os
-import shutil
 import subprocess
 from pathlib import Path
 from unittest import mock
 
 import pytest
 from loregarden.services.git.git_subprocess import scrubbed_git_env
-from tests.repo_paths import REPO_ROOT
+from tests import toolchain
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 
-_ROOT = REPO_ROOT
+_ROOT = OWN_CHECKOUT_ROOT
 _GUARD = _ROOT / ".claude" / "hooks" / "git_signing_guard.py"
 _GATE = _ROOT / ".lefthook" / "scripts" / "signed-commits.sh"
 _spec = importlib.util.spec_from_file_location("git_signing_guard", _GUARD)
@@ -133,10 +133,13 @@ def _git(cwd: Path, *args: str) -> str:
 
 
 @pytest.fixture(name="repo")
-def repo_fixture(tmp_path: Path) -> Path:
+def repo_fixture(tmp_path: Path, request) -> Path:
     """A repository that signs with a throwaway SSH key, pushed once to a bare origin."""
-    if shutil.which("ssh-keygen") is None:
-        pytest.skip("ssh-keygen is needed to make a signing key")
+    # ssh-keygen is an optional host tool, asked for by name so the run records
+    # the could-not-run; LOREGARDEN_EXPECT_OPTIONAL_TOOLS=1 makes it exit 69.
+    toolchain.need_optional_commands(
+        request.node.nodeid, "ssh-keygen", feature="a signing key for the signing guards"
+    )
     key = tmp_path / "signing_key"
     subprocess.run(
         ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)],

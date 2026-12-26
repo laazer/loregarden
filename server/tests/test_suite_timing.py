@@ -18,10 +18,10 @@ import pytest
 import yaml
 from lore_eden.testing import profile_delta
 from tests import slow_test_ceiling
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 
-SCRIPTS = REPO_ROOT / ".github" / "scripts"
-CI = REPO_ROOT / ".github" / "workflows" / "ci.yml"
+SCRIPTS = OWN_CHECKOUT_ROOT / ".github" / "scripts"
+CI = OWN_CHECKOUT_ROOT / ".github" / "workflows" / "ci.yml"
 REPO = "o/r"
 REPO_ID = 7
 
@@ -696,6 +696,9 @@ def test_both_suites_upload_their_timings_on_every_run(jobs):
         f".profile/{timing.SERVER_WALL}",
         f".profile/{timing.server_ceiling.SHARD_BENCH_FILE}",
         f".profile/{timing.server_ceiling.SHARD_MACHINE_FILE}",
+        # A glob, not the bare name: under xdist each worker writes its own
+        # could-not-run sidecar, and `suite_timing.py skips` reads all of them.
+        f".profile/{timing.SIDECAR_FILE.replace('.json', '*.json')}",
     ]
     names = [step.get("name") for step in jobs["server-tests"]["steps"]]
     assert names.index("Runner benchmark") < names.index("Pytest")
@@ -835,7 +838,7 @@ def test_a_baseline_from_before_the_list_says_it_was_not_read(tmp_path, server_t
 
 def test_the_ceiling_and_exemptions_are_the_server_suite_s_own():
     near_ceiling = timing.near_ceiling
-    ceiling = REPO_ROOT / "server" / "tests" / "slow_test_ceiling.py"
+    ceiling = OWN_CHECKOUT_ROOT / "server" / "tests" / "slow_test_ceiling.py"
     assert timing.SERVER_TESTS == ceiling.parent
     assert near_ceiling.ceiling_seconds(timing.SERVER_TESTS) == slow_test_ceiling.CEILING_SECONDS
     inherited, marked = near_ceiling.exempt(timing.SERVER_TESTS)
