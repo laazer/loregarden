@@ -462,7 +462,7 @@ def test_a_message_sent_mid_turn_is_kept_and_nothing_starts_beside_the_turn(
     assert scheduled == []
 
 
-@pytest.mark.parametrize("ending", ENDINGS)
+@pytest.mark.parametrize("ending", [e for e in ENDINGS if e != "restart reap"])
 def test_each_way_a_turn_ends_starts_the_kept_message(
     db_session, thread: Thread, scheduled, ending: str
 ):
@@ -475,6 +475,32 @@ def test_each_way_a_turn_ends_starts_the_kept_message(
     [started] = thread.turns()
     assert started != running
     assert scheduled == [started]
+    assert _queued(db_session, thread) == []
+    assert thread.user_messages()[-1] == "Keep it at 1"
+
+
+def test_a_kept_message_follows_the_turn_a_restart_cut_off(db_session, thread: Thread, scheduled):
+    """The cut-off turn is picked up first (`chat_turn_resume`); the message is not lost."""
+    thread.make_busy()
+    [running] = thread.turns()
+    queue_message(db_session, thread.surface, thread.key, "Keep it at 1")
+
+    thread.endings["restart reap"]()
+
+    [stand_in] = thread.turns()
+    assert stand_in != running
+    assert scheduled == []
+    assert _queued(db_session, thread) == ["Keep it at 1"]
+
+    run = db_session.exec(select(AgentRun).where(AgentRun.resumed_from_run_id != "")).one()
+    run.status = RunStatus.RUNNING
+    db_session.add(run)
+    db_session.commit()
+    thread.endings["reply"]()
+
+    [started] = thread.turns()
+    assert scheduled == [started]
+    assert started != stand_in
     assert _queued(db_session, thread) == []
     assert thread.user_messages()[-1] == "Keep it at 1"
 

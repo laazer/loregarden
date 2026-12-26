@@ -174,6 +174,15 @@ def wake_for_run(session: Session, run_id: str) -> InitiativeDriveWake | None:
     ).first()
 
 
+def drive_is_off_for(session: Session, root_run_id: str) -> bool:
+    """Whether a Drive wake started this turn, and Drive has been turned off since."""
+    wake = wake_for_run(session, root_run_id)
+    if wake is None:
+        return False
+    plan = session.get(InitiativePlan, wake.initiative_id)
+    return plan is None or not plan.drive
+
+
 #: Conditions named per trigger before "and N more". The first wake after Drive
 #: goes on names every stall already present: on init-pre-tinkercg-3
 #: (2026-12-12) that was 37 done items with no landing recorded at once.

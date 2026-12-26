@@ -14,6 +14,7 @@ from loregarden.models.domain import (
 from loregarden.models.domain.enums import utcnow
 from loregarden.services.block_settlement import AGENT_ASKED_FOR_A_PERSON
 from loregarden.services.builtin_orchestrator import BuiltinOrchestrator
+from loregarden.services.chat_turn_resume import RESUMING_TURN_MESSAGE
 from loregarden.services.chat_turn_survival import PID_RECORD_WINDOW_SECONDS
 from loregarden.services.orchestration import OrchestrationService
 from loregarden.services.orchestration_callbacks import OrchestrationCallbackService
@@ -128,7 +129,7 @@ def test_interrupted_triage_turn_replies_instead_of_blocking_the_ticket(isolated
             if m.role == "assistant" and m.run_id == run.id
         ]
         assert len(replies) == 1
-        assert INTERRUPTED_TURN_MESSAGE in replies[0].content
+        assert RESUMING_TURN_MESSAGE in replies[0].content
 
         session.refresh(ticket)
         assert ticket.workflow_stage_status == stage_before
