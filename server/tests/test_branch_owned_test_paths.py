@@ -211,15 +211,12 @@ def test_the_slug_suites_ignore_the_repo_root_override(tmp_path: Path) -> None:
     )
 
 
-def _changed_test_modules() -> list[str]:
-    """The test modules this branch changed, repo-relative."""
-    base = existing_base_ref(OWN_CHECKOUT_ROOT)
+def _git_names(args: list[str], root: Path) -> list[str]:
+    """`git diff --name-only` under `root`, or skip saying why."""
     env = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE")}
-    # branch-rule: a test module a branch adds must read the branch's own checkout, so the
-    # modules a branch changed are the ones this rule grades; it holds for every branch.
     proc = subprocess.run(
-        ["git", "diff", "--name-only", f"{base}...HEAD", "--", "server/tests"],
-        cwd=str(OWN_CHECKOUT_ROOT),
+        ["git", "diff", "--name-only", *args, "--", "server/tests"],
+        cwd=str(root),
         capture_output=True,
         text=True,
         env=env,
@@ -229,6 +226,63 @@ def _changed_test_modules() -> list[str]:
     return [line for line in proc.stdout.split() if line.endswith(".py")]
 
 
+def _changed_test_modules(root: Path = OWN_CHECKOUT_ROOT) -> list[str]:
+    """The test modules this branch changed, repo-relative.
+
+    Committed and not yet committed both count. This test is a registry check, so it
+    runs at pre-commit, where the module that breaks the rule is staged rather than
+    committed; grading only `base...HEAD` there would pass the commit and leave the
+    failure for CI's full suite nine minutes later, which is how the same assertion
+    went red four times (lg-workflow-integrity-3552).
+    """
+    base = existing_base_ref(root)
+    # branch-rule: a test module a branch adds must read the branch's own checkout, so the
+    # modules a branch changed are the ones this rule grades; it holds for every branch.
+    changed = _git_names([f"{base}...HEAD"], root) + _git_names(["HEAD"], root)
+    return sorted(set(changed))
+
+
+@pytest.fixture
+def checkout_with_a_staged_test(tmp_path: Path) -> Path:
+    """A checkout whose only change to `server/tests` is staged, never committed."""
+    root = tmp_path / "checkout"
+    (root / "server" / "tests").mkdir(parents=True)
+    env = {
+        **{k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE")},
+        "GIT_AUTHOR_NAME": "t",
+        "GIT_AUTHOR_EMAIL": "t@example.com",
+        "GIT_COMMITTER_NAME": "t",
+        "GIT_COMMITTER_EMAIL": "t@example.com",
+    }
+
+    def git(*args: str) -> None:
+        subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, env=env)
+
+    git("init", "--initial-branch", "main")
+    (root / "server" / "tests" / "test_already_here.py").write_text("", encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-m", "base", "--no-gpg-sign")
+    (root / "server" / "tests" / "test_staged_only.py").write_text("", encoding="utf-8")
+    git("add", "server/tests/test_staged_only.py")
+    return root
+
+
+def test_the_rule_grades_a_test_module_that_is_staged_but_not_yet_committed(
+    checkout_with_a_staged_test: Path,
+) -> None:
+    """At pre-commit the module breaking this rule is in the index, not in a commit.
+
+    This test runs as a registry check, so the offender it has to catch has just been
+    staged — `base...HEAD` cannot see it. Grading the committed diff alone is why the
+    same assertion went red in CI four times (lg-workflow-integrity-3552) on changes
+    whose pre-commit run had passed.
+    """
+    graded = _changed_test_modules(checkout_with_a_staged_test)
+
+    assert "server/tests/test_staged_only.py" in graded, graded
+
+
+@pytest.mark.registry
 def test_a_changed_test_module_resolves_its_own_checkout_not_the_override() -> None:
     """A test module this branch touched must not reach the tree through REPO_ROOT.
 
