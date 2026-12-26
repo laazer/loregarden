@@ -50,11 +50,16 @@ from loregarden.services.chat_thinking import (
     finish_chat_turn_thinking,
     with_thinking_part,
 )
-from loregarden.services.chat_turn_survival import turn_agent_is_gone
+from loregarden.services.chat_turn_resume import (
+    RESUMING_TURN_MESSAGE,
+    may_resume,
+    take_over,
+    turn_sections,
+)
+from loregarden.services.chat_turn_survival import turn_agent_is_gone, work_turn_here
 from loregarden.services.chat_wait import (
     attach_continuation_run,
     cancel_wait,
-    continuation_prompt,
 )
 from loregarden.services.cli_agent_runner import stub_response
 from loregarden.services.cli_auth_errors import format_agent_unavailable
@@ -167,16 +172,9 @@ def start_triage_run(
     return user_message, run
 
 
-def start_triage_continuation(
-    session: Session,
-    ticket: Ticket,
-    *,
-    origin: AgentRun,
-    wait: ChatWait,
-    riders: Sequence[ChatWait] = (),
-) -> AgentRun:
-    """Mint a new triage AgentRun for a finished wait. No user row."""
-    run = AgentRun(
+def _unprompted_run(ticket: Ticket, origin: AgentRun) -> AgentRun:
+    """A queued turn the control plane starts, on ``origin``'s terms."""
+    return AgentRun(
         run_code=new_run_code(),
         ticket_id=ticket.id,
         workspace_id=ticket.workspace_id,
@@ -186,6 +184,18 @@ def start_triage_continuation(
         auto_approve=origin.auto_approve,
         worktree_id=origin.worktree_id,
     )
+
+
+def start_triage_continuation(
+    session: Session,
+    ticket: Ticket,
+    *,
+    origin: AgentRun,
+    wait: ChatWait,
+    riders: Sequence[ChatWait] = (),
+) -> AgentRun:
+    """Mint a new triage AgentRun for a finished wait. No user row."""
+    run = _unprompted_run(ticket, origin)
     session.add(run)
     session.commit()
     session.refresh(run)
@@ -256,7 +266,7 @@ class TriageTurnExecutor:
         # enough for the string-vocabulary gate to call it an untyped vocabulary
         # — which it is, until `TurnIntent` stops being a Literal alias.
         acting = intent == "execute"
-        extra = continuation_prompt(self.session, run.id)
+        extra = turn_sections(self.session, run.id)
         prompt = build_triage_prompt(
             ticket,
             history,
@@ -419,6 +429,7 @@ def execute_triage_turn_background(run_id: str) -> None:
             if not ticket:
                 logger.error("Background triage run ticket not found: %s", run_id)
                 return
+            work_turn_here(run.id)
             if not run_state.claim(
                 session,
                 run,
@@ -486,6 +497,9 @@ def fail_interrupted_triage_turns(
     must not advance the workflow stage (see this module's docstring). Without the
     assistant message the operator's turn just goes silent and looks dropped.
 
+    A ticket turn that may be picked up again leaves a queued stand-in, which
+    `start_queued_chat_turns` starts once this server answers (`chat_turn_resume`).
+
     Home-chat and branch-triage also mint ``agent_id=triage`` runs, but with a null
     ``ticket_id``. Those surfaces have their own pending-message reapers; this
     path only writes ``triage_messages`` for ticket-scoped turns. Ticket-less
@@ -509,18 +523,26 @@ def fail_interrupted_triage_turns(
     orphaned = [run for run in unfinished if turn_agent_is_gone(session, run.id)]
     settled: list[AgentRun] = []
     for run in orphaned:
+        ticket = session.get(Ticket, run.ticket_id) if run.ticket_id else None
+        resuming = ticket is not None and may_resume(session, run)
+        said = RESUMING_TURN_MESSAGE if resuming else message
+        # First: it commits, and the run must not end without its reply.
+        thinking = finish_chat_turn_thinking(session, run.id)
         run_state.fail_run_in_place(
-            session, run, message, caller="triage_run_service.fail_interrupted_triage_turns"
+            session, run, said, caller="triage_run_service.fail_interrupted_triage_turns"
         )
-        if run.ticket_id:
+        if ticket is not None:
             session.add(
                 TriageMessage(
-                    ticket_id=run.ticket_id,
+                    ticket_id=ticket.id,
                     role="assistant",
-                    content=message,
+                    content=said,
+                    parts_json=with_thinking_part("[]", thinking, content=said),
                     run_id=run.id,
                 )
             )
+            if resuming:
+                take_over(session, run, _unprompted_run(ticket, run))
         settled.append(run)
     if settled:
         session.commit()

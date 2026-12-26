@@ -34,6 +34,13 @@ The wait prints who is ahead.
 *common* directory, held through `os.execvp` by an inheritable descriptor. Not
 `$TMPDIR`: it differs between a shell's push and the control plane's own, which
 gave two pushes of one branch two locks and two heavy suites.
+
+The suite ends when its push does. Killing a `git push` does not reach the hook
+under it: the suite ran on for nobody, holding this lock and a heavy capacity
+lease, and the next push of the ref waited up to WAIT_SECONDS behind it. Twice
+on 2026-12-26 a triage thread found that with `ps` and killed it by pid
+(lg-machine-resource-3542). So a watcher forked before the lock is taken stops
+this process's whole tree once the push is gone, a waiter's as well as a holder's.
 """
 
 from __future__ import annotations
@@ -42,6 +49,8 @@ import fcntl
 import hashlib
 import logging
 import os
+import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -58,6 +67,17 @@ WAIT_SECONDS = int(os.environ.get("LOREGARDEN_PUSH_LOCK_WAIT_SECONDS", "5400"))
 #: a suite measured in minutes and costs nothing while idle; the tests set it
 #: small so a race that resolves in milliseconds is not rounded up to a poll.
 _POLL_SECONDS = float(os.environ.get("LOREGARDEN_PUSH_LOCK_POLL_SECONDS", "5"))
+
+#: How often the watcher asks whether the push is still there.
+_WATCH_SECONDS = float(os.environ.get("LOREGARDEN_PUSH_WATCH_SECONDS", "1"))
+
+#: How long a suite gets to clean up after SIGTERM before what is left is killed.
+_STOP_GRACE_SECONDS = 10.0
+
+#: The push itself, not the hook under it: `git` at a path boundary, so
+#: `.git/hooks/pre-push` does not match. `capacity_launcher._LAUNCHERS` reads the
+#: ledger's launcher the same way; a hook script is stdlib-only and cannot import it.
+_PUSH = re.compile(r"(^|/)git\b.*\bpush\b")
 
 logger = logging.getLogger("loregarden.push_once")
 
@@ -188,6 +208,109 @@ def _acquire(handle, waited_message: str) -> bool:
             return True
 
 
+def _processes() -> dict[int, tuple[int, str]]:
+    """pid -> (ppid, command) for every process; raises OSError when `ps` cannot say."""
+    listed = subprocess.run(  # noqa: S603
+        ["ps", "-A", "-ww", "-o", "pid=,ppid=,command="],  # noqa: S607
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if listed.returncode != 0:
+        raise OSError(f"ps exited {listed.returncode}: {listed.stderr.strip()}")
+    table = {}
+    for line in listed.stdout.splitlines():
+        pid, ppid, command = (*line.split(None, 2), "")[:3]
+        table[int(pid)] = (int(ppid), command)
+    return table
+
+
+def push_above(pid: int, table: dict[int, tuple[int, str]]) -> int | None:
+    """The nearest `git push` above ``pid``; None when a person ran the hook by hand."""
+    seen = {pid}
+    parent = table.get(pid, (0, ""))[0]
+    while parent > 1 and parent not in seen and parent in table:
+        if _PUSH.search(table[parent][1]):
+            return parent
+        seen.add(parent)
+        parent = table[parent][0]
+    return None
+
+
+def _below(root: int, table: dict[int, tuple[int, str]]) -> list[int]:
+    """Every pid under ``root``, itself last, without this process."""
+    found = [root]
+    for pid in found:
+        found.extend(child for child, (ppid, _) in table.items() if ppid == pid)
+    return [pid for pid in reversed(found) if pid != os.getpid()]
+
+
+def _signal_all(pids: list[int], signum: int) -> None:
+    for pid in pids:
+        try:
+            os.kill(pid, signum)
+        except ProcessLookupError:  # silent-ok: it already exited, which is what was asked
+            pass
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    # silent-ok: no such process is the "no" this function exists to answer
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def _stop_with_the_push(suite_pid: int, push_pid: int) -> None:
+    """The watcher's whole life: until the suite ends, or the push does first."""
+    while _alive(push_pid):
+        if os.getppid() != suite_pid:
+            return  # the suite finished and this process was handed to init
+        time.sleep(_WATCH_SECONDS)
+    if os.getppid() != suite_pid:
+        return
+    print(
+        f"pre-push: the git push (pid {push_pid}) this suite ran for is gone; stopping the suite "
+        "so it does not hold the push lock and its capacity.",
+        file=sys.stderr,
+        flush=True,
+    )
+    tree = _below(suite_pid, _processes())
+    _signal_all(tree, signal.SIGTERM)
+    deadline = time.monotonic() + _STOP_GRACE_SECONDS
+    while time.monotonic() < deadline and any(_alive(pid) for pid in tree):
+        time.sleep(0.1)
+    _signal_all([pid for pid in tree if _alive(pid)], signal.SIGKILL)
+
+
+def end_with_the_push() -> None:
+    """Fork the watcher. Called before the lock is opened, so it never holds it."""
+    suite_pid = os.getpid()
+    try:
+        push_pid = push_above(suite_pid, _processes())
+    except (OSError, ValueError) as error:
+        print(
+            f"pre-push: cannot read the process table ({error}); this suite will not stop by "
+            "itself if its push is killed.",
+            file=sys.stderr,
+            flush=True,
+        )
+        return
+    if push_pid is None or os.fork() != 0:
+        return
+    # A session of its own: a Ctrl-C at the push must not stop the watcher first.
+    os.setsid()
+    status = 0
+    try:
+        _stop_with_the_push(suite_pid, push_pid)
+    except Exception:  # noqa: BLE001 - a forked child must never fall through into the suite
+        logger.exception("push_once: the watcher of push %s failed", push_pid)
+        status = 1
+    finally:
+        os._exit(status)
+
+
 def main(argv: list[str]) -> int:
     if "--" not in argv:
         print("usage: push_once.py <suite> -- <command…>", file=sys.stderr)
@@ -199,6 +322,7 @@ def main(argv: list[str]) -> int:
         print("usage: push_once.py <suite> -- <command…>", file=sys.stderr)
         return 2
 
+    end_with_the_push()
     repo, branch = ref_key()
     place = f"{Path(repo).name}@{branch}" if branch else Path(repo).name
     path = lock_path(repo, branch)

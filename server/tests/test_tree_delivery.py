@@ -38,13 +38,21 @@ from hypothesis.stateful import (
 )
 from loregarden.models.domain import (
     Approval,
+    LandingHold,
     MergeQueueEntry,
     MergeQueueState,
     Ticket,
 )
-from loregarden.services import base_delivery, merge_queue, tree_publish_scheduler
+from loregarden.services import (
+    base_delivery,
+    landing_holds,
+    landing_repairs,
+    merge_queue,
+    tree_publish_scheduler,
+)
 from loregarden.services.git import git_automation
 from loregarden.services.landing import land_before_done
+from loregarden.services.landing_holds import failure_of
 from loregarden.services.orchestration import ApprovalService
 from loregarden.services.tree_delivery import (
     OWNED,
@@ -168,19 +176,26 @@ class TreeWalk(RuleBasedStateMachine):
             started = self.state
             self._move(self._starting, after=self._read())
             outcomes = []
+            crashing, self._crashing = self._crashing, False
             real = tree_publish_scheduler.publish_tree
 
             def capture(*args, **kwargs):
+                if crashing:
+                    raise FileNotFoundError(2, "generated crash")
                 outcomes.append(real(*args, **kwargs))
                 return outcomes[-1]
 
             with mock.patch.object(tree_publish_scheduler, "publish_tree", side_effect=capture):
                 publish(root_id, workspace_id)
+            if crashing:
+                self._move(_E.REPAIR_OWED)
+                return
             self._finish(started, outcomes[-1])
 
         return run
 
     _starting = _E.PUBLISH_STARTED
+    _crashing = False
 
     def _finish(self, started: TreeDelivery, outcome) -> None:
         if not outcome.ok:
@@ -277,6 +292,21 @@ class TreeWalk(RuleBasedStateMachine):
         with self._remote(refused):
             tree_publish_scheduler.schedule_tree_publish(self.root.id, self.workspace.id)
 
+    @precondition(lambda self: self.state in (_T.UNPUBLISHED, _T.HELD))
+    @rule()
+    def publish_crashes(self) -> None:
+        """A publish that judged nothing: held for a retry (`landing_holds`), no card."""
+        self._crashing = True
+        tree_publish_scheduler.schedule_tree_publish(self.root.id, self.workspace.id)
+
+    @precondition(lambda self: self.state is _T.HELD)
+    @rule()
+    def hold_runs_out_of_moves(self) -> None:
+        held = self.session.get(LandingHold, self.root.id)
+        landing_repairs.file_the_card(self.session, self.root, failure_of(held), "generated")
+        landing_holds.release(self.session, self.root)
+        self._move(_E.PUBLISH_FAILED)
+
     @contextmanager
     def _remote(self, refused: bool):
         """The bare origin, refusing every publish push while ``refused``."""
@@ -337,12 +367,13 @@ class TreeWalk(RuleBasedStateMachine):
         ApprovalService(self.session).ignore(self._card().id, reason="generated")
         self._move(_E.CARD_DISMISSED)
 
-    @precondition(lambda self: self.state in (_T.UNPUBLISHED, _T.CARDED))
+    @precondition(lambda self: self.state in (_T.UNPUBLISHED, _T.HELD, _T.CARDED))
     @rule()
     def merged_by_hand(self) -> None:
         """A person merges the work on GitHub; the reconcile pass notices."""
         self._base_takes_the_tip()
         tree_publish_scheduler.close_published_cards(self.session)
+        landing_repairs.settle_landing_holds(self.session)
         self._move(_E.BASE_HELD)
         self._settles()
 
@@ -373,6 +404,13 @@ TOUR = [
     ("land", {"refused": True}),
     ("merged_by_hand", {}),
     ("publish", {"refused": False}),
+    ("land", {"refused": True}),
+    ("card_dismissed", {}),
+    ("publish_crashes", {}),
+    ("hold_runs_out_of_moves", {}),
+    ("card_dismissed", {}),
+    ("publish_crashes", {}),
+    ("merged_by_hand", {}),
 ]
 
 

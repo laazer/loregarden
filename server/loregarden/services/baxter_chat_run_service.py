@@ -57,13 +57,19 @@ from loregarden.services.chat_queue import (
     start_next_queued,
 )
 from loregarden.services.chat_run_cancel import request_chat_run_cancel
-from loregarden.services.chat_thinking import finish_chat_turn_thinking, with_thinking_part
+from loregarden.services.chat_thinking import finish_chat_turn_thinking
+from loregarden.services.chat_turn_resume import (
+    RESUMING_TURN_MESSAGE,
+    may_resume,
+    settle_cut_off_reply,
+    take_over,
+    turn_sections,
+)
 from loregarden.services.chat_turn_run import TurnOutcome, settle_turn_reply, start_turn_run
 from loregarden.services.chat_turn_survival import turn_agent_is_gone
 from loregarden.services.chat_wait import (
     attach_continuation_run,
     cancel_wait,
-    continuation_prompt,
 )
 from loregarden.services.cli_auth_errors import format_agent_unavailable
 from loregarden.services.cli_settings import apply_runtime_overrides
@@ -73,7 +79,6 @@ from loregarden.services.initiative_drive_wakes import (
     wake_turn_content,
 )
 from loregarden.services.interruption_messages import restart_interruption_message
-from loregarden.services.runs import run_state
 from loregarden.services.runs.run_concurrency import new_run_code
 from loregarden.services.triage_service import TRIAGE_AGENT_ID, TRIAGE_AGENT_NAME
 from loregarden.skills.registry import list_skills
@@ -165,7 +170,8 @@ def mint_unprompted_turn(
     """A queued Home run and its pending assistant row, added but not committed.
 
     The control plane starts these turns, not the operator, so there is no
-    user row: a wait's continuation, and a Drive wake (`initiative_drive`).
+    user row: a wait's continuation, a Drive wake (`initiative_drive`), and a
+    turn picked up after a restart.
     Schedule the turn with ``schedule_baxter_chat_turn`` after committing.
     """
     run = AgentRun(
@@ -303,7 +309,7 @@ def execute_baxter_chat_turn_background(assistant_id: str) -> None:
             try:
                 if not _start_turn(session, assistant):
                     return
-                extra = continuation_prompt(session, assistant.run_id) or ()
+                extra = turn_sections(session, assistant.run_id) or ()
                 wake = wake_for_run(session, assistant.run_id) if assistant.run_id else None
                 # A Drive wake speaks for itself: the operator's last message
                 # is history, not this turn's question.
@@ -393,6 +399,9 @@ def fail_interrupted_baxter_chat_turns(
     the operator and refused every `register_chat_wait` for the rest of the turn
     (lg-carry-product-3340). `turn_agent_is_gone` spares the turns whose agent
     answered, and the chat-turn liveness invariant settles them when it stops.
+
+    A turn that may be picked up again leaves a queued stand-in, which
+    `start_queued_chat_turns` starts once this server answers (`chat_turn_resume`).
     """
     pending = session.exec(
         select(BaxterChatMessage).where(BaxterChatMessage.status == "pending")
@@ -400,22 +409,24 @@ def fail_interrupted_baxter_chat_turns(
     orphaned = [assistant for assistant in pending if turn_agent_is_gone(session, assistant.run_id)]
     settled: list[BaxterChatMessage] = []
     for assistant in orphaned:
-        # The live row outlives the process; fold it in before startup clears
-        # it, so a plan that was checking off steps keeps the ones it finished.
-        thinking = finish_chat_turn_thinking(session, assistant.id)
-        assistant.content = message
-        assistant.status = "failed"
-        assistant.parts_json = with_thinking_part(assistant.parts_json, thinking, content=message)
-        session.add(assistant)
-        if assistant.run_id:
-            run = session.get(AgentRun, assistant.run_id)
-            if run:
-                run_state.fail_run_in_place(
-                    session,
-                    run,
-                    message,
-                    caller="baxter_chat_run_service.fail_interrupted_baxter_chat_turns",
-                )
+        run = session.get(AgentRun, assistant.run_id) if assistant.run_id else None
+        chat_session = session.get(BaxterChatSession, assistant.session_id)
+        resuming = chat_session is not None and may_resume(session, run)
+        settle_cut_off_reply(
+            session,
+            assistant,
+            run,
+            said=RESUMING_TURN_MESSAGE if resuming else message,
+            caller="baxter_chat_run_service.fail_interrupted_baxter_chat_turns",
+        )
+        if resuming:
+            stand_in, reply = mint_unprompted_turn(
+                session,
+                chat_session,
+                auto_approve=run.auto_approve,
+                worktree_id=run.worktree_id,
+            )
+            take_over(session, run, stand_in, reply_id=reply.id)
         settled.append(assistant)
     if settled:
         session.commit()

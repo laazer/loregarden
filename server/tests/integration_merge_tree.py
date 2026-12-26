@@ -77,14 +77,19 @@ class Tree:
         [only] = self.runs()
         return only
 
+    def cards(self) -> list[Approval]:
+        return list(
+            self.session.exec(
+                select(Approval).where(
+                    Approval.ticket_id == self.root.id,
+                    Approval.kind == ApprovalKind.HUMAN_ACTION,
+                    Approval.status == ApprovalStatus.PENDING,
+                )
+            ).all()
+        )
+
     def card(self) -> Approval:
-        [card] = self.session.exec(
-            select(Approval).where(
-                Approval.ticket_id == self.root.id,
-                Approval.kind == ApprovalKind.HUMAN_ACTION,
-                Approval.status == ApprovalStatus.PENDING,
-            )
-        ).all()
+        [card] = self.cards()
         return card
 
     def refusal(self) -> str:

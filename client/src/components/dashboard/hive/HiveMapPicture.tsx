@@ -8,6 +8,9 @@
  * is unknown, which gets no spoke, no pulse and no busy ring because nothing is known to draw.
  */
 
+import type { CSSProperties } from "react";
+
+import { FLIGHT_MS } from "../../../lib/hive/actBeats";
 import {
   MAP_STATIONS,
   MAP_VIEW,
@@ -20,6 +23,19 @@ import type { ToolAct } from "../../../lib/hive/toolActs";
 import { initials } from "./hiveMapText";
 
 const STATION_INDEX = new Map(MAP_STATIONS.map((station, index) => [station.id, index]));
+
+/**
+ * `FLIGHT_MS` is the single source of the crossing's duration: the `hive-map-pulse` keyframe
+ * reads it from here rather than carrying its own copy of 900 ms.
+ */
+const PULSE_STYLE = { "--hive-map-pulse-ms": `${FLIGHT_MS}ms` } as CSSProperties;
+
+/** One act drawn on a spoke, and whether the picture is holding its failed landing. */
+export interface MapPulse {
+  act: ToolAct;
+  /** A failed act inside its reaction window: landed and tinted, no longer crossing. */
+  landed: boolean;
+}
 
 function summarise(model: AgentMapModel, unknownRuns: number): string {
   const busiest = model.places
@@ -39,7 +55,7 @@ export function HiveMapPicture({
   unknownRuns,
 }: {
   model: AgentMapModel;
-  pulses: ToolAct[];
+  pulses: readonly MapPulse[];
   /** Runs whose tool calls are not observable, named in the label because nothing draws them. */
   unknownRuns: number;
 }) {
@@ -52,6 +68,7 @@ export function HiveMapPicture({
       className="hive-map__svg"
       viewBox={`0 0 ${MAP_VIEW.size} ${MAP_VIEW.size}`}
       role="img"
+      style={PULSE_STYLE}
       aria-label={summarise(model, unknownRuns)}
     >
       <circle className="hive-map__orbit" cx={MAP_VIEW.centre} cy={MAP_VIEW.centre} r={MAP_VIEW.stationRadius} />
@@ -76,13 +93,13 @@ export function HiveMapPicture({
           });
       })}
 
-      {pulses.map((act) => {
+      {pulses.map(({ act, landed }) => {
         const from = agentPoint(agentIndex.get(act.runId) ?? 0, count);
         const to = stationPoint(STATION_INDEX.get(act.place) ?? 0);
         return (
           <line
             key={act.id}
-            className={`hive-map__pulse hive-map__pulse--${act.place}${act.state === "failed" ? " hive-map__pulse--failed" : ""}`}
+            className={`hive-map__pulse hive-map__pulse--${act.place}${act.state === "failed" ? " hive-map__pulse--failed" : ""}${landed ? " hive-map__pulse--landed" : ""}`}
             x1={from.x}
             y1={from.y}
             x2={to.x}

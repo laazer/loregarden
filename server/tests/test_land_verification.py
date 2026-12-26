@@ -1839,3 +1839,15 @@ def test_a_blank_line_in_the_tail_does_not_end_the_excerpt():
 
     assert "1 failed, 2 passed" in block, block
     assert "FAILED tests/test_a.py::test_one" in block, block
+
+
+@pytest.mark.parametrize("ending", ["kill -TERM $$", "exit 137", "exit 143"])
+def test_a_suite_a_signal_ended_judged_nothing(tmp_path, ending):
+    """ck273's suite passed all 5 steps, was sent SIGTERM, and read "the tests failed"."""
+    verdict = run_verify_command(
+        f"sh -c 'echo passed; {ending}'", tmp_path, footprint=DockerFootprint.NONE
+    )
+
+    assert verdict.outcome is GateOutcome.UNAVAILABLE
+    assert not verdict.ok and not verdict.agent_fixable
+    assert "killed by a signal" in verdict.detail

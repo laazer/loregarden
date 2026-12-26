@@ -567,6 +567,10 @@ def test_a_unique_conflicting_commit_still_raises_and_files_the_card(
     branch = resolve_target_branch(db_session, child, workspace, repo_root=repo)
     tip = _commit(repo, branch, {"shared.txt": "branch side\n"}, "branch side")
     _commit(repo, "main", {"shared.txt": "main side\n"}, "main side")
+    # A turn may settle it otherwise, and no card is due until none may.
+    milestone.git_automation_json = '{"auto_resolve_conflicts": false}'
+    db_session.add(milestone)
+    db_session.commit()
 
     with pytest.raises(IntegrationConflictError, match="shared.txt"):
         resolve_target_branch(db_session, child, workspace, repo_root=repo)
@@ -580,6 +584,10 @@ def test_a_squash_merged_branch_with_one_more_commit_is_not_reset(
 ):
     milestone, child = squashed_tree
     tip = _commit(repo, SQUASHED, {"extra.txt": "only on the branch\n"}, "unique work")
+    # A turn may settle it otherwise, and no card is due until none may.
+    milestone.git_automation_json = '{"auto_resolve_conflicts": false}'
+    db_session.add(milestone)
+    db_session.commit()
 
     with pytest.raises(IntegrationConflictError, match="transport.py"):
         resolve_target_branch(db_session, child, workspace, repo_root=repo)
@@ -692,6 +700,10 @@ def test_a_turn_that_leaves_the_merge_unfinished_moves_nothing_and_asks_a_person
     db_session: Session, workspace: Workspace, repo: Path, conflicted
 ):
     milestone, child, tip = conflicted
+    # Its only turn, so the person is due as soon as it gives up.
+    milestone.git_automation_json = '{"max_conflict_resolve_attempts": 1}'
+    db_session.add(milestone)
+    db_session.commit()
 
     with mock.patch.object(integration_merge_agent, "_run_agent", side_effect=_giving_up):
         with pytest.raises(

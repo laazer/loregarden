@@ -46,7 +46,7 @@ from loregarden.services.cli_settings import CURSOR_EFFORT_MODELS
 CURSOR_PIN = next(iter(sorted(CURSOR_EFFORT_MODELS)))
 
 #: The claude model the workspace is on, so a dropped pin is distinguishable
-#: from `claude_triage_invocation`'s own `"haiku"` literal fallback.
+#: from `claude_triage_invocation`'s own `DEFAULT_CHAT_CLAUDE_MODEL` fallback.
 WORKSPACE_CLAUDE_MODEL = "opus"
 
 
@@ -178,12 +178,12 @@ def test_the_env_tier_still_outranks_the_agent_pin(repo: Path, monkeypatch, env_
 
 
 def test_an_unpinned_turn_with_no_workspace_model_records_its_own_fallback(repo: Path):
-    """`claude_triage_invocation` falls back to a `"haiku"` literal *after* the
+    """`claude_triage_invocation` falls back to a default of its own *after* the
     resolver, so an invocation that reported the resolver's empty answer would
-    put NULL in `agent_runs.model` for a turn that ran on haiku.
+    put NULL in `agent_runs.model` for a turn that ran on that default.
 
     `record_usage` writes `invocation.model` as fact. "Nothing was pinned" and
-    "the builder pinned haiku itself" are different claims.
+    "the builder pinned its default itself" are different claims.
     """
     workspace = _workspace(repo, claude_model="")
 

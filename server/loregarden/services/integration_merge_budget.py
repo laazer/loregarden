@@ -25,7 +25,7 @@ from loregarden.models.domain import AgentRun, BlockKind, RunStatus, Ticket, Wor
 from loregarden.models.domain.enums import comparable_utc, utcnow
 from loregarden.services.git.git_automation_config import resolve_git_automation
 from loregarden.services.usage_limits import detect_usage_limit
-from sqlmodel import Session, select
+from sqlmodel import Session, col, func, select
 
 #: `AgentRun.stage_key` for these turns. Not a workflow stage: nothing advances on it.
 INTEGRATION_MERGE_STAGE = "integration-merge"
@@ -34,6 +34,10 @@ INTEGRATION_MERGE_STAGE = "integration-merge"
 HARNESS_RETRY_BASE = timedelta(minutes=15)
 #: The longest wait between turns that keep failing on the harness.
 HARNESS_RETRY_CAP = timedelta(hours=6)
+#: Turns that got to try on one tree in 24 hours, over every tip. A turn that
+#: fixes the branch moves its tip and so earns a fresh per-tip budget; without
+#: this, a tree red for a new reason each time would run turns forever.
+TURNS_PER_DAY = 12
 
 
 def _failed_turns(session: Session, root: Ticket, *, branch_sha: str) -> list[AgentRun]:
@@ -66,18 +70,36 @@ def refused_turns(session: Session, root: Ticket, *, branch_sha: str) -> list[Ag
     ]
 
 
-def harness_retry_at(session: Session, root: Ticket, *, branch_sha: str) -> datetime | None:
-    """When a turn may next run on this tip after harness failures; None if it is not waiting.
+def turn_report(run: AgentRun) -> str:
+    """Why ``run`` was refused, then what its agent said.
 
-    Counts the harness failures since the tip's last refused turn, so a turn
-    that did get to try resets the backoff.
+    For the next turn's brief, and for the card: a turn that declines says which
+    decision it needs, and that is the question a person has to answer.
     """
+    said = run.stdout.strip()
+    if not said:
+        return run.stderr
+    return f"{run.stderr.strip()}\n\nWhat that turn said before it ended:\n{said[-2000:]}"
+
+
+def harness_failures(session: Session, root: Ticket, *, branch_sha: str) -> list[AgentRun]:
+    """The turns that could not try since this tip's last refused one, oldest first."""
     since: list[AgentRun] = []
     for run in _failed_turns(session, root, branch_sha=branch_sha):
         if run.failure_kind is BlockKind.WORK:
             since = []
         elif run.failure_kind is BlockKind.HARNESS:
             since.append(run)
+    return since
+
+
+def harness_retry_at(session: Session, root: Ticket, *, branch_sha: str) -> datetime | None:
+    """When a turn may next run on this tip after harness failures; None if it is not waiting.
+
+    Counts the harness failures since the tip's last refused turn, so a turn
+    that did get to try resets the backoff.
+    """
+    since = harness_failures(session, root, branch_sha=branch_sha)
     if not since:
         return None
     latest = since[-1]
@@ -94,14 +116,13 @@ def harness_retry_at(session: Session, root: Ticket, *, branch_sha: str) -> date
     return retry_at
 
 
-def merge_turn_refusal(
+def turns_spent_refusal(
     session: Session, workspace: Workspace, root: Ticket, *, branch_sha: str
 ) -> str:
-    """Why no merge turn may run on the integration tip ``branch_sha``; "" when one may.
+    """Why this tip will get no more turns at all; "" while one may run, now or later.
 
-    The switch, the per-tip budget, and the harness backoff, asked before a
-    turn is started — by `merge_base_by_agent`, and by the health sweep before
-    it hands one off. The answer is what the conflict card says.
+    The switch, the per-tip budget and the tree's daily cap: the answers a
+    backoff's wait does not change.
     """
     automation = resolve_git_automation(workspace, root)
     if not automation.auto_resolve_conflicts:
@@ -112,12 +133,45 @@ def merge_turn_refusal(
             f"{spent} automatic merge attempt(s) on {branch_sha[:12]} were refused "
             f"(max_conflict_resolve_attempts={automation.max_conflict_resolve_attempts})"
         )
+    today = _turns_since(session, root, utcnow() - timedelta(hours=24))
+    if today >= TURNS_PER_DAY:
+        return f"{today} automatic turns ran on this tree in 24 hours and it still fails"
+    return ""
+
+
+def _turns_since(session: Session, root: Ticket, since: datetime) -> int:
+    """The turns that got to try on ``root`` since ``since``, whatever tip each ran on."""
+    return session.exec(
+        select(func.count())
+        .select_from(AgentRun)
+        .where(
+            AgentRun.ticket_id == root.id,
+            AgentRun.stage_key == INTEGRATION_MERGE_STAGE,
+            col(AgentRun.started_at) >= since,
+            func.coalesce(AgentRun.failure_kind, "") != BlockKind.HARNESS.value,
+        )
+    ).one()
+
+
+def merge_turn_refusal(
+    session: Session, workspace: Workspace, root: Ticket, *, branch_sha: str
+) -> str:
+    """Why no merge turn may run on the integration tip ``branch_sha``; "" when one may.
+
+    The switch, the per-tip budget, and the harness backoff, asked before a
+    turn is started — by `merge_base_by_agent`, and by the health sweep before
+    it hands one off. The answer is what the conflict card says.
+    """
+    refusal = turns_spent_refusal(session, workspace, root, branch_sha=branch_sha)
+    if refusal:
+        return refusal
     retry_at = harness_retry_at(session, root, branch_sha=branch_sha)
     if retry_at is not None and utcnow() < retry_at:
+        spent = len(refused_turns(session, root, branch_sha=branch_sha))
+        allowed = resolve_git_automation(workspace, root).max_conflict_resolve_attempts
         return (
             f"the last merge turn on {branch_sha[:12]} could not attempt the merge "
-            f"(harness failure, not counted: {spent} of "
-            f"{automation.max_conflict_resolve_attempts} attempts used); "
+            f"(harness failure, not counted: {spent} of {allowed} attempts used); "
             f"the next turn runs after {retry_at:%Y-%m-%d %H:%M} UTC"
         )
     return ""

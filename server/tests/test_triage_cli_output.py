@@ -1,12 +1,15 @@
 import json
+import re
 
 from fastapi.testclient import TestClient
 from loregarden.agents.cli_adapters import build_triage_invocation
 from loregarden.models.domain import Ticket, TriageMessage
 from loregarden.services.cli_agent_runner import resolve_agent_timeout
 from loregarden.services.cli_output import extract_triage_reply
+from loregarden.services.cli_settings import DEFAULT_CHAT_CLAUDE_MODEL, WEAK_MCP_CLAUDE_MODELS
 from loregarden.services.triage_service import TRIAGE_CLI_PROFILE, build_triage_prompt
 from sqlmodel import Session
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 
 
 def _triage_timeout(agent: dict) -> int:
@@ -109,7 +112,7 @@ def test_build_triage_invocation_uses_print_mode_not_stream_json(tmp_path, monke
     assert "stream-json" not in inv.argv
     assert "text" in inv.argv
     assert "--add-dir" not in inv.argv
-    assert "haiku" in inv.argv
+    assert DEFAULT_CHAT_CLAUDE_MODEL in inv.argv
     assert "bypassPermissions" in inv.argv
     # Triage oneshot must wire MCP (not orchestrated — create_ticket stays open).
     assert "--mcp-config" in inv.argv
@@ -155,3 +158,11 @@ def test_reasoning_is_not_returned_as_the_reply():
         ]
     )
     assert extract_triage_reply(stdout) == "It is still open."
+
+
+def test_a_chat_turn_with_no_model_set_never_falls_back_to_one_too_weak_for_its_tools():
+    assert not any(weak in DEFAULT_CHAT_CLAUDE_MODEL for weak in WEAK_MCP_CLAUDE_MODELS)
+    for source in ("agents/cli_claude.py", "services/agent_turn_runner.py"):
+        text = (OWN_CHECKOUT_ROOT / "server/loregarden" / source).read_text(encoding="utf-8")
+        assert "or DEFAULT_CHAT_CLAUDE_MODEL" in text, source
+        assert not re.search(r"""\bor ["']""" + "|".join(WEAK_MCP_CLAUDE_MODELS), text), source

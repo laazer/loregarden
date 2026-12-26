@@ -17,8 +17,11 @@ process*, and the `TreePublishClaim` row answers it in `publish_and_settle`.
 Two landings of one ticket each cut their own publish commit on 2026-12-15
 because nothing asked the second question (lg-milestone-that-3350). Both stay.
 
-A failed publish puts a card in front of a person, naming the step that failed
-and what finishes it. A publish of that root that succeeds closes it, from any
+A failed publish is the machine's first (`landing_holds`): a suite that is red on
+the cut, or a conflict, gets a repair turn, and a verification that never ran
+gets another go. Only when the machine has no move left, or the failure is one
+it never had a move on (a refused push, a refused PR), does it put a card in
+front of a person, naming the step that failed and what finishes it. A publish of that root that succeeds closes it, from any
 path (`publish_and_settle`), and so does the reconcile sweep once the base
 holds the branch's work (`close_published_cards`): a PR merged by hand, in a
 tree with nothing left to land, otherwise kept its card for good (463's #620,
@@ -55,6 +58,8 @@ from loregarden.models.domain import (
     ApprovalStatus,
     EventType,
     HumanActionTier,
+    LandingHoldAction,
+    LandingHoldSource,
     Ticket,
     Workspace,
 )
@@ -62,6 +67,7 @@ from loregarden.services import approval_state
 from loregarden.services.drain import is_draining, refuse_reason
 from loregarden.services.git.git_automation_config import base_branch, resolve_git_automation
 from loregarden.services.git.git_merge_noco import rev
+from loregarden.services.landing_holds import LandingFailure, hold, release
 from loregarden.services.prepared_action import PreparedAction
 from loregarden.services.publish_cards import (
     PUBLISH_CARD_PREFIX,
@@ -225,7 +231,7 @@ def _publish_once(root_id: str, workspace_id: str) -> None:
             publish_and_settle(session, root, workspace)
     except Exception as exc:  # noqa: BLE001 — a thread's crash must reach the card, not vanish
         logger.exception("Tree publish for %s crashed", root_id)
-        _report_crash(root_id, exc)
+        _report_crash(root_id, workspace_id, exc)
 
 
 def publish_and_settle(session: Session, root: Ticket, workspace: Workspace) -> PublishOutcome:
@@ -314,21 +320,81 @@ def _publish_and_settle(session: Session, root: Ticket, workspace: Workspace) ->
     outcome = publish_tree(session, root, workspace)
     if outcome.ok:
         close_publish_card(session, root)
+        release(session, root, source=LandingHoldSource.PUBLISH)
         if outcome.branch:
             clear_refusal(session, root, branch=outcome.branch)
         return outcome
     logger.warning(
         "Publishing %s for %s failed: %s", outcome.branch, root.external_id, outcome.detail
     )
-    report_publish_failure(session, root, outcome)
+    settle_publish_failure(session, root, workspace, outcome)
     return outcome
 
 
-def report_publish_failure(session: Session, root: Ticket, outcome: PublishOutcome) -> Approval:
-    """File the card, or refresh the pending one with the latest reason and action."""
+def settle_publish_failure(
+    session: Session, root: Ticket, workspace: Workspace, outcome: PublishOutcome
+) -> Approval | None:
+    """Hold a failure the machine can still act on; file its card otherwise.
+
+    None when it is held: `landing_repairs` owns it from here, and files the
+    card itself if it runs out of moves.
+    """
+    failure = publish_failure(outcome)
+    if failure is None:
+        release(session, root, source=LandingHoldSource.PUBLISH)
+        return report_publish_failure(session, root, outcome)
+    needs_person = hold(session, workspace, root, failure)
+    if not needs_person:
+        return None
+    return report_publish_failure(session, root, outcome, automatic=needs_person)
+
+
+def publish_failure(outcome: PublishOutcome) -> LandingFailure | None:
+    """``outcome`` as the machine would take it on, or None when it has no move on it.
+
+    A refused push or PR is a permission or a setting, which no turn on the
+    branch changes. A fix-coverage refusal is one: the turn can correct a stale
+    ticket record over MCP as well as the code, and a refusal remembered from an
+    earlier cut (`publish_refusal`) carries no verdict of its own.
+    """
+    if outcome.failed_step:
+        return None
+    verdict = outcome.verdict
+    if outcome.conflicted_files:
+        action, failing = LandingHoldAction.REPAIR, ""
+    elif verdict is None and outcome.refusal is not None:
+        action, failing = LandingHoldAction.REPAIR, outcome.detail
+    elif verdict is not None and not verdict.ok:
+        fixable = verdict.agent_fixable
+        action = LandingHoldAction.REPAIR if fixable else LandingHoldAction.RETRY
+        failing = f"$ {verdict.command}\n{verdict.output or verdict.detail}" if fixable else ""
+    elif outcome.crashed:
+        action, failing = LandingHoldAction.RETRY, ""
+    else:
+        return None
+    return LandingFailure(
+        source=LandingHoldSource.PUBLISH,
+        action=action,
+        branch=outcome.branch,
+        tip=outcome.tip,
+        detail=outcome.detail,
+        failing=failing,
+        files=outcome.conflicted_files,
+    )
+
+
+def report_publish_failure(
+    session: Session, root: Ticket, outcome: PublishOutcome, *, automatic: str = ""
+) -> Approval:
+    """File the card, or refresh the pending one with the latest reason and action.
+
+    ``automatic`` is what the machine tried first and why it stopped.
+    """
     note_card_tip(root.id, outcome.tip)
     where, command = _what_failed(root, outcome)
     impact = _impact(session, root, outcome, where=where)
+    if automatic:
+        impact = f"**Why this needs you:** {automatic}\n\n{impact}"
     action = PreparedAction(
         tier=HumanActionTier.MANUAL,
         attempted=f"Published {outcome.branch or 'the tree'} after a landing.",
@@ -606,15 +672,24 @@ def refuse_closing_unpublished(session: Session, approval: Approval) -> None:
     )
 
 
-def _report_crash(root_id: str, exc: Exception) -> None:
+def _report_crash(root_id: str, workspace_id: str, exc: Exception) -> None:
     try:
         with Session(engine) as session:
             root = session.get(Ticket, root_id)
-            if root is not None:
-                report_publish_failure(
+            workspace = session.get(Workspace, workspace_id)
+            if root is not None and workspace is not None:
+                branch, tip = published_branch(resolve_workspace_root(workspace), root)
+                settle_publish_failure(
                     session,
                     root,
-                    PublishOutcome(ok=False, branch="", detail=f"the publish crashed: {exc}"),
+                    workspace,
+                    PublishOutcome(
+                        ok=False,
+                        branch=branch,
+                        tip=tip,
+                        detail=f"the publish crashed: {exc}",
+                        crashed=True,
+                    ),
                 )
     except Exception:  # noqa: BLE001 — logged with traceback; the crash above is already logged too
         logger.exception("Could not record the crashed publish for %s", root_id)

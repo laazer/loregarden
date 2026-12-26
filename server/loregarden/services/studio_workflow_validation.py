@@ -18,6 +18,7 @@ from loregarden.models.domain import StudioAgent, StudioWorkflow, StudioWorkflow
 from loregarden.services.agent_group_validation import (  # re-exported for studio_service
     validate_agent_groups as validate_agent_groups,
 )
+from loregarden.services.exit_actions import validate_against_catalog
 from loregarden.services.studio_drift import StageRemovalNeedsConfirmation, detect_drift
 from loregarden.services.studio_routing import TERMINAL_STAGE_KEY
 from loregarden.skills.registry import list_skills
@@ -169,6 +170,34 @@ def validate_alternative_groups(stages: list[StudioWorkflowStage]) -> None:
                 "group's 'at least one must run' rule is already satisfied and "
                 "enforces nothing."
             )
+
+
+def validate_workflow_definition(
+    session: Session,
+    stages: list[StudioWorkflowStage],
+    transitions: list[dict[str, str]],
+) -> None:
+    """Run every Studio workflow validator, in the one order they all agree on.
+
+    `create_workflow`, `update_workflow` (stage edits) and `publish_workflow`
+    each used to repeat this block, so a validator added to one path silently
+    left the other two accepting what it refuses. They delegate here instead,
+    and `test_studio_workflow_validation.py` holds the tree to it: no other
+    function may call two or more of these validators directly.
+
+    The order is load-bearing — the three call sites shared it, and the parity
+    tests assert all four paths refuse a given bad workflow with the *same*
+    message, which only holds while they check in the same sequence.
+    """
+    validate_stage_agent_ids(session, stages)
+    validate_stage_route_targets(stages)
+    validate_classify_routes_are_selectable(stages)
+    validate_has_terminal_stage(stages)
+    validate_stage_skill_names(stages)
+    validate_alternative_groups(stages)
+    validate_agent_groups(session, stages, transitions)
+    for stage in stages:
+        validate_against_catalog(stage.exit_actions)
 
 
 def refuse_unconfirmed_stage_removal(session: Session, workflow: StudioWorkflow) -> None:

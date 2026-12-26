@@ -14,7 +14,9 @@
  */
 
 import { floorActivity, floorRunAriaLabel } from "../../../lib/hive/floorText";
+import type { HiveCharacterSprite } from "../../../lib/hive/spriteUrls";
 import type { HiveAgentState } from "../../../lib/hive/worldModel";
+import { HiveSprite } from "./HiveSprite";
 import {
   FLOOR_WALK_IN_TILES_PER_S,
   FLOOR_WALK_OUT_TILES_PER_S,
@@ -25,32 +27,12 @@ interface HiveCssAgentProps {
   agent: HiveAgentState;
   /** What the floor's loop has this body doing, or null for standing still. */
   phase: FloorBodyPhase | null;
-  avatarSrc: string | null;
+  /** The cast sprite to draw: a bundle pose, a legacy url, or neither. */
+  avatar: HiveCharacterSprite;
   avatarFallback: string;
   /** Open what this run leads to. Omitted where the floor is not interactive. */
   onActivate?: (agent: HiveAgentState) => void;
   registerBody: (id: string, element: HTMLElement | null) => void;
-}
-
-function SpriteOrFallback({
-  src,
-  className,
-  alt,
-  fallback,
-}: {
-  src: string | null;
-  className: string;
-  alt: string;
-  fallback: string;
-}) {
-  if (src) {
-    return <img className={className} src={src} alt={alt} draggable={false} />;
-  }
-  return (
-    <div className={className} aria-hidden>
-      {fallback}
-    </div>
-  );
 }
 
 function phaseClasses(phase: FloorBodyPhase | null): string {
@@ -61,7 +43,7 @@ function phaseClasses(phase: FloorBodyPhase | null): string {
 export function HiveCssAgent({
   agent,
   phase,
-  avatarSrc,
+  avatar,
   avatarFallback,
   onActivate,
   registerBody,
@@ -114,11 +96,12 @@ export function HiveCssAgent({
           ?
         </span>
       ) : null}
-      <SpriteOrFallback
-        src={avatarSrc}
+      <HiveSprite
+        spriteKey={agent.character ?? agent.cast}
+        sprite={avatar}
+        fallbackText={avatarFallback}
         className="hive-css__agent-avatar"
         alt={agent.name}
-        fallback={avatarFallback}
       />
     </div>
   );

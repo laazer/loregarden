@@ -20,6 +20,7 @@ from collections.abc import Sequence
 
 from loregarden.agents.drive_posture import (
     FIX_A_RED_CHECK,
+    PUBLISH_A_TREE,
     WAIT_ON_WHAT_YOU_START,
     authority_lines,
 )
@@ -69,7 +70,7 @@ def initiative_drive_blocks(title: str, ledger: Sequence[str]) -> list[str]:
         "needs_person item (put the exact decision to the operator, with your default).",
         "3. Keep going in the same turn while there is a move you can take. Stop only when "
         "every open item is running, waiting on running work, or needs the operator.",
-        f"4. {WAIT_ON_WHAT_YOU_START} {FIX_A_RED_CHECK}",
+        f"4. {WAIT_ON_WHAT_YOU_START} {PUBLISH_A_TREE} {FIX_A_RED_CHECK}",
         "5. End with four lines: the ledger count (N of M settled on main); what you moved "
         "this turn; what is in flight and what will wake this thread; and the one decision "
         "you need from the operator, or 'nothing needed from you'.",

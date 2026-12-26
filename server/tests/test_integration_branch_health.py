@@ -164,6 +164,13 @@ def _conflict(repo):
     commit_on(repo, "main", "shared.txt", "main side\n")
 
 
+def _no_turns(session, root):
+    """Switch the merge turn off for the tree, so a conflict is a person's at once."""
+    root.git_automation_json = '{"auto_resolve_conflicts": false}'
+    session.add(root)
+    session.commit()
+
+
 def _cards(session, root, status=ApprovalStatus.PENDING):
     return list(
         session.exec(
@@ -187,6 +194,8 @@ def test_the_sweep_finds_a_conflict_the_moment_main_moves(session, repo, tree):
     report = check_integration_branches(session)
 
     assert [(r.branch, r.conflicted_files) for r in report] == [(BRANCH, ("shared.txt",))]
+    assert _cards(session, ms) == [], "a second merge turn is still owed"
+    check_integration_branches(session)
     [card] = _cards(session, ms)
     assert card.title == conflict_card_title(BRANCH, "main")
     assert "shared.txt" in card.impact
@@ -271,12 +280,8 @@ def test_a_conflict_a_merge_turn_may_take_gets_a_turn_and_no_card(session, works
 def test_a_conflict_no_merge_turn_may_take_goes_to_a_person(session, workspace, repo, tree):
     ms, _ = tree
     _conflict(repo)
-    with (
-        mock.patch.object(
-            integration_branch_health, "merge_turn_refusal", return_value="merge turns are off"
-        ),
-        mock.patch.object(integration_branch_health, "schedule_merge_turn") as schedule,
-    ):
+    _no_turns(session, ms)
+    with mock.patch.object(integration_branch_health, "schedule_merge_turn") as schedule:
         integration_branch_health.check_workspace(session, workspace)
 
     schedule.assert_not_called()
@@ -285,6 +290,7 @@ def test_a_conflict_no_merge_turn_may_take_goes_to_a_person(session, workspace, 
 
 def test_a_preview_git_could_not_run_is_logged_and_left_out(session, workspace, repo, tree, caplog):
     ms, _ = tree
+    _no_turns(session, ms)
     _conflict(repo)
     check_integration_branches(session)
     assert len(_cards(session, ms)) == 1
@@ -331,6 +337,7 @@ def test_clearing_with_no_card_pending_closes_nothing(session, tree):
 
 def test_clearing_closes_the_card_for_everyone_and_says_so(session, isolated_db, tree):
     ms, _ = tree
+    _no_turns(session, ms)
     card = report_integration_conflict(
         session, ms, branch=BRANCH, base="main", files=("shared.txt",)
     )
@@ -368,6 +375,7 @@ def test_a_stage_run_still_refuses_and_the_conflict_reaches_the_inbox(
     session, workspace, repo, tree
 ):
     ms, child = tree
+    _no_turns(session, ms)
     _conflict(repo)
 
     with pytest.raises(IntegrationConflictError, match="shared.txt"):
@@ -388,7 +396,7 @@ def test_a_chat_turn_runs_on_the_stale_branch_instead_of_failing(session, worksp
     assert root != repo
     assert head_branch(root) == child.branch
     assert git(root, "merge-base", "--is-ancestor", stale_tip, "HEAD").returncode == 0
-    assert len(_cards(session, ms)) == 1
+    assert _cards(session, ms) == [], "the sweep owes it a merge turn"
 
 
 # --- 4. a tree member gets no PR of its own ----------------------------------------
@@ -626,18 +634,18 @@ def test_a_turn_that_deletes_a_file_only_the_branch_added_is_refused(session, re
     assert git(repo, "rev-parse", BRANCH).stdout.strip() == before
     [run] = _merge_runs(session, ms)
     assert run.status == RunStatus.FAILED
-    [card] = _cards(session, ms)
-    assert "landed.txt" in card.impact
+    assert "landed.txt" in run.stderr
 
 
-def test_a_turn_that_does_not_resolve_it_leaves_the_card_saying_why(session, repo, tree):
+def test_turns_that_do_not_resolve_it_end_in_a_card_saying_why(session, repo, tree):
     ms, _ = tree
     _conflict(repo)
 
     check_integration_branches(session)  # conftest's stub turn resolves nothing
+    assert _cards(session, ms) == [], "one turn is left"
+    check_integration_branches(session)
 
-    [run] = _merge_runs(session, ms)
-    assert run.status == RunStatus.FAILED
+    assert {run.status for run in _merge_runs(session, ms)} == {RunStatus.FAILED}
     [card] = _cards(session, ms)
     assert "left conflicts unresolved in: shared.txt" in card.impact
 
@@ -737,6 +745,7 @@ CLOSES = {
 def test_a_card_whose_conflict_remains_cannot_be_closed_by_hand(session, repo, tree, close):
     """lor-shared-groundwork-52's card was closed six times with the conflict still there."""
     ms, _ = tree
+    _no_turns(session, ms)
     _conflict(repo)
     check_integration_branches(session)
     [card] = _cards(session, ms)
@@ -750,6 +759,7 @@ def test_a_card_whose_conflict_remains_cannot_be_closed_by_hand(session, repo, t
 
 def test_a_card_whose_conflict_is_resolved_closes_by_hand(session, repo, tree):
     ms, _ = tree
+    _no_turns(session, ms)
     _conflict(repo)
     check_integration_branches(session)
     [card] = _cards(session, ms)
@@ -764,6 +774,7 @@ def test_a_card_whose_conflict_is_resolved_closes_by_hand(session, repo, tree):
 def test_a_card_whose_branch_was_deleted_closes_by_hand(session, repo, tree):
     """Deleting the integration branch is how a tree is abandoned on purpose."""
     ms, _ = tree
+    _no_turns(session, ms)
     _conflict(repo)
     check_integration_branches(session)
     [card] = _cards(session, ms)

@@ -137,6 +137,13 @@ AGENTS: dict[str, dict] = {
         "role_file": "agents/misc_agents/ui_design_decision_v1.md",
         "timeout": 600,
     },
+    # Hyphenated for the same reason: Studio made it under this slug, and the
+    # studio-sprite-batch template points at it.
+    "sprite-artist": {
+        "name": "Sprite Artist",
+        "role_file": "agents/misc_agents/sprite_artist_v1.md",
+        "timeout": 3600,
+    },
     "debugger": {
         "name": "Debugger",
         "role_file": "agents/misc_agents/debugger_v1.md",

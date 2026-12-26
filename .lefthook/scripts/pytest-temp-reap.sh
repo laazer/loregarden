@@ -73,27 +73,29 @@ stamp_pytest_temp_root() {
 # now covers every root on the volume rather than only the one we name.
 #
 # Both are safe to remove once nothing is writing them: a default basetemp
-# belongs to a finished run (the live one is pointed at by pytest's `current`
-# symlink), and a transform cache regenerates on the next jest run.
+# belongs to a finished run (a live one holds pytest's own `.lock`, which names
+# its pid), and a transform cache regenerates on the next jest run.
 
 # reap_default_pytest_basetemps <temp-dir> — remove finished pytest-of-*/pytest-N roots.
 reap_default_pytest_basetemps() {
   local tmp_root="${1:-${TMPDIR:-/tmp}}"
   local stale_after="${LOREGARDEN_PYTEST_TEMP_STALE_MINUTES:-30}"
-  local parent root current reaped=0 bytes=0 size
+  local parent root owner reaped=0 bytes=0 size
   [[ "$stale_after" =~ ^[0-9]+$ ]] || stale_after=30
   [ -d "$tmp_root" ] || return 0
   for parent in "$tmp_root"/pytest-of-*; do
     [ -d "$parent" ] || continue
-    # pytest points `current` at the run it is writing now; never touch that one.
-    current=""
-    [ -L "$parent/current" ] && current="$(readlink "$parent/current" 2>/dev/null || true)"
-    current="${current##*/}"
     for root in "$parent"/pytest-[0-9]*; do
       [ -d "$root" ] || continue
-      [ -n "$current" ] && [ "${root##*/}" = "$current" ] && continue
-      # Recent means a run may still be writing it: a default basetemp carries
-      # no owner stamp, so age is the only liveness signal there is.
+      # pytest writes its pid to `.lock` and removes it on exit, so a live pid
+      # there is a run in progress whatever its age. The root's own mtime stops
+      # moving once the workers start: a full suite past the limit lost its tree
+      # to another checkout's push, 5,617 errors (2026-12-26). `pytest-current`
+      # cannot stand in for this, since it names only the newest of several runs.
+      owner=""
+      [ -f "$root/.lock" ] && owner="$(cat "$root/.lock" 2>/dev/null || true)"
+      [ -n "$owner" ] && kill -0 "$owner" 2>/dev/null && continue
+      # No lock yet, or its run is dead: recent may still be starting.
       [ -z "$(find "$root" -maxdepth 0 -mmin "+$stale_after" 2>/dev/null)" ] && continue
       size="$(du -sk "$root" 2>/dev/null | cut -f1)"
       [ -n "$size" ] || size=0

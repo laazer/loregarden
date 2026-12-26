@@ -15,6 +15,7 @@ from typing import Literal, Protocol
 from loregarden.agents.usage_absent import ensure_terminal_usage_status
 from loregarden.models.domain import AgentRun, RunStatus
 from loregarden.services.chat_thinking import SettledThinking, with_thinking_part
+from loregarden.services.chat_turn_survival import work_turn_here
 from loregarden.services.runs import run_state
 from sqlmodel import Session
 
@@ -49,6 +50,7 @@ def start_turn_run(session: Session, run_id: str | None, *, turn_label: str, cal
     run = session.get(AgentRun, run_id) if run_id else None
     if run is None:
         return True
+    work_turn_here(run.id)
     if not run_state.claim(session, run, RunStatus.RUNNING, caller=caller):
         session.refresh(run)
         logger.warning(

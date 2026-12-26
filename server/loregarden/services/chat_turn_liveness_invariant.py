@@ -11,9 +11,12 @@ It also catches the turn spared on an UNKNOWN reading: `liveness` refuses to
 call a pid dead when `ps` would not answer, and this is the pass that asks
 again.
 
-The repair settles the row with the interruption message, the same text the
-boot reaper writes, because that is what happened: the turn's reply died with
-the server even though its agent kept working.
+The repair is the boot reaper's own: it settles the row as interrupted, because
+the turn's reply died with the server even though its agent kept working, and
+queues a stand-in that picks the turn up (`chat_turn_resume`).
+
+Ticket threads are covered through their run. They keep no pending row, so a
+spared one was settled by nothing here and waited out its lease with no reply.
 """
 
 from __future__ import annotations
@@ -21,9 +24,16 @@ from __future__ import annotations
 from collections.abc import Sequence
 from datetime import date
 
-from loregarden.models.domain import BaxterChatMessage, BranchTriageMessage, InvariantReentry
+from loregarden.models.domain import (
+    AgentRun,
+    BaxterChatMessage,
+    BranchTriageMessage,
+    InvariantReentry,
+)
+from loregarden.models.domain.status_groups import IN_PROGRESS_RUN_STATUSES
 from loregarden.services.invariants import Invariant, Violation
-from sqlmodel import Session, select
+from loregarden.services.triage_service import TRIAGE_AGENT_ID
+from sqlmodel import Session, col, select
 
 
 def _dead_home_turns(session: Session) -> list[BaxterChatMessage]:
@@ -42,6 +52,19 @@ def _dead_branch_turns(session: Session) -> list[BranchTriageMessage]:
         select(BranchTriageMessage).where(BranchTriageMessage.status == "pending")
     ).all()
     return [turn for turn in pending if turn.run_id and turn_agent_is_gone(session, turn.run_id)]
+
+
+def _dead_ticket_turns(session: Session) -> list[AgentRun]:
+    from loregarden.services.chat_turn_survival import turn_agent_is_gone
+
+    running = session.exec(
+        select(AgentRun).where(
+            AgentRun.agent_id == TRIAGE_AGENT_ID,
+            col(AgentRun.ticket_id).is_not(None),
+            col(AgentRun.status).in_(IN_PROGRESS_RUN_STATUSES),
+        )
+    ).all()
+    return [run for run in running if turn_agent_is_gone(session, run.id)]
 
 
 def pending_chat_turns_whose_agent_exited(session: Session) -> list[Violation]:
@@ -74,20 +97,32 @@ def pending_chat_turns_whose_agent_exited(session: Session) -> list[Violation]:
         )
         for turn in _dead_branch_turns(session)
     )
+    violations.extend(
+        Violation(
+            subject_id=run.id,
+            ticket_id=run.ticket_id,
+            entered_at=run.started_at or run.created_at,
+            detail=f"Ticket chat turn {run.run_code} is still running; its agent has exited",
+        )
+        for run in _dead_ticket_turns(session)
+    )
     return violations
 
 
 def settle_chat_turns_whose_agent_exited(session: Session, violations: Sequence[Violation]) -> int:
-    """Run both restart reapers, which now settle exactly these turns."""
+    """Run the three restart reapers, which settle exactly these turns."""
     from loregarden.services.baxter_chat_run_service import fail_interrupted_baxter_chat_turns
     from loregarden.services.branch_triage_run_service import (
         fail_interrupted_branch_triage_turns,
     )
+    from loregarden.services.triage_run_service import fail_interrupted_triage_turns
 
     if not violations:
         return 0
     settled = len(fail_interrupted_baxter_chat_turns(session))
     settled += len(fail_interrupted_branch_triage_turns(session))
+    # Last: it fails every dead `triage` run, and the two above reply for theirs.
+    settled += len(fail_interrupted_triage_turns(session))
     return settled
 
 

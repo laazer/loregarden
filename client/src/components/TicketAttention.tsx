@@ -42,11 +42,13 @@ function NotOnBase({ ticketId, delivery }: { ticketId: string; delivery: Deliver
   const failed = Boolean(delivery.publish_card_id);
   const text = failed
     ? `${delivery.root_ref}'s publish failed: ${firstLine(delivery.publish_failure)}`
-    : `Landed on ${delivery.branch}; on ${base} once ${delivery.root_ref}'s publish goes out and its PR merges.`;
+    : delivery.landing_repair
+      ? `${delivery.root_ref}: ${firstLine(delivery.landing_repair)}`
+      : `Landed on ${delivery.branch}; on ${base} once ${delivery.root_ref}'s publish goes out and its PR merges.`;
   return (
     <div className={`attn-row ${failed ? "attn-row--bad" : "attn-row--warn"}`}>
       <span className="attn-label">Not on {base}</span>
-      <span className="attn-text" title={failed ? delivery.publish_failure : text}>
+      <span className="attn-text" title={failed ? delivery.publish_failure : delivery.landing_repair || text}>
         {text}
       </span>
       {failed ? (

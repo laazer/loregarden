@@ -229,8 +229,13 @@ MIN_FILES_SCANNED = 500
 #: and one in `ticket_studio_run_service.py`'s interrupted-turn sweep. Main
 #: `62229d6e9a` measures 56 and the diff removes these five and adds none:
 #: package shrinkage, not reach.
+#: 54 adds the three a failed landing's repair reads its workspace by, each with
+#: `workspace_id: str`, not nullable: `services/landing_repairs` on a `LandingHold`,
+#: `services/merge_queue_reports` on a `MergeQueueEntry` and
+#: `services/waiting_tree_check._repairable` on a `WaitingTree`. Main `8e6a274a76`
+#: measures 51 and the diff adds these three and no other: package growth, not reach.
 #: Move this number only with that distinction measured and written down.
-NON_NULLABLE_RECEIVER_LOOKUPS = 51
+NON_NULLABLE_RECEIVER_LOOKUPS = 54
 
 #: Receiver prefixes the walk must see through, because real sites use them.
 #: Spelled as a comment rather than a list: `self.ticket`, `orch.ticket` and

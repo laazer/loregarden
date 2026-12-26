@@ -1011,6 +1011,8 @@ export interface Delivery {
   /** The root's pending "Publish failed" card, and what it says, when there is one. */
   publish_card_id: string;
   publish_failure: string;
+  /** What loregarden is doing about a failed landing before it asks a person; "" for nothing. */
+  landing_repair: string;
 }
 
 /** Why a done ticket's ship is not green. `pr_number`/`pr_url` are null iff never_reached_remote. */

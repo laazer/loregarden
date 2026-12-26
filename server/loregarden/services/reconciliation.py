@@ -48,7 +48,7 @@ from loregarden.services.capacity.docker_reaper import reap_docker_leases
 from loregarden.services.chat_feature_loop import advance_feature_loops
 from loregarden.services.chat_turn_liveness_invariant import PENDING_CHAT_TURNS_NAME_A_LIVE_AGENT
 from loregarden.services.chat_wait_invariant import OUTSTANDING_CHAT_WAITS_NAME_A_LIVE_CHILD
-from loregarden.services.chat_wait_watch import poll_chat_waits
+from loregarden.services.chat_wait_watch import poll_chat_waits, start_queued_chat_turns
 from loregarden.services.closed_ticket_orchestrations import (
     ORCHESTRATIONS_OUTLIVE_NO_CLOSED_TICKET,
 )
@@ -206,6 +206,8 @@ from loregarden.services.invariant_registry import (
 )
 from loregarden.services.invariants import Invariant, run_invariant
 from loregarden.services.landing_backup import LANDINGS_REACH_A_REMOTE
+from loregarden.services.landing_repairs import settle_landing_holds
+from loregarden.services.merge_queue_author_grace import report_unanswered_author_stops
 from loregarden.services.network_wait_resume import resume_network_waits
 from loregarden.services.nightly_canary import settle_canaries, start_due_canaries
 from loregarden.services.orphaned_orchestrations import ORCHESTRATIONS_OUTLIVE_NO_DRIVER
@@ -421,6 +423,10 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # Same liveness rule as docker reaping: identify() is a predicate, UNKNOWN
     # is never GONE, and a sweep during a pid-lookup failure is a skip rather
     # than a drop. resume_chat_waits stays boot-only.
+    # Before the waits: a turn a restart cut off holds its thread's waits until it
+    # ends. Not at startup: its agent calls this server's tools from the start,
+    # and boot runs before the server answers.
+    SweepStep("start_queued_chat_turns", start_queued_chat_turns, at_startup=False),
     SweepStep("poll_chat_waits", poll_chat_waits),
     # Report-only: this one observes and writes findings, it repairs nothing.
     # It rides the existing timer rather than adding a loop, and the wrapper
@@ -479,6 +485,13 @@ PERIODIC_STEPS: tuple[SweepStep, ...] = (
     # clean merge whose tests fail is found on the tree, not in the merge queue
     # (lg-intervention-guards-3083). Red goes to the same merge turn as above.
     SweepStep("check_waiting_trees", check_waiting_trees),
+    # A landing that failed and that the machine still owes a retry or a repair
+    # turn. The turn runs on a thread of its own, like the two above.
+    # Not at startup: it fetches the base of a workspace with one held.
+    SweepStep("settle_landing_holds", settle_landing_holds, at_startup=False),
+    # A stopped PR its author has not queued again within the hour: until then
+    # the comment on the PR is the only notice.
+    SweepStep("report_unanswered_author_stops", report_unanswered_author_stops),
     # A publish card closed only when a later publish succeeded, so one whose PR
     # a person merged by hand stayed open in a tree with nothing left to land.
     _invariant(PUBLISH_CARDS_CLOSE),

@@ -40,6 +40,7 @@ function ticket(overrides: Partial<TicketDetail> = {}): TicketDetail {
       root_ref: "lg-save-1",
       publish_card_id: "",
       publish_failure: "",
+      landing_repair: "",
     },
     ...overrides,
   } as TicketDetail;

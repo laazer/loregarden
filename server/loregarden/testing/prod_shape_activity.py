@@ -204,7 +204,8 @@ AGENT_RUN_CALIBRATION = AgentRunShape(
 #: Custom (non-registry) agents, so the index lists the measured 34 rather than
 #: only the built-ins. Named for the ones live: the index is a table of agents,
 #: and a table whose rows all come from one source is not its real shape.
-CUSTOM_AGENTS = ["sprite-artist", "godot-ddd-migrator", "lore-writer"]
+#: Never a registry slug: the built-ins already list it, and its runs would repeat.
+CUSTOM_AGENTS = ["godot-ddd-migrator", "lore-writer"]
 #: Stage keys the added runs are spread across. Enough of them that no ticket
 #: carries two runs of the same stage, which would read as a retry to the
 #: workflow monitor and change a figure this ticket is not about.

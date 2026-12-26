@@ -22,6 +22,15 @@ pid is recorded read "no pid" as "no process" and settled a turn that was about
 to work. `PID_RECORD_WINDOW_SECONDS` spares that window; nothing else about an
 absent pid changed.
 
+That window measured the wrong thing. A turn's work outlasts its agent on both
+sides, and a read-only one-shot never records a pid at all, so a reaper on the
+timer could end a turn this very server was still running, and its reply was
+then dropped as late. All five Home turns marked "interrupted by a server
+restart" from 2026-12-22 to 12-25 were that, each within 50 ms of starting and
+none across a restart. `work_turn_here` records which thread runs a turn, and a
+turn with a live thread here is never gone. A QUEUED turn is never gone either:
+nothing ran, so nothing was cut off, and `chat_turn_resume.start_queued` starts it.
+
 Sparing a live turn does NOT adopt it: no new server can read the pipes the old
 one held, so `run_reattach` deliberately excludes chat-surface runs. What
 survives is the row the agent's own MCP calls key on, which is all those calls
@@ -31,6 +40,7 @@ need.
 from __future__ import annotations
 
 import logging
+import threading
 from datetime import datetime, timedelta
 
 from loregarden.models.domain import AgentRun, ProcessState, RunStatus
@@ -51,10 +61,34 @@ logger = logging.getLogger(__name__)
 PID_RECORD_WINDOW_SECONDS = 120
 
 
+#: The thread of this process running each chat turn, by run id.
+_working: dict[str, threading.Thread] = {}
+_working_lock = threading.Lock()
+
+
+def work_turn_here(run_id: str) -> None:
+    """Record that this thread runs the turn, before its run is claimed RUNNING.
+
+    Needs no matching release: a thread that ends stops vouching for its turn.
+    """
+    with _working_lock:
+        for ended in [key for key, thread in _working.items() if not thread.is_alive()]:
+            del _working[ended]
+        _working[run_id] = threading.current_thread()
+
+
+def turn_is_worked_here(run_id: str) -> bool:
+    """Whether a live thread of this process is running the turn."""
+    with _working_lock:
+        thread = _working.get(run_id)
+    return thread is not None and thread.is_alive()
+
+
 def turn_agent_is_gone(session: Session, run_id: str | None) -> bool:
     """True when this turn's recorded agent process is provably not running.
 
-    A turn with no run reads as gone. So does a run with no recorded pid once it
+    A turn a thread here is running, or one still QUEUED, is not. A turn with no
+    run reads as gone. So does a run with no recorded pid once it
     is past `PID_RECORD_WINDOW_SECONDS`: that is every turn from before the pid
     was recorded and every read-only one-shot, which really does die with the
     server's thread. Inside that window the absent pid is not evidence — the run
@@ -65,6 +99,8 @@ def turn_agent_is_gone(session: Session, run_id: str | None) -> bool:
     run = session.get(AgentRun, run_id)
     if run is None:
         return True
+    if run.status is RunStatus.QUEUED or turn_is_worked_here(run.id):
+        return False
     if run.agent_pid is None and _inside_the_spawn_window(run):
         logger.warning(
             "Chat run %s has recorded no agent pid yet (started %s); leaving the turn "
@@ -89,7 +125,7 @@ def turn_agent_is_gone(session: Session, run_id: str | None) -> bool:
 def _inside_the_spawn_window(run: AgentRun) -> bool:
     """True while this RUNNING run is young enough that its pid may still be coming.
 
-    Only RUNNING: a queued or settled run is not mid-spawn, and a turn from
+    Only RUNNING: a settled run is not mid-spawn, and a turn from
     before the pid was recorded at all is older than any window.
     """
     if run.status is not RunStatus.RUNNING:

@@ -36,7 +36,6 @@
     "d3-zoom": "^3.0.0",
     "monaco-editor": "^0.55.1",
     "motion": "13.4.4",
-    "pixi.js": "^8.19.0",
     "react": "^19.2.7",
     "react-dom": "^19.2.7",
     "react-markdown": "^10.1.0",

@@ -16,6 +16,7 @@ from unittest import mock
 import pytest
 from loregarden.models.domain import (
     InvariantReentry,
+    LandingHold,
     MergeQueueAdmission,
 )
 from loregarden.services import merge_queue, publish_cards, tree_publish_scheduler
@@ -129,8 +130,12 @@ ENDINGS = {
 }
 
 
+#: The endings a retry or a repair turn is owed for (`landing_holds`), so no card yet.
+MACHINES_MOVE = {"cut conflicts", "publish crashed"}
+
+
 @pytest.mark.parametrize("ending", list(ENDINGS))
-def test_every_way_a_landing_ends_leaves_its_tree_delivered_or_carded(
+def test_every_way_a_landing_ends_leaves_its_tree_delivered_held_or_carded(
     session, workspace, repo, tmp_path, ending
 ):
     """The guard: each way a landing's publish can end, through `land_before_done`.
@@ -152,8 +157,10 @@ def test_every_way_a_landing_ends_leaves_its_tree_delivered_or_carded(
 
     session.expire_all()
     assert unpublished_trees(session) == []
-    if ending != "published":
-        assert len(_cards(session, ms)) == 1, f"{ending} left no card"
+    held = session.get(LandingHold, ms.id) is not None
+    assert held is (ending in MACHINES_MOVE), f"{ending}: held={held}"
+    a_persons = ending != "published" and not held
+    assert len(_cards(session, ms)) == int(a_persons), f"{ending} left the wrong cards"
 
 
 def test_a_failed_repair_leaves_a_card_and_stops_reporting(session, workspace, repo, tmp_path):

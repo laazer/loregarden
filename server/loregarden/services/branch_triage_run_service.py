@@ -37,18 +37,23 @@ from loregarden.services.chat_queue import (
 )
 from loregarden.services.chat_run_cancel import request_chat_run_cancel
 from loregarden.services.chat_thinking import finish_chat_turn_thinking
+from loregarden.services.chat_turn_resume import (
+    RESUMING_TURN_MESSAGE,
+    may_resume,
+    settle_cut_off_reply,
+    take_over,
+    turn_sections,
+)
 from loregarden.services.chat_turn_run import TurnOutcome, settle_turn_reply, start_turn_run
 from loregarden.services.chat_turn_survival import turn_agent_is_gone
 from loregarden.services.chat_wait import (
     attach_continuation_run,
     branch_thread_parts,
     cancel_wait,
-    continuation_prompt,
     thread_key,
 )
 from loregarden.services.cli_auth_errors import format_agent_unavailable
 from loregarden.services.interruption_messages import restart_interruption_message
-from loregarden.services.runs import run_state
 from loregarden.services.runs.run_concurrency import new_run_code
 from loregarden.services.triage_service import TRIAGE_AGENT_ID, TRIAGE_AGENT_NAME
 from sqlmodel import Session, select
@@ -118,6 +123,33 @@ def start_branch_triage_run(
     return user_message, assistant_message
 
 
+def _mint_unprompted_turn(
+    session: Session, workspace_id: str, branch: str, origin: AgentRun
+) -> tuple[AgentRun, BranchTriageMessage]:
+    """A queued run and its pending reply, on ``origin``'s terms. Added, not committed."""
+    run = AgentRun(
+        run_code=new_run_code(),
+        ticket_id=None,
+        workspace_id=workspace_id,
+        agent_id=TRIAGE_AGENT_ID,
+        stage_key=BRANCH_TRIAGE_STAGE_KEY,
+        status=RunStatus.QUEUED,
+        auto_approve=origin.auto_approve,
+        worktree_id=origin.worktree_id,
+    )
+    assistant = BranchTriageMessage(
+        workspace_id=workspace_id,
+        branch=branch,
+        role="assistant",
+        content="",
+        status="pending",
+        run_id=run.id,
+    )
+    session.add(run)
+    session.add(assistant)
+    return run, assistant
+
+
 def start_branch_triage_continuation(
     session: Session,
     workspace: Workspace,
@@ -128,26 +160,7 @@ def start_branch_triage_continuation(
     riders: Sequence[ChatWait] = (),
 ) -> AgentRun:
     """Mint a branch continuation run and pending assistant. No user row."""
-    run = AgentRun(
-        run_code=new_run_code(),
-        ticket_id=None,
-        workspace_id=workspace.id,
-        agent_id=TRIAGE_AGENT_ID,
-        stage_key=BRANCH_TRIAGE_STAGE_KEY,
-        status=RunStatus.QUEUED,
-        auto_approve=origin.auto_approve,
-        worktree_id=origin.worktree_id,
-    )
-    assistant = BranchTriageMessage(
-        workspace_id=workspace.id,
-        branch=branch,
-        role="assistant",
-        content="",
-        status="pending",
-        run_id=run.id,
-    )
-    session.add(run)
-    session.add(assistant)
+    run, assistant = _mint_unprompted_turn(session, workspace.id, branch, origin)
     session.commit()
     session.refresh(run)
     session.refresh(assistant)
@@ -249,7 +262,7 @@ def execute_branch_triage_turn_background(assistant_id: str) -> None:
                 # parent; mark it running as the turn actually starts.
                 if not _start_turn(session, assistant):
                     return
-                extra = continuation_prompt(session, assistant.run_id)
+                extra = turn_sections(session, assistant.run_id)
                 reply = invoke_branch_triage_model(
                     session,
                     workspace,
@@ -328,7 +341,8 @@ def fail_interrupted_branch_triage_turns(
 
     Same liveness test as the Home sweep, for the same reason and off the same
     permission-bridge spawn: branch triage records its agent pid too, so a turn
-    still working through a restart keeps its row (lg-carry-product-3340).
+    still working through a restart keeps its row (lg-carry-product-3340), and one
+    cut off is picked up again (`chat_turn_resume`).
     """
     pending = session.exec(
         select(BranchTriageMessage).where(BranchTriageMessage.status == "pending")
@@ -336,18 +350,20 @@ def fail_interrupted_branch_triage_turns(
     orphaned = [assistant for assistant in pending if turn_agent_is_gone(session, assistant.run_id)]
     settled: list[BranchTriageMessage] = []
     for assistant in orphaned:
-        assistant.content = message
-        assistant.status = "failed"
-        session.add(assistant)
-        if assistant.run_id:
-            run = session.get(AgentRun, assistant.run_id)
-            if run:
-                run_state.fail_run_in_place(
-                    session,
-                    run,
-                    message,
-                    caller="branch_triage_run_service.fail_interrupted_branch_triage_turns",
-                )
+        run = session.get(AgentRun, assistant.run_id) if assistant.run_id else None
+        resuming = may_resume(session, run)
+        settle_cut_off_reply(
+            session,
+            assistant,
+            run,
+            said=RESUMING_TURN_MESSAGE if resuming else message,
+            caller="branch_triage_run_service.fail_interrupted_branch_triage_turns",
+        )
+        if resuming:
+            stand_in, _reply = _mint_unprompted_turn(
+                session, assistant.workspace_id, assistant.branch, run
+            )
+            take_over(session, run, stand_in)
         settled.append(assistant)
     if settled:
         session.commit()

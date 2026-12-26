@@ -24,8 +24,10 @@ suite each time the base moved. A FAILED verdict an agent can fix goes to the
 repair agent's merge turn (`integration_merge_agent`) with the failing output:
 it merges the base, fixes what failed, and the branch moves only when the
 workspace gates pass, after which `unpublished_trees` republishes the PR. A
-card goes to a person only when the turn may not run or did not fix it, and a
-later passing check closes it.
+card goes to a person only when no further turn may fix it; until then a red
+tree is checked again after `RETRY`, which also catches a turn that fixed the
+cause outside the code. A later passing check closes the card, and so does the
+tree no longer waiting.
 """
 
 from __future__ import annotations
@@ -42,6 +44,8 @@ from loregarden.core.event_bus import event_bus
 from loregarden.db.session import engine
 from loregarden.models.domain import (
     Approval,
+    ApprovalKind,
+    ApprovalStatus,
     Artifact,
     EventType,
     GateOutcome,
@@ -54,15 +58,19 @@ from loregarden.models.domain import (
 )
 from loregarden.models.domain.merge_queue_enums import MERGE_QUEUE_TERMINAL_STATES
 from loregarden.services.active_workspaces import active_workspaces
+from loregarden.services.base_delivery import base_shas, holder
 from loregarden.services.drain import is_draining, refuse_reason
-from loregarden.services.git.git_automation_config import resolve_git_automation
+from loregarden.services.git.git_automation_config import base_branch, resolve_git_automation
 from loregarden.services.git.git_merge_noco import is_ancestor, merge_candidate
+from loregarden.services.git.integration_tips import integration_tips
 from loregarden.services.integration_branch_health import live_trees
 from loregarden.services.integration_merge_agent import merge_base_by_agent
 from loregarden.services.land_verification import VerifyOutcome, land_verifier
+from loregarden.services.landing_holds import person_needed
 from loregarden.services.prepared_action import PreparedAction
 from loregarden.services.root_cards import close_cards, file_card, pending_cards
 from loregarden.services.work_landed import work_is_on
+from loregarden.services.workspace_paths import resolve_workspace_root
 from sqlmodel import Session, col, select
 
 logger = logging.getLogger(__name__)
@@ -71,8 +79,9 @@ logger = logging.getLogger(__name__)
 # waiting trees and a ~15-minute suite, ~5 host-hours a day.
 # ceiling: ~5 waiting trees at 6 hours each — upgrade: check only when the base's new commits reach the tree's files
 CHECK_INTERVAL = timedelta(hours=6)
-#: How soon a check that could not run (a missing toolchain, no lease) is tried again.
-UNAVAILABLE_RETRY = timedelta(minutes=30)
+#: How soon a check that could not run (a missing toolchain, no lease), or a red
+#: one a repair turn may still fix, is tried again.
+RETRY = timedelta(minutes=30)
 #: The output a verdict's artifact keeps: the end, where a run puts its failures.
 _OUTPUT_ROOM = 20_000
 
@@ -155,12 +164,60 @@ def is_due(session: Session, tree: WaitingTree, *, now: datetime) -> bool:
     # Stored naive UTC (`utcnow`'s note); ``now`` may be aware.
     age = now.replace(tzinfo=None) - last.created_at.replace(tzinfo=None)
     if body.get("outcome") == GateOutcome.UNAVAILABLE:
-        return age >= UNAVAILABLE_RETRY
+        return age >= RETRY
     if body.get("branch_sha") != tree.branch_sha:
         return True  # the branch moved (a repair, a landing): its new tip is unproven
+    if body.get("outcome") == GateOutcome.FAILED and _repairable(session, tree):
+        return age >= RETRY
     if body.get("base_sha") == tree.base_sha:
         return False
     return age >= CHECK_INTERVAL
+
+
+def _repairable(session: Session, tree: WaitingTree) -> bool:
+    workspace = session.get(Workspace, tree.workspace_id)
+    root = session.get(Ticket, tree.root_id)
+    if workspace is None or root is None:
+        return False
+    return not person_needed(session, workspace, root, branch_sha=tree.branch_sha)
+
+
+def close_settled_cards(session: Session, workspace: Workspace) -> int:
+    """Close each card whose tree no longer waits on the base it failed on.
+
+    A passing check closes a card, and nothing is checked once the PR merges or
+    the branch takes the base: lg-run-durability-314's card outlived its merged
+    PR #1622. An unreadable repository closes nothing.
+    """
+    cards = session.exec(
+        select(Approval)
+        .where(Approval.workspace_id == workspace.id)
+        .where(Approval.kind == ApprovalKind.HUMAN_ACTION)
+        .where(Approval.status == ApprovalStatus.PENDING)
+        .where(col(Approval.title).startswith(CARD_PREFIX))
+    ).all()
+    if not cards:
+        return 0
+    repo_root = resolve_workspace_root(workspace)
+    base = base_branch(workspace)
+    tips = integration_tips(repo_root, base)
+    base_sha = tips.pop(base, "")
+    if not base_sha:
+        logger.warning("Not closing waiting-tree cards in %s: no %s tip", workspace.slug, base)
+        return 0
+    closed = 0
+    for card in cards:
+        root = session.get(Ticket, card.ticket_id) if card.ticket_id else None
+        branch = card.title.removeprefix(CARD_PREFIX).removesuffix(f" on {base}")
+        tip = tips.get(branch, "")
+        settled = (
+            not tip
+            or is_ancestor(repo_root, base_sha, tip)
+            or holder(repo_root, tip, base_shas(repo_root, base))
+        )
+        if root is not None and settled:
+            closed += _close(session, root, branch, base)
+    return closed
 
 
 def check_waiting_trees(session: Session) -> list[WaitingTree]:
@@ -175,6 +232,7 @@ def check_waiting_trees(session: Session) -> list[WaitingTree]:
     now = utcnow()
     for workspace in workspaces:
         try:
+            close_settled_cards(session, workspace)
             due.extend(t for t in waiting_trees(session, workspace) if is_due(session, t, now=now))
         except Exception:  # logged with traceback; one bad repo must not hide the others
             failures += 1
@@ -331,7 +389,16 @@ def _repair(
             tree.base,
         )
         return
-    report_card(session, root, tree, verdict=verdict, automatic=resolution.detail)
+    needs_person = person_needed(session, workspace, root, branch_sha=tree.branch_sha)
+    if needs_person:
+        report_card(session, root, tree, verdict=verdict, automatic=needs_person)
+        return
+    logger.warning(
+        "The merge turn on waiting tree %s did not fix it (%s); it is checked again in %s",
+        tree.branch,
+        resolution.detail,
+        RETRY,
+    )
 
 
 def _message(tree: WaitingTree, verdict: VerifyOutcome, automatic: str) -> str:
@@ -387,12 +454,16 @@ def report_card(
 
 def clear_card(session: Session, root: Ticket, tree: WaitingTree) -> int:
     """Close the pending card for ``tree``, if any. Returns how many closed."""
+    return _close(session, root, tree.branch, tree.base)
+
+
+def _close(session: Session, root: Ticket, branch: str, base: str) -> int:
     closed = close_cards(
         session,
         root,
-        card_title(tree.branch, tree.base),
+        card_title(branch, base),
         caller="waiting_tree_check.clear_card",
         resolved_by="automation",
-        payload={"branch": tree.branch, "base": tree.base},
+        payload={"branch": branch, "base": base},
     )
     return len(closed)

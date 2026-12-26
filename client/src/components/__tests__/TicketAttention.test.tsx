@@ -247,6 +247,7 @@ describe("a done ticket whose work is not on the base", () => {
     root_ref: "lg-run-durability-314",
     publish_card_id: "",
     publish_failure: "",
+    landing_repair: "",
   };
 
   it("says so and leads to the pull request", async () => {
@@ -257,6 +258,17 @@ describe("a done ticket whose work is not on the base", () => {
     expect(strip.getByText(/integration\/lg-run-durability-314/)).toBeInTheDocument();
     fireEvent.click(strip.getByRole("button", { name: "Pull request" }));
     expect(navigateToTicketTab).toHaveBeenCalledWith("t1", "pr");
+  });
+
+  it("says what loregarden is doing about a failed landing it has not carded", async () => {
+    const landing_repair = "The last publish failed; an agent repairs the branch now.\n\ntests failed";
+    renderStrip(ticket({ state: "done", delivery: { ...notOnBase, landing_repair } }));
+
+    const text = await screen.findByText(
+      "lg-run-durability-314: The last publish failed; an agent repairs the branch now.",
+    );
+    expect(text).toHaveAttribute("title", landing_repair);
+    expect(screen.queryByRole("button", { name: "Publish card" })).not.toBeInTheDocument();
   });
 
   it("leads to the root's publish card when the publish failed", async () => {

@@ -131,6 +131,9 @@ _TEASER_CHARS = 140
 #: "failed" route to different people, so they must not read the same.
 _FAILED_VERDICT = "the tests failed"
 
+#: Exits of a command a signal ended: SIGINT, SIGKILL, SIGTERM, as a shell
+#: reports them. `Popen` reports its own child's as a negative number instead.
+KILLED_BY_SIGNAL = frozenset({130, 137, 143})
 #: POSIX shell exit statuses for a command that was not executable (126) or not
 #: found (127). Only the shell sets them, and no test runner this control plane
 #: drives exits with either, so a verify command ending with one never ran its
@@ -519,6 +522,18 @@ def run_verify_command(
             exit_code=returncode,
             output=output,
             detail=f"exit {returncode}: a command it runs was not found or not executable",
+        )
+    if returncode < 0 or returncode in KILLED_BY_SIGNAL:
+        # Someone stopped it: a restart, a reaper, the memory killer. A suite
+        # that passed all 5 steps and was then sent SIGTERM came back "exit -15,
+        # the tests failed" and filed a card (lg-code-knowledge-273, 2026-12-26).
+        return VerifyOutcome(
+            ok=False,
+            outcome=GateOutcome.UNAVAILABLE,
+            command=command,
+            exit_code=returncode,
+            output=output,
+            detail=f"exit {returncode}: it was killed by a signal before it could answer",
         )
     missing = never_started(argv, output) if returncode != 0 else None
     if missing is not None:

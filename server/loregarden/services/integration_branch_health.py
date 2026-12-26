@@ -11,8 +11,8 @@ refresh for every live tree, filing (and later closing) the inbox card in
 The sweep itself writes nothing to git: `merge_preview` is a `merge-tree` and
 an ancestry check. A conflicted tree is handed to the agent's merge turn
 (`integration_merge_agent`) on a thread of its own, under the same switch and
-per-tip budget a dispatch uses, and a card goes to a person only when no turn
-may run or the turn does not resolve it. Before that, only a dispatch gave a
+per-tip budget a dispatch uses, and a card goes to a person only when no
+further turn may settle it (`integration_conflict_card`). Before that, only a dispatch gave a
 conflict a turn, so a tree with nothing to dispatch — every one the conflict had
 already blocked — kept its card until a person merged by hand
 (lg-run-durability-314, 2026-10-12: two import lines on each side).
@@ -361,6 +361,7 @@ def _report_crash(turn: MergeTurn, exc: Exception) -> None:
                     base=turn.base,
                     files=turn.files,
                     automatic=f"the merge turn crashed: {exc}",
+                    crashed=True,
                 )
     except Exception:  # noqa: BLE001 — logged with traceback; the crash above is already logged too
         logger.exception("Could not record the crashed merge turn for %s", turn.branch)

@@ -453,7 +453,7 @@ describe("the model a component actually reads", () => {
     readFileSync(join(__dirname, "..", name), "utf8");
 
   it("exposes only agents, places and anyActive", () => {
-    // `feed` and `calls` had no reader: `buildAgentMap` has one caller (`HiveAgentMap.tsx:114`),
+    // `feed` and `calls` had no reader: `buildAgentMap` has one caller (`HiveRunsMap.tsx`),
     // and between it and `HiveMapPicture.tsx` the model is read through these three fields alone.
     // A field only its own tests read is a second contract that drifts from the rendered one.
     expect(Object.keys(buildAgentMap([run([tool("call · Read · a.ts"), result()])])).sort()).toEqual([
@@ -467,7 +467,19 @@ describe("the model a component actually reads", () => {
     // `folded` was the old fold rule's counter, `lineIndex`/`agentName` the feed row's columns.
     // Collapsing now happens once, in `buildToolActs`, which counts into `callsInLog`.
     const call = callsOf([tool("call · Read · a.ts"), result()])[0];
-    expect(Object.keys(call).sort()).toEqual(["id", "label", "place", "runId", "state", "time", "tool"]);
+    // `resultTime` joined the shape deliberately (lg-hive-office-2872, AC4): the act model had
+    // no timestamp for a call's result, only a state. It is not a feed-row field — nothing
+    // renders it — and `folded`/`lineIndex`/`agentName` are still absent, which is what S10 forbade.
+    expect(Object.keys(call).sort()).toEqual([
+      "id",
+      "label",
+      "place",
+      "resultTime",
+      "runId",
+      "state",
+      "time",
+      "tool",
+    ]);
   });
 
   it("keeps no second collapse rule anywhere in the map or the pane", () => {
@@ -495,9 +507,87 @@ describe("the model a component actually reads", () => {
   it("keeps FEED_ROWS, because the pane still caps its feed with it", () => {
     expect(FEED_ROWS).toBe(16);
     const pane = readFileSync(
-      join(__dirname, "..", "..", "..", "components", "dashboard", "hive", "HiveAgentMap.tsx"),
+      join(__dirname, "..", "..", "..", "components", "dashboard", "hive", "HiveRunsMap.tsx"),
       "utf8",
     );
     expect(pane).toMatch(/FEED_ROWS/);
+  });
+});
+
+/**
+ * `MapCall.resultTime` — the call's own result line, which the act model had no timestamp for
+ * (lg-hive-office-2872, AC4). Without it "no reaction beat before the call failed" has nothing
+ * to compare against: `state` said a result had arrived and never said when.
+ */
+describe("runCalls records the result line's own time (AC4, R2)", () => {
+  const tool = (text: string, time: string): LogLine => ({ tag: "TOOL", text, time });
+  const callLine = (name: string, subject: string, time: string) => tool(`call · ${name} · ${subject}`, time);
+  const ok = (time: string) => tool("result\nok", time);
+  const failed = (time: string) => tool("result · failed\nboom", time);
+  const calls = (lines: LogLine[], active = true) => runCalls({ runId: "r1", agentId: "a1", lines }, active);
+
+  it("stamps each closed call with the clock string of the line that closed it", () => {
+    const got = calls([
+      callLine("Read", "a.ts", "10:00:01"),
+      ok("10:00:02"),
+      callLine("Bash", "ls", "10:00:03"),
+      failed("10:00:09"),
+    ]);
+    expect(got.map((c) => [c.state, c.resultTime])).toEqual([
+      ["done", "10:00:02"],
+      ["failed", "10:00:09"],
+    ]);
+  });
+
+  it("leaves a superseded call with no result time, because its log never said one (R2-AC1)", () => {
+    const got = calls([callLine("Read", "a.ts", "10:00:01"), callLine("Read", "b.ts", "10:00:02")]);
+    expect(got[0].state).toBe("unknown");
+    expect(got[0].resultTime).toBeNull();
+  });
+
+  it("leaves a call still open on an active run, and one left open by an ended one, with none", () => {
+    expect(calls([callLine("Read", "a.ts", "10:00:01")])[0]).toMatchObject({
+      state: "running",
+      resultTime: null,
+    });
+    expect(calls([callLine("Read", "a.ts", "10:00:01")], false)[0]).toMatchObject({
+      state: "unknown",
+      resultTime: null,
+    });
+  });
+
+  it("does not stamp the time of a result line that closed nothing (break: a stray write)", () => {
+    // A log tail can open mid-stream on a result whose call line has scrolled off.
+    const got = calls([ok("10:00:00"), callLine("Read", "a.ts", "10:00:01")]);
+    expect(got.map((c) => c.resultTime)).toEqual([null]);
+  });
+
+  it("leaves the THINK/OUT pseudo-call unstamped: it has no result line to close it", () => {
+    const got = calls([
+      { tag: "THINK", text: "thinking", time: "10:00:00" },
+      callLine("Read", "a.ts", "10:00:01"),
+      ok("10:00:02"),
+    ]);
+    expect(got[0]).toMatchObject({ tool: "model", state: "unknown", resultTime: null });
+  });
+
+  it("holds the co-variance the beat property rests on: done-or-failed IFF a result time (A2)", () => {
+    // Break: setting `state` on the result line but `resultTime` on the NEXT call line would
+    // pass every assertion above on a tidy log and desynchronise on a superseded call.
+    const lines: LogLine[] = [];
+    for (const fixture of [BUSY, BUSIEST, FAILING, FAILED_CALL]) lines.push(...fixture.lines);
+    const got = calls(lines, false);
+    expect(got.length).toBeGreaterThan(20);
+    for (const c of got) {
+      const closed = c.state === "done" || c.state === "failed";
+      expect({ id: c.id, closed, stamped: c.resultTime !== null }).toEqual({
+        id: c.id,
+        closed,
+        stamped: closed,
+      });
+    }
+    // Non-vacuous: the corpus really does contain both.
+    expect(got.some((c) => c.resultTime !== null)).toBe(true);
+    expect(got.some((c) => c.resultTime === null)).toBe(true);
   });
 });

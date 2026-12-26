@@ -21,9 +21,10 @@ import subprocess
 import time
 from pathlib import Path
 
-from tests.repo_paths import REPO_ROOT
+from _pytest.pathlib import get_lock_path
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 
-REAPER = REPO_ROOT / ".lefthook" / "scripts" / "pytest-temp-reap.sh"
+REAPER = OWN_CHECKOUT_ROOT / ".lefthook" / "scripts" / "pytest-temp-reap.sh"
 
 
 def _reap(tmp_root: Path, stale_minutes: int = 30) -> subprocess.CompletedProcess[str]:
@@ -125,16 +126,21 @@ def test_a_finished_default_basetemp_is_reaped(tmp_path: Path) -> None:
     assert "reaped 1 finished pytest basetemp" in result.stdout
 
 
-def test_the_basetemp_pytest_is_writing_now_is_left_alone(tmp_path: Path) -> None:
-    live = _default_basetemp(tmp_path, 1059)
-    finished = _default_basetemp(tmp_path, 1058)
-    (tmp_path / "pytest-of-someone" / "current").symlink_to(live)
+def test_every_live_runs_basetemp_is_left_alone_and_a_dead_ones_is_not(tmp_path: Path) -> None:
+    """Several runs share the parent; `pytest-current` names only the newest."""
+    older, newer, dead = (_default_basetemp(tmp_path, number) for number in (7, 8, 9))
+    ended = subprocess.Popen(["true"])
+    ended.wait()
+    for root, owner in ((older, os.getpid()), (newer, os.getpid()), (dead, ended.pid)):
+        get_lock_path(root).write_text(str(owner))
+        os.utime(root, (0, 0))
+    (tmp_path / "pytest-of-someone" / "pytest-current").symlink_to(newer)
 
-    result = _reap_all(tmp_path)
+    assert _reap_all(tmp_path).returncode == 0
 
-    assert result.returncode == 0, result.stderr
-    assert (live / "test_one0" / "big.db").exists(), "pytest's `current` run must survive"
-    assert not finished.exists()
+    assert (older / "test_one0" / "big.db").exists(), "an older run still in progress"
+    assert (newer / "test_one0" / "big.db").exists()
+    assert not dead.exists()
 
 
 def test_a_recent_default_basetemp_is_kept(tmp_path: Path) -> None:

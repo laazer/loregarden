@@ -57,7 +57,6 @@ module.exports = {
     "\\.(png|jpg|jpeg|gif|webp|svg)$": "<rootDir>/src/test/fileMock.ts",
     "^react-markdown$": "<rootDir>/src/test/reactMarkdownMock.tsx",
     "^remark-gfm$": "<rootDir>/src/test/remarkGfmMock.ts",
-    "^pixi\\.js$": "<rootDir>/src/test/pixiMock.ts",
     "^@xterm/(xterm|addon-fit)$": "<rootDir>/src/test/xtermMock.ts",
     "^@xyflow/react$": "<rootDir>/src/test/xyflowMock.tsx",
     // d3 v3 packages ship ESM only, which this transform leaves alone; their

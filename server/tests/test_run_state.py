@@ -567,13 +567,13 @@ def test_no_module_writes_run_status_directly():
 
 #: Every module that set a run's status before it was routed here, less those that
 #: stopped writing it: `bridge_scope_reroute` reports a scope denial to
-#: `complete_run` now (lg-workflow-integrity-3266).
+#: `complete_run` now (lg-workflow-integrity-3266), and the Home and branch chat
+#: reapers end a cut-off run through `chat_turn_resume.settle_cut_off_reply`.
 ROUTED_WRITERS = {
     "agents/executors/bridge_cards.py",
     "agents/executors/permission_bridge.py",
     "services/agent_turn_runner.py",
-    "services/baxter_chat_run_service.py",
-    "services/branch_triage_run_service.py",
+    "services/chat_turn_resume.py",
     "services/integration_merge_agent.py",
     "services/orchestration.py",
     "services/runs/run_resupervise.py",

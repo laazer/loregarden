@@ -1,5 +1,5 @@
 /**
- * The five recorded Hive run fixtures (lg-hive-office-2784, S8), and what each is for.
+ * The six recorded Hive run fixtures (lg-hive-office-2784, S8), and what each is for.
  *
  * Recorded from the live database and from a real Claude payload by
  * `server/tests/test_hive_run_fixtures.py`, which also fails when a committed file goes stale.
@@ -15,6 +15,7 @@ import busy from "./fixtures/hive-runs/busy.json";
 import busiest from "./fixtures/hive-runs/busiest.json";
 import failedCall from "./fixtures/hive-runs/failed-call.json";
 import failing from "./fixtures/hive-runs/failing.json";
+import midnight from "./fixtures/hive-runs/midnight.json";
 import noCalls from "./fixtures/hive-runs/no-calls.json";
 
 import type { LogLine, RunLog } from "../api/runLogTypes";
@@ -42,8 +43,10 @@ export const FAILING = failing as HiveRunFixture;
 export const NO_CALLS = noCalls as HiveRunFixture;
 /** 16 calls and 16 results, 2 of them `result · failed`. The only source of a failed call. */
 export const FAILED_CALL = failedCall as HiveRunFixture;
+/** 360 lines, 150 calls; the clock rolls 23:59:45 -> 00:00:00 between lines 99 and 100 (R7). */
+export const MIDNIGHT = midnight as HiveRunFixture;
 
-export const HIVE_RUN_FIXTURES = { BUSY, BUSIEST, FAILING, NO_CALLS, FAILED_CALL } as const;
+export const HIVE_RUN_FIXTURES = { BUSY, BUSIEST, FAILING, NO_CALLS, FAILED_CALL, MIDNIGHT } as const;
 
 /** The fixture as the run-log endpoint serves it, for a test that mocks `api.runLog`. */
 export function asRunLog(fixture: HiveRunFixture, overrides: Partial<RunLog> = {}): RunLog {

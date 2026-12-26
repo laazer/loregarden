@@ -3,7 +3,7 @@
     LOREGARDEN_RECORD_FIXTURES=1 pytest tests/test_hive_run_fixtures.py   # write
     pytest tests/test_hive_run_fixtures.py                                # check
 
-Five fixtures in `client/src/test/fixtures/hive-runs/`, each carrying one run's `adapter`,
+Six fixtures in `client/src/test/fixtures/hive-runs/`, each carrying one run's `adapter`,
 `call_lines_expected`, `status`, `started_at` and log lines, so a jest test can replay a real log
 instead of three hand-written rows:
 
@@ -14,8 +14,9 @@ instead of three hand-written rows:
 | `failing.json`     | `fcc2a8a7` | a run-level failure — `ERR`/`FAIL` after 82 clean calls        |
 | `no-calls.json`    | `1866fb01` | a `cursor-agent` run: no call lines, and none expected        |
 | `failed-call.json` | payload    | the only source of a failed *call*; see below                 |
+| `midnight.json`    | `c2113a06` | a log crossing midnight: 23:59:45 -> 00:00:00 at lines 99-100 |
 
-Four of the five are read from `agent_runs` / `run_log_lines`. The fifth cannot be: every log line
+Five of the six are read from `agent_runs` / `run_log_lines`. The fifth cannot be: every log line
 in the database was written before S1a, so `is_error` was dropped and no historical log holds a
 `result · failed` line at all. It is derived instead from `fixtures/run_75d1f3_tool_calls.jsonl` —
 a verbatim trim of `data/run-logs/run_75d1f3-2cd98e21.out`, which still has the raw `is_error`
@@ -61,6 +62,7 @@ RECORDED_RUNS = {
     "busiest": "e38b0c24-93ee-4d6f-99fb-0f4a98d71b8b",
     "failing": "fcc2a8a7-9235-4c08-a5a6-da1a678845f4",
     "no-calls": "1866fb01-a1ca-4267-a83e-7c0bdd1b80f6",
+    "midnight": "c2113a06-c352-4172-b75d-28e5baf5d112",
 }
 
 #: The synthetic clock `failed-call.json`'s lines are stamped on, one second apart. The payload
@@ -95,6 +97,7 @@ EXPECTED_SHAPE = {
     "failing": (180, 82, 82, 0, "", False),
     "no-calls": (100, 0, 0, 0, "cursor", False),
     "failed-call": (32, 16, 16, 2, "claude", True),
+    "midnight": (360, 150, 150, 0, "claude", True),
 }
 
 

@@ -21,10 +21,10 @@ import time
 from pathlib import Path
 
 import pytest
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 from tests.worktree_helpers import git, make_repo
 
-SCRIPTS = REPO_ROOT / ".lefthook" / "scripts"
+SCRIPTS = OWN_CHECKOUT_ROOT / ".lefthook" / "scripts"
 COPIED = (
     "push-prerequisites.sh",
     "test-prerequisites.sh",
@@ -158,10 +158,8 @@ def test_the_same_selection_passes_once_installed(checkout):
 
 
 def test_a_run_that_will_be_the_full_suite_asks_for_the_client(checkout):
-    """Selector refuses to narrow, narrows to nothing, names a test that is not
-    there, or is told to run everything."""
-    assert checkout.check("server-tests", LOREGARDEN_FULL_TESTS="1").returncode == 1
-
+    """Selector refuses to narrow, narrows to nothing, or names a test that is not
+    there."""
     checkout.selects(("test_plain.py", PLAIN), exit_code=2)
     assert checkout.check("server-tests").returncode == 1
 
@@ -171,6 +169,28 @@ def test_a_run_that_will_be_the_full_suite_asks_for_the_client(checkout):
     checkout.selects(("test_plain.py", PLAIN))
     (checkout.root / "server/tests/test_plain.py").unlink()
     assert checkout.check("server-tests").returncode == 1
+
+
+def test_a_push_that_asks_for_the_full_suite_is_refused_before_it_queues(checkout):
+    """It cannot finish inside the push's time limit: 16 asked, none passed."""
+    checkout.install_client()
+
+    result = checkout.check("server-tests", LOREGARDEN_FULL_TESTS="1")
+
+    assert result.returncode == 1
+    assert "LOREGARDEN_FULL_TESTS is refused on a push" in result.stderr
+    assert "capacity-run.sh" in result.stderr
+
+
+def test_no_instruction_tells_an_agent_to_push_with_the_full_suite():
+    """The drive prompt did, and its threads obeyed (lg-machine-resource-3545)."""
+    told = [
+        path.relative_to(OWN_CHECKOUT_ROOT)
+        for pattern in ("server/loregarden/agents/**/*.py", "agent_context/**/*.md", "CLAUDE.md")
+        for path in OWN_CHECKOUT_ROOT.glob(pattern)
+        if "LOREGARDEN_FULL_TESTS" in path.read_text(encoding="utf-8")
+    ]
+    assert told == []
 
 
 def test_with_no_base_the_selector_samples_from_head_and_its_sample_decides(checkout):
@@ -481,7 +501,7 @@ def test_the_client_question_is_defined_in_exactly_one_place():
     the hook asks it. Replaces the earlier census, which asserted the opposite
     (that the hook names the helpers) and would hold a wrong answer in place.
     """
-    toolchain = (REPO_ROOT / "server/tests/toolchain.py").read_text(encoding="utf-8")
+    toolchain = (OWN_CHECKOUT_ROOT / "server/tests/toolchain.py").read_text(encoding="utf-8")
     selector = (SCRIPTS / SELECTOR).read_text(encoding="utf-8")
     hook = (SCRIPTS / "push-prerequisites.sh").read_text(encoding="utf-8")
 

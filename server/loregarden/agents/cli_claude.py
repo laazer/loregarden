@@ -29,6 +29,7 @@ from loregarden.config import settings
 from loregarden.models.domain import ChatSurface, CliAdapter
 from loregarden.models.domain.enums import CliTool
 from loregarden.models.domain.schemas import StudioAgentToolGrants
+from loregarden.services.cli_settings import DEFAULT_CHAT_CLAUDE_MODEL
 
 DEFAULT_CLAUDE_USER_PROMPT = (
     "Execute the Loregarden stage task described in the appended system prompt. "
@@ -365,14 +366,17 @@ def claude_triage_invocation(
 ) -> CliInvocation:
     """Claude's one-shot chat invocation — see ``build_triage_invocation``.
 
-    Falls back to `haiku` rather than the workspace pin: a chat turn is short and
-    latency-visible, and the caller has not asked for stage-grade reasoning.
+    Falls back to `DEFAULT_CHAT_CLAUDE_MODEL` when nothing named a model.
 
     This path runs with no permission bridge on the other end, so ``tool_flags``
     is the *only* thing that can constrain what the turn reaches — which is why
     the flags are threaded here as well as into the interactive builder.
     """
-    triage_model = os.environ.get("LOREGARDEN_TRIAGE_CLAUDE_MODEL", "").strip() or model or "haiku"
+    triage_model = (
+        os.environ.get("LOREGARDEN_TRIAGE_CLAUDE_MODEL", "").strip()
+        or model
+        or DEFAULT_CHAT_CLAUDE_MODEL
+    )
     argv = [cli_bin("claude", "LOREGARDEN_CLAUDE_BIN"), "-p"]
     if stream_json:
         # `--verbose` is required alongside stream-json for `-p`, and partial
@@ -425,7 +429,7 @@ def claude_triage_invocation(
         # differ. `record_usage` writes `invocation.model` as fact when the CLI
         # reported no usage event, and a turn killed before its `result` event
         # has nothing else — so this has to be what `append_model_flag` put in
-        # argv, including the `"haiku"` literal this builder chose itself.
+        # argv, including the default this builder chose itself.
         model=triage_model,
         effort=effort,
     )

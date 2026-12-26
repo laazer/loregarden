@@ -10,6 +10,9 @@
 import { MAP_PLACES, MAP_STATIONS, type MapPlaceId } from "../../../lib/hive/agentMap";
 import type { ToolActState } from "../../../lib/hive/toolActs";
 
+/** How often the map polls the ledger and each active run's log; the gallery's replay steps at it too. */
+export const POLL_MS = 2000;
+
 const RING_PLACES = new Set<MapPlaceId>(MAP_STATIONS.map((station) => station.id));
 const PLACE_LABEL = new Map<MapPlaceId, string>(MAP_PLACES.map((place) => [place.id, place.label]));
 

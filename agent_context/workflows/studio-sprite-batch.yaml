@@ -1,0 +1,277 @@
+slug: studio-sprite-batch
+name: Sprite batch
+description: Art workflow for one batch of sprite sheets. Brief, generate, automated checks, visual review,
+  operator approval, export. The deliverable is an approved sheet, so there is no test design and no code
+  review.
+stages:
+- exit_actions_enabled: false
+  exit_actions: []
+  key: brief
+  name: Brief
+  stage_type: agent
+  agent_id: ui-design-decision
+  skill_name: ''
+  optional: false
+  order: 1
+  terminal: false
+  skip_when: ''
+  classify_routes: []
+  parallel_agents: []
+  gate_commands: []
+  model: ''
+  required_evidence: []
+  required_inputs: []
+  checklist: []
+  stage_brief: 'Write the art brief for this batch and record it as acceptance criteria: for each character
+    or prop, its distinguishing silhouette and outfit, the exact animation and direction list, the frame
+    counts, and which approved references each sheet must be given. Read the locked STYLE.md and take
+    sizes from it; do not restate or change them. Each named character is a recognizable but altered pixel
+    likeness of the show character the operator''s document maps them to (init-hive-office-6 document
+    ''Source: Office × Severance sprite production workflow'', section 4; operator decision 2026-12-02):
+    take build, hair, skin tone, wardrobe and look from that character, name the inspiration in the character''s
+    criterion, and never invent a look the source does not support. Altered means renamed, with no logos
+    or trademarks. Only a subject with no inspiration (a temp, a prop) gets an original design. Before
+    generate draws anyone, ask the operator to confirm each character''s description with loregarden_ask_operator,
+    holding the gate. No new rooms. This stage draws nothing.'
+  timeout_seconds: 0
+  alternative_group: ''
+  agent_group: ''
+  agent_is_default: false
+  docker_footprint: none
+  docker_cpus: 0.0
+  docker_memory_mb: 0
+- exit_actions_enabled: false
+  exit_actions: []
+  key: generate
+  name: Generate
+  stage_type: agent
+  agent_id: sprite-artist
+  skill_name: ''
+  optional: false
+  order: 2
+  terminal: false
+  skip_when: ''
+  classify_routes: []
+  parallel_agents: []
+  gate_commands: []
+  model: ''
+  required_evidence: []
+  required_inputs: []
+  checklist: []
+  stage_brief: Produce every sheet the brief lists as a draft in the sprite library. Contact sheet and
+    preview come from the editor's own preview command.
+  timeout_seconds: 5400
+  alternative_group: ''
+  agent_group: ''
+  agent_is_default: false
+  docker_footprint: none
+  docker_cpus: 0.0
+  docker_memory_mb: 0
+- exit_actions_enabled: false
+  exit_actions: []
+  key: check
+  name: Automated checks
+  stage_type: agent
+  agent_id: static_qa
+  skill_name: ''
+  optional: false
+  order: 3
+  terminal: false
+  skip_when: ''
+  classify_routes: []
+  parallel_agents: []
+  gate_commands: []
+  model: ''
+  required_evidence: []
+  required_inputs: []
+  checklist: []
+  stage_brief: 'Run the sprite check over every draft in this batch and report its table verbatim. Reject
+    if any sheet fails. Structure only: cell grid, transparency measured from pixels, frame size, foot
+    anchor drift, height drift, blank or duplicate frames, palette size, file names and manifest. Do not
+    judge the art.'
+  timeout_seconds: 900
+  alternative_group: ''
+  agent_group: ''
+  agent_is_default: false
+  docker_footprint: none
+  docker_cpus: 0.0
+  docker_memory_mb: 0
+- exit_actions_enabled: false
+  exit_actions: []
+  key: visual-review
+  name: Visual review
+  stage_type: agent
+  agent_id: visual_qa
+  skill_name: ''
+  optional: false
+  order: 4
+  terminal: false
+  skip_when: ''
+  classify_routes: []
+  parallel_agents: []
+  gate_commands: []
+  model: ''
+  required_evidence: []
+  required_inputs: []
+  checklist: []
+  stage_brief: 'Judge the drafts, not the app. Look at the contact sheet, at each looping animation, and
+    at the in-office preview at the size the office renders. Nothing is launched: record the review with
+    surface=rendered_asset, no instance_template and no viewports, naming each sheet, loop and preview
+    you compared and the scale you viewed it at in compared_regions. Answer five questions per character:
+    same game as the office, same person in every frame and direction, correct perspective, readable at
+    actual size, and wearing what the ticket says. For the fifth, sample the pixels of each garment the
+    ticket''s criteria or STYLE.md name a colour for, with a script, and report the measured hex beside
+    the named colour; where style_lock.json gives that colour a hex and tolerance, the sheet must fall
+    inside it. A pass names what you saw or measured, never the criterion''s own words. If a read gives
+    you a description of an image instead of the image, say so and fail the stage: you cannot judge what
+    you have not seen. Reject with one specific correction per defect, naming sheet, row and frame. Check
+    mirrored pairs for asymmetric details that swap sides.'
+  timeout_seconds: 1800
+  alternative_group: ''
+  agent_group: ''
+  agent_is_default: false
+  docker_footprint: none
+  docker_cpus: 0.0
+  docker_memory_mb: 0
+  review_surface: rendered_asset
+- exit_actions_enabled: true
+  exit_actions:
+  - key: operator-sign-off
+    label: Approve this sprite batch
+    requirement:
+      kind: operator_judgment
+      decision_prompt: Approve these sheets for export into Hive.
+  key: approval
+  name: Approval
+  stage_type: agent
+  agent_id: ''
+  skill_name: ''
+  optional: false
+  order: 5
+  terminal: false
+  skip_when: ''
+  classify_routes: []
+  parallel_agents: []
+  gate_commands: []
+  model: ''
+  required_evidence: []
+  required_inputs: []
+  checklist:
+  - 'Open the contact sheet: is each character the same person in every frame?'
+  - 'Open the in-office preview at actual size: does it look like it belongs in this office?'
+  - 'Play each loop: do feet slide, or frames pop?'
+  - '{{ticket_intent}}'
+  stage_brief: ''
+  timeout_seconds: 0
+  alternative_group: ''
+  agent_group: ''
+  agent_is_default: false
+  docker_footprint: none
+  docker_cpus: 0.0
+  docker_memory_mb: 0
+- exit_actions_enabled: false
+  exit_actions: []
+  key: export
+  name: Export
+  stage_type: agent
+  agent_id: sprite-artist
+  skill_name: ''
+  optional: false
+  order: 6
+  terminal: false
+  skip_when: ''
+  classify_routes: []
+  parallel_agents: []
+  gate_commands: []
+  model: ''
+  required_evidence: []
+  required_inputs: []
+  checklist: []
+  stage_brief: Mark the approved versions, build the export bundle, run the check against the bundle itself,
+    and report its version and hash. Change nothing about the art.
+  timeout_seconds: 1200
+  alternative_group: ''
+  agent_group: ''
+  agent_is_default: false
+  docker_footprint: none
+  docker_cpus: 0.0
+  docker_memory_mb: 0
+- exit_actions_enabled: false
+  exit_actions: []
+  key: learning
+  name: Record learnings
+  stage_type: agent
+  agent_id: learning
+  skill_name: ''
+  optional: true
+  order: 7
+  terminal: false
+  skip_when: ''
+  classify_routes: []
+  parallel_agents: []
+  gate_commands: []
+  model: ''
+  required_evidence: []
+  required_inputs: []
+  checklist: []
+  stage_brief: ''
+  timeout_seconds: 0
+  alternative_group: ''
+  agent_group: ''
+  agent_is_default: false
+  docker_footprint: none
+  docker_cpus: 0.0
+  docker_memory_mb: 0
+- exit_actions_enabled: false
+  exit_actions: []
+  key: done
+  name: Done
+  stage_type: agent
+  agent_id: ''
+  skill_name: ''
+  optional: false
+  order: 8
+  terminal: true
+  skip_when: ''
+  classify_routes: []
+  parallel_agents: []
+  gate_commands: []
+  model: ''
+  required_evidence: []
+  required_inputs: []
+  checklist: []
+  stage_brief: ''
+  timeout_seconds: 0
+  alternative_group: ''
+  agent_group: ''
+  agent_is_default: false
+  docker_footprint: none
+  docker_cpus: 0.0
+  docker_memory_mb: 0
+transitions:
+- from: brief
+  to: generate
+- from: generate
+  to: check
+- from: check
+  to: visual-review
+  when: pass
+- from: check
+  to: generate
+  when: reject
+- from: visual-review
+  to: approval
+  when: pass
+- from: visual-review
+  to: generate
+  when: reject
+- from: approval
+  to: export
+  when: pass
+- from: approval
+  to: generate
+  when: reject
+- from: export
+  to: learning
+- from: learning
+  to: done

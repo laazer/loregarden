@@ -587,14 +587,20 @@ def test_a_runner_code_the_shell_cannot_represent_never_becomes_a_pass(
     assert PASSED not in _output(result)
 
 
-def test_a_runner_that_itself_exited_69_is_still_ran_and_failed(tmp_path) -> None:
-    """The two codes collide here — 69 is the runner's own and the judge's
-    `could_not_run` — so T-1's words are the only thing that separates them."""
+def test_a_runner_that_exits_69_with_a_real_count_is_could_not_run_not_failed(tmp_path) -> None:
+    """69 is not an ordinary runner code this suite happens to produce: it is the
+    one sentinel `unavailable_register._escalate` writes onto `session.exitstatus`,
+    and only when that session's own exitstatus is still 0 — a real test failure
+    is never overwritten (lg-code-knowledge-2714). So a runner that reports 69
+    alongside a real count is never a red suite in disguise; it is always "ran
+    clean, but an optional host tool this run demanded was absent," which is
+    exactly what `could_not_run` exists to say. The judge trusts the sentinel
+    rather than re-deriving a verdict the runner's own escalation already made."""
     result = _run_judge(tmp_path, exit_code=GATE_EX_UNAVAILABLE, count=412)
 
     assert result.returncode == GATE_EX_UNAVAILABLE, _output(result)
-    assert FAILED in _output(result)
-    assert UNAVAILABLE not in _output(result), "a red suite was reported as a collapsed one"
+    assert UNAVAILABLE in _output(result)
+    assert FAILED not in _output(result), "a could-not-run sentinel was reported as a red suite"
 
 
 def test_a_runner_that_itself_exited_1_is_not_reported_as_verified_nothing(tmp_path) -> None:
