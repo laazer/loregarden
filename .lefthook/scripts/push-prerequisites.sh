@@ -6,6 +6,11 @@
 # Holds no lease and runs no test. Asks only for what this push's suite will
 # use: the server suite needs client/node_modules when the tests it selects run
 # the TypeScript gates, and not otherwise.
+#
+# Also refuses LOREGARDEN_FULL_TESTS on a push of server code. The full suite
+# does not fit the wall limit a push runs under: of the 16 pushes that asked for
+# it up to 2026-12-26 none passed, 5 of them after the whole 30 minutes
+# (lg-machine-resource-3545).
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -24,7 +29,7 @@ ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 server_tests_need_client() {
   local base targets
   base="$(select_base "$ROOT")"
-  if [ -n "${LOREGARDEN_FULL_TESTS:-}" ] || [ -z "$base" ]; then
+  if [ -z "$base" ]; then
     return 0
   fi
   # Its reason for refusing to narrow is server-tests.sh's to print.
@@ -61,8 +66,23 @@ require_client_toolchain() {
   require_client_modules
 }
 
+refuse_full_suite() {
+  [ -n "${LOREGARDEN_FULL_TESTS:-}" ] || return 0
+  cat >&2 <<'EOF'
+pre-push: LOREGARDEN_FULL_TESTS is refused on a push: the full server suite does not fit the
+pre-push time limit, so the push would fail after holding this machine for up to 30 minutes.
+Push without it. CI and the merge queue run every test before anything lands.
+To test more first, commit, then run the area's own test files:
+  .lefthook/scripts/capacity-run.sh "<area> tests" --footprint heavy -- \
+    sh -c 'cd server && .venv/bin/pytest -n "$LOREGARDEN_CAPACITY_WORKERS" tests/test_<area>*.py'
+Files that pass on the committed tree are not run again by the push.
+EOF
+  exit 1
+}
+
 case "${1:-}" in
   server-tests)
+    refuse_full_suite
     resolve_server_runner
     if [ -x "$ROOT/client/node_modules/.bin/jest" ]; then
       exit 0 # installed: no need to spend the selection finding out

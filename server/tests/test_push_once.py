@@ -11,15 +11,17 @@ from __future__ import annotations
 
 import errno
 import os
+import signal
 import subprocess
 import sys
 import time
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 
-_SCRIPT = REPO_ROOT / ".lefthook" / "scripts" / "push_once.py"
+_SCRIPT = OWN_CHECKOUT_ROOT / ".lefthook" / "scripts" / "push_once.py"
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -311,3 +313,85 @@ def test_the_lock_is_in_the_git_common_directory_and_a_worktree_shares_it(clone:
         assert linked_repo == repo
     finally:
         os.chdir(here)
+
+
+# --- the suite ends with its push (lg-machine-resource-3542) ---------------------
+
+
+def _until(condition, what: str) -> None:
+    deadline = time.monotonic() + 60
+    while not condition():
+        assert time.monotonic() < deadline, what
+        time.sleep(0.05)
+
+
+def _gone(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    return False
+
+
+@pytest.fixture(name="hooked")
+def hooked_fixture(clone: Path) -> Iterator[Path]:
+    """``clone`` with an unpushed commit and a pre-push hook that runs a suite in a
+    process group of its own, as lefthook does, writing its pid to `suite.pid`."""
+    (clone / "b.txt").write_text("two\n")
+    _git(clone, "add", "b.txt")
+    _git(clone, "commit", "-m", "two")
+    hook = clone / ".git" / "hooks" / "pre-push"
+    suite = f"echo $$ >> '{clone}/suite.pid'; sleep 300 & wait"
+    run = [sys.executable, str(_SCRIPT), "server-tests", "--", "sh", "-c", suite]
+    hook.write_text(
+        f"#!{sys.executable}\n"
+        "import subprocess, sys\n"
+        f"sys.exit(subprocess.run({run!r}, start_new_session=True).returncode)\n"
+    )
+    hook.chmod(0o755)
+    yield clone
+    for pid in _suite_pids(clone):
+        if not _gone(pid):  # the fix failed; leave no suite behind on the machine
+            os.kill(pid, signal.SIGKILL)
+
+
+def _push(clone: Path) -> subprocess.Popen:
+    return subprocess.Popen(
+        ["git", "push", "origin", "main"],
+        cwd=clone,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        env={**os.environ, "LOREGARDEN_PUSH_WATCH_SECONDS": "0.05"},
+    )
+
+
+def _suite_pids(clone: Path) -> list[int]:
+    path = clone / "suite.pid"
+    return [int(line) for line in path.read_text().split()] if path.exists() else []
+
+
+def test_a_killed_push_takes_its_suite_with_it_and_frees_the_next_one(hooked: Path):
+    first = _push(hooked)
+    _until(lambda: _suite_pids(hooked), "the first push never started its suite")
+
+    first.send_signal(signal.SIGKILL)
+    first.wait(timeout=30)
+    _until(lambda: _gone(_suite_pids(hooked)[0]), "the suite outlived the push it ran for")
+
+    second = _push(hooked)
+    try:
+        _until(lambda: len(_suite_pids(hooked)) == 2, "the next push still waited on the lock")
+    finally:
+        second.kill()
+        second.wait(timeout=30)
+    _until(lambda: _gone(_suite_pids(hooked)[1]), "the second suite outlived its push")
+
+
+def test_a_suite_run_by_hand_has_no_push_to_die_with(clone: Path):
+    (clone / "b.txt").write_text("two\n")
+    _git(clone, "add", "b.txt")
+    _git(clone, "commit", "-m", "two")
+
+    done = _run(clone, "server-tests", "--", "sh", "-c", "echo RAN_THE_SUITE; exit 3")
+
+    assert (done.returncode, "RAN_THE_SUITE" in done.stdout) == (3, True)

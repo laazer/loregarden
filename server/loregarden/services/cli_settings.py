@@ -600,6 +600,13 @@ def resolve_claude_model(
 # shell commands, then fell back to hand-writing a LEARNINGS.md file).
 WEAK_MCP_CLAUDE_MODELS = ("haiku",)
 
+#: What a chat turn runs on when nothing names a model: no env, agent or workspace
+#: pin. It was `haiku`, so a workspace that set no model (loremaker) had its ticket
+#: threads driven by the model named above as too weak for the tools they exist to
+#: call: 13 turns on 4 tickets to 2026-12-24 guessed at the block, asked the
+#: operator what only a tool could answer, and named an unrelated PR as the fix.
+DEFAULT_CHAT_CLAUDE_MODEL = "sonnet"
+
 
 def weak_mcp_model_warning(model: str, adapter: str) -> str | None:
     """Return a warning if a claude agent that must drive MCP tools is pinned to a

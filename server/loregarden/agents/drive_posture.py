@@ -23,10 +23,21 @@ FIX_A_RED_CHECK = (
     "Fixing a red check: run the exact tests CI named, see them fail, fix, see them pass, "
     "then push. A change to setup many tests share (a `conftest.py`, a fixture, a test "
     "helper package, a script tests copy into a temp tree) reaches far past the files "
-    "pre-push samples: run the whole suite of that area before you push "
-    "(`LOREGARDEN_FULL_TESTS=1` on the push, or the suite under capacity-run). Push every "
+    "pre-push samples: commit, run that area's test files under capacity-run, then push "
+    "normally. A push never runs the full suite: CI and the merge queue do. Push every "
     "commit from the checkout you made it in before you end the turn, and say a fix is "
     "done only when the PR's new run is green."
+)
+
+#: How a tree's work reaches main. On 2026-12-26 a ticket thread hand-pushed
+#: `integration/lg-hive-office-2778` nine times over four hours; the publish it was
+#: waiting to make cuts from the local branch and never needed one of them.
+PUBLISH_A_TREE = (
+    "A tree's `integration/…` branch is local, and the server backs it up: never push it "
+    "yourself. Publish with loregarden_land_ticket on the tree's root, which cuts from the "
+    "local branch and opens or updates its PR. Fix a red PR of the tree on its "
+    "integration branch, then publish again. Before you start a push or a publish, look for "
+    "one already running for that branch, and wait on that one instead."
 )
 
 #: Moves no drive takes without the operator's yes. Decided by the operator on 2026-12-12.

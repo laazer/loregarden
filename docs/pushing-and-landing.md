@@ -27,7 +27,8 @@ How pushes are tested, how a PR lands, and what the dev server does after. CLAUD
   `LOREGARDEN_TEST_WALL_LIMIT_SECONDS` (default 1800) and fails, naming the slowest files and
   the tests still running (`wall_limit.py`). Test files that passed on the same committed tree in the last day,
   by hand or in an earlier push, are not run again (`pass_receipt.py`), so commit before the run
-  you want to count. `LOREGARDEN_FULL_TESTS=1` forces the full run;
+  you want to count. `LOREGARDEN_FULL_TESTS=1` on a push of server code is refused, because the full suite does
+  not fit that limit; to test more, run the area's files under `capacity-run.sh`, then push.
   `LOREGARDEN_TESTS_BASE=<ref>` asks what a given range would run.
 
 - **Land a PR through the merge queue, not `gh pr merge`.** `loregarden_enqueue_merge
