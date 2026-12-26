@@ -7,17 +7,22 @@ import { useSpriteLoadFailures } from "../../../lib/hive/spriteLoadFailures";
 export interface HiveSpritePanelProps {
   bundle: SpriteBundle;
   legacyCount: number;
-  /** This skin staffs its stations with named characters. */
-  hasNamedCast: boolean;
+  /**
+   * This floor DRAWS named characters: the skin declares a named cast (manifest
+   * `hasNamedCast`) AND at least one character resolved to a sprite. Not the manifest
+   * flag on its own — a skin that declares a cast whose sprites all resolved to nothing
+   * draws role portraits, and the panel should say so.
+   */
+  drawsNamedCast: boolean;
 }
 
 /**
- * Why there are no named characters. Gated on the skin's own declaration, not on
+ * Why there are no named characters. Gated on whether the floor draws a named cast, not on
  * `legacyCount === 0`, which cannot tell "this skin has no named cast" from "the bundle
  * covers every character" (D6).
  */
-function CastLine({ legacyCount, hasNamedCast }: { legacyCount: number; hasNamedCast: boolean }) {
-  if (!hasNamedCast) {
+function CastLine({ legacyCount, drawsNamedCast }: { legacyCount: number; drawsNamedCast: boolean }) {
+  if (!drawsNamedCast) {
     return <p>This skin has no named cast — every agent is drawn as its role portrait.</p>;
   }
   return <p>{legacyCount} characters use their legacy sprite</p>;
@@ -102,7 +107,7 @@ function SubstitutionList({ bundle }: { bundle: SpriteBundle }) {
 export function HiveSpritePanel({
   bundle,
   legacyCount,
-  hasNamedCast,
+  drawsNamedCast,
 }: HiveSpritePanelProps): ReactNode {
   return (
     <section className="hive-sprite-panel" aria-label="Sprites">
@@ -110,7 +115,7 @@ export function HiveSpritePanel({
       <BundleLine bundle={bundle} />
       <FailureList />
       <SubstitutionList bundle={bundle} />
-      <CastLine legacyCount={legacyCount} hasNamedCast={hasNamedCast} />
+      <CastLine legacyCount={legacyCount} drawsNamedCast={drawsNamedCast} />
     </section>
   );
 }

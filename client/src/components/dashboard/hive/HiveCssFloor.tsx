@@ -336,7 +336,7 @@ export function HiveCssFloor({ model, speedMultiplier = 1 }: HiveCssFloorProps) 
         <HiveSpritePanel
           bundle={HIVE_SPRITE_BUNDLE}
           legacyCount={legacyCount}
-          hasNamedCast={drawsNamedCast}
+          drawsNamedCast={drawsNamedCast}
         />
       ) : null}
     </div>

@@ -29,6 +29,16 @@ function bundleCovering(characterId: string): SpriteBundle {
   return parseSpriteBundle(raw, EXAMPLE_URLS);
 }
 
+/** The same bundle with `idle` stripped, leaving only the `walk` animation. */
+function bundleCoveringWithoutIdle(characterId: string): SpriteBundle {
+  const raw = JSON.parse(fs.readFileSync(EXAMPLE_MANIFEST_PATH, "utf-8"));
+  raw.characters[0].id = characterId;
+  raw.characters[0].animations = raw.characters[0].animations.filter(
+    (a: { name: string }) => a.name !== "idle",
+  );
+  return parseSpriteBundle(raw, EXAMPLE_URLS);
+}
+
 /**
  * `hasNamedCast` is the manifest flag this ticket adds (spec R3). Read through a narrow
  * accessor rather than the type, so this file type-checks both before the field exists and
@@ -155,6 +165,26 @@ describe("hasNamedCast gates the named cast, not legacyCast (C11, R3)", () => {
         expect(sprites.character[other]).toBeUndefined();
       }
     }
+  });
+
+  it("returns a bundle sprite for a covered character whose bundle has no idle pose", () => {
+    // C11 says "every character that bundle covers", and `walk` is a required animation a
+    // bundle may ship without `idle`: ANIMATION_FALLBACK (spriteBundle/fallback.ts) maps
+    // walk/typing/reading/carry_folder/handoff -> idle and gives `idle` no fallback of its
+    // own, and sprite_bundle.v1.schema.json requires no animation by name. characterSprite
+    // then takes its `legacyPath ? legacy : null` tail, and with the 13 cast PNGs deleted
+    // that is null — so resolveSkinSprites drops the character entirely and the floor
+    // paints a generic role portrait. Exactly the silent "the bundle landed and drew
+    // nothing" regression C11 exists to prevent, for the half hasNamedCast did not cover.
+    const covered = "pam";
+    const bundle = bundleCoveringWithoutIdle(covered);
+    expect(Object.keys(bundle.characters)).toContain(covered);
+    expect(bundle.characters[covered].animations.idle).toBeUndefined();
+
+    const sprites = resolveSkinSprites("officeplace", bundle);
+
+    expect(sprites.character[covered]).toBeDefined();
+    expect(sprites.character[covered]).toMatchObject({ kind: "bundle" });
   });
 
   it("draws no named cast for a skin that declares none, even with a covering bundle", () => {

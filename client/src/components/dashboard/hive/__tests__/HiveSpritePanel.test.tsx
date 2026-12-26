@@ -25,13 +25,14 @@ const EXAMPLE_URLS: Record<string, string> = {
 const NO_NAMED_CAST = "This skin has no named cast — every agent is drawn as its role portrait.";
 
 /**
- * `hasNamedCast` is the prop this ticket adds (D6). Built through a cast so this file
- * type-checks before the prop exists and after; the rendered copy is what is asserted.
+ * `drawsNamedCast` is the prop this ticket adds (D6): this floor DRAWS a named cast, which
+ * is the manifest flag AND at least one character resolving. Built through a cast so this
+ * file type-checks before the prop exists and after; the rendered copy is what is asserted.
  */
 function panelProps(props: {
   bundle: SpriteBundle;
   legacyCount: number;
-  hasNamedCast: boolean;
+  drawsNamedCast: boolean;
 }): HiveSpritePanelProps {
   return props as unknown as HiveSpritePanelProps;
 }
@@ -44,7 +45,7 @@ describe("HiveSpritePanel (R8 D2/D3/D7/D8/D10)", () => {
   it("renders verbatim D8 empty-state copy with no warning/magenta styling when bundle is null", () => {
     const { container } = render(
       <HiveSpritePanel
-        {...panelProps({ bundle: HIVE_SPRITE_BUNDLE, legacyCount: 13, hasNamedCast: true })}
+        {...panelProps({ bundle: HIVE_SPRITE_BUNDLE, legacyCount: 13, drawsNamedCast: true })}
       />,
     );
 
@@ -64,7 +65,7 @@ describe("HiveSpritePanel (R8 D2/D3/D7/D8/D10)", () => {
     const bundle = parseSpriteBundle(raw, EXAMPLE_URLS);
     reportSpriteLoadFailure("pam", "/assets/pam.png", { isDev: false });
 
-    render(<HiveSpritePanel {...panelProps({ bundle, legacyCount: 12, hasNamedCast: true })} />);
+    render(<HiveSpritePanel {...panelProps({ bundle, legacyCount: 12, drawsNamedCast: true })} />);
 
     const section = screen.getByRole("region", { name: "Sprites" });
     expect(section).toHaveTextContent(
@@ -92,7 +93,7 @@ describe("HiveSpritePanel (R8 D2/D3/D7/D8/D10)", () => {
     const raw = JSON.parse(fs.readFileSync(EXAMPLE_MANIFEST_PATH, "utf-8"));
     const bundle = parseSpriteBundle(raw, EXAMPLE_URLS);
 
-    render(<HiveSpritePanel {...panelProps({ bundle, legacyCount: 12, hasNamedCast: true })} />);
+    render(<HiveSpritePanel {...panelProps({ bundle, legacyCount: 12, drawsNamedCast: true })} />);
 
     const section = screen.getByRole("region", { name: "Sprites" });
     expect(section).not.toHaveAttribute("tabindex");
@@ -120,7 +121,7 @@ describe("HiveSpritePanel (R8 D2/D3/D7/D8/D10)", () => {
 
     render(
       <HiveSpritePanel
-        {...panelProps({ bundle: HIVE_SPRITE_BUNDLE, legacyCount: 13, hasNamedCast: true })}
+        {...panelProps({ bundle: HIVE_SPRITE_BUNDLE, legacyCount: 13, drawsNamedCast: true })}
       />,
     );
 
@@ -143,12 +144,12 @@ describe("HiveSpritePanel — the no-named-cast sentence (C10, D6)", () => {
    * THE TRAP D6 names. `legacyCount` is computed from `sprites.character`, which is empty
    * for officeplace after the 13 cast PNGs go — so the panel would read "0 characters use
    * their legacy sprite", which is true and indistinguishable from "the bundle covers every
-   * character". The sentence must be gated on `hasNamedCast`, not on `legacyCount === 0`.
+   * character". The sentence must be gated on `drawsNamedCast`, not on `legacyCount === 0`.
    */
   it("says it verbatim for a skin with no named cast", () => {
     render(
       <HiveSpritePanel
-        {...panelProps({ bundle: HIVE_SPRITE_BUNDLE, legacyCount: 0, hasNamedCast: false })}
+        {...panelProps({ bundle: HIVE_SPRITE_BUNDLE, legacyCount: 0, drawsNamedCast: false })}
       />,
     );
     const section = screen.getByRole("region", { name: "Sprites" });
@@ -161,7 +162,7 @@ describe("HiveSpritePanel — the no-named-cast sentence (C10, D6)", () => {
     // apart, so it is the one that kills the wrong gate.
     render(
       <HiveSpritePanel
-        {...panelProps({ bundle: HIVE_SPRITE_BUNDLE, legacyCount: 0, hasNamedCast: true })}
+        {...panelProps({ bundle: HIVE_SPRITE_BUNDLE, legacyCount: 0, drawsNamedCast: true })}
       />,
     );
     const section = screen.getByRole("region", { name: "Sprites" });
@@ -170,16 +171,16 @@ describe("HiveSpritePanel — the no-named-cast sentence (C10, D6)", () => {
   });
 
   it("does not print both sentences at once", () => {
-    for (const hasNamedCast of [true, false]) {
+    for (const drawsNamedCast of [true, false]) {
       const { unmount } = render(
         <HiveSpritePanel
-          {...panelProps({ bundle: HIVE_SPRITE_BUNDLE, legacyCount: 3, hasNamedCast })}
+          {...panelProps({ bundle: HIVE_SPRITE_BUNDLE, legacyCount: 3, drawsNamedCast })}
         />,
       );
       const section = screen.getByRole("region", { name: "Sprites" });
       const saysNoCast = section.textContent?.includes(NO_NAMED_CAST) ?? false;
       const saysLegacy = section.textContent?.includes("characters use their legacy sprite") ?? false;
-      expect([saysNoCast, saysLegacy]).toEqual(hasNamedCast ? [false, true] : [true, false]);
+      expect([saysNoCast, saysLegacy]).toEqual(drawsNamedCast ? [false, true] : [true, false]);
       unmount();
     }
   });

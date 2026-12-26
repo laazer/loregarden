@@ -8,7 +8,7 @@ import { HIVE_SKIN_IDS, HIVE_STATION_IDS } from "./skins";
 import { HIVE_MANIFESTS } from "./manifests";
 import { HIVE_SPRITE_URL_MAP } from "./spriteUrlMap";
 import { HIVE_SPRITE_BUNDLE, bundleCharacterFor } from "./spriteBundle";
-import { resolveAnimation } from "./spriteBundle/fallback";
+import { resolveStandingPose } from "./spriteBundle/fallback";
 import type { SpritePoint, SpriteRect, SpriteBundle } from "./spriteBundle/types";
 
 /** A named character's sprite: a bundle standing pose, or its one-PNG legacy sprite. */
@@ -70,15 +70,21 @@ function resolveDeclared(
 }
 
 /**
- * A character the bundle draws with an idle pose gets its standing frame (idle, south, frame 0,
- * through the stated direction fallback); every other one keeps exactly its legacy PNG.
+ * A character the bundle covers gets its standing frame (`resolveStandingPose`: idle south
+ * frame 0 where the bundle ships idle, else its first drawable animation); every other one
+ * keeps exactly its legacy PNG.
+ *
+ * The pose is NOT required to be `idle`. A bundle may ship walk-only — the schema requires
+ * no animation by name — and with the 13 legacy cast PNGs deleted, dropping such a
+ * character here would leave it off the floor entirely, drawn as a generic role portrait
+ * with nothing reporting it (lg-hive-office-2786).
  */
 function characterSprite(id: HiveCharacterId, legacyPath: string | undefined, bundle: SpriteBundle): HiveCharacterSprite | null {
   const legacyUrl = legacyPath ? resolveAssetUrl(legacyPath) : null;
   const character = bundleCharacterFor(id, bundle);
-  const idle = character ? resolveAnimation(character, "idle", "south") : null;
-  if (character && idle && idle.animation === "idle") {
-    const { sheetUrl, frames, mirrored } = idle.direction;
+  const standing = character ? resolveStandingPose(character, bundle.requiredAnimations) : null;
+  if (character && standing) {
+    const { sheetUrl, frames, mirrored } = standing.direction;
     return {
       kind: "bundle",
       standing: { sheetUrl, rect: frames[0].rect, footAnchor: character.footAnchor, mirrored },

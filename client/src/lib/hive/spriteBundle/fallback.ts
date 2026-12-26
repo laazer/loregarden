@@ -23,7 +23,12 @@ export const DIRECTION_ORDER: readonly HiveDirection[] = ["north", "east", "sout
 
 const MIRROR_OF: Partial<Record<HiveDirection, HiveDirection>> = { east: "west", west: "east" };
 
-/** What a substitution that cannot be resolved at all is drawn as. */
+/**
+ * What a character with no drawable animation at all is drawn as. Only that case: a
+ * character the bundle covers is drawn from its standing pose (`resolveStandingPose`),
+ * even when the animation asked for is absent, so labelling such a row "legacy sprite"
+ * would name a PNG that no longer exists (lg-hive-office-2786).
+ */
 export const LEGACY_SPRITE_LABEL = "legacy sprite";
 
 export interface ResolvedAnimation {
@@ -93,8 +98,40 @@ export function resolveAnimation(
   };
 }
 
-function drawnAs(resolved: ResolvedAnimation | null, wanted: HiveDirection): string | null {
-  if (!resolved) return LEGACY_SPRITE_LABEL;
+/**
+ * The frame a character stands in: `idle` where the bundle ships one, else the first
+ * drawable animation in the bundle's required order, else any animation it draws, by name.
+ *
+ * A bundle may legitimately ship without `idle` — `sprite_bundle.v1.schema.json` requires
+ * no animation by name, and ANIMATION_FALLBACK above maps every other required animation
+ * TO idle while giving idle no fallback of its own. A covered character that resolved to
+ * nothing would silently drop out of the floor's cast and be painted as a role portrait
+ * with nothing saying why (lg-hive-office-2786).
+ */
+export function resolveStandingPose(
+  character: BundleCharacterSprites,
+  requiredAnimations: readonly string[] = [],
+): ResolvedAnimation | null {
+  const names = ["idle", ...requiredAnimations, ...Object.keys(character.animations).sort()];
+  for (const name of names) {
+    const resolved = resolveAnimation(character, name, "south");
+    if (resolved) return resolved;
+  }
+  return null;
+}
+
+function drawnAs(
+  character: BundleCharacterSprites,
+  resolved: ResolvedAnimation | null,
+  wanted: HiveDirection,
+  requiredAnimations: readonly string[],
+): string | null {
+  if (!resolved) {
+    // Not "legacy sprite": the floor draws this character from its standing pose.
+    const standing = resolveStandingPose(character, requiredAnimations);
+    if (!standing) return LEGACY_SPRITE_LABEL;
+    return `${standing.animation} (${standing.direction.direction})`;
+  }
   const { substituted } = resolved;
   if (!substituted) return null;
   if (substituted.animation) return `${substituted.animation} (${substituted.direction ?? wanted})`;
@@ -109,7 +146,12 @@ export function listSpriteFallbacks(bundle: SpriteBundle): SpriteFallbackGroup[]
     const substitutions: SpriteSubstitution[] = [];
     for (const animation of bundle.requiredAnimations) {
       for (const direction of DIRECTION_ORDER) {
-        const label = drawnAs(resolveAnimation(character, animation, direction), direction);
+        const label = drawnAs(
+          character,
+          resolveAnimation(character, animation, direction),
+          direction,
+          bundle.requiredAnimations,
+        );
         if (label) substitutions.push({ animation, direction, drawnAs: label });
       }
     }
