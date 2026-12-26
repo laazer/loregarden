@@ -211,14 +211,11 @@ def test_the_slug_suites_ignore_the_repo_root_override(tmp_path: Path) -> None:
     )
 
 
-def _changed_test_modules() -> list[str]:
-    """The test modules this branch changed, repo-relative."""
-    base = existing_base_ref(OWN_CHECKOUT_ROOT)
+def _git_names(args: list[str]) -> list[str]:
+    """`git diff --name-only` under OWN_CHECKOUT_ROOT, or skip saying why."""
     env = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE")}
-    # branch-rule: a test module a branch adds must read the branch's own checkout, so the
-    # modules a branch changed are the ones this rule grades; it holds for every branch.
     proc = subprocess.run(
-        ["git", "diff", "--name-only", f"{base}...HEAD", "--", "server/tests"],
+        ["git", "diff", "--name-only", *args, "--", "server/tests"],
         cwd=str(OWN_CHECKOUT_ROOT),
         capture_output=True,
         text=True,
@@ -229,6 +226,23 @@ def _changed_test_modules() -> list[str]:
     return [line for line in proc.stdout.split() if line.endswith(".py")]
 
 
+def _changed_test_modules() -> list[str]:
+    """The test modules this branch changed, repo-relative.
+
+    Committed and not yet committed both count. This test is a registry check, so it
+    runs at pre-commit, where the module that breaks the rule is staged rather than
+    committed; grading only `base...HEAD` there would pass the commit and leave the
+    failure for CI's full suite nine minutes later, which is how the same assertion
+    went red four times (lg-workflow-integrity-3552).
+    """
+    base = existing_base_ref(OWN_CHECKOUT_ROOT)
+    # branch-rule: a test module a branch adds must read the branch's own checkout, so the
+    # modules a branch changed are the ones this rule grades; it holds for every branch.
+    changed = _git_names([f"{base}...HEAD"]) + _git_names(["HEAD"])
+    return sorted(set(changed))
+
+
+@pytest.mark.registry
 def test_a_changed_test_module_resolves_its_own_checkout_not_the_override() -> None:
     """A test module this branch touched must not reach the tree through REPO_ROOT.
 
