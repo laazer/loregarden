@@ -24,7 +24,7 @@ from loregarden.services import studio_workflow_validation
 from loregarden.services.studio_service import StudioService
 from loregarden.services.studio_workflow_validation import validate_stage_agent_ids
 from sqlmodel import Session
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 
 
 def _stages() -> list[StudioWorkflowStage]:
@@ -277,9 +277,9 @@ def _find_duplicate_validator_calls_in_source(source: str, label: str) -> list[s
 def _server_python_sources() -> list[tuple[str, str]]:
     sources: list[tuple[str, str]] = []
     for subdir in ("server/loregarden", "server/tests"):
-        base = REPO_ROOT / subdir
+        base = OWN_CHECKOUT_ROOT / subdir
         for path in sorted(base.rglob("*.py")):
-            rel = path.relative_to(REPO_ROOT).as_posix()
+            rel = path.relative_to(OWN_CHECKOUT_ROOT).as_posix()
             sources.append((rel, path.read_text(encoding="utf-8")))
     return sources
 
@@ -328,9 +328,9 @@ def validate_workflow_definition(session, stages, transitions):
 
 def _validate_workflow_definition_source_calls() -> set[str]:
     """The validators `validate_workflow_definition` actually calls, read from its source."""
-    source = (REPO_ROOT / "server/loregarden/services/studio_workflow_validation.py").read_text(
-        encoding="utf-8"
-    )
+    source = (
+        OWN_CHECKOUT_ROOT / "server/loregarden/services/studio_workflow_validation.py"
+    ).read_text(encoding="utf-8")
     tree = ast.parse(source, filename="studio_workflow_validation.py")
     for node in ast.walk(tree):
         if isinstance(node, ast.FunctionDef) and node.name == "validate_workflow_definition":
