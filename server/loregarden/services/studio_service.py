@@ -45,7 +45,6 @@ from loregarden.models.domain import (
     WorkflowTemplate,
     WorkflowTemplateVersion,
 )
-from loregarden.services.exit_actions import validate_against_catalog
 from loregarden.services.mcp_registry import registered_mcp_server_names
 from loregarden.services.skill_service import SkillService
 from loregarden.services.studio_agent_config import (
@@ -79,13 +78,8 @@ from loregarden.services.studio_workflow_validation import (
     available_skills,
     refuse_unconfirmed_stage_removal,
     validate_agent_groups,
-    validate_alternative_groups,
-    validate_classify_routes_are_selectable,
     validate_default_skill,
-    validate_has_terminal_stage,
-    validate_stage_agent_ids,
-    validate_stage_route_targets,
-    validate_stage_skill_names,
+    validate_workflow_definition,
 )
 from loregarden.services.workflow_service import WorkflowService
 from sqlmodel import Session, select
@@ -880,16 +874,8 @@ class StudioService:
         if self.session.exec(select(StudioWorkflow).where(StudioWorkflow.slug == slug)).first():
             raise ValueError(f"Studio workflow already exists: {slug}")
         stages = sorted(body.stages, key=lambda stage: stage.order)
-        validate_stage_agent_ids(self.session, stages)
-        validate_stage_route_targets(stages)
-        validate_classify_routes_are_selectable(stages)
-        validate_has_terminal_stage(stages)
-        validate_stage_skill_names(stages)
-        validate_alternative_groups(stages)
         transitions = body.transitions or _auto_transitions(stages)
-        validate_agent_groups(self.session, stages, transitions)
-        for stage in stages:
-            validate_against_catalog(stage.exit_actions)
+        validate_workflow_definition(self.session, stages, transitions)
         now = datetime.now(timezone.utc)
         workflow = StudioWorkflow(
             slug=slug,
@@ -918,12 +904,6 @@ class StudioService:
             workflow.description = body.description.strip()
         if body.stages is not None:
             stages = sorted(body.stages, key=lambda stage: stage.order)
-            validate_stage_agent_ids(self.session, stages)
-            validate_stage_route_targets(stages)
-            validate_classify_routes_are_selectable(stages)
-            validate_has_terminal_stage(stages)
-            validate_stage_skill_names(stages)
-            validate_alternative_groups(stages)
             # Editing a stage must not destroy hand-authored routes. This used to
             # regenerate a bare linear chain on every stage edit, silently dropping
             # every `when: reject` edge — the only thing that routes rework to the
@@ -936,9 +916,7 @@ class StudioService:
                 transitions = (
                     _prune_transitions(existing, stages) if existing else _auto_transitions(stages)
                 )
-            validate_agent_groups(self.session, stages, transitions)
-            for stage in stages:
-                validate_against_catalog(stage.exit_actions)
+            validate_workflow_definition(self.session, stages, transitions)
             workflow.stages_json = json.dumps([stage.model_dump() for stage in stages])
             workflow.transitions_json = json.dumps(transitions)
         elif body.transitions is not None:
@@ -988,18 +966,10 @@ class StudioService:
         stages = [_studio_stage_from(item) for item in json.loads(workflow.stages_json or "[]")]
         if not stages:
             raise ValueError("Workflow must have at least one stage")
-        validate_stage_agent_ids(self.session, stages)
-        validate_stage_route_targets(stages)
-        validate_classify_routes_are_selectable(stages)
-        validate_has_terminal_stage(stages)
-        validate_stage_skill_names(stages)
-        validate_alternative_groups(stages)
         transitions = json.loads(workflow.transitions_json or "[]")
         if not transitions:
             transitions = _auto_transitions(stages)
-        validate_agent_groups(self.session, stages, transitions)
-        for stage in stages:
-            validate_against_catalog(stage.exit_actions)
+        validate_workflow_definition(self.session, stages, transitions)
 
         published_slug = f"studio-{workflow.slug}"
         stage_defs: list[dict] = []

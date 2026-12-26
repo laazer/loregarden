@@ -20,17 +20,9 @@ from loregarden.models.domain import (
     Workspace,
 )
 from loregarden.models.domain.schemas import StudioWorkflowStage
-from loregarden.services.exit_actions import validate_against_catalog
 from loregarden.services.studio_routing import resolve_stage_execution
 from loregarden.services.studio_service import seed_builtin_agents
-from loregarden.services.studio_workflow_validation import (
-    validate_alternative_groups,
-    validate_classify_routes_are_selectable,
-    validate_has_terminal_stage,
-    validate_stage_agent_ids,
-    validate_stage_route_targets,
-    validate_stage_skill_names,
-)
+from loregarden.services.studio_workflow_validation import validate_workflow_definition
 from sqlmodel import Session, select
 from tests.factories import make_agent_run, make_orchestration_run
 from tests.template_move_helpers import (
@@ -72,14 +64,7 @@ def test_the_template_passes_every_check_a_studio_publish_runs(db_session: Sessi
     seed_builtin_agents(db_session)
     stages = [StudioWorkflowStage.model_validate(stage) for stage in STAGES]
 
-    validate_stage_agent_ids(db_session, stages)
-    validate_stage_route_targets(stages)
-    validate_classify_routes_are_selectable(stages)
-    validate_has_terminal_stage(stages)
-    validate_stage_skill_names(stages)
-    validate_alternative_groups(stages)
-    for stage in stages:
-        validate_against_catalog(stage.exit_actions)
+    validate_workflow_definition(db_session, stages, TRANSITIONS)
 
 
 def test_transitions_name_only_its_stages_and_every_judge_can_reject():
