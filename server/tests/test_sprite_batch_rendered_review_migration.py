@@ -48,18 +48,21 @@ def _stages(brief: str = BRIEF) -> list[dict]:
 
 @pytest.fixture
 def sprites(db_session: Session) -> Workspace:
-    existing = db_session.exec(
-        select(WorkflowTemplate).where(WorkflowTemplate.slug == TEMPLATE)
-    ).first()
-    assert existing is None, "the seeded database carries no studio template"
-    row = WorkflowTemplate(
-        slug=TEMPLATE,
-        name="Sprite batch",
-        stages_json=json.dumps(_stages()),
-        transitions_json="[]",
-        source_path=f"studio:{DRAFT}",
-        version=3,
-    )
+    # The seed ships this slug already declaring the rendered review; the
+    # migration's subject is the Studio-made row a live database holds instead,
+    # so the shipped row is reshaped into it (other seeded rows reference its id).
+    row = db_session.exec(select(WorkflowTemplate).where(WorkflowTemplate.slug == TEMPLATE)).one()
+    assert row.built_in
+    for version in db_session.exec(
+        select(WorkflowTemplateVersion).where(WorkflowTemplateVersion.template_id == row.id)
+    ).all():
+        db_session.delete(version)
+    row.name = "Sprite batch"
+    row.stages_json = json.dumps(_stages())
+    row.transitions_json = "[]"
+    row.source_path = f"studio:{DRAFT}"
+    row.built_in = False
+    row.version = 3
     db_session.add(row)
     db_session.commit()
     db_session.add(
