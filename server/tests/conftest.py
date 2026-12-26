@@ -56,7 +56,7 @@ from tests.db_templates import (
 )
 from tests.memory_guard import forbidden_memory_roots, reject_if_forbidden
 from tests.prod_shape_templates import ProdShapeTemplate, build_prod_shape_template
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 from tests.repo_templates import from_template, set_template_root, settle_template
 from tests.shared_builds import register as register_shared_builds
 from tests.slow_test_ceiling import register as register_slow_test_ceiling
@@ -78,10 +78,21 @@ os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
 write_lock_hold.REFUSE_SLOW_WORK = True
 
 _RECEIPTS = importlib.util.spec_from_file_location(
-    "pass_receipt", REPO_ROOT / ".lefthook" / "scripts" / "pass_receipt.py"
+    "pass_receipt", OWN_CHECKOUT_ROOT / ".lefthook" / "scripts" / "pass_receipt.py"
 )
 pass_receipt = importlib.util.module_from_spec(_RECEIPTS)
 _RECEIPTS.loader.exec_module(pass_receipt)
+
+# The optional-host-tool register: one fixture per tool (tmux, bash, ssh-keygen)
+# and the session hook that reports what could not run. Defined next door so
+# this file stays the wiring rather than the mechanism.
+from tests.unavailable_register import (  # noqa: E402,F401
+    needs_bash_fixture,
+    needs_ssh_keygen_fixture,
+    needs_tmux_fixture,
+    pytest_sessionfinish,
+    register_expect_mode,
+)
 
 
 def pytest_configure(config):
@@ -90,6 +101,9 @@ def pytest_configure(config):
     `task test:profile` sets it. The plugin records per-test setup/call/teardown
     seconds and prints the slowest; under xdist only the controller writes.
     """
+    # Before anything runs: a value expect mode cannot read is refused here
+    # rather than at the end of a session that already decided it was off.
+    register_expect_mode(config)
     pytest_profile.register(config, suite="server")
     register_slow_test_ceiling(config, INHERITED_SLOW_TESTS)
     # Names a cluster of timeout failures as one stalled runner rather than as N
@@ -102,7 +116,7 @@ def pytest_configure(config):
     # a full run that went on for another 28 minutes.
     os.environ.pop(PROGRESS_ENV, None)
     recorder = pass_receipt.recorder_for(
-        config, repo=REPO_ROOT, package=Path(loregarden.__file__).resolve()
+        config, repo=OWN_CHECKOUT_ROOT, package=Path(loregarden.__file__).resolve()
     )
     if recorder is not None:
         config.pluginmanager.register(recorder, "pass_receipt")
