@@ -39,9 +39,11 @@ const DELETED_PATHS: readonly string[] = [
 ];
 
 /**
- * R2 — the committed `.png` inventory this ticket leaves behind: 93 today minus the 40 above.
- * Spelled out rather than derived, so deleting a 41st file fails here instead of passing
- * quietly as "well, it isn't in the census either".
+ * R2 — the committed `.png` inventory the tree holds: 51 entries, spelled out rather than
+ * derived, so deleting a file that should have stayed fails here instead of passing quietly
+ * as "well, it isn't in the census either". lg-hive-office-3518 took the count from 53 to 51
+ * by removing two unlicensed images; they were pruned from this list, never added to
+ * DELETED_PATHS, which is lg-hive-office-2786's separate 40-file census.
  */
 const EXPECTED_REMAINING: readonly string[] = [
   ...["runeplace", "netplace", "starplace"].flatMap((skin) => [
@@ -53,19 +55,18 @@ const EXPECTED_REMAINING: readonly string[] = [
   ]),
   ...["worker", "planner", "implementer", "tester", "reviewer"].map((c) => `officeplace/agents/${c}.png`),
   "officeplace/floor-bg.png",
-  "officeplace/scenery.png",
-  "source/warcraft_sheet.png",
 ];
 
 /**
  * R5 site 5 — a committed image no live reference names is permitted only by being listed
- * here, with the reason. Deleting these two is lg-hive-office-3518; this ticket documents
- * them in ATTRIBUTION.md and deletes neither.
+ * here, with the reason. **Empty today**: lg-hive-office-3518 removed the last two permitted
+ * files, which makes site 5's orphan check absolute — every committed png must be named by
+ * one of reference sites 1-4. The mechanism stays declared because lg-hive-floor-2922
+ * reintroduces unused assets; a future entry is `"<skin>/<path>.png": "<why it is committed
+ * with no reference, and the ticket that removes it>"`, and the guard below checks both the
+ * reason and that the file is really on disk.
  */
-const DOCUMENTED_UNUSED: Readonly<Record<string, string>> = {
-  "officeplace/scenery.png": "the old baked bullpen bitmap, superseded by floor-bg.png — lg-hive-office-3518",
-  "source/warcraft_sheet.png": "third-party spritesheet, licence unknown, referenced by nothing — lg-hive-office-3518",
-};
+const DOCUMENTED_UNUSED: Readonly<Record<string, string>> = {};
 
 /**
  * R5 site 4 — a real import or re-export statement naming a path under the hive asset
@@ -190,6 +191,30 @@ describe("Hive asset inventory — the deletion census (C2, R2)", () => {
     expect(TREE.committedPngs).toEqual([...EXPECTED_REMAINING].sort());
   });
 
+  it("holds 51 remaining paths, each distinct, and shares none with the deletion census", () => {
+    // WEAKNESS THIS KILLS. "deletes nothing else" above compares the list to the disk, so
+    // the list and the disk can drift together: a third file removed from the tree and
+    // quietly pruned from EXPECTED_REMAINING passes it, and so does moving a path out of
+    // EXPECTED_REMAINING into DELETED_PATHS, which backdates this ticket's removals into
+    // lg-hive-office-2786's census (that census is pinned at 40 and is officeplace-only;
+    // a swap keeps the length). Pin the count the ticket states, and keep the two lists
+    // describing two different events.
+    expect(EXPECTED_REMAINING).toHaveLength(51);
+    expect(new Set(EXPECTED_REMAINING).size).toBe(EXPECTED_REMAINING.length);
+    expect(new Set(DELETED_PATHS).size).toBe(DELETED_PATHS.length);
+    expect(DELETED_PATHS.filter((rel) => !rel.startsWith("officeplace/")).sort()).toEqual([]);
+    expect(DELETED_PATHS.filter((rel) => EXPECTED_REMAINING.includes(rel)).sort()).toEqual([]);
+  });
+
+  it("commits no png outside the four skin directories", () => {
+    // WEAKNESS THIS KILLS. The remaining-inventory equality names paths, so it is quiet
+    // about SHAPE: a replacement third-party sheet dropped into a non-skin directory and
+    // added to EXPECTED_REMAINING would pass it. Every committed image belongs to a skin;
+    // the one directory that held neither is emptied by this ticket and git drops it.
+    const dirs = [...new Set(TREE.committedPngs.map((rel) => rel.split("/")[0]))].sort();
+    expect(dirs).toEqual(["netplace", "officeplace", "runeplace", "starplace"]);
+  });
+
   it("leaves no deleted path named in assets/hive/manifests/*.json", () => {
     const offenders = TREE.manifestJson.flatMap(({ file, paths }) =>
       paths.filter((p) => DELETED_PATHS.includes(p)).map((p) => `${file} → ${p}`),
@@ -251,12 +276,20 @@ describe("Hive asset inventory — no reference to a file that is not on disk (C
     expect(orphans).toEqual([]);
   });
 
-  it("names a reason for every documented unused file, and documents no file that is gone", () => {
-    // A permit list nobody prunes becomes the place dangling assets hide.
-    for (const [rel, reason] of Object.entries(DOCUMENTED_UNUSED)) {
-      expect(reason.trim().length).toBeGreaterThan(20);
-      expect(TREE.committedPngs).toContain(rel);
-    }
+  it("permits nothing today, and still checks a future permit's reason and target at any size", () => {
+    // WEAKNESS THIS KILLS. Both of this guard's assertions used to live inside
+    // `for (const [rel, reason] of Object.entries(DOCUMENTED_UNUSED))`. Emptied by
+    // lg-hive-office-3518, that loop body never runs: the test passes having examined
+    // nothing, which is indistinguishable from a test that looked and approved. Pinning
+    // the list empty is a real statement about the tree today — it is what makes site 5's
+    // orphan check absolute — and the per-entry checks are a filter-to-[] so they are a
+    // well-formed total assertion at zero entries and at a hundred.
+    expect(Object.keys(DOCUMENTED_UNUSED)).toEqual([]);
+    const malformed = Object.entries(DOCUMENTED_UNUSED)
+      .filter(([rel, reason]) => reason.trim().length <= 20 || !TREE.committedPngs.includes(rel))
+      .map(([rel, reason]) => `${rel} → ${JSON.stringify(reason)}`)
+      .sort();
+    expect(malformed).toEqual([]);
   });
 });
 
@@ -275,15 +308,6 @@ describe("Hive asset inventory — ATTRIBUTION.md, both directions (C1, C6, R1, 
     const matchers = ATTRIBUTION_ENTRIES.map((e) => globToRegExp(e.pattern));
     const undocumented = TREE.committedPngs.filter((rel) => !matchers.some((re) => re.test(rel)));
     expect(undocumented).toEqual([]);
-  });
-
-  it("documents source/warcraft_sheet.png and officeplace/scenery.png, which have no row today", () => {
-    // R1's named additions, and the live proof that the "every file is documented"
-    // direction above is not vacuous.
-    const matchers = ATTRIBUTION_ENTRIES.map((e) => globToRegExp(e.pattern));
-    for (const rel of ["source/warcraft_sheet.png", "officeplace/scenery.png"]) {
-      expect(matchers.filter((re) => re.test(rel))).not.toHaveLength(0);
-    }
   });
 
   it("accounts for each skin separately — no entry spans two asset directories", () => {
@@ -309,29 +333,56 @@ describe("Hive asset inventory — ATTRIBUTION.md, both directions (C1, C6, R1, 
     expect([...new Set(stale)].sort()).toEqual([]);
   });
 
-  it("states the real licence for officeplace/scenery.png — a LimeZu tile bake, not project art", () => {
-    // AC1 asks for "a source and a licence", which a WRONG row does not supply. scenery.png
-    // is written by `scripts/hive/bake_office_scenery.py`, which composites munder-difflin's
-    // `office-tileset.png` / `a5-office-floors-walls.png` / `interiors.png` — the same LimeZu
-    // tilesets, non-commercial only, whose 40 crops this ticket deleted. The image is a
-    // 544x352 = 34x22 bake at 16px tiles and visibly carries the deleted desk, chair,
-    // monitor, plant and vending props. Claiming it as "Generated for this project" asserts
-    // a licence this repository does not hold, in the public tree this ticket exists to clean.
-    const row = TREE.attribution
-      .split("\n")
-      .find((line) => line.includes("`scenery.png`") || line.includes("`officeplace/scenery.png`"));
-    expect(row).toBeDefined();
-    const text = (row as string).toLowerCase();
-    expect(text).toContain("limezu");
-    expect(text).toContain("non-commercial");
-    expect(text).not.toContain("generated for this project");
+  it("matches a real file in every committed skin and refuses a control in every one", () => {
+    // WEAKNESS THIS KILLS, and the replacement for the non-vacuity proof lg-hive-office-3518
+    // removed with the two files it named. "Covers every committed png" is also satisfied by
+    // a matcher that matches EVERYTHING, and "carries no stale entry" by one that matches
+    // NOTHING — the two directions go vacuous in opposite ways, and each hides the other's
+    // failure. So assert both ends, per skin, over a control set this test builds from the
+    // tree: for EVERY distinct `TREE.committedPngs` prefix — netplace, officeplace,
+    // runeplace, starplace — one real committed file that some matcher must reach, and one
+    // `<skin>/no-such-control-file.png` that none may. The per-skin sweep is the point:
+    // `globToRegExp` maps `*` to `[^/]*`, so a blanket `*.png` row is scoped to its own
+    // section's skin and reaches exactly that skin's control. Deriving a single control from
+    // `TREE.committedPngs[0]` would only ever test `netplace` (the list is sorted), leaving a
+    // blanket row in any other skin's table green — lg-hive-office-3548. The controls sit at
+    // a skin's root because the per-directory globs here are deliberate (`agents/*.png`
+    // speaks for every portrait), so the root is the one place no legitimate glob reaches —
+    // and a second control one level deeper, under a subdirectory the skin does not have, so
+    // a `*/*.png` row (blanket over every subdirectory, which a root-only control misses
+    // because `[^/]*` does not cross a slash) is caught by the same sweep. Two controls per
+    // skin, eight in all, and every one of them must be unreachable.
+    const matchers = ATTRIBUTION_ENTRIES.map((e) => globToRegExp(e.pattern));
+    const skins = [...new Set(TREE.committedPngs.map((rel) => rel.split("/")[0]))].sort();
+    expect(skins).toEqual(["netplace", "officeplace", "runeplace", "starplace"]);
+
+    const uncovered = skins
+      .map((skin) => TREE.committedPngs.find((rel) => rel.startsWith(`${skin}/`))!)
+      .filter((real) => !matchers.some((re) => re.test(real)));
+    expect(uncovered).toEqual([]);
+
+    const controls = skins.flatMap((skin) => [
+      `${skin}/no-such-control-file.png`,
+      `${skin}/no-such-control-dir/no-such-control-file.png`,
+    ]);
+    expect(TREE.committedPngs.filter((rel) => controls.includes(rel))).toEqual([]);
+    expect(controls.filter((c) => matchers.some((re) => re.test(c)))).toEqual([]);
   });
 
-  it("states a licence for the third-party spritesheet, explicitly as unknown", () => {
-    // AC1 permits "unknown" but not silence: the file is JPEG data under a .png name with
-    // no recorded source, and an entry that omits the licence column reads as licensed.
-    const section = TREE.attribution.slice(TREE.attribution.indexOf("warcraft_sheet.png"));
-    expect(section.slice(0, 400).toLowerCase()).toContain("unknown");
+  it("names no asset directory in a section heading the tree no longer holds", () => {
+    // WEAKNESS THIS KILLS. Both directions above read only backticked `.png` tokens, so a
+    // section whose TABLE was emptied while its `## … (`<dir>/`)` heading stayed survives
+    // every one of them — the document goes on claiming a directory that is gone, and the
+    // next file dropped there inherits a licence heading nobody wrote for it.
+    const headingScopes = TREE.attribution
+      .split("\n")
+      .map((line) => HEADING_RE.exec(line)?.[1])
+      .filter((scope): scope is string => Boolean(scope));
+    expect(headingScopes.length).toBeGreaterThan(0);
+    const empty = headingScopes
+      .filter((scope) => !TREE.committedPngs.some((rel) => rel.startsWith(`${scope}/`)))
+      .sort();
+    expect(empty).toEqual([]);
   });
 });
 
