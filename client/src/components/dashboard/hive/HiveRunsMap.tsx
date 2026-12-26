@@ -1,12 +1,13 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 
 import type { LogLine } from "../../../api/runLogTypes";
+import { FLIGHT_MS, REACT_MS, shownBeats, type Beat } from "../../../lib/hive/actBeats";
 import { FEED_ROWS, agentDisplayName, buildAgentMap, type MapAttempt } from "../../../lib/hive/agentMap";
 import { buildToolActs, type ToolAct, type ToolActsModel } from "../../../lib/hive/toolActs";
 import { Button } from "../../ui/Button";
 import "./HiveAgentMap.css";
-import { useHiveClock } from "./HiveClock";
-import { HiveMapPicture } from "./HiveMapPicture";
+import { useHiveClock, type HiveClockValue } from "./HiveClock";
+import { HiveMapPicture, type MapPulse } from "./HiveMapPicture";
 import {
   STATE_MARK,
   STATUS_NOW_LINE,
@@ -18,8 +19,19 @@ import {
 } from "./hiveMapText";
 
 const EMPTY_LINES: readonly LogLine[] = [];
-/** How long one pulse takes to cross a spoke; matches `hive-map-pulse` in the CSS. */
-const PULSE_MS = 900;
+/** The ledger prefix every act's motion anchor is filed under, as flyers use `flyer:`. */
+const ANCHOR_PREFIX = "actbeat|";
+/**
+ * The ledger prefix a run's FIRST observed log tail is filed under: the ids of the acts that
+ * log already held. A deliberately different prefix, because it is not an anchor and AC9's
+ * "no `actbeat|` key for an act no longer live" is a statement about anchors alone.
+ */
+const HISTORY_PREFIX = "actseen|";
+/**
+ * The anchor an act the map arrived to is filed under: every elapsed time measured from it is
+ * infinite, so no window of its envelope is ever open. History, not news.
+ */
+const BEFORE_THE_MAP = Number.NEGATIVE_INFINITY;
 /** The tail the server keeps, which is what a collapsed act's count is a count of. */
 const LOG_TAIL_LINES = 1000;
 
@@ -145,7 +157,7 @@ export function HiveRunsMap({ runs, onOpenRun, onModels }: HiveRunsMapProps) {
     [views],
   );
   const failedActs = acts.filter((act) => act.state === "failed");
-  const pulses = usePulses(views);
+  const pulses = usePulses(views, clock);
   const failedLogs = views.filter((view) => view.logFailed);
   const unknownRuns = views.filter((view) => !view.logPending && view.acts.activity === "unknown");
 
@@ -227,43 +239,131 @@ interface RunView {
   acts: ToolActsModel;
 }
 
-/** Acts that appeared since the last poll, each kept for one flight across its spoke. */
-function usePulses(views: readonly RunView[]): ToolAct[] {
-  const seenRef = useRef<Set<string> | null>(null);
-  const timersRef = useRef<number[]>([]);
-  const [pulses, setPulses] = useState<ToolAct[]>([]);
-  // One pulse per act, never one per call: a 40-call burst at one place is one journey, and
-  // forty would be the picture claiming journeys the agent never made. A desk act flies
-  // nothing — the desk is where the agent already sits.
-  const flying = views.flatMap((view) => view.acts.acts.filter((act) => isRingPlace(act.place)));
+/**
+ * Which acts are mid-motion, read from their beats at the injected clock.
+ *
+ * A beat's `at` is in the act's own LOG-derived base — `HH:MM:SS` anchored on `started_at`'s
+ * midnight, or the epoch for the 1,449 runs that have no `started_at` — so it is never
+ * compared with the clock. The act is ANCHORED instead, at the time it was first seen, and
+ * what is drawn is a function of how far the clock has moved since. That is what makes a
+ * throttled tab self-correct: a clock past the whole envelope draws nothing, rather than
+ * draining a queue of stranded timers.
+ *
+ * The anchor is WALL time (`clock.now()`), not scene time, and this is the one place on the
+ * Hive that differs from the floor. What the presence windows gate is a CSS keyframe, and
+ * `--hive-map-pulse-ms` runs for 900 ms of REAL time whatever the scene speed; measuring the
+ * windows in scene ms would pull the line off the spoke a quarter of the way across at 4x,
+ * and the provider carrying that speed sits above the view switch, so a map opened after the
+ * office floor was left fast inherits it (HiveSimulationPanel.tsx:189, uiStore `hiveSpeedIndex`).
+ * Scene time also STOPS while the tab is hidden (HiveClock.tsx re-rates to 0), so a flight
+ * interrupted by switching tabs would still be open ten minutes later and replay on return —
+ * the stranded pulse this ticket exists to remove (AC9, D6). Real time is what both the
+ * keyframe and the operator are on. The map is not speed-scaled, and this keeps it that way.
+ */
+function usePulses(views: readonly RunView[], clock: HiveClockValue): MapPulse[] {
+  const [, setFrame] = useState(0);
+  const now = clock.now();
 
+  forgetSpentKeys(clock, views);
+  // Every run's own history, recorded whether or not it has an act to draw this render: a run
+  // whose log has not arrived yet shows nothing, and that silence is exactly when the tail it
+  // is about to receive must be marked as history.
+  const history = recordArrivedTails(clock, views);
+
+  // One act per run at most (toolActs R3), and one pulse per act — never one per call: a
+  // 40-call burst at one place is one journey. A desk act flies nothing; the desk is where
+  // the agent already sits.
+  const live = views.flatMap((view) => {
+    const shown = shownBeats(view.acts);
+    return shown === null || !isRingPlace(shown.act.place) ? [] : [{ view, shown }];
+  });
+
+  const drawn: MapPulse[] = [];
+  const boundaries: number[] = [];
+  for (const { view, shown } of live) {
+    const init = history.get(view.runId)?.has(shown.act.id) ?? true ? BEFORE_THE_MAP : now;
+    const since = now - clock.firstSeen(ANCHOR_PREFIX + shown.act.id, init);
+    const windows = presenceWindows(shown.beats);
+    for (const [from, until] of windows) if (since < until) boundaries.push(since < from ? from - since : until - since);
+    const flying = windows[0] !== undefined && since >= windows[0][0] && since < windows[0][1];
+    const reacting = windows[1] !== undefined && since >= windows[1][0] && since < windows[1][1];
+    if (flying || reacting) drawn.push({ act: shown.act, landed: reacting });
+  }
+
+  // A scheduler, not a clock read: the re-render it causes asks the clock what is still drawn.
+  const nextMs = boundaries.length > 0 ? Math.min(...boundaries) : null;
   useEffect(() => {
-    const seen = seenRef.current;
-    if (seen === null) {
-      // The history already on screen is not news; only what arrives from now on flies.
-      seenRef.current = new Set(flying.map((act) => act.id));
-      return;
-    }
-    const fresh = flying.filter((act) => !seen.has(act.id));
-    if (fresh.length === 0) return;
-    for (const act of fresh) seen.add(act.id);
-    setPulses((current) => [...current, ...fresh]);
-    const freshIds = new Set(fresh.map((act) => act.id));
-    // Not this effect's cleanup: the next poll re-runs the effect long before a
-    // flight lands, and clearing the timer then would strand the pulse on screen.
-    timersRef.current.push(
-      window.setTimeout(() => {
-        setPulses((current) => current.filter((act) => !freshIds.has(act.id)));
-      }, PULSE_MS + 100),
-    );
-  }, [flying]);
+    if (nextMs === null) return undefined;
+    const timer = window.setTimeout(() => setFrame((n) => n + 1), Math.max(16, Math.ceil(nextMs)));
+    return () => window.clearTimeout(timer);
+  });
 
-  useEffect(() => {
-    const timers = timersRef.current;
-    return () => timers.forEach((t) => window.clearTimeout(t));
-  }, []);
+  return drawn;
+}
 
-  return pulses;
+/**
+ * Each run's history: the acts its FIRST non-pending log tail already held, which are not news
+ * however newly the view learned of them. A run still loading has no history yet and nothing
+ * of it is news either — the tail it is about to receive is the one being waited for.
+ *
+ * Keyed on the run's own log, never on a render count. The map's first render carries no lines
+ * at all — `HiveAgentMap` reads `r.data?.lines ?? EMPTY_LINES` while the run-log query is
+ * pending — so a render counter flips to "everything from here is news" before any tail has
+ * arrived, and the whole tail then flies as though it had just happened. Recorded in the
+ * ledger, which outlives a remount exactly as a flyer's first-seen time does.
+ */
+function recordArrivedTails(clock: HiveClockValue, views: readonly RunView[]): Map<string, Set<string>> {
+  const history = new Map<string, Set<string>>();
+  for (const view of views) {
+    if (view.logPending) continue;
+    history.set(view.runId, clock.recall(HISTORY_PREFIX + view.runId, () => new Set(view.acts.acts.map((a) => a.id))));
+  }
+  return history;
+}
+
+/**
+ * The offsets from an act's `walk-in` over which something is on screen: the flight, from
+ * walk-in to arrive, and a failed act's landed tint, from its reaction for `REACT_MS`. The
+ * work phase draws nothing — the station's own busy ring already says a call is open, and it
+ * stays model-driven so a live call is never blinked dark (design D2, answer (a)).
+ */
+function presenceWindows(list: readonly Beat[]): [number, number][] {
+  const start = list[0];
+  if (start === undefined) return [];
+  const windows: [number, number][] = [];
+  if (list.some((beat) => beat.beat === "arrive")) windows.push([0, FLIGHT_MS]);
+  const react = list.find((beat) => beat.beat === "react");
+  if (react !== undefined) {
+    const at = react.at - start.at;
+    // Index 1 is always the reaction, so an act with no flight left to draw cannot shift it.
+    if (windows.length === 0) windows.push([0, 0]);
+    windows.push([at, at + REACT_MS]);
+  }
+  return windows;
+}
+
+/**
+ * Drop every ledger key belonging to an act, or a run, the map no longer carries.
+ *
+ * An anchor is forgotten on the act's ABSENCE FROM THE RUN'S ACT LIST, as `HiveCssFloor`
+ * forgets a flyer absent from the model — never on "is it the shown act this instant". That
+ * distinction is the whole defect: `shownBeats` returns null for any non-active phase, and a
+ * run returning from `awaiting_permission` to `running` is routine (a person approves at their
+ * own pace), so forgetting on absence-from-shown would re-anchor a spent act at every approval
+ * and fly it again. An ENDED run is different: nothing on it is live, so its keys go (AC9).
+ */
+function forgetSpentKeys(clock: HiveClockValue, views: readonly RunView[]): void {
+  const liveActs = new Set<string>();
+  const liveRuns = new Set<string>();
+  for (const view of views) {
+    if (view.acts.phase === "ended") continue;
+    liveRuns.add(HISTORY_PREFIX + view.runId);
+    for (const act of view.acts.acts) liveActs.add(ANCHOR_PREFIX + act.id);
+  }
+  for (const key of clock.ledgerKeys()) {
+    if (key.startsWith(ANCHOR_PREFIX) && !liveActs.has(key)) clock.forget(key);
+    if (key.startsWith(HISTORY_PREFIX) && !liveRuns.has(key)) clock.forget(key);
+  }
 }
 
 /**
