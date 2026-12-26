@@ -2,6 +2,7 @@
 and the sprite-artist agent as built-in seeds (lg-hive-office-2779).
 """
 
+import copy
 import json
 from unittest.mock import patch
 
@@ -397,6 +398,22 @@ def test_seed_database_preserves_existing_studio_rows_and_version_pins(isolated_
         assert len(editor_versions) == 1
         assert len(artist_versions) == 1
 
+        # Break-pass: every assertion above is "unchanged", which a seed_database that
+        # did nothing at all would satisfy just as well. Prove both seeders really ran
+        # in this session and skipped these slugs because they already existed.
+        assert (
+            session.exec(select(WorkflowTemplate).where(WorkflowTemplate.slug == "spike")).first()
+            is not None
+        ), "seed_database seeded no built-in template: the skip above proves nothing"
+        seeded_builtin_agents = [
+            row.slug for row in session.exec(select(StudioAgent)).all() if row.built_in
+        ]
+        assert seeded_builtin_agents, (
+            "seed_builtin_agents created no built-in agent: the sprite-artist skip "
+            "above proves nothing"
+        )
+        assert SPRITE_ARTIST_SLUG not in seeded_builtin_agents
+
 
 # ---------------------------------------------------------------------------
 # AC3: Every reference resolves and Studio publish validators pass
@@ -438,6 +455,54 @@ def test_publish_validator_scan_catches_planted_unknown_agent_and_dangling_trans
             {"from": "approval", "to": "dangling-planted-stage", "when": "pass"}
         ]
         with pytest.raises(ValueError, match="dangling-planted-stage"):
+            _validate_template_graph(session, stages_raw, bad_transitions)
+
+
+def test_reference_scan_covers_routes_parallel_agents_skills_and_transition_sources(
+    isolated_db,
+):
+    """Break-pass: the planted-defect test above plants only a stage-level agent_id and a
+    dangling transition *target*. Four of the reference kinds AC3 names go unexercised, so
+    a scan that had stopped reading classify_routes, parallel_agents, skill_names or a
+    transition's `from` would report both templates clean and every AC3 test would pass.
+    """
+    with Session(isolated_db) as session:
+        seed_database(session)
+        tpl = session.exec(
+            select(WorkflowTemplate).where(WorkflowTemplate.slug == EDITOR_TDD_SLUG)
+        ).first()
+        assert tpl is not None, f"Missing seeded template '{EDITOR_TDD_SLUG}'"
+        stages_raw = json.loads(tpl.stages_json)
+        transitions = json.loads(tpl.transitions_json)
+        index = {stage["key"]: position for position, stage in enumerate(stages_raw)}
+
+        # The corpus really carries each reference kind: a scan over stages that had none
+        # of them would be vacuously clean.
+        assert stages_raw[index["implement"]].get("classify_routes")
+        assert stages_raw[index["review"]].get("parallel_agents")
+        assert any(stage.get("skill_name") for stage in stages_raw)
+        assert transitions
+
+        planted = [
+            ("classify_routes", "planted-route-agent"),
+            ("parallel_agents", "planted-parallel-agent"),
+            ("skill_name", "planted-unknown-skill"),
+        ]
+        for field, value in planted:
+            bad_stages = copy.deepcopy(stages_raw)
+            if field == "classify_routes":
+                bad_stages[index["implement"]]["classify_routes"][0]["agent_id"] = value
+            elif field == "parallel_agents":
+                bad_stages[index["review"]]["parallel_agents"][0]["agent_id"] = value
+            else:
+                bad_stages[index["plan"]]["skill_name"] = value
+            with pytest.raises(ValueError, match=value):
+                _validate_template_graph(session, bad_stages, transitions)
+
+        bad_transitions = list(transitions) + [
+            {"from": "planted-missing-source", "to": "done", "when": "pass"}
+        ]
+        with pytest.raises(ValueError, match="planted-missing-source"):
             _validate_template_graph(session, stages_raw, bad_transitions)
 
 
