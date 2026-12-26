@@ -16,7 +16,7 @@ from loregarden.services.stages.stage_report import (
     parse_stage_report,
     stage_report_artifact_content,
 )
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 
 
 def _wrap(payload: str) -> str:
@@ -354,7 +354,7 @@ def test_the_contract_schema_shows_the_field_it_asks_for():
     """The schema block listed four fields while the prose told agents to send a
     fifth. Whichever changes, they must not disagree again."""
 
-    module = REPO_ROOT / "agent_context/agents/common_assets/workflow_enforcement_v1.md"
+    module = OWN_CHECKOUT_ROOT / "agent_context/agents/common_assets/workflow_enforcement_v1.md"
     text = module.read_text(encoding="utf-8")
     schema_line = next(line for line in text.splitlines() if line.startswith('{"status":'))
     assert "unmet_criteria" in schema_line, "the schema omits a field the prose demands"
@@ -363,7 +363,7 @@ def test_the_contract_schema_shows_the_field_it_asks_for():
 def test_the_contract_schema_shows_the_waivers_sidecar():
     """136 R5. Producer waiver is StageReport.waivers; the contract schema must name it."""
 
-    module = REPO_ROOT / "agent_context/agents/common_assets/workflow_enforcement_v1.md"
+    module = OWN_CHECKOUT_ROOT / "agent_context/agents/common_assets/workflow_enforcement_v1.md"
     text = module.read_text(encoding="utf-8")
     schema_line = next(line for line in text.splitlines() if line.startswith('{"status":'))
     assert "waivers" in schema_line, "producer waiver sidecar is missing from the contract schema"
@@ -710,6 +710,21 @@ def test_a_blocked_kind_is_read_or_kept_as_written(written, kind, as_written):
 
     assert (report.blocked_kind, report.kind_as_written) == (kind, as_written)
     assert report.options == ["retry"]
+
+
+def test_environment_is_read_as_harness_not_thrown_away():
+    """An agent's `environment` is the harness kind under another name.
+
+    blob-sprite-studio-191 reported `environment` twice when Codex's sandbox
+    refused a nested `codex exec`. Both times the kind was discarded as
+    unknown, the message classified the block as `work`, and the
+    `HARNESS_BLOCKED` provider fallback -- which names this exact failure in
+    `ProviderUnavailableCause` -- never fired. Four tickets sat blocked for
+    23 days behind a wire that existed.
+    """
+    report = _blocked(blocked_kind=" Environment ")
+
+    assert (report.blocked_kind, report.kind_as_written) == (BlockKind.HARNESS, "")
 
 
 def test_unreadable_block_fields_cost_the_block_nothing():
