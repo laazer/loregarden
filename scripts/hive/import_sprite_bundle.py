@@ -25,6 +25,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
+from pydantic import BaseModel, ConfigDict, StrictInt, StrictStr, ValidationError
+
 DEFAULT_ROOT = Path(__file__).resolve().parents[2]
 MANIFEST_NAME = "manifest.json"
 FILE_PATH_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}/[a-z][a-z0-9_]{0,31}\.png$")
@@ -69,10 +71,70 @@ class RepoPaths:
         return self.bundle_ts.parent / "contract" / "schema"
 
 
+class BundleFileEntry(BaseModel):
+    """One entry of the manifest's `files` list, as the importer reads it."""
+
+    model_config = ConfigDict(extra="allow")
+
+    path: StrictStr
+    bytes: StrictInt
+    sha256: StrictStr
+
+
+class BundleDirection(BaseModel):
+    """A drawn direction carries a `file`; a mirrored one does not."""
+
+    model_config = ConfigDict(extra="allow")
+
+    file: StrictStr | None = None
+
+
+class BundleAnimation(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    directions: list[BundleDirection] = []
+
+
+class BundleCharacter(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    animations: list[BundleAnimation] = []
+
+
+class BundlePropState(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    file: StrictStr | None = None
+
+
+class BundleProp(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    states: list[BundlePropState] = []
+
+
+class BundleManifest(BaseModel):
+    """Only what the importer must read to check integrity.
+
+    `extra="allow"` on purpose: the contract in
+    client/src/lib/hive/spriteBundle/contract/schema is the whole shape, and the
+    client's parseSpriteBundle grades it. Restating it here would be a second
+    copy to keep in step.
+    """
+
+    model_config = ConfigDict(extra="allow")
+
+    schema_version: StrictInt
+    bundle_version: StrictStr
+    files: list[BundleFileEntry]
+    characters: list[BundleCharacter] = []
+    props: list[BundleProp] = []
+
+
 @dataclass(frozen=True)
 class ValidBundle:
     manifest_bytes: bytes
-    manifest: dict
+    manifest: BundleManifest
     files: dict[str, bytes]
     sha256: dict[str, str]
 
@@ -81,7 +143,8 @@ def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def load_manifest(bundle_dir: Path) -> tuple[bytes, dict]:
+def load_manifest(bundle_dir: Path) -> tuple[bytes, dict, BundleManifest]:
+    """Return the manifest's bytes, its raw body (bundle_version hashes it) and the model."""
     path = bundle_dir / MANIFEST_NAME
     if path.is_symlink():
         raise Refusal("symlink in bundle", MANIFEST_NAME)
@@ -89,45 +152,47 @@ def load_manifest(bundle_dir: Path) -> tuple[bytes, dict]:
         raise Refusal("manifest missing", path)
     raw = path.read_bytes()
     try:
-        manifest = json.loads(raw)
+        body = json.loads(raw)
     except (json.JSONDecodeError, UnicodeDecodeError) as exc:
         raise Refusal("manifest is not valid JSON", f"{path}: {exc}") from exc
-    if not isinstance(manifest, dict):
-        raise Refusal("manifest is not a JSON object", path)
-    return raw, manifest
+    try:
+        manifest = BundleManifest.model_validate(body)
+    except ValidationError as exc:
+        first = exc.errors()[0]
+        where = ".".join(str(part) for part in first["loc"]) or "manifest"
+        raise Refusal("manifest does not carry what an import needs", f"{where}: {first['msg']}") from exc
+    return raw, body, manifest
 
 
-def check_schema_version(manifest: dict, schema_dir: Path) -> None:
+def check_schema_version(manifest: BundleManifest, schema_dir: Path) -> None:
     lock_path = schema_dir / "schema_versions.lock.json"
     if not lock_path.is_file():
         raise Refusal("vendored schema lock missing", lock_path)
     lock = json.loads(lock_path.read_text(encoding="utf-8"))
-    version = manifest.get("schema_version")
-    if isinstance(version, bool) or not isinstance(version, int) or str(version) not in lock:
+    version = manifest.schema_version
+    if str(version) not in lock:
         raise Refusal("unknown schema_version", repr(version))
     schema_path = schema_dir / f"sprite_bundle.v{version}.schema.json"
     if not schema_path.is_file() or _sha256(schema_path.read_bytes()) != lock[str(version)]:
         raise Refusal("vendored schema does not match schema_versions.lock.json", schema_path)
 
 
-def expected_bundle_version(manifest: dict) -> str:
-    body = {key: value for key, value in manifest.items() if key != "bundle_version"}
-    canonical = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+def expected_bundle_version(body: dict) -> str:
+    rest = {key: value for key, value in body.items() if key != "bundle_version"}
+    canonical = json.dumps(rest, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
     return _sha256(canonical.encode("utf-8"))
 
 
-def check_bundle_version(manifest: dict) -> None:
-    expected = expected_bundle_version(manifest)
-    if manifest.get("bundle_version") != expected:
+def check_bundle_version(manifest: BundleManifest, body: dict) -> None:
+    expected = expected_bundle_version(body)
+    if manifest.bundle_version != expected:
         raise Refusal(
             "bundle_version does not match the manifest",
-            f"{manifest.get('bundle_version')!r} != {expected}",
+            f"{manifest.bundle_version!r} != {expected}",
         )
 
 
-def check_file_path(path: object) -> str:
-    if not isinstance(path, str):
-        raise Refusal("file path is not a string", repr(path))
+def check_file_path(path: str) -> str:
     pure = PurePosixPath(path)
     if pure.is_absolute():
         raise Refusal("absolute path in files", path)
@@ -138,22 +203,17 @@ def check_file_path(path: object) -> str:
     return path
 
 
-def listed_files(manifest: dict) -> dict[str, dict]:
-    files = manifest.get("files")
-    if not isinstance(files, list):
-        raise Refusal("files is not a list", type(files).__name__)
-    listed: dict[str, dict] = {}
-    for index, entry in enumerate(files):
-        if not isinstance(entry, dict):
-            raise Refusal("file entry is not an object", f"files[{index}]")
-        path = check_file_path(entry.get("path"))
+def listed_files(manifest: BundleManifest) -> dict[str, BundleFileEntry]:
+    listed: dict[str, BundleFileEntry] = {}
+    for entry in manifest.files:
+        path = check_file_path(entry.path)
         if path in listed:
             raise Refusal("file listed twice", path)
         listed[path] = entry
     return listed
 
 
-def read_listed_file(bundle_dir: Path, path: str, entry: dict) -> bytes:
+def read_listed_file(bundle_dir: Path, path: str, entry: BundleFileEntry) -> bytes:
     candidate = bundle_dir / path
     if candidate.parent.is_symlink() or candidate.is_symlink():
         raise Refusal("symlink in bundle", path)
@@ -162,14 +222,14 @@ def read_listed_file(bundle_dir: Path, path: str, entry: dict) -> bytes:
     if not candidate.resolve().is_relative_to(bundle_dir.resolve()):
         raise Refusal("file outside the bundle", path)
     data = candidate.read_bytes()
-    if entry.get("bytes") != len(data):
-        raise Refusal("bytes mismatch", f"{path}: manifest {entry.get('bytes')!r}, on disk {len(data)}")
-    if entry.get("sha256") != _sha256(data):
+    if entry.bytes != len(data):
+        raise Refusal("bytes mismatch", f"{path}: manifest {entry.bytes!r}, on disk {len(data)}")
+    if entry.sha256 != _sha256(data):
         raise Refusal("sha256 mismatch", path)
     return data
 
 
-def check_no_unlisted_files(bundle_dir: Path, listed: dict[str, dict]) -> None:
+def check_no_unlisted_files(bundle_dir: Path, listed: dict[str, BundleFileEntry]) -> None:
     for dirpath, dirnames, filenames in os.walk(bundle_dir):
         here = Path(dirpath)
         for name in [*dirnames, *filenames]:
@@ -181,23 +241,19 @@ def check_no_unlisted_files(bundle_dir: Path, listed: dict[str, dict]) -> None:
                 raise Refusal("unlisted file in bundle", rel)
 
 
-def _referenced_files(manifest: dict) -> Iterator[tuple[str, object]]:
-    def items(owner: object, key: str) -> list:
-        value = owner.get(key) if isinstance(owner, dict) else None
-        return value if isinstance(value, list) else []
-
-    for c, character in enumerate(items(manifest, "characters")):
-        for a, animation in enumerate(items(character, "animations")):
-            for d, direction in enumerate(items(animation, "directions")):
-                if isinstance(direction, dict) and "file" in direction:
-                    yield f"characters[{c}].animations[{a}].directions[{d}].file", direction["file"]
-    for p, prop in enumerate(items(manifest, "props")):
-        for s, state in enumerate(items(prop, "states")):
-            if isinstance(state, dict) and "file" in state:
-                yield f"props[{p}].states[{s}].file", state["file"]
+def _referenced_files(manifest: BundleManifest) -> Iterator[tuple[str, str]]:
+    for c, character in enumerate(manifest.characters):
+        for a, animation in enumerate(character.animations):
+            for d, direction in enumerate(animation.directions):
+                if direction.file is not None:
+                    yield f"characters[{c}].animations[{a}].directions[{d}].file", direction.file
+    for p, prop in enumerate(manifest.props):
+        for s, state in enumerate(prop.states):
+            if state.file is not None:
+                yield f"props[{p}].states[{s}].file", state.file
 
 
-def check_references(manifest: dict, listed: dict[str, dict]) -> None:
+def check_references(manifest: BundleManifest, listed: dict[str, BundleFileEntry]) -> None:
     for where, file in _referenced_files(manifest):
         if file not in listed:
             raise Refusal("manifest references an unlisted file", f"{file} at {where}")
@@ -206,14 +262,14 @@ def check_references(manifest: dict, listed: dict[str, dict]) -> None:
 def validate_bundle(bundle_dir: Path, paths: RepoPaths) -> ValidBundle:
     if not bundle_dir.is_dir():
         raise Refusal("bundle is not a directory", bundle_dir)
-    manifest_bytes, manifest = load_manifest(bundle_dir)
+    manifest_bytes, body, manifest = load_manifest(bundle_dir)
     check_schema_version(manifest, paths.schema_dir)
-    check_bundle_version(manifest)
+    check_bundle_version(manifest, body)
     listed = listed_files(manifest)
     check_no_unlisted_files(bundle_dir, listed)
     check_references(manifest, listed)
     files = {path: read_listed_file(bundle_dir, path, entry) for path, entry in listed.items()}
-    sha = {path: entry["sha256"] for path, entry in listed.items()}
+    sha = {path: entry.sha256 for path, entry in listed.items()}
     return ValidBundle(manifest_bytes=manifest_bytes, manifest=manifest, files=files, sha256=sha)
 
 
@@ -222,7 +278,7 @@ def render_bundle_ts(bundle: ValidBundle, paths: RepoPaths) -> str:
     ordered = sorted(bundle.files)
     lines = [
         GENERATED_HEADER,
-        f"// bundle {bundle.manifest['bundle_version']}\n",
+        f"// bundle {bundle.manifest.bundle_version}\n",
         TYPES_IMPORT,
         f'import manifest from "{base}/{MANIFEST_NAME}";\n',
         *(f'import file{i} from "{base}/{path}";\n' for i, path in enumerate(ordered)),
@@ -345,8 +401,8 @@ def main(argv: list[str] | None = None) -> int:
         print("installed the empty bundle: every character uses its legacy sprite")
     else:
         print(
-            f"imported {len(bundle.manifest.get('characters') or [])} characters, "
-            f"{len(bundle.files)} files, bundle {bundle.manifest['bundle_version'][:12]}"
+            f"imported {len(bundle.manifest.characters)} characters, "
+            f"{len(bundle.files)} files, bundle {bundle.manifest.bundle_version[:12]}"
         )
     return 0
 
