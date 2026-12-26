@@ -102,7 +102,7 @@
   stroke-linecap: round;
   stroke-dasharray: 10 110;
   stroke-dashoffset: 120;
-  animation: hive-map-pulse 0.9s var(--ease-out) forwards;
+  animation: hive-map-pulse var(--hive-map-pulse-ms) var(--ease-out) forwards;
 }
 
 .hive-map__pulse--memory {
@@ -111,6 +111,14 @@
 
 .hive-map__pulse--failed {
   stroke: var(--map-danger);
+}
+
+/* A failed act's landing: the crossing is over, so the tint is held still, not animated. */
+.hive-map__pulse--landed {
+  animation: none;
+  stroke-dasharray: 10 110;
+  stroke-dashoffset: 10;
+  opacity: 0.85;
 }
 
 @keyframes hive-map-pulse {

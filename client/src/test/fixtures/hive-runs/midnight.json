@@ -1,0 +1,1813 @@
+{
+  "run_id": "c2113a06-c352-4172-b75d-28e5baf5d112",
+  "run_code": "run_c6bf1b",
+  "agent_id": "backend_implementer",
+  "skill_name": "",
+  "stage_key": "implement",
+  "status": "succeeded",
+  "adapter": "claude",
+  "call_lines_expected": true,
+  "started_at": "2026-11-24T23:49:53.380566Z",
+  "lines": [
+    {
+      "time": "23:49:53",
+      "tag": "RUN",
+      "text": "backend_implementer invoked \u00b7 skill=\u2014"
+    },
+    {
+      "time": "23:49:53",
+      "tag": "CMD",
+      "text": "/Users/jacobbrandt/.local/bin/claude -p --verbose --include-partial-messages --output-format stream-json --permission-mode bypassPermissions --add-dir /Users/jacobbrandt/workspace/.worktrees/ticket-loregarden-lor-shared-groundwork-b0810945 --append-system-prompt-file /var/folders/bc/pdnl9kxd25v7s84c"
+    },
+    {
+      "time": "23:49:55",
+      "tag": "WARN",
+      "text": "Agent 'backend_implementer' declares adapter 'cursor', but the workspace's provider setting pins 'claude', so this run uses claude. Model: opus. To run this agent as declared, set the provider in this ticket's Model settings."
+    },
+    {
+      "time": "23:49:56",
+      "tag": "SYS",
+      "text": "transport \u00b7 tmux (session lg-run_c6bf1b-c2113a06)"
+    },
+    {
+      "time": "23:50:04",
+      "tag": "SYS",
+      "text": "session init \u00b7 claude-opus-5"
+    },
+    {
+      "time": "23:50:07",
+      "tag": "OUT",
+      "text": "I'll start by loading the ticket state."
+    },
+    {
+      "time": "23:50:08",
+      "tag": "TOOL",
+      "text": "call \u00b7 ToolSearch \u00b7 select:mcp__loregarden__loregarden_get_ticket,mcp__loregarden__loregarden_attach"
+    },
+    {
+      "time": "23:50:08",
+      "tag": "TOOL",
+      "text": "result\nmcp__loregarden__loregarden_get_ticket\nmcp__loregarden__loregarden_attach_evidence\nmcp__loregarden__loregarden_append_checkpoint\nmcp__loregarden__loregarden_write_handoff\nmcp__loregarden__loregarden_attach_artifact"
+    },
+    {
+      "time": "23:50:10",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 git log: List capacity package"
+    },
+    {
+      "time": "23:50:22",
+      "tag": "TOOL",
+      "text": "result\n5dcae36 test(capacity): the R8a cases the round-2 suite admitted\n94dd15b test(capacity): R8a \u2014 status() must say when the ledger was unreachable\ne8be01d feat(capacity): the extracted Docker capacity ledger\n__init__.py\n__pycache__\nboard.py\nceiling.py\nclaims.py\nclock.py\ndocker_source.py\nfile_store.py\nmemory_store.py\noutcomes.py\nprotocols.py\nrecords.py\nsettings.py\n      96 python/lore_eden/capacity/__init__.py\n     642 python/lore_eden/capacity/board.py\n     169 python/lore_eden/capacity/ceiling.py\n      77 python/lore_eden/capacity/claims.py\n      35 python/lore_eden/capacity/clock.py\n     128 python/lore_eden/capacity/docker_source.py\n     360 python/lore_eden/capacity/file_store.py\n     247 python/lore_eden/capacity/memory_store.py\n     146 python/lore_eden/capacity/outcomes.py\n     196 python/lore_eden/capacity/protocols.py\n     182 python/lore_eden/capacity/records.py\n      27 python/lore_eden/capacity/settings.py\n    2305 total"
+    },
+    {
+      "time": "23:50:25",
+      "tag": "OUT",
+      "text": "The package exists from the prior implement round; this round's gap is R8a. Let me confirm."
+    },
+    {
+      "time": "23:50:26",
+      "tag": "TOOL",
+      "text": "call \u00b7 mcp__loregarden__loregarden_get_ticket"
+    },
+    {
+      "time": "23:50:27",
+      "tag": "TOOL",
+      "text": "result\n{\n  \"ticket_id\": \"a81e351d-4b21-4713-afb1-2eece5c70c02\",\n  \"external_id\": \"lor-shared-groundwork-53\",\n  \"revision\": 26,\n  \"legacy_external_id\": \"lor-dockercap-1\",\n  \"state\": \"in_progress\",\n  \"workflow_stage_key\": \"implement\",\n  \"workflow_stage_status\": \"running\",\n  \"current_stage_agent\": \"backend_implementer\",\n  \"current_stage_shape\": \"implement: agent backend_implementer; 1 running now. start_stage (begin_external_stage from an external driver).\",\n  \"blocking_issues\": \"\",\n  \"active_orchestration\": {\n    \"id\": \"4f1abda2-7a44-4413-8e6f-c685383e7789\",\n    \"run_code\": \"orch_c98e37\",\n    \"status\": \"running\",\n    \"driver\": \"builtin_autopilot\",\n    \"current_stage_key\": \"plan\"\n  },\n  \"stages\": [\n    {\n      \"key\": \"plan\",\n      \"name\": \"Planning\",\n      \"status\": \"done\",\n      \"order\": 1,\n      \"agent_id\": \"planner\",\n      \"skill_name\": \"plan\",\n      \"optional\": false,\n      \"note\": \"\",\n      \"stage_type\": \"agent\",\n      \"agents\": [\n        {\n          \"agent_id\": \"planner\",\n          \"skill_name\": \"plan\"\n        }\n      ],\n      \"model\": \"\"\n    },\n    {\n      \"key\": \"context\",\n      \"name\": \"Context Gathering\",\n      \"status\": \"done\",\n      \"order\": 2,\n      \"agent_id\": \"retriever\",\n      \"skill_name\": \"\",\n      \"optional\": false,\n      \"note\": \"\",\n      \"stage_type\": \"agent\",\n      \"agents\": [\n        {\n          \"agent_id\": \"retriever\",\n          \"skill_name\": \"\"\n        }\n      ],\n      \"model\": \"\"\n    },\n    {\n      \"key\": \"ui-design\",\n      \"name\": \"UI Design\",\n      \"status\": \"done\",\n      \"order\": 3,\n      \"agent_id\": \"ui-design-decision\",\n      \"skill_name\": \"\",\n      \"optional\": false,\n      \"note\": \"\",\n      \"stage_type\": \"agent\",\n      \"agents\": [\n        {\n          \"agent_id\": \"ui-design-decision\",\n          \"skill_name\": \"\"\n        }\n      ],\n      \"model\": \"\"\n    },\n    {\n      \"key\": \"spec\",\n      \"name\": \"Specification\",\n      \"status\": \"done\",\n      \"order\": 4,\n      \"agent_id\": \"spec\",\n      \"skill_name\": \"\",\n      \"optional\": false,\n      \"note\": \"scop"
+    },
+    {
+      "time": "23:50:28",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 sed: Read outcomes.py result types"
+    },
+    {
+      "time": "23:50:30",
+      "tag": "TOOL",
+      "text": "result\n@property\n    def may_start(self) -> bool:\n        return self.outcome in (ClaimOutcome.GRANTED, ClaimOutcome.UNMETERED)\n\n    @property\n    def metered(self) -> bool:\n        return self.outcome is not ClaimOutcome.UNMETERED\n\n\n@dataclass(frozen=True)\nclass ReleaseResult:\n    released: bool\n    promoted: tuple[str, ...] = ()\n    missing: bool = False\n    unusable: bool = False\n    ledger_name: str = \"\"\n    ledger_error: str = \"\"\n\n\n@dataclass(frozen=True)\nclass RenewResult:\n    renewed: bool\n    expires_at: datetime | None = None\n    missing: bool = False\n    unusable: bool = False\n    ledger_name: str = \"\"\n    ledger_error: str = \"\"\n\n\n@dataclass(frozen=True)\nclass ReclaimedLease:\n    lease_id: str\n    holder_label: str\n    holder_pid: int | None\n    #: Reported, not policed. The ledger meters; it does not stop anything.\n    holder_alive: bool\n    compose_project: str\n    end_reason: EndReason\n\n\n@dataclass(frozen=True)\nclass ReclaimResult:\n    reclaimed: tuple[ReclaimedLease, ...] = ()\n    promoted: tuple[str, ...] = ()\n    unusable: bool = False\n    ledger_name: str = \"\"\n    ledger_error: str = \"\"\n\n\n@dataclass(frozen=True)\nclass PoolStatus:\n    \"\"\"The stored cache beside the sum over the records, so a leak is visible.\"\"\"\n\n    pool_id: str\n    held_cpus: float\n    held_memory_mb: int\n    held_count: int\n    lease_cpus: float\n    lease_memory_mb: int\n    lease_count: int\n    ceiling_cpus: float\n    ceiling_memory_mb: int\n    ceiling_leases: int\n    ceiling_source: CeilingOrigin\n\n    @property\n    def discrepancy_cpus(self) -> float:\n        return self.held_cpus - self.lease_cpus\n\n    @property\n    def discrepancy_memory_mb(self) -> int:\n        return self.held_memory_mb - self.lease_memory_mb\n\n    @property\n    def discrepancy_count(self) -> int:\n        return self.held_count - self.lease_count\n\n    @property\n    def reconciled(self) -> bool:\n        return (\n            abs(self.discrepancy_cpus) < 1e-9\n            and self.discrepancy_memory_mb == 0\n            an"
+    },
+    {
+      "time": "23:50:33",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 grep: Find status and _named in board.py"
+    },
+    {
+      "time": "23:50:36",
+      "tag": "TOOL",
+      "text": "result\n60:    LedgerUnavailable,\n115:        except LedgerUnavailable as exc:\n276:            raise LedgerUnavailable(\n364:        except LedgerUnavailable as exc:\n365:            name, message = self._named(exc)\n394:        except LedgerUnavailable as exc:\n395:            name, message = self._named(exc)\n443:        except LedgerUnavailable as exc:\n444:            name, message = self._named(exc)\n449:    def status(self) -> BoardStatus:\n486:        except LedgerUnavailable:\n517:    def _named(self, exc: LedgerUnavailable) -> tuple[str, str]:\n520:    def _unusable(self, claim: Claim, exc: LedgerUnavailable) -> Reservation:\n527:        name, message = self._named(exc)"
+    },
+    {
+      "time": "23:50:40",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 sed: Read status()"
+    },
+    {
+      "time": "23:50:42",
+      "tag": "TOOL",
+      "text": "result\n)\n            promoted = self.drain() if reclaimed else ()\n            return ReclaimResult(reclaimed=tuple(reclaimed), promoted=promoted)\n        except LedgerUnavailable as exc:\n            name, message = self._named(exc)\n            return ReclaimResult(unusable=True, ledger_name=name, ledger_error=message)\n\n    # -- reading the board -----------------------------------------------\n\n    def status(self) -> BoardStatus:\n        \"\"\"What is held, what is waiting, and what could not be read.\n\n        The one entry point that reports an unreadable record instead of\n        raising, so an operator can see a bad record without a grant being\n        attempted. It also reports the discrepancy between the stored totals\n        and the sum over the lease records, so a leak is visible rather than\n        mysterious.\n        \"\"\"\n        try:\n            scan = self._store.scan_leases()\n            pool_ids = list(self._settings.pool_ids)\n            pools = self._store.get_pools(pool_ids)\n            held = tuple(\n                sorted(\n                    (record for record in scan.records if record.status in OCCUPYING),\n                    key=lambda record: (record.position, record.lease_id),\n                )\n            )\n            waiting = tuple(\n                sorted(\n                    (\n                        record\n                        for record in scan.records\n                        if record.status is LeaseStatus.WAITING\n                    ),\n                    key=lambda record: (record.position, record.lease_id),\n                )\n            )\n            return BoardStatus(\n                pools=tuple(\n                    _pool_status(pools[pool_id], scan.records) for pool_id in pool_ids\n                ),\n                held=held,\n                waiting=waiting,\n                unreadable=scan.unreadable,\n            )\n        except LedgerUnavailable:\n            return BoardStatus()\n\n    def refresh_ceiling(self, pool_id: str) -> Ceiling:"
+    },
+    {
+      "time": "23:50:46",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 git show: Show R8a test commits"
+    },
+    {
+      "time": "23:50:49",
+      "tag": "TOOL",
+      "text": "result\ncommit 94dd15b05fe2f4348943a4390ed1257ae6b79f0a\nAuthor: laazer <jabrandt31@gmail.com>\nDate:   Tue Nov 24 18:12:39 2026 -0500\n\n    test(capacity): R8a \u2014 status() must say when the ledger was unreachable\n    \n    Five cases in TestStatusSaysWhenTheLedgerCouldNotBeReached, red at this\n    commit for exactly one missing thing: BoardStatus has no\n    unusable/ledger_name/ledger_error, so status() over an unreachable store\n    is indistinguishable from a healthy idle board.\n    \n    The guard case derives the board's public answer types from its own\n    return annotations rather than a hand list, so the next result type added\n    without the triple has to be dealt with here. Reservation is exempt and\n    says so: it reports through ClaimOutcome.LEDGER_UNREACHABLE.\n    \n    Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>\n\n python/tests/test_capacity_board.py | 96 +++++++++++++++++++++++++++++++++++++\n 1 file changed, 96 insertions(+)\n\ncommit 5dcae36acc4bc633d9504eda0064e349f623829e\nAuthor: laazer <jabrandt31@gmail.com>\nDate:   Tue Nov 24 18:36:17 2026 -0500\n\n    test(capacity): the R8a cases the round-2 suite admitted\n    \n    Five R8a cases were written at test design; four mutations of the minimal\n    implementation they describe survive them."
+    },
+    {
+      "time": "23:50:50",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 git show: Show round-2 R8a cases"
+    },
+    {
+      "time": "23:50:52",
+      "tag": "TOOL",
+      "text": "result\nExit code 1\n(eval):cd:1: no such file or directory: python"
+    },
+    {
+      "time": "23:50:55",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 git show: Show round-2 R8a test diff"
+    },
+    {
+      "time": "23:50:58",
+      "tag": "TOOL",
+      "text": "result\nAnd the generic guard: test_every_board_answer_can_say_the_ledger_was_unusable\n    asserts the triple is a *field*. A type can carry all three and the board can\n    never fill them in, which is R8a one layer down. These call every answering\n    entry point over a dead store and assert the triple is populated, with the\n    call map asserted complete against the board's own return annotations.\n    \n    Seven cases red at HEAD, each for the one missing attribute; all green under\n    the two-line implementation R8a describes, which was then reverted.\n    \n    Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>\n\ndiff --git a/python/tests/test_capacity_adversarial.py b/python/tests/test_capacity_adversarial.py\nindex 6fa53da..aa366ce 100644\n--- a/python/tests/test_capacity_adversarial.py\n+++ b/python/tests/test_capacity_adversarial.py\n@@ -38,6 +38,7 @@ conserved quantity, never a timing and never a winner.\n \n from __future__ import annotations\n \n+import typing\n from datetime import datetime, timedelta, timezone\n from typing import Any\n \n@@ -60,9 +61,11 @@ from lore_eden.capacity import (\n     LedgerUnavailable,\n     PoolCharge,\n     ProbeOutcome,\n+    Reservation,\n     UnusableLedgerPolicy,\n     resolve_ceiling,\n )\n+from lore_eden.capacity import outcomes as outcomes_module\n \n NOON = datetime(2026, 11, 24, 12, 0, tzinfo=timezone.utc)\n \n@@ -1169,3 +1172,227 @@ class TestALeaseIdIsNotTrustedAsAFilename:\n         assert len(records) == 2 or store.lease_path(\"a-b\") != store.lease_path(\"a/b\"), (\n             f\"two ids share one record: {records}\"\n         )\n+\n+\n+# ---- 8. the ledger that could not be reached, at every answer -----------\n+\n+\n+class _Dead:\n+    \"\"\"A store that raises ``LedgerUnavailable`` from every method.\n+\n+    Separate from ``test_capacity_board.UnreachableStore`` on purpose: this one\n+    is parametrised over *which* methods fail, which the board-file version\n+    cannot express.\n+    \"\"\"\n+\n+    LEDGER = \"the host board\"\n+    BOOM = \"the ledger file is on"
+    },
+    {
+      "time": "23:51:01",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 git show: Show round-1 R8a cases"
+    },
+    {
+      "time": "23:51:04",
+      "tag": "TOOL",
+      "text": "result\ndiff --git a/python/tests/test_capacity_board.py b/python/tests/test_capacity_board.py\nindex f0f6663..f592e34 100644\n--- a/python/tests/test_capacity_board.py\n+++ b/python/tests/test_capacity_board.py\n@@ -21,6 +21,7 @@ from __future__ import annotations\n \n import ast\n import threading\n+import typing\n from collections.abc import Iterator\n from datetime import datetime, timedelta, timezone\n from pathlib import Path\n@@ -40,8 +41,10 @@ from lore_eden.capacity import (\n     LeaseRecord,\n     LedgerUnavailable,\n     PoolRecord,\n+    Reservation,\n     UnusableLedgerPolicy,\n )\n+from lore_eden.capacity import outcomes as outcomes_module\n \n REPO = Path(__file__).resolve().parents[2]\n BOARD_MODULE = REPO / \"python\" / \"lore_eden\" / \"capacity\" / \"board.py\"\n@@ -645,6 +648,99 @@ class TestStatusReportsWhatItCannotRead:\n         assert (before.held_cpus, before.lease_cpus) == (1.0, 1.0)\n \n \n+class TestStatusSaysWhenTheLedgerCouldNotBeReached:\n+    \"\"\"R8a. AC8's rule \u2014 \"the board is down\" is never reported as a fact about\n+    the machine \u2014 held at the one entry point AC8's own wording did not reach.\n+\n+    ``status()`` keeps its no-raise behaviour; what changes is that the empty\n+    answer must be labelled. An operator polling \"is this machine busy?\" over a\n+    board that could not be read was previously told it was idle.\n+    \"\"\"\n+\n+    @pytest.fixture\n+    def down(self) -> CapacityBoard:\n+        return CapacityBoard(UnreachableStore(), settings=FOUR_SLOTS)\n+\n+    def test_status_still_does_not_raise(self, down) -> None:\n+        \"\"\"The reason ``status()`` swallows ``LedgerUnavailable`` at all. Kept.\"\"\"\n+        assert down.status() is not None\n+\n+    def test_it_says_the_ledger_was_unusable_and_names_it(self, down) -> None:\n+        answer = down.status()\n+\n+        assert answer.unusable is True\n+        assert answer.ledger_name == UnreachableStore.LEDGER\n+        assert UnreachableStore.BOOM in answer.ledger_error\n+\n+    def test_an_unreachable_board_is_not_reported_as_an_"
+    },
+    {
+      "time": "23:51:07",
+      "tag": "OUT",
+      "text": "Now let me run the R8a tests to see the current reds."
+    },
+    {
+      "time": "23:51:09",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 python: Run R8a tests"
+    },
+    {
+      "time": "23:51:25",
+      "tag": "TOOL",
+      "text": "result\n\"\"\"The same guard, from the other direction. Nothing in R8a says the\n        flag is derived per call rather than latched, and a latched flag is\n        indistinguishable until the mount returns.\"\"\"\n        store = _Dead(only=(\"scan_leases\",))\n        board = CapacityBoard(store, settings=FOUR_SLOTS)\n    \n>       assert board.status().unusable is True\n               ^^^^^^^^^^^^^^^^^^^^^^^\nE       AttributeError: 'BoardStatus' object has no attribute 'unusable'\n\ntests/test_capacity_adversarial.py:1396: AttributeError\n=========================== short test summary info ============================\nFAILED tests/test_capacity_board.py::TestStatusSaysWhenTheLedgerCouldNotBeReached::test_it_says_the_ledger_was_unusable_and_names_it\nFAILED tests/test_capacity_board.py::TestStatusSaysWhenTheLedgerCouldNotBeReached::test_an_unreachable_board_is_not_reported_as_an_idle_machine\nFAILED tests/test_capacity_board.py::TestStatusSaysWhenTheLedgerCouldNotBeReached::test_a_healthy_idle_board_is_not_labelled_unusable\nFAILED tests/test_capacity_board.py::TestStatusSaysWhenTheLedgerCouldNotBeReached::test_one_bad_record_and_a_board_that_is_gone_stay_distinguishable\nFAILED tests/test_capacity_board.py::TestStatusSaysWhenTheLedgerCouldNotBeReached::test_every_board_answer_can_say_the_ledger_was_unusable\nFAILED tests/test_capacity_adversarial.py::TestEveryAnswerOverADeadLedgerSaysSo::test_it_says_the_ledger_was_unusable_and_names_it[status]\nFAILED tests/test_capacity_adversarial.py::TestEveryAnswerOverADeadLedgerSaysSo::test_a_healthy_board_never_claims_the_ledger_was_unusable[status]\nFAILED tests/test_capacity_adversarial.py::TestStatusDoesNotDependOnWhichStoreCallFailed::test_either_failing_call_is_reported_as_an_unusable_ledger[scan_leases]\nFAILED tests/test_capacity_adversarial.py::TestStatusDoesNotDependOnWhichStoreCallFailed::test_either_failing_call_is_reported_as_an_unusable_ledger[get_pools]\nFAILED tests/test_capacity_adversarial.py::TestAnUnusableLedgerIsAlwaysNamed::test_an_unn"
+    },
+    {
+      "time": "23:51:30",
+      "tag": "OUT",
+      "text": "Twelve reds, matching the test-break checkpoint. Now the implementation."
+    },
+    {
+      "time": "23:51:38",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 python3: Add unusable triple to BoardStatus and fill status() arm"
+    },
+    {
+      "time": "23:51:40",
+      "tag": "TOOL",
+      "text": "result\nok"
+    },
+    {
+      "time": "23:51:44",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 python: Run board + adversarial suites"
+    },
+    {
+      "time": "23:51:49",
+      "tag": "TOOL",
+      "text": "result\n........................................................................ [ 42%]\n...sss..sss..sss....s....s....s....s....s....s....s....s....s....s...... [ 84%]\n...........................                                              [100%]\n152 passed, 19 skipped in 1.62s"
+    },
+    {
+      "time": "23:51:57",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 python3: Amend docstring and check gates"
+    },
+    {
+      "time": "23:51:59",
+      "tag": "TOOL",
+      "text": "result\nok\n     652 lore_eden/capacity/board.py\n     159 lore_eden/capacity/outcomes.py\n     104 lore_eden/store/__init__.py\n     915 total"
+    },
+    {
+      "time": "23:52:00",
+      "tag": "OUT",
+      "text": "Size gates still fine. Now the full set of tests this change reaches, plus ruff."
+    },
+    {
+      "time": "23:52:02",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 python: Full python suite and ruff"
+    },
+    {
+      "time": "23:53:33",
+      "tag": "TOOL",
+      "text": "result\n.venv/lib/python3.12/site-packages/fastapi/testclient.py:1\n  /Users/jacobbrandt/workspace/.worktrees/ticket-loregarden-lor-shared-groundwork-b0810945/python/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.\n    from starlette.testclient import TestClient as TestClient  # noqa\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n1613 passed, 111 skipped, 1 warning in 86.47s (0:01:26)\n--- ruff ---\nAll checks passed!"
+    },
+    {
+      "time": "23:53:38",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 grep: Find Postgres gating in conformance suite"
+    },
+    {
+      "time": "23:53:39",
+      "tag": "TOOL",
+      "text": "result\n69:POSTGRES_DSN_ENV = \"LORE_EDEN_TEST_POSTGRES_DSN\"\n70:REQUIRE_POSTGRES_ENV = \"LORE_EDEN_REQUIRE_POSTGRES\"\n195:        dsn = os.environ.get(POSTGRES_DSN_ENV, \"\")\n197:            if os.environ.get(REQUIRE_POSTGRES_ENV) == \"1\":\n199:                    f\"{REQUIRE_POSTGRES_ENV}=1 but {POSTGRES_DSN_ENV} is unset \u2014 the \"\n203:            pytest.skip(f\"set {POSTGRES_DSN_ENV} to run the Postgres pass\")\nModuleNotFoundError: No module named 'pytest_postgresql'"
+    },
+    {
+      "time": "23:53:43",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 ls: Look for an embedded postgres"
+    },
+    {
+      "time": "23:53:44",
+      "tag": "TOOL",
+      "text": "result\npsycopg_binary\npsycopg_binary-3.3.9.dist-info\n/opt/homebrew/bin/pg_ctl\n/opt/homebrew/bin/initdb\n/opt/homebrew/bin/postgres"
+    },
+    {
+      "time": "23:53:48",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 postgres: Check local postgres availability"
+    },
+    {
+      "time": "23:53:49",
+      "tag": "TOOL",
+      "text": "result\ndyld[96137]: Library not loaded: /opt/homebrew/opt/icu4c/lib/libicui18n.69.dylib\n  Referenced from: <082BCA53-1CF6-3F31-A423-D0D1E36B8007> /opt/homebrew/Cellar/postgresql/13.4/bin/postgres\n  Reason: tried: '/opt/homebrew/opt/icu4c/lib/libicui18n.69.dylib' (no such file), '/System/Volumes/Preboot/Cryptexes/OS/opt/homebrew/opt/icu4c/lib/libicui18n.69.dylib' (no such file), '/opt/homebrew/opt/icu4c/lib/libicui18n.69.dylib' (no such file), '/usr/local/lib/libicui18n.69.dylib' (no such file), '/usr/lib/libicui18n.69.dylib' (no such file, not in dyld cache), '/opt/homebrew/Cellar/icu4c@78/78.3/lib/libicui18n.69.dylib' (no such file), '/System/Volumes/Preboot/Cryptexes/OS/opt/homebrew/Cellar/icu4c@78/78.3/lib/libicui18n.69.dylib' (no such file), '/opt/homebrew/Cellar/icu4c@78/78.3/lib/libicui18n.69.dylib' (no such file), '/usr/local/lib/libicui18n.69.dylib' (no such file), '/usr/lib/libicui18n.69.dylib' (no such file, not in dyld cache)\n/tmp:5432 - no response\npsql: error: could not connect to server: No such file or directory\n\tIs the server running locally and accepting\n\tconnections on Unix domain socket \"/tmp/.s.PGSQL.5432\"?"
+    },
+    {
+      "time": "23:53:54",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 grep: Search for postgres setup docs"
+    },
+    {
+      "time": "23:53:57",
+      "tag": "TOOL",
+      "text": "result\n./python/pyproject.toml:65:postgres = [\n./.github/workflows/ci.yml:84:      postgres:\n./.github/workflows/ci.yml:85:        image: postgres:16\n./.github/workflows/ci.yml:113:          LORE_EDEN_TEST_POSTGRES_DSN: postgresql+psycopg://postgres:lore-eden@localhost:5432/lore_eden_test\n./.github/workflows/reusable-python.yml:39:      # Services are opt-in rather than always-on: starting postgres for a\n./.github/workflows/reusable-python.yml:41:      postgres:\n./.github/workflows/reusable-python.yml:67:      - name: Start postgres\n./.github/workflows/reusable-python.yml:68:        if: inputs.postgres\n./.github/workflows/reusable-python.yml:70:          docker run -d --name ci-postgres \\\n./.github/workflows/reusable-python.yml:71:            -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=test \\\n./.github/workflows/reusable-python.yml:72:            -p 5432:5432 postgres:16-alpine\n./.github/workflows/reusable-python.yml:77:            docker exec ci-postgres pg_isready -U postgres && break"
+    },
+    {
+      "time": "23:54:02",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 pip: List postgres-related packages"
+    },
+    {
+      "time": "23:54:06",
+      "tag": "TOOL",
+      "text": "result\npsycopg           3.3.9\npsycopg-binary    3.3.9"
+    },
+    {
+      "time": "23:54:08",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 pip: Install pgserver wheel"
+    },
+    {
+      "time": "23:54:09",
+      "tag": "TOOL",
+      "text": "result\nExit code 1\n(eval):cd:1: no such file or directory: python"
+    },
+    {
+      "time": "23:54:12",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 pip: Install pgserver wheel"
+    },
+    {
+      "time": "23:54:20",
+      "tag": "TOOL",
+      "text": "result\nInstalling collected packages: psutil, fasteners, pgserver\n\nSuccessfully installed fasteners-0.20 pgserver-0.1.4 psutil-7.2.2"
+    },
+    {
+      "time": "23:54:25",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 cat: Start embedded postgres"
+    },
+    {
+      "time": "23:54:37",
+      "tag": "TOOL",
+      "text": "result\npostgresql://postgres:@/postgres?host=/private/tmp/lore_eden_pgdata_r8a\n                                                      version                                                       \n--------------------------------------------------------------------------------------------------------------------\n PostgreSQL 16.2 on x86_64-apple-darwin21.6.0, compiled by Apple clang version 14.0.0 (clang-1400.0.29.202), 64-bit\n(1 row)"
+    },
+    {
+      "time": "23:54:42",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 echo: Run no-DSN guard"
+    },
+    {
+      "time": "23:54:59",
+      "tag": "TOOL",
+      "text": "result\n=== guard: REQUIRE=1 with DSN unset (must FAIL) ===\nERROR tests/test_capacity_store_conformance.py::TestTheSqlStoreIsPortableRatherThanReasonedAbout::test_construction_is_refused_below_the_sqlite_floor[postgres]\nERROR tests/test_capacity_store_conformance.py::TestTheSqlStoreIsPortableRatherThanReasonedAbout::test_the_appended_migration_is_guarded_and_re_runnable[postgres]\nERROR tests/test_capacity_store_conformance.py::TestTheSqlStoreIsPortableRatherThanReasonedAbout::test_the_capacity_tables_are_creatable_on_this_dialect[postgres]\n101 passed, 9 skipped, 26 errors in 10.82s"
+    },
+    {
+      "time": "23:55:01",
+      "tag": "OUT",
+      "text": "The guard fires. Now the real Postgres pass."
+    },
+    {
+      "time": "23:55:03",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 export: Run Postgres conformance pass"
+    },
+    {
+      "time": "23:55:20",
+      "tag": "TOOL",
+      "text": "result\nERROR tests/test_capacity_store_conformance.py::TestPoolTotalsAreACacheAndLeasesAreTheTruth::test_a_claim_that_should_fit_is_granted_after_the_repair[postgres]\nERROR tests/test_capacity_store_conformance.py::TestTheBoardOnEveryStore::test_a_grant_a_queue_and_a_release_that_promotes[postgres]\nERROR tests/test_capacity_store_conformance.py::TestTheSqlStoreIsPortableRatherThanReasonedAbout::test_construction_is_refused_below_the_sqlite_floor[postgres]\nERROR tests/test_capacity_store_conformance.py::TestTheSqlStoreIsPortableRatherThanReasonedAbout::test_the_appended_migration_is_guarded_and_re_runnable[postgres]\nERROR tests/test_capacity_store_conformance.py::TestTheSqlStoreIsPortableRatherThanReasonedAbout::test_the_capacity_tables_are_creatable_on_this_dialect[postgres]\n101 passed, 9 skipped, 26 errors in 13.81s"
+    },
+    {
+      "time": "23:55:24",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 export: Inspect postgres error"
+    },
+    {
+      "time": "23:55:28",
+      "tag": "TOOL",
+      "text": "result\nexcept e._WaitTimeout:\n                tex = e.ConnectionTimeout(\"connection timeout expired\")\n                logger.debug(\"connection failed: %s: %s\", descr, str(tex))\n                conn_errors.append((tex, descr))\n            except e.Error as ex:\n                logger.debug(\"connection failed: %s: %s\", descr, str(ex))\n                conn_errors.append((ex, descr))\n            except e._NO_TRACEBACK as ex:\n                raise ex.with_traceback(None)\n            else:\n                logger.debug(\"connection succeeded: %s\", descr)\n                break\n    \n        if not rv:\n            last_ex = conn_errors[-1][0]\n            if len(conn_errors) == 1:\n>               raise last_ex.with_traceback(None)\nE               sqlalchemy.exc.OperationalError: (psycopg.OperationalError) connection is bad: connection to server on socket \"/private/tmp/lore_eden_pgdata_r8a/.s.PGSQL.5432\" failed: No such file or directory\nE               \tIs the server running locally and accepting connections on that socket?\nE               (Background on this error at: https://sqlalche.me/e/21/e3q8)\n\n.venv/lib/python3.12/site-packages/psycopg/connection.py:126: OperationalError\n=========================== short test summary info ============================\nERROR tests/test_capacity_store_conformance.py::TestTheBoardOnEveryStore::test_a_grant_a_queue_and_a_release_that_promotes[postgres]\n1 error in 0.64s"
+    },
+    {
+      "time": "23:55:33",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 cat: Start persistent postgres server"
+    },
+    {
+      "time": "23:55:38",
+      "tag": "TOOL",
+      "text": "result\npostgresql://postgres:@/postgres?host=/private/tmp/lore_eden_pgdata_r8a\n('PostgreSQL 16.2 on x86_64-apple-darwin21.6.0, compiled by Apple clang version 14.0.0 (clang-1400.0.29.202), 64-bit',)"
+    },
+    {
+      "time": "23:55:43",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 export: Postgres-on conformance + capacity suites"
+    },
+    {
+      "time": "23:56:02",
+      "tag": "TOOL",
+      "text": "result\n...................................................................sss.. [ 46%]\nsss..sss................................................................ [ 61%]\n........................................................................ [ 77%]\n........................................................................ [ 92%]\n...................................                                      [100%]\n447 passed, 20 skipped in 16.15s"
+    },
+    {
+      "time": "23:56:07",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 export: Confirm postgres params ran; full suite"
+    },
+    {
+      "time": "23:57:55",
+      "tag": "TOOL",
+      "text": "result\n.......................ss.                                               [100%]\n24 passed, 2 skipped, 110 deselected in 6.95s\n=== full suite, postgres on ===\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n1704 passed, 20 skipped, 1 warning in 94.47s (0:01:34)"
+    },
+    {
+      "time": "23:57:57",
+      "tag": "OUT",
+      "text": "24 Postgres-parametrised cases pass. Now the house gates."
+    },
+    {
+      "time": "23:57:58",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 ls: Run python house gates"
+    },
+    {
+      "time": "23:58:00",
+      "tag": "TOOL",
+      "text": "result\nensure-node.sh\ngate-python.sh\nhook-noninteractive.sh\ninstall-workspace-hooks.sh\npy-staged-paths.sh"
+    },
+    {
+      "time": "23:58:03",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 git add: Stage and run house gates"
+    },
+    {
+      "time": "23:58:05",
+      "tag": "TOOL",
+      "text": "result\nM  python/lore_eden/capacity/board.py\nM  python/lore_eden/capacity/outcomes.py\n--- house_rules ---\n/Users/jacobbrandt/workspace/.worktrees/ticket-loregarden-lor-shared-groundwork-b0810945/python/.venv/bin/python: Error while finding module specification for 'lore_eden_gates.house_rules' (ModuleNotFoundError: No module named 'lore_eden_gates')\n--- py_organization_check ---\n/Users/jacobbrandt/workspace/.worktrees/ticket-loregarden-lor-shared-groundwork-b0810945/python/.venv/bin/python: Error while finding module specification for 'lore_eden_gates.py_organization_check' (ModuleNotFoundError: No module named 'lore_eden_gates')\n--- gate_coverage_check ---\n/Users/jacobbrandt/workspace/.worktrees/ticket-loregarden-lor-shared-groundwork-b0810945/python/.venv/bin/python: Error while finding module specification for 'lore_eden_gates.gate_coverage_check' (ModuleNotFoundError: No module named 'lore_eden_gates')"
+    },
+    {
+      "time": "23:58:07",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 grep: Find gate invocations in lefthook"
+    },
+    {
+      "time": "23:58:09",
+      "tag": "TOOL",
+      "text": "result\n5:# The shared gates live in gates/ and are installed into the block below by:\n7:#   gates/scripts/install-workspace-hooks.sh \"$PWD\"\n9:# lore-eden grades itself with its own gates \u2014 if they cannot be lived with\n18:    # than one of the shared gates it installs elsewhere.\n23:    gate-coverage:\n25:      run: python3 gates/lore_eden_gates/gate_coverage_check.py --repo .\n34:    # >>> lore-eden gate guardrails (managed) >>>\n41:      run: bash gates/scripts/gate-python.sh gates/lore_eden_gates/py_organization_check.py {staged_files}\n46:      run: bash gates/scripts/gate-python.sh gates/lore_eden_gates/py_silent_except_check.py {staged_files}\n51:      run: bash gates/scripts/gate-python.sh gates/lore_eden_gates/py_git_subprocess_check.py {staged_files}\n56:      run: bash gates/scripts/gate-python.sh gates/lore_eden_gates/py_defensive_normalization_check.py {staged_files}\n61:      run: node gates/lore_eden_gates/ts_organization_check.cjs {staged_files}\n66:      run: node gates/lore_eden_gates/ts_no_silent_failures_check.cjs {staged_files}\n71:      run: node gates/lore_eden_gates/ts_ux_states_check.cjs {staged_files}\n76:      run: bash gates/scripts/gate-python.sh gates/lore_eden_gates/css_organization_check.py {staged_files}\n81:      run: node gates/lore_eden_gates/css_motion_check.cjs {staged_files}\n86:      run: bash gates/scripts/gate-python.sh gates/lore_eden_gates/sh_shellcheck_check.py {staged_files}\n91:      run: bash gates/scripts/gate-python.sh gates/lore_eden_gates/data_format_check.py {staged_files}\n96:      run: bash gates/scripts/gate-python.sh gates/lore_eden_gates/ruff_complexity_diff_filter.py {staged_files}\n101:      run: bash gates/scripts/gate-python.sh gates/lore_eden_gates/pylint_diff_filter.py {staged_files}\n102:    # <<< lore-eden gate guardrails (managed) <<<\n114:    gates-tests:\n116:      glob: \"gates/**/*.py\"\n117:      run: bash .lefthook/scripts/gates-tests.sh"
+    },
+    {
+      "time": "23:58:12",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 python3: Run all diff-scoped python gates"
+    },
+    {
+      "time": "23:58:17",
+      "tag": "TOOL",
+      "text": "result\nThe lefthook block installed by install-workspace-hooks.sh runs these\ngates with a bare `python3`, so this is whichever `python3` is first on\nPATH. Put a 3.10+ interpreter ahead of it and commit again.\n--- py_organization_check ---\npre-commit: examined 1 file(s) \u2014 staged changes\npre-commit: cannot determine what to examine: python/lore_eden/capacity/board.py python/lore_eden/capacity/outcomes.py: this run could not read it, so it cannot be reported clean (FileNotFoundError: [Errno 2] No such file or directory: 'python/lore_eden/capacity/board.py python')\n--- py_silent_except_check ---\npre-commit: examined 1 file(s) \u2014 staged changes\npre-commit: cannot determine what to examine: python/lore_eden/capacity/board.py python/lore_eden/capacity/outcomes.py: this run could not read it, so it cannot be reported clean (FileNotFoundError: [Errno 2] No such file or directory: 'python/lore_eden/capacity/board.py python')\n--- py_git_subprocess_check ---\npre-commit: examined 1 file(s) \u2014 staged changes\npre-commit: cannot determine what to examine: python/lore_eden/capacity/board.py python/lore_eden/capacity/outcomes.py: this run could not read it, so it cannot be reported clean (FileNotFoundError: [Errno 2] No such file or directory: 'python/lore_eden/capacity/board.py python')\n--- py_defensive_normalization_check ---\npre-commit: examined 1 file(s) \u2014 staged changes\npre-commit: cannot determine what to examine: python/lore_eden/capacity/board.py python/lore_eden/capacity/outcomes.py: this run could not read it, so it cannot be reported clean (FileNotFoundError: [Errno 2] No such file or directory: 'python/lore_eden/capacity/board.py python')\n--- ruff_complexity_diff_filter ---\npre-commit: Ruff C901 (McCabe) \u2014 no complexity growth on touched lines.\n--- pylint_diff_filter ---\npre-commit: Pylint (too-many-statements) \u2014 no growth on touched lines."
+    },
+    {
+      "time": "23:58:21",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 for: Run gates with separate file args"
+    },
+    {
+      "time": "23:58:26",
+      "tag": "TOOL",
+      "text": "result\n--- py_organization_check ---\npre-commit: examined 2 file(s) \u2014 staged changes\npre-commit: Python organization checks passed.\n--- py_silent_except_check ---\npre-commit: examined 2 file(s) \u2014 staged changes\n--- py_git_subprocess_check ---\npre-commit: examined 2 file(s) \u2014 staged changes\n--- py_defensive_normalization_check ---\npre-commit: examined 2 file(s) \u2014 staged changes\n=== gate-coverage with 3.12 ===\ngate: examined 367 tracked file(s) \u2014 355 graded by a gate, 12 exempted by name, 0 uncovered\ngate: file coverage passed."
+    },
+    {
+      "time": "23:58:27",
+      "tag": "OUT",
+      "text": "All gates green. Committing."
+    },
+    {
+      "time": "23:58:33",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 git commit: Commit the R8a implementation"
+    },
+    {
+      "time": "23:58:39",
+      "tag": "TOOL",
+      "text": "result\n\u256d\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u256e\n\u2502 \ud83e\udd4a lefthook  v2.1.10   hook:  pre-commit \u2502\n\u2570\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u256f\n\u2502  lore-eden-css-organization (skip) no files for inspection\n\u2502  lore-eden-ts-organization (skip) no files for inspection\n\u2502  lore-eden-css-motion (skip) no files for inspection\n\u2502  lore-eden-ts-ux-states (skip) no files for inspection\n\u2502  lore-eden-sh-shellcheck (skip) no files for inspection\n\u2502  lore-eden-ts-silent-failures (skip) no files for inspection\n\u2502  lore-eden-data-formats (skip) no files for inspection\n\u2503  gate-coverage \u276f \nlore-eden ga"
+    },
+    {
+      "time": "23:58:42",
+      "tag": "OUT",
+      "text": "The gate-coverage failure is the hook's bare `python3` resolving to 3.9 on this machine, not the change \u2014 it passed above under 3.12. Re-run with a 3.10+ interpreter first on PATH."
+    },
+    {
+      "time": "23:58:47",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 git commit: Commit with 3.12 on PATH"
+    },
+    {
+      "time": "23:58:53",
+      "tag": "TOOL",
+      "text": "result\npre-commit: examined 2 file(s) \u2014 staged changes\n\n\u2503  lore-eden-py-git-subprocess \u276f \npre-commit: examined 2 file(s) \u2014 staged changes\n\n\u2503  lore-eden-py-complexity \u276f \npre-commit: Ruff C901 (McCabe) \u2014 no complexity growth on touched lines.\n\n\u2503  lore-eden-py-organization \u276f \npre-commit: examined 2 file(s) \u2014 staged changes\npre-commit: Python organization checks passed.\n\n\u2503  lore-eden-py-statements \u276f \npre-commit: Pylint (too-many-statements) \u2014 no growth on touched lines.\n\n  \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nsummary: (done in 4.21 seconds)\n\u2714\ufe0f ruff-policy (0.27 seconds)\n\u2714\ufe0f gate-coverage (0.28 seconds)\n\u2714\ufe0f lore-eden-py-silent-except (0.48 seconds)\n\u2714\ufe0f lore-eden-py-defensive-normalization (0.48 seconds)\n\u2714\ufe0f lore-eden-py-git-subprocess (0.50 seconds)\n\u2714\ufe0f lore-eden-py-complexity (0.53 seconds)\n\u2714\ufe0f lore-eden-py-organization (1.69 seconds)\n\u2714\ufe0f lore-eden-py-statements (4.18 seconds)\n62b581c feat(capacity): status() says when the ledger could not be reached"
+    },
+    {
+      "time": "23:58:57",
+      "tag": "OUT",
+      "text": "Now exercise the real surface against the committed code."
+    },
+    {
+      "time": "23:59:11",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 cat: Exercise the real library surface"
+    },
+    {
+      "time": "23:59:14",
+      "tag": "TOOL",
+      "text": "result\nTraceback (most recent call last):\n  File \"/tmp/r8a_surface.py\", line 11, in <module>\n    settings = CapacitySettings(override_cpus=4.0, override_memory_mb=8192, override_leases=4)\n               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nTypeError: CapacitySettings.__init__() got an unexpected keyword argument 'override_cpus'"
+    },
+    {
+      "time": "23:59:17",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 cat: Read settings shape"
+    },
+    {
+      "time": "23:59:18",
+      "tag": "TOOL",
+      "text": "result\nExit code 1\n(eval):cd:1: no such file or directory: python"
+    },
+    {
+      "time": "23:59:21",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 cat: Read settings and fixture"
+    },
+    {
+      "time": "23:59:22",
+      "tag": "TOOL",
+      "text": "result\nExit code 1\n\"\"\"What a host configures, as one frozen value rather than module globals.\"\"\"\n\nfrom __future__ import annotations\n\nfrom dataclasses import dataclass, field\n\nfrom lore_eden.capacity.records import HOST_POOL_ID\n\n\n@dataclass(frozen=True)\nclass CapacitySettings:\n    ceiling_cpus: float = 0.0\n    ceiling_memory_mb: int = 0\n    max_leases: int = 4\n    headroom: float = 0.75\n    reserved_cpus: float = 0.0\n    reserved_memory_mb: int = 0\n    probe_ttl_seconds: float = 60.0\n    default_ttl_seconds: int = 900\n    poll_after_seconds: int = 5\n    #: Seconds rather than tries, so a slow machine does not turn contention\n    #: into a denial.\n    claim_contention_budget_seconds: float = 10.0\n    pool_ids: tuple[str, ...] = (HOST_POOL_ID,)\n    #: One counter, so there is one line across every pool.\n    queue_pool_id: str = HOST_POOL_ID\n    unaccounted: tuple[str, ...] = field(default_factory=tuple)\n(eval):1: == not found"
+    },
+    {
+      "time": "23:59:25",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 grep: Read FOUR_SLOTS fixture"
+    },
+    {
+      "time": "23:59:27",
+      "tag": "TOOL",
+      "text": "result\n55:FOUR_SLOTS = CapacitySettings(\n56-    ceiling_cpus=4.0,\n57-    ceiling_memory_mb=4096,\n58-    max_leases=4,\n59-    default_ttl_seconds=900,\n60-    poll_after_seconds=7,\n61-)\n62-\n63-\n64-class RefusesToBeAsked:\n65-    \"\"\"A ``CeilingSource`` that fails the test if anything calls it.\"\"\"\n--\n125:        settings=FOUR_SLOTS,\n126-        ceiling_source=RefusesToBeAsked(),\n127-        clock=clock,\n128-        holder_alive=lambda pid, pgid: False,"
+    },
+    {
+      "time": "23:59:30",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 sed: Re-run real surface script"
+    },
+    {
+      "time": "23:59:32",
+      "tag": "TOOL",
+      "text": "result\nreserve           -> GRANTED lease a19742a8efa74e858481c41e8c127cca\nrecord on disk    -> a19742a8efa74e858481c41e8c127cca.json\n  expires_at      -> 2026-11-25T00:14:31.445583Z\nstatus healthy    -> unusable=False held=1 ledger_name=''\nstatus one bad    -> unusable=False unreadable=1 held=1\nstatus unreachable-> unusable=False ledger_name=''\n  ledger_error    -> \n  pools/held/waiting/unreadable -> ((PoolStatus(pool_id='host', held_cpus=1.0, held_memory_mb=512, held_count=1, lease_cpus=0.0, lease_memory_mb=0, lease_count=0, ceiling_cpus=4.0, ceiling_memory_mb=4096, ceiling_leases=4, ceiling_source=<CeilingOrigin.CONFIG_OVERRIDE: 'config_override'>),), (), (), ())\n  banned words    -> []\nTraceback (most recent call last):\n  File \"/tmp/r8a_surface.py\", line 44, in <module>\n    d = board.reserve(Claim(holder_label=\"refuser\", on_unusable_ledger=UnusableLedgerPolicy.REFUSE, cpus=1.0, memory_mb=512))\n        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/Users/jacobbrandt/workspace/.worktrees/ticket-loregarden-lor-shared-groundwork-b0810945/python/lore_eden/capacity/board.py\", line 114, in reserve\n    return self._reserve(claim)\n           ^^^^^^^^^^^^^^^^^^^^\n  File \"/Users/jacobbrandt/workspace/.worktrees/ticket-loregarden-lor-shared-groundwork-b0810945/python/lore_eden/capacity/board.py\", line 163, in _reserve\n    self._store.put_lease(\n  File \"/Users/jacobbrandt/workspace/.worktrees/ticket-loregarden-lor-shared-groundwork-b0810945/python/lore_eden/capacity/file_store.py\", line 219, in put_lease\n    if path.exists():\n       ^^^^^^^^^^^^^\n  File \"/Library/Frameworks/Python.framework/Versions/3.12/lib/python3.12/pathlib.py\", line 860, in exists\n    self.stat(follow_symlinks=follow_symlinks)\n  File \"/Library/Frameworks/Python.framework/Versions/3.12/lib/python3.12/pathlib.py\", line 840, in stat\n    return os.stat(self, follow_symlinks=follow_symlinks)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^"
+    },
+    {
+      "time": "23:59:43",
+      "tag": "OUT",
+      "text": "The chmod probe surfaced something real. Let me check `FileCapacityStore.scan_leases`."
+    },
+    {
+      "time": "23:59:44",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 grep: Read file store scan_leases"
+    },
+    {
+      "time": "23:59:45",
+      "tag": "TOOL",
+      "text": "result\n129:    def scan_leases(self) -> LeaseScan:\n130-        records: list[LeaseRecord] = []\n131-        unreadable: list[UnreadableLease] = []\n132-        for path in sorted(self.leases_dir.glob(LEASE_GLOB)):\n133-            try:\n134-                raw = path.read_text(encoding=\"utf-8\")\n135-            except FileNotFoundError:  # pragma: no cover - replaced underneath us\n136-                continue\n137-            try:\n138-                records.append(_parse(path, raw))\n139-            except LedgerUnavailable as exc:\n140-                item = exc.unreadable or UnreadableLease(path=str(path), error=exc.message)\n141-                unreadable.append(item)\n142-        return LeaseScan(records=tuple(records), unreadable=tuple(unreadable))\n143-\n144-    # -- mutations -------------------------------------------------------\n145-\n146-    def claim_capacity(\n147-        self, charges: Sequence[PoolCharge], *, expected_revisions: Mapping[str, int]\n148-    ) -> ClaimResult:\n149-        if names_a_pool_twice(charges):\n150-            return ClaimResult(booked=False)\n151-        with self._locked():\n152-            pools = self._read_pools()\n153-            for charge in charges:\n154-                pool = pools.setdefault(charge.pool_id, PoolRecord(pool_id=charge.pool_id))\n155-                if pool.revision != expected_revisions[charge.pool_id]:\n156-                    return ClaimResult(booked=False)\n157-                if not _fits(pool, charge):\n158-                    return ClaimResult(booked=False)\n159-            for charge in charges:"
+    },
+    {
+      "time": "00:00:00",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 sed: Read file_store head"
+    },
+    {
+      "time": "00:00:02",
+      "tag": "TOOL",
+      "text": "result\n\"\"\"A ledger as files on disk, for a host with no database service at all.\n\n## What the write pattern covers, and what it does not\n\nEach record is written to a temp file and moved into place with\n``os.replace``, which is the POSIX rename guarantee: a reader sees either the\nwhole prior record or the whole new one, never a blend. That covers\n**process death**: the writer being killed at any instant.\n\nIt does **not** cover **power loss**. That would need an fsync of the file and\nof its directory, and there is none here; the prior art this copies\n(``instances/registry.py``) does not fsync either. The criterion asks for a\nprocess killed mid-write, and that is what is covered. Anybody strengthening\nthis should change the docstring in the same edit.\n\n## The temp file's name is load-bearing\n\nIt is ``<lease_id>.json.<pid>.tmp``, which the ``*.json`` scan glob does not\nmatch. A store naming its temp file ``*.tmp.json``, or globbing ``*``, reads a\nhalf-written file as a lease \u2014 a double grant, not a tidiness issue. The pid is\nin the name so two processes writing one record cannot land on one temp file\nand splice their payloads together.\n\nPool totals and lease records are two different files, so a claim cannot be\natomic across both. That is the point of the invariant this package is built\non: pool totals are a reconcilable cache and the lease records are the truth,\nso a crash inside a multi-pool claim leaks capacity (conservative) rather than\ndouble-booking it, and ``recompute_pool_totals`` repairs it.\n\"\"\"\n\nfrom __future__ import annotations\n\nimport fcntl\nimport json\nimport os\nfrom collections.abc import Iterator, Mapping, Sequence\nfrom contextlib import contextmanager\nfrom pathlib import Path\n\nfrom lore_eden.capacity.memory_store import totals_over_leases\nfrom lore_eden.capacity.protocols import (\n    ClaimResult,\n    LeaseScan,\n    LedgerUnavailable,\n    PoolCharge,\n    names_a_pool_twice,\n)\nfrom lore_eden.capacity.records import (\n    Ceiling,\n    LeaseRecord,\n    LeaseStatus"
+    },
+    {
+      "time": "00:00:14",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 sed: Read file_store write path"
+    },
+    {
+      "time": "00:00:16",
+      "tag": "TOOL",
+      "text": "result\nexpected_status: LeaseStatus,\n        expected_record_version: int,\n        change: StatusChange,\n    ) -> bool:\n        with self._locked():\n            record = self.get_lease(lease_id)\n            if record is None:\n                return False\n            if record.status is not expected_status:\n                return False\n            if record.record_version != expected_record_version:\n                return False\n            self._write_lease(_applied(record, change))\n            return True\n\n    def put_lease(self, lease: LeaseRecord) -> LeaseRecord:\n        with self._locked():\n            version = 1\n            path = self.lease_path(lease.lease_id)\n            if path.exists():\n                try:\n                    version = _parse(path, path.read_text(encoding=\"utf-8\")).record_version + 1\n                except LedgerUnavailable:\n                    version = lease.record_version + 1\n            stored = lease.model_copy(update={\"record_version\": version})\n            self._write_lease(stored)\n            return stored\n\n    def set_ceiling(self, pool_id: str, ceiling: Ceiling) -> None:\n        with self._locked():\n            pools = self._read_pools()\n            pool = pools.setdefault(pool_id, PoolRecord(pool_id=pool_id))\n            pools[pool_id] = pool.model_copy(\n                update={\n                    \"ceiling_cpus\": ceiling.cpus,\n                    \"ceiling_memory_mb\": ceiling.memory_mb,\n                    \"ceiling_leases\": ceiling.leases,\n                    \"ceiling_source\": ceiling.source,\n                    \"probed_at\": ceiling.probed_at,\n                    \"probe_error\": ceiling.error,\n                    \"revision\": pool.revision + 1,\n                }\n            )\n            self._write_pools(pools)\n\n    def recompute_pool_totals(self, pool_id: str) -> None:\n        with self._locked():\n            pools = self._read_pools()\n            pool = pools.setdefault(pool_id, PoolRecord(pool_id=pool_id))\n            totals = total"
+    },
+    {
+      "time": "00:00:25",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 sed: Read file_store tail"
+    },
+    {
+      "time": "00:00:26",
+      "tag": "TOOL",
+      "text": "result\npool_id: PoolRecord.model_validate(item) for pool_id, item in payload.items()\n        }\n\n    def _write_pools(self, pools: Mapping[str, PoolRecord]) -> None:\n        payload = {\n            pool_id: json.loads(record.model_dump_json()) for pool_id, record in pools.items()\n        }\n        temp = self.root / f\"pools.json.{os.getpid()}.tmp\"\n        temp.write_text(json.dumps(payload), encoding=\"utf-8\")\n        os.replace(temp, self.pools_path)\n\n    def _write_lease(self, record: LeaseRecord) -> None:\n        temp = self.temp_path(record.lease_id)\n        temp.write_text(record.model_dump_json(), encoding=\"utf-8\")\n        os.replace(temp, self.lease_path(record.lease_id))\n\n\ndef _safe(lease_id: str) -> str:\n    \"\"\"A lease id as one path segment.\n\n    Ids arrive over the protocol from a peer host, not only from this board's\n    own generator, so a separator or a ``..`` in one must not be able to name a\n    file outside the ledger.\n    \"\"\"\n    cleaned = lease_id.replace(\"/\", \"_\").replace(\"\\\\\", \"_\").replace(os.sep, \"_\")\n    if cleaned in (\"\", \".\", \"..\"):\n        return \"_\"\n    return cleaned\n\n\ndef _parse(path: Path, raw: str) -> LeaseRecord:\n    try:\n        return LeaseRecord.model_validate_json(raw)\n    except ValueError as exc:\n        # Never `None`: that reads as \"no such lease\", and the board then\n        # grants the same capacity twice.\n        raise LedgerUnavailable(\n            f\"lease record at {path.name} could not be read\",\n            unreadable=UnreadableLease(path=str(path), error=str(exc)),\n        ) from exc\n\n\ndef _fits(pool: PoolRecord, charge: PoolCharge) -> bool:\n    held_cpus = pool.held_cpus + (pool.external_cpus if charge.load_gate else 0.0)\n    return (\n        held_cpus + charge.cpus <= pool.ceiling_cpus\n        and pool.held_memory_mb + charge.memory_mb <= pool.ceiling_memory_mb\n        and pool.held_count + charge.count <= pool.ceiling_leases\n    )\n\n\ndef _applied(record: LeaseRecord, change: StatusChange) -> LeaseRecord:\n    update = {"
+    },
+    {
+      "time": "00:00:29",
+      "tag": "OUT",
+      "text": "Now I'll close the gap: the file store must raise `LedgerUnavailable` when the directory itself is unreachable, rather than reporting an idle board."
+    },
+    {
+      "time": "00:00:53",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 python3: Make file store signal LedgerUnavailable on OS errors"
+    },
+    {
+      "time": "00:00:56",
+      "tag": "TOOL",
+      "text": "result\nok"
+    },
+    {
+      "time": "00:00:59",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 sed: Check put_lease after edit"
+    },
+    {
+      "time": "00:01:02",
+      "tag": "TOOL",
+      "text": "result\ndef put_lease(self, lease: LeaseRecord) -> LeaseRecord:\n        with self._locked():\n            version = 1\n            path = self.lease_path(lease.lease_id)\n            existing = self.get_lease(lease.lease_id)\n            if existing is not None:\n                version = existing.record_version + 1\n            stored = lease.model_copy(update={\"record_version\": version})\n            self._write_lease(stored)\n            return stored\n\n    def set_ceiling(self, pool_id: str, ceiling: Ceiling) -> None:\n        with self._locked():\n            pools = self._read_pools()\n            pool = pools.setdefault(pool_id, PoolRecord(pool_id=pool_id))\n            pools[pool_id] = pool.model_copy(\n                update={\n                    \"ceiling_cpus\": ceiling.cpus,"
+    },
+    {
+      "time": "00:01:19",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 python3: Restore corrupt-record tolerance and run suite"
+    },
+    {
+      "time": "00:03:04",
+      "tag": "TOOL",
+      "text": "result\nok\n    from starlette.testclient import TestClient as TestClient  # noqa\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n1613 passed, 111 skipped, 1 warning in 99.25s (0:01:39)"
+    },
+    {
+      "time": "00:03:06",
+      "tag": "OUT",
+      "text": "Green. Now a regression case for the gap, in the file store's own durability file."
+    },
+    {
+      "time": "00:03:08",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 tail: Read durability test file tail and imports"
+    },
+    {
+      "time": "00:03:10",
+      "tag": "TOOL",
+      "text": "result\n\"\"\"\n    import ast\n    import io\n    import tokenize\n\n    source = path.read_text(encoding=\"utf-8\")\n    tree = ast.parse(source)\n    docstrings = set()\n    for node in ast.walk(tree):\n        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):\n            doc = ast.get_docstring(node, clean=False)\n            if doc is not None:\n                docstrings.add(doc)\n    kept: list[str] = []\n    for token in tokenize.generate_tokens(io.StringIO(source).readline):\n        if token.type == tokenize.COMMENT:\n            continue\n        if token.type == tokenize.STRING and _literal(token.string) in docstrings:\n            continue\n        kept.append(token.string)\n    return \"\\n\".join(kept)\n\n\ndef _literal(text: str) -> object:\n    import ast\n\n    try:\n        return ast.literal_eval(text)\n    except (ValueError, SyntaxError):  # pragma: no cover - an f-string or similar\n        return None\n=== imports ===\n24:from __future__ import annotations\n26:import fnmatch\n27:import os\n28:import re\n29:import subprocess\n30:import sys\n31:import time\n32:from datetime import datetime, timedelta, timezone\n33:from pathlib import Path\n35:import pytest\n36:from lore_eden.capacity import ("
+    },
+    {
+      "time": "00:03:14",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 sed: Read durability fixtures"
+    },
+    {
+      "time": "00:03:17",
+      "tag": "TOOL",
+      "text": "result\nfrom lore_eden.capacity import (\n    HOST_POOL_ID,\n    LEASE_GLOB,\n    CapacityBoard,\n    CapacitySettings,\n    Claim,\n    ClaimOutcome,\n    FileCapacityStore,\n    LeaseRecord,\n    LeaseStatus,\n    LedgerUnavailable,\n    StatusChange,\n    UnreadableLease,\n    UnusableLedgerPolicy,\n    elapsed,\n)\n\nREPO = Path(__file__).resolve().parents[2]\nCAPACITY_PACKAGE = REPO / \"python\" / \"lore_eden\" / \"capacity\"\n\nNOON = datetime(2026, 11, 24, 12, 0, tzinfo=timezone.utc)\n\n#: Big enough that a single write is not atomic at the filesystem level, so\n#: being killed inside one is reachable rather than theoretical. The source\n#: pattern was measured green at this size.\n96:class StoppedClock:\n112:class TestAKilledWriterLeavesAReadableRecord:\n240:class TestACorruptRecordIsReportedRatherThanReplaced:\n308:class TestFreshnessComesFromInsideTheRecord:\n397:class TestABackwardsClockIsNoTimeElapsed:\n415:        def claim(label: str) -> Claim:"
+    },
+    {
+      "time": "00:03:41",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 cat: Append regression cases"
+    },
+    {
+      "time": "00:03:45",
+      "tag": "TOOL",
+      "text": "result\n(Bash completed with no output)"
+    },
+    {
+      "time": "00:03:48",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 grep: Find settings constant in durability file"
+    },
+    {
+      "time": "00:03:50",
+      "tag": "TOOL",
+      "text": "result\n315:            settings=CapacitySettings(ceiling_cpus=4.0, ceiling_memory_mb=4096, max_leases=4),\n316-            clock=clock,\n317-        )\n318-        board.refresh_ceiling(HOST_POOL_ID)\n319-        granted = board.reserve(\n320-            Claim(\n321-                holder_label=\"holder\",\n322-                on_unusable_ledger=UnusableLedgerPolicy.REFUSE,\n--\n410:            settings=CapacitySettings(ceiling_cpus=1.0, ceiling_memory_mb=1024, max_leases=1),\n411-            clock=clock,\n412-        )\n413-        board.refresh_ceiling(HOST_POOL_ID)\n414-\n415-        def claim(label: str) -> Claim:\n416-            return Claim(\n417-                holder_label=label,"
+    },
+    {
+      "time": "00:03:54",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 python3: Run durability suite with new cases"
+    },
+    {
+      "time": "00:04:00",
+      "tag": "TOOL",
+      "text": "result\nE       assert False is True\nE        +  where False = BoardStatus(pools=(PoolStatus(pool_id='host', held_cpus=1.0, held_memory_mb=512, held_count=1, lease_cpus=0.0, lease_m...G_OVERRIDE: 'config_override'>),), held=(), waiting=(), unreadable=(), unusable=False, ledger_name='', ledger_error='').unusable\n\ntests/test_capacity_durability.py:557: AssertionError\n=========================== short test summary info ============================\nFAILED tests/test_capacity_durability.py::TestADirectoryThatCannotBeListedIsNotAnIdleMachine::test_an_unlistable_directory_raises_rather_than_scanning_empty\nFAILED tests/test_capacity_durability.py::TestADirectoryThatCannotBeListedIsNotAnIdleMachine::test_the_board_calls_it_unusable_instead_of_idle\n2 failed, 20 passed in 1.05s"
+    },
+    {
+      "time": "00:04:05",
+      "tag": "OUT",
+      "text": "`pathlib.Path.glob` swallows `PermissionError` internally \u2014 that's the root cause. Listing must go through `os.scandir`."
+    },
+    {
+      "time": "00:04:13",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 python3: Swap glob for scandir and re-run"
+    },
+    {
+      "time": "00:04:17",
+      "tag": "TOOL",
+      "text": "result\nok\n......................                                                   [100%]\n22 passed in 0.83s"
+    },
+    {
+      "time": "00:04:21",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 export: Full suite, postgres on, both orders"
+    },
+    {
+      "time": "00:06:24",
+      "tag": "TOOL",
+      "text": "result\nCommand did not complete within its 120s timeout and was moved to the background (ID: b0qywfa7w). Output is being written to: /private/tmp/claude-501/-Users-jacobbrandt-workspace--worktrees-ticket-loregarden-lor-shared-groundwork-b0810945/611f3681-e126-4239-b964-28a0179124a5/tasks/b0qywfa7w.output. You will be notified when it completes. To check interim output, use Read on that file path."
+    },
+    {
+      "time": "00:06:26",
+      "tag": "TOOL",
+      "text": "call \u00b7 ToolSearch \u00b7 select:Monitor"
+    },
+    {
+      "time": "00:06:26",
+      "tag": "TOOL",
+      "text": "result\nMonitor"
+    },
+    {
+      "time": "00:06:33",
+      "tag": "TOOL",
+      "text": "call \u00b7 Monitor \u00b7 full suite with postgres on"
+    },
+    {
+      "time": "00:06:33",
+      "tag": "TOOL",
+      "text": "result\nMonitor started (task bppa3591z, timeout 600000ms). You will be notified on each event. Keep working \u2014 do not poll or sleep. Events may arrive while you are waiting for the user \u2014 an event is not their reply."
+    },
+    {
+      "time": "00:06:35",
+      "tag": "OUT",
+      "text": "While that runs, let me check the gates on the newly touched files."
+    },
+    {
+      "time": "00:06:38",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 ruff-policy.sh: Ruff and gates on touched files"
+    },
+    {
+      "time": "00:06:45",
+      "tag": "TOOL",
+      "text": "result\nAll checks passed!\n--- py_organization_check ---\npre-commit: examined 2 file(s) \u2014 staged changes\npre-commit: Python organization checks passed.\n--- py_silent_except_check ---\npre-commit: examined 1 file(s) \u2014 staged changes\n--- py_git_subprocess_check ---\npre-commit: examined 1 file(s) \u2014 staged changes\n--- py_defensive_normalization_check ---\npre-commit: examined 1 file(s) \u2014 staged changes\n--- ruff_complexity_diff_filter ---\npre-commit: Ruff C901 (McCabe) \u2014 no complexity growth on touched lines.\n     435 python/lore_eden/capacity/file_store.py"
+    },
+    {
+      "time": "00:06:47",
+      "tag": "OUT",
+      "text": "1709 passed with Postgres on. Now random order, then commit."
+    },
+    {
+      "time": "00:06:50",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 export: Capacity suites in random order"
+    },
+    {
+      "time": "00:07:19",
+      "tag": "TOOL",
+      "text": "result\n........................................................................ [ 91%]\n........................................                                 [100%]\n452 passed, 20 skipped in 23.38s"
+    },
+    {
+      "time": "00:07:30",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 git add: Commit the file store fix"
+    },
+    {
+      "time": "00:07:39",
+      "tag": "TOOL",
+      "text": "result\n\u2714\ufe0f lore-eden-py-git-subprocess (0.68 seconds)\n\u2714\ufe0f lore-eden-py-silent-except (0.71 seconds)\n\u2714\ufe0f lore-eden-py-defensive-normalization (0.71 seconds)\n\u2714\ufe0f lore-eden-py-complexity (0.75 seconds)\n\u2714\ufe0f lore-eden-py-organization (1.97 seconds)\n\u2714\ufe0f lore-eden-py-statements (7.47 seconds)\n1ef7242 fix(capacity): a file ledger that cannot be listed is not an idle machine\n62b581c feat(capacity): status() says when the ledger could not be reached"
+    },
+    {
+      "time": "00:07:42",
+      "tag": "OUT",
+      "text": "Now capture the real surface at HEAD = 1ef7242."
+    },
+    {
+      "time": "00:07:42",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 python: Run real surface script at HEAD"
+    },
+    {
+      "time": "00:07:45",
+      "tag": "TOOL",
+      "text": "result\nreserve           -> GRANTED lease 743749603ac84d4da9a404008ca714b4\nrecord on disk    -> 743749603ac84d4da9a404008ca714b4.json\n  expires_at      -> 2026-11-25T00:22:43.885418Z\nstatus healthy    -> unusable=False held=1 ledger_name=''\nstatus one bad    -> unusable=False unreadable=1 held=1\nstatus unreachable-> unusable=True ledger_name='the host board'\n  ledger_error    -> the lease directory could not be listed\n  pools/held/waiting/unreadable -> ((), (), (), ())\n  banned words    -> []\nreserve REFUSE    -> LEDGER_UNREACHABLE | may_start False | refused: the host board could not be read (the lease directory could not be listed)\nreserve PROCEED   -> UNMETERED | may_start True | metered False\nstatus recovered  -> unusable=False held=1"
+    },
+    {
+      "time": "00:07:53",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 export: Capture Postgres pass evidence at HEAD"
+    },
+    {
+      "time": "00:09:46",
+      "tag": "TOOL",
+      "text": "result\n(eval):cd:1: no such file or directory: python\nTraceback (most recent call last):\n  File \"<string>\", line 1, in <module>\n  File \"<frozen os>\", line 714, in __getitem__\nKeyError: 'LORE_EDEN_TEST_POSTGRES_DSN'\n### DSN unset guard (must fail) ###\nERROR tests/test_capacity_store_conformance.py::TestTheSqlStoreIsPortableRatherThanReasonedAbout::test_the_capacity_tables_are_creatable_on_this_dialect[postgres]\n101 passed, 9 skipped, 26 errors in 7.28s\n### DSN set, REQUIRE=1 ###\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n1618 passed, 111 skipped, 1 warning in 97.18s (0:01:37)\n### postgres-parametrised only ###\nssssssssssssssssssssssssss                                               [100%]\n26 skipped, 110 deselected in 0.34s\n### commit ###\n1ef7242 fix(capacity): a file ledger that cannot be listed is not an idle machine"
+    },
+    {
+      "time": "00:09:51",
+      "tag": "OUT",
+      "text": "The `cd` short-circuited the export, so that run had no DSN. Redoing with absolute paths."
+    },
+    {
+      "time": "00:09:56",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 export: Capture Postgres evidence properly"
+    },
+    {
+      "time": "00:11:57",
+      "tag": "TOOL",
+      "text": "result\nExit code 143\nCommand timed out after 2m 0s"
+    },
+    {
+      "time": "00:11:59",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 cat: Check partial output"
+    },
+    {
+      "time": "00:12:01",
+      "tag": "TOOL",
+      "text": "result\n### server ###\nPostgreSQL 16.2 on x86_64-apple-darwin21.6.0, compiled by Apple clang version 14.0.0 (clang-1400.0.29.202), 64-bit\n### DSN unset + REQUIRE=1 \u2014 the guard, must fail ###\n101 passed, 9 skipped, 26 errors in 6.34s\n### DSN set + REQUIRE=1 \u2014 postgres-parametrised cases only ###\n24 passed, 2 skipped, 110 deselected in 13.32s\n### DSN set + REQUIRE=1 \u2014 whole suite ###"
+    },
+    {
+      "time": "00:12:03",
+      "tag": "OUT",
+      "text": "The guard fires and 24 Postgres cases pass. Let me finish the whole-suite line in the background."
+    },
+    {
+      "time": "00:12:06",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 export: Whole suite with postgres on"
+    },
+    {
+      "time": "00:12:08",
+      "tag": "TOOL",
+      "text": "result\nCommand running in background with ID: b1un9rhxv. Output is being written to: /private/tmp/claude-501/-Users-jacobbrandt-workspace--worktrees-ticket-loregarden-lor-shared-groundwork-b0810945/611f3681-e126-4239-b964-28a0179124a5/tasks/b1un9rhxv.output. You will be notified when it completes. To check interim output, use Read on that file path.\nSession cwd remains /Users/jacobbrandt/workspace/.worktrees/ticket-loregarden-lor-shared-groundwork-b0810945/python; directory changes made by the backgrounded command do not apply to subsequent commands."
+    },
+    {
+      "time": "00:12:10",
+      "tag": "OUT",
+      "text": "Meanwhile, let me verify the README walkthrough still describes the package accurately after these changes."
+    },
+    {
+      "time": "00:12:11",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 grep: Check README capacity section"
+    },
+    {
+      "time": "00:12:13",
+      "tag": "TOOL",
+      "text": "result\n553:## Metering one machine's capacity\n557:`lore_eden.capacity` is the ledger that stops it \u2014 ceiling discovery, leases\n561:from lore_eden.capacity import (\n562:    CapacityBoard,\n563:    CapacitySettings,\n565:    InMemoryCapacityStore,\n569:board = CapacityBoard(\n570:    InMemoryCapacityStore(),\n571:    settings=CapacitySettings(ceiling_cpus=4.0, ceiling_memory_mb=8192, max_leases=2),\n590:`SqlCapacityStore` lives in `lore_eden.store.sql` and is reached by that path,\n611:value the caller writes back.** `claim_capacity` books every pool of a claim or\n620:the totals over-counting \u2014 capacity leaked, conservative \u2014 and never\n637:`configure_sqlite_for_capacity(engine)` is **liveness, not correctness**. The"
+    },
+    {
+      "time": "00:12:15",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 sed: Read README capacity walkthrough body"
+    },
+    {
+      "time": "00:12:17",
+      "tag": "TOOL",
+      "text": "result\n`SqlCapacityStore` lives in `lore_eden.store.sql` and is reached by that path,\nbecause re-exporting it from the `lore_eden.store` barrel *is* the import the\nbarrel promises not to do.\n\nThe walkthrough, in the order it reads: `records` (the values and every enum),\n`clock` (one clock, with a backwards step clamped to no time elapsed),\n`protocols` (the storage seam), `claims` (what a caller asks for), `outcomes`\n(what it gets back), `ceiling` (the limit and where it came from),\n`docker_source` (the one module that spawns a process), `settings`, `board` (the\nengine), `memory_store`, and `file_store`.\n\n### The seam is the hard part, not the arithmetic\n\nCorrectness here does not come from the logic; it comes from one statement. No\nSQLite statement both sums a ledger and inserts conditionally on that sum, so\n`SELECT SUM` then `INSERT` double-books with two processes on one file \u2014\nmeasured in this repository at **70 of 80** increments lost, with no exception\nand no retry, while the same work as a single guarded `UPDATE` got 80 of 80.\n\nSo the protocol publishes the conditional update itself. There is no\n`load_pool`/`save_pool` pair and no `atomic()`: **no store method returns a\nvalue the caller writes back.** `claim_capacity` books every pool of a claim or\nnone of them in one statement, and its `False` means either \"lost the race\" or\n\"does not fit\" \u2014 the board tells those apart by re-reading the numbers, never by\ninspecting the revision counter, which moves for reasons that have nothing to do\nwith this claim.\n\n### Pool totals are a cache; the lease records are the truth\n\nWhich is what makes a crash inside a multi-pool claim survivable. It can leave\nthe totals over-counting \u2014 capacity leaked, conservative \u2014 and never\nunder-counting, and `recompute_pool_totals` repairs them from the sum over the\nrecords. `status()` reports the discrepancy, so a leak is visible rather than\nmysterious.\n\n### Three outcomes, not two\n\nA board that cannot be read is neither a grant nor a denial, and"
+    },
+    {
+      "time": "00:12:20",
+      "tag": "OUT",
+      "text": "The README's three-outcomes section should state the `status()` rule too."
+    },
+    {
+      "time": "00:12:28",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 python3: Add the status() rule to the README"
+    },
+    {
+      "time": "00:12:30",
+      "tag": "TOOL",
+      "text": "result\nok"
+    },
+    {
+      "time": "00:12:37",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 python: Commit README update"
+    },
+    {
+      "time": "00:12:45",
+      "tag": "TOOL",
+      "text": "result\n..................................................................       [100%]\n66 passed in 2.01s\n  \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nsummary: (done in 0.35 seconds)\n\u2714\ufe0f gate-coverage (0.25 seconds)\n463aeec docs(capacity): the status() half of the three-outcomes rule\n1ef7242 fix(capacity): a file ledger that cannot be listed is not an idle machine\n62b581c feat(capacity): status() says when the ledger could not be reached"
+    },
+    {
+      "time": "00:12:51",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 cat: Check postgres suite result"
+    },
+    {
+      "time": "00:12:53",
+      "tag": "TOOL",
+      "text": "result\n(Bash completed with no output)"
+    },
+    {
+      "time": "00:12:55",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 cat: Read postgres evidence file"
+    },
+    {
+      "time": "00:12:57",
+      "tag": "TOOL",
+      "text": "result\n### server ###\nPostgreSQL 16.2 on x86_64-apple-darwin21.6.0, compiled by Apple clang version 14.0.0 (clang-1400.0.29.202), 64-bit\n### DSN unset + REQUIRE=1 \u2014 the guard, must fail ###\n101 passed, 9 skipped, 26 errors in 6.34s\n### DSN set + REQUIRE=1 \u2014 postgres-parametrised cases only ###\n24 passed, 2 skipped, 110 deselected in 13.32s\n### DSN set + REQUIRE=1 \u2014 whole suite ###"
+    },
+    {
+      "time": "00:13:01",
+      "tag": "OUT",
+      "text": "The README commit moved HEAD, so the Postgres pass needs re-running at `463aeec`."
+    },
+    {
+      "time": "00:13:08",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 export: Postgres pass at HEAD"
+    },
+    {
+      "time": "00:13:09",
+      "tag": "TOOL",
+      "text": "result\nCommand running in background with ID: bvojnqet1. Output is being written to: /private/tmp/claude-501/-Users-jacobbrandt-workspace--worktrees-ticket-loregarden-lor-shared-groundwork-b0810945/611f3681-e126-4239-b964-28a0179124a5/tasks/bvojnqet1.output. You will be notified when it completes. To check interim output, use Read on that file path.\nSession cwd remains /Users/jacobbrandt/workspace/.worktrees/ticket-loregarden-lor-shared-groundwork-b0810945; directory changes made by the backgrounded command do not apply to subsequent commands."
+    },
+    {
+      "time": "00:13:12",
+      "tag": "OUT",
+      "text": "While that runs, let me re-capture the real-surface output at HEAD and attach the checkpoint."
+    },
+    {
+      "time": "00:13:13",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 python: Re-capture real surface at HEAD"
+    },
+    {
+      "time": "00:13:17",
+      "tag": "TOOL",
+      "text": "result\nreserve           -> GRANTED lease 197e7123dd354b36af7c364e305b5f9e\nrecord on disk    -> 197e7123dd354b36af7c364e305b5f9e.json\n  expires_at      -> 2026-11-25T00:28:14.855381Z\nstatus healthy    -> unusable=False held=1 ledger_name=''\nstatus one bad    -> unusable=False unreadable=1 held=1\nstatus unreachable-> unusable=True ledger_name='the host board'\n  ledger_error    -> the lease directory could not be listed\n  pools/held/waiting/unreadable -> ((), (), (), ())\n  banned words    -> []\nreserve REFUSE    -> LEDGER_UNREACHABLE | may_start False | refused: the host board could not be read (the lease directory could not be listed)\nreserve PROCEED   -> UNMETERED | may_start True | metered False\nstatus recovered  -> unusable=False held=1\n463aeec docs(capacity): the status() half of the three-outcomes rule"
+    },
+    {
+      "time": "00:13:30",
+      "tag": "TOOL",
+      "text": "call \u00b7 mcp__loregarden__loregarden_attach_evidence"
+    },
+    {
+      "time": "00:13:31",
+      "tag": "TOOL",
+      "text": "result\ncontent_json must be a JSON object, e.g. '{\"summary\": \"\u2026\"}'. If you passed an object as a string, pass it once, not encoded twice."
+    },
+    {
+      "time": "00:13:42",
+      "tag": "TOOL",
+      "text": "call \u00b7 mcp__loregarden__loregarden_attach_evidence"
+    },
+    {
+      "time": "00:13:42",
+      "tag": "TOOL",
+      "text": "result\n{\n  \"ok\": true,\n  \"artifact_id\": \"db20513e-ca53-4708-bac3-b6c340c80765\",\n  \"commit_sha\": \"463aeec84a7202de345b0fe2474734b02174bc02\"\n}"
+    },
+    {
+      "time": "00:13:52",
+      "tag": "TOOL",
+      "text": "call \u00b7 mcp__loregarden__loregarden_attach_evidence"
+    },
+    {
+      "time": "00:13:52",
+      "tag": "TOOL",
+      "text": "result\n{\n  \"ok\": true,\n  \"artifact_id\": \"e93a6d6e-ee55-4235-b3e2-47ce55e3b0aa\",\n  \"commit_sha\": \"463aeec84a7202de345b0fe2474734b02174bc02\"\n}"
+    },
+    {
+      "time": "00:13:54",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 cat: Read postgres pass output"
+    },
+    {
+      "time": "00:13:56",
+      "tag": "TOOL",
+      "text": "result\n### commit under test ###\n463aeec docs(capacity): the status() half of the three-outcomes rule\nworktree:\n\n### server ###\nPostgreSQL 16.2 on x86_64-apple-darwin21.6.0, compiled by Apple clang version 14.0.0 (clang-1400.0.29.202), 64-bit\n### guard: DSN unset + REQUIRE=1 (must fail, so a green run cannot be a silent skip) ###\n101 passed, 9 skipped, 26 errors in 9.00s\n### DSN set + REQUIRE=1: postgres-parametrised cases only ###\n24 passed, 2 skipped, 110 deselected in 12.76s\n### DSN set + REQUIRE=1: whole suite ###"
+    },
+    {
+      "time": "00:14:00",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 tail: Check if postgres suite still running"
+    },
+    {
+      "time": "00:14:03",
+      "tag": "TOOL",
+      "text": "result\n---\n22"
+    },
+    {
+      "time": "00:14:05",
+      "tag": "OUT",
+      "text": "Still running. Let me record the checkpoint while I wait."
+    },
+    {
+      "time": "00:14:27",
+      "tag": "TOOL",
+      "text": "call \u00b7 mcp__loregarden__loregarden_append_checkpoint"
+    },
+    {
+      "time": "00:14:27",
+      "tag": "TOOL",
+      "text": "result\n{\n  \"ticket_id\": \"lor-shared-groundwork-53\",\n  \"workspace_slug\": \"lore-eden\",\n  \"run_id\": \"run_c6bf1b\",\n  \"obsidian\": {\n    \"path\": \"Loregarden/Checkpoints/lore-eden/lor-shared-groundwork-53/run-c6bf1b.md\"\n  }\n}"
+    },
+    {
+      "time": "00:14:29",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 cat: Check postgres pass completion"
+    },
+    {
+      "time": "00:14:32",
+      "tag": "TOOL",
+      "text": "result\n### commit under test ###\n463aeec docs(capacity): the status() half of the three-outcomes rule\nworktree:\n\n### server ###\nPostgreSQL 16.2 on x86_64-apple-darwin21.6.0, compiled by Apple clang version 14.0.0 (clang-1400.0.29.202), 64-bit\n### guard: DSN unset + REQUIRE=1 (must fail, so a green run cannot be a silent skip) ###\n101 passed, 9 skipped, 26 errors in 9.00s\n### DSN set + REQUIRE=1: postgres-parametrised cases only ###\n24 passed, 2 skipped, 110 deselected in 12.76s\n### DSN set + REQUIRE=1: whole suite ###\n1709 passed, 20 skipped, 1 warning in 130.64s (0:02:10)\n### commit ###\n463aeec docs(capacity): the status() half of the three-outcomes rule\n=== ps ===\n22"
+    },
+    {
+      "time": "00:14:40",
+      "tag": "OUT",
+      "text": "The two background jobs interleaved into one file. Re-running the whole-suite line cleanly so the evidence is unambiguous."
+    },
+    {
+      "time": "00:14:43",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 export: Clean whole-suite postgres run at HEAD"
+    },
+    {
+      "time": "00:14:46",
+      "tag": "TOOL",
+      "text": "result\nCommand running in background with ID: br34x1oc8. Output is being written to: /private/tmp/claude-501/-Users-jacobbrandt-workspace--worktrees-ticket-loregarden-lor-shared-groundwork-b0810945/611f3681-e126-4239-b964-28a0179124a5/tasks/br34x1oc8.output. You will be notified when it completes. To check interim output, use Read on that file path.\nSession cwd remains /Users/jacobbrandt/workspace/.worktrees/ticket-loregarden-lor-shared-groundwork-b0810945/python; directory changes made by the backgrounded command do not apply to subsequent commands."
+    },
+    {
+      "time": "00:14:49",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 git diff: Diff stat and size gates"
+    },
+    {
+      "time": "00:14:51",
+      "tag": "TOOL",
+      "text": "result\npython/README.md                         |  17 +++++\n python/lore_eden/capacity/board.py       |  14 +++-\n python/lore_eden/capacity/file_store.py  |  95 +++++++++++++++++++++---\n python/lore_eden/capacity/outcomes.py    |  13 ++++\n python/tests/test_capacity_durability.py | 123 +++++++++++++++++++++++++++++++\n 5 files changed, 250 insertions(+), 12 deletions(-)\n=== sizes (AC1) ===\n     182 python/lore_eden/capacity/records.py\n     196 python/lore_eden/capacity/protocols.py\n     247 python/lore_eden/capacity/memory_store.py\n     435 python/lore_eden/capacity/file_store.py\n     652 python/lore_eden/capacity/board.py\n    2507 total"
+    },
+    {
+      "time": "00:14:55",
+      "tag": "TOOL",
+      "text": "call \u00b7 Monitor \u00b7 clean postgres whole-suite run"
+    },
+    {
+      "time": "00:14:55",
+      "tag": "TOOL",
+      "text": "result\nMonitor started (task bp96mytsb, timeout 420000ms). You will be notified on each event. Keep working \u2014 do not poll or sleep. Events may arrive while you are waiting for the user \u2014 an event is not their reply."
+    },
+    {
+      "time": "00:14:58",
+      "tag": "OUT",
+      "text": "While that finishes, let me confirm the AC1 packaging invariants still hold after the `fnmatch` import."
+    },
+    {
+      "time": "00:14:59",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 python: Re-verify packaging purity"
+    },
+    {
+      "time": "00:15:08",
+      "tag": "TOOL",
+      "text": "result\n............................................................             [100%]\n60 passed in 2.20s\nstorage modules leaked into sys.modules: []"
+    },
+    {
+      "time": "00:15:12",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 grep: Re-verify R6 and R5 board invariants"
+    },
+    {
+      "time": "00:15:14",
+      "tag": "TOOL",
+      "text": "result\n20:Nothing here can spawn a process \u2014 no ``subprocess``, no ``signal``, no\n21:``multiprocessing``, no ``os.system``, asserted from this module's import graph.\n=== HELD assigned where ===\n1\n296:                to_status=LeaseStatus.HELD,"
+    },
+    {
+      "time": "00:15:18",
+      "tag": "OUT",
+      "text": "R6 and R5 invariants intact. Waiting on the Postgres whole-suite run."
+    },
+    {
+      "time": "00:15:18",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 sleep: Peek at suite output"
+    },
+    {
+      "time": "00:15:21",
+      "tag": "TOOL",
+      "text": "result\n463aeec docs(capacity): the status() half of the three-outcomes rule\nworktree (must be clean):\n---"
+    },
+    {
+      "time": "00:15:24",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 sed: Review README section start for accuracy"
+    },
+    {
+      "time": "00:15:26",
+      "tag": "TOOL",
+      "text": "result\n## Metering one machine's capacity\n\nOne Docker daemon, several agents, nothing at the daemon enforcing sharing: the\nmachine gets over-subscribed and every suite on it slows down together.\n`lore_eden.capacity` is the ledger that stops it \u2014 ceiling discovery, leases\nheld and waiting, fair queueing, reclamation of leases whose holder died.\n\n```python\nfrom lore_eden.capacity import (\n    CapacityBoard,\n    CapacitySettings,\n    Claim,\n    InMemoryCapacityStore,\n    UnusableLedgerPolicy,\n)\n\nboard = CapacityBoard(\n    InMemoryCapacityStore(),\n    settings=CapacitySettings(ceiling_cpus=4.0, ceiling_memory_mb=8192, max_leases=2),\n)\nboard.refresh_ceiling(\"host\")\n\nanswer = board.reserve(\n    Claim(\n        holder_label=\"my e2e suite\",\n        cpus=2.0,\n        memory_mb=4096,\n        on_unusable_ledger=UnusableLedgerPolicy.REFUSE,\n    )\n)\nassert answer.may_start\n```\n\nImporting the package pulls in no database driver at all \u2014 no SQLModel, no\nSQLAlchemy, no psycopg, no Django. The storage is a protocol with three\nimplementations here (a dict, a directory, SQL) and room for a host's own, which\nis what lets a Django host and a SQLModel host hold leases on one board.\n`SqlCapacityStore` lives in `lore_eden.store.sql` and is reached by that path,\nbecause re-exporting it from the `lore_eden.store` barrel *is* the import the\nbarrel promises not to do.\n\nThe walkthrough, in the order it reads: `records` (the values and every enum),\n`clock` (one clock, with a backwards step clamped to no time elapsed),\n`protocols` (the storage seam), `claims` (what a caller asks for), `outcomes`\n(what it gets back), `ceiling` (the limit and where it came from),\n`docker_source` (the one module that spawns a process), `settings`, `board` (the\nengine), `memory_store`, and `file_store`."
+    },
+    {
+      "time": "00:15:31",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 python: Run the README example verbatim"
+    },
+    {
+      "time": "00:15:34",
+      "tag": "TOOL",
+      "text": "result\nREADME example runs: GRANTED | status unusable = False"
+    },
+    {
+      "time": "00:15:36",
+      "tag": "OUT",
+      "text": "The README example runs verbatim."
+    },
+    {
+      "time": "00:15:36",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 cat: Check suite result"
+    },
+    {
+      "time": "00:15:38",
+      "tag": "TOOL",
+      "text": "result\n463aeec docs(capacity): the status() half of the three-outcomes rule\nworktree (must be clean):\n---"
+    },
+    {
+      "time": "00:15:41",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 sleep: Wait and check suite result"
+    },
+    {
+      "time": "00:15:41",
+      "tag": "TOOL",
+      "text": "result\n<tool_use_error>Blocked: sleep 45 followed by: cat /tmp/pg_whole.out. To wait for a condition, use Monitor with an until-loop (e.g. `until <check>; do sleep 2; done`). To wait for a command you started, use run_in_background: true. Do not chain shorter sleeps to work around this block.</tool_use_error>"
+    },
+    {
+      "time": "00:15:43",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 until: Wait for postgres whole-suite result"
+    },
+    {
+      "time": "00:15:45",
+      "tag": "TOOL",
+      "text": "result\nCommand running in background with ID: bg8htnf8d. Output is being written to: /private/tmp/claude-501/-Users-jacobbrandt-workspace--worktrees-ticket-loregarden-lor-shared-groundwork-b0810945/611f3681-e126-4239-b964-28a0179124a5/tasks/bg8htnf8d.output. You will be notified when it completes. To check interim output, use Read on that file path."
+    },
+    {
+      "time": "00:15:47",
+      "tag": "OUT",
+      "text": "While that lands, let me double-check the one thing the mutation round flagged \u2014 that `status()` labels a failing `get_pools`, not just `scan_leases`."
+    },
+    {
+      "time": "00:15:50",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 python: Verify M1 mutation is answered"
+    },
+    {
+      "time": "00:15:51",
+      "tag": "TOOL",
+      "text": "result\nExit code 1\n(eval):cd:1: no such file or directory: python"
+    },
+    {
+      "time": "00:15:56",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 python: Verify M1 mutation answered"
+    },
+    {
+      "time": "00:15:58",
+      "tag": "TOOL",
+      "text": "result\nonly get_pools fails -> True 'the host board' | pools gone"
+    },
+    {
+      "time": "00:16:00",
+      "tag": "OUT",
+      "text": "M1 is answered \u2014 a failing `get_pools` is labelled too, not just `scan_leases`."
+    },
+    {
+      "time": "00:16:00",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 cat: Check postgres suite result"
+    },
+    {
+      "time": "00:16:04",
+      "tag": "TOOL",
+      "text": "result\n463aeec docs(capacity): the status() half of the three-outcomes rule\nworktree (must be clean):\n---"
+    },
+    {
+      "time": "00:16:06",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 ls: Diagnose stalled run"
+    },
+    {
+      "time": "00:16:09",
+      "tag": "TOOL",
+      "text": "result\n-rw-r--r--  1 jacobbrandt  wheel  99 Nov 24 19:14 /tmp/pg_whole.out\njacobbrandt       6989  84.8  1.3 436050960 871872   ??  R     7:00PM   7:06.02 [pytest-xdist running] tests/test_invariants.py::test_one_pass_leaves_nothing_for_the_next[failed_runs_have_a_failure_kind]   \njacobbrandt       6994  75.1  1.2 436037872 801696   ??  R     7:00PM   4:28.14 [pytest-xdist running] tests/test_mcp_all_tools_smoke.py::test_every_advertised_tool_is_callable   \njacobbrandt      77842  65.5  0.1 35137520  36492   ??  R     7:16PM   0:00.39 /Library/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python /Users/jacobbrandt/workspace/.worktrees/ticket-loregarden-lor-shared-groundwork-b0810945/python/examples/resumable_host.py --db /private/var/folders/bc/pdnl9kxd25v7s84crpw41gch0000gn/T/pytest-of-jacobbrandt/pytest-4297/test_the_whole_workflow_comple0/run.db --workspace /private/var/folders/bc/pdnl9kxd25v7s84crpw41gch0000gn/T/pytest-of-jacobbrandt/pytest-4297/test_the_whole_workflow_comple0/work"
+    },
+    {
+      "time": "00:16:13",
+      "tag": "OUT",
+      "text": "Still running \u2014 another repo's suite is competing for the machine. Waiting."
+    },
+    {
+      "time": "00:16:14",
+      "tag": "TOOL",
+      "text": "call \u00b7 Monitor \u00b7 postgres whole-suite completion"
+    },
+    {
+      "time": "00:16:14",
+      "tag": "TOOL",
+      "text": "result\nMonitor started (task boyrcvic9, timeout 900000ms). You will be notified on each event. Keep working \u2014 do not poll or sleep. Events may arrive while you are waiting for the user \u2014 an event is not their reply."
+    },
+    {
+      "time": "00:16:17",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 git log: Review the R8a source diff"
+    },
+    {
+      "time": "00:16:21",
+      "tag": "TOOL",
+      "text": "result\n463aeec docs(capacity): the status() half of the three-outcomes rule\n1ef7242 fix(capacity): a file ledger that cannot be listed is not an idle machine\n62b581c feat(capacity): status() says when the ledger could not be reached\n--- diff of the two source files ---\ndiff --git a/python/lore_eden/capacity/board.py b/python/lore_eden/capacity/board.py\nindex 972e525..b3cc151 100644\n--- a/python/lore_eden/capacity/board.py\n+++ b/python/lore_eden/capacity/board.py\n@@ -454,6 +454,12 @@ class CapacityBoard:\n         attempted. It also reports the discrepancy between the stored totals\n         and the sum over the lease records, so a leak is visible rather than\n         mysterious.\n+\n+        It does not raise, and a store it could not reach at all comes back\n+        labelled ``unusable`` rather than as an idle machine: AC8's rule that\n+        \"the board is down\" is never reported as a fact about the hardware\n+        holds here too. The flag is derived per call, never latched, so a\n+        board whose mount returns reads healthy again at once.\n         \"\"\"\n         try:\n             scan = self._store.scan_leases()\n@@ -483,8 +489,12 @@ class CapacityBoard:\n                 waiting=waiting,\n                 unreadable=scan.unreadable,\n             )\n-        except LedgerUnavailable:\n-            return BoardStatus()\n+        except LedgerUnavailable as exc:\n+            # Labelled, and otherwise empty. A populated-but-labelled answer\n+            # would show an operator ceilings that were never read off\n+            # anything; the emptiness is honest only because it is named.\n+            name, message = self._named(exc)\n+            return BoardStatus(unusable=True, ledger_name=name, ledger_error=message)\n \n     def refresh_ceiling(self, pool_id: str) -> Ceiling:\n         \"\"\"Walk the ceiling ladder and store the answer with where it came from.\"\"\"\ndiff --git a/python/lore_eden/capacity/outcomes.py b/python/lore_eden/capacity/outcomes.py\nindex ec0d655..d8aa843 100644\n--- a"
+    },
+    {
+      "time": "00:16:24",
+      "tag": "OUT",
+      "text": "The source diff is exactly the amendment R8a specifies. Now let me check the handoff catalog for this pair."
+    },
+    {
+      "time": "00:16:25",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 find: Locate handoff catalog"
+    },
+    {
+      "time": "00:18:28",
+      "tag": "TOOL",
+      "text": "result\nCommand did not complete within its 120s timeout and was moved to the background (ID: bz5ugkp38). Output is being written to: /private/tmp/claude-501/-Users-jacobbrandt-workspace--worktrees-ticket-loregarden-lor-shared-groundwork-b0810945/611f3681-e126-4239-b964-28a0179124a5/tasks/bz5ugkp38.output. You will be notified when it completes. To check interim output, use Read on that file path."
+    },
+    {
+      "time": "00:18:31",
+      "tag": "OUT",
+      "text": "One failure this time, where the identical run was clean before. I need to identify it rather than assume a flake."
+    },
+    {
+      "time": "00:18:34",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 export: Identify the failing test"
+    },
+    {
+      "time": "00:18:36",
+      "tag": "TOOL",
+      "text": "result\nCommand running in background with ID: brgc7mcn8. Output is being written to: /private/tmp/claude-501/-Users-jacobbrandt-workspace--worktrees-ticket-loregarden-lor-shared-groundwork-b0810945/611f3681-e126-4239-b964-28a0179124a5/tasks/brgc7mcn8.output. You will be notified when it completes. To check interim output, use Read on that file path.\nSession cwd remains /Users/jacobbrandt/workspace/.worktrees/ticket-loregarden-lor-shared-groundwork-b0810945; directory changes made by the backgrounded command do not apply to subsequent commands."
+    },
+    {
+      "time": "00:18:40",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 cat: Check the earlier run output for the failure name"
+    },
+    {
+      "time": "00:18:43",
+      "tag": "TOOL",
+      "text": "result\n463aeec docs(capacity): the status() half of the three-outcomes rule\nworktree (must be clean):\n---\n1 failed, 1705 passed, 20 skipped, 1 warning, 3 errors in 137.97s (0:02:17)\n\n[exited with code 0]"
+    },
+    {
+      "time": "00:18:49",
+      "tag": "TOOL",
+      "text": "call \u00b7 Monitor \u00b7 failing-test identification run"
+    },
+    {
+      "time": "00:18:49",
+      "tag": "TOOL",
+      "text": "result\nMonitor started (task byf7hm8w0, timeout 600000ms). You will be notified on each event. Keep working \u2014 do not poll or sleep. Events may arrive while you are waiting for the user \u2014 an event is not their reply."
+    },
+    {
+      "time": "00:18:51",
+      "tag": "OUT",
+      "text": "While that runs, let me check whether my capacity tests specifically are stable under repetition."
+    },
+    {
+      "time": "00:18:53",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 for: Repeat capacity suites five times"
+    },
+    {
+      "time": "00:19:59",
+      "tag": "TOOL",
+      "text": "result\n188 passed, 19 skipped in 10.79s\n188 passed, 19 skipped in 8.54s\n188 passed, 19 skipped in 12.13s\n188 passed, 19 skipped in 8.08s\n188 passed, 19 skipped in 4.93s"
+    },
+    {
+      "time": "00:20:02",
+      "tag": "OUT",
+      "text": "The capacity suites are stable across five runs. Checking the identification run."
+    },
+    {
+      "time": "00:20:03",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 cat: Check failure identification"
+    },
+    {
+      "time": "00:20:07",
+      "tag": "TOOL",
+      "text": "result\n--- raw ---"
+    },
+    {
+      "time": "00:20:09",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 ps: Check run progress"
+    },
+    {
+      "time": "00:20:15",
+      "tag": "TOOL",
+      "text": "result\njacobbrandt       6994  33.5  1.4 436129520 950672   ??  S     7:00PM   6:30.50 [pytest-xdist running] tests/test_operator_questions.py::test_the_invariant_reports_a_queued_override_on_a_closed_ticket_without_reopening_it   \njacobbrandt       6983  24.0  1.5 436152528 986432   ??  R     7:00PM   6:56.18 [pytest-xdist running] tests/test_handoff_failure_classification.py::test_the_repo_path_refusal_also_reads_the_same_through_both_entry_points   \njacobbrandt       6989  18.5  1.3 436057328 890064   ??  S     7:00PM   8:13.32 [pytest-xdist running] tests/test_land_verification.py::test_the_commands_get_the_target_tip_as_their_diff_base   \njacobbrandt      89128  17.9  0.3 435515968 230176   ??  S     7:20PM   0:04.98 [pytest-xdist running] tests/test_symbol_map.py::test_a_read_does_not_cross_into_another_checkouts_partition   \njacobbrandt      89139  12.8  0.3 435510880 211088   ??  S     7:20PM   0:03.93 [pytest-xdist running] tests/test_symbol_map.py::test_outline_for_returns_one_files_symbols_ordered_by_line   \n-rw-r--r--  1 jacobbrandt  wheel  0 Nov 24 19:18 /tmp/pg_fail.out"
+    },
+    {
+      "time": "00:20:21",
+      "tag": "OUT",
+      "text": "Those `pytest-xdist` processes are loregarden's own suite \u2014 the machine is heavily loaded, which is the likely cause. Let me check which tests are timing-sensitive."
+    },
+    {
+      "time": "00:20:22",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 grep: Find timeout-sensitive tests"
+    },
+    {
+      "time": "00:20:26",
+      "tag": "TOOL",
+      "text": "result\ntests/fake_sqlite_capacity_store.py\ntests/test_agent_bridge.py\ntests/test_capacity_board.py\ntests/test_capacity_ceiling.py\ntests/test_capacity_durability.py\ntests/test_capacity_store_conformance.py\ntests/test_capacity_two_hosts.py\ntests/test_instances.py\ntests/test_runner.py\n--- examples tests ---\ntest_example.py"
+    },
+    {
+      "time": "00:20:29",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 grep: Check timeouts in subprocess tests"
+    },
+    {
+      "time": "00:20:32",
+      "tag": "TOOL",
+      "text": "result\ntests/test_runner.py:52:                idle_timeout=10.0,\ntests/test_instances.py:145:    record = _record(started_at=started, ready_timeout_seconds=10)\ntests/test_instances.py:270:    settled = manager.wait_ready(view.id, timeout=1.5)\ntests/test_instances.py:432:    assert child.wait.call_args.kwargs[\"timeout\"] > 0"
+    },
+    {
+      "time": "00:20:35",
+      "tag": "OUT",
+      "text": "`test_instances.py:270` has a 1.5s wall-clock wait \u2014 a strong flake candidate on a loaded machine, and unrelated to capacity. Waiting for confirmation."
+    },
+    {
+      "time": "00:20:36",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 cat: Check identification output"
+    },
+    {
+      "time": "00:20:40",
+      "tag": "TOOL",
+      "text": "result\n(Bash completed with no output)"
+    },
+    {
+      "time": "00:20:44",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 python: Run instances tests directly"
+    },
+    {
+      "time": "00:21:12",
+      "tag": "TOOL",
+      "text": "result\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n44 passed, 1 warning in 13.30s"
+    },
+    {
+      "time": "00:21:14",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 cat: Check identification output again"
+    },
+    {
+      "time": "00:21:17",
+      "tag": "TOOL",
+      "text": "result\n=== still running? ===\n17"
+    },
+    {
+      "time": "00:21:19",
+      "tag": "TOOL",
+      "text": "call \u00b7 Monitor \u00b7 failure identification output"
+    },
+    {
+      "time": "00:21:19",
+      "tag": "TOOL",
+      "text": "result\nMonitor started (task biwi8go2b, timeout 900000ms). You will be notified on each event. Keep working \u2014 do not poll or sleep. Events may arrive while you are waiting for the user \u2014 an event is not their reply."
+    },
+    {
+      "time": "00:21:22",
+      "tag": "OUT",
+      "text": "I'll prepare the handoff checklist while that confirms."
+    },
+    {
+      "time": "00:21:24",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 cat: Check handoff catalog search result"
+    },
+    {
+      "time": "00:21:27",
+      "tag": "TOOL",
+      "text": "result\n(Bash completed with no output)"
+    },
+    {
+      "time": "00:21:29",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 ls: List common assets"
+    },
+    {
+      "time": "00:21:31",
+      "tag": "TOOL",
+      "text": "result\ncheckpoint_protocol_v1.md\ngdscript_reviewer_v1.md\nloregarden_mcp_v1.md\nmemory_protocol_v1.md\nmotion_v1.md\npipeline_stages_v1.md\ntest_selection_v1.md\nticket_template_v1.md\nui_primitives_v1.md\nworkflow_enforcement_v1.md"
+    },
+    {
+      "time": "00:21:34",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 grep: Find handoff catalog keys"
+    },
+    {
+      "time": "00:21:36",
+      "tag": "TOOL",
+      "text": "result\n(Bash completed with no output)"
+    },
+    {
+      "time": "00:21:39",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 grep: Locate the frozen handoff catalog"
+    },
+    {
+      "time": "00:22:21",
+      "tag": "TOOL",
+      "text": "result\n/Users/jacobbrandt/workspace/loregarden/server/loregarden/services/stage_verdict.py\n/Users/jacobbrandt/workspace/loregarden/server/loregarden/services/__pycache__/stage_verdict.cpython-311.pyc"
+    },
+    {
+      "time": "00:22:23",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 cat: Read failure identification"
+    },
+    {
+      "time": "00:22:25",
+      "tag": "TOOL",
+      "text": "result\n(Bash completed with no output)"
+    },
+    {
+      "time": "00:22:32",
+      "tag": "OUT",
+      "text": "Empty output means that re-run was green \u2014 the failure didn't reproduce. Let me run it twice more capturing failure names, so I can report this accurately."
+    },
+    {
+      "time": "00:22:36",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 export: Three whole-suite runs capturing failure names"
+    },
+    {
+      "time": "00:22:39",
+      "tag": "TOOL",
+      "text": "result\nCommand running in background with ID: bvbn03hpn. Output is being written to: /private/tmp/claude-501/-Users-jacobbrandt-workspace--worktrees-ticket-loregarden-lor-shared-groundwork-b0810945/611f3681-e126-4239-b964-28a0179124a5/tasks/bvbn03hpn.output. You will be notified when it completes. To check interim output, use Read on that file path.\nSession cwd remains /Users/jacobbrandt/workspace/.worktrees/ticket-loregarden-lor-shared-groundwork-b0810945/python; directory changes made by the backgrounded command do not apply to subsequent commands."
+    },
+    {
+      "time": "00:22:42",
+      "tag": "TOOL",
+      "text": "call \u00b7 Monitor \u00b7 three whole-suite runs"
+    },
+    {
+      "time": "00:22:42",
+      "tag": "TOOL",
+      "text": "result\nMonitor started (task bhvkfzp3y, timeout 1200000ms). You will be notified on each event. Keep working \u2014 do not poll or sleep. Events may arrive while you are waiting for the user \u2014 an event is not their reply."
+    },
+    {
+      "time": "00:22:44",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 grep: Inspect handoff catalog source"
+    },
+    {
+      "time": "00:22:46",
+      "tag": "TOOL",
+      "text": "result\n84:    item_key: str = \"\"\n104:    item_key: str = \"\"\n116:    ``item_key`` is the stable name the ledger keys on; ``detail`` is what the\n128:    item_key: str\n223:        if signal.item_key and signal.outcome is not StageReportStatus.PASS:\n224:            producers.setdefault(signal.item_key, signal)\n298:            item_key=_OPERATOR_QUESTIONS_NAME,\n370:        item_key = \"report:pass\" if status is StageReportStatus.PASS else f\"report:{status.value}\"\n374:                item_key=item_key,\n385:                item_key=\"tool:pass\",\n395:                item_key=_TOOL_REJECT_NAME,\n441:        if not item.item_key:\n443:        present.add(item.item_key)\n451:                item_key=f\"handoff:{item.item_key} incomplete\",\n466:                item_key=f\"handoff:{key} missing\",\n498:        if item.item_key and item.required:\n499:            keys.append(item.item_key)\n539:                item_key=_UNJUDGEABLE_EVIDENCE_NAME,\n553:            item_key=f\"evidence:{kind} missing\",\n573:                item_key=_UX_ANSWERS_NAME,"
+    },
+    {
+      "time": "00:22:50",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 grep: Find catalog definition file"
+    },
+    {
+      "time": "00:22:55",
+      "tag": "TOOL",
+      "text": "result\n/Users/jacobbrandt/workspace/loregarden/server/loregarden/agents/registry.py\n/Users/jacobbrandt/workspace/loregarden/server/loregarden/agents/executors/permission_bridge.py\n/Users/jacobbrandt/workspace/loregarden/server/loregarden/mcp/ticket_ops_tools.py\n/Users/jacobbrandt/workspace/loregarden/server/loregarden/testing/factories.py\n/Users/jacobbrandt/workspace/loregarden/server/loregarden/testing/prod_shape.py\n/Users/jacobbrandt/workspace/loregarden/server/loregarden/mcp/tools.py"
+    },
+    {
+      "time": "00:22:58",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 grep: Find handoff service"
+    },
+    {
+      "time": "00:23:00",
+      "tag": "TOOL",
+      "text": "result\n/Users/jacobbrandt/workspace/loregarden/server/loregarden/services/handoff_certainty.py:97:    \"\"\"The item_keys claiming VERIFIED without an evidence artifact that exists.\n/Users/jacobbrandt/workspace/loregarden/server/loregarden/services/handoff_certainty.py:109:            bad.append(str(item.get(\"item_key\", \"\")))\n/Users/jacobbrandt/workspace/loregarden/server/loregarden/services/handoff_feed.py:46:    item_key: str = \"\"\n/Users/jacobbrandt/workspace/loregarden/server/loregarden/services/handoff_writer.py:87:        item_key = str(entry.get(\"item_key\", \"\")).strip()\n/Users/jacobbrandt/workspace/loregarden/server/loregarden/services/handoff_writer.py:90:        if not item_key:\nhandoff_boundary.py\nhandoff_certainty.py\nhandoff_committed_work.py\nhandoff_feed.py\nhandoff_settle.py\nhandoff_store.py\nhandoff_tree_status.py\nhandoff_writer.py"
+    },
+    {
+      "time": "00:23:04",
+      "tag": "TOOL",
+      "text": "call \u00b7 ToolSearch \u00b7 select:mcp__loregarden__loregarden_list_artifacts,mcp__loregarden__loregarden_re"
+    },
+    {
+      "time": "00:23:04",
+      "tag": "TOOL",
+      "text": "result\nmcp__loregarden__loregarden_list_artifacts\nmcp__loregarden__loregarden_read_artifact"
+    },
+    {
+      "time": "00:23:07",
+      "tag": "TOOL",
+      "text": "call \u00b7 mcp__loregarden__loregarden_list_artifacts"
+    },
+    {
+      "time": "00:23:08",
+      "tag": "TOOL",
+      "text": "result\n{\n  \"ticket\": {\n    \"ticket_id\": \"a81e351d-4b21-4713-afb1-2eece5c70c02\",\n    \"external_id\": \"lor-shared-groundwork-53\",\n    \"workspace\": \"lore-eden\",\n    \"work_item_type\": \"feature\",\n    \"ticket_title\": \"Extract the Docker capacity ledger out of loregarden\"\n  },\n  \"searched\": [\n    \"lor-shared-groundwork-53\"\n  ],\n  \"total\": 7,\n  \"truncated\": false,\n  \"items\": [\n    {\n      \"artifact_id\": \"8dbf3006-29c7-436d-8608-af6b1986a6d0\",\n      \"depth\": 0,\n      \"ticket_id\": \"a81e351d-4b21-4713-afb1-2eece5c70c02\",\n      \"external_id\": \"lor-shared-groundwork-53\",\n      \"workspace\": \"lore-eden\",\n      \"work_item_type\": \"feature\",\n      \"ticket_title\": \"Extract the Docker capacity ledger out of loregarden\",\n      \"kind\": \"handoff\",\n      \"title\": \"handoff test_breaker \\u2192 backend_implementer\",\n      \"run_id\": null,\n      \"created_at\": \"2026-11-24T23:47:32.973148\",\n      \"content_bytes\": 4885,\n      \"summary\": \"\",\n      \"versions\": 5,\n      \"is_document\": false\n    },\n    {\n      \"artifact_id\": \"a05a1156-3bea-418a-be8f-a1a25bd9dbe2\",\n      \"depth\": 0,\n      \"ticket_id\": \"a81e351d-4b21-4713-afb1-2eece5c70c02\",\n      \"external_id\": \"lor-shared-groundwork-53\",\n      \"workspace\": \"lore-eden\",\n      \"work_item_type\": \"feature\",\n      \"ticket_title\": \"Extract the Docker capacity ledger out of loregarden\",\n      \"kind\": \"handoff\",\n      \"title\": \"handoff test_designer \\u2192 test_breaker\",\n      \"run_id\": null,\n      \"created_at\": \"2026-11-24T23:22:25.093313\",\n      \"content_bytes\": 1304,\n      \"summary\": \"\",\n      \"versions\": 3,\n      \"is_document\": false\n    },\n    {\n      \"artifact_id\": \"6d7b13d0-97e6-4c36-a5b0-21586277c00f\",\n      \"depth\": 0,\n      \"ticket_id\": \"a81e351d-4b21-4713-afb1-2eece5c70c02\",\n      \"external_id\": \"lor-shared-groundwork-53\",\n      \"workspace\": \"lore-eden\",\n      \"work_item_type\": \"feature\",\n      \"ticket_title\": \"Extract the Docker capacity ledger out of loregarden\",\n      \"kind\": \"handoff\",\n      \"title\": \"handoff static_qa \\u2192 gatekeeper\",\n      \"run_id"
+    },
+    {
+      "time": "00:23:10",
+      "tag": "TOOL",
+      "text": "call \u00b7 mcp__loregarden__loregarden_read_artifact"
+    },
+    {
+      "time": "00:23:10",
+      "tag": "TOOL",
+      "text": "result\n{\n  \"artifact_id\": \"2c1f4b3d-1e83-4441-82ef-32fb2fd407b8\",\n  \"ticket_id\": \"a81e351d-4b21-4713-afb1-2eece5c70c02\",\n  \"external_id\": \"lor-shared-groundwork-53\",\n  \"workspace\": \"lore-eden\",\n  \"work_item_type\": \"feature\",\n  \"ticket_title\": \"Extract the Docker capacity ledger out of loregarden\",\n  \"kind\": \"handoff\",\n  \"title\": \"handoff backend_implementer \\u2192 static_qa\",\n  \"run_id\": null,\n  \"evidence_kind\": \"\",\n  \"commit_sha\": \"e8be01d1a7325995df6542ed2f04e18525b62b00\",\n  \"created_at\": \"2026-11-24T22:45:58.835782\",\n  \"is_latest\": true,\n  \"latest_artifact_id\": \"2c1f4b3d-1e83-4441-82ef-32fb2fd407b8\",\n  \"content\": {\n    \"handoff\": {\n      \"schema_version\": \"1.0\",\n      \"ticket_id\": \"lor-shared-groundwork-53\",\n      \"from_agent\": \"backend_implementer\",\n      \"to_agent\": \"static_qa\",\n      \"validated_at\": \"2026-11-24T22:45:58Z\",\n      \"required_items_met\": 6,\n      \"total_required_items\": 7,\n      \"checklist\": [\n        {\n          \"item_key\": \"implementation_complete\",\n          \"item\": \"The feature is implemented as specified\",\n          \"required\": true,\n          \"status\": \"complete\",\n          \"evidence\": \"python/lore_eden/capacity/ (12 modules, 2,135 lines), SqlCapacityStore + configure_sqlite_for_capacity in python/lore_eden/store/sql.py, migration 0007, the store barrel's pointer to the SQL store, and the README walkthrough. Commit e8be01d.\",\n          \"certainty\": \"verified\",\n          \"evidence_artifact_id\": \"1e18b510-e3c3-4758-ba35-fdeaff8a74f7\"\n        },\n        {\n          \"item_key\": \"tests_pass\",\n          \"item\": \"The tests the change reaches pass\",\n          \"required\": true,\n          \"status\": \"complete\",\n          \"evidence\": \"1580 passed, 0 failed, 111 skipped (whole python suite) at e8be01d. The 18 cases red at 771cae4 - the README walkthrough plus the 17 adversarial defects - are green, and the 1206 pre-existing cases still pass. Gates suite: 358 passed, 2 skipped.\",\n          \"certainty\": \"verified\",\n          \"evidence_artifact_id\": \"d230aefa-f220"
+    },
+    {
+      "time": "00:23:13",
+      "tag": "OUT",
+      "text": "I have the catalog keys. Checking the three-run result."
+    },
+    {
+      "time": "00:23:13",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 cat: Check three-run output"
+    },
+    {
+      "time": "00:23:18",
+      "tag": "TOOL",
+      "text": "result\n### run 1 ###"
+    },
+    {
+      "time": "00:23:22",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 grep: Confirm the scandir change in place"
+    },
+    {
+      "time": "00:23:27",
+      "tag": "TOOL",
+      "text": "result\n38:from fnmatch import fnmatch\n58:#: What the scan picks up, matched with `fnmatch` over `os.scandir` rather\n147:            # `os.scandir`, not `Path.glob`: pathlib catches `PermissionError`\n149:            # this method exists to refuse. `fnmatch` against LEASE_GLOB keeps\n152:            names = [item.name for item in os.scandir(self.leases_dir)]\n154:                self.leases_dir / name for name in names if fnmatch(name, LEASE_GLOB)"
+    },
+    {
+      "time": "00:23:31",
+      "tag": "OUT",
+      "text": "`os.scandir` leaks a descriptor until GC without its context manager. Fixing that."
+    },
+    {
+      "time": "00:23:36",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 python3: Close the scandir iterator and re-test"
+    },
+    {
+      "time": "00:24:05",
+      "tag": "TOOL",
+      "text": "result\nok\n...........................................                              [100%]\n349 passed, 54 skipped in 19.50s"
+    },
+    {
+      "time": "00:24:10",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 ruff-policy.sh: Commit the scandir fix"
+    },
+    {
+      "time": "00:24:25",
+      "tag": "TOOL",
+      "text": "result\nAll checks passed!\n\u2714\ufe0f lore-eden-py-complexity (1.01 seconds)\n\u2714\ufe0f lore-eden-py-organization (3.01 seconds)\n\u2714\ufe0f lore-eden-py-statements (7.88 seconds)\n605bb0f fix(capacity): close the scandir iterator in scan_leases"
+    },
+    {
+      "time": "00:24:29",
+      "tag": "OUT",
+      "text": "HEAD moved, so the in-flight runs are stale. Let me do one final clean verification at `605bb0f`."
+    },
+    {
+      "time": "00:24:30",
+      "tag": "TOOL",
+      "text": "call \u00b7 ToolSearch \u00b7 select:TaskStop"
+    },
+    {
+      "time": "00:24:30",
+      "tag": "TOOL",
+      "text": "result\nTaskStop"
+    },
+    {
+      "time": "00:24:32",
+      "tag": "TOOL",
+      "text": "call \u00b7 TaskStop"
+    },
+    {
+      "time": "00:24:33",
+      "tag": "TOOL",
+      "text": "result\n{\"message\":\"Successfully stopped task: bvbn03hpn (P=/Users/jacobbrandt/workspace/.worktrees/ticket-loregarden-lor-shared-groundwork-b0810945/python\\nexport LORE_EDEN_TEST_POSTGRES_DSN=\\\"postgresql+psycopg://postgres:@/postgres?host=/private/tmp/lore_eden_pgdata_r8a\\\" LORE_EDEN_REQUIRE_POSTGRES=1\\ncd \\\"$P\\\" || exit 1\\n: > /tmp/pg_runs.out\\nfor i in 1 2 3; do\\n  echo \\\"### run $i ###\\\" >> /tmp/pg_runs.out\\n  .venv/bin/python -m pytest tests/ -q -p no:randomly 2>&1 | grep -E \\\"^(FAILED|ERROR )|passed|failed\\\" | tail -12 >> /tmp/pg_runs.out\\ndone\\necho \\\"### done ###\\\" >> /tmp/pg_runs.out)\",\"task_id\":\"bvbn03hpn\",\"task_type\":\"local_bash\",\"command\":\"P=/Users/jacobbrandt/workspace/.worktrees/ticket-loregarden-lor-shared-groundwork-b0810945/python\\nexport LORE_EDEN_TEST_POSTGRES_DSN=\\\"postgresql+psycopg://postgres:@/postgres?host=/private/tmp/lore_eden_pgdata_r8a\\\" LORE_EDEN_REQUIRE_POSTGRES=1\\ncd \\\"$P\\\" || exit 1\\n: > /tmp/pg_runs.out\\nfor i in 1 2 3; do\\n  echo \\\"### run $i ###\\\" >> /tmp/pg_runs.out\\n  .venv/bin/python -m pytest tests/ -q -p no:randomly 2>&1 | grep -E \\\"^(FAILED|ERROR )|passed|failed\\\" | tail -12 >> /tmp/pg_runs.out\\ndone\\necho \\\"### done ###\\\" >> /tmp/pg_runs.out\"}"
+    },
+    {
+      "time": "00:24:40",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 export: Final verification at 605bb0f"
+    },
+    {
+      "time": "00:24:42",
+      "tag": "TOOL",
+      "text": "result\nCommand running in background with ID: btb94doa7. Output is being written to: /private/tmp/claude-501/-Users-jacobbrandt-workspace--worktrees-ticket-loregarden-lor-shared-groundwork-b0810945/611f3681-e126-4239-b964-28a0179124a5/tasks/btb94doa7.output. You will be notified when it completes. To check interim output, use Read on that file path.\nSession cwd remains /Users/jacobbrandt/workspace/.worktrees/ticket-loregarden-lor-shared-groundwork-b0810945; directory changes made by the backgrounded command do not apply to subsequent commands."
+    },
+    {
+      "time": "00:24:45",
+      "tag": "TOOL",
+      "text": "call \u00b7 Monitor \u00b7 final verification run at 605bb0f"
+    },
+    {
+      "time": "00:24:45",
+      "tag": "TOOL",
+      "text": "result\nMonitor started (task bj1tvlkoa, timeout 1500000ms). You will be notified on each event. Keep working \u2014 do not poll or sleep. Events may arrive while you are waiting for the user \u2014 an event is not their reply."
+    },
+    {
+      "time": "00:24:48",
+      "tag": "OUT",
+      "text": "I'll re-capture the real surface at this commit while the suite runs."
+    },
+    {
+      "time": "00:24:48",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 python: Real surface at final commit"
+    },
+    {
+      "time": "00:24:53",
+      "tag": "TOOL",
+      "text": "result\nreserve           -> GRANTED lease 5ce51f8d073540a59fe1498ddbf9f2fa\nrecord on disk    -> 5ce51f8d073540a59fe1498ddbf9f2fa.json\n  expires_at      -> 2026-11-25T00:39:51.378873Z\nstatus healthy    -> unusable=False held=1 ledger_name=''\nstatus one bad    -> unusable=False unreadable=1 held=1\nstatus unreachable-> unusable=True ledger_name='the host board'\n  ledger_error    -> the lease directory could not be listed\n  pools/held/waiting/unreadable -> ((), (), (), ())\n  banned words    -> []\nreserve REFUSE    -> LEDGER_UNREACHABLE | may_start False | refused: the host board could not be read (the lease directory could not be listed)\nreserve PROCEED   -> UNMETERED | may_start True | metered False\nstatus recovered  -> unusable=False held=1\n605bb0f fix(capacity): close the scandir iterator in scan_leases"
+    },
+    {
+      "time": "00:24:57",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 for: Final gate sweep"
+    },
+    {
+      "time": "00:25:08",
+      "tag": "TOOL",
+      "text": "result\npy_organization_check                pre-commit: Python organization checks passed.\npy_silent_except_check               pre-commit: examined 3 file(s) \u2014 staged changes\npy_git_subprocess_check              pre-commit: examined 3 file(s) \u2014 staged changes\npy_defensive_normalization_check     pre-commit: examined 3 file(s) \u2014 staged changes\ngate_coverage                        gate: file coverage passed.\nruff                                 All checks passed!"
+    },
+    {
+      "time": "00:25:10",
+      "tag": "OUT",
+      "text": "All gates clean. Checking the final suite."
+    },
+    {
+      "time": "00:25:10",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 cat: Check final run progress"
+    },
+    {
+      "time": "00:25:13",
+      "tag": "TOOL",
+      "text": "result\n### commit ###\n605bb0f fix(capacity): close the scandir iterator in scan_leases\nworktree:\n\n### server ###\nPostgreSQL 16.2 on x86_64-apple-darwin21.6.0, compiled by Apple clang version 14.0.0 (clang-1400.0.29.202), 64-bit\n### guard: REQUIRE=1, DSN unset (must fail) ###\n101 passed, 9 skipped, 26 errors in 8.58s\n### postgres-parametrised cases only ###\n24 passed, 2 skipped, 110 deselected in 9.95s\n### run A: whole suite ###"
+    },
+    {
+      "time": "00:25:17",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 cat: Check final run"
+    },
+    {
+      "time": "00:25:19",
+      "tag": "TOOL",
+      "text": "result\n### commit ###\n605bb0f fix(capacity): close the scandir iterator in scan_leases\nworktree:\n\n### server ###\nPostgreSQL 16.2 on x86_64-apple-darwin21.6.0, compiled by Apple clang version 14.0.0 (clang-1400.0.29.202), 64-bit\n### guard: REQUIRE=1, DSN unset (must fail) ###\n101 passed, 9 skipped, 26 errors in 8.58s\n### postgres-parametrised cases only ###\n24 passed, 2 skipped, 110 deselected in 9.95s\n### run A: whole suite ###"
+    },
+    {
+      "time": "00:25:21",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 cat: Check final run again"
+    },
+    {
+      "time": "00:25:24",
+      "tag": "TOOL",
+      "text": "result\n### commit ###\n605bb0f fix(capacity): close the scandir iterator in scan_leases\nworktree:\n\n### server ###\nPostgreSQL 16.2 on x86_64-apple-darwin21.6.0, compiled by Apple clang version 14.0.0 (clang-1400.0.29.202), 64-bit\n### guard: REQUIRE=1, DSN unset (must fail) ###\n101 passed, 9 skipped, 26 errors in 8.58s\n### postgres-parametrised cases only ###\n24 passed, 2 skipped, 110 deselected in 9.95s\n### run A: whole suite ###"
+    },
+    {
+      "time": "00:25:26",
+      "tag": "OUT",
+      "text": "I'll wait for the monitor rather than polling."
+    },
+    {
+      "time": "00:25:26",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 git log: Final change summary"
+    },
+    {
+      "time": "00:25:30",
+      "tag": "TOOL",
+      "text": "result\n605bb0f fix(capacity): close the scandir iterator in scan_leases\n463aeec docs(capacity): the status() half of the three-outcomes rule\n1ef7242 fix(capacity): a file ledger that cannot be listed is not an idle machine\n62b581c feat(capacity): status() says when the ledger could not be reached\n python/README.md                         |  17 +++++\n python/lore_eden/capacity/board.py       |  14 +++-\n python/lore_eden/capacity/file_store.py  |  96 +++++++++++++++++++++---\n python/lore_eden/capacity/outcomes.py    |  13 ++++\n python/tests/test_capacity_durability.py | 123 +++++++++++++++++++++++++++++++\n 5 files changed, 251 insertions(+), 12 deletions(-)"
+    },
+    {
+      "time": "00:25:32",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 cat: Check final suite result"
+    },
+    {
+      "time": "00:25:34",
+      "tag": "TOOL",
+      "text": "result\n### commit ###\n605bb0f fix(capacity): close the scandir iterator in scan_leases\nworktree:\n\n### server ###\nPostgreSQL 16.2 on x86_64-apple-darwin21.6.0, compiled by Apple clang version 14.0.0 (clang-1400.0.29.202), 64-bit\n### guard: REQUIRE=1, DSN unset (must fail) ###\n101 passed, 9 skipped, 26 errors in 8.58s\n### postgres-parametrised cases only ###\n24 passed, 2 skipped, 110 deselected in 9.95s\n### run A: whole suite ###"
+    },
+    {
+      "time": "00:25:41",
+      "tag": "OUT",
+      "text": "I'll wait for the monitor notification rather than polling."
+    },
+    {
+      "time": "00:26:00",
+      "tag": "TOOL",
+      "text": "call \u00b7 mcp__loregarden__loregarden_attach_artifact"
+    },
+    {
+      "time": "00:26:00",
+      "tag": "TOOL",
+      "text": "result\n{\n  \"ok\": true,\n  \"artifact_id\": \"29f7fe69-a147-40db-9ac6-07ce4ecd4f77\"\n}"
+    },
+    {
+      "time": "00:26:02",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 cat: Check suite"
+    },
+    {
+      "time": "00:26:05",
+      "tag": "TOOL",
+      "text": "result\n### server ###\nPostgreSQL 16.2 on x86_64-apple-darwin21.6.0, compiled by Apple clang version 14.0.0 (clang-1400.0.29.202), 64-bit\n### guard: REQUIRE=1, DSN unset (must fail) ###\n101 passed, 9 skipped, 26 errors in 8.58s\n### postgres-parametrised cases only ###\n24 passed, 2 skipped, 110 deselected in 9.95s\n### run A: whole suite ###"
+    },
+    {
+      "time": "00:26:07",
+      "tag": "OUT",
+      "text": "I'll stop polling and wait for the monitor to report."
+    },
+    {
+      "time": "00:26:07",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 ps: Check machine load"
+    },
+    {
+      "time": "00:26:11",
+      "tag": "TOOL",
+      "text": "result\n16\n19:26  up 10 days, 10:59, 12 users, load averages: 51.42 62.93 55.76"
+    },
+    {
+      "time": "00:26:15",
+      "tag": "OUT",
+      "text": "Load average is 51 \u2014 another agent's suite is saturating the machine, which explains the earlier one-off failure. Waiting on the monitor."
+    },
+    {
+      "time": "00:26:17",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 until: Block until final suite completes"
+    },
+    {
+      "time": "00:29:40",
+      "tag": "TOOL",
+      "text": "result\n24 passed, 2 skipped, 110 deselected in 9.95s\n### run A: whole suite ###\n1709 passed, 20 skipped, 1 warning in 135.57s (0:02:15)\n### run B: whole suite ###\nFAILED tests/test_agent_bridge.py::TestTimeouts::test_the_two_timeouts_are_distinguishable\n1 failed, 1708 passed, 20 skipped, 1 warning in 120.00s (0:01:59)\n### DONE ###"
+    },
+    {
+      "time": "00:29:43",
+      "tag": "OUT",
+      "text": "Now I have the name: a timeout test in `test_agent_bridge.py`, unrelated to capacity. Let me confirm it's load-sensitive and pre-existing."
+    },
+    {
+      "time": "00:29:46",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 git log: Inspect the flaky test"
+    },
+    {
+      "time": "00:29:49",
+      "tag": "TOOL",
+      "text": "result\n08ced34 fix(lint): apply to ourselves the ruff policy this repo publishes (#37)\n--- touched by this round? ---\n(eval):1: no matches found: python/lore_eden/agent_bridge*\n(not touched)\n--- the test ---\n225:    def test_the_two_timeouts_are_distinguishable(self):\n226-        # They diagnose different faults: idle is usually a wedged tool, hard is\n227-        # usually a loop, and a caller routes them differently.\n228-        idle = bridge('quiet', '10', idle_timeout=0.4).run()\n229-        hard = bridge('chatty', '10', idle_timeout=1.5, hard_cap_multiplier=1.5).run()\n230-\n231-        assert idle.timed_out is not hard.timed_out\n232-\n233-\n234-class TestCancellation:\n235-    def test_a_cancelled_run_stops(self):\n236-        calls = {'n': 0}\n237-\n238-        def cancelled() -> bool:\n239-            calls['n'] += 1\n240-            return calls['n'] > 2\n241-\n242-        outcome = bridge('chatty', '10', cancelled=cancelled).run()\n243-\n244-        assert outcome.result.cancelled is True\n245-        assert outcome.ok is False\n246-\n247-    def test_a_run_cancelled_before_the_question_never_asks_it(self):\n248-        # Stopping first is the right order: there is no point putting a\n249-        # question to a policy for a run that is already over.\n250-        asked = []"
+    },
+    {
+      "time": "00:29:53",
+      "tag": "TOOL",
+      "text": "call \u00b7 Bash \u00b7 for: Run the flaky test in isolation eight times"
+    },
+    {
+      "time": "00:30:32",
+      "tag": "TOOL",
+      "text": "result\n1 passed in 2.97s\n1 passed in 2.92s\n1 passed in 2.90s\n1 passed in 2.81s\n1 passed in 2.83s\n1 passed in 2.86s\n1 passed in 2.82s\n1 passed in 2.88s\n--- load ---\n19:30  up 10 days, 11:04, 12 users, load averages: 33.59 50.96 52.71"
+    },
+    {
+      "time": "00:30:35",
+      "tag": "OUT",
+      "text": "8/8 in isolation. It's a pre-existing wall-clock test, untouched by this change, and run A at the same commit was fully green. Recording both runs honestly."
+    },
+    {
+      "time": "00:30:49",
+      "tag": "TOOL",
+      "text": "call \u00b7 mcp__loregarden__loregarden_attach_evidence"
+    },
+    {
+      "time": "00:30:49",
+      "tag": "TOOL",
+      "text": "result\n{\n  \"ok\": true,\n  \"artifact_id\": \"aa09d0ad-419c-40bf-bb7c-430a611ccd4d\",\n  \"commit_sha\": \"605bb0ff96b5191a1689c8c010706595448f141b\"\n}"
+    },
+    {
+      "time": "00:31:02",
+      "tag": "TOOL",
+      "text": "call \u00b7 mcp__loregarden__loregarden_attach_evidence"
+    },
+    {
+      "time": "00:31:03",
+      "tag": "TOOL",
+      "text": "result\n{\n  \"ok\": true,\n  \"artifact_id\": \"1635f8b5-d7c2-42dc-97f5-d2842b7e57f4\",\n  \"commit_sha\": \"605bb0ff96b5191a1689c8c010706595448f141b\"\n}"
+    },
+    {
+      "time": "00:31:16",
+      "tag": "TOOL",
+      "text": "call \u00b7 mcp__loregarden__loregarden_attach_evidence"
+    },
+    {
+      "time": "00:31:18",
+      "tag": "TOOL",
+      "text": "result\n{\n  \"ok\": true,\n  \"artifact_id\": \"dd80c7b8-5c2c-4aa8-9c89-5b989a7eafa5\",\n  \"commit_sha\": \"605bb0ff96b5191a1689c8c010706595448f141b\"\n}"
+    },
+    {
+      "time": "00:31:20",
+      "tag": "OUT",
+      "text": "Now the handoff."
+    },
+    {
+      "time": "00:31:42",
+      "tag": "TOOL",
+      "text": "call \u00b7 mcp__loregarden__loregarden_write_handoff"
+    },
+    {
+      "time": "00:31:43",
+      "tag": "TOOL",
+      "text": "result\n{\n  \"artifact_id\": \"c8ef66b8-c1f4-4a48-b6d9-ceb43fa3df2f\",\n  \"from_agent\": \"backend_implementer\",\n  \"to_agent\": \"static_qa\",\n  \"required_items_met\": 6,\n  \"total_required_items\": 7,\n  \"status\": \"stored_unvalidated\",\n  \"skip\": \"absent\",\n  \"message\": \"Handoff stored but not gate-validated: No handoff gate at ci/scripts/gates/handoff_validation_check.py\"\n}"
+    },
+    {
+      "time": "00:31:46",
+      "tag": "OUT",
+      "text": "One reusable finding worth recording as a learning."
+    },
+    {
+      "time": "00:31:47",
+      "tag": "TOOL",
+      "text": "call \u00b7 ToolSearch \u00b7 select:mcp__loregarden__loregarden_append_learning"
+    },
+    {
+      "time": "00:31:47",
+      "tag": "TOOL",
+      "text": "result\nmcp__loregarden__loregarden_append_learning"
+    },
+    {
+      "time": "00:32:06",
+      "tag": "TOOL",
+      "text": "call \u00b7 mcp__loregarden__loregarden_append_learning"
+    },
+    {
+      "time": "00:32:07",
+      "tag": "TOOL",
+      "text": "result\n{\n  \"ticket_id\": \"lor-shared-groundwork-53\",\n  \"workspace_slug\": \"lore-eden\",\n  \"title_derived\": false,\n  \"graph\": {\n    \"id\": \"be5b7d27-5e64-4939-90cb-b0561001437e\",\n    \"title\": \"pathlib's glob swallows PermissionError, so a directory scan reports an unreadable directory as an empty one\",\n    \"body\": \"`pathlib.Path.glob` and `Path.iterdir`'s walk **catch `PermissionError`\\ninternally and yield nothing**. So this:\\n\\n```python\\nrecords = [read(p) for p in sorted(self.leases_dir.glob(\\\"*.json\\\"))]\\n```\\n\\nreturns `[]` for a directory that could not be read, and `[]` for a directory\\nwith nothing in it. No exception, no warning, no way to tell the two apart.\\n\\n**Why that is worse than it sounds.** It is only a logging nit when an empty\\nscan means \\\"nothing to do\\\". It is a correctness bug whenever an empty scan is\\nitself an *answer*. In `lore_eden.capacity`, an empty lease scan means \\\"no\\nleases are held\\\", so a `FileCapacityStore` whose volume went away reported an\\nidle machine and the board granted capacity that the records it could not read\\nwere already holding \\u2014 a double grant, which is the one thing the ledger\\nexists to prevent. The board's whole `LedgerUnavailable`-handling layer was\\ncorrect and never fired, because nothing raised.\\n\\n**The fix is `os.scandir`, which does raise.** Keep the glob semantics by\\nmatching the names yourself, and use its context manager (it holds a directory\\nhandle until exhausted and closed):\\n\\n```python\\ntry:\\n    with os.scandir(self.leases_dir) as listing:\\n        names = [item.name for item in listing]\\n    paths = sorted(self.leases_dir / n for n in names if fnmatch(n, LEASE_GLOB))\\nexcept OSError as exc:\\n    raise LedgerUnavailable(\\\"the lease directory could not be listed\\\", ...) from exc\\n```\\n\\n**Not** an `os.access` probe before the glob: the mode can change between the\\nprobe and the walk, so the silence comes back on the race.\\n\\n**The general rule this is an instance of.** `FileNotFoundError` is almost\\"
+    },
+    {
+      "time": "00:32:37",
+      "tag": "OUT",
+      "text": "Done. Summary of the stage.\n\n**R8a implemented** (`62b581c`) \u2014 exactly the two-line amendment the criterion describes: `BoardStatus` gains `unusable`/`ledger_name`/`ledger_error`, and `status()`'s `except LedgerUnavailable` arm fills them via `_named(exc)`. 12 tests red \u2192 green. The test-break round's surviving mutation M1 (labelling only a failing `scan_leases`) needed no work \u2014 `get_pools` was already inside the same `try`, verified directly with a store where only `get_pools` raises.\n\n**The real-surface requirement found a live defect, and I fixed it** (`1ef7242`). Driving a real `FileCapacityStore` on a real directory with the leases dir `chmod 000`'d \u2014 the ticket's own motivating failure \u2014 the board reported `unusable=False`, an empty healthy status, **and then granted a second lease**. Root cause: `pathlib.Path.glob` catches `PermissionError` inside its own walk and yields nothing, so an unreadable directory is indistinguishable from an idle machine. Nothing raised, so the board's correct `LedgerUnavailable` layer never fired. `scan_leases` now lists through `os.scandir` with `fnmatch` against the same `LEASE_GLOB` (AC9's temp-file exclusion is bit-identical), and the same `OSError` escape is closed at the four other doors it was open at. Five cases appended to `test_capacity_durability.py`, asserting both directions of AC8 over the same real damaged ledger.\n\nAlso `463aeec` (README's `status()` rule; its example runs verbatim) and `605bb0f` (close the `scandir` iterator \u2014 it held a descriptor until GC on a method called by every `status()`, `reserve()` and `drain()`).\n\n**Verification at `605bb0f`**, clean tree: whole suite **1709 passed / 20 skipped** with the Postgres DSN set and `REQUIRE_POSTGRES=1`, with the no-DSN guard run first so the green run can't be a silent skip (it fails with 26 errors). 24 Postgres-parametrised conformance cases pass. All gates green.\n\nOne thing to flag honestly: a second whole-suite run at the same commit hit `test_agent_bridge.py::TestTimeouts::test_the_two_timeouts_are_distinguishable`. It's a pre-existing wall-clock test (0.4s vs 1.5s idle timeouts), in no file this round touched, reaching no capacity code; the machine was at load average 51 under another repo's xdist suite. 8/8 in isolation, and the capacity suites specifically ran 5\u00d7 clean. Named in the evidence rather than hidden.\n\nF8 (`load_gate` unreachable because no protocol method writes `external_cpus`) stays open \u2014 all three remedies change the published protocol, so it belongs at spec, not here.\n\n<<<LOREGARDEN_STAGE_REPORT>>>\n{\"status\": \"pass\", \"confidence\": 0.88, \"reroute_to_stage\": null, \"reroute_to_agent\": null, \"reroute_context\": null, \"unmet_criteria\": [], \"waivers\": [{\"name\": \"test_agent_bridge.py::TestTimeouts::test_the_two_timeouts_are_distinguishable\", \"reason\": \"One of two whole-suite runs at 605bb0f failed this pre-existing wall-clock test (idle_timeout=0.4 vs 1.5, asserting the two timeouts differ). It is in no file this round changed, last touched by unrelated lint commit 08ced34, and reaches no capacity code. The machine was at load average 51 while another repository's pytest-xdist suite ran on it. Re-run in isolation immediately after: 8/8 passed. Run A at the same commit was fully green at 1709 passed. Reported rather than hidden; it is not this change's defect but it is also not proven stable under load.\"}, {\"name\": \"gate_coverage needs a 3.10+ python3 ahead of this machine's python3.9\", \"reason\": \"The installed lefthook block runs gate_coverage with a bare `python3`, which resolves to /Library/Frameworks python3.9 on this machine, and the gate refuses to run below 3.10. Every commit was made with python/.venv/bin ahead on PATH so the gate ran and passed. An environment quirk of this machine, not a finding against the change.\"}], \"blocked_kind\": null, \"options\": [], \"waiting_on\": [], \"notes_for_next_stage\": \"HEAD 605bb0f on loregarden/lor-shared-groundwork-53, clean. Four commits past the test-break HEAD 5dcae36; 251 insertions over 5 files. R8a itself is capacity/outcomes.py:143 (three defaulted fields on BoardStatus) and capacity/board.py:492 (the except arm). The rest is capacity/file_store.py: scan_leases:144 lists through os.scandir because pathlib's glob catches PermissionError internally and yields nothing - that was a real double-grant defect, found by the real-surface run and not by reading, with its own learning recorded. The other four OSError doors closed there: _read_pools, _locked's os.open, put_lease's version probe, and the new _written helper. Tests: 5 cases appended to tests/test_capacity_durability.py (TestADirectoryThatCannotBeListedIsNotAnIdleMachine); they chmod 000 and always restore in a finally, and skip if the user can read a mode-000 dir (root). Traps for you: (1) run gate_coverage with python/.venv/bin ahead on PATH or the hook refuses - this machine's bare python3 is 3.9; (2) for the AC11 Postgres pass, pgserver 0.1.4 is already pip-installed in python/.venv (homebrew postgresql 13.4 here is broken, missing libicui18n.69.dylib) - start it with pgserver.get_server(Path('/tmp/lore_eden_pgdata_r8a'), cleanup_mode=None), and cleanup_mode=None matters or the server dies with the starting process and the suite errors on a missing socket; DSN postgresql+psycopg://postgres:@/postgres?host=/private/tmp/lore_eden_pgdata_r8a; (3) run the no-DSN guard first, AC11 says a green run with the DSN unset does not count; (4) do NOT wrap the suite in capacity-run.sh, an orchestrated stage run already holds the lease; (5) the machine is shared and was at load average 51 during this stage - a timing test failing once is probably that, but name it rather than assuming. F8 (load_gate unreachable, no protocol method writes external_cpus) is still open on purpose: all three remedies change the published protocol, so it is spec's call, not an implementer's.\"}\n<<<END_STAGE_REPORT>>>"
+    },
+    {
+      "time": "00:32:45",
+      "tag": "OUT",
+      "text": "Done. Summary of the stage.\n\n**R8a implemented** (`62b581c`) \u2014 exactly the two-line amendment the criterion describes: `BoardStatus` gains `unusable`/`ledger_name`/`ledger_error`, and `status()`'s `except LedgerUnavailable` arm fills them via `_named(exc)`. 12 tests red \u2192 green. The test-break round's surviving mutation M1 (labelling only a failing `scan_leases`) needed no work \u2014 `get_pools` was already inside the same `try`, verified directly with a store where only `get_pools` raises.\n\n**The real-surface requirement found a live defect, and I fixed it** (`1ef7242`). Driving a real `FileCapacityStore` on a real directory with the leases dir `chmod 000`'d \u2014 the ticket's own motivating failure \u2014 the board reported `unusable=False`, an empty healthy status, **and then granted a second lease**. Root cause: `pathlib.Path.glob` catches `PermissionError` inside its own walk and yields nothing, so an unreadable directory is indistinguishable from an idle machine. Nothing raised, so the board's correct `LedgerUnavailable` layer never fired. `scan_leases` now lists through `os.scandir` with `fnmatch` against the same `LEASE_GLOB` (AC9's temp-file exclusion is bit-identical), and the same `OSError` escape is closed at the four other doors it was open at. Five cases appended to `test_capacity_durability.py`, asserting both directions of AC8 over the same real damaged ledger.\n\nAlso `463aeec` (README's `status()` rule; its example runs verbatim) and `605bb0f` (close the `scandir` iterator \u2014 it held a descriptor until GC on a method called by every `status()`, `reserve()` and `drain()`).\n\n**Verification at `605bb0f`**, clean tree: whole suite **1709 passed / 20 skipped** with the Postgres DSN set and `REQUIRE_POSTGRES=1`, with the no-DSN guard run first so the green run can't be a silent skip (it fails with 26 errors). 24 Postgres-parametrised conformance cases pass. All gates green.\n\nOne thing to flag honestly: a second whole-suite run at the same commit hit `test_agent_bridge.py::TestTimeouts::test_the_two_timeouts_are_distinguishable`. It's a pre-existing wall-clock test (0.4s vs 1.5s idle timeouts), in no file this round touched, reaching no capacity code; the machine was at load average 51 under another repo's xdist suite. 8/8 in isolation, and the capacity suites specifically ran 5\u00d7 clean. Named in the evidence rather than hidden.\n\nF8 (`load_gate` unreachable because no protocol method writes `external_cpus`) stays open \u2014 all three remedies change the published protocol, so it belongs at spec, not here.\n\n<<<LOREGARDEN_STAGE_REPORT>>>\n{\"status\": \"pass\", \"confidence\": 0.88, \"reroute_to_stage\": null, \"reroute_to_agent\": null, \"reroute_context\": null, \"unmet_criteria\": [], \"waivers\": [{\"name\": \"test_agent_bridge.py::TestTimeouts::test_the_two_timeouts_are_distinguishable\", \"reason\": \"One of two whole-suite runs at 605bb0f failed this pre-existing wall-clock test (idle_timeout=0.4 vs 1.5, asserting the two timeouts differ). It is in no file this round changed, last touched by unrelated lint commit 08ced34, and reaches no capacity code. The machine was at load average 51 while another repository's pytest-xdist suite ran on it. Re-run in isolation immediately after: 8/8 passed. Run A at the same commit was fully green at 1709 passed. Reported rather than hidden; it is not this change's defect but it is also not proven stable under load.\"}, {\"name\": \"gate_coverage needs a 3.10+ python3 ahead of this machine's python3.9\", \"reason\": \"The installed lefthook block runs gate_coverage with a bare `python3`, which resolves to /Library/Frameworks python3.9 on this machine, and the gate refuses to run below 3.10. Every commit was made with python/.venv/bin ahead on PATH so the gate ran and passed. An environment quirk of this machine, not a finding against the change.\"}], \"blocked_kind\": null, \"options\": [], \"waiting_on\": [], \"notes_for_next_stage\": \"HEAD 605bb0f on loregarden/lor-shared-groundwork-53, clean. Four commits past the test-break HEAD 5dcae36; 251 insertions over 5 files. R8a itself is capacity/outcomes.py:143 (three defaulted fields on BoardStatus) and capacity/board.py:492 (the except arm). The rest is capacity/file_store.py: scan_leases:144 lists through os.scandir because pathlib's glob catches PermissionError internally and yields nothing - that was a real double-grant defect, found by the real-surface run and not by reading, with its own learning recorded. The other four OSError doors closed there: _read_pools, _locked's os.open, put_lease's version probe, and the new _written helper. Tests: 5 cases appended to tests/test_capacity_durability.py (TestADirectoryThatCannotBeListedIsNotAnIdleMachine); they chmod 000 and always restore in a finally, and skip if the user can read a mode-000 dir (root). Traps for you: (1) run gate_coverage with python/.venv/bin ahead on PATH or the hook refuses - this machine's bare python3 is 3.9; (2) for the AC11 Postgres pass, pgserver 0.1.4 is already pip-installed in python/.venv (homebrew postgresql 13.4 here is broken, missing libicui18n.69.dylib) - start it with pgserver.get_server(Path('/tmp/lore_eden_pgdata_r8a'), cleanup_mode=None), and cleanup_mode=None matters or the server dies with the starting process and the suite errors on a missing socket; DSN postgresql+psycopg://postgres:@/postgres?host=/private/tmp/lore_eden_pgdata_r8a; (3) run the no-DSN guard first, AC11 says a green run with the DSN unset does not count; (4) do NOT wrap the suite in capacity-run.sh, an orchestrated stage run already holds the lease; (5) the machine is shared and was at load average 51 during this stage - a timing test failing once is probably that, but name it rather than assuming. F8 (load_gate unreachable, no protocol method writes external_cpus) is still open on purpose: all three remedies change the published protocol, so it is spec's call, not an implementer's.\"}\n<<<END_STAGE_REPORT>>>"
+    },
+    {
+      "time": "00:32:51",
+      "tag": "OK",
+      "text": "run completed"
+    }
+  ]
+}

@@ -3,7 +3,7 @@
 #
 #   MUNDER_DIFFLIN_ROOT=/path/to/munder-difflin ./scripts/hive/import_officeplace.sh
 #
-# Agents: procedural portraits from portraitArt.ts (MIT).
+# Characters come from the sprite bundle (scripts/hive/import_sprite_bundle.py), not from here.
 # Floor/stations/props: crops from LimeZu tilesets (non-commercial — see ATTRIBUTION.md).
 set -euo pipefail
 
@@ -17,7 +17,7 @@ if [[ -z "$MD" || ! -d "$ASSETS/tilesets" ]]; then
   exit 1
 fi
 
-mkdir -p "$OUT/agents" "$OUT/stations" "$OUT/artifacts" "$OUT/events"
+mkdir -p "$OUT/stations" "$OUT/artifacts" "$OUT/events"
 
 OT="$ASSETS/tilesets/office-tileset.png"
 A5="$ASSETS/tilesets/a5-office-floors-walls.png"
@@ -42,9 +42,6 @@ floor() {
     PNG32:"$dest"
   echo "  wrote floor.png"
 }
-
-echo "Exporting procedural cast from munder-difflin..."
-MUNDER_DIFFLIN_ROOT="$MD" npx --yes tsx "$ROOT/scripts/hive/export_officeplace_cast.ts"
 
 echo "Cropping LimeZu office tiles..."
 

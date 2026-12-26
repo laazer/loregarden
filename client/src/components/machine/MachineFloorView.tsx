@@ -35,6 +35,7 @@
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import { Link } from "react-router-dom";
 
+import { HiveClockProvider } from "../dashboard/hive/HiveClock";
 import { HiveCssFloor } from "../dashboard/hive/HiveCssFloor";
 import { hiveBodiesFromRuns, type HiveRunBody } from "../../lib/hive/runBodies";
 import { buildHiveWorld } from "../../lib/hive/worldModel";
@@ -245,11 +246,16 @@ export function MachineFloorView() {
               its CSS container, so without one every sprite falls into document
               flow. */}
           <div className="machine-floor__office">
-            <HiveCssFloor
-              model={model}
-              dimmed={staleOverContent}
-              onActivateBody={(agent) => activate(agent.body, "character")}
-            />
+            {/* The floor takes its clock as input (lg-hive-office-2869): here
+                that is the wall clock, so a remount resumes mid-animation
+                rather than restarting every flight. */}
+            <HiveClockProvider speedMultiplier={1} timelineKey="machine-floor">
+              <HiveCssFloor
+                model={model}
+                dimmed={staleOverContent}
+                onActivateBody={(agent) => activate(agent.body, "character")}
+              />
+            </HiveClockProvider>
           </div>
 
           {model.withoutDesk > 0 ? (

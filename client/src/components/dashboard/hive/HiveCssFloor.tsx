@@ -1,21 +1,32 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 
 import { usePrefersReducedMotion } from "../../../hooks/usePrefersReducedMotion";
 
 import { tilePercent, tileTranslate } from "../../../lib/hive/coords";
-import { floorBackgroundStyle, resolveSkinSprites } from "../../../lib/hive/spriteUrls";
+import { HIVE_SPRITE_BUNDLE } from "../../../lib/hive/spriteBundle";
+import {
+  floorBackgroundStyle,
+  resolveSkinSprites,
+  withGenericFallback,
+} from "../../../lib/hive/spriteUrls";
 import {
   HIVE_FLYER_FADE_MS,
   HIVE_FLYER_MOTION_MS,
   hiveScaledMs,
   type HiveSpeedMultiplier,
 } from "../../../lib/hive/speed";
-import type { HiveWorldModel } from "../../../lib/hive/worldModel";
-import type { HiveAgentState } from "../../../lib/hive/worldModel";
+import type {
+  HiveAgentState,
+  HiveArtifactFlight,
+  HiveWorldModel,
+} from "../../../lib/hive/worldModel";
+import { useHiveClock, type HiveClockValue } from "./HiveClock";
 import { HiveCssAgent } from "./HiveCssAgent";
 import { HiveCssRooms } from "./HiveCssRooms";
 import { HiveDebugOverlay } from "./HiveDebugOverlay";
 import { HiveFloorReadings } from "./HiveFloorReadings";
+import { HiveSprite } from "./HiveSprite";
+import { HiveSpritePanel } from "./HiveSpritePanel";
 import { useFloorMotion } from "./useFloorMotion";
 import "./HiveCssFloor.css";
 
@@ -31,30 +42,31 @@ interface HiveCssFloorProps {
   onActivateBody?: (agent: HiveAgentState) => void;
 }
 
-function SpriteOrFallback({
-  src,
-  className,
-  alt,
-  fallback,
-}: {
-  src: string | null;
-  className: string;
-  alt: string;
-  fallback?: string;
-}) {
-  if (src) {
-    return <img className={className} src={src} alt={alt} draggable={false} />;
-  }
-  return (
-    <div className={className} aria-hidden>
-      {fallback ?? null}
-    </div>
-  );
+const FLYER_KEY_PREFIX = "flyer:";
+
+function flyerKey(flight: HiveArtifactFlight): string {
+  return `${FLYER_KEY_PREFIX}${flight.triggerKey}`;
 }
 
 /**
- * DOM/CSS floor — no Pixi. Safe for Dashboard critical path.
- * Agents animate with CSS transitions when their target tiles change.
+ * Drop the first-seen time of every flight the model no longer carries, so a long-lived floor's
+ * ledger holds only live flights. Not on fade: a faded flight still in the model would be
+ * first seen again on the next render and fly twice.
+ */
+function forgetAbsentFlyers(clock: HiveClockValue, liveFlights: readonly HiveArtifactFlight[]): void {
+  const live = new Set(liveFlights.map(flyerKey));
+  for (const key of clock.ledgerKeys()) {
+    if (key.startsWith(FLYER_KEY_PREFIX) && !live.has(key)) clock.forget(key);
+  }
+}
+
+/**
+ * The office floor: CSS-only, so no WebGL context is created on the critical
+ * path and a failed or slow GPU init cannot hang the page. (The claim moved
+ * here from the per-ticket panel `lg-hive-workplace-900` deleted.)
+ *
+ * Everything that moves is drawn from the injected clock (`HiveClockProvider`), so the floor
+ * at a given instant is a function of the model and that instant.
  */
 export function HiveCssFloor({
   model,
@@ -62,8 +74,15 @@ export function HiveCssFloor({
   dimmed = false,
   onActivateBody,
 }: HiveCssFloorProps) {
-  const flyerSeen = useRef(new Set<string>());
-  const flyersRef = useRef<HTMLDivElement>(null);
+  const clock = useHiveClock();
+  const [, setExpiryTick] = useState(0);
+  const rootRef = useRef<HTMLDivElement>(null);
+  // Characters currently on the floor as crew bodies; statics with the same
+  // face step aside so the cast never appears twice at once.
+  const charactersOnFloor = useMemo(
+    () => new Set(model.agents.map((a) => a.character).filter(Boolean)),
+    [model.agents],
+  );
   // Calibration overlay for the walk grid + hand-placed positions. Off by default;
   // enable with ?hiveDebug in the URL, or toggle with Alt+G (handy in the desktop app).
   const [debug, setDebug] = useState(
@@ -71,7 +90,11 @@ export function HiveCssFloor({
   );
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.altKey && (e.key === "g" || e.key === "G")) setDebug((d) => !d);
+      if (!e.altKey || (e.key !== "g" && e.key !== "G")) return;
+      // Closing with focus in the Sprites panel would drop it to <body> (D10).
+      const panel = rootRef.current?.querySelector(".hive-sprite-panel");
+      if (panel?.contains(document.activeElement)) rootRef.current?.focus();
+      setDebug((d) => !d);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -83,7 +106,17 @@ export function HiveCssFloor({
     reducedMotion,
     debug,
   });
+  // One node, two readers: the motion loop writes body positions into it, and
+  // Alt+G returns focus to it when the Sprites panel closes (D10).
+  const registerScene = useCallback(
+    (element: HTMLDivElement | null) => {
+      rootRef.current = element;
+      motion.registerScene(element);
+    },
+    [motion.registerScene],
+  );
   const sprites = useMemo(() => resolveSkinSprites(model.skin), [model.skin]);
+  const legacyCount = Object.values(sprites.character).filter((s) => s?.kind === "legacy").length;
   const { layout } = model;
   const map = layout.map;
   const hasRooms = layout.rooms.length > 0;
@@ -127,37 +160,21 @@ export function HiveCssFloor({
     [flyerMotionMs, floorAspect, map.width, map.height],
   );
 
+  // A flight flies once, from the scene time it was first seen; the ledger outlives a remount.
+  const sceneNow = clock.sceneNow();
+  const liveFlights = hasScenery ? [] : model.flights;
+  forgetAbsentFlyers(clock, liveFlights);
+  const flyers = liveFlights.flatMap((flight) => {
+    const elapsedMs = (sceneNow - clock.firstSeen(flyerKey(flight), sceneNow)) / speedMultiplier;
+    return elapsedMs < flyerFadeMs ? [{ flight, elapsedMs }] : [];
+  });
+  const nextExpiryMs = flyers.length > 0 ? Math.min(...flyers.map((f) => flyerFadeMs - f.elapsedMs)) : null;
   useEffect(() => {
-    flyerSeen.current.clear();
-  }, [model.skin]);
-
-  useEffect(() => {
-    const host = flyersRef.current;
-    if (!host || hasScenery) return;
-    for (const flight of model.flights) {
-      if (flyerSeen.current.has(flight.triggerKey)) continue;
-      flyerSeen.current.add(flight.triggerKey);
-      const el = document.createElement("div");
-      el.className = `hive-css__flyer hive-css__flyer--${flight.kind}`;
-      el.title = flight.label;
-      const art = sprites.artifact[flight.kind];
-      if (art) {
-        const img = document.createElement("img");
-        img.src = art;
-        img.alt = flight.label;
-        img.draggable = false;
-        img.className = "hive-css__flyer-img";
-        el.appendChild(img);
-      }
-      el.style.translate = tileTranslate(flight.from, map);
-      host.appendChild(el);
-      requestAnimationFrame(() => {
-        el.style.translate = tileTranslate(flight.to, map);
-        el.style.opacity = "0";
-      });
-      window.setTimeout(() => el.remove(), flyerFadeMs);
-    }
-  }, [model.flights, sprites.artifact, flyerFadeMs, map, hasScenery]);
+    if (nextExpiryMs === null) return undefined;
+    // A scheduler, not a clock read: the re-render it causes asks the clock what has expired.
+    const timer = window.setTimeout(() => setExpiryTick((n) => n + 1), Math.max(16, Math.ceil(nextExpiryMs)));
+    return () => window.clearTimeout(timer);
+  });
 
   const hq = tilePercent(layout.stationPositions.planner_hq, map);
   const wait = tilePercent(layout.waitingPosition, map);
@@ -169,7 +186,8 @@ export function HiveCssFloor({
 
   return (
     <div
-      ref={motion.registerScene}
+      ref={registerScene}
+      tabIndex={-1}
       data-testid="machine-floor-scene"
       data-frame-samples={debug ? String(motion.readings?.frameP50 ?? "") : undefined}
       className={`hive-css hive-css--${model.skin}${hasScenery ? " hive-css--scenery" : sprites.floor ? " hive-css--has-floor" : ""}${hasRooms ? " hive-css--rooms" : ""}${dimmed ? " hive-css--stale" : ""}`}
@@ -204,16 +222,20 @@ export function HiveCssFloor({
               {hideStationSprites ? (
                 <div className="hive-css__station-marker" aria-hidden />
               ) : (
-                <SpriteOrFallback
-                  src={sprites.station[station.id]}
+                <HiveSprite
+                  spriteKey={station.id}
+                  sprite={{ kind: "legacy", url: sprites.station[station.id] }}
+                  fallbackText=""
                   className="hive-css__station-sprite"
                   alt={station.label}
                 />
               )}
               {errored ? (
                 <div className="hive-css__station-error">
-                  <SpriteOrFallback
-                    src={sprites.event.error}
+                  <HiveSprite
+                    spriteKey="event:error"
+                    sprite={{ kind: "legacy", url: sprites.event.error }}
+                    fallbackText=""
                     className="hive-css__event-badge"
                     alt={errorEvent.label}
                   />
@@ -246,33 +268,37 @@ export function HiveCssFloor({
         {hideStationSprites ? (
           <div className="hive-css__god-marker" aria-hidden />
         ) : (
-          <SpriteOrFallback
-            src={sprites.station.planner_hq}
+          <HiveSprite
+            spriteKey="planner_hq"
+            sprite={{ kind: "legacy", url: sprites.station.planner_hq }}
+            fallbackText=""
             className="hive-css__god-icon"
             alt={model.orchestratorLabel}
           />
         )}
       </div>
 
-      {model.receptionist ? (
+      {model.receptionist && !charactersOnFloor.has(model.receptionist.character) ? (
         <div
           className="hive-css__resident"
           data-testid="hive-receptionist"
           style={tilePercent(model.receptionist, map)}
           title={model.receptionist.label}
         >
-          <SpriteOrFallback
-            src={sprites.character[model.receptionist.character] ?? sprites.agent.worker}
+          <HiveSprite
+            spriteKey={model.receptionist.character}
+            sprite={withGenericFallback(sprites.character[model.receptionist.character], sprites.agent.worker)}
+            fallbackText={model.receptionist.label}
             className="hive-css__resident-sprite"
             alt={model.receptionist.label}
-            fallback={model.receptionist.label}
           />
         </div>
       ) : null}
 
-      {/* The MDR four at their desks. No body wears their faces now that crews
-          are not expanded, so none of them has to step aside. */}
+      {/* The MDR four at their desks. A static hides while its character is out
+          on the floor as a crew body, so the same face never appears twice. */}
       {layout.mdrStaff
+        .filter((staff) => !charactersOnFloor.has(staff.character))
         .map((staff) => (
           <div
             key={staff.id}
@@ -281,11 +307,12 @@ export function HiveCssFloor({
             style={tilePercent(staff, map)}
             title={staff.label}
           >
-            <SpriteOrFallback
-              src={sprites.character[staff.character] ?? sprites.agent.tester}
+            <HiveSprite
+              spriteKey={staff.character}
+              sprite={withGenericFallback(sprites.character[staff.character], sprites.agent.tester)}
+              fallbackText={staff.label}
               className="hive-css__resident-sprite"
               alt={staff.label}
-              fallback={staff.label}
             />
           </div>
         ))}
@@ -293,8 +320,10 @@ export function HiveCssFloor({
       {model.waitingProp.visible && !hasScenery ? (
         <div className="hive-css__waiting" style={wait} title={model.waitingProp.label}>
           <div className="hive-css__waiting-label hive-css__nameplate">{model.waitingProp.label}</div>
-          <SpriteOrFallback
-            src={sprites.event.waiting}
+          <HiveSprite
+            spriteKey="event:waiting"
+            sprite={{ kind: "legacy", url: sprites.event.waiting }}
+            fallbackText=""
             className="hive-css__waiting-sprite"
             alt={model.waitingProp.label}
           />
@@ -308,20 +337,40 @@ export function HiveCssFloor({
           phase={motion.phases[agent.id] ?? null}
           onActivate={onActivateBody}
           registerBody={motion.registerBody}
-          avatarSrc={
-            (agent.character ? sprites.character[agent.character] : null) ??
-            sprites.agent[agent.cast]
-          }
+          avatar={withGenericFallback(
+            agent.character ? sprites.character[agent.character] : undefined,
+            sprites.agent[agent.cast],
+          )}
           avatarFallback={agent.name.slice(0, 2)}
         />
       ))}
 
-      <div ref={flyersRef} className="hive-css__flyers" aria-hidden />
+      <div className="hive-css__flyers" aria-hidden>
+        {flyers.map(({ flight, elapsedMs }) => {
+          const art = sprites.artifact[flight.kind];
+          return (
+            <div
+              // A new delay is a new element: changing a running animation's delay would skip it ahead.
+              key={`${flight.triggerKey}@${elapsedMs}`}
+              className={`hive-css__flyer hive-css__flyer--${flight.kind}`}
+              title={flight.label}
+              style={
+                {
+                  "--hive-flyer-from": tileTranslate(flight.from, map),
+                  "--hive-flyer-to": tileTranslate(flight.to, map),
+                  animationDelay: `${-elapsedMs}ms`,
+                } as CSSProperties
+              }
+            >
+              {art ? <img className="hive-css__flyer-img" src={art} alt={flight.label} draggable={false} /> : null}
+            </div>
+          );
+        })}
+      </div>
 
       {debug ? <HiveDebugOverlay layout={layout} /> : null}
-      {motion.readings ? (
-        <HiveFloorReadings readings={motion.readings} />
-      ) : null}
+      {debug ? <HiveSpritePanel bundle={HIVE_SPRITE_BUNDLE} legacyCount={legacyCount} /> : null}
+      {motion.readings ? <HiveFloorReadings readings={motion.readings} /> : null}
     </div>
   );
 }

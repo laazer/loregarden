@@ -22,7 +22,9 @@
  *   R6  Activity is three-valued, and observed lines beat the adapter flag: any call line at
  *       all means `calls`, even on an adapter not expected to write them.
  *   R7  Times are absolutised against the run's `started_at` and ordered by line order. A log
- *       line carries `HH:MM:SS` with no date, and run `c2113a06` spans 00:00:00-23:59:44.
+ *       line carries `HH:MM:SS` with no date, and run `c2113a06` spans 00:00:00-23:59:44. A
+ *       call's `resultAtMs` is absolutised in the SAME pass as the calls, interleaved in log
+ *       order: a second pass over result times alone would roll a day on the first one.
  *
  * Pure and total: log lines in, a model out, with no clock of its own. The actor is always the
  * run — every act carries its own `runId`/`agentId` — and the place is only ever an id from
@@ -85,6 +87,11 @@ export interface ToolAct {
   time: string;
   firstAtMs: number;
   lastAtMs: number;
+  /**
+   * The absolutised time of the `result` line that closed the act's most recent call, or null
+   * while no result line has closed it. Same log-derived base as `firstAtMs`/`lastAtMs`.
+   */
+  resultAtMs: number | null;
 }
 
 export interface ToolActsModel {
@@ -127,7 +134,7 @@ function clockMs(time: string): number {
  * A run with no `started_at` — 1,449 rows predate the column — anchors at the epoch, which
  * keeps every duration real even though the wall-clock date is unknown.
  */
-function absolutise(startedAt: string | null, times: readonly string[]): number[] {
+export function absoluteLogTimes(startedAt: string | null, times: readonly string[]): number[] {
   const started = startedAt === null ? Number.NaN : Date.parse(startedAt);
   const base = Number.isFinite(started) ? Math.floor(started / DAY_MS) * DAY_MS : 0;
   const out: number[] = [];
@@ -145,6 +152,40 @@ function absolutise(startedAt: string | null, times: readonly string[]): number[
   return out;
 }
 
+/**
+ * Each call's time and its result line's time, absolutised in ONE pass over the interleaved
+ * sequence in log order (R7).
+ *
+ * One pass, not two, because `absoluteLogTimes` rolls the date forward whenever the clock goes
+ * backwards: a second pass over result times alone would anchor the first result after
+ * midnight on the START date and put it a whole day before its own call. `runCalls` keeps a
+ * single open call, so a recorded result line always falls after its own call and before the
+ * next one — which is what makes the interleaved sequence monotonic in the first place.
+ */
+function absoluteCallTimes(
+  startedAt: string | null,
+  calls: readonly MapCall[],
+): { times: number[]; resultTimes: (number | null)[] } {
+  const stamps: string[] = [];
+  const resultAt: (number | null)[] = [];
+  const callAt: number[] = [];
+  for (const call of calls) {
+    callAt.push(stamps.length);
+    stamps.push(call.time);
+    if (call.resultTime === null) {
+      resultAt.push(null);
+    } else {
+      resultAt.push(stamps.length);
+      stamps.push(call.resultTime);
+    }
+  }
+  const absolute = absoluteLogTimes(startedAt, stamps);
+  return {
+    times: callAt.map((index) => absolute[index]),
+    resultTimes: resultAt.map((index) => (index === null ? null : absolute[index])),
+  };
+}
+
 function startAct(call: MapCall, agentId: string, atMs: number): ToolAct {
   return {
     id: `act|${call.id}`,
@@ -158,6 +199,7 @@ function startAct(call: MapCall, agentId: string, atMs: number): ToolAct {
     time: call.time,
     firstAtMs: atMs,
     lastAtMs: atMs,
+    resultAtMs: null,
   };
 }
 
@@ -181,7 +223,7 @@ export function buildToolActs(
   // ExitPlanMode and EnterPlanMode are real calls that classify to the same Model place, and a
   // place filter swallowed all three (S9).
   const calls = runCalls(run, phase !== "ended").filter((call) => call.tool !== "model");
-  const times = absolutise(run.startedAt, calls.map((call) => call.time));
+  const { times, resultTimes } = absoluteCallTimes(run.startedAt, calls);
 
   const acts: ToolAct[] = [];
   calls.forEach((call, index) => {
@@ -198,10 +240,14 @@ export function buildToolActs(
       open.state = call.state;
       open.time = call.time;
       open.lastAtMs = times[index];
+      // The act's result time is its MOST RECENT call's, as `state`, `time` and `lastAtMs` are.
+      open.resultAtMs = resultTimes[index];
       open.callsInLog += 1;
       return;
     }
-    acts.push(startAct(call, run.agentId, times[index]));
+    const started = startAct(call, run.agentId, times[index]);
+    started.resultAtMs = resultTimes[index];
+    acts.push(started);
   });
 
   const newest = acts.length > 0 ? acts[acts.length - 1] : null;

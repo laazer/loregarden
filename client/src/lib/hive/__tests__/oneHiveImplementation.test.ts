@@ -99,7 +99,13 @@ describe("stage replay goes with the panel (R29-b)", () => {
   });
 
   it("nothing imports it", () => {
-    const importers = FILES.filter((file) => /hive\/replay|from "\.\/replay"/.test(file.source));
+    // A bare `./replay` only means this module inside lib/hive; elsewhere it is
+    // some other neighbour (the dev gallery has its own replay helper).
+    const importers = FILES.filter(
+      (file) =>
+        /from "[^"]*lib\/hive\/replay"/.test(file.source) ||
+        (file.path.startsWith(join("lib", "hive")) && /from "\.\/replay"/.test(file.source)),
+    );
 
     expect(importers.map((file) => file.path)).toEqual([]);
   });
