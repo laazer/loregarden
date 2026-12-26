@@ -7,7 +7,13 @@ from unittest.mock import patch
 import pytest
 from loregarden.config import settings
 from loregarden.core.terminal_text import strip_ansi
-from loregarden.models.domain import GateOutcome, Ticket, WorkflowStageDef, Workspace
+from loregarden.models.domain import (
+    GateOutcome,
+    Ticket,
+    WorkflowStageDef,
+    WorkItemType,
+    Workspace,
+)
 from loregarden.services.gates.gate_runner import (
     build_gate_context,
     format_gate_command,
@@ -17,6 +23,7 @@ from loregarden.services.gates.gate_runner import (
     transition_name,
 )
 from loregarden.services.orchestration_profile import GatesConfig, OrchestrationProfile
+from loregarden.services.target_branch import target_branch_name
 from sqlmodel import Session
 
 
@@ -247,6 +254,50 @@ def test_build_gate_context():
     )
     assert ctx["external_id"] == "M12-01"
     assert ctx["transition"] == "plan_to_spec"
+    # No session to walk a tree with: the workspace's own base, never blank.
+    assert ctx["base_branch"] == "main"
+
+
+def test_a_tree_childs_gates_are_scoped_to_its_integration_branch_not_main(session):
+    """`{base_branch}` is what the ticket's branch was cut from.
+
+    A ticket inside an orchestrated tree lands on its tree's integration branch,
+    which already carries every sibling's landed work. Scoped to `main` instead,
+    a gate grades that work too: lg-hive-office-2872 is client-only and was
+    refused for 20 over-budget tests in four sibling tickets' server suites,
+    four verify rounds running (lg-findings-triage-3517).
+    """
+    ws = Workspace(slug="demo", name="Demo", repo_path=".")
+    session.add(ws)
+    session.commit()
+    root = Ticket(
+        id="root-1",
+        external_id="demo-tree-1",
+        workspace_id=ws.id,
+        title="Milestone",
+        work_item_type=WorkItemType.MILESTONE,
+    )
+    child = Ticket(
+        id="child-1",
+        external_id="demo-tree-2",
+        workspace_id=ws.id,
+        title="Child",
+        work_item_type=WorkItemType.FEATURE,
+        parent_ticket_id=root.id,
+    )
+    session.add_all([root, child])
+    session.commit()
+
+    child_ctx = build_gate_context(
+        workspace=ws, ticket=child, from_stage="implement", to_stage="verify", session=session
+    )
+    root_ctx = build_gate_context(
+        workspace=ws, ticket=root, from_stage="implement", to_stage="verify", session=session
+    )
+    assert child_ctx["base_branch"] == target_branch_name(session, child, ws)
+    assert child_ctx["base_branch"].startswith("integration/")
+    # The root of the tree lands on the workspace base, so nothing changes there.
+    assert root_ctx["base_branch"] == "main"
 
 
 def test_strip_ansi_removes_escape_codes():
@@ -624,6 +675,10 @@ def test_run_transition_gates_disabled_outcome_still_carries_stage_context(sessi
     assert context["to_stage"] == "review"
 
 
+@pytest.mark.slow(
+    reason="it waits out two real timeouts: `command_timeouts` is in whole seconds, "
+    "and a timed-out gate is retried once, so one second is the finest this path costs"
+)
 def test_a_timed_out_gate_is_not_failed(session, tmp_path):
     """The distinction that stops an hour-long loop.
 

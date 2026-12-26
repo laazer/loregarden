@@ -92,6 +92,15 @@ GUARD_TESTS = ("tests/test_repo_paths.py", "tests/test_suite_clock_hermeticity.p
 #: The environment variable `tests/slow_test_ceiling.py` writes its record to.
 RECORD_ENV = "LOREGARDEN_TEST_SECONDS_FILE"
 
+#: The checkout `tests/repo_paths.find_repo_root` reads before it walks up from
+#: the test file. The ambient value names whoever launched the stage — the
+#: server exports the PRIMARY checkout (`agents/mcp_context.py`), and a sibling
+#: gate sets its own (`mutation_changed_lines.py:driver_env`) — so inheriting it
+#: made this gate judge a tree other than its `--repo`: at 166004c48d a worktree
+#: stage reported 5 failures and 15 collection errors from the primary
+#: checkout's tree, for files that are green in the worktree it was grading.
+REPO_ROOT_ENV = "LOREGARDEN_REPO_ROOT"
+
 #: pytest's exit codes for "the tests ran" (some may have failed) and "none collected".
 _PYTEST_RAN = (0, 1)
 _PYTEST_NONE_COLLECTED = 5
@@ -310,6 +319,8 @@ def check(
         return EX_UNAVAILABLE
     env = scrubbed_git_env()
     env.pop(RECORD_ENV, None)
+    # Pinned, never inherited: see REPO_ROOT_ENV.
+    env[REPO_ROOT_ENV] = str(repo)
 
     status = _guards(pytest, server, env, run)
     if status:

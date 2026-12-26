@@ -19,10 +19,10 @@ import sys
 from pathlib import Path
 
 import pytest
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 
-_SCRIPT = REPO_ROOT / ".lefthook" / "scripts" / "stage_test_budget.py"
-_PLUGIN = REPO_ROOT / "server" / "tests" / "slow_test_ceiling.py"
+_SCRIPT = OWN_CHECKOUT_ROOT / ".lefthook" / "scripts" / "stage_test_budget.py"
+_PLUGIN = OWN_CHECKOUT_ROOT / "server" / "tests" / "slow_test_ceiling.py"
 
 
 def _load():
@@ -166,10 +166,12 @@ class _Recorder:
 
     def __init__(self, *answers: tuple[int, str, dict | None]) -> None:
         self.calls: list[list[str]] = []
+        self.envs: list[dict] = []
         self._answers = list(answers)
 
     def __call__(self, argv, cwd, env):
         self.calls.append(list(argv))
+        self.envs.append(dict(env))
         code, stdout, record = self._answers.pop(0)
         if record is not None:
             Path(env[budget.RECORD_ENV]).write_text(json.dumps(record))
@@ -246,3 +248,20 @@ def test_tests_outside_the_changed_files_are_not_judged():
     ]
     verdict = budget.judge(timings, ["tests/test_new.py"], "")
     assert [timing.nodeid for timing in verdict.over] == ["tests/test_new.py::test_slow"]
+
+
+def test_every_pytest_is_pinned_to_the_repo_it_was_told_to_judge(checkout, monkeypatch, capsys):
+    """An inherited `LOREGARDEN_REPO_ROOT` must not redirect the gate's pytest.
+
+    `tests/repo_paths.find_repo_root` reads that variable before it walks up from
+    the test file, and the ambient one names whoever launched the stage: the
+    server exports the primary checkout, and `mutation_changed_lines.driver_env`
+    sets its own. Inherited, it made a worktree stage judge another tree and
+    report five failures and fifteen collection errors for files that were green
+    in the worktree it was grading (lg-hive-office-2872, 166004c48d).
+    """
+    monkeypatch.setenv(budget.REPO_ROOT_ENV, "/somewhere/else/entirely")
+    runner = _Recorder((0, "", None), (0, "", _fast_record(0.4)))
+    code = budget.check(_args(checkout, "implement"), pytest_cmd=["pytest"], run=runner)
+    assert code == 0, capsys.readouterr().out
+    assert [env[budget.REPO_ROOT_ENV] for env in runner.envs] == [str(checkout)] * 2
