@@ -1,0 +1,352 @@
+slug: studio-blobert-editor-tdd
+name: Blobert Editor TDD
+description: TDD for blobert's web asset editor and Python asset tooling. Blobert TDD without the GDScript
+  reviewer and the Godot playtest, with verify and a visual QA lane.
+stages:
+- exit_actions_enabled: true
+  exit_actions:
+  - key: operator-sign-off
+    label: Approve plan
+    requirement:
+      kind: operator_judgment
+      decision_prompt: Approve completion of stage 'Plan'.
+  key: plan
+  name: Plan
+  stage_type: agent
+  agent_id: planner
+  skill_name: plan
+  optional: false
+  order: 1
+  terminal: false
+  skip_when: ''
+  classify_routes: []
+  parallel_agents: []
+  gate_commands: []
+  model: ''
+  required_evidence: []
+  required_inputs: []
+  checklist: []
+  stage_brief: ''
+  timeout_seconds: 0
+  alternative_group: ''
+  agent_is_default: false
+  docker_footprint: none
+  docker_cpus: 0.0
+  docker_memory_mb: 0
+- exit_actions_enabled: true
+  exit_actions:
+  - key: operator-sign-off
+    label: Approve UI design
+    requirement:
+      kind: operator_judgment
+      decision_prompt: Approve completion of stage 'UI Design'.
+  key: ui-design
+  name: UI Design
+  stage_type: agent
+  agent_id: ui-design-decision
+  skill_name: ''
+  optional: false
+  order: 2
+  terminal: false
+  skip_when: no_ui_work
+  classify_routes: []
+  parallel_agents: []
+  gate_commands: []
+  model: ''
+  required_evidence: []
+  required_inputs: []
+  checklist: []
+  stage_brief: 'Decide what the operator of the asset editor meets, before anyone writes it. For each
+    surface: the question it answers, the action it leads to, how it behaves at the largest realistic
+    volume (count it in the sprite library or the ticket''s roster), then the five states: loading, empty,
+    error, slow or in flight, keyboard and focus. Generation takes about 90 seconds a sheet, so the in-flight
+    state matters: what is shown, how it is cancelled, and what stops a second click. Record the decisions
+    with loregarden_update_ticket as acceptance criteria. A ticket that changes no surface says so in
+    one line and passes. Follow asset_generation/web/frontend/AGENTS.md. Never write a markdown report.'
+  timeout_seconds: 0
+  alternative_group: ''
+  agent_is_default: false
+  docker_footprint: none
+  docker_cpus: 0.0
+  docker_memory_mb: 0
+- exit_actions_enabled: false
+  exit_actions: []
+  key: spec
+  name: Specification
+  stage_type: agent
+  agent_id: spec
+  skill_name: ''
+  optional: false
+  order: 3
+  terminal: false
+  skip_when: has_acceptance_criteria
+  classify_routes: []
+  parallel_agents: []
+  gate_commands: []
+  model: ''
+  required_evidence: []
+  required_inputs: []
+  checklist: []
+  stage_brief: ''
+  timeout_seconds: 0
+  alternative_group: ''
+  agent_is_default: false
+  docker_footprint: none
+  docker_cpus: 0.0
+  docker_memory_mb: 0
+- exit_actions_enabled: false
+  exit_actions: []
+  key: test-design
+  name: Test Design
+  stage_type: agent
+  agent_id: test_designer
+  skill_name: test-break-pass
+  optional: false
+  order: 4
+  terminal: false
+  skip_when: ''
+  classify_routes: []
+  parallel_agents: []
+  gate_commands: []
+  model: ''
+  required_evidence: []
+  required_inputs: []
+  checklist: []
+  stage_brief: ''
+  timeout_seconds: 2700
+  alternative_group: ''
+  agent_is_default: false
+  docker_footprint: none
+  docker_cpus: 0.0
+  docker_memory_mb: 0
+- exit_actions_enabled: false
+  exit_actions: []
+  key: implement
+  name: Implementation
+  stage_type: classify
+  agent_id: implementation_backend
+  skill_name: ''
+  optional: false
+  order: 5
+  terminal: false
+  skip_when: ''
+  classify_routes:
+  - languages:
+    - typescript
+    - javascript
+    specialties:
+    - frontend
+    - web
+    - editor
+    agent_id: implementation_frontend
+    skill_name: ''
+    default: false
+    to_stage: ''
+  - languages:
+    - python
+    specialties:
+    - backend
+    - pipeline
+    - tooling
+    agent_id: implementation_backend
+    skill_name: ''
+    default: true
+    to_stage: ''
+  parallel_agents: []
+  gate_commands: []
+  model: ''
+  required_evidence:
+  - real_surface
+  required_inputs: []
+  checklist: []
+  stage_brief: Scope is asset_generation/. Run the pytest and vitest commands the repo defines, and say
+    which ran with their counts. Backend reads and writes stay inside the existing jails (core/path_guard).
+    Subprocesses take an argument list, never a shell string built from user text. End with no console
+    errors and the evidence for it.
+  timeout_seconds: 2400
+  alternative_group: ''
+  agent_is_default: false
+  docker_footprint: none
+  docker_cpus: 0.0
+  docker_memory_mb: 0
+- exit_actions_enabled: false
+  exit_actions: []
+  key: verify
+  name: Verify
+  stage_type: verify
+  agent_id: verifier
+  skill_name: ''
+  optional: false
+  order: 6
+  terminal: false
+  skip_when: ''
+  classify_routes: []
+  parallel_agents: []
+  gate_commands: []
+  model: ''
+  required_evidence:
+  - verify_verdict
+  required_inputs:
+  - diff
+  - acceptance_criteria
+  checklist: []
+  stage_brief: ''
+  timeout_seconds: 1800
+  alternative_group: ''
+  agent_is_default: false
+  docker_footprint: none
+  docker_cpus: 0.0
+  docker_memory_mb: 0
+- exit_actions_enabled: false
+  exit_actions: []
+  key: review
+  name: Review
+  stage_type: parallel
+  agent_id: architecture_reviewer
+  skill_name: ''
+  optional: false
+  order: 7
+  terminal: false
+  skip_when: ''
+  classify_routes: []
+  parallel_agents:
+  - agent_id: architecture_reviewer
+    skill_name: ''
+  - agent_id: static_qa
+    skill_name: ''
+  - agent_id: security_reviewer
+    skill_name: ''
+  - agent_id: visual_qa
+    skill_name: ''
+  gate_commands: []
+  model: ''
+  required_evidence: []
+  required_inputs:
+  - diff
+  checklist: []
+  stage_brief: 'This is blobert''s web editor, not loregarden: visual_qa runs the editor stack for this
+    ticket''s worktree (asset_generation/web), follows frontend/AGENTS.md for widths, and passes with
+    one line when the diff touches no frontend file. Security reads every subprocess, path and upload
+    the diff adds.'
+  timeout_seconds: 1800
+  alternative_group: ''
+  agent_is_default: false
+  docker_footprint: none
+  docker_cpus: 0.0
+  docker_memory_mb: 0
+- exit_actions_enabled: true
+  exit_actions:
+  - key: operator-sign-off
+    label: Approve AC gate
+    requirement:
+      kind: operator_judgment
+      decision_prompt: Approve completion of stage 'AC Gate'.
+  key: ac_gate
+  name: AC Gate
+  stage_type: gate
+  agent_id: ac_gatekeeper
+  skill_name: ''
+  optional: false
+  order: 8
+  terminal: false
+  skip_when: ''
+  classify_routes: []
+  parallel_agents: []
+  gate_commands: []
+  model: ''
+  required_evidence: []
+  required_inputs:
+  - diff
+  - acceptance_criteria
+  checklist: []
+  stage_brief: ''
+  timeout_seconds: 0
+  alternative_group: ''
+  agent_is_default: false
+  docker_footprint: none
+  docker_cpus: 0.0
+  docker_memory_mb: 0
+- exit_actions_enabled: false
+  exit_actions: []
+  key: learning
+  name: Record learnings
+  stage_type: agent
+  agent_id: learning
+  skill_name: ''
+  optional: true
+  order: 9
+  terminal: false
+  skip_when: ''
+  classify_routes: []
+  parallel_agents: []
+  gate_commands: []
+  model: ''
+  required_evidence: []
+  required_inputs: []
+  checklist: []
+  stage_brief: ''
+  timeout_seconds: 0
+  alternative_group: ''
+  agent_is_default: false
+  docker_footprint: none
+  docker_cpus: 0.0
+  docker_memory_mb: 0
+- exit_actions_enabled: false
+  exit_actions: []
+  key: done
+  name: Done
+  stage_type: agent
+  agent_id: ''
+  skill_name: ''
+  optional: false
+  order: 10
+  terminal: true
+  skip_when: ''
+  classify_routes: []
+  parallel_agents: []
+  gate_commands: []
+  model: ''
+  required_evidence: []
+  required_inputs: []
+  checklist: []
+  stage_brief: ''
+  timeout_seconds: 0
+  alternative_group: ''
+  agent_is_default: false
+  docker_footprint: none
+  docker_cpus: 0.0
+  docker_memory_mb: 0
+transitions:
+- from: plan
+  to: ui-design
+- from: ui-design
+  to: spec
+- from: spec
+  to: test-design
+- from: test-design
+  to: implement
+- from: test-design
+  to: spec
+  when: reject
+- from: implement
+  to: verify
+- from: verify
+  to: review
+  when: pass
+- from: verify
+  to: implement
+  when: reject
+- from: review
+  to: ac_gate
+  when: pass
+- from: review
+  to: implement
+  when: reject
+- from: ac_gate
+  to: learning
+  when: pass
+- from: ac_gate
+  to: implement
+  when: reject
+- from: learning
+  to: done

@@ -88,6 +88,23 @@ KNOWN_DEFECTS: dict[str, str] = {}
 
 PASSING_SUITE = "python3 -c 'print(\"42 passed\")'"
 
+#: Every test here drives a real `land_ticket` end to end — `git init`, a merge-tree
+#: and commit-tree, a `git worktree add` for the verification checkout, a subprocess
+#: suite, a compare-and-swap `update-ref` and a `git worktree remove` — against a real
+#: repository and a real database file, then boots recovery and does it again. That is
+#: the whole point of the module (see its docstring): a faked git or an in-memory
+#: database proves nothing about a crash between two refs moving. Measured 2.2-4.5s per
+#: case on this machine, and the cost is the subprocesses, not the assertions, so there
+#: is no module-scoped fixture to hoist: each case must crash its own landing at its own
+#: write point and leave a tree nobody else has touched.
+pytestmark = pytest.mark.slow(
+    reason=(
+        "drives a real land_ticket through real git (init, worktree add/remove, "
+        "ref compare-and-swap) and a real database file, then recovers and replays it; "
+        "faking either is what the module exists to not do"
+    )
+)
+
 
 def git(cwd: Path, *args: str) -> str:
     done = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
