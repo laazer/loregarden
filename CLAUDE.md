@@ -213,7 +213,7 @@ not apply. A stated exemption is a claim a reviewer checks.
 - **Reload after a backend edit:** `./scripts/reload-backend.sh`, which refuses a build that does
   not import and keeps the previous one serving. Output: `data/dev-server/server.log`.
 - **Commit before the test run you want counted.** A green push predicts CI rather than proving
-  it, because pre-push runs only the nearest tests; `LOREGARDEN_FULL_TESTS=1` forces the full run.
+  it, because pre-push runs only the nearest tests. The full suite is CI's and the merge queue's.
 - **Scrub `GIT_DIR`/`GIT_WORK_TREE` yourself** only when invoking pytest from a context that
   already sets them; the push hook unsets them.
 - **Wait for a landing in the background** with `./scripts/loregarden-cli.sh merge-queue wait

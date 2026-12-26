@@ -303,7 +303,7 @@ else
   RAN_FILES=${#FILES[@]}
   echo "pre-push: ${#FILES[@]} test file(s) reach the pushed changes, closest first:"
   printf '  %s\n' "${FILES[@]}"
-  echo "pre-push: (CI runs the full suite; LOREGARDEN_FULL_TESTS=1 to run it here)"
+  echo "pre-push: (CI and the merge queue run the full suite)"
   # One or two files run in-process: starting workers cost more than the tests
   # (workers_for_files, test-workers.sh).
   TEST_WORKERS="$(workers_for_files "${#FILES[@]}")"

@@ -51,6 +51,7 @@ from loregarden.services.cli_agent_runner import (
 )
 from loregarden.services.cli_output import extract_triage_reply
 from loregarden.services.cli_settings import (
+    DEFAULT_CHAT_CLAUDE_MODEL,
     resolve_effective_adapter,
     resolve_effort_for_adapter,
     resolve_model_for_adapter,
@@ -463,7 +464,7 @@ def _run_permission_bridge(request: AgentTurnRequest) -> tuple[str, str]:
     claude_model = (
         (os.environ.get(model_env, "").strip() if model_env else "")
         or resolve_model_for_adapter("claude", request.workspace)
-        or "haiku"
+        or DEFAULT_CHAT_CLAUDE_MODEL
     )
     timeout = resolve_agent_timeout(request.agent, request.profile.timeout_env)
     run = _start_run(request)
