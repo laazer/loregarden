@@ -19,10 +19,10 @@ import sys
 from pathlib import Path
 
 import pytest
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 
-_SCRIPT = REPO_ROOT / ".lefthook" / "scripts" / "stage_test_budget.py"
-_PLUGIN = REPO_ROOT / "server" / "tests" / "slow_test_ceiling.py"
+_SCRIPT = OWN_CHECKOUT_ROOT / ".lefthook" / "scripts" / "stage_test_budget.py"
+_PLUGIN = OWN_CHECKOUT_ROOT / "server" / "tests" / "slow_test_ceiling.py"
 
 
 def _load():

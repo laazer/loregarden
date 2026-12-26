@@ -13,13 +13,13 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
-from tests.repo_paths import REPO_ROOT
+from tests.repo_paths import OWN_CHECKOUT_ROOT
 
-IMPORTER_SCRIPT = REPO_ROOT / "scripts" / "hive" / "import_sprite_bundle.py"
-CONTRACT_DIR = REPO_ROOT / "client" / "src" / "lib" / "hive" / "spriteBundle" / "contract"
+IMPORTER_SCRIPT = OWN_CHECKOUT_ROOT / "scripts" / "hive" / "import_sprite_bundle.py"
+CONTRACT_DIR = OWN_CHECKOUT_ROOT / "client" / "src" / "lib" / "hive" / "spriteBundle" / "contract"
 EXAMPLE_DIR = CONTRACT_DIR / "example"
 COMMITTED_BUNDLE_DATA = (
-    REPO_ROOT / "client" / "src" / "lib" / "hive" / "spriteBundle" / "bundleData.ts"
+    OWN_CHECKOUT_ROOT / "client" / "src" / "lib" / "hive" / "spriteBundle" / "bundleData.ts"
 )
 
 
@@ -351,14 +351,14 @@ def test_r1_empty_flag_matches_committed_bundle_data_byte_for_byte(tmp_repo: Pat
 
 
 def test_r9_export_officeplace_cast_deleted_and_unreferenced() -> None:
-    deleted = REPO_ROOT / "scripts" / "hive" / "export_officeplace_cast.ts"
+    deleted = OWN_CHECKOUT_ROOT / "scripts" / "hive" / "export_officeplace_cast.ts"
     assert not deleted.exists(), "scripts/hive/export_officeplace_cast.ts must be deleted"
 
     # Tracked files only: untracked caches (.pytest_cache records this test's own name) are
     # not the repository, and a walk over them can never pass after the first run.
     tracked = (
         subprocess.run(
-            ["git", "-C", str(REPO_ROOT), "ls-files", "-z"],
+            ["git", "-C", str(OWN_CHECKOUT_ROOT), "ls-files", "-z"],
             capture_output=True,
             check=True,
         )
@@ -367,7 +367,7 @@ def test_r9_export_officeplace_cast_deleted_and_unreferenced() -> None:
     )
     hits: list[str] = []
     for rel in filter(None, tracked):
-        path = REPO_ROOT / rel
+        path = OWN_CHECKOUT_ROOT / rel
         if not path.is_file() or path == Path(__file__).resolve():
             continue
         try:
@@ -375,13 +375,13 @@ def test_r9_export_officeplace_cast_deleted_and_unreferenced() -> None:
         except UnicodeDecodeError:
             continue
         if "export_officeplace_cast" in text:
-            hits.append(path.relative_to(REPO_ROOT).as_posix())
+            hits.append(path.relative_to(OWN_CHECKOUT_ROOT).as_posix())
 
     assert hits == [], f"Found lingering references to export_officeplace_cast: {hits}"
 
 
 def test_r9_generate_sprites_no_longer_writes_manifest_or_officeplace() -> None:
-    gen = REPO_ROOT / "scripts" / "hive" / "generate_sprites.py"
+    gen = OWN_CHECKOUT_ROOT / "scripts" / "hive" / "generate_sprites.py"
     source = gen.read_text(encoding="utf-8")
     assert "manifestData" not in source
     assert "officeplace" not in source
