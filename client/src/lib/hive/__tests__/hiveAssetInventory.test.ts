@@ -370,3 +370,78 @@ describe("Hive asset inventory — the manifest invariant has no copy officeplac
     expect(() => (assertCoverage as () => void)()).not.toThrow();
   });
 });
+
+describe("Hive asset inventory — BREAK PASS on the inventory's own guards", () => {
+  /** The committed paths, in the exact case the filesystem holds them. */
+  const COMMITTED = new Set(TREE.committedPngs);
+
+  /** Every reference site 1-4 as `where → path`, so a failure names the file it came from. */
+  function allReferences(): { where: string; rel: string }[] {
+    return [
+      ...Object.keys(HIVE_SPRITE_URL_MAP).map((rel) => ({ where: "HIVE_SPRITE_URL_MAP", rel })),
+      ...Object.entries(HIVE_MANIFEST_DATA).flatMap(([skin, manifest]) =>
+        collectAssetPaths(manifest).map((rel) => ({ where: `HIVE_MANIFEST_DATA.${skin}`, rel })),
+      ),
+      ...TREE.manifestJson.flatMap(({ file, paths }) => paths.map((rel) => ({ where: file, rel }))),
+      ...TREE.sourceImports.map(({ file, rel }) => ({ where: file, rel })),
+    ];
+  }
+
+  it("resolves every reference case-sensitively, not merely through fs.existsSync", () => {
+    // WEAKNESS THIS KILLS. Sites 1-4 above assert `fs.existsSync`, and the development
+    // machine is macOS on case-insensitive APFS: `fs.existsSync` returns TRUE today for
+    // `officeplace/Floor-BG.png`, a file that does not exist. A wrong-case reference —
+    // from a rename, a codemod, or a hand-typed map key — passes every existence check
+    // here and 404s on a case-sensitive runner and in `npx vite build`, which is exactly
+    // the dangling-reference class R5 forbids and the one no gate in this repo would see.
+    // Set membership over the real directory listing is case-sensitive wherever it runs.
+    expect(COMMITTED.size).toBeGreaterThan(0);
+    const wrongCase = allReferences()
+      .filter(({ rel }) => !COMMITTED.has(rel))
+      .map(({ where, rel }) => `${where} → ${rel}`)
+      .sort();
+    expect(wrongCase).toEqual([]);
+  });
+
+  it("proves the site-4 scan still reaches spriteUrlMap.ts, the only file that imports art", () => {
+    // WEAKNESS THIS KILLS. Site 4 guards itself with `sourceImports.length > 0`, and
+    // `spriteUrlMap.ts` is the ONLY file in `client/src` that imports a hive asset — so a
+    // regex that silently stopped matching it would drop site 4 to zero references and
+    // fail that guard loudly, but any single surviving match anywhere would hide it. Worse,
+    // a reformat that wrapped one import across two lines would drop just that one: the
+    // pattern is single-line by construction (`[^;\n]*?`). Pin the scan to the file it
+    // exists for.
+    const inMap = TREE.sourceImports.filter(({ file }) => file.endsWith("lib/hive/spriteUrlMap.ts"));
+    expect(inMap.length).toBeGreaterThan(0);
+    expect(new Set(TREE.sourceImports.map((i) => i.file))).toEqual(new Set([inMap[0].file]));
+  });
+
+  it("maps exactly the assets it imports — no orphan import, no hand-typed key", () => {
+    // WEAKNESS THIS KILLS. "Every key exists" and "every import exists" are both satisfied
+    // while the two disagree: an import left behind after its map entry went (dead weight
+    // the bundler still emits), or a map key written as a string literal that no import
+    // backs (which resolves to a path vite never hashed, so it 404s in the built app while
+    // existing on disk under test). The seam this ticket turns on is that the map and the
+    // imports are the same set.
+    const imported = new Set(
+      TREE.sourceImports
+        .filter(({ file }) => file.endsWith("lib/hive/spriteUrlMap.ts"))
+        .map(({ rel }) => rel),
+    );
+    expect(imported.size).toBeGreaterThan(0);
+    expect([...imported].sort()).toEqual(Object.keys(HIVE_SPRITE_URL_MAP).sort());
+  });
+
+  it("holds no deleted path anywhere in the four reference sites, under any case", () => {
+    // The census direction, stated against the references rather than against the disk:
+    // `DELETED_PATHS.filter(exists)` says the FILES are gone; this says nothing still
+    // asks for them. A map entry pointing at a deleted path would otherwise be caught
+    // only by site 1's existence check, which is the case-insensitive one above.
+    const deleted = new Set(DELETED_PATHS.map((p) => p.toLowerCase()));
+    const offenders = allReferences()
+      .filter(({ rel }) => deleted.has(rel.toLowerCase()))
+      .map(({ where, rel }) => `${where} → ${rel}`)
+      .sort();
+    expect(offenders).toEqual([]);
+  });
+});
